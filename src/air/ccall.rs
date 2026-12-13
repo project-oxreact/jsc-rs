@@ -10,8 +10,10 @@
 // and xmm0),
 // AirCustom.cpp (a late def or late use cannot also be a late clobber),
 // b3/B3Bank.h (conservative scalar widths, 8 bytes without vectors),
-// jit/GPRInfo.h and jit/FPRInfo.h (the SysV register numbers), and
-// b3/B3Type.h (scalar byte sizes).
+// jit/GPRInfo.h and jit/FPRInfo.h (the SysV register numbers),
+// b3/B3Type.h (scalar byte sizes), and
+// b3/B3LowerToAir.cpp (straight-line CCall expansion: stack moves, then
+// register moves, unless a source is a hardware register).
 // See air/WEBKIT-LICENSES for the original notices and terms.
 // Original jsc-rs contributions are BSD-3-Clause (see LICENSE).
 // SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
@@ -42,15 +44,23 @@
 //! defs, then each register argument as a use, in source order. Every
 //! role is 8 bytes. Early clobbers are empty. Late clobbers are the
 //! scalar caller-saves except rax, rdx, and xmm0, including r10. A stack
-//! argument stays on the plan and is not an operand. An immediate or
-//! address callee is rejected, because an address base is not re-derived.
-//! Nothing is emitted.
+//! argument stays on the plan and is not an operand. A bare immediate or
+//! an address with no base is rejected. A big immediate has no temporary.
+//! An address callee records its base, which is a use.
+//!
+//! [`lower_c_call`] turns one scalar pseudo-call into that patch and the
+//! moves around it. Virtual sources store stack arguments before they
+//! fill argument registers, in argument order. A hardware-register source
+//! or a stack-slot source is one simultaneous shuffle, so a source is not
+//! overwritten before it is read. Result moves stay in result order unless
+//! a destination is a hardware register. Nothing is emitted.
 
 use super::{
     Bank, Inst, LINUX_X64_CALLEE_SAVES, MAX_TMP_INDEX, Mention, ParallelCopy, Role,
-    STACK_ALIGNMENT_BYTES, ShuffleError, ShuffleLoc, ShufflePlan, ShuffleScratch, StackAccess, Tmp,
-    plan_shuffle,
+    STACK_ALIGNMENT_BYTES, ShuffleError, ShuffleLoc, ShufflePlan, ShuffleScratch, ShuffleStep,
+    StackAccess, Tmp, plan_shuffle,
 };
+use std::collections::BTreeSet;
 
 /// Arguments accepted for one call. A larger list is an error.
 pub const MAX_C_ARGUMENTS: usize = 64;
@@ -202,14 +212,27 @@ pub struct CCallMoves {
     pub results: ShufflePlan,
 }
 
-/// The callee operand. Only a GP temporary is accepted.
+/// The callee operand.
 ///
-/// `Imm` is the immediate form `CCallSpecial::isValid` rejects. `Address`
-/// is an addr, stack, or callArg callee. Its base temporary is not
-/// re-derived, so the form is rejected instead of dropped.
+/// A GP temporary, a big immediate, and an address with an explicit base
+/// are representable. `Imm` is the immediate form `CCallSpecial::isValid`
+/// rejects. `Address` has no base temporary, so it is rejected instead of
+/// dropping one. The address displacement is recorded and is not emitted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CCallee {
-    Tmp { tmp: Tmp, width: u32 },
+    Tmp {
+        tmp: Tmp,
+        width: u32,
+    },
+    /// A 64-bit immediate callee. It has no temporary.
+    BigImm {
+        value: i64,
+    },
+    /// Simple or extended-offset address. `base` is a use.
+    Addr {
+        base: Tmp,
+        offset: i64,
+    },
     Imm,
     Address,
 }
@@ -276,7 +299,10 @@ impl CCallInst {
                 CCallOperand::Callee(CCallee::Imm | CCallee::Address) => {
                     return Err(CCallError::Callee);
                 }
-                CCallOperand::Callee(CCallee::Tmp { tmp, .. }) => {
+                CCallOperand::Callee(CCallee::BigImm { .. }) => {}
+                CCallOperand::Callee(
+                    CCallee::Tmp { tmp, .. } | CCallee::Addr { base: tmp, .. },
+                ) => {
                     mentions.push(Mention::new(tmp, Role::Use));
                 }
                 CCallOperand::Reg(reg) => mentions.push(Mention::new(reg.tmp, reg.role)),
@@ -333,7 +359,8 @@ pub enum CCallError {
     },
     /// The shuffle planner rejected a parallel copy.
     Move(ShuffleError),
-    /// The callee is not a GP temporary.
+    /// The callee is a bare immediate, a base-less address, or not a GP
+    /// temporary.
     Callee,
     /// The patch prefix, return registers, or argument operands are not
     /// the `CCallSpecial` order. A stack argument is not an operand.
@@ -342,6 +369,13 @@ pub enum CCallError {
     /// caller-saves without rax, rdx, and xmm0, or a late role names one
     /// of those clobbers.
     Clobbers,
+    /// A planned move is not a register copy or a register/stack pair.
+    MoveForm,
+    /// A scratch register is the callee or its address base, so an
+    /// argument move would overwrite it before the call.
+    Scratch {
+        tmp: Tmp,
+    },
     /// A role width other than [`CCALL_ROLE_WIDTH`].
     Width {
         width: u32,
@@ -410,6 +444,16 @@ impl std::fmt::Display for CCallError {
                 write!(
                     f,
                     "c-call operand width {width} is not the {CCALL_ROLE_WIDTH}-byte scalar width"
+                )
+            }
+            Self::MoveForm => write!(
+                f,
+                "a c-call move must be a register copy or a register and a stack slot"
+            ),
+            Self::Scratch { tmp } => {
+                write!(
+                    f,
+                    "c-call scratch {tmp} is the callee and is live across the moves"
                 )
             }
         }
@@ -575,6 +619,270 @@ pub fn marshal_c_call(
     Ok(CCallMoves { arguments, results })
 }
 
+/// One scalar argument before it is placed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CCallArg {
+    pub value: CValue,
+    pub source: ShuffleLoc,
+}
+
+/// Argument moves for a straight-line lowering.
+///
+/// `Split` is the selection-time order: every stack destination, then
+/// every register destination, each in argument order. `Simultaneous` is
+/// one shuffle, used when a source is a hardware register or a stack slot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CCallArguments {
+    Split {
+        stack: Vec<ShuffleStep>,
+        registers: Vec<ShuffleStep>,
+    },
+    Simultaneous(ShufflePlan),
+}
+
+/// Result moves for a straight-line lowering.
+///
+/// `Sequential` keeps result order. `Simultaneous` is used when a
+/// destination is a hardware register, so a return register is not
+/// overwritten before the other result is read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CCallResults {
+    Sequential(Vec<ShuffleStep>),
+    Simultaneous(ShufflePlan),
+}
+
+/// A scalar C call lowered to argument moves, the patch, and result moves.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CCallLowering {
+    pub plan: CCallPlan,
+    pub arguments: CCallArguments,
+    pub call: CCallInst,
+    pub results: CCallResults,
+}
+
+impl CCallLowering {
+    /// Straight-line instructions: argument moves, the patch, then result
+    /// moves. A GP move of 4 bytes is a zero-extending copy. This does not
+    /// emit a call.
+    #[must_use = "c-call lowering errors are returned, not logged"]
+    pub fn insts(&self) -> Result<Vec<Inst>, CCallError> {
+        let mut insts = Vec::new();
+        match &self.arguments {
+            CCallArguments::Split { stack, registers } => {
+                for step in stack.iter().chain(registers) {
+                    insts.push(step_inst(*step)?);
+                }
+            }
+            CCallArguments::Simultaneous(plan) => {
+                for step in &plan.steps {
+                    insts.push(step_inst(*step)?);
+                }
+            }
+        }
+        insts.push(self.call.inst()?);
+        match &self.results {
+            CCallResults::Sequential(steps) => {
+                for step in steps {
+                    insts.push(step_inst(*step)?);
+                }
+            }
+            CCallResults::Simultaneous(plan) => {
+                for step in &plan.steps {
+                    insts.push(step_inst(*step)?);
+                }
+            }
+        }
+        Ok(insts)
+    }
+}
+
+/// Lower one straight-line scalar C call.
+///
+/// Argument and result types are placed with [`place_c_call`]. The patch
+/// is [`build_c_call`]. Moves use the shuffle planner: independently, in
+/// the pinned order, when every argument source is a virtual temporary;
+/// as one simultaneous group when a source could alias a destination.
+/// An empty result-destination list leaves the result moves empty. A
+/// non-empty list must match the placed results.
+///
+/// ```
+/// use jsc_rs::air::{
+///     CCallee, CCallArg, CCallArguments, CReturn, CValue, CallingConvention, ShuffleLoc,
+///     ShuffleScratch, Tmp, lower_c_call,
+/// };
+/// let lowered = lower_c_call(
+///     CallingConvention::LinuxX64SysV,
+///     CCallee::tmp(Tmp::gp(20)),
+///     &[CCallArg {
+///         value: CValue::Int64,
+///         source: ShuffleLoc::reg(Tmp::gp(21)),
+///     }],
+///     CReturn::Value(CValue::Void),
+///     &[],
+///     &ShuffleScratch::default(),
+/// )?;
+/// let CCallArguments::Split { stack, registers } = &lowered.arguments else {
+///     panic!("a virtual source is not shuffled as a group");
+/// };
+/// assert!(stack.is_empty());
+/// assert_eq!(registers.len(), 1);
+/// assert_eq!(registers[0].dst, ShuffleLoc::reg(Tmp::gp(7)));
+/// # Ok::<(), jsc_rs::air::CCallError>(())
+/// ```
+#[must_use = "c-call lowering errors are returned, not logged"]
+pub fn lower_c_call(
+    convention: CallingConvention,
+    callee: CCallee,
+    args: &[CCallArg],
+    result: CReturn,
+    result_destinations: &[ShuffleLoc],
+    scratch: &ShuffleScratch,
+) -> Result<CCallLowering, CCallError> {
+    let values: Vec<CValue> = args.iter().map(|arg| arg.value).collect();
+    let plan = place_c_call(convention, &values, result)?;
+    let mut argument_copies = Vec::with_capacity(args.len());
+    for (arg, place) in args.iter().zip(&plan.args) {
+        argument_copies.push(copy_into(arg.source, *place)?);
+    }
+    let call = build_c_call(&plan, callee)?;
+    reject_callee_scratch(callee, scratch)?;
+    let arguments = lower_argument_moves(&argument_copies, scratch)?;
+    let result_copies = result_copies(&plan, result_destinations)?;
+    let results = lower_result_moves(&result_copies, scratch)?;
+    Ok(CCallLowering {
+        plan,
+        arguments,
+        call,
+        results,
+    })
+}
+
+fn lower_argument_moves(
+    copies: &[ParallelCopy],
+    scratch: &ShuffleScratch,
+) -> Result<CCallArguments, CCallError> {
+    if copies.iter().any(|copy| aliases_argument_source(copy.src)) {
+        let plan = plan_shuffle(copies, scratch).map_err(CCallError::Move)?;
+        return Ok(CCallArguments::Simultaneous(plan));
+    }
+    let mut stack = Vec::new();
+    let mut registers = Vec::new();
+    for copy in copies {
+        let steps = one_move(*copy, scratch)?;
+        match copy.dst {
+            ShuffleLoc::Slot { .. } => stack.extend(steps),
+            ShuffleLoc::Reg(_) => registers.extend(steps),
+        }
+    }
+    Ok(CCallArguments::Split { stack, registers })
+}
+
+fn lower_result_moves(
+    copies: &[ParallelCopy],
+    scratch: &ShuffleScratch,
+) -> Result<CCallResults, CCallError> {
+    reject_duplicate_destinations(copies)?;
+    if copies
+        .iter()
+        .any(|copy| matches!(copy.dst, ShuffleLoc::Reg(tmp) if is_hardware_reg(tmp)))
+    {
+        let plan = plan_shuffle(copies, scratch).map_err(CCallError::Move)?;
+        return Ok(CCallResults::Simultaneous(plan));
+    }
+    let mut steps = Vec::new();
+    for copy in copies {
+        steps.extend(one_move(*copy, scratch)?);
+    }
+    Ok(CCallResults::Sequential(steps))
+}
+
+fn result_copies(
+    plan: &CCallPlan,
+    destinations: &[ShuffleLoc],
+) -> Result<Vec<ParallelCopy>, CCallError> {
+    if !destinations.is_empty() && destinations.len() != plan.results.len() {
+        return Err(CCallError::Count {
+            role: "result",
+            expected: plan.results.len(),
+            got: destinations.len(),
+        });
+    }
+    let mut copies = Vec::with_capacity(destinations.len());
+    for (&dst, place) in destinations.iter().zip(&plan.results) {
+        let src = place.shuffle_loc();
+        if src.bank() != dst.bank() {
+            return Err(CCallError::Bank { src, dst });
+        }
+        copies.push(ParallelCopy {
+            src,
+            dst,
+            width: place.width(),
+        });
+    }
+    Ok(copies)
+}
+
+fn reject_callee_scratch(callee: CCallee, scratch: &ShuffleScratch) -> Result<(), CCallError> {
+    let tmp = match callee {
+        CCallee::Tmp { tmp, .. } | CCallee::Addr { base: tmp, .. } => tmp,
+        CCallee::BigImm { .. } | CCallee::Imm | CCallee::Address => return Ok(()),
+    };
+    if scratch.gp.contains(&tmp) || scratch.fp.contains(&tmp) {
+        return Err(CCallError::Scratch { tmp });
+    }
+    Ok(())
+}
+
+fn aliases_argument_source(source: ShuffleLoc) -> bool {
+    match source {
+        ShuffleLoc::Slot { .. } => true,
+        ShuffleLoc::Reg(tmp) => is_hardware_reg(tmp),
+    }
+}
+
+fn reject_duplicate_destinations(copies: &[ParallelCopy]) -> Result<(), CCallError> {
+    let mut seen = BTreeSet::new();
+    for copy in copies {
+        if !seen.insert(copy.dst) {
+            return Err(CCallError::Move(ShuffleError::DuplicateDestination {
+                loc: copy.dst,
+            }));
+        }
+    }
+    Ok(())
+}
+
+fn one_move(copy: ParallelCopy, scratch: &ShuffleScratch) -> Result<Vec<ShuffleStep>, CCallError> {
+    if copy.src == copy.dst {
+        return Ok(Vec::new());
+    }
+    Ok(plan_shuffle(&[copy], scratch)
+        .map_err(CCallError::Move)?
+        .steps)
+}
+
+fn step_inst(step: ShuffleStep) -> Result<Inst, CCallError> {
+    if step.width != 4 && step.width != 8 {
+        return Err(CCallError::MoveForm);
+    }
+    match (step.src, step.dst) {
+        (ShuffleLoc::Reg(src), ShuffleLoc::Reg(dst)) => {
+            if step.width == 4 && src.bank == Bank::Gp {
+                Ok(Inst::coalescable_zmove(src, dst))
+            } else {
+                Ok(Inst::coalescable_move(src, dst))
+            }
+        }
+        (ShuffleLoc::Reg(src), ShuffleLoc::Slot { .. }) => {
+            Ok(Inst::mentions([Mention::new(src, Role::Use)]))
+        }
+        (ShuffleLoc::Slot { .. }, ShuffleLoc::Reg(dst)) => {
+            Ok(Inst::mentions([Mention::new(dst, Role::Def)]))
+        }
+        (ShuffleLoc::Slot { .. }, ShuffleLoc::Slot { .. }) => Err(CCallError::MoveForm),
+    }
+}
+
 /// Build the lowered C-call patch for `plan` and `callee`.
 ///
 /// The operand order matches `buildCCall`: the special, the callee, rax,
@@ -712,7 +1020,13 @@ fn check_callee(callee: CCallee) -> Result<(), CCallError> {
             }
             Ok(())
         }
-        CCallee::Tmp { .. } | CCallee::Imm | CCallee::Address => Err(CCallError::Callee),
+        CCallee::BigImm { .. } => Ok(()),
+        CCallee::Addr { base, .. } if base.bank == Bank::Gp && base.index <= MAX_TMP_INDEX => {
+            Ok(())
+        }
+        CCallee::Tmp { .. } | CCallee::Addr { .. } | CCallee::Imm | CCallee::Address => {
+            Err(CCallError::Callee)
+        }
     }
 }
 
@@ -755,9 +1069,13 @@ fn reject_clobber_overlap(inst: &CCallInst) -> Result<(), CCallError> {
 
 fn operand_role(operand: CCallOperand) -> Option<(Tmp, Role)> {
     match operand {
-        CCallOperand::Callee(CCallee::Tmp { tmp, .. }) => Some((tmp, Role::Use)),
+        CCallOperand::Callee(CCallee::Tmp { tmp, .. } | CCallee::Addr { base: tmp, .. }) => {
+            Some((tmp, Role::Use))
+        }
         CCallOperand::Reg(reg) => Some((reg.tmp, reg.role)),
-        CCallOperand::Special | CCallOperand::Callee(_) | CCallOperand::Stack { .. } => None,
+        CCallOperand::Special
+        | CCallOperand::Callee(CCallee::BigImm { .. } | CCallee::Imm | CCallee::Address)
+        | CCallOperand::Stack { .. } => None,
     }
 }
 

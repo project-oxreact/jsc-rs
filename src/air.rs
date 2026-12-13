@@ -63,8 +63,12 @@
 //! other convention are rejected. [`build_c_call`] lists that call for
 //! the allocator: the callee, then rax, rdx, and xmm0 as defs, then each
 //! register argument as a use. Late clobbers are the scalar caller-saves
-//! except those three results. Stack arguments stay on the plan. This
-//! does not emit code or allocate executable memory.
+//! except those three results. Stack arguments stay on the plan.
+//! [`lower_c_call`] lowers one straight-line scalar pseudo-call into
+//! those moves and that patch. Virtual sources store stack arguments
+//! before argument registers. A hardware register or a stack slot source
+//! is one simultaneous shuffle. This does not emit code or allocate
+//! executable memory.
 //!
 //! ```
 //! use jsc_rs::air::{analyze, Block, Code, Inst, Mention, Options, Role, Tmp};
@@ -109,11 +113,12 @@ pub use callee::{
     callee_save_area, plan_callee_saves,
 };
 pub use ccall::{
-    CCALL_CLOBBERS_FP, CCALL_CLOBBERS_GP, CCALL_ROLE_WIDTH, CCALL_SCRATCH_GPR, CCallError,
-    CCallInst, CCallMoves, CCallOperand, CCallPlan, CCallee, CPlace, CRegOperand, CReturn, CValue,
-    CallingConvention, FP_ARGUMENT_REGISTERS, GP_ARGUMENT_REGISTERS, MAX_C_ARGUMENTS, RETURN_FPR,
-    RETURN_GPR, RETURN_GPR2, SCALAR_CALLER_SAVES_FP, SCALAR_CALLER_SAVES_GP, build_c_call,
-    c_call_result, call_arg_accesses, check_c_call, marshal_c_call, place_c_call,
+    CCALL_CLOBBERS_FP, CCALL_CLOBBERS_GP, CCALL_ROLE_WIDTH, CCALL_SCRATCH_GPR, CCallArg,
+    CCallArguments, CCallError, CCallInst, CCallLowering, CCallMoves, CCallOperand, CCallPlan,
+    CCallResults, CCallee, CPlace, CRegOperand, CReturn, CValue, CallingConvention,
+    FP_ARGUMENT_REGISTERS, GP_ARGUMENT_REGISTERS, MAX_C_ARGUMENTS, RETURN_FPR, RETURN_GPR,
+    RETURN_GPR2, SCALAR_CALLER_SAVES_FP, SCALAR_CALLER_SAVES_GP, build_c_call, c_call_result,
+    call_arg_accesses, check_c_call, lower_c_call, marshal_c_call, place_c_call,
 };
 pub use color::{ColorError, ColorOptions, Coloring, MAX_PALETTE, MAX_PRECOLORED, color};
 pub use frame::{
