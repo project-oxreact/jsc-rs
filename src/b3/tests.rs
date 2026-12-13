@@ -464,3 +464,314 @@ fn comparison_boundary_shortcuts_come_before_the_operand_check() {
         }
     }
 }
+
+// ---- Floating-point folds (ConstDouble / ConstFloat) ----
+
+fn d(value: f64) -> ConstDouble {
+    ConstDouble::new(value)
+}
+
+/// Normalize a double for comparison: NaN payloads are not semantically
+/// meaningful (the hardware propagates either quieted operand), so any NaN
+/// compares equal to the canonical quiet NaN.
+fn norm64(value: f64) -> u64 {
+    if value.is_nan() {
+        P_NAN_BITS
+    } else {
+        value.to_bits()
+    }
+}
+
+/// Float counterpart of [`norm64`].
+fn norm32(value: f32) -> u32 {
+    if value.is_nan() {
+        0x7fc0_0000
+    } else {
+        value.to_bits()
+    }
+}
+
+fn f(value: f32) -> ConstFloat {
+    ConstFloat::new(value)
+}
+
+/// Edge doubles: NaNs (pure and signaling-payload), signed zeros, infinities
+/// and ordinary values.
+const F64_EDGES: [f64; 12] = [
+    f64::NAN,
+    f64::from_bits(0x7ff8_0000_0000_0000), // PNaN
+    f64::from_bits(0x7ff0_0000_0000_0001), // signaling NaN payload
+    -f64::NAN,
+    0.0,
+    -0.0,
+    f64::INFINITY,
+    f64::NEG_INFINITY,
+    1.5,
+    -2.5,
+    f64::MIN_POSITIVE,
+    f64::MAX,
+];
+
+#[test]
+fn double_arithmetic_follows_ieee() {
+    for &a in &F64_EDGES {
+        for &b in &F64_EDGES {
+            let (x, y) = (d(a), Some(d(b)));
+            let r = norm64;
+            assert_eq!(r(x.add(y).unwrap().value()), r(a + b), "add({a}, {b})");
+            assert_eq!(r(x.sub(y).unwrap().value()), r(a - b), "sub({a}, {b})");
+            assert_eq!(r(x.mul(y).unwrap().value()), r(a * b), "mul({a}, {b})");
+            assert_eq!(r(x.div(y).unwrap().value()), r(a / b), "div({a}, {b})");
+            assert_eq!(r(x.rem(y).unwrap().value()), r(a % b), "fmod({a}, {b})");
+        }
+        assert_eq!(norm64(d(a).neg().value()), norm64(-a));
+        assert_eq!(norm64(d(a).add_i32(3).value()), norm64(a + 3.0f64));
+    }
+    // Division by zero is NOT chilled for doubles.
+    assert_eq!(d(1.0).div(Some(d(0.0))).unwrap().value(), f64::INFINITY);
+    assert_eq!(
+        d(-1.0).div(Some(d(0.0))).unwrap().value(),
+        f64::NEG_INFINITY
+    );
+    assert!(d(0.0).div(Some(d(0.0))).unwrap().value().is_nan());
+    assert!(d(5.0).rem(Some(d(0.0))).unwrap().value().is_nan());
+}
+
+#[test]
+fn double_unary_folds_and_conversions() {
+    for &a in &F64_EDGES {
+        let x = d(a);
+        assert_eq!(x.abs().value().to_bits(), a.abs().to_bits());
+        assert_eq!(x.ceil().value().to_bits(), a.ceil().to_bits());
+        assert_eq!(x.floor().value().to_bits(), a.floor().to_bits());
+        assert_eq!(x.trunc().value().to_bits(), a.trunc().to_bits());
+        assert_eq!(x.sqrt().value().to_bits(), a.sqrt().to_bits());
+        // bitwise cast round-trips the payload.
+        assert_eq!(
+            d(f64::from_bits(x.bitwise_cast_i64() as u64))
+                .value()
+                .to_bits(),
+            a.to_bits()
+        );
+    }
+    // sqrt of a negative is NaN, IEEE.
+    assert!(d(-1.0).sqrt().value().is_nan());
+    // double_to_float refuses overflow to infinity of a finite double.
+    assert!(d(f64::MAX).double_to_float().is_none());
+    assert_eq!(d(1.5).double_to_float().unwrap().value(), 1.5f32);
+    assert_eq!(
+        d(f64::INFINITY).double_to_float().unwrap().value(),
+        f32::INFINITY
+    );
+}
+
+#[test]
+fn purify_nan_maps_every_nan_to_the_pure_nan() {
+    assert_eq!(purify_nan(f64::NAN).to_bits(), 0x7ff8_0000_0000_0000);
+    assert_eq!(
+        purify_nan(f64::from_bits(0x7ff0_0000_0000_0001)).to_bits(),
+        0x7ff8_0000_0000_0000
+    );
+    assert_eq!(purify_nan(-f64::NAN).to_bits(), 0x7ff8_0000_0000_0000);
+    assert_eq!(purify_nan(1.5), 1.5);
+    assert_eq!(purify_nan(-0.0).to_bits(), (-0.0f64).to_bits());
+    assert_eq!(purify_nan(f64::NEG_INFINITY), f64::NEG_INFINITY);
+    // Through the folds.
+    assert_eq!(
+        d(f64::from_bits(0x7ff0_0000_0000_0001))
+            .purify_nan()
+            .value()
+            .to_bits(),
+        P_NAN_BITS
+    );
+    assert_eq!(d(f64::NAN).purify_nan().value().to_bits(), P_NAN_BITS);
+    assert_eq!(
+        f(f32::from_bits(0x7f80_0001))
+            .purify_nan()
+            .value()
+            .to_bits(),
+        0x7fc0_0000
+    );
+    assert_eq!(purify_nan_f32(f32::NAN).to_bits(), 0x7fc0_0000);
+    assert_eq!(purify_nan_f32(2.5), 2.5);
+}
+
+#[test]
+fn f_min_f_max_handle_nan_and_signed_zero() {
+    // NaN in either operand yields a + b (a NaN).
+    assert!(f_min(1.0f64, f64::NAN).is_nan());
+    assert!(f_max(f64::NAN, 1.0).is_nan());
+    // Opposite-signed zeros: fMin gives -0, fMax gives +0.
+    assert_eq!(f_min(0.0f64, -0.0).to_bits(), (-0.0f64).to_bits());
+    assert_eq!(f_max(0.0f64, -0.0).to_bits(), 0.0f64.to_bits());
+    assert_eq!(f_min(-0.0f64, 0.0).to_bits(), (-0.0f64).to_bits());
+    assert_eq!(f_max(-0.0f64, 0.0).to_bits(), 0.0f64.to_bits());
+    // Same-signed zeros keep that sign.
+    assert_eq!(f_min(-0.0f64, -0.0).to_bits(), (-0.0f64).to_bits());
+    assert_eq!(f_max(0.0f64, 0.0).to_bits(), 0.0f64.to_bits());
+    // Ordinary ordering.
+    assert_eq!(f_min(3.0f64, 7.0), 3.0);
+    assert_eq!(f_max(3.0f64, 7.0), 7.0);
+    assert_eq!(f_min(f64::NEG_INFINITY, 0.0), f64::NEG_INFINITY);
+    assert_eq!(f_max(f64::INFINITY, 0.0), f64::INFINITY);
+    // Through the ConstDouble folds.
+    assert_eq!(
+        d(0.0).f_min(Some(d(-0.0))).unwrap().value().to_bits(),
+        (-0.0f64).to_bits()
+    );
+    assert_eq!(
+        d(-0.0).f_max(Some(d(0.0))).unwrap().value().to_bits(),
+        0.0f64.to_bits()
+    );
+    assert!(d(1.0).f_min(Some(d(f64::NAN))).unwrap().value().is_nan());
+    // Float variants.
+    assert_eq!(f_min(0.0f32, -0.0).to_bits(), (-0.0f32).to_bits());
+    assert_eq!(f_max(-0.0f32, 0.0).to_bits(), 0.0f32.to_bits());
+    assert_eq!(
+        d(0.0).f_min(Some(d(0.0))).unwrap().value().to_bits(),
+        0.0f64.to_bits()
+    );
+}
+
+#[test]
+fn double_comparison_folds_with_nan_and_signed_zero() {
+    for &a in &F64_EDGES {
+        for &b in &F64_EDGES {
+            let x = d(a);
+            let y = Some(d(b));
+            assert_eq!(x.equal(y), Some(a == b), "eq({a}, {b})");
+            assert_eq!(x.not_equal(y), Some(a != b), "ne({a}, {b})");
+            assert_eq!(x.less_than(y), Some(a < b), "lt({a}, {b})");
+            assert_eq!(x.greater_than(y), Some(a > b), "gt({a}, {b})");
+            assert_eq!(x.less_equal(y), Some(a <= b), "le({a}, {b})");
+            assert_eq!(x.greater_equal(y), Some(a >= b), "ge({a}, {b})");
+            // equalOrUnordered: NaN receiver is always true even without an
+            // operand.
+            let expected_eou = if a.is_nan() {
+                true
+            } else {
+                a.is_nan() || b.is_nan() || a == b
+            };
+            assert_eq!(x.equal_or_unordered(y), Some(expected_eou), "eou({a}, {b})");
+        }
+        // NaN receiver decides equalOrUnordered even for a non-constant other.
+        assert_eq!(d(f64::NAN).equal_or_unordered(None), Some(true));
+        assert_eq!(d(1.0).equal_or_unordered(None), None);
+    }
+    // Signed zero compares equal, and ordered comparisons see it as zero.
+    assert_eq!(d(0.0).equal(Some(d(-0.0))), Some(true));
+    assert_eq!(d(0.0).less_than(Some(d(-0.0))), Some(false));
+    assert_eq!(d(-0.0).greater_equal(Some(d(0.0))), Some(true));
+    // NaN makes every ordered comparison false, not_equal true.
+    assert_eq!(d(f64::NAN).less_than(Some(d(1.0))), Some(false));
+    assert_eq!(d(1.0).less_than(Some(d(f64::NAN))), Some(false));
+    assert_eq!(d(f64::NAN).not_equal(Some(d(f64::NAN))), Some(true));
+    assert_eq!(d(f64::NAN).equal_or_unordered(Some(d(1.0))), Some(true));
+    assert_eq!(d(1.0).equal_or_unordered(Some(d(f64::NAN))), Some(true));
+    assert_eq!(d(1.0).equal_or_unordered(Some(d(2.0))), Some(false));
+}
+
+#[test]
+fn float_folds_mirror_double_semantics() {
+    const F32_EDGES: [f32; 10] = [
+        f32::NAN,
+        f32::from_bits(0x7f80_0001),
+        0.0,
+        -0.0,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        1.5,
+        -2.5,
+        f32::MIN_POSITIVE,
+        f32::MAX,
+    ];
+    for &a in &F32_EDGES {
+        for &b in &F32_EDGES {
+            let (x, y) = (f(a), Some(f(b)));
+            let r = norm32;
+            assert_eq!(r(x.add(y).unwrap().value()), r(a + b));
+            assert_eq!(r(x.sub(y).unwrap().value()), r(a - b));
+            assert_eq!(r(x.mul(y).unwrap().value()), r(a * b));
+            assert_eq!(r(x.div(y).unwrap().value()), r(a / b));
+            assert_eq!(x.equal(y), Some(a == b));
+            assert_eq!(x.less_than(y), Some(a < b));
+            let expected_eou = if a.is_nan() {
+                true
+            } else {
+                b.is_nan() || a == b
+            };
+            assert_eq!(x.equal_or_unordered(y), Some(expected_eou));
+        }
+        assert_eq!(norm32(f(a).neg().value()), norm32(-a));
+        assert_eq!(norm32(f(a).abs().value()), norm32(a.abs()));
+        assert_eq!(norm32(f(a).ceil().value()), norm32(a.ceil()));
+        assert_eq!(norm32(f(a).floor().value()), norm32(a.floor()));
+        assert_eq!(norm32(f(a).trunc().value()), norm32(a.trunc()));
+        assert_eq!(
+            norm32(f(a).sqrt().value()),
+            norm32((a as f64).sqrt() as f32)
+        );
+        assert_eq!(
+            norm32(f(f32::from_bits(f(a).bitwise_cast_i32() as u32)).value()),
+            norm32(a)
+        );
+        // float_to_double is exact (NaN payloads may quiet, so compare bitwise
+        // only for non-NaN, else via equality of NaN-ness).
+        let widened = f(a).float_to_double().value();
+        assert_eq!(widened.is_nan(), a.is_nan());
+        if !a.is_nan() {
+            assert_eq!(widened, f64::from(a));
+        }
+    }
+    // The pinned ConstFloatValue has no modConstant: refused by design.
+    // (No `rem` method exists on ConstFloat; compile-time absence is the
+    // refusal.)
+    assert_eq!(f(1.0).add_i32(3).value(), 4.0f32);
+    assert!(
+        f(f64::MAX as f32)
+            .div(Some(f(0.0)))
+            .unwrap()
+            .value()
+            .is_infinite()
+    );
+}
+
+#[test]
+fn bitwise_folds_on_float_bit_patterns() {
+    let a = f64::from_bits(0x7ff8_0000_0000_0000);
+    let b = f64::from_bits(0x0000_0000_0000_0001);
+    assert_eq!(d(a).bit_and(Some(d(b))).unwrap().value().to_bits(), 0);
+    assert_eq!(
+        d(a).bit_or(Some(d(b))).unwrap().value().to_bits(),
+        0x7ff8_0000_0000_0001
+    );
+    assert_eq!(
+        d(a).bit_xor(Some(d(b))).unwrap().value().to_bits(),
+        0x7ff8_0000_0000_0001
+    );
+    let fa = f32::from_bits(0x7fc0_0000);
+    let fb = f32::from_bits(0x0000_0001);
+    assert_eq!(f(fa).bit_and(Some(f(fb))).unwrap().value().to_bits(), 0);
+    assert_eq!(
+        f(fa).bit_or(Some(f(fb))).unwrap().value().to_bits(),
+        0x7fc0_0001
+    );
+}
+
+#[test]
+fn non_double_operand_declines_float_folds() {
+    let x = d(1.0);
+    assert!(x.add(None).is_none());
+    assert!(x.sub(None).is_none());
+    assert!(x.mul(None).is_none());
+    assert!(x.div(None).is_none());
+    assert!(x.rem(None).is_none());
+    assert!(x.f_min(None).is_none());
+    assert!(x.f_max(None).is_none());
+    assert!(x.bit_and(None).is_none());
+    assert!(x.equal(None).is_none());
+    let y = f(1.0);
+    assert!(y.add(None).is_none());
+    assert!(y.div(None).is_none());
+    assert!(y.equal(None).is_none());
+}
