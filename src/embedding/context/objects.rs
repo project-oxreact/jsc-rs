@@ -15,6 +15,7 @@ use std::{
 mod compare;
 mod date;
 mod error;
+pub(in crate::embedding) mod function;
 mod json;
 mod mutation;
 pub(in crate::embedding) mod private;
@@ -35,6 +36,7 @@ const MAX_UNITS: usize = 1 << 20;
 pub(in crate::embedding) struct Properties {
     prototype: Option<usize>,
     global: bool,
+    function: Option<function::Function>,
     intrinsic: Option<prototypes::Intrinsic>,
     date: Option<crate::date_utc::UtcDate>,
     regexp: Option<Arc<regexp::Pattern>>,

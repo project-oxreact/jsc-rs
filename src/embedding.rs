@@ -35,6 +35,19 @@
 //! interpreter prototypes. Context edits are visible to subsequent C calls,
 //! while each script runs in an independent realm.
 //!
+//! JSObjectMakeFunctionWithCallback copies the name and stores a C function
+//! pointer for the lifetime of its group. JSObjectIsFunction checks the
+//! object's own callable state. JSObjectCallAsFunction invokes the callback
+//! in the creating context and defaults this to the caller's global. It
+//! copies up to 16,384 argument handles and allows 64 nested callbacks per
+//! thread. Callbacks may re-enter the API and may run concurrently. They
+//! receive a private exception slot even if the caller ignores exceptions.
+//! A throw takes precedence over the return. A C null result means undefined.
+//! An absent implementation creates a callable object but dispatch fails.
+//! Function.prototype has per-context identity and returns undefined. Other
+//! function methods, script invocation of C callbacks and exporting script
+//! functions are outside this subset.
+//!
 //! JSClassCreate accepts version-zero callback-free classes with an optional
 //! parent and kJSClassAttributeNoAutomaticPrototype. Class chains are limited
 //! to 4,096 entries. JSValueIsObjectOfClass checks the instance's retained

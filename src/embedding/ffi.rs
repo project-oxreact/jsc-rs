@@ -9,12 +9,14 @@ use crate::api_string::JSStringRef;
 use std::ffi::{c_int, c_void};
 use std::ptr;
 
+mod functions;
 mod names;
 mod objects;
 mod private;
 mod scripts;
 mod typed;
 mod values;
+pub use functions::*;
 pub use names::*;
 pub use objects::*;
 pub use private::*;

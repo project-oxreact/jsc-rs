@@ -9,7 +9,7 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 mod group;
 mod objects;
 pub use group::OpaqueJSContextGroup;
-pub(super) use objects::{MAX_PROPERTIES, Object, PropertyNames, private, typed};
+pub(super) use objects::{MAX_PROPERTIES, Object, PropertyNames, function, private, typed};
 
 // Reserve cell-shaped words outside the immediate scalar encodings. Never
 // recycle an ID, even after the owning group has been released.

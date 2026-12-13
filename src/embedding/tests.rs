@@ -715,6 +715,19 @@ fn native_external_buffers() {
     );
 }
 
+#[test]
+#[ignore = "requires WEBKIT_RELEASE private headers and libJavaScriptCore, cc and timeout"]
+fn native_functions() {
+    live_clients(
+        "functions",
+        &["src/embedding/functions.c"],
+        |reference, actual, tz| {
+            assert_eq!(reference.lines().count(), 8);
+            assert_eq!(actual, reference, "callback functions in {tz}");
+        },
+    );
+}
+
 fn live_clients(name: &str, sources: &[&str], compare: impl Fn(&str, &str, &str)) {
     use std::path::{Path, PathBuf};
     use std::process::Command;

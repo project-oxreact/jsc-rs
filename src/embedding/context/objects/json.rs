@@ -82,7 +82,7 @@ impl OpaqueJSContext {
         } else {
             &values.get(&id).ok_or(Failure::Unsupported)?.value
         };
-        if matches!(value, Value::Undefined | Value::Symbol(_)) {
+        if omitted(value) {
             return Ok(None);
         }
         let mut writer = Writer {
@@ -114,6 +114,10 @@ impl Snapshot {
         };
         self.value(word.into())
     }
+}
+
+fn omitted(value: &Value) -> bool {
+    matches!(value, Value::Undefined | Value::Symbol(_)) || value.function().is_some()
 }
 
 // Only the active path is cyclic. A sibling alias must serialize again and
@@ -166,6 +170,7 @@ impl Writer<'_> {
     fn write(&mut self, id: usize, value: &Value) -> Result<(), Failure> {
         match value {
             Value::Null | Value::Undefined | Value::Symbol(_) => self.output.push_str("null"),
+            Value::Object(_) if value.function().is_some() => self.output.push_str("null"),
             Value::Boolean(b) => self.output.push_str(if *b { "true" } else { "false" }),
             Value::Number(n) => json::push_json_number(&mut self.output, *n),
             Value::String(s) => self.quote(s)?,
@@ -284,7 +289,7 @@ impl Writer<'_> {
                 None => &Value::Undefined,
                 Some(id) => &self.values.get(&id).ok_or(Failure::Unsupported)?.value,
             };
-            if key.is_some() && matches!(value, Value::Undefined | Value::Symbol(_)) {
+            if key.is_some() && omitted(value) {
                 self.stack.push(frame);
                 continue;
             }

@@ -14,6 +14,7 @@ use std::sync::Arc;
 pub(super) enum Intrinsic {
     Object,
     Array,
+    Function,
     Date,
     RegExp,
     Error,
@@ -25,6 +26,7 @@ pub(super) enum Intrinsic {
 pub(in crate::embedding::context) struct Prototypes {
     pub(super) object: usize,
     array: usize,
+    pub(super) function: usize,
     pub(super) date: usize,
     pub(super) regexp: usize,
     errors: [usize; ERROR_KIND_COUNT],
@@ -32,15 +34,22 @@ pub(in crate::embedding::context) struct Prototypes {
 
 impl Prototypes {
     pub(in crate::embedding::context) fn ids(self) -> impl Iterator<Item = usize> {
-        [self.object, self.array, self.date, self.regexp]
-            .into_iter()
-            .chain(self.errors)
+        [
+            self.object,
+            self.array,
+            self.function,
+            self.date,
+            self.regexp,
+        ]
+        .into_iter()
+        .chain(self.errors)
     }
 
     pub(in crate::embedding::context) fn create(values: &mut Values) -> Option<Self> {
         let mut roots = Self {
             object: fresh_id()?,
             array: fresh_id()?,
+            function: fresh_id()?,
             date: fresh_id()?,
             regexp: fresh_id()?,
             errors: [0; ERROR_KIND_COUNT],
@@ -59,9 +68,13 @@ impl Prototypes {
         super::regexp::install_accessors(values, &mut regexp_props)?;
         let zero = register_immediate(values, ValueBits::from_u32(0)).ok()?;
         array_props.add(LENGTH, Slot::plain(zero));
+        let mut function_props = roots.properties(false);
+        function_props.intrinsic = Some(Intrinsic::Function);
+        super::function::install_prototype(values, &mut function_props, zero)?;
         for (id, array, properties) in [
             (roots.object, false, object_props),
             (roots.array, true, array_props),
+            (roots.function, false, function_props),
             (roots.date, false, date_props),
             (roots.regexp, false, regexp_props),
         ] {
@@ -149,6 +162,7 @@ impl Prototypes {
     pub(super) fn shared(self, id: usize) -> bool {
         id == self.object
             || id == self.array
+            || id == self.function
             || id == self.date
             || id == self.regexp
             || self.errors.contains(&id)
