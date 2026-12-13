@@ -1591,3 +1591,91 @@ fn conversion_folds_match_pinned_cast_semantics_at_edges() {
     let t2 = proc.add_trunc(Origin::NONE, s).unwrap();
     assert_eq!(proc.fold_binary(t2), None);
 }
+
+// ---- BitAnd / BitOr / BitXor through the SSA representation ----
+
+use super::value::ValueId;
+
+#[test]
+fn bitwise_opcodes_validate_types_and_keep_origin() {
+    let mut proc = Procedure::new();
+    let a = proc.add_const32(Origin::bytecode(600), -1);
+    let b = proc.add_const32(Origin::bytecode(601), 0x0f0f);
+    for op in [Opcode::BitAnd, Opcode::BitOr, Opcode::BitXor] {
+        let id = proc.add_bitwise(op, Origin::bytecode(602), a, b).unwrap();
+        let v = proc.value(id);
+        assert_eq!(v.opcode(), op);
+        assert_eq!(v.ty(), Type::Int32);
+        assert_eq!(v.num_children(), 2);
+        assert_eq!(v.origin().bytecode_index(), Some(602));
+        assert!(!v.exits_sideways());
+    }
+    // Int64 works too.
+    let a64 = proc.add_const64(Origin::NONE, -1);
+    let b64 = proc.add_const64(Origin::NONE, 0xff);
+    let id = proc
+        .add_bitwise(Opcode::BitAnd, Origin::NONE, a64, b64)
+        .unwrap();
+    assert_eq!(proc.value(id).ty(), Type::Int64);
+    // Mismatched Int32/Int64 rejected; floats rejected (integer-only port).
+    assert!(matches!(
+        proc.add_bitwise(Opcode::BitOr, Origin::NONE, a, b64),
+        Err(ValueError::BadType {
+            opcode: Opcode::BitOr,
+            ..
+        })
+    ));
+    let f = proc.add_const_float(Origin::NONE, 1.0);
+    assert!(matches!(
+        proc.add_bitwise(Opcode::BitXor, Origin::NONE, f, f),
+        Err(ValueError::BadType {
+            opcode: Opcode::BitXor,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn bitwise_folds_match_edge_cases() {
+    let mut proc = Procedure::new();
+    // (a, b) edge pairs: all-ones, zeros, sign-bit patterns, mixed.
+    let pairs: [(i32, i32); 6] = [
+        (-1, -1),
+        (0, -1),
+        (i32::MIN, i32::MAX),
+        (0x5555_5555u32 as i32, 0xaaaa_aaaau32 as i32),
+        (-1, 0x0f0f),
+        (i32::MIN, 0),
+    ];
+    for (a, b) in pairs {
+        let ca: ValueId = proc.add_const32(Origin::NONE, a);
+        let cb = proc.add_const32(Origin::NONE, b);
+        for op in [Opcode::BitAnd, Opcode::BitOr, Opcode::BitXor] {
+            let id = proc.add_bitwise(op, Origin::NONE, ca, cb).unwrap();
+            let expected = match op {
+                Opcode::BitAnd => a & b,
+                Opcode::BitOr => a | b,
+                Opcode::BitXor => a ^ b,
+                _ => unreachable!(),
+            };
+            assert_eq!(
+                proc.fold_binary(id),
+                Some(Folded::I32(expected)),
+                "{op:?}({a}, {b})"
+            );
+        }
+    }
+    // Int64 edges.
+    let a64 = proc.add_const64(Origin::NONE, -1);
+    let b64 = proc.add_const64(Origin::NONE, i64::MIN);
+    let id = proc
+        .add_bitwise(Opcode::BitXor, Origin::NONE, a64, b64)
+        .unwrap();
+    assert_eq!(proc.fold_binary(id), Some(Folded::I64((-1i64) ^ i64::MIN)));
+    // Non-constant operand: no fold.
+    let arg = proc.add_argument_reg(Origin::NONE, Reg::gpr(0).unwrap());
+    let id = proc
+        .add_bitwise(Opcode::BitAnd, Origin::NONE, arg, a64)
+        .unwrap();
+    assert_eq!(proc.fold_binary(id), None);
+}

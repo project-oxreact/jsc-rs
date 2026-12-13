@@ -346,6 +346,22 @@ impl Procedure {
         self.add_conversion(Opcode::SExt32, origin, child)
     }
 
+    /// Bitwise opcodes (BitAnd/BitOr/BitXor): two same-typed Int operands,
+    /// origin preserved.
+    pub fn add_bitwise(
+        &mut self,
+        opcode: Opcode,
+        origin: Origin,
+        left: ValueId,
+        right: ValueId,
+    ) -> Result<ValueId, ValueError> {
+        debug_assert!(matches!(
+            opcode,
+            Opcode::BitAnd | Opcode::BitOr | Opcode::BitXor
+        ));
+        self.add_binary(opcode, false, origin, left, right)
+    }
+
     /// `root->appendNew<Value>(proc, Return, origin, child?)`.
     pub fn add_return(
         &mut self,
@@ -404,6 +420,34 @@ impl Procedure {
                             _ => None,
                         };
                         folded.map(|v| Folded::I64(v.value()))
+                    }
+                    _ => None,
+                }
+            }
+            Opcode::BitAnd | Opcode::BitOr | Opcode::BitXor => {
+                let (left, right) = (value.child(0), value.child(1));
+                let lv = self.value(left);
+                let rv = self.value(right);
+                match (lv.payload(), rv.payload(), value.ty()) {
+                    (Payload::Const32(a), Payload::Const32(b), Type::Int32) => {
+                        let (x, y) = (Const32::new(a), Const32::new(b));
+                        let folded = match value.opcode() {
+                            Opcode::BitAnd => x.bit_and(Some(y)),
+                            Opcode::BitOr => x.bit_or(Some(y)),
+                            Opcode::BitXor => x.bit_xor(Some(y)),
+                            _ => None,
+                        };
+                        folded.map(|c| Folded::I32(c.value()))
+                    }
+                    (Payload::Const64(a), Payload::Const64(b), Type::Int64) => {
+                        let (x, y) = (Const64::new(a), Const64::new(b));
+                        let folded = match value.opcode() {
+                            Opcode::BitAnd => x.bit_and(Some(y)),
+                            Opcode::BitOr => x.bit_or(Some(y)),
+                            Opcode::BitXor => x.bit_xor(Some(y)),
+                            _ => None,
+                        };
+                        folded.map(|c| Folded::I64(c.value()))
                     }
                     _ => None,
                 }

@@ -106,6 +106,9 @@ pub enum Opcode {
     Trunc,
     ZExt32,
     SExt32,
+    BitAnd,
+    BitOr,
+    BitXor,
     Return,
 }
 
@@ -444,6 +447,8 @@ pub(crate) fn num_children_for_kind(kind: Kind, num_args: usize) -> Result<usize
         Opcode::Select => num_args == 3,
         // Conversions take exactly one child (pinned `case Trunc: ... return One`).
         Opcode::Trunc | Opcode::ZExt32 | Opcode::SExt32 => num_args == 1,
+        // Bitwise ops are binary like arithmetic (pinned `return Two`).
+        Opcode::BitAnd | Opcode::BitOr | Opcode::BitXor => num_args == 2,
         Opcode::Return => num_args <= 1,
     };
     if ok {
@@ -606,6 +611,19 @@ pub(crate) fn type_for(
                 });
             }
             Type::Int64
+        }
+        // Bitwise ops: integer-only in this port, same-type operands, result
+        // is the operand type (pinned typeFor returns firstChild->type()).
+        Opcode::BitAnd | Opcode::BitOr | Opcode::BitXor => {
+            let first = children[0].ty;
+            let second = children[1].ty;
+            if !first.is_int() || first != second {
+                return Err(ValueError::BadType {
+                    opcode,
+                    detail: "BitAnd/BitOr/BitXor require two Int operands of the same type",
+                });
+            }
+            first
         }
         Opcode::Return => Type::Void,
     };
