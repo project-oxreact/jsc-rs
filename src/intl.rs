@@ -64,9 +64,11 @@
 //! * `-t-` and non-Unicode extensions are validated and case-normalised but not semantically
 //!   rewritten; ICU's transformed-extension canonicalization is data-driven and is not
 //!   reproduced.
-//! * The global `Intl` object is installed by the realm host, not by this module. The pinned
-//!   interpreter needs a compiled builtin frame to keep getter and `toString` order while it
-//!   walks `length`; the `LocaleListSource` adapter is the seam for that frame.
+//! * The realm installs `Intl` and `Intl.Locale` in `src/interpreter/object/intl.rs`; the
+//!   compiled frames in `src/compiler/intl` run the observable conversions and call this
+//!   module. `maximize`, `minimize` and the locale-info getters are not implemented and stay
+//!   absent, and the `firstDayOfWeek` option is not read. [`LocaleListSource`] remains the
+//!   standalone seam for the same operation without a VM.
 
 // ---------------------------------------------------------------------------
 // Retained WebKit notices. Each notice below is the complete, verbatim header

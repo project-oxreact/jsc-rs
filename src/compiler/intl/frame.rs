@@ -91,8 +91,21 @@ impl Compiler<'_> {
         let invalid = self.out.new_label();
         self.out
             .branch(opcode("op_jfalse"), &[Register(string_or_object)], invalid)?;
+        // An Intl.Locale element uses its internal string, never a shadowed toString.
+        let is_locale = self.intl_host(Host::IntlIsLocale, &[value])?;
+        let text = self.local()?;
+        let to_string = self.out.new_label();
+        let text_done = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(is_locale)], to_string)?;
+        let internal = self.intl_host(Host::IntlSingleLocale, &[value])?;
+        self.mov(text, internal)?;
+        self.out.branch(opcode("op_jmp"), &[], text_done)?;
+        self.out.bind(to_string)?;
         let primitive_value = self.primitive(value, (0, 0), Hint::String)?;
-        let text = self.intl_host(Host::ToStringValue, &[primitive_value])?;
+        let converted = self.intl_host(Host::ToStringValue, &[primitive_value])?;
+        self.mov(text, converted)?;
+        self.out.bind(text_done)?;
         let canonical = self.intl_host(Host::IntlCanonicalize, &[text])?;
 
         // Deduplicate against the entries already appended, in first-seen order.

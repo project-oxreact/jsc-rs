@@ -28,6 +28,92 @@ fn lines(source: &str) -> Vec<String> {
 }
 
 #[test]
+fn intl_locale_options_and_realm_behaviour() {
+    let out = lines(
+        r"let order = [];
+          let proto = { language: 'fr' };
+          let options = Object.create(proto);
+          let keys = ['script','region','variants','calendar','collation','hourCycle',
+                      'caseFirst','numeric','numberingSystem'];
+          for (let i = 0; i < keys.length; ++i) {
+              let key = keys[i];
+              Object.defineProperty(options, key, {
+                  get: function () { order.push(key); return undefined; }
+              });
+          }
+          let l = new Intl.Locale('en-US', options);
+          print(l.toString(), order.join(','));
+
+          let tag = { toString: function () { return 'IW'; } };
+          print(new Intl.Locale(tag).toString());
+          print(new Intl.Locale(new Intl.Locale('en'), { region: 'GB' }).toString());
+          try { new Intl.Locale(5) } catch (e) { print(e.name, e.message) }
+          try { new Intl.Locale() } catch (e) { print(e.name) }
+          try { new Intl.Locale('en', null) } catch (e) { print(e.name) }
+          print(new Intl.Locale('en', 5).toString());
+          print(new Intl.Locale('en', { numeric: 1 }).toString(),
+                new Intl.Locale('en', { numeric: 0 }).toString());
+
+          try { Intl.getCanonicalLocales({ length: 2000 }) } catch (e) { print(e.name, e.message) }
+          try { new Intl.Locale('a'.repeat(300)) } catch (e) { print(e.name) }
+
+          let original = Intl.getCanonicalLocales;
+          Intl.getCanonicalLocales = function () { return ['shadow']; };
+          print(Intl.getCanonicalLocales('en').join(','));
+          Intl.getCanonicalLocales = original;
+          let originalToString = Intl.Locale.prototype.toString;
+          Intl.Locale.prototype.toString = function () { return 'shadowed'; };
+          print(new Intl.Locale('en').toString());
+          Intl.Locale.prototype.toString = originalToString;
+
+          let d = Object.getOwnPropertyDescriptor(Intl, 'getCanonicalLocales');
+          print(d.writable, d.enumerable, d.configurable, d.value.length, d.value.name);
+          let p = Object.getOwnPropertyDescriptor(Intl.Locale, 'prototype');
+          print(p.writable, p.enumerable, p.configurable, Intl.Locale.length, Intl.Locale.name);
+          let g = Object.getOwnPropertyDescriptor(Intl.Locale.prototype, 'language');
+          print(g.enumerable, g.configurable, typeof g.get, g.set === undefined);
+          print(typeof Intl.Locale.prototype.maximize, typeof Intl.Locale.prototype.getCalendars);
+
+          function F() {}
+          let r = Reflect.construct(Intl.Locale, ['en'], F);
+          print(r instanceof F, Object.getPrototypeOf(r) === F.prototype, Intl.Locale.prototype.toString.call(r));
+          print(Intl.getCanonicalLocales(new Intl.Locale('iw')).join(','));
+          let shadowed = new Intl.Locale('iw');
+          shadowed.toString = function () { return 'en-!'; };
+          print(Intl.getCanonicalLocales([shadowed]).join(','));
+
+          let keep = new Intl.Locale('fr-CA');
+          for (let i = 0; i < 2000; ++i) { let x = new Intl.Locale('en'); x.toString(); }
+          print(keep.toString(), keep.region);",
+    );
+    assert_eq!(
+        out,
+        [
+            "fr-US script,region,variants,calendar,collation,hourCycle,caseFirst,numeric,numberingSystem",
+            "he",
+            "en-GB",
+            "TypeError First argument to Intl.Locale must be a string or an object",
+            "TypeError",
+            "TypeError",
+            "en",
+            "en-u-kn en-u-kn-false",
+            "RangeError locale list has too many entries",
+            "RangeError",
+            "shadow",
+            "shadowed",
+            "true false true 1 getCanonicalLocales",
+            "false false false 1 Locale",
+            "false true function true",
+            "undefined undefined",
+            "true true en",
+            "he",
+            "he",
+            "fr-CA CA",
+        ]
+    );
+}
+
+#[test]
 fn intl_locale_constructs_and_brands_in_a_script() {
     let out = lines(
         r"let l = new Intl.Locale('EN-latn-us', { calendar: 'buddhist', numeric: true, language: 'fr' });

@@ -158,6 +158,7 @@ impl Runtime<'_> {
                                 | super::HostConstructor::ArrayBuffer
                                 | super::HostConstructor::Date
                                 | super::HostConstructor::RegExp
+                                | super::HostConstructor::IntlLocale
                                 | super::HostConstructor::TypedArray(_)
                                 | super::HostConstructor::DataView
                                 | super::HostConstructor::Wasm(_)
