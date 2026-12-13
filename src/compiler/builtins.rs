@@ -4098,17 +4098,13 @@ mod number_tests {
                 "{source}"
             );
         }
-        for (source, expected) in [
-            ("let n=1.5; n.toString(2);", NumberFormatError::Unsupported),
-            (
-                "let n=1e100; n.toString(2);",
-                NumberFormatError::Unsupported,
-            ),
-        ] {
+        for source in ["let n=1.5; n.toString(2);"] {
             let script = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
             assert_eq!(
                 script.execute_value(10_000),
-                Err(interpreter::Error::NumberFormat(expected)),
+                Err(interpreter::Error::NumberFormat(
+                    NumberFormatError::Unsupported
+                )),
                 "{source}"
             );
         }

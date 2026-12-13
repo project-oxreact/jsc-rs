@@ -4,8 +4,8 @@
 //! This module implements the observable behavior of `Number.prototype`
 //! `toString`, `toFixed`, `toExponential`, and `toPrecision`. Radix 10 uses the
 //! full shortest/fixed/precision paths. `toString` also supports exact
-//! conversion for integer values below 2^128 in radices 2 through 36;
-//! fractional non-decimal values and larger integers report
+//! conversion for integral values of any magnitude, up to the largest finite
+//! binary64, in radices 2 through 36; fractional non-decimal values report
 //! [`NumberFormatError::Unsupported`]. The formatting rules come from ECMA-262
 //! (Number::toString and the three prototype methods), and the results are
 //! checked against the WebKit shell built from the reference revision below.
@@ -121,6 +121,10 @@ pub const MAX_FRACTION_DIGITS: usize = 100;
 /// Largest number of significant digits accepted by [`to_precision`].
 pub const MAX_SIGNIFICANT_DIGITS: usize = 100;
 
+/// Lowercase digit alphabet shared by the radix formatter and the big integer
+/// conversion used for large exact integers.
+const RADIX_DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+
 /// Error returned when a formatting limit is exceeded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NumberFormatError {
@@ -177,9 +181,10 @@ pub fn to_string(value: f64) -> String {
 /// Formats `value` like `Number.prototype.toString(radix)`.
 ///
 /// Radix 10 always uses [`to_string`]. For radices 2 through 36 this port
-/// supports finite integer values below 2^128 exactly; fractional values and
-/// larger integers return [`NumberFormatError::Unsupported`]. Non-finite values
-/// use [`to_string`], as JavaScriptCore does, and signed zero formats as `0`.
+/// supports every finite integral binary64 exactly, including values at and
+/// above 2^128 up to the largest finite value; only fractional non-decimal
+/// values return [`NumberFormatError::Unsupported`]. Non-finite values use
+/// [`to_string`], as JavaScriptCore does, and signed zero formats as `0`.
 /// A radix outside `2..=36` returns [`NumberFormatError::Range`].
 pub fn to_string_radix(value: f64, radix: i32) -> Result<String, NumberFormatError> {
     if !(2..=36).contains(&radix) {
@@ -196,29 +201,52 @@ pub fn to_string_radix(value: f64, radix: i32) -> Result<String, NumberFormatErr
     if magnitude.fract() != 0.0 {
         return Err(NumberFormatError::Unsupported);
     }
-    let limit = 2f64.powi(128);
-    if magnitude >= limit {
-        return Err(NumberFormatError::Unsupported);
-    }
 
-    const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
-    let mut integer = magnitude as u128;
-    let radix = radix as u128;
-    let mut digits = Vec::with_capacity(128);
-    loop {
-        digits.push(DIGITS[(integer % radix) as usize]);
-        integer /= radix;
-        if integer == 0 {
-            break;
+    // Small integers use the native u128 path. At and above 2^128 the cast
+    // would saturate, so the exact significand and binary exponent are expanded
+    // into a big integer instead. Both paths emit lowercase radix digits and
+    // the sign is applied once, after conversion.
+    let digits = if magnitude < 2f64.powi(128) {
+        let mut integer = magnitude as u128;
+        let radix = radix as u128;
+        let mut digits = Vec::with_capacity(128);
+        loop {
+            digits.push(RADIX_DIGITS[(integer % radix) as usize]);
+            integer /= radix;
+            if integer == 0 {
+                break;
+            }
         }
-    }
-    digits.reverse();
+        digits.reverse();
+        digits
+    } else {
+        integer_to_biguint(magnitude).to_radix_string(radix as u32)
+    };
+
     let mut result = String::new();
     if value < 0.0 {
         result.push('-');
     }
     result.push_str(std::str::from_utf8(&digits).expect("radix digits are ASCII"));
     Ok(result)
+}
+
+/// Expands a finite, non-negative, integral binary64 into its exact integer.
+///
+/// The value is `significand * 2^exponent`; callers only pass magnitudes at or
+/// above 2^128, whose binary exponent is always non-negative, so a left shift
+/// of the significand reproduces the integer exactly.
+fn integer_to_biguint(value: f64) -> BigUint {
+    debug_assert!(value.is_finite() && value >= 0.0 && value.fract() == 0.0);
+    let bits = value.to_bits();
+    let biased_exponent = ((bits >> 52) & 0x7ff) as i32;
+    let fraction = bits & ((1_u64 << 52) - 1);
+    let exponent = biased_exponent - 1075;
+    debug_assert!(exponent >= 0);
+
+    let mut integer = BigUint::from_u64(fraction | (1_u64 << 52));
+    integer.shl(exponent as u32);
+    integer
 }
 
 /// Formats `value` like `Number.prototype.toFixed(fraction_digits)`.
@@ -734,6 +762,26 @@ impl BigUint {
         self.limbs.len() == 1 && self.limbs[0] == 0
     }
 
+    /// Converts to lowercase radix digits without leading zeros.
+    ///
+    /// Repeated division peels one digit at a time, so a binary64 integer (at
+    /// most 1024 bits) needs at most 1024 passes and the digit buffer is
+    /// bounded regardless of the radix.
+    fn to_radix_string(&self, radix: u32) -> Vec<u8> {
+        if self.is_zero() {
+            return vec![b'0'];
+        }
+        let mut value = Self {
+            limbs: self.limbs.clone(),
+        };
+        let mut digits = Vec::with_capacity(1024);
+        while !value.is_zero() {
+            digits.push(RADIX_DIGITS[value.div_rem_small(radix) as usize]);
+        }
+        digits.reverse();
+        digits
+    }
+
     /// Converts to a decimal string without leading zeros.
     fn to_decimal_string(&self) -> String {
         if self.is_zero() {
@@ -914,9 +962,126 @@ mod tests {
         assert_eq!(to_string_radix(1.0, 1), Err(NumberFormatError::Range));
         assert_eq!(to_string_radix(1.0, 37), Err(NumberFormatError::Range));
         assert_eq!(to_string_radix(1.5, 2), Err(NumberFormatError::Unsupported));
+    }
+
+    #[test]
+    fn power_of_two_radix_formatting_at_and_above_two_to_the_128() {
+        let two_128 = 2f64.powi(128);
+        assert_eq!(two_128.fract(), 0.0);
         assert_eq!(
-            to_string_radix(2f64.powi(128), 2),
-            Err(NumberFormatError::Unsupported)
+            to_string_radix(two_128, 2).unwrap(),
+            format!("1{}", "0".repeat(128))
+        );
+        assert_eq!(
+            to_string_radix(two_128, 4).unwrap(),
+            format!("1{}", "0".repeat(64))
+        );
+        assert_eq!(
+            to_string_radix(two_128, 8).unwrap(),
+            format!("4{}", "0".repeat(42))
+        );
+        assert_eq!(
+            to_string_radix(two_128, 16).unwrap(),
+            format!("1{}", "0".repeat(32))
+        );
+        assert_eq!(
+            to_string_radix(two_128, 32).unwrap(),
+            format!("8{}", "0".repeat(25))
+        );
+        assert_eq!(
+            to_string_radix(-two_128, 2).unwrap(),
+            format!("-1{}", "0".repeat(128))
+        );
+
+        // Larger powers keep the exact binary exponent, so their digit count
+        // grows without leaving the bounded repeated-division loop.
+        assert_eq!(
+            to_string_radix(2f64.powi(129), 8).unwrap(),
+            format!("1{}", "0".repeat(43))
+        );
+        assert_eq!(
+            to_string_radix(2f64.powi(130), 32).unwrap(),
+            format!("1{}", "0".repeat(26))
+        );
+        assert_eq!(
+            to_string_radix(2f64.powi(200), 16).unwrap(),
+            format!("1{}", "0".repeat(50))
+        );
+
+        // The adjacent representable integers exercise non-zero low digits on
+        // both sides of the u128 / big integer boundary.
+        let next = two_128 + 2f64.powi(76);
+        assert_eq!(
+            to_string_radix(next, 16).unwrap(),
+            format!("1{}1{}", "0".repeat(12), "0".repeat(19))
+        );
+        let previous = two_128 - 2f64.powi(75);
+        assert_eq!(
+            to_string_radix(previous, 16).unwrap(),
+            format!("{}8{}", "f".repeat(13), "0".repeat(18))
+        );
+    }
+
+    #[test]
+    fn maximum_finite_value_radix_formatting() {
+        assert_eq!(
+            to_string_radix(f64::MAX, 2).unwrap(),
+            format!("{}{}", "1".repeat(53), "0".repeat(971))
+        );
+        assert_eq!(
+            to_string_radix(-f64::MAX, 2).unwrap(),
+            format!("-{}{}", "1".repeat(53), "0".repeat(971))
+        );
+        assert_eq!(
+            to_string_radix(f64::MAX, 8).unwrap(),
+            format!("1{}4{}", "7".repeat(17), "0".repeat(323))
+        );
+        assert_eq!(
+            to_string_radix(f64::MAX, 16).unwrap(),
+            format!("{}8{}", "f".repeat(13), "0".repeat(242))
+        );
+        assert_eq!(to_string_radix(f64::MAX, 1), Err(NumberFormatError::Range));
+        assert_eq!(to_string_radix(f64::MAX, 37), Err(NumberFormatError::Range));
+        assert_eq!(to_string_radix(f64::NAN, 36).unwrap(), "NaN");
+        assert_eq!(to_string_radix(f64::NEG_INFINITY, 2).unwrap(), "-Infinity");
+        assert_eq!(to_string_radix(-0.0, 36).unwrap(), "0");
+    }
+
+    #[test]
+    fn large_integer_non_power_radix_formatting() {
+        let two_128 = 2f64.powi(128);
+        assert_eq!(
+            to_string_radix(two_128, 3).unwrap(),
+            "202201102121002021012000211012011021221022212021111001022110211020010021100121011"
+        );
+        assert_eq!(
+            to_string_radix(two_128, 5).unwrap(),
+            "11031110441201303134210404233413032443021130230130231311"
+        );
+        assert_eq!(
+            to_string_radix(two_128, 7).unwrap(),
+            "3115512162124626343001006330151620356026315304"
+        );
+        assert_eq!(
+            to_string_radix(two_128, 11).unwrap(),
+            "1000a504186892265432152aa27a7929366353"
+        );
+        assert_eq!(
+            to_string_radix(two_128, 36).unwrap(),
+            "f5lxx1zz5pnorynqglhzmsp34"
+        );
+        assert_eq!(
+            to_string_radix(-two_128, 36).unwrap(),
+            "-f5lxx1zz5pnorynqglhzmsp34"
+        );
+        let next = two_128 + 2f64.powi(76);
+        assert_eq!(
+            to_string_radix(next, 36).unwrap(),
+            "f5lxx1zz5pzzpvvvl8fspn1fk"
+        );
+        assert_eq!(
+            to_string_radix(f64::MAX, 36).unwrap(),
+            "1a1e4vngaiku6scyil2a1vcbg6qvbzjfseu5nty6qyr6ft0fmxyr3nmwlm21axdq6ed914edar7zmc0m6nphl75ran22ulsb7gk2x0w8eh76j4mr2dvcv9tlpr9qo3ap6my00o4k4hhs2393945uo1rspbz2qhhhvhwp0k4z956e50710y4rp9wvby29lpsvd8xlurk"
         );
     }
 }

@@ -217,11 +217,10 @@ fn a_hook_may_collect_garbage_while_the_receiver_is_held() {
 }
 
 #[test]
-fn a_large_integer_radix_and_a_fractional_one_stay_unsupported() {
-    // The radix formatter has no exact form for these yet; the call stops
-    // with the explicit error rather than a wrong text, hooks or not.
+fn a_fractional_radix_stays_unsupported() {
+    // The radix formatter has no exact form for fractional values; the call
+    // stops with the explicit error rather than a wrong text, hooks or not.
     for source in [
-        "(1e100).toString(2)",
         "(2.5).toString(2)",
         "(2.5).toString({ valueOf() { return 2; } })",
         "Number.prototype.toString.call(0.1, 3)",
@@ -232,6 +231,18 @@ fn a_large_integer_radix_and_a_fractional_one_stay_unsupported() {
             "{source}\n{error}"
         );
     }
+}
+
+#[test]
+fn a_large_integer_radix_formats_exactly() {
+    assert_eq!(
+        text("(2 ** 128).toString(16)"),
+        format!("1{}", "0".repeat(32))
+    );
+    assert_eq!(
+        text("(-(2 ** 128)).toString(36)"),
+        "-f5lxx1zz5pnorynqglhzmsp34"
+    );
 }
 
 #[test]
