@@ -2,7 +2,7 @@
 
 use super::liveness::{DENSE_MATRIX_BIT_BUDGET, prefers_sparse};
 use super::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn gp(index: u32) -> Tmp {
     Tmp::gp(index)
@@ -1220,4 +1220,550 @@ fn malformed_moves_and_liveness_errors_surface() {
             .vertices()
             .is_empty()
     );
+}
+
+fn palette(registers: &[u32]) -> ColorOptions {
+    ColorOptions {
+        palette: registers.to_vec(),
+        ..ColorOptions::default()
+    }
+}
+
+fn with_precolored(registers: &[u32], precolored: BTreeMap<Tmp, u32>) -> ColorOptions {
+    ColorOptions {
+        precolored,
+        ..palette(registers)
+    }
+}
+
+/// Legal coloring, checked against a fresh interference graph. The fixtures
+/// stay small so the neighbor walk is bounded.
+fn paint(procedure: &Code, options: &ColorOptions) -> Coloring {
+    let colored = color(procedure, options).unwrap();
+    assert_eq!(color(procedure, options).unwrap(), colored);
+    for storage in [Storage::Sparse, Storage::Dense] {
+        let forced = ColorOptions {
+            storage,
+            ..options.clone()
+        };
+        assert_eq!(color(procedure, &forced).unwrap(), colored);
+    }
+    assert_color_invariants(procedure, options, &colored);
+    colored
+}
+
+fn assert_color_invariants(procedure: &Code, options: &ColorOptions, colored: &Coloring) {
+    assert_eq!(colored.bank, options.bank);
+    let built = build_interference(
+        procedure,
+        Options {
+            bank: Some(options.bank),
+            minimum_temperature: options.minimum_temperature,
+            storage: options.storage,
+        },
+    )
+    .unwrap();
+    let graph = match options.bank {
+        Bank::Gp => &built.gp,
+        Bank::Fp => &built.fp,
+    };
+    assert!(graph.vertices().len() <= 16);
+    for &tmp in &colored.spills {
+        assert!(graph.vertices().contains(&tmp));
+        assert!(!colored.assignment.contains_key(&tmp));
+        assert!(!options.precolored.contains_key(&tmp));
+    }
+    for (&tmp, &register) in &options.precolored {
+        assert_eq!(colored.register(tmp), Some(register));
+        assert!(!colored.spilled(tmp));
+    }
+    let palette: BTreeSet<u32> = options.palette.iter().copied().collect();
+    let pinned: BTreeSet<u32> = options.precolored.values().copied().collect();
+    for (&tmp, &register) in &colored.assignment {
+        if !options.precolored.contains_key(&tmp) {
+            assert!(
+                palette.contains(&register) || pinned.contains(&register),
+                "{tmp} received {register}, which is neither in the palette nor pinned"
+            );
+        }
+    }
+    for (left, right) in graph.edges() {
+        if let (Some(first), Some(second)) = (colored.register(left), colored.register(right)) {
+            assert_ne!(first, second, "{left} interferes with {right}");
+        }
+    }
+    let mut degree = BTreeMap::new();
+    for &tmp in graph.vertices() {
+        let neighbors = graph.neighbors(tmp).count();
+        degree.insert(tmp, neighbors);
+        assert!(colored.assignment.contains_key(&tmp) ^ colored.spills.contains(&tmp));
+    }
+    let max_degree = degree.values().copied().max().unwrap_or(0);
+    if max_degree < options.palette.len() {
+        assert!(
+            colored.spills.is_empty(),
+            "degree {max_degree} is below the palette of {}",
+            options.palette.len()
+        );
+    }
+    let mut order: Vec<Tmp> = graph
+        .vertices()
+        .iter()
+        .copied()
+        .filter(|tmp| !options.precolored.contains_key(tmp))
+        .collect();
+    order.sort_by(|left, right| {
+        degree[right]
+            .cmp(&degree[left])
+            .then(left.index.cmp(&right.index))
+    });
+    let mut assigned = options.precolored.clone();
+    for tmp in order {
+        let mut forbidden = BTreeSet::new();
+        for neighbor in graph.neighbors(tmp) {
+            if let Some(&register) = assigned.get(&neighbor) {
+                forbidden.insert(register);
+            }
+        }
+        match colored.register(tmp) {
+            Some(register) => {
+                assert!(!forbidden.contains(&register), "{tmp} reused {register}");
+                assigned.insert(tmp, register);
+            }
+            None => {
+                assert!(colored.spilled(tmp));
+                for &register in &options.palette {
+                    assert!(
+                        forbidden.contains(&register),
+                        "{tmp} spilled while {register} was still free"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn low_pressure_reuses_the_first_palette_register() {
+    let first = gp(0);
+    let second = gp(1);
+    let procedure = code([block(
+        [
+            op(first, Role::Def),
+            op(first, Role::Use),
+            op(second, Role::Def),
+            op(second, Role::Use),
+        ],
+        [],
+    )]);
+    let colored = paint(&procedure, &palette(&[9, 4]));
+    assert_eq!(colored.register(first), Some(9));
+    assert_eq!(colored.register(second), Some(9));
+    assert!(colored.spills.is_empty());
+
+    let dead = gp(4);
+    let alone = paint(&code([block([op(dead, Role::Def)], [])]), &palette(&[3, 9]));
+    assert_eq!(alone.register(dead), Some(3));
+    assert!(alone.spills.is_empty());
+}
+
+#[test]
+fn low_pressure_loop_fits_two_registers() {
+    let carried = gp(0);
+    let other = gp(1);
+    let procedure = code([
+        block([op(carried, Role::Use), op(other, Role::Use)], [1]),
+        block([op(carried, Role::Def), op(other, Role::Def)], [0]),
+    ]);
+    let colored = paint(&procedure, &palette(&[2, 6]));
+    assert_eq!(colored.register(carried), Some(2));
+    assert_eq!(colored.register(other), Some(6));
+    assert!(colored.spills.is_empty());
+}
+
+#[test]
+fn unavoidable_clique_spills_the_extra_temporary() {
+    let procedure = code([block(
+        [
+            op(gp(0), Role::Use),
+            op(gp(1), Role::Use),
+            op(gp(2), Role::Use),
+        ],
+        [],
+    )]);
+    let colored = paint(&procedure, &palette(&[10, 11]));
+    assert_eq!(colored.register(gp(0)), Some(10));
+    assert_eq!(colored.register(gp(1)), Some(11));
+    assert!(colored.spilled(gp(2)));
+    assert_eq!(colored.spills, set(&[gp(2)]));
+    let mut used: Vec<u32> = colored.assignment.values().copied().collect();
+    used.sort_unstable();
+    assert_eq!(used, vec![10, 11]);
+}
+
+#[test]
+fn unavoidable_loop_spills_when_the_palette_has_one_register() {
+    let carried = gp(0);
+    let other = gp(1);
+    let procedure = code([
+        block([op(carried, Role::Use), op(other, Role::Use)], [1]),
+        block([op(carried, Role::Def), op(other, Role::Def)], [0]),
+    ]);
+    let colored = paint(&procedure, &palette(&[4]));
+    assert_eq!(colored.register(carried), Some(4));
+    assert!(colored.spilled(other));
+    assert!(!colored.spilled(carried));
+}
+
+#[test]
+fn most_constrained_temporary_takes_the_first_register() {
+    let procedure = code([
+        block([op(gp(0), Role::Use), op(gp(1), Role::Use)], []),
+        block(
+            [
+                op(gp(1), Role::Use),
+                op(gp(2), Role::Use),
+                op(gp(3), Role::Use),
+            ],
+            [],
+        ),
+    ]);
+    let graph = build_interference(&procedure, Options::default()).unwrap();
+    assert_eq!(graph.gp.neighbors(gp(1)).count(), 3);
+    assert_eq!(graph.gp.neighbors(gp(2)).count(), 2);
+    assert_eq!(graph.gp.neighbors(gp(0)).count(), 1);
+    let colored = paint(&procedure, &palette(&[10, 11]));
+    assert_eq!(colored.register(gp(1)), Some(10));
+    assert_eq!(colored.register(gp(2)), Some(11));
+    assert_eq!(colored.register(gp(0)), Some(11));
+    assert!(colored.spilled(gp(3)));
+}
+
+#[test]
+fn coalescable_move_prefers_its_partner() {
+    let src = gp(4);
+    let dst = gp(5);
+    let copied = code([block([Inst::coalescable_move(src, dst)], [])]);
+    let colored = paint(&copied, &palette(&[3, 4]));
+    assert_eq!(colored.register(src), Some(3));
+    assert_eq!(colored.register(dst), Some(3));
+    assert!(colored.spills.is_empty());
+
+    let zero = code([block([Inst::coalescable_zmove(src, dst)], [])]);
+    let extended = paint(&zero, &palette(&[3, 4]));
+    assert_eq!(extended.register(src), Some(3));
+    assert_eq!(extended.register(dst), Some(3));
+
+    let same = gp(7);
+    let useless = paint(
+        &code([block(
+            [Inst::coalescable_move(same, same), op(same, Role::Use)],
+            [],
+        )]),
+        &palette(&[3]),
+    );
+    assert_eq!(useless.register(same), Some(3));
+    assert!(useless.spills.is_empty());
+}
+
+#[test]
+fn interference_blocks_a_move_preference() {
+    let src = gp(4);
+    let dst = gp(5);
+    let procedure = code([block(
+        [
+            Inst::coalescable_move(src, dst),
+            op(src, Role::Def),
+            op(dst, Role::Use),
+        ],
+        [],
+    )]);
+    assert!(
+        build_interference(&procedure, Options::default())
+            .unwrap()
+            .gp
+            .contains(src, dst)
+    );
+    let colored = paint(&procedure, &palette(&[3, 4]));
+    assert_eq!(colored.register(src), Some(3));
+    assert_eq!(colored.register(dst), Some(4));
+    assert!(colored.spills.is_empty());
+}
+
+#[test]
+fn pinned_move_reuses_a_register_outside_the_palette() {
+    let src = gp(4);
+    let dst = gp(6);
+    let mut pinned = BTreeMap::new();
+    pinned.insert(src, 5);
+    let copied = code([block([Inst::coalescable_move(src, dst)], [])]);
+    let colored = paint(&copied, &with_precolored(&[0, 1], pinned.clone()));
+    assert_eq!(colored.register(src), Some(5));
+    assert_eq!(colored.register(dst), Some(5));
+    assert!(colored.spills.is_empty());
+
+    let blocked = code([block(
+        [
+            Inst::coalescable_move(src, dst),
+            op(src, Role::Def),
+            op(dst, Role::Use),
+        ],
+        [],
+    )]);
+    assert!(
+        build_interference(&blocked, Options::default())
+            .unwrap()
+            .gp
+            .contains(src, dst)
+    );
+    let separate = paint(&blocked, &with_precolored(&[0, 1], pinned));
+    assert_eq!(separate.register(src), Some(5));
+    assert_eq!(separate.register(dst), Some(0));
+}
+
+#[test]
+fn earlier_move_supplies_the_preferred_register() {
+    let dst = gp(0);
+    let first = gp(2);
+    let second = gp(3);
+    let mut pinned = BTreeMap::new();
+    pinned.insert(first, 7);
+    pinned.insert(second, 8);
+    let procedure = code([block(
+        [
+            Inst::coalescable_move(first, dst),
+            Inst::coalescable_move(second, dst),
+        ],
+        [],
+    )]);
+    let colored = paint(&procedure, &with_precolored(&[1], pinned.clone()));
+    assert_eq!(colored.register(dst), Some(7));
+    assert_eq!(colored.register(first), Some(7));
+    assert_eq!(colored.register(second), Some(8));
+
+    // The first partner is redefined while `dst` is still live, so its
+    // register is forbidden. The second move copies `dst` onward and does
+    // not overlap, so that partner is the one that supplies the color.
+    let blocked_first = code([block(
+        [
+            Inst::coalescable_move(first, dst),
+            Inst::coalescable_move(dst, second),
+            op(first, Role::Def),
+            op(dst, Role::Use),
+        ],
+        [],
+    )]);
+    let graph = build_interference(&blocked_first, Options::default()).unwrap();
+    assert!(graph.gp.contains(dst, first));
+    assert!(!graph.gp.contains(dst, second));
+    let colored = paint(&blocked_first, &with_precolored(&[1], pinned));
+    assert_eq!(colored.register(dst), Some(8));
+    assert!(!colored.spilled(dst));
+}
+
+#[test]
+fn precolored_clobber_occupies_its_register() {
+    let fixed = gp(0);
+    let value = gp(1);
+    let procedure = code([block(
+        [
+            Inst::pad().with_late_clobbers([fixed]),
+            op(value, Role::Use),
+        ],
+        [],
+    )]);
+    assert!(
+        build_interference(&procedure, Options::default())
+            .unwrap()
+            .gp
+            .contains(fixed, value)
+    );
+    let mut pinned = BTreeMap::new();
+    pinned.insert(fixed, 5);
+    let colored = paint(&procedure, &with_precolored(&[5, 6], pinned));
+    assert_eq!(colored.register(fixed), Some(5));
+    assert_eq!(colored.register(value), Some(6));
+    assert!(colored.spills.is_empty());
+
+    let mut only = BTreeMap::new();
+    only.insert(fixed, 5);
+    let spilled = paint(&procedure, &with_precolored(&[5], only));
+    assert_eq!(spilled.register(fixed), Some(5));
+    assert!(spilled.spilled(value));
+}
+
+#[test]
+fn precolored_conflict_is_reported_instead_of_spilling() {
+    let left = gp(0);
+    let right = gp(1);
+    let procedure = code([block([op(left, Role::Use), op(right, Role::Use)], [])]);
+    let mut pinned = BTreeMap::new();
+    pinned.insert(left, 4);
+    pinned.insert(right, 4);
+    let err = color(&procedure, &with_precolored(&[4, 9], pinned)).unwrap_err();
+    assert_eq!(
+        err,
+        ColorError::PrecoloredConflict {
+            left,
+            right,
+            register: 4,
+        }
+    );
+    assert!(err.to_string().contains("gp0"));
+    assert!(err.to_string().contains("gp1"));
+    assert!(std::error::Error::source(&err).is_none());
+
+    let sequential = code([block(
+        [
+            op(left, Role::Def),
+            op(left, Role::Use),
+            op(right, Role::Def),
+            op(right, Role::Use),
+        ],
+        [],
+    )]);
+    let mut shared = BTreeMap::new();
+    shared.insert(left, 4);
+    shared.insert(right, 4);
+    let colored = paint(&sequential, &with_precolored(&[1], shared));
+    assert_eq!(colored.register(left), Some(4));
+    assert_eq!(colored.register(right), Some(4));
+    assert!(colored.spills.is_empty());
+}
+
+#[test]
+fn empty_palette_spills_every_uncolored_temporary() {
+    let tmp = gp(2);
+    let colored = paint(&code([block([op(tmp, Role::Def)], [])]), &palette(&[]));
+    assert!(colored.assignment.is_empty());
+    assert_eq!(colored.spills, set(&[tmp]));
+
+    let mut pinned = BTreeMap::new();
+    pinned.insert(gp(9), 1);
+    let kept = paint(
+        &code([block([op(tmp, Role::Def)], [])]),
+        &with_precolored(&[], pinned),
+    );
+    assert_eq!(kept.register(gp(9)), Some(1));
+    assert_eq!(kept.spills, set(&[tmp]));
+}
+
+#[test]
+fn float_coloring_ignores_general_temporaries() {
+    let procedure = code([block(
+        [
+            op(fp(0), Role::Use),
+            op(fp(1), Role::Use),
+            op(gp(0), Role::Use),
+            op(gp(1), Role::Use),
+        ],
+        [],
+    )]);
+    let mut options = palette(&[4]);
+    options.bank = Bank::Fp;
+    let colored = paint(&procedure, &options);
+    assert_eq!(colored.bank, Bank::Fp);
+    assert_eq!(colored.register(fp(0)), Some(4));
+    assert!(colored.spilled(fp(1)));
+    assert!(colored.register(gp(0)).is_none());
+    assert!(colored.register(gp(1)).is_none());
+    assert!(!colored.spilled(gp(0)));
+    assert!(!colored.spilled(gp(1)));
+}
+
+#[test]
+fn warm_coloring_drops_cold_uses() {
+    let cold = gp(0);
+    let warm = gp(1);
+    let procedure = code([block([op(cold, Role::ColdUse), op(warm, Role::Use)], [])]);
+    let tight = paint(&procedure, &palette(&[8]));
+    assert_eq!(tight.register(cold), Some(8));
+    assert!(tight.spilled(warm));
+
+    let mut warm_only = palette(&[8]);
+    warm_only.minimum_temperature = Temperature::Warm;
+    let colored = paint(&procedure, &warm_only);
+    assert_eq!(colored.register(warm), Some(8));
+    assert!(colored.register(cold).is_none());
+    assert!(colored.spills.is_empty());
+}
+
+#[test]
+fn color_rejects_a_palette_or_precolored_set_it_cannot_use() {
+    let wide: Vec<u32> = (0..=MAX_PALETTE as u32).collect();
+    assert!(matches!(
+        color(&code([]), &palette(&wide)).unwrap_err(),
+        ColorError::PaletteLimit { len } if len == MAX_PALETTE + 1
+    ));
+    let err = color(&code([]), &palette(&[1, 2, 1])).unwrap_err();
+    assert_eq!(err, ColorError::DuplicatePalette { register: 1 });
+    assert!(err.to_string().contains("twice"));
+    assert!(matches!(
+        color(&code([]), &palette(&[MAX_TMP_INDEX + 1])).unwrap_err(),
+        ColorError::RegisterLimit { register } if register == MAX_TMP_INDEX + 1
+    ));
+
+    let mut too_many = BTreeMap::new();
+    for index in 0..=MAX_PRECOLORED as u32 {
+        too_many.insert(gp(index), 0);
+    }
+    assert!(matches!(
+        color(&code([]), &with_precolored(&[0], too_many)).unwrap_err(),
+        ColorError::PrecoloredLimit { count } if count == MAX_PRECOLORED + 1
+    ));
+
+    let mut wrong_bank = BTreeMap::new();
+    wrong_bank.insert(fp(0), 1);
+    let err = color(&code([]), &with_precolored(&[1], wrong_bank)).unwrap_err();
+    assert_eq!(err, ColorError::PrecoloredBank { tmp: fp(0) });
+    assert!(err.to_string().contains("fp0"));
+
+    let mut huge = BTreeMap::new();
+    huge.insert(gp(MAX_TMP_INDEX + 1), 0);
+    assert!(matches!(
+        color(&code([]), &with_precolored(&[0], huge)).unwrap_err(),
+        ColorError::PrecoloredIndex { tmp } if tmp == gp(MAX_TMP_INDEX + 1)
+    ));
+
+    let mut high_reg = BTreeMap::new();
+    high_reg.insert(gp(0), MAX_TMP_INDEX + 1);
+    assert!(matches!(
+        color(&code([]), &with_precolored(&[0], high_reg)).unwrap_err(),
+        ColorError::RegisterLimit { register } if register == MAX_TMP_INDEX + 1
+    ));
+}
+
+#[test]
+fn color_wraps_interference_failures() {
+    let missing = code([block([], [1])]);
+    let err = color(&missing, &palette(&[0])).unwrap_err();
+    assert!(matches!(
+        err,
+        ColorError::Interference(InterferenceError::Liveness(Error::SuccessorOutOfRange {
+            block: 0,
+            successor: 1,
+        }))
+    ));
+    assert!(err.to_string().contains("successor"));
+    assert!(std::error::Error::source(&err).is_some());
+
+    let bad_shape = Inst {
+        mentions: vec![
+            Mention::new(gp(0), Role::Use),
+            Mention::new(gp(1), Role::Use),
+        ],
+        early_clobbers: Vec::new(),
+        late_clobbers: Vec::new(),
+        coalescable_move: true,
+    };
+    assert!(matches!(
+        color(&code([block([bad_shape], [])]), &palette(&[0])).unwrap_err(),
+        ColorError::Interference(InterferenceError::CoalescableMove { block: 0, inst: 0 })
+    ));
+
+    let cross = code([block([Inst::coalescable_move(gp(0), fp(0))], [])]);
+    assert!(matches!(
+        color(&cross, &palette(&[0])).unwrap_err(),
+        ColorError::Interference(InterferenceError::CoalescableMove { .. })
+    ));
 }

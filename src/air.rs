@@ -12,7 +12,11 @@
 //! interference graph the allocator colors. A def interferes with the other
 //! values live at its boundary, and two values that pass through a boundary
 //! interfere with each other. A coalescable move does not connect its source
-//! to its destination. This does not emit code or allocate executable memory.
+//! to its destination. [`color`] then assigns one bank: precolored physical
+//! registers keep their numbers, other temporaries take the first free
+//! palette register, and a move prefers its partner's register. Temporaries
+//! that do not fit are reported as spills. This does not emit code or
+//! allocate executable memory.
 //!
 //! ```
 //! use jsc_rs::air::{analyze, Block, Code, Inst, Mention, Options, Role, Tmp};
@@ -35,10 +39,12 @@
 //! # Ok::<(), jsc_rs::air::Error>(())
 //! ```
 
+mod color;
 mod interference;
 mod liveness;
 mod role;
 
+pub use color::{ColorError, ColorOptions, Coloring, MAX_PALETTE, MAX_PRECOLORED, color};
 pub use interference::{
     Graph, Interference, InterferenceError, MAX_GRAPH_EDGES, MAX_GRAPH_VERTICES, build_interference,
 };
