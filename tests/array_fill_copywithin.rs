@@ -65,6 +65,37 @@ const EXPECTED: &[&str] = &[
     "cw-sealed:len=2[2,2,]",
 ];
 
+const CALL_SCRIPT: &str = r#"
+function show(name, f) { try { print(name + ':' + f()); } catch (e) { print(name + ':' + e.name + '|' + e.message); } }
+show('array', function () { var a = [1,2,3,4]; var r = Array.prototype.copyWithin.call(a, 0, 2); return [r === a, a.join(',')].join('|'); });
+show('overlap', function () { var a = [1,2,3,4,5]; Array.prototype.copyWithin.call(a, 1, 0, 4); return a.join(','); });
+show('object', function () { var o = {0:'a',1:'b',2:'c',length:3}; var r = Array.prototype.copyWithin.call(o, 0, 1); return [r === o, o[0],o[1],o[2]].join('|'); });
+show('hole', function () { var a = [1,,3,4]; Array.prototype.copyWithin.call(a, 0, 1, 3); return [0 in a, 1 in a, 2 in a, 3 in a, a.length].join('|'); });
+show('bigint', function () { var a = new BigInt64Array([1n,2n,3n,4n]); var r = Array.prototype.copyWithin.call(a, 0, 2); return [r === a, a[0],a[1],a[2],a[3]].join('|'); });
+show('rab-bigint', function () { var rab = new ArrayBuffer(4*BigInt64Array.BYTES_PER_ELEMENT,{maxByteLength:8*BigInt64Array.BYTES_PER_ELEMENT}); var a = new BigInt64Array(rab,0,4); a[0]=1n;a[1]=2n;a[2]=3n;a[3]=4n; Array.prototype.copyWithin.call(a,0,2); return [a[0],a[1],a[2],a[3]].join('|'); });
+show('typed-number', function () { var a = new Uint8Array([1,2,3,4]); Array.prototype.copyWithin.call(a,0,2); return a.join(','); });
+show('effect-offset', function () { var log = [], a = [1,2,3,4]; var t = {valueOf: function(){log.push('t'); return 0;}}; var s = {valueOf: function(){log.push('s'); return 2;}}; var e = {valueOf: function(){log.push('e'); return 4;}}; Array.prototype.copyWithin.call(a,t,s,e); return [a.join(','),log.join(',')].join('|'); });
+show('shrink', function () { var b = new ArrayBuffer(16,{maxByteLength:32}); var a = new BigInt64Array(b); a[0]=1n;a[1]=2n;a[2]=3n;a[3]=4n; var s={valueOf:function(){b.resize(16);return 2;}}; Array.prototype.copyWithin.call(a,0,s); return [a.length,a[0],a[1],a[2],a[3]].join('|'); });
+show('null-this', function () { try { Array.prototype.copyWithin.call(null,0,1); return 'no'; } catch(e){ return [e.name,e.message].join('|'); } });
+show('readonly', function () { var o={length:2}; Object.defineProperty(o,'0',{value:1,writable:false,configurable:true}); o[1]=2; Array.prototype.copyWithin.call(o,0,1); return 'no'; });
+show('delete-fail', function () { var o = {}; Object.defineProperty(o,'0',{value:1,configurable:false}); o.length=2; try { Array.prototype.copyWithin.call(o,0,1); return 'no'; } catch(e){ return [e.name,e.message].join('|'); } });
+"#;
+
+const CALL_EXPECTED: &[&str] = &[
+    "array:true|3,4,3,4",
+    "overlap:1,1,2,3,4",
+    "object:true|b|c|c",
+    "hole:false|true|true|true|4",
+    "bigint:true|3|4|3|4",
+    "rab-bigint:3|4|3|4",
+    "typed-number:3,4,3,4",
+    "effect-offset:3,4,3,4|t,s,e",
+    "shrink:2|1|2||",
+    "null-this:TypeError|Array.prototype.copyWithin requires that |this| not be null or undefined",
+    "readonly:TypeError|Attempted to assign to readonly property.",
+    "delete-fail:TypeError|Unable to delete property.",
+];
+
 fn run_script(shell: &OsStr, native_lib: Option<&Path>, source: &str) -> Output {
     let mut command = Command::new("timeout");
     command.arg(TIMEOUT).arg(shell);
@@ -110,6 +141,25 @@ fn fill_and_copy_within_preserve_holes_bounds_overlap_and_errors() {
     assert_success("rust", &output);
     let actual = String::from_utf8(output.stdout).unwrap();
     assert_eq!(actual.lines().collect::<Vec<_>>(), EXPECTED);
+}
+
+#[test]
+fn borrowed_copy_within_covers_array_likes_and_bigint_views() {
+    let output = run_script(env!("CARGO_BIN_EXE_jsc").as_ref(), None, CALL_SCRIPT);
+    assert_success("rust", &output);
+    let actual = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(actual.lines().collect::<Vec<_>>(), CALL_EXPECTED);
+}
+
+#[test]
+#[ignore = "needs NATIVE_JSC and WEBKIT_RELEASE"]
+fn borrowed_copy_within_matches_native() {
+    let (native, lib) = native_shell();
+    let expected = run_script(&native, Some(&lib), CALL_SCRIPT);
+    let actual = run_script(env!("CARGO_BIN_EXE_jsc").as_ref(), None, CALL_SCRIPT);
+    assert_success("native", &expected);
+    assert_success("rust", &actual);
+    assert_eq!(actual.stdout, expected.stdout);
 }
 
 #[test]

@@ -27,6 +27,7 @@ pub(super) enum Step {
     GenericRange,
     GenericConcat,
     BoxReceiver,
+    CopyWithinReceiver,
     DeleteCount,
     Count,
 }
@@ -69,6 +70,18 @@ impl Step {
             Self::BoxReceiver => {
                 if first.as_scalar().is_some_and(Word::is_undefined_or_null) {
                     return Err(runtime.throw_type_error("Array method requires an object", site));
+                }
+                return runtime.construct_object(Some(first), site.offset);
+            }
+            Self::CopyWithinReceiver => {
+                if first.as_scalar().is_some_and(Word::is_undefined_or_null) {
+                    return Err(runtime.throw_type_error(
+                        "Array.prototype.copyWithin requires that |this| not be null or undefined",
+                        site,
+                    ));
+                }
+                if matches!(first, RuntimeValue::Object(_)) {
+                    return Ok(first.clone());
                 }
                 return runtime.construct_object(Some(first), site.offset);
             }

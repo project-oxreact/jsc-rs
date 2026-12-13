@@ -18,7 +18,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Stress programs under `JSTests/stress` that this engine runs to the end.
-const PROGRAMS: [&str; 13] = [
+const PROGRAMS: [&str; 14] = [
+    "array-prototype-copyWithin-rab-BigInt64.js",
     "bigint-array-byte-offset.js",
     "bigint-array-set.js",
     "bigint-typed-array-byte-offset.js",

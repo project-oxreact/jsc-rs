@@ -21,6 +21,7 @@ enum Borrowed {
     Slice,
     Splice,
     Concat,
+    CopyWithin,
     Transform(array_iteration::Iteration),
     At,
     Includes,
@@ -169,6 +170,10 @@ impl Compiler<'_> {
                 self.object_prototype_keyed_shadow(p, *object, depth, call, "propertyIsEnumerable")?
             {
                 Some((Borrowed::PropertyIsEnumerable, shadow, args))
+            } else if let Some((shadow, args)) =
+                self.array_method_shadow(p, *object, depth, call, "copyWithin")?
+            {
+                Some((Borrowed::CopyWithin, shadow, args))
             } else if let Some((shadow, args)) =
                 self.array_method_shadow(p, *object, depth, call, "slice")?
             {
@@ -627,6 +632,9 @@ impl Compiler<'_> {
                 )?,
                 Some((Borrowed::Concat, _, _)) => self.borrowed_concat(&inputs[1..], call)?,
                 Some((Borrowed::Splice, _, _)) => self.borrowed_splice(&inputs[1..], call)?,
+                Some((Borrowed::CopyWithin, _, _)) => {
+                    self.borrowed_copy_within(&inputs[1..], call)?
+                }
                 Some((Borrowed::Slice, _, _)) => self.borrowed_slice(&inputs[1..], call)?,
                 Some((Borrowed::At, _, _)) => {
                     self.borrowed_at(&inputs[1..], matches!(host, Host::Forward(true)), call)?
