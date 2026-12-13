@@ -67,6 +67,8 @@ pub(crate) enum BuiltinFrame {
         construct: bool,
     },
     StringAt,
+    ObjectDefineGetter,
+    ObjectDefineSetter,
     ObjectLookupGetter,
     ObjectLookupSetter,
     BufferLength,
@@ -88,6 +90,7 @@ impl BuiltinFrame {
                 0
             }
             Self::ErrorToString | Self::TypedOf | Self::Math("random") => 0,
+            Self::ObjectDefineGetter | Self::ObjectDefineSetter => 2,
             Self::ParseInt | Self::Math("atan2" | "hypot" | "imul" | "min" | "max" | "pow") => 2,
             Self::WasmCustomSections => 2,
             _ => 1,
@@ -405,6 +408,8 @@ impl HostConstructor {
                     IsError
                         | ErrorToString
                         | Object(_)
+                        | ObjectDefineGetter
+                        | ObjectDefineSetter
                         | ObjectFromEntries
                         | ObjectGroupBy
                         | ObjectLookupGetter

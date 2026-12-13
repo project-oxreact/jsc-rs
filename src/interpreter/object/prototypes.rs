@@ -44,6 +44,8 @@ pub(super) struct Prototypes {
     object_constructor: Value,
     // Compare original identities when taking a data-only context snapshot.
     proto_accessors: (Value, Value),
+    define_getter: Value,
+    define_setter: Value,
     lookup_getter: Value,
     lookup_setter: Value,
     array_at: Value,
@@ -103,6 +105,8 @@ impl Prototypes {
         [
             self.object,
             self.object_constructor,
+            self.define_getter,
+            self.define_setter,
             self.lookup_getter,
             self.lookup_setter,
             self.reflect,
@@ -797,6 +801,26 @@ impl Realm {
             &Descriptor::data(array_values, Some(true), Some(false), Some(true)),
         )?;
         self.install_bind(function_prototype)?;
+        let define_getter = self.dynamic_intrinsic(
+            function_prototype,
+            "__defineGetter__",
+            HostConstructor::Builtin(BuiltinFrame::ObjectDefineGetter),
+        )?;
+        space.define_own_property(
+            object,
+            &"__defineGetter__".into(),
+            &Descriptor::data(Some(define_getter), Some(true), Some(false), Some(true)),
+        )?;
+        let define_setter = self.dynamic_intrinsic(
+            function_prototype,
+            "__defineSetter__",
+            HostConstructor::Builtin(BuiltinFrame::ObjectDefineSetter),
+        )?;
+        space.define_own_property(
+            object,
+            &"__defineSetter__".into(),
+            &Descriptor::data(Some(define_setter), Some(true), Some(false), Some(true)),
+        )?;
         let lookup_getter = self.dynamic_intrinsic(
             function_prototype,
             "__lookupGetter__",
@@ -955,6 +979,8 @@ impl Realm {
         let reflect = self.install_reflect(global, object, function_prototype)?;
         let mut roots = Prototypes {
             proto_accessors: (getter, setter),
+            define_getter,
+            define_setter,
             lookup_getter,
             lookup_setter,
             array_at: at,
@@ -1117,7 +1143,7 @@ impl ObjectRef {
     pub(crate) fn pristine_object_members(&self, keys: &[PropertyKey]) -> Result<bool, Error> {
         let realm = &self.0.realm;
         let roots = realm.prototypes()?;
-        if keys.len() != 4 {
+        if keys.len() != 6 {
             return Ok(false);
         }
         let proto = realm
@@ -1142,6 +1168,8 @@ impl ObjectRef {
             && matches!(constructor, Some(crate::property::Property::Data {
             value, writable: true, enumerable: false, configurable: true
         }) if value == roots.object_constructor)
+            && function(&PropertyKey::from("__defineGetter__"), roots.define_getter)
+            && function(&PropertyKey::from("__defineSetter__"), roots.define_setter)
             && function(&PropertyKey::from("__lookupGetter__"), roots.lookup_getter)
             && function(&PropertyKey::from("__lookupSetter__"), roots.lookup_setter))
     }

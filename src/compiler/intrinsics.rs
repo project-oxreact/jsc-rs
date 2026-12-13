@@ -212,6 +212,37 @@ impl Compiler<'_> {
                     self.borrowed_string_at(StringMethod::At, &[first - 1, first], false, call)?;
                 return Ok((value, 1));
             }
+            ObjectDefineGetter | ObjectDefineSetter => {
+                let (method, message) = if method == ObjectDefineGetter {
+                    (ObjectPrototypeMethod::DefineGetter, "invalid getter usage")
+                } else {
+                    (ObjectPrototypeMethod::DefineSetter, "invalid setter usage")
+                };
+                let receiver = first - 1;
+                let function = first + 1;
+                // ToObject, then the callable check, then ToPropertyKey.
+                self.emit_call(
+                    Callee::Host(Host::ObjectHasOwnTarget),
+                    &[receiver],
+                    call,
+                    false,
+                )?;
+                let callable =
+                    self.emit_call(Callee::Host(Host::IsCallable), &[function], call, false)?;
+                let valid = self.out.new_label();
+                self.out
+                    .branch(opcode("op_jtrue"), &[Register(callable)], valid)?;
+                self.throw_error("TypeError", message)?;
+                self.out.bind(valid)?;
+                let key = self.property_key_with_hooks(first, call)?;
+                let value = self.emit_call(
+                    Callee::Host(Host::ObjectPrototype(method)),
+                    &[receiver, key, function],
+                    call,
+                    false,
+                )?;
+                return Ok((value, 2));
+            }
             ObjectLookupGetter | ObjectLookupSetter => {
                 // ToObject runs before ToPropertyKey, so a nullish receiver
                 // rejects without touching a key object's conversion hooks.

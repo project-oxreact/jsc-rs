@@ -54,13 +54,15 @@ use super::primitive_objects::Primitive;
 use super::*;
 use crate::interpreter::{Error, HOST_STRING_LIMIT, PrototypeKind, RuntimeValue as R, Word};
 use crate::objects::CollectionKind;
-use crate::property::{Property, PropertyKey};
+use crate::property::{Descriptor, Property, PropertyKey};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ObjectPrototypeMethod {
     HasOwnProperty,
     IsPrototypeOf,
     PropertyIsEnumerable,
+    DefineGetter,
+    DefineSetter,
     LookupGetter,
     LookupSetter,
 }
@@ -71,6 +73,8 @@ impl ObjectPrototypeMethod {
             "hasOwnProperty" => Self::HasOwnProperty,
             "isPrototypeOf" => Self::IsPrototypeOf,
             "propertyIsEnumerable" => Self::PropertyIsEnumerable,
+            "__defineGetter__" => Self::DefineGetter,
+            "__defineSetter__" => Self::DefineSetter,
             "__lookupGetter__" => Self::LookupGetter,
             "__lookupSetter__" => Self::LookupSetter,
             _ => return None,
@@ -98,7 +102,9 @@ impl Runtime<'_> {
             return match method {
                 ObjectPrototypeMethod::HasOwnProperty => proxy.proxy_has_own(args, site),
                 ObjectPrototypeMethod::PropertyIsEnumerable => proxy.proxy_enumerable(args, site),
-                ObjectPrototypeMethod::IsPrototypeOf
+                ObjectPrototypeMethod::DefineGetter
+                | ObjectPrototypeMethod::DefineSetter
+                | ObjectPrototypeMethod::IsPrototypeOf
                 | ObjectPrototypeMethod::LookupGetter
                 | ObjectPrototypeMethod::LookupSetter => Err(unsupported(site)),
             };
@@ -109,6 +115,10 @@ impl Runtime<'_> {
             ObjectPrototypeMethod::PropertyIsEnumerable => {
                 self.property_is_enumerable(receiver, args, site)
             }
+            ObjectPrototypeMethod::DefineGetter => {
+                self.define_accessor(receiver, args, site, false)
+            }
+            ObjectPrototypeMethod::DefineSetter => self.define_accessor(receiver, args, site, true),
             ObjectPrototypeMethod::LookupGetter => {
                 self.lookup_accessor(receiver, args, site, false)
             }
@@ -318,6 +328,48 @@ impl Runtime<'_> {
             R::RegExp { .. } => return Err(unsupported(site)),
         };
         Ok(Word::from_bool(enumerable).into())
+    }
+
+    /// `__defineGetter__` and `__defineSetter__` on an ordinary object. The
+    /// frame has already converted the receiver, checked the function before
+    /// the key and run ToPropertyKey with hooks; this step defines the one
+    /// accessor half with native enumerable/configurable flags.
+    fn define_accessor(
+        &self,
+        receiver: &R,
+        args: &[R],
+        site: Site<'_>,
+        setter: bool,
+    ) -> Result<R, Error> {
+        let R::Object(object) = receiver else {
+            return Err(unsupported(site));
+        };
+        if object.is_proxy() {
+            return Err(unsupported(site));
+        }
+        let function = argument(args, 2);
+        if !matches!(function, R::Object(f) if f.is_callable()?) {
+            let message = if setter {
+                "invalid setter usage"
+            } else {
+                "invalid getter usage"
+            };
+            return Err(self.throw_type_error(message, site));
+        }
+        let R::Object(function) = function else {
+            unreachable!("a callable getter or setter is an object")
+        };
+        let key = self.property_key(argument(args, 1), site)?;
+        let descriptor = if setter {
+            Descriptor::accessor(None, Some(function.identity()), Some(true), Some(true))
+        } else {
+            Descriptor::accessor(Some(function.identity()), None, Some(true), Some(true))
+        };
+        self.realm
+            .space
+            .define_own_property_validated(object.0.id, &key, &descriptor)
+            .map_err(|error| super::define_property::fail(self, error, site))?;
+        Ok(R::Scalar(Word::UNDEFINED))
     }
 
     /// The first property `key` in the receiver's prototype chain decides the
