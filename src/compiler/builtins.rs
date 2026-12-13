@@ -89,6 +89,7 @@ pub(super) enum Host {
     ArrayFrom,
     IntrinsicDelegate,
     IteratorError(&'static str),
+    ArraySpreadLimit,
     ArrayFromPrepare,
     ArrayFromLimit,
     Prototype(PrototypeKind),
@@ -1341,6 +1342,12 @@ impl Builtin {
                 _ => return Err(runtime.throw_type_error("Value is not iterable", site)),
             }),
             Host::IteratorError(message) => return Err(runtime.throw_type_error(message, site)),
+            Host::ArraySpreadLimit => {
+                return Err(Error::Unsupported {
+                    offset: self.offset,
+                    opcode: "array spread materialization limit",
+                });
+            }
             Host::ArrayFrom => return runtime.array_from(args, site),
             Host::ArrayFromPrepare => {
                 return runtime.array_from_prepare(argument(args, 0), argument(args, 1), site);

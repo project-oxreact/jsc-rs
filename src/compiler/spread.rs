@@ -116,7 +116,9 @@ impl Compiler<'_> {
             let done = self.out.new_label();
             self.out.branch(opcode("op_jmp"), &[], done)?;
             self.out.bind(overflow)?;
-            self.throw_error("RangeError", "Out of memory")?;
+            // This cap bounds the interpreter's dense allocation. It is not
+            // an ECMAScript limit that user code can catch and recover from.
+            self.emit_call(Callee::Host(Host::ArraySpreadLimit), &[], (0, 0), false)?;
             self.out.bind(done)?;
         }
         Ok(array)

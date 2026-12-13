@@ -508,3 +508,16 @@ fn oversized_call_runs_later_arguments_before_throwing() {
     );
     assert_eq!(out, run(&native, &args));
 }
+
+#[test]
+#[ignore = "materializes a million elements"]
+fn array_spread_cap_is_an_engine_limit() {
+    let source = "try { [...Array(1048577)] } catch(e) { 'caught' }";
+    assert!(matches!(
+        script(source).execute_value(20_000_000),
+        Err(Error::Unsupported {
+            opcode: "array spread materialization limit",
+            ..
+        })
+    ));
+}
