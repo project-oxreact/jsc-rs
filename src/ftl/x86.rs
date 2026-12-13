@@ -490,6 +490,7 @@ impl Image {
             exit_pc: 0,
             exit_reason: 0,
             typed_ptr: std::ptr::null_mut(),
+            inlined_calls: 0,
             cells_ptr: std::ptr::null(),
             cells_len: 0,
             cell_data_ptr: std::ptr::null(),

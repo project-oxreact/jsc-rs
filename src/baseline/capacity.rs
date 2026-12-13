@@ -6,7 +6,9 @@
 //! releases the charge *after* destroying the payload.
 
 mod cache;
+mod calls;
 pub use cache::Cache;
+pub use calls::CallDependency;
 
 use std::cell::Cell;
 use std::rc::{Rc, Weak};

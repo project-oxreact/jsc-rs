@@ -53,6 +53,7 @@ pub(super) struct NativeFrameContext {
     pub exit_reason: u64,
     /// The table of typed array windows for this entry, or null when it has none.
     pub typed_ptr: *mut u64,
+    pub inlined_calls: u64,
     /// Read-only per-cell descriptors parallel to the activation's non-scalar
     /// table: low 32 bits hold UTF-16 length, high 32 bits hold the kind
     /// (`1` flat string, `2` rope, `3..=7` pristine `String.prototype` builtins,
@@ -86,6 +87,8 @@ pub(super) const CTX_EXIT_KIND_OFFSET: i32 = offset_of!(NativeFrameContext, exit
 pub(super) const CTX_EXIT_PC_OFFSET: i32 = offset_of!(NativeFrameContext, exit_pc) as i32;
 pub(super) const CTX_EXIT_REASON_OFFSET: i32 = offset_of!(NativeFrameContext, exit_reason) as i32;
 pub(super) const CTX_TYPED_PTR_OFFSET: i32 = offset_of!(NativeFrameContext, typed_ptr) as i32;
+pub(super) const CTX_INLINED_CALLS_OFFSET: i32 =
+    offset_of!(NativeFrameContext, inlined_calls) as i32;
 pub(super) const CTX_CELLS_PTR_OFFSET: i32 = offset_of!(NativeFrameContext, cells_ptr) as i32;
 pub(super) const CTX_CELLS_LEN_OFFSET: i32 = offset_of!(NativeFrameContext, cells_len) as i32;
 pub(super) const CTX_CELL_DATA_PTR_OFFSET: i32 =

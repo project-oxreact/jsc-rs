@@ -475,7 +475,7 @@ pub(crate) struct Block<B> {
 #[derive(Clone, Copy)]
 pub(super) struct Link {
     pub(super) frame: usize,
-    version: usize,
+    pub(super) version: usize,
 }
 
 enum Destination {
@@ -1762,7 +1762,49 @@ pub(crate) struct CallSiteInfo {
 }
 
 #[cfg(feature = "baseline-jit")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ChainLimits {
+    pub max_depth: usize,
+    pub available_words: usize,
+    pub root_parent: Option<(usize, usize)>,
+}
+
+#[cfg(feature = "baseline-jit")]
+pub(crate) struct MaterializedChainFrame {
+    pub lease: Option<crate::baseline::FrameLease>,
+    pub callee_index: usize,
+    pub locals: Vec<RuntimeValue>,
+    pub arguments: Vec<RuntimeValue>,
+    pub arg_count: usize,
+    pub parent_frame: usize,
+    pub parent_version: usize,
+    pub pending_call: Option<(usize, usize, u32)>,
+}
+
+#[cfg(feature = "baseline-jit")]
+pub(crate) enum ChainExecution {
+    Direct(crate::baseline::NativeExecution),
+    Transfer {
+        root_call_pc: usize,
+        root_resume_pc: usize,
+        root_dst_local: u32,
+        frames: Vec<MaterializedChainFrame>,
+        leaf_exit: crate::baseline::NativeExecution,
+    },
+}
+
+#[cfg(feature = "baseline-jit")]
 pub(crate) trait BaselineHook {
+    // Only Baseline has a return continuation. An FTL exit stays in the VM.
+    fn bind_script_call(
+        &mut self,
+        _caller: Option<usize>,
+        _resume: usize,
+        _index: usize,
+        _pending: &mut crate::baseline::FrameLease,
+    ) {
+    }
+
     fn observe_ineligible(&mut self, _block_id: Option<usize>) {}
 
     /// Typed host functions to define as globals before the script runs.
@@ -1778,13 +1820,14 @@ pub(crate) trait BaselineHook {
         None
     }
 
-    fn try_execute(
+    fn try_execute_chained(
         &mut self,
         block_id: Option<usize>,
         entry: crate::baseline::EntryKind,
         frame: crate::baseline::NativeFrame<'_>,
         budget: usize,
-    ) -> Option<Result<crate::baseline::NativeExecution, crate::baseline::ExecError>>;
+        limits: ChainLimits,
+    ) -> Option<Result<ChainExecution, crate::baseline::ExecError>>;
 
     fn call_site_info(&self, block_id: Option<usize>, pc: usize) -> Option<CallSiteInfo>;
 
@@ -2346,6 +2389,12 @@ fn try_baseline_call_fast_path<'a, B: ScriptHost>(
         stack.activate(callee.clone(), &args, parent, None, realm, available)?
     {
         child.block_id = Some(Some(callee_index));
+        if let Some(lease) = stack.frames[caller_id]
+            .as_mut()
+            .and_then(|f| f.baseline_lease.as_mut())
+        {
+            hook.bind_script_call(block_id, resume_pc, callee_index, lease);
+        }
         if let Some(identity) = callee_val {
             child.registers[callee.locals + CALLEE] = identity;
         }
@@ -2435,6 +2484,11 @@ pub(crate) fn execute_script_with_host_functions<B: ScriptHost>(
         None,
     )
 }
+
+#[cfg(feature = "baseline-jit")]
+mod chain;
+#[cfg(feature = "baseline-jit")]
+use chain::materialize_native_chain;
 
 #[cfg(feature = "baseline-jit")]
 pub(crate) fn execute_script_with_baseline<B: ScriptHost>(
@@ -2776,6 +2830,7 @@ fn drive_in_place<B: ScriptHost>(
 
         #[cfg(feature = "baseline-jit")]
         let native_result = {
+            let active_global = active.global;
             let entry_kind = if let Some(pending) = active.baseline_resume {
                 if active.pc == pending.resume_pc {
                     active.baseline_resume = None;
@@ -2814,17 +2869,43 @@ fn drive_in_place<B: ScriptHost>(
             } else {
                 None
             };
+            let eligible_block_id = entry_kind.and_then(|_| active.baseline_eligible());
+            let chain_limits = if eligible_block_id.is_some() {
+                let root_parent = stack
+                    .ancestor(block.level)
+                    .filter(|link| {
+                        stack
+                            .frames
+                            .get(link.frame)
+                            .and_then(|f| f.as_ref())
+                            .is_some_and(|f| f.version == link.version && f.global == active_global)
+                    })
+                    .map(|link| (link.frame, link.version));
+                ChainLimits {
+                    max_depth: (MAX_CALLS + 1).saturating_sub(stack.live.len()),
+                    available_words: *available,
+                    root_parent,
+                }
+            } else {
+                ChainLimits {
+                    max_depth: 0,
+                    available_words: 0,
+                    root_parent: None,
+                }
+            };
             let mut call_handoff = None;
             let mut scope_handoff = None;
+            let mut chain_transfer = None;
+            let active = stack.frames[id].as_mut().expect("script frame");
             let mut outcome = if let Some(entry_kind) = entry_kind
-                && let Some(block_id) = active.baseline_eligible()
+                && let Some(block_id) = eligible_block_id
                 && let Some(hook) = baseline.as_deref_mut()
             {
                 let (locals, arguments) = active.registers.split_at_mut(block.locals);
                 if hook.needs_string_methods(block_id) {
                     hook.set_pristine_string_methods(realm.pristine_string_methods());
                 }
-                match hook.try_execute(
+                match hook.try_execute_chained(
                     block_id,
                     entry_kind,
                     crate::baseline::NativeFrame {
@@ -2834,28 +2915,35 @@ fn drive_in_place<B: ScriptHost>(
                         pending: &mut active.baseline_lease,
                     },
                     stack.budget,
+                    chain_limits,
                 ) {
-                    Some(Ok(crate::baseline::NativeExecution::Return {
-                        value,
-                        remaining_budget,
-                    })) => {
+                    Some(Ok(ChainExecution::Direct(
+                        crate::baseline::NativeExecution::Return {
+                            value,
+                            remaining_budget,
+                        },
+                    ))) => {
                         stack.budget = remaining_budget;
                         Some(Ok(Exit::Return(value)))
                     }
-                    Some(Ok(crate::baseline::NativeExecution::CallHandoff {
-                        pc,
-                        resume_pc,
-                        remaining_budget,
-                    })) => {
+                    Some(Ok(ChainExecution::Direct(
+                        crate::baseline::NativeExecution::CallHandoff {
+                            pc,
+                            resume_pc,
+                            remaining_budget,
+                        },
+                    ))) => {
                         call_handoff = Some((block_id, pc, resume_pc, remaining_budget));
                         None
                     }
-                    Some(Ok(crate::baseline::NativeExecution::PropertyHandoff {
-                        pc,
-                        resume_pc,
-                        remaining_budget,
-                        ..
-                    })) => {
+                    Some(Ok(ChainExecution::Direct(
+                        crate::baseline::NativeExecution::PropertyHandoff {
+                            pc,
+                            resume_pc,
+                            remaining_budget,
+                            ..
+                        },
+                    ))) => {
                         if remaining_budget > 0
                             && hook.try_property_fast_path(
                                 block_id,
@@ -2884,20 +2972,24 @@ fn drive_in_place<B: ScriptHost>(
                             None
                         }
                     }
-                    Some(Ok(crate::baseline::NativeExecution::ScopeHandoff {
-                        pc,
-                        resume_pc,
-                        remaining_budget,
-                        ..
-                    })) => {
+                    Some(Ok(ChainExecution::Direct(
+                        crate::baseline::NativeExecution::ScopeHandoff {
+                            pc,
+                            resume_pc,
+                            remaining_budget,
+                            ..
+                        },
+                    ))) => {
                         scope_handoff = Some((block_id, pc, resume_pc, remaining_budget));
                         None
                     }
-                    Some(Ok(crate::baseline::NativeExecution::SlowExit {
-                        pc,
-                        remaining_budget,
-                        ..
-                    })) => {
+                    Some(Ok(ChainExecution::Direct(
+                        crate::baseline::NativeExecution::SlowExit {
+                            pc,
+                            remaining_budget,
+                            ..
+                        },
+                    ))) => {
                         stack.budget = remaining_budget;
                         active.pc = pc;
                         active.baseline_resume =
@@ -2910,11 +3002,30 @@ fn drive_in_place<B: ScriptHost>(
                             });
                         None
                     }
-                    Some(Ok(crate::baseline::NativeExecution::BudgetExceeded { pc })) => {
-                        Some(Err(Error::BudgetExceeded(pc)))
+                    Some(Ok(ChainExecution::Direct(
+                        crate::baseline::NativeExecution::BudgetExceeded { pc },
+                    ))) => Some(Err(Error::BudgetExceeded(pc))),
+                    Some(Ok(ChainExecution::Transfer {
+                        root_call_pc,
+                        root_resume_pc,
+                        root_dst_local,
+                        frames,
+                        leaf_exit,
+                    })) => {
+                        chain_transfer = Some((
+                            root_call_pc,
+                            root_resume_pc,
+                            root_dst_local,
+                            frames,
+                            leaf_exit,
+                        ));
+                        None
                     }
                     // Replaying an entry after committing stores would duplicate effects.
-                    Some(Err(crate::baseline::ExecError::TypedWriteBack)) => {
+                    Some(Err(
+                        crate::baseline::ExecError::TypedWriteBack
+                        | crate::baseline::ExecError::ChainTransfer,
+                    )) => {
                         return Err(Error::Heap);
                     }
                     None | Some(Err(_)) => None,
@@ -2932,6 +3043,25 @@ fn drive_in_place<B: ScriptHost>(
                 }
                 None
             };
+            if let Some((root_call_pc, root_resume_pc, root_dst_local, frames, leaf_exit)) =
+                chain_transfer
+            {
+                materialize_native_chain(
+                    &mut stack,
+                    id,
+                    root_call_pc,
+                    root_resume_pc,
+                    root_dst_local,
+                    frames,
+                    leaf_exit,
+                    &functions,
+                    *script_function_count,
+                    &realm,
+                    &mut available,
+                    baseline.as_deref_mut(),
+                )?;
+                continue;
+            }
             if let Some((block_id, pc, resume_pc, remaining_budget)) = call_handoff
                 && try_baseline_call_fast_path(
                     &mut stack,
@@ -3122,16 +3252,45 @@ fn drive_in_place<B: ScriptHost>(
         #[cfg(feature = "baseline-jit")]
         let exit = match exit {
             Exit::LoopOsr { offset, resume } => {
-                if !active.osr_attempted.contains(&offset)
-                    && let Some(block_id) = active.baseline_eligible()
-                    && let Some(hook) = baseline.as_deref_mut()
+                let (can_osr, active_global) = {
+                    let active = stack.frames[id].as_ref().expect("script frame");
+                    (
+                        if !active.osr_attempted.contains(&offset) {
+                            active.baseline_eligible()
+                        } else {
+                            None
+                        },
+                        active.global,
+                    )
+                };
+                if let Some(block_id) = can_osr
+                    && baseline.is_some()
                 {
+                    let root_parent = stack
+                        .ancestor(block.level)
+                        .filter(|link| {
+                            stack
+                                .frames
+                                .get(link.frame)
+                                .and_then(|f| f.as_ref())
+                                .is_some_and(|f| {
+                                    f.version == link.version && f.global == active_global
+                                })
+                        })
+                        .map(|link| (link.frame, link.version));
+                    let chain_limits = ChainLimits {
+                        max_depth: (MAX_CALLS + 1).saturating_sub(stack.live.len()),
+                        available_words: *available,
+                        root_parent,
+                    };
+                    let hook = baseline.as_deref_mut().expect("baseline hook");
+                    let active = stack.frames[id].as_mut().expect("script frame");
                     active.osr_attempted.push(offset);
                     let (locals, arguments) = active.registers.split_at_mut(block.locals);
                     if hook.needs_string_methods(block_id) {
                         hook.set_pristine_string_methods(realm.pristine_string_methods());
                     }
-                    match hook.try_execute(
+                    match hook.try_execute_chained(
                         block_id,
                         crate::baseline::EntryKind::OsrLoop(offset),
                         crate::baseline::NativeFrame {
@@ -3141,19 +3300,24 @@ fn drive_in_place<B: ScriptHost>(
                             pending: &mut active.baseline_lease,
                         },
                         stack.budget,
+                        chain_limits,
                     ) {
-                        Some(Ok(crate::baseline::NativeExecution::Return {
-                            value,
-                            remaining_budget,
-                        })) => {
+                        Some(Ok(ChainExecution::Direct(
+                            crate::baseline::NativeExecution::Return {
+                                value,
+                                remaining_budget,
+                            },
+                        ))) => {
                             stack.budget = remaining_budget;
                             Exit::Return(value)
                         }
-                        Some(Ok(crate::baseline::NativeExecution::CallHandoff {
-                            pc,
-                            resume_pc,
-                            remaining_budget,
-                        })) => {
+                        Some(Ok(ChainExecution::Direct(
+                            crate::baseline::NativeExecution::CallHandoff {
+                                pc,
+                                resume_pc,
+                                remaining_budget,
+                            },
+                        ))) => {
                             let _ = try_baseline_call_fast_path(
                                 &mut stack,
                                 id,
@@ -3169,12 +3333,14 @@ fn drive_in_place<B: ScriptHost>(
                             )?;
                             continue;
                         }
-                        Some(Ok(crate::baseline::NativeExecution::PropertyHandoff {
-                            pc,
-                            resume_pc,
-                            remaining_budget,
-                            ..
-                        })) => {
+                        Some(Ok(ChainExecution::Direct(
+                            crate::baseline::NativeExecution::PropertyHandoff {
+                                pc,
+                                resume_pc,
+                                remaining_budget,
+                                ..
+                            },
+                        ))) => {
                             if remaining_budget > 0
                                 && hook.try_property_fast_path(
                                     block_id,
@@ -3203,12 +3369,14 @@ fn drive_in_place<B: ScriptHost>(
                             }
                             continue;
                         }
-                        Some(Ok(crate::baseline::NativeExecution::ScopeHandoff {
-                            pc,
-                            resume_pc,
-                            remaining_budget,
-                            ..
-                        })) => {
+                        Some(Ok(ChainExecution::Direct(
+                            crate::baseline::NativeExecution::ScopeHandoff {
+                                pc,
+                                resume_pc,
+                                remaining_budget,
+                                ..
+                            },
+                        ))) => {
                             let fast_hit = remaining_budget > 0
                                 && hook.try_scope_fast_path(block_id, pc, &mut *stack);
                             let active = stack.frames[id].as_mut().expect("script frame");
@@ -3231,11 +3399,13 @@ fn drive_in_place<B: ScriptHost>(
                             }
                             continue;
                         }
-                        Some(Ok(crate::baseline::NativeExecution::SlowExit {
-                            pc,
-                            remaining_budget,
-                            ..
-                        })) => {
+                        Some(Ok(ChainExecution::Direct(
+                            crate::baseline::NativeExecution::SlowExit {
+                                pc,
+                                remaining_budget,
+                                ..
+                            },
+                        ))) => {
                             stack.budget = remaining_budget;
                             active.pc = pc;
                             active.baseline_resume =
@@ -3248,11 +3418,39 @@ fn drive_in_place<B: ScriptHost>(
                                 });
                             continue;
                         }
-                        Some(Ok(crate::baseline::NativeExecution::BudgetExceeded { pc })) => {
+                        Some(Ok(ChainExecution::Direct(
+                            crate::baseline::NativeExecution::BudgetExceeded { pc },
+                        ))) => {
                             return Err(Error::BudgetExceeded(pc));
                         }
-                        Some(Err(crate::baseline::ExecError::TypedWriteBack)) => {
+                        Some(Err(
+                            crate::baseline::ExecError::TypedWriteBack
+                            | crate::baseline::ExecError::ChainTransfer,
+                        )) => {
                             return Err(Error::Heap);
+                        }
+                        Some(Ok(ChainExecution::Transfer {
+                            root_call_pc,
+                            root_resume_pc,
+                            root_dst_local,
+                            frames,
+                            leaf_exit,
+                        })) => {
+                            materialize_native_chain(
+                                &mut stack,
+                                id,
+                                root_call_pc,
+                                root_resume_pc,
+                                root_dst_local,
+                                frames,
+                                leaf_exit,
+                                &functions,
+                                *script_function_count,
+                                &realm,
+                                &mut available,
+                                Some(hook),
+                            )?;
+                            continue;
                         }
                         None | Some(Err(_)) => {
                             #[cfg(feature = "dfg-tier")]
@@ -3273,13 +3471,15 @@ fn drive_in_place<B: ScriptHost>(
                     }
                     #[cfg(not(feature = "dfg-tier"))]
                     {
-                        active.pc = resume;
+                        stack.frames[id].as_mut().expect("script frame").pc = resume;
                         continue;
                     }
                 }
             }
             other => other,
         };
+        #[cfg(feature = "dfg-tier")]
+        let active = stack.frames[id].as_mut().expect("script frame");
         #[cfg(feature = "dfg-tier")]
         let exit = match exit {
             Exit::LoopOsr { offset, resume } => {
@@ -3334,12 +3534,14 @@ fn drive_in_place<B: ScriptHost>(
                         }
                     }
                 } else {
+                    let active = stack.frames[id].as_mut().expect("script frame");
                     active.pc = resume;
                     continue;
                 }
             }
             other => other,
         };
+        let active = stack.frames[id].as_mut().expect("script frame");
         let exit = match exit {
             Exit::Await {
                 point,
@@ -4600,6 +4802,15 @@ fn drive_in_place<B: ScriptHost>(
                         };
                         if index < *script_function_count && matches!(callee, Code::Script(_)) {
                             child.block_id = Some(Some(index));
+                            #[cfg(feature = "baseline-jit")]
+                            if !construct
+                                && let Some(hook) = baseline.as_deref_mut()
+                                && let Some(caller) = stack.frames[id].as_mut()
+                                && let Some(lease) = caller.baseline_lease.as_mut()
+                                && let Some(owner) = caller.block_id
+                            {
+                                hook.bind_script_call(owner, resume, index, lease);
+                            }
                         }
                         if let FunctionKind::FieldInitializer(site) = callee.kind {
                             child.field_site = Some(match site {

@@ -193,8 +193,16 @@ mod linux_x86_64 {
         assert!(stat(&stats, "entries") >= 20, "{stats:?}");
         assert!(stat(&stats, "osr") >= 1, "{stats:?}");
         assert!(stat(&stats, "returns") >= 20, "{stats:?}");
-        assert!(stat(&stats, "call_handoffs") >= 20, "{stats:?}");
-        assert!(stat(&stats, "call_resumes") >= 20, "{stats:?}");
+        assert!(stat(&stats, "inlined_calls") >= 20, "{stats:?}");
+        assert!(
+            stat(&stats, "call_handoffs") + stat(&stats, "inlined_calls") >= 20,
+            "{stats:?}"
+        );
+        assert_eq!(
+            stat(&stats, "call_resumes"),
+            stat(&stats, "call_handoffs"),
+            "{stats:?}"
+        );
         assert!(stat(&stats, "property_handoffs") >= 100, "{stats:?}");
         assert!(stat(&stats, "property_resumes") >= 100, "{stats:?}");
         assert!(stat(&stats, "ic_hits") >= 100, "{stats:?}");
@@ -1406,6 +1414,113 @@ mod linux_x86_64 {
         let min_budget = high;
         let mut checkpoints = vec![1, 10, 50, min_budget / 2, (min_budget * 3) / 4];
         checkpoints.extend(min_budget.saturating_sub(5)..=min_budget + 1);
+        checkpoints.sort_unstable();
+        checkpoints.dedup();
+        for budget in checkpoints {
+            let i_out = run_budget(false, budget);
+            let j_out = run_budget(true, budget);
+            assert_eq!(
+                j_out.status.success(),
+                i_out.status.success(),
+                "budget={budget}"
+            );
+            assert_eq!(j_out.stdout, i_out.stdout, "budget={budget}");
+            assert_eq!(j_out.stderr, i_out.stderr, "budget={budget}");
+        }
+    }
+
+    #[test]
+    fn cli_call_chaining_and_scalar_inlining_stats_and_exact_budget_parity() {
+        let script = "
+            function g(a, b) { return (a + b) & 65535; }
+            function f(x) {
+                for (var i = 0; i < 128; i++) x = g(x, i);
+                return x;
+            }
+            function fib(n) {
+                if (n <= 1) return n;
+                return fib(n - 1) + fib(n - 2);
+            }
+            function leaf(v, bad) {
+                if (bad) throw new RangeError('deopt:' + v);
+                return v + 3;
+            }
+            function mid(v, bad) { return leaf(v, bad) + 1; }
+
+            var x = 0;
+            for (var w = 0; w < 8; w++) x = f(x);
+            x = 0;
+            for (var r = 0; r < 32; r++) x = f(x);
+            var rFib = fib(13);
+            var warm = 0;
+            for (var j = 0; j < 60; j++) warm = warm + mid(j, false);
+            var slow = mid('s:', false);
+            var msg = '';
+            try { mid(5, true); } catch (e) { msg = e.name + ':' + e.message; }
+            print('chain_inline', x, rFib, warm, slow, msg);
+        ";
+
+        let interp = run_cli(&["-e", script]);
+        assert!(
+            interp.status.success() && interp.stderr.is_empty(),
+            "{interp:?}"
+        );
+        let jit = run_cli(&["--baseline-jit", "-e", script]);
+        assert!(jit.status.success() && jit.stderr.is_empty(), "{jit:?}");
+        assert_eq!(jit.stdout, interp.stdout);
+
+        let jit_stats = run_cli(&["--baseline-jit", "--baseline-jit-stats", "-e", script]);
+        assert!(jit_stats.status.success(), "{jit_stats:?}");
+        assert_eq!(jit_stats.stdout, interp.stdout);
+        let stats = parse_baseline_stats(&jit_stats.stderr);
+        assert!(stat(&stats, "inlined_calls") >= 4096, "{stats:?}");
+        assert!(stat(&stats, "chain_entries") >= 500, "{stats:?}");
+        assert!(stat(&stats, "chain_returns") >= 500, "{stats:?}");
+        assert!(stat(&stats, "chain_deopts") >= 2, "{stats:?}");
+
+        // Exact CLI `--max-instructions` sweep over inlined leaf + direct-chained recursion.
+        let budget_script = "
+            function g(a, b) { return (a + b) & 255; }
+            function f(x) {
+                for (var i = 0; i < 64; i++) x = g(x, i);
+                return x;
+            }
+            function fib(n) {
+                if (n <= 1) return n;
+                return fib(n - 1) + fib(n - 2);
+            }
+            var acc = 0;
+            for (var r = 0; r < 10; r++) acc = f(acc);
+            print(acc + fib(10));
+        ";
+        let run_budget = |jit: bool, budget: usize| -> Output {
+            let b = budget.to_string();
+            if jit {
+                run_cli(&[
+                    "--baseline-jit",
+                    "--max-instructions",
+                    &b,
+                    "-e",
+                    budget_script,
+                ])
+            } else {
+                run_cli(&["--max-instructions", &b, "-e", budget_script])
+            }
+        };
+        let mut low = 1usize;
+        let mut high = 200_000usize;
+        assert!(run_budget(false, high).status.success());
+        while high - low > 1 {
+            let mid = (low + high) / 2;
+            if run_budget(false, mid).status.success() {
+                high = mid;
+            } else {
+                low = mid;
+            }
+        }
+        let min_budget = high;
+        let mut checkpoints = vec![1, 10, 50, min_budget / 2, (min_budget * 3) / 4];
+        checkpoints.extend(min_budget.saturating_sub(6)..=min_budget + 1);
         checkpoints.sort_unstable();
         checkpoints.dedup();
         for budget in checkpoints {

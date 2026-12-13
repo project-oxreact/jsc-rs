@@ -188,6 +188,31 @@ impl ObjectRef {
     pub(in crate::interpreter) fn callback_info(&self) -> Option<Callback> {
         self.0.realm.callbacks.borrow().get(&self.0.id).copied()
     }
+
+    /// Inspect whether this object is an ordinary, un-wrapped JS script closure
+    /// eligible for guarded Baseline call chaining, returning
+    /// `(callee_index, parent_frame, parent_version, identity)`.
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) fn chainable_script_callback(&self) -> Option<(usize, usize, usize, Value)> {
+        if self.is_bound()
+            || self.is_proxy()
+            || self.promise_function().is_some()
+            || self.host_constructor().is_some()
+            || self.is_wasm_function()
+            || self.generator_method().is_some()
+            || self.is_revoker()
+            || self.collection_function().is_some()
+        {
+            return None;
+        }
+        let info = self.callback_info()?;
+        Some((
+            info.index,
+            info.parent.frame,
+            info.parent.version,
+            self.identity(),
+        ))
+    }
 }
 
 /// Trace from the realm and live registers only. Protected handles from

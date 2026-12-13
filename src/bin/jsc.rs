@@ -187,7 +187,7 @@ fn execute_script_dfg(
 #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
 fn write_baseline_stats(stats: &jsc_rs::baseline::BaselineStats) {
     eprintln!(
-        "baseline-jit: compiled={} refused={} jettisons={} recompilations={} entries={} osr={} returns={} call_handoffs={} call_resumes={} call_ic_hits={} call_ic_poly_hits={} call_ic_misses={} call_ic_invalidations={} construct_ic_hits={} construct_ic_misses={} construct_ic_invalidations={} varargs_hits={} varargs_misses={} bound_hits={} bound_misses={} property_handoffs={} property_resumes={} ic_hits={} ic_misses={} ic_invalidations={} array_hits={} array_misses={} array_invalidations={} key_conversions={} typed_loads={} typed_stores={} typed_members={} typed_misses={} typed_invalidations={} typed_megamorphic={} native_loads={} native_stores={} native_members={} window_fills={} window_skips={} window_unprofitable={} window_moves={} window_muted={} images={} images_reused={} bytes_reused={} bytes_copied={} write_backs={} bytes_written={} array_native_gets={} array_native_lengths={} array_admitted={} array_skipped={} array_refused={} scope_handoffs={} scope_resumes={} scope_hits={} scope_misses={} scope_invalidations={} slow_exits={} slow_resumes={} abrupt={} budget_exits={}",
+        "baseline-jit: compiled={} refused={} jettisons={} recompilations={} entries={} osr={} returns={} call_handoffs={} call_resumes={} chain_entries={} chain_returns={} chain_deopts={} inlined_calls={} call_ic_hits={} call_ic_poly_hits={} call_ic_misses={} call_ic_invalidations={} construct_ic_hits={} construct_ic_misses={} construct_ic_invalidations={} varargs_hits={} varargs_misses={} bound_hits={} bound_misses={} property_handoffs={} property_resumes={} ic_hits={} ic_misses={} ic_invalidations={} array_hits={} array_misses={} array_invalidations={} key_conversions={} typed_loads={} typed_stores={} typed_members={} typed_misses={} typed_invalidations={} typed_megamorphic={} native_loads={} native_stores={} native_members={} window_fills={} window_skips={} window_unprofitable={} window_moves={} window_muted={} images={} images_reused={} bytes_reused={} bytes_copied={} write_backs={} bytes_written={} array_native_gets={} array_native_lengths={} array_admitted={} array_skipped={} array_refused={} scope_handoffs={} scope_resumes={} scope_hits={} scope_misses={} scope_invalidations={} slow_exits={} slow_resumes={} abrupt={} budget_exits={}",
         stats.compiled_blocks,
         stats.refused_blocks,
         stats.jettisons,
@@ -197,6 +197,10 @@ fn write_baseline_stats(stats: &jsc_rs::baseline::BaselineStats) {
         stats.native_returns,
         stats.native_call_handoffs,
         stats.native_call_resumes,
+        stats.direct_call_chain_entries,
+        stats.direct_call_chain_returns,
+        stats.direct_call_chain_deopts,
+        stats.inlined_call_hits,
         stats.call_ic_hits,
         stats.call_ic_polymorphic_hits,
         stats.call_ic_misses,

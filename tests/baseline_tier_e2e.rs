@@ -768,8 +768,12 @@ fn nested_numeric_hot_functions_and_osr_loops_handoff_and_resume_natively() {
         "expected OSR entry into outer() loop containing op_call: {stats:?}"
     );
     assert!(
-        stats.native_call_handoffs >= 400,
-        "expected repeated native op_call handoffs: {stats:?}"
+        stats.native_call_handoffs >= 100 && stats.inlined_call_hits >= 400,
+        "expected repeated native op_call handoffs/chaining and scalar leaf inlining: {stats:?}"
+    );
+    assert!(
+        stats.native_call_handoffs + stats.inlined_call_hits >= 400,
+        "expected >=400 total native calls: {stats:?}"
     );
     assert_eq!(
         stats.native_call_resumes, stats.native_call_handoffs,
@@ -3781,6 +3785,363 @@ fn guarded_bound_calls_and_bound_constructs_chains_gc_limits_and_exact_budgets()
             execute_script_with_baseline(&j_s, budget).map(|r| r.value),
             i_s.execute_value(budget),
             "bound call budget mismatch at budget={budget} (min_budget={min_budget})"
+        );
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn direct_guarded_native_call_chaining_deopt_stack_overflow_gc_and_budgets() {
+    // 1. Target 32x128 (4096-call) hot monomorphic loop chains directly without VM round trips.
+    let bench_src = "
+        function g(a, b) { return (a + b) & 65535; }
+        function f(x) {
+            for (var i = 0; i < 128; i++) x = g(x, i);
+            return x;
+        }
+        var warm = 0;
+        for (var w = 0; w < 8; w++) warm = f(warm);
+        var x = warm;
+        for (var r = 0; r < 32; r++) x = f(x);
+        x;
+    ";
+    let interp_bench = compile_js(bench_src).execute_value(5_000_000).unwrap();
+    let jit_bench_script = compile_js(bench_src);
+    let mut bench_tier = BaselineTier::new(&jit_bench_script);
+    let jit_bench = bench_tier.execute_value(5_000_000).unwrap();
+    assert_eq!(jit_bench, interp_bench);
+    let bstats = bench_tier.stats();
+    assert!(
+        bstats.inlined_call_hits >= 4000,
+        "expected >=4000 inlined scalar leaf calls for 32x128 benchmark: {bstats:?}"
+    );
+    assert_eq!(
+        bstats.native_call_handoffs, 0,
+        "pure scalar leaf benchmark should avoid call handoffs completely: {bstats:?}"
+    );
+    assert_eq!(
+        bstats.direct_call_chain_deopts, 0,
+        "unexpected mid-chain deopt in pure scalar benchmark: {bstats:?}"
+    );
+
+    // Explicit invalidation of inlined leaf `g` (fn 0) must cascade and invalidate caller `f`
+    // (fn 1); recompiling both restores inlining on rerun.
+    assert!(bench_tier.invalidate_block(Some(0), jsc_rs::baseline::JettisonReason::Explicit));
+    assert!(
+        bench_tier.is_jettisoned(Some(1)),
+        "invalidating inlined leaf g must also jettison caller f"
+    );
+    assert_eq!(bench_tier.recompile_block(Some(0)), Ok(true));
+    assert_eq!(bench_tier.recompile_block(Some(1)), Ok(true));
+    let inlined_before = bench_tier.stats().inlined_call_hits;
+    let rerun = bench_tier.execute_value(5_000_000).unwrap();
+    assert_eq!(rerun, interp_bench);
+    assert!(
+        bench_tier.stats().inlined_call_hits >= inlined_before + 4000,
+        "expected scalar leaf inlining to resume after recompilation: {:?}",
+        bench_tier.stats()
+    );
+
+    // 2. Recursive, mutually recursive, polymorphic 4-way closure chaining, mid-chain slow-exit
+    //    deopt without side-effect replay, mid-chain throw with stack trace & try/catch/finally,
+    //    mid-chain property handoff + GC rooting, and recursive StackOverflow catchability.
+    let full_src = "
+        function fib(n) {
+            if (n <= 1) return n;
+            return fib(n - 1) + fib(n - 2);
+        }
+        function isEven(n) {
+            if (n === 0) return 1;
+            return isOdd(n - 1);
+        }
+        function isOdd(n) {
+            if (n === 0) return 0;
+            return isEven(n - 1);
+        }
+        function p0(a, b) { return a + b + 1; }
+        function p1(a, b) { return a + b + 2; }
+        function p2(a, b) { return a + b + 3; }
+        function p3(a, b) { return a + b + 4; }
+        function polyLoop(a0, a1, a2, a3, n) {
+            var acc = 0;
+            for (var i = 0; i < n; i++) {
+                var k = i & 3;
+                var fn = k === 0 ? a0 : (k === 1 ? a1 : (k === 2 ? a2 : a3));
+                acc = acc + fn(i, 5);
+            }
+            return acc;
+        }
+        let trace = '';
+        function leafMixed(v, box, triggerThrow, doGc) {
+            if (triggerThrow) {
+                throw new TypeError('midchain:' + v);
+            }
+            if (doGc) {
+                let tmp = { a: v, b: [1, 2, 3] };
+                fullGC();
+                return tmp.a + box.bias;
+            }
+            // Triggers string-addition slow exit when v is a string; stays pure Int32 otherwise.
+            return v + 10;
+        }
+        function midMixed(v, box, triggerThrow, doGc) {
+            let res = leafMixed(v, box, triggerThrow, doGc);
+            return res + 1;
+        }
+        function outerMixed(v, box, triggerThrow, doGc) {
+            let out = 0;
+            try {
+                out = midMixed(v, box, triggerThrow, doGc);
+            } catch (e) {
+                trace = trace + 'caught:' + e.name + ':' + e.message + ';';
+                out = -7;
+            } finally {
+                trace = trace + 'fin;';
+            }
+            return out;
+        }
+        function blow(n) { return blow(n + 1) + 1; }
+
+        let rFib = fib(14);
+        let rPar = 0;
+        for (let k = 0; k < 40; k++) rPar = rPar + isEven(20) + isOdd(21);
+        let rPoly = polyLoop(p0, p1, p2, p3, 700);
+
+        let box = { bias: 7 };
+        let rWarm = 0;
+        for (let j = 0; j < 60; j++) {
+            rWarm = rWarm + midMixed(j, box, false, false);
+        }
+        // Trigger mid-chain slow-exit (string + int), mid-chain GC + property handoff,
+        // and mid-chain throw caught in outer try/catch/finally.
+        let rSlow = midMixed('hi', box, false, false);
+        let rGc = midMixed(41, box, false, true);
+        let rThrow = outerMixed(9, box, true, false);
+        let rAfter = midMixed(12, box, false, false);
+
+        let rOverflow = 0;
+        try {
+            blow(0);
+        } catch (e) {
+            if (e.name === 'RangeError') rOverflow = 1;
+        }
+
+        print('full', rFib, rPar, rPoly, rWarm, rSlow, rGc, rThrow, rAfter, rOverflow, trace);
+        rFib + rPar + rPoly + rWarm + rGc + rThrow + rAfter + rOverflow;
+    ";
+    let mut interp_out = Vec::new();
+    let interp_full = compile_js(full_src)
+        .execute_value_with_output(8_000_000, |args| interp_out.push(args.to_vec()))
+        .unwrap();
+    let jit_full_script = compile_js(full_src);
+    let mut jit_out = Vec::new();
+    let mut full_tier = BaselineTier::new(&jit_full_script);
+    let jit_full = full_tier
+        .execute_value_with_output(8_000_000, |args| jit_out.push(args.to_vec()))
+        .unwrap();
+    assert_eq!(jit_full, interp_full);
+    assert_eq!(jit_out, interp_out);
+    let fstats = full_tier.stats();
+    assert!(
+        fstats.direct_call_chain_entries >= 1000 && fstats.direct_call_chain_returns >= 1000,
+        "expected chained recursive + polymorphic calls: {fstats:?}"
+    );
+    assert!(
+        fstats.direct_call_chain_deopts >= 3,
+        "expected mid-chain deopts for slow exit, GC/property, throw, and stack overflow: {fstats:?}"
+    );
+    assert!(
+        fstats.call_ic_polymorphic_hits >= 100,
+        "expected polymorphic closure chaining hits: {fstats:?}"
+    );
+
+    // 3. Exact instruction-by-instruction budget sweep across chained calls & mid-chain slow exit.
+    let sweep_src = "
+        function leaf(a, b) { return (a + b) & 65535; }
+        function mid(x, y) { return leaf(x, y) + leaf(y, 1); }
+        function run(n) {
+            var s = 0;
+            for (var i = 0; i < n; i++) s = s + mid(i, i + 1);
+            return s;
+        }
+        run(55) + mid('s', 2).length;
+    ";
+    let probe = compile_js(sweep_src);
+    let mut low = 0usize;
+    let mut high = 300_000usize;
+    while low < high {
+        let mid_b = low + (high - low) / 2;
+        if probe.execute_value(mid_b).is_ok() {
+            high = mid_b;
+        } else {
+            low = mid_b + 1;
+        }
+    }
+    let min_budget = low;
+    assert!(min_budget > 500 && min_budget < 300_000);
+    let mut budgets: Vec<usize> = (0..=40).collect();
+    let tail = min_budget.saturating_sub(140);
+    budgets.extend(tail..=min_budget + 2);
+    for b in (40..tail).step_by(97) {
+        budgets.push(b);
+    }
+    for budget in budgets {
+        let i_s = compile_js(sweep_src);
+        let j_s = compile_js(sweep_src);
+        assert_eq!(
+            execute_script_with_baseline(&j_s, budget).map(|r| r.value),
+            i_s.execute_value(budget),
+            "chained call budget mismatch at budget={budget} (min_budget={min_budget})"
+        );
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn safe_scalar_leaf_inlining_dag_bailout_stack_limit_and_exact_budgets() {
+    let source = "
+        function clamp(x, lo, hi) {
+            if (x < lo) return lo;
+            if (x > hi) return hi;
+            return x;
+        }
+        function mix(a, b) {
+            let t = (a + b) ^ (a * 3);
+            return (t & 65535) - (b >>> 1);
+        }
+        function neg(x) {
+            return -x;
+        }
+        function mul(a, b) {
+            return a * b;
+        }
+        function withMissing(a, b) {
+            if (b === 1) return a + 10;
+            return a;
+        }
+        function driver(n, extra, useString) {
+            let acc = 1;
+            for (let i = 0; i < n; i++) {
+                acc = mix(acc, i);
+                acc = clamp(acc, -500, 500);
+            }
+            let m = withMissing(acc);
+            let n0 = neg(extra);
+            let nz = mul(-3, extra);
+            let s = useString ? mix('a', 1) : mix(acc, 2);
+            return m + n0 + (Object.is(nz, -0) ? 1000 : nz) + (useString ? s.length : s);
+        }
+        function reachLeafAtDepth(d) {
+            if (d === 0) return clamp(42, 0, 100);
+            return reachLeafAtDepth(d - 1);
+        }
+
+        let total = 0;
+        for (let k = 0; k < 12; k++) {
+            total = total + driver(80, 5, false);
+        }
+        // Trigger negative-zero bailouts, overflow bailout, double bailout, and string bailout.
+        let rNegZero = driver(5, 0, false);
+        let rStr = driver(5, 2, true);
+        let rOverflow = mix(1073741824, 1073741824);
+        let rDouble = clamp(12.5, 0, 20);
+
+        // Exact MAX_CALLS (256) boundary with an inlined leaf at the base of recursion:
+        // depth 254 succeeds; depth 256 exceeds MAX_CALLS and must throw catchable RangeError.
+        let depthOk = reachLeafAtDepth(250);
+        let depthOverflow = 0;
+        try {
+            reachLeafAtDepth(260);
+        } catch (e) {
+            if (e.name === 'RangeError') depthOverflow = 1;
+        }
+
+        print('inline', total, rNegZero, rStr, rOverflow, rDouble, depthOk, depthOverflow);
+        total + rNegZero + rStr + depthOk + depthOverflow;
+    ";
+
+    let mut interp_out = Vec::new();
+    let expected = compile_js(source)
+        .execute_value_with_output(8_000_000, |args| interp_out.push(args.to_vec()))
+        .unwrap();
+
+    let jit_script = compile_js(source);
+    let mut jit_out = Vec::new();
+    let mut tier = BaselineTier::new(&jit_script);
+    let actual = tier
+        .execute_value_with_output(8_000_000, |args| jit_out.push(args.to_vec()))
+        .unwrap();
+
+    assert_eq!(actual, expected);
+    assert_eq!(jit_out, interp_out);
+
+    let driver_block = tier
+        .compiled_block(Some(5))
+        .expect("driver (fn 5) must compile");
+    assert!(
+        driver_block.inlined_callees().contains(&0) && driver_block.inlined_callees().contains(&1),
+        "driver must inline clamp (0) and mix (1): {:?}",
+        driver_block.inlined_callees()
+    );
+    let stats = tier.stats();
+    assert!(
+        stats.inlined_call_hits >= 1000,
+        "expected >=1000 inlined scalar leaf calls: {stats:?}"
+    );
+    assert!(
+        stats.native_call_handoffs >= 2,
+        "expected side-exit fallback handoffs on -0 / string / missing-arg bailouts: {stats:?}"
+    );
+
+    // Exact instruction-by-instruction budget sweep across both straight-line and
+    // forward-branching inlined leaves (verifying exact mid-callee BudgetExceeded PCs).
+    let sweep_src = "
+        function clamp(x, lo, hi) {
+            if (x < lo) return lo;
+            if (x > hi) return hi;
+            return x;
+        }
+        function step(a, b) {
+            return (a + b) & 255;
+        }
+        function run(n) {
+            let acc = 0;
+            for (let i = 0; i < n; i++) {
+                acc = step(acc, i);
+                acc = clamp(acc, 5, 200);
+            }
+            return acc;
+        }
+        let s = 0;
+        for (let k = 0; k < 10; k++) s = s + run(60);
+        s;
+    ";
+    let probe = compile_js(sweep_src);
+    let mut low = 0usize;
+    let mut high = 300_000usize;
+    while low < high {
+        let mid_b = low + (high - low) / 2;
+        if probe.execute_value(mid_b).is_ok() {
+            high = mid_b;
+        } else {
+            low = mid_b + 1;
+        }
+    }
+    let min_budget = low;
+    assert!(min_budget > 500 && min_budget < 300_000);
+    let mut budgets: Vec<usize> = (0..=40).collect();
+    let tail = min_budget.saturating_sub(140);
+    budgets.extend(tail..=min_budget + 2);
+    for b in (40..tail).step_by(97) {
+        budgets.push(b);
+    }
+    for budget in budgets {
+        let i_s = compile_js(sweep_src);
+        let j_s = compile_js(sweep_src);
+        assert_eq!(
+            execute_script_with_baseline(&j_s, budget).map(|r| r.value),
+            i_s.execute_value(budget),
+            "inlined leaf budget mismatch at budget={budget} (min_budget={min_budget})"
         );
     }
 }

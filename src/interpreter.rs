@@ -67,8 +67,8 @@ pub(crate) use stack::MAX_REQUEST_SOURCE;
 pub(crate) use stack::execute_script_with_host_functions;
 #[cfg(feature = "baseline-jit")]
 pub(crate) use stack::{
-    BaselineHook, CallSiteInfo, ObservedCallCallee, ScopeAccess, ScopeIdentity,
-    execute_script_with_baseline,
+    BaselineHook, CallSiteInfo, ChainExecution, ChainLimits, MaterializedChainFrame,
+    ObservedCallCallee, ScopeAccess, ScopeIdentity, execute_script_with_baseline,
 };
 pub(crate) use stack::{
     Block, CALLEE, Callee, DynamicCode, DynamicGoal, DynamicSource, EvalCompiler, FIRST_ARGUMENT,

@@ -1371,8 +1371,23 @@ const SRC_CALL_HEAVY_LOOP_OVER_ONE_SLICE: &str = "
 ";
 
 #[test]
-fn a_loop_that_calls_a_function_every_iteration_starts_each_entry_from_the_bytes_the_last_left() {
+fn an_inlined_numeric_call_keeps_the_typed_window_open() {
     let run = both(SRC_CALL_HEAVY_LOOP_OVER_ONE_SLICE);
+    let stats = &run.stats.typed_native;
+    assert!(run.stats.inlined_call_hits > 0, "{:?}", run.stats);
+    assert!(native(&run.stats) >= 6000, "{stats:?}");
+    assert_eq!(stats.fills, 1, "{stats:?}");
+    assert_eq!(stats.write_backs, 1, "{stats:?}");
+}
+
+#[test]
+fn a_loop_that_calls_a_function_every_iteration_starts_each_entry_from_the_bytes_the_last_left() {
+    // A captured input forces a handoff even when pure numeric leaves inline.
+    let source = SRC_CALL_HEAVY_LOOP_OVER_ONE_SLICE.replace(
+        "function bump(x) { return x + 1; }",
+        "let delta = 1; function bump(x) { return x + delta; }",
+    );
+    let run = both(&source);
     let stats = &run.stats.typed_native;
     // The slice reaches the loop under several cell words, an argument and the copies a
     // computed access makes, and they are one view: its windows pay, and nearly every access

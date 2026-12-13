@@ -85,6 +85,7 @@ impl Cells {
 
 #[derive(Default)]
 pub(in crate::baseline) struct FrameScratch {
+    pub(in crate::baseline) inlined: usize,
     pub(super) phase: Phase,
     pub(super) cells: Cells,
     pub(in crate::baseline) words: Vec<u64>,

@@ -61,6 +61,7 @@ impl BaselineTier<'_> {
         entry: EntryKind,
         frame: &mut Frame<'_>,
         budget: usize,
+        window: Option<&mut crate::baseline::function::active::Window<'_>>,
     ) -> Result<NativeExecution, ExecError> {
         let incoming = self.roots.enter(
             id,
@@ -78,8 +79,37 @@ impl BaselineTier<'_> {
             incoming,
             budget,
             scratch,
+            window,
             pristine.as_ref(),
         );
+        self.write_exit(id, frame, result)
+    }
+
+    // Hand the same selective writeback path the already executed native
+    // bank. The fresh child arguments own any dynamic CALLEE identity.
+    pub(in crate::baseline::runtime) fn restore_child(
+        &mut self,
+        id: Option<usize>,
+        frame: &mut Frame<'_>,
+        done: crate::baseline::function::active::Parked,
+    ) -> Result<NativeExecution, ExecError> {
+        let scratch = &mut self.scratch;
+        if let Err(err) = scratch.marshal(frame.locals, frame.arguments, &[]) {
+            scratch.recycle();
+            return Err(err);
+        }
+        scratch.words[..done.locals.len()].copy_from_slice(&done.locals);
+        scratch.phase = Phase::Pending;
+        self.write_exit(id, frame, Ok(done.exit))
+    }
+
+    fn write_exit(
+        &mut self,
+        id: Option<usize>,
+        frame: &mut Frame<'_>,
+        result: Result<NativeExecution, ExecError>,
+    ) -> Result<NativeExecution, ExecError> {
+        let scratch = &mut self.scratch;
         if scratch.phase != Phase::Pending {
             return result;
         }

@@ -32,6 +32,7 @@ fn charge(body: &Body, block: BlockView<'_>, plan: Option<&FramePlan>) -> Charge
     // constant slots and the allocation holding each safepoint bitmap.
     let mut bytes = ENTRY_BYTES
         + 2 * code.code_bytes().len()
+        + size_of_val(code.inlined_callees())
         + size_of_val(block.constants())
         + plan.map_or(0, FramePlan::metadata_bytes);
     let mut properties = false;
@@ -71,8 +72,9 @@ fn charge(body: &Body, block: BlockView<'_>, plan: Option<&FramePlan>) -> Charge
         } else if code.call_site(op.offset()).is_some() {
             // Call/construct (including varargs), feedback and link variants.
             bytes = bytes.saturating_add(
-                2048 + super::MAX_POLYMORPHIC_CALL_VARIANTS
-                    * (size_of::<super::CallVariantEntry>() + size_of::<usize>()),
+                2048 + size_of::<Option<crate::baseline::function::active::Route>>()
+                    + super::MAX_POLYMORPHIC_CALL_VARIANTS
+                        * (size_of::<super::CallVariantEntry>() + size_of::<usize>()),
             );
         }
     }
@@ -105,6 +107,7 @@ impl BaselineTier<'_> {
 
     pub(super) fn retire_revoked(&mut self) {
         for id in self.resident.revoked_keys() {
+            self.retire_inliners(id, super::JettisonReason::Explicit, 0);
             self.cache.remove(&id);
             self.resident.remove(&id);
             self.forget_sites(id);
@@ -172,6 +175,9 @@ impl BaselineTier<'_> {
         {
             return None;
         }
+        // Drain revoked publications before selecting any capacity
+        // victim so a discarded key cannot hide a pending invalidation.
+        self.retire_revoked();
         let body = self.compile_profiled(candidate);
         // Handler targets are not normal successors in the safepoint CFG.
         // Keep every materialized slot for these now-compilable blocks.

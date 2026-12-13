@@ -182,13 +182,14 @@ impl<'a> FtlTier<'a> {
 }
 
 impl BaselineHook for FtlTier<'_> {
-    fn try_execute(
+    fn try_execute_chained(
         &mut self,
         block_id: Option<usize>,
         entry: EntryKind,
         frame: crate::baseline::NativeFrame<'_>,
         budget: usize,
-    ) -> Option<Result<NativeExecution, ExecError>> {
+        _limits: interpreter::ChainLimits,
+    ) -> Option<Result<interpreter::ChainExecution, ExecError>> {
         let crate::baseline::NativeFrame {
             locals,
             arguments,
@@ -213,7 +214,7 @@ impl BaselineHook for FtlTier<'_> {
                 self.stats.osr_rejected += 1;
             }
         }
-        outcome.map(Ok)
+        outcome.map(interpreter::ChainExecution::Direct).map(Ok)
     }
     // Only pure scalar functions enter this tier. An interpreter handoff
     // completes the activation in bytecode, with no native continuation.

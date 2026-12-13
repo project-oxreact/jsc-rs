@@ -10,12 +10,14 @@
 //! function entry (`pc == 0`) or hot-loop OSR (`op_loop_hint`), and fall back
 //! to the interpreter when compilation is refused or a guard fails.
 
+mod active;
 mod capacity;
+mod chain;
+mod continuation;
 mod gc;
 pub(crate) use gc::Frame as NativeFrame;
 pub(super) use gc::{CELL_CALLABLE_BIT, CELL_OBJECT_BIT, FrameScratch, Incoming};
 type Body = Result<CompiledBaselineBlock, CompileError>;
-pub(crate) type FrameLease = super::capacity::Lease<Body>;
 use super::VirtualRegister;
 use super::function::PropertySite;
 use super::function::{
@@ -30,13 +32,14 @@ use crate::interpreter::typed_access::{
     Typed, TypedMiss, ViewMember, element_load, element_store, view_member_load,
 };
 use crate::interpreter::{
-    self, BaselineHook, CallSiteInfo, ObservedCallCallee, Realm, RuntimeValue, ScopeAccess,
-    ScopeIdentity,
+    self, BaselineHook, CALLEE, CallSiteInfo, ChainExecution, ChainLimits, FIRST_ARGUMENT,
+    MaterializedChainFrame, ObservedCallCallee, Realm, RuntimeValue, ScopeAccess, ScopeIdentity,
 };
 use crate::objects::{ArrayReadOutcome, ArrayWritePlan};
 use crate::property::{MAX_ARRAY_INDEX, PropertyKey, parse_array_index};
 use crate::tier_profile::TierSession;
 use crate::values::ValueBits;
+pub(crate) use continuation::FrameLease;
 pub use gc::RootStats;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
@@ -88,6 +91,10 @@ pub struct BlockTransitionCounters {
     pub returns: usize,
     pub call_handoffs: usize,
     pub call_resumes: usize,
+    pub direct_call_chain_entries: usize,
+    pub direct_call_chain_returns: usize,
+    pub direct_call_chain_deopts: usize,
+    pub inlined_call_hits: usize,
     pub call_ic_hits: usize,
     pub call_ic_polymorphic_hits: usize,
     pub call_ic_misses: usize,
@@ -123,6 +130,12 @@ pub struct BlockTransitionCounters {
 /// Execution and compilation counters recorded by an opt-in [`BaselineTier`] run.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct BaselineStats {
+    /// Sealed numeric call batches, completed calls and precise child exits.
+    pub active_windows: usize,
+    pub active_returns: usize,
+    pub active_side_exits: usize,
+    /// Actual scalar stack growths. Capacity is included in root scratch bytes.
+    pub active_stack_growths: usize,
     pub compiled_blocks: usize,
     pub refused_blocks: usize,
     pub jettisons: usize,
@@ -131,6 +144,10 @@ pub struct BaselineStats {
     pub native_osr_entries: usize,
     pub native_call_handoffs: usize,
     pub native_call_resumes: usize,
+    pub direct_call_chain_entries: usize,
+    pub direct_call_chain_returns: usize,
+    pub direct_call_chain_deopts: usize,
+    pub inlined_call_hits: usize,
     pub call_ic_hits: usize,
     pub call_ic_polymorphic_hits: usize,
     pub call_ic_misses: usize,
@@ -250,8 +267,8 @@ struct ArrayAccessProfile {
     invalidated: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct CallVariantEntry {
+    dependency: Option<super::capacity::CallDependency>,
     callee_index: usize,
     identity: Option<crate::handles::Value>,
     is_bound: bool,
@@ -259,8 +276,9 @@ struct CallVariantEntry {
     expected_prototype: Option<crate::handles::Value>,
 }
 
-#[derive(Default, Debug)]
+#[derive(Default)]
 struct CallLinkEntry {
+    route: Option<super::function::active::Route>,
     state: CallSiteState,
     variants: Vec<CallVariantEntry>,
 }
@@ -283,6 +301,8 @@ pub struct BaselineTier<'a> {
     typed_sites: HashMap<(Option<usize>, usize), TypedSiteCache>,
     host_calls: super::HostCalls,
     scratch: FrameScratch,
+    active_calls: bool,
+    recursion: super::function::active::Stack,
     session: Rc<TierSession>,
     roots: gc::Maps,
     recovery: super::deopt::Mode,
@@ -321,6 +341,8 @@ impl<'a> BaselineTier<'a> {
             resident: super::capacity::Cache::new(limits),
             attempts_left: 0,
             block_counters: BTreeMap::new(),
+            active_calls: true,
+            recursion: Default::default(),
             call_links: HashMap::new(),
             call_feedback: BTreeMap::new(),
             property_caches: HashMap::new(),
@@ -355,6 +377,12 @@ impl<'a> BaselineTier<'a> {
         let profile = self.session.profile();
         let start = profile.enabled().then(Instant::now);
         let compiled = compile_baseline_candidate_in(Some(self.script), candidate, self.features)?;
+        let compiled = if self.inline_valid(&compiled) {
+            compiled
+        } else {
+            drop(compiled);
+            compile_baseline_candidate_in(None, candidate, self.features)?
+        };
         if let Some(start) = start {
             profile.record_compile(index, start.elapsed().as_nanos() as u64);
         }
@@ -483,6 +511,7 @@ impl<'a> BaselineTier<'a> {
         self.cache.insert(function_index, next_slot);
         self.resident.remove(&function_index);
         self.forget_sites(function_index);
+        self.retire_inliners(function_index, reason, cooldown);
         self.stats.jettisons += 1;
         let counters = self.counters_mut(function_index);
         counters.jettisons += 1;
@@ -672,7 +701,23 @@ impl<'a> BaselineTier<'a> {
                 .or_default()
                 .scope_cache_invalidations += count;
         }
-        self.call_links.clear();
+        // Only verified code-to-code dependencies cross realm boundaries.
+        // Drop every object identity and all bound/construct variants.
+        self.call_links.retain(|_, link| {
+            if link.variants.is_empty()
+                || !link.variants.iter().all(|v| {
+                    !v.is_bound
+                        && v.new_target_identity.is_none()
+                        && v.dependency.as_ref().is_some_and(|edge| edge.is_valid())
+                })
+            {
+                return false;
+            }
+            for v in &mut link.variants {
+                v.identity = None;
+            }
+            true
+        });
         self.typed_sites.clear();
         self.weak = Default::default();
         self.retire_revoked();
@@ -689,36 +734,15 @@ impl<'a> BaselineTier<'a> {
     }
 }
 
-impl BaselineHook for BaselineTier<'_> {
-    fn host_functions(&self) -> Vec<crate::domjit::HostFunction> {
-        self.host_calls.functions.clone()
-    }
-
-    fn record_direct_stats(&mut self, stats: crate::domjit::DirectStats) {
-        self.stats.host_calls = stats;
-        let (settled, declined) = self.host_calls.totals();
-        self.stats.host_call_fast_paths = settled;
-        self.stats.host_call_declines = declined;
-    }
-
-    fn host_calls(&mut self) -> Option<&mut super::HostCalls> {
-        Some(&mut self.host_calls)
-    }
-
-    fn observe_ineligible(&mut self, id: Option<usize>) {
-        self.record_static_refusal(id);
-    }
-
-    fn tier_session(&self) -> Option<Rc<TierSession>> {
-        Some(self.session())
-    }
-
-    fn try_execute(
+impl BaselineTier<'_> {
+    fn run_frame(
         &mut self,
         block_id: Option<usize>,
         entry: EntryKind,
+        limits: ChainLimits,
         mut frame: NativeFrame<'_>,
         budget: usize,
+        parked: &mut super::function::active::Exits,
     ) -> Option<Result<NativeExecution, ExecError>> {
         let prior = frame.pending.take();
         if self.resident.contains_key(&block_id) && self.resident.get(&block_id).is_none() {
@@ -753,13 +777,17 @@ impl BaselineHook for BaselineTier<'_> {
                 return None;
             }
         }
-        let lease = if fresh {
+        let lease = if fresh && prior.is_none() {
             self.compiled_block(block_id)?;
             self.resident.pin(&block_id)?
         } else {
-            prior.filter(|pin| self.resident.accepts(&block_id, pin))?
+            self.resume_frame(block_id, entry, prior?)?
         };
         let compiled = lease.enter()?.as_ref().ok()?;
+        if !self.inline_valid(compiled) || !chain::fits(compiled, limits) {
+            return None;
+        }
+        self.scratch.inlined = 0;
         match entry {
             EntryKind::FunctionEntry => {}
             EntryKind::OsrLoop(offset) => {
@@ -788,12 +816,40 @@ impl BaselineHook for BaselineTier<'_> {
                 }
             }
         }
-        let result = self.dispatch_exit(compiled, block_id, entry, &mut frame, budget);
+        let result = if let Some(done) = parked.pop_front() {
+            if Some(done.id) != block_id
+                || done.budget != budget
+                || !matches!(entry, EntryKind::FunctionEntry)
+                || done.locals.len() != frame.locals.len()
+            {
+                return Some(Err(ExecError::ChainTransfer));
+            }
+            self.restore_child(block_id, &mut frame, done)
+        } else {
+            let mut window = self.window(block_id, &lease, &frame, limits);
+            let result = self.dispatch_exit(
+                compiled,
+                block_id,
+                entry,
+                &mut frame,
+                budget,
+                window.as_mut(),
+            );
+            if let Some(active) = window {
+                *parked = self.finish_window(block_id, active);
+            }
+            result
+        };
         self.roots.stats.bridge_growths = self.scratch.growths;
         self.roots.stats.borrowed_inputs = self.scratch.borrowed_inputs;
         self.roots.stats.output_clones = self.scratch.output_clones;
-        self.roots.stats.scratch_bytes = self.scratch.retained();
+        self.roots.stats.scratch_bytes = self.scratch.retained() + self.recursion.retained();
         self.stats.typed_native.absorb(compiled.take_typed_stats());
+        if self.scratch.inlined != 0 {
+            let n = self.scratch.inlined;
+            self.stats.inlined_call_hits += n;
+            self.counters_mut(block_id).inlined_call_hits += n;
+        }
         self.stats.array_native.absorb(compiled.take_array_stats());
         if let Ok(exit) = &result {
             self.roots.exit(block_id, exit, &mut frame, &self.scratch);
@@ -877,21 +933,70 @@ impl BaselineHook for BaselineTier<'_> {
             }
             Err(_) => {}
         }
-        let suspend = match &result {
-            Ok(
-                NativeExecution::CallHandoff { .. }
-                | NativeExecution::PropertyHandoff { .. }
-                | NativeExecution::ScopeHandoff { .. },
-            ) => true,
-            Ok(NativeExecution::SlowExit { pc, .. }) => {
-                self.slow_resume_offset(block_id, *pc).is_some()
+        let resume = match &result {
+            Ok(NativeExecution::CallHandoff { resume_pc, .. }) => {
+                Some(EntryKind::CallResume(*resume_pc))
             }
-            _ => false,
+            Ok(NativeExecution::PropertyHandoff { resume_pc, .. }) => {
+                Some(EntryKind::PropertyResume(*resume_pc))
+            }
+            Ok(NativeExecution::ScopeHandoff { resume_pc, .. }) => {
+                Some(EntryKind::ScopeResume(*resume_pc))
+            }
+            Ok(NativeExecution::SlowExit { pc, .. }) => self
+                .slow_resume_offset(block_id, *pc)
+                .map(EntryKind::SlowResume),
+            _ => None,
         };
-        if suspend {
-            *frame.pending = Some(lease);
+        if let Some(resume) = resume {
+            *frame.pending = Some(FrameLease::new(lease, resume));
         }
         Some(result)
+    }
+}
+
+impl BaselineHook for BaselineTier<'_> {
+    fn host_functions(&self) -> Vec<crate::domjit::HostFunction> {
+        self.host_calls.functions.clone()
+    }
+
+    fn record_direct_stats(&mut self, stats: crate::domjit::DirectStats) {
+        self.stats.host_calls = stats;
+        let (settled, declined) = self.host_calls.totals();
+        self.stats.host_call_fast_paths = settled;
+        self.stats.host_call_declines = declined;
+    }
+
+    fn host_calls(&mut self) -> Option<&mut super::HostCalls> {
+        Some(&mut self.host_calls)
+    }
+
+    fn bind_script_call(
+        &mut self,
+        caller: Option<usize>,
+        resume: usize,
+        index: usize,
+        lease: &mut FrameLease,
+    ) {
+        self.guard_resolved_target(caller, resume, index, lease);
+    }
+
+    fn try_execute_chained(
+        &mut self,
+        block_id: Option<usize>,
+        entry: EntryKind,
+        frame: NativeFrame<'_>,
+        budget: usize,
+        limits: ChainLimits,
+    ) -> Option<Result<ChainExecution, ExecError>> {
+        self.dispatch_chain(block_id, entry, frame, budget, limits)
+    }
+    fn observe_ineligible(&mut self, id: Option<usize>) {
+        self.record_static_refusal(id);
+    }
+
+    fn tier_session(&self) -> Option<Rc<TierSession>> {
+        Some(self.session())
     }
 
     fn call_site_info(&self, block_id: Option<usize>, pc: usize) -> Option<CallSiteInfo> {
@@ -988,6 +1093,7 @@ impl BaselineHook for BaselineTier<'_> {
                             link.state = CallSiteState::Monomorphic;
                             link.variants.clear();
                             link.variants.push(CallVariantEntry {
+                                dependency: None,
                                 callee_index,
                                 identity: observed_id,
                                 is_bound,
@@ -1012,6 +1118,7 @@ impl BaselineHook for BaselineTier<'_> {
                                 // (mirrors `PolymorphicCallStubRoutine` variant expansion).
                                 link.state = CallSiteState::Polymorphic;
                                 link.variants.push(CallVariantEntry {
+                                    dependency: None,
                                     callee_index,
                                     identity: observed_id,
                                     is_bound,
@@ -1033,6 +1140,7 @@ impl BaselineHook for BaselineTier<'_> {
                                 polymorphic_hit = true;
                             } else if link.variants.len() < MAX_POLYMORPHIC_CALL_VARIANTS {
                                 link.variants.push(CallVariantEntry {
+                                    dependency: None,
                                     callee_index,
                                     identity: observed_id,
                                     is_bound,
@@ -1069,6 +1177,7 @@ impl BaselineHook for BaselineTier<'_> {
                             link.state = CallSiteState::Monomorphic;
                             link.variants.clear();
                             link.variants.push(CallVariantEntry {
+                                dependency: None,
                                 callee_index,
                                 identity: Some(callee_identity),
                                 is_bound,
@@ -1098,6 +1207,7 @@ impl BaselineHook for BaselineTier<'_> {
                             } else {
                                 link.state = CallSiteState::Polymorphic;
                                 link.variants.push(CallVariantEntry {
+                                    dependency: None,
                                     callee_index,
                                     identity: Some(callee_identity),
                                     is_bound,
@@ -1127,6 +1237,7 @@ impl BaselineHook for BaselineTier<'_> {
                                 }
                             } else if link.variants.len() < MAX_POLYMORPHIC_CALL_VARIANTS {
                                 link.variants.push(CallVariantEntry {
+                                    dependency: None,
                                     callee_index,
                                     identity: Some(callee_identity),
                                     is_bound,

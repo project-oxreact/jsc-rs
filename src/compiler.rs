@@ -532,6 +532,59 @@ impl Script {
         unsupported_baseline_kind(&block.kind)
     }
 
+    /// Inspect the call-table entry at `pc` for a static or register call site.
+    /// Returns `(callee_raw_reg, Some(callee_index))` for `Callee::Function`,
+    /// `(callee_raw_reg, None)` for `Callee::Register`, and `None` for host/array calls.
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) fn block_call_target(
+        &self,
+        function_index: Option<usize>,
+        pc: usize,
+    ) -> Option<(i32, Option<usize>)> {
+        let block = match function_index {
+            None => &self.main,
+            Some(index) => self.functions.get(index)?,
+        };
+        match block.calls.get(&pc)? {
+            (reg, Callee::Function(callee_index)) => Some((*reg, Some(*callee_index))),
+            (reg, Callee::Register(_)) => Some((*reg, None)),
+            _ => None,
+        }
+    }
+
+    /// Whether `function_index` is an ordinary synchronous top-level (`level == 1`)
+    /// script callee eligible for direct guarded native call chaining without allocating
+    /// a `CALLEE` identity object.
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) fn is_direct_chain_callee(&self, function_index: usize) -> bool {
+        let Some(block) = self.functions.get(function_index) else {
+            return false;
+        };
+        block.level == 1
+            && block.module_plan.is_none()
+            && unsupported_baseline_kind(&block.kind).is_none()
+            && !block
+                .function_info
+                .as_ref()
+                .is_some_and(|info| info.needs_callee)
+    }
+
+    /// Whether `function_index` is an ordinary synchronous script closure target
+    /// eligible for guarded native call chaining when invoked through a live closure
+    /// object whose lexical parent matches the active chain's root parent.
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) fn is_chainable_closure_callee(&self, function_index: usize) -> bool {
+        let Some(block) = self.functions.get(function_index) else {
+            return false;
+        };
+        block.module_plan.is_none() && unsupported_baseline_kind(&block.kind).is_none()
+    }
+
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) fn chain_captures(&self, index: usize) -> &[usize] {
+        &self.functions[index].captured
+    }
+
     /// Read-only classification of an `op_call` site for Baseline numeric
     /// specialization. Generic JS-to-JS calls and non-Math host calls stay
     /// untouched on the shared call handoff.

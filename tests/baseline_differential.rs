@@ -2337,6 +2337,10 @@ fn run_interpreter_and_baseline(case: &DifferentialCase) -> (String, String, Bas
         assert_eq!(stats.native_osr_entries, 0);
         assert_eq!(stats.native_call_handoffs, 0);
         assert_eq!(stats.native_call_resumes, 0);
+        assert_eq!(stats.direct_call_chain_entries, 0);
+        assert_eq!(stats.direct_call_chain_returns, 0);
+        assert_eq!(stats.direct_call_chain_deopts, 0);
+        assert_eq!(stats.inlined_call_hits, 0);
         assert_eq!(stats.call_ic_hits, 0);
         assert_eq!(stats.call_ic_polymorphic_hits, 0);
         assert_eq!(stats.call_ic_misses, 0);
@@ -2510,8 +2514,8 @@ fn differential_exact_budget_sweeps_across_mixed_calls_and_recursion() {
                     assert_values_bit_identical(name, &ev, &av);
                     assert_values_bit_identical(name, &expected, &av);
                     assert!(
-                        tier.stats().native_call_handoffs >= 10,
-                        "{name}: expected call handoffs: {:?}",
+                        tier.stats().native_call_handoffs + tier.stats().inlined_call_hits >= 10,
+                        "{name}: expected call handoffs or inlined leaf calls: {:?}",
                         tier.stats()
                     );
                     assert_eq!(
@@ -3198,4 +3202,287 @@ fn differential_construct_varargs_and_bound_match_pinned_native_jsc() {
         }
     }
     assert_eq!(ran, 3);
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn differential_call_chaining_and_scalar_inlining_match_interpreter() {
+    let cases: &[(&str, &str)] = &[
+        (
+            "warmed_32x128_inlined_fg",
+            "
+            function g(a, b) { return (a + b) & 65535; }
+            function f(x) {
+                for (var i = 0; i < 128; i++) x = g(x, i);
+                return x;
+            }
+            var x = 0;
+            for (var w = 0; w < 8; w++) x = f(x);
+            x = 0;
+            for (var r = 0; r < 32; r++) x = f(x);
+            print('fg', x);
+            x;
+            ",
+        ),
+        (
+            "direct_chaining_poly_deopt_and_dag_inlining",
+            "
+            function clamp(x, lo, hi) {
+                if (x < lo) return lo;
+                if (x > hi) return hi;
+                return x;
+            }
+            function fib(n) {
+                if (n <= 1) return n;
+                return fib(n - 1) + fib(n - 2);
+            }
+            function p0(a, b) { return clamp(a + b, 0, 500); }
+            function p1(a, b) { return clamp(a - b, -500, 500); }
+            function p2(a, b) { return (a ^ b) & 1023; }
+            function p3(a, b) { return (a + b * 2) & 1023; }
+            function polyDriver(f0, f1, f2, f3, n) {
+                let acc = 0;
+                for (let i = 0; i < n; i++) {
+                    let k = i & 3;
+                    let fn = k === 0 ? f0 : (k === 1 ? f1 : (k === 2 ? f2 : f3));
+                    acc = acc + fn(i, 7);
+                }
+                return acc;
+            }
+            function leafThrow(v, fail) {
+                if (fail) throw new RangeError('boom:' + v);
+                return v + 5;
+            }
+            function midThrow(v, fail) {
+                return leafThrow(v, fail) + 1;
+            }
+            let rFib = fib(13);
+            let rPoly = polyDriver(p0, p1, p2, p3, 640);
+            let rWarm = 0;
+            for (let j = 0; j < 60; j++) rWarm = rWarm + midThrow(j, false);
+            let rSlow = midThrow('ok:', false);
+            let rCaught = '';
+            try {
+                midThrow(9, true);
+            } catch (e) {
+                rCaught = e.name + ':' + e.message;
+            }
+            let rOverflow = clamp(1073741824 + 1073741824, 0, 1000);
+            let rDepth = 0;
+            function depthLeaf(d) {
+                if (d === 0) return clamp(19, 0, 100);
+                return depthLeaf(d - 1);
+            }
+            let rOk = depthLeaf(240);
+            try {
+                depthLeaf(260);
+            } catch (e) {
+                if (e.name === 'RangeError') rDepth = 1;
+            }
+            print('mixed', rFib, rPoly, rWarm, rSlow, rCaught, rOverflow, rOk, rDepth);
+            rFib + rPoly + rWarm + rOverflow + rOk + rDepth;
+            ",
+        ),
+    ];
+
+    for (name, source) in cases {
+        let utf16: Vec<u16> = source.encode_utf16().collect();
+        let mut interp_out = String::new();
+        let expected = compile(&utf16)
+            .unwrap()
+            .execute_value_with_output(8_000_000, |args| {
+                for (i, a) in args.iter().enumerate() {
+                    if i > 0 {
+                        interp_out.push(' ');
+                    }
+                    interp_out.push_str(&a.to_string());
+                }
+                interp_out.push('\n');
+            })
+            .unwrap();
+
+        let jit_script = compile(&utf16).unwrap();
+        let mut jit_out = String::new();
+        let mut tier = BaselineTier::new(&jit_script);
+        let actual = tier
+            .execute_value_with_output(8_000_000, |args| {
+                for (i, a) in args.iter().enumerate() {
+                    if i > 0 {
+                        jit_out.push(' ');
+                    }
+                    jit_out.push_str(&a.to_string());
+                }
+                jit_out.push('\n');
+            })
+            .unwrap();
+        assert_values_bit_identical(name, &expected, &actual);
+        assert_eq!(jit_out, interp_out, "{name}");
+        let stats = tier.stats();
+        if *name == "warmed_32x128_inlined_fg" {
+            assert!(stats.inlined_call_hits >= 4096, "{name}: {stats:?}");
+            assert_eq!(stats.native_call_handoffs, 0, "{name}: {stats:?}");
+        } else {
+            assert!(
+                stats.direct_call_chain_entries >= 500
+                    && stats.direct_call_chain_returns >= 500
+                    && stats.direct_call_chain_deopts >= 2
+                    && stats.inlined_call_hits >= 200,
+                "{name}: {stats:?}"
+            );
+        }
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+#[ignore = "requires NATIVE_JSC pointing at a JavaScriptCore shell"]
+fn differential_call_chaining_and_scalar_inlining_match_pinned_native_jsc() {
+    let native_jsc = std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC");
+    let cases: &[(&str, &str)] = &[
+        (
+            "warmed_32x128_inlined_fg",
+            "function g(a,b){return (a+b)&65535;} \
+             function f(x){for(var i=0;i<128;i++)x=g(x,i);return x;} \
+             for(var w=0;w<8;w++)f(w); \
+             var x=0; for(var r=0;r<32;r++)x=f(x); \
+             print('fg', x);",
+        ),
+        (
+            "chaining_inlining_deopt_and_overflow",
+            "function clamp(x,lo,hi){if(x<lo)return lo;if(x>hi)return hi;return x;} \
+             function fib(n){if(n<=1)return n;return fib(n-1)+fib(n-2);} \
+             function p0(a,b){return clamp(a+b,0,500);} \
+             function p1(a,b){return clamp(a-b,-500,500);} \
+             function poly(f0,f1,n){var s=0;for(var i=0;i<n;i++)s=s+((i&1)?f1(i,3):f0(i,3));return s;} \
+             function leaf(v,bad){if(bad)throw new TypeError('e:'+v);return v+2;} \
+             function mid(v,bad){return leaf(v,bad)+1;} \
+             var a=fib(12), b=poly(p0,p1,600), c=0; \
+             for(var j=0;j<60;j++)c=c+mid(j,false); \
+             var s=mid('hi',false), msg=''; \
+             try{mid(4,true);}catch(e){msg=e.name+':'+e.message;} \
+             print('chain', a, b, c, s, msg);",
+        ),
+    ];
+    for (name, source) in cases {
+        let output = Command::new(&native_jsc)
+            .args(["-e", source])
+            .output()
+            .expect("launch native JSC");
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "native JSC failed on {name}: {output:?}"
+        );
+        let native_out = String::from_utf8(output.stdout).expect("utf-8");
+
+        let utf16: Vec<u16> = source.encode_utf16().collect();
+        let mut interp_out = String::new();
+        compile(&utf16)
+            .unwrap()
+            .execute_value_with_output(8_000_000, |args| {
+                for (i, a) in args.iter().enumerate() {
+                    if i > 0 {
+                        interp_out.push(' ');
+                    }
+                    interp_out.push_str(&a.to_string());
+                }
+                interp_out.push('\n');
+            })
+            .unwrap();
+        let jit_script = compile(&utf16).unwrap();
+        let mut jit_out = String::new();
+        let mut tier = BaselineTier::new(&jit_script);
+        tier.execute_value_with_output(8_000_000, |args| {
+            for (i, a) in args.iter().enumerate() {
+                if i > 0 {
+                    jit_out.push(' ');
+                }
+                jit_out.push_str(&a.to_string());
+            }
+            jit_out.push('\n');
+        })
+        .unwrap();
+
+        assert_eq!(interp_out, native_out, "interp vs native: {name}");
+        assert_eq!(jit_out, native_out, "baseline vs native: {name}");
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn baseline_call_chaining_and_inlining_timing_evidence() {
+    use std::time::Instant;
+
+    // Warmed 32 calls to f(x) calling g(x, i) 128 times (4,096 calls total).
+    let inlined_src = "
+        function g(a, b) { return (a + b) & 65535; }
+        function f(x) {
+            for (var i = 0; i < 128; i++) x = g(x, i);
+            return x;
+        }
+        var x = 0;
+        for (var r = 0; r < 32; r++) x = f(x);
+        x;
+    ";
+    let utf16: Vec<u16> = inlined_src.encode_utf16().collect();
+    let interp_script = compile(&utf16).unwrap();
+    let jit_script = compile(&utf16).unwrap();
+    let mut tier = BaselineTier::new(&jit_script);
+
+    // Warm up both scripts once before timing the exact 32x128 (4,096-call) run.
+    let expected = interp_script.execute_value(5_000_000).unwrap();
+    assert_eq!(tier.execute_value(5_000_000).unwrap(), expected);
+
+    let inlined_before = tier.stats().inlined_call_hits;
+    let handoffs_before = tier.stats().native_call_handoffs;
+
+    let t_interp = Instant::now();
+    let interp_val = interp_script.execute_value(5_000_000).unwrap();
+    let interp_us = t_interp.elapsed().as_micros();
+
+    let t_jit = Instant::now();
+    let jit_val = tier.execute_value(5_000_000).unwrap();
+    let jit_us = t_jit.elapsed().as_micros();
+
+    assert_values_bit_identical("timed_32x128_inlined", &interp_val, &jit_val);
+    let delta_inlined = tier.stats().inlined_call_hits - inlined_before;
+    let delta_handoffs = tier.stats().native_call_handoffs - handoffs_before;
+    assert_eq!(delta_inlined, 4096, "expected exact 4096 inlined calls");
+    assert_eq!(
+        delta_handoffs, 0,
+        "expected zero call handoffs on warmed 32x128 loop"
+    );
+
+    // Also measure non-inlined direct guarded native call chaining (dynamic callee parameter).
+    let chained_src = "
+        function g(a, b) { return (a + b) & 65535; }
+        function f(fn, x) {
+            for (var i = 0; i < 128; i++) x = fn(x, i);
+            return x;
+        }
+        var x = 0;
+        for (var r = 0; r < 32; r++) x = f(g, x);
+        x;
+    ";
+    let c_utf16: Vec<u16> = chained_src.encode_utf16().collect();
+    let c_interp_script = compile(&c_utf16).unwrap();
+    let c_jit_script = compile(&c_utf16).unwrap();
+    let mut c_tier = BaselineTier::new(&c_jit_script);
+    let c_expected = c_interp_script.execute_value(5_000_000).unwrap();
+    assert_eq!(c_tier.execute_value(5_000_000).unwrap(), c_expected);
+
+    let chain_before = c_tier.stats().direct_call_chain_entries;
+    let t_chain = Instant::now();
+    let c_jit_val = c_tier.execute_value(5_000_000).unwrap();
+    let chain_us = t_chain.elapsed().as_micros();
+
+    assert_values_bit_identical("timed_32x128_chained", &c_expected, &c_jit_val);
+    let delta_chained = c_tier.stats().direct_call_chain_entries - chain_before;
+    assert_eq!(
+        delta_chained, 4096,
+        "expected exact 4096 direct-chained calls on dynamic callee loop"
+    );
+
+    eprintln!(
+        "TIMING_32x128: interp={interp_us}us direct_chain={chain_us}us inlined={jit_us}us (res={jit_val}, chained={delta_chained}, inlined={delta_inlined})"
+    );
 }

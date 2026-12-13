@@ -37,6 +37,8 @@ pub struct RootStats {
     pub plan_allocations: usize,
     pub invalidated_blocks: usize,
     pub revoked_entries: usize,
+    pub guarded_calls: usize,
+    pub stale_call_dependencies: usize,
     pub uncached_sites: usize,
     pub mapped_osr: usize,
     pub mapped_resumes: usize,
@@ -64,6 +66,12 @@ pub(crate) struct Frame<'a> {
 }
 
 impl Maps {
+    pub(super) fn mapped(&self, id: Id, pc: usize, locals: usize, arguments: usize) -> bool {
+        self.plans
+            .get(&id)
+            .and_then(|plan| plan.at(pc))
+            .is_some_and(|map| map.fits(locals, arguments))
+    }
     pub(super) fn prepare(&self, block: crate::compiler::BlockView<'_>) -> Option<FramePlan> {
         (self.plans.len() < MAX_PLANS)
             .then(|| FramePlan::build(block).ok())
