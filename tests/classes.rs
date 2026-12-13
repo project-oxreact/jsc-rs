@@ -120,6 +120,38 @@ const CASES: &[(&str, &str)] = &[
     ),
 ];
 
+const COMPUTED_KEYS: &[(&str, &str)] = &[(
+    r#"
+function show(name, f) { try { print(name + ':' + f()); } catch (e) { print(name + ':' + e.name + '|' + e.message); } }
+show('method', function () { var log = [], key = {toString: function () { log.push('key'); return 'm'; }}; class C { [key]() { return 7; } } return [new C().m(), log.join(',')].join('|'); });
+show('field', function () { var log = [], key = {toString: function () { log.push('key'); return 'x'; }}; class C { [key] = 5; } return [new C().x, log.join(',')].join('|'); });
+show('static-field', function () { var log = [], key = {toString: function () { log.push('key'); return 'x'; }}; class C { static [key] = 5; static y = (log.push('init'), 6); } return [C.x, C.y, log.join(',')].join('|'); });
+show('order', function () { var log = []; function k(n) { return {toString: function () { log.push('key' + n); return 'k' + n; }}; } class C { [k(1)]() {} static [k(2)] = (log.push('field2'), 2); static { log.push('block'); } [k(3)] = (log.push('field3'), 3); static [k(4)]() {} } new C(); return [Object.getOwnPropertyNames(C).join(','), Object.getOwnPropertyNames(C.prototype).join(','), log.join(',')].join('|'); });
+show('symbol', function () { var k = Symbol('k'); class C { [k]() { return 8; } static [k] = 9; } var c = new C(); return [c[k](), C[k], Object.getOwnPropertySymbols(C).length].join('|'); });
+show('primitive-hook', function () { var log = [], key = {}; key[Symbol.toPrimitive] = function (hint) { log.push('prim:' + hint); return 'p'; }; class C { [key]() { return 1; } } return [new C().p(), log.join(',')].join('|'); });
+show('throw-method', function () { var log = [], key = {toString: function () { log.push('key'); throw new RangeError('key'); }}; try { class C { [key]() {} } return 'no'; } catch (e) { return [e.name, e.message, log.join(',')].join('|'); } });
+show('throw-static', function () { var log = [], key = {toString: function () { log.push('key'); throw new SyntaxError('key'); }}; try { class C { static [key] = (log.push('init'), 1); } return 'no'; } catch (e) { return [e.name, e.message, log.join(',')].join('|'); } });
+show('object-result', function () { var key = {}; key[Symbol.toPrimitive] = function () { return {}; }; try { class C { [key]() {} } return 'no'; } catch (e) { return [e.name, e.message].join('|'); } });
+show('no-default', function () { try { class C { [Object.create(null)]() {} } return 'no'; } catch (e) { return [e.name, e.message].join('|'); } });
+show('static-prototype', function () { var key = {toString: function () { return 'prototype'; }}; try { class C { static [key] = 1; } return 'no'; } catch (e) { return [e.name, e.message].join('|'); } });
+show('computed-constructor', function () { var key = {toString: function () { return 'constructor'; }}; class C { [key]() { return 'm'; } } return [typeof C, new C().constructor()].join('|'); });
+show('instance-after-static', function () { var log = [], key = {toString: function () { log.push('key'); return 'x'; }}; class C { static y = (log.push('static'), 1); [key] = (log.push('inst'), 2); } var c = new C(); return [c.x, C.y, log.join(',')].join('|'); });
+"#,
+    "method:7|key\n\
+     field:5|key\n\
+     static-field:5|6|key,init\n\
+     order:length,name,prototype,k4,k2|constructor,k1|key1,key2,key3,key4,field2,block,field3\n\
+     symbol:8|9|1\n\
+     primitive-hook:1|prim:string\n\
+     throw-method:RangeError|key|key\n\
+     throw-static:SyntaxError|key|key\n\
+     object-result:TypeError|Symbol.toPrimitive returned an object\n\
+     no-default:TypeError|No default value\n\
+     static-prototype:TypeError|Cannot declare a static field named 'prototype'\n\
+     computed-constructor:function|m\n\
+     instance-after-static:2|1|key,static,inst",
+)];
+
 const DERIVED: &[(&str, &str)] = &[
     (
         "class A{} class B extends A {
@@ -1273,6 +1305,13 @@ fn base_classes() {
 }
 
 #[test]
+fn computed_class_keys_are_observable() {
+    for &(source, expected) in COMPUTED_KEYS {
+        assert_eq!(output(source), expected, "{source}");
+    }
+}
+
+#[test]
 fn declarations_emit_definitions_and_preserve_completion() {
     let code = script("13; class C { m(){} }");
     let ops: Vec<_> = bytecode::instructions(&code.bytecode().bytes)
@@ -1285,18 +1324,6 @@ fn declarations_emit_definitions_and_preserve_completion() {
 
 #[test]
 fn unsupported_class_features() {
-    for source in [
-        "let k={toString(){return 'field'}}; class C { [k]=1 }",
-        "let k={toString(){return 'key'}}; class C { static get [k](){} }",
-    ] {
-        assert!(matches!(
-            script(source).execute_value(1_000),
-            Err(Error::Unsupported {
-                opcode: "op_to_property_key",
-                ..
-            })
-        ));
-    }
     for (source, expected) in [
         (
             "class C extends Error {}",
@@ -1379,6 +1406,7 @@ fn native_classes() {
     };
     for &(source, _) in CASES
         .iter()
+        .chain(COMPUTED_KEYS)
         .chain(DERIVED)
         .chain(FIELDS)
         .chain(EXPRESSIONS)

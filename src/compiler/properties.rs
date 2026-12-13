@@ -154,6 +154,21 @@ impl Compiler<'_> {
         self.property_key(primitive)
     }
 
+    /// A class element key. Computed keys use observable `ToPropertyKey`, so
+    /// script `toString`, `valueOf` and `Symbol.toPrimitive` hooks run while
+    /// the class definition is evaluated.
+    pub(super) fn class_key(&mut self, p: &Program, key: &ObjectKey, depth: u16) -> Result<i32> {
+        match key {
+            ObjectKey::Named(name) => self.constant(RuntimeValue::String(name.as_slice().into())),
+            ObjectKey::Numeric(id) => self.expr(p, *id, depth),
+            ObjectKey::Computed(id) => {
+                let raw = self.expr(p, *id, depth)?;
+                let span = p.expr(*id).span;
+                self.property_key_with_hooks(raw, (span.start.offset, span.end.offset))
+            }
+        }
+    }
+
     pub(super) fn literal_key(&mut self, p: &Program, key: &ObjectKey, depth: u16) -> Result<i32> {
         match key {
             ObjectKey::Named(name) => self.constant(RuntimeValue::String(name.as_slice().into())),

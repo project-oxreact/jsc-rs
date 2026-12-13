@@ -204,7 +204,7 @@ impl Compiler<'_> {
                 }
                 ClassElementKind::Field { key, initializer } => {
                     if let ClassKey::Public(computed @ ObjectKey::Computed(id)) = key {
-                        let reg = self.literal_key(p, computed, depth)?;
+                        let reg = self.class_key(p, computed, depth)?;
                         if element.is_static {
                             self.check_static_field_key(reg)?;
                         }
@@ -232,7 +232,7 @@ impl Compiler<'_> {
                     continue;
                 }
             };
-            let key = self.literal_key(p, key, depth)?;
+            let key = self.class_key(p, key, depth)?;
             let index = self.direct_function(p, id, None, depth)?;
             let owner = if element.is_static {
                 function
@@ -705,7 +705,7 @@ impl Compiler<'_> {
                     (key, InferredName::Computed(key))
                 }
                 ClassKey::Public(key) => {
-                    let key = child.literal_key(p, key, depth)?;
+                    let key = child.class_key(p, key, depth)?;
                     (key, InferredName::Property(key))
                 }
                 ClassKey::Private(name) => {
