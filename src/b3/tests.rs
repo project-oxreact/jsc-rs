@@ -1949,3 +1949,88 @@ fn abs_folds_signed_zero_infinities_and_nan_bits() {
     assert_eq!(proc.fold_binary(id), None);
     let _ = arg;
 }
+
+// ---- Sqrt for Float/Double through the SSA representation ----
+
+#[test]
+fn sqrt_validates_float_only_arity_type_and_origin() {
+    let mut proc = Procedure::new();
+    let d = proc.add_const_double(Origin::bytecode(1400), 2.0);
+    let id = proc.add_sqrt(Origin::bytecode(1401), d).unwrap();
+    let v = proc.value(id);
+    assert_eq!(v.opcode(), Opcode::Sqrt);
+    assert_eq!(v.num_children(), 1);
+    assert_eq!(v.ty(), Type::Double);
+    assert_eq!(v.origin().bytecode_index(), Some(1401));
+    let f = proc.add_const_float(Origin::NONE, 9.0);
+    let id = proc.add_sqrt(Origin::NONE, f).unwrap();
+    assert_eq!(proc.value(id).ty(), Type::Float);
+    // Integer children rejected (B3Validate: child must be float).
+    let i = proc.add_const32(Origin::NONE, 4);
+    assert!(matches!(
+        proc.add_sqrt(Origin::NONE, i),
+        Err(ValueError::BadType {
+            opcode: Opcode::Sqrt,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn sqrt_folds_finite_negative_zero_infinities_and_nan() {
+    let mut proc = Procedure::new();
+    // Doubles: sqrt semantics per IEEE / pinned sqrtConstant.
+    let cases64: [(u64, u64); 8] = [
+        (0x0000_0000_0000_0000, 0x0000_0000_0000_0000), // sqrt(+0) = +0
+        (0x8000_0000_0000_0000, 0x8000_0000_0000_0000), // sqrt(-0) = -0
+        (0x7ff0_0000_0000_0000, 0x7ff0_0000_0000_0000), // sqrt(+Inf) = +Inf
+        (0xfff0_0000_0000_0000, 0x7ff8_0000_0000_0000), // sqrt(-Inf) = NaN (canonical quiet)
+        (0x8000_0000_0000_0001, 0x7ff8_0000_0000_0000), // sqrt(neg subnormal) = NaN
+        (0x4000_0000_0000_0000, (2.0f64.sqrt()).to_bits()), // sqrt(2) (bit-identical to Rust f64::sqrt)
+        (0x4010_0000_0000_0000, 0x4000_0000_0000_0000),     // sqrt(4) = 2
+        (0x7ff8_0000_0000_0001, 0x7ff8_0000_0000_0000),     // sqrt(NaN payload) = quiet NaN here
+    ];
+    for (bits, expected_bits) in cases64 {
+        let c = proc.add_const_double(Origin::NONE, f64::from_bits(bits));
+        let id = proc.add_sqrt(Origin::NONE, c).unwrap();
+        match proc.fold_binary(id).expect("constant sqrt folds") {
+            Folded::F64(x) => {
+                if expected_bits & 0x7ff0_0000_0000_0000 == 0x7ff0_0000_0000_0000
+                    && expected_bits & 0x000f_ffff_ffff_ffff != 0
+                {
+                    assert!(x.is_nan(), "sqrt({bits:016x}) must be NaN");
+                } else {
+                    assert_eq!(x.to_bits(), expected_bits, "Sqrt64f({bits:016x})");
+                }
+            }
+            other => panic!("expected F64, got {other:?}"),
+        }
+    }
+    // Floats.
+    let cases32: [(u32, u32); 5] = [
+        (0x8000_0000, 0x8000_0000), // sqrt(-0) = -0
+        (0x7f80_0000, 0x7f80_0000), // sqrt(+Inf) = +Inf
+        (0xff80_0000, 0x7fc0_0000), // sqrt(-Inf) = NaN
+        (0x4080_0000, 0x4000_0000), // sqrt(4) = 2
+        (0x0000_0000, 0x0000_0000), // sqrt(+0) = +0
+    ];
+    for (bits, expected) in cases32 {
+        let c = proc.add_const_float(Origin::NONE, f32::from_bits(bits));
+        let id = proc.add_sqrt(Origin::NONE, c).unwrap();
+        match proc.fold_binary(id).expect("constant sqrt folds") {
+            Folded::F32(x) => {
+                if expected & 0x7f80_0000 == 0x7f80_0000 && expected & 0x007f_ffff != 0 {
+                    assert!(x.is_nan(), "sqrt({bits:08x}) must be NaN");
+                } else {
+                    assert_eq!(x.to_bits(), expected, "Sqrt32f({bits:08x})");
+                }
+            }
+            other => panic!("expected F32, got {other:?}"),
+        }
+    }
+    // Non-constant child: no fold.
+    let cd = proc.add_const_double(Origin::NONE, 2.0);
+    let idd = proc.add_identity(Origin::NONE, cd);
+    let id = proc.add_sqrt(Origin::NONE, idd).unwrap();
+    assert_eq!(proc.fold_binary(id), None);
+}

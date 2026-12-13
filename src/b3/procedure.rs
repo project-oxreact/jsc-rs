@@ -380,6 +380,12 @@ impl Procedure {
         self.add(Kind::new(Opcode::Abs), origin, vec![child], Payload::None)
     }
 
+    /// Sqrt (float square root): one Float/Double child, result keeps the
+    /// child type, origin preserved.
+    pub fn add_sqrt(&mut self, origin: Origin, child: ValueId) -> Result<ValueId, ValueError> {
+        self.add(Kind::new(Opcode::Sqrt), origin, vec![child], Payload::None)
+    }
+
     /// `root->appendNew<Value>(proc, Return, origin, child?)`.
     pub fn add_return(
         &mut self,
@@ -726,6 +732,21 @@ impl Procedure {
                     }
                     (Payload::ConstDouble(a), Type::Double) => {
                         Some(Folded::F64(ConstDouble::new(a).abs().value()))
+                    }
+                    _ => None,
+                }
+            }
+            // Sqrt folds a constant child with the landed sqrtConstant folds.
+            // IEEE sqrt: sqrt(-x) is NaN for x > 0, sqrt(-0) is -0, sqrt(+Inf)
+            // is +Inf, sqrt(NaN) is NaN (payload quieted per hardware).
+            Opcode::Sqrt => {
+                let child = self.value(value.child(0));
+                match (child.payload(), value.ty()) {
+                    (Payload::ConstFloat(a), Type::Float) => {
+                        Some(Folded::F32(ConstFloat::new(a).sqrt().value()))
+                    }
+                    (Payload::ConstDouble(a), Type::Double) => {
+                        Some(Folded::F64(ConstDouble::new(a).sqrt().value()))
                     }
                     _ => None,
                 }
