@@ -369,7 +369,7 @@ impl Agent {
     }
 
     // Also establish an aggregate deadline for otherwise standalone waits.
-    pub(super) fn check_wait(&self, offset: usize) -> Result<(), Error> {
+    pub(in crate::interpreter) fn check_wait(&self, offset: usize) -> Result<(), Error> {
         let group = self.group();
         group.check(&group.lock(), offset)
     }

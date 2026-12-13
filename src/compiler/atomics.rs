@@ -15,7 +15,7 @@ impl Compiler<'_> {
         let mut inputs = vec![first];
         let parameters = method.length().max(1) as usize;
         match method {
-            WaitAsync | Pause => {}
+            Pause => {}
             IsLockFree => inputs[0] = self.primitive(first, (0, 0), Hint::Number)?,
             _ => {
                 let len = self.typed_step(TypedOp::Atomic(AtomicOp::Validate(method)), &[first])?;
@@ -39,7 +39,7 @@ impl Compiler<'_> {
                         self.mov(count, numeric)?;
                         self.out.bind(done)?;
                         count
-                    } else if method == Wait && offset == 3 {
+                    } else if matches!(method, Wait | WaitAsync) && offset == 3 {
                         self.numeric_input(input)?
                     } else {
                         let arg = self.primitive(input, (0, 0), Hint::Element)?;

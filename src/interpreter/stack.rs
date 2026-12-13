@@ -2730,11 +2730,19 @@ fn execute_script_inner<B: ScriptHost>(
                     }
                     _ => None,
                 };
+                let wait = if matches!(target, Callee::Host(_)) {
+                    realm.pending_wait.take()
+                } else {
+                    None
+                };
                 match (hosted, target) {
                     (Some(result), _) => {
                         match result {
                             Ok(value) => {
                                 active.frame().0.write(dst, value)?;
+                                if let Some(wait) = wait {
+                                    stack.tasks.defer_wait(wait, offset)?;
+                                }
                                 if let Some(task) = deferred {
                                     stack.tasks.defer_wasm(task);
                                 }

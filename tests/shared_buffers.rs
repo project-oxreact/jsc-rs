@@ -245,19 +245,6 @@ fn live_atomic_operations() {
     );
 }
 
-#[test]
-fn waiting_async_is_explicitly_unsupported() {
-    let source = "Atomics.waitAsync()";
-    let code = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
-    assert!(matches!(
-        code.execute_value(10000),
-        Err(Error::Unsupported {
-            opcode: "Atomics waiting",
-            ..
-        })
-    ));
-}
-
 fn stress(name: &str) {
     let path = std::path::PathBuf::from(
         std::env::var_os("WEBKIT_SOURCE").expect("set pinned WEBKIT_SOURCE"),

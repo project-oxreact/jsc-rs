@@ -152,8 +152,18 @@ pub(crate) use typed::{
     TypedOp, TypedStep,
 };
 
+// The typed builtin hands this directly to the VM task queue. Only the
+// ticket's wakeup state is shared; the promise stays on its creating VM.
+pub(super) struct AsyncWait {
+    pub promise: R,
+    pub ticket: crate::buffers::WaitTicket,
+    pub deadline: Option<std::time::Instant>,
+}
+
 #[derive(Default)]
 pub(crate) struct Realm {
+    pub(super) wait_signal: Arc<crate::buffers::WaitSignal>,
+    pub(super) pending_wait: RefCell<Option<AsyncWait>>,
     pub(in crate::interpreter) agent: Agent,
     space: ObjectSpace,
     globals: realms::Globals,

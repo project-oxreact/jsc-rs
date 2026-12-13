@@ -1557,7 +1557,7 @@ impl TypedArray {
 mod atomics;
 mod waiters;
 pub(crate) use atomics::AtomicAction;
-pub(crate) use waiters::{Registration, WaitList, WaitTicket};
+pub(crate) use waiters::{Registration, WaitList, WaitSignal, WaitTicket};
 mod base64;
 mod hex;
 

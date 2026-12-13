@@ -139,6 +139,18 @@ pub(crate) enum AtomicOp {
 }
 
 impl Runtime<'_> {
+    fn async_wait_result(&self, asynchronous: bool, value: R) -> Result<R, Error> {
+        let pair = self.realm.create(None)?;
+        pair.object()?.put(
+            "async".into(),
+            Word::from_bool(asynchronous).into(),
+            true,
+            true,
+        )?;
+        pair.object()?.put("value".into(), value, true, true)?;
+        Ok(pair)
+    }
+
     fn blocking_wait(
         &self,
         ticket: buffers::WaitTicket,
@@ -238,12 +250,6 @@ impl Runtime<'_> {
             AtomicOp::Apply(method) => method,
         };
         match method {
-            WaitAsync => {
-                return Err(Error::Unsupported {
-                    offset: site.offset,
-                    opcode: "Atomics waiting",
-                });
-            }
             Pause => {
                 let arg = args[0].as_scalar();
                 if !arg.is_some_and(Word::is_undefined)
@@ -290,11 +296,12 @@ impl Runtime<'_> {
                 Ok(u64::from(buffers::to_uint32(args[i].try_to_number()?)))
             }
         };
-        if method == Wait {
+        if matches!(method, Wait | WaitAsync) {
             let expected = bits(2)?;
             let ms = args[3].try_to_number()?;
+            let signal = (method == WaitAsync).then(|| self.realm.wait_signal.clone());
             let registration = a
-                .register_wait(index, expected, ms <= 0.0)
+                .register_wait(index, expected, ms <= 0.0, signal)
                 .ok_or(Error::Heap)?;
             let result = match registration {
                 buffers::Registration::NotEqual => "not-equal",
@@ -305,11 +312,28 @@ impl Runtime<'_> {
                         opcode: "Atomics waiter limit",
                     });
                 }
+                buffers::Registration::Queued(ticket) if method == WaitAsync => {
+                    let deadline = std::time::Duration::try_from_secs_f64(ms / 1000.0)
+                        .ok()
+                        .and_then(|d| std::time::Instant::now().checked_add(d));
+                    let promise = self.realm.new_promise()?;
+                    let pair = self.async_wait_result(true, promise.clone())?;
+                    *self.realm.pending_wait.borrow_mut() = Some(super::super::AsyncWait {
+                        promise,
+                        ticket,
+                        deadline,
+                    });
+                    return Ok(pair);
+                }
                 buffers::Registration::Queued(ticket) => {
                     self.blocking_wait(ticket, ms, site.offset)?
                 }
             };
-            return Ok(R::text(result));
+            return if method == WaitAsync {
+                self.async_wait_result(false, R::text(result))
+            } else {
+                Ok(R::text(result))
+            };
         }
         let action = match method {
             Load => Action::Load,

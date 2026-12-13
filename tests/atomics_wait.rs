@@ -53,6 +53,54 @@ for(let i=0;i<200&&waiterListSize(v,0)!==k+1;i++)a.sleep(1)}
 for(let k=0;k<2;k++){print(Atomics.notify(v,0,1.9));let r=null;for(let i=0;i<200&&r===null;i++){r=a.getReport();if(r===null)a.sleep(1)}print(r)}"##,
         "1\n0ok\n1\n1ok",
     ),
+    (
+        r##"let g=createGlobalObject(),a=new Int32Array(new SharedArrayBuffer(4)),w=g.Atomics.waitAsync;
+for(let [x,t] of [[1,4],[0,-1],[0,500]]){
+let p=w(a,0,x,t);print(Object.keys(p).join(),Object.getPrototypeOf(p)===g.Object.prototype,p.async,p.async?p.value instanceof g.Promise:p.value);
+if(p.async)p.value.then(v=>print(v))}
+print(Atomics.notify(a,0));Promise.resolve().then(()=>print('micro'));drainMicrotasks();print('drained');setTimeout(()=>print('timer'),0)"##,
+        "async,value true false not-equal\nasync,value true false timed-out\nasync,value true true true\n1\nmicro\ndrained\nok\ntimer",
+    ),
+    (
+        r##"let b=new SharedArrayBuffer(16),x=new BigInt64Array(b),y=new Int32Array(b,8);
+for(let i of [1,0,1]){let r=Atomics.waitAsync(x,i,{valueOf(){return '0'}},500);
+r.value.then(s=>{print(i,s);Promise.resolve().then(()=>print('then',i))})}
+print(waiterListSize(y,0),Atomics.notify(x,0),Atomics.notify(y,0,1),waiterListSize(y,0),Atomics.notify(x,1));gc()"##,
+        "2 1 1 1 1\n0 ok\nthen 0\n1 ok\nthen 1\n1 ok\nthen 1",
+    ),
+    (
+        r##"let a=new Int32Array(new SharedArrayBuffer(4));
+let p=Atomics.waitAsync(a,0,0,2);p.value.then(v=>print(v,waiterListSize(a,0),Atomics.notify(a,0)));
+setTimeout(()=>print("timer"),15);Promise.resolve().then(()=>print("micro"))"##,
+        "micro\ntimed-out 0 0\ntimer",
+    ),
+    (
+        r##"(()=>{let a=new Int32Array(new SharedArrayBuffer(4)),x=13;Atomics.waitAsync(a,0,0,2).value.then(r=>print(r,x))})();gc()"##,
+        "timed-out 13",
+    ),
+    (
+        r##"let b=new SharedArrayBuffer(8),v=new Int32Array(b),a=$.agent;
+a.start("let a=$.agent;a.receiveBroadcast(async b=>{let x=new BigInt64Array(b);let p=Atomics.waitAsync(x,0,0n,700);gc();let r=await p.value;a.report(r+':'+x[0])})");a.broadcast(b);
+for(let i=0;i<250&&!waiterListSize(v,0);i++)a.sleep(1);
+Atomics.store(new BigInt64Array(b),0,12n);print(Atomics.notify(v,0,1));
+let r=null;for(let i=0;i<250&&r===null;i++){r=a.getReport();if(r===null)a.sleep(1)}print(r)"##,
+        "1\nok:12",
+    ),
+    (
+        r##"let b=new SharedArrayBuffer(4),v=new Int32Array(b),a=$.agent;
+let p=Atomics.waitAsync(v,0,0,700).value;
+a.start("$.agent.receiveBroadcast(b=>{let v=new Int32Array(b);$.agent.sleep(5);Atomics.store(v,0,9);Atomics.notify(v,0)})");
+a.broadcast(b);p.then(r=>print(r,v[0]));gc()"##,
+        "ok 9",
+    ),
+    (
+        r##"let b=new SharedArrayBuffer(8),v=new BigInt64Array(b),l='';
+try{Atomics.waitAsync(v,0,{valueOf(){l+='x';return 0}},{valueOf(){l+='t'}})}catch(e){print(e.name,l)}
+try{Atomics.waitAsync(v,0,1n,{valueOf(){throw 7}})}catch(e){print(e)}
+print(waiterListSize(v,0),Atomics.waitAsync.length);let q=Atomics.waitAsync(v,0,0n,NaN);
+print(q.async,Atomics.notify(v,0,Infinity));q.value.then(x=>print(x))"##,
+        "TypeError x\n7\n0 4\ntrue 1\nok",
+    ),
 ];
 
 fn script(source: &str) -> compiler::Script {

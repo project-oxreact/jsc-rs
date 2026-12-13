@@ -34,6 +34,7 @@
 //! Keep calls and completions iterative, including nested thenable getters.
 
 mod async_generator;
+mod atomic_wait;
 mod capability;
 mod combinators;
 mod iteration;
@@ -183,6 +184,7 @@ pub(super) struct Tasks {
     /// The calls of `WebAssembly.compile` and `instantiate` whose tasks have
     /// yet to run, each a turn of the event loop of its own.
     wasm: VecDeque<Box<DeferredWasm>>,
+    waits: Vec<crate::interpreter::object::AsyncWait>,
     /// The calls of `setTimeout` whose callbacks have yet to run, the one
     /// that is due first on top.
     timers: BinaryHeap<Reverse<Timer>>,
@@ -223,12 +225,14 @@ impl Tasks {
             && self.imports.is_empty()
             && self.wasm.is_empty()
             && self.timers.is_empty()
+            && self.waits.is_empty()
     }
 
     /// Forget the work that waits for a turn of the event loop: after an
     /// uncaught exception the shell runs no timer, though a microtask
     /// checkpoint still drains the jobs that are queued.
     pub(super) fn drop_timers(&mut self) {
+        self.waits.clear();
         self.timers.clear();
     }
 
@@ -238,7 +242,7 @@ impl Tasks {
         self.queue.clear();
         self.imports.clear();
         self.wasm.clear();
-        self.timers.clear();
+        self.drop_timers();
     }
 
     pub(super) fn trace(&self, trace: &mut ClosureTrace<'_>, frames: &mut Vec<usize>) {
@@ -248,6 +252,9 @@ impl Tasks {
         }
         for (_, target) in self.loading.iter().chain(&self.installing) {
             mark(target);
+        }
+        for wait in &self.waits {
+            mark(&wait.promise);
         }
         self.wasm.iter().for_each(|task| task.trace(&mut mark));
         for Reverse(timer) in &self.timers {
@@ -1095,6 +1102,15 @@ impl<'a, B: ScriptHost> Stack<'a, B> {
             {
                 realm.clear_kept_objects()?;
                 return self.tasks.cleanup(realm, registry);
+            }
+            // An atomic wakeup is a host turn, not a microtask. Each
+            // settlement gets a checkpoint before the next wakeup.
+            if self.tasks.queue.is_empty()
+                && self.tasks.wasm.is_empty()
+                && !self.tasks.waits.is_empty()
+                && self.tasks.wait_turn(realm)?
+            {
+                return Ok(());
             }
             self.tasks.after.push(After::Job);
             let Some(job) = self.tasks.queue.pop_front() else {
