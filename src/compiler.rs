@@ -114,6 +114,7 @@ mod private;
 mod properties;
 mod proxy;
 mod regex_compile;
+mod regex_flags_getter;
 mod regex_literal;
 mod regex_test;
 mod regex_to_string;
@@ -1163,6 +1164,9 @@ impl<'a> Compiler<'a> {
                     return Ok(value);
                 }
                 let pair = self.member(p, id, next)?;
+                if Self::spelled_key(p, property).as_deref() == Some("flags") {
+                    return self.regexp_flags_member(pair, (offset, e.span.end.offset));
+                }
                 self.read_member(p, id, pair)
             }
             ExprKind::PrivateIn { name, object } => {

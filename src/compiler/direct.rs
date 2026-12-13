@@ -597,13 +597,35 @@ impl Compiler<'_> {
         )?;
         let receiver = inputs.first().copied();
         if !apply {
-            return self.emit_call_with_receiver(
+            // A stored primordial `RegExp.prototype.flags` getter still needs
+            // its property reads to stay observable.
+            let undefined = self.constant(Word::UNDEFINED)?;
+            let this_arg = receiver.unwrap_or(undefined);
+            let result = self.local()?;
+            let normal = self.out.new_label();
+            let done = self.out.new_label();
+            let flags = self.emit_call(
+                Callee::Host(Host::IsPrimordialFlagsGetter),
+                &[target],
+                call,
+                false,
+            )?;
+            self.out
+                .branch(opcode("op_jfalse"), &[Register(flags)], normal)?;
+            let value = self.regexp_flags_getter(&[this_arg], call)?;
+            self.mov(result, value)?;
+            self.out.branch(opcode("op_jmp"), &[], done)?;
+            self.out.bind(normal)?;
+            let value = self.emit_call_with_receiver(
                 Callee::Register(target),
                 inputs.get(1..).unwrap_or_default(),
                 call,
                 false,
                 receiver,
-            );
+            )?;
+            self.mov(result, value)?;
+            self.out.bind(done)?;
+            return Ok(result);
         }
         let undefined = self.constant(Word::UNDEFINED)?;
         self.emit_varargs(

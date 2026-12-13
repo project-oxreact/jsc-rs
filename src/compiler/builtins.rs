@@ -197,6 +197,11 @@ pub(super) enum Host {
     InheritsRegExpPrototype,
     RegExpToStringReceiver,
     RegExpToStringJoin,
+    /// Steps used by the bytecode lowering of the `RegExp.prototype.flags` getter.
+    HasPrimordialFlagsGetter,
+    IsPrimordialFlagsGetter,
+    RegExpFlagsReceiver,
+    RegExpFlagsJoin,
     IsCallable,
     PromiseValue,
     ShellFunction(bool),
@@ -2122,6 +2127,51 @@ impl Builtin {
                 let flags = runtime.regexp_string(argument(args, 2), site)?;
                 let flags = flags.try_string_units(crate::interpreter::HOST_STRING_LIMIT)?;
                 return object.regex_compile_new(&source, &flags, self.offset);
+            }
+            Host::HasPrimordialFlagsGetter => {
+                let has = match first {
+                    RuntimeValue::Object(object) => object.has_primordial_flags_getter()?,
+                    _ => false,
+                };
+                return Ok(Word::from_bool(has).into());
+            }
+            Host::IsPrimordialFlagsGetter => {
+                let is = match first {
+                    RuntimeValue::Object(object) => object.is_primordial_flags_getter()?,
+                    _ => false,
+                };
+                return Ok(Word::from_bool(is).into());
+            }
+            Host::RegExpFlagsReceiver => {
+                if matches!(first, RuntimeValue::Object(_)) {
+                    return Ok(Word::UNDEFINED.into());
+                }
+                return Err(runtime.throw_type_error(
+                    "The RegExp.prototype.flags getter can only be called on an object",
+                    site,
+                ));
+            }
+            Host::RegExpFlagsJoin => {
+                let mut flags = crate::regexp::Flags::EMPTY;
+                for (index, flag) in [
+                    crate::regexp::Flags::HAS_INDICES,
+                    crate::regexp::Flags::GLOBAL,
+                    crate::regexp::Flags::IGNORE_CASE,
+                    crate::regexp::Flags::MULTILINE,
+                    crate::regexp::Flags::DOT_ALL,
+                    crate::regexp::Flags::UNICODE,
+                    crate::regexp::Flags::UNICODE_SETS,
+                    crate::regexp::Flags::STICKY,
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    if argument(args, index).truthy() {
+                        flags = flags.union(flag);
+                    }
+                }
+                let text = crate::regexp::flags_string(flags);
+                return Ok(RuntimeValue::text(text.as_str()));
             }
             Host::InheritsRegExpPrototype => {
                 let inherits = match first {

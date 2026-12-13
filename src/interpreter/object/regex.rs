@@ -433,6 +433,50 @@ impl ObjectRef {
         Ok(false)
     }
 
+    /// Whether reading `flags` would invoke the realm's primordial
+    /// `RegExp.prototype.flags` accessor. Proxy receivers are excluded because
+    /// probing their descriptors would run traps.
+    pub(crate) fn has_primordial_flags_getter(&self) -> Result<bool, Error> {
+        let realm = &self.0.realm;
+        if self.is_proxy() {
+            return Ok(false);
+        }
+        let regexp = realm.prototypes()?.regexp;
+        let getter = realm.prototypes()?.regexp_flags_getter;
+        let key = PropertyKey::from("flags");
+        let mut current = Some(self.0.id);
+        while let Some(id) = current {
+            match realm.space.proxy_slots(id) {
+                Ok(Some(_)) => return Ok(false),
+                Ok(None) => {}
+                Err(_) => return Ok(false),
+            }
+            let own = match realm.space.get_own_property(id, &key) {
+                Ok(own) => own,
+                Err(_) => return Ok(false),
+            };
+            if id == regexp {
+                return Ok(matches!(
+                    own,
+                    Some(Property::Accessor { get, .. }) if get == getter
+                ));
+            }
+            if own.is_some() {
+                return Ok(false);
+            }
+            current = match realm.space.get_prototype_of(id) {
+                Ok(step) => step,
+                Err(_) => return Ok(false),
+            };
+        }
+        Ok(false)
+    }
+
+    /// Whether this object is the realm's primordial `flags` getter.
+    pub(crate) fn is_primordial_flags_getter(&self) -> Result<bool, Error> {
+        Ok(self.identity() == self.0.realm.prototypes()?.regexp_flags_getter)
+    }
+
     pub(crate) fn regex_search(&self, input: &[u16], offset: usize) -> Result<R, Error> {
         let Some(regex) = self.0.realm.regexes.get(self.0.id) else {
             return Err(unsupported(offset));
