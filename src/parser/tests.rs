@@ -1480,8 +1480,8 @@ fn spread_has_an_operand_and_does_not_consume_list_separators() {
 #[test]
 fn extended_syntax_stops_at_the_scalar_compiler_boundary() {
     use crate::compiler::{Error, compile};
+    assert!(compile(&"class C { static {} }".encode_utf16().collect::<Vec<_>>()).is_ok());
     for src in [
-        "class C { static {} }",
         "(class { #x; m(){return this.#x} })",
         "print(...xs)",
     ] {

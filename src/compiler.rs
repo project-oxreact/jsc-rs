@@ -33,9 +33,10 @@
 //! Class declarations and expressions use strict constructors and public
 //! methods. Derived constructors forward new.target and initialize this on
 //! a successful super call. Field keys are evaluated during class definition.
-//! Strict initializers run once per class or instance. Super reads
-//! and calls use the defining home object. Native subclassing, super writes,
-//! private elements, accessors and static blocks are unsupported.
+//! Static fields and strict initialization blocks run in source order.
+//! Super reads and calls use the defining home object. Super writes are
+//! supported in static blocks and their arrows. Native subclassing,
+//! private elements and class accessors are unsupported.
 //! Only ordinary instanceof is supported, without custom Symbol.hasInstance.
 //! Blocks target the Rust interpreter, without native VM metadata.
 //!
@@ -248,7 +249,7 @@ struct Compiler<'a> {
     // Names local to a body whose parameter initializers are being emitted.
     // These are consulted only after lexical and global resolution fails.
     hidden_body_names: Option<&'a std::collections::HashSet<&'a str>>,
-    argument_references: &'a [arguments::References],
+    argument_references: &'a arguments::References,
     shell: bool,
     strict: bool,
     // The first scope owned by this activation. Earlier scopes belong to
@@ -273,6 +274,7 @@ struct Compiler<'a> {
     // Also inherited by arrows that may invoke super() for this constructor.
     instance_fields: Option<usize>,
     field_initializer: bool,
+    in_static_block: bool,
     // Source spans for exceptions from calls, constructors, in and instanceof.
     expression_spans: HashMap<usize, (usize, usize)>,
     spread_sites: Vec<usize>,
@@ -352,7 +354,7 @@ impl<'a> Compiler<'a> {
         scopes: &'a mut Vec<Scope>,
         functions: &'a mut Vec<Option<Block<Builtin>>>,
         shell: bool,
-        argument_references: &'a [arguments::References],
+        argument_references: &'a arguments::References,
         block_names: &'a block_functions::BlockNames<'a>,
     ) -> Self {
         let base = scopes.len();
@@ -382,6 +384,7 @@ impl<'a> Compiler<'a> {
             derived_this: None,
             instance_fields: None,
             field_initializer: false,
+            in_static_block: false,
             expression_spans: HashMap::new(),
             spread_sites: Vec::new(),
             arithmetic_profiles: Vec::new(),

@@ -824,6 +824,7 @@ where
                 }
                 "get_by_val"
                 | "get_by_val_with_this"
+                | "put_by_val_with_this"
                 | "put_by_val_direct"
                 | "put_by_val"
                 | "del_by_val"
@@ -860,6 +861,19 @@ where
                             "get_by_val_with_this" => realm
                                 .super_property(&read(1)?, read(2)?, &read(3)?)
                                 .map(Some),
+                            "put_by_val_with_this" => {
+                                // Static blocks and their arrows are strict.
+                                if !inst.operands().nth(4).is_some_and(|x| x.raw == 0) {
+                                    return Err(unsupported.clone());
+                                }
+                                realm.set_super_property(
+                                    &read(0)?,
+                                    &read(1)?,
+                                    &read(2)?,
+                                    read(3)?,
+                                )?;
+                                Ok(None)
+                            }
                             "get_by_val" => realm.read_property(&read(1)?, &read(2)?).map(Some),
                             "put_by_val_direct" | "put_by_val" => {
                                 let base = read(0)?;

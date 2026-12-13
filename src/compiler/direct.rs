@@ -104,7 +104,7 @@ impl Compiler<'_> {
         let params = p.parameter_patterns.get(&id);
         let hidden =
             params.map(|_| arguments::body_names(p, &function.body, self.hidden_body_names));
-        let kind = self.argument_references[id.0].kind.clone();
+        let kind = self.argument_references.functions[id.0].kind.clone();
         let mut child = Compiler::new(
             self.scopes,
             self.functions,
@@ -114,6 +114,10 @@ impl Compiler<'_> {
         );
         child.level = self.level + 1;
         child.strict = function.strict;
+        // Local functions inherit strict name resolution. A nested class
+        // supplies its own context for super and initialization.
+        child.in_static_block =
+            self.in_static_block && matches!(kind, FunctionKind::Callable | FunctionKind::Ordinary);
         child.instance_fields = self.instance_fields;
         child.emit("op_enter", &[])?;
         if let Some(name) = private_name {

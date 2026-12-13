@@ -19,6 +19,11 @@ pub(super) fn block_names(p: &Program) -> BlockNames<'_> {
     for class in classes::definitions(p) {
         has_classes = true;
         names.extend(class.name.as_deref());
+        for element in &class.elements {
+            if let parser::ClassElementKind::StaticBlock(body) = &element.kind {
+                names.extend(arguments::body_names(p, body, None));
+            }
+        }
     }
     for stmt in &p.statements {
         if let StmtKind::Block(body) = &stmt.kind {
@@ -38,7 +43,8 @@ pub(super) fn block_names(p: &Program) -> BlockNames<'_> {
 impl Compiler<'_> {
     pub(super) fn is_hidden_name(&self, name: &str) -> bool {
         self.hidden_in_default(name)
-            || (self.block_names.hidden.contains(name) && !self.host_global(name))
+            || ((self.in_static_block || self.block_names.hidden.contains(name))
+                && !self.host_global(name))
     }
 
     pub(super) fn host_global(&self, name: &str) -> bool {

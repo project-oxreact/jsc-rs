@@ -546,6 +546,176 @@ fn class_expression_limits() {
     );
 }
 
+const STATIC_BLOCKS: &[(&str, &str)] = &[
+    (
+        "let log=''; function mark(c){log+=c;return c}
+         class C {
+           static {mark('a');this.first=this.later;this.m=this.last();this.item=new C}
+           [mark('i')]=mark('x');static [mark('k')]=mark('b');
+           static {mark('c');this.seen=this.k}
+           static later=mark('d');static {mark('e')}
+           static [mark('m')](){return 1} static last(){return 8}
+         }
+         print(log,C.first,C.m,C.seen,C.later,C.item.i,C.item instanceof C);
+         new C;print(log)",
+        "ikmaxbcde undefined 8 b d x true\nikmaxbcdex",
+    ),
+    (
+        "let n='outer';class C{
+           static {print(n,typeof f);var n=1;var f;function f(){return ++n}
+             this.next=f;this.read=()=>n;{var j=2;let k=4;this.add=()=>j+k}}
+           static copy=n;
+           static {print(n,typeof f,typeof j,typeof k);let x=8;this.readX=()=>x}
+           static {let x=9;this.other=()=>x}
+         }
+         print(C.copy,C.next(),C.read(),C.add(),C.readX(),C.other(),n,typeof j);
+         try{print(j)}catch(e){print(e.name,e.message)}",
+        "undefined function\nouter undefined undefined undefined\nouter 2 2 6 8 9 outer undefined\nReferenceError Can't find variable: j",
+    ),
+    (
+        "let V=class Local {
+            static {this.saved=Local;this.arrow=()=>this;this.t=new.target;
+              function f(){return [this,arguments[0],new.target]}
+              let r=f(6);print(r[0]===undefined,r[1],r[2]);this.target=()=>new.target}
+            static {let Local='shadow';print(Local,this.name)}
+            static {this.again=Local}
+         };
+         let C=V; V=4;print(C.saved===C,C.again===C,C.arrow.call({})===C,C.t,C.target(),typeof Local)",
+        "true 6 undefined\nshadow Local\ntrue true true undefined undefined undefined",
+    ),
+    (
+        "function make(k){
+           class A{static x=3;static f(v){return this.x+v}}
+           return class B extends A {
+             static x=7;
+             static {this.p=super.x;this.q=super[k](1);this.read=()=>super.f(this.p)}
+             static y=this.q+super.x;
+           }
+         }
+         let C=make('f'), f=C.read; print(C.x,C.p,C.q,C.y,f.call({x:1}));
+         Object.setPrototypeOf(C,{f(n){return this.y+n}});print(f())",
+        "7 3 8 11 10\n14",
+    ),
+    (
+        "class A{static x=2}
+         Object.defineProperty(A,'ro',{value:4});let keys=0;
+         class B extends A {static x=9; static {
+           super[(++keys,'x')]+=4;super.y=this; print(this.x,super.x,keys,this.y===this);
+           try{super.ro=2}catch(e){print(e.name,e.message)}
+           this.bump=()=>++super.x
+         }}
+         print(B.bump(),A.x,B.x,A.y,B.ro)",
+        "6 2 1 true\nTypeError Attempted to assign to readonly property.\n3 2 3 undefined 4",
+    ),
+    (
+        "let C=class {static {this.label=this.name}};
+         let o={field:class{static{this.v=this.name}},
+            ['key']:class{static{this.v=this.name}},
+            ['other']:class{static{this.v=4}},
+            ['x']:class{static{Object.defineProperty(this,'name',{value:'renamed'})}}};
+         class Box { static A=class{static {this.s=this.name}}; B=class{static {this.s=this.name}} }
+         print(C.label,o.field.v,o.key.v==='',o.key.name==='',o.other.name,o.x.name,Box.A.s,new Box().B.s)",
+        "C field true true other renamed A B",
+    ),
+    (
+        "let log='',saved,old=5,token={};
+         try{old=class Inner {
+             static a=(log+='a');static {saved=this;this.ref=()=>Inner;
+                 try{log+='b';throw token}finally{log+='f'}}
+             static c=(log+='c');static {log+='d'}
+         }}catch(e){print(e===token,log,old,saved.ref()===saved,saved.a,'c' in saved)}
+         try{class K{static {log+='x'}static [(log+='k',fail())]=1}}catch(e){print(e,log)}
+         function fail(){throw 7}
+         try{class D {static {log+='z'}static next=fail();static {log+='!'}}}catch(e){print(e,log)}",
+        "true abf 5 true a false\n7 abfk\n7 abfkz",
+    ),
+    (
+        "let side=0;
+         try{class C{static{missingStatic=++side}static late=++side}}catch(e){print(e.name,e.message,side)}
+         try{class C {static {C=1}}}catch(e){print(e.name,e.message)}
+         try{class C{static {print(x);let x=1}}}catch(e){print(e.name,e.message)}
+         try{let D=class {static{print(D)}}}catch(e){print(e.name,e.message)}
+         try{class C{static{this.prototype=1}}}catch(e){print(e.name,e.message)}",
+        "ReferenceError Can't find variable: missingStatic 1\nTypeError Attempted to assign to readonly property.\nReferenceError Cannot access 'x' before initialization.\nReferenceError Cannot access 'D' before initialization.\nTypeError Attempted to assign to readonly property.",
+    ),
+    (
+        "let classes=[];for(let i=0;i<3;i++)classes.push(class Self {
+           static {let count=0;for(let j=0;j<4;j++){if(j===1)continue;if(j===3)break;count+=j}
+             this.read=()=>[i,++count,this===Self].join(':')}
+           static {try{throw i}catch(e){this.caught=e}finally{this.done=true}}
+         });
+         print(classes[0].read(),classes[2].read(),classes[0].read(),classes[1].caught,classes[2].done)",
+        "0:3:true 2:3:true 0:4:true 1 true",
+    ),
+    (
+        "function Outer(a){let parent=this;
+           class A { static {this.args=()=>arguments;this.o={arguments};this.t=new.target;
+             this.nested=class Inner {static {this.x=this===Inner;this.a=A}}} }
+           print(A.args().length,A.args()===A.o.arguments,A.args()===arguments,A.t,
+              A.nested.x,A.nested.a===A,this===parent,new.target===Outer,arguments[0])}
+         new Outer(4)",
+        "0 true false undefined true true true true 4",
+    ),
+    (
+        "class C {static {
+            this.call=attempt;
+            function attempt(){undeclaredInStaticFn=1}
+            function f(){return 'first'} function f(){return 'second'}
+            this.value=f()
+         }}
+         try{C.call()}catch(e){print(e.name,e.message,C.value)}",
+        "ReferenceError Can't find variable: undeclaredInStaticFn second",
+    ),
+    (
+        "let count=0;class A {static {++count} static x=4}
+         class B extends A{static{this.x=super.x+count;count++}static {}}
+         class C extends B {static{this.x=super.x+count;count++}}
+         new B;new C;print(A.x,B.x,C.x,count)",
+        "4 5 7 3",
+    ),
+];
+
+const INVALID_STATIC_BLOCKS: &[&str] = &[
+    "class C {static {return 1}}",
+    "function f(){let C=class {static {return}}}",
+    "class C {static {arguments}}",
+    "class C {static {var arguments}}",
+    "class C {static {var await}}",
+    "class C {static {await 0}}",
+    "class C {static {yield 1}}",
+    "class C extends Object {static {super()}}",
+    "class C {static {let x;var x}}",
+    "class C {static {with({}){}}}",
+    "class C {static {delete missing}}",
+    "while(false){class C {static {break}}}",
+    "for(;false;){let C=class {static {continue}}}",
+    "switch(1){case 1:class C{static{break}}}",
+];
+
+#[test]
+fn static_blocks() {
+    for &(source, expected) in STATIC_BLOCKS {
+        assert_eq!(output(source), expected, "{source}");
+    }
+    let code = script("13;class C {static {1;2;3}}");
+    assert_eq!(code.execute(1_000).unwrap().get_u32(), Some(13));
+    let code = script("try{class C {static {for(let i=0;i<10;i++)this.x=i}}}catch(e){}");
+    assert!(matches!(code.execute(50), Err(Error::BudgetExceeded(_))));
+}
+
+#[test]
+fn static_block_syntax() {
+    for source in INVALID_STATIC_BLOCKS {
+        assert!(
+            matches!(
+                compile(&source.encode_utf16().collect::<Vec<_>>()),
+                Err(compiler::Error::Parse(_))
+            ),
+            "{source}"
+        );
+    }
+}
+
 fn script(source: &str) -> compiler::Script {
     compile(&source.encode_utf16().collect::<Vec<_>>())
         .unwrap_or_else(|e| panic!("{source}\n{e:?}"))
@@ -612,7 +782,6 @@ fn unsupported_class_features() {
             "class heritage from a native constructor",
         ),
         ("let C=class { #x }", "private class field"),
-        ("let C=class Inner {static {}}", "class static block"),
         ("let C=class {get x(){}}", "class accessor"),
         (
             "let C=class extends Array{}",
@@ -621,7 +790,6 @@ fn unsupported_class_features() {
         ("class C { #x }", "private class field"),
         ("class C { static #x=1 }", "private class field"),
         ("class C { #f(){} }", "private class method"),
-        ("class C { static {} }", "class static block"),
         ("class C { get x(){} }", "class accessor"),
         ("class C { set x(v){} }", "class accessor"),
         ("class C { m(){super.x=2} }", "super"),
@@ -664,7 +832,7 @@ fn unsupported_class_features() {
 #[ignore = "requires NATIVE_JSC, WEBKIT_SOURCE and timeout"]
 fn native_classes() {
     let native = std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC");
-    let compare = |source: &str| {
+    let reference = |source: &str| {
         let reference = Command::new("timeout")
             .arg("20s")
             .arg(&native)
@@ -675,10 +843,28 @@ fn native_classes() {
             reference.status.success() && reference.stderr.is_empty(),
             "{source}\n{reference:?}"
         );
-        let expected = String::from_utf8(reference.stdout).unwrap();
-        assert_eq!(output(source), expected.trim_end_matches('\n'), "{source}");
+        String::from_utf8(reference.stdout).unwrap()
     };
-    for &(source, _) in CASES.iter().chain(DERIVED).chain(FIELDS).chain(EXPRESSIONS) {
+    for source in INVALID_STATIC_BLOCKS {
+        let probe = format!(
+            "try{{checkScriptSyntax({source:?})}}catch(e){{print(String(e).split(':')[0])}}"
+        );
+        assert_eq!(reference(&probe), "SyntaxError\n", "{source}");
+    }
+    let compare = |source: &str| {
+        assert_eq!(
+            output(source),
+            reference(source).trim_end_matches('\n'),
+            "{source}"
+        );
+    };
+    for &(source, _) in CASES
+        .iter()
+        .chain(DERIVED)
+        .chain(FIELDS)
+        .chain(EXPRESSIONS)
+        .chain(STATIC_BLOCKS)
+    {
         compare(source);
     }
     let root = PathBuf::from(std::env::var_os("WEBKIT_SOURCE").expect("set WEBKIT_SOURCE"));
@@ -688,6 +874,7 @@ fn native_classes() {
         "class-expression-generates-environment.js",
         "class-expression-should-be-tdz-in-heritage.js",
         "class-fields-function-name.js",
+        "class-static-block-function-variable-declaration.js",
         "class-syntax-block-scoping.js",
         "super-dot-call-and-apply.js",
     ] {

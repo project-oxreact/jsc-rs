@@ -35,9 +35,22 @@ impl InferredName<'_> {
     }
 }
 
-struct Field<'a> {
-    key: &'a ObjectKey,
-    initializer: Option<ExprId>,
+#[derive(Clone, Copy)]
+pub(super) struct SuperReference {
+    base: i32,
+    receiver: i32,
+    key: i32,
+}
+
+enum Initializer<'a> {
+    Field {
+        key: &'a ObjectKey,
+        value: Option<ExprId>,
+    },
+    StaticBlock {
+        body: &'a [StmtId],
+        span: (usize, usize),
+    },
 }
 
 impl Compiler<'_> {
@@ -189,14 +202,20 @@ impl Compiler<'_> {
                     } else {
                         &mut instance
                     };
-                    fields.push(Field {
+                    fields.push(Initializer::Field {
                         key,
-                        initializer: *initializer,
+                        value: *initializer,
                     });
                     continue;
                 }
                 ClassElementKind::Field { .. } => return Err(unsupported("private class field")),
-                ClassElementKind::StaticBlock(_) => return Err(unsupported("class static block")),
+                ClassElementKind::StaticBlock(body) => {
+                    statics.push(Initializer::StaticBlock {
+                        body,
+                        span: (element.span.start.offset, element.span.end.offset),
+                    });
+                    continue;
+                }
             };
             let key = self.literal_key(p, key, depth)?;
             let index = self.direct_function(p, id, None, depth)?;
@@ -214,11 +233,11 @@ impl Compiler<'_> {
         // A static initializer can instantiate its own class. All methods
         // and the instance initializer must already be available at that point.
         if let Some(index) = instance_fields {
-            self.compile_fields(p, index, &instance, "class.prototype", depth)?;
+            self.compile_initializers(p, index, &instance, "class.prototype", depth)?;
         }
         if !statics.is_empty() {
             let index = self.reserve_function();
-            self.compile_fields(p, index, &statics, "class.constructor", depth)?;
+            self.compile_initializers(p, index, &statics, "class.constructor", depth)?;
             self.emit_call_with_receiver(
                 Callee::Function(index),
                 &[],
@@ -399,6 +418,20 @@ impl Compiler<'_> {
         offset: usize,
         depth: u16,
     ) -> Result<(i32, i32, i32)> {
+        let reference = self.super_reference(p, property, offset, depth)?;
+        let value = self.read_super(reference)?;
+        Ok((reference.receiver, value, reference.key))
+    }
+
+    // Keep the base and the actual receiver distinct, and evaluate a
+    // computed key only once even for a compound assignment.
+    pub(super) fn super_reference(
+        &mut self,
+        p: &Program,
+        property: &parser::Property,
+        offset: usize,
+        depth: u16,
+    ) -> Result<SuperReference> {
         let receiver = self.identifier("this", offset)?;
         let key = match property {
             parser::Property::Named(name) => self.constant(RuntimeValue::text(name))?,
@@ -415,6 +448,19 @@ impl Compiler<'_> {
         };
         let home = self.identifier("super.home", offset)?;
         let base = self.get_parent(home)?;
+        Ok(SuperReference {
+            base,
+            receiver,
+            key,
+        })
+    }
+
+    pub(super) fn read_super(&mut self, reference: SuperReference) -> Result<i32> {
+        let SuperReference {
+            base,
+            receiver,
+            key,
+        } = reference;
         let value = self.local()?;
         self.emit(
             "op_get_by_val_with_this",
@@ -426,7 +472,20 @@ impl Compiler<'_> {
                 Unsigned(0),
             ],
         )?;
-        Ok((receiver, value, key))
+        Ok(value)
+    }
+
+    pub(super) fn write_super(&mut self, reference: SuperReference, value: i32) -> Result<()> {
+        self.emit(
+            "op_put_by_val_with_this",
+            &[
+                Register(reference.base),
+                Register(reference.receiver),
+                Register(reference.key),
+                Register(value),
+                Unsigned(0),
+            ],
+        )
     }
 }
 
@@ -469,11 +528,11 @@ impl Compiler<'_> {
     // Both blocks are lexical children of the class definition, independent
     // of constructor parameters and locals. Each invocation gives escaping
     // arrows a stable receiver and the right home object for super.
-    fn compile_fields(
+    fn compile_initializers(
         &mut self,
         p: &Program,
         index: usize,
-        fields: &[Field<'_>],
+        initializers: &[Initializer<'_>],
         home: &str,
         depth: u16,
     ) -> Result<()> {
@@ -500,21 +559,71 @@ impl Compiler<'_> {
             child.scopes[child.base].insert(name.into(), Entry::local(child.level, reg, false));
         }
         let undefined = child.constant(Word::UNDEFINED)?;
-        for field in fields {
-            let key = match field.key {
+        for initializer in initializers {
+            let (source_key, value) = match *initializer {
+                Initializer::Field { key, value } => (key, value),
+                Initializer::StaticBlock { body, span } => {
+                    child.static_block(p, body, span, depth)?;
+                    continue;
+                }
+            };
+            let key = match source_key {
                 ObjectKey::Computed(id) => {
                     child.identifier(&field_key_name(*id), p.expr(*id).span.start.offset)?
                 }
                 key => child.literal_key(p, key, depth)?,
             };
-            let value = match field.initializer {
-                Some(id) => child.field_value(p, id, field.key, key, depth)?,
+            let value = match value {
+                Some(id) => child.field_value(p, id, source_key, key, depth)?,
                 None => undefined,
             };
             child.define_data(receiver, key, value, interpreter::FIELD_ATTRIBUTES)?;
         }
         child.emit("op_ret", &[Register(undefined)])?;
         self.functions[index] = Some(child.finish(0, FunctionKind::Callable)?);
+        Ok(())
+    }
+
+    // A static block shares the initializer's this, home object and
+    // new.target, but owns its vars, lexical declarations and control flow.
+    fn static_block(
+        &mut self,
+        p: &Program,
+        body: &[StmtId],
+        span: (usize, usize),
+        depth: u16,
+    ) -> Result<()> {
+        let index = self.reserve_function();
+        let mut block = Compiler::new(
+            self.scopes,
+            self.functions,
+            self.shell,
+            self.argument_references,
+            self.block_names,
+        );
+        block.level = self.level + 1;
+        block.strict = true;
+        block.in_static_block = true;
+        block.hidden_body_names = self.hidden_body_names;
+        block.emit("op_enter", &[])?;
+        // Pinned JSC rejects direct arguments references, but arrows in
+        // the block can capture its empty, unmapped arguments object.
+        if self.argument_references.block_arguments.contains(&span.0) {
+            let args = block.local()?;
+            block.emit("op_create_cloned_arguments", &[Register(args)])?;
+            block.scopes[block.base]
+                .insert("arguments".into(), Entry::local(block.level, args, true));
+        }
+        block.hoist_vars(p, body)?;
+        block.enter_block(p, body, depth)?;
+        for &stmt in body {
+            block.statement(p, stmt, depth)?;
+        }
+        block.leave_scope();
+        let undefined = block.constant(Word::UNDEFINED)?;
+        block.emit("op_ret", &[Register(undefined)])?;
+        self.functions[index] = Some(block.finish(0, FunctionKind::Callable)?);
+        self.emit_call(Callee::Function(index), &[], span, false)?;
         Ok(())
     }
 

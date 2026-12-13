@@ -345,7 +345,7 @@ impl Compiler<'_> {
     pub(super) fn fresh_environment(&mut self) -> Result<()> {
         // A class with just fields still creates closures, even when the
         // parser's function arena is empty and the class is anonymous.
-        if self.argument_references.is_empty() && !self.block_names.has_classes {
+        if self.argument_references.functions.is_empty() && !self.block_names.has_classes {
             return Ok(());
         }
         let index = self.environments.len();
@@ -564,6 +564,7 @@ impl Compiler<'_> {
 enum Target<'a> {
     Name(&'a str, usize),
     Member((i32, i32)),
+    Super(classes::SuperReference),
 }
 
 impl Compiler<'_> {
@@ -572,6 +573,11 @@ impl Compiler<'_> {
         let offset = e.span.start.offset;
         match &e.kind {
             ExprKind::Identifier(name) => Ok(Target::Name(name, offset)),
+            ExprKind::Member {
+                object, property, ..
+            } if self.in_static_block && matches!(p.expr(*object).kind, ExprKind::Super) => Ok(
+                Target::Super(self.super_reference(p, property, offset, depth)?),
+            ),
             ExprKind::Member { .. } => Ok(Target::Member(self.member(p, id, depth)?)),
             _ => Err(Error::Unsupported {
                 offset,
@@ -626,12 +632,14 @@ impl Compiler<'_> {
         match target {
             Target::Name(name, offset) => self.identifier(name, offset),
             Target::Member(pair) => self.get_member(pair),
+            Target::Super(reference) => self.read_super(reference),
         }
     }
 
     fn write_target(&mut self, target: Target<'_>, value: i32) -> Result<()> {
         match target {
             Target::Member(pair) => self.set_member(pair, value, false),
+            Target::Super(reference) => self.write_super(reference, value),
             Target::Name(name, offset) => match self.binding(name) {
                 Some(Binding::Local {
                     slot,
@@ -749,7 +757,7 @@ impl Compiler<'_> {
                     Target::Name(name, _) => {
                         self.expr_with_name(p, value, depth, InferredName::Binding(name))?
                     }
-                    Target::Member(_) => self.expr(p, value, depth)?,
+                    Target::Member(_) | Target::Super(_) => self.expr(p, value, depth)?,
                 };
                 self.write_target(target, rhs)?;
                 self.mov(left, rhs)?;

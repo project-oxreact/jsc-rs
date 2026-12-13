@@ -8,7 +8,7 @@ use super::*;
 use std::collections::HashSet;
 
 #[derive(Clone, Default)]
-pub(super) struct References {
+pub(super) struct FunctionReferences {
     arguments: bool,
     receiver: bool,
     new_target: bool,
@@ -18,14 +18,26 @@ pub(super) struct References {
     pub(super) kind: FunctionKind,
 }
 
+pub(super) struct References {
+    pub(super) functions: Vec<FunctionReferences>,
+    pub(super) block_arguments: HashSet<usize>,
+}
+
 // Associate each use with the innermost ordinary function. Arrows do
 // not introduce arguments. A block shadow can still cause an extra copy,
 // but nested ordinary functions never force one on their callers.
-pub(super) fn references(p: &Program) -> Vec<References> {
-    let mut needed = vec![References::default(); p.functions.len()];
+pub(super) fn references(p: &Program) -> References {
+    let mut needed = vec![FunctionReferences::default(); p.functions.len()];
+    let mut block_arguments = HashSet::new();
+    #[derive(Clone, Copy)]
+    enum Owner {
+        Function(parser::FunctionId),
+        StaticBlock(usize),
+        Field,
+    }
     enum Event {
         Enter(parser::FunctionId),
-        Field(usize),
+        Initializer(usize, Owner),
         Arguments,
         Receiver,
         NewTarget,
@@ -103,7 +115,18 @@ pub(super) fn references(p: &Program) -> Vec<References> {
                     // A field initializer has its own this, super and
                     // new.target. Its computed key stays in the outer scope.
                     let span = p.expr(*id).span;
-                    events.push((span.start.offset, Event::Field(span.end.offset)));
+                    events.push((
+                        span.start.offset,
+                        Event::Initializer(span.end.offset, Owner::Field),
+                    ));
+                    continue;
+                }
+                ClassElementKind::StaticBlock(_) => {
+                    let span = element.span;
+                    events.push((
+                        span.start.offset,
+                        Event::Initializer(span.end.offset, Owner::StaticBlock(span.start.offset)),
+                    ));
                     continue;
                 }
                 _ => continue,
@@ -116,26 +139,34 @@ pub(super) fn references(p: &Program) -> Vec<References> {
         }
     }
     // An initializer can start at the exact offset of a reference or function.
-    events.sort_unstable_by_key(|(pos, event)| (*pos, !matches!(event, Event::Field(_))));
+    events.sort_unstable_by_key(|(pos, event)| (*pos, !matches!(event, Event::Initializer(..))));
     let mut enclosing = Vec::new();
     for (pos, event) in events {
         while enclosing.last().is_some_and(|&(end, _)| end <= pos) {
             enclosing.pop();
         }
-        match (event, enclosing.last().and_then(|&(_, id)| id)) {
-            (Event::Enter(id), _) => enclosing.push((p.function(id).span.end.offset, Some(id))),
-            (Event::Field(end), _) => enclosing.push((end, None)),
-            (Event::Super, Some(id)) => {
+        match (event, enclosing.last().map(|&(_, owner)| owner)) {
+            (Event::Enter(id), _) => {
+                enclosing.push((p.function(id).span.end.offset, Owner::Function(id)))
+            }
+            (Event::Initializer(end, owner), _) => enclosing.push((end, owner)),
+            (Event::Super, Some(Owner::Function(id))) => {
                 needed[id.0].uses_super = true;
                 needed[id.0].receiver = true;
             }
-            (Event::Receiver, Some(id)) => needed[id.0].receiver = true,
-            (Event::Arguments, Some(id)) => needed[id.0].arguments = true,
-            (Event::NewTarget, Some(id)) => needed[id.0].new_target = true,
-            (_, None) => {}
+            (Event::Receiver, Some(Owner::Function(id))) => needed[id.0].receiver = true,
+            (Event::Arguments, Some(Owner::Function(id))) => needed[id.0].arguments = true,
+            (Event::NewTarget, Some(Owner::Function(id))) => needed[id.0].new_target = true,
+            (Event::Arguments, Some(Owner::StaticBlock(offset))) => {
+                block_arguments.insert(offset);
+            }
+            _ => {}
         }
     }
-    needed
+    References {
+        functions: needed,
+        block_arguments,
+    }
 }
 
 // If a name exists only in the body, a default cannot resolve it. Defer
@@ -209,7 +240,7 @@ impl Compiler<'_> {
         // Non-simple lists see an independent snapshot of actuals,
         // including supplied undefined values, before any initializer runs.
         let mut mapped = None;
-        let refs = &self.argument_references[id.0];
+        let refs = &self.argument_references.functions[id.0];
         // Base fields precede even the first parameter default. A derived
         // constructor initializes fields only after binding its super result.
         if matches!(refs.kind, FunctionKind::ClassConstructor(_)) && !refs.derived {
