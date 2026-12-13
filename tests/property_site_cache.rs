@@ -79,6 +79,27 @@ fn own_inherited_and_absent_reads_and_updates_hit_guarded_slots() {
 }
 
 #[test]
+fn own_writes_use_guarded_slots_and_report_put_events() {
+    let source = "
+        function setX(o, v) { o.x = v; }
+        let o = { x: 0 };
+        for (let i = 0; i < 20; i++) setX(o, i);
+        print(o.x);
+        o.x;
+    ";
+    let run = assert_same_as_uncached(source);
+    assert!(run.stats.hits >= 20, "{:?}", run.stats);
+    assert!(
+        run.events.iter().any(|event| {
+            event.kind == jsc_rs::inline_cache::AccessKind::Put
+                && matches!(event.outcome, PropertyCacheOutcome::Hit(_))
+        }),
+        "the put site must show a guarded hit: {:?}",
+        run.events
+    );
+}
+
+#[test]
 fn polymorphic_learning_is_bounded_and_degrades_to_megamorphic() {
     let source = "
         function getK(o) { return o.k; }
