@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Callable intrinsic targets through Proxy: `Math.abs` and `Array.isArray`.
 //! Calls forward transparently through the existing VM dispatch with apply
-//! traps, receiver, `Reflect.apply`, nested proxies and revocation. Other
-//! intrinsic shapes remain explicit refusals.
+//! traps, receiver, `Reflect.apply`, nested proxies and revocation. Typed array
+//! targets forward indexed operations and check accessor receivers.
 
 use std::ffi::OsStr;
 use std::path::PathBuf;
@@ -28,6 +28,12 @@ var r2=Proxy.revocable(Array.isArray,{}); var ro2=r2.proxy; r2.revoke();
 show("outer-revoked", function(){ return ro2([]); });
 var midBase=new Proxy(Math.abs,{}); var rr=Proxy.revocable(midBase,{}); var top=new Proxy(rr.proxy,{}); rr.revoke();
 show("middle-revoked", function(){ return top(-1); });
+const target = new Uint8Array([7, 8]);
+const p = new Proxy(target, {});
+print(p[0], 1 in p, p instanceof Uint8Array);
+p[1] = 19;
+print(target[1]);
+try { print(p.length); } catch (e) { print(e.name); }
 "#;
 
 const EXPECTED: &str = "\
@@ -43,6 +49,9 @@ isarray-apply-trap:true|a:true:1
 inner-revoked:TypeError|Proxy has already been revoked. No more operations are allowed to be performed on it
 outer-revoked:TypeError|Proxy has already been revoked. No more operations are allowed to be performed on it
 middle-revoked:TypeError|Proxy has already been revoked. No more operations are allowed to be performed on it
+7 true true
+19
+TypeError
 ";
 
 fn native_shell() -> (std::ffi::OsString, PathBuf) {
@@ -93,17 +102,4 @@ fn proxy_intrinsic_calls_match_native() {
     assert_success("native intrinsic proxy", &expected);
     assert_success("rust intrinsic proxy", &actual);
     assert_eq!(actual.stdout, expected.stdout);
-}
-
-#[test]
-fn unsupported_exotic_shapes_are_explicitly_refused() {
-    let output = run_script(
-        OsStr::new(env!("CARGO_BIN_EXE_jsc")),
-        None,
-        "new Proxy(new Uint8Array(2), {})",
-    );
-    assert!(!output.status.success(), "{output:?}");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("Unsupported"), "{stderr}");
-    assert!(!stderr.contains("Heap"), "{stderr}");
 }
