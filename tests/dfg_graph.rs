@@ -2,7 +2,8 @@
 
 use jsc_rs::compiler::{Script, compile};
 use jsc_rs::dfg::{
-    GraphError, NodeKind, Prediction, ResultKind, build_function_graph, build_script_graph,
+    GraphError, NodeKind, Prediction, ResultKind, SpeculatedType, build_function_graph,
+    build_script_graph,
 };
 
 fn script(source: &str) -> Script {
@@ -248,4 +249,120 @@ fn graph_entry_block_builds_for_simple_program() {
             .any(|n| n.kind == NodeKind::ValueAdd && n.prediction.is_some())
     );
     assert_eq!(graph.nodes[graph.return_node].kind, NodeKind::Return);
+}
+
+fn mul_script(source: &str) -> Script {
+    script(source)
+}
+
+#[test]
+fn graph_mul_int32_only_predicts_checked_negzero_int32() {
+    let program = mul_script(
+        "function m(a,b){ return a * b } let r=0; for(let i=0;i<50;i++) r=m(r, 3); r * 2",
+    );
+    program.execute(10_000).unwrap();
+    let graph = build_function_graph(&program, 0).unwrap();
+    let mul = graph
+        .nodes
+        .iter()
+        .find(|n| n.kind == NodeKind::ValueMul)
+        .expect("a ValueMul node");
+    let Prediction::Mul(pred) = mul.prediction.unwrap() else {
+        panic!("mul carries a mul prediction")
+    };
+    assert_eq!(pred.kind, ResultKind::Int32Checked);
+    assert_eq!(
+        pred.arith_mode,
+        jsc_rs::dfg::ArithMode::CheckOverflowAndNegativeZero
+    );
+    assert!(pred.speculates_int32());
+    assert_eq!(pred.result.bits(), SpeculatedType::INT32_ONLY);
+}
+
+#[test]
+fn graph_mul_negative_zero_and_overflow_predict_double() {
+    // 0 * -1 produces -0 (NegZeroDouble), and big products overflow Int32:
+    // both observations push the prediction to double.
+    for (expression, expect_double) in [
+        ("0 * (0 - 1)", true), // -0 result without op_negate
+        ("2147483647 * 2", true),
+        ("0.5 * 0.25", true),
+    ] {
+        let program = mul_script(&format!("let x = {expression}; x"));
+        program.execute(100).unwrap();
+        let graph = build_script_graph(&program).unwrap();
+        let mul = graph
+            .nodes
+            .iter()
+            .find(|n| n.kind == NodeKind::ValueMul)
+            .unwrap();
+        let Prediction::Mul(pred) = mul.prediction.unwrap() else {
+            panic!("mul prediction")
+        };
+        if expect_double {
+            assert_eq!(pred.kind, ResultKind::Double, "{expression}");
+            assert_eq!(
+                pred.result.bits(),
+                SpeculatedType::BYTECODE_DOUBLE,
+                "{expression}"
+            );
+        }
+    }
+}
+
+#[test]
+fn graph_mul_non_number_and_bigint_cases() {
+    // 'a' * 'b' is NaN (non-numeric operands, double result — never a string,
+    // unlike add). 1n * 2n is a heap BigInt.
+    let program = mul_script(
+        "function m(a,b){ return a*b } let r=0; for(let i=0;i<30;i++) r=m('a','b'); Number(r) * 1",
+    );
+    program.execute_value(1_000).unwrap();
+    let graph = build_function_graph(&program, 0).unwrap();
+    let mul = graph
+        .nodes
+        .iter()
+        .find(|n| n.kind == NodeKind::ValueMul)
+        .unwrap();
+    let Prediction::Mul(pred) = mul.prediction.unwrap() else {
+        panic!("mul prediction")
+    };
+    // 'a' * 'b' coerces to NaN: never a string; with non-number operands
+    // observed the prediction stays on the conservative generic path.
+    assert_ne!(pred.kind, ResultKind::String);
+    assert_ne!(pred.result.bits(), SpeculatedType::STRING);
+    assert_eq!(pred.kind, ResultKind::Value);
+
+    let program = mul_script(
+        "function m(a,b){ return a*b } let r=1n; for(let i=0;i<30;i++) r=m(r,2n); Number(r)",
+    );
+    program.execute_value(1_000).unwrap();
+    let graph = build_function_graph(&program, 0).unwrap();
+    let mul = graph
+        .nodes
+        .iter()
+        .find(|n| n.kind == NodeKind::ValueMul)
+        .unwrap();
+    let Prediction::Mul(pred) = mul.prediction.unwrap() else {
+        panic!("mul prediction")
+    };
+    assert_eq!(pred.kind, ResultKind::HeapBigInt);
+    assert_eq!(pred.result.bits(), SpeculatedType::HEAP_BIGINT);
+}
+
+#[test]
+fn graph_mul_no_feedback_is_conservative_generic_value() {
+    // Compile but never execute: empty profile -> generic value, no Int32.
+    let program = mul_script("2 * 3");
+    let graph = build_script_graph(&program).unwrap();
+    let mul = graph
+        .nodes
+        .iter()
+        .find(|n| n.kind == NodeKind::ValueMul)
+        .unwrap();
+    let Prediction::Mul(pred) = mul.prediction.unwrap() else {
+        panic!("mul prediction")
+    };
+    assert_eq!(pred.kind, ResultKind::Value);
+    assert!(!pred.speculates_int32());
 }
