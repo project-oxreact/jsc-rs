@@ -221,7 +221,15 @@ mod dynamic;
 mod imports;
 pub(crate) use dynamic::{DynamicCode, DynamicGoal, DynamicSource, EvalCompiler};
 
-type OwnedBlock<B> = Rc<(Block<B>, Rc<[u16]>)>;
+// Keep the defining file with the executable, not with an active caller.
+// Eval inherits the file for resolution without acquiring a file stack label.
+#[derive(Clone, Default)]
+struct Origin {
+    file: Option<Rc<str>>,
+    label: bool,
+    entry: bool,
+}
+type OwnedBlock<B> = Rc<(Block<B>, Rc<[u16]>, Origin)>;
 
 // A suspended eval frame owns its bytecode and source. Cloning the handle
 // keeps both stable while calls push, pop or reclaim frames.
@@ -232,6 +240,15 @@ enum Code<'a, B> {
 }
 
 impl<B> Code<'_, B> {
+    fn file(&self) -> Option<Rc<str>> {
+        match self {
+            Self::Script(_) => None,
+            Self::Eval(unit) => unit.2.file.clone(),
+        }
+    }
+    fn loaded_entry(&self) -> bool {
+        matches!(self, Self::Eval(unit) if unit.2.entry)
+    }
     fn source<'s>(&'s self, script: &'s [u16]) -> &'s [u16] {
         match self {
             Self::Script(_) => script,
@@ -682,6 +699,7 @@ impl<'a, B> Activation<'a, B> {
 // Retained frames are charged to the same register budget as active ones.
 // Owning them here keeps cycles through the function object out of Rc.
 struct Stack<'a, B> {
+    load_depth: usize,
     traces: error_trace::Sources<'a>,
     budget: usize,
     builtins: HashMap<BuiltinFrame, Code<'a, B>>,
@@ -1021,6 +1039,7 @@ impl<'a, B: Copy> Stack<'a, B> {
     }
 
     fn push(&mut self, child: Activation<'a, B>) {
+        self.load_depth += usize::from(child.block.loaded_entry());
         let id = if let Some(id) = self.free.pop() {
             self.frames[id] = Some(child);
             id
@@ -1035,6 +1054,7 @@ impl<'a, B: Copy> Stack<'a, B> {
         let id = self.live.pop().unwrap();
         let slot = &mut self.frames[id];
         let frame = slot.as_mut().unwrap();
+        self.load_depth -= usize::from(frame.block.loaded_entry());
         frame.trap = None;
         if let Some(RuntimeValue::Object(iterator)) = frame.generator.take() {
             iterator.set_generator_state(GeneratorState::Completed);
@@ -1283,13 +1303,13 @@ fn builtin_code<'a, B: ScriptHost>(
     cache: &mut HashMap<BuiltinFrame, Code<'a, B>>,
     method: BuiltinFrame,
 ) -> Result<Code<'a, B>, Error> {
-    let code = match cache.entry(method) {
-        std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-        std::collections::hash_map::Entry::Vacant(entry) => entry.insert(Code::Eval(Rc::new((
-            B::compile_builtin(method)?,
-            Rc::from([]),
-        )))),
-    };
+    let code =
+        match cache.entry(method) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => entry.insert(Code::Eval(Rc::new(
+                (B::compile_builtin(method)?, Rc::from([]), Origin::default()),
+            ))),
+        };
     Ok(code.clone())
 }
 
@@ -1299,7 +1319,7 @@ pub(crate) fn execute_script<B: ScriptHost>(
     main: &Block<B>,
     functions: &[Block<B>],
     budget: usize,
-    script_source: (&[u16], &str),
+    script_source: (&[u16], &str, Option<&dyn crate::compiler::ScriptLoader>),
     print: B,
     host: impl FnMut(B, &[RuntimeValue], Runtime<'_>, &[u16]) -> Result<RuntimeValue, Error>,
 ) -> Result<RuntimeValue, Error> {
@@ -1318,7 +1338,7 @@ pub(crate) fn execute_script_with_baseline<B: ScriptHost>(
     main: &Block<B>,
     functions: &[Block<B>],
     budget: usize,
-    script_source: (&[u16], &str),
+    script_source: (&[u16], &str, Option<&dyn crate::compiler::ScriptLoader>),
     print: B,
     host: impl FnMut(B, &[RuntimeValue], Runtime<'_>, &[u16]) -> Result<RuntimeValue, Error>,
     baseline: Option<&mut dyn BaselineHook>,
@@ -1338,14 +1358,14 @@ fn execute_script_inner<B: ScriptHost>(
     main: &Block<B>,
     functions: &[Block<B>],
     budget: usize,
-    script_source: (&[u16], &str),
+    script_source: (&[u16], &str, Option<&dyn crate::compiler::ScriptLoader>),
     print: B,
     mut host: impl FnMut(B, &[RuntimeValue], Runtime<'_>, &[u16]) -> Result<RuntimeValue, Error>,
     #[cfg(feature = "baseline-jit")] mut baseline: Option<&mut dyn BaselineHook>,
 ) -> Result<RuntimeValue, Error> {
-    let (script_source, source_url) = script_source;
+    let (script_source, source_url, loader) = script_source;
     let realm = std::rc::Rc::<Realm>::default();
-    realm.enable_shell(main.shell_eval.is_some());
+    realm.enable_shell(main.shell_eval.is_some(), loader.is_some());
     #[cfg(feature = "baseline-jit")]
     let script_function_count = functions.len();
     let mut functions: Vec<_> = functions.iter().map(Code::Script).collect();
@@ -1361,6 +1381,7 @@ fn execute_script_inner<B: ScriptHost>(
     let mut templates = super::object::templates::Cache::default();
     let mut available = MAX_STACK_WORDS - entry.registers.len();
     let mut stack = Stack {
+        load_depth: 0,
         traces: error_trace::Sources::new(
             script_source,
             source_url,
@@ -2142,6 +2163,37 @@ fn execute_script_inner<B: ScriptHost>(
                     continue;
                 }
                 let request = match host_constructor {
+                    Some(HostConstructor::Load) if !construct => {
+                        if !args.first().is_some_and(RuntimeValue::is_string_like) {
+                            active.call_site = offset;
+                            active.dst = Destination::Register(dst);
+                            stack.enter_builtin(
+                                BuiltinFrame::LoadArguments,
+                                receiver,
+                                function,
+                                &args,
+                                &realm,
+                                &mut available,
+                            )?;
+                            continue;
+                        }
+                        let caller = active.call_origin(offset).0.file();
+                        let request = dynamic::Request {
+                            loader: loader.ok_or(Error::Heap)?,
+                            caller: caller.as_deref().unwrap_or(source_url),
+                            args: &args,
+                            depth: stack.load_depth,
+                        };
+                        match dynamic.read(request, Runtime::new(&realm), offset, &mut stack.budget)
+                        {
+                            Ok((file, text)) => Some((dynamic::Input::Load(file, text), None)),
+                            Err(Error::Thrown { value, .. }) => {
+                                stack.raise(&mut available, offset, value)?;
+                                continue;
+                            }
+                            Err(error) => return Err(error),
+                        }
+                    }
                     Some(HostConstructor::Eval) if !construct => {
                         let Some(input) = args.first().filter(|v| v.string_len().is_some()) else {
                             active.frame().0.write(
@@ -2208,7 +2260,7 @@ fn execute_script_inner<B: ScriptHost>(
                     });
                     let code = match dynamic.compile(
                         compiler,
-                        input,
+                        (input, active.call_origin(offset).0.file()),
                         &mut functions,
                         Runtime::new(&realm),
                         offset,

@@ -67,6 +67,7 @@ pub(crate) enum BuiltinFrame {
     CaptureStackTrace,
     Bind,
     FunctionArguments,
+    LoadArguments,
     FunctionToString,
     FunctionCall,
     FunctionApply,
@@ -586,6 +587,7 @@ impl Realm {
 impl HostConstructor {
     pub(in crate::interpreter) fn native_frame(self) -> Option<&'static str> {
         Some(match self {
+            Self::Load => "load",
             Self::Eval => "eval",
             Self::Function => "Function",
             Self::GeneratorFunction => "GeneratorFunction",
@@ -710,7 +712,7 @@ impl HostConstructor {
             | Self::AsyncFunction
             | Self::AsyncGeneratorFunction
             | Self::Error(_) => Err(runtime.unsupported(site)),
-            Self::CreateGlobalObject | Self::Eval | Self::Builtin(_) if !construct => {
+            Self::Load | Self::CreateGlobalObject | Self::Eval | Self::Builtin(_) if !construct => {
                 Err(runtime.unsupported(site))
             }
             Self::BigInt
@@ -718,6 +720,7 @@ impl HostConstructor {
             | Self::Builtin(_)
             | Self::IsView
             | Self::Eval
+            | Self::Load
             | Self::FunctionPrototype => Err(Error::Thrown {
                 offset,
                 value: runtime.realm().not_constructor(

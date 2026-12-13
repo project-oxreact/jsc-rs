@@ -153,6 +153,7 @@ mod tests {
             .unwrap();
         let words = child.words();
         let mut stack = Stack {
+            load_depth: 0,
             traces: error_trace::Sources::new(&[], "", false, realm.clone()),
             budget: 1000,
             builtins: HashMap::new(),

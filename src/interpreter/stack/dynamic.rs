@@ -24,6 +24,8 @@ struct Cached<B> {
 
 pub(super) struct Dynamic<B> {
     recent: std::collections::VecDeque<Cached<B>>,
+    remaining_loads: usize,
+    remaining_bytes: usize,
     remaining_functions: usize,
     remaining_code: usize,
 }
@@ -36,6 +38,8 @@ impl<B> Dynamic<B> {
         // Bound both block count and retained source, bytecode and scope plans.
         Self {
             recent: Default::default(),
+            remaining_loads: 128,
+            remaining_bytes: 2 * 1024 * 1024,
             remaining_functions: 8192,
             remaining_code: 4 * 1024 * 1024,
         }
@@ -44,7 +48,7 @@ impl<B> Dynamic<B> {
     pub(super) fn compile<'a>(
         &mut self,
         compiler: Option<&EvalCompiler<B>>,
-        input: Input<'_>,
+        request: (Input<'_>, Option<Rc<str>>),
         functions: &mut Vec<Code<'a, B>>,
         runtime: Runtime<'_>,
         offset: usize,
@@ -54,9 +58,22 @@ impl<B> Dynamic<B> {
             offset,
             opcode: "unplanned global compilation",
         })?;
+        let (input, inherited) = request;
+        let mut origin = match &input {
+            Input::Load(file, _) => Origin {
+                file: Some(file.clone()),
+                label: true,
+                entry: false,
+            },
+            _ => Origin {
+                file: inherited,
+                ..Origin::default()
+            },
+        };
         let input = input.prepare(&runtime, offset, budget)?;
         if let Some(hit) = self.recent.iter().find(|entry| {
             Rc::ptr_eq(compile, &entry.compiler)
+                && entry.block.2.file == origin.file
                 && entry.goal == input.goal
                 && entry.block.1.as_ref() == input.text
         }) {
@@ -65,7 +82,8 @@ impl<B> Dynamic<B> {
         let unit = compile(&input, runtime, offset, budget, functions.len())?;
         // A new evaluation owns fresh sites even in nested closures.
         // Reusing the executable would leak their identities into it.
-        let cacheable = unit.main.templates.is_empty()
+        let cacheable = input.goal != DynamicGoal::Load
+            && unit.main.templates.is_empty()
             && unit
                 .functions
                 .iter()
@@ -88,10 +106,11 @@ impl<B> Dynamic<B> {
             functions.extend(
                 unit.functions
                     .into_iter()
-                    .map(|b| Code::Eval(Rc::new((b, source.clone())))),
+                    .map(|b| Code::Eval(Rc::new((b, source.clone(), origin.clone())))),
             );
         }
-        let block = Rc::new((unit.main, source));
+        origin.entry = origin.label;
+        let block = Rc::new((unit.main, source, origin));
         if cacheable && unit.cost + len <= 64 * 1024 {
             if self.recent.len() == 8 {
                 self.recent.pop_front();
@@ -106,6 +125,60 @@ impl<B> Dynamic<B> {
     }
 }
 
+pub(super) struct Request<'a> {
+    pub loader: &'a dyn crate::compiler::ScriptLoader,
+    pub caller: &'a str,
+    pub args: &'a [RuntimeValue],
+    pub depth: usize,
+}
+
+impl<B> Dynamic<B> {
+    pub(super) fn read(
+        &mut self,
+        request: Request<'_>,
+        runtime: Runtime<'_>,
+        offset: usize,
+        budget: &mut usize,
+    ) -> Result<(Rc<str>, Vec<u16>), Error> {
+        let limit = Error::Unsupported {
+            offset,
+            opcode: "shell load limit",
+        };
+        if request.depth >= 16 || self.remaining_bytes == 0 {
+            return Err(limit);
+        }
+        self.remaining_loads = self
+            .remaining_loads
+            .checked_sub(1)
+            .ok_or_else(|| limit.clone())?;
+        let failed =
+            || runtime.throw_error("Error", "Could not open file.", Site { offset, text: &[] });
+        let name = request.args.first().ok_or(Error::Heap)?;
+        let len = name.string_len().ok_or(Error::Heap)?;
+        if len > 4096 {
+            return Err(failed());
+        }
+        *budget = budget
+            .checked_sub(len + 1)
+            .ok_or(Error::BudgetExceeded(offset))?;
+        let name = String::from_utf16(&name.try_string_units(4096)?).map_err(|_| failed())?;
+        let relative = request.args.get(1) == Some(&RuntimeValue::text("caller relative"));
+        let max = self.remaining_bytes.min(256 * 1024);
+        let (file, source) = request
+            .loader
+            .load(request.caller, &name, relative, max)
+            .ok_or_else(failed)?;
+        if source.len() > max || file.len() > 4096 {
+            return Err(limit);
+        }
+        self.remaining_bytes -= source.len();
+        *budget = budget
+            .checked_sub(source.len())
+            .ok_or(Error::BudgetExceeded(offset))?;
+        Ok((file.into(), source.encode_utf16().collect()))
+    }
+}
+
 pub(crate) struct DynamicSource {
     pub text: Vec<u16>,
     pub goal: DynamicGoal,
@@ -113,11 +186,13 @@ pub(crate) struct DynamicSource {
 
 #[derive(PartialEq, Eq)]
 pub(crate) enum DynamicGoal {
+    Load,
     Eval,
     Function(usize),
 }
 
 pub(super) enum Input<'a> {
+    Load(Rc<str>, Vec<u16>),
     Eval(&'a RuntimeValue),
     Function {
         args: &'a [RuntimeValue],
@@ -167,6 +242,12 @@ impl Input<'_> {
             Ok(())
         };
         let goal = match self {
+            Self::Load(_, text) => {
+                return Ok(DynamicSource {
+                    text,
+                    goal: DynamicGoal::Load,
+                });
+            }
             Self::Eval(value) => {
                 append(value, &mut text)?;
                 DynamicGoal::Eval
@@ -238,8 +319,8 @@ impl<B> Dynamic<B> {
         functions.extend(
             unit.functions
                 .into_iter()
-                .map(|b| Code::Eval(Rc::new((b, source.clone())))),
+                .map(|b| Code::Eval(Rc::new((b, source.clone(), Origin::default())))),
         );
-        Ok(Code::Eval(Rc::new((unit.main, source))))
+        Ok(Code::Eval(Rc::new((unit.main, source, Origin::default()))))
     }
 }

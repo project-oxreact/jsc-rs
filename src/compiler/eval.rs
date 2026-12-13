@@ -6,6 +6,7 @@ use super::*;
 use interpreter::{DynamicCode, DynamicGoal, Error as VmError, Runtime, Site};
 
 enum Goal {
+    Load,
     Eval,
     Function(parser::FunctionId),
 }
@@ -138,6 +139,9 @@ impl Context {
         let (tree, goal) = match &input.goal {
             DynamicGoal::Function(end) => parser::parse_dynamic_function(source, *end)
                 .map(|(tree, id)| (tree, Goal::Function(id))),
+            DynamicGoal::Load => {
+                parser::parse_script(source, false, false, false).map(|tree| (tree, Goal::Load))
+            }
             DynamicGoal::Eval => {
                 // Arrows inherit the nearest ordinary function's super
                 // binding. An ordinary nested function hides that of its
@@ -190,7 +194,9 @@ impl Context {
                 matches!(input.goal, DynamicGoal::Function(_)).then_some(err.span.start.line);
             runtime.throw_dynamic_syntax(&message, line, offset)
         })?;
-        if !self.scopes.is_empty() && !tree.strict && matches!(goal, Goal::Eval) {
+        if !self.scopes.is_empty()
+            && (matches!(goal, Goal::Load) || !tree.strict && matches!(goal, Goal::Eval))
+        {
             let scope = eval_bindings::var_scope(&self.scopes).ok_or(VmError::Unsupported {
                 offset,
                 opcode: "eval variable environment",
@@ -243,6 +249,7 @@ impl Context {
         eval.level = self.level;
         eval.strict = tree.strict;
         eval.eval = true;
+        eval.loaded = matches!(goal, Goal::Load);
         eval.emit("op_enter", &[])?;
         if self.scopes.is_empty() {
             let global = eval.static_identifier("globalThis", 0)?;
@@ -288,7 +295,7 @@ impl Context {
                 eval.out.bind(done)?;
                 eval.emit("op_ret", &[Register(function)])?;
             }
-            Goal::Eval => eval.body(tree, &tree.body, None, 0)?,
+            Goal::Load | Goal::Eval => eval.body(tree, &tree.body, None, 0)?,
         }
         let main = eval.finish(0, FunctionKind::Callable)?;
         let scope_cost = functions.scope_cost;

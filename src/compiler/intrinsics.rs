@@ -471,6 +471,16 @@ impl Compiler<'_> {
         let first = FIRST_ARGUMENT as i32;
         let call = (0, 0);
         let (host, inputs) = match method {
+            LoadArguments => {
+                let value = self.primitive(first, call, Hint::Source)?;
+                let text =
+                    self.emit_call(Callee::Host(Host::FunctionString), &[value], call, false)?;
+                let target = self.snapshot(interpreter::CALLEE as i32)?;
+                return Ok((
+                    self.emit_call(Callee::Register(target), &[text, first + 1], call, false)?,
+                    2,
+                ));
+            }
             FunctionArguments => return Ok((self.function_arguments()?, 0)),
             AsyncIteratorIdentity => return Ok((first - 1, 0)),
             AsyncFromSync(mode, supplied) => return self.adapt_sync_step(mode, supplied),

@@ -204,7 +204,22 @@ impl From<EmitError> for Error {
 
 type Result<T> = std::result::Result<T, Error>;
 
+/// Opt-in shell resource provider. The caller is the entry source URL or
+/// the identifier returned for the defining file (including through eval).
+/// Implementations must bound I/O before reading, and authorize each request.
+/// None means unavailable. The engine itself never opens a path.
+pub trait ScriptLoader {
+    fn load(
+        &self,
+        caller: &str,
+        request: &str,
+        caller_relative: bool,
+        byte_limit: usize,
+    ) -> Option<(String, String)>;
+}
+
 pub struct Script {
+    loader: Option<std::rc::Rc<dyn ScriptLoader>>,
     main: Block<Builtin>,
     functions: Vec<Block<Builtin>>,
     // Builtins quote the text of the call that failed in their messages.
@@ -448,7 +463,7 @@ impl Script {
             &self.main,
             &self.functions,
             budget,
-            (&self.source, &self.source_url),
+            (&self.source, &self.source_url, self.loader.as_deref()),
             Builtin {
                 host: Host::Print,
                 offset: 0,
@@ -473,7 +488,7 @@ impl Script {
             &self.main,
             &self.functions,
             budget,
-            (&self.source, &self.source_url),
+            (&self.source, &self.source_url, self.loader.as_deref()),
             Builtin {
                 host: Host::Print,
                 offset: 0,
@@ -530,6 +545,7 @@ struct Compiler<'a> {
     eval_sites: HashMap<usize, interpreter::EvalCompiler<Builtin>>,
     global_eval: Option<interpreter::EvalCompiler<Builtin>>,
     eval: bool,
+    loaded: bool,
     module_body: bool,
     scopes: &'a mut Vec<Scope>,
     environments: Vec<Vec<i32>>,
@@ -591,10 +607,29 @@ pub(crate) fn compile_with_shell(source: &[u16], shell: bool) -> Result<Script> 
 
 // Reusable embedding scripts share their immutable syntax and source.
 // Each compilation owns its thread-local constants and execution state.
+/// Compile a standalone shell script with an explicit source capability.
+/// Set its entry identifier with [Script::set_source_url] before execution.
+pub fn compile_with_loader(
+    source: &[u16],
+    loader: std::rc::Rc<dyn ScriptLoader>,
+) -> Result<Script> {
+    let tree = parser::parse(source).map_err(Error::Parse)?;
+    compile_entry(&tree, source, true, Some(loader))
+}
+
 pub(crate) fn compile_parsed(
     tree: &Program,
     source: impl Into<Arc<[u16]>>,
     shell: bool,
+) -> Result<Script> {
+    compile_entry(tree, source, shell, None)
+}
+
+fn compile_entry(
+    tree: &Program,
+    source: impl Into<Arc<[u16]>>,
+    shell: bool,
+    loader: Option<std::rc::Rc<dyn ScriptLoader>>,
 ) -> Result<Script> {
     let mut scopes = Vec::new();
     let mut functions = FunctionTable::default();
@@ -607,11 +642,13 @@ pub(crate) fn compile_parsed(
         &uses_arguments,
         &block_names,
     );
+    script.functions.loadable = loader.is_some();
     script.strict = tree.strict;
     script.emit("op_enter", &[])?;
     script.body(tree, &tree.body, None, 0)?;
     let main = script.finish(0, FunctionKind::Callable)?;
     Ok(Script {
+        loader,
         main,
         functions: functions.finish(),
         source: source.into(),
@@ -626,6 +663,7 @@ struct FunctionTable {
     // Nested compilation visits the child before finishing its enclosing
     // block. Record the owner's referenced locals, including hidden slots.
     captures: HashMap<u32, std::collections::BTreeSet<usize>>,
+    loadable: bool,
     dynamic_globals: bool,
     base: Option<usize>,
     blocks: Vec<Option<Block<Builtin>>>,
@@ -686,6 +724,7 @@ impl<'a> Compiler<'a> {
             eval_sites: HashMap::new(),
             global_eval: None,
             eval: false,
+            loaded: false,
             module_body: false,
             environments: vec![],
             pending_environments: vec![],
@@ -785,8 +824,9 @@ impl<'a> Compiler<'a> {
         depth: u16,
     ) -> Result<()> {
         if self.base == 0 {
-            self.functions.dynamic_globals =
-                self.argument_references.dynamic || self.observes_globals(p, body);
+            self.functions.dynamic_globals = self.functions.loadable
+                || self.argument_references.dynamic
+                || self.observes_globals(p, body);
         }
         self.prepare_vars(p, body)?;
         self.reserve_lexicals(p, body)?;

@@ -77,12 +77,12 @@ impl<'a> Sources<'a> {
         }
     }
 
-    fn location<B>(
-        &self,
-        frame: &Activation<'_, B>,
+    fn location<'s, B>(
+        &'s self,
+        frame: &'s Activation<'_, B>,
         budget: &mut usize,
         offset: usize,
-    ) -> Result<Option<(&str, usize, usize)>, Error> {
+    ) -> Result<Option<(&'s str, usize, usize)>, Error> {
         let locations = &frame.block.locations;
         let index = locations.partition_point(|&(pc, _)| pc <= frame.call_site);
         let Some(&(_, pos)) = locations[..index].last() else {
@@ -98,12 +98,19 @@ impl<'a> Sources<'a> {
                 self.source_url,
                 self.lines.get_or_init(|| line_starts(source)).as_slice(),
             ),
-            Code::Eval(_) => {
+            Code::Eval(ref unit) => {
                 *budget = budget
                     .checked_sub(pos / 64)
                     .ok_or(Error::BudgetExceeded(offset))?;
                 local = line_starts(&source[..pos]);
-                ("", local.as_slice())
+                (
+                    if unit.2.label {
+                        unit.2.file.as_deref().unwrap_or_default()
+                    } else {
+                        ""
+                    },
+                    local.as_slice(),
+                )
             }
         };
         let line = lines.partition_point(|&n| n <= pos);
@@ -242,6 +249,7 @@ impl<'a> Sources<'a> {
                     inferred.as_deref().unwrap_or_default()
                 }
                 (_, Some(info)) => info.name.as_deref().unwrap_or_default(),
+                (_, None) if frame.block.loaded_entry() => "global code",
                 (_, None) if matches!(frame.block, Code::Eval(_)) => "eval code",
                 (_, None) if frame.block.level == 0 => "global code",
                 _ => "",

@@ -22,6 +22,7 @@ pub(crate) enum HostConstructor {
     DataView,
     TypedArray(Option<crate::buffers::ElementType>),
     CreateGlobalObject,
+    Load,
     Object,
     Error(usize),
     Collection(CollectionConstructor),
@@ -60,6 +61,7 @@ impl ObjectRef {
     // need a register call with the original arguments and receiver.
     pub(in crate::interpreter) fn needs_call_forwarding(&self) -> bool {
         self.is_bound()
+            || self.host_constructor() == Some(HostConstructor::Load)
             || self
                 .host_constructor()
                 .and_then(HostConstructor::dynamic_function_prefix)
@@ -498,6 +500,7 @@ impl Realm {
                         | HostConstructor::AsyncFunction
                         | HostConstructor::AsyncGeneratorFunction
                         | HostConstructor::Eval
+                        | HostConstructor::Load
                         | HostConstructor::FunctionPrototype
                 )
             )

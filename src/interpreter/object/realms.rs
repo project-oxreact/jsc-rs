@@ -11,6 +11,7 @@ const GLOBAL_COST: usize = 256;
 
 #[derive(Default)]
 pub(super) struct Globals {
+    pub(super) loadable: Cell<bool>,
     pub(super) shell: Cell<bool>,
     current: Cell<usize>,
     suspended: RefCell<Vec<LocalState>>,
@@ -26,7 +27,8 @@ struct LocalState {
 }
 
 impl Realm {
-    pub(in crate::interpreter) fn enable_shell(&self, shell: bool) {
+    pub(in crate::interpreter) fn enable_shell(&self, shell: bool, loadable: bool) {
+        self.globals.loadable.set(loadable);
         self.globals.shell.set(shell);
     }
 
@@ -118,6 +120,14 @@ impl Realm {
             roots.buffers = Some(self.install_buffers(roots)?);
             self.install_atomics(roots)?;
             roots.wasm = Some(self.install_wasm_namespace(roots)?);
+            if self.globals.loadable.get() {
+                let load = self.dynamic_intrinsic(
+                    roots.function_prototype,
+                    "load",
+                    HostConstructor::Load,
+                )?;
+                define(roots.global, "load", load)?;
+            }
             let name = "createGlobalObject";
             let function = self.dynamic_intrinsic(
                 roots.function_prototype,

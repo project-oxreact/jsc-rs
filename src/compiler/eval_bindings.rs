@@ -124,7 +124,7 @@ impl Compiler<'_> {
             bindings.push((key, condition, skip));
         }
         let value = self.constant(Word::UNDEFINED)?;
-        let attrs = if self.eval {
+        let attrs = if self.eval && !self.loaded {
             interpreter::FIELD_ATTRIBUTES
         } else {
             interpreter::GLOBAL_VAR_ATTRIBUTES
@@ -180,7 +180,9 @@ impl Compiler<'_> {
     }
 
     pub(super) fn object_vars(&self) -> bool {
-        (self.eval && !self.strict) || (self.base == 0 && self.functions.dynamic_globals)
+        self.loaded
+            || (self.eval && !self.strict)
+            || (self.base == 0 && self.functions.dynamic_globals)
     }
 
     pub(super) fn mutable_functions<'p>(

@@ -262,6 +262,7 @@ impl Graph {
             main,
             functions: functions.finish(),
             source: source.into(),
+            loader: None,
             source_url: "[Command Line]".into(),
         })
     }
