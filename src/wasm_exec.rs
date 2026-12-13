@@ -1002,12 +1002,18 @@ impl Instance {
 
         // Raw function indices may never be copied into a table owned
         // by another instance or by JS. Reject untranslated bulk writes.
-        if module.elements.iter().any(|segment|matches!(segment.mode,ElementMode::Active{table,..} if linked.vm_table(table))) ||
-            funcs.iter().flat_map(|f|&f.code).any(|op|match *op{
-                compile::Op::TableInit{table,..}=>linked.vm_table(table),
-                compile::Op::TableCopy{destination,source}=>destination!=source && (linked.vm_table(destination)||linked.vm_table(source)),
-                _=>false,
-            }){return Err(unsupported("bulk initialization across function table owners"));}
+        if funcs.iter().flat_map(|f| &f.code).any(|op| match *op {
+            compile::Op::TableInit { table, .. } => linked.vm_table(table),
+            compile::Op::TableCopy {
+                destination,
+                source,
+            } => destination != source && (linked.vm_table(destination) || linked.vm_table(source)),
+            _ => false,
+        }) {
+            return Err(unsupported(
+                "bulk initialization across function table owners",
+            ));
+        }
         let mut state = State::new(limits.max_call_depth, limits.max_stack_slots);
         state.fuel = limits.fuel;
 
@@ -1108,8 +1114,15 @@ impl Prepared {
     /// Applies the element and data segments and runs the start function,
     /// with `fuel` to run on, over the same `bytes` that were prepared.
     pub fn finish(self, bytes: &[u8], fuel: u64) -> Result<Instance, InstantiateError> {
-        let (instance, start) = self.initialize(bytes, fuel)?;
-        if let Some(start) = start {
+        let module = wasm_module::parse(bytes).map_err(|_| inconsistent("module changed"))?;
+        let (instance, segments) = self.allocate(&module, fuel);
+        segments.apply(
+            &module,
+            bytes,
+            |error| error,
+            |_, _| Err(inconsistent("VM table")),
+        )?;
+        if let Some(start) = module.start {
             instance
                 .invoke(start as usize, &[], instance.fuel)
                 .map_err(|stop| match stop {
@@ -1120,13 +1133,13 @@ impl Prepared {
         Ok(instance)
     }
 
-    /// Only the embedding VM can run a start that enters JavaScript. Apply
-    /// segments exactly once, then hand the entry index back to its caller.
-    pub(crate) fn initialize(
+    /// Give the embedding VM the function index space before active
+    /// segments publish any wrappers. No JS values enter the instance.
+    pub(crate) fn allocate(
         self,
-        bytes: &[u8],
+        module: &wasm_module::Module<'_>,
         fuel: u64,
-    ) -> Result<(Instance, Option<u32>), InstantiateError> {
+    ) -> (Instance, Segments) {
         let Prepared {
             funcs,
             linked,
@@ -1134,74 +1147,7 @@ impl Prepared {
             global_types,
             function_count,
         } = self;
-        let module = wasm_module::parse(bytes).map_err(|_| inconsistent("module changed"))?;
         state.fuel = fuel;
-        // Element segments, then data segments, each checked as it is applied.
-        // A segment's items are evaluated first, in order; an active segment
-        // is then copied into its table and, like a declarative one, dropped.
-        for segment in &module.elements {
-            let items = segment
-                .items
-                .iter()
-                .map(|&item| evaluate(item, &state.globals, function_count))
-                .collect::<Result<Vec<u64>, InstantiateError>>()?;
-            match segment.mode {
-                ElementMode::Passive => state.elems.borrow_mut().push(items),
-                ElementMode::Declarative => state.elems.borrow_mut().push(Vec::new()),
-                ElementMode::Active { table, offset } => {
-                    let offset =
-                        u64::from(evaluate(offset, &state.globals, function_count)? as u32);
-                    let mut entries = state
-                        .tables
-                        .get(table as usize)
-                        .ok_or_else(|| inconsistent("element segment table"))?
-                        .lock()
-                        .map_err(|_| inconsistent("element segment table is in use"))?;
-                    let end = offset + items.len() as u64;
-                    if end > entries.entries.len() as u64 {
-                        return Err(InstantiateError::Segment(
-                            "Element is trying to set an out of bounds table index".to_string(),
-                        ));
-                    }
-                    entries
-                        .entries
-                        .get_mut(offset as usize..end as usize)
-                        .ok_or_else(|| inconsistent("element segment bounds"))?
-                        .copy_from_slice(&items);
-                    state.elems.borrow_mut().push(Vec::new());
-                }
-            }
-        }
-        for segment in &module.data {
-            let contents = bytes
-                .get(segment.bytes.clone())
-                .ok_or_else(|| inconsistent("data segment outside the module"))?;
-            match segment.mode {
-                DataMode::Passive => state.data.borrow_mut().push(contents.to_vec()),
-                DataMode::Active { offset, .. } => {
-                    let offset =
-                        u64::from(evaluate(offset, &state.globals, function_count)? as u32);
-                    let memory = state.memory.len() as u64;
-                    let length = contents.len() as u64;
-                    let describe = |reason: &str| {
-                        InstantiateError::Segment(format!(
-                            "Invalid data segment initialization: segment of {length} bytes memory of {memory} bytes, at offset {offset}, {reason}"
-                        ))
-                    };
-                    if memory < length {
-                        return Err(describe("segment is too big"));
-                    }
-                    if offset > memory - length {
-                        return Err(describe("segment writes outside of memory"));
-                    }
-                    if !state.memory.write(offset as usize, contents) {
-                        return Err(inconsistent("data segment bounds"));
-                    }
-                    state.data.borrow_mut().push(Vec::new());
-                }
-            }
-        }
-
         let mut exports = Vec::with_capacity(module.exports.len());
         let mut export_index = HashMap::with_capacity(module.exports.len());
         for export in &module.exports {
@@ -1213,6 +1159,11 @@ impl Prepared {
             });
         }
 
+        let segments = Segments {
+            state: state.activation(fuel),
+            function_count,
+            imported: linked.tables.len(),
+        };
         let instance = Instance {
             funcs,
             linked,
@@ -1225,7 +1176,102 @@ impl Prepared {
             fuel,
             left: Cell::new(fuel),
         };
-        Ok((instance, module.start))
+        (instance, segments)
+    }
+}
+
+/// A one-shot initializer. The activation shares storage with the new
+/// instance, without borrowing its RefCell through wrapper allocation.
+pub(crate) struct Segments {
+    state: State,
+    function_count: usize,
+    imported: usize,
+}
+
+impl Segments {
+    pub(crate) fn apply<E>(
+        self,
+        module: &wasm_module::Module<'_>,
+        bytes: &[u8],
+        fail: impl Fn(InstantiateError) -> E,
+        mut translate: impl FnMut(u32, &mut [u64]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let state = &self.state;
+        let function_count = self.function_count;
+        // Element segments, then data segments, each checked as it is applied.
+        // A segment's items are evaluated first, in order; an active segment
+        // is then copied into its table and, like a declarative one, dropped.
+        for segment in &module.elements {
+            let mut items = segment
+                .items
+                .iter()
+                .map(|&item| evaluate(item, &state.globals, function_count))
+                .collect::<Result<Vec<u64>, InstantiateError>>()
+                .map_err(&fail)?;
+            match segment.mode {
+                ElementMode::Passive => state.elems.borrow_mut().push(items),
+                ElementMode::Declarative => state.elems.borrow_mut().push(Vec::new()),
+                ElementMode::Active { table, offset } => {
+                    let offset = u64::from(
+                        evaluate(offset, &state.globals, function_count).map_err(&fail)? as u32,
+                    );
+                    let target = state
+                        .tables
+                        .get(table as usize)
+                        .ok_or_else(|| fail(inconsistent("element segment table")))?;
+                    let end = offset + items.len() as u64;
+                    if end > u64::from(target.len()) {
+                        return Err(fail(InstantiateError::Segment(
+                            "Element is trying to set an out of bounds table index".to_string(),
+                        )));
+                    }
+                    if (table as usize) < self.imported && target.element() == RefType::FuncRef {
+                        translate(table, &mut items)?;
+                    }
+                    let mut entries = target
+                        .lock()
+                        .map_err(|_| fail(inconsistent("element segment table is in use")))?;
+                    entries
+                        .entries
+                        .get_mut(offset as usize..end as usize)
+                        .ok_or_else(|| fail(inconsistent("element segment bounds")))?
+                        .copy_from_slice(&items);
+                    state.elems.borrow_mut().push(Vec::new());
+                }
+            }
+        }
+        for segment in &module.data {
+            let contents = bytes
+                .get(segment.bytes.clone())
+                .ok_or_else(|| fail(inconsistent("data segment outside the module")))?;
+            match segment.mode {
+                DataMode::Passive => state.data.borrow_mut().push(contents.to_vec()),
+                DataMode::Active { offset, .. } => {
+                    let offset = u64::from(
+                        evaluate(offset, &state.globals, function_count).map_err(&fail)? as u32,
+                    );
+                    let memory = state.memory.len() as u64;
+                    let length = contents.len() as u64;
+                    let describe = |reason: &str| {
+                        InstantiateError::Segment(format!(
+                            "Invalid data segment initialization: segment of {length} bytes memory of {memory} bytes, at offset {offset}, {reason}"
+                        ))
+                    };
+                    if memory < length {
+                        return Err(fail(describe("segment is too big")));
+                    }
+                    if offset > memory - length {
+                        return Err(fail(describe("segment writes outside of memory")));
+                    }
+                    if !state.memory.write(offset as usize, contents) {
+                        return Err(fail(inconsistent("data segment bounds")));
+                    }
+                    state.data.borrow_mut().push(Vec::new());
+                }
+            }
+        }
+
+        Ok(())
     }
 }
 

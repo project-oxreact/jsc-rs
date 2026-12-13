@@ -186,6 +186,18 @@ fn the_budget_bounds_a_callee_through_importers() {
 
 const SCRIPT: &[(&str, &[&str])] = &[
     (
+        "var b=mod(typesec([[[I32],[I32]]]),sec(2,vec([imp('e','t',[1,FUN,0,1]),imp('e','f',[0,0])])),funcs([0]),exports([exp('f',0,0),exp('x',0,1)]),sec(9,vec([[0,65,0,11,2,0,1]])),code([body([32,0,65,0,17,0,0])]));function run(tab){var q=inst(b,{e:{t:tab,f:function(x){gc();return x+1}}}).exports;print(q.f===tab.get(0),q.x===tab.get(1),tab.get(1)(6))}run(p().tab);run(new WebAssembly.Table({element:'funcref',initial:2}))",
+        &["true true 7", "true true 7"],
+    ),
+    (
+        "var b=mod(typesec([[[],[I32]]]),sec(2,vec([imp('e','t',[1,FUN,0,1]),imp('e','f',[0,0])])),sec(9,vec([[0,65,0,11,1,0],[0,65,1,11,1,0]])));var tab=new WebAssembly.Table({element:'funcref',initial:1});try{inst(b,{e:{t:tab,f:function(){return 5}}})}catch(e){print(e.name)}gc();print(tab.get(0)())",
+        &["RuntimeError", "5"],
+    ),
+    (
+        "var b=mod(typesec([[[],[]]]),sec(2,vec([imp('e','t',[1,FUN,0,1]),imp('e','f',[0,0])])),funcs([0]),sec(8,[1]),sec(9,vec([[0,65,0,11,1,0]])),code([body([65,0,17,0,0])]));var tab=new WebAssembly.Table({element:'funcref',initial:1});var o={};WebAssembly.instantiate(b,{e:{t:tab,f:function(){print(typeof tab.get(0));throw o}}}).catch(function(e){print(e===o)});print('sync')",
+        &["sync", "function", "true"],
+    ),
+    (
         "var b=mod(typesec([[[I32],[I32]]]),sec(2,vec([imp('e','t',[1,FUN,0,1])])),funcs([0]),exports([exp('x',0,0),exp('t',1,0)]),code([body([32,0,65,0,17,0,0])]));var m=new WebAssembly.Module(b);function run(tab){var q=new WebAssembly.Instance(m,{e:{t:tab}}).exports;var w=c(CNEG,function(x){tab.set(0,p().neg);gc();return x+1});tab.set(0,w.re);print(q.t===tab,q.x(3),q.x(5));tab.set(0,p().seven);try{q.x(1)}catch(e){print(e.name)}tab.set(0,null);try{q.x(2)}catch(e){print(e.name)}}run(new WebAssembly.Table({element:'funcref',initial:1}));run(p().tab)",
         &[
             "true 4 -5",

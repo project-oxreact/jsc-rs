@@ -2331,22 +2331,55 @@ impl Runtime<'_> {
             reserved,
         } = linking;
         let realm = self.realm();
-        let (instance, start) = match prepared
-            .initialize(&module.bytes, realm.wasm.fuel())
-            .map_err(|error| self.wasm_instantiate_error(error, &offered, site))
-        {
-            Ok(instance) => instance,
-            Err(error) => {
-                realm.unreserve(reserved);
-                return Err(error);
-            }
-        };
+        let parsed = wasm_module::parse(&module.bytes).map_err(|_| {
+            realm.unreserve(reserved);
+            self.wasm_refuse(site)
+        })?;
+        let (instance, segments) = prepared.allocate(&parsed, realm.wasm.fuel());
         let result = self.wasm_finish(instance, reserved, &offered, &module.plan, site);
         if result.is_err() {
             realm.unreserve(reserved);
         }
         let result = result?;
-        if let Some(index) = start {
+        let instance = result.object()?;
+        let Some(Slot::Instance(data)) = instance.wasm_slot() else {
+            return Err(Error::Heap);
+        };
+        let applied = segments.apply(
+            &parsed,
+            &module.bytes,
+            |error| self.wasm_instantiate_error(error, &offered, site),
+            |table, items| {
+                let cell = offered.tables.get(table as usize).ok_or(Error::Heap)?;
+                let target = cell.wasm_table_data().ok_or(Error::Heap)?;
+                let mut known = HashMap::new();
+                for bits in items {
+                    if *bits == wasm_exec::NULL_REF {
+                        continue;
+                    }
+                    if let Some(&index) = known.get(bits) {
+                        *bits = index;
+                        continue;
+                    }
+                    let index = u32::try_from(*bits - 1).map_err(|_| Error::Heap)?;
+                    let function = realm.wasm_function_cell(&data, instance, index)?;
+                    let entry = self
+                        .wasm_table_value(
+                            RefType::FuncRef,
+                            target.owner.as_ref().map(|owner| (owner, cell)),
+                            &R::Object(function),
+                            site,
+                        )?
+                        .bits();
+                    known.insert(*bits, entry);
+                    *bits = entry;
+                }
+                Ok(())
+            },
+        );
+        realm.extern_settle();
+        applied?;
+        if let Some(index) = parsed.start {
             let work = calls::Invocation::start(realm, result.clone(), index, site)?;
             realm.wasm.pending.replace(Some(WasmWork::Call(work)));
         }
@@ -2683,7 +2716,7 @@ impl Runtime<'_> {
             let function = match by_index.iter().find(|(known, _)| *known == index) {
                 Some((_, cell)) => cell.clone(),
                 None => {
-                    let cell = realm.new_wasm_function(&data, &instance_cell, index)?;
+                    let cell = realm.wasm_function_cell(&data, &instance_cell, index)?;
                     by_index.push((index, cell.clone()));
                     cell
                 }
@@ -2694,19 +2727,6 @@ impl Runtime<'_> {
                 .space
                 .define_own_property(exports_cell.0.id, &name.to_string().into(), &property)
                 .map_err(|_| Error::Heap)?;
-        }
-        // A table of functions hands out the objects of the exports again, so
-        // they are found by index.
-        if table_cells
-            .iter()
-            .any(|cell| cell.wasm_table_data().is_some_and(|t| t.owner.is_some()))
-            || global_cells
-                .iter()
-                .any(|cell| cell.wasm_global_data().is_some_and(|g| g.owner.is_some()))
-        {
-            for (index, cell) in &by_index {
-                realm.wasm_register_function(&instance_cell, *index, cell)?;
-            }
         }
         realm
             .space
