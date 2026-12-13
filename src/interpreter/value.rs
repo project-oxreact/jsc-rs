@@ -272,7 +272,11 @@ impl RuntimeValue {
     pub(crate) fn to_js_string(&self) -> Self {
         match self {
             Self::String(_) | Self::Rope(_) => self.clone(),
-            Self::Symbol(symbol) => Self::String(symbol.symbol_text()),
+            // A description too long for `Symbol(...)` to be a string has no
+            // text; the conversions that can throw check for it first.
+            Self::Symbol(symbol) => symbol
+                .symbol_text()
+                .unwrap_or_else(|_| Self::text("Symbol")),
             Self::Scalar(_) | Self::Object(_) | Self::BigInt(_) | Self::RegExp { .. } => {
                 Self::text(&self.to_string())
             }
@@ -791,7 +795,10 @@ impl fmt::Display for RuntimeValue {
             }
             Self::String(units) => f.write_str(&String::from_utf16_lossy(units)),
             Self::BigInt(value) => write!(f, "{value}"),
-            Self::Symbol(symbol) => f.write_str(&String::from_utf16_lossy(&symbol.symbol_text())),
+            Self::Symbol(symbol) => match symbol.symbol_text() {
+                Ok(text) => text.fmt(f),
+                Err(_) => f.write_str("Symbol"),
+            },
             Self::Rope(rope) => match rope.flatten(HOST_STRING_LIMIT) {
                 Ok(units) => f.write_str(&String::from_utf16_lossy(&units)),
                 Err(_) => write!(f, "[rope with {} code units]", rope.len()),

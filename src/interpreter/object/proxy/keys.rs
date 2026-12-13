@@ -110,7 +110,7 @@ impl Trap {
                 .ok_or(Error::Heap)?;
             if !property.configurable() || !extensible {
                 let name = match self.target.key_value(key)? {
-                    R::Symbol(s) => s.symbol_description().unwrap_or_default(),
+                    R::Symbol(s) => s.symbol_description()?.unwrap_or_default(),
                     R::String(text) => text,
                     _ => return Err(Error::Heap),
                 };

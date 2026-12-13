@@ -535,7 +535,7 @@ impl Trap {
         if write.is_some() && !result.truthy() {
             if self.kind == Kind::Set(true) {
                 let key = match &self.args[0] {
-                    R::Symbol(symbol) => symbol.symbol_description().unwrap_or_default(),
+                    R::Symbol(symbol) => symbol.symbol_description()?.unwrap_or_default(),
                     R::String(text) => text.clone(),
                     _ => return Err(Error::Heap),
                 };

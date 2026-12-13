@@ -1,0 +1,58 @@
+small abc|Symbol(abc)|Symbol(abc)
+absent and empty ,true,Symbol(),Symbol()
+a lone surrogate survives 2 d800
+past the flat rope threshold 80000
+one million units 1048576 120 120
+two million units 2097152
+sixty four million units 67108864
+description is the string given true
+description is stable true
+description of a padded rope 16777216
+description of a concatenated rope 2097152
+description by indexing b4194305
+wrapper description 2097152
+description getter on the prototype 2097152
+toString of a long description 2097160
+String of a long description 2097160
+String of a rope description 4194312
+a large conversion is the same string true
+conversion to a string still throws TypeError: 35 Cannot convert a symbol to a string ... Cannot convert a symbol to a string
+template conversion still throws TypeError: 35 Cannot convert a symbol to a string ... Cannot convert a symbol to a string
+conversion to a number still throws TypeError: 35 Cannot convert a symbol to a number ... Cannot convert a symbol to a number
+not a constructor, short TypeError: 56 Symbol(abc) is not a constructor (evaluating 'ne ... ot a constructor (evaluating 'new s(1)')
+not a constructor, none TypeError: 53 Symbol() is not a constructor (evaluating 'new s ... ot a constructor (evaluating 'new s(1)')
+not a constructor, 2000 TypeError: 2053 Symbol(xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx ... ot a constructor (evaluating 'new s(1)')
+not a constructor, 2041 TypeError: 2072 Symbol(xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx ... xxxxxxxxxxxxxxxx (evaluating 'new s(1)')
+not a constructor, 2042 TypeError: 2072 Symbol(xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx ... xxxxxxxxxxxxxxxx (evaluating 'new s(1)')
+not a constructor, 2048 TypeError: 2072 Symbol(xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx ... xxxxxxxxxxxxxxxx (evaluating 'new s(1)')
+not a constructor, 5000 TypeError: 2072 Symbol(xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx ... xxxxxxxxxxxxxxxx (evaluating 'new s(1)')
+not a constructor, one million TypeError: 2072 Symbol(xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx ... xxxxxxxxxxxxxxxx (evaluating 'new s(1)')
+not a constructor, sixty four million TypeError: 2072 Symbol(????????????????????????????????????????? ... ???????????????? (evaluating 'new s(2)')
+not a constructor, a rope TypeError: 2072 Symbol(-1                                        ...                  (evaluating 'new s(1)')
+not a constructor, a surrogate pair at the clamp TypeError: 2072 Symbol(xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx ... xxxxxxxxxxxxxxx� (evaluating 'new s(1)')
+not a constructor, a long string TypeError: 2072 "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy ... yyyyyyyyyyyyyyyy (evaluating 'new s(1)')
+not a constructor, a very long string TypeError: 2072 "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy ... yyyyyyyyyyyyyyyy (evaluating 'new s(1)')
+not a constructor, call text TypeError: 2078 Symbol(xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx ... xxxxxxxxxx (evaluating 'new s(1, 2, 3)')
+not a constructor, member TypeError: 2073 Symbol(xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx ... xxxxxxxxxxxxxxx (evaluating 'new o.s()')
+not a constructor, a symbol with an empty description TypeError: 52 Symbol() is not a constructor (evaluating 'new s ... not a constructor (evaluating 'new s()')
+calling a symbol TypeError: 48 s is not a function. (In 's()', 's' is a Symbol) ...  a function. (In 's()', 's' is a Symbol)
+a symbol as a property key 2097152
+a symbol in a class accessor name 524294 103 93
+a symbol in a class method name 524290 91 93
+a symbol in a class setter name 524294 115 93
+a symbol in an object accessor name 524294 103 93
+the absent description names no method ""
+Symbol.for with a long key true
+a registered symbol describes its key 262144 114 114
+a description and a registry key true
+keyFor a plain symbol undefined
+many symbols with one long description 16777216 true
+a description built from other symbols 2097152
+a symbol of a symbol TypeError: 35 Cannot convert a symbol to a string ... Cannot convert a symbol to a string
+a description object obj
+equality of descriptions true
+weak symbol key with a long description 1
+instanceof with a long symbol TypeError: 46 Right hand side of instanceof is not an object ... hand side of instanceof is not an object
+in with a long symbol TypeError: 41 5 is not an Object. (evaluating 's in 5') ...  is not an Object. (evaluating 's in 5')
+property of a symbol TypeError: 51 undefined is not an object (evaluating 's.foo.ba ... s not an object (evaluating 's.foo.bar')
+array locale string of a long symbol 524296 83 41

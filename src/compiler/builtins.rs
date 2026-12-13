@@ -1460,6 +1460,9 @@ impl Builtin {
                     | Host::CollectGarbage(_)
                     | Host::MathRandom
                     | Host::SumPrecise
+                    // `Symbol(rope)` keeps the rope as the description, and
+                    // `Symbol.for` and `Symbol.keyFor` bound their own reads.
+                    | Host::Symbol(_)
                     | Host::SumPrecisePrepare
                     | Host::SumPreciseAdd
                     | Host::SumPreciseCompute
@@ -1681,6 +1684,13 @@ impl Builtin {
                     .unwrap_or_else(|| first.to_js_string()));
             }
             Host::String => {
+                // `String(symbol)` is the one conversion that accepts a
+                // symbol, and it fails where `Symbol::toString` does.
+                if let Some(RuntimeValue::Symbol(symbol)) = args.first() {
+                    return symbol
+                        .symbol_text()
+                        .map_err(|_| runtime.throw_range_error("Out of memory", site));
+                }
                 return Ok(args
                     .first()
                     .map_or_else(|| RuntimeValue::text(""), RuntimeValue::to_js_string));
@@ -2066,7 +2076,9 @@ impl Builtin {
                     return first.array_join(&[]);
                 }
                 if let RuntimeValue::Symbol(symbol) = first {
-                    return Ok(RuntimeValue::String(symbol.symbol_text()));
+                    return symbol
+                        .symbol_text()
+                        .map_err(|_| runtime.throw_range_error("Out of memory", site));
                 }
                 let text = runtime.regexp_string(first, site)?;
                 let units = text.try_string_units(crate::interpreter::HOST_STRING_LIMIT)?;

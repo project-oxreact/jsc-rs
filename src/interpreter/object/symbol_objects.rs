@@ -122,12 +122,16 @@ impl Realm {
         };
         let id = self.symbol_id(cell).ok_or(ObjError::NotAnObject)?;
         match self.symbol_description_of(id) {
-            Some(units) => {
-                // The cell keeps the units, unpaired surrogates included.
+            Some(description) => {
+                // The cell keeps the units, unpaired surrogates included,
+                // and a rope stays the rope it was made as.
+                let stored = match description {
+                    R::Rope(rope) => super::StoredString::Rope(rope),
+                    R::String(units) => super::StoredString::Flat(units),
+                    _ => return Err(ObjError::NotAnObject),
+                };
                 let cell = self.space.new_object(None)?;
-                self.strings
-                    .borrow_mut()
-                    .insert(cell, super::StoredString::Flat(units));
+                self.strings.borrow_mut().insert(cell, stored);
                 Ok(cell)
             }
             None => Ok(Value::UNDEFINED),
@@ -246,10 +250,7 @@ impl Realm {
     }
 
     /// The text of the description of the symbol with identity `id`.
-    fn symbol_description_of(
-        &self,
-        id: crate::property::SymbolId,
-    ) -> Option<std::sync::Arc<[u16]>> {
+    fn symbol_description_of(&self, id: crate::property::SymbolId) -> Option<R> {
         self.symbols.description(id)
     }
 }
@@ -315,7 +316,7 @@ impl ObjectRef {
         let R::Symbol(symbol) = self.0.realm.load(cell).map_err(|_| Error::Heap)? else {
             return Ok(None);
         };
-        let text = R::String(symbol.symbol_text());
+        let text = symbol.symbol_text()?;
         let number = R::Symbol(symbol);
         let (first, first_method, second, second_method) = if string_hint {
             (
@@ -515,7 +516,9 @@ impl Runtime<'_> {
             return Err(self.throw_type_error(message, Site { offset, text: &[] }));
         };
         Ok(match method {
-            SymbolPrototypeMethod::ToString => R::String(symbol.symbol_text()),
+            SymbolPrototypeMethod::ToString => symbol
+                .symbol_text()
+                .map_err(|_| self.throw_range_error("Out of memory", Site { offset, text: &[] }))?,
             SymbolPrototypeMethod::ValueOf | SymbolPrototypeMethod::ToPrimitive => {
                 R::Symbol(symbol)
             }
@@ -559,10 +562,13 @@ mod tests {
             realm.new_symbol(Some(text("junk")), None).unwrap();
         }
         let held = a.wrapped_symbol().expect("the wrapper keeps its symbol");
-        assert_eq!(held.symbol_description().as_deref(), Some(&*text("held")));
         assert_eq!(
-            first.this_symbol().unwrap().symbol_text(),
-            text("Symbol(held)")
+            held.symbol_description().unwrap().as_deref(),
+            Some(&*text("held"))
+        );
+        assert_eq!(
+            first.this_symbol().unwrap().symbol_text().unwrap(),
+            R::String(text("Symbol(held)"))
         );
         // The private key is a property of the wrapper that no script sees.
         let keys = a.own_keys().unwrap();

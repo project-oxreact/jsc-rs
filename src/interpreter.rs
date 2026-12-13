@@ -1012,15 +1012,14 @@ where
                 "define_data_property" | "set_function_name" => {
                     let (key, value, attributes) = if op == "set_function_name" {
                         let name = match read(1)? {
-                            RuntimeValue::Symbol(symbol) => match symbol.symbol_description() {
-                                Some(description) => {
-                                    let mut units = vec![u16::from(b'[')];
-                                    units.extend_from_slice(&description);
-                                    units.push(u16::from(b']'));
-                                    RuntimeValue::String(units.into())
+                            RuntimeValue::Symbol(symbol) => {
+                                match symbol.symbol_description_string() {
+                                    Some(description) => RuntimeValue::text("[")
+                                        .concat(&description)?
+                                        .concat(&RuntimeValue::text("]"))?,
+                                    None => RuntimeValue::text(""),
                                 }
-                                None => RuntimeValue::text(""),
-                            },
+                            }
                             key => key.to_js_string(),
                         };
                         (RuntimeValue::text("name"), name, FUNCTION_INFO_ATTRIBUTES)

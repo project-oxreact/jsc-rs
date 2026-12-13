@@ -56,7 +56,7 @@
 
 use super::{Error, ObjectRef, Realm, Root, Runtime, Site};
 use crate::handles::Value;
-use crate::interpreter::{RuntimeValue as R, Word};
+use crate::interpreter::{HOST_STRING_LIMIT, RuntimeValue as R, Word};
 use crate::objects::{ObjError, ObjectSpace};
 use crate::property::{PropertyKey, SymbolId};
 use std::cell::RefCell;
@@ -67,7 +67,8 @@ use std::sync::Arc;
 /// What the realm knows about one symbol.
 struct Info {
     cell: Value,
-    description: Option<Arc<[u16]>>,
+    /// A string value: a long description stays the rope it was given as.
+    description: Option<R>,
     /// The key it is registered under, for `Symbol.keyFor`.
     registered: Option<Arc<[u16]>>,
 }
@@ -169,7 +170,7 @@ impl SymbolStore {
 
     /// The description of the symbol with identity `id`, or `None` for
     /// `Symbol()` and for a symbol the realm no longer knows.
-    pub(super) fn description(&self, id: SymbolId) -> Option<Arc<[u16]>> {
+    pub(super) fn description(&self, id: SymbolId) -> Option<R> {
         self.entries.borrow().get(&id)?.description.clone()
     }
 
@@ -197,6 +198,17 @@ impl Realm {
         description: Option<Arc<[u16]>>,
         registered: Option<Arc<[u16]>>,
     ) -> Result<R, Error> {
+        self.new_symbol_described(description.map(R::String), registered)
+    }
+
+    /// A new symbol whose description is the string `description`, which may
+    /// be a rope of any length a string can have.
+    pub(super) fn new_symbol_described(
+        self: &Rc<Self>,
+        description: Option<R>,
+        registered: Option<Arc<[u16]>>,
+    ) -> Result<R, Error> {
+        debug_assert!(description.as_ref().is_none_or(R::is_string_like));
         self.collect()?;
         let cell = self.space.new_object(None).map_err(|_| Error::Heap)?;
         let id = id_of(cell).ok_or(Error::Heap)?;
@@ -232,8 +244,7 @@ impl Realm {
             let cell = self.space.new_object(None)?;
             self.space.vm().protect(cell)?;
             let id = id_of(cell).ok_or(ObjError::NotAnObject)?;
-            let description: Arc<[u16]> =
-                format!("Symbol.{}", kind.name()).encode_utf16().collect();
+            let description = R::text(&format!("Symbol.{}", kind.name()));
             self.symbols.entries.borrow_mut().insert(
                 id,
                 Info {
@@ -310,11 +321,27 @@ impl ObjectRef {
         realm.symbol_id(*id).ok_or(Error::Heap)
     }
 
-    /// The description, or `None` for `Symbol()`.
-    pub(crate) fn symbol_description(&self) -> Option<Arc<[u16]>> {
+    /// The description as a string value, or `None` for `Symbol()`. A long
+    /// description comes back as the rope it is, never flattened.
+    pub(crate) fn symbol_description_string(&self) -> Option<R> {
         let id = self.symbol_id().ok()?;
         let entries = self.0.realm.symbols.entries.borrow();
         entries.get(&id)?.description.clone()
+    }
+
+    /// The description as code units, or `None` for `Symbol()`. A
+    /// description beyond the host string limit is an `Error::StringLimit`
+    /// and not a flat copy of it.
+    pub(crate) fn symbol_description(&self) -> Result<Option<Arc<[u16]>>, Error> {
+        self.symbol_description_string()
+            .map(|description| match description {
+                R::String(units) => Ok(units),
+                other => Ok(other
+                    .try_string_units(HOST_STRING_LIMIT)?
+                    .into_owned()
+                    .into()),
+            })
+            .transpose()
     }
 
     /// The registry key, for a symbol made by `Symbol.for`.
@@ -324,14 +351,31 @@ impl ObjectRef {
         entries.get(&id)?.registered.clone()
     }
 
-    /// `Symbol(description)`, as `String(symbol)` and `toString` give it.
-    pub(crate) fn symbol_text(&self) -> Arc<[u16]> {
-        let mut text: Vec<u16> = "Symbol(".encode_utf16().collect();
-        if let Some(description) = self.symbol_description() {
-            text.extend_from_slice(&description);
-        }
-        text.push(u16::from(b')'));
-        text.into()
+    /// `Symbol(description)`, as `String(symbol)` and `toString` give it. A
+    /// long description makes a rope that shares it. When the result would be
+    /// longer than a string can be, this is `Error::StringOverflow`, which
+    /// the caller throws as the RangeError `Out of memory`, as
+    /// `Symbol::tryGetDescriptiveString` and `Symbol::toString` do in
+    /// runtime/Symbol.cpp at the pinned revision.
+    pub(crate) fn symbol_text(&self) -> Result<R, Error> {
+        let text = R::text("Symbol(");
+        let text = match self.symbol_description_string() {
+            Some(description) => text.concat(&description)?,
+            None => text,
+        };
+        text.concat(&R::text(")"))
+    }
+
+    /// The length of `Symbol(description)`, or `None` when that is longer
+    /// than a string can be.
+    pub(crate) fn symbol_text_length(&self) -> Option<usize> {
+        let description = self.symbol_description_string();
+        let length = description
+            .as_ref()
+            .map_or(0, |d| d.string_len().unwrap_or(0));
+        length
+            .checked_add("Symbol()".len())
+            .filter(|length| *length <= crate::rope::MAX_STRING_LENGTH)
     }
 }
 
@@ -405,6 +449,32 @@ impl Runtime<'_> {
         Ok(Arc::from(&*units))
     }
 
+    /// The string `Symbol(value)` describes the symbol with. A rope stays one
+    /// and is never copied flat: the description is read back as that rope,
+    /// and only the few units of an error message are ever taken from it.
+    ///
+    /// The pinned engine resolves a rope to a flat string here, which fails
+    /// with `Out of memory` for a rope too long to be a flat string. A string
+    /// that repeats one unit is made flat by `repeat`, so it is already one
+    /// there and has nothing to resolve. A rope that cannot be resolved
+    /// throws the same error here.
+    fn symbol_description_argument(&self, value: &R, site: Site<'_>) -> Result<R, Error> {
+        if let R::Symbol(_) = value {
+            return Err(to_string_error());
+        }
+        let text = value.intrinsic_string()?.ok_or(Error::Unsupported {
+            offset: 0,
+            opcode: "op_call",
+        })?;
+        if let R::Rope(rope) = &text
+            && rope.len() > crate::rope::MAX_UTF16_VIEW_LENGTH
+            && !rope.repeated_unit().is_some_and(is_latin1)
+        {
+            return Err(self.throw_range_error("Out of memory", site));
+        }
+        Ok(text)
+    }
+
     pub(crate) fn symbol_method(
         &self,
         method: SymbolMethod,
@@ -418,9 +488,9 @@ impl Runtime<'_> {
                 let description = match first {
                     None => None,
                     Some(R::Scalar(word)) if word.is_undefined() => None,
-                    Some(value) => Some(self.symbol_text_argument(value)?),
+                    Some(value) => Some(self.symbol_description_argument(value, site)?),
                 };
-                realm.new_symbol(description, None)
+                realm.new_symbol_described(description, None)
             }
             SymbolMethod::For => {
                 let key = match first {
@@ -441,6 +511,10 @@ impl Runtime<'_> {
             },
         }
     }
+}
+
+fn is_latin1(unit: u16) -> bool {
+    unit <= 0xFF
 }
 
 #[cfg(test)]
@@ -468,13 +542,19 @@ mod tests {
         let b = realm.new_symbol(Some(text("d")), None).unwrap();
         assert_ne!(a, b);
         assert_eq!(a, a.clone());
-        assert_eq!(&*symbol(&a).symbol_text(), &*text("Symbol(d)"));
+        assert_eq!(
+            symbol(&a).symbol_text().unwrap(),
+            R::String(text("Symbol(d)"))
+        );
         let bare = realm.new_symbol(None, None).unwrap();
-        assert!(symbol(&bare).symbol_description().is_none());
-        assert_eq!(&*symbol(&bare).symbol_text(), &*text("Symbol()"));
+        assert!(symbol(&bare).symbol_description().unwrap().is_none());
+        assert_eq!(
+            symbol(&bare).symbol_text().unwrap(),
+            R::String(text("Symbol()"))
+        );
         let empty = realm.new_symbol(Some(text("")), None).unwrap();
         assert_eq!(
-            symbol(&empty).symbol_description().as_deref(),
+            symbol(&empty).symbol_description().unwrap().as_deref(),
             Some(&[][..])
         );
 
@@ -503,7 +583,7 @@ mod tests {
             let again = realm.well_known(*kind).unwrap();
             assert_eq!(&again, before, "{}", kind.name());
             assert_eq!(
-                symbol(&again).symbol_description().as_deref(),
+                symbol(&again).symbol_description().unwrap().as_deref(),
                 Some(&*text(&format!("Symbol.{}", kind.name())))
             );
             assert!(symbol(&again).symbol_key().is_none());
@@ -566,7 +646,7 @@ mod tests {
         };
         let again = realm.symbol_value(id).unwrap().expect("kept by its key");
         assert_eq!(
-            symbol(&again).symbol_description().as_deref(),
+            symbol(&again).symbol_description().unwrap().as_deref(),
             Some(&*text("kept"))
         );
         // The registry still answers with the same symbol.

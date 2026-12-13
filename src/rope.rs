@@ -173,6 +173,10 @@ impl std::error::Error for RopeError {}
 pub struct Rope {
     root: Option<Rc<Node>>,
     length: usize,
+    /// The one code unit every position holds, for a non-empty rope that
+    /// repeats a single unit. It is kept through concatenation and slicing,
+    /// so it costs nothing to ask. See [`Rope::repeated_unit`].
+    repeated: Option<u16>,
 }
 
 enum Node {
@@ -192,6 +196,7 @@ impl Rope {
         Self {
             root: None,
             length: 0,
+            repeated: None,
         }
     }
 
@@ -213,9 +218,14 @@ impl Rope {
             .map(|chunk| Rc::new(Node::Leaf(chunk.to_vec().into_boxed_slice())))
             .collect();
         let root = build_balanced(&leaves);
+        let repeated = units
+            .first()
+            .copied()
+            .filter(|first| units.iter().all(|unit| unit == first));
         Ok(Self {
             root: Some(root),
             length: units.len(),
+            repeated,
         })
     }
 
@@ -239,6 +249,17 @@ impl Rope {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.length == 0
+    }
+
+    /// The code unit that fills the whole rope, when it is non-empty and
+    /// every position holds the same one, as in `"?".repeat(n)`.
+    ///
+    /// This is a constant-time property that concatenation and slicing keep.
+    /// A `Some` is always right, but a uniform rope that was put together from
+    /// pieces that are not themselves marked can answer `None`.
+    #[must_use]
+    pub fn repeated_unit(&self) -> Option<u16> {
+        self.repeated
     }
 
     /// Returns whether both ropes share the same root node.
@@ -295,6 +316,7 @@ impl Rope {
         Some(Self {
             root: Some(sliced),
             length: end - start,
+            repeated: self.repeated,
         })
     }
 
@@ -319,9 +341,11 @@ impl Rope {
 
         let left = Rc::clone(self.root.as_ref().expect("non-empty rope has a root"));
         let right = Rc::clone(other.root.as_ref().expect("non-empty rope has a root"));
+        let repeated = self.repeated.filter(|unit| other.repeated == Some(*unit));
         Ok(Self {
             root: Some(concat_nodes(left, right)),
             length,
+            repeated,
         })
     }
 
@@ -598,6 +622,49 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_rope_of_one_unit_says_which() {
+        let unit = |units: &[u16]| Rope::from_units(units).unwrap();
+        assert_eq!(unit(&[]).repeated_unit(), None);
+        assert_eq!(unit(&[7]).repeated_unit(), Some(7));
+        assert_eq!(unit(&[7; 200]).repeated_unit(), Some(7));
+        assert_eq!(unit(&[7, 8]).repeated_unit(), None);
+
+        // Doubling keeps it without visiting a unit.
+        let mut doubled = unit(&[9]);
+        for _ in 0..30 {
+            doubled = doubled.try_concat(&doubled).unwrap();
+        }
+        assert_eq!(doubled.len(), 1 << 30);
+        assert_eq!(doubled.repeated_unit(), Some(9));
+        let slice = doubled.slice(3, 1 << 29).unwrap();
+        assert_eq!(slice.repeated_unit(), Some(9));
+        assert_eq!(
+            doubled.try_concat(&unit(&[9])).unwrap().repeated_unit(),
+            Some(9)
+        );
+        assert_eq!(
+            Rope::empty().try_concat(&doubled).unwrap().repeated_unit(),
+            Some(9)
+        );
+
+        // Another unit anywhere ends it, and an empty slice has none.
+        assert_eq!(
+            doubled.try_concat(&unit(&[10])).unwrap().repeated_unit(),
+            None
+        );
+        assert_eq!(
+            unit(&[10]).try_concat(&doubled).unwrap().repeated_unit(),
+            None
+        );
+        assert_eq!(
+            unit(&[1]).try_concat(&unit(&[2])).unwrap().repeated_unit(),
+            None
+        );
+        assert_eq!(doubled.slice(5, 5).unwrap().repeated_unit(), None);
+        assert_eq!(skewed_rope(5).repeated_unit(), None);
+    }
+
     fn skewed_rope(depth: usize) -> Rope {
         let mut node = Rc::new(Node::Leaf(vec![b'a' as u16].into_boxed_slice()));
         let mut length = 1;
@@ -617,6 +684,7 @@ mod tests {
         Rope {
             root: Some(node),
             length,
+            repeated: None,
         }
     }
 

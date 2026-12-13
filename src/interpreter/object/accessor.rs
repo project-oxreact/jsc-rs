@@ -75,25 +75,26 @@ impl Realm {
         let owner = base.object()?.identity();
         let accessor = function.object()?.identity();
         let property = key.key()?;
-        let mut name: Vec<u16> = if setter { "set " } else { "get " }
-            .encode_utf16()
-            .collect();
+        let mut name = R::text(if setter { "set " } else { "get " });
         match &property {
-            PropertyKey::String(units) => name.extend_from_slice(units),
+            PropertyKey::String(units) => {
+                name = name.concat(&R::String(units.as_slice().into()))?
+            }
             PropertyKey::Symbol(_) => {
                 if let R::Symbol(symbol) = key
-                    && let Some(text) = symbol.symbol_description()
+                    && let Some(text) = symbol.symbol_description_string()
                 {
-                    name.push(b'['.into());
-                    name.extend_from_slice(&text);
-                    name.push(b']'.into());
+                    name = name
+                        .concat(&R::text("["))?
+                        .concat(&text)?
+                        .concat(&R::text("]"))?;
                 }
             }
         }
         self.define_data(
             &function,
             R::text("name"),
-            R::String(name.into()),
+            name,
             crate::interpreter::FUNCTION_INFO_ATTRIBUTES,
             offset,
         )?;

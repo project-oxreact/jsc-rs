@@ -279,6 +279,51 @@ impl Runtime<'_> {
     }
 }
 
+/// The units of an error message that the pinned engine keeps:
+/// `clampErrorMessage` in `defaultSourceAppender`.
+const MAX_ERROR_MESSAGE_UNITS: usize = 2 * 1024;
+
+const NOT_A_CONSTRUCTOR: &str = " is not a constructor";
+
+/// `errorDescriptionForValue` as the strings it is made of, so that a long
+/// one is never joined. See `errorDescriptionForValue`, `createError` and
+/// `clampErrorMessage` in runtime/ExceptionHelpers.cpp at the pinned revision. A string is quoted. A symbol is `Symbol(description)`
+/// when that is a string and plain `Symbol` when it is too long to be one.
+fn error_description(value: &R) -> Vec<R> {
+    match value {
+        R::String(_) | R::Rope(_) => vec![R::text("\""), value.clone(), R::text("\"")],
+        R::Symbol(symbol) if symbol.symbol_text_length().is_some() => {
+            let mut parts = vec![R::text("Symbol(")];
+            parts.extend(symbol.symbol_description_string());
+            parts.push(R::text(")"));
+            parts
+        }
+        R::Symbol(_) => vec![R::text("Symbol")],
+        other => vec![R::text(&other.diagnostic_text())],
+    }
+}
+
+/// The first `limit` units of the strings `parts` joined, read without
+/// flattening more of a rope than that.
+fn prefix_units(parts: &[R], limit: usize) -> Result<Vec<u16>, Error> {
+    let mut units = Vec::new();
+    for part in parts {
+        let room = limit - units.len();
+        match part {
+            R::String(text) => units.extend_from_slice(&text[..text.len().min(room)]),
+            R::Rope(rope) => {
+                let head = rope.slice(0, rope.len().min(room)).ok_or(Error::Heap)?;
+                units.extend(head.flatten(room).map_err(|_| Error::StringLimit)?);
+            }
+            _ => return Err(Error::Heap),
+        }
+        if units.len() == limit {
+            break;
+        }
+    }
+    Ok(units)
+}
+
 impl Realm {
     pub(in crate::interpreter) fn parent(self: &Rc<Self>, value: &R) -> Result<R, Error> {
         let parent = self
@@ -403,18 +448,25 @@ impl Realm {
         source: &[u16],
         super_call: bool,
     ) -> Result<R, Error> {
-        let description = target.diagnostic_text();
         let text = if super_call && source.is_empty() {
             "super(...args)".into()
         } else {
             String::from_utf16_lossy(source)
         };
-        self.exception(
-            "TypeError",
-            R::text(&format!(
-                "{description} is not a constructor (evaluating '{text}')"
-            )),
-        )
+        // `createError` builds `<description> is not a constructor` first. A
+        // description that fits but leaves no room for the rest is the
+        // RangeError `Out of memory`, not the TypeError.
+        let mut parts = error_description(target);
+        let length: usize = parts.iter().filter_map(R::string_len).sum();
+        if length + NOT_A_CONSTRUCTOR.len() > crate::rope::MAX_STRING_LENGTH {
+            return self.exception("RangeError", R::text("Out of memory"));
+        }
+        parts.push(R::text(NOT_A_CONSTRUCTOR));
+        // Only the first units of the message are kept, so no more than
+        // those are ever read from a long description.
+        let mut message = prefix_units(&parts, MAX_ERROR_MESSAGE_UNITS)?;
+        message.extend(format!(" (evaluating '{text}')").encode_utf16());
+        self.exception("TypeError", R::String(message.into()))
     }
 
     /// Whether `instanceof` must observe a custom `Symbol.hasInstance` hook.
