@@ -26,7 +26,7 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use crate::wasm_module::{GlobalType, Limits, TableType, ValueType};
@@ -137,12 +137,31 @@ impl Caller<'_> {
 }
 
 type Closure = dyn FnMut(&mut Caller<'_>, &[Value]) -> Result<Vec<Value>, HostError>;
+type SharedClosure = dyn Fn(&mut Caller<'_>, &[Value]) -> Result<Vec<Value>, HostError>;
+
+/// How a host function runs.
+#[derive(Clone)]
+enum Callee {
+    /// A closure with state of its own, which cannot be entered while it
+    /// runs.
+    Mutable(Rc<RefCell<Box<Closure>>>),
+    /// A closure that keeps no state in itself and so can be entered again
+    /// while it runs: the host function of a function that runs another
+    /// instance, which may call back into the one that called it.
+    Shared(Rc<SharedClosure>),
+}
+
+/// An identity a host gives a host function, so that it can find the function
+/// again: the executor only compares it.
+pub type Origin = (usize, u32);
 
 /// A function the host provides to a module.
+#[derive(Clone)]
 pub struct HostFunction {
     pub(super) params: Vec<ValueType>,
     pub(super) results: Vec<ValueType>,
-    pub(super) call: Box<Closure>,
+    call: Callee,
+    pub(super) origin: Option<Origin>,
 }
 
 impl HostFunction {
@@ -157,7 +176,48 @@ impl HostFunction {
         HostFunction {
             params: params.to_vec(),
             results: results.to_vec(),
-            call: Box::new(call),
+            call: Callee::Mutable(Rc::new(RefCell::new(Box::new(call)))),
+            origin: None,
+        }
+    }
+
+    /// A host function whose closure keeps no state of its own, and which
+    /// may be entered again while it runs (a call into an instance that
+    /// calls back into the one that called it). Nested entries are bounded
+    /// by [`MAX_HOST_DEPTH`](super::MAX_HOST_DEPTH).
+    pub fn shared(
+        params: &[ValueType],
+        results: &[ValueType],
+        call: impl Fn(&mut Caller<'_>, &[Value]) -> Result<Vec<Value>, HostError> + 'static,
+    ) -> HostFunction {
+        HostFunction {
+            params: params.to_vec(),
+            results: results.to_vec(),
+            call: Callee::Shared(Rc::new(call)),
+            origin: None,
+        }
+    }
+
+    /// Gives the function an identity, which
+    /// [`Instance::function_of`](super::Instance::function_of) finds it by.
+    pub fn with_origin(mut self, origin: Origin) -> HostFunction {
+        self.origin = Some(origin);
+        self
+    }
+
+    pub(super) fn invoke(
+        &self,
+        caller: &mut Caller<'_>,
+        args: &[Value],
+    ) -> Result<Vec<Value>, HostError> {
+        match &self.call {
+            Callee::Shared(call) => call(caller, args),
+            Callee::Mutable(call) => {
+                let mut call = call
+                    .try_borrow_mut()
+                    .map_err(|_| HostError::new("the host function is already running"))?;
+                (call)(caller, args)
+            }
         }
     }
 }
@@ -331,6 +391,22 @@ pub(super) struct Linked {
     pub memory: Option<Memory>,
     /// The imported tables, in import order.
     pub tables: Vec<Table>,
+    /// The functions of other instances that the instance's tables came to
+    /// hold, which are past its own functions in its function index space.
+    pub foreign: RefCell<Foreign>,
+    /// The canonical id of each signature the module declares, for the type
+    /// of a function that is not one of its own.
+    pub signatures: HashMap<(Vec<ValueType>, Vec<ValueType>), u32>,
+}
+
+/// The functions of other instances an instance's tables hold, each once.
+#[derive(Default)]
+pub(super) struct Foreign {
+    /// Each function and the canonical id of its type in the instance that
+    /// holds it (no id of the instance's own when it has no such type).
+    pub entries: Vec<(HostFunction, u32)>,
+    /// The entry of each function that has an origin.
+    pub origins: HashMap<Origin, u32>,
 }
 
 impl Linked {
@@ -342,6 +418,8 @@ impl Linked {
             globals: Vec::new(),
             memory: None,
             tables: Vec::new(),
+            foreign: RefCell::new(Foreign::default()),
+            signatures: HashMap::new(),
         }
     }
 }

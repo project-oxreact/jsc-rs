@@ -7,12 +7,12 @@
 //! `Vec<u64>` holding, for each frame, its parameters, its locals and then its
 //! operands.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 
 use super::compile::{Branch, Func, Op};
-use super::host::{Caller, HostError, Linked};
+use super::host::{Caller, HostError, HostFunction, Linked};
 use super::shared::{Memory, Table};
 use super::{Trap, Value, numeric};
 
@@ -26,6 +26,39 @@ pub(super) enum Stop {
 impl From<Trap> for Stop {
     fn from(trap: Trap) -> Stop {
         Stop::Trap(trap)
+    }
+}
+
+/// The most host function calls that are running at once on the native
+/// stack, over all instances: a host function that runs another instance
+/// (which may call back into the first) recurses on the native stack, where
+/// wasm calls do not, so this is what keeps mutual recursion between
+/// instances from overflowing it. The call that would pass it is a
+/// [`Trap::StackOverflow`], the engine's `RangeError`.
+pub const MAX_HOST_DEPTH: usize = 32;
+
+thread_local! {
+    static HOST_DEPTH: Cell<usize> = const { Cell::new(0) };
+}
+
+/// A host function call that is running.
+struct Nested;
+
+impl Nested {
+    fn enter() -> Result<Nested, Trap> {
+        HOST_DEPTH.with(|depth| {
+            if depth.get() >= MAX_HOST_DEPTH {
+                return Err(Trap::StackOverflow);
+            }
+            depth.set(depth.get() + 1);
+            Ok(Nested)
+        })
+    }
+}
+
+impl Drop for Nested {
+    fn drop(&mut self) {
+        HOST_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
     }
 }
 
@@ -59,10 +92,11 @@ pub(super) struct State {
     /// are reference slots (see [`NULL_REF`](super::NULL_REF)).
     pub tables: Vec<Table>,
     /// Element segments by index as reference slots; an active, declarative
-    /// or dropped one is empty.
-    pub elems: Vec<Vec<u64>>,
-    /// Data segments by index; an active or dropped one is empty.
-    pub data: Vec<Vec<u8>>,
+    /// or dropped one is empty. Shared by every activation of the instance.
+    pub elems: Rc<RefCell<Vec<Vec<u64>>>>,
+    /// Data segments by index; an active or dropped one is empty. Shared by
+    /// every activation of the instance.
+    pub data: Rc<RefCell<Vec<Vec<u8>>>>,
     /// Remaining budget of calls and backward branches.
     pub fuel: u64,
     pub max_depth: usize,
@@ -78,11 +112,32 @@ impl State {
             page_limit: 0,
             globals: Vec::new(),
             tables: Vec::new(),
-            elems: Vec::new(),
-            data: Vec::new(),
+            elems: Rc::new(RefCell::new(Vec::new())),
+            data: Rc::new(RefCell::new(Vec::new())),
             fuel: u64::MAX,
             max_depth,
             max_slots,
+        }
+    }
+
+    /// A new activation of the same instance, with its own stack and the
+    /// given fuel and everything else the instance's own, shared: what one
+    /// activation does to the memory, the tables, the globals and the
+    /// segments the others see, including one that is suspended in a host
+    /// function that runs this instance again.
+    pub(super) fn activation(&self, fuel: u64) -> State {
+        State {
+            stack: Vec::new(),
+            frames: Vec::new(),
+            memory: self.memory.clone(),
+            page_limit: self.page_limit,
+            globals: self.globals.clone(),
+            tables: self.tables.clone(),
+            elems: Rc::clone(&self.elems),
+            data: Rc::clone(&self.data),
+            fuel,
+            max_depth: self.max_depth,
+            max_slots: self.max_slots,
         }
     }
 
@@ -143,9 +198,18 @@ impl State {
 
     /// Calls the host function behind import `import` with the arguments on
     /// top of the stack, and pushes its results.
-    fn call_host(&mut self, linked: &mut Linked, import: usize) -> Result<(), Stop> {
+    fn call_host(&mut self, linked: &Linked, import: usize) -> Result<(), Stop> {
         let slot = *linked.slots.get(import).ok_or(Trap::Inconsistent)?;
-        let host = linked.hosts.get_mut(slot).ok_or(Trap::Inconsistent)?;
+        let host = linked.hosts.get(slot).ok_or(Trap::Inconsistent)?;
+        self.call_function(host)
+    }
+
+    /// Calls `host` with the arguments on top of the stack, and pushes its
+    /// results. A host function can run wasm code, which calls host functions
+    /// again, on the native stack: the nesting is bounded by
+    /// [`MAX_HOST_DEPTH`].
+    fn call_function(&mut self, host: &HostFunction) -> Result<(), Stop> {
+        let _nested = Nested::enter()?;
         self.tick()?;
         let base = self
             .stack
@@ -168,10 +232,11 @@ impl State {
                 memory: &self.memory,
                 fuel: &mut self.fuel,
             };
-            (host.call)(&mut caller, &args).map_err(|error| match error.trap() {
-                Some(trap) => Stop::Trap(trap),
-                None => Stop::Host(error),
-            })?
+            host.invoke(&mut caller, &args)
+                .map_err(|error| match error.trap() {
+                    Some(trap) => Stop::Trap(trap),
+                    None => Stop::Host(error),
+                })?
         };
         let matches = results.len() == host.results.len()
             && results
@@ -295,7 +360,8 @@ impl State {
         let count = self.pop()? as u32;
         let source = self.pop()? as u32;
         let target = self.pop()? as u32;
-        let data = self.data.get(segment as usize).ok_or(Trap::Inconsistent)?;
+        let segments = self.data.try_borrow().map_err(|_| Trap::Inconsistent)?;
+        let data = segments.get(segment as usize).ok_or(Trap::Inconsistent)?;
         let mut memory = self.memory.lock()?;
         let from = Self::bulk(data.len(), source, count)?;
         let to = Self::bulk(memory.bytes.len(), target, count)?;
@@ -413,7 +479,8 @@ impl State {
         let count = self.pop()? as u32;
         let from = self.pop()? as u32;
         let to = self.pop()? as u32;
-        let segment = self.elems.get(element as usize).ok_or(Trap::Inconsistent)?;
+        let segments = self.elems.try_borrow().map_err(|_| Trap::Inconsistent)?;
+        let segment = segments.get(element as usize).ok_or(Trap::Inconsistent)?;
         let mut data = self.table(table)?.lock()?;
         let to = Self::table_range(data.entries.len(), to, count)?;
         let from = Self::table_range(segment.len(), from, count)?;
@@ -441,7 +508,7 @@ impl State {
 /// functions first, then `funcs`) on `args` and returns its results.
 pub(super) fn run(
     funcs: &[Func],
-    linked: &mut Linked,
+    linked: &Linked,
     state: &mut State,
     function: usize,
     args: &[u64],
@@ -554,11 +621,26 @@ pub(super) fn run(
                         return Err(Trap::BadSignature.into());
                     }
                     state.call_host(linked, callee)?;
-                } else {
+                } else if callee - imported < funcs.len() {
                     if funcs.get(callee - imported).map(|f| f.type_id) != Some(ty) {
                         return Err(Trap::BadSignature.into());
                     }
                     call!(callee - imported);
+                } else {
+                    // A function of another instance that a table holds. The
+                    // list is not borrowed while it runs.
+                    let held = {
+                        let foreign = linked
+                            .foreign
+                            .try_borrow()
+                            .map_err(|_| Trap::Inconsistent)?;
+                        match foreign.entries.get(callee - imported - funcs.len()) {
+                            Some((host, id)) if *id == ty => host.clone(),
+                            Some(_) => return Err(Trap::BadSignature.into()),
+                            None => return Err(Trap::Inconsistent.into()),
+                        }
+                    };
+                    state.call_function(&held)?;
                 }
             }
             Op::Drop => {
@@ -613,11 +695,13 @@ pub(super) fn run(
             Op::MemoryGrow => state.memory_grow()?,
             Op::MemoryInit(segment) => state.memory_init(segment)?,
             Op::DataDrop(segment) => {
-                let data = state
+                let mut segments = state
                     .data
+                    .try_borrow_mut()
+                    .map_err(|_| Trap::Inconsistent)?;
+                *segments
                     .get_mut(segment as usize)
-                    .ok_or(Trap::Inconsistent)?;
-                *data = Vec::new();
+                    .ok_or(Trap::Inconsistent)? = Vec::new();
             }
             Op::MemoryCopy => state.memory_copy()?,
             Op::MemoryFill => state.memory_fill()?,
@@ -632,8 +716,11 @@ pub(super) fn run(
             } => state.table_copy(destination, source)?,
             Op::TableInit { element, table } => state.table_init(element, table)?,
             Op::ElemDrop(element) => {
-                *state
+                let mut segments = state
                     .elems
+                    .try_borrow_mut()
+                    .map_err(|_| Trap::Inconsistent)?;
+                *segments
                     .get_mut(element as usize)
                     .ok_or(Trap::Inconsistent)? = Vec::new();
             }

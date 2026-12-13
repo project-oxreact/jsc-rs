@@ -357,6 +357,8 @@ mod data_import_tests;
 #[cfg(test)]
 mod differential;
 #[cfg(test)]
+mod foreign_tests;
+#[cfg(test)]
 mod host_differential;
 #[cfg(test)]
 mod host_tests;
@@ -371,7 +373,10 @@ mod table_tests;
 #[cfg(test)]
 mod tests;
 
-pub use host::{Caller, HostError, HostErrorKind, HostFunction, Imports, LinkError, LinkErrorKind};
+pub use host::{
+    Caller, HostError, HostErrorKind, HostFunction, Imports, LinkError, LinkErrorKind, Origin,
+};
+pub use interp::MAX_HOST_DEPTH;
 pub use shared::{Global, GlobalError, Memory, MemoryError, Table, TableError};
 
 use host::{Linked, Linker};
@@ -669,6 +674,9 @@ struct ExportEntry {
     index: u32,
 }
 
+/// The most functions of other instances an instance's tables can hold.
+pub const MAX_FOREIGN_FUNCTIONS: usize = 1 << 14;
+
 /// An instantiated module.
 pub struct Instance {
     funcs: Vec<compile::Func>,
@@ -679,7 +687,10 @@ pub struct Instance {
     global_types: Vec<GlobalType>,
     exports: Vec<ExportEntry>,
     export_index: HashMap<String, usize>,
+    /// The fuel each call starts with unless the caller says.
     fuel: u64,
+    /// The fuel the last call left.
+    left: Cell<u64>,
 }
 
 fn unsupported(what: &str) -> InstantiateError {
@@ -787,6 +798,8 @@ fn link_imports(
         globals,
         memory,
         tables,
+        foreign: Default::default(),
+        signatures: HashMap::new(),
     })
 }
 
@@ -876,10 +889,16 @@ impl Instance {
             })
             .collect();
 
-        let linked = match imports {
+        let mut linked = match imports {
             Some(imports) => link_imports(&module, imports, &canonical, &numeric_only)?,
             None => Linked::none(),
         };
+        for (ty, &id) in module.types.iter().zip(&canonical) {
+            linked
+                .signatures
+                .entry((ty.params.clone(), ty.results.clone()))
+                .or_insert(id);
+        }
 
         let env = compile::Env {
             module: &module,
@@ -960,8 +979,8 @@ impl Instance {
                 .map(|&item| evaluate(item, &state.globals, function_count))
                 .collect::<Result<Vec<u64>, InstantiateError>>()?;
             match segment.mode {
-                ElementMode::Passive => state.elems.push(items),
-                ElementMode::Declarative => state.elems.push(Vec::new()),
+                ElementMode::Passive => state.elems.borrow_mut().push(items),
+                ElementMode::Declarative => state.elems.borrow_mut().push(Vec::new()),
                 ElementMode::Active { table, offset } => {
                     let offset =
                         u64::from(evaluate(offset, &state.globals, function_count)? as u32);
@@ -982,7 +1001,7 @@ impl Instance {
                         .get_mut(offset as usize..end as usize)
                         .ok_or_else(|| inconsistent("element segment bounds"))?
                         .copy_from_slice(&items);
-                    state.elems.push(Vec::new());
+                    state.elems.borrow_mut().push(Vec::new());
                 }
             }
         }
@@ -991,7 +1010,7 @@ impl Instance {
                 .get(segment.bytes.clone())
                 .ok_or_else(|| inconsistent("data segment outside the module"))?;
             match segment.mode {
-                DataMode::Passive => state.data.push(contents.to_vec()),
+                DataMode::Passive => state.data.borrow_mut().push(contents.to_vec()),
                 DataMode::Active { offset, .. } => {
                     let offset =
                         u64::from(evaluate(offset, &state.globals, function_count)? as u32);
@@ -1011,7 +1030,7 @@ impl Instance {
                     if !state.memory.write(offset as usize, contents) {
                         return Err(inconsistent("data segment bounds"));
                     }
-                    state.data.push(Vec::new());
+                    state.data.borrow_mut().push(Vec::new());
                 }
             }
         }
@@ -1027,7 +1046,7 @@ impl Instance {
             });
         }
 
-        let mut instance = Instance {
+        let instance = Instance {
             funcs,
             linked,
             state,
@@ -1037,10 +1056,11 @@ impl Instance {
             exports,
             export_index,
             fuel: limits.fuel,
+            left: Cell::new(limits.fuel),
         };
         if let Some(start) = module.start {
             instance
-                .invoke(start as usize, &[])
+                .invoke(start as usize, &[], instance.fuel)
                 .map_err(|stop| match stop {
                     Stop::Trap(trap) => InstantiateError::Start(trap),
                     Stop::Host(error) => InstantiateError::Host(error),
@@ -1050,9 +1070,15 @@ impl Instance {
     }
 
     /// Runs function `index` of the function index space, imports first.
-    fn invoke(&mut self, index: usize, args: &[u64]) -> Result<Vec<u64>, Stop> {
-        self.state.fuel = self.fuel;
-        interp::run(&self.funcs, &mut self.linked, &mut self.state, index, args)
+    ///
+    /// Each call is an activation of its own, with its own stack, over the
+    /// state of the instance, which is shared: a host function it calls can
+    /// run this instance again.
+    fn invoke(&self, index: usize, args: &[u64], fuel: u64) -> Result<Vec<u64>, Stop> {
+        let mut state = self.state.activation(fuel);
+        let outcome = interp::run(&self.funcs, &self.linked, &mut state, index, args);
+        self.left.set(state.fuel);
+        outcome
     }
 
     fn entry(&self, name: &str) -> Option<&ExportEntry> {
@@ -1075,7 +1101,7 @@ impl Instance {
 
     /// The fuel left when the last instantiation or call ended.
     pub fn fuel_left(&self) -> u64 {
-        self.state.fuel
+        self.left.get()
     }
 
     /// The names and kinds of the exports, in the module's order.
@@ -1109,6 +1135,62 @@ impl Instance {
         self.call_index(entry.index, args)
     }
 
+    /// How many functions the function index space holds: the module's own,
+    /// imported or defined, and the functions of other instances its tables
+    /// came to hold.
+    fn function_count(&self) -> usize {
+        let foreign = self
+            .linked
+            .foreign
+            .try_borrow()
+            .map_or(0, |foreign| foreign.entries.len());
+        self.function_types.len() + foreign
+    }
+
+    /// The index in the function index space of the function a host gave an
+    /// origin, if the instance imports it or a table of it holds it: its own
+    /// functions have none.
+    pub fn function_of(&self, origin: Origin) -> Option<u32> {
+        let imported = self.linked.slots.iter().position(|&slot| {
+            self.linked.hosts.get(slot).and_then(|host| host.origin) == Some(origin)
+        });
+        if let Some(index) = imported {
+            return u32::try_from(index).ok();
+        }
+        let foreign = self.linked.foreign.try_borrow().ok()?;
+        foreign.origins.get(&origin).copied()
+    }
+
+    /// Lets the instance's tables hold `function`, a function of another
+    /// instance: it takes the next index past the instance's own functions
+    /// (or the one it already has, if the origin is the same), which a
+    /// `funcref` entry can name and `call_indirect` can call, if the
+    /// function's signature is the type the call names. Returns the index,
+    /// or `None` when the instance holds [`MAX_FOREIGN_FUNCTIONS`] already.
+    pub fn add_function(&self, function: HostFunction) -> Option<u32> {
+        if let Some(origin) = function.origin
+            && let Some(index) = self.function_of(origin)
+        {
+            return Some(index);
+        }
+        let id = self
+            .linked
+            .signatures
+            .get(&(function.params.clone(), function.results.clone()))
+            .copied()
+            .unwrap_or(u32::MAX);
+        let mut foreign = self.linked.foreign.try_borrow_mut().ok()?;
+        if foreign.entries.len() >= MAX_FOREIGN_FUNCTIONS {
+            return None;
+        }
+        let index = u32::try_from(self.function_types.len() + foreign.entries.len()).ok()?;
+        if let Some(origin) = function.origin {
+            foreign.origins.insert(origin, index);
+        }
+        foreign.entries.push((function, id));
+        Some(index)
+    }
+
     /// The type of the function at `index` of the function index space,
     /// exported or not.
     pub fn function_type_at(&self, index: u32) -> Option<&FuncType> {
@@ -1121,6 +1203,30 @@ impl Instance {
     /// of a table, which no export names, calls it this way. An index past
     /// the functions is [`CallError::BadFunctionReference`].
     pub fn call_index(&mut self, index: u32, args: &[Value]) -> Result<Vec<Value>, CallError> {
+        self.call_index_on(index, args, self.fuel).0
+    }
+
+    /// [`call_index`](Instance::call_index) on `fuel`, which it needs no
+    /// exclusive access for: the call is an activation of its own, so a host
+    /// function it calls may run this instance again, and a host that holds
+    /// the instance behind a `RefCell` borrows it shared. Returns the fuel
+    /// left with the outcome.
+    pub fn call_index_on(
+        &self,
+        index: u32,
+        args: &[Value],
+        fuel: u64,
+    ) -> (Result<Vec<Value>, CallError>, u64) {
+        let outcome = self.call_index_inner(index, args, fuel);
+        (outcome, self.left.get())
+    }
+
+    fn call_index_inner(
+        &self,
+        index: u32,
+        args: &[Value],
+        fuel: u64,
+    ) -> Result<Vec<Value>, CallError> {
         let ty = self
             .function_type_at(index)
             .ok_or(CallError::BadFunctionReference(index))?;
@@ -1142,17 +1248,19 @@ impl Instance {
         }
         for arg in args {
             if let Value::FuncRef(Some(index)) = *arg
-                && index as usize >= self.function_types.len()
+                && index as usize >= self.function_count()
             {
                 return Err(CallError::BadFunctionReference(index));
             }
         }
         let result_types = ty.results.clone();
         let slots: Vec<u64> = args.iter().map(|arg| arg.bits()).collect();
-        let results = self.invoke(index, &slots).map_err(|stop| match stop {
-            Stop::Trap(trap) => CallError::Trap(trap),
-            Stop::Host(error) => CallError::Host(error),
-        })?;
+        let results = self
+            .invoke(index, &slots, fuel)
+            .map_err(|stop| match stop {
+                Stop::Trap(trap) => CallError::Trap(trap),
+                Stop::Host(error) => CallError::Host(error),
+            })?;
         if results.len() != result_types.len() {
             return Err(CallError::Trap(Trap::Inconsistent));
         }
@@ -1229,7 +1337,9 @@ impl Instance {
     /// handle see each other's changes. The handle of an `externref` table
     /// can be imported by another module; a `funcref` one holds indices into
     /// this instance's functions (see [`Table`]), which only this instance's
-    /// own functions and null may be written into. `None` for a name that is
+    /// own functions, the functions of other instances it was given with
+    /// [`add_function`](Instance::add_function), and null may be written
+    /// into. `None` for a name that is
     /// not a table.
     pub fn exported_table(&self, name: &str) -> Option<Table> {
         let entry = self.entry(name)?;

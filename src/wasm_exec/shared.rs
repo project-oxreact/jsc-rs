@@ -376,7 +376,10 @@ impl TableData {
 ///
 /// Only `externref` tables can be shared between instances and a host: a
 /// `funcref` slot of an instance's own table is an index into the function
-/// index space of that instance and means nothing to another. An entry the
+/// index space of that instance and means nothing to another. The index space
+/// of an instance reaches past its own functions to the functions of other
+/// instances its host gave it ([`Instance::add_function`](super::Instance::add_function)),
+/// which its tables can hold and `call_indirect` can call. An entry the
 /// host reads or writes is an [`Value::ExternRef`] whose handle the host made
 /// up.
 ///
