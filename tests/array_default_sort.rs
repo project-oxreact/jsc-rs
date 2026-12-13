@@ -21,7 +21,7 @@
 //! ```
 //!
 //! Not covered here: an array whose elements are accessors, own or inherited, an element that
-//! is a `Date` (its string needs the time zone) or a function (its source is not kept), and the
+//! is a `Date` (its string needs the time zone), and the
 //! method as a value (`Array.prototype.sort.call`). They are refused or unsupported.
 
 use jsc_rs::compiler::{Error as CompileError, Script, compile};
@@ -427,17 +427,28 @@ fn a_sort_of_more_elements_than_it_holds_is_refused() {
     assert!(matches!(result, Err(Error::StringLimit)), "{result:?}");
 }
 
+const FUNCTION_ORDER: &str = r"
+let f = function () { return 1 };
+let a = [f, 'g', 'e'];
+print(a.toSorted()[1] === f, a[0] === f);
+print(a.sort()[1] === f, a[0], a[2]);";
+const FUNCTION_ORDER_OUT: [&str; 2] = ["true true", "true e g"];
+
+#[test]
+fn default_sort_compares_functions_by_their_source() {
+    assert_eq!(lines(FUNCTION_ORDER), FUNCTION_ORDER_OUT);
+}
+
 /// Programs that run natively and that this engine must refuse, not answer. Each prints
 /// something natively.
-const REFUSED: [&str; 6] = [
+const REFUSED: [&str; 5] = [
     // Elements that are accessors run script when they are read or written.
     "var a = [3, 1, 2]; Object.defineProperty(a, 1, { get: function () { return 5 }, set: function (v) { print('set', v) }, configurable: true }); print(a.sort() + '')",
     "var a = [3, 1, 2]; Object.defineProperty(a, 1, { get: function () { return 5 }, configurable: true }); print(a.toSorted() + '')",
     "Object.defineProperty(Array.prototype, 1, { get: function () { return 5 }, configurable: true }); try { print([3, , 1].sort() + '') } catch (e) { print(e.name) }",
     "Object.defineProperty(Array.prototype, 1, { get: function () { return 5 }, configurable: true }); print([3, , 1].toSorted() + '')",
-    // The string of a date needs the time zone, and a function has no source here.
+    // The string of a date needs the time zone.
     "print([new Date(0), 'a'].sort().length)",
-    "print([function () { return 1 }, 'a'].sort().length)",
 ];
 
 #[test]
@@ -533,6 +544,7 @@ fn native_corpus() {
 fn native_programs() {
     for (program, expected) in [
         (ORDER, &ORDER_OUT[..]),
+        (FUNCTION_ORDER, &FUNCTION_ORDER_OUT[..]),
         (HOOKS, &HOOKS_OUT[..]),
         (ABRUPT, &ABRUPT_OUT[..]),
         (SNAPSHOT, &SNAPSHOT_OUT[..]),
