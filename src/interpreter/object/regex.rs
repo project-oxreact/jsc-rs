@@ -123,6 +123,18 @@ fn unsupported(offset: usize) -> Error {
     }
 }
 
+/// Convert matcher exhaustion into the interpreter's bounded failures.
+///
+/// A regex step budget is execution work, so exhausting it becomes
+/// [`Error::BudgetExceeded`]. Exhausting the matcher's explicit recursion
+/// depth maps to the interpreter stack limit instead of an unsupported opcode.
+fn match_error(error: crate::yarr::MatchError, offset: usize) -> Error {
+    match error {
+        crate::yarr::MatchError::StepLimit => Error::BudgetExceeded(offset),
+        crate::yarr::MatchError::StackLimit => Error::StackOverflow,
+    }
+}
+
 pub(super) fn to_length(value: f64) -> usize {
     if value.is_nan() || value <= 0.0 {
         0
@@ -518,7 +530,9 @@ impl ObjectRef {
         if uses_last_index {
             regex.last_index = self.last_index(offset)?;
         }
-        let matched = regex.exec(input).map_err(|_| unsupported(offset))?;
+        let matched = regex
+            .exec(input)
+            .map_err(|error| match_error(error, offset))?;
         let end = regex.last_index;
         drop(regex);
         if uses_last_index {
@@ -578,7 +592,9 @@ impl ObjectRef {
         if uses_last_index {
             regex.last_index = index;
         }
-        let matched = regex.exec_utf16(input).map_err(|_| unsupported(offset))?;
+        let matched = regex
+            .exec_utf16(input)
+            .map_err(|error| match_error(error, offset))?;
         let end = regex.last_index;
         drop(regex);
         if uses_last_index {
@@ -768,6 +784,50 @@ impl R {
 mod tests {
     use super::*;
     use std::rc::Rc;
+
+    #[test]
+    fn exhausted_match_limits_surface_as_budget_errors() {
+        let realm = Rc::<Realm>::default();
+        let pattern = "a*".encode_utf16().collect::<Vec<_>>();
+        let R::Object(regex) = realm.create_regex(&pattern, Flags::EMPTY, 0).unwrap() else {
+            panic!("create returned an object")
+        };
+        let id = regex.identity();
+        {
+            let cell = realm.regexes.get(id).expect("cached regex");
+            let mut stored = cell.borrow_mut();
+            stored.set_limits(crate::yarr::Limits {
+                max_steps: 2,
+                max_stack_depth: 64,
+            });
+        }
+        let input = "a".repeat(64).encode_utf16().collect::<Vec<_>>();
+        assert!(matches!(
+            regex.regex_test(&input, 0),
+            Err(Error::BudgetExceeded(_))
+        ));
+
+        let nested = format!("{}a{}", "(?=".repeat(8), ")".repeat(8));
+        let R::Object(regex) = realm
+            .create_regex(&nested.encode_utf16().collect::<Vec<_>>(), Flags::EMPTY, 0)
+            .unwrap()
+        else {
+            panic!("create returned an object")
+        };
+        let id = regex.identity();
+        {
+            let cell = realm.regexes.get(id).expect("cached regex");
+            let mut stored = cell.borrow_mut();
+            stored.set_limits(crate::yarr::Limits {
+                max_steps: 10_000,
+                max_stack_depth: 2,
+            });
+        }
+        assert!(matches!(
+            regex.regex_test(&"a".encode_utf16().collect::<Vec<_>>(), 0),
+            Err(Error::StackOverflow)
+        ));
+    }
 
     #[test]
     fn cache_is_per_realm_and_pruned_with_the_object() {

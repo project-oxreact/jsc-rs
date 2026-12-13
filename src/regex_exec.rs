@@ -370,6 +370,17 @@ impl RegExp {
         &self.source
     }
 
+    /// Override the work and stack limits used by this pattern.
+    pub fn set_limits(&mut self, limits: yarr::Limits) {
+        self.regex.set_limits(limits);
+    }
+
+    /// Return the work and stack limits used by this pattern.
+    #[must_use]
+    pub fn limits(&self) -> yarr::Limits {
+        self.regex.limits()
+    }
+
     /// Named capture declarations. A duplicate name in disjoint alternatives
     /// is one entry with several capture indices.
     #[must_use]

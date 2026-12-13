@@ -293,12 +293,12 @@ impl Display for MatchError {
 
 impl Error for MatchError {}
 
-/// Work and recursion limits for one match attempt. In Unicode Sets mode
-/// the step limit spans all candidate starts in a search, and native
-/// recursion is capped at 128 active matcher levels.
+/// Work and recursion limits for one search.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Limits {
+    /// Total matcher steps, shared across every start position of a search.
     pub max_steps: u64,
+    /// Maximum matcher recursion depth at one start position.
     pub max_stack_depth: usize,
 }
 
@@ -2452,23 +2452,41 @@ impl Regex {
     }
 
     /// Search starting at `start`. Sticky patterns try only that position.
+    ///
+    /// One search shares a single work budget across every start position, so
+    /// a pattern that fails cheaply at many offsets cannot repeat the full
+    /// backtracking allowance at each one.
     pub fn exec_from(&self, input: &[u16], start: usize) -> Result<Option<Match>, MatchError> {
+        self.exec_from_impl(input, start)
+            .map(|(matched, _)| matched)
+    }
+
+    fn exec_from_impl(
+        &self,
+        input: &[u16],
+        start: usize,
+    ) -> Result<(Option<Match>, u64), MatchError> {
         if start > input.len() {
-            return Ok(None);
+            return Ok((None, 0));
         }
 
         let sticky = self.program.flags.sticky;
-        let mut position = start;
         let mut steps = 0;
+        let mut position = start;
         loop {
             if let Some(matched) = self.match_at(input, position, &mut steps)? {
-                return Ok(Some(matched));
+                return Ok((Some(matched), steps));
             }
             if sticky || position == input.len() {
-                return Ok(None);
+                return Ok((None, steps));
             }
             position = advance_position(input, position, self.program.flags.unicode);
         }
+    }
+
+    #[cfg(test)]
+    fn steps_for(&self, input: &[u16], start: usize) -> Result<(Option<Match>, u64), MatchError> {
+        self.exec_from_impl(input, start)
     }
 
     /// Search from the beginning, using the configured global/sticky behavior.
@@ -2500,7 +2518,7 @@ impl Regex {
             ignore_case: self.program.flags.ignore_case,
             multiline: self.program.flags.multiline,
             dot_all: self.program.flags.dot_all,
-            steps: *steps,
+            steps,
             depth: 0,
             limits,
             limit_hit: None,
@@ -2520,21 +2538,16 @@ impl Regex {
             &mut accept,
         );
 
-        if self.program.flags.unicode_sets {
-            // One search shares its work allowance across starting offsets.
-            // A failed negative assertion must not hide an exhausted limit.
-            *steps = context.steps;
-            if let Some(error) = context.limit_hit {
-                return Err(error);
-            }
-        }
+        // A limit is an explicit failure even if a later continuation needed
+        // no further steps: the matcher can no longer explore the remaining
+        // branches, so a result is not trustworthy.
         if context.nested_limit_hit {
             return Err(MatchError::StackLimit);
         }
+        if let Some(error) = context.limit_hit {
+            return Err(error);
+        }
         if !matched {
-            if let Some(error) = context.limit_hit {
-                return Err(error);
-            }
             return Ok(None);
         }
 
@@ -3045,7 +3058,9 @@ impl Program {
             return false;
         }
         let snapshot = context.captures.clone();
-        clear_captures(context, spec.captures);
+        if !clear_captures(context, spec.captures) {
+            return false;
+        }
         let mut step = |context: &mut Context<'_>, next: usize| {
             if next == position && count >= spec.min {
                 return false;
@@ -3117,13 +3132,11 @@ impl Program {
                 start
             }
         };
-        let Some(input_end) = self.backreference_input_end(
-            context.input,
-            begin,
-            end,
-            input_start,
-            context.ignore_case,
-        ) else {
+        let input = context.input;
+        let ignore_case = context.ignore_case;
+        let Some(input_end) =
+            self.backreference_input_end(input, ignore_case, context, begin, end, input_start)
+        else {
             return false;
         };
         if input_end != input_start + length {
@@ -3143,10 +3156,11 @@ impl Program {
     fn backreference_input_end(
         &self,
         input: &[u16],
+        ignore_case: bool,
+        context: &mut Context<'_>,
         begin: usize,
         end: usize,
         input_start: usize,
-        ignore_case: bool,
     ) -> Option<usize> {
         let length = end - begin;
         if input_start + length > input.len() {
@@ -3156,6 +3170,9 @@ impl Program {
             let mut capture_position = begin;
             let mut input_position = input_start;
             while capture_position < end {
+                if !context.step() {
+                    return None;
+                }
                 let (expected, expected_width) = code_point_at(input, capture_position, true)?;
                 let (actual, actual_width) = code_point_at(input, input_position, true)?;
                 let equal = if ignore_case {
@@ -3173,6 +3190,9 @@ impl Program {
         }
 
         for offset in 0..length {
+            if !context.step() {
+                return None;
+            }
             let expected = input[begin + offset];
             let actual = input[input_start + offset];
             let equal = if ignore_case {
@@ -3359,7 +3379,9 @@ impl Program {
         if repeat.greedy {
             if count < repeat.max {
                 let snapshot = context.captures.clone();
-                clear_captures(context, repeat.captures);
+                if !clear_captures(context, repeat.captures) {
+                    return false;
+                }
                 let mut step = |context: &mut Context<'_>, next: usize| {
                     if next == position && count >= repeat.min {
                         return false;
@@ -3389,7 +3411,9 @@ impl Program {
             }
             if count < repeat.max {
                 let snapshot = context.captures.clone();
-                clear_captures(context, repeat.captures);
+                if !clear_captures(context, repeat.captures) {
+                    return false;
+                }
                 let mut step = |context: &mut Context<'_>, next: usize| {
                     if next == position && count >= repeat.min {
                         return false;
@@ -3438,12 +3462,19 @@ impl Program {
     }
 }
 
-fn clear_captures(context: &mut Context<'_>, span: Option<(usize, usize)>) {
-    if let Some((first, last)) = span {
-        for slot in &mut context.captures[first..=last] {
-            *slot = None;
+fn clear_captures(context: &mut Context<'_>, span: Option<(usize, usize)>) -> bool {
+    let Some((first, last)) = span else {
+        return true;
+    };
+    // Charge every reset slot before touching captures so an exhausted budget
+    // leaves the previous iteration's spans intact for backtracking.
+    for _ in first..=last {
+        if !context.step() {
+            return false;
         }
     }
+    context.captures[first..=last].fill(None);
+    true
 }
 
 struct Context<'a> {
@@ -3452,7 +3483,8 @@ struct Context<'a> {
     ignore_case: bool,
     multiline: bool,
     dot_all: bool,
-    steps: u64,
+    /// Work charged across the whole search, shared by every start position.
+    steps: &'a mut u64,
     depth: usize,
     limits: Limits,
     limit_hit: Option<MatchError>,
@@ -3476,11 +3508,11 @@ impl Context<'_> {
     }
 
     fn step(&mut self) -> bool {
-        if self.steps >= self.limits.max_steps {
+        if *self.steps >= self.limits.max_steps {
             self.limit_hit = Some(MatchError::StepLimit);
             return false;
         }
-        self.steps += 1;
+        *self.steps += 1;
         true
     }
 }
@@ -4700,25 +4732,37 @@ mod tests {
             pattern
         }
 
+        // Clearing every capture slot in the nested repeat is charged work,
+        // so the structural depth test gets a deliberately larger budget than
+        // the default while still remaining finite.
+        fn exec_large(pattern: &str, input: &str) -> Option<Match> {
+            let mut compiled = regex(pattern, "");
+            compiled.set_limits(Limits {
+                max_steps: 100_000_000,
+                max_stack_depth: Limits::default().max_stack_depth,
+            });
+            compiled.exec_str(input, 0).expect("matching succeeds")
+        }
+
         const DEPTH: usize = 500;
         let star = pattern(DEPTH, "*");
-        let matched = exec(&star, "", "a").expect("deep repeat body");
+        let matched = exec_large(&star, "a").expect("deep repeat body");
         assert_eq!(matched.captures.len(), DEPTH + 1);
         assert_eq!(matched.capture(1), Some((0, 1)));
         assert_eq!(matched.capture(DEPTH), Some((0, 1)));
 
-        let matched = exec(&star, "", "").expect("deep repeat empty");
+        let matched = exec_large(&star, "").expect("deep repeat empty");
         assert_eq!(matched.capture(1), None);
         assert_eq!(matched.capture(DEPTH), None);
 
         let plus = pattern(200, "+");
-        assert_eq!(exec(&plus, "", "b"), None);
-        let matched = exec(&plus, "", "a").expect("plus body");
+        assert_eq!(exec_large(&plus, "b"), None);
+        let matched = exec_large(&plus, "a").expect("plus body");
         assert_eq!(matched.capture(1), Some((0, 1)));
         assert_eq!(matched.capture(200), Some((0, 1)));
 
         let boundary = pattern(MAX_NESTED_REPEAT_LEVELS + 1, "*");
-        let matched = exec(&boundary, "", "a").expect("boundary body");
+        let matched = exec_large(&boundary, "a").expect("boundary body");
         assert_eq!(matched.capture(MAX_NESTED_REPEAT_LEVELS + 1), Some((0, 1)));
 
         let beyond = pattern(MAX_NESTED_REPEAT_LEVELS + 2, "*");
@@ -4822,6 +4866,96 @@ mod tests {
             stack_limited.exec_str("aaaaaaaa", 0),
             Err(MatchError::StackLimit)
         );
+    }
+
+    #[test]
+    fn work_budget_is_shared_across_start_positions() {
+        let pattern = regex("ab", "");
+        let input: Vec<u16> = format!("{}ab", "a".repeat(40)).encode_utf16().collect();
+        let (matched, steps) = pattern.steps_for(&input, 0).expect("search");
+        assert!(matched.is_some());
+        // Every failed offset runs at least the two literals, so the successful
+        // search costs more than one attempt and must fit in one total budget.
+        assert!(steps > 40, "steps={steps}");
+
+        let mut limited = pattern.clone();
+        limited.set_limits(Limits {
+            max_steps: steps,
+            max_stack_depth: 64,
+        });
+        assert!(limited.exec(&input, 0).expect("budget exact").is_some());
+        limited.set_limits(Limits {
+            max_steps: steps - 1,
+            max_stack_depth: 64,
+        });
+        assert_eq!(limited.exec(&input, 0), Err(MatchError::StepLimit));
+    }
+
+    #[test]
+    fn backreference_and_capture_reset_work_is_charged() {
+        let body_units: Vec<u16> = "a".repeat(24).encode_utf16().collect();
+        let body = regex(r"(.{24})", "");
+        let (_, body_steps) = body.steps_for(&body_units, 0).expect("body search");
+
+        let pair_units: Vec<u16> = "a".repeat(48).encode_utf16().collect();
+        let pair = regex(r"(.{24})\1", "");
+        let (matched, pair_steps) = pair.steps_for(&pair_units, 0).expect("reference search");
+        assert!(matched.is_some());
+        assert!(
+            pair_steps >= body_steps + 24,
+            "body={body_steps} pair={pair_steps}"
+        );
+
+        let mut limited = pair.clone();
+        limited.set_limits(Limits {
+            max_steps: pair_steps - 1,
+            max_stack_depth: 64,
+        });
+        assert_eq!(limited.exec(&pair_units, 0), Err(MatchError::StepLimit));
+
+        let with_captures = regex(r"(?:(a)|(b)|(c)|(d)){2}", "");
+        let caps_units = utf16("ad");
+        let (matched, cap_steps) = with_captures
+            .steps_for(&caps_units, 0)
+            .expect("capture search");
+        assert!(matched.is_some());
+        let plain = regex(r"(?:(?:a)|(?:b)|(?:c)|(?:d)){2}", "");
+        let (plain_match, plain_steps) = plain.steps_for(&caps_units, 0).expect("plain search");
+        assert!(plain_match.is_some());
+        assert!(
+            cap_steps >= plain_steps + 4,
+            "plain={plain_steps} caps={cap_steps}"
+        );
+
+        let mut limited = with_captures.clone();
+        limited.set_limits(Limits {
+            max_steps: cap_steps - 1,
+            max_stack_depth: 64,
+        });
+        assert_eq!(limited.exec(&caps_units, 0), Err(MatchError::StepLimit));
+    }
+
+    #[test]
+    fn repeated_lookarounds_are_bounded_by_the_search_budget() {
+        let pattern = regex("(?=(a+))*b", "");
+        let input = utf16("aaaaaab");
+        let (matched, steps) = pattern.steps_for(&input, 0).expect("lookahead search");
+        assert_eq!(span(&matched), Some((6, 7)));
+        assert!(steps > 10, "steps={steps}");
+
+        let mut limited = pattern.clone();
+        limited.set_limits(Limits {
+            max_steps: steps - 1,
+            max_stack_depth: 64,
+        });
+        assert_eq!(limited.exec(&input, 0), Err(MatchError::StepLimit));
+
+        let mut tiny = pattern.clone();
+        tiny.set_limits(Limits {
+            max_steps: 8,
+            max_stack_depth: 64,
+        });
+        assert_eq!(tiny.exec(&input, 0), Err(MatchError::StepLimit));
     }
 
     #[test]
