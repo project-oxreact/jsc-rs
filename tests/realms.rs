@@ -166,6 +166,24 @@ const CASES: &[(&str, &str)] = &[
          gc();print(f(),h.x);gc();print(f(),g.x,h.g===g)",
         "11,3,1 3\n12,4,1 1 true",
     ),
+    (
+        "const other=createGlobalObject(), s=Symbol('x'), o={[s]:1};
+         const local=Object.getOwnPropertySymbols;
+         Object.getOwnPropertySymbols=other.Object.getOwnPropertySymbols;
+         function read(o){return Object.getOwnPropertySymbols(o)}
+         let a=read(o);gc();
+         print(a[0]===s,Object.getPrototypeOf(a)===other.Array.prototype,a instanceof Array);
+         let b=Object.getOwnPropertySymbols((Object.getOwnPropertySymbols=local,o));
+         print(b instanceof other.Array,read(o) instanceof Array);
+         Object.getOwnPropertySymbols=function(v){return this===Object && v===o};
+         print(read(o))",
+        "true true false\ntrue true\ntrue",
+    ),
+    (
+        "const g=createGlobalObject();Object.getOwnPropertySymbols=g.Object.getOwnPropertySymbols;
+         try{Object['getOwnPropertySymbols'](null)}catch(e){print(e instanceof g.TypeError,e instanceof TypeError)}",
+        "true false",
+    ),
 ];
 
 fn script(source: &str) -> Script {
@@ -254,23 +272,38 @@ fn creation_is_bounded() {
     ));
 }
 
+fn compare(source: &str) {
+    let shell = std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC to the bounded JSC wrapper");
+    let native = Command::new("timeout")
+        .arg("15s")
+        .arg(shell)
+        .arg("-e")
+        .arg(source)
+        .output()
+        .unwrap();
+    assert!(native.status.success(), "{source} {native:?}");
+    assert_eq!(
+        String::from_utf8(native.stdout).unwrap().trim_end(),
+        output(source),
+        "{source}"
+    );
+}
+
 #[test]
 #[ignore = "requires bounded NATIVE_JSC and timeout"]
 fn native_realms() {
-    let shell = std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC to the bounded JSC wrapper");
     for &(source, _) in CASES {
-        let native = Command::new("timeout")
-            .arg("15s")
-            .arg(&shell)
-            .arg("-e")
-            .arg(source)
-            .output()
-            .unwrap();
-        assert!(native.status.success(), "{source} {native:?}");
-        assert_eq!(
-            String::from_utf8(native.stdout).unwrap().trim_end(),
-            output(source),
-            "{source}"
-        );
+        compare(source);
     }
+}
+
+#[test]
+#[ignore = "requires WEBKIT_SOURCE, bounded NATIVE_JSC and timeout"]
+fn pinned_foreign_get_own_property_symbols() {
+    let root =
+        std::path::PathBuf::from(std::env::var_os("WEBKIT_SOURCE").expect("set WEBKIT_SOURCE"));
+    let path = root.join("JSTests/stress/dfg-object-get-own-property-symbols-cross-realm.js");
+    let source = std::fs::read_to_string(path).unwrap();
+    // Keep the upstream body intact and bound the stress harness on both VMs.
+    compare(&format!("const testLoopCount=4;\n{source}"));
 }

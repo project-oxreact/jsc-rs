@@ -635,6 +635,10 @@ impl Compiler<'_> {
                 "Map" if key == "groupBy" => {
                     return Some(Host::GroupBy(GroupByKind::Map));
                 }
+                // The shell exposes a writable function value. Read it before
+                // argument evaluation so the VM can select the callee's realm
+                // for the result array and any exceptions.
+                "Object" if self.shell && key == "getOwnPropertySymbols" => return None,
                 "Object" => return object_builtins::resolve(key).map(Host::Object),
                 "Date" => return Some(Host::Date(Date::static_method(key)?)),
                 "JSON" => return json_builtins::resolve(key).map(Host::Json),
