@@ -10,7 +10,7 @@
 
 use super::{
     Condition, DivideKind, FpOperand, Gpr, GprInst, GprOperand, GprWidth, Label, ShiftCount,
-    ShiftKind, Xmm,
+    ShiftKind, VecArithOp, VecLogicalOp, VecOperand, Xmm,
 };
 use std::collections::BTreeMap;
 
@@ -49,8 +49,9 @@ impl std::fmt::Display for ModelError {
 
 impl std::error::Error for ModelError {}
 
+/// The architectural flags the model tracks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Flags {
+pub struct ModelFlags {
     zero: bool,
     sign: bool,
     carry: bool,
@@ -70,9 +71,10 @@ enum Flow {
 pub struct Machine {
     pub regs: [u64; 16],
     pub fregs: [u64; 16],
+    pub vregs: [u128; 16],
     pub memory: BTreeMap<i64, u64>,
     pub returned: bool,
-    flags: Flags,
+    pub flags: ModelFlags,
     steps: usize,
 }
 
@@ -95,7 +97,12 @@ fn inst_width(inst: GprInst) -> Option<GprWidth> {
         | GprInst::Store { width, .. }
         | GprInst::LoadIndexed { width, .. }
         | GprInst::StoreIndexed { width, .. } => Some(width),
-        GprInst::FpMove { .. }
+        GprInst::LoadExtend { .. }
+        | GprInst::VecMove { .. }
+        | GprInst::VecStore { .. }
+        | GprInst::VecLogical { .. }
+        | GprInst::VecArith { .. }
+        | GprInst::FpMove { .. }
         | GprInst::FpStore { .. }
         | GprInst::FpAdd { .. }
         | GprInst::FpSub { .. }
@@ -123,8 +130,13 @@ impl Machine {
         self.regs[register.code() as usize]
     }
 
-    fn set_register(&mut self, register: Gpr, value: u64) {
+    /// Write one GP register.
+    pub fn set_gp(&mut self, register: Gpr, value: u64) {
         self.regs[register.code() as usize] = value;
+    }
+
+    fn set_register(&mut self, register: Gpr, value: u64) {
+        self.set_gp(register, value);
     }
 
     #[must_use]
@@ -132,13 +144,38 @@ impl Machine {
         self.fregs[register.code() as usize]
     }
 
-    fn set_xmm(&mut self, register: Xmm, value: u64) {
+    /// Write one XMM register's low 64-bit lane.
+    pub fn set_xmm(&mut self, register: Xmm, value: u64) {
         self.fregs[register.code() as usize] = value;
+    }
+
+    fn load_vector(&self, address: i64) -> Result<u128, ModelError> {
+        let high = address
+            .checked_add(8)
+            .ok_or(ModelError::OutOfBounds(address))?;
+        if !(-MODEL_MEMORY_WINDOW..MODEL_MEMORY_WINDOW).contains(&high) {
+            return Err(ModelError::OutOfBounds(high));
+        }
+        let low = self.memory.get(&address).copied().unwrap_or(0);
+        let high = self.memory.get(&high).copied().unwrap_or(0);
+        Ok(u128::from(low) | (u128::from(high) << 64))
+    }
+
+    fn store_vector(&mut self, address: i64, value: u128) -> Result<(), ModelError> {
+        let high = address
+            .checked_add(8)
+            .ok_or(ModelError::OutOfBounds(address))?;
+        if !(-MODEL_MEMORY_WINDOW..MODEL_MEMORY_WINDOW).contains(&high) {
+            return Err(ModelError::OutOfBounds(high));
+        }
+        self.memory.insert(address, value as u64);
+        self.memory.insert(high, (value >> 64) as u64);
+        Ok(())
     }
 
     fn fp_compare_flags(&mut self, left: f64, right: f64) {
         if left.is_nan() || right.is_nan() {
-            self.flags = Flags {
+            self.flags = ModelFlags {
                 zero: true,
                 sign: false,
                 carry: true,
@@ -146,7 +183,7 @@ impl Machine {
                 parity: true,
             };
         } else {
-            self.flags = Flags {
+            self.flags = ModelFlags {
                 zero: left == right,
                 sign: false,
                 carry: left < right,
@@ -217,7 +254,7 @@ impl Machine {
             GprWidth::W64 => (1u64 << 63, u64::MAX),
         };
         let result = result & mask;
-        self.flags = Flags {
+        self.flags = ModelFlags {
             zero: result == 0,
             sign: result & sign_bit != 0,
             carry: false,
@@ -574,6 +611,49 @@ impl Machine {
                 self.set_register(Gpr::Rax, quotient);
                 self.set_register(Gpr::Rdx, remainder);
             }
+            GprInst::VecMove { dst, src, .. } => {
+                let value = match src {
+                    VecOperand::Reg(src) => self.vregs[src.code() as usize],
+                    VecOperand::Memory { base, disp } => {
+                        let address = self.address(base, disp)?;
+                        self.load_vector(address)?
+                    }
+                };
+                self.vregs[dst.code() as usize] = value;
+            }
+            GprInst::VecStore {
+                src, base, disp, ..
+            } => {
+                let address = self.address(base, disp)?;
+                let value = self.vregs[src.code() as usize];
+                self.store_vector(address, value)?;
+            }
+            GprInst::VecLogical { op, dst, src } => {
+                let left = self.vregs[dst.code() as usize];
+                let right = self.vregs[src.code() as usize];
+                self.vregs[dst.code() as usize] = match op {
+                    VecLogicalOp::Xor => left ^ right,
+                    VecLogicalOp::And => left & right,
+                    VecLogicalOp::Or => left | right,
+                };
+            }
+            GprInst::VecArith { op, dst, src } => {
+                let left = self.vregs[dst.code() as usize];
+                let right = self.vregs[src.code() as usize];
+                let (left_low, left_high) = (left as u64, (left >> 64) as u64);
+                let (right_low, right_high) = (right as u64, (right >> 64) as u64);
+                let (low, high) = match op {
+                    VecArithOp::AddQ => (
+                        left_low.wrapping_add(right_low),
+                        left_high.wrapping_add(right_high),
+                    ),
+                    VecArithOp::SubQ => (
+                        left_low.wrapping_sub(right_low),
+                        left_high.wrapping_sub(right_high),
+                    ),
+                };
+                self.vregs[dst.code() as usize] = u128::from(low) | (u128::from(high) << 64);
+            }
             GprInst::FpMove { dst, src } => {
                 let value = match src {
                     FpOperand::Reg(src) => self.xmm(src),
@@ -688,6 +768,41 @@ impl Machine {
             GprInst::Test { width, left, right } => {
                 let left = self.register(left);
                 self.test(left, self.register(right), width);
+            }
+            GprInst::LoadExtend {
+                from,
+                to,
+                sign,
+                dst,
+                base,
+                disp,
+            } => {
+                let address = self.address(base, disp)?;
+                let value = self.memory.get(&address).copied().unwrap_or(0);
+                let value = match from {
+                    GprWidth::W8 => value & 0xff,
+                    GprWidth::W16 => value & 0xffff,
+                    GprWidth::W32 => value & 0xffff_ffff,
+                    GprWidth::W64 => value,
+                };
+                let value = if sign {
+                    match from {
+                        GprWidth::W8 => value as u8 as i8 as i64 as u64,
+                        GprWidth::W16 => value as u16 as i16 as i64 as u64,
+                        GprWidth::W32 => value as u32 as i32 as i64 as u64,
+                        GprWidth::W64 => value,
+                    }
+                } else {
+                    value
+                };
+                let value = match to {
+                    GprWidth::W32 => value & 0xffff_ffff,
+                    GprWidth::W64 => value,
+                    GprWidth::W8 | GprWidth::W16 => {
+                        return Err(ModelError::Unsupported("this extension destination"));
+                    }
+                };
+                self.set_register(dst, value);
             }
             GprInst::Load {
                 width,

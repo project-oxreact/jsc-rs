@@ -11,10 +11,12 @@
 //! Covered: register/immediate moves; 32- and 64-bit add, subtract, multiply,
 //! AND, OR, XOR, NEG, NOT, shifts, compares, and tests; checked signed and
 //! unsigned divide with trap branches; byte, word, 32-bit, and 64-bit loads and
-//! stores with base plus index times 1, 2, 4, or 8 addressing; scalar double
-//! moves, arithmetic, and compares across the XMM file; conditional and
-//! unconditional branches; frame entry and leave; ABI calls in register and
-//! memory forms; host slow exits; push/pop; and `ret`.
+//! stores with base plus index times 1, 2, 4, or 8 addressing; sign- and
+//! zero-extending byte, word, and dword loads; scalar double moves, arithmetic,
+//! and compares across the XMM file; 128-bit movdqu/movdqa moves, pxor, pand,
+//! por, paddq, and psubq; conditional and unconditional branches; frame entry
+//! and leave; ABI calls in register and memory forms with staged arguments and
+//! preserved caller registers; host slow exits; push/pop; and `ret`.
 //!
 //! Byte and word arithmetic, SIMD beyond scalar double, general scaled
 //! arithmetic operands, vector stores, and patchpoints are not representable
@@ -36,12 +38,17 @@ use crate::air::{AddressBase, Bank, CCallee, FramePlan, StackAddress};
 use crate::baseline::x86_64::{AddressError, Condition, Gpr, X86_64Encoder, Xmm, patch_rel32};
 use std::collections::BTreeMap;
 
+mod call;
 mod decode;
 mod model;
 mod procedure;
 
+pub use call::{
+    CallArgument, CallError, CallObservation, CallSequence, CallSource, CallbackRecord, DeoptState,
+    MAX_CALL_DEPTH, MAX_CALLBACK_RECORDS, plan_call, simulate_call,
+};
 pub use decode::{DecodeError, MAX_DECODED_BYTES, decode_program};
-pub use model::{MODEL_MAX_STEPS, MODEL_MEMORY_WINDOW, Machine, ModelError};
+pub use model::{MODEL_MAX_STEPS, MODEL_MEMORY_WINDOW, Machine, ModelError, ModelFlags};
 pub use procedure::{AllocatedInst, Place, ProcedureError, lower_procedure, resolve_tmp};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,6 +124,26 @@ pub enum ShiftCount {
 pub enum DivideKind {
     Signed,
     Unsigned,
+}
+
+/// A 128-bit vector source: an XMM register or a frame-pointer memory operand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VecOperand {
+    Reg(Xmm),
+    Memory { base: Gpr, disp: i32 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VecLogicalOp {
+    Xor,
+    And,
+    Or,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VecArithOp {
+    AddQ,
+    SubQ,
 }
 
 /// An FP source: an XMM register or a frame-pointer memory operand.
@@ -217,6 +244,29 @@ pub enum GprInst {
         dst: Xmm,
         src: Xmm,
     },
+    /// A 128-bit move. `aligned` selects movdqa instead of movdqu.
+    VecMove {
+        dst: Xmm,
+        src: VecOperand,
+        aligned: bool,
+    },
+    /// A 128-bit store. `aligned` selects movdqa instead of movdqu.
+    VecStore {
+        src: Xmm,
+        base: Gpr,
+        disp: i32,
+        aligned: bool,
+    },
+    VecLogical {
+        op: VecLogicalOp,
+        dst: Xmm,
+        src: Xmm,
+    },
+    VecArith {
+        op: VecArithOp,
+        dst: Xmm,
+        src: Xmm,
+    },
     /// `ucomisd`, setting ZF/PF/CF for equal, unordered, and less-than.
     FpCompare {
         left: Xmm,
@@ -254,6 +304,16 @@ pub enum GprInst {
     Store {
         width: GprWidth,
         src: Gpr,
+        base: Gpr,
+        disp: i32,
+    },
+    /// A byte, word, or dword load that sign- or zero-extends into a 32- or
+    /// 64-bit destination.
+    LoadExtend {
+        from: GprWidth,
+        to: GprWidth,
+        sign: bool,
+        dst: Gpr,
         base: Gpr,
         disp: i32,
     },
@@ -680,6 +740,43 @@ pub fn encode_gpr(program: &[GprInst]) -> Result<EncodedGpr, GprError> {
             GprInst::FpSub { dst, src } => encoder.subsd_rr(src, dst),
             GprInst::FpMul { dst, src } => encoder.mulsd_rr(src, dst),
             GprInst::FpDiv { dst, src } => encoder.divsd_rr(src, dst),
+            GprInst::VecMove { dst, src, aligned } => match src {
+                VecOperand::Reg(src) => {
+                    if aligned {
+                        encoder.movdqa_rr(src, dst)
+                    } else {
+                        encoder.movdqu_rr(src, dst)
+                    }
+                }
+                VecOperand::Memory { base, disp } => {
+                    if aligned {
+                        encoder.movdqa_mr(disp, base, dst)
+                    } else {
+                        encoder.movdqu_mr(disp, base, dst)
+                    }
+                }
+            },
+            GprInst::VecStore {
+                src,
+                base,
+                disp,
+                aligned,
+            } => {
+                if aligned {
+                    encoder.movdqa_rm(src, disp, base)
+                } else {
+                    encoder.movdqu_rm(src, disp, base)
+                }
+            }
+            GprInst::VecLogical { op, dst, src } => match op {
+                VecLogicalOp::Xor => encoder.pxor_rr(src, dst),
+                VecLogicalOp::And => encoder.pand_rr(src, dst),
+                VecLogicalOp::Or => encoder.por_rr(src, dst),
+            },
+            GprInst::VecArith { op, dst, src } => match op {
+                VecArithOp::AddQ => encoder.paddq_rr(src, dst),
+                VecArithOp::SubQ => encoder.psubq_rr(src, dst),
+            },
             GprInst::FpCompare { left, right } => match right {
                 FpOperand::Reg(right) => encoder.ucomisd_rr(right, left),
                 FpOperand::Memory { base, disp } => encoder.ucomisd_mr(disp, base, left),
@@ -749,6 +846,27 @@ pub fn encode_gpr(program: &[GprInst]) -> Result<EncodedGpr, GprError> {
                 GprWidth::W32 => encoder.movl_rm(src, disp, base),
                 GprWidth::W8 => encoder.movb_rm(src, disp, base),
                 GprWidth::W16 => encoder.movw_rm(src, disp, base),
+            },
+            GprInst::LoadExtend {
+                from,
+                to,
+                sign,
+                dst,
+                base,
+                disp,
+            } => match (from, to, sign) {
+                (GprWidth::W8, GprWidth::W32, true) => encoder.movsbl_mr(disp, base, dst),
+                (GprWidth::W16, GprWidth::W32, true) => encoder.movswl_mr(disp, base, dst),
+                (GprWidth::W32, GprWidth::W64, true) => encoder.movslq_mr(disp, base, dst),
+                (GprWidth::W8, GprWidth::W64, true) => encoder.movsbq_mr(disp, base, dst),
+                (GprWidth::W16, GprWidth::W64, true) => encoder.movswq_mr(disp, base, dst),
+                (GprWidth::W8, GprWidth::W32, false) => encoder.movzbl_mr(disp, base, dst),
+                (GprWidth::W16, GprWidth::W32, false) => encoder.movzwl_mr(disp, base, dst),
+                (GprWidth::W8, GprWidth::W64, false) => encoder.movzbq_mr(disp, base, dst),
+                (GprWidth::W16, GprWidth::W64, false) => encoder.movzwq_mr(disp, base, dst),
+                _ => {
+                    return Err(GprError::Unsupported("this extension form"));
+                }
             },
             GprInst::LoadIndexed {
                 width,

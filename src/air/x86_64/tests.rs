@@ -5,6 +5,7 @@
 //! exact bytes and the checked label fixups.
 
 use super::*;
+use crate::air::{CPlace, CReturn, CValue, CallingConvention};
 use std::path::{Path, PathBuf};
 
 #[test]
@@ -341,6 +342,41 @@ fn att_instruction(inst: GprInst) -> Option<String> {
             count,
             dst,
         } => att_shift(kind, count, width, dst),
+        GprInst::VecMove { dst, src, aligned } => {
+            let mnemonic = if aligned { "movdqa" } else { "movdqu" };
+            match src {
+                VecOperand::Reg(src) => {
+                    format!("{mnemonic} {}, {}", att_xmm(src), att_xmm(dst))
+                }
+                VecOperand::Memory { base, disp } => {
+                    format!("{mnemonic} {}({}), {}", disp, att_gp(base), att_xmm(dst))
+                }
+            }
+        }
+        GprInst::VecStore {
+            src,
+            base,
+            disp,
+            aligned,
+        } => {
+            let mnemonic = if aligned { "movdqa" } else { "movdqu" };
+            format!("{mnemonic} {}, {}({})", att_xmm(src), disp, att_gp(base))
+        }
+        GprInst::VecLogical { op, dst, src } => {
+            let mnemonic = match op {
+                VecLogicalOp::Xor => "pxor",
+                VecLogicalOp::And => "pand",
+                VecLogicalOp::Or => "por",
+            };
+            format!("{mnemonic} {}, {}", att_xmm(src), att_xmm(dst))
+        }
+        GprInst::VecArith { op, dst, src } => {
+            let mnemonic = match op {
+                VecArithOp::AddQ => "paddq",
+                VecArithOp::SubQ => "psubq",
+            };
+            format!("{mnemonic} {}, {}", att_xmm(src), att_xmm(dst))
+        }
         GprInst::FpMove { dst, src } => {
             format!("movsd {}, {}", att_fp_operand(src), att_xmm(dst))
         }
@@ -366,6 +402,33 @@ fn att_instruction(inst: GprInst) -> Option<String> {
             att_reg(right, width),
             att_reg(left, width)
         ),
+        GprInst::LoadExtend {
+            from,
+            to,
+            sign,
+            dst,
+            base,
+            disp,
+        } => {
+            let mnemonic = match (from, to, sign) {
+                (GprWidth::W8, GprWidth::W32, true) => "movsbl",
+                (GprWidth::W16, GprWidth::W32, true) => "movswl",
+                (GprWidth::W32, GprWidth::W64, true) => "movslq",
+                (GprWidth::W8, GprWidth::W64, true) => "movsbq",
+                (GprWidth::W16, GprWidth::W64, true) => "movswq",
+                (GprWidth::W8, GprWidth::W32, false) => "movzbl",
+                (GprWidth::W16, GprWidth::W32, false) => "movzwl",
+                (GprWidth::W8, GprWidth::W64, false) => "movzbq",
+                (GprWidth::W16, GprWidth::W64, false) => "movzwq",
+                _ => return None,
+            };
+            format!(
+                "{mnemonic} {}({}), {}",
+                disp,
+                att_gp(base),
+                att_reg(dst, to)
+            )
+        }
         GprInst::Load {
             width,
             dst,
@@ -860,6 +923,98 @@ fn fixture_program() -> Vec<GprInst> {
                 base: Gpr::Rbp,
                 disp: -24,
             },
+        },
+        GprInst::VecMove {
+            dst: Xmm::Xmm0,
+            src: VecOperand::Reg(Xmm::Xmm1),
+            aligned: true,
+        },
+        GprInst::VecMove {
+            dst: Xmm::Xmm9,
+            src: VecOperand::Memory {
+                base: Gpr::Rbp,
+                disp: -32,
+            },
+            aligned: false,
+        },
+        GprInst::VecStore {
+            src: Xmm::Xmm10,
+            base: Gpr::Rbp,
+            disp: -48,
+            aligned: true,
+        },
+        GprInst::VecLogical {
+            op: VecLogicalOp::Xor,
+            dst: Xmm::Xmm2,
+            src: Xmm::Xmm3,
+        },
+        GprInst::VecLogical {
+            op: VecLogicalOp::And,
+            dst: Xmm::Xmm11,
+            src: Xmm::Xmm12,
+        },
+        GprInst::VecLogical {
+            op: VecLogicalOp::Or,
+            dst: Xmm::Xmm13,
+            src: Xmm::Xmm14,
+        },
+        GprInst::VecArith {
+            op: VecArithOp::AddQ,
+            dst: Xmm::Xmm4,
+            src: Xmm::Xmm5,
+        },
+        GprInst::VecArith {
+            op: VecArithOp::SubQ,
+            dst: Xmm::Xmm6,
+            src: Xmm::Xmm7,
+        },
+        GprInst::LoadExtend {
+            from: GprWidth::W8,
+            to: GprWidth::W32,
+            sign: true,
+            dst: Gpr::R8,
+            base: Gpr::Rbp,
+            disp: -1,
+        },
+        GprInst::LoadExtend {
+            from: GprWidth::W16,
+            to: GprWidth::W64,
+            sign: true,
+            dst: Gpr::R9,
+            base: Gpr::Rbp,
+            disp: -2,
+        },
+        GprInst::LoadExtend {
+            from: GprWidth::W32,
+            to: GprWidth::W64,
+            sign: true,
+            dst: Gpr::R10,
+            base: Gpr::Rbp,
+            disp: -4,
+        },
+        GprInst::LoadExtend {
+            from: GprWidth::W8,
+            to: GprWidth::W64,
+            sign: false,
+            dst: Gpr::R11,
+            base: Gpr::Rbp,
+            disp: -3,
+        },
+        GprInst::LoadExtend {
+            from: GprWidth::W16,
+            to: GprWidth::W32,
+            sign: false,
+            dst: Gpr::R12,
+            base: Gpr::Rbp,
+            disp: -6,
+        },
+        GprInst::LoadExtend {
+            from: GprWidth::W8,
+            to: GprWidth::W64,
+            sign: true,
+            dst: Gpr::R13,
+            base: Gpr::Rbp,
+            disp: -5,
         },
         GprInst::FrameEnter { frame_size: 32 },
         GprInst::FrameLeave,
@@ -2304,6 +2459,119 @@ fn decoded_words_execute_like_the_checked_instruction_list() {
 }
 
 #[test]
+fn decoded_vector_and_extension_words_match_the_model() {
+    let vector = [
+        GprInst::VecMove {
+            dst: Xmm::Xmm0,
+            src: VecOperand::Reg(Xmm::Xmm1),
+            aligned: true,
+        },
+        GprInst::VecLogical {
+            op: VecLogicalOp::Xor,
+            dst: Xmm::Xmm0,
+            src: Xmm::Xmm2,
+        },
+        GprInst::VecArith {
+            op: VecArithOp::AddQ,
+            dst: Xmm::Xmm0,
+            src: Xmm::Xmm3,
+        },
+        GprInst::VecStore {
+            src: Xmm::Xmm0,
+            base: Gpr::Rbp,
+            disp: -32,
+            aligned: false,
+        },
+        GprInst::VecMove {
+            dst: Xmm::Xmm4,
+            src: VecOperand::Memory {
+                base: Gpr::Rbp,
+                disp: -32,
+            },
+            aligned: true,
+        },
+        GprInst::VecArith {
+            op: VecArithOp::SubQ,
+            dst: Xmm::Xmm4,
+            src: Xmm::Xmm5,
+        },
+        GprInst::Ret,
+    ];
+    assert_round_trip(&vector, |machine| {
+        machine.vregs[Xmm::Xmm1.code() as usize] = u128::from(1_u64) | (u128::from(2_u64) << 64);
+        machine.vregs[Xmm::Xmm2.code() as usize] = u128::MAX;
+        machine.vregs[Xmm::Xmm3.code() as usize] = u128::from(3_u64) | (u128::from(4_u64) << 64);
+        machine.vregs[Xmm::Xmm5.code() as usize] = u128::from(1_u64);
+    });
+
+    let extend = [
+        GprInst::Store {
+            width: GprWidth::W64,
+            src: Gpr::Rax,
+            base: Gpr::Rcx,
+            disp: 0,
+        },
+        GprInst::LoadExtend {
+            from: GprWidth::W8,
+            to: GprWidth::W64,
+            sign: true,
+            dst: Gpr::Rdx,
+            base: Gpr::Rcx,
+            disp: 0,
+        },
+        GprInst::LoadExtend {
+            from: GprWidth::W16,
+            to: GprWidth::W32,
+            sign: true,
+            dst: Gpr::Rbx,
+            base: Gpr::Rcx,
+            disp: 0,
+        },
+        GprInst::LoadExtend {
+            from: GprWidth::W32,
+            to: GprWidth::W64,
+            sign: true,
+            dst: Gpr::Rsi,
+            base: Gpr::Rcx,
+            disp: 0,
+        },
+        GprInst::LoadExtend {
+            from: GprWidth::W8,
+            to: GprWidth::W64,
+            sign: false,
+            dst: Gpr::Rdi,
+            base: Gpr::Rcx,
+            disp: 0,
+        },
+        GprInst::Ret,
+    ];
+    assert_round_trip(&extend, |machine| {
+        machine.set_gp(Gpr::Rax, 0xffff_ffff_ffff_ff80);
+        machine.set_gp(Gpr::Rcx, 0);
+    });
+}
+
+#[test]
+fn decoder_rejects_malformed_vector_and_extension_words() {
+    assert_eq!(
+        decode_program(&[0x0f, 0x6f, 0xc1]),
+        Err(DecodeError::Unsupported("a non-vector SSE move"))
+    );
+    assert_eq!(
+        decode_program(&[0x63, 0xc0]),
+        Err(DecodeError::Unsupported("a non-64-bit movslq"))
+    );
+    assert_eq!(
+        decode_program(&[0x0f, 0xbe, 0xc0]),
+        Err(DecodeError::Unsupported("a register movsx"))
+    );
+    assert_eq!(
+        decode_program(&[0x66, 0x0f, 0xef, 0x04, 0x24]),
+        Err(DecodeError::Unsupported("a memory vector operand"))
+    );
+}
+
+#[test]
 fn decoded_unordered_compare_follows_parity() {
     let program = [
         GprInst::FpCompare {
@@ -2402,5 +2670,666 @@ fn decoder_rejects_malformed_and_out_of_contract_words() {
     assert_eq!(
         decode_program(&[0x66, 0x8b, 0xc0]),
         Err(DecodeError::Unsupported("a non-extending narrow load"))
+    );
+}
+
+#[test]
+fn mixed_gp_fp_stack_call_stages_arguments_and_preserves_callers() {
+    let gp_sources = [
+        Gpr::R10,
+        Gpr::R11,
+        Gpr::R14,
+        Gpr::R15,
+        Gpr::Rbx,
+        Gpr::Rdi,
+        Gpr::Rsi,
+    ];
+    let gp_values = [100u64, 101, 102, 103, 104, 105, 106];
+    let fp_sources = [
+        Xmm::Xmm0,
+        Xmm::Xmm1,
+        Xmm::Xmm2,
+        Xmm::Xmm3,
+        Xmm::Xmm4,
+        Xmm::Xmm5,
+        Xmm::Xmm6,
+        Xmm::Xmm7,
+        Xmm::Xmm8,
+    ];
+    let fp_values = [1.5f64, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, 9.5];
+    let fp_bits: Vec<u64> = fp_values.iter().map(|value| value.to_bits()).collect();
+    let mut arguments = Vec::new();
+    for (index, source) in gp_sources.iter().enumerate() {
+        arguments.push(CallArgument {
+            value: CValue::Int64,
+            source: CallSource::Gp(*source),
+        });
+        let _ = index;
+    }
+    for source in fp_sources {
+        arguments.push(CallArgument {
+            value: CValue::Double,
+            source: CallSource::Xmm(source),
+        });
+    }
+    let arg_slots: Vec<i32> = (0..arguments.len())
+        .map(|index| -64 - 8 * index as i32)
+        .collect();
+    let preserved_gp = [(Gpr::R12, -8), (Gpr::R13, -16)];
+    let preserved_fp = [(Xmm::Xmm9, -24), (Xmm::Xmm10, -32)];
+    let sequence = plan_call(
+        CallingConvention::LinuxX64SysV,
+        CallTarget::Reg(Gpr::Rax),
+        &arguments,
+        CReturn::Value(CValue::Int64),
+        &arg_slots,
+        &preserved_gp,
+        &preserved_fp,
+        Gpr::R11,
+        Xmm::Xmm11,
+    )
+    .unwrap();
+    assert_eq!(sequence.plan.args.len(), arguments.len());
+    assert_eq!(
+        sequence
+            .plan
+            .args
+            .iter()
+            .filter(|place| matches!(place, CPlace::Stack { .. }))
+            .count(),
+        2
+    );
+    assert!(!sequence.setup.is_empty());
+    assert!(!sequence.restore.is_empty());
+
+    let mut machine = Machine::default();
+    for (index, source) in gp_sources.iter().enumerate() {
+        machine.set_gp(*source, gp_values[index]);
+    }
+    for (index, source) in fp_sources.iter().enumerate() {
+        machine.set_xmm(*source, fp_bits[index]);
+    }
+    machine.set_gp(Gpr::R12, 0xdead);
+    machine.set_gp(Gpr::R13, 0xbeef);
+    machine.set_xmm(Xmm::Xmm9, 0x1234);
+    machine.set_xmm(Xmm::Xmm10, 0x5678);
+
+    let record = CallbackRecord {
+        gp_args: gp_values[..6].to_vec(),
+        fp_args: fp_bits[..8].to_vec(),
+        stack_args: vec![106, fp_bits[8]],
+        gp_return: vec![0xaaaa, 0xbbbb],
+        fp_return: vec![42.0f64.to_bits()],
+        gp_clobbers: vec![(Gpr::R12, 0x7777), (Gpr::R13, 0x8888)],
+        fp_clobbers: vec![(Xmm::Xmm9, 0x1111), (Xmm::Xmm10, 0x2222)],
+        children: Vec::new(),
+    };
+    let observation = simulate_call(&sequence, &mut machine, &record).unwrap();
+    assert_eq!(observation.gp_args, gp_values[..6]);
+    assert_eq!(observation.fp_args, fp_bits[..8]);
+    assert_eq!(observation.stack_args, vec![106, fp_bits[8]]);
+    assert_eq!(observation.deopt.regs[Gpr::R12 as usize], 0xdead);
+    assert_eq!(machine.regs[Gpr::R12 as usize], 0xdead);
+    assert_eq!(machine.regs[Gpr::R13 as usize], 0xbeef);
+    assert_eq!(machine.fregs[Xmm::Xmm9.code() as usize], 0x1234);
+    assert_eq!(machine.fregs[Xmm::Xmm10.code() as usize], 0x5678);
+    assert_eq!(machine.regs[Gpr::Rax as usize], 0xaaaa);
+    assert_eq!(machine.regs[Gpr::Rdx as usize], 0xbbbb);
+    assert_eq!(
+        f64::from_bits(machine.fregs[Xmm::Xmm0.code() as usize]),
+        42.0
+    );
+
+    let instructions = sequence.instructions();
+    let encoded = encode_gpr(&instructions).unwrap();
+    let lines: Vec<String> = instructions
+        .iter()
+        .map(|inst| att_instruction(*inst).expect("call fixture instruction"))
+        .collect();
+    assert_eq!(encoded.bytes, assemble(&lines));
+}
+
+#[test]
+fn call_argument_cycles_are_broken_by_staging() {
+    let arguments = [
+        CallArgument {
+            value: CValue::Int64,
+            source: CallSource::Gp(Gpr::Rdi),
+        },
+        CallArgument {
+            value: CValue::Int64,
+            source: CallSource::Gp(Gpr::Rsi),
+        },
+    ];
+    let sequence = plan_call(
+        CallingConvention::LinuxX64SysV,
+        CallTarget::Reg(Gpr::Rax),
+        &arguments,
+        CReturn::Value(CValue::Int64),
+        &[-8, -16],
+        &[],
+        &[],
+        Gpr::R11,
+        Xmm::Xmm15,
+    )
+    .unwrap();
+    let mut machine = Machine::default();
+    machine.set_gp(Gpr::Rdi, 11);
+    machine.set_gp(Gpr::Rsi, 22);
+    let record = CallbackRecord {
+        gp_args: vec![11, 22],
+        ..CallbackRecord::default()
+    };
+    let observation = simulate_call(&sequence, &mut machine, &record).unwrap();
+    assert_eq!(observation.gp_args, vec![11, 22]);
+}
+
+fn nested_record(depth: usize) -> CallbackRecord {
+    let mut record = CallbackRecord::default();
+    if depth > 0 {
+        record.children.push(nested_record(depth - 1));
+    }
+    record
+}
+
+#[test]
+fn nested_callback_records_are_depth_and_count_bounded() {
+    let arguments = [CallArgument {
+        value: CValue::Int64,
+        source: CallSource::Gp(Gpr::R10),
+    }];
+    let sequence = plan_call(
+        CallingConvention::LinuxX64SysV,
+        CallTarget::Reg(Gpr::Rax),
+        &arguments,
+        CReturn::Value(CValue::Int64),
+        &[-8],
+        &[],
+        &[],
+        Gpr::R11,
+        Xmm::Xmm15,
+    )
+    .unwrap();
+    let mut machine = Machine::default();
+    machine.set_gp(Gpr::R10, 5);
+    let record = nested_record(MAX_CALL_DEPTH);
+    let observation = simulate_call(
+        &sequence,
+        &mut machine,
+        &CallbackRecord {
+            gp_args: vec![5],
+            ..record
+        },
+    )
+    .unwrap();
+    assert_eq!(observation.records, MAX_CALL_DEPTH + 1);
+
+    let mut machine = Machine::default();
+    machine.set_gp(Gpr::R10, 5);
+    let too_deep = CallbackRecord {
+        gp_args: vec![5],
+        ..nested_record(MAX_CALL_DEPTH + 1)
+    };
+    assert_eq!(
+        simulate_call(&sequence, &mut machine, &too_deep),
+        Err(CallError::Depth)
+    );
+
+    let mut machine = Machine::default();
+    machine.set_gp(Gpr::R10, 5);
+    let mut many = CallbackRecord {
+        gp_args: vec![5],
+        ..CallbackRecord::default()
+    };
+    for _ in 0..MAX_CALLBACK_RECORDS {
+        many.children.push(CallbackRecord::default());
+    }
+    assert_eq!(
+        simulate_call(&sequence, &mut machine, &many),
+        Err(CallError::Records)
+    );
+}
+
+#[test]
+fn call_planning_rejects_slot_and_scratch_conflicts() {
+    let arguments = [CallArgument {
+        value: CValue::Int64,
+        source: CallSource::Gp(Gpr::R10),
+    }];
+    assert_eq!(
+        plan_call(
+            CallingConvention::LinuxX64SysV,
+            CallTarget::Reg(Gpr::Rax),
+            &arguments,
+            CReturn::Value(CValue::Int64),
+            &[8],
+            &[],
+            &[],
+            Gpr::R11,
+            Xmm::Xmm15,
+        ),
+        Err(CallError::Slot(8))
+    );
+    assert_eq!(
+        plan_call(
+            CallingConvention::LinuxX64SysV,
+            CallTarget::Reg(Gpr::Rax),
+            &arguments,
+            CReturn::Value(CValue::Int64),
+            &[-8],
+            &[(Gpr::R12, -8)],
+            &[],
+            Gpr::R11,
+            Xmm::Xmm15,
+        ),
+        Err(CallError::SlotOverlap(-8))
+    );
+    assert_eq!(
+        plan_call(
+            CallingConvention::LinuxX64SysV,
+            CallTarget::Reg(Gpr::Rax),
+            &arguments,
+            CReturn::Value(CValue::Int64),
+            &[-8],
+            &[],
+            &[],
+            Gpr::Rdi,
+            Xmm::Xmm15,
+        ),
+        Err(CallError::ScratchConflict(Gpr::Rdi))
+    );
+    assert_eq!(
+        plan_call(
+            CallingConvention::LinuxX64SysV,
+            CallTarget::Reg(Gpr::Rax),
+            &arguments,
+            CReturn::Value(CValue::Int64),
+            &[-4],
+            &[],
+            &[],
+            Gpr::R11,
+            Xmm::Xmm15,
+        ),
+        Err(CallError::Slot(-4))
+    );
+    assert_eq!(
+        plan_call(
+            CallingConvention::LinuxX64SysV,
+            CallTarget::Reg(Gpr::Rax),
+            &arguments,
+            CReturn::Value(CValue::Int64),
+            &[-16],
+            &[(Gpr::R12, -12)],
+            &[],
+            Gpr::R11,
+            Xmm::Xmm15,
+        ),
+        Err(CallError::SlotOverlap(-12))
+    );
+    assert_eq!(
+        plan_call(
+            CallingConvention::LinuxX64SysV,
+            CallTarget::Reg(Gpr::Rax),
+            &arguments,
+            CReturn::Value(CValue::Int64),
+            &[-8],
+            &[(Gpr::Rbp, -16)],
+            &[],
+            Gpr::R11,
+            Xmm::Xmm15,
+        ),
+        Err(CallError::Unsupported("preserving a stack pointer"))
+    );
+}
+
+#[test]
+fn vector_moves_logical_and_arithmetic_match_the_model() {
+    let program = [
+        GprInst::VecMove {
+            dst: Xmm::Xmm0,
+            src: VecOperand::Reg(Xmm::Xmm1),
+            aligned: true,
+        },
+        GprInst::VecLogical {
+            op: VecLogicalOp::Xor,
+            dst: Xmm::Xmm0,
+            src: Xmm::Xmm2,
+        },
+        GprInst::VecLogical {
+            op: VecLogicalOp::And,
+            dst: Xmm::Xmm0,
+            src: Xmm::Xmm3,
+        },
+        GprInst::VecLogical {
+            op: VecLogicalOp::Or,
+            dst: Xmm::Xmm0,
+            src: Xmm::Xmm4,
+        },
+        GprInst::VecArith {
+            op: VecArithOp::AddQ,
+            dst: Xmm::Xmm0,
+            src: Xmm::Xmm5,
+        },
+        GprInst::VecArith {
+            op: VecArithOp::SubQ,
+            dst: Xmm::Xmm0,
+            src: Xmm::Xmm6,
+        },
+        GprInst::VecStore {
+            src: Xmm::Xmm0,
+            base: Gpr::Rax,
+            disp: 0,
+            aligned: false,
+        },
+        GprInst::Ret,
+    ];
+    let mut machine = Machine::default();
+    machine.vregs[Xmm::Xmm1.code() as usize] =
+        u128::from(0x1111_2222_3333_4444_u64) | (u128::from(0xaaaa_bbbb_cccc_dddd_u64) << 64);
+    machine.vregs[Xmm::Xmm2.code() as usize] = u128::MAX;
+    machine.vregs[Xmm::Xmm3.code() as usize] = u128::from(u64::MAX);
+    machine.vregs[Xmm::Xmm4.code() as usize] = u128::from(1_u64);
+    machine.vregs[Xmm::Xmm5.code() as usize] = u128::from(2_u64) | (u128::from(3_u64) << 64);
+    machine.vregs[Xmm::Xmm6.code() as usize] = u128::from(1_u64);
+    machine.execute(&program).unwrap();
+    let expected_low = ((!0x1111_2222_3333_4444_u64) | 1)
+        .wrapping_add(2)
+        .wrapping_sub(1);
+    assert_eq!(machine.memory.get(&0), Some(&expected_low));
+    assert_eq!(machine.memory.get(&8), Some(&3));
+}
+
+#[test]
+fn vector_memory_moves_round_trip_through_the_frame() {
+    let program = [
+        GprInst::VecStore {
+            src: Xmm::Xmm0,
+            base: Gpr::Rbp,
+            disp: -32,
+            aligned: false,
+        },
+        GprInst::VecMove {
+            dst: Xmm::Xmm0,
+            src: VecOperand::Memory {
+                base: Gpr::Rbp,
+                disp: -32,
+            },
+            aligned: false,
+        },
+        GprInst::VecStore {
+            src: Xmm::Xmm0,
+            base: Gpr::Rbp,
+            disp: -48,
+            aligned: true,
+        },
+        GprInst::Ret,
+    ];
+    let mut machine = Machine::default();
+    machine.vregs[0] = 0x0123_4567_89ab_cdef_fedc_ba98_7654_3210;
+    machine.execute(&program).unwrap();
+    assert_eq!(machine.memory.get(&-48), Some(&0xfedc_ba98_7654_3210));
+    assert_eq!(machine.memory.get(&-40), Some(&0x0123_4567_89ab_cdef));
+}
+
+#[test]
+fn narrow_extension_loads_sign_and_zero_extend_to_the_destination() {
+    let program = [
+        GprInst::Store {
+            width: GprWidth::W64,
+            src: Gpr::Rax,
+            base: Gpr::Rcx,
+            disp: 0,
+        },
+        GprInst::LoadExtend {
+            from: GprWidth::W8,
+            to: GprWidth::W32,
+            sign: true,
+            dst: Gpr::Rdx,
+            base: Gpr::Rcx,
+            disp: 0,
+        },
+        GprInst::LoadExtend {
+            from: GprWidth::W8,
+            to: GprWidth::W64,
+            sign: true,
+            dst: Gpr::Rbx,
+            base: Gpr::Rcx,
+            disp: 0,
+        },
+        GprInst::LoadExtend {
+            from: GprWidth::W16,
+            to: GprWidth::W64,
+            sign: true,
+            dst: Gpr::Rsi,
+            base: Gpr::Rcx,
+            disp: 0,
+        },
+        GprInst::LoadExtend {
+            from: GprWidth::W32,
+            to: GprWidth::W64,
+            sign: true,
+            dst: Gpr::Rdi,
+            base: Gpr::Rcx,
+            disp: 0,
+        },
+        GprInst::LoadExtend {
+            from: GprWidth::W8,
+            to: GprWidth::W64,
+            sign: false,
+            dst: Gpr::R8,
+            base: Gpr::Rcx,
+            disp: 0,
+        },
+        GprInst::Ret,
+    ];
+    let mut machine = Machine::default();
+    machine.set_gp(Gpr::Rax, 0xffff_ffff_ffff_ff80);
+    machine.set_gp(Gpr::Rcx, 0);
+    machine.execute(&program).unwrap();
+    assert_eq!(machine.register(Gpr::Rdx), 0xffff_ff80);
+    assert_eq!(machine.register(Gpr::Rbx), 0xffff_ffff_ffff_ff80);
+    assert_eq!(machine.register(Gpr::Rsi), 0xffff_ffff_ffff_ff80);
+    assert_eq!(machine.register(Gpr::Rdi), 0xffff_ffff_ffff_ff80);
+    assert_eq!(machine.register(Gpr::R8), 0x80);
+    assert_eq!(
+        encode_gpr(&[GprInst::LoadExtend {
+            from: GprWidth::W32,
+            to: GprWidth::W32,
+            sign: false,
+            dst: Gpr::Rax,
+            base: Gpr::Rcx,
+            disp: 0,
+        }]),
+        Err(GprError::Unsupported("this extension form"))
+    );
+}
+
+#[test]
+fn allocated_call_sources_feed_the_callback_simulation_and_assembler() {
+    use crate::air::{
+        AllocateOptions, BankBudget, Block, Code, Inst, Mention, Role, allocate, resolve_tmp,
+    };
+    let a = crate::air::Tmp::gp(10);
+    let b = crate::air::Tmp::gp(11);
+    let c = crate::air::Tmp::fp(10);
+    let d = crate::air::Tmp::fp(11);
+    let code = Code::new([Block::new(
+        [
+            Inst::mentions([Mention::new(a, Role::Def)]),
+            Inst::mentions([Mention::new(b, Role::Def)]),
+            Inst::mentions([Mention::new(c, Role::Def)]),
+            Inst::mentions([Mention::new(d, Role::Def)]),
+            Inst::mentions([Mention::new(a, Role::Use)]),
+            Inst::mentions([Mention::new(b, Role::Use)]),
+            Inst::mentions([Mention::new(c, Role::Use)]),
+            Inst::mentions([Mention::new(d, Role::Use)]),
+        ],
+        [],
+    )]);
+    let options = AllocateOptions {
+        gp: BankBudget {
+            palette: vec![0, 1],
+            widths: [(a, 8), (b, 8)].into(),
+            ..BankBudget::default()
+        },
+        fp: BankBudget {
+            palette: vec![0, 1],
+            widths: [(c, 8), (d, 8)].into(),
+            ..BankBudget::default()
+        },
+        ..AllocateOptions::default()
+    };
+    let allocation = allocate(&code, &options).unwrap();
+    let a_place = resolve_tmp(a, &allocation).unwrap();
+    let b_place = resolve_tmp(b, &allocation).unwrap();
+    let c_place = resolve_tmp(c, &allocation).unwrap();
+    let d_place = resolve_tmp(d, &allocation).unwrap();
+    let (Place::Reg(a_reg), Place::Reg(b_reg), Place::Xmm(c_xmm), Place::Xmm(d_xmm)) =
+        (a_place, b_place, c_place, d_place)
+    else {
+        panic!("the allocated sources must be registers");
+    };
+    let arguments = [
+        CallArgument {
+            value: CValue::Int64,
+            source: CallSource::Gp(a_reg),
+        },
+        CallArgument {
+            value: CValue::Double,
+            source: CallSource::Xmm(c_xmm),
+        },
+        CallArgument {
+            value: CValue::Int64,
+            source: CallSource::Gp(b_reg),
+        },
+        CallArgument {
+            value: CValue::Double,
+            source: CallSource::Xmm(d_xmm),
+        },
+    ];
+    let sequence = plan_call(
+        CallingConvention::LinuxX64SysV,
+        CallTarget::Reg(Gpr::Rax),
+        &arguments,
+        CReturn::Value(CValue::Void),
+        &[-8, -16, -24, -32],
+        &[],
+        &[],
+        Gpr::R11,
+        Xmm::Xmm15,
+    )
+    .unwrap();
+    let mut machine = Machine::default();
+    machine.set_gp(a_reg, 0x100);
+    machine.set_gp(b_reg, 0x200);
+    machine.set_xmm(c_xmm, 1.5f64.to_bits());
+    machine.set_xmm(d_xmm, 2.5f64.to_bits());
+    let record = CallbackRecord {
+        gp_args: vec![0x100, 0x200],
+        fp_args: vec![1.5f64.to_bits(), 2.5f64.to_bits()],
+        ..CallbackRecord::default()
+    };
+    let observation = simulate_call(&sequence, &mut machine, &record).unwrap();
+    assert_eq!(observation.gp_args, vec![0x100, 0x200]);
+    assert_eq!(
+        observation.fp_args,
+        vec![1.5f64.to_bits(), 2.5f64.to_bits()]
+    );
+    let instructions = sequence.instructions();
+    let encoded = encode_gpr(&instructions).unwrap();
+    let lines: Vec<String> = instructions
+        .iter()
+        .map(|inst| att_instruction(*inst).expect("allocated call instruction"))
+        .collect();
+    assert_eq!(encoded.bytes, assemble(&lines));
+}
+
+#[test]
+fn allocated_vector_temporaries_lower_to_xmm_or_sixteen_byte_spills() {
+    use crate::air::{
+        AllocateOptions, BankBudget, Block, Code, Inst, Mention, Role, allocate, resolve_tmp,
+    };
+    let a = crate::air::Tmp::fp(12);
+    let b = crate::air::Tmp::fp(13);
+    let code = Code::new([Block::new(
+        [
+            Inst::mentions([Mention::new(a, Role::Def)]),
+            Inst::mentions([Mention::new(b, Role::Def)]),
+            Inst::mentions([Mention::new(a, Role::Use)]),
+            Inst::mentions([Mention::new(b, Role::Use)]),
+        ],
+        [],
+    )]);
+    let options = AllocateOptions {
+        fp: BankBudget {
+            palette: vec![0],
+            widths: [(a, 16), (b, 16)].into(),
+            ..BankBudget::default()
+        },
+        ..AllocateOptions::default()
+    };
+    let allocation = allocate(&code, &options).unwrap();
+    let a_place = resolve_tmp(a, &allocation).unwrap();
+    let b_place = resolve_tmp(b, &allocation).unwrap();
+    let (register_place, stack_place) = match (a_place, b_place) {
+        (reg @ Place::Xmm(_), stack @ Place::Stack { .. })
+        | (stack @ Place::Stack { .. }, reg @ Place::Xmm(_)) => (reg, stack),
+        _ => panic!("one vector temporary must spill"),
+    };
+    let Place::Xmm(_) = register_place else {
+        unreachable!()
+    };
+    let lowered = lower_procedure(
+        &[
+            AllocatedInst::VecMove {
+                dst: stack_place,
+                src: register_place,
+                aligned: false,
+            },
+            AllocatedInst::VecMove {
+                dst: register_place,
+                src: stack_place,
+                aligned: true,
+            },
+            AllocatedInst::VecLogical {
+                op: VecLogicalOp::Xor,
+                dst: register_place,
+                src: register_place,
+            },
+            AllocatedInst::VecArith {
+                op: VecArithOp::AddQ,
+                dst: register_place,
+                src: register_place,
+            },
+            AllocatedInst::Return,
+        ],
+        None,
+    )
+    .unwrap();
+    assert!(matches!(
+        lowered[0],
+        GprInst::VecStore { src: Xmm::Xmm0, .. }
+    ));
+    assert!(matches!(
+        lowered[1],
+        GprInst::VecMove {
+            src: VecOperand::Memory { .. },
+            ..
+        }
+    ));
+    assert!(matches!(lowered[2], GprInst::VecLogical { .. }));
+    assert!(matches!(lowered[3], GprInst::VecArith { .. }));
+    assert_eq!(
+        lower_procedure(
+            &[AllocatedInst::VecMove {
+                dst: Place::Reg(Gpr::Rax),
+                src: Place::Xmm(Xmm::Xmm0),
+                aligned: false,
+            }],
+            None,
+        ),
+        Err(ProcedureError::Gpr(GprError::Unsupported(
+            "this vector move form"
+        )))
     );
 }

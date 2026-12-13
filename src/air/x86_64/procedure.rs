@@ -13,8 +13,8 @@
 
 use super::{
     CallTarget, Condition, DivideKind, FpOperand, FramePlan, GprError, GprInst, GprOperand,
-    GprWidth, Label, ShiftCount, ShiftKind, SlowExit, Xmm, frame_enter, frame_leave,
-    gpr_from_index, xmm_from_index,
+    GprWidth, Label, ShiftCount, ShiftKind, SlowExit, VecArithOp, VecLogicalOp, VecOperand, Xmm,
+    frame_enter, frame_leave, gpr_from_index, xmm_from_index,
 };
 use crate::air::{Allocation, Bank, Tmp};
 use crate::baseline::x86_64::Gpr;
@@ -131,6 +131,23 @@ pub enum AllocatedInst {
     FpCompare {
         left: Place,
         right: Place,
+    },
+    /// A 128-bit move. A stack source is a reload and a stack destination is
+    /// a store.
+    VecMove {
+        dst: Place,
+        src: Place,
+        aligned: bool,
+    },
+    VecLogical {
+        op: VecLogicalOp,
+        dst: Place,
+        src: Place,
+    },
+    VecArith {
+        op: VecArithOp,
+        dst: Place,
+        src: Place,
     },
     Call(CallTarget),
     /// Jump to a host slow path that is linked after emission.
@@ -461,6 +478,58 @@ fn lower_into(
                     right,
                 });
             }
+            AllocatedInst::VecMove { dst, src, aligned } => match (dst, src) {
+                (Place::Xmm(dst), Place::Xmm(src)) => out.push(GprInst::VecMove {
+                    dst,
+                    src: VecOperand::Reg(src),
+                    aligned,
+                }),
+                (Place::Xmm(dst), Place::Stack { disp, byte_size }) => {
+                    if byte_size < 16 {
+                        return Err(ProcedureError::SlotTooSmall {
+                            width: 16,
+                            byte_size,
+                        });
+                    }
+                    out.push(GprInst::VecMove {
+                        dst,
+                        src: VecOperand::Memory {
+                            base: Gpr::Rbp,
+                            disp,
+                        },
+                        aligned,
+                    });
+                }
+                (Place::Stack { disp, byte_size }, Place::Xmm(src)) => {
+                    if byte_size < 16 {
+                        return Err(ProcedureError::SlotTooSmall {
+                            width: 16,
+                            byte_size,
+                        });
+                    }
+                    out.push(GprInst::VecStore {
+                        src,
+                        base: Gpr::Rbp,
+                        disp,
+                        aligned,
+                    });
+                }
+                _ => {
+                    return Err(ProcedureError::Gpr(GprError::Unsupported(
+                        "this vector move form",
+                    )));
+                }
+            },
+            AllocatedInst::VecLogical { op, dst, src } => out.push(GprInst::VecLogical {
+                op,
+                dst: xmm(dst)?,
+                src: xmm(src)?,
+            }),
+            AllocatedInst::VecArith { op, dst, src } => out.push(GprInst::VecArith {
+                op,
+                dst: xmm(dst)?,
+                src: xmm(src)?,
+            }),
             AllocatedInst::Call(target) => out.push(GprInst::Call(target)),
             AllocatedInst::SlowExit(reason) => out.push(GprInst::SlowExit(reason)),
             AllocatedInst::Return => {

@@ -86,11 +86,14 @@
 //! displacement that does not fit are rejected. `CCallSpecial::generate`
 //! does not emit an index callee; the bytes still record that instruction.
 //!
-//! On Linux x86-64, [`encode_gpr`] turns the covered GPR and scalar-double
-//! instruction list into checked bytes with resolved labels and unlinked host
-//! slow exits, and [`lower_procedure`] builds that list from an allocation,
-//! using [`resolve_tmp`] for GP and FP colors and spills and [`frame_code`]
-//! for the resolved frame. [`decode_program`] reads those bytes back
+//! On Linux x86-64, [`encode_gpr`] turns the covered GPR, scalar-double, and
+//! 128-bit vector instruction list into checked bytes with resolved labels and
+//! unlinked host slow exits, and [`lower_procedure`] builds that list from an
+//! allocation, using [`resolve_tmp`] for GP and FP colors and spills and
+//! [`frame_code`] for the resolved frame. [`plan_call`] stages call arguments,
+//! spills preserved caller registers, and emits the call, while
+//! [`simulate_call`] checks the ABI arguments and applies callback records
+//! instead of executable code. [`decode_program`] reads the bytes back
 //! independently, and [`Machine`] is a bounded architectural model used to
 //! execute either list and compare intended results without running encoded
 //! memory.
@@ -185,11 +188,14 @@ pub use spill_plan::{
 pub use verify::{AllocationFault, verify_allocation};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use x86_64::{
-    AllocatedInst, CallTarget, DecodeError, DivideKind, EncodedGpr, FpOperand, GprError, GprInst,
-    GprOperand, GprWidth, Label, MAX_DECODED_BYTES, MODEL_MAX_STEPS, MODEL_MEMORY_WINDOW, Machine,
-    ModelError, Place, ProcedureError, ShiftCount, ShiftKind, SlowBranch, SlowExit, call_inst,
+    AllocatedInst, CallArgument, CallError, CallObservation, CallSequence, CallSource, CallTarget,
+    CallbackRecord, DecodeError, DeoptState, DivideKind, EncodedGpr, FpOperand, GprError, GprInst,
+    GprOperand, GprWidth, Label, MAX_CALL_DEPTH, MAX_CALLBACK_RECORDS, MAX_DECODED_BYTES,
+    MODEL_MAX_STEPS, MODEL_MEMORY_WINDOW, Machine, ModelError, ModelFlags, Place, ProcedureError,
+    ShiftCount, ShiftKind, SlowBranch, SlowExit, VecArithOp, VecLogicalOp, VecOperand, call_inst,
     decode_program, encode_gpr, frame_code, frame_enter, frame_leave, gpr_from_index,
-    lower_procedure, resolve_tmp, stack_address, stack_load, stack_store, xmm_from_index,
+    lower_procedure, plan_call, resolve_tmp, simulate_call, stack_address, stack_load, stack_store,
+    xmm_from_index,
 };
 
 use std::collections::BTreeSet;

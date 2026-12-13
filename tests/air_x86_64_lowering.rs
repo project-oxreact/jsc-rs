@@ -182,3 +182,82 @@ fn public_decoder_round_trips_scalar_double_and_calls() {
         ]
     );
 }
+
+#[test]
+fn public_callback_simulation_and_vector_round_trip() {
+    use jsc_rs::air::{
+        CReturn, CValue, CallArgument, CallSource, CallbackRecord, CallingConvention, VecArithOp,
+        VecLogicalOp, VecOperand, plan_call, simulate_call,
+    };
+
+    let arguments = [CallArgument {
+        value: CValue::Int64,
+        source: CallSource::Gp(Gpr::R10),
+    }];
+    let sequence = plan_call(
+        CallingConvention::LinuxX64SysV,
+        CallTarget::Reg(Gpr::Rax),
+        &arguments,
+        CReturn::Value(CValue::Int64),
+        &[-8],
+        &[],
+        &[],
+        Gpr::R11,
+        Xmm::Xmm15,
+    )
+    .unwrap();
+    let mut machine = Machine::default();
+    machine.set_gp(Gpr::R10, 7);
+    let record = CallbackRecord {
+        gp_args: vec![7],
+        gp_return: vec![9],
+        ..CallbackRecord::default()
+    };
+    let observation = simulate_call(&sequence, &mut machine, &record).unwrap();
+    assert_eq!(observation.gp_args, vec![7]);
+    assert_eq!(machine.register(Gpr::Rax), 9);
+
+    let vector = [
+        GprInst::VecMove {
+            dst: Xmm::Xmm0,
+            src: VecOperand::Reg(Xmm::Xmm1),
+            aligned: false,
+        },
+        GprInst::VecLogical {
+            op: VecLogicalOp::Xor,
+            dst: Xmm::Xmm0,
+            src: Xmm::Xmm2,
+        },
+        GprInst::VecArith {
+            op: VecArithOp::AddQ,
+            dst: Xmm::Xmm0,
+            src: Xmm::Xmm3,
+        },
+        GprInst::LoadExtend {
+            from: GprWidth::W8,
+            to: GprWidth::W64,
+            sign: true,
+            dst: Gpr::Rax,
+            base: Gpr::Rcx,
+            disp: 0,
+        },
+        GprInst::Ret,
+    ];
+    let encoded = encode_gpr(&vector).unwrap();
+    let decoded = decode_program(&encoded.bytes).unwrap();
+    let seed = |machine: &mut Machine| {
+        machine.vregs[Xmm::Xmm1.code() as usize] = u128::from(1_u64);
+        machine.vregs[Xmm::Xmm2.code() as usize] = u128::MAX;
+        machine.vregs[Xmm::Xmm3.code() as usize] = u128::from(2_u64);
+        machine.set_gp(Gpr::Rcx, 0);
+        machine.memory.insert(0, 0x80);
+    };
+    let mut expected = Machine::default();
+    seed(&mut expected);
+    expected.execute(&vector).unwrap();
+    let mut actual = Machine::default();
+    seed(&mut actual);
+    actual.execute(&decoded).unwrap();
+    assert_eq!(expected.vregs, actual.vregs);
+    assert_eq!(expected.regs, actual.regs);
+}

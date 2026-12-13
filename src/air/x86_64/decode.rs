@@ -12,7 +12,7 @@
 
 use super::{
     CallTarget, Condition, FpOperand, Gpr, GprInst, GprOperand, GprWidth, Label, ShiftCount,
-    ShiftKind, Xmm,
+    ShiftKind, VecArithOp, VecLogicalOp, VecOperand, Xmm,
 };
 use std::collections::BTreeMap;
 
@@ -327,6 +327,7 @@ fn decode_one(reader: &mut Reader<'_>) -> Result<Pending, DecodeError> {
     let mut rex = Rex::default();
     let mut prefix16 = false;
     let mut prefix_f2 = false;
+    let mut prefix_f3 = false;
     loop {
         let Some(&byte) = reader.bytes.get(reader.pos) else {
             return Err(DecodeError::Truncated);
@@ -338,6 +339,10 @@ fn decode_one(reader: &mut Reader<'_>) -> Result<Pending, DecodeError> {
             }
             0xf2 => {
                 prefix_f2 = true;
+                reader.pos += 1;
+            }
+            0xf3 => {
+                prefix_f3 = true;
                 reader.pos += 1;
             }
             0x40..=0x4f => {
@@ -440,6 +445,26 @@ fn decode_one(reader: &mut Reader<'_>) -> Result<Pending, DecodeError> {
                 return Err(DecodeError::Unsupported("a group-1 opcode"));
             };
             Pending::Inst(alu_inst(op, width, dst, GprOperand::Imm(imm)))
+        }
+        0x63 => {
+            if !rex.w {
+                return Err(DecodeError::Unsupported("a non-64-bit movslq"));
+            }
+            let (reg, rm) = reader.modrm(rex)?;
+            let Rm::Mem(memory) = rm else {
+                return Err(DecodeError::Unsupported("a register movslq"));
+            };
+            if memory.index.is_some() {
+                return Err(DecodeError::Unsupported("an indexed movslq"));
+            }
+            Pending::Inst(GprInst::LoadExtend {
+                from: GprWidth::W32,
+                to: GprWidth::W64,
+                sign: true,
+                dst: reader.gpr(reg, false)?,
+                base: memory.base,
+                disp: memory.disp,
+            })
         }
         0x69 | 0x6b => {
             let width = width(rex, prefix16);
@@ -569,7 +594,7 @@ fn decode_one(reader: &mut Reader<'_>) -> Result<Pending, DecodeError> {
                     })
                 }
                 0xb6 | 0xb7 => {
-                    let width = if second == 0xb6 {
+                    let from = if second == 0xb6 {
                         GprWidth::W8
                     } else {
                         GprWidth::W16
@@ -578,7 +603,124 @@ fn decode_one(reader: &mut Reader<'_>) -> Result<Pending, DecodeError> {
                     let Rm::Mem(memory) = rm else {
                         return Err(DecodeError::Unsupported("a register movzx"));
                     };
-                    Pending::Inst(memory_load(width, reader.gpr(reg, false)?, memory))
+                    let dst = reader.gpr(reg, false)?;
+                    if memory.index.is_some() {
+                        return Err(DecodeError::Unsupported("an indexed extension load"));
+                    }
+                    Pending::Inst(GprInst::LoadExtend {
+                        from,
+                        to: if rex.w { GprWidth::W64 } else { GprWidth::W32 },
+                        sign: false,
+                        dst,
+                        base: memory.base,
+                        disp: memory.disp,
+                    })
+                }
+                0xbe | 0xbf => {
+                    let from = if second == 0xbe {
+                        GprWidth::W8
+                    } else {
+                        GprWidth::W16
+                    };
+                    let (reg, rm) = reader.modrm(rex)?;
+                    let Rm::Mem(memory) = rm else {
+                        return Err(DecodeError::Unsupported("a register movsx"));
+                    };
+                    if memory.index.is_some() {
+                        return Err(DecodeError::Unsupported("an indexed extension load"));
+                    }
+                    Pending::Inst(GprInst::LoadExtend {
+                        from,
+                        to: if rex.w { GprWidth::W64 } else { GprWidth::W32 },
+                        sign: true,
+                        dst: reader.gpr(reg, false)?,
+                        base: memory.base,
+                        disp: memory.disp,
+                    })
+                }
+                0x6f | 0x7f => {
+                    let aligned = if prefix_f3 {
+                        false
+                    } else if prefix16 {
+                        true
+                    } else {
+                        return Err(DecodeError::Unsupported("a non-vector SSE move"));
+                    };
+                    let (reg, rm) = reader.modrm(rex)?;
+                    let register = reader.xmm(reg, false)?;
+                    if second == 0x6f {
+                        let src = match rm {
+                            Rm::Reg(rm) => VecOperand::Reg(reader.xmm(rm, false)?),
+                            Rm::Mem(memory) => {
+                                if memory.index.is_some() {
+                                    return Err(DecodeError::Unsupported(
+                                        "an indexed vector operand",
+                                    ));
+                                }
+                                VecOperand::Memory {
+                                    base: memory.base,
+                                    disp: memory.disp,
+                                }
+                            }
+                        };
+                        Pending::Inst(GprInst::VecMove {
+                            dst: register,
+                            src,
+                            aligned,
+                        })
+                    } else {
+                        let Rm::Mem(memory) = rm else {
+                            return Err(DecodeError::Unsupported("a register vector store"));
+                        };
+                        if memory.index.is_some() {
+                            return Err(DecodeError::Unsupported("an indexed vector store"));
+                        }
+                        Pending::Inst(GprInst::VecStore {
+                            src: register,
+                            base: memory.base,
+                            disp: memory.disp,
+                            aligned,
+                        })
+                    }
+                }
+                0xdb | 0xd4 | 0xeb | 0xef | 0xfb => {
+                    if !prefix16 || prefix_f2 || prefix_f3 {
+                        return Err(DecodeError::Unsupported("a non-vector SSE operation"));
+                    }
+                    let (reg, rm) = reader.modrm(rex)?;
+                    let Rm::Reg(rm) = rm else {
+                        return Err(DecodeError::Unsupported("a memory vector operand"));
+                    };
+                    let dst = reader.xmm(reg, false)?;
+                    let src = reader.xmm(rm, false)?;
+                    Pending::Inst(match second {
+                        0xdb => GprInst::VecLogical {
+                            op: VecLogicalOp::And,
+                            dst,
+                            src,
+                        },
+                        0xd4 => GprInst::VecArith {
+                            op: VecArithOp::AddQ,
+                            dst,
+                            src,
+                        },
+                        0xeb => GprInst::VecLogical {
+                            op: VecLogicalOp::Or,
+                            dst,
+                            src,
+                        },
+                        0xef => GprInst::VecLogical {
+                            op: VecLogicalOp::Xor,
+                            dst,
+                            src,
+                        },
+                        0xfb => GprInst::VecArith {
+                            op: VecArithOp::SubQ,
+                            dst,
+                            src,
+                        },
+                        _ => unreachable!(),
+                    })
                 }
                 0x10 | 0x11 => {
                     if !prefix_f2 {
