@@ -1299,10 +1299,6 @@ fn unsupported_class_features() {
     }
     for (source, expected) in [
         (
-            "class C extends Array {}",
-            "class heritage from a native constructor",
-        ),
-        (
             "class C extends Map {}",
             "class heritage from a native constructor",
         ),
@@ -1312,10 +1308,6 @@ fn unsupported_class_features() {
         ),
         (
             "class C extends Uint8Array {}",
-            "class heritage from a native constructor",
-        ),
-        (
-            "let C=class extends Array{}",
             "class heritage from a native constructor",
         ),
     ] {

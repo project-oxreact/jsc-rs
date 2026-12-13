@@ -438,6 +438,14 @@ impl Runtime<'_> {
             CollectionFunction::PrimitivePrototype(method) => {
                 return self.primitive_method(method, receiver, args, Site { offset, text: &[] });
             }
+            CollectionFunction::IsArray => {
+                let is_array = match args.first() {
+                    Some(R::Object(o)) if o.is_proxy() => o.proxy_is_array()?,
+                    Some(value) => value.is_array(),
+                    None => false,
+                };
+                return Ok(Word::from_bool(is_array).into());
+            }
             CollectionFunction::NumberStatic(method) => {
                 return self.number_static(method, args);
             }
@@ -518,6 +526,7 @@ impl Runtime<'_> {
         match method {
             CollectionFunction::Array(_)
             | CollectionFunction::Identity
+            | CollectionFunction::IsArray
             | CollectionFunction::ArrayNext
             | CollectionFunction::RegExpStringNext
             | CollectionFunction::Symbol(_)

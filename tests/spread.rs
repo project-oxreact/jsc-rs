@@ -361,12 +361,7 @@ fn expansion_uses_iterator_bytecode_and_shared_limits() {
 
 #[test]
 fn unsupported_spreads() {
-    for source in [
-        "print(...[1])",
-        "Math.max(...[1])",
-        "new Array(...[])",
-        "new Set(...[[1]])",
-    ] {
+    for source in ["print(...[1])", "Math.max(...[1])", "new Set(...[[1]])"] {
         assert!(
             matches!(
                 compile(&source.encode_utf16().collect::<Vec<_>>()),

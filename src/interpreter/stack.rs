@@ -1380,6 +1380,11 @@ fn execute_script_inner<B: Copy>(
                                     construct,
                                     Site { offset, text },
                                 ),
+                                HostConstructor::Array => Runtime::new(&realm).array_construct(
+                                    &args,
+                                    offset,
+                                    construct.then_some(&receiver),
+                                ),
                                 HostConstructor::Number => Runtime::new(&realm).construct_number(
                                     &args,
                                     construct,

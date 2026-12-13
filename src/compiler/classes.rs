@@ -102,6 +102,7 @@ impl Compiler<'_> {
                         | "String"
                         | "Boolean"
                         | "Promise"
+                        | "Array"
                 )
             {
                 return Err(Error::Unsupported {

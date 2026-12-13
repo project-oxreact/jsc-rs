@@ -106,7 +106,10 @@ impl Runtime<'_> {
                 ) {
                     return Err(self.throw_type_error(message, site));
                 }
-                if object.is_promise_constructor() || object.is_boxing_constructor() {
+                if object.is_array_constructor()
+                    || object.is_promise_constructor()
+                    || object.is_boxing_constructor()
+                {
                     return Ok(());
                 }
                 // These are constructors, but their host paths do not

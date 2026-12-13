@@ -43,6 +43,7 @@ pub(super) struct Prototypes {
     pub(super) object: Value,
     global: Value,
     pub(super) array: Value,
+    pub(super) array_constructor: Value,
     pub(super) string: Value,
     pub(super) number: Value,
     pub(super) boolean: Value,
@@ -83,6 +84,7 @@ impl Prototypes {
             self.object,
             self.global,
             self.array,
+            self.array_constructor,
             self.string,
             self.number,
             self.boolean,
@@ -764,6 +766,8 @@ impl Realm {
         self.init_symbol_prototype(symbol_prototype, symbol, object)?;
         let function_prototype =
             self.dynamic_intrinsic(object, "", HostConstructor::FunctionPrototype)?;
+        let array_constructor =
+            self.install_array_constructor(global, array, function_prototype)?;
         let [promise, promise_prototype, drain, print] =
             self.promise_intrinsics(object, global, function_prototype)?;
         let function =
@@ -841,6 +845,7 @@ impl Realm {
         let (async_generator, async_generator_function) =
             self.generator_prototypes(async_iterator, function_prototype, true)?;
         let roots = Prototypes {
+            array_constructor,
             async_generator,
             async_generator_function,
             generator,
@@ -982,11 +987,11 @@ impl Realm {
 }
 
 impl ObjectRef {
-    /// Array snapshots omit the five built-in methods and symbol members.
+    /// Array snapshots omit built-in methods, the constructor and symbol members.
     /// Reject a missing or modified member before sharing the context prototype.
     pub(crate) fn pristine_array_members(&self, keys: &[PropertyKey]) -> Result<bool, Error> {
         let realm = &self.0.realm;
-        if keys.len() != 6 {
+        if keys.len() != 7 {
             return Ok(false);
         }
         let function = |key: &PropertyKey, expected: CollectionFunction| {
@@ -1001,6 +1006,11 @@ impl ObjectRef {
             .well_known_key(WellKnown::Unscopables)
             .map_err(|_| Error::Heap)?;
         let untouched = |key: &PropertyKey| -> bool {
+            if key == &PropertyKey::from("constructor") {
+                return matches!(self.own_data_property(key), Ok(DataProperty {
+                    value: R::Object(f), writable:true, enumerable:false, configurable:true,
+                }) if f.is_array_constructor());
+            }
             if key == &iterator {
                 return function(key, CollectionFunction::Array(IteratorMethod::Values));
             }

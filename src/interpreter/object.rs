@@ -7,6 +7,7 @@ mod accessor;
 mod arguments;
 pub(super) use arguments::CallArguments;
 mod array;
+mod array_constructor;
 mod callback;
 mod constructors;
 pub(super) use callback::ClosureTrace;
@@ -78,6 +79,7 @@ pub(in crate::interpreter) enum CollectionFunction {
     Identity,
     /// `%ArrayIteratorPrototype%.next`.
     ArrayNext,
+    IsArray,
     /// `%RegExpStringIteratorPrototype%.next`.
     RegExpStringNext,
     /// `Symbol`, `Symbol.for` and `Symbol.keyFor` as function values.

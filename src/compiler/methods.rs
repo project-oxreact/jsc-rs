@@ -1015,6 +1015,7 @@ impl Compiler<'_> {
                     | "NaN"
                     | "Infinity"
                     | "RegExp"
+                    | "Array"
                     | "Promise"
                     | "AggregateError"
                     | "Proxy"

@@ -994,11 +994,11 @@ impl<'a> Compiler<'a> {
             "testLoopCount" if self.shell => self.constant(Word::from_i32(10_000)),
             "NaN" => self.constant(Word::nan()),
             "Infinity" => self.constant(Word::from_number_purified(f64::INFINITY)),
-            "Proxy" => {
+            "Proxy" | "Array" => {
                 let undefined = self.constant(Word::UNDEFINED)?;
                 let global = self.snapshot(undefined)?;
                 self.convert_receiver(global)?;
-                let key = self.constant(RuntimeValue::text("Proxy"))?;
+                let key = self.constant(RuntimeValue::text(name))?;
                 self.get_member((global, key))
             }
             "Number" => self.emit_call(
@@ -1354,7 +1354,7 @@ impl<'a> Compiler<'a> {
             // direct construction of unshadowed globals.
             ExprKind::Construct { callee, .. }
                 if matches!(&p.expr(*callee).kind, ExprKind::Identifier(name)
-                    if (matches!(name.as_str(), "Array" | "Object" | "RegExp" | "Map" | "Set" | "BigInt" | "Symbol"
+                    if (matches!(name.as_str(), "Object" | "RegExp" | "Map" | "Set" | "BigInt" | "Symbol"
                         | "Number" | "Boolean" | "String"
                         | "Error" | "EvalError" | "RangeError" | "ReferenceError" | "SyntaxError"
                         | "TypeError" | "URIError")
@@ -1382,6 +1382,7 @@ impl<'a> Compiler<'a> {
                             | "Infinity"
                             | "globalThis"
                             | "Promise"
+                            | "Array"
                             | "Proxy"
                             | "AggregateError"
                     )

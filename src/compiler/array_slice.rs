@@ -73,6 +73,9 @@ impl Step {
                 first.try_to_number()?
             }
             Self::Species => {
+                if matches!(first,RuntimeValue::Object(o) if o.is_array_constructor()) {
+                    return Ok(Word::UNDEFINED.into());
+                }
                 if matches!(first, RuntimeValue::Object(o) if o.is_callback()) {
                     return Err(VmError::Unsupported {
                         offset: site.offset,
