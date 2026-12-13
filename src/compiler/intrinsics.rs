@@ -831,6 +831,13 @@ impl Compiler<'_> {
             RegExpFlagsGetter => {
                 return Ok((self.regexp_flags_getter(&[first - 1], call)?, 0));
             }
+            RegExpSearch => return Ok((self.regexp_search_frame(first)?, 1)),
+            StringSearch => {
+                return Ok((
+                    self.string_pattern_frame(first, interpreter::WellKnown::Search)?,
+                    1,
+                ));
+            }
             RegExpReplace => return Ok((self.regexp_replace_frame(first)?, 2)),
             RegExpExec => {
                 let receiver = first - 1;

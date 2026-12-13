@@ -477,25 +477,6 @@ impl ObjectRef {
         Ok(self.identity() == self.0.realm.prototypes()?.regexp_flags_getter)
     }
 
-    pub(crate) fn regex_search(&self, input: &[u16], offset: usize) -> Result<R, Error> {
-        let Some(regex) = self.0.realm.regexes.get(self.0.id) else {
-            return Err(unsupported(offset));
-        };
-        let previous = self.get(&LAST_INDEX.encode_utf16().collect::<Vec<_>>())?;
-        let mut regex = regex.borrow_mut();
-        regex.last_index = 0;
-        let matched = regex.exec(input);
-        drop(regex);
-        self.put(property(LAST_INDEX), previous, false, true)?;
-        match matched.map_err(|_| unsupported(offset))? {
-            Some(matched) => {
-                self.0.realm.record_legacy_match(input, &matched);
-                Ok(Word::from_number_purified(matched.index as f64).into())
-            }
-            None => Ok(Word::from_i32(-1).into()),
-        }
-    }
-
     pub(crate) fn regex_match(&self, input: &[u16], offset: usize) -> Result<R, Error> {
         let Some(regex) = self.0.realm.regexes.get(self.0.id) else {
             return Err(unsupported(offset));

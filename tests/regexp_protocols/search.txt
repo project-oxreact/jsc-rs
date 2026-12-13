@@ -1,0 +1,10 @@
+[Symbol.search] 1 true false true
+search 1 true false true
+1 7 1 7
+true string|get|Infinity|exec|true|ok|get|-Infinity|index -Infinity
+true 9
+TypeError RegExp.prototype.@@search requires that |this| be an Object
+TypeError Builtin RegExp exec can only be called on a RegExp object
+TypeError The result of RegExp exec must be null or an object
+true
+-1 1

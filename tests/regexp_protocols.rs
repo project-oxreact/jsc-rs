@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: BSD-3-Clause
+use jsc_rs::{compiler::compile, interpreter::Error};
+use std::process::Command;
+
+const CASES: &[(&str, &str)] = &[(
+    include_str!("regexp_protocols/search.js"),
+    include_str!("regexp_protocols/search.txt"),
+)];
+
+fn run(source: &str, budget: usize) -> Result<String, Error> {
+    let program = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
+    let mut output = String::new();
+    program.execute_value_with_output(budget, |args| {
+        for (i, v) in args.iter().enumerate() {
+            if i != 0 {
+                output.push(' ');
+            }
+            output.push_str(&v.try_display(1024).unwrap());
+        }
+        output.push('\n');
+    })?;
+    Ok(output)
+}
+
+#[test]
+fn protocol_transcripts() {
+    for &(source, expected) in CASES {
+        assert_eq!(
+            run(source, 500_000).unwrap_or_else(|e| panic!("{source}: {e:?}")),
+            expected,
+            "{source}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC"]
+fn protocols_match_native() {
+    for &(source, expected) in CASES {
+        let native = Command::new(std::env::var_os("NATIVE_JSC").expect("set bounded NATIVE_JSC"))
+            .args(["-e", source])
+            .output()
+            .unwrap();
+        assert!(
+            native.status.success() && native.stderr.is_empty(),
+            "{native:?}"
+        );
+        assert_eq!(native.stdout, expected.as_bytes());
+        assert_eq!(run(source, 500_000).unwrap().as_bytes(), native.stdout);
+    }
+}

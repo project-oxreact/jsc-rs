@@ -165,6 +165,8 @@ pub(crate) enum BuiltinFrame {
     SymbolFor,
     FromCharCode,
     FromCodePoint,
+    RegExpSearch,
+    StringSearch,
     RegExpReplace,
     RegExpExec,
     RegExpFlagsGetter,
@@ -566,6 +568,19 @@ impl Realm {
             BuiltinFrame::StringReplace(true),
         )?;
         method(roots.regexp, "exec", BuiltinFrame::RegExpExec)?;
+        method(roots.string, "search", BuiltinFrame::StringSearch)?;
+        let protocol = |key, name, frame| {
+            let value = self.dynamic_intrinsic(
+                roots.function_prototype,
+                name,
+                HostConstructor::Builtin(frame),
+            )?;
+            self.space.define_own_property(
+                roots.regexp,
+                &self.well_known_key(key)?,
+                &Descriptor::data(Some(value), Some(true), Some(false), Some(true)),
+            )
+        };
         let replace = self.dynamic_intrinsic(
             roots.function_prototype,
             "[Symbol.replace]",
@@ -575,6 +590,11 @@ impl Realm {
             roots.regexp,
             &self.well_known_key(WellKnown::Replace)?,
             &Descriptor::data(Some(replace), Some(true), Some(false), Some(true)),
+        )?;
+        protocol(
+            WellKnown::Search,
+            "[Symbol.search]",
+            BuiltinFrame::RegExpSearch,
         )?;
         // Number.parseInt and Number.parseFloat are the very same functions
         // as the global properties, even if one is subsequently overwritten.
@@ -665,6 +685,8 @@ impl HostConstructor {
             Self::Builtin(BuiltinFrame::Atomic(method)) => method.name(),
             Self::Builtin(BuiltinFrame::Agent(method)) => method.name(),
             Self::Builtin(BuiltinFrame::Buffer(method)) => method.name(),
+            Self::Builtin(BuiltinFrame::StringSearch) => "search",
+            Self::Builtin(BuiltinFrame::RegExpSearch) => "[Symbol.search]",
             Self::Builtin(BuiltinFrame::RegExpReplace) => "[Symbol.replace]",
             Self::Builtin(BuiltinFrame::StringReplace(false)) => "replace",
             Self::Builtin(BuiltinFrame::StringReplace(true)) => "replaceAll",
@@ -720,6 +742,8 @@ impl HostConstructor {
                         | Disposable(..)
                         | IsError
                         | CaptureStackTrace
+                        | RegExpSearch
+                        | StringSearch
                         | RegExpReplace
                         | StringReplace(_)
                         | StringRaw

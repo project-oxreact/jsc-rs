@@ -510,7 +510,6 @@ pub(super) enum StringMethod {
     IndexOf,
     LastIndexOf,
     Includes,
-    Search,
     Match,
     MatchAll,
     StartsWith,
@@ -537,7 +536,6 @@ impl StringMethod {
         match self {
             Self::Match => Some(WellKnown::Match),
             Self::MatchAll => Some(WellKnown::MatchAll),
-            Self::Search => Some(WellKnown::Search),
             Self::Split => Some(WellKnown::Split),
             Self::Includes | Self::StartsWith | Self::EndsWith => Some(WellKnown::Match),
             _ => None,
@@ -554,7 +552,7 @@ impl StringMethod {
     ) -> Result<(), Error> {
         // These methods perform their own observable protocol lookup in the
         // compiler lowering before this default path is reached.
-        if matches!(self, Self::Search | Self::Split | Self::MatchAll) {
+        if matches!(self, Self::Split | Self::MatchAll) {
             return Ok(());
         }
         let (Some(kind), Some(RuntimeValue::Object(object))) = (self.protocol(), argument) else {
@@ -865,7 +863,6 @@ impl Compiler<'_> {
             "indexOf" => StringMethod::IndexOf,
             "lastIndexOf" => StringMethod::LastIndexOf,
             "includes" => StringMethod::Includes,
-            "search" => StringMethod::Search,
             "match" => StringMethod::Match,
             "matchAll" => StringMethod::MatchAll,
             "startsWith" => StringMethod::StartsWith,
@@ -3610,7 +3607,6 @@ impl StringMethod {
             Self::IndexOf => found(strings::index_of(s, &text(first), position()?)),
             Self::LastIndexOf => found(strings::last_index_of(s, &text(first), position()?)),
             Self::Includes => boolean(strings::includes(s, &text(first), position()?)),
-            Self::Search => runtime.string_search(s, args.first(), site)?,
             Self::Match => runtime.string_match(s, args.first(), site)?,
             Self::MatchAll => runtime.string_match_all(s, args.first(), site)?,
             Self::StartsWith => boolean(strings::starts_with(s, &text(first), position()?)),

@@ -152,6 +152,7 @@ mod proxy;
 mod regex_compile;
 mod regex_flags_getter;
 mod regex_literal;
+mod regex_protocol;
 mod regex_test;
 mod regex_to_string;
 mod replace;

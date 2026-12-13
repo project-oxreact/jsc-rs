@@ -255,8 +255,8 @@ impl Snapshot {
 }
 
 fn pristine_regexp_prototype(object: &ObjectRef, keys: &[PropertyKey]) -> Result<bool, Failure> {
-    // The eight flag accessors, source, flags, constructor, exec and @@replace.
-    if keys.len() != 13 {
+    // The eight flag accessors, source, flags, constructor, exec, @@replace and @@search.
+    if keys.len() != 14 {
         return Ok(false);
     }
     for key in keys {

@@ -531,14 +531,8 @@ impl Compiler<'_> {
         if let Host::StringMethod(StringMethod::MatchAll) = host {
             return self.match_all_protocol_call(function, &inputs, found, call);
         }
-        if let Host::StringMethod(
-            method @ (StringMethod::Search | StringMethod::Match | StringMethod::Split),
-        ) = host
-        {
+        if let Host::StringMethod(method @ (StringMethod::Match | StringMethod::Split)) = host {
             let (protocol, internal) = match method {
-                StringMethod::Search => {
-                    (WellKnown::Search, Host::StringMethod(StringMethod::Search))
-                }
                 StringMethod::Match => (WellKnown::Match, Host::StringMethod(StringMethod::Match)),
                 _ => (WellKnown::Split, Host::StringMethod(StringMethod::Split)),
             };
@@ -1965,7 +1959,7 @@ impl Compiler<'_> {
             ExprKind::String(_)
                 if matches!(
                     Self::spelled_key(p, property).as_deref(),
-                    Some("replace" | "replaceAll")
+                    Some("replace" | "replaceAll" | "search")
                 ) =>
             {
                 false
