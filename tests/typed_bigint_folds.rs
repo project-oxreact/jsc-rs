@@ -352,9 +352,16 @@ fn a_full_realm_does_not_stop_a_search_or_a_fold() {
     assert_eq!(out, ["false 0 2097151", "reduce 0", "reduceRight 1"]);
 }
 
+const BOXED_THIS: &str = "new BigInt64Array(1).every(function () { print(typeof this, this instanceof String, this.valueOf()); return true }, 'text')";
+
+#[test]
+fn sloppy_callbacks_receive_a_string_object() {
+    assert_eq!(lines(BOXED_THIS), ["object true text"]);
+}
+
 /// Programs that run natively and that this engine must refuse, not answer. Each prints
 /// something natively.
-const REFUSED: [&str; 9] = [
+const REFUSED: [&str; 8] = [
     // The methods are no values, and a method of Object.prototype is not on the chain natively.
     "print(typeof new BigInt64Array(2).every)",
     "print(typeof new BigUint64Array(2).reduceRight)",
@@ -365,8 +372,6 @@ const REFUSED: [&str; 9] = [
     "var f = function (x) { return x > 1n }.bind(null); print(new BigInt64Array([1n, 2n]).findIndex(f))",
     "print(BigUint64Array.prototype.some.call(new BigUint64Array(2), function () { return true }))",
     "print(new BigInt64Array([1n, 2n]).findLast(BigInt))",
-    // A sloppy function boxes a string thisArg.
-    "new BigInt64Array(1).every(function () { print(typeof this); return true }, 'text')",
 ];
 
 #[test]
@@ -460,6 +465,7 @@ fn native_programs() {
         (SEARCHES, &SEARCHES_OUT[..]),
         (FOLDS, &FOLDS_OUT[..]),
         (LIVE, &LIVE_OUT[..]),
+        (BOXED_THIS, &["object true text"][..]),
         (LARGE, &LARGE_OUT[..]),
     ] {
         let output = compare_with_native(program);

@@ -369,9 +369,16 @@ fn results_reserve_storage_and_give_it_back() {
     assert_eq!(out, ["forEach 0"]);
 }
 
+const BOXED_THIS: &str = "new BigInt64Array(1).forEach(function () { print(typeof this, this instanceof String, this.valueOf()) }, 'text')";
+
+#[test]
+fn sloppy_callbacks_receive_a_string_object() {
+    assert_eq!(lines(BOXED_THIS), ["object true text"]);
+}
+
 /// Programs that run natively and that this engine must refuse, not answer. Each prints
 /// something natively.
-const REFUSED: [&str; 13] = [
+const REFUSED: [&str; 12] = [
     // A result that is an object converts through its own methods, which are user code.
     "print(new BigInt64Array(2).map(function () { return { valueOf: function () { return 3n } } }) + '')",
     "print(new BigInt64Array(2).map(function () { return [5n] }) + '')",
@@ -388,8 +395,6 @@ const REFUSED: [&str; 13] = [
     "var f = function (x) { return x }.bind(null); print(new BigInt64Array([1n]).map(f) + '')",
     "print(BigInt64Array.prototype.forEach.call(new BigInt64Array(1), function () {}))",
     "print(new BigInt64Array([1n, 2n]).map(BigInt) + '')",
-    // A sloppy function boxes a string thisArg.
-    "new BigInt64Array(1).forEach(function () { print(typeof this) }, 'text')",
 ];
 
 #[test]
@@ -483,6 +488,7 @@ fn native_programs() {
         (ELEMENTS, &ELEMENTS_OUT[..]),
         (CONVERSIONS, &CONVERSIONS_OUT[..]),
         (LIVE, &LIVE_OUT[..]),
+        (BOXED_THIS, &["object true text"][..]),
         (LARGE, &LARGE_OUT[..]),
     ] {
         let output = compare_with_native(program);
