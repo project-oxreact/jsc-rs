@@ -81,3 +81,24 @@ fn unprofiled_operations_do_not_consume_slots() {
             .all(|p| p.only_int32_operands())
     );
 }
+
+#[test]
+fn baseline_lowers_the_profile_at_each_bytecode_site() {
+    use jsc_rs::baseline::lower_script;
+    let program = script("let x=1,y=2,s='a',t='b'; x*y; x+y; s+t");
+    let cold = lower_script(&program).unwrap();
+    assert_eq!(cold.len(), 2);
+    assert!(cold.iter().all(|plan| plan.profile_snapshot.is_none()));
+    program.execute_value(1000).unwrap();
+    let warm = lower_script(&program).unwrap();
+    for (index, plan) in warm.iter().enumerate() {
+        assert_eq!(plan.profile_index as usize, index + 1);
+        let site = &program.arithmetic_profiles()[index + 1];
+        assert_eq!(plan.offset, site.offset());
+        assert_eq!(plan.profile_snapshot.unwrap().bits(), site.bits());
+        assert!(plan.emit_profiling);
+    }
+    assert!(warm[0].fast_path.is_some());
+    assert!(warm[1].fast_path.is_none());
+    assert!(cold[1].profile_snapshot.is_none());
+}

@@ -480,8 +480,22 @@ pub fn lower_stream_adds(
 
 /// Lower every `op_add` instruction in a compiled [`Script`]'s entry bytecode.
 pub fn lower_script_adds(script: &Script) -> Result<Vec<AddPlan>, LoweringError> {
+    // Keep the unprofiled plan for a cold script. After interpretation,
+    // freeze every site by index, including skipped instructions, so that
+    // profileIndex still names the same entry when lowering the stream.
     let ctx = LoweringContext::for_script(script);
-    lower_stream_adds(&script.bytecode().bytes, &ctx)
+    let sites = script.arithmetic_profiles();
+    if sites.iter().all(|site| site.bits() == 0) {
+        return lower_stream_adds(&script.bytecode().bytes, &ctx);
+    }
+    let profiles: Vec<_> = sites
+        .iter()
+        .map(|site| {
+            BinaryArithProfile::from_bits(site.bits())
+                .expect("interpreter uses the pinned BinaryArithProfile layout")
+        })
+        .collect();
+    lower_stream_adds(&script.bytecode().bytes, &ctx.with_profiles(&profiles))
 }
 
 /// Lower one already-decoded `op_add` instruction (`jit/JITArithmetic.cpp`).
