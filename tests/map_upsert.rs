@@ -113,6 +113,32 @@ fn get_or_insert_computed_calls_only_for_absent_keys() {
 }
 
 #[test]
+fn get_or_insert_treats_bigint_keys_by_value_and_distinct_from_other_primitives() {
+    assert_eq!(
+        text(
+            r#"
+            var map = new Map();
+            var one = 1n;
+            var equal = BigInt(1);
+            [
+                map.getOrInsert(one, "one"),
+                map.getOrInsert(equal, "other"),
+                map.getOrInsert(1, "num"),
+                map.getOrInsert("1", "str"),
+                map.getOrInsertComputed(2n, function (key) { return String(key) + ":first"; }),
+                map.getOrInsertComputed(BigInt(2), function () { return "bad"; }),
+                map.getOrInsert(2, "num2"),
+                map.getOrInsertComputed(2n + 0n, function () { return "bad"; }),
+                map.size,
+                Array.from(map).join()
+            ].join("|")
+            "#
+        ),
+        utf16("one|one|num|str|2:first|2:first|num2|2:first|5|1,one,1,num,1,str,2,2:first,2,num2")
+    );
+}
+
+#[test]
 fn get_or_insert_computed_handles_finite_mutations_during_callback() {
     // The callback inserts the same key; the native implementation then
     // overwrites that entry with the callback result.

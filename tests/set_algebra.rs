@@ -139,6 +139,28 @@ fn set_algebra_uses_same_value_zero() {
 }
 
 #[test]
+fn set_algebra_distinguishes_bigints_from_other_primitive_keys() {
+    assert_eq!(
+        text(
+            r#"
+            var big = 1n;
+            var again = BigInt(1);
+            [
+                new Set([big]).union(new Set([again])).size,
+                new Set([big]).union(new Set([1])).size,
+                new Set([big]).union(new Set(["1"])).size,
+                new Set([big]).intersection(new Set([again, 1, "1"])).size,
+                Array.from(new Set([big, 1, "1"]).difference(new Set([again]))).join(","),
+                new Set([big]).isSubsetOf(new Map([[again, 0]])),
+                new Set([1, "1"]).isDisjointFrom(new Set([big]))
+            ].join("|")
+            "#
+        ),
+        utf16("1|2|2|1|1,1|true|true")
+    );
+}
+
+#[test]
 fn set_algebra_guards_unsupported_set_like_protocols() {
     for source in [
         "new Set([1]).union({})",

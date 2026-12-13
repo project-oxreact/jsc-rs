@@ -19,6 +19,10 @@ fn number(n: f64) -> CollectionKey {
     CollectionKey::number(n)
 }
 
+fn bigint(value: i64) -> CollectionKey {
+    CollectionKey::BigInt(std::sync::Arc::new(crate::bigint::BigInt::from_i64(value)))
+}
+
 fn new(space: &ObjectSpace, scope: &Scope<'_, Object>, kind: CollectionKind) -> Value {
     let value = space.new_collection(None, kind).unwrap();
     scope.root(value).unwrap().value()
@@ -39,6 +43,7 @@ fn keys_use_same_value_zero_and_identity() {
     put(&space, map, number(0.0), Value::int32(0), Value::int32(2));
     put(&space, map, text("1"), Value::UNDEFINED, Value::int32(3));
     put(&space, map, number(1.0), Value::int32(1), Value::int32(4));
+    put(&space, map, bigint(1), Value::UNDEFINED, Value::int32(10));
     put(&space, map, cell(a), a, Value::int32(5));
     put(&space, map, cell(b), b, Value::int32(6));
     put(
@@ -62,7 +67,7 @@ fn keys_use_same_value_zero_and_identity() {
         Value::TRUE,
         Value::int32(9),
     );
-    assert_eq!(space.collection_size(map), Ok(9));
+    assert_eq!(space.collection_size(map), Ok(10));
 
     let get = |key: &CollectionKey| space.collection_get(map, key).unwrap();
     assert_eq!(get(&number(f64::NAN)), Some(one));
@@ -71,6 +76,7 @@ fn keys_use_same_value_zero_and_identity() {
     assert_eq!(get(&number(0.0)), Some(Value::int32(2)));
     assert_eq!(get(&text("1")), Some(Value::int32(3)));
     assert_eq!(get(&number(1.0)), Some(Value::int32(4)));
+    assert_eq!(get(&bigint(1)), Some(Value::int32(10)));
     assert_eq!(get(&cell(a)), Some(Value::int32(5)));
     assert_eq!(get(&cell(b)), Some(Value::int32(6)));
     assert_eq!(get(&CollectionKey::Undefined), Some(Value::int32(7)));

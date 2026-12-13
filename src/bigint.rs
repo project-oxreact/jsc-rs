@@ -148,7 +148,7 @@ impl Error for BigIntError {}
 ///
 /// The representation is canonical: `digits` is little-endian, has no trailing
 /// zero limbs, and a zero value has an empty `digits` vector and a false sign.
-#[derive(Clone, Default, Eq, PartialEq)]
+#[derive(Clone, Default, Eq, Hash, PartialEq)]
 pub struct BigInt {
     negative: bool,
     digits: Vec<u64>,

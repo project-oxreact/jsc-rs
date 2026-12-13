@@ -56,8 +56,8 @@
 //!
 //! A group key whose string form needs a user `toString`/`valueOf` call, or an
 //! object tag this host path does not produce, is reported as unsupported
-//! instead of using a default string. Map keys use the same collection keys as
-//! `Map`, so BigInt keys are not available yet. Supported intrinsic iterators
+//! instead of using a default string. `Map.groupBy` uses the same collection
+//! keys as `Map`, including value-equal BigInts. Supported intrinsic iterators
 //! have no `return` method, so abrupt completion simply unwinds without an
 //! observable close hook.
 

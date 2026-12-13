@@ -14,7 +14,8 @@
 //!
 //! - strings compare by content, so every `"a"` is the same key;
 //! - numbers compare by value with `NaN` equal to itself and `-0` stored as `+0`;
-//! - objects compare by identity.
+//! - BigInts compare by value, distinct from numbers and strings;
+//! - objects and symbols compare by identity.
 //!
 //! # Limits
 //!
@@ -173,9 +174,11 @@ impl Realm {
                 }
                 CollectionKey::Cell(symbol.0.id.handle().ok_or(Error::Heap)?)
             }
-            // BigInt keys and compiler metadata need storage this collection
-            // does not provide yet.
-            R::BigInt(_) | R::RegExp { .. } => return Err(unsupported(site)),
+            // BigInts are primitives compared by value; two equal literals are
+            // one key even when they were created separately.
+            R::BigInt(value) => CollectionKey::BigInt(value.clone()),
+            // Compiler metadata needs storage this collection does not provide.
+            R::RegExp { .. } => return Err(unsupported(site)),
         })
     }
 
@@ -553,6 +556,42 @@ mod tests {
                 .unwrap()
                 .is_nan()
         );
+    }
+
+    #[test]
+    fn bigint_keys_compare_by_value_and_survive_collection() {
+        let realm = Rc::new(Realm::default());
+        realm.prototypes().unwrap();
+        let map = realm.create_collection(CollectionKind::Map).unwrap();
+        let one = crate::interpreter::bigint::make(crate::bigint::BigInt::from_i64(1));
+        let equal = crate::interpreter::bigint::make(crate::bigint::BigInt::from_i64(1));
+        let number = R::Scalar(Word::from_i32(1));
+        let string = R::text("1");
+        put(&realm, &map, &one, &R::text("first"));
+        put(&realm, &map, &equal, &R::text("second"));
+        put(&realm, &map, &number, &R::text("number"));
+        put(&realm, &map, &string, &R::text("string"));
+        let R::Object(target) = &map else { panic!() };
+        assert_eq!(realm.space.collection_size(target.0.id), Ok(3));
+
+        // Drop every key and prune the realm's side tables. The entry's
+        // retained BigInt cell must keep the value alive for iteration.
+        drop((one, equal, number, string));
+        realm.collect().unwrap();
+        realm.prune();
+        let fresh = crate::interpreter::bigint::make(crate::bigint::BigInt::from_i64(1));
+        let key = realm.collection_key(&fresh, site()).unwrap();
+        let value = realm
+            .space
+            .collection_get(target.0.id, &key)
+            .unwrap()
+            .unwrap();
+        assert_eq!(realm.load(value).unwrap().to_string(), "second");
+        let entries = realm.space.collection_entries(target.0.id).unwrap();
+        let R::BigInt(key) = realm.load(entries[0].0).unwrap() else {
+            panic!("the first entry is the BigInt key")
+        };
+        assert_eq!(key.to_string(), "1");
     }
 
     #[test]

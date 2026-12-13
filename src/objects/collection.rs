@@ -12,9 +12,10 @@
 //! The table is keyed by [`CollectionKey`], not by the retained value. The
 //! space has no strings (they are cells created by the interpreter layer), so
 //! the caller derives the key: strings by their UTF-16 content, numbers by
-//! value with `NaN` canonical and `-0` folded into `+0`, objects by cell
-//! identity. The retained `Value` is what the collection returns and what the
-//! tracer marks, so a string key is kept alive by the entry that holds its cell.
+//! value with `NaN` canonical and `-0` folded into `+0`, BigInts by value,
+//! objects by cell identity. The retained `Value` is what the collection
+//! returns and what the tracer marks, so a string or BigInt key is kept alive
+//! by the entry that holds its cell.
 //!
 //! # Tracing
 //!
@@ -33,6 +34,7 @@
 //! snapshot for the constructors, and nothing runs user code.
 
 use super::{ObjError, ObjectSpace, Value};
+use crate::bigint::BigInt;
 use crate::collections::{Entries, MapKey, OrderedHashMap};
 use crate::heap::Handle;
 use std::hash::{Hash, Hasher};
@@ -79,6 +81,8 @@ pub enum CollectionKey {
     /// Never `-0`; any `NaN` is equal to any other.
     Number(f64),
     String(Arc<[u16]>),
+    /// A primitive compared by value, not by its storage cell.
+    BigInt(Arc<BigInt>),
     /// An object, by identity.
     Cell(Handle),
 }
@@ -105,6 +109,7 @@ impl MapKey for CollectionKey {
             (Self::Boolean(a), Self::Boolean(b)) => a == b,
             (Self::Number(a), Self::Number(b)) => (a.is_nan() && b.is_nan()) || a == b,
             (Self::String(a), Self::String(b)) => a == b,
+            (Self::BigInt(a), Self::BigInt(b)) => a == b,
             (Self::Cell(a), Self::Cell(b)) => a == b,
             _ => false,
         }
@@ -127,7 +132,8 @@ impl MapKey for CollectionKey {
                 (3_u8, bits).hash(&mut hasher);
             }
             Self::String(units) => (4_u8, &**units).hash(&mut hasher),
-            Self::Cell(handle) => (5_u8, handle).hash(&mut hasher),
+            Self::BigInt(value) => (5_u8, value).hash(&mut hasher),
+            Self::Cell(handle) => (6_u8, handle).hash(&mut hasher),
         }
         hasher.finish()
     }

@@ -84,6 +84,18 @@ var sm = Map.groupBy([1, 2, 3], function (x) {
 });
 print('map-keys:' + mapState(sm));
 
+var bigOne = 1n;
+var bigEqual = BigInt(1);
+var bigGroups = Map.groupBy([1, 2, 3, 4, 5], function (x) {
+    return x === 1 ? bigOne : x === 2 ? bigEqual : x === 3 ? 1 : x === 4 ? '1' : 2n;
+});
+print('bigint-group:' + bigGroups.size + '|' + mapState(bigGroups));
+var bigObjectGroups = Object.groupBy([1, 2, 3, 4, 5], function (x) {
+    return x === 1 ? bigOne : x === 2 ? bigEqual : x === 3 ? 1 : x === 4 ? '1' : 2n;
+});
+print('bigint-object-group:' + keys(bigObjectGroups) + '|' +
+      st(bigObjectGroups['1']) + '|' + st(bigObjectGroups['2']));
+
 var parity = Map.groupBy([3, 1, 2, 4], function (x, i) {
     return [x % 2, i];
 });
@@ -198,6 +210,8 @@ const EXPECTED: &[&str] = &[
     "object-key-plain:len=1[1,]",
     "object-key-nullproto:TypeError|No default value",
     "map-keys:sym:g=len=1[1,];1=len=1[2,];1=len=1[3,]",
+    "bigint-group:4|1=len=2[1,2,];1=len=1[3,];1=len=1[4,];2=len=1[5,]",
+    "bigint-object-group:1,2|len=4[1,2,3,4,]|len=1[5,]",
     "array-key-identity:4",
     "map-order:1=len=2[3,1,];0=len=2[2,4,]",
     "object-order:0,1",
