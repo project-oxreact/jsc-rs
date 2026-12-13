@@ -1,0 +1,14 @@
+strict symbol: null|symbol|1
+strict wrapper: null|object|1
+strict prototype: null|object|1
+array strict: 0|symbol|1
+typed strict: 0|symbol|1
+sloppy symbol: null|object|1
+sloppy wrapper: null|object|1
+sloppy prototype: null|object|1
+array sloppy: 0|object|1
+typed sloppy: 0|object|1
+string primitive: function
+number primitive: undefined
+boolean primitive: undefined
+deleted: undefined

@@ -165,11 +165,12 @@ fn pinned_array_from_stress_files() {
             .expect("WEBKIT_SOURCE must name the pinned WebKit checkout"),
     );
     let (native, lib) = native_shell();
-    let name = "array-from-abs-and-floor.js";
-    let path = source_root.join("JSTests/stress").join(name);
-    let expected = run_file(&native, Some(&lib), &path);
-    let actual = run_file(env!("CARGO_BIN_EXE_jsc").as_ref(), None, &path);
-    assert_success(&format!("native {name}"), &expected);
-    assert_success(&format!("rust {name}"), &actual);
-    assert_eq!(actual.stdout, expected.stdout, "{name}");
+    for name in ["array-from-abs-and-floor.js", "symbol-array-from.js"] {
+        let path = source_root.join("JSTests/stress").join(name);
+        let expected = run_file(&native, Some(&lib), &path);
+        let actual = run_file(env!("CARGO_BIN_EXE_jsc").as_ref(), None, &path);
+        assert_success(&format!("native {name}"), &expected);
+        assert_success(&format!("rust {name}"), &actual);
+        assert_eq!(actual.stdout, expected.stdout, "{name}");
+    }
 }

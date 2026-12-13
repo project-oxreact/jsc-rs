@@ -40,6 +40,11 @@ const SCRIPTS: &[(&str, &str, &str)] = &[
         include_str!("symbol_prototype/receivers.txt"),
     ),
     (
+        "iterator",
+        include_str!("symbol_prototype/iterator.js"),
+        include_str!("symbol_prototype/iterator.txt"),
+    ),
+    (
         "wrappers",
         include_str!("symbol_prototype/wrappers.js"),
         include_str!("symbol_prototype/wrappers.txt"),

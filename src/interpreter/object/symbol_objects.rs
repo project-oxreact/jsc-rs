@@ -257,7 +257,12 @@ impl Realm {
         let value = self
             .space
             .get(prototype, key, symbol.0.id)
-            .map_err(|error| self.object_failure(error))?;
+            .map_err(|error| match error {
+                // A script getter on Symbol.prototype runs in the interpreter
+                // with the symbol primitive as its receiver.
+                ObjError::ScriptAccessor { .. } => self.accessor_call(error, false),
+                error => self.object_failure(error),
+            })?;
         self.load(value)
     }
 
