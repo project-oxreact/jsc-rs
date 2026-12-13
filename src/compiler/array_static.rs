@@ -40,6 +40,23 @@ impl Compiler<'_> {
             ArrayBuiltin::ToReversed => (self.reversed_copy_frame()?, 0),
             ArrayBuiltin::Fill => (self.fill_frame()?, 3),
             ArrayBuiltin::CopyWithin => (self.copy_within_frame()?, 3),
+            ArrayBuiltin::ForEach => (
+                self.iteration_frame(array_iteration::Iteration::ForEach)?,
+                2,
+            ),
+            ArrayBuiltin::Find => (self.iteration_frame(array_iteration::Iteration::Find)?, 2),
+            ArrayBuiltin::FindIndex => (
+                self.iteration_frame(array_iteration::Iteration::FindIndex)?,
+                2,
+            ),
+            ArrayBuiltin::FindLast => (
+                self.iteration_frame(array_iteration::Iteration::FindLast)?,
+                2,
+            ),
+            ArrayBuiltin::FindLastIndex => (
+                self.iteration_frame(array_iteration::Iteration::FindLastIndex)?,
+                2,
+            ),
             ArrayBuiltin::SortRead => (self.sort_read(first - 1, first)?, 1),
             ArrayBuiltin::SortWrite => (self.sort_write(first - 1, first)?, 1),
             ArrayBuiltin::SortClone => (self.sort_clone(first - 1)?, 0),

@@ -235,6 +235,11 @@ impl Runtime<'_> {
                 "toReversed",
                 "fill",
                 "copyWithin",
+                "forEach",
+                "find",
+                "findIndex",
+                "findLast",
+                "findLastIndex",
             ]
             .iter()
             .any(|name| key == PropertyKey::from(*name))

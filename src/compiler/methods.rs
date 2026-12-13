@@ -42,11 +42,6 @@ enum Borrowed {
     HasOwnProperty,
     IsPrototypeOf,
     PropertyIsEnumerable,
-    ForEach,
-    Find,
-    FindIndex,
-    FindLast,
-    FindLastIndex,
     Reduce,
     ReduceRight,
     StringAt,
@@ -226,18 +221,6 @@ impl Compiler<'_> {
                 self.regexp_to_string_shadow(p, *object, depth, call)?
             {
                 Some((Borrowed::RegExpToString, shadow, args))
-            } else if let Some((shadow, args)) = self.for_each_shadow(p, *object, depth, call)? {
-                Some((Borrowed::ForEach, shadow, args))
-            } else if let Some((shadow, args)) = self.find_shadow(p, *object, depth, call)? {
-                Some((Borrowed::Find, shadow, args))
-            } else if let Some((shadow, args)) = self.find_index_shadow(p, *object, depth, call)? {
-                Some((Borrowed::FindIndex, shadow, args))
-            } else if let Some((shadow, args)) = self.find_last_shadow(p, *object, depth, call)? {
-                Some((Borrowed::FindLast, shadow, args))
-            } else if let Some((shadow, args)) =
-                self.find_last_index_shadow(p, *object, depth, call)?
-            {
-                Some((Borrowed::FindLastIndex, shadow, args))
             } else if let Some((shadow, args)) = self.reduce_shadow(p, *object, depth, call)? {
                 Some((Borrowed::Reduce, shadow, args))
             } else if let Some((shadow, args)) =
@@ -339,18 +322,6 @@ impl Compiler<'_> {
                 Some((Borrowed::Some, shadow, args))
             } else if let Some((shadow, args)) = self.every_shadow(p, *object, depth, call)? {
                 Some((Borrowed::Every, shadow, args))
-            } else if let Some((shadow, args)) = self.for_each_shadow(p, *object, depth, call)? {
-                Some((Borrowed::ForEach, shadow, args))
-            } else if let Some((shadow, args)) = self.find_shadow(p, *object, depth, call)? {
-                Some((Borrowed::Find, shadow, args))
-            } else if let Some((shadow, args)) = self.find_index_shadow(p, *object, depth, call)? {
-                Some((Borrowed::FindIndex, shadow, args))
-            } else if let Some((shadow, args)) = self.find_last_shadow(p, *object, depth, call)? {
-                Some((Borrowed::FindLast, shadow, args))
-            } else if let Some((shadow, args)) =
-                self.find_last_index_shadow(p, *object, depth, call)?
-            {
-                Some((Borrowed::FindLastIndex, shadow, args))
             } else if let Some((shadow, args)) = self.reduce_shadow(p, *object, depth, call)? {
                 Some((Borrowed::Reduce, shadow, args))
             } else if let Some((shadow, args)) =
@@ -827,27 +798,6 @@ impl Compiler<'_> {
                         &inputs[1..],
                         call,
                     )?,
-                Some((Borrowed::ForEach, _, _)) => {
-                    self.borrowed_for_each(&inputs[1..], matches!(host, Host::Forward(true)), call)?
-                }
-                Some((Borrowed::Find, _, _)) => {
-                    self.borrowed_find(&inputs[1..], matches!(host, Host::Forward(true)), call)?
-                }
-                Some((Borrowed::FindIndex, _, _)) => self.borrowed_find_index(
-                    &inputs[1..],
-                    matches!(host, Host::Forward(true)),
-                    call,
-                )?,
-                Some((Borrowed::FindLast, _, _)) => self.borrowed_find_last(
-                    &inputs[1..],
-                    matches!(host, Host::Forward(true)),
-                    call,
-                )?,
-                Some((Borrowed::FindLastIndex, _, _)) => self.borrowed_find_last_index(
-                    &inputs[1..],
-                    matches!(host, Host::Forward(true)),
-                    call,
-                )?,
                 Some((Borrowed::Reduce, _, _)) => {
                     self.borrowed_reduce(&inputs[1..], matches!(host, Host::Forward(true)), call)?
                 }

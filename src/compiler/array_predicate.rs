@@ -45,9 +45,9 @@
 // (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-//! Lower the explicit `Array.prototype.some.call`/`.every.call`/`.forEach.call`
-//! `.find.call`/`.findIndex.call`/`.findLast.call`/`.findLastIndex.call` and
-//! `.reduce.call`/`.reduceRight.call` forms for array-like receivers. The
+//! The frame of `Array.prototype.forEach`, `find`, `findIndex`, `findLast` and
+//! `findLastIndex`, and the lowering of the explicit `Array.prototype.some.call`/
+//! `.every.call` and `.reduce.call`/`.reduceRight.call` forms for array-like receivers. The
 //! receiver is boxed as needed, `length` is read and converted, then the
 //! callback is checked for callability, matching the pinned builtins' order.
 //! The shared indexed loop reads each index with an ordinary get and calls back
@@ -97,54 +97,20 @@ impl Compiler<'_> {
         self.predicate_shadow(p, object, depth, call, "every")
     }
 
-    pub(super) fn for_each_shadow(
-        &mut self,
-        p: &Program,
-        object: ExprId,
-        depth: u16,
-        call: (usize, usize),
-    ) -> Result<Option<(methods::MethodLookup, Label)>> {
-        self.predicate_shadow(p, object, depth, call, "forEach")
-    }
-
-    pub(super) fn find_shadow(
-        &mut self,
-        p: &Program,
-        object: ExprId,
-        depth: u16,
-        call: (usize, usize),
-    ) -> Result<Option<(methods::MethodLookup, Label)>> {
-        self.predicate_shadow(p, object, depth, call, "find")
-    }
-
-    pub(super) fn find_index_shadow(
-        &mut self,
-        p: &Program,
-        object: ExprId,
-        depth: u16,
-        call: (usize, usize),
-    ) -> Result<Option<(methods::MethodLookup, Label)>> {
-        self.predicate_shadow(p, object, depth, call, "findIndex")
-    }
-
-    pub(super) fn find_last_shadow(
-        &mut self,
-        p: &Program,
-        object: ExprId,
-        depth: u16,
-        call: (usize, usize),
-    ) -> Result<Option<(methods::MethodLookup, Label)>> {
-        self.predicate_shadow(p, object, depth, call, "findLast")
-    }
-
-    pub(super) fn find_last_index_shadow(
-        &mut self,
-        p: &Program,
-        object: ExprId,
-        depth: u16,
-        call: (usize, usize),
-    ) -> Result<Option<(methods::MethodLookup, Label)>> {
-        self.predicate_shadow(p, object, depth, call, "findLastIndex")
+    /// The frame of `Array.prototype.forEach`, `find`, `findIndex`, `findLast` and
+    /// `findLastIndex`, with `this`, the callback and `thisArg` in its first three registers.
+    /// The receiver is converted, its length read and the callback checked in the order of
+    /// the pinned engine, and then every index is read and offered to the callback in the
+    /// loop shared with the other iteration methods. A throw from a getter, a trap or the
+    /// callback shows the native function in its stack.
+    pub(super) fn iteration_frame(&mut self, method: Iteration) -> Result<i32> {
+        let first = FIRST_ARGUMENT as i32;
+        let start = self.out.position();
+        let inputs = [first - 1, first, first + 1];
+        let result = self.borrowed_iteration(method, &inputs, false, (0, 0))?;
+        self.native_frames
+            .push((start..self.out.position(), method.name()));
+        Ok(result)
     }
 
     pub(super) fn reduce_right_shadow(
@@ -183,51 +149,6 @@ impl Compiler<'_> {
         call: (usize, usize),
     ) -> Result<i32> {
         self.borrowed_iteration(Iteration::Every, inputs, apply, call)
-    }
-
-    pub(super) fn borrowed_for_each(
-        &mut self,
-        inputs: &[i32],
-        apply: bool,
-        call: (usize, usize),
-    ) -> Result<i32> {
-        self.borrowed_iteration(Iteration::ForEach, inputs, apply, call)
-    }
-
-    pub(super) fn borrowed_find(
-        &mut self,
-        inputs: &[i32],
-        apply: bool,
-        call: (usize, usize),
-    ) -> Result<i32> {
-        self.borrowed_iteration(Iteration::Find, inputs, apply, call)
-    }
-
-    pub(super) fn borrowed_find_index(
-        &mut self,
-        inputs: &[i32],
-        apply: bool,
-        call: (usize, usize),
-    ) -> Result<i32> {
-        self.borrowed_iteration(Iteration::FindIndex, inputs, apply, call)
-    }
-
-    pub(super) fn borrowed_find_last(
-        &mut self,
-        inputs: &[i32],
-        apply: bool,
-        call: (usize, usize),
-    ) -> Result<i32> {
-        self.borrowed_iteration(Iteration::FindLast, inputs, apply, call)
-    }
-
-    pub(super) fn borrowed_find_last_index(
-        &mut self,
-        inputs: &[i32],
-        apply: bool,
-        call: (usize, usize),
-    ) -> Result<i32> {
-        self.borrowed_iteration(Iteration::FindLastIndex, inputs, apply, call)
     }
 
     pub(super) fn borrowed_reduce(

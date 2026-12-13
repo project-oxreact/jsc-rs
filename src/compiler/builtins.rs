@@ -908,7 +908,17 @@ fn virtual_method(receiver: &RuntimeValue, key: &RuntimeValue) -> Option<Host> {
                     ))
         }
         Host::ArrayIteration(method) => {
-            receiver.is_array() || (typed && method != Iteration::FlatMap)
+            // `forEach` and the `find` family are functions of `Array.prototype` to find.
+            (receiver.is_array()
+                && !matches!(
+                    method,
+                    Iteration::ForEach
+                        | Iteration::Find
+                        | Iteration::FindIndex
+                        | Iteration::FindLast
+                        | Iteration::FindLastIndex
+                ))
+                || (typed && method != Iteration::FlatMap)
         }
         Host::NumberMethod(_) => receiver.as_scalar().is_some_and(Word::is_number),
         Host::CollectionMethod(method) => method == CollectionMethod::Set && typed,

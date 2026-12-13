@@ -38,6 +38,16 @@ const ARRAY_UNSCOPABLES: [&str; 16] = [
     "values",
 ];
 
+/// The array methods that run a callback over the elements and are functions of
+/// `Array.prototype`, in the order of `Prototypes::array_iteration`.
+const ITERATION_BUILTINS: [(&str, ArrayBuiltin); 5] = [
+    ("forEach", ArrayBuiltin::ForEach),
+    ("find", ArrayBuiltin::Find),
+    ("findIndex", ArrayBuiltin::FindIndex),
+    ("findLast", ArrayBuiltin::FindLast),
+    ("findLastIndex", ArrayBuiltin::FindLastIndex),
+];
+
 #[derive(Clone, Copy)]
 pub(super) struct Prototypes {
     pub(super) object: Value,
@@ -57,6 +67,8 @@ pub(super) struct Prototypes {
     array_to_reversed: Value,
     array_fill: Value,
     array_copy_within: Value,
+    /// `forEach`, `find`, `findIndex`, `findLast` and `findLastIndex`, in that order.
+    array_iteration: [Value; 5],
     reflect: Value,
     pub(super) global: Value,
     pub(super) array: Value,
@@ -677,6 +689,21 @@ impl Realm {
             &"copyWithin".into(),
             &Descriptor::data(Some(copy_within), Some(true), Some(false), Some(true)),
         )?;
+        // `forEach` and the `find` family, each of length 1.
+        let mut iteration = [Value::UNDEFINED; 5];
+        for (slot, (name, builtin)) in iteration.iter_mut().zip(ITERATION_BUILTINS) {
+            let function = self.dynamic_intrinsic(
+                function_prototype,
+                name,
+                HostConstructor::Builtin(BuiltinFrame::Array(builtin)),
+            )?;
+            space.define_own_property(
+                array,
+                &name.into(),
+                &Descriptor::data(Some(function), Some(true), Some(false), Some(true)),
+            )?;
+            *slot = function;
+        }
         // The names a `with` statement must not capture from an array.
         let unscopables = space.new_object(None)?;
         for name in ARRAY_UNSCOPABLES {
@@ -1161,6 +1188,7 @@ impl Realm {
             array_to_reversed: to_reversed,
             array_fill: fill,
             array_copy_within: copy_within,
+            array_iteration: iteration,
             reflect,
             object_constructor,
             weak_ref,
@@ -1415,7 +1443,7 @@ impl ObjectRef {
     /// Reject a missing or modified member before sharing the context prototype.
     pub(crate) fn pristine_array_members(&self, keys: &[PropertyKey]) -> Result<bool, Error> {
         let realm = &self.0.realm;
-        if keys.len() != 14 {
+        if keys.len() != 19 {
             return Ok(false);
         }
         let function = |key: &PropertyKey, expected: CollectionFunction| {
@@ -1430,7 +1458,7 @@ impl ObjectRef {
             .well_known_key(WellKnown::Unscopables)
             .map_err(|_| Error::Heap)?;
         let at = realm.prototypes()?.array_at;
-        let (sort, to_sorted, reverse, to_reversed, fill, copy_within) = {
+        let (sort, to_sorted, reverse, to_reversed, fill, copy_within, iteration) = {
             let roots = realm.prototypes()?;
             (
                 roots.array_sort,
@@ -1439,6 +1467,7 @@ impl ObjectRef {
                 roots.array_to_reversed,
                 roots.array_fill,
                 roots.array_copy_within,
+                roots.array_iteration,
             )
         };
         let untouched = |key: &PropertyKey| -> bool {
@@ -1455,6 +1484,13 @@ impl ObjectRef {
                 ("fill", fill),
                 ("copyWithin", copy_within),
             ] {
+                if key == &PropertyKey::from(name) {
+                    return matches!(self.own_data_property(key), Ok(DataProperty {
+                        value: R::Object(f), writable: true, enumerable: false, configurable: true
+                    }) if f.identity() == expected);
+                }
+            }
+            for ((name, _), expected) in ITERATION_BUILTINS.into_iter().zip(iteration) {
                 if key == &PropertyKey::from(name) {
                     return matches!(self.own_data_property(key), Ok(DataProperty {
                         value: R::Object(f), writable: true, enumerable: false, configurable: true
