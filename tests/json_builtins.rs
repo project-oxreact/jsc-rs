@@ -85,6 +85,18 @@ var ropeText='x'.repeat(40000)+'y"'.repeat(40000); var quoted=strOf(ropeText); p
 print(typeof strOf({}), typeof strOf(undefined), strOf({}).length);
 "#;
 
+const BOXED_GAP: &str = r#"
+var fields=['a'], gap=new String('!');
+gap.toString=function(){fields[0]='b';gc();return '--'};
+print(JSON.stringify({a:1,b:2},fields,gap));
+var width=new Number(1);
+width.valueOf=function(){return 2.5};
+print(JSON.stringify([0],null,width));
+print(JSON.stringify([1],null,new String('...')));
+var p=Proxy.revocable([],{});p.revoke();
+try {JSON.stringify({},p.proxy,gap)}catch(e){print(String(e))}
+"#;
+
 const INDENT: &str = r#"
 var d={a:[1,{b:2,c:[]},{}],e:'x',f:{g:null}};
 print(strOf(d,null,2));
@@ -180,6 +192,7 @@ fn scripts() -> Vec<(&'static str, String)> {
         ("parse_errors", PARSE_ERRORS),
         ("stringify", STRINGIFY),
         ("indent", INDENT),
+        ("boxed_gap", BOXED_GAP),
         ("replacer", REPLACER),
         ("cycles", CYCLES),
         ("bounds", BOUNDS),
@@ -210,6 +223,7 @@ const EXPECTED: &[(&str, &str)] = &[
     ),
     ("stringify", include_str!("json_builtins/stringify.txt")),
     ("indent", include_str!("json_builtins/indent.txt")),
+    ("boxed_gap", include_str!("json_builtins/boxed_gap.txt")),
     ("replacer", include_str!("json_builtins/replacer.txt")),
     ("cycles", include_str!("json_builtins/cycles.txt")),
     ("bounds", include_str!("json_builtins/bounds.txt")),
@@ -431,15 +445,15 @@ const UPSTREAM: &[(&str, Option<&str>)] = &[
     // The million-object chain exhausts the shell budget before serialization.
     ("json-stringify-stack-overflow.js", Some("BudgetExceeded")),
     ("self-reference-json-stringify-overflow.js", None),
-    // Proxy, `new String`, function values.
+    // A revoked replacer throws before the gap can run its conversion hook.
     (
         "json-stringify-gap-calculation-should-be-after-replacer-check.js",
-        Some("Unsupported constructor at UTF-16 offset 465"),
+        None,
     ),
-    // Symbol, boxed primitives and BigInt.
+    // Its slow path uses a callable replacer.
     (
         "json-stringify-space-fast-path.js",
-        Some("Unsupported constructor"),
+        Some("opcode: \"op_call\""),
     ),
     // Arrow functions as replacers and `toJSON`.
     (

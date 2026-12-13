@@ -411,6 +411,13 @@ impl Compiler<'_> {
                 CallKind::Construct,
             );
         }
+        if let Callee::Host(Host::Json(interpreter::JsonMethod::Stringify)) = callee
+            && !construct
+            && inputs.len() >= 3
+            && inputs[2] < FIRST_CONSTANT_REGISTER
+        {
+            self.prepare_json_gap(&mut inputs, call)?;
+        }
         if let Callee::Host(Host::ArrayFrom) = callee
             && !inputs.is_empty()
             && !construct

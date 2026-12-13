@@ -56,6 +56,8 @@ pub(crate) const MAX_STEPS: usize = 1 << 27;
 pub(crate) enum JsonMethod {
     Parse,
     Stringify,
+    GapType,
+    PropertyList,
 }
 
 impl JsonMethod {
@@ -90,6 +92,34 @@ impl super::Runtime<'_> {
             });
         }
         match method {
+            // These two internal calls let the compiler run a boxed gap's
+            // conversion hooks on the VM stack after collecting the names.
+            JsonMethod::GapType => match arg(0) {
+                R::Object(o) if o.wrapped_text().is_some() => Ok(Word::TRUE.into()),
+                R::Object(o)
+                    if self
+                        .realm
+                        .boxed_scalar(o.identity())
+                        .is_some_and(|w| w.is_number()) =>
+                {
+                    Ok(Word::FALSE.into())
+                }
+                _ => Ok(UNDEFINED),
+            },
+            JsonMethod::PropertyList => {
+                if matches!(arg(0), R::Object(o) if o.is_callback()) {
+                    return Err(self.unsupported(site));
+                }
+                match self.json_property_list(arg(0), site)? {
+                    None => Ok(UNDEFINED),
+                    Some(names) => self.array(
+                        names
+                            .iter()
+                            .map(|name| R::String(name.as_slice().into()))
+                            .collect(),
+                    ),
+                }
+            }
             JsonMethod::Parse => self.json_parse(arg(0), site),
             JsonMethod::Stringify => self.json_stringify(arg(0), arg(1), arg(2), site),
         }
@@ -364,6 +394,19 @@ impl super::Runtime<'_> {
         };
         let space = &self.realm.space;
         let id = object.0.id;
+        if object.is_proxy() {
+            if matches!(space.live_proxy(id), Err(ObjError::TypeError(_))) {
+                return Err(self.throw_type_error(
+                    "Array.isArray cannot be called on a Proxy that has been revoked",
+                    site,
+                ));
+            }
+            // Reading a proxied array must go through its get traps.
+            if object.proxy_is_array()? {
+                return Err(self.unsupported(site));
+            }
+            return Ok(None);
+        }
         let Some(length) = space.array_length(id).map_err(|_| Error::Heap)? else {
             return Ok(None);
         };
