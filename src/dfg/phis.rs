@@ -26,7 +26,8 @@
 use super::cfg::Cfg;
 use super::dominators::Dominators;
 use super::frontiers::DominanceFrontiers;
-use crate::liveness::Locals;
+use crate::compiler::BlockView;
+use crate::liveness::{self, Frame, Locals};
 
 /// One planned phi placement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -123,3 +124,67 @@ pub fn plan_phis_live_in(cfg: &Cfg, dom: &Dominators, def_blocks: &[Vec<usize>])
         live.get(block).is_some_and(|s| s.contains(&variable))
     })
 }
+
+/// Local definition blocks extracted from a compiled block's real bytecode:
+/// for each local, the CFG block indices containing an instruction that
+/// defines it (`Operation::defs` in the liveness analysis, which models
+/// `op_mov`/`op_add`/... destinations and `op_enter`'s whole-frame init).
+pub fn local_def_blocks(block: &BlockView<'_>) -> Result<Vec<Vec<usize>>, liveness::Error> {
+    let count = block.locals() as u32;
+    let frame = Frame {
+        num_vars: count,
+        num_callee_locals: count,
+    };
+    let analysis = liveness::analyze(block.bytecode(), frame)?;
+    let mut def_blocks: Vec<Vec<usize>> = vec![Vec::new(); count as usize];
+    // Real blocks are analysis.blocks()[1..len-1]; our Cfg block index i
+    // is raw analysis index i+1.
+    let raw_blocks = analysis.blocks();
+    for (raw, b) in raw_blocks.iter().enumerate().skip(1) {
+        if raw == raw_blocks.len() - 1 {
+            break; // synthetic exit
+        }
+        let cfg_index = raw - 1;
+        for op in &b.operations {
+            for local in op.defs.clone() {
+                if (local as usize) < def_blocks.len() {
+                    def_blocks[local as usize].push(cfg_index);
+                }
+            }
+        }
+    }
+    Ok(def_blocks)
+}
+
+/// Plan phis for every local of a compiled block, using the block's real
+/// bytecode def sites and its live-in sets for pruning.
+pub fn plan_block_phis(block: &BlockView<'_>) -> Result<(Cfg, Dominators, PhiPlan), PlanPhisError> {
+    let cfg = super::cfg::build_cfg(block).map_err(PlanPhisError::Cfg)?;
+    let dom = Dominators::new(&cfg).map_err(PlanPhisError::Dominators)?;
+    let def_blocks = local_def_blocks(block).map_err(PlanPhisError::Liveness)?;
+    let plan = plan_phis_live_in(&cfg, &dom, &def_blocks);
+    Ok((cfg, dom, plan))
+}
+
+/// Errors from [`plan_block_phis`].
+#[derive(Debug)]
+pub enum PlanPhisError {
+    /// CFG construction/validation failed.
+    Cfg(super::cfg::CfgError),
+    /// Dominator computation failed.
+    Dominators(super::dominators::DominatorError),
+    /// Liveness analysis (def extraction) failed.
+    Liveness(liveness::Error),
+}
+
+impl std::fmt::Display for PlanPhisError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Cfg(e) => write!(f, "cfg: {e}"),
+            Self::Dominators(e) => write!(f, "dominators: {e}"),
+            Self::Liveness(e) => write!(f, "liveness: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for PlanPhisError {}

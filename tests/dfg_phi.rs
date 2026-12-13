@@ -161,3 +161,59 @@ fn duplicate_def_blocks_place_phi_once() {
     assert_eq!(plan.total_phis(), 1);
     assert_eq!(plan.phis_for(0).len(), 1);
 }
+
+#[test]
+fn real_bytecode_diamond_phi_at_the_actual_join() {
+    // if (a) x=1; else x=2; return x — local holding x has defs in both arms;
+    // the phi lands at the real join block (the block after the branch with
+    // >= 2 preds whose live_in contains that local).
+    use jsc_rs::dfg::plan_block_phis;
+    let program = script("function f(a){ let x=0; if (a) x=1; else x=2; return x } f(1)");
+    let fb = program.function_block(0).unwrap();
+    let (cfg, _dom, plan) = plan_block_phis(&fb).unwrap();
+    // Exactly one local gets a phi, at exactly one block.
+    let with_phis: Vec<(u32, Vec<usize>)> = plan
+        .placements
+        .iter()
+        .enumerate()
+        .filter(|(_, ps)| !ps.is_empty())
+        .map(|(v, ps)| (v as u32, ps.iter().map(|p| p.block).collect()))
+        .collect();
+    assert_eq!(with_phis.len(), 1, "{with_phis:?}");
+    let (var, blocks) = &with_phis[0];
+    assert_eq!(blocks.len(), 1);
+    let join = blocks[0];
+    // The phi block must be a real join (>= 2 predecessors) whose live_in
+    // contains the variable (pruned otherwise).
+    assert!(cfg.blocks[join].predecessors.len() >= 2);
+    assert!(cfg.blocks[join].live_in.contains(var));
+}
+
+#[test]
+fn real_bytecode_loop_header_phi_location() {
+    use jsc_rs::dfg::plan_block_phis;
+    let program =
+        script("function f(n){ let s=0; let i=0; while(i<n){ s=s+i; i=i+1 } return s } f(3)");
+    let fb = program.function_block(0).unwrap();
+    let (cfg, _dom, plan) = plan_block_phis(&fb).unwrap();
+    // The loop header is the block with a back-edge predecessor.
+    let header = cfg
+        .blocks
+        .iter()
+        .find(|b| b.predecessors.iter().any(|&p| p > b.index))
+        .unwrap()
+        .index;
+    // Some local defined in the loop body must have a phi exactly at the
+    // header (loop-carried variable), and its live_in at the header is set.
+    let header_phis: Vec<u32> = plan
+        .placements
+        .iter()
+        .enumerate()
+        .filter(|(_, ps)| ps.iter().any(|p| p.block == header))
+        .map(|(v, _)| v as u32)
+        .collect();
+    assert!(!header_phis.is_empty(), "no phi at loop header {header}");
+    for v in &header_phis {
+        assert!(cfg.blocks[header].live_in.contains(v));
+    }
+}

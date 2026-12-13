@@ -75,7 +75,10 @@ pub use graph::{
 };
 pub use loops::{NO_LOOP, NaturalLoop, NaturalLoops};
 pub use node_flags::{NodeFlags, RareCaseProfilingSource};
-pub use phis::{PhiPlacement, PhiPlan, plan_phis, plan_phis_live_in};
+pub use phis::{
+    PhiPlacement, PhiPlan, PlanPhisError, local_def_blocks, plan_block_phis, plan_phis,
+    plan_phis_live_in,
+};
 pub use predict::{
     AddOperandSpeculation, AddResultPrediction, DfgAddPlan, DfgAddSite, DfgError, ResultKind,
     SubResultPrediction, add_should_speculate_int52, add_speculation_mode,
