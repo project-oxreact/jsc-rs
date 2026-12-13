@@ -1024,6 +1024,14 @@ impl Compiler<'_> {
             StringIncludes => return self.string_pattern_frame(StringMethod::Includes),
             StringStartsWith => return self.string_pattern_frame(StringMethod::StartsWith),
             StringEndsWith => return self.string_pattern_frame(StringMethod::EndsWith),
+            StringTrim => return self.string_no_args_frame(StringMethod::Trim),
+            StringTrimStart => return self.string_no_args_frame(StringMethod::TrimStart),
+            StringTrimEnd => return self.string_no_args_frame(StringMethod::TrimEnd),
+            StringIsWellFormed => return self.string_no_args_frame(StringMethod::IsWellFormed),
+            StringToWellFormed => return self.string_no_args_frame(StringMethod::ToWellFormed),
+            StringToLowerCase => return self.string_no_args_frame(StringMethod::ToLowerCase),
+            StringToUpperCase => return self.string_no_args_frame(StringMethod::ToUpperCase),
+            StringNormalize => return self.string_normalize_frame(),
             ObjectDefineGetter | ObjectDefineSetter => {
                 let (method, message) = if method == ObjectDefineGetter {
                     (ObjectPrototypeMethod::DefineGetter, "invalid getter usage")

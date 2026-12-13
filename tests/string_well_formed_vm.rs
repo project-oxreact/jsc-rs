@@ -163,16 +163,9 @@ fn ropes_are_flattened_for_both_methods() {
 
 #[test]
 fn string_conversion_of_primitives_and_errors_are_exceptions() {
-    // (5).isWellFormed is not a method read in this engine, matching the
-    // other string methods; the receiver is coerced only on the prototype call.
+    // A number receiver has no isWellFormed method, so calling it throws TypeError.
     assert_eq!(value("typeof (5).isWellFormed"), text("undefined"));
-    // A number receiver has no such method in this engine: the property read
-    // is undefined and the call is unsupported, as for the other string methods.
-    assert_eq!(value("typeof (5).isWellFormed"), text("undefined"));
-    assert!(matches!(
-        script("(5).isWellFormed()").execute_value(10_000),
-        Err(Error::Unsupported { .. })
-    ));
+    assert_eq!(value_or_error_name("(5).isWellFormed()"), text("TypeError"));
     // A symbol receiver converts only through String(symbol), so the
     // prototype call on a symbol is the conversion error.
     assert!(matches!(

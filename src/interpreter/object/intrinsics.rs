@@ -223,6 +223,14 @@ pub(crate) enum BuiltinFrame {
     StringIncludes,
     StringStartsWith,
     StringEndsWith,
+    StringTrim,
+    StringTrimStart,
+    StringTrimEnd,
+    StringIsWellFormed,
+    StringToWellFormed,
+    StringToLowerCase,
+    StringToUpperCase,
+    StringNormalize,
     StringRaw,
     ObjectDefineGetter,
     ObjectDefineSetter,
@@ -308,6 +316,14 @@ impl BuiltinFrame {
                 | ArrayBuiltin::ToLocaleString,
             )
             | Self::Array(ArrayBuiltin::ToString)
+            | Self::StringTrim
+            | Self::StringTrimStart
+            | Self::StringTrimEnd
+            | Self::StringIsWellFormed
+            | Self::StringToWellFormed
+            | Self::StringToLowerCase
+            | Self::StringToUpperCase
+            | Self::StringNormalize
             | Self::CaptureStackTrace
             | Self::RegExpToString
             | Self::ObjectToString
@@ -832,6 +848,14 @@ impl HostConstructor {
             Self::Builtin(BuiltinFrame::StringIncludes) => "includes",
             Self::Builtin(BuiltinFrame::StringStartsWith) => "startsWith",
             Self::Builtin(BuiltinFrame::StringEndsWith) => "endsWith",
+            Self::Builtin(BuiltinFrame::StringTrim) => "trim",
+            Self::Builtin(BuiltinFrame::StringTrimStart) => "trimStart",
+            Self::Builtin(BuiltinFrame::StringTrimEnd) => "trimEnd",
+            Self::Builtin(BuiltinFrame::StringIsWellFormed) => "isWellFormed",
+            Self::Builtin(BuiltinFrame::StringToWellFormed) => "toWellFormed",
+            Self::Builtin(BuiltinFrame::StringToLowerCase) => "toLowerCase",
+            Self::Builtin(BuiltinFrame::StringToUpperCase) => "toUpperCase",
+            Self::Builtin(BuiltinFrame::StringNormalize) => "normalize",
             Self::Builtin(BuiltinFrame::SymbolCreate) => "Symbol",
             Self::Builtin(BuiltinFrame::Object(method)) => method.name(),
             Self::Builtin(BuiltinFrame::ObjectGroupBy) => "groupBy",

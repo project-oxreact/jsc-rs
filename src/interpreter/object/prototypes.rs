@@ -1298,6 +1298,12 @@ impl Realm {
             ("includes", BuiltinFrame::StringIncludes),
             ("startsWith", BuiltinFrame::StringStartsWith),
             ("endsWith", BuiltinFrame::StringEndsWith),
+            ("trim", BuiltinFrame::StringTrim),
+            ("isWellFormed", BuiltinFrame::StringIsWellFormed),
+            ("toWellFormed", BuiltinFrame::StringToWellFormed),
+            ("toLowerCase", BuiltinFrame::StringToLowerCase),
+            ("toUpperCase", BuiltinFrame::StringToUpperCase),
+            ("normalize", BuiltinFrame::StringNormalize),
         ] {
             let method =
                 self.dynamic_intrinsic(function_prototype, name, HostConstructor::Builtin(frame))?;
@@ -1306,6 +1312,21 @@ impl Realm {
                 &name.into(),
                 &Descriptor::data(Some(method), Some(true), Some(false), Some(true)),
             )?;
+        }
+        // Annex B requires trimLeft === trimStart and trimRight === trimEnd.
+        for (name, alias, frame) in [
+            ("trimStart", "trimLeft", BuiltinFrame::StringTrimStart),
+            ("trimEnd", "trimRight", BuiltinFrame::StringTrimEnd),
+        ] {
+            let method =
+                self.dynamic_intrinsic(function_prototype, name, HostConstructor::Builtin(frame))?;
+            for prop in [name, alias] {
+                space.define_own_property(
+                    string,
+                    &prop.into(),
+                    &Descriptor::data(Some(method), Some(true), Some(false), Some(true)),
+                )?;
+            }
         }
         let symbol = self.function_value(
             function_prototype,

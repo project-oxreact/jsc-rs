@@ -4,8 +4,7 @@
 // FunctionCallBracketNode and MethodDefinitionNode). See WEBKIT-LICENSES
 // and ../interpreter/COPYING.LIB.
 
-use super::builtins::{ArrayMethod, DYNAMIC_STRING_METHOD_COUNT, RegExpMethod, StringMethod};
-use super::conversion::Hint;
+use super::builtins::{ArrayMethod, RegExpMethod, StringMethod};
 use super::*;
 use crate::interpreter::{
     ObjectPrototypeMethod, PrototypeKind, ReflectMethod, SymbolMethod, TypedMethod, WellKnown,
@@ -36,11 +35,6 @@ enum Borrowed {
     HasOwnProperty,
     IsPrototypeOf,
     PropertyIsEnumerable,
-    StringTrim,
-    StringTrimStart,
-    StringTrimEnd,
-    StringIsWellFormed,
-    StringToWellFormed,
 }
 
 impl Compiler<'_> {
@@ -167,25 +161,8 @@ impl Compiler<'_> {
                 self.regexp_to_string_shadow(p, *object, depth, call)?
             {
                 Some((Borrowed::RegExpToString, shadow, args))
-            } else if let Some((shadow, args)) =
-                self.string_at_shadow(p, *object, depth, call, "isWellFormed")?
-            {
-                Some((Borrowed::StringIsWellFormed, shadow, args))
-            } else if let Some((shadow, args)) =
-                self.string_at_shadow(p, *object, depth, call, "toWellFormed")?
-            {
-                Some((Borrowed::StringToWellFormed, shadow, args))
-            } else if let Some((shadow, args)) =
-                self.string_at_shadow(p, *object, depth, call, "trim")?
-            {
-                Some((Borrowed::StringTrim, shadow, args))
-            } else if let Some((shadow, args)) =
-                self.string_at_shadow(p, *object, depth, call, "trimStart")?
-            {
-                Some((Borrowed::StringTrimStart, shadow, args))
             } else {
-                self.string_at_shadow(p, *object, depth, call, "trimEnd")?
-                    .map(|(shadow, args)| (Borrowed::StringTrimEnd, shadow, args))
+                None
             }
         } else if matches!(host, Some(Host::Forward(true))) {
             if let Some((shadow, args)) = self.at_shadow(p, *object, depth, call)? {
@@ -198,17 +175,8 @@ impl Compiler<'_> {
                 self.last_index_of_shadow(p, *object, depth, call)?
             {
                 Some((Borrowed::LastIndexOf, shadow, args))
-            } else if let Some((shadow, args)) =
-                self.string_at_shadow(p, *object, depth, call, "trim")?
-            {
-                Some((Borrowed::StringTrim, shadow, args))
-            } else if let Some((shadow, args)) =
-                self.string_at_shadow(p, *object, depth, call, "trimStart")?
-            {
-                Some((Borrowed::StringTrimStart, shadow, args))
             } else {
-                self.string_at_shadow(p, *object, depth, call, "trimEnd")?
-                    .map(|(shadow, args)| (Borrowed::StringTrimEnd, shadow, args))
+                None
             }
         } else {
             None
@@ -275,25 +243,6 @@ impl Compiler<'_> {
         if let Some((_, _, absent)) = dispatch {
             self.out.bind(absent)?;
         }
-        // A dynamic key can name the virtual string `slice`. Resolve the
-        // shadow now, before arguments, so the ordinary call path still sees
-        // a concrete replacement or an explicit undefined.
-        let dynamic_string = if host.is_none()
-            && !spread
-            && !*optional
-            && !grouped
-            && matches!(property, Property::Computed(id)
-                if !matches!(p.expr(*id).kind, ExprKind::String(_) | ExprKind::Number(_)))
-        {
-            Some(self.emit_call(
-                Callee::Host(Host::DynamicStringMethodCheck),
-                &[receiver, key, function],
-                call,
-                false,
-            )?)
-        } else {
-            None
-        };
         if let Some((short, outer)) = boundary {
             self.optional_target = outer;
             let ready = self.out.new_label();
@@ -390,15 +339,6 @@ impl Compiler<'_> {
         }
         let Some((host, found, _)) = dispatch else {
             let public_key = !grouped && !matches!(property, Property::Private(_));
-            if let Some(mode) = dynamic_string {
-                return self.dynamic_string_method_call(
-                    mode,
-                    function,
-                    &inputs,
-                    public_key.then_some(key),
-                    call,
-                );
-            }
             return self.script_method(function, &inputs, public_key.then_some(key), call);
         };
         if let Some(skip) = skip {
@@ -576,21 +516,6 @@ impl Compiler<'_> {
                         &inputs[1..],
                         call,
                     )?,
-                Some((Borrowed::StringTrim, _, _)) => {
-                    self.borrowed_string_no_args(StringMethod::Trim, &inputs[1..], call)?
-                }
-                Some((Borrowed::StringTrimStart, _, _)) => {
-                    self.borrowed_string_no_args(StringMethod::TrimStart, &inputs[1..], call)?
-                }
-                Some((Borrowed::StringTrimEnd, _, _)) => {
-                    self.borrowed_string_no_args(StringMethod::TrimEnd, &inputs[1..], call)?
-                }
-                Some((Borrowed::StringIsWellFormed, _, _)) => {
-                    self.borrowed_string_no_args(StringMethod::IsWellFormed, &inputs[1..], call)?
-                }
-                Some((Borrowed::StringToWellFormed, _, _)) => {
-                    self.borrowed_string_no_args(StringMethod::ToWellFormed, &inputs[1..], call)?
-                }
                 None => unreachable!("intrinsic path has a borrowed method"),
             };
             self.mov(result, copy)?;
@@ -1020,353 +945,6 @@ impl Compiler<'_> {
         Ok(result)
     }
 
-    /// `at` and `charAt` read one index argument. Convert it with the ordinary
-    /// number hint so object `valueOf`/`toString` calls and their exceptions
-    /// happen after argument evaluation, then reuse the existing string method.
-    fn string_at_inputs(&mut self, inputs: &[i32], call: (usize, usize)) -> Result<Vec<i32>> {
-        let mut at_inputs = vec![inputs[0]];
-        if let Some(&index) = inputs.get(1) {
-            at_inputs.push(self.primitive(index, call, Hint::Number)?);
-        }
-        Ok(at_inputs)
-    }
-
-    /// `indexOf`/`lastIndexOf` read a search value and position. Convert the
-    /// search with the string hint before the position with the number hint,
-    /// then reuse the existing string search implementation.
-    fn string_search_inputs(&mut self, inputs: &[i32], call: (usize, usize)) -> Result<Vec<i32>> {
-        let undefined = self.constant(Word::UNDEFINED)?;
-        let search = inputs.get(1).copied().unwrap_or(undefined);
-        let search = self.string_search_value(search, call)?;
-        let position = inputs.get(2).copied().unwrap_or(undefined);
-        let position = self.primitive(position, call, Hint::Number)?;
-        Ok(vec![inputs[0], search, position])
-    }
-
-    /// `startsWith`/`endsWith` run IsRegExp and ToString on the search value
-    /// before converting the position. The receiver is already a string-like
-    /// value on the dynamic path.
-    fn string_pattern_inputs(
-        &mut self,
-        method: StringMethod,
-        inputs: &[i32],
-        call: (usize, usize),
-    ) -> Result<Vec<i32>> {
-        let undefined = self.constant(Word::UNDEFINED)?;
-        let search = inputs.get(1).copied().unwrap_or(undefined);
-        let search = self.string_pattern_value(method, search, call)?;
-        let position = inputs.get(2).copied().unwrap_or(undefined);
-        let position = self.string_position_value(position, call)?;
-        Ok(vec![inputs[0], search, position])
-    }
-
-    /// A dynamic key can name one of the virtual string methods lowered
-    /// here. The host returns `-1` for an ordinary/script call, `0..=2` for a
-    /// native slice/substring/substr, and `3..=5` for an explicit `undefined`
-    /// shadow of that method. The native branches share the same argument
-    /// list, so receiver and argument evaluation stay in source order.
-    fn dynamic_string_method_call(
-        &mut self,
-        mode: i32,
-        function: i32,
-        inputs: &[i32],
-        key: Option<i32>,
-        call: (usize, usize),
-    ) -> Result<i32> {
-        let script = self.out.new_label();
-        let shadow_undefined = self.out.new_label();
-        let native_slice = self.out.new_label();
-        let native_substring = self.out.new_label();
-        let native_substr = self.out.new_label();
-        let native_at = self.out.new_label();
-        let native_char_at = self.out.new_label();
-        let native_char_code_at = self.out.new_label();
-        let native_code_point_at = self.out.new_label();
-        let native_index_of = self.out.new_label();
-        let native_last_index_of = self.out.new_label();
-        let native_starts_with = self.out.new_label();
-        let native_ends_with = self.out.new_label();
-        let native_includes = self.out.new_label();
-        let native_repeat = self.out.new_label();
-        let native_trim = self.out.new_label();
-        let native_trim_start = self.out.new_label();
-        let native_trim_end = self.out.new_label();
-        let done = self.out.new_label();
-        let result = self.local()?;
-        let zero = self.constant(Word::from_i32(0))?;
-        let one = self.constant(Word::from_i32(1))?;
-        let two = self.constant(Word::from_i32(2))?;
-        let three = self.constant(Word::from_i32(3))?;
-        let four = self.constant(Word::from_i32(4))?;
-        let five = self.constant(Word::from_i32(5))?;
-        let six = self.constant(Word::from_i32(6))?;
-        let seven = self.constant(Word::from_i32(7))?;
-        let eight = self.constant(Word::from_i32(8))?;
-        let nine = self.constant(Word::from_i32(9))?;
-        let ten = self.constant(Word::from_i32(10))?;
-        let eleven = self.constant(Word::from_i32(11))?;
-        let twelve = self.constant(Word::from_i32(12))?;
-        let thirteen = self.constant(Word::from_i32(13))?;
-        let fourteen = self.constant(Word::from_i32(14))?;
-        let fifteen = self.constant(Word::from_i32(15))?;
-        let count = self.constant(Word::from_i32(DYNAMIC_STRING_METHOD_COUNT))?;
-        let not_applicable = self.binary(BinaryOp::Lt, mode, zero, call.0)?;
-        self.out
-            .branch(opcode("op_jtrue"), &[Register(not_applicable)], script)?;
-        let undefined = self.binary(BinaryOp::Ge, mode, count, call.0)?;
-        self.out
-            .branch(opcode("op_jtrue"), &[Register(undefined)], shadow_undefined)?;
-        let slice = self.binary(BinaryOp::StrictEq, mode, zero, call.0)?;
-        self.out
-            .branch(opcode("op_jtrue"), &[Register(slice)], native_slice)?;
-        let substring = self.binary(BinaryOp::StrictEq, mode, one, call.0)?;
-        self.out
-            .branch(opcode("op_jtrue"), &[Register(substring)], native_substring)?;
-        let substr = self.binary(BinaryOp::StrictEq, mode, two, call.0)?;
-        self.out
-            .branch(opcode("op_jtrue"), &[Register(substr)], native_substr)?;
-        let at = self.binary(BinaryOp::StrictEq, mode, three, call.0)?;
-        self.out
-            .branch(opcode("op_jtrue"), &[Register(at)], native_at)?;
-        let char_at = self.binary(BinaryOp::StrictEq, mode, four, call.0)?;
-        self.out
-            .branch(opcode("op_jtrue"), &[Register(char_at)], native_char_at)?;
-        let char_code_at = self.binary(BinaryOp::StrictEq, mode, five, call.0)?;
-        self.out.branch(
-            opcode("op_jtrue"),
-            &[Register(char_code_at)],
-            native_char_code_at,
-        )?;
-        let code_point_at = self.binary(BinaryOp::StrictEq, mode, six, call.0)?;
-        self.out.branch(
-            opcode("op_jtrue"),
-            &[Register(code_point_at)],
-            native_code_point_at,
-        )?;
-        let index_of = self.binary(BinaryOp::StrictEq, mode, seven, call.0)?;
-        self.out
-            .branch(opcode("op_jtrue"), &[Register(index_of)], native_index_of)?;
-        let last_index_of = self.binary(BinaryOp::StrictEq, mode, eight, call.0)?;
-        self.out.branch(
-            opcode("op_jtrue"),
-            &[Register(last_index_of)],
-            native_last_index_of,
-        )?;
-        let starts_with = self.binary(BinaryOp::StrictEq, mode, nine, call.0)?;
-        self.out.branch(
-            opcode("op_jtrue"),
-            &[Register(starts_with)],
-            native_starts_with,
-        )?;
-        let ends_with = self.binary(BinaryOp::StrictEq, mode, ten, call.0)?;
-        self.out
-            .branch(opcode("op_jtrue"), &[Register(ends_with)], native_ends_with)?;
-        let includes = self.binary(BinaryOp::StrictEq, mode, eleven, call.0)?;
-        self.out
-            .branch(opcode("op_jtrue"), &[Register(includes)], native_includes)?;
-        let repeat = self.binary(BinaryOp::StrictEq, mode, twelve, call.0)?;
-        self.out
-            .branch(opcode("op_jtrue"), &[Register(repeat)], native_repeat)?;
-        let trim = self.binary(BinaryOp::StrictEq, mode, thirteen, call.0)?;
-        self.out
-            .branch(opcode("op_jtrue"), &[Register(trim)], native_trim)?;
-        let trim_start = self.binary(BinaryOp::StrictEq, mode, fourteen, call.0)?;
-        self.out.branch(
-            opcode("op_jtrue"),
-            &[Register(trim_start)],
-            native_trim_start,
-        )?;
-        let trim_end = self.binary(BinaryOp::StrictEq, mode, fifteen, call.0)?;
-        self.out
-            .branch(opcode("op_jtrue"), &[Register(trim_end)], native_trim_end)?;
-        self.out.branch(opcode("op_jmp"), &[], native_substr)?;
-
-        self.out.bind(native_slice)?;
-        let value = self.emit_call(
-            Callee::Host(Host::StringMethod(StringMethod::Slice)),
-            inputs,
-            call,
-            false,
-        )?;
-        self.mov(result, value)?;
-        self.out.branch(opcode("op_jmp"), &[], done)?;
-
-        self.out.bind(native_substring)?;
-        let value = self.emit_call(
-            Callee::Host(Host::StringMethod(StringMethod::Substring)),
-            inputs,
-            call,
-            false,
-        )?;
-        self.mov(result, value)?;
-        self.out.branch(opcode("op_jmp"), &[], done)?;
-
-        self.out.bind(native_substr)?;
-        let value = self.emit_call(
-            Callee::Host(Host::StringMethod(StringMethod::Substr)),
-            inputs,
-            call,
-            false,
-        )?;
-        self.mov(result, value)?;
-        self.out.branch(opcode("op_jmp"), &[], done)?;
-
-        self.out.bind(native_at)?;
-        let at_inputs = self.string_at_inputs(inputs, call)?;
-        let value = self.emit_call(
-            Callee::Host(Host::StringMethod(StringMethod::At)),
-            &at_inputs,
-            call,
-            false,
-        )?;
-        self.mov(result, value)?;
-        self.out.branch(opcode("op_jmp"), &[], done)?;
-
-        self.out.bind(native_char_at)?;
-        let char_at_inputs = self.string_at_inputs(inputs, call)?;
-        let value = self.emit_call(
-            Callee::Host(Host::StringMethod(StringMethod::CharAt)),
-            &char_at_inputs,
-            call,
-            false,
-        )?;
-        self.mov(result, value)?;
-        self.out.branch(opcode("op_jmp"), &[], done)?;
-
-        self.out.bind(native_char_code_at)?;
-        let char_code_at_inputs = self.string_at_inputs(inputs, call)?;
-        let value = self.emit_call(
-            Callee::Host(Host::StringMethod(StringMethod::CharCodeAt)),
-            &char_code_at_inputs,
-            call,
-            false,
-        )?;
-        self.mov(result, value)?;
-        self.out.branch(opcode("op_jmp"), &[], done)?;
-
-        self.out.bind(native_code_point_at)?;
-        let code_point_at_inputs = self.string_at_inputs(inputs, call)?;
-        let value = self.emit_call(
-            Callee::Host(Host::StringMethod(StringMethod::CodePointAt)),
-            &code_point_at_inputs,
-            call,
-            false,
-        )?;
-        self.mov(result, value)?;
-        self.out.branch(opcode("op_jmp"), &[], done)?;
-
-        self.out.bind(native_index_of)?;
-        let index_of_inputs = self.string_search_inputs(inputs, call)?;
-        let value = self.emit_call(
-            Callee::Host(Host::StringMethod(StringMethod::IndexOf)),
-            &index_of_inputs,
-            call,
-            false,
-        )?;
-        self.mov(result, value)?;
-        self.out.branch(opcode("op_jmp"), &[], done)?;
-
-        self.out.bind(native_last_index_of)?;
-        let last_index_of_inputs = self.string_search_inputs(inputs, call)?;
-        let value = self.emit_call(
-            Callee::Host(Host::StringMethod(StringMethod::LastIndexOf)),
-            &last_index_of_inputs,
-            call,
-            false,
-        )?;
-        self.mov(result, value)?;
-        self.out.branch(opcode("op_jmp"), &[], done)?;
-
-        self.out.bind(native_starts_with)?;
-        let starts_with_inputs =
-            self.string_pattern_inputs(StringMethod::StartsWith, inputs, call)?;
-        let value = self.emit_call(
-            Callee::Host(Host::StringMethod(StringMethod::StartsWith)),
-            &starts_with_inputs,
-            call,
-            false,
-        )?;
-        self.mov(result, value)?;
-        self.out.branch(opcode("op_jmp"), &[], done)?;
-
-        self.out.bind(native_ends_with)?;
-        let ends_with_inputs = self.string_pattern_inputs(StringMethod::EndsWith, inputs, call)?;
-        let value = self.emit_call(
-            Callee::Host(Host::StringMethod(StringMethod::EndsWith)),
-            &ends_with_inputs,
-            call,
-            false,
-        )?;
-        self.mov(result, value)?;
-        self.out.branch(opcode("op_jmp"), &[], done)?;
-
-        self.out.bind(native_includes)?;
-        let includes_inputs = self.string_pattern_inputs(StringMethod::Includes, inputs, call)?;
-        let value = self.emit_call(
-            Callee::Host(Host::StringMethod(StringMethod::Includes)),
-            &includes_inputs,
-            call,
-            false,
-        )?;
-        self.mov(result, value)?;
-        self.out.branch(opcode("op_jmp"), &[], done)?;
-
-        self.out.bind(native_repeat)?;
-        let repeat_inputs = self.string_at_inputs(inputs, call)?;
-        let value = self.emit_call(
-            Callee::Host(Host::StringMethod(StringMethod::Repeat)),
-            &repeat_inputs,
-            call,
-            false,
-        )?;
-        self.mov(result, value)?;
-        self.out.branch(opcode("op_jmp"), &[], done)?;
-
-        self.out.bind(native_trim)?;
-        let trim_inputs = [inputs[0]];
-        let value = self.emit_call(
-            Callee::Host(Host::StringMethod(StringMethod::Trim)),
-            &trim_inputs,
-            call,
-            false,
-        )?;
-        self.mov(result, value)?;
-        self.out.branch(opcode("op_jmp"), &[], done)?;
-
-        self.out.bind(native_trim_start)?;
-        let trim_start_inputs = [inputs[0]];
-        let value = self.emit_call(
-            Callee::Host(Host::StringMethod(StringMethod::TrimStart)),
-            &trim_start_inputs,
-            call,
-            false,
-        )?;
-        self.mov(result, value)?;
-        self.out.branch(opcode("op_jmp"), &[], done)?;
-
-        self.out.bind(native_trim_end)?;
-        let trim_end_inputs = [inputs[0]];
-        let value = self.emit_call(
-            Callee::Host(Host::StringMethod(StringMethod::TrimEnd)),
-            &trim_end_inputs,
-            call,
-            false,
-        )?;
-        self.mov(result, value)?;
-        self.out.branch(opcode("op_jmp"), &[], done)?;
-
-        self.out.bind(shadow_undefined)?;
-        let value = self.emit_call(Callee::Host(Host::CheckMethod), &[function], call, false)?;
-        self.mov(result, value)?;
-        self.out.branch(opcode("op_jmp"), &[], done)?;
-
-        self.out.bind(script)?;
-        let value = self.script_method(function, inputs, key, call)?;
-        self.mov(result, value)?;
-        self.out.bind(done)?;
-        Ok(result)
-    }
-
     /// A direct typed-array method call normally reaches the shared method
     /// function. When that function is the realm default and the view is
     /// still valid, an object offset goes through the generic loop so its
@@ -1457,14 +1035,7 @@ impl Compiler<'_> {
             ExprKind::String(_)
                 if matches!(
                     Self::spelled_key(p, property).as_deref(),
-                    Some(
-                        "replace"
-                            | "replaceAll"
-                            | "search"
-                            | "match"
-                            | "split"
-                            | "matchAll"
-                    )
+                    Some("replace" | "replaceAll" | "search" | "match" | "split" | "matchAll")
                 ) =>
             {
                 false
@@ -1485,6 +1056,16 @@ impl Compiler<'_> {
                                     | "substr"
                                     | "startsWith"
                                     | "endsWith"
+                                    | "trim"
+                                    | "trimStart"
+                                    | "trimEnd"
+                                    | "trimLeft"
+                                    | "trimRight"
+                                    | "isWellFormed"
+                                    | "toWellFormed"
+                                    | "toLowerCase"
+                                    | "toUpperCase"
+                                    | "normalize"
                             )
                         )
                 }
@@ -1501,6 +1082,16 @@ impl Compiler<'_> {
                             | "substr"
                             | "startsWith"
                             | "endsWith"
+                            | "trim"
+                            | "trimStart"
+                            | "trimEnd"
+                            | "trimLeft"
+                            | "trimRight"
+                            | "isWellFormed"
+                            | "toWellFormed"
+                            | "toLowerCase"
+                            | "toUpperCase"
+                            | "normalize"
                     )
                 ),
             },

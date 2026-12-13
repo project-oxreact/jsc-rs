@@ -213,3 +213,123 @@ show("shadow-undefined", function () {
     let actual = run_script(rust_shell(), None, script);
     assert_same_output("dynamic trim corpus", &expected, &actual);
 }
+
+#[test]
+fn first_class_trim_case_normalize_and_well_formed_ropes_cross_realm_gc_and_budgets() {
+    use jsc_rs::compiler::{RuntimeValue, compile};
+    use jsc_rs::interpreter::Error;
+
+    let run = |source: &str| {
+        compile(&source.encode_utf16().collect::<Vec<_>>())
+            .unwrap()
+            .execute_value(1_000_000)
+            .unwrap()
+    };
+    let text = |s: &str| RuntimeValue::String(s.encode_utf16().collect::<Vec<_>>().into());
+
+    // Descriptors (length 0), Annex B trimLeft/trimRight identity, and non-constructibility.
+    assert_eq!(
+        run(
+            r#"var names = ["trim", "trimStart", "trimEnd", "isWellFormed", "toWellFormed", "toLowerCase", "toUpperCase", "normalize"];
+               var descs = names.every(function (name) {
+                   var d = Object.getOwnPropertyDescriptor(String.prototype, name);
+                   var ctorErr = false;
+                   try { new d.value(); } catch (e) { ctorErr = e instanceof TypeError; }
+                   return d.writable && !d.enumerable && d.configurable
+                       && typeof d.value === "function"
+                       && d.value.length === 0
+                       && d.value.name === name
+                       && Object.getPrototypeOf(d.value) === Function.prototype
+                       && ctorErr;
+               });
+               [
+                   descs,
+                   String.prototype.trimLeft === String.prototype.trimStart,
+                   String.prototype.trimRight === String.prototype.trimEnd,
+                   String.prototype.trimLeft.name,
+                   String.prototype.trimRight.name
+               ].join("|")"#
+        ),
+        text("true|true|true|trimStart|trimEnd")
+    );
+    // Bounded rope-aware trimming on 2M-unit ropes without flattening.
+    assert_eq!(
+        run(
+            r#"var big = " \t\uFEFF" + "x".repeat(2000000) + "\u2028\n ";
+               var t = big.trim();
+               var ts = big.trimStart();
+               var te = big.trimEnd();
+               var tl = big.trimLeft();
+               var tr = big.trimRight();
+               [
+                   t.length, t[0], t[t.length - 1],
+                   ts.length, ts[0],
+                   te.length, te[te.length - 1],
+                   tl.length === ts.length,
+                   tr.length === te.length
+               ].join("|")"#
+        ),
+        text("2000000|x|x|2000003|x|2000003|x|true|true")
+    );
+    // All-whitespace giant rope stops cleanly at the bounded scan limit.
+    assert!(matches!(
+        compile(&r#"" ".repeat(2000000).trim()"#.encode_utf16().collect::<Vec<_>>())
+            .unwrap()
+            .execute_value(100_000),
+        Err(Error::StringLimit)
+    ));
+    // Observable coercion order, normalize form argument (undefined vs object returning undefined vs symbol),
+    // overridden wrappers, cross-realm errors, GC, delete, stack frames, and budgets.
+    assert_eq!(
+        run(r#"var g = createGlobalObject();
+               var te = false, normErr = false, normSym = false;
+               try { g.String.prototype.toLowerCase.call(null); } catch (e) { te = e instanceof g.TypeError && !(e instanceof TypeError); }
+               try { g.String.prototype.normalize.call("a", { toString() { return undefined; } }); } catch (e) { normErr = e instanceof g.RangeError && !(e instanceof RangeError); }
+               try { g.String.prototype.normalize.call("a", Symbol()); } catch (e) { normSym = e instanceof g.TypeError && !(e instanceof TypeError); }
+               var w = new g.String("raw");
+               w.toString = function () { gc(); return "  AbC  "; };
+               var stackOk = false;
+               try { String.prototype.toUpperCase.call({ toString() { throw new Error("boom"); } }); } catch (e) {
+                   stackOk = e.stack.indexOf("toUpperCase@[native code]") >= 0;
+               }
+               [
+                   te, normErr, normSym,
+                   w.trim().toLowerCase(),
+                   String.prototype.toUpperCase.call(w).trim(),
+                   "a\ud800".isWellFormed(),
+                   "a\ud800".toWellFormed().isWellFormed(),
+                   stackOk
+               ].join("|")"#),
+        text("true|true|true|abc|ABC|false|true|true")
+    );
+    for m in [
+        "trim",
+        "trimStart",
+        "trimEnd",
+        "trimLeft",
+        "trimRight",
+        "isWellFormed",
+        "toWellFormed",
+        "toLowerCase",
+        "toUpperCase",
+        "normalize",
+    ] {
+        assert_eq!(
+            run(&format!(
+                "delete String.prototype.{m}; try {{ \"a\".{m}(); \"ok\" }} catch (e) {{ e.name }}"
+            )),
+            text("TypeError"),
+            "delete {m}"
+        );
+    }
+    assert!(matches!(
+        compile(
+            &r#"String.prototype.trim.call({ toString() { for (var i = 0; i < 1000; i++) {} return "a"; } })"#
+                .encode_utf16()
+                .collect::<Vec<_>>()
+        )
+        .unwrap()
+        .execute_value(50),
+        Err(Error::BudgetExceeded(_))
+    ));
+}

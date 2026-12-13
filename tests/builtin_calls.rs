@@ -96,6 +96,14 @@ fn nullish_receivers_throw_before_argument_evaluation() {
             "{source}: {result:?}"
         );
     }
+    // `trim` is now a real String.prototype property, so calling it on a number
+    // evaluates its arguments and throws a catchable TypeError like native JSC.
+    let mut called = false;
+    let thrown = script("let n=42; try { n.trim(print(1)); 'ok' } catch (e) { e.name }")
+        .execute_value_with_output(500, |_| called = true)
+        .unwrap();
+    assert!(called);
+    assert_eq!(thrown.to_string(), "TypeError");
 }
 
 #[test]

@@ -208,16 +208,14 @@ fn shadowing_wins_over_the_borrowed_method() {
 }
 
 #[test]
-fn bare_prototype_reads_stay_virtual() {
-    // The member value itself remains undefined, like every other string
-    // method in this engine; only the explicit .call form dispatches.
+fn prototype_reads_expose_real_builtin_functions() {
     assert_eq!(
         value("typeof String.prototype.isWellFormed"),
-        text("undefined")
+        text("function")
     );
     assert_eq!(
         value("typeof String.prototype.toWellFormed"),
-        text("undefined")
+        text("function")
     );
     assert_eq!(
         value("String.prototype.isWellFormed === String.prototype.isWellFormed"),

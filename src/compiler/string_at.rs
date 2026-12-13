@@ -57,41 +57,9 @@
 use super::builtins::StringMethod;
 use super::conversion::Hint;
 use super::*;
-use crate::interpreter::{PrototypeKind, WellKnown};
+use crate::interpreter::WellKnown;
 
 impl Compiler<'_> {
-    pub(super) fn string_at_shadow(
-        &mut self,
-        p: &Program,
-        object: ExprId,
-        depth: u16,
-        call: (usize, usize),
-        name: &str,
-    ) -> Result<Option<(methods::MethodLookup, Label)>> {
-        let ExprKind::Member {
-            object: prototype,
-            property: method,
-            optional: false,
-        } = &p.expr(object).kind
-        else {
-            return Ok(None);
-        };
-        let ExprKind::Member {
-            object: base,
-            property,
-            optional: false,
-        } = &p.expr(*prototype).kind
-        else {
-            return Ok(None);
-        };
-        if self.prototype_kind(p, *base, property) != Some(PrototypeKind::String)
-            || Self::spelled_key(p, method).as_deref() != Some(name)
-        {
-            return Ok(None);
-        }
-        self.borrowed_lookup(p, object, depth, call, PrototypeKind::String)
-    }
-
     /// Frame of `String.prototype.at`, `charAt`, `charCodeAt`, and
     /// `codePointAt`: converts `this` with observable ToString, then the index
     /// with ToNumber, and indexes UTF-16 code units (or surrogate pairs for
@@ -460,49 +428,60 @@ impl Compiler<'_> {
         Ok(result)
     }
 
-    /// Trimming and well-formedness methods convert only the receiver.
-    pub(super) fn borrowed_string_no_args(
-        &mut self,
-        method: StringMethod,
-        inputs: &[i32],
-        call: (usize, usize),
-    ) -> Result<i32> {
-        let undefined = self.constant(Word::UNDEFINED)?;
-        let receiver = self.string_receiver(inputs.first().copied().unwrap_or(undefined), call)?;
-        self.emit_call(
+    /// Frame of zero-argument `String.prototype` methods (`trim`, `trimStart`,
+    /// `trimEnd`, `isWellFormed`, `toWellFormed`, `toLowerCase`, `toUpperCase`).
+    pub(super) fn string_no_args_frame(&mut self, method: StringMethod) -> Result<(i32, usize)> {
+        let call = (0, 0);
+        let first = FIRST_ARGUMENT as i32;
+        let start_of_region = self.out.position();
+        let receiver = self.string_receiver_coerce(first - 1, call)?;
+        let result = self.emit_call(
             Callee::Host(Host::StringMethod(method)),
             &[receiver],
             call,
             false,
-        )
+        )?;
+        let name = match method {
+            StringMethod::Trim => "trim",
+            StringMethod::TrimStart => "trimStart",
+            StringMethod::TrimEnd => "trimEnd",
+            StringMethod::IsWellFormed => "isWellFormed",
+            StringMethod::ToWellFormed => "toWellFormed",
+            StringMethod::ToLowerCase => "toLowerCase",
+            StringMethod::ToUpperCase => "toUpperCase",
+            _ => unreachable!("only zero-arg string methods use string_no_args_frame"),
+        };
+        self.native_frames
+            .push((start_of_region..self.out.position(), name));
+        Ok((result, 0))
     }
 
-    fn string_receiver(&mut self, value: i32, call: (usize, usize)) -> Result<i32> {
-        let receiver = self.emit_call(
-            Callee::Host(Host::StringMethodReceiver),
-            &[value],
+    /// Frame of `String.prototype.normalize`: converts `this` with observable
+    /// ToString, keeps an absent or explicit `undefined` form as the NFC
+    /// default, and converts any other form argument with observable ToString.
+    pub(super) fn string_normalize_frame(&mut self) -> Result<(i32, usize)> {
+        let call = (0, 0);
+        let first = FIRST_ARGUMENT as i32;
+        let start_of_region = self.out.position();
+        let receiver = self.string_receiver_coerce(first - 1, call)?;
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let form = self.local()?;
+        self.mov(form, undefined)?;
+        let is_undefined = self.binary(BinaryOp::StrictEq, first, undefined, call.0)?;
+        let ready = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(is_undefined)], ready)?;
+        let coerced = self.string_coerce(first, call)?;
+        self.mov(form, coerced)?;
+        self.out.bind(ready)?;
+        let result = self.emit_call(
+            Callee::Host(Host::StringMethod(StringMethod::Normalize)),
+            &[receiver, form],
             call,
             false,
         )?;
-        let receiver = self.primitive(receiver, call, Hint::String)?;
-        self.emit_call(
-            Callee::Host(Host::ToStringSymbolCheck),
-            &[receiver],
-            call,
-            false,
-        )?;
-        self.emit_call(Callee::Host(Host::ToStringValue), &[receiver], call, false)
-    }
-
-    /// Observable ToString for a search value, including symbol rejection.
-    pub(super) fn string_search_value(&mut self, value: i32, call: (usize, usize)) -> Result<i32> {
-        let value = self.primitive(value, call, Hint::String)?;
-        self.emit_call(
-            Callee::Host(Host::ToStringSymbolCheck),
-            &[value],
-            call,
-            false,
-        )?;
-        self.emit_call(Callee::Host(Host::ToStringValue), &[value], call, false)
+        self.native_frames
+            .push((start_of_region..self.out.position(), "normalize"));
+        Ok((result, 1))
     }
 }

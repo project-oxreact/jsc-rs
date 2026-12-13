@@ -194,9 +194,6 @@ pub(super) enum Host {
     },
     CheckMethod,
     CheckVirtualMethod,
-    /// Whether a dynamic key reaches one of the virtual string method
-    /// lowerings on a string-like receiver without a concrete shadow.
-    DynamicStringMethodCheck,
     /// Coerce a borrowed string method receiver: reject nullish, unbox a
     /// string wrapper, and leave other values for ToString.
     StringMethodReceiver,
@@ -444,11 +441,6 @@ pub(super) enum Host {
     /// `Symbol` read as a value.
     SymbolObject,
 }
-
-/// Number of virtual string methods the dynamic-key dispatcher recognizes.
-/// Native codes occupy `0..COUNT`; explicit-undefined shadows use
-/// `COUNT..2*COUNT`.
-pub(super) const DYNAMIC_STRING_METHOD_COUNT: i32 = 16;
 
 impl Host {
     // A virtual builtin wins over a property farther up the chain, but
@@ -870,14 +862,6 @@ impl Compiler<'_> {
             "indexOf" => StringMethod::IndexOf,
             "lastIndexOf" => StringMethod::LastIndexOf,
             "includes" => StringMethod::Includes,
-            "trim" => StringMethod::Trim,
-            "trimStart" | "trimLeft" => StringMethod::TrimStart,
-            "trimEnd" | "trimRight" => StringMethod::TrimEnd,
-            "toLowerCase" => StringMethod::ToLowerCase,
-            "toUpperCase" => StringMethod::ToUpperCase,
-            "normalize" => StringMethod::Normalize,
-            "isWellFormed" => StringMethod::IsWellFormed,
-            "toWellFormed" => StringMethod::ToWellFormed,
             "concat" => StringMethod::Concat,
             _ => return None,
         }))
@@ -1292,46 +1276,6 @@ impl Builtin {
                 });
             }
             return Ok(Word::UNDEFINED.into());
-        }
-        if let Host::DynamicStringMethodCheck = self.host {
-            let key = argument(args, 1);
-            let method = if key.is_string_like() {
-                key.try_string_units(11)
-                    .ok()
-                    .and_then(|units| match *units {
-                        [116, 114, 105, 109] => Some(13),
-                        [116, 114, 105, 109, 83, 116, 97, 114, 116] => Some(14),
-                        [116, 114, 105, 109, 69, 110, 100] => Some(15),
-                        _ => None,
-                    })
-            } else {
-                None
-            };
-            let Some(method) = method else {
-                return Ok(Word::from_i32(-1).into());
-            };
-            let string = match first {
-                RuntimeValue::String(_) | RuntimeValue::Rope(_) => true,
-                RuntimeValue::Object(object) => object.is_string_wrapper(),
-                _ => false,
-            };
-            if !string {
-                return Ok(Word::from_i32(-1).into());
-            }
-            if !runtime.has_method(first, key, Some(PrototypeKind::String), site)? {
-                return Ok(Word::from_i32(method).into());
-            }
-            // A concrete shadow is called through the script path. An
-            // explicit undefined shadow must still throw, not look virtual.
-            let undefined = argument(args, 2)
-                .as_scalar()
-                .is_some_and(Word::is_undefined);
-            return Ok(Word::from_i32(if undefined {
-                method + DYNAMIC_STRING_METHOD_COUNT
-            } else {
-                -1
-            })
-            .into());
         }
         if let Host::ToNumber = self.host {
             return Ok(Word::from_number_purified(first.try_to_number()?).into());
@@ -1750,6 +1694,48 @@ impl Builtin {
                 }
             }
         }
+        // Bounded rope-aware trimming without flattening large rope bodies.
+        if let Host::StringMethod(
+            method @ (StringMethod::Trim | StringMethod::TrimStart | StringMethod::TrimEnd),
+        ) = self.host
+            && let RuntimeValue::Rope(rope) = first
+        {
+            let mut start = 0usize;
+            let mut end = rope.len();
+            let mut scanned = 0usize;
+            if matches!(method, StringMethod::Trim | StringMethod::TrimStart) {
+                while start < end {
+                    if scanned >= crate::interpreter::HOST_STRING_LIMIT {
+                        return Err(Error::StringLimit);
+                    }
+                    scanned += 1;
+                    if !strings::is_ecmascript_whitespace(rope.get(start).expect("in range")) {
+                        break;
+                    }
+                    start += 1;
+                }
+            }
+            if matches!(method, StringMethod::Trim | StringMethod::TrimEnd) {
+                while end > start {
+                    if scanned >= crate::interpreter::HOST_STRING_LIMIT {
+                        return Err(Error::StringLimit);
+                    }
+                    scanned += 1;
+                    if !strings::is_ecmascript_whitespace(rope.get(end - 1).expect("in range")) {
+                        break;
+                    }
+                    end -= 1;
+                }
+            }
+            let trimmed = rope.slice(start, end).unwrap_or_default();
+            if trimmed.len() <= crate::interpreter::MAX_FLAT_STRING_LENGTH {
+                let units = trimmed
+                    .flatten(trimmed.len())
+                    .map_err(|_| Error::StringLimit)?;
+                return Ok(RuntimeValue::String(units.into()));
+            }
+            return Ok(RuntimeValue::Rope(trimmed));
+        }
         // The search value is compared by identity or code unit, without
         // flattening it. A fromIndex argument still needs numeric coercion.
         let array_search = matches!(
@@ -1804,7 +1790,6 @@ impl Builtin {
                     | Host::NeedsGenericSearch
                     | Host::ArrayPredicateReceiver(_)
                     | Host::PredicateCallbackCheck(_)
-                    | Host::DynamicStringMethodCheck
                     | Host::StringMethodReceiver
                     | Host::PadReceiver(_)
                     | Host::ConcatReceiver
@@ -2299,7 +2284,6 @@ impl Builtin {
             | Host::BorrowedSlice(_)
             | Host::ClassHeritage
             | Host::CheckVirtualMethod
-            | Host::DynamicStringMethodCheck
             | Host::StringMethodReceiver
             | Host::PadReceiver(_)
             | Host::ConcatReceiver
