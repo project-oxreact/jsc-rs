@@ -1264,20 +1264,17 @@ fn execute_script_inner<B: ScriptHost>(
                 let host_constructor = object.and_then(|o| o.host_constructor());
                 let builtin = if let Callee::Array(method) = target {
                     Some(BuiltinFrame::Array(method))
-                } else if construct {
-                    match host_constructor {
-                        Some(HostConstructor::Collection(kind)) => {
-                            Some(BuiltinFrame::Collection(kind))
-                        }
-                        Some(HostConstructor::Array)
-                            if receiver.object().is_ok_and(|o| o.is_proxy()) =>
-                        {
-                            Some(BuiltinFrame::Array(ArrayBuiltin::Construct))
-                        }
-                        _ => None,
-                    }
+                } else if construct
+                    && let Some(HostConstructor::Collection(kind)) = host_constructor
+                {
+                    Some(BuiltinFrame::Collection(kind))
+                } else if construct
+                    && host_constructor == Some(HostConstructor::Array)
+                    && receiver.object().is_ok_and(|o| o.is_proxy())
+                {
+                    Some(BuiltinFrame::Array(ArrayBuiltin::Construct))
                 } else {
-                    object.and_then(BuiltinFrame::for_call)
+                    object.and_then(|o| BuiltinFrame::for_call(o, &args, construct))
                 };
                 if let Some(method) = builtin {
                     let code = match builtin_frames.entry(method) {
@@ -1293,6 +1290,9 @@ fn execute_script_inner<B: ScriptHost>(
                         stack.activate(code.clone(), &args, parent, None, &realm, &mut available)?
                     {
                         child.registers[child.block.locals + FIRST_ARGUMENT - 1] = receiver;
+                        if let Some(function) = function {
+                            child.registers[child.block.locals + CALLEE] = function;
+                        }
                         stack.push(child);
                     }
                     continue;

@@ -19,6 +19,15 @@ pub(crate) enum BuiltinFrame {
     IsNaN,
     ParseInt,
     ParseFloat,
+    SymbolCreate,
+    SymbolFor,
+    FromCharCode,
+    FromCodePoint,
+    RegExpExec,
+    NumberToString,
+    Number { construct: bool },
+    String { construct: bool },
+    BufferLength,
 }
 
 impl BuiltinFrame {
@@ -30,12 +39,38 @@ impl BuiltinFrame {
         }
     }
 
-    pub(in crate::interpreter) fn for_call(object: &ObjectRef) -> Option<Self> {
-        if let Some(HostConstructor::Builtin(frame)) = object.host_constructor() {
-            return Some(frame);
+    pub(in crate::interpreter) fn for_call(
+        object: &ObjectRef,
+        args: &[R],
+        construct: bool,
+    ) -> Option<Self> {
+        let input_object = matches!(args.first(), Some(R::Object(_)));
+        match object.host_constructor() {
+            Some(HostConstructor::Number) if input_object => {
+                return Some(Self::Number { construct });
+            }
+            Some(HostConstructor::String) if input_object => {
+                return Some(Self::String { construct });
+            }
+            Some(HostConstructor::ArrayBuffer) if construct && input_object => {
+                return Some(Self::BufferLength);
+            }
+            _ if construct => return None,
+            Some(HostConstructor::Builtin(frame)) => return Some(frame),
+            _ => {}
         }
         match object.collection_function()?.1 {
             CollectionFunction::BuiltinFrame(method) => Some(method),
+            CollectionFunction::Symbol(SymbolMethod::Create) => Some(Self::SymbolCreate),
+            CollectionFunction::Symbol(SymbolMethod::For) => Some(Self::SymbolFor),
+            CollectionFunction::PrimitivePrototype(PrimitiveMethod::NumberToString)
+                if matches!(
+                    args.first(),
+                    Some(R::Object(_) | R::BigInt(_) | R::Symbol(_))
+                ) =>
+            {
+                Some(Self::NumberToString)
+            }
             CollectionFunction::NumberStatic(NumberStatic::ParseInt) => Some(Self::ParseInt),
             CollectionFunction::NumberStatic(NumberStatic::ParseFloat) => Some(Self::ParseFloat),
             _ => None,
@@ -44,7 +79,7 @@ impl BuiltinFrame {
 }
 
 impl Realm {
-    pub(super) fn install_numeric_functions(
+    pub(super) fn install_builtin_methods(
         self: &Rc<Self>,
         roots: &Prototypes,
     ) -> Result<(), ObjError> {
@@ -63,6 +98,17 @@ impl Realm {
             )?;
             define(owner, name, value, true)
         };
+        method(
+            roots.string_constructor,
+            "fromCharCode",
+            BuiltinFrame::FromCharCode,
+        )?;
+        method(
+            roots.string_constructor,
+            "fromCodePoint",
+            BuiltinFrame::FromCodePoint,
+        )?;
+        method(roots.regexp, "exec", BuiltinFrame::RegExpExec)?;
         // Number.parseInt and Number.parseFloat are the very same functions
         // as the global properties, even if one is subsequently overwritten.
         for name in ["parseInt", "parseFloat"] {

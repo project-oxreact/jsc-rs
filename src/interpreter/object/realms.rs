@@ -36,7 +36,7 @@ impl Realm {
     ) -> Result<(), ObjError> {
         if self.globals.shell.get() {
             self.install_constructors(roots)?;
-            self.install_numeric_functions(roots)?;
+            self.install_builtin_methods(roots)?;
             roots.buffers = Some(self.install_buffers(roots)?);
             let name = "createGlobalObject";
             let function = self.dynamic_intrinsic(

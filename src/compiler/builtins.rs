@@ -193,6 +193,8 @@ pub(super) enum Host {
     RegExpConstructor,
     RegExpValue,
     /// Steps used by the bytecode lowering of `RegExp.prototype.test`.
+    RegExpExecReceiver,
+    NumberReceiver,
     RegExpTestReceiver,
     /// Whether a RegExp method argument's ToString must run script code.
     RegExpStringNeedsConversion,
@@ -2099,6 +2101,18 @@ impl Builtin {
             Host::ProxyIntegrity(method) => return runtime.proxy_integrity(method, args, site),
             Host::IsProxy => {
                 Word::from_bool(matches!(first,RuntimeValue::Object(o) if o.is_proxy()))
+            }
+            Host::NumberReceiver => {
+                return runtime.primitive_method(PrimitiveMethod::NumberValueOf, first, &[], site);
+            }
+            Host::RegExpExecReceiver => {
+                if !first.is_regexp() {
+                    return Err(runtime.throw_type_error(
+                        "Builtin RegExp exec can only be called on a RegExp object",
+                        site,
+                    ));
+                }
+                return Ok(first.clone());
             }
             Host::RegExpTestReceiver => {
                 let RuntimeValue::Object(object) = first else {

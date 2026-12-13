@@ -49,7 +49,7 @@ pub(super) struct Prototypes {
     pub(super) boolean: Value,
     pub(super) number_constructor: Value,
     boolean_constructor: Value,
-    string_constructor: Value,
+    pub(super) string_constructor: Value,
     bigint_constructor: Value,
     pub(super) bigint: Value,
     collection_constructors: [Value; 2],

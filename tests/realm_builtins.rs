@@ -64,6 +64,64 @@ fn numeric_functions() {
     }
 }
 
+const METHODS: &[(&str, &str)] = &[
+    ("let g=createGlobalObject(),S=g.String,N=g.Number,t='';
+      const x={[Symbol.toPrimitive](hint){gc();t+=hint;return '41'}};
+      const a=new S(x),b=new N(x);print(a instanceof S,b instanceof N,a.valueOf(),b.valueOf(),t);
+      print(S(x),N(x),g.Symbol(x).description,t);
+      const v={toString(){return Symbol()}};
+      for(const f of [()=>S(v),()=>new S(Symbol()),()=>g.Symbol(v),()=>N(Symbol())]){
+        try{f()}catch(e){print(e instanceof g.TypeError,e instanceof TypeError)}
+      }",
+     "true true 41 41 stringnumber\n41 41 41 stringnumberstringnumberstring\ntrue false\ntrue false\ntrue false\ntrue false"),
+    ("let g=createGlobalObject(),s=g.String,t='';
+      function point(n){t+='a';return {valueOf(){gc();t+=n;return n}}}
+      print(s.fromCharCode(65,66),s.fromCodePoint(0x1f600,67),s.fromCharCode().length);
+      try{s.fromCodePoint(point(65),point(-1),point(67))}catch(e){print(e instanceof g.RangeError,t)}
+      const f=s.fromCharCode;try{f(Symbol())}catch(e){print(e instanceof g.TypeError)}
+      print(f===s.fromCharCode,f!==String.fromCharCode,f instanceof g.Function)",
+     "AB 😀C 0\ntrue aaa65-1\ntrue\ntrue true true"),
+    ("let g=createGlobalObject(),n=0;
+      Object.prototype.read=g.String.prototype.valueOf;
+      Number.prototype.format=g.Number.prototype.toString;
+      Object.prototype.matchOne=g.RegExp.prototype.exec;
+      print(new String('s').read(),(255).format({valueOf(){gc();return 16}}));
+      let re=/a/g, result=re.matchOne({toString(){n++;return 'ba'}});gc();
+      print(result[0],result.index,re.lastIndex,result instanceof g.Array,result instanceof Array);
+      try{({}).matchOne({toString(){n++;return 'a'}})}catch(e){print(e instanceof g.TypeError,n)}
+      try{(1).read()}catch(e){print(e instanceof g.TypeError)}
+      try{(255).format(Symbol())}catch(e){print(e instanceof g.TypeError)}
+      try{new g.RegExp('(')}catch(e){print(e instanceof g.SyntaxError,e instanceof SyntaxError)}",
+     "s ff\na 1 2 true false\ntrue 1\ntrue\ntrue\ntrue false"),
+    ("let g=createGlobalObject(),B=g.ArrayBuffer;
+      print(new B({valueOf(){gc();return 4}}).byteLength);
+      try{new B({valueOf(){return -2}})}catch(e){print(e instanceof g.RangeError)}
+      let token=new TypeError();try{g.String({toString(){gc();throw token}})}catch(e){print(e===token,e instanceof g.Error)}
+      try{g.Array.isArray((()=>{const p=Proxy.revocable([],{});p.revoke();return p.proxy})())}catch(e){print(e instanceof g.TypeError)}",
+     "4\ntrue\ntrue false\ntrue"),
+];
+
+#[test]
+fn borrowed_methods() {
+    for &(source, expected) in METHODS {
+        assert_eq!(output(source, 100_000), expected, "{source}");
+    }
+}
+
+#[test]
+fn hooks_use_the_caller_budget_and_bounded_stack() {
+    let source = "let g=createGlobalObject();g.Math.sqrt({valueOf(){let x=0;for(let i=0;i<100;i++)x++;return x}})";
+    let script = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
+    assert!(matches!(
+        script.execute_value(1000),
+        Err(Error::BudgetExceeded(_))
+    ));
+    assert_eq!(script.execute_value(50_000).unwrap().to_string(), "10");
+    let recursive = "const g=createGlobalObject(); let x={valueOf(){return g.Math.abs(x)}};
+       try{g.Math.abs(x)}catch(e){print(e.name)} print(g.Math.abs(-3))";
+    assert_eq!(output(recursive, 100_000), "RangeError\n3");
+}
+
 fn output(source: &str, budget: usize) -> String {
     let script =
         compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap_or_else(|e| panic!("{e:?}"));
@@ -123,7 +181,18 @@ fn compare(source: &str, budget: usize) {
 #[test]
 #[ignore = "requires bounded NATIVE_JSC and timeout"]
 fn native_builtins() {
-    for &(source, _) in BUFFERS.iter().chain(NUMERIC) {
+    for &(source, _) in BUFFERS.iter().chain(NUMERIC).chain(METHODS) {
         compare(source, 100_000)
     }
+}
+#[test]
+#[ignore = "requires WEBKIT_SOURCE, bounded NATIVE_JSC and timeout"]
+fn pinned_builtin_errors() {
+    let root =
+        std::path::PathBuf::from(std::env::var_os("WEBKIT_SOURCE").expect("set WEBKIT_SOURCE"));
+    let source =
+        std::fs::read_to_string(root.join("JSTests/stress/dfg-cross-realm-builtin-error-realm.js"))
+            .unwrap();
+    compare(&format!("const testLoopCount=64;\n{source}"), 3_000_000);
+    compare(&source, 300_000_000);
 }

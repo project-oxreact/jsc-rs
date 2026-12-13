@@ -58,6 +58,51 @@ impl Compiler<'_> {
             Collection(kind) => {
                 return Ok((self.collection_from(kind, first - 1, first, call)?, 1));
             }
+            SymbolCreate => return Ok((self.symbol_create(&[first], call)?, 1)),
+            SymbolFor => return Ok((self.symbol_for(&[first], call)?, 1)),
+            FromCharCode => return Ok((self.numeric_list(Host::StringFromCharCode)?, 0)),
+            FromCodePoint => return Ok((self.numeric_list(Host::StringFromCodePoint)?, 0)),
+            RegExpExec => {
+                let receiver = first - 1;
+                self.emit_call(
+                    Callee::Host(Host::RegExpExecReceiver),
+                    &[receiver],
+                    call,
+                    false,
+                )?;
+                return Ok((self.regexp_exec(&[receiver, first], call)?, 1));
+            }
+            NumberToString => {
+                // Check the receiver before invoking a radix conversion hook.
+                let number = self.emit_call(
+                    Callee::Host(Host::NumberReceiver),
+                    &[first - 1],
+                    call,
+                    false,
+                )?;
+                let radix = self.numeric_input(first)?;
+                return Ok((self.forward_intrinsic(number, &[radix], false)?, 1));
+            }
+            Number { construct } | String { construct } => {
+                // A Symbol returned by an object's hook is an implicit
+                // ToString and throws even for a plain String(...) call.
+                let value = if matches!(method, String { .. }) {
+                    let primitive = self.primitive(first, call, Hint::Join)?;
+                    self.emit_call(
+                        Callee::Host(Host::FunctionString),
+                        &[primitive],
+                        call,
+                        false,
+                    )?
+                } else {
+                    self.primitive(first, call, Hint::Number)?
+                };
+                return Ok((self.forward_intrinsic(first - 1, &[value], construct)?, 1));
+            }
+            BufferLength => {
+                let length = self.numeric_input(first)?;
+                (Host::ArrayBuffer, vec![length, first + 1])
+            }
             IsNaN | IsFinite => (
                 if method == IsNaN {
                     Host::IsNaN
@@ -94,9 +139,23 @@ impl Compiler<'_> {
             }
         };
         Ok((
-            self.emit_call(Callee::Host(host), &inputs, call, false)?,
+            self.emit_call(Callee::Host(host), &inputs, call, method == BufferLength)?,
             inputs.len(),
         ))
+    }
+
+    // The original callee and new.target stay rooted while hooks run.
+    // Only primitive inputs are forwarded, so the native dispatch cannot
+    // select the same conversion frame a second time.
+    fn forward_intrinsic(&mut self, receiver: i32, inputs: &[i32], construct: bool) -> Result<i32> {
+        let callee = self.snapshot(interpreter::CALLEE as i32)?;
+        self.emit_call_with_receiver(
+            Callee::Register(callee),
+            inputs,
+            (0, 0),
+            construct,
+            Some(receiver),
+        )
     }
 
     // Complete ToNumber before accessing the next argument's conversion hooks.
@@ -127,6 +186,10 @@ impl Compiler<'_> {
         )?;
         let input = self.get_member((args, index))?;
         let value = self.numeric_input(input)?;
+        if matches!(host, Host::StringFromCodePoint) {
+            // Range validation must precede the next argument's hooks.
+            self.emit_call(Callee::Host(host), &[value], (0, 0), false)?;
+        }
         self.set_member((args, index), value, false)?;
         self.emit("op_inc", &[Register(index), Unsigned(0)])?;
         self.out.branch(opcode("op_jmp"), &[], step)?;
