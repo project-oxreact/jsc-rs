@@ -482,6 +482,7 @@ pub struct Heap<T: Trace> {
     config: Config,
     cells: Slab<Cell<T>>,
     sweep: Sweeper,
+    slot_limit: usize,
     // Between collections the marks are exactly the old generation.
     // Eden only adds marks. Full clears the marks and starts from roots.
     marks: Vec<u32>,
@@ -522,11 +523,19 @@ impl<T: Trace> Heap<T> {
     /// An empty heap with the given budget.
     #[must_use]
     pub fn with_config(config: Config) -> Self {
+        Self::with_slot_limit(config, usize::MAX)
+    }
+
+    /// Limit the physical cell slots (including permanently retired slots).
+    /// Root and weak handle tables are independent. This does not cap payload bytes.
+    #[must_use]
+    pub fn with_slot_limit(config: Config, slot_limit: usize) -> Self {
         Self {
             id: NEXT_HEAP_ID.fetch_add(1, Ordering::Relaxed),
             config,
             cells: Slab::new(),
             sweep: Sweeper::default(),
+            slot_limit,
             marks: Vec::new(),
             young: Vec::new(),
             remembered: Vec::new(),
@@ -553,8 +562,19 @@ impl<T: Trace> Heap<T> {
             .ok_or(HeapError::StaleHandle)
     }
 
-    /// Allocates a cell. Never collects.
+    /// Never starts a trace. Before growing the slab, reclaim at most one
+    /// already-dead cell. A final-generation slot is retired instead of
+    /// reused. At the slot limit this may return Exhausted with more work
+    /// pending, in which case the caller can step and retry.
     pub fn alloc(&mut self, value: T) -> Result<Handle, HeapError> {
+        if self.cells.free.is_empty() && self.sweep.pending != 0 {
+            self.sweep.assists = self.sweep.assists.saturating_add(1);
+            self.sweep_step(1);
+        }
+        let reuse = !self.cells.free.is_empty();
+        if !reuse && self.cells.entries.len() >= self.slot_limit {
+            return Err(HeapError::Exhausted);
+        }
         let cost = value.cost();
         let (index, generation) = self.cells.insert(Cell {
             value,
@@ -562,6 +582,9 @@ impl<T: Trace> Heap<T> {
             age: Age::Young,
             roots: 0,
         })?;
+        if reuse {
+            self.sweep.reused = self.sweep.reused.saturating_add(1);
+        }
         self.young.push(index);
         self.marks.resize(self.cells.entries.len(), 0);
         self.costs.update(&mut self.live_bytes, 0, cost);

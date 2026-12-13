@@ -28,6 +28,11 @@ pub struct SweepStats {
     pub peak_pending: usize,
     pub slices: usize,
     pub swept: usize,
+    /// Nonempty one-cell steps initiated by allocation.
+    pub assists: usize,
+    /// Successful allocations into previously occupied slots, eager or deferred.
+    pub reused: usize,
+    pub peak_pending_bytes: usize,
 }
 
 #[derive(Default)]
@@ -36,6 +41,9 @@ pub(super) struct Sweeper {
     // Keep Heap::len const even on toolchains without const VecDeque::len.
     pub(super) pending: usize,
     pub(super) pending_bytes: u128,
+    pub(super) assists: usize,
+    pub(super) reused: usize,
+    peak_bytes: u128,
     peak: usize,
     slices: usize,
     swept: usize,
@@ -50,6 +58,7 @@ impl Sweeper {
         self.pending += 1;
         self.peak = self.peak.max(self.queue.len());
         self.pending_bytes += cell.cost as u128;
+        self.peak_bytes = self.peak_bytes.max(self.pending_bytes);
         cell.cost as u128
     }
 }
@@ -103,6 +112,9 @@ impl<T: Trace> Heap<T> {
             peak_pending: self.sweep.peak,
             slices: self.sweep.slices,
             swept: self.sweep.swept,
+            assists: self.sweep.assists,
+            reused: self.sweep.reused,
+            peak_pending_bytes: bytes(self.sweep.peak_bytes),
         }
     }
 }
