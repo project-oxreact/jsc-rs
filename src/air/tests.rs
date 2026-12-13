@@ -192,6 +192,12 @@ fn role_timing_matches_air_arg() {
         assert!(role.accepts(Temperature::Cold));
         assert_eq!(role.accepts(Temperature::Warm), !cold);
         assert_eq!(role.temperature() == Temperature::Cold, cold);
+        let timing = match role {
+            Use | ColdUse | EarlyDef | EarlyZDef => Timing::OnlyEarly,
+            LateUse | LateColdUse | Def | ZDef => Timing::OnlyLate,
+            UseDef | UseZDef | Scratch => Timing::EarlyAndLate,
+        };
+        assert_eq!(role.timing(), timing);
     }
 }
 
@@ -2343,4 +2349,497 @@ fn spill_assignment_rejects_the_wrong_bank_and_wraps_liveness() {
     .unwrap();
     assert_eq!(none.frame_size, STACK_ADJUSTMENT_FOR_ALIGNMENT);
     assert!(none.slots.is_empty());
+}
+
+fn slot_frame(bank: Bank, slots: &[(Tmp, u32, i64)]) -> Frame {
+    let mut map = BTreeMap::new();
+    for &(tmp, byte_size, offset_from_fp) in slots {
+        map.insert(
+            tmp,
+            SpillSlot {
+                byte_size,
+                alignment: alignment_for_size(byte_size),
+                offset_from_fp,
+            },
+        );
+    }
+    Frame {
+        bank,
+        slots: map,
+        pinned: Vec::new(),
+        frame_size: 16,
+    }
+}
+
+fn schedule(procedure: &Code, frame: &Frame) -> SpillPlan {
+    let plan = plan_spill_fills(procedure, frame).unwrap();
+    assert_eq!(plan_spill_fills(procedure, frame).unwrap(), plan);
+    assert_eq!(plan.bank, frame.bank);
+    for fixup in &plan.fixups {
+        let slot = frame.slot(fixup.tmp).unwrap();
+        assert_eq!(fixup.tmp.bank, frame.bank);
+        assert_eq!(fixup.byte_size, slot.byte_size);
+        assert_eq!(fixup.offset_from_fp, slot.offset_from_fp);
+        assert_eq!(fixup.timing, interval_for_spill(fixup.role));
+        assert!((fixup.block as usize) < procedure.blocks.len());
+        let insts = &procedure.blocks[fixup.block as usize].insts;
+        assert!((fixup.inst as usize) < insts.len());
+        let inst = &insts[fixup.inst as usize];
+        assert_eq!(inst.mentions[fixup.mention as usize].tmp, fixup.tmp);
+        assert_eq!(inst.mentions[fixup.mention as usize].role, fixup.role);
+    }
+    plan
+}
+
+#[test]
+fn spill_fixups_follow_role_timing() {
+    let tmp = gp(0);
+    let frame = slot_frame(Bank::Gp, &[(tmp, 8, -8)]);
+    let rows = [
+        (Role::Use, Timing::OnlyEarly, true, false),
+        (Role::ColdUse, Timing::OnlyEarly, true, false),
+        (Role::LateUse, Timing::EarlyAndLate, true, false),
+        (Role::LateColdUse, Timing::EarlyAndLate, true, false),
+        (Role::Def, Timing::OnlyLate, false, true),
+        (Role::ZDef, Timing::OnlyLate, false, true),
+        (Role::UseDef, Timing::EarlyAndLate, true, true),
+        (Role::UseZDef, Timing::EarlyAndLate, true, true),
+        (Role::EarlyDef, Timing::EarlyAndLate, false, true),
+        (Role::EarlyZDef, Timing::EarlyAndLate, false, true),
+        (Role::Scratch, Timing::EarlyAndLate, false, false),
+    ];
+    for (role, timing, fill, spill) in rows {
+        assert_eq!(interval_for_spill(role), timing);
+        let plan = schedule(&code([block([op(tmp, role)], [])]), &frame);
+        let mut kinds = Vec::new();
+        if fill {
+            kinds.push(FixKind::Fill);
+        }
+        if spill {
+            kinds.push(FixKind::Spill);
+        }
+        assert_eq!(plan.fixups.len(), kinds.len(), "{role:?}");
+        for (fixup, kind) in plan.fixups.iter().zip(kinds) {
+            assert_eq!(fixup.kind, kind);
+            assert_eq!(fixup.timing, timing);
+            assert_eq!(fixup.role, role);
+            assert_eq!(fixup.byte_size, 8);
+            assert_eq!(fixup.offset_from_fp, -8);
+            assert_eq!(fixup.mention, 0);
+            assert_eq!((fixup.block, fixup.inst), (0, 0));
+        }
+        if role == Role::UseDef || role == Role::UseZDef {
+            assert_eq!(plan.fixups[0].mention, plan.fixups[1].mention);
+        }
+    }
+}
+
+#[test]
+fn early_and_late_fixups_extend_only_when_the_move_crosses_the_instruction() {
+    let early = gp(0);
+    let late = gp(1);
+    let frame = slot_frame(Bank::Gp, &[(early, 8, -8), (late, 4, -12)]);
+    let crossed = schedule(
+        &code([block(
+            [Inst::mentions([
+                Mention::new(early, Role::EarlyDef),
+                Mention::new(late, Role::LateUse),
+            ])],
+            [],
+        )]),
+        &frame,
+    );
+    assert_eq!(crossed.fixups.len(), 2);
+    assert_eq!(crossed.fixups[0].kind, FixKind::Fill);
+    assert_eq!(crossed.fixups[0].tmp, late);
+    assert_eq!(crossed.fixups[0].timing, Timing::EarlyAndLate);
+    assert_eq!(crossed.fixups[0].byte_size, 4);
+    assert_eq!(crossed.fixups[1].kind, FixKind::Spill);
+    assert_eq!(crossed.fixups[1].tmp, early);
+    assert_eq!(crossed.fixups[1].timing, Timing::EarlyAndLate);
+    assert_eq!(crossed.fixups[1].byte_size, 8);
+
+    let separate = schedule(
+        &code([block(
+            [Inst::mentions([
+                Mention::new(early, Role::Use),
+                Mention::new(late, Role::Def),
+            ])],
+            [],
+        )]),
+        &frame,
+    );
+    assert_eq!(
+        (separate.fixups[0].kind, separate.fixups[0].timing),
+        (FixKind::Fill, Timing::OnlyEarly)
+    );
+    assert_eq!(
+        (separate.fixups[1].kind, separate.fixups[1].timing),
+        (FixKind::Spill, Timing::OnlyLate)
+    );
+    assert_eq!(separate.fixups[0].tmp, early);
+    assert_eq!(separate.fixups[1].tmp, late);
+
+    let shared = schedule(
+        &code([block([Inst::coalescable_move(early, late)], [])]),
+        &frame,
+    );
+    assert_eq!(shared.fixups[0].kind, FixKind::Fill);
+    assert_eq!(shared.fixups[0].role, Role::Use);
+    assert_eq!(shared.fixups[0].timing, Timing::OnlyEarly);
+    assert_eq!(shared.fixups[1].kind, FixKind::Spill);
+    assert_eq!(shared.fixups[1].role, Role::Def);
+    assert_eq!(shared.fixups[1].timing, Timing::OnlyLate);
+    assert_ne!(
+        shared.fixups[0].offset_from_fp,
+        shared.fixups[1].offset_from_fp
+    );
+
+    let same_slot = slot_frame(Bank::Gp, &[(early, 8, -8), (late, 8, -8)]);
+    let copy = schedule(
+        &code([block([Inst::coalescable_move(early, late)], [])]),
+        &same_slot,
+    );
+    assert_eq!(copy.fixups.len(), 2);
+    assert_eq!(copy.fixups[0].offset_from_fp, -8);
+    assert_eq!(copy.fixups[1].offset_from_fp, -8);
+
+    let both = schedule(
+        &code([block(
+            [Inst::mentions([
+                Mention::new(early, Role::UseDef),
+                Mention::new(late, Role::UseZDef),
+            ])],
+            [],
+        )]),
+        &frame,
+    );
+    assert_eq!(
+        both.fixups
+            .iter()
+            .map(|fixup| (fixup.kind, fixup.tmp, fixup.mention))
+            .collect::<Vec<_>>(),
+        vec![
+            (FixKind::Fill, early, 0),
+            (FixKind::Fill, late, 1),
+            (FixKind::Spill, early, 0),
+            (FixKind::Spill, late, 1),
+        ]
+    );
+    assert!(
+        both.fixups
+            .iter()
+            .all(|fixup| fixup.byte_size == frame.slot(fixup.tmp).unwrap().byte_size)
+    );
+}
+
+#[test]
+fn banks_and_slot_sizes_select_the_transfer() {
+    let gp_tmp = gp(0);
+    let fp_tmp = fp(0);
+    let procedure = code([block(
+        [Inst::mentions([
+            Mention::new(gp_tmp, Role::Use),
+            Mention::new(fp_tmp, Role::Def),
+        ])],
+        [],
+    )]);
+    let gp_plan = schedule(&procedure, &slot_frame(Bank::Gp, &[(gp_tmp, 4, -4)]));
+    assert_eq!(gp_plan.fixups.len(), 1);
+    assert_eq!(gp_plan.fixups[0].kind, FixKind::Fill);
+    assert_eq!(gp_plan.fixups[0].tmp, gp_tmp);
+    assert_eq!(gp_plan.fixups[0].byte_size, 4);
+    let fp_plan = schedule(&procedure, &slot_frame(Bank::Fp, &[(fp_tmp, 16, -16)]));
+    assert_eq!(fp_plan.fixups.len(), 1);
+    assert_eq!(fp_plan.fixups[0].kind, FixKind::Spill);
+    assert_eq!(fp_plan.fixups[0].tmp, fp_tmp);
+    assert_eq!(fp_plan.fixups[0].byte_size, 16);
+    assert_eq!(fp_plan.fixups[0].timing, Timing::OnlyLate);
+
+    let narrow = schedule(
+        &code([block([op(gp_tmp, Role::ZDef)], [])]),
+        &slot_frame(Bank::Gp, &[(gp_tmp, 12, -16)]),
+    );
+    assert_eq!(narrow.fixups[0].byte_size, 12);
+    assert_eq!(narrow.fixups[0].offset_from_fp, -16);
+    assert_eq!(narrow.fixups[0].timing, Timing::OnlyLate);
+
+    let pressured = code([block(
+        [
+            Inst::mentions([
+                Mention::new(gp(0), Role::Def),
+                Mention::new(gp(1), Role::Def),
+            ]),
+            Inst::mentions([
+                Mention::new(gp(0), Role::Use),
+                Mention::new(gp(1), Role::Use),
+            ]),
+        ],
+        [],
+    )]);
+    let coloring = color(&pressured, &palette(&[3])).unwrap();
+    assert_eq!(coloring.assignment.get(&gp(0)).copied(), Some(3));
+    assert_eq!(coloring.spills, set(&[gp(1)]));
+    let frame = assign_spills(&pressured, &coloring, &spill_specs(&[gp(1)], 8, 8)).unwrap();
+    let plan = schedule(&pressured, &frame);
+    assert_eq!(plan.fixups.len(), 2);
+    assert_eq!(plan.fixups[0].kind, FixKind::Spill);
+    assert_eq!(plan.fixups[0].inst, 0);
+    assert_eq!(plan.fixups[1].kind, FixKind::Fill);
+    assert_eq!(plan.fixups[1].inst, 1);
+    assert!(plan.fixups.iter().all(|fixup| fixup.tmp == gp(1)));
+    assert_eq!(
+        plan.fixups[0].byte_size,
+        frame.slot(gp(1)).unwrap().byte_size
+    );
+    assert_eq!(
+        plan.fixups[0].offset_from_fp,
+        frame.slot(gp(1)).unwrap().offset_from_fp
+    );
+}
+
+#[test]
+fn control_flow_plans_each_mention_once() {
+    let tmp = gp(0);
+    let frame = slot_frame(Bank::Gp, &[(tmp, 8, -8)]);
+    let diamond = schedule(
+        &code([
+            block([op(tmp, Role::Def)], [1, 2]),
+            block([op(tmp, Role::Use)], [3]),
+            block([op(tmp, Role::LateUse)], [3]),
+            block([], []),
+        ]),
+        &frame,
+    );
+    assert_eq!(diamond.fixups.len(), 3);
+    assert_eq!(
+        (
+            diamond.fixups[0].kind,
+            diamond.fixups[0].block,
+            diamond.fixups[0].timing
+        ),
+        (FixKind::Spill, 0, Timing::OnlyLate)
+    );
+    assert_eq!(
+        (
+            diamond.fixups[1].kind,
+            diamond.fixups[1].block,
+            diamond.fixups[1].timing
+        ),
+        (FixKind::Fill, 1, Timing::OnlyEarly)
+    );
+    assert_eq!(
+        (
+            diamond.fixups[2].kind,
+            diamond.fixups[2].block,
+            diamond.fixups[2].timing
+        ),
+        (FixKind::Fill, 2, Timing::EarlyAndLate)
+    );
+
+    let looping = schedule(
+        &code([block([op(tmp, Role::Def), op(tmp, Role::Use)], [0])]),
+        &frame,
+    );
+    assert_eq!(looping.fixups.len(), 2);
+    assert_eq!(looping.fixups[0].inst, 0);
+    assert_eq!(looping.fixups[1].inst, 1);
+    assert_eq!(looping.fixups[0].kind, FixKind::Spill);
+    assert_eq!(looping.fixups[1].kind, FixKind::Fill);
+
+    let disconnected = schedule(
+        &code([
+            block([op(gp(0), Role::Def), op(gp(0), Role::Use)], []),
+            block([op(gp(1), Role::EarlyDef)], []),
+        ]),
+        &slot_frame(Bank::Gp, &[(gp(0), 8, -8), (gp(1), 8, -16)]),
+    );
+    assert_eq!(disconnected.fixups.len(), 3);
+    assert_eq!(disconnected.fixups[2].tmp, gp(1));
+    assert_eq!(disconnected.fixups[2].timing, Timing::EarlyAndLate);
+    assert_eq!(disconnected.fixups[2].byte_size, 8);
+    assert_eq!(disconnected.fixups[2].offset_from_fp, -16);
+}
+
+#[test]
+fn colored_temporaries_and_scratches_are_not_moved() {
+    let kept = code([block([op(gp(0), Role::Def), op(gp(0), Role::Use)], [])]);
+    let colored = layout(&kept, palette(&[4]), &SpillOptions::default());
+    assert!(colored.slots.is_empty());
+    assert!(schedule(&kept, &colored).fixups.is_empty());
+
+    let spilled = gp(1);
+    let frame = slot_frame(Bank::Gp, &[(spilled, 8, -8)]);
+    let mixed = schedule(
+        &code([block(
+            [Inst::mentions([
+                Mention::new(gp(0), Role::Use),
+                Mention::new(spilled, Role::LateUse),
+            ])
+            .with_early_clobbers([spilled])
+            .with_late_clobbers([gp(2)])],
+            [],
+        )]),
+        &frame,
+    );
+    assert_eq!(mixed.fixups.len(), 1);
+    assert_eq!(mixed.fixups[0].tmp, spilled);
+    assert_eq!(mixed.fixups[0].kind, FixKind::Fill);
+    assert_eq!(mixed.fixups[0].role, Role::LateUse);
+    assert_eq!(mixed.fixups[0].timing, Timing::EarlyAndLate);
+
+    let scratch = schedule(
+        &code([block(
+            [op(spilled, Role::Scratch), op(spilled, Role::Use)],
+            [],
+        )]),
+        &frame,
+    );
+    assert_eq!(scratch.fixups.len(), 1);
+    assert_eq!(scratch.fixups[0].inst, 1);
+    assert_eq!(scratch.fixups[0].kind, FixKind::Fill);
+
+    let cold_only = code([block([op(gp(0), Role::ColdUse)], [])]);
+    let warm = SpillOptions {
+        minimum_temperature: Temperature::Warm,
+        ..SpillOptions::default()
+    };
+    let dropped = layout(&cold_only, palette(&[]), &warm);
+    assert!(dropped.slots.is_empty());
+    assert!(schedule(&cold_only, &dropped).fixups.is_empty());
+    let forced = schedule(&cold_only, &slot_frame(Bank::Gp, &[(gp(0), 8, -8)]));
+    assert_eq!(forced.fixups.len(), 1);
+    assert_eq!(forced.fixups[0].role, Role::ColdUse);
+    assert_eq!(forced.fixups[0].timing, Timing::OnlyEarly);
+}
+
+#[test]
+fn spill_plan_rejects_a_bad_frame_and_wraps_liveness() {
+    let tmp = gp(0);
+    let procedure = code([block([op(tmp, Role::Use)], [])]);
+    let bad_size = Frame {
+        bank: Bank::Gp,
+        slots: BTreeMap::from([(
+            tmp,
+            SpillSlot {
+                byte_size: 0,
+                alignment: 1,
+                offset_from_fp: -1,
+            },
+        )]),
+        pinned: Vec::new(),
+        frame_size: 0,
+    };
+    assert!(matches!(
+        plan_spill_fills(&procedure, &bad_size).unwrap_err(),
+        SpillPlanError::SlotSize { tmp: found } if found == tmp
+    ));
+
+    let mut bad_align = slot_frame(Bank::Gp, &[(tmp, 8, -8)]);
+    bad_align.slots.get_mut(&tmp).unwrap().alignment = 3;
+    let err = plan_spill_fills(&procedure, &bad_align).unwrap_err();
+    assert!(matches!(
+        err,
+        SpillPlanError::SlotAlignment { alignment: 3, .. }
+    ));
+    assert!(err.to_string().contains("power of two"));
+    assert!(std::error::Error::source(&err).is_none());
+
+    let mut high = slot_frame(Bank::Gp, &[(tmp, 8, -8)]);
+    high.slots.get_mut(&tmp).unwrap().offset_from_fp = 0;
+    assert!(matches!(
+        plan_spill_fills(&procedure, &high).unwrap_err(),
+        SpillPlanError::SlotOffset { .. }
+    ));
+    let mut past = slot_frame(Bank::Gp, &[(tmp, 8, -4)]);
+    past.slots.get_mut(&tmp).unwrap().offset_from_fp = -4;
+    assert!(matches!(
+        plan_spill_fills(&procedure, &past).unwrap_err(),
+        SpillPlanError::SlotExtent { .. }
+    ));
+
+    let mut wrong = BTreeMap::new();
+    wrong.insert(
+        fp(0),
+        SpillSlot {
+            byte_size: 8,
+            alignment: 8,
+            offset_from_fp: -8,
+        },
+    );
+    assert!(matches!(
+        plan_spill_fills(&code([]), &Frame {
+            bank: Bank::Gp,
+            slots: wrong,
+            pinned: Vec::new(),
+            frame_size: 16,
+        }).unwrap_err(),
+        SpillPlanError::SlotBank { tmp } if tmp == fp(0)
+    ));
+
+    let mut huge = BTreeMap::new();
+    huge.insert(
+        gp(MAX_TMP_INDEX + 1),
+        SpillSlot {
+            byte_size: 8,
+            alignment: 8,
+            offset_from_fp: -8,
+        },
+    );
+    assert!(matches!(
+        plan_spill_fills(
+            &code([]),
+            &Frame {
+                bank: Bank::Gp,
+                slots: huge,
+                pinned: Vec::new(),
+                frame_size: 16,
+            }
+        )
+        .unwrap_err(),
+        SpillPlanError::SlotIndex { .. }
+    ));
+
+    let mut too_many = BTreeMap::new();
+    for index in 0..=MAX_GRAPH_VERTICES as u32 {
+        too_many.insert(
+            gp(index),
+            SpillSlot {
+                byte_size: 8,
+                alignment: 8,
+                offset_from_fp: -8,
+            },
+        );
+    }
+    assert!(matches!(
+        plan_spill_fills(&code([]), &Frame {
+            bank: Bank::Gp,
+            slots: too_many,
+            pinned: Vec::new(),
+            frame_size: 16,
+        }).unwrap_err(),
+        SpillPlanError::SlotLimit { count } if count == MAX_GRAPH_VERTICES + 1
+    ));
+
+    let err = plan_spill_fills(&code([block([], [1])]), &slot_frame(Bank::Gp, &[])).unwrap_err();
+    assert!(matches!(
+        err,
+        SpillPlanError::Code(Error::SuccessorOutOfRange {
+            block: 0,
+            successor: 1,
+        })
+    ));
+    assert!(std::error::Error::source(&err).is_some());
+
+    let conflict = code([block(
+        [Inst::mentions([
+            Mention::new(tmp, Role::Use),
+            Mention::new(tmp, Role::EarlyDef),
+        ])],
+        [],
+    )]);
+    assert!(matches!(
+        plan_spill_fills(&conflict, &slot_frame(Bank::Gp, &[(tmp, 8, -8)])).unwrap_err(),
+        SpillPlanError::Code(Error::ConflictingRole { tmp: found, .. }) if found == tmp
+    ));
 }

@@ -17,8 +17,12 @@
 //! palette register, and a move prefers its partner's register. Temporaries
 //! that do not fit are reported as spills. [`assign_spills`] then gives each
 //! spill a frame offset: overlapping live ranges stay disjoint, and ranges
-//! that do not overlap may share addresses. The frame is aligned. This does
-//! not emit code or allocate executable memory.
+//! that do not overlap may share addresses. The frame is aligned.
+//! [`plan_spill_fills`] schedules a fill before each spilled use and a spill
+//! after each spilled def. Early and late roles stay on their own points
+//! unless the memory move has to cross the instruction. GP and FP are planned
+//! separately, and each move uses its slot's byte size. This does not emit
+//! code or allocate executable memory.
 //!
 //! ```
 //! use jsc_rs::air::{analyze, Block, Code, Inst, Mention, Options, Role, Tmp};
@@ -46,6 +50,7 @@ mod interference;
 mod liveness;
 mod role;
 mod spill;
+mod spill_plan;
 
 pub use color::{ColorError, ColorOptions, Coloring, MAX_PALETTE, MAX_PRECOLORED, color};
 pub use interference::{
@@ -55,11 +60,14 @@ pub use liveness::{
     BlockLiveness, Error, Liveness, MAX_BLOCKS, MAX_INSTS, MAX_OPERANDS, MAX_TMP_INDEX, Options,
     Storage, analyze,
 };
-pub use role::{Bank, Role, Temperature};
+pub use role::{Bank, Role, Temperature, Timing};
 pub use spill::{
     CALLER_FRAME_AND_PC_BYTES, Frame, MAX_PINNED_SLOTS, PinnedSlot, STACK_ADJUSTMENT_FOR_ALIGNMENT,
     STACK_ALIGNMENT_BYTES, SpillError, SpillOptions, SpillSlot, SpillSpec, alignment_for_size,
     assign_spills, spill_slot_size,
+};
+pub use spill_plan::{
+    FixKind, Fixup, SpillPlan, SpillPlanError, interval_for_spill, plan_spill_fills,
 };
 
 use std::collections::BTreeSet;

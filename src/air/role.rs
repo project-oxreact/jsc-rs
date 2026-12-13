@@ -21,6 +21,17 @@ pub enum Temperature {
     Warm,
 }
 
+/// Which side of an instruction a role occupies, matching `Arg::Timing`.
+///
+/// `OnlyEarly` is before the instruction's work. `OnlyLate` is after it.
+/// `EarlyAndLate` covers both, which is a combined use and def or a scratch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Timing {
+    OnlyEarly,
+    OnlyLate,
+    EarlyAndLate,
+}
+
 /// What an instruction does with one temporary.
 ///
 /// Early roles happen before the instruction's work and late roles after it.
@@ -105,6 +116,15 @@ impl Role {
             Temperature::Cold
         } else {
             Temperature::Warm
+        }
+    }
+
+    /// `Arg::timing`. `UseAddr` is not a temporary role in this port.
+    pub const fn timing(self) -> Timing {
+        match self {
+            Self::Use | Self::ColdUse | Self::EarlyDef | Self::EarlyZDef => Timing::OnlyEarly,
+            Self::LateUse | Self::LateColdUse | Self::Def | Self::ZDef => Timing::OnlyLate,
+            Self::UseDef | Self::UseZDef | Self::Scratch => Timing::EarlyAndLate,
         }
     }
 

@@ -185,7 +185,7 @@ pub fn analyze(code: &Code, options: Options) -> Result<Liveness, Error> {
     Ok(assemble(code, &space, &actions, &solved, storage))
 }
 
-fn validate(code: &Code) -> Result<Vec<Vec<u32>>, Error> {
+pub(super) fn validate(code: &Code) -> Result<Vec<Vec<u32>>, Error> {
     if code.blocks.len() > MAX_BLOCKS {
         return Err(Error::BlockLimit {
             blocks: code.blocks.len(),
