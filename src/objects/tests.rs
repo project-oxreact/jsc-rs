@@ -774,6 +774,55 @@ fn cycles_through_properties_are_collected() {
 }
 
 #[test]
+fn an_edge_source_keeps_its_values_alive_and_cycles_through_it_are_collected() {
+    let space = ObjectSpace::new();
+    // What the source reports, as an embedder's side table would.
+    let held: std::rc::Rc<std::cell::RefCell<Vec<Value>>> = std::rc::Rc::default();
+    let (holder, value);
+    {
+        let scope = space.vm().scope().unwrap();
+        holder = object(&space, &scope, None);
+        value = object(&space, &scope, None);
+        // The value refers back to the holder: a cycle only the source closes.
+        put(&space, value, "holder", holder);
+        held.borrow_mut().push(value);
+        let reported = std::rc::Rc::clone(&held);
+        space
+            .set_edge_source(
+                holder,
+                std::rc::Rc::new(move |visit| {
+                    for value in reported.borrow().iter() {
+                        visit(*value);
+                    }
+                }),
+            )
+            .unwrap();
+    }
+    let weak_holder = Weak::new(space.vm(), holder).unwrap();
+    let weak_value = Weak::new(space.vm(), value).unwrap();
+    let strong = Strong::new(space.vm(), Some(holder)).unwrap();
+    assert_eq!(collect(&space).freed_cells, 0);
+    assert!(alive(&space, value), "a live holder keeps what it reports");
+    // The report is read at each collection: what it stops reporting goes.
+    held.borrow_mut().clear();
+    assert_eq!(collect(&space).freed_cells, 1);
+    assert!(weak_value.get().unwrap().is_none());
+    assert!(weak_holder.get().unwrap().is_some());
+    // Cycle again, then let go of the holder: both are collected together.
+    let again;
+    {
+        let scope = space.vm().scope().unwrap();
+        again = object(&space, &scope, None);
+        put(&space, again, "holder", holder);
+        held.borrow_mut().push(again);
+    }
+    assert_eq!(collect(&space).freed_cells, 0);
+    drop(strong);
+    assert_eq!(collect(&space).freed_cells, 2);
+    assert!(weak_holder.get().unwrap().is_none());
+}
+
+#[test]
 fn values_from_elsewhere_and_dead_values_are_refused() {
     let (space, other) = (ObjectSpace::new(), ObjectSpace::new());
     let scope = space.vm().scope().unwrap();

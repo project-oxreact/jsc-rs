@@ -245,6 +245,14 @@ enum FunctionName {
     Reified,
 }
 
+/// Reports the values an object keeps alive that its properties do not
+/// hold: an embedder whose object stands for data kept elsewhere (the entries
+/// of a WebAssembly table, which the executor stores as numbers) gives the
+/// collector those values through this, so they live exactly as long as the
+/// object does, and cycles through them are collected like any other. It runs
+/// while the collector is marking, so it must only read.
+pub type EdgeSource = Rc<dyn Fn(&mut dyn FnMut(Value))>;
+
 /// The payload of every cell in an [`ObjectSpace`]: an ordinary object that may
 /// also be callable. Obtain and inspect objects through [`ObjectSpace`].
 pub struct Object {
@@ -264,6 +272,9 @@ pub struct Object {
     array: Option<Elements>,
     /// Present for `Map` and `Set` objects: their entries.
     collection: Option<Box<Collection>>,
+    /// Values the object keeps alive besides its properties, if the embedder
+    /// gave it a source.
+    edge_source: Option<EdgeSource>,
 }
 
 impl fmt::Debug for Object {
@@ -331,6 +342,9 @@ impl Object {
         }
         if let Some(collection) = &self.collection {
             collection.visit_values(visit);
+        }
+        if let Some(source) = &self.edge_source {
+            source(&mut |value| visit(value));
         }
     }
 }
@@ -557,6 +571,7 @@ impl ObjectSpace {
             function,
             array,
             collection: None,
+            edge_source: None,
         })?)
     }
 
@@ -698,6 +713,14 @@ impl ObjectSpace {
         self.object(object)?;
         self.vm.write(object, |o| o.extensible = false)?;
         Ok(true)
+    }
+
+    /// Makes `object` keep alive what `source` reports, for as long as it
+    /// lives (see [`EdgeSource`]). Replaces an earlier source.
+    pub fn set_edge_source(&self, object: Value, source: EdgeSource) -> Result<(), ObjError> {
+        self.object(object)?;
+        self.vm.write(object, |o| o.edge_source = Some(source))?;
+        Ok(())
     }
 
     /// `[[GetOwnProperty]]`.

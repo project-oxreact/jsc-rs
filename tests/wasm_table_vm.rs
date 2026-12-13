@@ -291,6 +291,138 @@ fn every_kind_of_value_keeps_its_identity() {
     check(5);
 }
 
+/// Programs about what keeps a table's values alive, over the corpus modules, and what the native
+/// shell printed for each. The cycles are only observable through the room a table reserves, which
+/// a leak would fill, and through the handles, which a leak would run out of.
+const LIFETIME_PROGRAMS: &[(&str, &[&str])] = &[
+    (
+        r#"function mk(n) { return new WebAssembly.Table({ element: 'externref', initial: n }); }
+for (var i = 0; i < 20; i++) { var T = mk(1000000); T.set(0, { t: T }); }
+print('object cycles');
+for (var i = 0; i < 20; i++) { var U = mk(1000000); U.set(0, U); }
+print('self cycles');
+for (var i = 0; i < 10; i++) { var A = mk(1000000), B = mk(1000000); A.set(0, B); B.set(0, A); A.set(1, [A, B]); }
+print('table pairs');
+for (var i = 0; i < 20; i++) { var V = mk(1000000); var I = inst(IMPT, { env: { t: V } }); V.set(0, I); V.set(1, I.exports); }
+print('instance cycles');"#,
+        &[
+            "object cycles",
+            "self cycles",
+            "table pairs",
+            "instance cycles",
+        ],
+    ),
+    (
+        r#"function mk(n) { return new WebAssembly.Table({ element: 'externref', initial: n }); }
+var kept = mk(4), n = 0;
+for (var i = 0; i < 2200; i++) {
+  var T = mk(64);
+  for (var j = 0; j < 64; j++) T.set(j, { t: T, i: i, j: j });
+  n += T.get(63).t === T && T.get(3).j === 3 ? 1 : 0;
+}
+print(n);
+kept.set(0, 'alive');
+print(kept.get(0), kept.length);"#,
+        &["2200", "alive 4"],
+    ),
+    (
+        r#"function mk(n) { return new WebAssembly.Table({ element: 'externref', initial: n }); }
+function churn() { for (var i = 0; i < 20; i++) mk(1000000); }
+var GM = mod(TY, sec(2, vec([impTable('env', 't', EXT, 2)])), funcs([2, 2, 0]), sec(6, vec([[0x6f, 1, 0xd0, 0x6f, 0x0b]])),
+  exports([exp('t', 1, 0), exp('save', 0, 0), exp('load', 0, 1), exp('gnull', 0, 2)]),
+  code([body([0x20, 0, 0x25, 0, 0x24, 0]), body([0x20, 0, 0x23, 0, 0x26, 0]), body([0x23, 0, 0xd1])]));
+var e = (function () {
+  var T = mk(2);
+  T.set(0, { tag: 'kept only by a global' });
+  var e = inst(GM, { env: { t: T } }).exports;
+  e.save(0);
+  T.set(0, null);
+  return e;
+})();
+churn();
+print(e.gnull());
+e.load(1);
+print(e.t.get(1).tag, e.t.get(0), e.gnull());
+var T2 = mk(2); var e2 = inst(GM, { env: { t: T2 } }).exports;
+T2.set(0, { v: 1 }); e2.save(0); T2.set(0, null);
+e2 = null; T2 = null;
+churn();
+print('dropped');"#,
+        &["0", "kept only by a global null 0", "dropped"],
+    ),
+    (
+        r#"function mk(n) { return new WebAssembly.Table({ element: 'externref', initial: n }); }
+function churn() { for (var i = 0; i < 20; i++) mk(1000000); }
+var T = mk(4);
+var objs = [{ id: 0 }, { id: 1 }, 'two', { id: 3 }];
+for (var i = 0; i < 4; i++) T.set(i, objs[i]);
+var x = inst(IMP2, { env: { t: T } }).exports, y = inst(IMP2, { env: { t: T } }).exports;
+x.growown(2); x.toown(0, 1); y.toown(3, 0);
+var own = x.own, yown = y.own;
+objs = null; T = null; x = null; y = null;
+churn();
+print(own.get(1).id, yown.get(0).id, own.length, yown.length);
+own.set(0, yown.get(0));
+print(own.get(0) === yown.get(0), own.get(1) !== own.get(0));"#,
+        &["0 3 4 2", "true true"],
+    ),
+    (
+        r#"function mk(n) { return new WebAssembly.Table({ element: 'externref', initial: n }); }
+var A = mk(64), B = mk(64), objs = [];
+for (var i = 0; i < 64; i++) { var a = { a: i }, b = { b: i }; objs.push(a, b); A.set(i, a); B.set(i, b); }
+var C = mk(1);
+for (var i = 0; i < 30000; i++) { C.set(0, { c: i }); if (i % 10000 == 0) { A.set(0, A.get(0)); } }
+var ok = 0, distinct = 0;
+for (var i = 0; i < 64; i++) { if (A.get(i) === objs[2 * i] && B.get(i) === objs[2 * i + 1]) ok++; if (A.get(i) !== B.get(i) && A.get(i).a === i && B.get(i).b === i) distinct++; }
+print(ok, distinct, C.get(0).c);
+var D = mk(64);
+for (var i = 0; i < 64; i++) D.set(i, A.get(i));
+for (var i = 0; i < 30000; i++) C.set(0, i % 7 ? { c: i } : 'str' + i);
+for (var i = 0; i < 64; i++) if (D.get(i) !== objs[2 * i]) throw 'lost ' + i;
+print('shared', D.get(63).a, A.get(63) === D.get(63));"#,
+        &["64 64 29999", "shared 63 true"],
+    ),
+];
+
+fn check_lifetime(index: usize) {
+    let (body, expected) = LIFETIME_PROGRAMS[index];
+    assert_eq!(lines(&program(body)), expected, "{body}");
+}
+
+/// A table that holds an object that holds the table is garbage once the script lets go, with its
+/// reserved room: the values of a table are reachable only through the table.
+#[test]
+fn cycles_through_tables_and_instances_are_collected() {
+    check_lifetime(0);
+}
+
+/// The handles of dead tables come back, so cycles can be made past the number of handles there are.
+#[test]
+fn the_handles_of_collected_cycles_are_reused() {
+    check_lifetime(1);
+}
+
+/// A value that only an instance's global holds, after the script and the table let go, lives as
+/// long as the instance does and dies with it.
+#[test]
+fn an_instance_keeps_what_its_globals_hold() {
+    check_lifetime(2);
+}
+
+/// Tables shared by live instances keep the values that wasm code moved between them, with nothing
+/// else holding them, and the instances' own tables are reachable through the script's.
+#[test]
+fn shared_tables_keep_their_values_across_collections() {
+    check_lifetime(3);
+}
+
+/// A handle names one value at a time: tables that hold values keep them, and each value its own,
+/// while other tables make and release thousands of handles around them.
+#[test]
+fn handles_stay_unique_while_others_are_recycled() {
+    check_lifetime(4);
+}
+
 /// Programs that run natively and require an unsupported interface here.
 const REFUSED: &[&str] = &[
     // Room for growth is reserved when a table is made, so what passes it, or the buffer budget, is
@@ -502,6 +634,16 @@ fn native_runs_the_funcref_programs_this_engine_refuses() {
         let output = run_program(&native, Some(&library), &file, &[]);
         std::fs::remove_file(&file).expect("remove the program");
         assert!(output.ends_with("done\n"), "{body}: {output}");
+    }
+}
+
+/// The lifetime programs, as the native shell prints them.
+#[test]
+#[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_lifetime_programs() {
+    for &(body, expected) in LIFETIME_PROGRAMS {
+        let printed = compare_with_native(&program(body));
+        assert_eq!(printed.lines().collect::<Vec<_>>(), expected, "{body}");
     }
 }
 

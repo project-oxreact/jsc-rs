@@ -48,11 +48,16 @@
 //! that import it share and which an instance that exports its own table
 //! gives out, so both sides see each other's changes at once. A table of
 //! `externref` holds any script value. The executor stores a handle for it
-//! and nothing else, so the realm keeps the values in an [`ExternPool`], a
-//! hidden object that the collector traces, with one property for each
-//! handle. A handle lives as long as some table or instance of the realm has
-//! it in a slot: the pool looks for the ones still held when enough new ones
-//! have been made, and gives the rest back. Reading an entry hands out the
+//! and nothing else, so the realm keeps the values in an [`ExternPool`] and
+//! the cells of tables and instances tell the collector which ones their slots
+//! hold. A value therefore lives exactly as long as some live table or
+//! instance has its handle in a slot, however the handle got there (wasm code
+//! moves them between tables and globals), and a table that holds an object
+//! that holds the table is collected like any cycle. A handle is given back
+//! once none does: the pool looks for the ones still held when enough new ones
+//! have been made and after each collection, and a handle that a live slot
+//! holds is never given back, so a handle names one value at a time. Reading
+//! an entry hands out the
 //! stored value itself, so objects keep their identity and primitives keep
 //! their bits (`NaN`, `-0`, the same string, a `BigInt`, a `Symbol`), and
 //! `undefined` is a value of its own, distinct from `null`, which is the
@@ -108,25 +113,77 @@ pub(in crate::interpreter) struct TableData {
     pub(super) owner: Option<Rc<InstanceData>>,
 }
 
-/// The values behind the handles of `externref` slots.
+/// The value of each handle, `None` for a handle not in use. Not a root: the
+/// cells of tables and instances report the values their slots hold when the
+/// collector marks them (see [`ExternPool`]).
+pub(in crate::interpreter) type PoolValues = Rc<RefCell<Vec<Option<Value>>>>;
+
+/// The values behind the handles of `externref` slots, and of the slots of a
+/// table of functions the script made.
+///
+/// The pool itself keeps nothing alive. A table or instance cell hands the
+/// collector the values of the handles its slots hold, as an
+/// [`crate::objects::EdgeSource`], so a value lives as long as some live table
+/// or instance holds its handle, and an object that holds the table that holds
+/// the object is collected like any cycle. The handles are given back by
+/// [`Realm::extern_sweep`], which looks at the slots of the tables and
+/// instances that are still alive.
 #[derive(Default)]
 pub(in crate::interpreter) struct ExternPool {
-    /// The hidden object whose property `n` is the value of handle `n`.
-    object: Cell<Option<Value>>,
+    values: PoolValues,
     /// Handles whose value was given back, to be made again.
     free: RefCell<Vec<u32>>,
-    /// The handles made so far, free or not.
-    next: Cell<u32>,
     /// The handles made since the pool last looked for the ones in use.
     fresh: Cell<usize>,
     /// How many handles that look found in use.
     scanned: Cell<usize>,
+    /// The handles made during the call that is running, whose values no
+    /// table holds yet: a collection that call causes must not take them,
+    /// nor may a sweep give the handles back. The cells among them are
+    /// protected until the call settles.
+    pending: RefCell<Vec<(u32, Value)>>,
 }
 
 impl ExternPool {
     /// How many handles are in use or waiting to be found unused.
     fn held(&self) -> usize {
-        (self.next.get() as usize).saturating_sub(self.free.borrow().len())
+        self.values
+            .borrow()
+            .len()
+            .saturating_sub(self.free.borrow().len())
+    }
+
+    /// What the cell of a table reports to the collector: the values of the
+    /// handles in the table's slots.
+    pub(super) fn table_edges(&self, table: wasm_exec::Table) -> crate::objects::EdgeSource {
+        let values = Rc::clone(&self.values);
+        Rc::new(move |visit| {
+            let Ok(values) = values.try_borrow() else {
+                return;
+            };
+            table.visit_handles(&mut |handle| {
+                if let Some(Some(value)) = values.get(handle as usize) {
+                    visit(*value);
+                }
+            });
+        })
+    }
+
+    /// What the cell of an instance reports: the values in its tables and
+    /// `externref` globals.
+    pub(super) fn instance_edges(&self, data: Rc<InstanceData>) -> crate::objects::EdgeSource {
+        let values = Rc::clone(&self.values);
+        Rc::new(move |visit| {
+            let (Ok(values), Ok(instance)) = (values.try_borrow(), data.instance.try_borrow())
+            else {
+                return;
+            };
+            instance.visit_externrefs(&mut |handle| {
+                if let Some(Some(value)) = values.get(handle as usize) {
+                    visit(*value);
+                }
+            });
+        })
     }
 }
 
@@ -138,71 +195,81 @@ pub(super) fn table_room(initial: u32, maximum: Option<u32>) -> u32 {
 }
 
 impl Realm {
-    fn extern_key(handle: u32) -> PropertyKey {
-        handle.to_string().into()
-    }
-
-    /// The pool's hidden object, made on first use and kept for the realm's
-    /// life.
-    fn extern_object(&self) -> Result<Value, Error> {
-        let pool = &self.wasm.externs;
-        if let Some(object) = pool.object.get() {
-            return Ok(object);
-        }
-        let object = self.space.new_object(None).map_err(|_| Error::Heap)?;
-        self.space.vm().protect(object).map_err(|_| Error::Heap)?;
-        pool.object.set(Some(object));
-        Ok(object)
-    }
-
     /// A handle for `value`, or `None` when [`MAX_HANDLES`] are in use. It
-    /// stays valid while a table or instance has it in a slot, and for a
-    /// while after.
+    /// stays valid while a table or instance has it in a slot, and until the
+    /// running call settles ([`Self::extern_settle`]).
     pub(super) fn extern_alloc(self: &Rc<Self>, value: R) -> Result<Option<u32>, Error> {
         let pool = &self.wasm.externs;
         if pool.fresh.get() >= SWEEP_FLOOR.max(pool.scanned.get()) || pool.held() >= MAX_HANDLES {
-            self.extern_sweep()?;
+            self.extern_sweep();
         }
         if pool.held() >= MAX_HANDLES {
             return Ok(None);
         }
-        let object = self.extern_object()?;
+        // Storing may collect, which no borrow of the pool may be held across.
         let stored = self.store(value)?;
+        let vm = self.space.vm();
+        vm.protect(stored).map_err(|_| Error::Heap)?;
         let handle = match pool.free.borrow_mut().pop() {
-            Some(handle) => handle,
+            Some(handle) => {
+                pool.values.borrow_mut()[handle as usize] = Some(stored);
+                handle
+            }
             None => {
-                let handle = pool.next.get();
-                pool.next.set(handle.checked_add(1).ok_or(Error::Heap)?);
+                let mut values = pool.values.borrow_mut();
+                let handle = u32::try_from(values.len()).map_err(|_| Error::Heap)?;
+                values.push(Some(stored));
                 handle
             }
         };
-        let property = Descriptor::data(Some(stored), Some(true), Some(false), Some(true));
-        self.space
-            .define_own_property(object, &Self::extern_key(handle), &property)
-            .map_err(|_| Error::Heap)?;
+        pool.pending.borrow_mut().push((handle, stored));
         pool.fresh.set(pool.fresh.get() + 1);
         Ok(Some(handle))
     }
 
+    /// Ends a call that made handles: the values they hold are now in the
+    /// slots of tables, which keep them, or are not wanted.
+    pub(super) fn extern_settle(&self) {
+        let pool = &self.wasm.externs;
+        let pending = std::mem::take(&mut *pool.pending.borrow_mut());
+        let vm = self.space.vm();
+        for (_, value) in pending {
+            let _ = vm.unprotect(value);
+        }
+    }
+
     /// The value behind `handle`.
     fn extern_value(self: &Rc<Self>, handle: u32) -> Result<R, Error> {
-        let object = self.extern_object()?;
-        let property = self
-            .space
-            .get_own_property(object, &Self::extern_key(handle))
-            .map_err(|_| Error::Heap)?;
-        match property.as_ref().and_then(|p| p.value()) {
-            Some(id) => self.load(*id),
+        let value = self
+            .wasm
+            .externs
+            .values
+            .borrow()
+            .get(handle as usize)
+            .copied()
+            .flatten();
+        match value {
+            Some(value) => self.load(value),
             None => Err(Error::Heap),
         }
     }
 
     /// Gives back the handles that no live table or instance has in a slot.
-    fn extern_sweep(self: &Rc<Self>) -> Result<(), Error> {
+    /// A handle given back is never one a live slot holds, so a handle names
+    /// one value at a time.
+    pub(super) fn extern_sweep(&self) {
         let pool = &self.wasm.externs;
-        let made = pool.next.get() as usize;
+        let made = pool.values.borrow().len();
+        if made == 0 {
+            return;
+        }
         let mut used = vec![false; made];
         let mut scanned = 0usize;
+        for &(handle, _) in pool.pending.borrow().iter() {
+            if let Some(used) = used.get_mut(handle as usize) {
+                *used = true;
+            }
+        }
         let holders: Vec<(Value, Slot)> = self
             .wasm
             .slots
@@ -228,32 +295,20 @@ impl Realm {
                     Ok(instance) => instance.visit_externrefs(&mut mark),
                     // Only while its code runs, which no script can be
                     // doing: keep everything rather than guess.
-                    Err(_) => return Ok(()),
+                    Err(_) => return,
                 },
                 _ => {}
             }
         }
-        let object = self.extern_object()?;
+        let mut values = pool.values.borrow_mut();
         let mut free = pool.free.borrow_mut();
-        let mut waiting = vec![false; made];
-        for &handle in free.iter() {
-            if let Some(waiting) = waiting.get_mut(handle as usize) {
-                *waiting = true;
+        for (handle, value) in values.iter_mut().enumerate() {
+            if !used[handle] && value.take().is_some() {
+                free.push(handle as u32);
             }
-        }
-        for handle in 0..pool.next.get() {
-            let index = handle as usize;
-            if used[index] || waiting[index] {
-                continue;
-            }
-            self.space
-                .delete(object, &Self::extern_key(handle))
-                .map_err(|_| Error::Heap)?;
-            free.push(handle);
         }
         pool.fresh.set(0);
         pool.scanned.set(scanned);
-        Ok(())
     }
 
     /// The script value of an entry of `table`, the object `cell`: the
@@ -394,6 +449,17 @@ impl Runtime<'_> {
         construct: bool,
         site: Site<'_>,
     ) -> Result<R, Error> {
+        let result = self.construct_wasm_table_inner(args, construct, site);
+        self.realm().extern_settle();
+        result
+    }
+
+    fn construct_wasm_table_inner(
+        &self,
+        args: &[R],
+        construct: bool,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
         self.requires_new_wasm("WebAssembly.Table", construct, site)?;
         let R::Object(descriptor) = args.first().unwrap_or(&UNDEFINED) else {
             return Err(self.throw_type_error(
@@ -503,6 +569,7 @@ impl Runtime<'_> {
                 return Err(error);
             }
         };
+        let edges = realm.wasm.externs.table_edges(table.clone());
         let slot = Slot::Table(Rc::new(TableData {
             table,
             reserved,
@@ -512,6 +579,10 @@ impl Runtime<'_> {
         let cell = realm
             .new_wasm_cell(Some(slot), Some(roots.object))
             .inspect_err(|_| realm.unreserve(reserved))?;
+        realm
+            .space
+            .set_edge_source(cell.0.id, edges)
+            .map_err(|_| Error::Heap)?;
         Ok(R::Object(cell))
     }
 
@@ -546,6 +617,18 @@ impl Runtime<'_> {
     }
 
     fn wasm_table_method(
+        &self,
+        method: TableMethod,
+        receiver: &ObjectRef,
+        args: &[R],
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        let result = self.wasm_table_call(method, receiver, args, site);
+        self.realm().extern_settle();
+        result
+    }
+
+    fn wasm_table_call(
         &self,
         method: TableMethod,
         receiver: &ObjectRef,

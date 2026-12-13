@@ -294,7 +294,8 @@ pub(super) struct WasmStore {
     /// the instance's) at 0 and its current `buffer` at 1; a table holds its
     /// instance (if it is the instance's) at 0.
     edges: RefCell<Vec<SymbolId>>,
-    /// The values behind the handles of `externref` table entries.
+    /// The values behind the handles of `externref` table entries, and the
+    /// entries of the tables of functions the script made.
     externs: ExternPool,
     /// The fuel the realm's wasm code has left, once any has run.
     fuel: Cell<Option<u64>>,
@@ -331,6 +332,8 @@ impl WasmStore {
             live
         });
         realm.unreserve(freed);
+        // Handles whose tables died are free again.
+        realm.extern_sweep();
     }
 
     fn fuel(&self) -> u64 {
@@ -1682,6 +1685,14 @@ impl Runtime<'_> {
         });
         let instance_cell =
             realm.new_wasm_cell(Some(Slot::Instance(Rc::clone(&data))), Some(roots.object))?;
+        // What its tables and globals hold lives as long as it does.
+        realm
+            .space
+            .set_edge_source(
+                instance_cell.0.id,
+                realm.wasm.externs.instance_edges(Rc::clone(&data)),
+            )
+            .map_err(|_| Error::Heap)?;
         let exports_cell = realm.new_wasm_cell(Some(Slot::Exports), None)?;
         if let Some(memory) = imported_memory {
             realm.hold_at(&instance_cell, memory, EDGE_MEMORY)?;
@@ -1719,6 +1730,13 @@ impl Runtime<'_> {
                             owner: (handle.element() == RefType::FuncRef).then(|| Rc::clone(&data)),
                         }));
                         let cell = realm.new_wasm_cell(Some(slot), Some(roots.object))?;
+                        realm
+                            .space
+                            .set_edge_source(
+                                cell.0.id,
+                                realm.wasm.externs.table_edges(handle.clone()),
+                            )
+                            .map_err(|_| Error::Heap)?;
                         // The instance owns the reservation; this keeps it.
                         realm.hold(&cell, &instance_cell)?;
                         table_cells.push(cell.clone());
