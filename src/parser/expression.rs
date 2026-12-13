@@ -427,7 +427,7 @@ impl Parser<'_> {
         // the next argument list after any intervening property accesses.
         let mut constructors = Vec::new();
         let mut base_start;
-        let mut base = loop {
+        let base = loop {
             base_start = self.token.span.start;
             if self.word("import") {
                 self.bump();
@@ -462,6 +462,17 @@ impl Parser<'_> {
             }
             constructors.push(base_start);
         };
+        self.member_tail(base, base_start, constructors)
+    }
+
+    // Keep the storage for calls and property accesses off the stack
+    // while descending into a primary expression's parameter defaults.
+    fn member_tail(
+        &mut self,
+        mut base: ExprId,
+        mut base_start: Position,
+        mut constructors: Vec<Position>,
+    ) -> Parsed<ExprId> {
         let mut chain = false;
         loop {
             // Property operations point at the accessor token. Calls point
@@ -565,6 +576,14 @@ impl Parser<'_> {
     }
 
     fn primary(&mut self, start: Position) -> Parsed<ExprId> {
+        if self.word("function") || self.async_function() {
+            let function = self.function(false)?;
+            return Ok(self.add_expr(start, ExprKind::Function(function)));
+        }
+        self.primary_operand(start)
+    }
+
+    fn primary_operand(&mut self, start: Position) -> Parsed<ExprId> {
         let kind = if self.eat("(") {
             let id = self.expression(COMMA, true)?;
             self.expect(")")?;
@@ -582,8 +601,6 @@ impl Parser<'_> {
                 .or_insert((inner.start.offset, inner.end.offset));
             self.program.expressions[id.0].span = self.span_since(start);
             return Ok(id);
-        } else if self.word("function") || self.async_function() {
-            ExprKind::Function(self.function(false)?)
         } else if self.word("class") {
             ExprKind::Class(self.class(false)?)
         } else if self.word("super") {
