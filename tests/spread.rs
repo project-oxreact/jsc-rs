@@ -125,6 +125,47 @@ const CASES: &[(&str, &str)] = &[
         "301",
     ),
     (
+        "var s={a:1,b:2};print(JSON.stringify({a:0,...s}),JSON.stringify({...s,a:3}),JSON.stringify({...s,...{a:4,c:5}}))",
+        r#"{"a":1,"b":2} {"a":3,"b":2} {"a":4,"b":2,"c":5}"#,
+    ),
+    (
+        "var o={...null,...undefined,...5,...true,...1n,...Symbol('x'),...'ab'};print(JSON.stringify(o),Object.keys(o).join(','))",
+        r#"{"0":"a","1":"b"} 0,1"#,
+    ),
+    (
+        r"var o={...'😀'};print(Object.keys(o).join(','),o[0].length,o[1].length,o[0].charCodeAt(0),o[1].charCodeAt(0))",
+        "0,1 1 1 55357 56832",
+    ),
+    (
+        "var k=Symbol('k'),src={b:1,2:2,a:3,1:4};src[k]=5;Object.defineProperty(src,'hidden',{value:6,enumerable:false});var o={...src};print(Object.keys(o).join(','),Object.getOwnPropertySymbols(o).length,o[k],Object.hasOwn(o,'hidden'))",
+        "1,2,b,a 1 5 false",
+    ),
+    (
+        "var src={};Object.defineProperty(src,'__proto__',{value:7,enumerable:true,configurable:true,writable:true});var o={...src};var d=Object.getOwnPropertyDescriptor(o,'__proto__');print(Object.getPrototypeOf(o)===Object.prototype,Object.hasOwn(o,'__proto__'),o.__proto__,d.enumerable)",
+        "true true 7 true",
+    ),
+    (
+        "var src={a:1},o={__proto__:null,...src};print(Object.getPrototypeOf(o)===null,JSON.stringify(o))",
+        r#"true {"a":1}"#,
+    ),
+    (
+        "var log='';function bad(){log+='s';throw new Error('boom')}try{let o={a:1,...bad(),b:2}}catch(e){print(e.message,log)}",
+        "boom s",
+    ),
+    (
+        "var a=[7,,9];a.x=1;var o={...a};print(Object.keys(o).join(','),o[0],o[1],o[2],o.x)",
+        "0,2,x 7 undefined 9 1",
+    ),
+    (
+        "var v=new Uint8Array([7,8]);v.x=1;var o={...v};print(Object.keys(o).join(','),o[0],o[1],o.x)",
+        "0,1,x 7 8 1",
+    ),
+    ("print(JSON.stringify({...new Map([[1,2]])}))", "{}"),
+    (
+        "var log='';function f(n){log+=n;var o={};o['k'+n]=n;return o}var o={...f(1),a:0,...f(2)};print(Object.keys(o).join(','),log)",
+        "k1,a,k2 12",
+    ),
+    (
         "let log='',xs=[1,2],o={v:4,push(...ys){log+='m';return this.v+':'+ys.join()}};
          function base(){log+='b';return o}
          function key(){log+='k';return 'push'}
@@ -297,7 +338,6 @@ fn unsupported_spreads() {
         "Math.max(...[1])",
         "new Array(...[])",
         "new Set(...[[1]])",
-        "({...{a:1}})",
     ] {
         assert!(
             matches!(

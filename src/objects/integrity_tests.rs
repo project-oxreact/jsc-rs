@@ -566,6 +566,106 @@ fn show_int(value: Value) -> i32 {
 }
 
 #[test]
+fn copy_data_properties_copies_enumerable_own_keys_in_order() {
+    let space = ObjectSpace::new();
+    let scope = space.vm().scope().unwrap();
+    let source = object(&space, &scope, None);
+    for name in ["b", "2", "a", "1"] {
+        put(&space, source, name, num(1));
+    }
+    let symbol = PropertyKey::symbol(space.new_symbol());
+    space
+        .define_own_property(source, &symbol, &data(num(7)))
+        .unwrap();
+    space
+        .define_own_property(source, &key("hidden"), &non_enumerable(num(0)))
+        .unwrap();
+    let inherited = object(&space, &scope, None);
+    put(&space, inherited, "inherited", num(1));
+    let child = object(&space, &scope, Some(inherited));
+    put(&space, child, "own", num(2));
+
+    let proto = object(&space, &scope, None);
+    let target = object(&space, &scope, Some(proto));
+    space.copy_data_properties(target, source).unwrap();
+    space.copy_data_properties(target, child).unwrap();
+    assert_eq!(
+        names(&space.own_keys(target).unwrap()),
+        ["1", "2", "b", "a", "own", "@0"],
+        "order, symbols last, no hidden or inherited keys"
+    );
+    assert_eq!(space.get(target, &symbol, target), Ok(num(7)));
+
+    // An own `__proto__` in the source is data, not a prototype change.
+    let proto_source = object(&space, &scope, None);
+    space
+        .define_own_property(proto_source, &PropertyKey::from("__proto__"), &data(num(9)))
+        .unwrap();
+    space.copy_data_properties(target, proto_source).unwrap();
+    assert_eq!(space.get_prototype_of(target).unwrap(), Some(proto));
+    assert_eq!(get(&space, target, "__proto__"), num(9));
+    assert!(space.has_own_property(target, &key("__proto__")).unwrap());
+}
+
+#[test]
+fn copy_data_properties_reads_getters_in_order_and_handles_abrupt_completion() {
+    let space = ObjectSpace::new();
+    let scope = space.vm().scope().unwrap();
+    let log: Rc<RefCell<Vec<String>>> = Rc::default();
+    let source = object(&space, &scope, None);
+    let getter = |name: &'static str| {
+        function(
+            &space,
+            &scope,
+            callback({
+                let log = Rc::clone(&log);
+                move |space, call| {
+                    log.borrow_mut().push(name.into());
+                    if name == "b" {
+                        space.delete(call.this, &key("c"))?;
+                    }
+                    Ok(num(if name == "a" { 1 } else { 2 }))
+                }
+            }),
+        )
+    };
+    space
+        .define_own_property(source, &key("b"), &accessor(Some(getter("b")), None))
+        .unwrap();
+    put(&space, source, "c", num(3));
+    space
+        .define_own_property(source, &key("a"), &accessor(Some(getter("a")), None))
+        .unwrap();
+    let target = object(&space, &scope, None);
+    space.copy_data_properties(target, source).unwrap();
+    assert_eq!(*log.borrow(), ["b", "a"]);
+    assert_eq!(get(&space, target, "b"), num(2));
+    assert_eq!(get(&space, target, "a"), num(1));
+    assert!(!space.has_own_property(target, &key("c")).unwrap());
+
+    let boom = function(
+        &space,
+        &scope,
+        callback(|space, _| {
+            let error = space.new_object(None)?;
+            Err(space.throw(error))
+        }),
+    );
+    let throwing = object(&space, &scope, None);
+    put(&space, throwing, "first", num(1));
+    space
+        .define_own_property(throwing, &key("second"), &accessor(Some(boom), None))
+        .unwrap();
+    put(&space, throwing, "third", num(3));
+    let sink = object(&space, &scope, None);
+    let Err(ObjError::Thrown(token)) = space.copy_data_properties(sink, throwing) else {
+        panic!("the getter must throw");
+    };
+    drop(space.vm().catch(token).unwrap());
+    assert_eq!(names(&space.own_keys(sink).unwrap()), ["first"]);
+}
+
+#[test]
 fn assign_refusals_are_type_errors_with_jsc_messages() {
     let space = ObjectSpace::new();
     let scope = space.vm().scope().unwrap();

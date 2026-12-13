@@ -15,6 +15,7 @@ mod collections;
 mod define_property;
 mod iteration;
 mod object_prototype;
+mod object_spread;
 mod prototypes;
 mod reflect;
 mod regex;

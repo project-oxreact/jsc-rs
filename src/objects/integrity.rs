@@ -282,6 +282,31 @@ impl ObjectSpace {
         }
     }
 
+    /// `CopyDataProperties(target, source)` for an object literal spread.
+    /// Every enumerable own string or symbol key becomes an own data property,
+    /// reading each value only when its key is reached. There is no exclusion
+    /// list for object spread.
+    pub fn copy_data_properties(&self, target: Value, source: Value) -> Result<Value, ObjError> {
+        self.object(target)?;
+        self.object(source)?;
+        let scope = self.vm.scope()?;
+        scope.root(target)?;
+        scope.root(source)?;
+        for key in self.own_keys(source)? {
+            let Some(property) = self.get_own_property(source, &key)? else {
+                continue;
+            };
+            if !property.enumerable() {
+                continue;
+            }
+            let value = self.get(source, &key, source)?;
+            if !self.create_data_property(target, &key, value)? {
+                return Err(ObjError::TypeError(SetRefusal::NotExtensible.message()));
+            }
+        }
+        Ok(target)
+    }
+
     /// One `Object.assign` write. Indexed keys use JavaScriptCore's
     /// readonly message when the target is not extensible.
     pub fn assign_key(

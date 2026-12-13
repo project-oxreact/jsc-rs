@@ -228,11 +228,16 @@ impl Compiler<'_> {
                                 self.expr(p, *id, depth)?,
                             )
                         }
-                        ObjectProperty::Spread(_) => {
-                            return Err(Error::Unsupported {
-                                offset,
-                                feature: "object property",
-                            });
+                        ObjectProperty::Spread(id) => {
+                            let source = self.expr(p, *id, depth)?;
+                            let span = p.expr(*id).span;
+                            self.emit_call(
+                                Callee::Host(Host::CopyDataProperties),
+                                &[dst, source],
+                                (span.start.offset, span.end.offset),
+                                false,
+                            )?;
+                            continue;
                         }
                     };
                     self.set_member((dst, key), value, true)?;
