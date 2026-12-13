@@ -20,7 +20,7 @@
 //! assert_eq!(exports.get(&[b'n' as u16]).unwrap().to_string(), "42");
 //! ```
 //!
-//! [Graph::compile] rejects graphs containing top-level `await`. Use
+//! [Graph::compile] rejects top-level `await` in the static graph. Use
 //! [Graph::compile_async] for either kind of graph. It shares one instruction
 //! budget across instantiation, dependency scheduling, bodies and Promise jobs.
 //!
@@ -38,13 +38,52 @@
 //! assert!(matches!(state, Evaluation::Fulfilled(_)));
 //! ```
 //!
+//! # Dynamic requests
+//!
+//! `import(specifier)` returns a fresh intrinsic Promise. A module or its
+//! direct eval resolves dot-relative paths from the defining module. Other
+//! names address virtual keys directly. There is no file, package, network
+//! or native loader. A script without a module loader rejects with TypeError.
+//! Import arguments are evaluated synchronously. Conversion exceptions reject
+//! the promise, as do invalid IDs (TypeError), missing sources (Error), and
+//! parse or binding failures (SyntaxError). Engine limits and unsupported
+//! bytecode remain execution errors.
+//!
+//! ```
+//! use jsc_rs::{interpreter::RuntimeValue, modules::{self, Evaluation}};
+//! use std::collections::HashMap;
+//!
+//! let sources = HashMap::from([
+//!     ("app/main", "const m = await import('./lazy'); export const answer = m.x"),
+//!     ("app/lazy", "export const x = await 42"),
+//! ]);
+//! let graph = modules::link("app/main", &sources).unwrap();
+//! assert_eq!(graph.evaluation_order().collect::<Vec<_>>(), ["app/main"]);
+//! let Evaluation::Fulfilled(RuntimeValue::Object(ns)) =
+//!     graph.compile_async().unwrap().execute(10_000).unwrap()
+//! else { panic!("expected a fulfilled entry") };
+//! let key: Vec<_> = "answer".encode_utf16().collect();
+//! assert_eq!(ns.get(&key).unwrap().to_string(), "42");
+//! ```
+//!
+//! A static graph with import calls or potential direct eval retains a
+//! snapshot of the supplied map, limited to 1,024 entries and 4 MiB of
+//! source. The initial graph queries describe only static dependencies.
+//! The VM starts queued requests in FIFO batches after runnable Promise jobs
+//! drain. It links new dependencies on demand and shares their evaluation,
+//! namespace and live bindings for that execution. Top-level await in a
+//! dynamically imported module is supported with either compilation API.
+//! Loading shares the execution budget and dynamic code limits with eval.
+//!
 //! A pending evaluation has no external job source. The shell helper
 //! `drainMicrotasks()` cannot reenter an active batch of module bodies.
 //! Each module has its own extensible, null-prototype `import.meta` object.
 //! Its writable, enumerable and configurable `filename` and `url` properties
 //! both start as the normalized virtual ID. They expose no host location.
 //! Mutating them does not change the module ID used for resolution.
-//! The module goal excludes import attributes.
+//! Only JavaScript sources are supported. Import options and attributes are
+//! rejected at parse time. Conversion uses the interpreter's existing subset
+//! of object hooks and intrinsic string conversions.
 //! Source text and module identifiers must be representable in UTF-8.
 //! Linking bounds the reachable graph to 1,024 modules, 4 MiB of source,
 //! 16,384 requests and 4 KiB per ID. Re-export propagation and materialized
@@ -146,6 +185,22 @@ pub(crate) struct Unit {
 }
 
 impl Unit {
+    // Direct eval can introduce an import expression into this lexical
+    // context even when there is no import call in the original text.
+    pub(crate) fn needs_loader(&self) -> bool {
+        use parser::ExprKind;
+        let program = &self.syntax.program;
+        program.expressions.iter().any(|expr| match expr.kind {
+            ExprKind::DynamicImport(_) => true,
+            ExprKind::Call {
+                callee,
+                optional: false,
+                ..
+            } => matches!(&program.expr(callee).kind, ExprKind::Identifier(name) if name == "eval"),
+            _ => false,
+        })
+    }
+
     // Keep only the declarations needed to resolve future graphs. In
     // particular, star exports still need the original binding identities.
     pub(crate) fn linkage(&self) -> Arc<parser::Module> {
@@ -253,15 +308,8 @@ where
             LoadError::Link(error) => error,
             LoadError::Budget => Error::Limit,
         })?;
-    // Only a graph containing an import expression needs to retain the
-    // caller's map. Unrequested sources stay text until the loader runs.
-    if graph.units.iter().any(|unit| {
-        unit.syntax
-            .program
-            .expressions
-            .iter()
-            .any(|e| matches!(e.kind, parser::ExprKind::DynamicImport(_)))
-    }) {
+    // Unrequested sources stay text until the loader runs.
+    if graph.units.iter().any(Unit::needs_loader) {
         if sources.len() > 1024 {
             return Err(Error::Limit);
         }

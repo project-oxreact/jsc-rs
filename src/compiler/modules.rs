@@ -327,7 +327,7 @@ impl Compiler<'_> {
         let result = self.local()?;
         let first = self.locals as usize;
         let start = self.out.position();
-        let primitive = self.primitive(input, call, conversion::Hint::String)?;
+        let primitive = self.primitive(input, call, conversion::Hint::Specifier)?;
         let text = self.emit_call(
             Callee::Host(Host::FunctionString),
             &[primitive],
@@ -358,10 +358,7 @@ impl Compiler<'_> {
 
     fn module_metadata(&mut self, unit: &Unit) -> Result<()> {
         let expressions = &unit.syntax.program.expressions;
-        if expressions
-            .iter()
-            .any(|e| matches!(e.kind, ExprKind::DynamicImport(_)))
-        {
+        if unit.needs_loader() {
             let id = self.constant(RuntimeValue::text(&unit.id))?;
             let private = self.snapshot(id)?;
             self.scopes[self.base].insert(

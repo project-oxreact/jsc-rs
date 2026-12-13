@@ -12,6 +12,7 @@ use interpreter::{PrototypeKind, WellKnown};
 pub(super) enum Hint {
     Number,
     String,
+    Specifier,
 }
 
 impl Compiler<'_> {
@@ -96,7 +97,7 @@ impl Compiler<'_> {
         self.out.bind(invoke)?;
         let (label, methods) = match hint {
             Hint::Number => ("number", ["valueOf", "toString"]),
-            Hint::String => ("string", ["toString", "valueOf"]),
+            Hint::String | Hint::Specifier => ("string", ["toString", "valueOf"]),
         };
         let hint_value = self.constant(RuntimeValue::text(label))?;
         let value = self.emit_call_with_receiver(
@@ -115,10 +116,8 @@ impl Compiler<'_> {
         self.out.bind(ordinary)?;
         for name in methods {
             let key = self.constant(RuntimeValue::text(name))?;
-            if matches!(hint, Hint::String) && name == "toString" {
+            if matches!(hint, Hint::String | Hint::Specifier) && name == "toString" {
                 // A virtual default toString takes precedence over valueOf.
-                // Reject it explicitly until its specialized receiver
-                // conversions can use the same bounded VM calls.
                 let concrete = self.emit_call(
                     Callee::Host(Host::HasMethod {
                         home: Some(PrototypeKind::Object),
@@ -131,7 +130,15 @@ impl Compiler<'_> {
                 let read = self.out.new_label();
                 self.out
                     .branch(opcode("op_jtrue"), &[Register(concrete)], read)?;
-                self.emit_call(Callee::Host(Host::FunctionString), &[input], call, false)?;
+                if matches!(hint, Hint::Specifier) {
+                    let text =
+                        self.emit_call(Callee::Host(Host::ToStringValue), &[input], call, false)?;
+                    self.mov(result, text)?;
+                    self.out.branch(opcode("op_jmp"), &[], done)?;
+                } else {
+                    // Function source arguments reject virtual defaults.
+                    self.emit_call(Callee::Host(Host::FunctionString), &[input], call, false)?;
+                }
                 self.out.bind(read)?;
             }
             let method = self.get_member((input, key))?;
@@ -162,7 +169,7 @@ impl Compiler<'_> {
                 )?;
                 self.mov(result, value)?;
             }
-            Hint::String => self.throw_error("TypeError", "No default value")?,
+            Hint::String | Hint::Specifier => self.throw_error("TypeError", "No default value")?,
         }
         self.out.bind(done)?;
         Ok(result)

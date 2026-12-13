@@ -278,6 +278,36 @@ const OVERLAP: Files = &[
     ("b", "import * as ns from './shared';export {ns}"),
     ("shared", "print('shared');gc();export const n=await 7;"),
 ];
+const RELEASE: Files = &[
+    (
+        "main",
+        "const a=import('./left'), b=import('./right'), c=import('./go');
+         gc(); const left=await a; const right=await b; await c;
+         print(left.ns===right.ns,left.ns.value);",
+    ),
+    (
+        "gate",
+        "export let release;export const wait=new Promise(r=>release=r)",
+    ),
+    ("left", "export * as ns from './waiting'"),
+    ("right", "import * as ns from './waiting';export {ns}"),
+    (
+        "waiting",
+        "import {wait} from './gate'; export const value=await wait;gc();print('resumed')",
+    ),
+    ("go", "import {release} from './gate';gc();release(42)"),
+];
+const REJECT: Files = &[
+    (
+        "main",
+        "const a=import('./a'), b=import('./b');let first;
+         try{await a}catch(e){first=e} gc();
+         try{await b}catch(e){print(e===first,e.reason)}",
+    ),
+    ("a", "import './bad';print('unreachable')"),
+    ("b", "import './bad';print('unreachable')"),
+    ("bad", "print('once');await 1;throw {reason:'bad'}"),
+];
 const PENDING: Files = &[
     (
         "main",
@@ -303,6 +333,30 @@ const NESTED: Files = &[
     ),
     ("dir/b", "print('once');export const value=await 22"),
 ];
+const COERCION: Files = &[
+    (
+        "main",
+        "const key={ [Symbol.toPrimitive](hint){print(hint);return './dep'} };
+         print((await import(key)).n);
+         const other={toString(){print('first');return {}},valueOf(){print('next');return './dep'}};
+         print((await import(other)).n);
+         print((await import(['./dep'])).n);
+         try{await import({ get toString(){throw 19} })}catch(e){print(e)}
+         try{await import(Symbol())}catch(e){print(e.name)}",
+    ),
+    ("dep", "export const n=3"),
+];
+const EVAL: Files = &[
+    (
+        "main",
+        "import {load} from './app/loader'; print((await load()).n)",
+    ),
+    (
+        "app/loader",
+        r#"export function load(){return eval("import('./dep')")}"#,
+    ),
+    ("app/dep", "export const n=11"),
+];
 const THEN: Files = &[
     (
         "main",
@@ -322,8 +376,12 @@ fn cycles_nested_requests_and_shared_static_dependencies() {
             "invalid true\nbroken true\nonce\nfailed true\nlater\n7",
         ),
         (ORDER, "convert\nsync\ntick\ndep\n42"),
+        (COERCION, "string\n3\nfirst\nnext\n3\n3\n19\nTypeError"),
+        (EVAL, "11"),
         (CYCLE, "ReferenceError\n3 3 true"),
         (OVERLAP, "shared\ntrue 7"),
+        (RELEASE, "resumed\ntrue 42"),
+        (REJECT, "once\ntrue bad"),
         (NESTED, "once\n22 22"),
         (THEN, "loaded\n19\n19"),
     ] {
@@ -429,10 +487,14 @@ fn native_dynamic_modules() {
     let mut diffs = Vec::new();
     for (id, (label, files)) in [
         ("meta", META),
+        ("coercion", COERCION),
+        ("eval", EVAL),
         ("cache", CACHE),
         ("relative", RELATIVE),
         ("cycle", CYCLE),
         ("overlap", OVERLAP),
+        ("release", RELEASE),
+        ("reject", REJECT),
         ("nested", NESTED),
         ("then", THEN),
         ("pending", PENDING),
