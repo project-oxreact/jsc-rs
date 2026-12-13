@@ -244,6 +244,14 @@ impl RuntimeValue {
         matches!(self, Self::Object(_) | Self::RegExp { .. })
     }
 
+    /// Whether loose equality has to convert one side: an object against a
+    /// value that is not an object, null or undefined. Two objects compare by
+    /// identity and nothing converts for a nullish value.
+    pub(crate) fn equality_converts(&self, other: &Self) -> bool {
+        let nullish = |value: &Self| value.as_scalar().is_some_and(Word::is_undefined_or_null);
+        self.is_object_like() != other.is_object_like() && !nullish(self) && !nullish(other)
+    }
+
     /// The time value of a Date object.
     pub fn date_value(&self) -> Option<f64> {
         match self {

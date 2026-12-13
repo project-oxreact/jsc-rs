@@ -14,6 +14,11 @@ pub(crate) enum BuiltinFrame {
     Addition,
     /// A template substitution that is an object: the string hint.
     Substitution,
+    /// `a == b` and `a != b` where one side is an object and the other is
+    /// not null or undefined: the object converts with the default hint and
+    /// the primitives compare.
+    Equal,
+    NotEqual,
     ObjectValue,
     NativeError {
         kind: usize,

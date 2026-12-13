@@ -1,0 +1,10 @@
+foreign error text true false true
+foreign error true false true false
+foreign object hook true false 4
+foreign array true true
+foreign hook throws true false far
+foreign hook throws caught true false
+foreign wrapper true true true
+foreign proto hook true
+json cyclic true false true
+parse error true SyntaxError

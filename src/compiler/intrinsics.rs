@@ -46,6 +46,16 @@ impl Compiler<'_> {
                 let right = self.primitive(first + 1, call, Hint::Default)?;
                 return Ok((self.binary(BinaryOp::Add, left, right, 0)?, 2));
             }
+            Equal | NotEqual => {
+                let left = self.primitive(first, call, Hint::Default)?;
+                let right = self.primitive(first + 1, call, Hint::Default)?;
+                let op = if method == Equal {
+                    BinaryOp::Eq
+                } else {
+                    BinaryOp::Ne
+                };
+                return Ok((self.binary(op, left, right, 0)?, 2));
+            }
             Substitution => {
                 let value = self.primitive(first, call, Hint::Join)?;
                 let text = self.local()?;

@@ -1,0 +1,55 @@
+valueOf number true true false
+valueOf string true false
+string number true true
+toString only true false
+valueOf before toString true [v]
+object result moves on true [v,t]
+none callable TypeError: No default value
+null prototype TypeError: No default value
+toPrimitive default true true
+toPrimitive object TypeError: Symbol.toPrimitive returned an object
+toPrimitive not callable TypeError: Symbol.toPrimitive is not a function, undefined, or null
+toPrimitive getter once true get
+hook runs once per comparison true,false,true 3
+operands first true eval,conv
+hook throws RangeError: boom
+hook throws not-equal RangeError: boom
+nullish never converts false false true false true
+object identity true false false true
+strict equality never converts false true false
+boolean true true true false
+bigint true true true true
+bigint wrapper true true true false
+symbol primitive true true false true
+symbol other false
+symbol wrapper vs other false
+symbol from hook true false
+number wrapper true true true true false
+wrapper valueOf replaced true false
+wrapper toString replaced false true
+string prototype valueOf replaced true false
+number prototype valueOf replaced true false
+array true true true true true true false
+array element hook true
+array join replaced true false
+array of arrays true
+two arrays true false false
+typed array true true
+plain object true false false
+function true
+error true false
+map and set true true
+regexp true true
+global boolean
+primitive pairs true,true,true,false,false,true,true,false,true,true,true,false
+in a condition yes
+in a loop 40 40
+switch is strict none
+indexOf is strict -1
+parameters true true true
+exception caught in the caller caught in hook
+hooks nest true
+recursion RangeError: Maximum call stack size exceeded.
+generator true
+class field true
+date and others true false true

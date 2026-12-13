@@ -479,10 +479,11 @@ impl Frame<'_> {
             }),
             Exit::Conversion { offset, frame, .. } => Err(Error::Unsupported {
                 offset,
-                opcode: if frame == BuiltinFrame::Addition {
-                    "op_add"
-                } else {
-                    "op_to_string"
+                opcode: match frame {
+                    BuiltinFrame::Addition => "op_add",
+                    BuiltinFrame::Equal => "op_eq",
+                    BuiltinFrame::NotEqual => "op_neq",
+                    _ => "op_to_string",
                 },
             }),
             Exit::Await { offset, .. } => Err(Error::Unsupported {
@@ -1380,6 +1381,19 @@ where
                             if op == "add" && (a.is_object_like() || b.is_object_like()) {
                                 return Ok(Exit::Conversion {
                                     frame: BuiltinFrame::Addition,
+                                    offset: inst.offset(),
+                                    resume: pc,
+                                    dst,
+                                    operands: vec![a, b],
+                                });
+                            }
+                            if matches!(op, "eq" | "neq") && a.equality_converts(&b) {
+                                return Ok(Exit::Conversion {
+                                    frame: if op == "eq" {
+                                        BuiltinFrame::Equal
+                                    } else {
+                                        BuiltinFrame::NotEqual
+                                    },
                                     offset: inst.offset(),
                                     resume: pc,
                                     dst,
