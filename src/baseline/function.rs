@@ -14,12 +14,16 @@
 
 pub(super) mod active;
 use super::array_frame::{ArrayPlan, NativeArrayStats};
+use super::inline::{
+    InlineArgSource, InlineCalleeGuard, InlineCalleePlan, emit_inlined_call_site,
+    plan_inline_callee,
+};
 use super::is_valid_js_scalar;
 use super::numeric::math::{self, ConstPowExp, CpuFeatures, MathIntrinsic};
 use super::platform::{
     CTX_ARGS_PTR_OFFSET, CTX_BUDGET_OFFSET, CTX_CONSTANTS_PTR_OFFSET, CTX_EXIT_KIND_OFFSET,
     CTX_EXIT_PC_OFFSET, CTX_EXIT_REASON_OFFSET, CTX_GLOBAL_SCOPE_MASK_OFFSET,
-    CTX_GLOBAL_THIS_OFFSET, CTX_INLINED_CALLS_OFFSET, CTX_LOCALS_PTR_OFFSET, CTX_MATH_HITS_OFFSET,
+    CTX_GLOBAL_THIS_OFFSET, CTX_LOCALS_PTR_OFFSET, CTX_MATH_HITS_OFFSET,
     CTX_MATH_LOOKUP_HITS_OFFSET, CTX_MATH_METHODS_PTR_OFFSET, CTX_MATH_OBJ_OFFSET,
     CTX_MATH_SCOPE_FALLBACKS_OFFSET, CTX_MATH_SCOPE_HITS_OFFSET, CTX_PROPERTY_BASES_PTR_OFFSET,
     CTX_PROPERTY_HITS_OFFSET, CTX_PROPERTY_LOG_CURSOR_OFFSET, CTX_PROPERTY_LOG_END_OFFSET,
@@ -60,6 +64,9 @@ use crate::values::{
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
+
+/// Upper bound on distinct observed callee identities specialized at one dynamic call site.
+pub(crate) const MAX_DYNAMIC_INLINE_TARGETS: usize = 2;
 
 /// Why native Baseline compilation declined a bytecode block (falling back to the interpreter).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -447,6 +454,17 @@ pub enum BaselineSiteKind {
     SlowResume,
 }
 
+/// Plain integer metadata for a monomorphically-specialized dynamic `op_call` site.
+/// Holds zero persistent object/heap references; on each activation `BaselineTier`
+/// writes the live marshaled cell word for `expected_callee_index` (or `0` on mismatch)
+/// into `const_words[guard_const_slot]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct GuardedCalleeSlot {
+    pub(crate) call_pc: usize,
+    pub(crate) expected_callee_index: usize,
+    pub(crate) guard_const_slot: usize,
+}
+
 /// A validated compiler-produced bytecode block compiled to strict-W^X Linux
 /// x86-64 machine code.
 pub struct CompiledBaselineBlock {
@@ -456,6 +474,8 @@ pub struct CompiledBaselineBlock {
     has_exception_handlers: bool,
     constants: Vec<RuntimeValue>,
     inlined_callees: Vec<usize>,
+    guarded_callee_slots: Vec<GuardedCalleeSlot>,
+    max_inlined_depth: usize,
     max_inlined_frame_words: usize,
     primary_osr_offset: Option<usize>,
     osr_entries: BTreeMap<usize, usize>,
@@ -545,6 +565,35 @@ impl CompiledBaselineBlock {
     #[must_use]
     pub fn inlined_callees(&self) -> &[usize] {
         &self.inlined_callees
+    }
+
+    pub(crate) fn guarded_callee_slots(&self) -> &[GuardedCalleeSlot] {
+        &self.guarded_callee_slots
+    }
+
+    /// Number of guarded dynamic inline call sites (distinct bytecode offsets).
+    #[must_use]
+    pub fn guarded_inline_site_count(&self) -> usize {
+        let mut pcs: Vec<usize> = self
+            .guarded_callee_slots
+            .iter()
+            .map(|slot| slot.call_pc)
+            .collect();
+        pcs.sort_unstable();
+        pcs.dedup();
+        pcs.len()
+    }
+
+    /// Number of guarded callee identities, counting a second hot identity at one site.
+    #[must_use]
+    pub fn guarded_callee_slot_count(&self) -> usize {
+        self.guarded_callee_slots.len()
+    }
+
+    /// Maximum nesting depth of inlined callees in this block (`0`, `1`, or `2`).
+    #[must_use]
+    pub const fn max_inlined_depth(&self) -> usize {
+        self.max_inlined_depth
     }
 
     pub(crate) const fn max_inlined_frame_words(&self) -> usize {
@@ -1065,9 +1114,9 @@ impl CompiledBaselineBlock {
         scratch.property_bases.resize(slots, 0);
         // A bytecode move can reload a local from a different register
         // holding the same receiver. Canonicalize live aliases when a
-        // receiver is published. Preserve the original slot map for
+        // receiver or function guard is published. Preserve the original slot map for
         // writeback, and leave per-position array handles untouched.
-        if publications.iter().any(Option::is_some) {
+        if !self.guarded_callee_slots.is_empty() || publications.iter().any(Option::is_some) {
             let mut seen = Vec::new();
             for (i, value) in locals.iter().chain(arguments).take(128).enumerate() {
                 let RuntimeValue::Object(obj) = value else {
@@ -1087,6 +1136,14 @@ impl CompiledBaselineBlock {
         scratch.property_values.resize(slots, 0);
         scratch.property_store_plans.clear();
         scratch.property_store_plans.resize(slots, None);
+        // Callee-identity guards are appended after the constants so the inliner's
+        // fixed slots stay out of every typed/string/array window.
+        scratch.append_guarded_words(
+            &self.guarded_callee_slots,
+            locals,
+            arguments,
+            &self.constants,
+        );
         for publication in publications.iter().flatten() {
             let word = match publication.base {
                 VirtualRegister::Local(index) => scratch.words.get(index as usize).copied(),
@@ -1155,7 +1212,7 @@ impl CompiledBaselineBlock {
         };
         let (local_words, rest) = scratch.words.split_at_mut(locals.len());
         let (arg_words, rest) = rest.split_at(arguments.len());
-        let const_words = &rest[..self.constants.len()];
+        let const_words = &rest[..self.constants.len() + self.guarded_callee_slots.len()];
 
         let mut ctx = NativeFrameContext {
             locals_ptr: local_words.as_mut_ptr(),
@@ -1459,13 +1516,27 @@ pub fn compile_script_function_with_features(
 pub fn compile_baseline_candidate(
     candidate: BaselineCandidate<'_>,
 ) -> Result<CompiledBaselineBlock, CompileError> {
-    compile_baseline_candidate_in(None, candidate, CpuFeatures::detect())
+    compile_baseline_candidate_in(None, candidate, CpuFeatures::detect(), None)
+}
+
+pub(crate) fn compile_baseline_candidate_in_script_with_feedback(
+    script: &Script,
+    candidate: BaselineCandidate<'_>,
+    dynamic_callees: &HashMap<usize, Vec<usize>>,
+) -> Result<CompiledBaselineBlock, CompileError> {
+    compile_baseline_candidate_in(
+        Some(script),
+        candidate,
+        CpuFeatures::detect(),
+        Some(dynamic_callees),
+    )
 }
 
 pub(super) fn compile_baseline_candidate_in(
     script: Option<&Script>,
     candidate: BaselineCandidate<'_>,
     features: CpuFeatures,
+    dynamic_callees: Option<&HashMap<usize, Vec<usize>>>,
 ) -> Result<CompiledBaselineBlock, CompileError> {
     if candidate.has_eval_sites() {
         return Err(CompileError::Refused(RefusalReason::HasEvalSites));
@@ -1528,7 +1599,7 @@ pub(super) fn compile_baseline_candidate_in(
         }
         Event::Entry | Event::Return => None,
     };
-    compile_validated_block(
+    compile_validated_block_with_feedback(
         script,
         true,
         candidate.function_index(),
@@ -1536,6 +1607,7 @@ pub(super) fn compile_baseline_candidate_in(
         osr_target,
         has_handlers,
         features,
+        dynamic_callees,
     )
 }
 
@@ -1631,6 +1703,29 @@ fn compile_validated_block(
     osr_bc_target: Option<usize>,
     has_exception_handlers: bool,
     features: CpuFeatures,
+) -> Result<CompiledBaselineBlock, CompileError> {
+    compile_validated_block_with_feedback(
+        script,
+        allow_inlining,
+        function_index,
+        block,
+        osr_bc_target,
+        has_exception_handlers,
+        features,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compile_validated_block_with_feedback(
+    script: Option<&Script>,
+    allow_inlining: bool,
+    function_index: Option<usize>,
+    block: BlockView<'_>,
+    osr_bc_target: Option<usize>,
+    has_exception_handlers: bool,
+    features: CpuFeatures,
+    dynamic_callees: Option<&HashMap<usize, Vec<usize>>>,
 ) -> Result<CompiledBaselineBlock, CompileError> {
     let bytecode = block.bytecode();
     let bytes = &bytecode.bytes;
@@ -1747,12 +1842,24 @@ fn compile_validated_block(
 
     // Pre-plan eligible pure scalar leaf inline sites so every entry/exit stub uses one
     // consistent 16-byte-aligned scratch frame for inlined callee locals.
-    let mut inline_plans: HashMap<usize, InlineCalleePlan> = HashMap::new();
+    let mut inline_plans: HashMap<usize, Vec<InlineCalleePlan>> = HashMap::new();
     let mut inlined_callees_set: BTreeSet<usize> = BTreeSet::new();
+    let mut guarded_callee_slots: Vec<GuardedCalleeSlot> = Vec::new();
+    let mut max_inlined_depth = 0usize;
     let mut max_inlined_frame_words = 0usize;
     let mut max_inline_slots = 0usize;
     // Direct compiler clients do not own the tier's callee leases or its
     // frame limits. Keep their call handoffs even with Math metadata.
+    let base_const_len = block.constants().len();
+    // A single-call block without handlers is the central active-window
+    // candidate. Keep its modulo envelope there instead of superseding the
+    // window with an inlined body; multi-call blocks still inline mod.
+    let deny_mod = !has_exception_handlers
+        && instructions(bytes)
+            .flatten()
+            .filter(|inst| inst.opcode().name == "op_call")
+            .count()
+            == 1;
     if allow_inlining && let Some(script) = script {
         for item in instructions(bytes) {
             let inst = item.map_err(|e| CompileError::Refused(RefusalReason::Decode(e)))?;
@@ -1760,6 +1867,15 @@ fn compile_validated_block(
                 continue;
             }
             let pc = inst.offset();
+            let Some(Value::Register(dst_raw_reg)) = inst.operands().next().map(|op| op.value)
+            else {
+                continue;
+            };
+            let Some(VirtualRegister::Local(caller_dst)) =
+                VirtualRegister::from_offset(dst_raw_reg)
+            else {
+                continue;
+            };
             let Some(Value::Register(callee_raw_reg)) = inst.operands().nth(1).map(|op| op.value)
             else {
                 continue;
@@ -1779,19 +1895,73 @@ fn compile_validated_block(
             if count_usize == 0 || end >= locals || count_usize - 1 > end {
                 continue;
             }
-            if let Some(plan) = plan_inline_callee(
-                script,
-                function_index,
-                pc,
-                callee_raw_reg,
-                count_usize - 1,
-                end,
-            ) {
-                let slots_needed = plan.locals + usize::from(plan.has_branches);
-                max_inline_slots = max_inline_slots.max(slots_needed);
-                max_inlined_frame_words = max_inlined_frame_words.max(plan.required_frame_words);
-                inlined_callees_set.insert(plan.callee_index);
-                inline_plans.insert(pc, plan);
+            let arg_source = InlineArgSource::CallerLocals {
+                this_local: end,
+                arg_count: count_usize - 1,
+            };
+            // A static site has exactly one candidate. A dynamic site may carry at most
+            // two observed identities. A multi-identity site is all-or-none: if either
+            // identity fails the compact bound, leave the whole site on the stable chain
+            // path instead of specializing half of it and thrashing its guards.
+            let mut candidates: Vec<Option<usize>> = Vec::new();
+            if let Some(targets) = dynamic_callees.and_then(|map| map.get(&pc)) {
+                for &target in targets.iter().take(MAX_DYNAMIC_INLINE_TARGETS) {
+                    candidates.push(Some(target));
+                }
+            } else {
+                candidates.push(None);
+            }
+            let candidate_count = candidates.len();
+            let mut plans: Vec<InlineCalleePlan> = Vec::new();
+            let mut rejected = false;
+            for (rank, observed_callee) in candidates.into_iter().enumerate() {
+                let next_guard_const_slot =
+                    base_const_len + guarded_callee_slots.len() + plans.len();
+                let Some(plan) = plan_inline_callee(
+                    script,
+                    function_index,
+                    locals,
+                    parameters,
+                    caller_dst as usize,
+                    pc,
+                    callee_raw_reg,
+                    arg_source,
+                    observed_callee,
+                    next_guard_const_slot,
+                    deny_mod,
+                ) else {
+                    rejected = true;
+                    break;
+                };
+                if rank > 0 && !plan.cost().fits_second_identity() {
+                    rejected = true;
+                    break;
+                }
+                plans.push(plan);
+            }
+            if rejected || plans.len() != candidate_count {
+                continue;
+            }
+            for plan in &plans {
+                if let InlineCalleeGuard::DynamicMonomorphic {
+                    guard_const_slot, ..
+                } = plan.guard()
+                {
+                    guarded_callee_slots.push(GuardedCalleeSlot {
+                        call_pc: pc,
+                        expected_callee_index: plan.callee_index(),
+                        guard_const_slot,
+                    });
+                }
+                max_inline_slots = max_inline_slots.max(plan.scratch_slots());
+                max_inlined_depth = max_inlined_depth.max(plan.max_depth());
+                max_inlined_frame_words = max_inlined_frame_words.max(plan.required_frame_words());
+                for &callee_id in plan.all_callees() {
+                    inlined_callees_set.insert(callee_id);
+                }
+            }
+            if !plans.is_empty() {
+                inline_plans.insert(pc, plans);
             }
         }
     }
@@ -5093,15 +5263,16 @@ fn compile_validated_block(
                     },
                 );
                 if kind == CallSiteKind::Call
-                    && let Some(plan) = inline_plans.get(&pc)
+                    && let Some(plans) = inline_plans.get(&pc)
                     && let Some(script) = script
-                    && let Some(callee_view) = script.function_block(plan.callee_index)
+                    && plans
+                        .iter()
+                        .any(|plan| script.function_block(plan.callee_index()).is_some())
                 {
-                    emit_budget_check(&mut enc, pc, &mut pending_budgets);
-                    emit_inlined_scalar_leaf(
+                    emit_inlined_call_site(
                         &mut enc,
-                        plan,
-                        callee_view,
+                        script,
+                        plans,
                         dst,
                         pc,
                         resume_pc,
@@ -5948,6 +6119,8 @@ fn compile_validated_block(
         has_exception_handlers,
         constants,
         inlined_callees,
+        guarded_callee_slots,
+        max_inlined_depth,
         max_inlined_frame_words,
         primary_osr_offset,
         osr_entries,
@@ -6023,654 +6196,6 @@ fn is_linear_slow_resumable_opcode(name: &str) -> bool {
             | "op_iterator_next"
             | "op_create_rest"
     )
-}
-
-const MAX_INLINE_LOCALS: usize = 16;
-const MAX_INLINE_PARAMS: usize = 8;
-const MAX_INLINE_INSTRUCTIONS: usize = 32;
-
-struct InlineCalleePlan {
-    callee_index: usize,
-    locals: usize,
-    scalar_constants: Vec<u64>,
-    arg_count: usize,
-    caller_this_local: usize,
-    has_branches: bool,
-    max_budget_cost: u32,
-    required_frame_words: usize,
-}
-
-fn plan_inline_callee(
-    script: &Script,
-    caller_function_index: Option<usize>,
-    call_pc: usize,
-    callee_raw_reg: i32,
-    arg_count: usize,
-    caller_this_local: usize,
-) -> Option<InlineCalleePlan> {
-    let (target_reg, Some(callee_index)) =
-        script.block_call_target(caller_function_index, call_pc)?
-    else {
-        return None;
-    };
-    if target_reg != callee_raw_reg || caller_function_index == Some(callee_index) {
-        return None;
-    }
-    if !script.is_direct_chain_callee(callee_index)
-        || script.block_has_handlers(Some(callee_index))
-        || script.block_has_eval_sites(Some(callee_index))
-    {
-        return None;
-    }
-    let callee_view = script.function_block(callee_index)?;
-    let callee_locals = callee_view.locals();
-    let callee_params = callee_view.parameters();
-    if callee_locals > MAX_INLINE_LOCALS || callee_params > MAX_INLINE_PARAMS {
-        return None;
-    }
-    let bytecode = callee_view.bytecode();
-    let bytes = &bytecode.bytes;
-    let lookup = |offset: usize| bytecode.out_of_line.get(&offset).copied();
-    if bytes.is_empty() || validate_branches(bytes, lookup).is_err() {
-        return None;
-    }
-    let scalar_constants: Vec<u64> = callee_view
-        .constants()
-        .iter()
-        .map(|value| match value {
-            RuntimeValue::Scalar(word) if super::is_valid_js_scalar(*word) => Some(word.raw()),
-            _ => None,
-        })
-        .collect::<Option<Vec<_>>>()?;
-
-    let first_arg = FIRST_ARGUMENT_REGISTER as usize;
-    let arg_limit = first_arg + callee_params;
-    let const_len = scalar_constants.len();
-    let check_src = |inst: Instruction<'_>, idx: usize| -> Option<VirtualRegister> {
-        let raw = inst.register(idx)?;
-        let vreg = VirtualRegister::from_offset(raw)?;
-        match vreg {
-            VirtualRegister::Local(slot) if (slot as usize) < callee_locals => Some(vreg),
-            VirtualRegister::Argument(slot)
-                if (slot as usize) >= first_arg && (slot as usize) < arg_limit =>
-            {
-                Some(vreg)
-            }
-            VirtualRegister::Constant(slot) if (slot as usize) < const_len => Some(vreg),
-            _ => None,
-        }
-    };
-    let check_local = |inst: Instruction<'_>, idx: usize| -> Option<u32> {
-        let raw = inst.register(idx)?;
-        match VirtualRegister::from_offset(raw)? {
-            VirtualRegister::Local(slot) if (slot as usize) < callee_locals => Some(slot),
-            _ => None,
-        }
-    };
-
-    let mut inst_count = 0usize;
-    let mut straight_line_count: Option<usize> = None;
-    let mut has_branches = false;
-    let mut has_ret = false;
-    let mut last_terminates = false;
-    let mut valid_pcs = BTreeSet::new();
-    let mut forward_targets = Vec::new();
-    for item in instructions(bytes) {
-        let inst = item.ok()?;
-        inst_count += 1;
-        if inst_count > MAX_INLINE_INSTRUCTIONS {
-            return None;
-        }
-        let pc = inst.offset();
-        valid_pcs.insert(pc);
-        let name = inst.opcode().name;
-        last_terminates = false;
-        match name {
-            "op_enter" | "op_nop" => {}
-            "op_mov" | "op_bitnot" | "op_unsigned" | "op_negate" | "op_not" => {
-                check_local(inst, 0)?;
-                check_src(inst, 1)?;
-            }
-            "op_inc" | "op_dec" => {
-                check_local(inst, 0)?;
-            }
-            "op_add" | "op_sub" | "op_mul" | "op_bitand" | "op_bitor" | "op_bitxor"
-            | "op_lshift" | "op_rshift" | "op_urshift" | "op_eq" | "op_neq" | "op_stricteq"
-            | "op_nstricteq" | "op_less" | "op_lesseq" | "op_greater" | "op_greatereq" => {
-                check_local(inst, 0)?;
-                check_src(inst, 1)?;
-                check_src(inst, 2)?;
-            }
-            "op_jmp" => {
-                let target = resolve_target(inst, lookup).ok()?;
-                if target <= pc {
-                    return None;
-                }
-                has_branches = true;
-                last_terminates = true;
-                forward_targets.push(target);
-            }
-            "op_jtrue" | "op_jfalse" => {
-                check_src(inst, 0)?;
-                let target = resolve_target(inst, lookup).ok()?;
-                if target <= pc {
-                    return None;
-                }
-                has_branches = true;
-                forward_targets.push(target);
-            }
-            "op_jless" | "op_jlesseq" | "op_jgreater" | "op_jgreatereq" | "op_jnless"
-            | "op_jnlesseq" | "op_jngreater" | "op_jngreatereq" | "op_jeq" | "op_jneq"
-            | "op_jstricteq" | "op_jnstricteq" => {
-                check_src(inst, 0)?;
-                check_src(inst, 1)?;
-                let target = resolve_target(inst, lookup).ok()?;
-                if target <= pc {
-                    return None;
-                }
-                has_branches = true;
-                forward_targets.push(target);
-            }
-            "op_ret" => {
-                check_src(inst, 0)?;
-                if !has_branches && straight_line_count.is_none() {
-                    straight_line_count = Some(inst_count);
-                }
-                has_ret = true;
-                last_terminates = true;
-            }
-            _ => return None,
-        }
-    }
-    if !has_ret || !last_terminates {
-        return None;
-    }
-    if forward_targets.iter().any(|t| !valid_pcs.contains(t)) {
-        return None;
-    }
-    let executed_insts = if has_branches {
-        inst_count
-    } else {
-        straight_line_count?
-    };
-    let max_budget_cost = u32::try_from(1 + executed_insts).ok()?;
-    let required_frame_words = callee_locals + first_arg + callee_params.max(arg_count);
-    Some(InlineCalleePlan {
-        callee_index,
-        locals: callee_locals,
-        scalar_constants,
-        arg_count,
-        caller_this_local,
-        has_branches,
-        max_budget_cost,
-        required_frame_words,
-    })
-}
-
-fn emit_inline_load_vreg(
-    enc: &mut X86_64Encoder,
-    plan: &InlineCalleePlan,
-    vreg: VirtualRegister,
-    dst: Gpr,
-) -> Result<(), CompileError> {
-    match vreg {
-        VirtualRegister::Local(index) => {
-            enc.movq_mr(slot_disp(index as usize)?, Gpr::Rsp, dst);
-        }
-        VirtualRegister::Argument(offset) => {
-            let param_idx = (offset as usize) - (FIRST_ARGUMENT_REGISTER as usize);
-            if param_idx < plan.arg_count {
-                let caller_slot = plan.caller_this_local - 1 - param_idx;
-                enc.movq_mr(slot_disp(caller_slot)?, Gpr::Rbx, dst);
-            } else {
-                enc.movl_i32r(VALUE_UNDEFINED as i32, dst);
-            }
-        }
-        VirtualRegister::Constant(index) => {
-            let raw = plan.scalar_constants[index as usize];
-            if raw <= u32::MAX as u64 {
-                enc.movl_i32r(raw as i32, dst);
-            } else {
-                enc.movq_i64r(raw, dst);
-            }
-        }
-    }
-    Ok(())
-}
-
-fn emit_inline_store_local(
-    enc: &mut X86_64Encoder,
-    src: Gpr,
-    local_index: u32,
-) -> Result<(), CompileError> {
-    enc.movq_rm(src, slot_disp(local_index as usize)?, Gpr::Rsp);
-    Ok(())
-}
-
-fn emit_inlined_scalar_leaf(
-    enc: &mut X86_64Encoder,
-    plan: &InlineCalleePlan,
-    callee_view: BlockView<'_>,
-    caller_dst: u32,
-    caller_pc: usize,
-    resume_pc: usize,
-    pending_calls: &mut Vec<PendingCall>,
-) -> Result<(), CompileError> {
-    enc.cmpq_ir(plan.max_budget_cost as i32, Gpr::R13);
-    let tight_budget = enc.jb_rel32();
-    pending_calls.push(PendingCall {
-        site: tight_budget,
-        pc: caller_pc,
-        resume_pc,
-    });
-
-    let saved_budget_disp = slot_disp(plan.locals)?;
-    if plan.has_branches {
-        enc.movq_rm(Gpr::R13, saved_budget_disp, Gpr::Rsp);
-        enc.decq_r(Gpr::R13);
-    }
-
-    let bytecode = callee_view.bytecode();
-    let bytes = &bytecode.bytes;
-    let lookup = |offset: usize| bytecode.out_of_line.get(&offset).copied();
-    let mut inline_bc_to_native: HashMap<usize, usize> = HashMap::new();
-    let mut inline_jumps: Vec<(BranchSite, usize)> = Vec::new();
-    let mut inline_rets: Vec<BranchSite> = Vec::new();
-    let mut bailouts: Vec<BranchSite> = Vec::new();
-
-    let decode_src = |inst: Instruction<'_>, idx: usize| -> VirtualRegister {
-        VirtualRegister::from_offset(inst.register(idx).expect("validated inline reg"))
-            .expect("validated inline vreg")
-    };
-    let decode_local = |inst: Instruction<'_>, idx: usize| -> u32 {
-        match decode_src(inst, idx) {
-            VirtualRegister::Local(slot) => slot,
-            _ => unreachable!("validated inline local"),
-        }
-    };
-
-    for item in instructions(bytes) {
-        let inst = item.map_err(|e| CompileError::Refused(RefusalReason::Decode(e)))?;
-        inline_bc_to_native.insert(inst.offset(), enc.len());
-        let name = inst.opcode().name;
-        match name {
-            "op_enter" => {
-                if plan.has_branches {
-                    enc.decq_r(Gpr::R13);
-                }
-                if plan.locals > 0 {
-                    enc.movl_i32r(VALUE_UNDEFINED as i32, Gpr::Rax);
-                    for slot in 0..plan.locals {
-                        enc.movq_rm(Gpr::Rax, slot_disp(slot)?, Gpr::Rsp);
-                    }
-                }
-            }
-            "op_nop" => {
-                if plan.has_branches {
-                    enc.decq_r(Gpr::R13);
-                }
-            }
-            "op_mov" => {
-                if plan.has_branches {
-                    enc.decq_r(Gpr::R13);
-                }
-                let dst = decode_local(inst, 0);
-                let src = decode_src(inst, 1);
-                emit_inline_load_vreg(enc, plan, src, Gpr::Rax)?;
-                emit_inline_store_local(enc, Gpr::Rax, dst)?;
-            }
-            "op_add" | "op_sub" => {
-                if plan.has_branches {
-                    enc.decq_r(Gpr::R13);
-                }
-                let dst = decode_local(inst, 0);
-                let lhs = decode_src(inst, 1);
-                let rhs = decode_src(inst, 2);
-                emit_inline_load_vreg(enc, plan, lhs, Gpr::Rsi)?;
-                emit_inline_load_vreg(enc, plan, rhs, Gpr::Rdx)?;
-                bailouts.push(enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14));
-                bailouts.push(enc.branch_if_not_int32(Gpr::Rdx, Gpr::R14));
-                enc.movl_rr(Gpr::Rsi, Gpr::Rax);
-                if name == "op_add" {
-                    enc.addl_rr(Gpr::Rdx, Gpr::Rax);
-                } else {
-                    enc.subl_rr(Gpr::Rdx, Gpr::Rax);
-                }
-                bailouts.push(enc.jo_rel32());
-                enc.orq_rr(Gpr::R14, Gpr::Rax);
-                emit_inline_store_local(enc, Gpr::Rax, dst)?;
-            }
-            "op_mul" => {
-                if plan.has_branches {
-                    enc.decq_r(Gpr::R13);
-                }
-                let dst = decode_local(inst, 0);
-                let lhs = decode_src(inst, 1);
-                let rhs = decode_src(inst, 2);
-                emit_inline_load_vreg(enc, plan, lhs, Gpr::Rsi)?;
-                emit_inline_load_vreg(enc, plan, rhs, Gpr::Rdx)?;
-                bailouts.push(enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14));
-                bailouts.push(enc.branch_if_not_int32(Gpr::Rdx, Gpr::R14));
-                enc.movl_rr(Gpr::Rsi, Gpr::Rax);
-                enc.imull_rr(Gpr::Rdx, Gpr::Rax);
-                bailouts.push(enc.jo_rel32());
-                enc.testl_rr(Gpr::Rax, Gpr::Rax);
-                let non_zero = enc.jne_rel32();
-                enc.movl_rr(Gpr::Rsi, Gpr::Rcx);
-                enc.orl_rr(Gpr::Rdx, Gpr::Rcx);
-                bailouts.push(enc.js_rel32());
-                let ok_pos = enc.len();
-                enc.patch_rel32(non_zero, ok_pos)
-                    .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
-                enc.orq_rr(Gpr::R14, Gpr::Rax);
-                emit_inline_store_local(enc, Gpr::Rax, dst)?;
-            }
-            "op_bitand" | "op_bitor" | "op_bitxor" => {
-                if plan.has_branches {
-                    enc.decq_r(Gpr::R13);
-                }
-                let dst = decode_local(inst, 0);
-                let lhs = decode_src(inst, 1);
-                let rhs = decode_src(inst, 2);
-                emit_inline_load_vreg(enc, plan, lhs, Gpr::Rsi)?;
-                emit_inline_load_vreg(enc, plan, rhs, Gpr::Rdx)?;
-                bailouts.push(enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14));
-                bailouts.push(enc.branch_if_not_int32(Gpr::Rdx, Gpr::R14));
-                enc.movl_rr(Gpr::Rsi, Gpr::Rax);
-                match name {
-                    "op_bitand" => enc.andl_rr(Gpr::Rdx, Gpr::Rax),
-                    "op_bitor" => enc.orl_rr(Gpr::Rdx, Gpr::Rax),
-                    "op_bitxor" => enc.xorl_rr(Gpr::Rdx, Gpr::Rax),
-                    _ => unreachable!(),
-                }
-                enc.orq_rr(Gpr::R14, Gpr::Rax);
-                emit_inline_store_local(enc, Gpr::Rax, dst)?;
-            }
-            "op_bitnot" => {
-                if plan.has_branches {
-                    enc.decq_r(Gpr::R13);
-                }
-                let dst = decode_local(inst, 0);
-                let src = decode_src(inst, 1);
-                emit_inline_load_vreg(enc, plan, src, Gpr::Rsi)?;
-                bailouts.push(enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14));
-                enc.movl_rr(Gpr::Rsi, Gpr::Rax);
-                enc.notl_r(Gpr::Rax);
-                enc.orq_rr(Gpr::R14, Gpr::Rax);
-                emit_inline_store_local(enc, Gpr::Rax, dst)?;
-            }
-            "op_lshift" | "op_rshift" | "op_urshift" => {
-                if plan.has_branches {
-                    enc.decq_r(Gpr::R13);
-                }
-                let dst = decode_local(inst, 0);
-                let lhs = decode_src(inst, 1);
-                let rhs = decode_src(inst, 2);
-                emit_inline_load_vreg(enc, plan, lhs, Gpr::Rsi)?;
-                emit_inline_load_vreg(enc, plan, rhs, Gpr::Rcx)?;
-                bailouts.push(enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14));
-                bailouts.push(enc.branch_if_not_int32(Gpr::Rcx, Gpr::R14));
-                enc.movl_rr(Gpr::Rsi, Gpr::Rax);
-                match name {
-                    "op_lshift" => enc.shll_cl_r(Gpr::Rax),
-                    "op_rshift" => enc.sarl_cl_r(Gpr::Rax),
-                    "op_urshift" => {
-                        enc.shrl_cl_r(Gpr::Rax);
-                        enc.testl_rr(Gpr::Rax, Gpr::Rax);
-                        bailouts.push(enc.js_rel32());
-                    }
-                    _ => unreachable!(),
-                }
-                enc.orq_rr(Gpr::R14, Gpr::Rax);
-                emit_inline_store_local(enc, Gpr::Rax, dst)?;
-            }
-            "op_unsigned" => {
-                if plan.has_branches {
-                    enc.decq_r(Gpr::R13);
-                }
-                let dst = decode_local(inst, 0);
-                let src = decode_src(inst, 1);
-                emit_inline_load_vreg(enc, plan, src, Gpr::Rsi)?;
-                bailouts.push(enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14));
-                enc.movl_rr(Gpr::Rsi, Gpr::Rax);
-                enc.testl_rr(Gpr::Rax, Gpr::Rax);
-                bailouts.push(enc.js_rel32());
-                enc.orq_rr(Gpr::R14, Gpr::Rax);
-                emit_inline_store_local(enc, Gpr::Rax, dst)?;
-            }
-            "op_negate" => {
-                if plan.has_branches {
-                    enc.decq_r(Gpr::R13);
-                }
-                let dst = decode_local(inst, 0);
-                let src = decode_src(inst, 1);
-                emit_inline_load_vreg(enc, plan, src, Gpr::Rsi)?;
-                bailouts.push(enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14));
-                enc.movl_rr(Gpr::Rsi, Gpr::Rax);
-                enc.testl_rr(Gpr::Rax, Gpr::Rax);
-                bailouts.push(enc.je_rel32());
-                enc.negl_r(Gpr::Rax);
-                bailouts.push(enc.jo_rel32());
-                enc.orq_rr(Gpr::R14, Gpr::Rax);
-                emit_inline_store_local(enc, Gpr::Rax, dst)?;
-            }
-            "op_inc" | "op_dec" => {
-                if plan.has_branches {
-                    enc.decq_r(Gpr::R13);
-                }
-                let slot = decode_local(inst, 0);
-                emit_inline_load_vreg(enc, plan, VirtualRegister::Local(slot), Gpr::Rsi)?;
-                bailouts.push(enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14));
-                enc.movl_rr(Gpr::Rsi, Gpr::Rax);
-                if name == "op_inc" {
-                    enc.addl_ir(1, Gpr::Rax);
-                } else {
-                    enc.subl_ir(1, Gpr::Rax);
-                }
-                bailouts.push(enc.jo_rel32());
-                enc.orq_rr(Gpr::R14, Gpr::Rax);
-                emit_inline_store_local(enc, Gpr::Rax, slot)?;
-            }
-            "op_not" => {
-                if plan.has_branches {
-                    enc.decq_r(Gpr::R13);
-                }
-                let dst = decode_local(inst, 0);
-                let src = decode_src(inst, 1);
-                emit_inline_load_vreg(enc, plan, src, Gpr::Rsi)?;
-                enc.cmpq_ir(VALUE_TRUE as i32, Gpr::Rsi);
-                let is_true_1 = enc.je_rel32();
-                enc.cmpq_ir(VALUE_FALSE as i32, Gpr::Rsi);
-                let is_false_1 = enc.je_rel32();
-                enc.cmpq_ir(VALUE_NULL as i32, Gpr::Rsi);
-                let is_false_2 = enc.je_rel32();
-                enc.cmpq_ir(VALUE_UNDEFINED as i32, Gpr::Rsi);
-                let is_false_3 = enc.je_rel32();
-                bailouts.push(enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14));
-                enc.testl_rr(Gpr::Rsi, Gpr::Rsi);
-                let is_false_4 = enc.je_rel32();
-                let true_label = enc.len();
-                enc.patch_rel32(is_true_1, true_label)
-                    .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
-                enc.movl_i32r(VALUE_FALSE as i32, Gpr::Rax);
-                let done_not = enc.jmp_rel32();
-                let false_label = enc.len();
-                for br in [is_false_1, is_false_2, is_false_3, is_false_4] {
-                    enc.patch_rel32(br, false_label)
-                        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
-                }
-                enc.movl_i32r(VALUE_TRUE as i32, Gpr::Rax);
-                let end_not = enc.len();
-                enc.patch_rel32(done_not, end_not)
-                    .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
-                emit_inline_store_local(enc, Gpr::Rax, dst)?;
-            }
-            "op_eq" | "op_neq" | "op_stricteq" | "op_nstricteq" | "op_less" | "op_lesseq"
-            | "op_greater" | "op_greatereq" => {
-                if plan.has_branches {
-                    enc.decq_r(Gpr::R13);
-                }
-                let dst = decode_local(inst, 0);
-                let lhs = decode_src(inst, 1);
-                let rhs = decode_src(inst, 2);
-                emit_inline_load_vreg(enc, plan, lhs, Gpr::Rsi)?;
-                emit_inline_load_vreg(enc, plan, rhs, Gpr::Rdx)?;
-                bailouts.push(enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14));
-                bailouts.push(enc.branch_if_not_int32(Gpr::Rdx, Gpr::R14));
-                enc.cmpl_rr(Gpr::Rdx, Gpr::Rsi);
-                let inv_cond = match name {
-                    "op_eq" | "op_stricteq" => Condition::NotEqual,
-                    "op_neq" | "op_nstricteq" => Condition::Equal,
-                    "op_less" => Condition::GreaterOrEqual,
-                    "op_lesseq" => Condition::Greater,
-                    "op_greater" => Condition::LessOrEqual,
-                    "op_greatereq" => Condition::Less,
-                    _ => unreachable!(),
-                };
-                enc.movl_i32r(VALUE_FALSE as i32, Gpr::Rax);
-                let skip = enc.jcc_rel32_cond(inv_cond);
-                enc.movl_i32r(VALUE_TRUE as i32, Gpr::Rax);
-                let after = enc.len();
-                enc.patch_rel32(skip, after)
-                    .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
-                emit_inline_store_local(enc, Gpr::Rax, dst)?;
-            }
-            "op_jmp" => {
-                if plan.has_branches {
-                    enc.decq_r(Gpr::R13);
-                }
-                let target_bc = resolve_target(inst, lookup)?;
-                inline_jumps.push((enc.jmp_rel32(), target_bc));
-            }
-            "op_jtrue" | "op_jfalse" => {
-                if plan.has_branches {
-                    enc.decq_r(Gpr::R13);
-                }
-                let cond = decode_src(inst, 0);
-                let target_bc = resolve_target(inst, lookup)?;
-                let jump_on_true = name == "op_jtrue";
-                emit_inline_load_vreg(enc, plan, cond, Gpr::Rsi)?;
-                enc.cmpq_ir(VALUE_TRUE as i32, Gpr::Rsi);
-                let is_true_1 = enc.je_rel32();
-                enc.cmpq_ir(VALUE_FALSE as i32, Gpr::Rsi);
-                let is_false_1 = enc.je_rel32();
-                enc.cmpq_ir(VALUE_NULL as i32, Gpr::Rsi);
-                let is_false_2 = enc.je_rel32();
-                enc.cmpq_ir(VALUE_UNDEFINED as i32, Gpr::Rsi);
-                let is_false_3 = enc.je_rel32();
-                bailouts.push(enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14));
-                enc.testl_rr(Gpr::Rsi, Gpr::Rsi);
-                let is_false_4 = enc.je_rel32();
-                if jump_on_true {
-                    let take = enc.len();
-                    enc.patch_rel32(is_true_1, take)
-                        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
-                    inline_jumps.push((enc.jmp_rel32(), target_bc));
-                    let fall = enc.len();
-                    for br in [is_false_1, is_false_2, is_false_3, is_false_4] {
-                        enc.patch_rel32(br, fall)
-                            .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
-                    }
-                } else {
-                    let fall = enc.jmp_rel32();
-                    let take = enc.len();
-                    for br in [is_false_1, is_false_2, is_false_3, is_false_4] {
-                        enc.patch_rel32(br, take)
-                            .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
-                    }
-                    inline_jumps.push((enc.jmp_rel32(), target_bc));
-                    let after = enc.len();
-                    for br in [is_true_1, fall] {
-                        enc.patch_rel32(br, after)
-                            .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
-                    }
-                }
-            }
-            "op_jless" | "op_jlesseq" | "op_jgreater" | "op_jgreatereq" | "op_jnless"
-            | "op_jnlesseq" | "op_jngreater" | "op_jngreatereq" | "op_jeq" | "op_jneq"
-            | "op_jstricteq" | "op_jnstricteq" => {
-                if plan.has_branches {
-                    enc.decq_r(Gpr::R13);
-                }
-                let lhs = decode_src(inst, 0);
-                let rhs = decode_src(inst, 1);
-                let target_bc = resolve_target(inst, lookup)?;
-                emit_inline_load_vreg(enc, plan, lhs, Gpr::Rsi)?;
-                emit_inline_load_vreg(enc, plan, rhs, Gpr::Rdx)?;
-                bailouts.push(enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14));
-                bailouts.push(enc.branch_if_not_int32(Gpr::Rdx, Gpr::R14));
-                enc.cmpl_rr(Gpr::Rdx, Gpr::Rsi);
-                let cond = match name {
-                    "op_jless" | "op_jngreatereq" => Condition::Less,
-                    "op_jlesseq" | "op_jngreater" => Condition::LessOrEqual,
-                    "op_jgreater" | "op_jnlesseq" => Condition::Greater,
-                    "op_jgreatereq" | "op_jnless" => Condition::GreaterOrEqual,
-                    "op_jeq" | "op_jstricteq" => Condition::Equal,
-                    "op_jneq" | "op_jnstricteq" => Condition::NotEqual,
-                    _ => unreachable!(),
-                };
-                inline_jumps.push((enc.jcc_rel32_cond(cond), target_bc));
-            }
-            "op_ret" => {
-                let ret_src = decode_src(inst, 0);
-                emit_inline_load_vreg(enc, plan, ret_src, Gpr::Rax)?;
-                if plan.has_branches {
-                    enc.decq_r(Gpr::R13);
-                } else {
-                    enc.subq_ir(plan.max_budget_cost as i32, Gpr::R13);
-                }
-                enc.movq_mr(CTX_INLINED_CALLS_OFFSET, Gpr::R15, Gpr::Rcx);
-                enc.addq_ir(1, Gpr::Rcx);
-                enc.movq_rm(Gpr::Rcx, CTX_INLINED_CALLS_OFFSET, Gpr::R15);
-                emit_store_local(enc, Gpr::Rax, caller_dst)?;
-                inline_rets.push(enc.jmp_rel32());
-                if !plan.has_branches {
-                    break;
-                }
-            }
-            _ => unreachable!("validated inline opcode {name}"),
-        }
-    }
-
-    for (site, target_bc) in inline_jumps {
-        let &native_target = inline_bc_to_native
-            .get(&target_bc)
-            .ok_or(CompileError::Refused(RefusalReason::InvalidBranchTarget {
-                offset: target_bc,
-            }))?;
-        enc.patch_rel32(site, native_target)
-            .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
-    }
-
-    if plan.has_branches && !bailouts.is_empty() {
-        let bailout_pos = enc.len();
-        for site in bailouts {
-            enc.patch_rel32(site, bailout_pos)
-                .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
-        }
-        enc.movq_mr(saved_budget_disp, Gpr::Rsp, Gpr::R13);
-        let fallback_jmp = enc.jmp_rel32();
-        pending_calls.push(PendingCall {
-            site: fallback_jmp,
-            pc: caller_pc,
-            resume_pc,
-        });
-    } else {
-        for site in bailouts {
-            pending_calls.push(PendingCall {
-                site,
-                pc: caller_pc,
-                resume_pc,
-            });
-        }
-    }
-
-    let done_pos = enc.len();
-    for ret_jmp in inline_rets {
-        enc.patch_rel32(ret_jmp, done_pos)
-            .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
-    }
-    Ok(())
 }
 
 /// Distinct ancestor slots whose verified `globalThis` or readiness value can be
@@ -7166,7 +6691,7 @@ pub(super) fn emit_store_local(
     Ok(())
 }
 
-fn slot_disp(index: usize) -> Result<i32, CompileError> {
+pub(super) fn slot_disp(index: usize) -> Result<i32, CompileError> {
     index
         .checked_mul(8)
         .and_then(|bytes| i32::try_from(bytes).ok())
@@ -7244,7 +6769,7 @@ fn expect_source(
     Ok(vreg)
 }
 
-fn resolve_target(
+pub(super) fn resolve_target(
     inst: Instruction<'_>,
     lookup: impl Fn(usize) -> Option<i32>,
 ) -> Result<usize, CompileError> {
@@ -8836,7 +8361,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             compiled.property_resume_offsets(),
-            vec![after_get, after_put]
+            vec![after_get, put_pc, after_put]
         );
         assert!(compiled.has_property_resume_offset(after_get));
         assert!(compiled.has_property_resume_offset(after_put));

@@ -168,9 +168,23 @@ impl BaselineTier<'_> {
         candidate: BaselineCandidate<'_>,
         recompile: Option<usize>,
     ) -> Option<Result<(), super::CompileError>> {
+        let body = self.compile_profiled(candidate, None);
+        self.admit_precompiled(candidate, body, recompile, false)
+    }
+
+    /// Publish an already compiled body through the same capacity, roots and
+    /// transition bookkeeping as [`Self::admit`]. Used when the inliner
+    /// recompiles a block for newly observed dynamic callee identities.
+    pub(super) fn admit_precompiled(
+        &mut self,
+        candidate: BaselineCandidate<'_>,
+        body: Result<super::CompiledBaselineBlock, super::CompileError>,
+        recompile: Option<usize>,
+        replace: bool,
+    ) -> Option<Result<(), super::CompileError>> {
         let id = candidate.function_index();
         let block = candidate.block();
-        if self.resident.contains_key(&id)
+        if self.resident.contains_key(&id) != replace
             || (self.block_counters.len() >= crate::baseline::capacity::MAX_ENTRIES
                 && !self.block_counters.contains_key(&id))
             || block.bytecode().bytes.len() > MAX_BYTECODE
@@ -184,7 +198,6 @@ impl BaselineTier<'_> {
         // Drain revoked publications before selecting any capacity
         // victim so a discarded key cannot hide a pending invalidation.
         self.retire_revoked();
-        let body = self.compile_profiled(candidate);
         // Handler targets are not normal successors in the safepoint CFG.
         // Keep every materialized slot for these now-compilable blocks.
         let plan = if body.is_ok() && !candidate.has_handlers() {
@@ -200,6 +213,18 @@ impl BaselineTier<'_> {
         let result = body.as_ref().map(|_| ()).map_err(Clone::clone);
         if result.is_err() && !self.resident.fits_without_eviction(cost) {
             return Some(result);
+        }
+        if replace {
+            // Charge the entire second version before dropping the old one.
+            // Revocation during admission must not resurrect a retired block.
+            if result.is_err()
+                || !self.resident.contains_key(&id)
+                || !self.resident.fits_without_eviction(cost)
+            {
+                return None;
+            }
+            self.resident.remove(&id);
+            self.cache.remove(&id);
         }
         let evicted = self.resident.admit(id, body, cost).ok()?;
         for victim in evicted {
@@ -237,6 +262,8 @@ impl BaselineTier<'_> {
                     property_invalidations_since_compile: 0,
                     array_invalidations_since_compile: 0,
                     scope_invalidations_since_compile: 0,
+                    dynamic_guard_misses: 0,
+                    pending_dynamic_despecialize: false,
                 },
             );
         }

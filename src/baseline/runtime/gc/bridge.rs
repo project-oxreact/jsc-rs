@@ -285,6 +285,60 @@ impl FrameScratch {
         }
     }
 
+    /// Append one per-activation callee-identity guard word per guarded inline site
+    /// after `marshal`. Each word is the exact marshaled handle of the unique local or
+    /// argument that currently holds the expected direct script function, or `0` when
+    /// the target changed, is ambiguous, or is not a chainable script callback. No
+    /// persistent object reference is retained on compiled code.
+    pub(in crate::baseline) fn append_guarded_words(
+        &mut self,
+        slots: &[crate::baseline::function::GuardedCalleeSlot],
+        locals: &[RuntimeValue],
+        args: &[RuntimeValue],
+        constants: &[RuntimeValue],
+    ) {
+        if slots.is_empty() {
+            return;
+        }
+        let scan = locals.len() + args.len();
+        let value_at = |k: usize| -> Option<&RuntimeValue> {
+            match self.non_scalars.get(k)? {
+                Source::Moved(value) => Some(value),
+                Source::Slot(i) if *i < locals.len() => locals.get(*i),
+                Source::Slot(i) if *i < scan => args.get(*i - locals.len()),
+                Source::Slot(i) => constants.get(*i - scan),
+            }
+        };
+        let mut guards = Vec::with_capacity(slots.len());
+        for slot in slots {
+            let mut matched: Option<u64> = None;
+            let mut ambiguous = false;
+            for position in 0..scan {
+                let word = self.words[position];
+                let Some(k) = index(word) else {
+                    continue;
+                };
+                let Some(RuntimeValue::Object(object)) = value_at(k) else {
+                    continue;
+                };
+                if let Some((callee_index, _, _, _)) = object.chainable_script_callback()
+                    && callee_index == slot.expected_callee_index
+                {
+                    match matched {
+                        None => matched = Some(word),
+                        Some(previous) if previous == word => {}
+                        Some(_) => {
+                            ambiguous = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            guards.push(if ambiguous { 0 } else { matched.unwrap_or(0) });
+        }
+        self.words.extend(guards);
+    }
+
     /// Append a synthetic cell handle (e.g. pre-allocated ASCII/UTF-16 single-unit
     /// string or pristine `String.prototype` builtin) after `marshal`, returning
     /// its synthetic JSVALUE64 cell word.

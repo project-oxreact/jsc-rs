@@ -359,6 +359,9 @@ var total=0;for(var i=0;i<54;i++)total+=outer(i); total;
         let code = script(&source);
         let result = code.execute_value(20000).unwrap();
         let mut tier = BaselineTier::new(&code);
+        // A two-level inline in outer can otherwise remove both calls
+        // before left gets its own compilation request.
+        tier.compile_requested(Some(1)).unwrap().unwrap();
         for _ in 0..2 {
             assert_eq!(tier.execute_value(20000).unwrap(), result);
             assert_eq!(tier.capacity_stats().resident.pins, 0);

@@ -82,6 +82,8 @@ pub use host_call::CallCache;
 #[cfg(feature = "baseline-jit")]
 pub(crate) use host_call::{CallFast, HostCalls};
 #[cfg(feature = "baseline-jit")]
+mod inline;
+#[cfg(feature = "baseline-jit")]
 mod numeric;
 #[cfg(feature = "baseline-jit")]
 mod platform;

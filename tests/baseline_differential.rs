@@ -255,7 +255,10 @@ const CASES: &[DifferentialCase] = &[
         budget: 1_000_000,
         expect_osr: false,
         expect_slow_exit: false,
-        expect_refusal: true,
+        // Constant rematerialization now keeps this caller's inline scratch compact enough
+        // to compile; the captured closure still hands off scope and the handler block falls
+        // back. Output equality above remains the correctness check.
+        expect_refusal: false,
     },
     DifferentialCase {
         name: "eval_and_dynamic_function_indexing",
@@ -2176,8 +2179,9 @@ fn run_interpreter_and_baseline(case: &DifferentialCase) -> (String, String, Bas
         }
         if case.name.starts_with("mixed_mode_") {
             assert!(
-                stats.native_call_handoffs >= 10 && stats.native_call_resumes >= 10,
-                "expected native call handoffs and resumes in case {}: {:?}, refusals={:?}",
+                (stats.native_call_handoffs >= 10 && stats.native_call_resumes >= 10)
+                    || stats.inlined_call_hits >= 10,
+                "expected native call handoffs/resumes or inlined calls in case {}: {:?}, refusals={:?}",
                 case.name,
                 stats,
                 refusals
@@ -3370,6 +3374,51 @@ fn differential_call_chaining_and_scalar_inlining_match_pinned_native_jsc() {
              try{mid(4,true);}catch(e){msg=e.name+':'+e.message;} \
              print('chain', a, b, c, s, msg);",
         ),
+        (
+            "mixed_numeric_double_arg_shapes_and_two_level_inlining",
+            "function dblLeaf(a,b=0.5){let q=(a+b)*0.5;if(q!==q)return -0;return q>50?q-2.5:q+1.25;} \
+             function dupLeaf(a,a){return a===undefined?-7:a*3+0.5;} \
+             function aliasMut(a,b){a=a+b;b=a-b*2;return a*10+b;} \
+             function midTwo(x,y,flag){if(!flag)return dblLeaf(x);return dblLeaf(x,y)+dblLeaf(y,1.5);} \
+             function hotRun(n){let s=0;for(let i=0;i<n;i++){let x=i+0.25;s=s+midTwo(x,i&7,(i&1)===0)+dupLeaf(x)+dupLeaf(x,i,99)+aliasMut(i,i);}return s;} \
+             let sum=0; for(let w=0;w<6;w++)sum=sum+hotRun(80); \
+             let nz=dblLeaf(0/0,1), inf=1/dblLeaf(0/0,1); \
+             let hits=0, obj={valueOf(){hits++;return 2.5;}}; \
+             let bail1=midTwo(4,obj,true), bail2=midTwo('x',2,true); \
+             print('mixed2', sum, Object.is(nz,-0), inf===-Infinity, bail1, bail2, hits);",
+        ),
+        (
+            "paired_diamond_monomorphic_composition_and_direct_return",
+            "function diamond(a,b,f){let t;if(f){t=(a+b)*0.5;}else{t=(a-b)*0.25+1.5;}return t+1;} \
+             function id(a){return a;} \
+             function sec(a,b){return b;} \
+             function alt(a,b){return a-b+7;} \
+             function comp(f,g,n){let s=1.5;for(let i=0;i<n;i++)s=f(g(s,i&7,(i&1)===0),i&3,true);return s;} \
+             let c1=0; for(let r=0;r<12;r++)c1=c1+comp(diamond,diamond,64); \
+             let c2=comp(alt,diamond,8); \
+             let ovf=diamond(2147483647,1,true); \
+             let nz=Object.is(-0, (0*-1)); \
+             let nanOk=diamond(NaN,1,true); \
+             let rec=0; function dr(fn,n){return n<=0?1:fn(fn,n-1)+1;} \
+             for(let k=0;k<40;k++)rec=dr(dr,3); \
+             print('paired_m4', c1, c2, ovf, nz, nanOk!==nanOk, id(9,8,7), sec(1), rec);",
+        ),
+        (
+            "guarded_early_return_scalar_helpers_and_constant_remat",
+            "function emin(a,b){if(a<b)return a;return b;} \
+             function emax(a,b){if(a>b)return a;return b;} \
+             function esel(c,a,b){if(c)return a;return b;} \
+             function scale(a,t){let half=0.5;let two=2;return a*half+t*two;} \
+             function drive(n){let s=0.5;for(let i=0;i<n;i++){s=emin(s+i*0.25,7.5);s=emax(s,-3.25);s=esel((i&1)===0,s,-0.0);s=scale(s,i&3);}return s;} \
+             let r=0; for(let k=0;k<10;k++)r=r+drive(120); \
+             let ovf=emin(2147483647,1)+emax(-2147483648,0); \
+             let nan1=esel(false,NaN,-0.0); \
+             let nz1=Object.is(esel(false,1,-0.0),-0.0); \
+             let nz2=Object.is(emin(-0.0,0),-0.0); \
+             let nz3=Object.is(scale(-0.0,0),-0.0); \
+             let inf=emax(Infinity,1)===Infinity; \
+             print('early_native', r, ovf, nan1!==nan1, nz1, nz2, nz3, inf);",
+        ),
     ];
     for (name, source) in cases {
         let output = Command::new(&native_jsc)
@@ -3460,8 +3509,10 @@ fn baseline_call_chaining_and_inlining_timing_evidence() {
         "expected zero call handoffs on warmed 32x128 loop"
     );
 
-    // Also measure non-inlined direct guarded native call chaining (dynamic callee parameter).
-    let chained_src = "
+    // Also measure dynamic monomorphic callee parameter `f(g, x)`: with guarded monomorphic
+    // dynamic inlining, `f` specializes on `g`'s identity without persistent references and
+    // eliminates all 4,096 call handoffs!
+    let dyn_mono_src = "
         function g(a, b) { return (a + b) & 65535; }
         function f(fn, x) {
             for (var i = 0; i < 128; i++) x = fn(x, i);
@@ -3469,6 +3520,46 @@ fn baseline_call_chaining_and_inlining_timing_evidence() {
         }
         var x = 0;
         for (var r = 0; r < 32; r++) x = f(g, x);
+        x;
+    ";
+    let d_utf16: Vec<u16> = dyn_mono_src.encode_utf16().collect();
+    let d_interp_script = compile(&d_utf16).unwrap();
+    let d_jit_script = compile(&d_utf16).unwrap();
+    let mut d_tier = BaselineTier::new(&d_jit_script);
+    let d_expected = d_interp_script.execute_value(5_000_000).unwrap();
+    assert_eq!(d_tier.execute_value(5_000_000).unwrap(), d_expected);
+
+    let d_inl_before = d_tier.stats().inlined_call_hits;
+    let d_ho_before = d_tier.stats().native_call_handoffs;
+    let t_dyn_mono = Instant::now();
+    let d_jit_val = d_tier.execute_value(5_000_000).unwrap();
+    let dyn_mono_us = t_dyn_mono.elapsed().as_micros();
+
+    assert_values_bit_identical("timed_32x128_dyn_mono", &d_expected, &d_jit_val);
+    let delta_dyn_inl = d_tier.stats().inlined_call_hits - d_inl_before;
+    let delta_dyn_ho = d_tier.stats().native_call_handoffs - d_ho_before;
+    assert_eq!(
+        delta_dyn_inl, 4096,
+        "expected exact 4096 guarded monomorphic inlined calls on dynamic callee loop"
+    );
+    assert_eq!(
+        delta_dyn_ho, 0,
+        "expected zero call handoffs on warmed monomorphic dynamic callee loop"
+    );
+
+    // Also measure non-inlined direct guarded native call chaining (polymorphic single call site).
+    let chained_src = "
+        function g0(a, b) { return (a + b) & 65535; }
+        function g1(a, b) { return (a + b) & 65535; }
+        function f(f0, f1, x) {
+            for (var i = 0; i < 128; i++) {
+                var cb = (i & 1) === 0 ? f0 : f1;
+                x = cb(x, i);
+            }
+            return x;
+        }
+        var x = 0;
+        for (var r = 0; r < 32; r++) x = f(g0, g1, x);
         x;
     ";
     let c_utf16: Vec<u16> = chained_src.encode_utf16().collect();
@@ -3479,19 +3570,465 @@ fn baseline_call_chaining_and_inlining_timing_evidence() {
     assert_eq!(c_tier.execute_value(5_000_000).unwrap(), c_expected);
 
     let chain_before = c_tier.stats().direct_call_chain_entries;
+    let chain_inl_before = c_tier.stats().inlined_call_hits;
     let t_chain = Instant::now();
     let c_jit_val = c_tier.execute_value(5_000_000).unwrap();
     let chain_us = t_chain.elapsed().as_micros();
 
     assert_values_bit_identical("timed_32x128_chained", &c_expected, &c_jit_val);
     let delta_chained = c_tier.stats().direct_call_chain_entries - chain_before;
+    let delta_chain_inl = c_tier.stats().inlined_call_hits - chain_inl_before;
+    // The alternating site now specializes a bounded second identity, so part or all of the
+    // 4,096 calls inline instead of chaining. Every call must still be accounted for once.
     assert_eq!(
-        delta_chained, 4096,
-        "expected exact 4096 direct-chained calls on dynamic callee loop"
+        delta_chained + delta_chain_inl,
+        4096,
+        "expected exactly 4096 inlined-or-chained calls on the polymorphic site"
+    );
+    assert!(
+        delta_chain_inl > 0,
+        "bounded second identity must inline at least one alternating target"
     );
 
     eprintln!(
-        "TIMING_32x128: interp={interp_us}us direct_chain={chain_us}us inlined={jit_us}us (res={jit_val}, chained={delta_chained}, inlined={delta_inlined})"
+        "TIMING_32x128: interp={interp_us}us direct_chain={chain_us}us dyn_mono_inlined={dyn_mono_us}us inlined={jit_us}us (res={jit_val}, chained={delta_chained}, chain_inlined={delta_chain_inl}, dyn_inlined={delta_dyn_inl}, inlined={delta_inlined})"
+    );
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn baseline_mixed_numeric_and_two_level_inlining_timing_and_guard_matrix() {
+    use std::time::Instant;
+
+    // Workload A: Mixed Int32/double + default parameter + boolean branch leaf (32 x 128 = 4,096 calls).
+    let mixed_inlined_src = "
+        function step(a, b = 0.5, flag = true) {
+            if (!flag) return -a;
+            let q = (a + b) * 0.5;
+            return q > 100 ? q - 50.25 : q + 1.25;
+        }
+        function drive(x) {
+            for (let i = 0; i < 128; i++) {
+                x = step(x, (i & 7) + 0.25, (i & 15) !== 0);
+            }
+            return x;
+        }
+        let x = 0.5;
+        for (let r = 0; r < 32; r++) x = drive(x);
+        x;
+    ";
+    let mixed_chained_src = "
+        function step(a, b = 0.5, flag = true) {
+            if (!flag) return -a;
+            let q = (a + b) * 0.5;
+            return q > 100 ? q - 50.25 : q + 1.25;
+        }
+        function drive(fn, x) {
+            for (let i = 0; i < 128; i++) {
+                x = fn(x, (i & 7) + 0.25, (i & 15) !== 0);
+            }
+            return x;
+        }
+        let x = 0.5;
+        for (let r = 0; r < 32; r++) x = drive(step, x);
+        x;
+    ";
+    let mi_utf16: Vec<u16> = mixed_inlined_src.encode_utf16().collect();
+    let mc_utf16: Vec<u16> = mixed_chained_src.encode_utf16().collect();
+    let mi_interp = compile(&mi_utf16).unwrap();
+    let mi_jit = compile(&mi_utf16).unwrap();
+    let mc_jit = compile(&mc_utf16).unwrap();
+    let mut mi_tier = BaselineTier::new(&mi_jit);
+    let mut mc_tier = BaselineTier::new(&mc_jit);
+
+    let mi_expected = mi_interp.execute_value(8_000_000).unwrap();
+    assert_values_bit_identical(
+        "mixed_warm",
+        &mi_expected,
+        &mi_tier.execute_value(8_000_000).unwrap(),
+    );
+    assert_values_bit_identical(
+        "mixed_chain_warm",
+        &mi_expected,
+        &mc_tier.execute_value(8_000_000).unwrap(),
+    );
+
+    let mi_inl_before = mi_tier.stats().inlined_call_hits;
+    let mi_ho_before = mi_tier.stats().native_call_handoffs;
+    let mc_ho_before = mc_tier.stats().native_call_handoffs;
+    let mc_inl_before = mc_tier.stats().inlined_call_hits;
+
+    let t0 = Instant::now();
+    let mi_interp_val = mi_interp.execute_value(8_000_000).unwrap();
+    let mi_interp_us = t0.elapsed().as_micros();
+
+    let t1 = Instant::now();
+    let mc_val = mc_tier.execute_value(8_000_000).unwrap();
+    let mc_us = t1.elapsed().as_micros();
+
+    let t2 = Instant::now();
+    let mi_val = mi_tier.execute_value(8_000_000).unwrap();
+    let mi_us = t2.elapsed().as_micros();
+
+    assert_values_bit_identical("mixed_32x128_dyn_mono", &mi_interp_val, &mc_val);
+    assert_values_bit_identical("mixed_32x128_inlined", &mi_interp_val, &mi_val);
+    let mi_delta_inl = mi_tier.stats().inlined_call_hits - mi_inl_before;
+    let mi_delta_ho = mi_tier.stats().native_call_handoffs - mi_ho_before;
+    let mc_delta_ho = mc_tier.stats().native_call_handoffs - mc_ho_before;
+    let mc_delta_inl = mc_tier.stats().inlined_call_hits - mc_inl_before;
+    assert_eq!(mi_delta_inl, 4096);
+    assert_eq!(mi_delta_ho, 0);
+    assert_eq!(mc_delta_ho, 0);
+    assert_eq!(mc_delta_inl, 4096);
+
+    // Workload B: Bounded two-level outer -> mid -> 2x leaf (32 x 128 = 4,096 mid + 8,192 leaf = 12,288 calls).
+    let two_inlined_src = "
+        function leaf(a, b) { return ((a + b) & 65535) + 1; }
+        function mid(x, y) { return leaf(x, y) + leaf(y, 3); }
+        function outer(x) {
+            for (let i = 0; i < 128; i++) x = mid(x, i);
+            return x;
+        }
+        let x = 0;
+        for (let r = 0; r < 32; r++) x = outer(x);
+        x;
+    ";
+    let two_chained_src = "
+        function leaf(a, b) { return ((a + b) & 65535) + 1; }
+        function mid(x, y) { return leaf(x, y) + leaf(y, 3); }
+        function outer(fn, x) {
+            for (let i = 0; i < 128; i++) x = fn(x, i);
+            return x;
+        }
+        let x = 0;
+        for (let r = 0; r < 32; r++) x = outer(mid, x);
+        x;
+    ";
+    let ti_utf16: Vec<u16> = two_inlined_src.encode_utf16().collect();
+    let tc_utf16: Vec<u16> = two_chained_src.encode_utf16().collect();
+    let ti_interp = compile(&ti_utf16).unwrap();
+    let ti_jit = compile(&ti_utf16).unwrap();
+    let tc_jit = compile(&tc_utf16).unwrap();
+    let mut ti_tier = BaselineTier::new(&ti_jit);
+    let mut tc_tier = BaselineTier::new(&tc_jit);
+
+    let ti_expected = ti_interp.execute_value(8_000_000).unwrap();
+    assert_values_bit_identical(
+        "two_warm",
+        &ti_expected,
+        &ti_tier.execute_value(8_000_000).unwrap(),
+    );
+    assert_values_bit_identical(
+        "two_chain_warm",
+        &ti_expected,
+        &tc_tier.execute_value(8_000_000).unwrap(),
+    );
+
+    let ti_inl_before = ti_tier.stats().inlined_call_hits;
+    let ti_ho_before = ti_tier.stats().native_call_handoffs;
+    let tc_ho_before = tc_tier.stats().native_call_handoffs;
+    let tc_inl_before = tc_tier.stats().inlined_call_hits;
+
+    let t3 = Instant::now();
+    let ti_interp_val = ti_interp.execute_value(8_000_000).unwrap();
+    let ti_interp_us = t3.elapsed().as_micros();
+
+    let t4 = Instant::now();
+    let tc_val = tc_tier.execute_value(8_000_000).unwrap();
+    let tc_us = t4.elapsed().as_micros();
+
+    let t5 = Instant::now();
+    let ti_val = ti_tier.execute_value(8_000_000).unwrap();
+    let ti_us = t5.elapsed().as_micros();
+
+    assert_values_bit_identical("two_level_32x128_dyn_mono", &ti_interp_val, &tc_val);
+    assert_values_bit_identical("two_level_32x128_inlined", &ti_interp_val, &ti_val);
+    let ti_delta_inl = ti_tier.stats().inlined_call_hits - ti_inl_before;
+    let ti_delta_ho = ti_tier.stats().native_call_handoffs - ti_ho_before;
+    let tc_delta_ho = tc_tier.stats().native_call_handoffs - tc_ho_before;
+    let tc_delta_inl = tc_tier.stats().inlined_call_hits - tc_inl_before;
+    assert_eq!(ti_delta_inl, 12_288);
+    assert_eq!(ti_delta_ho, 0);
+    assert_eq!(tc_delta_ho, 0);
+    assert_eq!(tc_delta_inl, 12_288);
+
+    eprintln!(
+        "TIMING_MIXED_DOUBLE_32x128: interp={mi_interp_us}us dyn_mono_inlined={mc_us}us inlined={mi_us}us (handoffs {mc_delta_ho}->{mi_delta_ho}, dyn_inlined={mc_delta_inl}, inlined={mi_delta_inl}, res={mi_val})"
+    );
+    eprintln!(
+        "TIMING_TWO_LEVEL_32x128: interp={ti_interp_us}us dyn_mono_inlined={tc_us}us inlined={ti_us}us (handoffs {tc_delta_ho}->{ti_delta_ho}, dyn_inlined={tc_delta_inl}, inlined={ti_delta_inl}, res={ti_val})"
+    );
+
+    // Guard-failure + forced low-fuel exact budget verification on combined mixed + two-level workload.
+    let guard_src = "
+        function leaf(a, b = 1.5) {
+            let q = (a + b) * 0.5;
+            if (q !== q) return -0;
+            return q;
+        }
+        function mid(x, y, flag) {
+            if (!flag) return leaf(x);
+            return leaf(x, y) + leaf(y, 2.5);
+        }
+        function driver(x, y, flag) {
+            return mid(x, y, flag);
+        }
+        let warm = 0;
+        for (let k = 0; k < 50; k++) warm = warm + driver(k + 0.5, k & 3, (k & 1) === 0);
+        let hits = 0;
+        let obj = { valueOf() { hits = hits + 1; return 4.5; } };
+        let rObj = driver(1.5, obj, true);
+        let rStr = driver('3', 2.5, true);
+        let rNaN = driver(NaN, 1.0, false);
+        let rNz = 1 / rNaN === -Infinity ? 100 : 0;
+        warm + rObj + rStr + rNz + hits;
+    ";
+    let g_utf16: Vec<u16> = guard_src.encode_utf16().collect();
+    let g_probe = compile(&g_utf16).unwrap();
+    let g_expected = g_probe.execute_value(2_000_000).unwrap();
+    let g_jit = compile(&g_utf16).unwrap();
+    let mut g_tier = BaselineTier::new(&g_jit);
+    let g_actual = g_tier.execute_value(2_000_000).unwrap();
+    assert_values_bit_identical("guard_failure_matrix", &g_expected, &g_actual);
+    assert!(g_tier.stats().inlined_call_hits >= 10);
+    assert!(g_tier.stats().native_call_handoffs >= 2);
+
+    let mut low = 0usize;
+    let mut high = 200_000usize;
+    while low < high {
+        let mid_b = low + (high - low) / 2;
+        if g_probe.execute_value(mid_b).is_ok() {
+            high = mid_b;
+        } else {
+            low = mid_b + 1;
+        }
+    }
+    let min_budget = low;
+    assert!(min_budget > 200 && min_budget < 200_000);
+    let mut budgets: Vec<usize> = (0..=25).collect();
+    let tail = min_budget.saturating_sub(120);
+    budgets.extend(tail..=min_budget + 2);
+    for b in (25..tail).step_by(89) {
+        budgets.push(b);
+    }
+    for budget in budgets {
+        let i_s = compile(&g_utf16).unwrap();
+        let j_s = compile(&g_utf16).unwrap();
+        assert_eq!(
+            BaselineTier::new(&j_s).execute_value(budget),
+            i_s.execute_value(budget),
+            "forced low-fuel guard-matrix mismatch at budget={budget} (min_budget={min_budget})"
+        );
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn baseline_paired_hot_kernels_diamond_composition_and_direct_return_matrix() {
+    use std::time::Instant;
+
+    // Paired Kernel 1: Checked numeric diamond (16 x 128 = 2,048 iterations).
+    let diamond_src = "
+        function diamond(a, b, flag) {
+            let t;
+            if (flag) {
+                t = (a + b) * 0.5;
+            } else {
+                t = (a - b) * 0.25 + 1.5;
+            }
+            return t + 1;
+        }
+        function drive(x) {
+            for (let i = 0; i < 128; i++) {
+                x = diamond(x, i & 7, (i & 1) === 0);
+            }
+            return x;
+        }
+        let x = 0.5;
+        for (let r = 0; r < 16; r++) x = drive(x);
+        x;
+    ";
+    let d_utf16: Vec<u16> = diamond_src.encode_utf16().collect();
+    let d_interp = compile(&d_utf16).unwrap();
+    let d_jit = compile(&d_utf16).unwrap();
+    let mut d_tier = BaselineTier::new(&d_jit);
+    let d_warm = d_interp.execute_value(6_000_000).unwrap();
+    assert_values_bit_identical(
+        "diamond_warm",
+        &d_warm,
+        &d_tier.execute_value(6_000_000).unwrap(),
+    );
+
+    let d_inl_before = d_tier.stats().inlined_call_hits;
+    let d_ho_before = d_tier.stats().native_call_handoffs;
+    let t0 = Instant::now();
+    let d_interp_val = d_interp.execute_value(6_000_000).unwrap();
+    let d_interp_us = t0.elapsed().as_micros();
+    let t1 = Instant::now();
+    let d_jit_val = d_tier.execute_value(6_000_000).unwrap();
+    let d_jit_us = t1.elapsed().as_micros();
+    assert_values_bit_identical("paired_diamond_2048", &d_interp_val, &d_jit_val);
+    let d_delta_inl = d_tier.stats().inlined_call_hits - d_inl_before;
+    let d_delta_ho = d_tier.stats().native_call_handoffs - d_ho_before;
+    assert_eq!(d_delta_inl, 2048);
+    assert_eq!(d_delta_ho, 0);
+
+    // Paired Kernel 2: Monomorphic two-call composition f(g(x, i), i) (16 x 64 = 1,024 outer
+    // iters = 2,048 composed calls), compared across interpreter, polymorphic direct chain,
+    // guarded monomorphic dynamic inlining, and static composition!
+    let comp_static_src = "
+        function g(a, b) { return (a + b) * 0.5 + 1; }
+        function f(x, y) { return x > 20 ? x - y * 0.25 : x + y * 0.5; }
+        function run(x) {
+            for (let i = 0; i < 64; i++) x = f(g(x, i & 7), i & 3);
+            return x;
+        }
+        let x = 1.5;
+        for (let r = 0; r < 16; r++) x = run(x);
+        x;
+    ";
+    let comp_dyn_src = "
+        function g(a, b) { return (a + b) * 0.5 + 1; }
+        function f(x, y) { return x > 20 ? x - y * 0.25 : x + y * 0.5; }
+        function run(f1, g1, x) {
+            for (let i = 0; i < 64; i++) x = f1(g1(x, i & 7), i & 3);
+            return x;
+        }
+        let x = 1.5;
+        for (let r = 0; r < 16; r++) x = run(f, g, x);
+        x;
+    ";
+    let comp_poly_src = "
+        function g0(a, b) { return (a + b) * 0.5 + 1; }
+        function g1(a, b) { return (a + b) * 0.5 + 1; }
+        function f0(x, y) { return x > 20 ? x - y * 0.25 : x + y * 0.5; }
+        function f1(x, y) { return x > 20 ? x - y * 0.25 : x + y * 0.5; }
+        function run(fa, fb, ga, gb, x) {
+            for (let i = 0; i < 64; i++) {
+                let gf = (i & 1) === 0 ? ga : gb;
+                let ff = (i & 1) === 0 ? fa : fb;
+                x = ff(gf(x, i & 7), i & 3);
+            }
+            return x;
+        }
+        let x = 1.5;
+        for (let r = 0; r < 16; r++) x = run(f0, f1, g0, g1, x);
+        x;
+    ";
+    let cs_u: Vec<u16> = comp_static_src.encode_utf16().collect();
+    let cd_u: Vec<u16> = comp_dyn_src.encode_utf16().collect();
+    let cp_u: Vec<u16> = comp_poly_src.encode_utf16().collect();
+    let cs_interp = compile(&cs_u).unwrap();
+    let cs_jit = compile(&cs_u).unwrap();
+    let cd_jit = compile(&cd_u).unwrap();
+    let cp_jit = compile(&cp_u).unwrap();
+    let mut cs_tier = BaselineTier::new(&cs_jit);
+    let mut cd_tier = BaselineTier::new(&cd_jit);
+    let mut cp_tier = BaselineTier::new(&cp_jit);
+
+    let c_warm = cs_interp.execute_value(6_000_000).unwrap();
+    assert_values_bit_identical(
+        "comp_s_warm",
+        &c_warm,
+        &cs_tier.execute_value(6_000_000).unwrap(),
+    );
+    assert_values_bit_identical(
+        "comp_d_warm",
+        &c_warm,
+        &cd_tier.execute_value(6_000_000).unwrap(),
+    );
+    assert_values_bit_identical(
+        "comp_p_warm",
+        &c_warm,
+        &cp_tier.execute_value(6_000_000).unwrap(),
+    );
+    assert_eq!(
+        cd_tier
+            .compiled_block(Some(2))
+            .expect("dynamic run compiled")
+            .guarded_inline_site_count(),
+        2
+    );
+
+    let cs_inl_b = cs_tier.stats().inlined_call_hits;
+    let cd_inl_b = cd_tier.stats().inlined_call_hits;
+    let cd_ho_b = cd_tier.stats().native_call_handoffs;
+    let cp_ch_b = cp_tier.stats().direct_call_chain_entries;
+    let cp_inl_b = cp_tier.stats().inlined_call_hits;
+    let cp_ho_b = cp_tier.stats().native_call_handoffs;
+
+    let tc0 = Instant::now();
+    let c_iv = cs_interp.execute_value(6_000_000).unwrap();
+    let c_interp_us = tc0.elapsed().as_micros();
+    let tc1 = Instant::now();
+    let c_pv = cp_tier.execute_value(6_000_000).unwrap();
+    let c_poly_us = tc1.elapsed().as_micros();
+    let tc2 = Instant::now();
+    let c_dv = cd_tier.execute_value(6_000_000).unwrap();
+    let c_dyn_us = tc2.elapsed().as_micros();
+    let tc3 = Instant::now();
+    let c_sv = cs_tier.execute_value(6_000_000).unwrap();
+    let c_static_us = tc3.elapsed().as_micros();
+
+    assert_values_bit_identical("comp_poly", &c_iv, &c_pv);
+    assert_values_bit_identical("comp_dyn", &c_iv, &c_dv);
+    assert_values_bit_identical("comp_static", &c_iv, &c_sv);
+    assert_eq!(cs_tier.stats().inlined_call_hits - cs_inl_b, 2048);
+    assert_eq!(cd_tier.stats().inlined_call_hits - cd_inl_b, 2048);
+    assert_eq!(cd_tier.stats().native_call_handoffs - cd_ho_b, 0);
+    // Handoffs include both chained calls and the first two unlinked
+    // targets of this execution. Count each handoff only once.
+    let cp_inlined = cp_tier.stats().inlined_call_hits - cp_inl_b;
+    let cp_chained = cp_tier.stats().direct_call_chain_entries - cp_ch_b;
+    let cp_handoffs = cp_tier.stats().native_call_handoffs - cp_ho_b;
+    assert_eq!(cp_inlined + cp_handoffs, 2048);
+    assert!(cp_chained > 0 && cp_inlined > 0);
+    assert!(cp_chained <= cp_handoffs && cp_handoffs - cp_chained <= 2);
+
+    // Paired Kernel 3: Missing/extra arguments + zero-scratch direct return (16 x 128 = 2,048 iters).
+    let direct_src = "
+        function id(a) { return a; }
+        function defAdd(a, b = 1.25) { return a + b; }
+        function drive(x) {
+            for (let i = 0; i < 128; i++) {
+                x = defAdd(id(x, i, 99));
+            }
+            return x;
+        }
+        let x = 0;
+        for (let r = 0; r < 16; r++) x = drive(x);
+        x;
+    ";
+    let dr_u: Vec<u16> = direct_src.encode_utf16().collect();
+    let dr_interp = compile(&dr_u).unwrap();
+    let dr_jit = compile(&dr_u).unwrap();
+    let mut dr_tier = BaselineTier::new(&dr_jit);
+    let dr_warm = dr_interp.execute_value(6_000_000).unwrap();
+    assert_values_bit_identical(
+        "direct_warm",
+        &dr_warm,
+        &dr_tier.execute_value(6_000_000).unwrap(),
+    );
+    let dr_inl_b = dr_tier.stats().inlined_call_hits;
+    let dr_ho_b = dr_tier.stats().native_call_handoffs;
+    let td0 = Instant::now();
+    let dr_iv = dr_interp.execute_value(6_000_000).unwrap();
+    let dr_interp_us = td0.elapsed().as_micros();
+    let td1 = Instant::now();
+    let dr_jv = dr_tier.execute_value(6_000_000).unwrap();
+    let dr_jit_us = td1.elapsed().as_micros();
+    assert_values_bit_identical("paired_direct_2048", &dr_iv, &dr_jv);
+    assert_eq!(dr_tier.stats().inlined_call_hits - dr_inl_b, 4096);
+    assert_eq!(dr_tier.stats().native_call_handoffs - dr_ho_b, 0);
+
+    eprintln!(
+        "TIMING_PAIRED_DIAMOND_2048: interp={d_interp_us}us inlined={d_jit_us}us (handoffs 2048->0, inlined={d_delta_inl}, res={d_jit_val})"
+    );
+    eprintln!(
+        "TIMING_PAIRED_COMP_2048: interp={c_interp_us}us poly_chain={c_poly_us}us dyn_mono_inlined={c_dyn_us}us static_inlined={c_static_us}us (dyn_handoffs 2048->0, res={c_sv})"
+    );
+    eprintln!(
+        "TIMING_PAIRED_DIRECT_2048: interp={dr_interp_us}us inlined={dr_jit_us}us (handoffs 4096->0, inlined=4096, res={dr_jv})"
     );
 }
 

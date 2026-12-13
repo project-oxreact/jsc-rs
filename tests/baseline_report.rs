@@ -89,7 +89,8 @@ fn jettison_counts_and_reasons_come_from_the_session() {
     let source = "
         function mix(a, b) { return a + b; }
         for (var i = 0; i < 20; i++) mix(i, 1);
-        mix('a', 'b');
+        mix('a', 'b'); // Guarded string materialization resumes natively.
+        mix(false, 1); // Force the numeric guard exit used by the report.
     ";
     let script = compile_js(source);
     let mut tier = BaselineTier::new(&script);
@@ -490,7 +491,8 @@ fn shell_requests_profile_exit_sites() {
         function mix(a, b) { return a + b; }
         optimizeNextInvocation(mix);
         for (var i = 0; i < 10; i++) mix(i, 1);
-        mix('a', 'b');
+        mix('a', 'b'); // Guarded string materialization resumes natively.
+        mix(false, 1); // Force the numeric guard exit used by the report.
     ";
     let out = run(&[
         "--baseline-jit",

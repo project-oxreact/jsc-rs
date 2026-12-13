@@ -770,13 +770,15 @@ fn nested_numeric_hot_functions_and_osr_loops_handoff_and_resume_natively() {
         stats.native_osr_entries >= 1,
         "expected OSR entry into outer() loop containing op_call: {stats:?}"
     );
-    assert!(
-        stats.native_call_handoffs >= 100 && stats.inlined_call_hits >= 400,
-        "expected repeated native op_call handoffs/chaining and scalar leaf inlining: {stats:?}"
+    // With bounded two-level leaf inlining, outer() inlines mid() -> leaf() directly inside
+    // its OSR loop so every nested call stays inline with zero call handoffs.
+    assert_eq!(
+        stats.native_call_handoffs, 0,
+        "two-level inlining must eliminate call handoffs in outer -> mid -> leaf: {stats:?}"
     );
     assert!(
-        stats.native_call_handoffs + stats.inlined_call_hits >= 400,
-        "expected >=400 total native calls: {stats:?}"
+        stats.inlined_call_hits >= 1000,
+        "expected >=1000 two-level inlined calls across outer -> mid -> leaf: {stats:?}"
     );
     assert_eq!(
         stats.native_call_resumes, stats.native_call_handoffs,
@@ -4622,4 +4624,1416 @@ fn native_deferred_slicing_concat_and_rope_search_stress() {
             (e, a) => panic!("budget {budget}: interp={e:?}, baseline={a:?}"),
         }
     }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn inlined_mixed_numeric_double_boolean_branches_and_exact_budgets() {
+    let source = "
+        function mixDouble(a, b, flag) {
+            if (!flag) return -a;
+            let sum = a + b;
+            let prod = sum * 0.5;
+            let q = prod / b;
+            if (q !== q) return -0;
+            if (q > 1000) return q - 1.25;
+            if (q <= 0) return q + 0.5;
+            return q;
+        }
+        function incDecPromote(x, up) {
+            let v = x;
+            if (up === true) {
+                v++;
+            } else {
+                v--;
+            }
+            return v;
+        }
+        function truthyBranch(v) {
+            if (v) return 11;
+            return 22;
+        }
+        function nullishEq(a, b) {
+            if (a == null) return b === undefined ? 1 : 2;
+            if (a === b) return 3;
+            return a < b ? 4 : 5;
+        }
+        function modLeaf(a, b) {
+            return a % b;
+        }
+        function hotDriver(n) {
+            let acc = 0.0;
+            for (let i = 1; i <= n; i++) {
+                let d = i + 0.5;
+                acc = acc + mixDouble(d, 2.0, (i & 1) === 0);
+                acc = acc + incDecPromote(2147483647, true) - 2147483648;
+                acc = acc + incDecPromote(-2147483648, false) + 2147483649;
+                acc = acc + truthyBranch(i & 1 ? 0.0 : -0.0);
+                acc = acc + truthyBranch(i & 1 ? 1.5 : 0 / 0);
+                acc = acc + nullishEq(i & 3 ? i + 0.25 : null, i & 3 ? (i & 2 ? i + 0.25 : i + 0.5) : undefined);
+                acc = acc + modLeaf(i + 7, 5);
+            }
+            return acc;
+        }
+        function edgeDriver(x, y, flag) {
+            let r0 = mixDouble(0, 1, false);              // -0.0
+            let r1 = mixDouble(0, 0, true);               // 0/0 -> NaN -> -0.0
+            let r2 = mixDouble(1, 0, true);               // 1/0 -> Infinity
+            let r3 = mixDouble(-1, 0, true);              // -1/0 -> -Infinity
+            let r4 = mixDouble(x, y, flag);               // dynamic edge / non-number bailout
+            let r5 = truthyBranch(NaN);                   // falsy -> 22
+            let r6 = truthyBranch(Infinity);              // truthy -> 11
+            let r7 = truthyBranch(-0.0);                  // falsy -> 22
+            let r8 = nullishEq(NaN, NaN);                 // NaN !== NaN, !(NaN < NaN) -> 5
+            let r9 = nullishEq(-0.0, 0.0);                // -0 === +0 -> 3
+            let r10 = incDecPromote(1.5, true);           // 2.5
+            let r11 = modLeaf(flag ? 6 : -6, 3);          // 0 when flag=true; -0.0 bailout when flag=false
+            let mask = 0;
+            if (1 / r0 === -Infinity) mask = mask + 1;
+            if (1 / r1 === -Infinity) mask = mask + 2;
+            if (r2 === Infinity) mask = mask + 4;
+            if (r3 === -Infinity) mask = mask + 8;
+            if (1 / r11 === -Infinity) mask = mask + 16;
+            if (r4 === r4) {
+                if (1 / r4 === -Infinity) mask = mask + 32;
+                return mask * 1000 + r5 + r6 + r7 + r8 + r9 + r10 + r4;
+            }
+            return mask * 1000 + r5 + r6 + r7 + r8 + r9 + r10 + 999;
+        }
+
+        let hotSum = 0;
+        for (let w = 0; w < 6; w++) hotSum = hotSum + hotDriver(120);
+        // Warm edgeDriver into compiled Baseline with numeric args first, then test bailouts.
+        let warmEdge = 0;
+        for (let k = 0; k < 50; k++) warmEdge = edgeDriver(3.5, 2.0, true);
+
+        let sideEffects = 0;
+        let objArg = { valueOf() { sideEffects = sideEffects + 1; return 4.5; } };
+        let bailObj = edgeDriver(objArg, 2.0, true);
+        let bailStr = edgeDriver('hi', 2.0, true);
+        let bailNaN = edgeDriver(NaN, 2.0, true);
+        let bailNegZero = edgeDriver(0, -0, false);
+        print('mixed_inline', hotSum, warmEdge, bailObj, bailStr, bailNaN, bailNegZero, sideEffects);
+        hotSum + sideEffects;
+    ";
+
+    let mut interp_out = Vec::new();
+    let expected = compile_js(source)
+        .execute_value_with_output(8_000_000, |args| interp_out.push(args.to_vec()))
+        .unwrap();
+
+    let jit_script = compile_js(source);
+    let mut jit_out = Vec::new();
+    let mut tier = BaselineTier::new(&jit_script);
+    let actual = tier
+        .execute_value_with_output(8_000_000, |args| jit_out.push(args.to_vec()))
+        .unwrap();
+
+    assert_eq!(actual, expected);
+    assert_eq!(jit_out, interp_out);
+
+    // hotDriver (fn 5) must inline mixDouble (0), incDecPromote (1), truthyBranch (2),
+    // nullishEq (3), and modLeaf (4) with zero call handoffs inside hotDriver!
+    let hot_block = tier.compiled_block(Some(5)).unwrap_or_else(|| {
+        panic!(
+            "hotDriver compiled: refusal={:?}, stats={:?}",
+            tier.refusal(Some(5)),
+            tier.stats()
+        )
+    });
+    for callee_idx in 0..=4 {
+        assert!(
+            hot_block.inlined_callees().contains(&callee_idx),
+            "hotDriver must inline leaf {callee_idx}: {:?}",
+            hot_block.inlined_callees()
+        );
+    }
+    let hot_counters = tier.block_stats(Some(5)).expect("hotDriver counters");
+    assert_eq!(
+        hot_counters.call_handoffs, 0,
+        "all mixed numeric/double/boolean leaf calls in hotDriver must stay inline: {hot_counters:?}"
+    );
+    assert!(
+        hot_counters.inlined_call_hits >= 1800,
+        "expected >=1800 mixed numeric/double/boolean inlined calls in hotDriver: {hot_counters:?}"
+    );
+    let edge_counters = tier.block_stats(Some(6)).expect("edgeDriver counters");
+    assert!(
+        edge_counters.inlined_call_hits >= 100 && edge_counters.call_handoffs >= 2,
+        "edgeDriver must execute inlined leaves on numeric warm calls and hand off cleanly on non-numeric/signed-zero bailouts: {edge_counters:?}"
+    );
+
+    // Forced low-fuel exact budget sweep across mixed double + boolean + NaN + -0 inlined leaves.
+    let sweep_src = "
+        function calc(a, b, flag) {
+            if (!flag) return -a;
+            let q = (a + b) / (b + 0.5);
+            if (q !== q) return -0;
+            return q > 10 ? q - 1.5 : q + 0.25;
+        }
+        function run(n) {
+            let s = 0.5;
+            for (let i = 0; i < n; i++) {
+                s = s + calc(i + 0.25, i & 3, (i & 1) === 0);
+            }
+            return s;
+        }
+        let acc = 0;
+        for (let r = 0; r < 10; r++) acc = acc + run(65);
+        acc;
+    ";
+    let probe = compile_js(sweep_src);
+    let mut low = 0usize;
+    let mut high = 300_000usize;
+    while low < high {
+        let mid_b = low + (high - low) / 2;
+        if probe.execute_value(mid_b).is_ok() {
+            high = mid_b;
+        } else {
+            low = mid_b + 1;
+        }
+    }
+    let min_budget = low;
+    assert!(min_budget > 500 && min_budget < 300_000);
+    let mut budgets: Vec<usize> = (0..=40).collect();
+    let tail = min_budget.saturating_sub(140);
+    budgets.extend(tail..=min_budget + 2);
+    for b in (40..tail).step_by(97) {
+        budgets.push(b);
+    }
+    for budget in budgets {
+        let i_s = compile_js(sweep_src);
+        let j_s = compile_js(sweep_src);
+        assert_eq!(
+            execute_script_with_baseline(&j_s, budget).map(|r| r.value),
+            i_s.execute_value(budget),
+            "mixed numeric/double inline budget mismatch at budget={budget} (min_budget={min_budget})"
+        );
+    }
+}
+
+#[test]
+fn inlined_missing_extra_args_defaults_duplicate_params_and_aliasing() {
+    let source = "
+        function optAdd(a, b) {
+            return b === undefined ? a * 2 + 1 : a + b;
+        }
+        function withDefaults(a, b = 10, c = a * 2 + b) {
+            return a + b + c;
+        }
+        function dupParam(a, a) {
+            return a === undefined ? -7 : a * 3 + 0.5;
+        }
+        function unaryScale(a) {
+            return a * 1.5 + 2;
+        }
+        function zeroParam() {
+            return 42.25;
+        }
+        function mutateParams(a, b) {
+            a = a + b;
+            b = a - b * 2;
+            return a * 10 + b;
+        }
+        function shadowVar(a, b = 5) {
+            var a = a + 1;
+            return a + b;
+        }
+        function mappedArgs(a) {
+            arguments[0] = 99;
+            return a;
+        }
+        function restSum(a, ...rest) {
+            return a + rest.length;
+        }
+        function tdzDefault(a = b, b = 1) {
+            return a + b;
+        }
+
+        function hotArgShapes(n) {
+            let acc = 0;
+            for (let i = 0; i < n; i++) {
+                let x = i + 0.5;
+                acc = acc + optAdd(x);
+                acc = acc + optAdd(x, 2.25);
+                acc = acc + withDefaults(x);
+                acc = acc + withDefaults(x, 2.5);
+                acc = acc + withDefaults(x, undefined);
+                acc = acc + withDefaults(x, 2.5, 1.25);
+                acc = acc + dupParam(x);
+                acc = acc + dupParam(x, i);
+                acc = acc + dupParam(x, i, 999);
+                acc = acc + unaryScale(x, i + 1, i + 2, -0);
+                acc = acc + zeroParam();
+                acc = acc + zeroParam(x, i, 77);
+                let y = i + 1;
+                y = mutateParams(y, y);
+                acc = acc + y;
+                acc = acc + shadowVar(i);
+                acc = acc + shadowVar(i, 3.5);
+            }
+            return acc;
+        }
+
+        let extraSideEffects = 0;
+        function bumpExtra(v) {
+            extraSideEffects = extraSideEffects + 1;
+            return v * 2;
+        }
+        function bailoutAliasDriver(x, y) {
+            let r1 = unaryScale(x, bumpExtra(y), 99);
+            let saved = x;
+            let r2 = mutateParams(x, x);
+            return (saved === x ? 1000 : 0) + (r1 === r1 ? r1 : -1) + (r2 === r2 ? r2 : -2);
+        }
+
+        let hotSum = 0;
+        for (let w = 0; w < 6; w++) hotSum = hotSum + hotArgShapes(100);
+
+        let warmDriver = 0;
+        for (let k = 0; k < 40; k++) warmDriver = bailoutAliasDriver(k + 0.5, k);
+        let beforeExtra = extraSideEffects;
+        let valueOfCalls = 0;
+        let obj = { valueOf() { valueOfCalls = valueOfCalls + 1; return 3.5; } };
+        let objRes = bailoutAliasDriver(obj, 7);
+        let strRes = bailoutAliasDriver('4', 8);
+        let afterExtra = extraSideEffects;
+
+        let refusedMapped = mappedArgs(5);
+        let refusedRest = restSum(5, 1, 2, 3);
+        let tdzCaught = 0;
+        try {
+            tdzDefault();
+        } catch (e) {
+            if (e instanceof ReferenceError) tdzCaught = 1;
+        }
+        print('arg_shapes', hotSum, warmDriver, beforeExtra, afterExtra, valueOfCalls, objRes, strRes, refusedMapped, refusedRest, tdzCaught);
+        hotSum + objRes + strRes + refusedMapped + refusedRest + tdzCaught + valueOfCalls;
+    ";
+
+    let mut interp_out = Vec::new();
+    let expected = compile_js(source)
+        .execute_value_with_output(8_000_000, |args| interp_out.push(args.to_vec()))
+        .unwrap();
+
+    let jit_script = compile_js(source);
+    let mut jit_out = Vec::new();
+    let mut tier = BaselineTier::new(&jit_script);
+    let actual = tier
+        .execute_value_with_output(8_000_000, |args| jit_out.push(args.to_vec()))
+        .unwrap();
+
+    assert_eq!(actual, expected);
+    assert_eq!(jit_out, interp_out);
+
+    // hotArgShapes (fn 10) must inline optAdd(0)..shadowVar(6) with zero call handoffs.
+    let hot_block = tier.compiled_block(Some(10)).unwrap_or_else(|| {
+        panic!(
+            "hotArgShapes compiled: refusal={:?}, stats={:?}",
+            tier.refusal(Some(10)),
+            tier.stats()
+        )
+    });
+    for callee_idx in 0..=6 {
+        assert!(
+            hot_block.inlined_callees().contains(&callee_idx),
+            "hotArgShapes must inline callee {callee_idx}: {:?}",
+            hot_block.inlined_callees()
+        );
+    }
+    let hot_counters = tier.block_stats(Some(10)).expect("hotArgShapes counters");
+    assert_eq!(
+        hot_counters.call_handoffs, 0,
+        "all missing/extra/default/duplicate/aliased leaf calls in hotArgShapes must stay inline: {hot_counters:?}"
+    );
+    assert!(
+        hot_counters.inlined_call_hits >= 2000,
+        "expected >=2000 inlined shape-safe calls in hotArgShapes: {hot_counters:?}"
+    );
+    let bail_counters = tier
+        .block_stats(Some(12))
+        .expect("bailoutAliasDriver counters");
+    assert!(
+        bail_counters.inlined_call_hits >= 10
+            && bail_counters.call_handoffs >= 10
+            && bail_counters.jettisons == 0,
+        "bailoutAliasDriver must inline warm calls and hand off cleanly on obj/str bailouts without replaying extra args: {bail_counters:?}"
+    );
+
+    // Exact forced low-fuel budget sweep across missing/extra/default/duplicate/aliased leaves.
+    let sweep_src = "
+        function defMix(a, b = 4, c = a + b) {
+            a = a + 1;
+            return a + b + c;
+        }
+        function dupMix(a, a) {
+            return a === undefined ? 9 : a * 2;
+        }
+        function drive(n) {
+            let s = 0;
+            for (let i = 0; i < n; i++) {
+                let x = i;
+                x = defMix(x);
+                s = s + x + defMix(i, 2, 3, 99) + dupMix(i) + dupMix(i, i + 1);
+            }
+            return s;
+        }
+        let acc = 0;
+        for (let r = 0; r < 8; r++) acc = acc + drive(60);
+        acc;
+    ";
+    let probe = compile_js(sweep_src);
+    let mut low = 0usize;
+    let mut high = 300_000usize;
+    while low < high {
+        let mid_b = low + (high - low) / 2;
+        if probe.execute_value(mid_b).is_ok() {
+            high = mid_b;
+        } else {
+            low = mid_b + 1;
+        }
+    }
+    let min_budget = low;
+    assert!(min_budget > 500 && min_budget < 300_000);
+    let mut budgets: Vec<usize> = (0..=35).collect();
+    let tail = min_budget.saturating_sub(140);
+    budgets.extend(tail..=min_budget + 2);
+    for b in (35..tail).step_by(97) {
+        budgets.push(b);
+    }
+    for budget in budgets {
+        let i_s = compile_js(sweep_src);
+        let j_s = compile_js(sweep_src);
+        assert_eq!(
+            execute_script_with_baseline(&j_s, budget).map(|r| r.value),
+            i_s.execute_value(budget),
+            "arg-shape inline budget mismatch at budget={budget} (min_budget={min_budget})"
+        );
+    }
+}
+
+#[test]
+fn two_level_inlining_straight_branching_depth_guards_and_exact_budgets() {
+    let source = "
+        function leafFast(a, b) {
+            return ((a + b) & 65535) + 1;
+        }
+        function midStraight(x, y) {
+            return leafFast(x, y) + leafFast(y, 3);
+        }
+        function doubleLeaf(a, b = 0.5) {
+            let q = (a + b) * 0.5;
+            if (q !== q) return -0;
+            return q > 50 ? q - 2.5 : q + 1.25;
+        }
+        function midBranch(x, y, flag) {
+            if (!flag) return doubleLeaf(x);
+            return doubleLeaf(x, y) + doubleLeaf(y, 1.5);
+        }
+        function outerStraight(n) {
+            let s = 0;
+            for (let i = 0; i < n; i++) {
+                s = midStraight(s, i);
+            }
+            return s;
+        }
+        function outerBranch(n) {
+            let s = 0.25;
+            for (let i = 0; i < n; i++) {
+                s = s + midBranch(i + 0.5, i & 7, (i & 1) === 0);
+            }
+            return s;
+        }
+        // Depth-3 chain: d3Outer -> d3Mid1 -> d3Mid2 -> d3Leaf.
+        function d3Leaf(x) { return x + 1; }
+        function d3Mid2(x) { return d3Leaf(x) * 2; }
+        function d3Mid1(x) { return d3Mid2(x) + 3; }
+        function d3Outer(n) {
+            let acc = 0;
+            for (let i = 0; i < n; i++) acc = acc + d3Mid1(i);
+            return acc;
+        }
+        // Exact MAX_CALLS=256 depth-2 cliff: reachDepth2(depth) recurses until depth === 0,
+        // then calls midStraight -> leafFast (needing 2 additional call frames!).
+        function reachDepth2(depth) {
+            if (depth <= 0) return midStraight(1, 2);
+            return reachDepth2(depth - 1) + 1;
+        }
+
+        let straightSum = 0;
+        for (let w = 0; w < 6; w++) straightSum = straightSum + outerStraight(120);
+        let branchSum = 0;
+        for (let w = 0; w < 6; w++) branchSum = branchSum + outerBranch(120);
+        let d3Sum = 0;
+        for (let w = 0; w < 6; w++) d3Sum = d3Sum + d3Outer(100);
+
+        // Warm reachDepth2 well below the cliff, then probe both safe (248) and overflow (255).
+        let shallow = 0;
+        for (let k = 0; k < 40; k++) shallow = reachDepth2(3);
+        let safeDeep = reachDepth2(248);
+        let overflowCaught = 0;
+        try {
+            reachDepth2(255);
+        } catch (e) {
+            if (e instanceof RangeError) overflowCaught = 1;
+        }
+
+        // Level-2 bailout inside the SECOND nested leaf call: must not overcount or replay.
+        let valOfCalls = 0;
+        let obj = { valueOf() { valOfCalls = valOfCalls + 1; return 2.5; } };
+        function bailLevel2Driver(x, y) {
+            return midBranch(x, y, true);
+        }
+        let warmBail = 0;
+        for (let k = 0; k < 40; k++) warmBail = bailLevel2Driver(k + 0.25, 1.5);
+        let bailRes = bailLevel2Driver(4.0, obj);
+
+        print('two_level', straightSum, branchSum, d3Sum, shallow, safeDeep, overflowCaught, warmBail, bailRes, valOfCalls);
+        straightSum + branchSum + d3Sum + safeDeep + overflowCaught + bailRes + valOfCalls;
+    ";
+
+    let mut interp_out = Vec::new();
+    let expected = compile_js(source)
+        .execute_value_with_output(8_000_000, |args| interp_out.push(args.to_vec()))
+        .unwrap();
+
+    let jit_script = compile_js(source);
+    let mut jit_out = Vec::new();
+    let mut tier = BaselineTier::new(&jit_script);
+    let actual = tier
+        .execute_value_with_output(8_000_000, |args| jit_out.push(args.to_vec()))
+        .unwrap();
+
+    assert_eq!(actual, expected);
+    assert_eq!(jit_out, interp_out);
+
+    // outerStraight (fn 4) must inline midStraight(1) -> leafFast(0) at depth 2 with 0 call handoffs.
+    let straight_block = tier
+        .compiled_block(Some(4))
+        .expect("outerStraight compiled");
+    assert_eq!(straight_block.max_inlined_depth(), 2);
+    assert_eq!(straight_block.inlined_callees(), &[0, 1]);
+    let straight_counters = tier.block_stats(Some(4)).expect("outerStraight counters");
+    assert_eq!(straight_counters.call_handoffs, 0, "{straight_counters:?}");
+    // Each midStraight call executes 3 inlined calls (1 mid + 2 leafFast).
+    assert!(
+        straight_counters.inlined_call_hits >= 750
+            && straight_counters.inlined_call_hits.is_multiple_of(3),
+        "expected multiple-of-3 two-level inlined hits: {straight_counters:?}"
+    );
+
+    // outerBranch (fn 5) must inline midBranch(3) -> doubleLeaf(2) at depth 2 with 0 call handoffs.
+    let branch_block = tier.compiled_block(Some(5)).expect("outerBranch compiled");
+    assert_eq!(branch_block.max_inlined_depth(), 2);
+    assert_eq!(branch_block.inlined_callees(), &[2, 3]);
+    let branch_counters = tier.block_stats(Some(5)).expect("outerBranch counters");
+    assert_eq!(branch_counters.call_handoffs, 0, "{branch_counters:?}");
+    assert!(
+        branch_counters.inlined_call_hits >= 600,
+        "expected >=600 branching two-level inlined hits: {branch_counters:?}"
+    );
+
+    // d3Outer (fn 9) must refuse depth-3 inlining of d3Mid1(8)->d3Mid2(7)->d3Leaf(6),
+    // while d3Mid1(8) can inline d3Mid2(7)->d3Leaf(6) at depth 2!
+    let d3_outer_block = tier.compiled_block(Some(9)).expect("d3Outer compiled");
+    assert_eq!(
+        d3_outer_block.max_inlined_depth(),
+        0,
+        "depth-3 chain must not inline into d3Outer: {:?}",
+        d3_outer_block.inlined_callees()
+    );
+    let d3_mid1_block = tier.compiled_block(Some(8)).expect("d3Mid1 compiled");
+    assert_eq!(d3_mid1_block.max_inlined_depth(), 2);
+    assert_eq!(d3_mid1_block.inlined_callees(), &[6, 7]);
+
+    // Exact forced low-fuel budget sweep across both straight-line and branching depth-2 inlining.
+    let sweep_src = "
+        function lf(a, b) {
+            return b === undefined ? a * 2 : a + b;
+        }
+        function md(x, y, flag) {
+            if (!flag) return lf(x);
+            return lf(x, y) + lf(y, 1.5);
+        }
+        function run(n) {
+            let s = 0;
+            for (let i = 0; i < n; i++) {
+                s = s + md(i, i & 3, (i & 1) === 0);
+            }
+            return s;
+        }
+        let acc = 0;
+        for (let r = 0; r < 8; r++) acc = acc + run(60);
+        acc;
+    ";
+    let probe = compile_js(sweep_src);
+    let mut low = 0usize;
+    let mut high = 300_000usize;
+    while low < high {
+        let mid_b = low + (high - low) / 2;
+        if probe.execute_value(mid_b).is_ok() {
+            high = mid_b;
+        } else {
+            low = mid_b + 1;
+        }
+    }
+    let min_budget = low;
+    assert!(min_budget > 500 && min_budget < 300_000);
+    let mut budgets: Vec<usize> = (0..=35).collect();
+    let tail = min_budget.saturating_sub(140);
+    budgets.extend(tail..=min_budget + 2);
+    for b in (35..tail).step_by(97) {
+        budgets.push(b);
+    }
+    for budget in budgets {
+        let i_s = compile_js(sweep_src);
+        let j_s = compile_js(sweep_src);
+        assert_eq!(
+            execute_script_with_baseline(&j_s, budget).map(|r| r.value),
+            i_s.execute_value(budget),
+            "two-level inline budget mismatch at budget={budget} (min_budget={min_budget})"
+        );
+    }
+}
+
+#[test]
+fn two_level_inlining_cascade_invalidation_reentrancy_and_gc_stress() {
+    // Part 1: Transitive cascade invalidation from uncompiled level-2 leaf -> outer!
+    let cascade_src = "
+        function leaf(a, b) { return (a + b) * 0.5; }
+        function mid(x, y) { return leaf(x, y) + leaf(y, 2); }
+        function outer(n) {
+            let acc = 0;
+            for (let i = 0; i < n; i++) acc = acc + mid(i, i + 1);
+            return acc;
+        }
+        let total = 0;
+        for (let w = 0; w < 6; w++) total = total + outer(100);
+        total;
+    ";
+    let expected_cascade = compile_js(cascade_src).execute_value(2_000_000).unwrap();
+    let cascade_script = compile_js(cascade_src);
+    let mut tier = BaselineTier::new(&cascade_script);
+    let first_run = tier.execute_value(2_000_000).unwrap();
+    assert_eq!(first_run, expected_cascade);
+
+    // leaf (fn 0) was NEVER compiled standalone, yet outer (fn 2) transitively inlined it.
+    let outer_before = tier.compiled_block(Some(2)).expect("outer compiled");
+    assert_eq!(outer_before.max_inlined_depth(), 2);
+    assert_eq!(outer_before.inlined_callees(), &[0, 1]);
+    assert!(
+        tier.invalidate_block(Some(0), jsc_rs::baseline::JettisonReason::Explicit),
+        "invalidating level-2 leaf must cascade-jettison outer even if leaf was never compiled standalone"
+    );
+    assert!(
+        tier.compiled_block(Some(2)).is_none(),
+        "outer must be jettisoned after level-2 leaf invalidation"
+    );
+    assert_eq!(tier.block_stats(Some(2)).expect("outer stats").jettisons, 1);
+
+    // Re-running re-warms and recompiles outer cleanly back to depth-2 inlining.
+    let second_run = tier.execute_value(2_000_000).unwrap();
+    assert_eq!(second_run, expected_cascade);
+    let outer_after = tier.compiled_block(Some(2)).expect("outer recompiled");
+    assert_eq!(outer_after.max_inlined_depth(), 2);
+    assert_eq!(outer_after.inlined_callees(), &[0, 1]);
+    assert!(
+        tier.block_stats(Some(2))
+            .expect("outer stats")
+            .recompilations
+            >= 1
+    );
+
+    // Part 2: Reentrancy (getter re-entering hot depth-2 inlined caller) + fullGC() + bailouts!
+    let stress_src = "
+        function leaf(a, b) {
+            return (a + b) * 0.5 + 1;
+        }
+        function mid(x, y) {
+            return leaf(x, y) + leaf(y, 0.25);
+        }
+        function hotOuter(n, seed) {
+            let acc = seed;
+            for (let i = 0; i < n; i++) {
+                acc = acc + mid(i + 0.5, seed);
+            }
+            return acc;
+        }
+        let reenterCalls = 0;
+        let bailoutCalls = 0;
+        let holder = {
+            depth: 0,
+            get val() {
+                reenterCalls = reenterCalls + 1;
+                let trash = { a: reenterCalls, b: [1, 2, 3, reenterCalls] };
+                if (reenterCalls % 5 === 0) fullGC();
+                if (this.depth < 2) {
+                    this.depth = this.depth + 1;
+                    let inner = hotOuter(80, this.val + trash.a * 0.125);
+                    this.depth = this.depth - 1;
+                    return inner;
+                }
+                return hotOuter(80, 1.5);
+            }
+        };
+        let bailObj = {
+            valueOf() {
+                bailoutCalls = bailoutCalls + 1;
+                let g = { tag: bailoutCalls };
+                if (bailoutCalls % 3 === 0) fullGC();
+                return 2.5 + g.tag * 0.25;
+            }
+        };
+        let total = 0;
+        for (let k = 0; k < 12; k++) {
+            total = total + hotOuter(100, k + 0.5);
+            if (k % 3 === 0) {
+                total = total + holder.val;
+                fullGC();
+            }
+            if (k % 4 === 0) {
+                total = total + hotOuter(5, bailObj);
+            }
+        }
+        print('two_level_stress', total, reenterCalls, bailoutCalls);
+        total + reenterCalls + bailoutCalls;
+    ";
+
+    let mut interp_out = Vec::new();
+    let expected_stress = compile_js(stress_src)
+        .execute_value_with_output(8_000_000, |args| interp_out.push(args.to_vec()))
+        .unwrap();
+
+    let stress_script = compile_js(stress_src);
+    let mut jit_out = Vec::new();
+    let mut stress_tier = BaselineTier::new(&stress_script);
+    let actual_stress = stress_tier
+        .execute_value_with_output(8_000_000, |args| jit_out.push(args.to_vec()))
+        .unwrap();
+
+    assert_eq!(actual_stress, expected_stress);
+    assert_eq!(jit_out, interp_out);
+    let hot_outer_block = stress_tier
+        .compiled_block(Some(2))
+        .expect("hotOuter compiled across reentrancy and GC");
+    assert_eq!(hot_outer_block.max_inlined_depth(), 2);
+    assert_eq!(hot_outer_block.inlined_callees(), &[0, 1]);
+    let hot_outer_stats = stress_tier.block_stats(Some(2)).expect("hotOuter stats");
+    assert!(
+        hot_outer_stats.inlined_call_hits >= 1500 && hot_outer_stats.call_handoffs >= 10,
+        "hotOuter must inline numeric calls at depth 2 and hand off cleanly on bailObj across GC/reentrancy: {hot_outer_stats:?}"
+    );
+}
+
+#[test]
+fn inlined_checked_numeric_diamonds_and_direct_returns_exact_budgets() {
+    let source = "
+        function numDiamond(a, b, sel) {
+            let t;
+            if (sel) {
+                t = (a + b) * 0.5;
+            } else {
+                t = (a - b) * 0.25 + 1.5;
+            }
+            return t + 1;
+        }
+        function clampDiamond(x, lo, hi) {
+            let v = x < lo ? lo : (x > hi ? hi : x);
+            return v * 2 - 1;
+        }
+        function nullishDiamond(a, b) {
+            let v = a ?? b;
+            return v * 2 + 0.5;
+        }
+        function idLeaf(a) { return a; }
+        function secondLeaf(a, b) { return b; }
+        function dupRet(a, a) { return a; }
+        function constRet() { return 42.5; }
+        function wrapDiamond(a, b, sel) {
+            return numDiamond(a, b, sel);
+        }
+
+        function hotDiamonds(n) {
+            let acc = 0;
+            for (let i = 0; i < n; i++) {
+                let f = (i & 1) === 0;
+                acc = acc + numDiamond(i + 0.5, i & 7, f);
+                acc = acc + wrapDiamond(i, 3, !f);
+                acc = acc + clampDiamond(i - 40, -10, 25);
+                acc = acc + nullishDiamond((i & 3) === 0 ? null : i, 7.5);
+                acc = acc + idLeaf(i, 99, 100);
+                let s1 = secondLeaf(i);
+                acc = acc + (s1 === undefined ? 1 : 0);
+                acc = acc + secondLeaf(i, i + 2, 77);
+                let d1 = dupRet(i);
+                acc = acc + (d1 === undefined ? 2 : d1);
+                acc = acc + dupRet(i, i + 3, 88);
+                acc = acc + constRet(i, 1, 2);
+            }
+            return acc;
+        }
+
+        // Direct-return leaves must handle non-scalar objects/strings with ZERO bailouts!
+        function passthroughDriver(obj, s) {
+            let a = idLeaf(obj, 1, 2);
+            let b = secondLeaf(s, obj);
+            let c = dupRet(s, obj, 3);
+            let d = secondLeaf(obj);
+            return (a === obj ? 1 : 0) + (b === obj ? 2 : 0) + (c === obj ? 4 : 0) + (d === undefined ? 8 : 0);
+        }
+
+        let priorCalls = 0;
+        function priorSideEffect(v) {
+            priorCalls = priorCalls + 1;
+            return v + 1;
+        }
+        function diamondBailDriver(x, y, sel) {
+            let p = priorSideEffect(10);
+            let r = numDiamond(x, y, sel);
+            return p + (r === r ? r : -99);
+        }
+
+        let hotSum = 0;
+        for (let w = 0; w < 6; w++) hotSum = hotSum + hotDiamonds(100);
+
+        let obj = { k: 1 };
+        let passSum = 0;
+        for (let k = 0; k < 50; k++) passSum = passSum + passthroughDriver(obj, 'ok');
+
+        // Edge values through numDiamond / clampDiamond: Int32 overflow, -0.0, NaN, +/-Infinity.
+        let ovf = numDiamond(2147483647, 1, true);
+        let nz = clampDiamond(-0.0, -1, 1);
+        let nanRes = clampDiamond(NaN, 0, 10);
+        let infRes = numDiamond(Infinity, 1, true);
+
+        // Bailout on arm 1 and arm 2 of diamond must NOT replay priorSideEffect!
+        let warmBail = 0;
+        for (let k = 0; k < 40; k++) warmBail = diamondBailDriver(k, 2, (k & 1) === 0);
+        let beforePrior = priorCalls;
+        let valOfHits = 0;
+        let valObj = { valueOf() { valOfHits = valOfHits + 1; return 4.5; } };
+        let bailArm1 = diamondBailDriver(valObj, 2, true);
+        let bailArm2 = diamondBailDriver(valObj, 2, false);
+        let bailStr = diamondBailDriver('5', 2, true);
+        let afterPrior = priorCalls;
+
+        print('diamonds', hotSum, passSum, ovf, nz, nanRes === nanRes, infRes === Infinity, bailArm1, bailArm2, bailStr, afterPrior - beforePrior, valOfHits);
+        hotSum + passSum + ovf + bailArm1 + bailArm2 + bailStr + valOfHits;
+    ";
+
+    let mut interp_out = Vec::new();
+    let expected = compile_js(source)
+        .execute_value_with_output(8_000_000, |args| interp_out.push(args.to_vec()))
+        .unwrap();
+
+    let jit_script = compile_js(source);
+    let mut jit_out = Vec::new();
+    let mut tier = BaselineTier::new(&jit_script);
+    let actual = tier
+        .execute_value_with_output(8_000_000, |args| jit_out.push(args.to_vec()))
+        .unwrap();
+
+    assert_eq!(actual, expected);
+    assert_eq!(jit_out, interp_out);
+
+    // hotDiamonds (fn 8) must inline every leaf & depth-2 wrapDiamond with ZERO call handoffs.
+    let hot_block = tier.compiled_block(Some(8)).expect("hotDiamonds compiled");
+    assert_eq!(hot_block.max_inlined_depth(), 2);
+    let hot_stats = tier.block_stats(Some(8)).expect("hotDiamonds stats");
+    assert_eq!(hot_stats.call_handoffs, 0, "{hot_stats:?}");
+    assert!(hot_stats.inlined_call_hits >= 1500, "{hot_stats:?}");
+
+    // passthroughDriver (fn 9) must inline all 4 direct-return leaves with ZERO call handoffs
+    // even though arguments are non-scalar objects and strings!
+    let pass_stats = tier.block_stats(Some(9)).expect("passthroughDriver stats");
+    assert_eq!(
+        pass_stats.call_handoffs, 0,
+        "direct-return leaves must not bail out on object/string passthrough: {pass_stats:?}"
+    );
+    assert!(pass_stats.inlined_call_hits >= 40, "{pass_stats:?}");
+
+    // Exact forced low-fuel budget sweep across asymmetric diamond arms & direct-return leaves.
+    let sweep_src = "
+        function asymDiamond(a, b, sel) {
+            let t;
+            if (sel) {
+                t = a + b;
+            } else {
+                let u = a - b;
+                let v = u * 0.5;
+                t = v + 3.25;
+            }
+            return t * 2;
+        }
+        function id(x) { return x; }
+        function drive(n) {
+            let s = 0;
+            for (let i = 0; i < n; i++) {
+                s = s + asymDiamond(id(i, 9), i & 3, (i & 1) === 0);
+            }
+            return s;
+        }
+        let acc = 0;
+        for (let r = 0; r < 8; r++) acc = acc + drive(50);
+        acc;
+    ";
+    let probe = compile_js(sweep_src);
+    let mut low = 0usize;
+    let mut high = 250_000usize;
+    while low < high {
+        let mid_b = low + (high - low) / 2;
+        if probe.execute_value(mid_b).is_ok() {
+            high = mid_b;
+        } else {
+            low = mid_b + 1;
+        }
+    }
+    let min_budget = low;
+    assert!(min_budget > 400 && min_budget < 250_000);
+    let mut budgets: Vec<usize> = (0..=30).collect();
+    let tail = min_budget.saturating_sub(120);
+    budgets.extend(tail..=min_budget + 2);
+    for b in (30..tail).step_by(97) {
+        budgets.push(b);
+    }
+    for budget in budgets {
+        let i_s = compile_js(sweep_src);
+        let j_s = compile_js(sweep_src);
+        assert_eq!(
+            execute_script_with_baseline(&j_s, budget).map(|r| r.value),
+            i_s.execute_value(budget),
+            "diamond/direct-return budget mismatch at budget={budget} (min_budget={min_budget})"
+        );
+    }
+}
+
+#[test]
+fn guarded_monomorphic_two_call_composition_changing_targets_no_replay_and_budgets() {
+    let source = "
+        function stepA(a, b) {
+            return (a + b) * 0.5 + 1;
+        }
+        function stepB(x, y) {
+            return x > 20 ? x - y * 0.25 : x + y * 0.5;
+        }
+        function stepAlt(a, b) {
+            return a - b + 7.5;
+        }
+        // Monomorphic two-call composition inside a hot loop: both f and g are parameters!
+        function composeLoop(f, g, n) {
+            let x = 1.5;
+            for (let i = 0; i < n; i++) {
+                x = f(g(x, i & 7), i & 3);
+            }
+            return x;
+        }
+        // Same-callee two-call composition: tests handle deduplication & exact `f === g`.
+        function composeSame(f, g, n) {
+            let eq = f === g ? 1 : 0;
+            let x = 0.5;
+            for (let i = 0; i < n; i++) {
+                x = f(g(x, i & 3), 2);
+            }
+            return x + eq;
+        }
+        // Prior side effect before composed calls: guard failure on 2nd call must NOT replay!
+        let priorHits = 0;
+        function bumpPrior() {
+            priorHits = priorHits + 1;
+            return priorHits;
+        }
+        function composeWithPrior(f, g, x) {
+            let p = bumpPrior();
+            let t = g(x, 2);
+            return p + f(t, 1);
+        }
+        // Dynamic self-recursion: must never be inlined and must keep exact stack limit.
+        function dynRec(fn, n) {
+            if (n <= 0) return 1;
+            return fn(fn, n - 1) + 1;
+        }
+
+        // Warm composeLoop monomorphically (total iterations <= 1024).
+        let monoSum = 0;
+        for (let r = 0; r < 10; r++) monoSum = monoSum + composeLoop(stepB, stepA, 80);
+
+        // Warm composeSame with identical JS object passed for both f and g.
+        let sameSum = 0;
+        for (let r = 0; r < 12; r++) sameSum = sameSum + composeSame(stepA, stepA, 60);
+
+        // Warm composeWithPrior monomorphically, then fail 2nd guard via changed target, Proxy,
+        // bound function, non-callable (TypeError), and valueOf object!
+        let priorWarm = 0;
+        for (let k = 0; k < 60; k++) priorWarm = priorWarm + composeWithPrior(stepB, stepA, k + 0.5);
+        let beforeTargetChanges = priorHits;
+        let chg1 = composeWithPrior(stepAlt, stepA, 4.5);
+        let chg2 = composeWithPrior(stepB, stepAlt, 4.5);
+        let proxyCalls = 0;
+        let proxyF = new Proxy(stepB, {
+            apply(target, thisArg, args) {
+                proxyCalls = proxyCalls + 1;
+                return target.apply(thisArg, args);
+            }
+        });
+        let chgProxy = composeWithPrior(proxyF, stepA, 4.5);
+        let boundF = stepB.bind(null, 10);
+        let chgBound = composeWithPrior(boundF, stepA, 4.5);
+        let typeErrCaught = 0;
+        try {
+            composeWithPrior(123, stepA, 4.5);
+        } catch (e) {
+            if (e instanceof TypeError) typeErrCaught = 1;
+        }
+        let valOfHits = 0;
+        let obj = { valueOf() { valOfHits = valOfHits + 1; return 3.5; } };
+        let chgValOf = composeWithPrior(stepB, stepA, obj);
+        let afterTargetChanges = priorHits;
+
+        // Repeated target alternation on composeLoop triggers clean deopt without thrashing.
+        let polySum = 0;
+        for (let k = 0; k < 12; k++) {
+            polySum = polySum + composeLoop((k & 1) === 0 ? stepB : stepAlt, stepA, 10);
+        }
+
+        // Dynamic recursion: shallow + RangeError cliff.
+        let recShallow = 0;
+        for (let k = 0; k < 40; k++) recShallow = dynRec(dynRec, 4);
+        let recOverflow = 0;
+        try {
+            dynRec(dynRec, 260);
+        } catch (e) {
+            if (e instanceof RangeError) recOverflow = 1;
+        }
+
+        print('mono_comp', monoSum, sameSum, priorWarm, chg1, chg2, chgProxy, proxyCalls, chgBound, typeErrCaught, chgValOf, valOfHits, afterTargetChanges - beforeTargetChanges, polySum, recShallow, recOverflow);
+        monoSum + sameSum + chg1 + chg2 + chgProxy + chgBound + chgValOf + polySum + recShallow + recOverflow + typeErrCaught;
+    ";
+
+    let mut interp_out = Vec::new();
+    let expected = compile_js(source)
+        .execute_value_with_output(8_000_000, |args| interp_out.push(args.to_vec()))
+        .unwrap();
+
+    let jit_script = compile_js(source);
+    let mut jit_out = Vec::new();
+    let mut tier = BaselineTier::new(&jit_script);
+    let actual = tier
+        .execute_value_with_output(8_000_000, |args| jit_out.push(args.to_vec()))
+        .unwrap();
+
+    assert_eq!(actual, expected);
+    assert_eq!(jit_out, interp_out);
+
+    // composeSame (fn 4) stayed monomorphic and must have 2 guarded dynamic inline sites!
+    let same_block = tier.compiled_block(Some(4)).expect("composeSame compiled");
+    assert_eq!(
+        same_block.guarded_inline_site_count(),
+        2,
+        "composeSame must specialize both dynamic calls with identity guards"
+    );
+    let same_stats = tier.block_stats(Some(4)).expect("composeSame stats");
+    assert!(
+        same_stats.inlined_call_hits >= 400,
+        "composeSame must execute guarded monomorphic inlined calls: {same_stats:?}"
+    );
+
+    // composeLoop (fn 3) executed guarded inlined calls during the monomorphic phase AND
+    // cleanly jettisoned / de-specialized after repeated alternating targets in polySum!
+    let loop_stats = tier.block_stats(Some(3)).expect("composeLoop stats");
+    assert!(
+        loop_stats.inlined_call_hits >= 600,
+        "composeLoop must execute guarded monomorphic two-call composition inline: {loop_stats:?}"
+    );
+    assert!(
+        loop_stats.jettisons >= 1 && loop_stats.call_ic_polymorphic_hits >= 50,
+        "repeated target changes on composeLoop must trigger clean deopt jettison into polymorphic dispatch: {loop_stats:?}"
+    );
+
+    // dynRec (fn 7) must NEVER specialize recursive dynamic self-calls.
+    let rec_block = tier.compiled_block(Some(7)).expect("dynRec compiled");
+    assert_eq!(rec_block.guarded_inline_site_count(), 0);
+    assert!(rec_block.inlined_callees().is_empty());
+
+    // Exact forced low-fuel budget sweep across guarded monomorphic composition & target change.
+    let sweep_src = "
+        function a(x, y) { return (x + y) * 0.5; }
+        function b(x) { return x + 1.25; }
+        function alt(x) { return x - 0.5; }
+        function comp(f, g, n) {
+            let s = 0;
+            for (let i = 0; i < n; i++) s = f(g(s, i & 3));
+            return s;
+        }
+        let acc = 0;
+        for (let r = 0; r < 6; r++) acc = acc + comp(b, a, 40);
+        acc + comp(alt, a, 6);
+    ";
+    let probe = compile_js(sweep_src);
+    let mut low = 0usize;
+    let mut high = 250_000usize;
+    while low < high {
+        let mid_b = low + (high - low) / 2;
+        if probe.execute_value(mid_b).is_ok() {
+            high = mid_b;
+        } else {
+            low = mid_b + 1;
+        }
+    }
+    let min_budget = low;
+    assert!(min_budget > 400 && min_budget < 250_000);
+    let mut budgets: Vec<usize> = (0..=30).collect();
+    let tail = min_budget.saturating_sub(120);
+    budgets.extend(tail..=min_budget + 2);
+    for b in (30..tail).step_by(97) {
+        budgets.push(b);
+    }
+    for budget in budgets {
+        let i_s = compile_js(sweep_src);
+        let j_s = compile_js(sweep_src);
+        assert_eq!(
+            execute_script_with_baseline(&j_s, budget).map(|r| r.value),
+            i_s.execute_value(budget),
+            "guarded monomorphic composition budget mismatch at budget={budget} (min_budget={min_budget})"
+        );
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn guarded_second_identity_bimorphic_churn_and_observable_fallbacks() {
+    let mono_source = "
+        function addp(x) { return x + 0.5; }
+        function subp(x) { return x - 0.25; }
+        function apply(fn, x) { return fn(x); }
+        let s = 0.5;
+        for (let i = 0; i < 600; i++) {
+            s = apply((i & 1) === 0 ? addp : subp, s);
+        }
+        for (let i = 0; i < 240; i++) {
+            s = apply((i & 1) === 0 ? addp : subp, s);
+        }
+        print('bimorphic_mono', s);
+        s;
+    ";
+    let mut mono_interp_out = Vec::new();
+    let mono_expected = compile_js(mono_source)
+        .execute_value_with_output(2_000_000, |args| mono_interp_out.push(args.to_vec()))
+        .unwrap();
+    let mono_script = compile_js(mono_source);
+    let mut mono_out = Vec::new();
+    let mut mono_tier = BaselineTier::new(&mono_script);
+    let mono_actual = mono_tier
+        .execute_value_with_output(2_000_000, |args| mono_out.push(args.to_vec()))
+        .unwrap();
+    assert_eq!(mono_actual, mono_expected);
+    assert_eq!(mono_out, mono_interp_out);
+    let apply_block = mono_tier.compiled_block(Some(2)).expect("apply compiled");
+    assert_eq!(
+        apply_block.guarded_inline_site_count(),
+        1,
+        "one dynamic call site expected"
+    );
+    assert_eq!(
+        apply_block.guarded_callee_slot_count(),
+        2,
+        "both hot identities must be guarded at one site"
+    );
+    let mono_stats = mono_tier.block_stats(Some(2)).expect("apply stats");
+    assert!(
+        mono_stats.inlined_call_hits > 0,
+        "guarded identities must actually inline: {mono_stats:?}"
+    );
+
+    let source = "
+        function addp(x) { return x + 0.5; }
+        function subp(x) { return x - 0.25; }
+        function mulp(x) { return x * 1.5; }
+        function defp(x, y = 1.25) { return x + y; }
+        function apply(fn, x) { return fn(x); }
+        let s = 0.5;
+        for (let i = 0; i < 400; i++) {
+            s = apply((i & 1) === 0 ? addp : subp, s);
+        }
+        for (let i = 0; i < 48; i++) {
+            s = apply(mulp, s);
+        }
+        for (let i = 0; i < 96; i++) {
+            s = apply((i & 1) === 0 ? defp : addp, s);
+        }
+        print('bimorphic_churn', s);
+        s;
+    ";
+    let mut interp_out = Vec::new();
+    let expected = compile_js(source)
+        .execute_value_with_output(2_000_000, |args| interp_out.push(args.to_vec()))
+        .unwrap();
+    let script = compile_js(source);
+    let mut out = Vec::new();
+    let mut tier = BaselineTier::new(&script);
+    let actual = tier
+        .execute_value_with_output(2_000_000, |args| out.push(args.to_vec()))
+        .unwrap();
+    assert_eq!(actual, expected);
+    assert_eq!(out, interp_out);
+    let stats = tier.block_stats(Some(4)).expect("apply stats");
+    assert!(
+        stats.call_handoffs > 0 || stats.jettisons > 0,
+        "third-target churn must fall back or de-specialize: {stats:?}"
+    );
+
+    let edge = "
+        function boom(x) { throw new Error('boom:' + x); }
+        function boxed(x) { let t = { v: x }; return t.v + 0.5; }
+        function makeAdd(k) { return function (x) { return x + k; }; }
+        function dispatch(fn, x) { return fn(x); }
+        let trace = '';
+        let s = 1.5;
+        for (let i = 0; i < 200; i++) s = dispatch((i & 1) === 0 ? boxed : makeAdd(2), s);
+        for (let i = 0; i < 12; i++) {
+            try { dispatch(boom, i); } catch (e) { trace = trace + e.message + ';'; }
+        }
+        fullGC();
+        let viaDirect = dispatch(makeAdd(3), 4);
+        let viaCall = dispatch.call(null, makeAdd(3), 4);
+        let viaApply = dispatch.apply(null, [makeAdd(3), 4]);
+        print('edge', s, trace, viaDirect, viaCall, viaApply);
+        s + viaDirect + viaCall + viaApply + trace.length;
+    ";
+    let mut edge_interp = Vec::new();
+    let edge_expected = compile_js(edge)
+        .execute_value_with_output(3_000_000, |args| edge_interp.push(args.to_vec()))
+        .unwrap();
+    let edge_script = compile_js(edge);
+    let mut edge_out = Vec::new();
+    let mut edge_tier = BaselineTier::new(&edge_script);
+    let edge_actual = edge_tier
+        .execute_value_with_output(3_000_000, |args| edge_out.push(args.to_vec()))
+        .unwrap();
+    assert_eq!(edge_actual, edge_expected);
+    assert_eq!(edge_out, edge_interp);
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn guarded_early_return_scalar_helpers_overflow_nan_signed_zero_and_budgets() {
+    let source = "
+        function emin(a, b) { if (a < b) return a; return b; }
+        function emax(a, b) { if (a > b) return a; return b; }
+        function esel(c, a, b) { if (c) return a; return b; }
+        function escaled(a, t) { let half = 0.5; let two = 2; return a * half + t * two; }
+        function drive(n) {
+            let s = 0.5;
+            for (let i = 0; i < n; i++) {
+                s = emin(s + i * 0.25, 7.5);
+                s = emax(s, -3.25);
+                s = esel((i & 1) === 0, s, -0.0);
+                s = escaled(s, i & 3);
+            }
+            return s;
+        }
+        let r = 0;
+        for (let k = 0; k < 12; k++) r = r + drive(120);
+        let ovf = emin(2147483647, 1) + emax(-2147483648, 0);
+        let nan1 = esel(false, NaN, -0.0);
+        let nan2 = emax(NaN, 1);
+        let nz1 = Object.is(esel(false, 1, -0.0), -0.0);
+        let nz2 = Object.is(emin(-0.0, 0), -0.0);
+        let nz3 = Object.is(escaled(-0.0, 0), -0.0);
+        let inf = emax(Infinity, 1) === Infinity;
+        print('early', r, ovf, nan1 !== nan1, nan2 !== nan2, nz1, nz2, nz3, inf);
+        r + ovf + (nan1 !== nan1 ? 1 : 0) + (nan2 !== nan2 ? 1 : 0)
+            + (nz1 ? 1 : 0) + (nz2 ? 1 : 0) + (nz3 ? 1 : 0) + (inf ? 1 : 0);
+    ";
+    let mut interp_out = Vec::new();
+    let expected = compile_js(source)
+        .execute_value_with_output(3_000_000, |args| interp_out.push(args.to_vec()))
+        .unwrap();
+    let script = compile_js(source);
+    let mut out = Vec::new();
+    let mut tier = BaselineTier::new(&script);
+    let actual = tier
+        .execute_value_with_output(3_000_000, |args| out.push(args.to_vec()))
+        .unwrap();
+    assert_eq!(actual, expected);
+    assert_eq!(out, interp_out);
+    let stats = tier.block_stats(Some(4)).expect("drive stats");
+    assert_eq!(stats.call_handoffs, 0, "{stats:?}");
+    assert!(stats.inlined_call_hits > 0, "{stats:?}");
+
+    // Prior observable work before a guarded call must run exactly once even when a guard
+    // misses or the body bails out: no replay of the already-evaluated arguments/effects.
+    let prior_source = "
+        let prior = 0;
+        function bump() { prior = prior + 1; return prior; }
+        function addp(x) { return x + 0.5; }
+        function subp(x) { return x - 0.25; }
+        function mulp(x) { return x * 1.5; }
+        function guarded(fn, x) { let p = bump(); return p + fn(x); }
+        let s = 0.5;
+        for (let i = 0; i < 400; i++) {
+            s = guarded((i & 1) === 0 ? addp : subp, s);
+        }
+        let afterMono = prior;
+        for (let i = 0; i < 48; i++) s = guarded(mulp, s);
+        let caught = 0;
+        try { guarded(123, s); } catch (e) { caught = e instanceof TypeError ? 1 : 0; }
+        let total = prior;
+        print('prior', s, afterMono, total, caught);
+        s + afterMono + total + caught;
+    ";
+    let mut prior_interp_out = Vec::new();
+    let prior_expected = compile_js(prior_source)
+        .execute_value_with_output(3_000_000, |args| prior_interp_out.push(args.to_vec()))
+        .unwrap();
+    let prior_script = compile_js(prior_source);
+    let mut prior_out = Vec::new();
+    let mut prior_tier = BaselineTier::new(&prior_script);
+    let prior_actual = prior_tier
+        .execute_value_with_output(3_000_000, |args| prior_out.push(args.to_vec()))
+        .unwrap();
+    assert_eq!(prior_actual, prior_expected);
+    assert_eq!(prior_out, prior_interp_out);
+
+    // Exact forced low-fuel sweep over the early-return helpers and a prior side effect.
+    let sweep_src = "
+        let prior = 0;
+        function bump() { prior = prior + 1; return prior; }
+        function emin(a, b) { if (a < b) return a; return b; }
+        function emax(a, b) { if (a > b) return a; return b; }
+        function run(n) {
+            let s = 0.5;
+            for (let i = 0; i < n; i++) {
+                let p = bump();
+                s = emax(emin(s + i * 0.25, 7.5) + p * 0.125, -3.25);
+            }
+            return s;
+        }
+        let acc = 0;
+        for (let k = 0; k < 8; k++) acc = acc + run(48);
+        acc + prior;
+    ";
+    let probe = compile_js(sweep_src);
+    let mut low = 0usize;
+    let mut high = 250_000usize;
+    while low < high {
+        let mid_b = low + (high - low) / 2;
+        if probe.execute_value(mid_b).is_ok() {
+            high = mid_b;
+        } else {
+            low = mid_b + 1;
+        }
+    }
+    let min_budget = low;
+    assert!(min_budget > 400 && min_budget < 250_000);
+    let mut budgets: Vec<usize> = (0..=30).collect();
+    let tail = min_budget.saturating_sub(120);
+    budgets.extend(tail..=min_budget + 2);
+    for b in (30..tail).step_by(97) {
+        budgets.push(b);
+    }
+    for budget in budgets {
+        let i_s = compile_js(sweep_src);
+        let j_s = compile_js(sweep_src);
+        assert_eq!(
+            execute_script_with_baseline(&j_s, budget).map(|r| r.value),
+            i_s.execute_value(budget),
+            "early-return budget mismatch at budget={budget} (min_budget={min_budget})"
+        );
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn guarded_second_identity_mixed_arity_and_numeric_profiles() {
+    // One dynamic site alternates a zero-parameter and a one-parameter callee: the extra
+    // actual argument and each identity's own formal shape must stay exact.
+    let arity = "
+        function zero() { return 42.5; }
+        function unary(x) { return x + 1; }
+        function apply(fn, x) { return fn(x); }
+        let s = 0.5;
+        for (let i = 0; i < 600; i++) {
+            s = apply((i & 1) === 0 ? zero : unary, s);
+        }
+        print('arity', s);
+        s;
+    ";
+    let mut arity_interp = Vec::new();
+    let arity_expected = compile_js(arity)
+        .execute_value_with_output(2_000_000, |args| arity_interp.push(args.to_vec()))
+        .unwrap();
+    let arity_script = compile_js(arity);
+    let mut arity_out = Vec::new();
+    let mut arity_tier = BaselineTier::new(&arity_script);
+    let arity_actual = arity_tier
+        .execute_value_with_output(2_000_000, |args| arity_out.push(args.to_vec()))
+        .unwrap();
+    assert_eq!(arity_actual, arity_expected);
+    assert_eq!(arity_out, arity_interp);
+    let arity_block = arity_tier.compiled_block(Some(2)).expect("apply compiled");
+    assert_eq!(arity_block.guarded_inline_site_count(), 1);
+    assert_eq!(arity_block.guarded_callee_slot_count(), 2);
+
+    // The same site alternates two callees that both accept Int32 and Double: each guarded
+    // numeric path must agree with the interpreter across overflow and fractional inputs.
+    let numeric = "
+        function addp(x) { return x + 1; }
+        function mulp(x) { return x * 0.5; }
+        function apply(fn, x) { return fn(x); }
+        let s = 0;
+        for (let i = 0; i < 600; i++) {
+            s = apply((i & 1) === 0 ? addp : mulp, s);
+        }
+        let ovf = apply(addp, 2147483647);
+        let frac = apply(mulp, 0.25);
+        let nz = Object.is(apply(mulp, -0.5), -0.0);
+        print('numeric_profiles', s, ovf, frac, nz);
+        s + ovf + frac + (nz ? 1 : 0);
+    ";
+    let mut num_interp = Vec::new();
+    let num_expected = compile_js(numeric)
+        .execute_value_with_output(2_000_000, |args| num_interp.push(args.to_vec()))
+        .unwrap();
+    let num_script = compile_js(numeric);
+    let mut num_out = Vec::new();
+    let mut num_tier = BaselineTier::new(&num_script);
+    let num_actual = num_tier
+        .execute_value_with_output(2_000_000, |args| num_out.push(args.to_vec()))
+        .unwrap();
+    assert_eq!(num_actual, num_expected);
+    assert_eq!(num_out, num_interp);
+    let num_block = num_tier.compiled_block(Some(2)).expect("apply compiled");
+    assert_eq!(num_block.guarded_inline_site_count(), 1);
+    assert_eq!(num_block.guarded_callee_slot_count(), 2);
+
+    // An Int32-only bit-op callee and a Double-producing callee share a site: the incompatible
+    // numeric profile must always fall back or de-specialize while preserving exact results.
+    let mismatch = "
+        function intp(x) { return (x | 0) + 1; }
+        function dblp(x) { return x + 0.5; }
+        function apply(fn, x) { return fn(x); }
+        let s = 0;
+        for (let i = 0; i < 400; i++) {
+            s = apply((i & 1) === 0 ? intp : dblp, s);
+        }
+        print('numeric_mismatch', s);
+        s;
+    ";
+    let mut mix_interp = Vec::new();
+    let mix_expected = compile_js(mismatch)
+        .execute_value_with_output(2_000_000, |args| mix_interp.push(args.to_vec()))
+        .unwrap();
+    let mix_script = compile_js(mismatch);
+    let mut mix_out = Vec::new();
+    let mut mix_tier = BaselineTier::new(&mix_script);
+    let mix_actual = mix_tier
+        .execute_value_with_output(2_000_000, |args| mix_out.push(args.to_vec()))
+        .unwrap();
+    assert_eq!(mix_actual, mix_expected);
+    assert_eq!(mix_out, mix_interp);
+    let mix_stats = mix_tier.block_stats(Some(2)).expect("apply stats");
+    assert!(
+        mix_stats.jettisons > 0 || mix_stats.call_handoffs > 0 || mix_stats.slow_exits > 0,
+        "incompatible numeric profiles must fall back or de-specialize: {mix_stats:?}"
+    );
 }

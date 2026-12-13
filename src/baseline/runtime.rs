@@ -23,8 +23,10 @@ type Body = Result<CompiledBaselineBlock, CompileError>;
 use super::VirtualRegister;
 use super::function::PropertySite;
 use super::function::{
-    CallSiteKind, CompileError, CompiledBaselineBlock, EntryKind, ExecError, NativeExecution,
-    PropertyAccessKind, ScopeAccessKind, SlowExitReason, compile_baseline_candidate_in,
+    CallSiteKind, CompileError, CompiledBaselineBlock, EntryKind, ExecError,
+    MAX_DYNAMIC_INLINE_TARGETS, NativeExecution, PropertyAccessKind, ScopeAccessKind,
+    SlowExitReason, compile_baseline_candidate_in,
+    compile_baseline_candidate_in_script_with_feedback,
 };
 use super::numeric::math::CpuFeatures;
 use super::typed_memory::TypedSiteCache;
@@ -43,7 +45,7 @@ use crate::tier_profile::TierSession;
 use crate::values::ValueBits;
 pub(crate) use continuation::FrameLease;
 pub use gc::RootStats;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
@@ -293,6 +295,8 @@ const AUTO_JETTISON_CALL_INVALIDATIONS: usize = 16;
 const AUTO_JETTISON_PROPERTY_INVALIDATIONS: usize = 32;
 const AUTO_JETTISON_ARRAY_INVALIDATIONS: usize = 16;
 const AUTO_JETTISON_SCOPE_INVALIDATIONS: usize = 32;
+const DYNAMIC_INLINE_SPECIALIZE_THRESHOLD: usize = 16;
+const DYNAMIC_GUARD_MISS_JETTISON_THRESHOLD: usize = 4;
 
 enum BlockSlot {
     Compiled {
@@ -303,6 +307,8 @@ enum BlockSlot {
         property_invalidations_since_compile: usize,
         array_invalidations_since_compile: usize,
         scope_invalidations_since_compile: usize,
+        dynamic_guard_misses: usize,
+        pending_dynamic_despecialize: bool,
     },
     Refused,
     Jettisoned {
@@ -369,6 +375,8 @@ pub struct BaselineTier<'a> {
     array_profiles: HashMap<(Option<usize>, usize), ArrayAccessProfile>,
     scope_caches: HashMap<(Option<usize>, usize), ScopeInlineCache>,
     small_index_keys: Vec<Option<Arc<[u16]>>>,
+    dynamic_inline_disabled: BTreeSet<Option<usize>>,
+    dynamic_inline_refused: BTreeSet<(Option<usize>, usize)>,
     stats: BaselineStats,
     typed_sites: HashMap<(Option<usize>, usize), TypedSiteCache>,
     host_calls: super::HostCalls,
@@ -423,6 +431,8 @@ impl<'a> BaselineTier<'a> {
             array_profiles: HashMap::new(),
             scope_caches: HashMap::new(),
             small_index_keys: vec![None; SMALL_INDEX_KEY_CACHE_LEN],
+            dynamic_inline_disabled: BTreeSet::new(),
+            dynamic_inline_refused: BTreeSet::new(),
             stats: BaselineStats::default(),
             typed_sites: HashMap::new(),
             host_calls: Default::default(),
@@ -446,17 +456,23 @@ impl<'a> BaselineTier<'a> {
     fn compile_profiled(
         &self,
         candidate: crate::compiler::BaselineCandidate<'_>,
+        dynamic_callees: Option<&HashMap<usize, Vec<usize>>>,
     ) -> Result<CompiledBaselineBlock, CompileError> {
         let index = candidate.function_index();
         let profile = self.session.profile();
         let start = profile.enabled().then(Instant::now);
-        let compiled = compile_baseline_candidate_in(Some(self.script), candidate, self.features)?;
-        let compiled = if self.inline_valid(&compiled) {
-            compiled
-        } else {
-            drop(compiled);
-            compile_baseline_candidate_in(None, candidate, self.features)?
+        let compiled = match dynamic_callees {
+            Some(callees) => {
+                compile_baseline_candidate_in_script_with_feedback(self.script, candidate, callees)?
+            }
+            None => {
+                compile_baseline_candidate_in(Some(self.script), candidate, self.features, None)?
+            }
         };
+        // A freshly compiled pure-leaf body is valid even when the callee's
+        // own published entry is momentarily jettisoned: the planner reads the
+        // current script bytecode, and these leaves have no effect boundary.
+        let compiled = compiled;
         if let Some(start) = start {
             profile.record_compile(index, start.elapsed().as_nanos() as u64);
         }
@@ -614,7 +630,8 @@ impl<'a> BaselineTier<'a> {
             .retain(|(id, _), _| *id != function_index);
 
         // Mirror `CodeBlock::unlinkIncomingCalls`: unlink any compiled call site in another
-        // block that was linked to this jettisoned callee so it re-profiles cleanly.
+        // block that was linked to this callee AND cascade-jettison any compiled caller that
+        // transitively inlined this callee (even if the callee itself was never compiled standalone).
         if let Some(callee_idx) = function_index {
             let mut unlinked_callers: Vec<(Option<usize>, usize)> = Vec::new();
             for (&(caller_id, pc), link) in &mut self.call_links {
@@ -664,6 +681,162 @@ impl<'a> BaselineTier<'a> {
         self.admit(candidate, Some(next_recomp))
             .transpose()
             .map(|result| result.is_some())
+    }
+
+    /// Recompile a hot block to inline newly observed monomorphic dynamic `op_call` sites
+    /// guarded by zero-persistent-reference callee-identity checks.
+    fn maybe_specialize_dynamic_inlines(&mut self, block_id: Option<usize>) {
+        let should_despecialize = matches!(
+            self.cache.get(&block_id),
+            Some(BlockSlot::Compiled {
+                pending_dynamic_despecialize: true,
+                ..
+            })
+        );
+        if should_despecialize {
+            self.dynamic_inline_disabled.insert(block_id);
+            self.jettison_internal(block_id, JettisonReason::ExcessiveCallInvalidations, 0);
+            let _ = self.recompile_block(block_id);
+            return;
+        }
+        // A specialization is optional. Keep the current publication when
+        // a new version cannot coexist with its outstanding continuations.
+        if self.attempts_left == 0
+            || !self.resident.fits_without_eviction(Default::default())
+            || self.dynamic_inline_disabled.contains(&block_id)
+        {
+            return;
+        }
+        let (old_slot_count, existing_recomp, existing_sites): (
+            usize,
+            usize,
+            HashMap<usize, Vec<usize>>,
+        ) = match self.cache.get(&block_id) {
+            Some(BlockSlot::Compiled { recompilations, .. })
+                if *recompilations < MAX_BLOCK_RECOMPILATIONS =>
+            {
+                let Some(block) = self.compiled_block(block_id) else {
+                    return;
+                };
+                let mut sites: HashMap<usize, Vec<usize>> = HashMap::new();
+                for slot in block.guarded_callee_slots() {
+                    sites
+                        .entry(slot.call_pc)
+                        .or_default()
+                        .push(slot.expected_callee_index);
+                }
+                for targets in sites.values_mut() {
+                    targets.sort_unstable();
+                    targets.dedup();
+                }
+                (block.guarded_callee_slots().len(), *recompilations, sites)
+            }
+            _ => return,
+        };
+
+        let mut dynamic_callees: HashMap<usize, Vec<usize>> = HashMap::new();
+        let mut changed = false;
+        for (&(caller_id, pc), link) in &self.call_links {
+            if caller_id != block_id {
+                continue;
+            }
+            if self.dynamic_inline_refused.contains(&(block_id, pc)) {
+                continue;
+            }
+            let eligible = |variant: &CallVariantEntry| {
+                !variant.is_bound
+                    && variant.new_target_identity.is_none()
+                    && Some(variant.callee_index) != block_id
+                    && self.script.is_direct_chain_callee(variant.callee_index)
+            };
+            let mut targets: Vec<usize> = match link.state {
+                CallSiteState::Monomorphic => {
+                    let [variant] = link.variants.as_slice() else {
+                        continue;
+                    };
+                    if !eligible(variant) {
+                        continue;
+                    }
+                    vec![variant.callee_index]
+                }
+                CallSiteState::Polymorphic => {
+                    if link.variants.is_empty()
+                        || link.variants.len() > MAX_DYNAMIC_INLINE_TARGETS
+                        || !link.variants.iter().all(eligible)
+                    {
+                        continue;
+                    }
+                    link.variants
+                        .iter()
+                        .map(|variant| variant.callee_index)
+                        .collect()
+                }
+                CallSiteState::Unlinked | CallSiteState::Megamorphic => continue,
+            };
+            targets.sort_unstable();
+            targets.dedup();
+            if targets.is_empty() || targets.len() > MAX_DYNAMIC_INLINE_TARGETS {
+                continue;
+            }
+            if self
+                .script
+                .block_call_target(block_id, pc)
+                .is_some_and(|(_, static_idx)| static_idx.is_some())
+            {
+                continue;
+            }
+            // Recompile only when this site gains a new identity. Losing one keeps the
+            // existing guarded body; repeated misses drive clean de-specialization.
+            let adds_identity = existing_sites
+                .get(&pc)
+                .is_none_or(|existing| targets.iter().any(|t| !existing.contains(t)));
+            if !adds_identity {
+                continue;
+            }
+            let hits_ok = existing_sites.contains_key(&pc)
+                || self
+                    .call_feedback
+                    .get(&(block_id, pc))
+                    .is_some_and(|fb| fb.hits >= DYNAMIC_INLINE_SPECIALIZE_THRESHOLD);
+            if !hits_ok {
+                continue;
+            }
+            dynamic_callees.insert(pc, targets);
+            changed = true;
+        }
+        if !changed {
+            return;
+        }
+        let Some(candidate) = self
+            .script
+            .baseline_candidates()
+            .into_iter()
+            .find(|c| c.function_index() == block_id)
+        else {
+            return;
+        };
+        self.attempts_left -= 1;
+        let Ok(compiled) = self.compile_profiled(candidate, Some(&dynamic_callees)) else {
+            for &pc in dynamic_callees.keys() {
+                self.dynamic_inline_refused.insert((block_id, pc));
+            }
+            return;
+        };
+        let accepted_pcs: BTreeSet<usize> = compiled
+            .guarded_callee_slots()
+            .iter()
+            .map(|s| s.call_pc)
+            .collect();
+        for &pc in dynamic_callees.keys() {
+            if !accepted_pcs.contains(&pc) {
+                self.dynamic_inline_refused.insert((block_id, pc));
+            }
+        }
+        if compiled.guarded_callee_slots().len() <= old_slot_count {
+            return;
+        }
+        let next_recomp = existing_recomp + 1;
+        let _ = self.admit_precompiled(candidate, Ok(compiled), Some(next_recomp), true);
     }
 
     /// Whether `function_index` is currently jettisoned and awaiting cooldown or recompilation.
@@ -1252,6 +1425,17 @@ impl BaselineHook for BaselineTier<'_> {
         realm: Option<&Rc<Realm>>,
         global_scope_mask: u64,
     ) -> Option<Result<ChainExecution, ExecError>> {
+        // Specialize freshly gained dynamic callee identities on a clean root
+        // entry only. A suspended pin is never replaced mid-continuation.
+        // Explicitly requested blocks keep their published version so code
+        // watchpoints and the active-window path remain stable; only hot
+        // blocks are re-specialized.
+        if entry == EntryKind::FunctionEntry
+            && frame.pending.is_none()
+            && !self.session.is_requested(block_id)
+        {
+            self.maybe_specialize_dynamic_inlines(block_id);
+        }
         self.dispatch_chain(
             block_id,
             entry,
@@ -1544,6 +1728,40 @@ impl BaselineHook for BaselineTier<'_> {
             }
         } else {
             fb.misses += 1;
+        }
+
+        // Track callee-identity guard misses on monomorphically specialized dynamic inline sites.
+        // Defer de-specialization until the next FunctionEntry so any in-flight CallHandoff
+        // continuation resumes cleanly without dropping a live CallResume.
+        let target_matches = self.compiled_block(block_id).is_some_and(|block| {
+            block
+                .guarded_callee_slots()
+                .iter()
+                .filter(|slot| slot.call_pc == pc)
+                .any(|slot| {
+                    matches!(
+                        observed,
+                        ObservedCallCallee::DirectScript { callee_index }
+                            | ObservedCallCallee::ClosureScript { callee_index, .. }
+                            if callee_index == slot.expected_callee_index
+                    )
+                })
+        });
+        let has_guarded_site = self
+            .compiled_block(block_id)
+            .is_some_and(|block| block.guarded_callee_slots().iter().any(|s| s.call_pc == pc));
+        if has_guarded_site
+            && !target_matches
+            && let Some(BlockSlot::Compiled {
+                dynamic_guard_misses,
+                pending_dynamic_despecialize,
+                ..
+            }) = self.cache.get_mut(&block_id)
+        {
+            *dynamic_guard_misses += 1;
+            if *dynamic_guard_misses >= DYNAMIC_GUARD_MISS_JETTISON_THRESHOLD {
+                *pending_dynamic_despecialize = true;
+            }
         }
 
         if invalidated_now {

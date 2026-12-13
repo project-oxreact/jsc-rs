@@ -863,6 +863,60 @@ mod linux_x86_64 {
                 print('vb_cli', sum, rIter, evals, iterCalls);
                 ",
             ),
+            (
+                "mixed_numeric_arg_shapes_and_two_level_inlining",
+                "
+                function dblLeaf(a, b = 0.5) {
+                    let q = (a + b) * 0.5;
+                    if (q !== q) return -0;
+                    return q > 50 ? q - 2.5 : q + 1.25;
+                }
+                function dupLeaf(a, a) { return a === undefined ? -7 : a * 3 + 0.5; }
+                function midTwo(x, y, flag) {
+                    if (!flag) return dblLeaf(x);
+                    return dblLeaf(x, y) + dblLeaf(y, 1.5);
+                }
+                function hotRun(n) {
+                    let s = 0;
+                    for (let i = 0; i < n; i++) {
+                        let x = i + 0.25;
+                        s = s + midTwo(x, i & 7, (i & 1) === 0) + dupLeaf(x) + dupLeaf(x, i, 99);
+                    }
+                    return s;
+                }
+                let sum = 0;
+                for (let w = 0; w < 6; w++) sum = sum + hotRun(80);
+                let nz = dblLeaf(0 / 0, 1);
+                let hits = 0;
+                let obj = { valueOf() { hits = hits + 1; return 2.5; } };
+                let bail1 = midTwo(4, obj, true);
+                let bail2 = midTwo('x', 2, true);
+                print('cli_mixed2', sum, Object.is(nz, -0), bail1, bail2, hits);
+                ",
+            ),
+            (
+                "cli_diamond_monomorphic_composition_and_direct_return",
+                "
+                function diamond(a, b, f) {
+                    let t;
+                    if (f) { t = (a + b) * 0.5; } else { t = (a - b) * 0.25 + 1.5; }
+                    return t + 1;
+                }
+                function alt(a, b) { return a - b + 7; }
+                function id(a) { return a; }
+                function sec(a, b) { return b; }
+                function comp(f, g, n) {
+                    let s = 1.5;
+                    for (let i = 0; i < n; i++) s = f(g(s, i & 7, (i & 1) === 0), i & 3, true);
+                    return s;
+                }
+                let c1 = 0;
+                for (let r = 0; r < 12; r++) c1 = c1 + comp(diamond, diamond, 64);
+                let c2 = comp(alt, diamond, 8);
+                let ovf = diamond(2147483647, 1, true);
+                print('cli_m4', c1, c2, ovf, id(9, 8, 7), sec(1));
+                ",
+            ),
         ];
 
         for (name, source) in cases {
@@ -1541,6 +1595,208 @@ mod linux_x86_64 {
                 ])
             } else {
                 run_cli(&["--max-instructions", &b, "-e", budget_script])
+            }
+        };
+        let mut low = 1usize;
+        let mut high = 200_000usize;
+        assert!(run_budget(false, high).status.success());
+        while high - low > 1 {
+            let mid = (low + high) / 2;
+            if run_budget(false, mid).status.success() {
+                high = mid;
+            } else {
+                low = mid;
+            }
+        }
+        let min_budget = high;
+        let mut checkpoints = vec![1, 10, 50, min_budget / 2, (min_budget * 3) / 4];
+        checkpoints.extend(min_budget.saturating_sub(6)..=min_budget + 1);
+        checkpoints.sort_unstable();
+        checkpoints.dedup();
+        for budget in checkpoints {
+            let i_out = run_budget(false, budget);
+            let j_out = run_budget(true, budget);
+            assert_eq!(
+                j_out.status.success(),
+                i_out.status.success(),
+                "budget={budget}"
+            );
+            assert_eq!(j_out.stdout, i_out.stdout, "budget={budget}");
+            assert_eq!(j_out.stderr, i_out.stderr, "budget={budget}");
+        }
+    }
+
+    #[test]
+    fn cli_mixed_numeric_arg_shapes_and_two_level_inlining_parity() {
+        let script = "
+            function leaf(a, b) { return ((a + b) & 65535) + 1; }
+            function mid(x, y) { return leaf(x, y) + leaf(y, 3); }
+            function outerTwo(x) {
+                for (let i = 0; i < 128; i++) x = mid(x, i);
+                return x;
+            }
+            function dblLeaf(a, b = 0.5) {
+                let q = (a + b) * 0.5;
+                if (q !== q) return -0;
+                return q > 50 ? q - 2.5 : q + 1.25;
+            }
+            function dupLeaf(a, a) { return a === undefined ? -7 : a * 3 + 0.5; }
+            function hotMixed(n) {
+                let s = 0;
+                for (let i = 0; i < n; i++) {
+                    s = s + dblLeaf(i + 0.25, i & 3) + dupLeaf(i) + dupLeaf(i, i + 1, 99);
+                }
+                return s;
+            }
+            let x = 0;
+            for (let w = 0; w < 6; w++) x = outerTwo(x);
+            x = 0;
+            for (let r = 0; r < 32; r++) x = outerTwo(x);
+            let m = 0;
+            for (let w = 0; w < 6; w++) m = m + hotMixed(80);
+            let hits = 0;
+            let obj = { valueOf() { hits = hits + 1; return 2.5; } };
+            let b1 = dblLeaf(obj, 1.5);
+            let b2 = dblLeaf('7', 1.5);
+            let nz = Object.is(dblLeaf(0 / 0, 1), -0);
+            print('cli_inliner', x, m, b1, b2, nz, hits);
+        ";
+
+        let interp = run_cli(&["-e", script]);
+        assert!(
+            interp.status.success() && interp.stderr.is_empty(),
+            "{interp:?}"
+        );
+        let jit = run_cli(&["--baseline-jit", "-e", script]);
+        assert!(jit.status.success() && jit.stderr.is_empty(), "{jit:?}");
+        assert_eq!(jit.stdout, interp.stdout);
+
+        let jit_stats = run_cli(&["--baseline-jit", "--baseline-jit-stats", "-e", script]);
+        assert!(jit_stats.status.success(), "{jit_stats:?}");
+        assert_eq!(jit_stats.stdout, interp.stdout);
+        let stats = parse_baseline_stats(&jit_stats.stderr);
+        assert!(
+            stat(&stats, "inlined_calls") >= 12_288,
+            "expected >=12288 two-level + mixed inlined calls: {stats:?}"
+        );
+
+        // Forced low-fuel CLI `--max-instructions` sweep over mixed double + two-level inlining.
+        let low_fuel_script = "
+            function lf(a, b = 0.5) { return (a + b) * 0.5; }
+            function md(x, y, flag) { return flag ? lf(x, y) + lf(y, 1.5) : lf(x); }
+            function run(n) {
+                let s = 0;
+                for (let i = 0; i < n; i++) s = s + md(i, i & 3, (i & 1) === 0);
+                return s;
+            }
+            let total = 0;
+            for (let r = 0; r < 8; r++) total = total + run(45);
+            print(total);
+        ";
+        let run_budget = |jit: bool, budget: usize| -> Output {
+            let b = budget.to_string();
+            if jit {
+                run_cli(&[
+                    "--baseline-jit",
+                    "--max-instructions",
+                    &b,
+                    "-e",
+                    low_fuel_script,
+                ])
+            } else {
+                run_cli(&["--max-instructions", &b, "-e", low_fuel_script])
+            }
+        };
+        let mut low = 1usize;
+        let mut high = 200_000usize;
+        assert!(run_budget(false, high).status.success());
+        while high - low > 1 {
+            let mid = (low + high) / 2;
+            if run_budget(false, mid).status.success() {
+                high = mid;
+            } else {
+                low = mid;
+            }
+        }
+        let min_budget = high;
+        let mut checkpoints = vec![1, 10, 50, min_budget / 2, (min_budget * 3) / 4];
+        checkpoints.extend(min_budget.saturating_sub(6)..=min_budget + 1);
+        checkpoints.sort_unstable();
+        checkpoints.dedup();
+        for budget in checkpoints {
+            let i_out = run_budget(false, budget);
+            let j_out = run_budget(true, budget);
+            assert_eq!(
+                j_out.status.success(),
+                i_out.status.success(),
+                "budget={budget}"
+            );
+            assert_eq!(j_out.stdout, i_out.stdout, "budget={budget}");
+            assert_eq!(j_out.stderr, i_out.stderr, "budget={budget}");
+        }
+    }
+
+    #[test]
+    fn cli_diamond_monomorphic_composition_and_direct_return_parity() {
+        let script = "
+            function diamond(a, b, flag) {
+                let t;
+                if (flag) { t = (a + b) * 0.5; } else { t = (a - b) * 0.25 + 1.5; }
+                return t + 1;
+            }
+            function alt(a, b) { return a - b + 7; }
+            function id(a) { return a; }
+            function sec(a, b) { return b; }
+            function comp(f, g, n) {
+                let s = 1.5;
+                for (let i = 0; i < n; i++) s = f(g(s, i & 7, (i & 1) === 0), i & 3, true);
+                return s;
+            }
+            let c1 = 0;
+            for (let r = 0; r < 14; r++) c1 = c1 + comp(diamond, diamond, 64);
+            let c2 = comp(alt, diamond, 8);
+            let ovf = diamond(2147483647, 1, true);
+            let nanFlag = diamond(NaN, 1, true);
+            print('cli_m4_comp', c1, c2, ovf, nanFlag !== nanFlag, id(42, 1, 2), sec(1));
+        ";
+
+        let interp = run_cli(&["-e", script]);
+        assert!(
+            interp.status.success() && interp.stderr.is_empty(),
+            "{interp:?}"
+        );
+        let jit = run_cli(&["--baseline-jit", "-e", script]);
+        assert!(jit.status.success() && jit.stderr.is_empty(), "{jit:?}");
+        assert_eq!(jit.stdout, interp.stdout);
+
+        let jit_stats = run_cli(&["--baseline-jit", "--baseline-jit-stats", "-e", script]);
+        assert!(jit_stats.status.success(), "{jit_stats:?}");
+        assert_eq!(jit_stats.stdout, interp.stdout);
+        let stats = parse_baseline_stats(&jit_stats.stderr);
+        assert!(
+            stat(&stats, "inlined_calls") >= 600,
+            "expected guarded monomorphic composition inlined calls: {stats:?}"
+        );
+
+        let low_fuel_script = "
+            function d(a, b, f) { let t; if (f) { t = a + b; } else { t = a - b + 1.5; } return t * 0.5; }
+            function comp(f, g, n) { let s = 0; for (let i = 0; i < n; i++) s = f(g(s, i & 3, (i & 1) === 0), 1, true); return s; }
+            let acc = 0;
+            for (let r = 0; r < 8; r++) acc = acc + comp(d, d, 32);
+            print(acc);
+        ";
+        let run_budget = |jit: bool, budget: usize| -> Output {
+            let b = budget.to_string();
+            if jit {
+                run_cli(&[
+                    "--baseline-jit",
+                    "--max-instructions",
+                    &b,
+                    "-e",
+                    low_fuel_script,
+                ])
+            } else {
+                run_cli(&["--max-instructions", &b, "-e", low_fuel_script])
             }
         };
         let mut low = 1usize;

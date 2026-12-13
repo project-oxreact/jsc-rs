@@ -128,6 +128,12 @@ impl BaselineTier<'_> {
             }
             (index, value.clone(), Some(identity))
         };
+        // Specialize newly gained dynamic identities before admitting the
+        // callee. Capacity admission never evicts the pinned caller, and the
+        // callee is not pinned yet, so this cannot strand a live frame.
+        if !self.session.is_requested(Some(callee_index)) {
+            self.maybe_specialize_dynamic_inlines(Some(callee_index));
+        }
         // Never admit or recompile between a guard and a jump. Cold,
         // revoked and megamorphic calls use the ordinary VM link path.
         let callee = self.compiled_block(Some(callee_index))?;
