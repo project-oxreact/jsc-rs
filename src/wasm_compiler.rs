@@ -8,6 +8,15 @@
 
 mod effects;
 mod execute;
+
+/// Owned by one dispatch turn. Reused across loop backedges and dropped
+/// before the VM or an embedding callback can take control.
+#[derive(Default)]
+pub(crate) struct Scratch {
+    words: Vec<u64>,
+    args: Vec<u64>,
+}
+
 mod flow;
 mod scalar;
 use std::collections::BTreeMap;
@@ -22,6 +31,8 @@ use std::cell::Cell;
 
 const MAX_OPS: usize = 4096;
 const MAX_NODES: usize = 8192;
+// Cap both the work spent inspecting bodies and the resident graph
+// size. Small loops with many block arguments can expand substantially.
 const MODULE_BUDGET: usize = 65536;
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +41,9 @@ pub struct Report {
     pub interpreted_functions: usize,
     pub blocks: usize,
     pub nodes: usize,
+    pub native_blocks: usize,
+    pub native_bytes: usize,
+    pub native_entries: u64,
     pub ir_entries: u64,
     pub safepoints: usize,
 }
@@ -41,6 +55,12 @@ pub(crate) fn report(funcs: &[Func]) -> Report {
             out.compiled_functions += 1;
             out.blocks += plan.proc.block_len();
             out.nodes += plan.proc.len();
+            #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+            for leaf in plan.native.values() {
+                out.native_blocks += 1;
+                out.native_bytes += leaf.bytes();
+                out.native_entries = out.native_entries.saturating_add(leaf.entries.get());
+            }
             out.safepoints += plan.safepoints.len();
             out.ir_entries = out.ir_entries.saturating_add(plan.ir_entries.get());
         } else {
@@ -51,6 +71,15 @@ pub(crate) fn report(funcs: &[Func]) -> Report {
 }
 
 pub(crate) fn install(funcs: &mut [Func], types: &Signatures, imports: &[u32]) -> Report {
+    install_bounded(funcs, types, imports, MODULE_BUDGET)
+}
+
+pub(crate) fn install_bounded(
+    funcs: &mut [Func],
+    types: &Signatures,
+    imports: &[u32],
+    budget: usize,
+) -> Report {
     let functions: Vec<_> = imports
         .iter()
         .copied()
@@ -60,12 +89,62 @@ pub(crate) fn install(funcs: &mut [Func], types: &Signatures, imports: &[u32]) -
         types,
         functions: &functions,
     };
-    let mut budget = MODULE_BUDGET;
-    for f in funcs.iter_mut() {
-        if let Some(left) = budget.checked_sub(f.code.len() + 1) {
-            budget = left;
-            if f.plan.is_none() {
-                f.plan = lower(f, &ctx).map(Box::new);
+    install_with_budget(funcs, &ctx, budget.min(MODULE_BUDGET));
+    report(funcs)
+}
+
+fn install_with_budget(funcs: &mut [Func], ctx: &Context<'_>, budget: usize) {
+    let mut work = budget;
+    let mut nodes = budget.saturating_sub(
+        funcs
+            .iter()
+            .filter_map(|f| f.plan.as_ref())
+            .map(|p| p.proc.len())
+            .sum(),
+    );
+    for f in funcs {
+        if nodes == 0 || work == 0 {
+            break;
+        }
+        if f.plan.is_some() {
+            continue;
+        }
+        let Some(left) = work.checked_sub(f.code.len() + 1) else {
+            continue;
+        };
+        work = left;
+        if let Some(plan) = lower(f, ctx) {
+            let Some(left) = nodes.checked_sub(plan.proc.len()) else {
+                break;
+            };
+            nodes = left;
+            f.plan = Some(Box::new(plan));
+        }
+    }
+}
+
+#[cfg(feature = "baseline-jit")]
+pub(crate) fn emit_native(funcs: &mut [Func]) -> Report {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        // Limit both RX pages and code size. Unsupported blocks remain SSA.
+        let mut available = 128;
+        for plan in funcs.iter_mut().filter_map(|f| f.plan.as_mut()) {
+            for (&pc, block) in &plan.blocks {
+                if available == 0 {
+                    break;
+                }
+                if let std::collections::btree_map::Entry::Vacant(entry) = plan.native.entry(pc) {
+                    let Some(leaf) = crate::baseline::wasm_native::Leaf::compile(
+                        &plan.proc,
+                        block.id,
+                        block.inputs,
+                    ) else {
+                        continue;
+                    };
+                    entry.insert(leaf);
+                }
+                available -= 1;
             }
         }
     }
@@ -73,6 +152,8 @@ pub(crate) fn install(funcs: &mut [Func], types: &Signatures, imports: &[u32]) -
 }
 
 pub(crate) struct Plan {
+    #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+    native: BTreeMap<usize, crate::baseline::wasm_native::Leaf>,
     proc: Procedure,
     blocks: BTreeMap<usize, Block>,
     ir_entries: Cell<u64>,

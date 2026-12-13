@@ -110,15 +110,23 @@ impl ExecutionCounter {
 }
 
 const BASELINE_WARM_UP: i32 = 500;
+/// `Options::thresholdForOptimizeAfterWarmUp` at the pinned revision. The
+/// optimizing tier counts from the same interpreter events as Baseline, so
+/// it can choose a whole-function entry or a loop OSR entry from one counter.
+const UPPER_WARM_UP: i32 = 1_000;
 const SCALE_CALLS_AT: usize = 50_000;
 
 /// Per-block interpreter feedback. Once a site is recorded the counter
 /// stays at that checkpoint. Large blocks that run straight through need
 /// more calls to justify compilation, but loops can still trigger it early.
+/// The optimizing-tier counter runs independently and keeps counting after
+/// the Baseline checkpoint.
 #[derive(Debug)]
 pub struct WarmUp {
     counter: Cell<ExecutionCounter>,
     first: Cell<Option<Opportunity>>,
+    upper: Cell<ExecutionCounter>,
+    upper_first: Cell<Option<Opportunity>>,
     call_threshold: f64,
 }
 
@@ -128,6 +136,8 @@ impl Default for WarmUp {
         Self {
             counter: Cell::new(ExecutionCounter::new(Tier::Baseline, BASELINE_WARM_UP)),
             first: Cell::new(None),
+            upper: Cell::new(ExecutionCounter::new(Tier::Upper, UPPER_WARM_UP)),
+            upper_first: Cell::new(None),
             call_threshold: f64::from(BASELINE_WARM_UP),
         }
     }
@@ -176,23 +186,43 @@ impl WarmUp {
         self.first.get()
     }
 
+    /// Optimizing-tier execution points, counted independently after the
+    /// Baseline checkpoint.
+    pub fn upper_points(&self) -> f64 {
+        self.upper.get().count()
+    }
+
+    /// First event at which this block reached the optimizing-tier threshold.
+    pub fn upper_opportunity(&self) -> Option<Opportunity> {
+        self.upper_first.get()
+    }
+
     pub(crate) fn observe(&self, event: Event, offset: usize) {
-        if self.first.get().is_some() {
-            return;
-        }
-        let mut counter = self.counter.get();
         let weight = match event {
             Event::Entry => 5,
             Event::Loop => 1,
             Event::Return => 10,
         };
-        if counter.advance(weight)
-            && counter.check(1.0)
-            && (event == Event::Loop || counter.count() >= self.call_threshold)
-        {
-            self.first.set(Some(Opportunity { event, offset }));
+        if self.first.get().is_none() {
+            let mut counter = self.counter.get();
+            if counter.advance(weight)
+                && counter.check(1.0)
+                && (event == Event::Loop || counter.count() >= self.call_threshold)
+            {
+                self.first.set(Some(Opportunity { event, offset }));
+            }
+            self.counter.set(counter);
         }
-        self.counter.set(counter);
+        if self.upper_first.get().is_none() {
+            let mut upper = self.upper.get();
+            if upper.advance(weight)
+                && upper.check(1.0)
+                && (event == Event::Loop || upper.count() >= self.call_threshold)
+            {
+                self.upper_first.set(Some(Opportunity { event, offset }));
+            }
+            self.upper.set(upper);
+        }
     }
 }
 
@@ -236,5 +266,32 @@ mod tests {
         big.observe(Event::Return, 1);
         assert_eq!(big.opportunity().unwrap().event, Event::Return);
         assert_eq!(big.points(), 7290.0);
+    }
+
+    #[test]
+    fn upper_counter_selects_a_loop_or_entry_after_baseline() {
+        let nop = OPCODES.iter().find(|op| op.name == "op_nop").unwrap().id;
+        let state = WarmUp::for_bytecode(&[nop; 8]);
+        // Baseline fires at 500 points; the upper counter keeps going.
+        for i in 0..34 {
+            state.observe(Event::Entry, i);
+            state.observe(Event::Return, i + 1);
+        }
+        assert!(state.opportunity().is_some());
+        assert_eq!(state.upper_opportunity(), None);
+        assert_eq!(state.upper_points(), 510.0);
+
+        let loop_offset = 40;
+        for _ in 0..500 {
+            state.observe(Event::Loop, loop_offset);
+        }
+        assert_eq!(
+            state.upper_opportunity(),
+            Some(Opportunity {
+                event: Event::Loop,
+                offset: loop_offset
+            })
+        );
+        assert!(state.upper_points() >= 1_000.0);
     }
 }

@@ -12,12 +12,22 @@ use crate::{
     interpreter::RuntimeValue,
 };
 use std::collections::HashMap;
+mod abi;
 mod cfg;
+mod contract;
+use contract::{ACTIVE, poll};
+pub use contract::{Budget, Eligible, Safepoint};
+use std::sync::atomic::AtomicBool;
 mod eval;
 mod lower;
+mod recovery;
 use cfg::{Block, Flow, Incoming};
-pub use cfg::{Upsilon, lower_block};
+pub use cfg::{Upsilon, lower_block, prepare_block};
 pub use eval::{Fault, Frame, Outcome};
+pub use recovery::{
+    Arena, Execution, Input, Materialization, Plan, Recipe, Recovered, Recovery, RecoveryError,
+    Snapshot,
+};
 
 const MAX_NODES: usize = 4096;
 const MAX_LOCALS: usize = 256;
@@ -64,6 +74,7 @@ pub struct Site {
 }
 #[derive(Debug)]
 pub enum Error {
+    Cancelled,
     Limit,
     InvalidGraph,
     Cfg(crate::dfg::CfgError),
@@ -173,6 +184,15 @@ fn operation(id: usize, kind: K, inputs: &[Rep]) -> Result<Rep, Error> {
 /// Validate before allocating any B3 values. Replaced definitions cannot
 /// be used as if they still held the current bytecode register.
 pub fn lower(graph: &DfgGraph, pool: &[RuntimeValue]) -> Result<Lowered, Error> {
+    prepare(graph, pool, &ACTIVE)?.emit(&ACTIVE)
+}
+/// Validate and freeze the numeric part of the graph before starting B3.
+pub fn prepare(
+    graph: &DfgGraph,
+    pool: &[RuntimeValue],
+    stop: &AtomicBool,
+) -> Result<Eligible, Error> {
+    poll(stop)?;
     let n = graph.nodes.len();
     if n > MAX_NODES
         || graph.num_locals > MAX_LOCALS
@@ -188,6 +208,7 @@ pub fn lower(graph: &DfgGraph, pool: &[RuntimeValue]) -> Result<Lowered, Error> 
     let mut literals = vec![None; n];
     let mut offset = 0;
     for (i, node) in graph.nodes.iter().enumerate() {
+        poll(stop)?;
         let bad = Error::InvalidNode(i);
         if node.origin.offset < offset
             || node.origin.offset > u32::MAX as usize
@@ -241,14 +262,14 @@ pub fn lower(graph: &DfgGraph, pool: &[RuntimeValue]) -> Result<Lowered, Error> 
     if !defs.is_empty() {
         return Err(Error::InvalidGraph);
     }
-    lower::emit(Source {
+    Ok(Eligible(Source {
         nodes: graph.nodes.clone(),
-        blocks: vec![Block::single(n, graph.num_locals)],
+        blocks: vec![Block::single(n, graph.num_locals, graph.nodes[0].origin)],
         incoming: Vec::new(),
         phis: HashMap::new(),
         reps,
         literals,
         parameters: graph.num_parameters,
         locals: graph.num_locals,
-    })
+    }))
 }

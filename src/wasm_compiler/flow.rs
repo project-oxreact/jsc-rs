@@ -99,6 +99,8 @@ pub(super) fn graph(
                     | Op::MemoryFill
                     | Op::MemoryInit(_)
                     | Op::DataDrop(_)
+                    | Op::TruncSat(_)
+                    | Op::Numeric(0x90|0x9e|0x98|0xa6|0xa8..=0xab|0xae..=0xb1|0xb3|0xb5|0xb8|0xba)
             ) {
                 break (op, at);
             }
@@ -175,7 +177,10 @@ pub(super) fn graph(
                 }
             }
             _ => {
-                effects::memory(exit, &mut layout)?;
+                match exit {
+                    Op::Numeric(_) | Op::TruncSat(_) => effects::numeric(exit, &mut layout)?,
+                    _ => effects::memory(exit, &mut layout)?,
+                }
                 if layout.len() < slots {
                     return None;
                 }
@@ -206,6 +211,8 @@ pub(super) fn graph(
         proc.validate_block(id).ok()?;
     }
     Some(Plan {
+        #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+        native: BTreeMap::new(),
         proc,
         blocks,
         ir_entries: Cell::new(0),

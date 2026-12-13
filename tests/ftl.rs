@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
+#[path = "ftl/abi.rs"]
+mod abi;
 use jsc_rs::{
     b3::{Opcode, ValueId},
     compiler::compile,
@@ -48,6 +50,8 @@ fn checked_values_keep_their_procedure_identity() {
     assert!(procedure.block_values(block).contains(&site));
     assert_eq!(site.proc_id(), Some(procedure.id()));
     assert!(other.origin(site).is_none());
+    assert!(code.block_entry(block).is_some());
+    assert!(other.block_entry(block).is_none());
     assert!(matches!(
         check(&code, &[i32::MAX, 1]),
         Outcome::Exit {
@@ -279,5 +283,194 @@ fn compare_jsc() {
             .lines()
             .map(|s| s.parse::<i32>().unwrap())
             .collect::<Vec<_>>()
+    );
+}
+
+use ftl::{Execution, Input, Materialization, Plan, Recipe, Recovered, Recovery, RecoveryError};
+fn overflow_snapshot() -> ftl::Snapshot {
+    let code = flow("let i=0;let s=0;while(i<a){s=s+b;i=i+1}return s");
+    let Execution::Exit(snap) = code.capture_b3(&[3, i32::MAX], 1024).unwrap() else {
+        panic!()
+    };
+    assert_eq!(snap.site().reason, Reason::Overflow);
+    let slots = code.stack_map(snap.site().node).unwrap();
+    for (&slot, saved) in slots.iter().zip(snap.saved()) {
+        assert_eq!(slot, saved.map(|v| v.0));
+    }
+    snap
+}
+
+#[test]
+fn recover_shared_and_cyclic_objects_from_real_exit() {
+    let snapshot = overflow_snapshot();
+    let i = snapshot
+        .frame()
+        .locals
+        .iter()
+        .position(|&v| v == Some(Scalar::Int32(1)))
+        .unwrap();
+    let plan = Plan {
+        recoveries: vec![
+            Recovery::Add(Input::Argument(1), Input::Local(i)),
+            Recovery::Sub(Input::Computed(0), Input::Local(i)),
+        ],
+        roots: vec![
+            Recipe::Object(1),
+            Recipe::Object(1),
+            Recipe::Scalar(Input::Computed(0)),
+        ],
+        objects: vec![
+            Materialization {
+                fields: vec![
+                    (0, Recipe::Object(1)),
+                    (2, Recipe::Scalar(Input::Computed(1))),
+                ],
+            },
+            Materialization {
+                fields: vec![(5, Recipe::Object(0)), (6, Recipe::Object(1))],
+            },
+        ],
+    };
+    let arena = snapshot.materialize(&plan).unwrap();
+    assert_eq!(
+        arena.roots,
+        [
+            Recovered::Object(1),
+            Recovered::Object(1),
+            Recovered::Scalar(Scalar::Int32(i32::MIN))
+        ]
+    );
+    assert_eq!(
+        arena.objects[1],
+        [(5, Recovered::Object(0)), (6, Recovered::Object(1))]
+    );
+    assert_eq!(
+        arena.objects[0],
+        [
+            (0, Recovered::Object(1)),
+            (2, Recovered::Scalar(Scalar::Int32(i32::MAX)))
+        ]
+    );
+}
+#[test]
+fn reject_malformed_recovery_recipes() {
+    use RecoveryError::*;
+    let snap = overflow_snapshot();
+    let mut plan = Plan {
+        roots: vec![Recipe::Object(0)],
+        ..Plan::default()
+    };
+    assert_eq!(snap.materialize(&plan), Err(UnknownObject));
+    plan.objects.push(Materialization {
+        fields: vec![(7, Recipe::Object(0)); 2],
+    });
+    assert_eq!(snap.materialize(&plan), Err(DuplicateField));
+    plan.roots.clear();
+    assert_eq!(snap.materialize(&plan), Err(UnreachableObject));
+    plan.objects.clear();
+    plan.recoveries
+        .push(Recovery::Add(Input::Computed(0), Input::Argument(0)));
+    assert_eq!(snap.materialize(&plan), Err(InvalidInput));
+    plan.recoveries[0] = Recovery::Sub(Input::Argument(0), Input::Constant(Scalar::Boolean(true)));
+    assert_eq!(snap.materialize(&plan), Err(NonInteger));
+    plan.recoveries.clear();
+    plan.roots.push(Recipe::Scalar(Input::Local(usize::MAX)));
+    assert_eq!(snap.materialize(&plan), Err(InvalidInput));
+    plan.roots = vec![Recipe::Object(0); 257];
+    assert_eq!(snap.materialize(&plan), Err(Limit));
+}
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[test]
+fn eligibility_and_cancellation() {
+    let stop = AtomicBool::new(false);
+    let script = graph(LOOP);
+    let block = script.function_block(0).unwrap();
+    let plan = ftl::prepare_block(block, &stop).unwrap();
+    assert!(plan.block_count() > 1 && plan.phi_count() >= 2 && plan.node_count() > 3);
+    stop.store(true, Ordering::Release);
+    assert!(matches!(plan.emit(&stop), Err(Error::Cancelled)));
+    assert!(matches!(
+        ftl::prepare_block(block, &stop),
+        Err(Error::Cancelled)
+    ));
+    stop.store(false, Ordering::Release);
+    let code = ftl::prepare_block(block, &stop)
+        .unwrap()
+        .emit(&stop)
+        .unwrap();
+    let mut budget = ftl::Budget::new(2048, &stop);
+    let expected = code.eval_dfg_with(&[4, 4], &mut budget).unwrap();
+    assert_eq!(expected, Outcome::Return(Scalar::Int32(6)));
+    let left = budget.remaining();
+    assert!(left < 2048);
+    stop.store(true, Ordering::Release);
+    assert_eq!(
+        code.capture_b3_with(&[4, 4], &mut budget),
+        Err(Fault::Cancelled)
+    );
+    assert_eq!(
+        code.eval_dfg_with(&[4, 4], &mut budget),
+        Err(Fault::Cancelled)
+    );
+    assert_eq!(budget.remaining(), left);
+    stop.store(false, Ordering::Release);
+    assert_eq!(
+        code.capture_b3_with(&[4, 4], &mut budget),
+        Ok(Execution::Return(Scalar::Int32(6)))
+    );
+    assert!(budget.remaining() < left);
+    let p = code.procedure();
+    for from in p.blocks() {
+        for &to in p.successors_of(from).unwrap() {
+            let point = code.block_entry(to).unwrap();
+            assert_eq!(point.locals.len(), block.locals());
+            jsc_rs::bytecode::decode_at(&block.bytecode().bytes, point.origin.offset).unwrap();
+            for edge in code.transfers(from, to) {
+                assert!(point.locals.contains(&Some((edge.phi, edge.rep))));
+            }
+        }
+    }
+    assert!(
+        code.block_entry(jsc_rs::b3::BlockId::new(u32::MAX))
+            .is_none()
+    );
+}
+#[test]
+fn reject_unsupported_effects_constants_and_joins() {
+    for body in [
+        "return a.x",
+        "return a()",
+        "return 2.5",
+        "return 'x'",
+        "let i=a;if(b){i=a===b}return i",
+        "return a**b",
+    ] {
+        let script = graph(&format!("function f(a,b){{{body}}}"));
+        assert!(
+            ftl::lower_block(script.function_block(0).unwrap()).is_err(),
+            "{body}"
+        );
+    }
+}
+#[test]
+fn eligibility_freezes_graph_and_pool() {
+    let stop = AtomicBool::new(false);
+    let plan = {
+        let script = graph("function f(a){return a+1}");
+        let b = script.function_block(0).unwrap();
+        let mut g = dfg::build_graph(&b).unwrap();
+        let plan = ftl::prepare(&g, b.constants(), &stop).unwrap();
+        g.nodes.clear();
+        assert!(matches!(
+            ftl::prepare(&g, b.constants(), &stop),
+            Err(Error::InvalidGraph)
+        ));
+        plan
+    };
+    assert_eq!(
+        check(&plan.emit(&stop).unwrap(), &[11]),
+        Outcome::Return(Scalar::Int32(12))
     );
 }

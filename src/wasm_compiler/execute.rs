@@ -14,17 +14,56 @@ impl Plan {
         pc: usize,
         base: usize,
         stack: &mut Vec<u64>,
+        scratch: &mut super::Scratch,
     ) -> Result<(usize, Op), Trap> {
         let block = self.blocks.get(&pc).ok_or(Trap::Inconsistent)?;
         let mut exit = block.exit;
         if stack.len().checked_sub(base) != Some(block.inputs) {
             return Err(Trap::Inconsistent);
         }
-        self.ir_entries.set(self.ir_entries.get().saturating_add(1));
         let ids = self.proc.block_values(block.id);
         let start = ids[0].index();
-        let mut words = Vec::with_capacity(ids.len());
-        let mut args = Vec::with_capacity(2);
+        #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+        if let Some(leaf) = self.native.get(&pc) {
+            leaf.execute(&stack[base..], &mut scratch.words)
+                .ok_or(Trap::Inconsistent)?
+        } else {
+            self.evaluate(ids, &stack[base..], scratch)?
+        };
+        #[cfg(not(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64")))]
+        self.evaluate(ids, &stack[base..], scratch)?;
+        let words = &scratch.words;
+        let terminal = self.proc.value(*ids.last().ok_or(Trap::Inconsistent)?);
+        if terminal.opcode() == Branch {
+            let taken = words[(terminal.child(0).index() - start) as usize] != 0;
+            exit = match (exit, taken) {
+                (Op::BrIf(b), true) => Op::Br(b),
+                (Op::IfFalse(t), false) => Op::Jump(t),
+                (Op::BrIf(_) | Op::IfFalse(_), _) => Op::Jump(block.next as u32),
+                _ => return Err(Trap::Inconsistent),
+            };
+        }
+        stack.truncate(base);
+        stack.extend(
+            block
+                .outputs
+                .iter()
+                .map(|id| words[(id.index() - start) as usize]),
+        );
+        Ok((block.next, exit))
+    }
+
+    fn evaluate(
+        &self,
+        ids: &[ValueId],
+        inputs: &[u64],
+        scratch: &mut super::Scratch,
+    ) -> Result<(), Trap> {
+        self.ir_entries.set(self.ir_entries.get().saturating_add(1));
+        let start = ids[0].index();
+        let super::Scratch { words, args } = scratch;
+        words.clear();
+        words.reserve(ids.len());
         for &id in ids {
             let v = self.proc.value(id);
             let read = |i: usize| words[(v.child(i).index() - start) as usize];
@@ -34,7 +73,7 @@ impl Plan {
                 ConstFloat => u64::from(v.as_const_float().ok_or(Trap::Inconsistent)?.to_bits()),
                 ConstDouble => v.as_const_double().ok_or(Trap::Inconsistent)?.to_bits(),
                 ArgumentReg => {
-                    stack[base + v.as_argument_reg().ok_or(Trap::Inconsistent)?.index() as usize]
+                    inputs[v.as_argument_reg().ok_or(Trap::Inconsistent)?.index() as usize]
                 }
                 BitwiseCast => read(0),
                 Trunc => u64::from(read(0) as u32),
@@ -45,31 +84,12 @@ impl Plan {
                         read(2)
                     }
                 }
-                Branch => {
-                    let taken = read(0) != 0;
-                    exit = match (exit, taken) {
-                        (Op::BrIf(b), true) => Op::Br(b),
-                        (Op::IfFalse(t), false) => Op::Jump(t),
-                        (Op::BrIf(_) | Op::IfFalse(_), _) => Op::Jump(block.next as u32),
-                        _ => return Err(Trap::Inconsistent),
-                    };
-                    break;
-                }
-                Jump | Return | Oops => break,
-                _ => self.operation(v, &mut args, |child| {
-                    words[(child.index() - start) as usize]
-                })?,
+                Branch | Jump | Return | Oops => break,
+                _ => self.operation(v, args, |child| words[(child.index() - start) as usize])?,
             };
             words.push(word);
         }
-        stack.truncate(base);
-        stack.extend(
-            block
-                .outputs
-                .iter()
-                .map(|id| words[(id.index() - start) as usize]),
-        );
-        Ok((block.next, exit))
+        Ok(())
     }
 
     fn operation(

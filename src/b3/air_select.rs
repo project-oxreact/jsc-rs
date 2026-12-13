@@ -8,7 +8,10 @@
 //! Verified pure B3-to-Air selection boundary covering scalar integer (`Int32`,
 //! `Int64`), floating-point (`Float`, `Double`, IEEE-754 ops, conversions,
 //! cross-bank casts, `EqualOrUnordered`), memory (`Load`, `Store`, `Fence`),
-//! and control (`Jump`, `Branch`, `Return`, `Oops`, `Phi`/`Upsilon`).
+//! checked arithmetic and side exits (`Check`, `CheckAdd`/`CheckSub`/
+//! `CheckMul`) with live-value stackmaps, split tuples (`BottomTuple`,
+//! `Extract`, tuple `Phi`/`Upsilon`) and opaque `Patchpoint` nodes, and control
+//! (`Jump`, `Branch`, `Return`, `Oops`, scalar `Phi`/`Upsilon`).
 //!
 //! Consumes ONLY public [`crate::air`] interfaces (`Code`, `Block`, `Inst`,
 //! `Mention`, `Role`, `Tmp`, `Bank`, `Options`, `AllocateOptions`, `BankBudget`,
@@ -30,7 +33,9 @@ use super::common::{
     count_trailing_zeros_i32, count_trailing_zeros_i64, popcount_i32, popcount_i64, rotate_left,
     rotate_right,
 };
-use super::eval::{EvalOutcome, EvalTermination, EvalValue, MAX_EVAL_MEMORY_BYTES, TrapKind};
+use super::eval::{
+    EvalOutcome, EvalTermination, EvalValue, MAX_EVAL_MEMORY_BYTES, PatchpointEvent, TrapKind,
+};
 use super::float_common::{f_max, f_min, purify_nan, purify_nan_f32};
 use super::lowering::{LowerBlockId, LoweringPlan};
 use super::procedure::Procedure;
@@ -132,6 +137,52 @@ pub struct AirAddress {
     pub offset: i32,
 }
 
+/// One tuple value split into a temporary per element, matching the pinned
+/// `B3LowerToAir::tmpsForTuple` contract.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AirTupleValue {
+    pub b3_value: ValueId,
+    pub tmps: Vec<Tmp>,
+    pub tys: Vec<AirScalarType>,
+}
+
+/// One opaque B3 `Patchpoint` selected as an Air patch operation with its
+/// live arguments, split results, scratch counts, and exit stackmap.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AirPatchpointValue {
+    pub b3_value: ValueId,
+    pub tag: u32,
+    pub args: Vec<Tmp>,
+    pub arg_tys: Vec<AirScalarType>,
+    pub result: Option<u32>,
+    /// Whether the split result group came from a tuple type. A scalar
+    /// patchpoint result is the raw accumulator; a tuple applies the
+    /// per-element mixing from the reference evaluator.
+    pub result_is_tuple: bool,
+    pub must_execute: bool,
+    pub num_gp_scratch_registers: u8,
+    pub num_fp_scratch_registers: u8,
+    pub stackmap: u32,
+}
+
+/// One live B3 value recorded at a checked exit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct AirStackmapEntry {
+    pub b3_value: ValueId,
+    pub tmp: Tmp,
+    pub ty: AirScalarType,
+}
+
+/// Live-value state at one checked exit or patchpoint, derived from the
+/// verified Air liveness boundary at that instruction.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AirStackmap {
+    pub block: BlockId,
+    pub air_block: u32,
+    pub inst_index: u32,
+    pub entries: Vec<AirStackmapEntry>,
+}
+
 /// Selected Air operation, 1-to-1 with each [`AirInst`] in [`AirSelection::code`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AirOp {
@@ -201,6 +252,46 @@ pub enum AirOp {
         rhs: Tmp,
         dst: Tmp,
     },
+    /// `Check`: side-exit when the integer predicate is non-zero.
+    Check {
+        predicate: Tmp,
+        width: AirIntWidth,
+        stackmap: u32,
+    },
+    /// `CheckAdd`/`CheckSub`/`CheckMul`: compute the result and side-exit on
+    /// signed overflow.
+    CheckedBinary {
+        op: Opcode,
+        ty: AirScalarType,
+        lhs: Tmp,
+        rhs: Tmp,
+        dst: Tmp,
+        stackmap: u32,
+    },
+    /// `BottomTuple`: define every component of a split tuple as zero.
+    BottomTuple {
+        tuple: u32,
+    },
+    /// `Extract`: copy one split tuple component into the scalar result.
+    Extract {
+        ty: AirScalarType,
+        src: Tmp,
+        dst: Tmp,
+    },
+    /// `Phi` of a tuple: copy every component from the shadow group.
+    TuplePhiRead {
+        shadow: u32,
+        tuple: u32,
+    },
+    /// `Upsilon` of a tuple: copy every component into the shadow group.
+    TupleUpsilon {
+        tuple: u32,
+        shadow: u32,
+    },
+    /// Opaque `Patchpoint` with live arguments, split results and a stackmap.
+    Patchpoint {
+        patchpoint: u32,
+    },
     Select {
         ty: AirScalarType,
         cond: Tmp,
@@ -256,7 +347,12 @@ pub struct AirSelection {
     blocks: Vec<SelectedAirBlock>,
     b3_to_air_block: HashMap<BlockId, u32>,
     b3_to_tmp: HashMap<ValueId, Tmp>,
+    b3_to_tuple_tmps: HashMap<ValueId, u32>,
     phi_to_shadow_tmp: HashMap<ValueId, Tmp>,
+    phi_to_shadow_tuple: HashMap<ValueId, u32>,
+    tuple_values: Vec<AirTupleValue>,
+    patchpoints: Vec<AirPatchpointValue>,
+    stackmaps: Vec<AirStackmap>,
     precolored_gprs: BTreeMap<Tmp, u32>,
     precolored_fprs: BTreeMap<Tmp, u32>,
     gp_tmp_widths: BTreeMap<Tmp, u32>,
@@ -311,6 +407,38 @@ impl AirSelection {
 
     pub fn phi_shadow_tmp_of(&self, phi: ValueId) -> Option<Tmp> {
         self.phi_to_shadow_tmp.get(&phi).copied()
+    }
+
+    /// Split temporary group of a tuple-valued B3 value.
+    pub fn tuple_group_of(&self, value: ValueId) -> Option<u32> {
+        self.b3_to_tuple_tmps.get(&value).copied()
+    }
+
+    pub fn tuple_value(&self, group: u32) -> Option<&AirTupleValue> {
+        self.tuple_values.get(group as usize)
+    }
+
+    /// Split component temporaries of a tuple-valued B3 value.
+    pub fn tuple_tmps_of(&self, value: ValueId) -> Option<&[Tmp]> {
+        let group = self.tuple_group_of(value)?;
+        self.tuple_value(group).map(|tuple| tuple.tmps.as_slice())
+    }
+
+    pub fn tuple_values(&self) -> &[AirTupleValue] {
+        &self.tuple_values
+    }
+
+    pub fn patchpoints(&self) -> &[AirPatchpointValue] {
+        &self.patchpoints
+    }
+
+    /// Live-value stackmaps recorded at checked exits, in selection order.
+    pub fn stackmaps(&self) -> &[AirStackmap] {
+        &self.stackmaps
+    }
+
+    pub fn stackmap(&self, index: u32) -> Option<&AirStackmap> {
+        self.stackmaps.get(index as usize)
     }
 
     pub fn precolored_gprs(&self) -> &BTreeMap<Tmp, u32> {
@@ -392,13 +520,63 @@ fn coalescable_copy(ty: AirScalarType, src: Tmp, dst: Tmp) -> AirInst {
     }
 }
 
+fn scalar_type_of_tmp(
+    tmp: Tmp,
+    gp_widths: &BTreeMap<Tmp, u32>,
+    fp_widths: &BTreeMap<Tmp, u32>,
+) -> Option<AirScalarType> {
+    match tmp.bank {
+        Bank::Gp => match gp_widths.get(&tmp).copied()? {
+            4 => Some(AirScalarType::Int32),
+            8 => Some(AirScalarType::Int64),
+            _ => None,
+        },
+        Bank::Fp => match fp_widths.get(&tmp).copied()? {
+            4 => Some(AirScalarType::Float),
+            8 => Some(AirScalarType::Double),
+            _ => None,
+        },
+    }
+}
+
+fn checked_exit_stackmap(
+    liveness: &AirLiveness,
+    block: &SelectedAirBlock,
+    inst_index: usize,
+    tmp_to_b3: &HashMap<Tmp, ValueId>,
+    gp_widths: &BTreeMap<Tmp, u32>,
+    fp_widths: &BTreeMap<Tmp, u32>,
+) -> AirStackmap {
+    let live = &liveness.blocks[block.air_index as usize].boundaries[inst_index].live;
+    let mut entries = Vec::new();
+    for &tmp in live {
+        let Some(&b3_value) = tmp_to_b3.get(&tmp) else {
+            continue;
+        };
+        let Some(ty) = scalar_type_of_tmp(tmp, gp_widths, fp_widths) else {
+            continue;
+        };
+        entries.push(AirStackmapEntry { b3_value, tmp, ty });
+    }
+    entries.sort_by_key(|entry| (entry.tmp.bank, entry.tmp.index, entry.b3_value.index()));
+    AirStackmap {
+        block: block.b3_block,
+        air_block: block.air_index,
+        inst_index: inst_index as u32,
+        entries,
+    }
+}
+
 /// Select a validated B3 [`Procedure`] into a verified [`AirSelection`],
 /// bounded by `budget`.
 ///
 /// Supports scalar integer (`Int32`/`Int64`), floating-point (`Float`/`Double`),
-/// memory (`Load`/`Store`/`Fence`), and control (`Jump`/`Branch`/`Return`/`Oops`,
+/// memory (`Load`/`Store`/`Fence`), checked arithmetic (`Check`,
+/// `CheckAdd`/`CheckSub`/`CheckMul`) with live-value stackmaps, split tuples
+/// (`BottomTuple`, `Extract`, tuple `Phi`/`Upsilon`), opaque `Patchpoint`
+/// nodes, and control (`Jump`/`Branch`/`Return`/`Oops`, scalar
 /// `Phi`/`Upsilon`). Explicitly refuses unsupported opcodes (`Get`/`Set`,
-/// `Switch`/`EntrySwitch`, `BottomTuple`/`Extract`, `Check*`, `Patchpoint`).
+/// `Switch`/`EntrySwitch`) and tuple-valued patchpoint arguments.
 pub fn select_b3_to_air(
     proc: &mut Procedure,
     budget: WorkBudget,
@@ -470,7 +648,12 @@ pub fn select_lowering_plan_to_air(
     }
 
     let mut b3_to_tmp: HashMap<ValueId, Tmp> = HashMap::new();
+    let mut b3_to_tuple_tmps: HashMap<ValueId, u32> = HashMap::new();
     let mut phi_to_shadow_tmp: HashMap<ValueId, Tmp> = HashMap::new();
+    let mut phi_to_shadow_tuple: HashMap<ValueId, u32> = HashMap::new();
+    let mut tuple_values: Vec<AirTupleValue> = Vec::new();
+    let mut patchpoints: Vec<AirPatchpointValue> = Vec::new();
+    let mut patchpoint_result_group: HashMap<ValueId, u32> = HashMap::new();
     let mut precolored_gprs: BTreeMap<Tmp, u32> = BTreeMap::new();
     let precolored_fprs: BTreeMap<Tmp, u32> = BTreeMap::new();
 
@@ -548,6 +731,13 @@ pub fn select_lowering_plan_to_air(
                 | Opcode::AboveEqual
                 | Opcode::BelowEqual
                 | Opcode::EqualOrUnordered
+                | Opcode::Check
+                | Opcode::CheckAdd
+                | Opcode::CheckSub
+                | Opcode::CheckMul
+                | Opcode::BottomTuple
+                | Opcode::Extract
+                | Opcode::Patchpoint
                 | Opcode::Select
                 | Opcode::Load
                 | Opcode::Store
@@ -566,7 +756,76 @@ pub fn select_lowering_plan_to_air(
                 }
             }
 
-            if op.ty != Type::Void {
+            if opcode == Opcode::Patchpoint {
+                if op.ty != Type::Void {
+                    let is_tuple = op.ty.is_tuple();
+                    let element_types: Vec<Type> = if is_tuple {
+                        proc.tuple_for_type(op.ty)
+                            .ok_or(ValueError::BadType {
+                                opcode,
+                                detail: "Patchpoint references an unregistered Tuple type",
+                            })?
+                            .to_vec()
+                    } else {
+                        vec![op.ty]
+                    };
+                    let mut tmps = Vec::with_capacity(element_types.len());
+                    let mut tys = Vec::with_capacity(element_types.len());
+                    for element_ty in element_types {
+                        let st = AirScalarType::from_b3(opcode, element_ty)?;
+                        tmps.push(alloc_tmp(st, &mut gp_tmp_widths, &mut fp_tmp_widths)?);
+                        tys.push(st);
+                    }
+                    let group = tuple_values.len() as u32;
+                    tuple_values.push(AirTupleValue {
+                        b3_value: op.b3_id,
+                        tmps: tmps.clone(),
+                        tys,
+                    });
+                    patchpoint_result_group.insert(op.b3_id, group);
+                    if is_tuple {
+                        b3_to_tuple_tmps.insert(op.b3_id, group);
+                    } else {
+                        b3_to_tmp.insert(op.b3_id, tmps[0]);
+                    }
+                }
+            } else if op.ty.is_tuple() {
+                let element_types = proc
+                    .tuple_for_type(op.ty)
+                    .ok_or(ValueError::BadType {
+                        opcode,
+                        detail: "tuple type is not registered in this procedure",
+                    })?
+                    .to_vec();
+                let mut tmps = Vec::with_capacity(element_types.len());
+                let mut tys = Vec::with_capacity(element_types.len());
+                for element_ty in &element_types {
+                    let st = AirScalarType::from_b3(opcode, *element_ty)?;
+                    tmps.push(alloc_tmp(st, &mut gp_tmp_widths, &mut fp_tmp_widths)?);
+                    tys.push(st);
+                }
+                let group = tuple_values.len() as u32;
+                tuple_values.push(AirTupleValue {
+                    b3_value: op.b3_id,
+                    tmps,
+                    tys: tys.clone(),
+                });
+                b3_to_tuple_tmps.insert(op.b3_id, group);
+                if opcode == Opcode::Phi {
+                    let mut shadow_tmps = Vec::with_capacity(element_types.len());
+                    for element_ty in &element_types {
+                        let st = AirScalarType::from_b3(opcode, *element_ty)?;
+                        shadow_tmps.push(alloc_tmp(st, &mut gp_tmp_widths, &mut fp_tmp_widths)?);
+                    }
+                    let shadow = tuple_values.len() as u32;
+                    tuple_values.push(AirTupleValue {
+                        b3_value: op.b3_id,
+                        tmps: shadow_tmps,
+                        tys,
+                    });
+                    phi_to_shadow_tuple.insert(op.b3_id, shadow);
+                }
+            } else if op.ty != Type::Void {
                 let st = AirScalarType::from_b3(opcode, op.ty)?;
                 let dst = alloc_tmp(st, &mut gp_tmp_widths, &mut fp_tmp_widths)?;
                 b3_to_tmp.insert(op.b3_id, dst);
@@ -678,31 +937,164 @@ pub fn select_lowering_plan_to_air(
                             },
                         )
                     }
-                    Opcode::Phi => {
+                    Opcode::BottomTuple => {
+                        let tuple = b3_to_tuple_tmps[&lo.b3_id];
+                        let group = &tuple_values[tuple as usize];
+                        let mut mentions = Vec::with_capacity(group.tmps.len());
+                        for (&dst, &ty) in group.tmps.iter().zip(&group.tys) {
+                            mentions.push(Mention::new(dst, ty.def_role()));
+                        }
+                        (AirInst::mentions(mentions), AirOp::BottomTuple { tuple })
+                    }
+                    Opcode::Extract => {
                         let dst = b3_to_tmp[&lo.b3_id];
-                        let shadow = phi_to_shadow_tmp[&lo.b3_id];
                         let ty = AirScalarType::from_b3(opcode, lo.ty)?;
+                        let child_id = b3_val.child(0);
+                        let tuple = b3_to_tuple_tmps.get(&child_id).copied().ok_or(
+                            ValueError::OutOfRange {
+                                id: HandleId::Value(child_id),
+                            },
+                        )?;
+                        let index = b3_val
+                            .as_extract_index()
+                            .ok_or(ValueError::BadPayload { opcode })?;
+                        let src = *tuple_values[tuple as usize]
+                            .tmps
+                            .get(index as usize)
+                            .ok_or(ValueError::Validation {
+                                block: Some(lb.b3_id),
+                                value: Some(lo.b3_id),
+                                detail: "Extract index is out of bounds for the split tuple",
+                            })?;
                         (
-                            coalescable_copy(ty, shadow, dst),
-                            AirOp::PhiRead { ty, shadow, dst },
+                            coalescable_copy(ty, src, dst),
+                            AirOp::Extract { ty, src, dst },
                         )
                     }
+                    Opcode::Patchpoint => {
+                        let meta = b3_val
+                            .as_patchpoint()
+                            .ok_or(ValueError::BadPayload { opcode })?;
+                        let mut args = Vec::with_capacity(b3_val.num_children());
+                        let mut arg_tys = Vec::with_capacity(b3_val.num_children());
+                        for index in 0..b3_val.num_children() {
+                            let child_id = b3_val.child(index);
+                            let child_ty = proc.value(child_id).ty();
+                            if child_ty.is_tuple() {
+                                return Err(ValueError::UnsupportedOpcode {
+                                    opcode,
+                                    detail: "tuple Patchpoint arguments are not yet supported",
+                                });
+                            }
+                            let st = AirScalarType::from_b3(opcode, child_ty)?;
+                            let tmp = b3_to_tmp.get(&child_id).copied().ok_or(
+                                ValueError::OutOfRange {
+                                    id: HandleId::Value(child_id),
+                                },
+                            )?;
+                            args.push(tmp);
+                            arg_tys.push(st);
+                        }
+                        let result = patchpoint_result_group.get(&lo.b3_id).copied();
+                        let mut mentions = Vec::with_capacity(args.len() + 1);
+                        for &arg in &args {
+                            push_unique_use(&mut mentions, arg);
+                        }
+                        if let Some(group) = result {
+                            let results = &tuple_values[group as usize];
+                            for (&dst, &ty) in results.tmps.iter().zip(&results.tys) {
+                                mentions.push(Mention::new(dst, ty.def_role()));
+                            }
+                        }
+                        let patchpoint = patchpoints.len() as u32;
+                        patchpoints.push(AirPatchpointValue {
+                            b3_value: lo.b3_id,
+                            tag: meta.tag,
+                            args,
+                            arg_tys,
+                            result,
+                            result_is_tuple: lo.ty.is_tuple(),
+                            must_execute: b3_val.must_execute(),
+                            num_gp_scratch_registers: meta.num_gp_scratch_registers,
+                            num_fp_scratch_registers: meta.num_fp_scratch_registers,
+                            stackmap: u32::MAX,
+                        });
+                        (
+                            AirInst::mentions(mentions),
+                            AirOp::Patchpoint { patchpoint },
+                        )
+                    }
+                    Opcode::Phi => {
+                        if lo.ty.is_tuple() {
+                            let tuple = b3_to_tuple_tmps[&lo.b3_id];
+                            let shadow = phi_to_shadow_tuple[&lo.b3_id];
+                            let dst_group = &tuple_values[tuple as usize];
+                            let shadow_group = &tuple_values[shadow as usize];
+                            let mut mentions = Vec::with_capacity(dst_group.tmps.len() * 2);
+                            for (index, (&src, &ty)) in
+                                shadow_group.tmps.iter().zip(&shadow_group.tys).enumerate()
+                            {
+                                push_unique_use(&mut mentions, src);
+                                mentions.push(Mention::new(dst_group.tmps[index], ty.def_role()));
+                            }
+                            (
+                                AirInst::mentions(mentions),
+                                AirOp::TuplePhiRead { shadow, tuple },
+                            )
+                        } else {
+                            let dst = b3_to_tmp[&lo.b3_id];
+                            let shadow = phi_to_shadow_tmp[&lo.b3_id];
+                            let ty = AirScalarType::from_b3(opcode, lo.ty)?;
+                            (
+                                coalescable_copy(ty, shadow, dst),
+                                AirOp::PhiRead { ty, shadow, dst },
+                            )
+                        }
+                    }
                     Opcode::Upsilon => {
-                        let (src, ty) = child_tmp(0)?;
                         let phi_id = b3_val.as_upsilon_phi().ok_or(ValueError::Validation {
                             block: Some(lb.b3_id),
                             value: Some(lo.b3_id),
                             detail: "Upsilon missing target Phi during Air selection",
                         })?;
-                        let shadow = phi_to_shadow_tmp.get(&phi_id).copied().ok_or(
-                            ValueError::OutOfRange {
-                                id: HandleId::Value(phi_id),
-                            },
-                        )?;
-                        (
-                            coalescable_copy(ty, src, shadow),
-                            AirOp::UpsilonMove { ty, src, shadow },
-                        )
+                        let child_id = b3_val.child(0);
+                        if proc.value(child_id).ty().is_tuple() {
+                            let tuple = b3_to_tuple_tmps.get(&child_id).copied().ok_or(
+                                ValueError::OutOfRange {
+                                    id: HandleId::Value(child_id),
+                                },
+                            )?;
+                            let shadow = phi_to_shadow_tuple.get(&phi_id).copied().ok_or(
+                                ValueError::OutOfRange {
+                                    id: HandleId::Value(phi_id),
+                                },
+                            )?;
+                            let src_group = &tuple_values[tuple as usize];
+                            let shadow_group = &tuple_values[shadow as usize];
+                            let mut mentions = Vec::with_capacity(src_group.tmps.len() * 2);
+                            for (index, (&src, &ty)) in
+                                src_group.tmps.iter().zip(&src_group.tys).enumerate()
+                            {
+                                push_unique_use(&mut mentions, src);
+                                mentions
+                                    .push(Mention::new(shadow_group.tmps[index], ty.def_role()));
+                            }
+                            (
+                                AirInst::mentions(mentions),
+                                AirOp::TupleUpsilon { tuple, shadow },
+                            )
+                        } else {
+                            let (src, ty) = child_tmp(0)?;
+                            let shadow = phi_to_shadow_tmp.get(&phi_id).copied().ok_or(
+                                ValueError::OutOfRange {
+                                    id: HandleId::Value(phi_id),
+                                },
+                            )?;
+                            (
+                                coalescable_copy(ty, src, shadow),
+                                AirOp::UpsilonMove { ty, src, shadow },
+                            )
+                        }
                     }
                     Opcode::Add
                     | Opcode::Sub
@@ -808,6 +1200,48 @@ pub fn select_lowering_plan_to_air(
                                 lhs,
                                 rhs,
                                 dst,
+                            },
+                        )
+                    }
+                    Opcode::Check => {
+                        let (predicate, predicate_ty) = child_tmp(0)?;
+                        let width = match predicate_ty {
+                            AirScalarType::Int32 => AirIntWidth::W32,
+                            AirScalarType::Int64 => AirIntWidth::W64,
+                            _ => {
+                                return Err(ValueError::BadType {
+                                    opcode,
+                                    detail: "Check predicate must be Int32 or Int64",
+                                });
+                            }
+                        };
+                        (
+                            AirInst::mentions([Mention::new(predicate, Role::Use)]),
+                            AirOp::Check {
+                                predicate,
+                                width,
+                                stackmap: u32::MAX,
+                            },
+                        )
+                    }
+                    Opcode::CheckAdd | Opcode::CheckSub | Opcode::CheckMul => {
+                        let dst = b3_to_tmp[&lo.b3_id];
+                        let ty = AirScalarType::from_b3(opcode, lo.ty)?;
+                        let (lhs, _) = child_tmp(0)?;
+                        let (rhs, _) = child_tmp(1)?;
+                        let mut mentions = Vec::with_capacity(3);
+                        push_unique_use(&mut mentions, lhs);
+                        push_unique_use(&mut mentions, rhs);
+                        mentions.push(Mention::new(dst, ty.def_role()));
+                        (
+                            AirInst::mentions(mentions),
+                            AirOp::CheckedBinary {
+                                op: opcode,
+                                ty,
+                                lhs,
+                                rhs,
+                                dst,
+                                stackmap: u32::MAX,
                             },
                         )
                     }
@@ -951,6 +1385,55 @@ pub fn select_lowering_plan_to_air(
             detail: "selected Air code failed air::analyze verification",
         })?;
 
+    let mut tmp_to_b3: HashMap<Tmp, ValueId> = HashMap::with_capacity(b3_to_tmp.len());
+    for (&value, &tmp) in &b3_to_tmp {
+        tmp_to_b3.entry(tmp).or_insert(value);
+    }
+    for (&phi, &shadow) in &phi_to_shadow_tmp {
+        tmp_to_b3.entry(shadow).or_insert(phi);
+    }
+    for tuple in &tuple_values {
+        for &tmp in &tuple.tmps {
+            tmp_to_b3.entry(tmp).or_insert(tuple.b3_value);
+        }
+    }
+
+    let mut stackmaps: Vec<AirStackmap> = Vec::new();
+    for block in &mut selected_blocks {
+        let pending: Vec<usize> = block
+            .ops
+            .iter()
+            .enumerate()
+            .filter_map(|(index, op)| {
+                matches!(
+                    op,
+                    AirOp::Check { .. } | AirOp::CheckedBinary { .. } | AirOp::Patchpoint { .. }
+                )
+                .then_some(index)
+            })
+            .collect();
+        for inst_index in pending {
+            let stackmap = checked_exit_stackmap(
+                &liveness,
+                block,
+                inst_index,
+                &tmp_to_b3,
+                &gp_tmp_widths,
+                &fp_tmp_widths,
+            );
+            let index = stackmaps.len() as u32;
+            stackmaps.push(stackmap);
+            match &mut block.ops[inst_index] {
+                AirOp::Check { stackmap: slot, .. }
+                | AirOp::CheckedBinary { stackmap: slot, .. } => *slot = index,
+                AirOp::Patchpoint { patchpoint } => {
+                    patchpoints[*patchpoint as usize].stackmap = index;
+                }
+                _ => unreachable!("only checked exits reserve a stackmap"),
+            }
+        }
+    }
+
     Ok(AirSelection {
         proc_id: proc.id(),
         cfg_epoch: proc.cfg_epoch(),
@@ -959,7 +1442,12 @@ pub fn select_lowering_plan_to_air(
         blocks: selected_blocks,
         b3_to_air_block,
         b3_to_tmp,
+        b3_to_tuple_tmps,
         phi_to_shadow_tmp,
+        phi_to_shadow_tuple,
+        tuple_values,
+        patchpoints,
+        stackmaps,
         precolored_gprs,
         precolored_fprs,
         gp_tmp_widths,
@@ -1006,10 +1494,11 @@ pub fn eval_air_selection_with_memory(
         });
     }
     let mut memory = initial_memory.to_vec();
+    let mut patchpoint_events: Vec<PatchpointEvent> = Vec::new();
     if sel.blocks.is_empty() {
         return Ok(EvalOutcome {
             termination: EvalTermination::Returned(None),
-            patchpoints: Vec::new(),
+            patchpoints: patchpoint_events,
             fences: Vec::new(),
             final_memory: memory,
             steps: 0,
@@ -1036,7 +1525,7 @@ pub fn eval_air_selection_with_memory(
             if steps >= step_budget {
                 return Ok(EvalOutcome {
                     termination: EvalTermination::StepBudgetExceeded { steps },
-                    patchpoints: Vec::new(),
+                    patchpoints: patchpoint_events,
                     fences,
                     final_memory: memory,
                     steps,
@@ -1255,7 +1744,7 @@ pub fn eval_air_selection_with_memory(
                                                 value: b3_val,
                                                 kind: TrapKind::IntDivByZero,
                                             },
-                                            patchpoints: Vec::new(),
+                                            patchpoints: patchpoint_events,
                                             fences,
                                             final_memory: memory,
                                             steps,
@@ -1266,7 +1755,7 @@ pub fn eval_air_selection_with_memory(
                                                 value: b3_val,
                                                 kind: TrapKind::IntDivOverflow,
                                             },
-                                            patchpoints: Vec::new(),
+                                            patchpoints: patchpoint_events,
                                             fences,
                                             final_memory: memory,
                                             steps,
@@ -1284,7 +1773,7 @@ pub fn eval_air_selection_with_memory(
                                                 value: b3_val,
                                                 kind: TrapKind::IntDivByZero,
                                             },
-                                            patchpoints: Vec::new(),
+                                            patchpoints: patchpoint_events,
                                             fences,
                                             final_memory: memory,
                                             steps,
@@ -1295,7 +1784,7 @@ pub fn eval_air_selection_with_memory(
                                                 value: b3_val,
                                                 kind: TrapKind::IntDivOverflow,
                                             },
-                                            patchpoints: Vec::new(),
+                                            patchpoints: patchpoint_events,
                                             fences,
                                             final_memory: memory,
                                             steps,
@@ -1311,7 +1800,7 @@ pub fn eval_air_selection_with_memory(
                                                 value: b3_val,
                                                 kind: TrapKind::IntDivByZero,
                                             },
-                                            patchpoints: Vec::new(),
+                                            patchpoints: patchpoint_events,
                                             fences,
                                             final_memory: memory,
                                             steps,
@@ -1326,7 +1815,7 @@ pub fn eval_air_selection_with_memory(
                                                 value: b3_val,
                                                 kind: TrapKind::IntDivByZero,
                                             },
-                                            patchpoints: Vec::new(),
+                                            patchpoints: patchpoint_events,
                                             fences,
                                             final_memory: memory,
                                             steps,
@@ -1371,7 +1860,7 @@ pub fn eval_air_selection_with_memory(
                                                 value: b3_val,
                                                 kind: TrapKind::IntDivByZero,
                                             },
-                                            patchpoints: Vec::new(),
+                                            patchpoints: patchpoint_events,
                                             fences,
                                             final_memory: memory,
                                             steps,
@@ -1382,7 +1871,7 @@ pub fn eval_air_selection_with_memory(
                                                 value: b3_val,
                                                 kind: TrapKind::IntDivOverflow,
                                             },
-                                            patchpoints: Vec::new(),
+                                            patchpoints: patchpoint_events,
                                             fences,
                                             final_memory: memory,
                                             steps,
@@ -1400,7 +1889,7 @@ pub fn eval_air_selection_with_memory(
                                                 value: b3_val,
                                                 kind: TrapKind::IntDivByZero,
                                             },
-                                            patchpoints: Vec::new(),
+                                            patchpoints: patchpoint_events,
                                             fences,
                                             final_memory: memory,
                                             steps,
@@ -1411,7 +1900,7 @@ pub fn eval_air_selection_with_memory(
                                                 value: b3_val,
                                                 kind: TrapKind::IntDivOverflow,
                                             },
-                                            patchpoints: Vec::new(),
+                                            patchpoints: patchpoint_events,
                                             fences,
                                             final_memory: memory,
                                             steps,
@@ -1427,7 +1916,7 @@ pub fn eval_air_selection_with_memory(
                                                 value: b3_val,
                                                 kind: TrapKind::IntDivByZero,
                                             },
-                                            patchpoints: Vec::new(),
+                                            patchpoints: patchpoint_events,
                                             fences,
                                             final_memory: memory,
                                             steps,
@@ -1442,7 +1931,7 @@ pub fn eval_air_selection_with_memory(
                                                 value: b3_val,
                                                 kind: TrapKind::IntDivByZero,
                                             },
-                                            patchpoints: Vec::new(),
+                                            patchpoints: patchpoint_events,
                                             fences,
                                             final_memory: memory,
                                             steps,
@@ -1573,6 +2062,196 @@ pub fn eval_air_selection_with_memory(
                     };
                     regs.insert(dst, u64::from(u32::from(flag)));
                 }
+                AirOp::Check {
+                    predicate, width, ..
+                } => {
+                    let value = read(predicate, &regs)?;
+                    let exits = match width {
+                        AirIntWidth::W32 => (value as u32) != 0,
+                        AirIntWidth::W64 => value != 0,
+                    };
+                    if exits {
+                        return Ok(EvalOutcome {
+                            termination: EvalTermination::SideExit {
+                                value: b3_val,
+                                kind: TrapKind::CheckFailed,
+                            },
+                            patchpoints: patchpoint_events,
+                            fences,
+                            final_memory: memory,
+                            steps,
+                        });
+                    }
+                }
+                AirOp::CheckedBinary {
+                    op,
+                    ty,
+                    lhs,
+                    rhs,
+                    dst,
+                    ..
+                } => {
+                    let lv = read(lhs, &regs)?;
+                    let rv = read(rhs, &regs)?;
+                    let (result, kind) = match ty {
+                        AirScalarType::Int32 => {
+                            let (a, b) = (lv as i32, rv as i32);
+                            match op {
+                                Opcode::CheckAdd => (
+                                    a.checked_add(b).map(|v| u64::from(v as u32)),
+                                    TrapKind::CheckAddOverflow,
+                                ),
+                                Opcode::CheckSub => (
+                                    a.checked_sub(b).map(|v| u64::from(v as u32)),
+                                    TrapKind::CheckSubOverflow,
+                                ),
+                                Opcode::CheckMul => (
+                                    a.checked_mul(b).map(|v| u64::from(v as u32)),
+                                    TrapKind::CheckMulOverflow,
+                                ),
+                                _ => {
+                                    return Err(ValueError::UnsupportedOpcode {
+                                        opcode: op,
+                                        detail: "unsupported checked Int32 op in Air evaluator",
+                                    });
+                                }
+                            }
+                        }
+                        AirScalarType::Int64 => {
+                            let (a, b) = (lv as i64, rv as i64);
+                            match op {
+                                Opcode::CheckAdd => (
+                                    a.checked_add(b).map(|v| v as u64),
+                                    TrapKind::CheckAddOverflow,
+                                ),
+                                Opcode::CheckSub => (
+                                    a.checked_sub(b).map(|v| v as u64),
+                                    TrapKind::CheckSubOverflow,
+                                ),
+                                Opcode::CheckMul => (
+                                    a.checked_mul(b).map(|v| v as u64),
+                                    TrapKind::CheckMulOverflow,
+                                ),
+                                _ => {
+                                    return Err(ValueError::UnsupportedOpcode {
+                                        opcode: op,
+                                        detail: "unsupported checked Int64 op in Air evaluator",
+                                    });
+                                }
+                            }
+                        }
+                        AirScalarType::Float | AirScalarType::Double => {
+                            return Err(ValueError::BadType {
+                                opcode: op,
+                                detail: "checked arithmetic requires an integer type",
+                            });
+                        }
+                    };
+                    match result {
+                        Some(value) => {
+                            regs.insert(dst, value);
+                        }
+                        None => {
+                            return Ok(EvalOutcome {
+                                termination: EvalTermination::SideExit {
+                                    value: b3_val,
+                                    kind,
+                                },
+                                patchpoints: patchpoint_events,
+                                fences,
+                                final_memory: memory,
+                                steps,
+                            });
+                        }
+                    }
+                }
+                AirOp::BottomTuple { tuple } => {
+                    for &dst in &sel.tuple_values[tuple as usize].tmps {
+                        regs.insert(dst, 0);
+                    }
+                }
+                AirOp::Extract { ty, src, dst } => {
+                    let value = read(src, &regs)?;
+                    let masked = match ty {
+                        AirScalarType::Int32 | AirScalarType::Float => u64::from(value as u32),
+                        AirScalarType::Int64 | AirScalarType::Double => value,
+                    };
+                    regs.insert(dst, masked);
+                }
+                AirOp::TuplePhiRead { shadow, tuple } => {
+                    let source = &sel.tuple_values[shadow as usize];
+                    let destination = &sel.tuple_values[tuple as usize];
+                    for (index, &ty) in source.tys.iter().enumerate() {
+                        let value = read(source.tmps[index], &regs)?;
+                        let masked = match ty {
+                            AirScalarType::Int32 | AirScalarType::Float => u64::from(value as u32),
+                            AirScalarType::Int64 | AirScalarType::Double => value,
+                        };
+                        regs.insert(destination.tmps[index], masked);
+                    }
+                }
+                AirOp::TupleUpsilon { tuple, shadow } => {
+                    let source = &sel.tuple_values[tuple as usize];
+                    let destination = &sel.tuple_values[shadow as usize];
+                    for (index, &ty) in source.tys.iter().enumerate() {
+                        let value = read(source.tmps[index], &regs)?;
+                        let masked = match ty {
+                            AirScalarType::Int32 | AirScalarType::Float => u64::from(value as u32),
+                            AirScalarType::Int64 | AirScalarType::Double => value,
+                        };
+                        regs.insert(destination.tmps[index], masked);
+                    }
+                }
+                AirOp::Patchpoint { patchpoint } => {
+                    let info = &sel.patchpoints[patchpoint as usize];
+                    let mut args = Vec::with_capacity(info.args.len());
+                    let mut acc = u64::from(info.tag).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                    for (&arg, &ty) in info.args.iter().zip(&info.arg_tys) {
+                        let bits = read(arg, &regs)?;
+                        let value = match ty {
+                            AirScalarType::Int32 => EvalValue::I32(bits as i32),
+                            AirScalarType::Int64 => EvalValue::I64(bits as i64),
+                            AirScalarType::Float => EvalValue::F32(f32::from_bits(bits as u32)),
+                            AirScalarType::Double => EvalValue::F64(f64::from_bits(bits)),
+                        };
+                        acc = acc.wrapping_mul(31).wrapping_add(bits);
+                        args.push(value);
+                    }
+                    if info.must_execute {
+                        patchpoint_events.push(PatchpointEvent {
+                            tag: info.tag,
+                            args,
+                        });
+                    }
+                    if let Some(group) = info.result {
+                        let results = &sel.tuple_values[group as usize];
+                        if info.result_is_tuple {
+                            for (index, &ty) in results.tys.iter().enumerate() {
+                                let element = acc
+                                    .wrapping_add(index as u64)
+                                    .wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                                let bits = match ty {
+                                    AirScalarType::Int32 => u64::from((element as i32) as u32),
+                                    AirScalarType::Int64 => element,
+                                    AirScalarType::Float => {
+                                        u64::from(((element as i32) as f32).to_bits())
+                                    }
+                                    AirScalarType::Double => ((element as i64) as f64).to_bits(),
+                                };
+                                regs.insert(results.tmps[index], bits);
+                            }
+                        } else {
+                            let ty = results.tys[0];
+                            let bits = match ty {
+                                AirScalarType::Int32 => u64::from((acc as i32) as u32),
+                                AirScalarType::Int64 => acc,
+                                AirScalarType::Float => u64::from(((acc as i32) as f32).to_bits()),
+                                AirScalarType::Double => ((acc as i64) as f64).to_bits(),
+                            };
+                            regs.insert(results.tmps[0], bits);
+                        }
+                    }
+                }
                 AirOp::Select {
                     ty,
                     cond,
@@ -1603,7 +2282,7 @@ pub fn eval_air_selection_with_memory(
                                     value: b3_val,
                                     kind: TrapKind::MemoryOutOfBounds { address, size },
                                 },
-                                patchpoints: Vec::new(),
+                                patchpoints: patchpoint_events,
                                 fences,
                                 final_memory: memory,
                                 steps,
@@ -1637,7 +2316,7 @@ pub fn eval_air_selection_with_memory(
                                     value: b3_val,
                                     kind: TrapKind::MemoryOutOfBounds { address, size },
                                 },
-                                patchpoints: Vec::new(),
+                                patchpoints: patchpoint_events,
                                 fences,
                                 final_memory: memory,
                                 steps,
@@ -1696,7 +2375,7 @@ pub fn eval_air_selection_with_memory(
                     };
                     return Ok(EvalOutcome {
                         termination: EvalTermination::Returned(ret),
-                        patchpoints: Vec::new(),
+                        patchpoints: patchpoint_events,
                         fences,
                         final_memory: memory,
                         steps,
@@ -1707,7 +2386,7 @@ pub fn eval_air_selection_with_memory(
                         termination: EvalTermination::Oops {
                             block: block.b3_block,
                         },
-                        patchpoints: Vec::new(),
+                        patchpoints: patchpoint_events,
                         fences,
                         final_memory: memory,
                         steps,

@@ -19,13 +19,15 @@ pub(super) enum Flow {
     Branch { yes: usize, no: usize },
 }
 pub(super) struct Block {
+    pub(super) origin: CodeOrigin,
     pub(super) nodes: Range<usize>,
     pub(super) head: Vec<Option<usize>>,
     pub(super) flow: Flow,
 }
 impl Block {
-    pub(super) fn single(count: usize, locals: usize) -> Self {
+    pub(super) fn single(count: usize, locals: usize, origin: CodeOrigin) -> Self {
         Self {
+            origin,
             nodes: 0..count,
             head: vec![None; locals],
             flow: Flow::Return,
@@ -268,6 +270,12 @@ impl Source {
 /// Compile reachable blocks of an actual bytecode frame. No exception
 /// regions or hidden environment operations are part of this ABI.
 pub fn lower_block(view: BlockView<'_>) -> Result<Lowered, Error> {
+    prepare_block(view, &ACTIVE)?.emit(&ACTIVE)
+}
+/// Check capabilities and resolve all reaching definitions before
+/// emitting any B3 values. Reject unsupported effects and joins.
+pub fn prepare_block(view: BlockView<'_>, stop: &AtomicBool) -> Result<Eligible, Error> {
+    poll(stop)?;
     let locals = view.locals();
     let parameters = view.parameters();
     if locals > MAX_LOCALS
@@ -277,6 +285,23 @@ pub fn lower_block(view: BlockView<'_>) -> Result<Lowered, Error> {
     {
         return Err(Error::Limit);
     }
+    // Bound CFG construction itself. The DFG liveness pass may need
+    // a live set per block before the final block count is known.
+    let mut terminals = 0;
+    for item in crate::bytecode::instructions(&view.bytecode().bytes) {
+        let ins = item.map_err(|_| Error::InvalidGraph)?;
+        let name = ins.opcode().name;
+        if name == "op_enter" && ins.offset() != 0 {
+            return Err(Error::Bytecode(ins.offset(), name));
+        }
+        if name.starts_with("op_j") || matches!(name, "op_ret" | "op_unreachable") {
+            terminals += 1;
+            if terminals > 256 {
+                return Err(Error::Limit);
+            }
+        }
+    }
+    poll(stop)?;
     let cfg = dfg::build_cfg(&view).map_err(Error::Cfg)?;
     if cfg.is_empty() || !cfg.blocks[0].predecessors.is_empty() {
         return Err(Error::InvalidGraph);
@@ -284,6 +309,7 @@ pub fn lower_block(view: BlockView<'_>) -> Result<Lowered, Error> {
     if cfg.len() > 256 {
         return Err(Error::Limit);
     }
+    poll(stop)?;
     let dom = dfg::Dominators::new(&cfg).map_err(|_| Error::InvalidGraph)?;
     let defs = dfg::local_def_blocks(&view).map_err(|_| Error::InvalidGraph)?;
     let plan = dfg::plan_phis_live_in(&cfg, &dom, &defs);
@@ -304,6 +330,7 @@ pub fn lower_block(view: BlockView<'_>) -> Result<Lowered, Error> {
     };
     let mut tails: Vec<Vec<Option<usize>>> = vec![vec![None; locals]; cfg.len()];
     for &index in &order {
+        poll(stop)?;
         let b = &cfg.blocks[index];
         let start = source.nodes.len();
         let mut head = vec![None; locals];
@@ -344,6 +371,7 @@ pub fn lower_block(view: BlockView<'_>) -> Result<Lowered, Error> {
         let flow = frag.flow;
         tails[index] = source.append(frag, view.constants(), head.clone())?;
         source.blocks.push(Block {
+            origin: CodeOrigin::new(b.bytes.start),
             nodes: start..source.nodes.len(),
             head,
             flow,
@@ -352,6 +380,7 @@ pub fn lower_block(view: BlockView<'_>) -> Result<Lowered, Error> {
     // Resolve backedges only after all tails exist. A write in a loop
     // header supersedes its own head phi when computing the outgoing edge.
     for &index in &order {
+        poll(stop)?;
         let b = &cfg.blocks[index];
         for &pred in &b.predecessors {
             if ids[pred] == usize::MAX {
@@ -378,5 +407,6 @@ pub fn lower_block(view: BlockView<'_>) -> Result<Lowered, Error> {
             }
         }
     }
-    lower::emit(source)
+    poll(stop)?;
+    Ok(Eligible(source))
 }

@@ -22,8 +22,9 @@ use super::plan::ExitKind;
 use super::predict::double_is_int52;
 use super::shifts::ShiftOp;
 use crate::baseline::VirtualRegister;
-use crate::interpreter::{HOST_STRING_LIMIT, RuntimeValue};
+use crate::interpreter::RuntimeValue;
 use crate::numeric::{is_negative_zero, pow as js_pow, to_int32, to_uint32};
+use crate::values::ValueBits as Word;
 use std::collections::BTreeMap;
 
 /// Default step budget for bounded IR evaluation.
@@ -104,29 +105,63 @@ impl EvalValue {
     /// Convert a live interpreter [`RuntimeValue`] into an [`EvalValue`].
     #[must_use]
     pub fn from_runtime(value: &RuntimeValue) -> Self {
+        Self::for_tier(value).unwrap_or(Self::Other)
+    }
+
+    /// Convert a live interpreter [`RuntimeValue`] when the optimizing tier can
+    /// represent it exactly. Heap objects, ropes and symbols return `None`, so
+    /// the caller can fall back to the interpreter without partially writing a
+    /// speculative frame.
+    #[must_use]
+    pub fn for_tier(value: &RuntimeValue) -> Option<Self> {
         match value {
             RuntimeValue::Scalar(word) => {
                 if let Some(i) = word.as_i32() {
-                    Self::Int32(i)
+                    Some(Self::Int32(i))
                 } else if let Some(d) = word.as_double() {
-                    Self::from_js_number(d)
+                    Some(Self::from_js_number(d))
                 } else if let Some(b) = word.as_bool() {
-                    Self::Boolean(b)
+                    Some(Self::Boolean(b))
                 } else if word.is_null() {
-                    Self::Null
+                    Some(Self::Null)
                 } else if word.is_undefined() {
-                    Self::Undefined
+                    Some(Self::Undefined)
                 } else {
-                    Self::Other
+                    None
                 }
             }
-            RuntimeValue::String(_) | RuntimeValue::Rope(_) => value
-                .try_display(HOST_STRING_LIMIT)
-                .map_or(Self::Other, Self::String),
-            RuntimeValue::BigInt(bi) => bi.to_i64().map_or(Self::Other, Self::BigInt),
-            RuntimeValue::Symbol(_) => Self::Symbol,
-            RuntimeValue::Object(_) | RuntimeValue::RegExp { .. } => Self::Other,
+            RuntimeValue::String(text) => Some(Self::String(String::from_utf16_lossy(text))),
+            RuntimeValue::BigInt(bi) => bi.to_i64().map(Self::BigInt),
+            RuntimeValue::Object(_)
+            | RuntimeValue::Rope(_)
+            | RuntimeValue::Symbol(_)
+            | RuntimeValue::RegExp { .. } => None,
         }
+    }
+
+    /// Convert an exactly representable [`EvalValue`] back into the VM's value
+    /// representation for an OSR resume or a returned completion.
+    #[must_use]
+    pub fn to_runtime(&self) -> Option<RuntimeValue> {
+        Some(match self {
+            Self::Int32(i) => RuntimeValue::from(Word::from_i32(*i)),
+            Self::Double(bits) => {
+                RuntimeValue::from(Word::from_number_purified(f64::from_bits(*bits)))
+            }
+            Self::Boolean(b) => RuntimeValue::from(Word::from_bool(*b)),
+            Self::Null => RuntimeValue::from(Word::NULL),
+            Self::Undefined => RuntimeValue::from(Word::UNDEFINED),
+            Self::String(text) => {
+                RuntimeValue::String(text.encode_utf16().collect::<Vec<u16>>().into())
+            }
+            Self::BigInt(n) => RuntimeValue::BigInt(std::sync::Arc::new((*n).into())),
+            Self::Symbol
+            | Self::Object(_)
+            | Self::Array(_)
+            | Self::Function(_)
+            | Self::Hole
+            | Self::Other => return None,
+        })
     }
 
     /// Exact semantic + IEEE-754 bit equality (`-0.0 != +0.0`, all NaNs equal,
@@ -369,6 +404,8 @@ pub fn evaluate_ssa_graph_with_heap(
         heap,
         step_budget,
         0,
+        BlockId(0),
+        &[],
     )
 }
 
@@ -383,9 +420,53 @@ pub fn evaluate_ssa_graph_with_receiver_and_heap(
     heap: &mut EvalHeap,
     step_budget: usize,
 ) -> EvalTrace {
-    evaluate_inner(graph, osr_table, receiver, args, heap, step_budget, 0)
+    evaluate_inner(
+        graph,
+        osr_table,
+        receiver,
+        args,
+        heap,
+        step_budget,
+        0,
+        BlockId(0),
+        &[],
+    )
 }
 
+/// Evaluate an [`SsaGraph`] from an explicit loop header or entry block,
+/// seeding the live virtual registers observed by the interpreter.
+///
+/// The DFG tier uses this for loop OSR: the graph starts at the loop header
+/// rather than block zero, and every register the loop can read before
+/// redefining it is supplied by `registers`. Seed values for `Phi` nodes in
+/// `start_block` enter the phi pending map, while other definitions seed the
+/// SSA value arena, so the evaluator never reads an unexecuted predecessor.
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_ssa_graph_from_block_with_registers(
+    graph: &SsaGraph,
+    osr_table: Option<&OsrExitTable>,
+    start_block: BlockId,
+    receiver: &EvalValue,
+    args: &[EvalValue],
+    registers: &[(VReg, EvalValue)],
+    heap: &mut EvalHeap,
+    step_budget: usize,
+) -> EvalTrace {
+    evaluate_inner(
+        graph,
+        osr_table,
+        receiver,
+        args,
+        heap,
+        step_budget,
+        0,
+        start_block,
+        registers,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn evaluate_inner(
     graph: &SsaGraph,
     osr_table: Option<&OsrExitTable>,
@@ -394,6 +475,8 @@ fn evaluate_inner(
     heap: &mut EvalHeap,
     step_budget: usize,
     call_depth: usize,
+    start_block: BlockId,
+    registers: &[(VReg, EvalValue)],
 ) -> EvalTrace {
     let mut blocks_visited = Vec::new();
     let mut steps = 0usize;
@@ -420,9 +503,51 @@ fn evaluate_inner(
         };
     }
 
+    if start_block.index() >= graph.blocks.len() {
+        return EvalTrace {
+            blocks_visited,
+            steps,
+            checks_passed,
+            effects,
+            outcome: EvalOutcome::RuntimeError("start block is outside the graph"),
+        };
+    }
+
     let mut node_values: Vec<Option<EvalValue>> = vec![None; graph.nodes.len()];
     let mut phi_pending: BTreeMap<NodeId, EvalValue> = BTreeMap::new();
-    let mut current_block = BlockId(0);
+    if !registers.is_empty() {
+        let mut seeds: BTreeMap<i32, &EvalValue> = BTreeMap::new();
+        for (vreg, value) in registers {
+            seeds.insert(vreg.offset(), value);
+        }
+        for (index, node) in graph.nodes.iter().enumerate() {
+            if !node.alive {
+                continue;
+            }
+            let Some(vreg) = node.def_vreg else {
+                continue;
+            };
+            let Some(value) = seeds.get(&vreg.offset()) else {
+                continue;
+            };
+            if matches!(node.op, IrOp::Phi { .. }) {
+                if node.block == start_block {
+                    phi_pending.insert(node.id, (*value).clone());
+                } else if graph
+                    .dominators
+                    .dominates(node.block.index(), start_block.index())
+                {
+                    // A loop body can start after its header. Seed header phis
+                    // that dominate the entry block so the body reads the
+                    // interpreter's current loop-carried values.
+                    node_values[index] = Some((*value).clone());
+                }
+            } else {
+                node_values[index] = Some((*value).clone());
+            }
+        }
+    }
+    let mut current_block = start_block;
 
     loop {
         blocks_visited.push(current_block);
@@ -3230,6 +3355,8 @@ fn eval_invoke_callable(
                 heap,
                 remaining_budget,
                 call_depth + 1,
+                BlockId(0),
+                &[],
             );
             effects.extend(sub.effects);
             match sub.outcome {
@@ -3250,6 +3377,8 @@ fn eval_invoke_callable(
                 heap,
                 remaining_budget,
                 call_depth + 1,
+                BlockId(0),
+                &[],
             );
             effects.extend(sub.effects);
             match sub.outcome {

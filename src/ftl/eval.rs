@@ -24,7 +24,9 @@ pub struct Frame {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fault {
+    Cancelled,
     Arguments,
+    ArgumentType(usize),
     Budget,
     InvalidCode,
 }
@@ -36,10 +38,6 @@ impl Rep {
             _ => Err(Fault::InvalidCode),
         }
     }
-}
-fn step(left: &mut usize) -> Result<(), Fault> {
-    *left = left.checked_sub(1).ok_or(Fault::Budget)?;
-    Ok(())
 }
 fn high(kind: K, x: i32, y: i32) -> Result<i32, Reason> {
     use Reason::*;
@@ -149,7 +147,10 @@ impl Lowered {
     }
     /// Evaluate the source nodes, updating bytecode registers only after a
     /// successful operation. Fuel counts DFG nodes.
-    pub fn eval_dfg(&self, args: &[i32], mut fuel: usize) -> Result<Outcome, Fault> {
+    pub fn eval_dfg(&self, args: &[i32], fuel: usize) -> Result<Outcome, Fault> {
+        self.eval_dfg_with(args, &mut Budget::new(fuel, &ACTIVE))
+    }
+    pub fn eval_dfg_with(&self, args: &[i32], budget: &mut Budget<'_>) -> Result<Outcome, Fault> {
         let s = &self.source;
         if args.len() != s.parameters {
             return Err(Fault::Arguments);
@@ -166,7 +167,7 @@ impl Lowered {
             }
             for i in body.nodes.clone() {
                 let n = &s.nodes[i];
-                step(&mut fuel)?;
+                budget.step()?;
                 let x = n.children.first().map_or(0, |&id| values[id]);
                 let y = n.children.get(1).map_or(0, |&id| values[id]);
                 let value = match (n.kind, n.def) {
@@ -217,34 +218,55 @@ impl Lowered {
         let index = id.index() as usize;
         self.source.reps[self.owners[index]].decode(values[index])
     }
-    fn exit(&self, id: ValueId, args: &[i32], values: &[i32]) -> Result<Outcome, Fault> {
+    fn exit(&self, id: ValueId, args: &[i32], values: &[i32]) -> Result<Execution, Fault> {
         let index = self
             .sites
             .binary_search_by_key(&id, |s| s.value)
             .map_err(|_| Fault::InvalidCode)?;
-        let Site {
-            node,
-            origin,
-            reason,
-            ..
-        } = self.sites[index];
-        let locals = self.maps[&node]
+        let site = self.sites[index];
+        let saved = self.maps[&site.node]
             .iter()
-            .map(|slot| slot.map(|v| self.read_scalar(v, values)).transpose())
+            .map(|slot| {
+                slot.map(|v| self.read_scalar(v, values).map(|s| (v, s)))
+                    .transpose()
+            })
             .collect::<Result<_, _>>()?;
-        Ok(Outcome::Exit {
-            node,
-            origin,
-            reason,
-            frame: Frame {
-                arguments: args.to_vec(),
-                locals,
-            },
+        Ok(Execution::Exit(Snapshot {
+            site,
+            arguments: args.to_vec(),
+            saved,
+        }))
+    }
+    /// Evaluate the emitted procedure, recovering the bytecode frame on a guard failure.
+    pub fn eval_b3(&self, args: &[i32], fuel: usize) -> Result<Outcome, Fault> {
+        Ok(match self.capture_b3(args, fuel)? {
+            Execution::Return(value) => Outcome::Return(value),
+            Execution::Exit(snapshot) => {
+                let Site {
+                    node,
+                    origin,
+                    reason,
+                    ..
+                } = snapshot.site();
+                Outcome::Exit {
+                    node,
+                    origin,
+                    reason,
+                    frame: snapshot.frame(),
+                }
+            }
         })
     }
-    /// Evaluate the emitted procedure. Fuel counts B3 instructions including
-    /// each guard, irrespective of how many DFG operations they represent.
-    pub fn eval_b3(&self, args: &[i32], mut fuel: usize) -> Result<Outcome, Fault> {
+    /// Retain just the exit arguments and saved definitions. Fuel counts
+    /// B3 instructions, guards and parallel edge assignments.
+    pub fn capture_b3(&self, args: &[i32], fuel: usize) -> Result<Execution, Fault> {
+        self.capture_b3_with(args, &mut Budget::new(fuel, &ACTIVE))
+    }
+    pub fn capture_b3_with(
+        &self,
+        args: &[i32],
+        budget: &mut Budget<'_>,
+    ) -> Result<Execution, Fault> {
         if args.len() != self.source.parameters {
             return Err(Fault::Arguments);
         }
@@ -255,11 +277,11 @@ impl Lowered {
         regs[..args.len()].copy_from_slice(args);
         loop {
             for &id in p.block_values(block) {
-                step(&mut fuel)?;
+                budget.step()?;
                 let v = p.value(id);
                 match v.opcode() {
                     O::Return => {
-                        return Ok(Outcome::Return(self.read_scalar(v.child(0), &values)?));
+                        return Ok(Execution::Return(self.read_scalar(v.child(0), &values)?));
                     }
                     O::Jump | O::Branch => {
                         let next = usize::from(
@@ -267,7 +289,7 @@ impl Lowered {
                         );
                         let to = p.successors_of(block).ok_or(Fault::InvalidCode)?[next];
                         for edge in self.transfers(block, to) {
-                            step(&mut fuel)?;
+                            budget.step()?;
                             regs[edge.register.index() as usize] =
                                 values[edge.source.index() as usize];
                         }

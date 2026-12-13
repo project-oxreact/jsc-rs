@@ -94,3 +94,34 @@ pub(super) fn call(ctx: &Context<'_>, op: Op, layout: &mut Vec<Slot>) -> Option<
     }
     None
 }
+
+// Operations without an equivalent B3 node use explicit runtime exits.
+// Keep their exact signedness, NaN, saturation and conversion traps.
+pub(super) fn numeric(op: Op, layout: &mut Vec<Slot>) -> Option<()> {
+    use Type::*;
+    let (a, b, result) = match op {
+        Op::Numeric(0x90) => (Float, None, Float),
+        Op::Numeric(0x9e) => (Double, None, Double),
+        Op::Numeric(0x98) => (Float, Some(Float), Float),
+        Op::Numeric(0xa6) => (Double, Some(Double), Double),
+        Op::Numeric(0xa8 | 0xa9) | Op::TruncSat(0 | 1) => (Float, None, Int32),
+        Op::Numeric(0xaa | 0xab) | Op::TruncSat(2 | 3) => (Double, None, Int32),
+        Op::Numeric(0xae | 0xaf) | Op::TruncSat(4 | 5) => (Float, None, Int64),
+        Op::Numeric(0xb0 | 0xb1) | Op::TruncSat(6 | 7) => (Double, None, Int64),
+        Op::Numeric(0xb3) => (Int32, None, Float),
+        Op::Numeric(0xb5) => (Int64, None, Float),
+        Op::Numeric(0xb8) => (Int32, None, Double),
+        Op::Numeric(0xba) => (Int64, None, Double),
+        _ => return None,
+    };
+    if let Some(second) = b
+        && layout.pop()? != Slot::Number(second)
+    {
+        return None;
+    }
+    if layout.pop()? != Slot::Number(a) {
+        return None;
+    }
+    layout.push(Slot::Number(result));
+    Some(())
+}

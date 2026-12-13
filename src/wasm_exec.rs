@@ -947,6 +947,14 @@ impl Instance {
         )
     }
 
+    /// Additionally map eligible B3 blocks as native Linux x86-64 leaves.
+    /// Other blocks retain the portable evaluator or interpreter.
+    #[cfg(feature = "baseline-jit")]
+    pub fn enable_native_b3(&mut self) -> crate::wasm_compiler::Report {
+        self.enable_b3();
+        crate::wasm_compiler::emit_native(&mut self.funcs)
+    }
+
     /// Installed functions and actual block entries since installation.
     pub fn b3_report(&self) -> crate::wasm_compiler::Report {
         crate::wasm_compiler::report(&self.funcs)
@@ -1022,7 +1030,17 @@ impl Instance {
         limits: Limits,
         signatures: Signatures,
     ) -> Result<Prepared, InstantiateError> {
-        Self::prepare_with(bytes, Some(imports), limits, Some(signatures))
+        let prepared = Self::prepare_with(bytes, Some(imports), limits, Some(signatures))?;
+        #[cfg(feature = "wasm-b3")]
+        let prepared = {
+            let mut prepared = prepared;
+            #[cfg(feature = "baseline-jit")]
+            prepared.enable_native_b3();
+            #[cfg(not(feature = "baseline-jit"))]
+            prepared.enable_b3();
+            prepared
+        };
+        Ok(prepared)
     }
 
     fn prepare_with(
@@ -1221,6 +1239,14 @@ impl Prepared {
             &self.linked.signatures,
             &self.linked.type_ids,
         )
+    }
+
+    /// Additionally map eligible B3 blocks as native Linux x86-64 leaves.
+    /// Other blocks retain the portable evaluator or interpreter.
+    #[cfg(feature = "baseline-jit")]
+    pub fn enable_native_b3(&mut self) -> crate::wasm_compiler::Report {
+        self.enable_b3();
+        crate::wasm_compiler::emit_native(&mut self.funcs)
     }
 
     /// Installed functions and actual block entries since installation.

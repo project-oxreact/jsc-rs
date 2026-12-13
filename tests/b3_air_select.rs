@@ -5,9 +5,9 @@
 
 use jsc_rs::air::{self, Options as AirOptions};
 use jsc_rs::b3::{
-    EvalOutcome, EvalTermination, EvalValue, LoweringPlan, Opcode, Origin, PatchpointMeta,
-    PipelineConfig, Procedure, Reg, Type, ValueError, WorkBudget, eval_air_selection,
-    eval_procedure, lower_switches_to_branches, optimize_procedure, select_b3_to_air,
+    EvalOutcome, EvalTermination, EvalValue, LoweringPlan, Opcode, Origin, PipelineConfig,
+    Procedure, Reg, Type, ValueError, WorkBudget, eval_air_selection, eval_procedure,
+    lower_switches_to_branches, optimize_procedure, select_b3_to_air,
 };
 
 #[test]
@@ -319,35 +319,36 @@ fn b3_to_air_explicitly_rejects_unsupported_opcodes_types_and_budget_exhaustion(
         })
     ));
 
-    // 3. Patchpoint rejected explicitly at this stage.
-    let mut p_pp = Procedure::new();
-    let bp = p_pp.append_block();
-    let pp = p_pp
-        .add_patchpoint(Origin::NONE, Type::Int32, vec![], PatchpointMeta::call(1))
-        .unwrap();
-    let rp = p_pp.add_return(Origin::NONE, Some(pp)).unwrap();
-    p_pp.append_to_block(bp, pp).unwrap();
-    p_pp.append_to_block(bp, rp).unwrap();
+    // 3. Variable Get rejected explicitly at this stage.
+    let mut p_get = Procedure::new();
+    let var = p_get.add_variable(Type::Int32).unwrap();
+    let bg = p_get.append_block();
+    let get = p_get.add_get(Origin::NONE, var).unwrap();
+    let rg = p_get.add_return(Origin::NONE, Some(get)).unwrap();
+    p_get.append_to_block(bg, get).unwrap();
+    p_get.append_to_block(bg, rg).unwrap();
     assert!(matches!(
-        select_b3_to_air(&mut p_pp, WorkBudget::DEFAULT),
+        select_b3_to_air(&mut p_get, WorkBudget::DEFAULT),
         Err(ValueError::UnsupportedOpcode {
-            opcode: Opcode::Patchpoint,
+            opcode: Opcode::Get,
             ..
         })
     ));
 
-    // 4. Tuple rejected explicitly at this stage.
-    let mut p_tup = Procedure::new();
-    let tt = p_tup.add_tuple(vec![Type::Int32, Type::Int32]).unwrap();
-    let bt_blk = p_tup.append_block();
-    let bt = p_tup.add_bottom_tuple(Origin::NONE, tt).unwrap();
-    let rt = p_tup.add_return(Origin::NONE, Some(bt)).unwrap();
-    p_tup.append_to_block(bt_blk, bt).unwrap();
-    p_tup.append_to_block(bt_blk, rt).unwrap();
+    // 4. Variable Set rejected explicitly at this stage.
+    let mut p_set = Procedure::new();
+    let var = p_set.add_variable(Type::Int32).unwrap();
+    let bs = p_set.append_block();
+    let c9 = p_set.add_const32(Origin::NONE, 9);
+    let set = p_set.add_set(Origin::NONE, var, c9).unwrap();
+    let rs = p_set.add_return(Origin::NONE, None).unwrap();
+    for v in [c9, set, rs] {
+        p_set.append_to_block(bs, v).unwrap();
+    }
     assert!(matches!(
-        select_b3_to_air(&mut p_tup, WorkBudget::DEFAULT),
+        select_b3_to_air(&mut p_set, WorkBudget::DEFAULT),
         Err(ValueError::UnsupportedOpcode {
-            opcode: Opcode::BottomTuple,
+            opcode: Opcode::Set,
             ..
         })
     ));

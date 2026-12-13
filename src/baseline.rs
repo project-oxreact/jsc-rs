@@ -72,6 +72,9 @@ mod profile;
 #[cfg(feature = "baseline-jit")]
 mod runtime;
 pub mod safepoint;
+#[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+#[path = "wasm_compiler/x86.rs"]
+pub(crate) mod wasm_native;
 #[cfg(feature = "baseline-jit")]
 pub(crate) mod weak;
 pub mod x86_64;

@@ -3,7 +3,7 @@ use super::*;
 use crate::dfg::{BitOp, LooseEqKind, RelOp, StrictEqKind};
 use b3::{Opcode as O, Origin, Reg};
 
-pub(super) fn emit(source: Source) -> Result<Lowered, Error> {
+pub(super) fn emit(source: Source, stop: &AtomicBool) -> Result<Lowered, Error> {
     let mut procedure = Procedure::new();
     let blocks: Vec<_> = source
         .blocks
@@ -22,6 +22,7 @@ pub(super) fn emit(source: Source) -> Result<Lowered, Error> {
             .map(|slot| slot.and_then(|i| results.get(i).copied()))
             .collect();
         for i in body.nodes.clone() {
+            poll(stop)?;
             let node = &source.nodes[i];
             let o = Origin::bytecode(node.origin.offset as u32);
             let mut record = |value, reason| {
@@ -173,6 +174,7 @@ pub(super) fn emit(source: Source) -> Result<Lowered, Error> {
     }
     let mut edges: HashMap<_, Vec<Upsilon>> = HashMap::new();
     for edge in &source.incoming {
+        poll(stop)?;
         let from = blocks[edge.from];
         let to = blocks[edge.to];
         edges.entry((from, to)).or_default().push(Upsilon {

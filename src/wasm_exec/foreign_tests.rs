@@ -252,3 +252,31 @@ fn recursion_below_the_bound_through_hosts_returns() {
     }
     slot.borrow_mut().take();
 }
+
+#[test]
+fn b3_rechecks_mutable_table_targets_across_instances() {
+    let mut other = provider();
+    let mut owner = dispatcher();
+    Rc::get_mut(&mut other).unwrap().enable_b3();
+    assert_eq!(owner.enable_b3().safepoints, 1);
+    let table = owner.exported_table("t").unwrap();
+    let good = owner.add_function(via(&other, 0, (1, 0))).unwrap();
+    let wrong = owner.add_function(via(&other, 1, (1, 1))).unwrap();
+    let spin = owner.add_function(via(&other, 2, (1, 2))).unwrap();
+    owner.set_fuel(5);
+    for (target, result) in [
+        (Some(good), Ok(vec![Value::I32(21)])),
+        (Some(wrong), Err(CallError::Trap(Trap::BadSignature))),
+        (None, Err(CallError::Trap(Trap::BadSignature))),
+        (Some(spin), Err(CallError::Trap(Trap::OutOfFuel))),
+        (Some(0), Ok(vec![Value::I32(8)])),
+    ] {
+        table.set(2, Value::FuncRef(target)).unwrap();
+        assert_eq!(dispatch(&mut owner, 2, 7), result);
+        if target == Some(spin) {
+            assert_eq!(owner.fuel_left(), 0);
+        }
+    }
+    assert_eq!(owner.b3_report().ir_entries, 8);
+    assert!(other.b3_report().ir_entries > 1);
+}

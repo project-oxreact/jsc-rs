@@ -343,3 +343,265 @@ fn tail_transfer_replaces_frame_and_ordinary_recursion_stays_bounded() {
         assert_eq!(i.fuel_left(), 1);
     }
 }
+
+#[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_words_backedges_and_mixed_traps_have_distinct_counters() {
+    let mut m = Module::new();
+    m.export_func(
+        "mul",
+        &[I32, I32],
+        &[I32],
+        &[],
+        Code::new().get(0).get(1).op(0x6c).i32(5).op(0x6b),
+    );
+    m.export_func(
+        "loop",
+        &[I32],
+        &[I32],
+        &[],
+        Code::new()
+            .loop_(&[0x40], Code::new().get(0).i32(1).op(0x6b).tee(0).br_if(0))
+            .get(0),
+    );
+    m.export_func(
+        "div",
+        &[I32],
+        &[I32],
+        &[],
+        Code::new().i32(6).get(0).op(0x6d),
+    );
+    let bytes = m.build();
+    let mut prepared = Instance::prepare(&bytes, Imports::new(), Limits::default()).unwrap();
+    let report = prepared.enable_native_b3();
+    assert!(report.native_bytes > 0);
+    assert_eq!(report.native_blocks, 3);
+    let mut i = prepared.finish(&bytes, 4).unwrap();
+    assert_eq!(
+        i.call("mul", &[Value::I32(i32::MAX), Value::I32(2)])
+            .unwrap(),
+        [Value::I32(-7)]
+    );
+    assert_eq!(i.call("loop", &[Value::I32(4)]).unwrap(), [Value::I32(0)]);
+    assert_eq!(i.fuel_left(), 0);
+    assert_eq!(i.b3_report().native_entries, 6);
+    assert_eq!(i.b3_report().ir_entries, 0);
+    assert_eq!(
+        i.call("loop", &[Value::I32(5)]),
+        Err(CallError::Trap(Trap::OutOfFuel))
+    );
+    assert_eq!(
+        i.call("div", &[Value::I32(0)]),
+        Err(CallError::Trap(Trap::DivisionByZero))
+    );
+    assert_eq!(i.b3_report().ir_entries, 1);
+    assert_eq!(i.b3_report().native_entries, 10);
+}
+
+#[test]
+fn conversion_exits_preserve_signed_zero_saturation_and_traps() {
+    let mut m = Module::new();
+    m.export_func("convert", &[F64], &[I32], &[], Code::new().get(0).op(0xaa));
+    m.export_func(
+        "sat",
+        &[F64],
+        &[I64],
+        &[],
+        Code::new().get(0).raw(&[0xfc, 7]),
+    );
+    m.export_func(
+        "copy",
+        &[F64, F64],
+        &[I64],
+        &[],
+        Code::new().get(0).op(0x9e).get(1).op(0xa6).op(0xbd),
+    );
+    m.export_func("unsigned", &[I64], &[F32], &[], Code::new().get(0).op(0xb5));
+    let bytes = m.build();
+    let mut reference = Instance::new(&bytes).unwrap();
+    let mut i = Instance::new(&bytes).unwrap();
+    assert_eq!(i.enable_b3().compiled_functions, 4);
+    for x in [f64::NAN, f64::INFINITY, -0.0, 0.5, 2147483648.0, -9.75] {
+        for name in ["convert", "sat"] {
+            let args = [Value::F64(x)];
+            assert_eq!(i.call(name, &args), reference.call(name, &args));
+        }
+    }
+    assert_eq!(
+        i.call("copy", &[Value::F64(0.5), Value::F64(-1.0)])
+            .unwrap(),
+        [Value::I64(i64::MIN)]
+    );
+    assert_eq!(
+        i.call("unsigned", &[Value::I64(-1)]).unwrap(),
+        [Value::F32(u64::MAX as f32)]
+    );
+}
+
+#[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_reference_calls_recover_after_suspension_and_drop_tail_frames() {
+    let mut m = Module::new();
+    let sig = m.ty(&[I32], &[I32]);
+    let f = m.import_func("env", "f", sig);
+    m.table(1, None);
+    m.elements(0, 0, &[f]);
+    let entry = m.func(
+        sig,
+        &[],
+        Code::new()
+            .i32(6)
+            .get(0)
+            .ref_func(f)
+            .raw(&[0x14, 0])
+            .op(0x6a),
+    );
+    let tail = m.func(sig, &[], Code::new().get(0).ref_func(f).raw(&[0x15, 0]));
+    let mut imports = Imports::new();
+    imports.function(
+        "env",
+        "f",
+        HostFunction::suspending(&[ValueType::I32], &[ValueType::I32], 1),
+    );
+    let mut i = Instance::with_imports(&m.build(), imports).unwrap();
+    let report = i.enable_native_b3();
+    assert_eq!(report.native_blocks, 3);
+    for (index, depth, expected) in [(entry, 1, 10), (tail, 0, 4)] {
+        let Turn::Import(call) = i.begin(index, &[Value::I32(9)], 2).unwrap() else {
+            panic!()
+        };
+        assert_eq!(call.depth(), depth);
+        assert_eq!(call.request.args, [Value::I32(9)]);
+        let Turn::Returned(results) = i.resume(*call, &[Value::I32(4)], 10).unwrap() else {
+            panic!()
+        };
+        assert_eq!(results, [Value::I32(expected)]);
+        assert_eq!(i.fuel_left(), 0);
+    }
+    assert_eq!(i.b3_report().native_entries, 3);
+    assert_eq!(i.b3_report().ir_entries, 0);
+}
+
+#[test]
+fn unsupported_suffix_declines_before_any_store_and_mixed_calls_resume() {
+    let mut m = Module::new();
+    m.memory(1, None);
+    m.export("bytes", 2, 0);
+    let g = m.global(I32, false, Code::new().i32(4));
+    let ty = m.ty(&[], &[I32]);
+    let callee = m.func(
+        ty,
+        &[],
+        Code::new()
+            .i32(0)
+            .i32(0)
+            .mem(0x28, 0, 0)
+            .i32(1)
+            .op(0x6a)
+            .mem(0x36, 0, 0)
+            .global_get(g),
+    );
+    m.export_func(
+        "mixed",
+        &[],
+        &[I32],
+        &[],
+        Code::new().i32(3).call(callee).op(0x6a),
+    );
+    let mut i = Instance::new(&m.build()).unwrap();
+    let report = i.enable_b3();
+    assert_eq!(
+        (report.compiled_functions, report.interpreted_functions),
+        (1, 1)
+    );
+    assert_eq!(i.memory("bytes").unwrap()[0], 0);
+    assert_eq!(i.call("mixed", &[]).unwrap(), [Value::I32(7)]);
+    assert_eq!(i.b3_report().ir_entries, 2);
+    assert_eq!(i.memory("bytes").unwrap()[0], 1);
+}
+
+#[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_signed_unsigned_and_float_operations_match_the_interpreter() {
+    let mut m = Module::new();
+    m.export_func(
+        "cmp",
+        &[I32, I32],
+        &[I32, I32, I32, I32],
+        &[],
+        Code::new()
+            .get(0)
+            .get(1)
+            .op(0x48)
+            .get(0)
+            .get(1)
+            .op(0x49)
+            .get(0)
+            .get(1)
+            .op(0x75)
+            .get(0)
+            .get(1)
+            .op(0x76),
+    );
+    m.export_func(
+        "cmp64",
+        &[I64, I64],
+        &[I32, I32],
+        &[],
+        Code::new().get(0).get(1).op(0x55).get(0).get(1).op(0x56),
+    );
+    m.export_func(
+        "float",
+        &[F64, F64],
+        &[F64],
+        &[],
+        Code::new()
+            .get(0)
+            .get(1)
+            .op(0xa3)
+            .f64(2.0)
+            .op(0xa2)
+            .f64(1.0)
+            .op(0xa1),
+    );
+    let bytes = m.build();
+    let mut reference = Instance::new(&bytes).unwrap();
+    let mut i = Instance::new(&bytes).unwrap();
+    assert_eq!(i.enable_native_b3().native_blocks, 3);
+    for (name, args) in [
+        ("cmp", [Value::I32(-16), Value::I32(34)]),
+        ("cmp64", [Value::I64(i64::MIN), Value::I64(0)]),
+        ("float", [Value::F64(7.0), Value::F64(2.0)]),
+        ("float", [Value::F64(-7.0), Value::F64(0.0)]),
+    ] {
+        assert_eq!(i.call(name, &args), reference.call(name, &args));
+    }
+    assert_eq!(i.b3_report().native_entries, 4);
+    assert_eq!(i.b3_report().ir_entries, 0);
+}
+
+#[test]
+fn compilation_budget_includes_expanded_nodes_and_survives_reinstallation() {
+    let mut m = Module::new();
+    for name in ["one", "two"] {
+        m.export_func(name, &[I32, I32, I32], &[I32], &[], Code::new().get(0));
+    }
+    let mut i = Instance::new(&m.build()).unwrap();
+    // Each body has only two instructions but imports three typed slots.
+    for _ in 0..2 {
+        let report = crate::wasm_compiler::install_bounded(
+            &mut i.funcs,
+            &i.linked.signatures,
+            &i.linked.type_ids,
+            9,
+        );
+        assert_eq!(report.compiled_functions, 1);
+        assert_eq!(report.nodes, 7);
+    }
+    for name in ["one", "two"] {
+        assert_eq!(i.call(name, &[Value::I32(9); 3]).unwrap(), [Value::I32(9)]);
+    }
+    assert_eq!(i.b3_report().ir_entries, 1);
+    assert_eq!(i.enable_b3().compiled_functions, 2);
+    assert_eq!(i.b3_report().ir_entries, 1);
+}

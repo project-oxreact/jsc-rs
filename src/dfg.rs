@@ -108,7 +108,8 @@ pub use dominators::{
 pub use eval::{
     DEFAULT_EVAL_STEP_BUDGET, EvalOutcome, EvalTrace, EvalValue, MAX_EVAL_CALL_DEPTH, OsrExitEvent,
     evaluate_compiled_plan, evaluate_compiled_plan_with_heap, evaluate_ssa_graph,
-    evaluate_ssa_graph_with_heap, evaluate_ssa_graph_with_receiver_and_heap,
+    evaluate_ssa_graph_from_block_with_registers, evaluate_ssa_graph_with_heap,
+    evaluate_ssa_graph_with_receiver_and_heap,
 };
 pub use eval_heap::{
     ArrId, CallableBody, EffectEvent, EvalHeap, HeapArray, HeapObject, NativeEffectKind, ObjId,

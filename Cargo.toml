@@ -21,6 +21,9 @@ system-icu = []
 # Opt-in Linux x86-64 strict-W^X native Baseline JIT execution. Off by default: without it
 # static bytecode lowering and x86-64 encoding stay available with zero `unsafe` JIT code.
 baseline-jit = []
+# Opt the JS WebAssembly embedding into B3. Combined with baseline-jit,
+# eligible Linux x86-64 blocks run through the sealed native backend.
+wasm-b3 = []
 
 [[test]]
 name = "baseline_native_exec"

@@ -817,6 +817,7 @@ fn dispatch(funcs: &[Func], linked: &Linked, state: &mut State) -> Result<Option
         return Ok(None);
     };
     let imported = linked.slots.len();
+    let mut scratch = crate::wasm_compiler::Scratch::default();
     let mut func = funcs.get(func_index).ok_or(Trap::Inconsistent)?;
     macro_rules! save_frame {
         () => {
@@ -894,7 +895,7 @@ fn dispatch(funcs: &[Func], linked: &Linked, state: &mut State) -> Result<Option
         let op = if let Some(plan) = &func.plan {
             // No replay. A compiled block publishes its frame before the
             // shared runtime performs the terminal operation exactly once.
-            let (next, op) = plan.execute(pc, base, &mut state.stack)?;
+            let (next, op) = plan.execute(pc, base, &mut state.stack, &mut scratch)?;
             pc = next;
             op
         } else {

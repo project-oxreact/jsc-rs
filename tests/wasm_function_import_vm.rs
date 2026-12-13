@@ -186,6 +186,10 @@ fn the_budget_bounds_a_callee_through_importers() {
 
 const SCRIPT: &[(&str, &[&str])] = &[
     (
+        "var b=mod(typesec([[[],[]],[[111],[111,I32]]]),sec(2,vec([imp('env','f',[0,0])])),funcs([1]),sec(5,vec([lim(1,2)])),exports([exp('go',0,1),exp('mem',2,0)]),code([body([32,0,208,111,33,0,16,0,65,128,128,4,45,0,0])]));var n=0;var q=c(b,function(){gc();if(++n===1){var old=q.mem.buffer;q.mem.grow(1);new Uint8Array(q.mem.buffer)[65536]=71;var inner=q.go({v:8});print(inner[0].v,inner[1],old.byteLength);gc()}});var r=q.go({v:19});print(r[0].v,r[1],n)",
+        &["8 71 0", "19 71 2"],
+    ),
+    (
         "var b=mod(sec(1,vec([[96,1,I32,1,I32],[96,2,100,0,I32,1,I32]])),funcs([0,1]),exports([exp('f',0,0),exp('x',0,1)]),code([body([32,0,65,1,106]),body([32,1,32,0,21,0])]));var q=inst(b).exports;var n=0;for(var j=0;j<80;j++)n=q.x(q.f,n);print(n)",
         &["80"],
     ),

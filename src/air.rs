@@ -120,6 +120,8 @@ mod shuffle;
 mod spill;
 mod spill_plan;
 mod verify;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod x86_64;
 
 pub use allocate::{
     AllocateError, AllocateOptions, Allocation, BankAllocation, BankBudget, allocate,
@@ -166,6 +168,10 @@ pub use spill_plan::{
     FixKind, Fixup, SpillPlan, SpillPlanError, interval_for_spill, plan_spill_fills,
 };
 pub use verify::{AllocationFault, verify_allocation};
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub use x86_64::{
+    EncodedGpr, GprError, GprInst, GprOperand, GprWidth, Label, encode_gpr, gpr_from_index,
+};
 
 use std::collections::BTreeSet;
 
