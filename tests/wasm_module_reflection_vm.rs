@@ -9,7 +9,9 @@
 //!     cargo test --test wasm_module_reflection_vm -- --include-ignored
 //! ```
 
-use jsc_rs::compiler::{Error as CompileError, compile};
+#[cfg(not(feature = "system-icu"))]
+use jsc_rs::compiler::Error as CompileError;
+use jsc_rs::compiler::compile;
 use jsc_rs::interpreter::Error;
 use std::process::Command;
 
@@ -54,6 +56,7 @@ fn failure(source: &str) -> Option<Error> {
         .err()
 }
 
+#[cfg(not(feature = "system-icu"))]
 fn refused(source: &str) -> bool {
     match compile(&source.encode_utf16().collect::<Vec<_>>()) {
         Err(CompileError::Unsupported { .. } | CompileError::Binding { .. }) => true,
@@ -122,6 +125,7 @@ print(bytes(S, 1), bytes(S, null), bytes(S, ['a']), bytes(S, 5n), bytes(S, true)
 print(first.length, first[0] === second[0], first[2].byteLength);
 new Uint8Array(first[2])[0] = 99;
 print(new Uint8Array(first[2])[0], new Uint8Array(second[2])[0], new Uint8Array(WebAssembly.Module.customSections(Z, 'a')[2])[0]);
+t('cs slice',()=>WebAssembly.Module.customSections(Z,'a')[2].slice(1).byteLength);
 var empty = WebAssembly.Module.customSections(Z, 'end')[0];
 print(empty.byteLength, String(empty), empty.resizable, empty.detached);
 var view = new Uint8Array(WebAssembly.Module.customSections(Z, 'a')[2]);
@@ -129,6 +133,7 @@ view[1] = 7; print(Array.from(view).join(), Array.from(new Uint8Array(WebAssembl
         &[
             "3 false 2",
             "99 4 4",
+            "cs slice => 1",
             "0 [object ArrayBuffer] false false",
             "4,7 4,5",
         ],
@@ -241,18 +246,14 @@ fn custom_section_names_accept_dates() {
     assert_eq!(lines(&source), ["date name => 0"]);
 }
 
-/// Programs that run natively and require an unsupported interface here.
-const REFUSED: &[&str] = &[
-    r#"t('cs slice',()=>WebAssembly.Module.customSections(Z,'a')[2].slice(1).byteLength);"#,
-    #[cfg(not(feature = "system-icu"))]
-    r#"t('date name',()=>WebAssembly.Module.customSections(Z,new Date(0)).length);"#,
-];
+#[cfg(not(feature = "system-icu"))]
+const DATE_NAME: &str =
+    r#"t('date name',()=>WebAssembly.Module.customSections(Z,new Date(0)).length);"#;
 
+#[cfg(not(feature = "system-icu"))]
 #[test]
-fn unsupported_paths_fail_explicitly() {
-    for &body in REFUSED {
-        assert!(refused(&program(body)), "{body}");
-    }
+fn date_names_require_icu() {
+    assert!(refused(&program(DATE_NAME)));
 }
 
 #[test]
@@ -407,18 +408,13 @@ fn native_programs() {
     compare_with_native(&program(&many_sections(30, 30)));
 }
 
-/// What this engine refuses is what the native shell runs, so each refusal marks a real gap.
+#[cfg(not(feature = "system-icu"))]
 #[test]
 #[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
-fn native_runs_what_this_engine_refuses() {
+fn native_accepts_date_names() {
     let (native, library) = live_binaries();
-    for &body in REFUSED {
-        // The native shell runs the program to its end, whatever it throws.
-        let wrapped =
-            format!("try {{ {body} }} catch (e) {{ print('threw', e.name) }}\nprint('done')");
-        let file = program_file(&program(&wrapped));
-        let output = run_program(&native, Some(&library), &file, &[]);
-        std::fs::remove_file(&file).expect("remove the program");
-        assert!(output.ends_with("done\n"), "{body}: {output}");
-    }
+    let file = program_file(&program(DATE_NAME));
+    let output = run_program(&native, Some(&library), &file, &[]);
+    std::fs::remove_file(&file).expect("remove the program");
+    assert_eq!(output, "date name => 0\n");
 }
