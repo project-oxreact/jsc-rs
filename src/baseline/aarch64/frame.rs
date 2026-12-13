@@ -84,13 +84,13 @@ impl FrameLayout {
         outgoing_bytes: u32,
         spill_bytes: u32,
     ) -> Result<Self, FrameError> {
-        if outgoing_bytes % STACK_ALIGNMENT != 0 {
+        if !outgoing_bytes.is_multiple_of(STACK_ALIGNMENT) {
             return Err(FrameError::MisalignedOutgoing(outgoing_bytes));
         }
         if kind == FrameKind::Leaf && outgoing_bytes != 0 {
             return Err(FrameError::LeafWithOutgoing(outgoing_bytes));
         }
-        if spill_bytes % 8 != 0 {
+        if !spill_bytes.is_multiple_of(8) {
             return Err(FrameError::MisalignedSpill(spill_bytes));
         }
 
@@ -159,7 +159,7 @@ impl FrameLayout {
     /// Absolute offset from `sp` for a lowerer spill slot.
     #[must_use]
     pub fn spill_address(&self, slot_offset: u32) -> Option<u32> {
-        if slot_offset % 8 != 0 || slot_offset.saturating_add(8) > self.spill_bytes {
+        if !slot_offset.is_multiple_of(8) || slot_offset.saturating_add(8) > self.spill_bytes {
             return None;
         }
         self.spill_offset.checked_add(slot_offset)
@@ -177,7 +177,7 @@ impl FrameLayout {
     /// Whether the post-prologue `sp` is 16-byte aligned.
     #[must_use]
     pub const fn is_aligned(&self) -> bool {
-        self.frame_size % STACK_ALIGNMENT == 0
+        self.frame_size.is_multiple_of(STACK_ALIGNMENT)
     }
 }
 
@@ -253,7 +253,7 @@ impl From<EncodeError> for FrameError {
 }
 
 fn pair_imm7(offset: i64) -> Result<u32, EncodeError> {
-    if offset % 8 != 0 {
+    if !offset.is_multiple_of(8) {
         return Err(EncodeError::MemOffsetMisaligned { offset, size: 8 });
     }
     let imm7 = offset / 8;
@@ -270,8 +270,7 @@ fn pair_word(
     base: u32,
     offset: i64,
     rn: Gpr,
-    rt: u32,
-    rt2: u32,
+    [rt, rt2]: [u32; 2],
 ) -> Result<u32, EncodeError> {
     let imm7 = pair_imm7(offset)?;
     let vector_bit = if vector { 1u32 << 26 } else { 0 };
@@ -294,8 +293,7 @@ pub fn stp_gpr_pre_word(rt: Gpr, rt2: Gpr, rn: Gpr, offset: i64) -> Result<u32, 
         0x2980_0000,
         offset,
         rn,
-        u32::from(rt.code()),
-        u32::from(rt2.code()),
+        [u32::from(rt.code()), u32::from(rt2.code())],
     )
 }
 
@@ -308,8 +306,7 @@ pub fn ldp_gpr_post_word(rt: Gpr, rt2: Gpr, rn: Gpr, offset: i64) -> Result<u32,
         0x2880_0000,
         offset,
         rn,
-        u32::from(rt.code()),
-        u32::from(rt2.code()),
+        [u32::from(rt.code()), u32::from(rt2.code())],
     )
 }
 
@@ -322,8 +319,7 @@ pub fn stp_gpr_offset_word(rt: Gpr, rt2: Gpr, rn: Gpr, offset: i64) -> Result<u3
         0x2900_0000,
         offset,
         rn,
-        u32::from(rt.code()),
-        u32::from(rt2.code()),
+        [u32::from(rt.code()), u32::from(rt2.code())],
     )
 }
 
@@ -336,8 +332,7 @@ pub fn ldp_gpr_offset_word(rt: Gpr, rt2: Gpr, rn: Gpr, offset: i64) -> Result<u3
         0x2900_0000,
         offset,
         rn,
-        u32::from(rt.code()),
-        u32::from(rt2.code()),
+        [u32::from(rt.code()), u32::from(rt2.code())],
     )
 }
 
@@ -350,8 +345,7 @@ pub fn stp_fpr_offset_word(rt: Fpr, rt2: Fpr, rn: Gpr, offset: i64) -> Result<u3
         0x2900_0000,
         offset,
         rn,
-        u32::from(rt.code()),
-        u32::from(rt2.code()),
+        [u32::from(rt.code()), u32::from(rt2.code())],
     )
 }
 
@@ -364,8 +358,7 @@ pub fn ldp_fpr_offset_word(rt: Fpr, rt2: Fpr, rn: Gpr, offset: i64) -> Result<u3
         0x2900_0000,
         offset,
         rn,
-        u32::from(rt.code()),
-        u32::from(rt2.code()),
+        [u32::from(rt.code()), u32::from(rt2.code())],
     )
 }
 
@@ -380,7 +373,7 @@ pub fn emit_stack_adjust(
     }
     let (imm12, shift) = if amount <= 0xfff {
         (amount, 0)
-    } else if amount % 0x1000 == 0 && amount >> 12 <= 0xfff {
+    } else if amount.is_multiple_of(0x1000) && amount >> 12 <= 0xfff {
         (amount >> 12, 12)
     } else {
         return Err(FrameError::FrameTooLarge(amount));
@@ -544,7 +537,7 @@ pub fn validate_call_boundary(
             actual: boundary.outgoing_bytes,
         });
     }
-    if boundary.outgoing_bytes % STACK_ALIGNMENT != 0 || !layout.is_aligned() {
+    if !boundary.outgoing_bytes.is_multiple_of(STACK_ALIGNMENT) || !layout.is_aligned() {
         return Err(FrameError::MisalignedOutgoing(boundary.outgoing_bytes));
     }
 
