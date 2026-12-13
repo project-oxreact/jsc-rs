@@ -72,6 +72,8 @@ mod profile;
 #[cfg(feature = "baseline-jit")]
 mod runtime;
 pub mod safepoint;
+#[cfg(feature = "baseline-jit")]
+pub(crate) mod weak;
 pub mod x86_64;
 
 pub use add::{
@@ -102,7 +104,7 @@ pub use profile::{
 #[cfg(feature = "baseline-jit")]
 pub use runtime::{
     BaselineRunResult, BaselineStats, BaselineTier, BlockTransitionCounters, CallSiteFeedback,
-    CallSiteState, JettisonReason, execute_script_with_baseline,
+    CallSiteState, JettisonReason, RootStats, execute_script_with_baseline,
     execute_script_with_baseline_and_output,
 };
 

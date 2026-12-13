@@ -1719,6 +1719,7 @@ pub(crate) trait BaselineHook {
         &mut self,
         block_id: Option<usize>,
         entry: crate::baseline::EntryKind,
+        captured: &[usize],
         locals: &mut [RuntimeValue],
         arguments: &[RuntimeValue],
         budget: usize,
@@ -2594,7 +2595,14 @@ fn drive_in_place<B: ScriptHost>(
                 && let Some(hook) = baseline.as_deref_mut()
             {
                 let (locals, arguments) = active.registers.split_at_mut(block.locals);
-                match hook.try_execute(block_id, entry_kind, locals, arguments, stack.budget) {
+                match hook.try_execute(
+                    block_id,
+                    entry_kind,
+                    &block.captured,
+                    locals,
+                    arguments,
+                    stack.budget,
+                ) {
                     Some(Ok(crate::baseline::NativeExecution::Return {
                         value,
                         remaining_budget,
@@ -2807,6 +2815,7 @@ fn drive_in_place<B: ScriptHost>(
                     match hook.try_execute(
                         block_id,
                         crate::baseline::EntryKind::OsrLoop(offset),
+                        &block.captured,
                         locals,
                         arguments,
                         stack.budget,

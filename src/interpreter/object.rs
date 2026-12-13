@@ -177,6 +177,8 @@ pub(crate) struct Realm {
     pub(super) pending_wait: RefCell<Option<AsyncWait>>,
     pub(in crate::interpreter) agent: Agent,
     space: ObjectSpace,
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) baseline_roots: crate::baseline::weak::Registry,
     globals: realms::Globals,
     prototypes: Cell<Option<prototypes::Prototypes>>,
     arguments: RefCell<HashMap<Value, arguments::Kind>>,
@@ -362,6 +364,13 @@ impl Realm {
     }
 
     fn prune_after_collection(&self, deaths: Option<&[crate::heap::Handle]>) {
+        #[cfg(feature = "baseline-jit")]
+        self.baseline_roots.process(|handle| {
+            self.space
+                .vm()
+                .is_live(Value::Cell(handle))
+                .unwrap_or(false)
+        });
         // Wasm extern handles can go away when a live table changes.
         // The other weak indexes only lose keys when heap cells die.
         if deaths == Some(&[]) {
@@ -1595,9 +1604,10 @@ impl Realm {
         self: &Rc<Self>,
         base: &R,
         cache: &mut crate::inline_cache::PropertyInlineCache,
+        roots: &Rc<crate::baseline::weak::Dependencies>,
     ) -> Result<(Option<R>, bool), Error> {
         let key = cache.key().clone();
-        let mut scratch = crate::objects::PropertyCacheScratch::default();
+        let mut scratch = crate::objects::PropertyCacheScratch::for_baseline(roots);
         let (outcome, invalidated) = self.cached_get(base, &key, cache, &mut scratch)?;
         Ok((
             match outcome {
@@ -1616,9 +1626,10 @@ impl Realm {
         base: &R,
         value: R,
         cache: &mut crate::inline_cache::PropertyInlineCache,
+        roots: &Rc<crate::baseline::weak::Dependencies>,
     ) -> Result<(bool, bool), Error> {
         let key = cache.key().clone();
-        let mut scratch = crate::objects::PropertyCacheScratch::default();
+        let mut scratch = crate::objects::PropertyCacheScratch::for_baseline(roots);
         let (outcome, invalidated) = self.cached_put(base, &key, value, cache, &mut scratch)?;
         Ok((matches!(outcome, CachedPut::Wrote), invalidated))
     }
@@ -1761,6 +1772,8 @@ mod date_tests {
     }
 }
 
+#[cfg(test)]
+mod safepoints;
 #[cfg(test)]
 mod eden_tests {
     use super::*;

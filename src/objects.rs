@@ -542,9 +542,21 @@ impl Default for ObjectSpace {
 /// them does not allocate once the longest seen chain fits.
 #[derive(Default)]
 pub(crate) struct PropertyCacheScratch {
+    #[cfg(feature = "baseline-jit")]
+    dependencies: Option<Rc<crate::baseline::weak::Dependencies>>,
     handles: Vec<Handle>,
     shapes: Vec<crate::shapes::ShapeId>,
     guards: Vec<PrototypeGuard>,
+}
+
+#[cfg(feature = "baseline-jit")]
+impl PropertyCacheScratch {
+    pub(crate) fn for_baseline(roots: &Rc<crate::baseline::weak::Dependencies>) -> Self {
+        Self {
+            dependencies: Some(Rc::clone(roots)),
+            ..Self::default()
+        }
+    }
 }
 
 impl ObjectSpace {
@@ -1384,6 +1396,12 @@ impl ObjectSpace {
         scratch.shapes.clear();
         scratch.guards.clear();
         while let Some(step) = cursor {
+            #[cfg(feature = "baseline-jit")]
+            if scratch.dependencies.is_some()
+                && scratch.handles.len() >= crate::baseline::weak::MAX_PROTOTYPES
+            {
+                return Ok((Decision::Slow(SlowReason::StaleSnapshot), None, false));
+            }
             let (shape, next_proto, step_ordinary) = self.vm.read(Value::Cell(step), |o| {
                 let ok = o.proxy.is_none()
                     && !o.module_namespace
@@ -1413,6 +1431,13 @@ impl ObjectSpace {
 
         let chain = ChainSnapshot::new(receiver_guard, &scratch.guards);
         let decision = cache.decide(&shapes, &chain);
+        #[cfg(feature = "baseline-jit")]
+        if let Some(roots) = &scratch.dependencies
+            && cache.case_count() != 0
+            && !matches!(decision, Decision::Slow(_))
+        {
+            roots.record(&scratch.handles);
+        }
         let invalidated = cache.take_invalidated()
             || matches!(decision, Decision::Slow(SlowReason::StaleSnapshot));
         let holder = match decision {

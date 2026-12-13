@@ -10,6 +10,7 @@
 //! function entry (`pc == 0`) or hot-loop OSR (`op_loop_hint`), and fall back
 //! to the interpreter when compilation is refused or a guard fails.
 
+mod gc;
 use super::VirtualRegister;
 use super::function::{
     CallSiteKind, CompileError, CompiledBaselineBlock, EntryKind, ExecError, NativeExecution,
@@ -23,6 +24,7 @@ use crate::interpreter::{
 };
 use crate::objects::{ArrayReadOutcome, ArrayWritePlan};
 use crate::property::{MAX_ARRAY_INDEX, PropertyKey, parse_array_index};
+pub use gc::RootStats;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -232,6 +234,8 @@ pub struct BaselineTier<'a> {
     scope_caches: HashMap<(Option<usize>, usize), ScopeInlineCache>,
     small_index_keys: Vec<Option<Arc<[u16]>>>,
     stats: BaselineStats,
+    roots: gc::Maps,
+    weak: super::weak::CodeRoots,
 }
 
 impl<'a> BaselineTier<'a> {
@@ -249,6 +253,8 @@ impl<'a> BaselineTier<'a> {
             scope_caches: HashMap::new(),
             small_index_keys: vec![None; SMALL_INDEX_KEY_CACHE_LEN],
             stats: BaselineStats::default(),
+            roots: gc::Maps::default(),
+            weak: super::weak::CodeRoots::default(),
         }
     }
 
@@ -505,6 +511,12 @@ impl<'a> BaselineTier<'a> {
         &self.stats
     }
 
+    /// Materialized root recovery and conservative fallback counts.
+    #[must_use]
+    pub const fn root_stats(&self) -> &RootStats {
+        &self.roots.stats
+    }
+
     /// Execute `script` with opt-in Baseline promotion and interpreter fallback.
     pub fn execute_value(&mut self, budget: usize) -> Result<RuntimeValue, interpreter::Error> {
         self.execute_value_with_output(budget, |_| {})
@@ -528,7 +540,37 @@ impl<'a> BaselineTier<'a> {
         budget: usize,
         print: impl FnMut(&[RuntimeValue]) -> Result<(), interpreter::Error>,
     ) -> Result<RuntimeValue, interpreter::Error> {
-        self.script.run_with_baseline(budget, print, self)
+        // Each execution has a new realm. Guard identities are not
+        // transferable, even when shapes or frame indices happen to match.
+        // Count discarded guards here instead of waiting for a later
+        // lookup to notice that its shape graph has changed.
+        for ((id, _), cache) in self.property_caches.drain() {
+            if cache.case_count() > 0 {
+                self.stats.property_cache_invalidations += 1;
+                self.block_counters
+                    .entry(id)
+                    .or_default()
+                    .property_cache_invalidations += 1;
+            }
+        }
+        for ((id, _), cache) in self.scope_caches.drain() {
+            let count = cache.cases.len();
+            self.stats.scope_cache_invalidations += count;
+            self.block_counters
+                .entry(id)
+                .or_default()
+                .scope_cache_invalidations += count;
+        }
+        self.call_links.clear();
+        self.weak = Default::default();
+        let result = self.script.run_with_baseline(budget, print, self);
+        // Revocation is immediate. Keep the backing executable mapped
+        // until no old native continuation can still be requested.
+        self.weak.finish(|id| {
+            self.cache.remove(&id);
+            self.roots.stats.invalidated_blocks += 1;
+        });
+        result
     }
 }
 
@@ -537,10 +579,15 @@ impl BaselineHook for BaselineTier<'_> {
         &mut self,
         block_id: Option<usize>,
         entry: EntryKind,
+        captured: &[usize],
         locals: &mut [RuntimeValue],
         arguments: &[RuntimeValue],
         budget: usize,
     ) -> Option<Result<NativeExecution, ExecError>> {
+        if self.weak.revoked(block_id) {
+            self.roots.stats.revoked_entries += 1;
+            return None;
+        }
         if !self.cache.contains_key(&block_id) {
             self.compile_hot_candidates();
         }
@@ -562,7 +609,12 @@ impl BaselineHook for BaselineTier<'_> {
                 return None;
             }
         }
-        let compiled = self.compiled_block(block_id)?;
+        let BlockSlot::Compiled {
+            block: compiled, ..
+        } = self.cache.get(&block_id)?
+        else {
+            return None;
+        };
         match entry {
             EntryKind::FunctionEntry => {}
             EntryKind::OsrLoop(offset) => {
@@ -591,7 +643,16 @@ impl BaselineHook for BaselineTier<'_> {
                 }
             }
         }
-        let result = compiled.execute_activation_frame(entry, locals, arguments, budget);
+        let mut frame = gc::Frame {
+            locals,
+            arguments,
+            captured,
+        };
+        self.roots.enter(self.script, block_id, entry, &mut frame);
+        let result = compiled.execute_activation_frame(entry, frame.locals, arguments, budget);
+        if let Ok(exit) = &result {
+            self.roots.exit(block_id, exit, &mut frame);
+        }
         match entry {
             EntryKind::FunctionEntry => {
                 self.stats.native_entries += 1;
@@ -1229,6 +1290,10 @@ impl BaselineHook for BaselineTier<'_> {
             }
         };
 
+        let Some(roots) = self.weak.watch(block_id, &realm.baseline_roots) else {
+            self.roots.stats.uncached_sites += 1;
+            return Ok(false);
+        };
         let cache = self
             .property_caches
             .entry((block_id, pc))
@@ -1238,7 +1303,7 @@ impl BaselineHook for BaselineTier<'_> {
 
         let (hit_ok, invalidated) = match access_kind {
             AccessKind::Get => {
-                let (hit, invalidated) = realm.try_cached_get(base, cache)?;
+                let (hit, invalidated) = realm.try_cached_get(base, cache, roots)?;
                 let stored = if let Some(value) = hit
                     && let Some(dst) = site.dst_local
                     && let Some(slot) = locals.get_mut(dst as usize)
@@ -1258,7 +1323,7 @@ impl BaselineHook for BaselineTier<'_> {
                 else {
                     return Ok(false);
                 };
-                realm.try_cached_put(base, value, cache)?
+                realm.try_cached_put(base, value, cache, roots)?
             }
             AccessKind::In => unreachable!(),
         };
