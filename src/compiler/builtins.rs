@@ -152,9 +152,14 @@ pub(super) enum Host {
     ArrayIncludesLength,
     ArrayIncludesFromIndex,
     ArrayIndexOfReceiver,
+    ArrayLastIndexFrom,
     SameValueZero,
     /// One element of an explicit `.apply` argument list.
     ApplyArgument,
+    /// Whether an explicit `.apply` argument list has an element.
+    ApplyArgumentPresent,
+    /// A bounded search exceeded its element visits.
+    ArraySearchLimit,
     ToStringValue,
     ToStringSymbolCheck,
     IsUndefined,
@@ -1307,8 +1312,11 @@ impl Builtin {
                     | Host::ArrayIncludesLength
                     | Host::ArrayIncludesFromIndex
                     | Host::ArrayIndexOfReceiver
+                    | Host::ArrayLastIndexFrom
                     | Host::SameValueZero
                     | Host::ApplyArgument
+                    | Host::ApplyArgumentPresent
+                    | Host::ArraySearchLimit
                     | Host::ToStringValue
                     | Host::ToStringSymbolCheck
                     | Host::IsUndefined
@@ -1778,6 +1786,24 @@ impl Builtin {
                 };
                 Word::from_number_purified(start)
             }
+            Host::ArrayLastIndexFrom => {
+                let length = argument(args, 1).try_to_number()?;
+                let present = argument(args, 2)
+                    .as_scalar()
+                    .and_then(Word::as_bool)
+                    .unwrap_or(false);
+                if !present {
+                    return Ok(Word::from_number_purified(length - 1.0).into());
+                }
+                let index = to_integer_or_infinity(argument(args, 0).try_to_number()?);
+                let last = length - 1.0;
+                let start = if index >= 0.0 {
+                    index.min(last)
+                } else {
+                    length + index
+                };
+                Word::from_number_purified(start)
+            }
             Host::SameValueZero => {
                 Word::from_bool(same_value_zero(argument(args, 0), argument(args, 1)))
             }
@@ -1805,6 +1831,28 @@ impl Builtin {
                 }
                 return object.array_get(index as u32);
             }
+            Host::ApplyArgumentPresent => {
+                let list = argument(args, 0);
+                let index = argument(args, 1).try_to_number()?;
+                let RuntimeValue::Object(object) = list else {
+                    if list.as_scalar().is_some_and(Word::is_undefined_or_null) {
+                        return Ok(Word::from_bool(false).into());
+                    }
+                    return Err(Error::Unsupported {
+                        offset: self.offset,
+                        opcode: "op_call",
+                    });
+                };
+                if !object.has_array_storage() {
+                    return Err(Error::Unsupported {
+                        offset: self.offset,
+                        opcode: "op_call",
+                    });
+                }
+                let length = object.array_length()?;
+                Word::from_bool(index >= 0.0 && index < f64::from(length))
+            }
+            Host::ArraySearchLimit => return Err(Error::StringLimit),
             Host::ToStringSymbolCheck => {
                 if matches!(first, RuntimeValue::Symbol(_)) {
                     return Err(crate::interpreter::symbol_string_error());

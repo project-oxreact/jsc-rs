@@ -79,6 +79,7 @@ mod array_includes;
 mod array_index_of;
 mod array_iteration;
 mod array_join;
+mod array_last_index_of;
 mod array_locale;
 mod array_slice;
 mod bindings;

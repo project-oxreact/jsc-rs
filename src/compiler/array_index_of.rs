@@ -52,15 +52,17 @@ use super::*;
 use crate::interpreter::PrototypeKind;
 
 impl Compiler<'_> {
-    /// Recognize `Array.prototype.indexOf.call(...)` and `.apply(...)` before
-    /// their arguments run. The virtual builtin has no value to look up, so a
-    /// concrete `Array.prototype.indexOf` shadow falls back to dispatch.
-    pub(super) fn index_of_shadow(
+    /// Recognize the explicit search forms of `Array.prototype.indexOf` or
+    /// `Array.prototype.lastIndexOf` before their arguments run. The virtual
+    /// builtin has no value to look up, so a concrete shadow falls back to
+    /// ordinary dispatch.
+    pub(super) fn array_search_shadow(
         &mut self,
         p: &Program,
         object: ExprId,
         depth: u16,
         call: (usize, usize),
+        name: &str,
     ) -> Result<Option<(i32, Label)>> {
         let ExprKind::Member {
             object: prototype,
@@ -79,7 +81,7 @@ impl Compiler<'_> {
             return Ok(None);
         };
         if self.prototype_kind(p, *base, property) != Some(PrototypeKind::Array)
-            || Self::spelled_key(p, method).as_deref() != Some("indexOf")
+            || Self::spelled_key(p, method).as_deref() != Some(name)
         {
             return Ok(None);
         }
@@ -97,6 +99,16 @@ impl Compiler<'_> {
         self.out
             .branch(opcode("op_jfalse"), &[Register(shadow)], args)?;
         Ok(Some((shadow, args)))
+    }
+
+    pub(super) fn index_of_shadow(
+        &mut self,
+        p: &Program,
+        object: ExprId,
+        depth: u16,
+        call: (usize, usize),
+    ) -> Result<Option<(i32, Label)>> {
+        self.array_search_shadow(p, object, depth, call, "indexOf")
     }
 
     /// The intrinsic `indexOf` algorithm for
