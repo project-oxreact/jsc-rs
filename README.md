@@ -8,7 +8,9 @@ ARM64 and Windows x86-64.
 
 **Current status — experimental.** The Rust shell compiles and interprets a
 subset of JavaScript. You can run it without installing WebKit or linking a
-native JavaScript engine. The Rust library also exposes individual engine
+native JavaScript engine. On Linux x86-64 the Rust library can also run
+some hot integer functions and loops through the experimental
+[Baseline JIT](#execution-tiers). The library exposes individual engine
 components and a partial C API. Full compatibility and performance parity
 remain open. Do not use this build for untrusted scripts.
 
@@ -128,8 +130,8 @@ disconnects the proxy. Some operations on nested proxies remain unsupported.
 Scripts can use selected `Math`, `Number`, `String`, `Array`, `Object` and
 `Reflect` operations, inspect property descriptors and change prototype
 links. Symbol keys retain their identity through property access and
-collection lookup. `Object(symbol)` wraps a symbol, and the wrapper's
-`valueOf()` returns the original symbol. Scripts can read well-known symbols, use
+collection lookup. Scripts can wrap numbers, booleans and symbols as
+objects and recover their primitive values with `valueOf()`. Scripts can read well-known symbols, use
 `Symbol.toStringTag` and inspect built-in iterator methods. Calling
 custom script iterators remains unsupported. `Object.fromEntries` builds
 objects from iterable key-value pairs, including symbol keys. Maps and
@@ -143,7 +145,9 @@ with `getOrInsert` or compute it lazily with a direct call to
 and `intersection` accept Sets and the keys of Maps.
 
 Scripts can parse and serialize JSON and access `ArrayBuffer` storage
-through typed arrays and `DataView`. Typed arrays support `set`, `fill`,
+through typed arrays and `DataView`. A buffer transfer detaches the
+original buffer and its views. `Uint8Array` supports `fromHex`, `toHex`
+and `setFromHex`. Typed arrays support `set`, `fill`,
 `copyWithin`, `slice` and `subarray`. Numeric typed arrays also support
 `at`, `includes`, `indexOf`, `lastIndexOf`, `reverse`,
 `forEach`, `map`, `filter`, `reduce`, `reduceRight`, `every`, `some` and the
@@ -217,17 +221,28 @@ slow path. See the [function examples](tests/baseline_functions.rs).
 [`Script::baseline_candidates()`](src/compiler/hot_blocks.rs) selects
 blocks that crossed their threshold. At supported loop entries it can
 identify which locals must survive a transfer out of the interpreter.
-The [Linux x86-64 encoder](src/baseline/x86_64.rs) emits machine code
-for guarded 32-bit integer addition and subtraction, with exits for
-unexpected types and overflow. The engine still executes all JavaScript
-in the interpreter.
+
+On Linux x86-64, build with `cargo build --release --features baseline-jit`
+and call `jsc_rs::baseline::execute_script_with_baseline(&script, budget)`
+to opt into native execution. The [Baseline runtime](src/baseline/runtime.rs)
+returns the result and statistics for compilation, native entries and exits.
+The shell and the usual `Script::execute` methods keep using the interpreter.
+
+The [compiler](src/baseline/function.rs) accepts a subset of integer
+arithmetic, comparisons, branches and loops. It can enter compiled code
+when a function starts or while a hot loop is running. On a type mismatch
+or overflow, the interpreter resumes at the affected bytecode with the
+remaining instruction budget. Dynamically compiled functions, async
+functions and blocks with exception handlers stay in the interpreter.
+The [executable memory layer](src/baseline/platform.rs) changes pages
+from writable to executable before calling the generated code.
 
 The [DFG](src/dfg.rs) discovers basic blocks and control-flow edges in
-bytecode and uses profiles to predict addition and subtraction results.
+bytecode, computes dominators and predicts addition and subtraction results.
 [B3](src/b3.rs) builds scalar SSA values and folds integer and floating-point
 constants. Checked integer operations retain an exit for overflow.
 [Air](src/air.rs) computes temporary liveness, builds an interference
-graph and assigns registers within a register bank.
+graph, assigns registers and allocates stack slots for spilled values.
 
 ### What the complete port includes
 
@@ -237,8 +252,8 @@ graph and assigns registers within a register bank.
 | VM and runtime | Call frames, exceptions, tagged values, property descriptors, shared prototypes, promises, microtasks and async suspension | Full call and construction semantics, realms, host callbacks, builtins, promise combinators and module loading |
 | Memory management | Handles, roots, tracing and object storage | Production allocation, write barriers, generational and concurrent collection, weak references, finalization and external storage lifetimes |
 | Standard library | Rust components for BigInt, JSON, collections, dates, typed buffers, array methods and jobs | Complete script integration, shared memory, Atomics, internationalization, locale and time-zone behavior |
-| JavaScript execution | Rust interpreter, inline caches, arithmetic profiles, hot block selection and DFG arithmetic predictions | Low-level interpreter parity, full profiling, Baseline JIT, DFG and FTL optimization, on-stack replacement and deoptimization |
-| Machine code | Baseline x86-64 integer arithmetic encoding, B3 constant folding and Air register coloring | B3 and Air lowering, register allocation, assemblers, relocation, executable memory, disassembly and DOMJIT integration |
+| JavaScript execution | Rust interpreter, inline caches, arithmetic profiles, opt-in Linux x86-64 Baseline execution and DFG analysis | Low-level interpreter parity, full profiling, broader Baseline coverage, DFG and FTL optimization, on-stack replacement and deoptimization across tiers |
+| Machine code | Linux x86-64 executable memory, B3 constant folding and Air register coloring | B3 and Air lowering, register allocation, assemblers, relocation, other platforms, disassembly and DOMJIT integration |
 | Regular expressions | Pattern parsing, Yarr matching, literal execution and replacement components | Full Unicode and capture semantics, string method integration and regular expression JIT |
 | WebAssembly | Decoding, validation, interpretation and synchronous calls from JavaScript | Full import support, shared memory, advanced reference types, full JavaScript interoperation, IPInt interpretation and the BBQ and OMG compiler tiers |
 | Embedding and tools | Rust library, `jsc` shell, Linux shared library and a C API subset | Public ABI and platform bindings, shell options and workers, debugger, inspector protocol, profiling, diagnostics, generators and offline tools |
