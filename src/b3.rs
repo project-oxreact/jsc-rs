@@ -21,6 +21,8 @@
 //   Source/JavaScriptCore/b3/B3UpsilonValue.h / B3PatchpointValue.h (Copyright (C) 2015-2016 Apple Inc.)
 //   Source/JavaScriptCore/b3/B3Validate.cpp       (Copyright (C) 2015-2017 Apple Inc.)
 //   Source/JavaScriptCore/b3/B3ReduceStrength.cpp (Copyright (C) 2008-2023 Apple Inc.)
+//   Source/JavaScriptCore/b3/B3EliminateDeadCode.cpp (Copyright (C) 2015-2019 Apple Inc.)
+//   Source/JavaScriptCore/b3/B3Generate.cpp       (Copyright (C) 2015-2020 Apple Inc.)
 //   Source/JavaScriptCore/jit/Reg.h              (Copyright (C) 2014-2019 Apple Inc.)
 //   Source/JavaScriptCore/runtime/PureNaN.h         (Copyright (C) 2014 Apple Inc.)
 //   Source/JavaScriptCore/runtime/MathCommon.{h,cpp} (Copyright (C) 2015-2023 / 2015-2016 Apple Inc.)
@@ -59,6 +61,7 @@ mod const_float;
 pub mod dominators;
 mod float_common;
 pub mod natural_loops;
+pub mod optimize;
 pub mod procedure;
 pub mod validate;
 pub mod value;
@@ -75,6 +78,10 @@ pub use const64::Const64;
 pub use dominators::{Dominators, MAX_NODES_FOR_SEMI_NCA, naive_dominator_sets};
 pub use float_common::{P_NAN, P_NAN_BITS, f_max, f_min, purify_nan, purify_nan_f32};
 pub use natural_loops::{CfgEdge, NaturalLoop, NaturalLoops};
+pub use optimize::{
+    PassRecord, PipelineConfig, PipelineReport, eliminate_dead_code, optimize_procedure,
+    reduce_strength, simplify_cfg,
+};
 pub use procedure::{CheckFold, CheckedFold, Folded, Procedure};
 pub use validate::validate_procedure;
 pub use value::{

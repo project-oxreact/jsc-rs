@@ -888,6 +888,92 @@ impl Procedure {
         Ok(())
     }
 
+    /// Insert an unowned `value` into `block` immediately before `anchor`.
+    /// Rejects out-of-range handles, duplicate ownership, or an `anchor` not
+    /// in `block` without mutating state.
+    pub fn insert_before_value_in_block(
+        &mut self,
+        block: BlockId,
+        anchor: ValueId,
+        value: ValueId,
+    ) -> Result<(), ValueError> {
+        self.check_block(block)?;
+        let idx = block.index() as usize;
+        let Some(pos) = self.blocks[idx].iter().position(|&v| v == anchor) else {
+            return Err(ValueError::NotInBlock {
+                value: anchor,
+                block,
+            });
+        };
+        let Some(&owner) = self.owner.get(value.index() as usize) else {
+            return Err(ValueError::OutOfRange {
+                id: HandleId::Value(value),
+            });
+        };
+        if owner.is_some() {
+            return Err(ValueError::DuplicateOwner { value });
+        }
+        self.blocks[idx].insert(pos, value);
+        self.owner[value.index() as usize] = Some(block);
+        self.invalidate_cfg();
+        Ok(())
+    }
+
+    /// Merge a linear jump edge `from -> to` when `from` ends in `Jump(to)`,
+    /// `to != from`, `to != BlockId(0)`, and `from` is `to`'s sole live
+    /// predecessor. Moves all values of `to` onto `from` (replacing `from`'s
+    /// `Jump`), adopts `to`'s successors, marks `to` dead, and invalidates
+    /// CFG analyses. Returns `Ok(true)` if merged, `Ok(false)` if not eligible.
+    pub fn merge_jump_successor(&mut self, from: BlockId, to: BlockId) -> Result<bool, ValueError> {
+        self.check_block(from)?;
+        self.check_block(to)?;
+        if from == to || to.index() == 0 {
+            return Ok(false);
+        }
+        let fidx = from.index() as usize;
+        let tidx = to.index() as usize;
+        if self.successors[fidx].as_slice() != [to] {
+            return Ok(false);
+        }
+        if self.predecessors[tidx].as_slice() != [from] {
+            return Ok(false);
+        }
+        let Some(&last_vid) = self.blocks[fidx].last() else {
+            return Ok(false);
+        };
+        if self.get_value(last_vid).map(Value::opcode) != Some(Opcode::Jump) {
+            return Ok(false);
+        }
+
+        // Remove `from`'s Jump terminal.
+        let popped = self.blocks[fidx].pop().expect("non-empty from block");
+        self.owner[popped.index() as usize] = None;
+
+        // Move all values from `to` into `from`.
+        let moved = std::mem::take(&mut self.blocks[tidx]);
+        for &vid in &moved {
+            self.owner[vid.index() as usize] = Some(from);
+        }
+        self.blocks[fidx].extend(moved);
+
+        // Adopt `to`'s successors on `from` (rewriting any self-loop `to -> to`
+        // would not happen since pred(to) == [from], and rewriting `to -> from`
+        // preserves `from -> from`).
+        let to_succs = std::mem::take(&mut self.successors[tidx]);
+        for &s in &to_succs {
+            self.remove_predecessor(s, to);
+        }
+        self.predecessors[tidx].clear();
+        self.alive[tidx] = false;
+        self.successors[fidx].clear();
+        self.successors[fidx].extend_from_slice(&to_succs);
+        for &s in &to_succs {
+            self.add_predecessor(s, from);
+        }
+        self.invalidate_cfg();
+        Ok(true)
+    }
+
     /// Replace `id` in-place with `Identity(target)` while preserving its
     /// stable [`ValueId`]. Rejects out-of-range handles, self-identity, and
     /// mismatched or Void types without mutating.
