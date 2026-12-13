@@ -53,8 +53,8 @@
 
 mod evaluation;
 mod schedule;
-pub(crate) use evaluation::ModuleBody;
 pub use evaluation::{AsyncGraph, Evaluation};
+pub(crate) use evaluation::{Instance, LoadedCode, Loader, ModuleBody, ModulePlan, Registry};
 
 use crate::parser::{self, ExportSource, ImportName};
 use std::borrow::Borrow;
@@ -125,6 +125,7 @@ impl std::error::Error for Error {}
 /// A fully resolved graph. Its entry point has index zero.
 #[derive(Debug)]
 pub struct Graph {
+    pub(crate) sources: Option<std::rc::Rc<HashMap<String, String>>>,
     pub(crate) units: Vec<Unit>,
     pub(crate) order: Vec<usize>,
 }
@@ -134,7 +135,7 @@ pub(crate) struct Unit {
     pub id: String,
     pub source: Vec<u16>,
     pub syntax: parser::Module,
-    dependencies: Vec<usize>,
+    pub(crate) dependencies: Vec<usize>,
     pub async_dependencies: Vec<usize>,
     pub cycle_root: usize,
     pub imports: HashMap<String, Target>,
@@ -176,7 +177,7 @@ impl Graph {
 
 // Virtual IDs use slash-separated components. Only dot-relative requests
 // depend on the referrer. Bare keys have no extension or package probing.
-fn resolve(referrer: Option<&str>, specifier: &str) -> Result<String, Error> {
+pub(crate) fn resolve(referrer: Option<&str>, specifier: &str) -> Result<String, Error> {
     if specifier.len() > 4096 {
         return Err(Error::Limit);
     }
@@ -224,6 +225,44 @@ where
     K: Eq + Hash + Borrow<str>,
     V: AsRef<str>,
 {
+    let mut unlimited = usize::MAX;
+    let mut graph = link_static(entry, sources, &mut unlimited)?;
+    // Only a graph containing an import expression needs to retain the
+    // caller's map. Unrequested sources stay text until the loader runs.
+    if graph.units.iter().any(|unit| {
+        unit.syntax
+            .program
+            .expressions
+            .iter()
+            .any(|e| matches!(e.kind, parser::ExprKind::DynamicImport(_)))
+    }) {
+        if sources.len() > 1024 {
+            return Err(Error::Limit);
+        }
+        let mut bytes = 4 * 1024 * 1024usize;
+        let mut owned = HashMap::new();
+        for (key, text) in sources {
+            let id = key.borrow();
+            if id.len() > 4096 {
+                return Err(Error::Limit);
+            }
+            bytes = bytes.checked_sub(text.as_ref().len()).ok_or(Error::Limit)?;
+            owned.insert(id.to_owned(), text.as_ref().to_owned());
+        }
+        graph.sources = Some(std::rc::Rc::new(owned));
+    }
+    Ok(graph)
+}
+
+pub(crate) fn link_static<K, V>(
+    entry: &str,
+    sources: &HashMap<K, V>,
+    budget: &mut usize,
+) -> Result<Graph, Error>
+where
+    K: Eq + Hash + Borrow<str>,
+    V: AsRef<str>,
+{
     let mut units = Vec::new();
     let mut ids = HashMap::new();
     let mut pending = vec![(resolve(None, entry)?, None)];
@@ -242,6 +281,7 @@ where
         remaining_source = remaining_source
             .checked_sub(text.len())
             .ok_or(Error::Limit)?;
+        *budget = budget.checked_sub(text.len() + 1).ok_or(Error::Limit)?;
         let source: Vec<_> = text.encode_utf16().collect();
         let syntax = parser::parse_module(&source).map_err(|error| Error::Parse {
             module: id.clone(),
@@ -278,7 +318,11 @@ where
     let order = postorder(&units);
     resolve_bindings(&mut units)?;
     schedule::prepare(&mut units, &order);
-    Ok(Graph { units, order })
+    Ok(Graph {
+        units,
+        order,
+        sources: None,
+    })
 }
 
 // Mark on entry, append on exit. Back edges never recurse through Rust.

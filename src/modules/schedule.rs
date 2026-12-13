@@ -11,9 +11,6 @@ impl Unit {
 }
 
 pub(super) fn prepare(units: &mut [Unit], order: &[usize]) {
-    if !units.iter().any(|m| m.syntax.top_level_await) {
-        return;
-    }
     // Kosaraju's second pass labels each strongly connected component
     // with the first module entered by the original depth-first traversal.
     let mut incoming = vec![Vec::new(); units.len()];

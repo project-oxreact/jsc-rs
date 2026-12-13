@@ -4,7 +4,10 @@
 //! Nested functions capture the root through ordinary static links.
 
 use super::*;
-use crate::modules::{AsyncGraph, Error as ModuleError, Graph, ModuleBody, Target, Unit};
+use crate::modules::{
+    AsyncGraph, Error as ModuleError, Graph, LoadedCode, Loader, ModuleBody, ModulePlan, Registry,
+    Target, Unit,
+};
 
 struct Namespace {
     object: i32,
@@ -28,16 +31,42 @@ impl Graph {
                 module: unit.id.clone(),
             });
         }
-        self.compile_graph(false)
+        self.compile_graph(false, None, &Registry::new())
     }
 
     /// Compile a graph (including synchronous graphs) for promise-based
     /// evaluation. One interpreter checkpoint drains all ready branches.
     pub fn compile_async(&self) -> std::result::Result<AsyncGraph, ModuleError> {
-        self.compile_graph(true).map(AsyncGraph)
+        self.compile_graph(true, None, &Registry::new())
+            .map(AsyncGraph)
     }
 
-    fn compile_graph(&self, asynchronous: bool) -> std::result::Result<Script, ModuleError> {
+    fn loader(&self) -> Option<Loader<Builtin>> {
+        let sources = self.sources.clone()?;
+        Some(std::rc::Rc::new(move |entry, instances, base, budget| {
+            let graph = crate::modules::link_static(entry, &sources, budget)?;
+            let script = graph.compile_graph(true, Some(base), instances)?;
+            Ok(LoadedCode {
+                source: std::rc::Rc::from(script.source.as_ref()),
+                main: script.main,
+                functions: script.functions,
+            })
+        }))
+    }
+
+    fn compile_graph(
+        &self,
+        asynchronous: bool,
+        base: Option<usize>,
+        instances: &Registry,
+    ) -> std::result::Result<Script, ModuleError> {
+        let scheduled = asynchronous || self.sources.is_some();
+        let order: Vec<_> = self
+            .order
+            .iter()
+            .copied()
+            .filter(|&i| !instances.contains_key(&self.units[i].id))
+            .collect();
         let mut source = Vec::new();
         let mut plans = Vec::new();
         for unit in &self.units {
@@ -54,7 +83,10 @@ impl Graph {
             });
             source.extend_from_slice(&unit.source);
         }
-        let mut functions = FunctionTable::default();
+        let mut functions = FunctionTable {
+            base,
+            ..Default::default()
+        };
         let mut scopes = vec![Scope::new()];
         let mut root = Compiler::new(
             &mut scopes,
@@ -67,7 +99,7 @@ impl Graph {
         root.module_body = true;
         let mut bodies = Vec::new();
         let mut rank = vec![0; self.order.len()];
-        for (position, &id) in self.order.iter().enumerate() {
+        for (position, &id) in order.iter().enumerate() {
             rank[id] = position;
         }
         let mut origins = Vec::new();
@@ -85,21 +117,33 @@ impl Graph {
                 current = index;
                 root.argument_references = &plan.references;
                 root.block_names = &plan.names;
-                root.reserve_module(plan.tree)?;
-                root.module_metadata(&self.units[index])?;
+                if !instances.contains_key(&self.units[index].id) {
+                    root.reserve_module(plan.tree)?;
+                    root.module_metadata(&self.units[index])?;
+                }
                 environments.push(std::mem::take(&mut root.scopes[1]));
             }
             let mut namespaces = Vec::new();
             let mut cells = HashMap::new();
             for (index, unit) in self.units.iter().enumerate() {
                 current = index;
-                namespaces.push(root.namespace()?);
+                let existing = instances.get(&unit.id);
+                namespaces.push(root.namespace(existing.map(|old| &old.namespace))?);
                 let key = root.constant(RuntimeValue::text("value"))?;
                 for (_, target) in &unit.exports {
                     if let Target::Local(owner, name) = target
                         && *owner == index
                         && let std::collections::hash_map::Entry::Vacant(item) = cells.entry(target)
                     {
+                        if let Some(old) = existing {
+                            let cell = root.constant(old.cells[name].clone())?;
+                            let reg = root.snapshot(cell)?;
+                            let mut entry = Entry::local(0, reg, false);
+                            entry.module_cell();
+                            environments[index].insert(name.clone(), entry);
+                            item.insert(reg);
+                            continue;
+                        }
                         let (reg, initialized) = environments[index]
                             .get_mut(name)
                             .ok_or_else(|| Error::Binding {
@@ -118,6 +162,9 @@ impl Graph {
             }
             for (index, unit) in self.units.iter().enumerate() {
                 current = index;
+                if instances.contains_key(&unit.id) {
+                    continue;
+                }
                 bind_imports(unit, index, &mut environments, &namespaces);
                 let object = namespaces[index].object;
                 for (name, target) in &unit.exports {
@@ -139,7 +186,7 @@ impl Graph {
             // Declaration instantiation precedes the first body, even when
             // a back edge exposes a function from a not-yet-evaluated module.
             for phase in [Phase::Instantiate, Phase::Evaluate] {
-                for &index in &self.order {
+                for &index in &order {
                     current = index;
                     let plan = &plans[index];
                     root.argument_references = &plan.references;
@@ -149,14 +196,30 @@ impl Graph {
                     let first = root.functions.blocks.len();
                     match phase {
                         Phase::Instantiate => root.module_functions(plan.tree)?,
-                        Phase::Evaluate if asynchronous => {
+                        Phase::Evaluate if scheduled => {
                             let unit = &self.units[index];
                             let has_await = unit.syntax.top_level_await;
                             bodies.push(ModuleBody {
                                 register: root.module_callback(plan.tree, has_await)?,
                                 has_await,
                                 cycle_root: rank[unit.cycle_root],
-                                waits: unit.async_dependencies.iter().map(|&d| rank[d]).collect(),
+                                name: unit.id.clone(),
+                                namespace: namespaces[index].object,
+                                cells: unit
+                                    .exports
+                                    .iter()
+                                    .filter_map(|(_, target)| match target {
+                                        Target::Local(owner, name) if *owner == index => {
+                                            Some((name.clone(), cells[target]))
+                                        }
+                                        _ => None,
+                                    })
+                                    .collect(),
+                                dependencies: unit
+                                    .dependencies
+                                    .iter()
+                                    .map(|&id| self.units[id].id.clone())
+                                    .collect(),
                             });
                         }
                         Phase::Evaluate => {
@@ -181,8 +244,12 @@ impl Graph {
             module: self.units[current].id.clone(),
             error,
         })?;
-        if asynchronous {
-            main.module_plan = Some(bodies.into_boxed_slice());
+        if scheduled {
+            main.module_plan = Some(Box::new(ModulePlan {
+                bodies,
+                synchronous: !asynchronous,
+                loader: self.loader(),
+            }));
         }
         relocate(&mut main, |pc| {
             let n = origins.partition_point(|&(start, _)| start <= pc);
@@ -219,9 +286,14 @@ fn bind_imports(unit: &Unit, index: usize, scopes: &mut [Scope], namespaces: &[N
 impl Compiler<'_> {
     // Allocate every identity before populating re-exports, even when
     // namespaces refer back to each other.
-    fn namespace(&mut self) -> Result<Namespace> {
+    fn namespace(&mut self, existing: Option<&RuntimeValue>) -> Result<Namespace> {
         let object = self.local()?;
-        self.empty_object(object)?;
+        if let Some(previous) = existing {
+            let value = self.constant(previous.clone())?;
+            self.mov(object, value)?;
+        } else {
+            self.empty_object(object)?;
+        }
         let cell = self.local()?;
         self.empty_object(cell)?;
         let key = self.constant(RuntimeValue::text("value"))?;
@@ -263,7 +335,12 @@ impl Compiler<'_> {
             false,
         )?;
         let end = self.out.position();
-        let promise = self.emit_call(Callee::Import { rejected: false }, &[text], call, false)?;
+        let mut arguments = vec![text];
+        if let Some(Binding::Local { slot, .. }) = self.binding("import.referrer") {
+            arguments.push(self.load(slot)?);
+        }
+        let promise =
+            self.emit_call(Callee::Import { rejected: false }, &arguments, call, false)?;
         self.mov(result, promise)?;
         let done = self.out.new_label();
         self.out.branch(opcode("op_jmp"), &[], done)?;
@@ -281,6 +358,17 @@ impl Compiler<'_> {
 
     fn module_metadata(&mut self, unit: &Unit) -> Result<()> {
         let expressions = &unit.syntax.program.expressions;
+        if expressions
+            .iter()
+            .any(|e| matches!(e.kind, ExprKind::DynamicImport(_)))
+        {
+            let id = self.constant(RuntimeValue::text(&unit.id))?;
+            let private = self.snapshot(id)?;
+            self.scopes[self.base].insert(
+                "import.referrer".into(),
+                Entry::local(self.level, private, false),
+            );
+        }
         if expressions
             .iter()
             .any(|e| matches!(e.kind, ExprKind::ImportMeta))

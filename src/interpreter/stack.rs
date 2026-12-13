@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 mod dynamic;
+mod imports;
 pub(crate) use dynamic::{DynamicCode, DynamicGoal, DynamicSource, EvalCompiler};
 
 type OwnedBlock<B> = Rc<(Block<B>, Rc<[u16]>)>;
@@ -130,7 +131,7 @@ impl FunctionKind {
 
 /// Immutable after emission. Each block owns its call sites and constants.
 pub(crate) struct Block<B> {
-    pub module_plan: Option<Box<[crate::modules::ModuleBody]>>,
+    pub module_plan: Option<Box<crate::modules::ModulePlan<B>>>,
     pub code: Bytecode,
     pub level: u32,
     pub constants: Vec<RuntimeValue>,
@@ -775,9 +776,28 @@ fn execute_script_inner<B: Copy>(
         }
         if stack.tasks.busy() || stack.live.is_empty() {
             if stack.live.is_empty() && stack.tasks.idle() {
-                return stack.completion.ok_or(Error::Heap)?;
+                let result = stack.completion.ok_or(Error::Heap)??;
+                if main
+                    .module_plan
+                    .as_ref()
+                    .is_some_and(|plan| plan.synchronous)
+                {
+                    return imports::synchronous_result(result);
+                }
+                return Ok(result);
             }
             budget = budget.checked_sub(1).ok_or(Error::BudgetExceeded(0))?;
+            if stack.tasks.loading.is_some() {
+                stack.load_import(
+                    main,
+                    &realm,
+                    &mut dynamic,
+                    &mut functions,
+                    &mut budget,
+                    &mut available,
+                )?;
+                continue;
+            }
             stack.step(&functions, script_source, &realm, &mut available, |args| {
                 host(print, args, Runtime::new(&realm), script_source)
             })?;
@@ -1051,10 +1071,21 @@ fn execute_script_inner<B: Copy>(
             }
             Exit::Return(value) => {
                 if let Some(plan) = &block.module_plan {
-                    let (frame, _) = active.frame();
-                    let graph = microtasks::Modules::new(plan, &frame, &realm, value, &mut budget)?;
-                    stack.pop(&mut available);
-                    stack.completion = Some(Ok(stack.tasks.start_modules(graph)));
+                    let importing = stack.tasks.installing.take();
+                    let (frame, _) = stack.frame(id).frame();
+                    if let Some((key, target)) = importing {
+                        let mut graph = stack.tasks.modules.take().ok_or(Error::Heap)?;
+                        let (frame, _) = stack.frame(id).frame();
+                        graph.install(&plan.bodies, &frame, &mut budget)?;
+                        stack.tasks.modules = Some(graph);
+                        stack.pop(&mut available);
+                        stack.tasks.request_module(&realm, key, target)?;
+                    } else {
+                        let mut graph = microtasks::Modules::new(&realm, value, plan.bodies.len())?;
+                        graph.install(&plan.bodies, &frame, &mut budget)?;
+                        stack.pop(&mut available);
+                        stack.completion = Some(Ok(stack.tasks.start_modules(&realm, graph)?));
+                    }
                     continue;
                 }
                 // Validate a derived return after all finally clauses. Errors
@@ -1185,7 +1216,7 @@ fn execute_script_inner<B: Copy>(
                 }
                 active.pc = resume;
                 if let Callee::Import { rejected } = target {
-                    let promise = stack.tasks.import(&realm, args, rejected)?;
+                    let promise = stack.tasks.import(&realm, args, rejected, &mut budget)?;
                     stack.frame(id).frame().0.write(dst, promise)?;
                     continue;
                 }

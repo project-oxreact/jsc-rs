@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Dynamic modules append code to the existing VM just like eval. Their
+//! instantiation frame has no caller scope and shares the realm and budget.
+use super::*;
+use crate::modules::{Error as LinkError, Evaluation};
+
+pub(super) fn synchronous_result(value: RuntimeValue) -> Result<RuntimeValue, Error> {
+    match value.object()?.module_evaluation()? {
+        Evaluation::Fulfilled(namespace) => Ok(namespace),
+        Evaluation::Rejected(value) => Err(Error::Thrown { offset: 0, value }),
+        Evaluation::Pending => Err(Error::Heap),
+    }
+}
+
+impl<'a, B: Copy> Stack<'a, B> {
+    pub(super) fn load_import(
+        &mut self,
+        main: &Block<B>,
+        realm: &Rc<Realm>,
+        dynamic: &mut dynamic::Dynamic<B>,
+        functions: &mut Vec<Code<'a, B>>,
+        budget: &mut usize,
+        available: &mut usize,
+    ) -> Result<(), Error> {
+        let (key, target) = self.tasks.loading.take().ok_or(Error::Heap)?;
+        let loader = main
+            .module_plan
+            .as_ref()
+            .and_then(|p| p.loader.as_ref())
+            .ok_or(Error::Heap)?;
+        let registry = &self.tasks.modules.as_ref().ok_or(Error::Heap)?.instances;
+        let loaded = match loader(&key, registry, functions.len(), budget) {
+            Ok(unit) => unit,
+            Err(LinkError::Limit) => return Err(Error::BudgetExceeded(0)),
+            Err(LinkError::Compile { .. } | LinkError::AsyncRequired { .. }) => {
+                return Err(Error::Unsupported {
+                    offset: 0,
+                    opcode: "dynamic module compilation",
+                });
+            }
+            Err(error) => {
+                let class = match error {
+                    LinkError::MissingModule { .. } | LinkError::InvalidSpecifier(_) => "TypeError",
+                    _ => "SyntaxError",
+                };
+                let reason = realm.exception(class, RuntimeValue::text(&error.to_string()))?;
+                return self.tasks.settle(realm, target, true, reason);
+            }
+        };
+        let block = dynamic.install_import(loaded, functions, budget)?;
+        let frame = Activation::new(block, &[], *available, None)?;
+        *available -= frame.registers.len();
+        self.tasks.installing = Some((key, target));
+        self.push(frame);
+        Ok(())
+    }
+}

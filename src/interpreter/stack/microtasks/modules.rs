@@ -1,112 +1,212 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! A module batch runs without a microtask checkpoint between ready bodies.
-//! Only the fulfillment of an actual async body starts another batch.
+//! A module batch runs without a checkpoint between ready bodies.
+//! Imported graphs extend the same registry, frame graph and job queue.
 
 use super::*;
-use crate::modules::ModuleBody;
+use crate::modules::{Instance, ModuleBody, Registry};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
+
+enum State {
+    Fresh,
+    Pending,
+    Done,
+    Failed(R),
+}
 
 struct Body {
     function: R,
     has_await: bool,
+    dependencies: Vec<usize>,
     pending: usize,
     cycle_root: usize,
-    failed: bool,
+    state: State,
     parents: Vec<usize>,
     promise: Option<R>,
+    // Distinct import promises, each resolving with its requested namespace.
+    observers: Vec<(R, R)>,
 }
 
 pub(in crate::interpreter::stack) struct Modules {
     capability: R,
     namespace: R,
+    entry: usize,
+    pub(in crate::interpreter::stack) instances: Registry,
     bodies: Vec<Body>,
     ready: BinaryHeap<Reverse<usize>>,
-    initial: bool,
-    limit: usize,
+    // Explicit DFS cursor. A synchronous failure aborts this path only.
+    walk: Vec<(usize, usize)>,
 }
 
 impl Modules {
     pub(in crate::interpreter::stack) fn new(
-        plan: &[ModuleBody],
-        frame: &Frame<'_, R>,
         realm: &Rc<Realm>,
         namespace: R,
-        budget: &mut usize,
+        count: usize,
     ) -> Result<Self, Error> {
-        // Each node is launched at most once, and each edge is released
-        // at most once. Account for the whole graph before running user code.
-        let work = plan.iter().map(|m| 1 + m.waits.len()).sum();
-        *budget = budget.checked_sub(work).ok_or(Error::BudgetExceeded(0))?;
-        let mut bodies: Vec<Body> = Vec::with_capacity(plan.len());
-        let mut ready = BinaryHeap::new();
-        for (id, module) in plan.iter().enumerate() {
-            for &dependency in &module.waits {
-                bodies[dependency].parents.push(id);
-            }
-            if module.waits.is_empty() {
-                ready.push(Reverse(id));
-            }
-            bodies.push(Body {
-                function: frame.read(module.register)?,
-                has_await: module.has_await,
-                pending: module.waits.len(),
-                cycle_root: module.cycle_root,
-                failed: false,
-                parents: Vec::new(),
-                promise: None,
-            });
-        }
         Ok(Self {
             capability: realm.new_promise()?,
             namespace,
-            bodies,
-            ready,
-            initial: true,
-            limit: plan.len(),
+            entry: count - 1,
+            instances: Registry::new(),
+            bodies: Vec::new(),
+            ready: BinaryHeap::new(),
+            walk: Vec::new(),
         })
+    }
+
+    pub(in crate::interpreter::stack) fn install(
+        &mut self,
+        plan: &[ModuleBody],
+        frame: &Frame<'_, R>,
+        budget: &mut usize,
+    ) -> Result<(), Error> {
+        let work = plan
+            .iter()
+            .map(|m| 1 + m.dependencies.len() + m.cells.len())
+            .sum();
+        *budget = budget.checked_sub(work).ok_or(Error::BudgetExceeded(0))?;
+        let base = self.bodies.len();
+        for module in plan {
+            let body = self.bodies.len();
+            let namespace = frame.read(module.namespace)?;
+            let cells = module
+                .cells
+                .iter()
+                .map(|(name, reg)| Ok((name.clone(), frame.read(*reg)?)))
+                .collect::<Result<_, Error>>()?;
+            self.instances.insert(
+                module.name.clone(),
+                Instance {
+                    body,
+                    namespace,
+                    cells,
+                },
+            );
+            self.bodies.push(Body {
+                function: frame.read(module.register)?,
+                has_await: module.has_await,
+                dependencies: Vec::new(),
+                pending: 0,
+                cycle_root: base + module.cycle_root,
+                state: State::Fresh,
+                parents: Vec::new(),
+                promise: None,
+                observers: Vec::new(),
+            });
+        }
+        for (index, module) in plan.iter().enumerate() {
+            let id = base + index;
+            for dep in &module.dependencies {
+                let target = self.instances[dep].body;
+                let root = self.bodies[target].cycle_root;
+                let wait = if self.bodies[id].cycle_root == root {
+                    target
+                } else {
+                    root
+                };
+                // A DFS back edge within an unfinished component is not a wait.
+                if wait < id {
+                    self.bodies[id].dependencies.push(wait);
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn trace(&self, mark: &mut impl FnMut(&R)) {
         mark(&self.capability);
         mark(&self.namespace);
+        for instance in self.instances.values() {
+            mark(&instance.namespace);
+            for cell in instance.cells.values() {
+                mark(cell);
+            }
+        }
         for body in &self.bodies {
             mark(&body.function);
             if let Some(promise) = &body.promise {
                 mark(promise);
             }
+            if let State::Failed(reason) = &body.state {
+                mark(reason);
+            }
+            for (promise, ns) in &body.observers {
+                mark(promise);
+                mark(ns);
+            }
         }
     }
 
-    fn complete(&mut self, realm: &Rc<Realm>, id: usize, result: Outcome) -> Result<(), Error> {
+    fn observe(&mut self, id: usize, target: R, namespace: R, queue: &mut VecDeque<Job>) {
+        let root = self.bodies[id].cycle_root;
+        let body = &mut self.bodies[root];
+        let result = match &body.state {
+            State::Done => Ok(namespace),
+            State::Failed(reason) => Err(reason.clone()),
+            State::Fresh | State::Pending => {
+                body.observers.push((target, namespace));
+                if matches!(body.state, State::Fresh) {
+                    self.walk.push((root, 0));
+                }
+                return;
+            }
+        };
+        queue.push_back(Job::Publish(target, result));
+    }
+
+    fn publish(
+        &mut self,
+        realm: &Rc<Realm>,
+        id: usize,
+        error: Option<&R>,
+        queue: &mut VecDeque<Job>,
+    ) -> Result<(), Error> {
+        for (target, namespace) in std::mem::take(&mut self.bodies[id].observers) {
+            queue.push_back(Job::Publish(
+                target,
+                error.map_or(Ok(namespace), |e| Err(e.clone())),
+            ));
+        }
+        if id == self.entry {
+            // The entry capability is private. Unlike import(), this does
+            // not assimilate a namespace export named then.
+            realm.settle(
+                &self.capability,
+                error.is_some(),
+                error.unwrap_or(&self.namespace).clone(),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn complete(
+        &mut self,
+        realm: &Rc<Realm>,
+        id: usize,
+        result: Outcome,
+        queue: &mut VecDeque<Job>,
+    ) -> Result<(), Error> {
         self.bodies[id].promise = None;
         if let Err(reason) = result {
-            // A synchronous failure during DFS aborts traversal. Branches
-            // already started still get their own jobs and continuations.
-            if self.initial {
-                self.ready.clear();
-                self.limit = id;
-            }
-            // Reject waiting ancestors iteratively. A later dependency
-            // must not wake another member of a failed cycle, even when
-            // that member has no direct wait edge to the rejection.
             let mut failed = vec![id];
+            failed.extend(self.walk.drain(..).map(|(node, _)| node));
             while let Some(node) = failed.pop() {
                 let body = &mut self.bodies[node];
-                if !body.failed {
-                    body.failed = true;
+                if !matches!(body.state, State::Failed(_)) {
+                    body.state = State::Failed(reason.clone());
                     failed.append(&mut body.parents);
+                    self.publish(realm, node, Some(&reason), queue)?;
                 }
             }
-            // The capability is private to the host. No script reactions
-            // are attached to it, and only the first rejection takes effect.
-            realm.settle(&self.capability, true, reason)?;
-        } else if id + 1 == self.bodies.len() {
-            realm.settle(&self.capability, false, self.namespace.clone())?;
         } else {
+            self.bodies[id].state = State::Done;
+            self.publish(realm, id, None, queue)?;
             for parent in std::mem::take(&mut self.bodies[id].parents) {
                 let root = self.bodies[parent].cycle_root;
-                if root >= self.limit || self.bodies[root].failed {
+                if matches!(self.bodies[root].state, State::Failed(_))
+                    || matches!(self.bodies[parent].state, State::Failed(_))
+                {
                     continue;
                 }
                 let body = &mut self.bodies[parent];
@@ -118,6 +218,42 @@ impl Modules {
         }
         Ok(())
     }
+
+    // Initial synchronous evaluation follows depth-first request order.
+    // Promise completions release ancestors in original evaluation order.
+    fn next_body(
+        &mut self,
+        realm: &Rc<Realm>,
+        queue: &mut VecDeque<Job>,
+    ) -> Result<Option<usize>, Error> {
+        while let Some(&(id, next)) = self.walk.last() {
+            if let Some(&dep) = self.bodies[id].dependencies.get(next) {
+                match &self.bodies[dep].state {
+                    State::Fresh => {
+                        self.walk.push((dep, 0));
+                        continue;
+                    }
+                    State::Pending => {
+                        self.bodies[dep].parents.push(id);
+                        self.bodies[id].pending += 1;
+                    }
+                    State::Failed(reason) => {
+                        self.complete(realm, id, Err(reason.clone()), queue)?;
+                        return Ok(None);
+                    }
+                    State::Done => {}
+                }
+                self.walk.last_mut().unwrap().1 += 1;
+                continue;
+            }
+            self.walk.pop();
+            self.bodies[id].state = State::Pending;
+            if self.bodies[id].pending == 0 {
+                return Ok(Some(id));
+            }
+        }
+        Ok(self.ready.pop().map(|Reverse(id)| id))
+    }
 }
 
 impl Tasks {
@@ -126,10 +262,23 @@ impl Tasks {
         realm: &Rc<Realm>,
         args: Vec<R>,
         rejected: bool,
+        budget: &mut usize,
     ) -> Result<R, Error> {
         let promise = realm.new_promise()?;
         let reason = if rejected {
             args.into_iter().next().ok_or(Error::Heap)?
+        } else if let [specifier, referrer] = args.as_slice() {
+            let len = specifier.string_len().ok_or(Error::Heap)?;
+            *budget = budget.checked_sub(len).ok_or(Error::BudgetExceeded(0))?;
+            let referrer = referrer.try_display(4096)?;
+            if len <= 4096
+                && let Ok(text) = String::from_utf16(&specifier.try_string_units(4096)?)
+                && let Ok(key) = crate::modules::resolve(Some(&referrer), &text)
+            {
+                self.queue.push_back(Job::Import(key, promise.clone()));
+                return Ok(promise);
+            }
+            realm.exception("TypeError", R::text("Invalid module specifier"))?
         } else {
             realm.exception("TypeError", R::text("No module loader for this script"))?
         };
@@ -137,27 +286,52 @@ impl Tasks {
         Ok(promise)
     }
 
-    pub(in crate::interpreter::stack) fn start_modules(&mut self, graph: Modules) -> R {
+    pub(in crate::interpreter::stack) fn start_modules(
+        &mut self,
+        realm: &Rc<Realm>,
+        graph: Modules,
+    ) -> Result<R, Error> {
         let result = graph.capability.clone();
-        self.modules = Some(Box::new(graph));
+        let mut graph = Box::new(graph);
+        graph.walk.push((graph.entry, 0));
+        self.modules = Some(graph);
         self.after.push(After::Job);
-        self.run_modules();
-        result
+        self.run_modules(realm)?;
+        Ok(result)
     }
 
-    fn run_modules(&mut self) {
-        let graph = self.modules.as_mut().unwrap();
-        if let Some(Reverse(id)) = graph.ready.pop() {
-            let function = graph.bodies[id].function.clone();
-            self.call(function, UNDEFINED, Vec::new(), After::Module(id));
+    pub(in crate::interpreter::stack) fn request_module(
+        &mut self,
+        realm: &Rc<Realm>,
+        key: String,
+        promise: R,
+    ) -> Result<(), Error> {
+        let graph = self.modules.as_mut().ok_or(Error::Heap)?;
+        if let Some(instance) = graph.instances.get(&key) {
+            graph.observe(
+                instance.body,
+                promise,
+                instance.namespace.clone(),
+                &mut self.queue,
+            );
+            self.run_modules(realm)
         } else {
-            graph.initial = false;
-            self.finish(Ok(UNDEFINED));
+            self.loading = Some((key, promise));
+            Ok(())
         }
     }
 
-    // The first return from an async activation hands us its outer promise,
-    // even if the body threw before awaiting or skipped every await.
+    fn run_modules(&mut self, realm: &Rc<Realm>) -> Result<(), Error> {
+        let graph = self.modules.as_mut().ok_or(Error::Heap)?;
+        if let Some(id) = graph.next_body(realm, &mut self.queue)? {
+            let function = graph.bodies[id].function.clone();
+            self.call(function, UNDEFINED, Vec::new(), After::Module(id));
+        } else {
+            self.finish(Ok(UNDEFINED));
+        }
+        Ok(())
+    }
+
     pub(super) fn module_return(
         &mut self,
         realm: &Rc<Realm>,
@@ -170,8 +344,7 @@ impl Tasks {
         {
             body.promise = Some(promise.clone());
             self.attach(realm, promise, Reaction::Module(id))?;
-            self.run_modules();
-            return Ok(());
+            return self.run_modules(realm);
         }
         self.module_complete(realm, id, result)
     }
@@ -182,8 +355,10 @@ impl Tasks {
         id: usize,
         result: Outcome,
     ) -> Result<(), Error> {
-        self.modules.as_mut().unwrap().complete(realm, id, result)?;
-        self.run_modules();
-        Ok(())
+        self.modules
+            .as_mut()
+            .unwrap()
+            .complete(realm, id, result, &mut self.queue)?;
+        self.run_modules(realm)
     }
 }

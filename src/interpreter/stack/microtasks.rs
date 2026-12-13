@@ -23,6 +23,8 @@ type Outcome = Result<R, R>;
 const UNDEFINED: R = R::Scalar(Word::UNDEFINED);
 
 enum Job {
+    Import(String, R),
+    Publish(R, Outcome),
     Reaction(R),
     Thenable { target: R, object: R, then: R },
 }
@@ -83,7 +85,9 @@ enum After {
 
 #[derive(Default)]
 pub(super) struct Tasks {
-    modules: Option<Box<Modules>>,
+    pub(super) modules: Option<Box<Modules>>,
+    pub(super) loading: Option<(String, R)>,
+    pub(super) installing: Option<(String, R)>,
     queue: VecDeque<Job>,
     next: Option<Step>,
     after: Vec<After>,
@@ -107,7 +111,7 @@ fn argument(args: &[R], index: usize) -> R {
 
 impl Tasks {
     pub(super) fn busy(&self) -> bool {
-        self.next.is_some()
+        self.next.is_some() || self.loading.is_some()
     }
     pub(super) fn idle(&self) -> bool {
         !self.busy() && self.queue.is_empty()
@@ -118,8 +122,16 @@ impl Tasks {
         if let Some(graph) = &self.modules {
             graph.trace(&mut mark);
         }
+        for (_, target) in self.loading.iter().chain(&self.installing) {
+            mark(target);
+        }
         for job in &self.queue {
             match job {
+                Job::Import(_, target) => mark(target),
+                Job::Publish(target, Ok(value) | Err(value)) => {
+                    mark(target);
+                    mark(value);
+                }
                 Job::Reaction(source) => mark(source),
                 Job::Thenable {
                     target,
@@ -245,7 +257,7 @@ impl Tasks {
         Ok(())
     }
 
-    fn settle(
+    pub(super) fn settle(
         &mut self,
         realm: &Rc<Realm>,
         target: R,
@@ -637,6 +649,10 @@ impl Tasks {
                 // Invoke even an intrinsic then. An adopted promise can
                 // have an observable species constructor at job time.
                 return self.executor(realm, target, then, object);
+            }
+            Job::Import(key, promise) => return self.request_module(realm, key, promise),
+            Job::Publish(target, result) => {
+                return self.complete(realm, After::Handler(target), result);
             }
             Job::Reaction(source) => source,
         };

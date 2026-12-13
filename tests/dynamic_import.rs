@@ -152,3 +152,77 @@ fn script_without_a_loader_returns_rejected_promises() {
         ]
     );
 }
+
+const CACHE: Files = &[
+    (
+        "main",
+        "const a=import('./dep'), b=import('./dep');print(a===b);
+        const first=await a; const second=await b;
+        print(first===second,first.x); first.inc();gc();print((await import('./dep')).x);",
+    ),
+    (
+        "dep",
+        "print('dep');export let x=await 1;export function inc(){x++}",
+    ),
+];
+
+#[test]
+fn concurrent_requests_share_one_evaluation() {
+    let (state, log) = run(CACHE);
+    assert!(matches!(state, Evaluation::Fulfilled(_)), "{state:?} {log}");
+    assert_eq!(log, "false\ndep\ntrue 1\n2");
+}
+
+#[test]
+fn relative_to_closure_and_shared_with_static_imports() {
+    let (state, log) = run(&[
+        (
+            "main",
+            "import * as state from './state';import {load} from './pkg/load';
+           const ns=await load('entry'); print(ns.ref===state,ns.n); state.inc();print(ns.n);
+           print((await import('./pkg/../state'))===state);",
+        ),
+        (
+            "state",
+            "print('once');export let n=3; export function inc(){n++}",
+        ),
+        (
+            "pkg/load",
+            "import.meta.url='other';export function load(name){return import('./'+name)}",
+        ),
+        (
+            "pkg/entry",
+            "import * as ref from '../state';export {ref};export * from '../state'",
+        ),
+        ("unused", "this is not valid source"),
+    ]);
+    assert!(matches!(state, Evaluation::Fulfilled(_)), "{state:?} {log}");
+    assert_eq!(log, "once\ntrue 3\n4\ntrue");
+}
+
+#[test]
+fn errors_reject_and_do_not_poison_the_entry() {
+    let (state, log) = run(&[
+        (
+            "main",
+            "for (const key of ['missing','invalid','broken','failed','failed']) {
+             try{await import('./'+key)}catch(e){print(e.name)}
+        } print('done')",
+        ),
+        ("invalid", "export const = 2"),
+        (
+            "broken",
+            "import {missing} from './ok'; print('unreachable')",
+        ),
+        ("ok", "print('not evaluated'); export const x=1"),
+        (
+            "failed",
+            "print('once');await 1;throw new RangeError('failed')",
+        ),
+    ]);
+    assert!(matches!(state, Evaluation::Fulfilled(_)), "{state:?} {log}");
+    assert_eq!(
+        log,
+        "TypeError\nSyntaxError\nSyntaxError\nonce\nRangeError\nRangeError\ndone"
+    );
+}

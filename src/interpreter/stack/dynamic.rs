@@ -200,3 +200,37 @@ impl Input<'_> {
         Ok(DynamicSource { text, goal })
     }
 }
+
+impl<B> Dynamic<B> {
+    pub(super) fn install_import<'a>(
+        &mut self,
+        unit: crate::modules::LoadedCode<B>,
+        functions: &mut Vec<Code<'a, B>>,
+        budget: &mut usize,
+    ) -> Result<Code<'a, B>, Error> {
+        let cost = unit.source.len()
+            + unit
+                .functions
+                .iter()
+                .chain([&unit.main])
+                .map(|block| block.code.bytes.len())
+                .sum::<usize>();
+        *budget = budget.checked_sub(cost).ok_or(Error::BudgetExceeded(0))?;
+        let limit = Error::Unsupported {
+            offset: 0,
+            opcode: "dynamic module code limit",
+        };
+        self.remaining_functions = self
+            .remaining_functions
+            .checked_sub(unit.functions.len())
+            .ok_or_else(|| limit.clone())?;
+        self.remaining_code = self.remaining_code.checked_sub(cost).ok_or(limit)?;
+        let source = unit.source;
+        functions.extend(
+            unit.functions
+                .into_iter()
+                .map(|b| Code::Eval(Rc::new((b, source.clone())))),
+        );
+        Ok(Code::Eval(Rc::new((unit.main, source))))
+    }
+}

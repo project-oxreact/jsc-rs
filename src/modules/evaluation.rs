@@ -41,10 +41,36 @@ impl AsyncGraph {
     }
 }
 
-/// Body registers in DFS finishing order. Wait indices always point backwards.
+/// Body registers in DFS finishing order.
 pub(crate) struct ModuleBody {
     pub register: i32,
     pub has_await: bool,
     pub cycle_root: usize,
-    pub waits: Vec<usize>,
+    pub name: String,
+    pub namespace: i32,
+    pub cells: Vec<(String, i32)>,
+    pub dependencies: Vec<String>,
+}
+
+// The compiler can reuse an existing cell, but never reevaluates user code.
+// Slots on this boundary are rooted runtime values local to one execution.
+pub(crate) struct Instance {
+    pub body: usize,
+    pub namespace: RuntimeValue,
+    pub cells: std::collections::HashMap<String, RuntimeValue>,
+}
+pub(crate) type Registry = std::collections::HashMap<String, Instance>;
+pub(crate) struct LoadedCode<B> {
+    pub source: std::rc::Rc<[u16]>,
+    pub main: crate::interpreter::Block<B>,
+    pub functions: Vec<crate::interpreter::Block<B>>,
+}
+
+pub(crate) type Loader<B> =
+    std::rc::Rc<dyn Fn(&str, &Registry, usize, &mut usize) -> Result<LoadedCode<B>, super::Error>>;
+
+pub(crate) struct ModulePlan<B> {
+    pub bodies: Vec<ModuleBody>,
+    pub synchronous: bool,
+    pub loader: Option<Loader<B>>,
 }
