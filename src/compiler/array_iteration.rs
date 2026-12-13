@@ -459,6 +459,58 @@ impl Compiler<'_> {
         let not_typed = self.binary(BinaryOp::StrictEq, sort, undefined, call.0)?;
         self.out
             .branch(opcode("op_jtrue"), &[Register(not_typed)], method_itself)?;
+        // An object whose elements run script when they are read or written is the answer
+        // `true`: bytecode reads them, the sort is made of what it read, and bytecode
+        // writes the result.
+        let truth = self.constant(Word::TRUE)?;
+        let generic = self.binary(BinaryOp::StrictEq, sort, truth, call.0)?;
+        let ready = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(generic)], ready)?;
+        let writes = matches!(method, ArrayMethod::Sort);
+        if writes {
+            let job = self.emit_call_with_receiver(
+                Callee::Array(interpreter::ArrayBuiltin::SortRead),
+                &[comparator],
+                call,
+                false,
+                Some(receiver),
+            )?;
+            self.mov(sort, job)?;
+            let empty = self.binary(BinaryOp::StrictEq, sort, undefined, call.0)?;
+            let returned = self.out.new_label();
+            self.out
+                .branch(opcode("op_jfalse"), &[Register(empty)], returned)?;
+            // Fewer than two elements: nothing was read and nothing is written.
+            self.mov(result, receiver)?;
+            self.out.branch(opcode("op_jmp"), &[], done)?;
+            self.out.bind(returned)?;
+        } else {
+            let clone = self.emit_call_with_receiver(
+                Callee::Array(interpreter::ArrayBuiltin::SortClone),
+                &[],
+                call,
+                false,
+                Some(receiver),
+            )?;
+            let off = self.constant(Word::FALSE)?;
+            let job = self.emit_call(
+                step(TypedStep::SortBegin),
+                &[clone, comparator, off, truth],
+                call,
+                false,
+            )?;
+            self.mov(sort, job)?;
+            let empty = self.binary(BinaryOp::StrictEq, sort, undefined, call.0)?;
+            let returned = self.out.new_label();
+            self.out
+                .branch(opcode("op_jfalse"), &[Register(empty)], returned)?;
+            // The copy holds fewer than two elements.
+            self.mov(result, clone)?;
+            self.out.branch(opcode("op_jmp"), &[], done)?;
+            self.out.bind(returned)?;
+        }
+        self.out.bind(ready)?;
         let by_keys = self.binary(BinaryOp::StrictEq, comparator, undefined, call.0)?;
         let zero = self.constant(Word::from_i32(0))?;
         let one = self.constant(Word::from_i32(1))?;
@@ -502,6 +554,21 @@ impl Compiler<'_> {
         self.out.bind(finish)?;
         let sorted = self.emit_call(step(TypedStep::SortFinish), &[sort], call, false)?;
         self.mov(result, sorted)?;
+        if writes {
+            // The first answer of a sort that bytecode read asks it to write.
+            let written = self.binary(BinaryOp::StrictEq, sorted, truth, call.0)?;
+            self.out
+                .branch(opcode("op_jfalse"), &[Register(written)], done)?;
+            self.emit_call_with_receiver(
+                Callee::Array(interpreter::ArrayBuiltin::SortWrite),
+                &[sort],
+                call,
+                false,
+                Some(receiver),
+            )?;
+            let ended = self.emit_call(step(TypedStep::SortFinish), &[sort], call, false)?;
+            self.mov(result, ended)?;
+        }
         self.out.branch(opcode("op_jmp"), &[], done)?;
         self.out.bind(method_itself)?;
         let called = if intrinsic {

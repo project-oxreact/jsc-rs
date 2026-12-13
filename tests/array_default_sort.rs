@@ -20,9 +20,10 @@
 //!     cargo test --release --test array_default_sort -- --include-ignored
 //! ```
 //!
-//! Not covered here: an array whose elements are accessors, own or inherited, an element that
-//! is a `Date` (its string needs the time zone), and the
-//! method as a value (`Array.prototype.sort.call`). They are refused or unsupported.
+//! Arrays whose elements are accessors, own or inherited, objects that are not arrays and
+//! proxies are in `tests/array_sort_access.rs`. Not covered here: an element that is a `Date`
+//! (its string needs the time zone), and the method as a value (`Array.prototype.sort.call`).
+//! They are refused or unsupported.
 
 use jsc_rs::compiler::{Error as CompileError, Script, compile};
 use jsc_rs::interpreter::Error;
@@ -441,12 +442,7 @@ fn default_sort_compares_functions_by_their_source() {
 
 /// Programs that run natively and that this engine must refuse, not answer. Each prints
 /// something natively.
-const REFUSED: [&str; 5] = [
-    // Elements that are accessors run script when they are read or written.
-    "var a = [3, 1, 2]; Object.defineProperty(a, 1, { get: function () { return 5 }, set: function (v) { print('set', v) }, configurable: true }); print(a.sort() + '')",
-    "var a = [3, 1, 2]; Object.defineProperty(a, 1, { get: function () { return 5 }, configurable: true }); print(a.toSorted() + '')",
-    "Object.defineProperty(Array.prototype, 1, { get: function () { return 5 }, configurable: true }); try { print([3, , 1].sort() + '') } catch (e) { print(e.name) }",
-    "Object.defineProperty(Array.prototype, 1, { get: function () { return 5 }, configurable: true }); print([3, , 1].toSorted() + '')",
+const REFUSED: [&str; 1] = [
     // The string of a date needs the time zone.
     "print([new Date(0), 'a'].sort().length)",
 ];

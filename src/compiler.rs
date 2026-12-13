@@ -100,6 +100,7 @@ mod array_last_index_of;
 mod array_locale;
 mod array_predicate;
 mod array_slice;
+mod array_sort_access;
 mod array_splice;
 mod array_static;
 mod bigint_as_n;

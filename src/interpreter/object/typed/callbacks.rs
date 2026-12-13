@@ -98,8 +98,26 @@ pub(crate) enum TypedStep {
     SortNext,
     /// `(sort, which)`: the first (0) or the second (1) element of the comparison wanted.
     SortOperand,
-    /// `(sort)`: commits the sorted elements and returns the sorted view or array.
+    /// `(sort)`: commits the sorted elements and returns the sorted view or array. A sort
+    /// whose elements bytecode wrote answers `true` the first time, for the bytecode to write
+    /// them, and the receiver the second.
     SortFinish,
+    /// `(receiver, comparator, length)`: starts the sort of an object whose elements
+    /// bytecode reads and writes, and returns it.
+    SortOpen,
+    /// `(sort, value)`: an element that bytecode read.
+    SortPush,
+    /// `(sort)`: every element is read, and the sort is made of them.
+    SortReady,
+    /// `(sort, which)`: how many indexes the sorted elements and the `undefined` ones fill
+    /// (0), and the length to delete up to (1).
+    SortCount,
+    /// `(sort, index)`: the value to write at the index.
+    SortOutput,
+    /// `(receiver, length)`: a new array for `toSorted` to read into.
+    SortArray,
+    /// `(array, index, value)`: defines an element of that array.
+    SortStore,
 }
 
 impl Runtime<'_> {
@@ -186,6 +204,13 @@ impl Runtime<'_> {
             TypedStep::SortNext => self.typed_sort_next(args, site),
             TypedStep::SortOperand => self.typed_sort_operand(args, site),
             TypedStep::SortFinish => self.typed_sort_finish(args, site),
+            TypedStep::SortOpen => self.typed_sort_open(args, site),
+            TypedStep::SortPush => self.typed_sort_push(args, site),
+            TypedStep::SortReady => self.typed_sort_ready(args, site),
+            TypedStep::SortCount => self.typed_sort_count(args, site),
+            TypedStep::SortOutput => self.typed_sort_output(args, site),
+            TypedStep::SortArray => self.typed_sort_array(args, site),
+            TypedStep::SortStore => self.typed_sort_store(args, site),
             TypedStep::Finish => {
                 let scratch = view(0)?;
                 let kept = count(1)? as usize;

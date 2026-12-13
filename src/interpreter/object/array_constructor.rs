@@ -14,6 +14,9 @@ pub(crate) enum ArrayBuiltin {
     Construct,
     From,
     Of,
+    SortRead,
+    SortWrite,
+    SortClone,
 }
 
 impl Realm {

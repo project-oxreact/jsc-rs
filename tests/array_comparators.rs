@@ -21,9 +21,10 @@
 //! ```
 //!
 //! A comparator whose result is an object is converted with `ToNumber` by the compiled loop, which
-//! `tests/array_default_sort.rs` covers, with the default order. Not covered here: a bound
-//! function as a comparator, and an array with elements that are accessors, own or inherited.
-//! They are refused.
+//! `tests/array_default_sort.rs` covers, with the default order. Arrays with elements that are
+//! accessors, own or inherited, and objects that are not arrays, are in
+//! `tests/array_sort_access.rs`. Not covered here: a bound function as a comparator, which is
+//! refused.
 
 use jsc_rs::compiler::{Error as CompileError, Script, compile};
 use jsc_rs::interpreter::Error;
@@ -497,13 +498,9 @@ fn a_sort_of_more_elements_than_it_holds_is_refused() {
 
 /// Programs that run natively and that this engine must refuse, not answer. Each prints
 /// something natively.
-const REFUSED: [&str; 4] = [
+const REFUSED: [&str; 1] = [
     // A method that the script put on a prototype further up the chain is not looked for.
     "Object.prototype.sort = function () { return 'polluted' }; var a = [3, 1, 2]; print(a.sort(function (x, y) { return x - y }).join())",
-    // Elements that are accessors run script when they are read or written.
-    "var a = [3, 1, 2]; Object.defineProperty(a, 1, { get: function () { return 5 }, set: function (v) { print('set', v) }, configurable: true }); print(a.sort(function (x, y) { return x - y }) + '')",
-    "Object.defineProperty(Array.prototype, 1, { get: function () { return 5 }, configurable: true }); try { print([3, , 1].sort(function (x, y) { return x - y }) + '') } catch (e) { print(e.name) }",
-    "Object.defineProperty(Array.prototype, 1, { get: function () { return 5 }, configurable: true }); print([3, , 1].toSorted(function (x, y) { return x - y }) + '')",
 ];
 
 #[test]

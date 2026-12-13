@@ -228,7 +228,8 @@ impl Runtime<'_> {
         {
             if (proxy.proxy_callable(false)
                 || home == Some(PrototypeKind::Object)
-                || (home == Some(PrototypeKind::Array) && proxy.proxy_is_array()?))
+                || (home == Some(PrototypeKind::Array)
+                    && (proxy.proxy_is_array()? || proxy.inherits_array_prototype()?)))
                 && let Some(target) = proxy.untrapped("get")?
             {
                 return self.has_method(&R::Object(target), key, home, site);

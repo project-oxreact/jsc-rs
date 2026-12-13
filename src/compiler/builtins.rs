@@ -1871,6 +1871,15 @@ impl Builtin {
             }
             Host::ArrayMethod(method) => {
                 if !first.is_array() {
+                    // The loop of `sort` and `toSorted` takes every object that is not an
+                    // array, so this is a comparator that it cannot call: the TypeError that
+                    // comes before the receiver is looked at.
+                    if let ArrayMethod::Sort | ArrayMethod::ToSorted = method {
+                        first.check_sort_comparator(
+                            args.get(1),
+                            matches!(method, ArrayMethod::Sort),
+                        )?;
+                    }
                     return Err(Error::Unsupported {
                         offset: self.offset,
                         opcode: "op_call",

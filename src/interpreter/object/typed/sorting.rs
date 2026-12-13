@@ -76,7 +76,7 @@ use super::*;
 use crate::buffers::{TypedArray, Value as ElementValue};
 use crate::typed_sort::{Sorter, Step, goes_first};
 
-use super::super::array::{ArraySort, utf16_key};
+use super::super::array::{ArraySort, SortChoice, utf16_key};
 
 /// A sort with a comparator in progress.
 pub(in crate::interpreter::object) struct SortJob {
@@ -84,6 +84,8 @@ pub(in crate::interpreter::object) struct SortJob {
     /// Whether a comparison was asked for and its answer is due.
     waiting: bool,
     done: bool,
+    /// Whether the bytecode is writing the sorted elements back, which ends the job.
+    committing: bool,
 }
 
 enum Kind {
@@ -132,8 +134,9 @@ impl Runtime<'_> {
         }
     }
 
-    /// Starts the sort of `sort(comparator)` or `toSorted(comparator)`. `args` are the
-    /// receiver, the comparator and whether the method copies.
+    /// Starts the sort of `sort` or `toSorted`. `args` are the receiver, the comparator and
+    /// whether the method copies, and whether the receiver is the copy that `toSorted` made. The answer is the sort, `undefined` when the method itself
+    /// runs, or `true` when the elements run script and the bytecode must read them.
     pub(super) fn typed_sort_begin(&self, args: &[R], site: Site<'_>) -> Result<R, Error> {
         let (Some(R::Object(receiver)), Some(comparator), Some(copies)) =
             (args.first(), args.get(1), args.get(2))
@@ -151,10 +154,21 @@ impl Runtime<'_> {
         let copies = matches!(copies, R::Scalar(word) if *word == Word::TRUE);
         let name = if copies { "toSorted" } else { "sort" };
         let Some(Slot::View(view)) = receiver.typed_slot() else {
-            if !receiver.has_array_storage() || receiver.defines_method(name)? {
+            // Anything else that is not an array runs script when it is read and written,
+            // so bytecode does that. A method the script gave the object is the callee.
+            if !receiver.has_array_storage() {
+                // An object that does not inherit the method has no business here: the call
+                // that reached it is the method itself, which refuses.
+                if !receiver.inherits_array_prototype()? {
+                    return Ok(UNDEFINED);
+                }
+                return Ok(Word::TRUE.into());
+            }
+            if receiver.defines_method(name)? {
                 return Ok(UNDEFINED);
             }
-            return self.array_sort_begin(receiver, copies, by_keys, site);
+            let fresh = matches!(args.get(3), Some(R::Scalar(word)) if *word == Word::TRUE);
+            return self.array_sort_begin(receiver, copies, by_keys, fresh, site);
         };
         // The default order of a typed array has no script in it.
         if by_keys {
@@ -191,6 +205,7 @@ impl Runtime<'_> {
             kind: Kind::Typed { sorter, target },
             waiting: false,
             done: false,
+            committing: false,
         }));
         // The hidden edge keeps the sorted view alive for as long as the sort is.
         self.realm()
@@ -206,10 +221,13 @@ impl Runtime<'_> {
         receiver: &ObjectRef,
         copies: bool,
         by_keys: bool,
+        fresh: bool,
         site: Site<'_>,
     ) -> Result<R, Error> {
-        let Some(plan) = receiver.array_sort_plan(copies)? else {
-            return Ok(UNDEFINED);
+        let plan = match receiver.array_sort_choice(copies, fresh)? {
+            SortChoice::Method => return Ok(UNDEFINED),
+            SortChoice::Generic => return Ok(Word::TRUE.into()),
+            SortChoice::Host(plan) => plan,
         };
         let reserved =
             ArraySort::reserved_bytes(&plan, by_keys).ok_or_else(|| self.unsupported(site))?;
@@ -225,6 +243,7 @@ impl Runtime<'_> {
             kind: Kind::Array(sort),
             waiting: false,
             done: false,
+            committing: false,
         }));
         // The hidden edge keeps the receiver and the elements alive as long as the sort is.
         self.realm()
@@ -322,6 +341,16 @@ impl Runtime<'_> {
         site: Site<'_>,
     ) -> Result<(), Error> {
         let bytes = units.checked_mul(2).ok_or_else(|| self.unsupported(site))?;
+        self.grow_sort_bytes(state, bytes, site)
+    }
+
+    /// Reserves `bytes` more for the sort in the cell `state`.
+    fn grow_sort_bytes(
+        &self,
+        state: &ObjectRef,
+        bytes: usize,
+        site: Site<'_>,
+    ) -> Result<(), Error> {
         if bytes == 0 {
             return Ok(());
         }
@@ -363,6 +392,134 @@ impl Runtime<'_> {
         }
     }
 
+    /// The steps of a sort whose elements bytecode reads and writes: the job that
+    /// keeps them and the receiver, and the hidden array that holds both.
+    fn generic_job(
+        &self,
+        args: &[R],
+        site: Site<'_>,
+    ) -> Result<(Rc<RefCell<SortJob>>, ObjectRef, ObjectRef), Error> {
+        let job = self.sort_job(args.first(), site)?;
+        let Some(R::Object(state)) = args.first() else {
+            return Err(self.unsupported(site));
+        };
+        let R::Object(holder) = self.realm().buffer_object_of(state.0.id)? else {
+            return Err(Error::Heap);
+        };
+        if !matches!(&job.borrow().kind, Kind::Array(sort) if sort.is_generic()) {
+            return Err(self.unsupported(site));
+        }
+        Ok((job, state.clone(), holder))
+    }
+
+    /// Starts the sort of an object whose `length` bytecode has read. `args` are the
+    /// receiver, the comparator and the length.
+    pub(super) fn typed_sort_open(&self, args: &[R], site: Site<'_>) -> Result<R, Error> {
+        let (Some(R::Object(receiver)), Some(comparator), Some(length)) =
+            (args.first(), args.get(1), args.get(2))
+        else {
+            return Err(self.unsupported(site));
+        };
+        let by_keys = matches!(comparator, R::Scalar(word) if *word == Word::UNDEFINED);
+        let length = element_number(length)?;
+        if !(0.0..=9_007_199_254_740_991.0).contains(&length) {
+            return Err(self.unsupported(site));
+        }
+        let sort = ArraySort::collecting(by_keys, length as u64);
+        let holder = ArraySort::holder(self.realm(), receiver)?;
+        let job = Rc::new(RefCell::new(SortJob {
+            kind: Kind::Array(sort),
+            waiting: false,
+            done: false,
+            committing: false,
+        }));
+        // The hidden edge keeps the receiver and the elements alive as long as the sort is.
+        self.realm()
+            .new_view_cell(&holder, Slot::Sort { job, reserved: 0 })
+    }
+
+    /// Takes an element that bytecode read. `args` are the sort and the value.
+    pub(super) fn typed_sort_push(&self, args: &[R], site: Site<'_>) -> Result<R, Error> {
+        let (job, state, holder) = self.generic_job(args, site)?;
+        let value = args.get(1).cloned().unwrap_or(UNDEFINED);
+        let bytes = match &job.borrow().kind {
+            Kind::Array(sort) => sort.element_bytes(),
+            Kind::Typed { .. } => return Err(self.unsupported(site)),
+        };
+        let pushed = match &mut job.borrow_mut().kind {
+            Kind::Array(sort) => sort.push(&holder, value)?,
+            Kind::Typed { .. } => return Err(self.unsupported(site)),
+        };
+        if !pushed {
+            return Err(Error::StringLimit);
+        }
+        self.grow_sort_bytes(&state, bytes, site)?;
+        Ok(UNDEFINED)
+    }
+
+    /// Ends the reading of a sort: the sort is made of what was read. `args` are the sort.
+    pub(super) fn typed_sort_ready(&self, args: &[R], site: Site<'_>) -> Result<R, Error> {
+        let (job, _, _) = self.generic_job(args, site)?;
+        let ready = match &mut job.borrow_mut().kind {
+            Kind::Array(sort) => sort.ready()?,
+            Kind::Typed { .. } => false,
+        };
+        if ready {
+            Ok(UNDEFINED)
+        } else {
+            Err(self.unsupported(site))
+        }
+    }
+
+    /// What the bytecode that writes the sorted elements back asks: with 0, how many indexes
+    /// it writes, and with 1, how many it deletes up to. `args` are the sort and 0 or 1.
+    pub(super) fn typed_sort_count(&self, args: &[R], site: Site<'_>) -> Result<R, Error> {
+        let (job, _, _) = self.generic_job(args, site)?;
+        let which = element_number(args.get(1).unwrap_or(&UNDEFINED))?;
+        let job = job.borrow();
+        let Kind::Array(sort) = &job.kind else {
+            return Err(self.unsupported(site));
+        };
+        let (written, length) = sort.counts();
+        Ok(Word::from_number_purified(if which == 0.0 { written } else { length } as f64).into())
+    }
+
+    /// The value to write at an index. `args` are the sort and the index.
+    pub(super) fn typed_sort_output(&self, args: &[R], site: Site<'_>) -> Result<R, Error> {
+        let (job, _, holder) = self.generic_job(args, site)?;
+        let index = element_number(args.get(1).unwrap_or(&UNDEFINED))?;
+        let job = job.borrow();
+        let Kind::Array(sort) = &job.kind else {
+            return Err(self.unsupported(site));
+        };
+        sort.output(&holder, index as u64)
+    }
+
+    /// The new array that `toSorted` reads an object into. `args` are the receiver and the
+    /// length.
+    pub(super) fn typed_sort_array(&self, args: &[R], site: Site<'_>) -> Result<R, Error> {
+        let (Some(R::Object(receiver)), Some(length)) = (args.first(), args.get(1)) else {
+            return Err(self.unsupported(site));
+        };
+        let length = element_number(length)?;
+        if !(0.0..=9_007_199_254_740_991.0).contains(&length) {
+            return Err(self.unsupported(site));
+        }
+        ArraySort::new_array(receiver, length as u64).map(R::Object)
+    }
+
+    /// Defines an element of that array. `args` are the array, the index and the value.
+    pub(super) fn typed_sort_store(&self, args: &[R], site: Site<'_>) -> Result<R, Error> {
+        let (Some(R::Object(array)), Some(index), Some(value)) =
+            (args.first(), args.get(1), args.get(2))
+        else {
+            return Err(self.unsupported(site));
+        };
+        let index = u32::try_from(element_number(index)? as u64).map_err(|_| Error::Heap)?;
+        ArraySort::define(array, index, value.clone())?;
+        Ok(UNDEFINED)
+    }
+
     /// Writes the sorted elements back and answers the sorted view. `args` are the sort.
     pub(super) fn typed_sort_finish(&self, args: &[R], site: Site<'_>) -> Result<R, Error> {
         let job = self.sort_job(args.first(), site)?;
@@ -370,6 +527,23 @@ impl Runtime<'_> {
             return Err(self.unsupported(site));
         };
         let result = self.realm().buffer_object_of(state.0.id)?;
+        // The bytecode writes what a sort of its own reading puts back, and asks again.
+        let generic = matches!(&job.borrow().kind, Kind::Array(sort) if sort.is_generic());
+        if generic {
+            let mut job = job.borrow_mut();
+            if !job.done {
+                return Err(Error::Heap);
+            }
+            if !std::mem::replace(&mut job.committing, true) {
+                return Ok(Word::TRUE.into());
+            }
+            drop(job);
+            self.realm().release_buffer(state.0.id);
+            let R::Object(holder) = &result else {
+                return Err(Error::Heap);
+            };
+            return holder.array_get(0);
+        }
         self.realm().release_buffer(state.0.id);
         let job = job.borrow();
         if !job.done {

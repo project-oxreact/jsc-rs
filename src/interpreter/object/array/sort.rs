@@ -59,6 +59,20 @@ pub(super) const MAX_SORT_ELEMENTS: usize = 1 << 20;
 const MAX_SORT_KEY_UNITS: usize = 16 << 20;
 
 impl R {
+    /// The TypeError of `sort` (or `toSorted`) for a comparator that is neither a function nor
+    /// `undefined`, which is thrown whatever the receiver is.
+    pub(crate) fn check_sort_comparator(
+        &self,
+        comparator: Option<&R>,
+        sorts_in_place: bool,
+    ) -> Result<(), Error> {
+        let undefined = R::Scalar(Word::UNDEFINED);
+        self.object()?.check_comparator(
+            comparator.unwrap_or(&undefined),
+            if sorts_in_place { "sort" } else { "toSorted" },
+        )
+    }
+
     /// `Array.prototype.sort()` without a comparator.
     ///
     /// Present slots are read in index order, including inherited indexes and

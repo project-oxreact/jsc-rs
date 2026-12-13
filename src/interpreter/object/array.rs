@@ -82,7 +82,7 @@ use super::*;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 mod comparator;
-pub(in crate::interpreter::object) use comparator::ArraySort;
+pub(in crate::interpreter::object) use comparator::{ArraySort, SortChoice};
 mod copying;
 mod flat;
 mod from;
