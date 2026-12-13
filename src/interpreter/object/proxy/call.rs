@@ -4,7 +4,7 @@
 // See ../../WEBKIT-LICENSES.
 
 use super::{Error, Kind, ObjectRef, R, Runtime, Site, Trap};
-use crate::interpreter::object::{BuiltinFrame, CollectionFunction, HostConstructor};
+use crate::interpreter::object::{CollectionFunction, HostConstructor};
 
 impl ObjectRef {
     /// Only use the target for intrinsic lookup when no script can
@@ -58,12 +58,7 @@ impl ObjectRef {
                                 | HostConstructor::WeakReference(_)
                                 | HostConstructor::Disposable(_)
                         ) || kind.dynamic_function_prefix().is_some()
-                            || !construct
-                                && (kind.is_object_intrinsic()
-                                    || matches!(
-                                        kind,
-                                        HostConstructor::Builtin(BuiltinFrame::Math(_))
-                                    ))
+                            || !construct && kind.proxy_callable_intrinsic()
                     })
                 || (!construct
                     && matches!(

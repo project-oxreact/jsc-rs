@@ -608,6 +608,25 @@ impl HostConstructor {
         })
     }
 
+    // Callable intrinsics that a Proxy may use as its ordinary call target.
+    // One predicate keeps construction and call capability in step.
+    pub(super) fn proxy_callable_intrinsic(self) -> bool {
+        self.is_object_intrinsic()
+            || matches!(
+                self,
+                Self::Builtin(
+                    BuiltinFrame::Math(_)
+                        | BuiltinFrame::Array(
+                            ArrayBuiltin::ForEach
+                                | ArrayBuiltin::Find
+                                | ArrayBuiltin::FindIndex
+                                | ArrayBuiltin::FindLast
+                                | ArrayBuiltin::FindLastIndex
+                        )
+                )
+            )
+    }
+
     // These functions can also be entered as property hooks or proxy traps.
     pub(super) fn is_object_intrinsic(self) -> bool {
         use BuiltinFrame::*;

@@ -3,7 +3,7 @@
 // See ../../WEBKIT-LICENSES.
 
 use super::{Error, ObjError, R, Runtime, Site, Value, Word};
-use crate::interpreter::object::{BuiltinFrame, CollectionFunction, HostConstructor, Realm};
+use crate::interpreter::object::{CollectionFunction, HostConstructor, Realm};
 use crate::property::Descriptor;
 use std::rc::Rc;
 
@@ -112,18 +112,14 @@ impl Runtime<'_> {
                     CollectionFunction::Method(_) | CollectionFunction::IsArray
                 ))
             );
-        let intrinsic_callable = matches!(
-            target.host_constructor(),
-            Some(HostConstructor::Builtin(BuiltinFrame::Math(_)))
-        );
+        let intrinsic_callable = target
+            .host_constructor()
+            .is_some_and(HostConstructor::proxy_callable_intrinsic);
         if !(supported(target)
             || collection_target
             || intrinsic_callable
             || target.is_bound()
-            || target.is_proxy()
-            || target
-                .host_constructor()
-                .is_some_and(HostConstructor::is_object_intrinsic))
+            || target.is_proxy())
             || !supported(handler)
         {
             return Err(self.unsupported(site));
