@@ -552,6 +552,8 @@ pub struct Assembler {
     words: Vec<u32>,
     labels: Vec<Option<usize>>,
     fixups: Vec<(usize, usize, BranchKind)>,
+    adr_fixups: Vec<(usize, usize, u8)>,
+    data_fixups: Vec<(usize, usize, usize)>,
 }
 
 #[derive(Clone, Copy)]
@@ -574,6 +576,8 @@ impl Assembler {
             words: Vec::new(),
             labels: Vec::new(),
             fixups: Vec::new(),
+            adr_fixups: Vec::new(),
+            data_fixups: Vec::new(),
         }
     }
 
@@ -642,6 +646,20 @@ impl Assembler {
         Ok(())
     }
 
+    /// An `adr rd, label` fixup.
+    pub fn adr_label(&mut self, dst: u8, label: usize) -> Result<(), EncodeError> {
+        self.adr_fixups.push((self.words.len(), label, dst));
+        self.words.push(0);
+        Ok(())
+    }
+
+    /// An 8-byte table entry holding `target - base` in bytes.
+    pub fn table_offset(&mut self, target: usize, base: usize) {
+        self.data_fixups.push((self.words.len(), target, base));
+        self.words.push(0);
+        self.words.push(0);
+    }
+
     /// A `bl` to `label`.
     pub fn call(&mut self, label: usize) -> Result<(), EncodeError> {
         self.fixups.push((self.words.len(), label, BranchKind::Bl));
@@ -671,6 +689,36 @@ impl Assembler {
                 BranchKind::Bl => bl(distance)?,
             };
             words[at] = word;
+        }
+        for (at, label, dst) in self.adr_fixups {
+            let target = self
+                .labels
+                .get(label)
+                .copied()
+                .flatten()
+                .ok_or(EncodeError::Unbound(label))?;
+            let offset = (target as i64 - at as i64) * 4;
+            words[at] = adr(dst, offset)?;
+        }
+        for (at, target_label, base_label) in self.data_fixups {
+            let target = self
+                .labels
+                .get(target_label)
+                .copied()
+                .flatten()
+                .ok_or(EncodeError::Unbound(target_label))?;
+            let base = self
+                .labels
+                .get(base_label)
+                .copied()
+                .flatten()
+                .ok_or(EncodeError::Unbound(base_label))?;
+            let value = (target as i64 - base as i64) * 4;
+            if at + 1 >= words.len() {
+                return Err(EncodeError::Unbound(target_label));
+            }
+            words[at] = value as u32;
+            words[at + 1] = (value >> 32) as u32;
         }
         let mut bytes = Vec::with_capacity(words.len() * 4);
         for word in words {
@@ -858,4 +906,130 @@ pub fn ldr_literal(dst: u8, offset: i64) -> Result<u32, EncodeError> {
         return Err(EncodeError::Offset(offset));
     }
     Ok(0x58000000 | ((words as u32 & 0x7ffff) << 5) | gpr(dst)?)
+}
+
+fn fp_binary32(dst: u8, left: u8, right: u8, base: u32) -> Result<u32, EncodeError> {
+    Ok(base | (vector(right)? << 16) | (vector(left)? << 5) | vector(dst)?)
+}
+
+/// `fadd sd, sn, sm`.
+pub fn fadd_single(dst: u8, left: u8, right: u8) -> Result<u32, EncodeError> {
+    fp_binary32(dst, left, right, 0x1e202800)
+}
+
+/// `fsub sd, sn, sm`.
+pub fn fsub_single(dst: u8, left: u8, right: u8) -> Result<u32, EncodeError> {
+    fp_binary32(dst, left, right, 0x1e203800)
+}
+
+/// `fmul sd, sn, sm`.
+pub fn fmul_single(dst: u8, left: u8, right: u8) -> Result<u32, EncodeError> {
+    fp_binary32(dst, left, right, 0x1e200800)
+}
+
+/// `fdiv sd, sn, sm`.
+pub fn fdiv_single(dst: u8, left: u8, right: u8) -> Result<u32, EncodeError> {
+    fp_binary32(dst, left, right, 0x1e201800)
+}
+
+/// `fneg sd, sn`.
+pub fn fneg_single(dst: u8, source: u8) -> Result<u32, EncodeError> {
+    Ok(0x1e214000 | (vector(source)? << 5) | vector(dst)?)
+}
+
+/// `fabs sd, sn`.
+pub fn fabs_single(dst: u8, source: u8) -> Result<u32, EncodeError> {
+    Ok(0x1e20c000 | (vector(source)? << 5) | vector(dst)?)
+}
+
+/// `fsqrt sd, sn`.
+pub fn fsqrt_single(dst: u8, source: u8) -> Result<u32, EncodeError> {
+    Ok(0x1e21c000 | (vector(source)? << 5) | vector(dst)?)
+}
+
+/// `fcmp sn, sm`.
+pub fn fcmp_single(left: u8, right: u8) -> Result<u32, EncodeError> {
+    Ok(0x1e202000 | (vector(right)? << 16) | (vector(left)? << 5))
+}
+
+/// `fmov sd, sn`.
+pub fn fmov_single(dst: u8, source: u8) -> Result<u32, EncodeError> {
+    Ok(0x1e204000 | (vector(source)? << 5) | vector(dst)?)
+}
+
+/// `fmov sd, wn`.
+pub fn fmov_single_from_gpr(dst: u8, source: u8) -> Result<u32, EncodeError> {
+    Ok(0x1e270000 | (gpr(source)? << 5) | vector(dst)?)
+}
+
+/// `fmov wd, sn`.
+pub fn fmov_gpr_from_single(dst: u8, source: u8) -> Result<u32, EncodeError> {
+    Ok(0x1e260000 | (vector(source)? << 5) | gpr(dst)?)
+}
+
+/// `scvtf sd, wn` or `scvtf sd, xn`.
+pub fn scvtf_single(dst: u8, source: u8, width: u32) -> Result<u32, EncodeError> {
+    let base = if width64(width)? {
+        0x9e220000
+    } else {
+        0x1e220000
+    };
+    Ok(base | (gpr(source)? << 5) | vector(dst)?)
+}
+
+/// `fcvtzs wd, sn` or `fcvtzs xd, sn`.
+pub fn fcvtzs_single(dst: u8, source: u8, width: u32) -> Result<u32, EncodeError> {
+    let base = if width64(width)? {
+        0x9e380000
+    } else {
+        0x1e380000
+    };
+    Ok(base | (vector(source)? << 5) | gpr(dst)?)
+}
+
+/// `ldr st, [rn, #offset]` for a 4-byte single.
+pub fn ldr_single(dst: u8, base: u8, offset: i64) -> Result<u32, EncodeError> {
+    Ok(0xbd400000 | (scaled_imm12(offset, 4)? << 10) | (gpr_or_sp(base)? << 5) | vector(dst)?)
+}
+
+/// `str st, [rn, #offset]` for a 4-byte single.
+pub fn str_single(source: u8, base: u8, offset: i64) -> Result<u32, EncodeError> {
+    Ok(0xbd000000 | (scaled_imm12(offset, 4)? << 10) | (gpr_or_sp(base)? << 5) | vector(source)?)
+}
+
+/// `fcsel dd, dn, dm, cond`.
+pub fn fcsel_double(
+    dst: u8,
+    left: u8,
+    right: u8,
+    condition: Condition,
+) -> Result<u32, EncodeError> {
+    Ok(0x1e600c00
+        | (vector(right)? << 16)
+        | ((condition as u32) << 12)
+        | (vector(left)? << 5)
+        | vector(dst)?)
+}
+
+/// `fcsel sd, sn, sm, cond`.
+pub fn fcsel_single(
+    dst: u8,
+    left: u8,
+    right: u8,
+    condition: Condition,
+) -> Result<u32, EncodeError> {
+    Ok(0x1e200c00
+        | (vector(right)? << 16)
+        | ((condition as u32) << 12)
+        | (vector(left)? << 5)
+        | vector(dst)?)
+}
+
+/// `adr rd, label` for a signed byte displacement within 1 MiB.
+pub fn adr(dst: u8, offset: i64) -> Result<u32, EncodeError> {
+    if !(-(1 << 20)..(1 << 20)).contains(&offset) {
+        return Err(EncodeError::Branch(offset));
+    }
+    let value = offset as u32;
+    Ok(0x10000000 | ((value & 3) << 29) | (((value >> 2) & 0x7ffff) << 5) | gpr(dst)?)
 }

@@ -27,6 +27,7 @@ mod link;
 mod lower;
 mod registers;
 mod select;
+mod ssa;
 
 pub use allocate::{allocate_procedure, allocate_with_options, options, validate_options};
 pub use call::{
@@ -35,19 +36,27 @@ pub use call::{
 };
 pub use decoder::{DecodeError, Decoded, Flags, Machine, RunError, Stop, decode, decode_word};
 pub use edge::{EdgeError, EdgeMove, EdgePlan, plan_edge_moves};
-pub use frame::{FrameError, FramePlan, MAX_FRAME_BYTES, SaveSlot, plan_frame, plan_frame_full};
-pub use link::{
-    BranchClass, BranchForm, BranchPlan, BranchRecord, DirectCall, LinkError, LinkInput, Linked,
-    LiteralRecord, Origin, RegisterLocation, Relocation, RelocationKind, StackMap, VeneerRecord,
-    conditional_expansion, link, plan_branch,
+pub use frame::{
+    FrameError, FramePlan, MAX_FRAME_BYTES, SaveSlot, plan_frame, plan_frame_full,
+    plan_frame_with_areas, plan_frame_with_call_area,
 };
-pub use lower::{AirBlock, AirInst, Allocated, LowerError, Lowering, Op, Procedure, lower};
+pub use link::{
+    BranchClass, BranchForm, BranchPlan, BranchRecord, DirectCall, LinkError, LinkInput,
+    LinkOptions, Linked, LiteralRecord, Origin, RegisterLocation, Relocation, RelocationKind,
+    StackMap, VeneerRecord, conditional_expansion, layout_blocks, link, link_layout,
+    link_with_options, plan_branch, relax_linked,
+};
+pub use lower::{
+    AdrRecord, AirBlock, AirInst, Allocated, JumpTable, LinkedJumpTable, LowerError, Lowering, Op,
+    Procedure, lower,
+};
 pub use registers::{
     CALLEE_SAVED_FP, CALLEE_SAVED_GPR, CALLER_SAVED_FP, CALLER_SAVED_GPR, DEFAULT_FP_PALETTE,
     DEFAULT_GP_PALETTE, FP, LR, PLATFORM, SCRATCH0, SCRATCH1, SP, is_allocatable_fp,
     is_allocatable_gpr, is_callee_saved_fp, is_callee_saved_gpr,
 };
 pub use select::{SelectError, Selected, select_b3};
+pub use ssa::{SsaBlock, SsaError, SsaFunction, SsaPhi, SsaTerm, select_ssa};
 
 pub use encoding::{
     Assembler, Condition, EncodeError, GPR_COUNT, RET, VECTOR_COUNT, add_imm, add_reg, and_reg,

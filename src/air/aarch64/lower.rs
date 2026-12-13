@@ -18,14 +18,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::call::{ArgPlace, CallArg, CallError, CallOp, CallResult, CallValue, lower_call};
 use super::edge::{EdgeError, EdgeMove, EdgePlan, plan_edge_moves};
 use super::encoding::{
-    Assembler, Condition, EncodeError, add_imm, add_reg, and_reg, asr_imm, cmp_imm, cmp_reg, csel,
-    eor_reg, fabs_double, fadd_double, fcmp_double, fcvtzs_gpr, fdiv_double, fmov_double,
-    fmov_double_from_gpr, fmov_gpr_from_double, fmul_double, fneg_double, fsqrt_double,
-    fsub_double, ldr_double, ldr_gpr, ldr_signed, ldur_gpr, lsl_imm, lsr_imm, mov_imm, mov_reg,
-    mul_reg, mvn_reg, neg_reg, orr_reg, scvtf_double, sdiv_reg, str_double, str_gpr, stur_gpr,
-    sub_imm, sub_reg, sxtw, udiv_reg, uxtw,
+    Assembler, Condition, EncodeError, add_imm, add_reg, and_reg, asr_imm, br, cmp_imm, cmp_reg,
+    csel, eor_reg, fabs_double, fabs_single, fadd_double, fadd_single, fcmp_double, fcmp_single,
+    fcsel_double, fcsel_single, fcvtzs_gpr, fcvtzs_single, fdiv_double, fdiv_single, fmov_double,
+    fmov_double_from_gpr, fmov_gpr_from_double, fmov_gpr_from_single, fmov_single,
+    fmov_single_from_gpr, fmul_double, fmul_single, fneg_double, fneg_single, fsqrt_double,
+    fsqrt_single, fsub_double, fsub_single, ldr_double, ldr_gpr, ldr_signed, ldr_single, ldur_gpr,
+    lsl_imm, lsr_imm, mov_imm, mov_reg, mul_reg, mvn_reg, neg_reg, orr_reg, scvtf_double,
+    scvtf_single, sdiv_reg, str_double, str_gpr, str_single, stur_gpr, sub_imm, sub_reg, sxtw,
+    udiv_reg, uxtw,
 };
-use super::frame::{FrameError, FramePlan, plan_frame_full};
+use super::frame::{FrameError, FramePlan, plan_frame_with_areas};
 use super::registers::{
     CALLER_SAVED_FP, CALLER_SAVED_GPR, is_allocatable_fp, is_allocatable_gpr, is_callee_saved_fp,
     is_callee_saved_gpr,
@@ -102,16 +105,39 @@ impl AirInst {
     }
 }
 
+/// One emitted jump table: entry targets as block ids.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JumpTable {
+    pub entries: Vec<u32>,
+}
+
+/// A jump table in the emitted word stream.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkedJumpTable {
+    pub base_word: usize,
+    /// `(entry word, target block)`.
+    pub entries: Vec<(usize, u32)>,
+}
+
+/// An `adr` instruction that names a jump table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AdrRecord {
+    pub word: usize,
+    pub table: u32,
+}
+
 /// A whole procedure in the supported Air subset.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Procedure {
     pub blocks: Vec<AirBlock>,
+    pub tables: Vec<JumpTable>,
 }
 
 impl Procedure {
     pub fn new(blocks: impl IntoIterator<Item = AirBlock>) -> Self {
         Self {
             blocks: blocks.into_iter().collect(),
+            tables: Vec::new(),
         }
     }
 
@@ -167,6 +193,38 @@ impl Procedure {
                 .iter()
                 .any(|inst| matches!(inst.op, Op::Call { .. }))
         })
+    }
+
+    /// The largest outgoing call-argument area any call needs.
+    #[must_use]
+    pub fn call_stack_bytes(&self) -> u32 {
+        let mut bytes = 0u32;
+        for block in &self.blocks {
+            for inst in &block.insts {
+                if let Op::Call { call } = inst.op {
+                    bytes = bytes.max(call.stack_bytes());
+                }
+            }
+        }
+        bytes
+    }
+
+    /// Number of reserved parallel-move scratch slots this procedure needs.
+    #[must_use]
+    pub fn scratch_slots(&self) -> u32 {
+        let mut slots = 0u32;
+        for block in &self.blocks {
+            for inst in &block.insts {
+                let slot = match inst.op {
+                    Op::ScratchStore { slot, .. } | Op::ScratchLoad { slot, .. } => {
+                        u32::from(slot) + 1
+                    }
+                    _ => 0,
+                };
+                slots = slots.max(slot);
+            }
+        }
+        slots
     }
 
     /// Every physical register a call operation clobbers.
@@ -304,6 +362,16 @@ impl From<CallError> for LowerError {
     }
 }
 
+/// Compact size and spill metrics for one lowered procedure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LoweringMetrics {
+    pub words: usize,
+    pub spills: usize,
+    pub saves: usize,
+    pub call_stack_bytes: u32,
+    pub scratch_bytes: u32,
+}
+
 /// The emitted procedure.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Lowering {
@@ -311,6 +379,9 @@ pub struct Lowering {
     pub frame: FramePlan,
     /// Byte offset of each block label in `bytes`.
     pub block_offsets: Vec<u32>,
+    pub tables: Vec<LinkedJumpTable>,
+    pub adrs: Vec<AdrRecord>,
+    pub metrics: LoweringMetrics,
 }
 
 impl Lowering {
@@ -324,10 +395,17 @@ impl Lowering {
     pub fn link(&self) -> Result<super::link::Linked, super::link::LinkError> {
         super::link::link(super::link::LinkInput::from_lowering(self))
     }
+
+    /// Reorder blocks for fallthrough, then link.
+    pub fn link_layout(&self) -> Result<super::link::Linked, super::link::LinkError> {
+        super::link::link_layout(super::link::LinkInput::from_lowering(self))
+    }
 }
 
 /// A bounded operation set for the first ARM64 lowering.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// Keep bounded operands inline so a decoded operation stays Copy.
+#[allow(clippy::large_enum_variant)]
 pub enum Op {
     Add {
         dst: Tmp,
@@ -459,6 +537,86 @@ pub enum Op {
         dst: Tmp,
         source: Tmp,
     },
+    FAdd32 {
+        dst: Tmp,
+        left: Tmp,
+        right: Tmp,
+    },
+    FSub32 {
+        dst: Tmp,
+        left: Tmp,
+        right: Tmp,
+    },
+    FMul32 {
+        dst: Tmp,
+        left: Tmp,
+        right: Tmp,
+    },
+    FDiv32 {
+        dst: Tmp,
+        left: Tmp,
+        right: Tmp,
+    },
+    FNeg32 {
+        dst: Tmp,
+        source: Tmp,
+    },
+    FAbs32 {
+        dst: Tmp,
+        source: Tmp,
+    },
+    FSqrt32 {
+        dst: Tmp,
+        source: Tmp,
+    },
+    FCmp32 {
+        left: Tmp,
+        right: Tmp,
+    },
+    FMove32 {
+        dst: Tmp,
+        source: Tmp,
+    },
+    FMoveFromGpr32 {
+        dst: Tmp,
+        source: Tmp,
+    },
+    FMoveToGpr32 {
+        dst: Tmp,
+        source: Tmp,
+    },
+    Scvtf32 {
+        dst: Tmp,
+        source: Tmp,
+        width: u32,
+    },
+    Fcvtzs32 {
+        dst: Tmp,
+        source: Tmp,
+        width: u32,
+    },
+    LoadSingle {
+        dst: Tmp,
+        base: Tmp,
+        offset: i32,
+    },
+    StoreSingle {
+        source: Tmp,
+        base: Tmp,
+        offset: i32,
+    },
+    FCsel {
+        dst: Tmp,
+        left: Tmp,
+        right: Tmp,
+        condition: Condition,
+    },
+    FCsel32 {
+        dst: Tmp,
+        left: Tmp,
+        right: Tmp,
+        condition: Condition,
+    },
     Mul {
         dst: Tmp,
         left: Tmp,
@@ -564,6 +722,23 @@ pub enum Op {
         offset: i32,
         width: u32,
     },
+    AdrTable {
+        dst: Tmp,
+        table: u32,
+    },
+    Br {
+        source: Tmp,
+    },
+    ScratchStore {
+        slot: u8,
+        value: Tmp,
+        width: u32,
+    },
+    ScratchLoad {
+        slot: u8,
+        dst: Tmp,
+        width: u32,
+    },
     Call {
         call: CallOp,
     },
@@ -634,6 +809,29 @@ impl Op {
             | Self::FSqrt { dst, source }
             | Self::Scvtf { dst, source, .. }
             | Self::Fcvtzs { dst, source, .. } => (list(&[(source, Use), (dst, Def)]), false),
+            Self::FAdd32 { dst, left, right }
+            | Self::FSub32 { dst, left, right }
+            | Self::FMul32 { dst, left, right }
+            | Self::FDiv32 { dst, left, right } => {
+                (list(&[(left, Use), (right, Use), (dst, Def)]), false)
+            }
+            Self::FNeg32 { dst, source }
+            | Self::FAbs32 { dst, source }
+            | Self::FSqrt32 { dst, source }
+            | Self::FMove32 { dst, source }
+            | Self::FMoveFromGpr32 { dst, source }
+            | Self::FMoveToGpr32 { dst, source }
+            | Self::Scvtf32 { dst, source, .. }
+            | Self::Fcvtzs32 { dst, source, .. } => (list(&[(source, Use), (dst, Def)]), false),
+            Self::FCmp32 { left, right } => (list(&[(left, Use), (right, Use)]), false),
+            Self::LoadSingle { dst, base, .. } => (list(&[(base, Use), (dst, Def)]), false),
+            Self::StoreSingle { source, base, .. } => (list(&[(base, Use), (source, Use)]), false),
+            Self::FCsel {
+                dst, left, right, ..
+            }
+            | Self::FCsel32 {
+                dst, left, right, ..
+            } => (list(&[(left, Use), (right, Use), (dst, Def)]), false),
             Self::Mul {
                 dst, left, right, ..
             }
@@ -654,6 +852,10 @@ impl Op {
             Self::StoreUnscaled { source, base, .. } => {
                 (list(&[(base, Use), (source, Use)]), false)
             }
+            Self::AdrTable { dst, .. } => (list(&[(dst, Def)]), false),
+            Self::Br { source } => (list(&[(source, Use)]), false),
+            Self::ScratchStore { value, .. } => (list(&[(value, Use)]), false),
+            Self::ScratchLoad { dst, .. } => (list(&[(dst, Def)]), false),
             Self::Call { call } => {
                 let mut items = vec![Mention::new(call.callee, Use)];
                 for arg in call.args.iter().flatten() {
@@ -809,6 +1011,32 @@ impl Op {
             } => {
                 vec![(source, width), (base, 8)]
             }
+            Self::FAdd32 { dst, left, right }
+            | Self::FSub32 { dst, left, right }
+            | Self::FMul32 { dst, left, right }
+            | Self::FDiv32 { dst, left, right } => vec![(dst, 4), (left, 4), (right, 4)],
+            Self::FNeg32 { dst, source }
+            | Self::FAbs32 { dst, source }
+            | Self::FSqrt32 { dst, source }
+            | Self::FMove32 { dst, source } => vec![(dst, 4), (source, 4)],
+            Self::FMoveFromGpr32 { dst, source } | Self::FMoveToGpr32 { dst, source } => {
+                vec![(dst, 4), (source, 4)]
+            }
+            Self::Scvtf32 { dst, source, width } => vec![(dst, 4), (source, width)],
+            Self::Fcvtzs32 { dst, source, width } => vec![(dst, width), (source, 4)],
+            Self::FCmp32 { left, right } => vec![(left, 4), (right, 4)],
+            Self::LoadSingle { dst, base, .. } => vec![(dst, 4), (base, 8)],
+            Self::StoreSingle { source, base, .. } => vec![(source, 4), (base, 8)],
+            Self::FCsel {
+                dst, left, right, ..
+            } => vec![(dst, 8), (left, 8), (right, 8)],
+            Self::FCsel32 {
+                dst, left, right, ..
+            } => vec![(dst, 4), (left, 4), (right, 4)],
+            Self::AdrTable { dst, .. } => vec![(dst, 8)],
+            Self::Br { source } => vec![(source, 8)],
+            Self::ScratchStore { value, width, .. } => vec![(value, width)],
+            Self::ScratchLoad { dst, width, .. } => vec![(dst, width)],
             Self::Call { call } => {
                 let mut widths = vec![(call.callee, 8)];
                 for arg in call.args.iter().flatten() {
@@ -865,16 +1093,26 @@ pub fn lower(procedure: &Procedure, allocated: &Allocated) -> Result<Lowering, L
     }
     let gp: Vec<u32> = gp_saves.into_iter().collect();
     let fp: Vec<u32> = fp_saves.into_iter().collect();
-    let frame =
-        plan_frame_full(allocated.allocation.frame_size, &gp, &fp).map_err(LowerError::Frame)?;
+    let call_area = procedure.call_stack_bytes();
+    let scratch_area = procedure.scratch_slots().saturating_mul(16);
+    let frame = plan_frame_with_areas(
+        allocated.allocation.frame_size,
+        &gp,
+        &fp,
+        call_area,
+        scratch_area,
+    )
+    .map_err(LowerError::Frame)?;
 
     let mut asm = Assembler::new();
     for word in &frame.prologue {
         asm.emit(*word);
     }
     let labels: Vec<usize> = procedure.blocks.iter().map(|_| asm.label()).collect();
+    let table_labels: Vec<usize> = procedure.tables.iter().map(|_| asm.label()).collect();
 
     let mut block_offsets = Vec::with_capacity(procedure.blocks.len());
+    let mut adrs = Vec::new();
     let mut rewrite = allocated.rewrite.insts.iter();
     for (block_index, block) in procedure.blocks.iter().enumerate() {
         let offset = u32::try_from(asm.position() * 4).map_err(|_| LowerError::CodeSize)?;
@@ -905,7 +1143,15 @@ pub fn lower(procedure: &Procedure, allocated: &Allocated) -> Result<Lowering, L
                 emit_edge(&mut asm, plan, &frame)?;
             }
             emit_moves(&mut asm, &spill.fills, &frame)?;
-            emit_inst(&mut asm, inst, spill, &labels, &frame)?;
+            emit_inst(
+                &mut asm,
+                inst,
+                spill,
+                &labels,
+                &table_labels,
+                &mut adrs,
+                &frame,
+            )?;
             emit_moves(&mut asm, &spill.spills, &frame)?;
         }
         if let Some(plan) = edge
@@ -918,7 +1164,8 @@ pub fn lower(procedure: &Procedure, allocated: &Allocated) -> Result<Lowering, L
             }
         }
         let last = block.insts.last().map(|inst| inst.op);
-        if last != Some(Op::Ret) && block.successors.is_empty() {
+        let terminal = matches!(last, Some(Op::Ret) | Some(Op::Br { .. }));
+        if !terminal && block.successors.is_empty() {
             return Err(LowerError::MissingReturn {
                 block: block_index as u32,
             });
@@ -927,11 +1174,34 @@ pub fn lower(procedure: &Procedure, allocated: &Allocated) -> Result<Lowering, L
     if rewrite.next().is_some() {
         return Err(LowerError::UnsupportedMove);
     }
+    let mut tables = Vec::with_capacity(procedure.tables.len());
+    for (table, label) in procedure.tables.iter().zip(&table_labels) {
+        asm.bind(*label)?;
+        let base_word = asm.position();
+        let mut entries = Vec::with_capacity(table.entries.len());
+        for &target in &table.entries {
+            let entry_word = asm.position();
+            asm.table_offset(labels[target as usize], *label);
+            entries.push((entry_word, target));
+        }
+        tables.push(LinkedJumpTable { base_word, entries });
+    }
     let bytes = asm.finish()?;
+    let metrics = LoweringMetrics {
+        words: bytes.len() / 4,
+        spills: allocated.allocation.gp.coloring.spills.len()
+            + allocated.allocation.fp.coloring.spills.len(),
+        saves: frame.saves.len(),
+        call_stack_bytes: call_area,
+        scratch_bytes: scratch_area,
+    };
     Ok(Lowering {
         bytes,
         frame,
         block_offsets,
+        tables,
+        adrs,
+        metrics,
     })
 }
 
@@ -1242,6 +1512,8 @@ fn emit_inst(
     inst: &AirInst,
     spill: &crate::air::InstSpill,
     labels: &[usize],
+    table_labels: &[usize],
+    adrs: &mut Vec<AdrRecord>,
     frame: &FramePlan,
 ) -> Result<(), LowerError> {
     let mut registers = BTreeMap::new();
@@ -1379,6 +1651,57 @@ fn emit_inst(
         Op::FMoveToGpr { dst, source } => {
             asm.emit(fmov_gpr_from_double(gp(dst)?, fp(source)?)?);
         }
+        Op::FAdd32 { dst, left, right } => {
+            asm.emit(fadd_single(fp(dst)?, fp(left)?, fp(right)?)?);
+        }
+        Op::FSub32 { dst, left, right } => {
+            asm.emit(fsub_single(fp(dst)?, fp(left)?, fp(right)?)?);
+        }
+        Op::FMul32 { dst, left, right } => {
+            asm.emit(fmul_single(fp(dst)?, fp(left)?, fp(right)?)?);
+        }
+        Op::FDiv32 { dst, left, right } => {
+            asm.emit(fdiv_single(fp(dst)?, fp(left)?, fp(right)?)?);
+        }
+        Op::FNeg32 { dst, source } => asm.emit(fneg_single(fp(dst)?, fp(source)?)?),
+        Op::FAbs32 { dst, source } => asm.emit(fabs_single(fp(dst)?, fp(source)?)?),
+        Op::FSqrt32 { dst, source } => asm.emit(fsqrt_single(fp(dst)?, fp(source)?)?),
+        Op::FCmp32 { left, right } => asm.emit(fcmp_single(fp(left)?, fp(right)?)?),
+        Op::FMove32 { dst, source } => asm.emit(fmov_single(fp(dst)?, fp(source)?)?),
+        Op::FMoveFromGpr32 { dst, source } => {
+            asm.emit(fmov_single_from_gpr(fp(dst)?, gp(source)?)?);
+        }
+        Op::FMoveToGpr32 { dst, source } => {
+            asm.emit(fmov_gpr_from_single(gp(dst)?, fp(source)?)?);
+        }
+        Op::Scvtf32 { dst, source, width } => {
+            asm.emit(scvtf_single(fp(dst)?, gp(source)?, width)?);
+        }
+        Op::Fcvtzs32 { dst, source, width } => {
+            asm.emit(fcvtzs_single(gp(dst)?, fp(source)?, width)?);
+        }
+        Op::LoadSingle { dst, base, offset } => {
+            asm.emit(ldr_single(fp(dst)?, gp(base)?, i64::from(offset))?);
+        }
+        Op::StoreSingle {
+            source,
+            base,
+            offset,
+        } => {
+            asm.emit(str_single(fp(source)?, gp(base)?, i64::from(offset))?);
+        }
+        Op::FCsel {
+            dst,
+            left,
+            right,
+            condition,
+        } => asm.emit(fcsel_double(fp(dst)?, fp(left)?, fp(right)?, condition)?),
+        Op::FCsel32 {
+            dst,
+            left,
+            right,
+            condition,
+        } => asm.emit(fcsel_single(fp(dst)?, fp(left)?, fp(right)?, condition)?),
         Op::Mul {
             dst,
             left,
@@ -1480,18 +1803,56 @@ fn emit_inst(
         } => {
             asm.emit(stur_gpr(gp(source)?, gp(base)?, i64::from(offset), width)?);
         }
+        Op::AdrTable { dst, table } => {
+            let label = *table_labels
+                .get(table as usize)
+                .ok_or(LowerError::Unsupported("jump table"))?;
+            let word = asm.position();
+            asm.adr_label(gp(dst)?, label)?;
+            adrs.push(AdrRecord { word, table });
+        }
+        Op::Br { source } => asm.emit(br(gp(source)?)?),
+        Op::ScratchStore { slot, value, width } => {
+            let offset = i64::from(frame.call_area) + i64::from(slot) * 16;
+            match value.bank {
+                Bank::Gp => asm.emit(str_gpr(gp(value)?, 31, offset, width)?),
+                Bank::Fp if width == 8 => asm.emit(str_double(fp(value)?, 31, offset)?),
+                Bank::Fp if width == 4 => asm.emit(str_single(fp(value)?, 31, offset)?),
+                Bank::Fp => return Err(LowerError::UnsupportedMove),
+            }
+        }
+        Op::ScratchLoad { slot, dst, width } => {
+            let offset = i64::from(frame.call_area) + i64::from(slot) * 16;
+            match dst.bank {
+                Bank::Gp => asm.emit(ldr_gpr(gp(dst)?, 31, offset, width)?),
+                Bank::Fp if width == 8 => asm.emit(ldr_double(fp(dst)?, 31, offset)?),
+                Bank::Fp if width == 4 => asm.emit(ldr_single(fp(dst)?, 31, offset)?),
+                Bank::Fp => return Err(LowerError::UnsupportedMove),
+            }
+        }
         Op::Call { call } => {
             let mut plan = call.plan();
             plan.callee = Tmp::gp(u32::from(gp(call.callee)?));
             plan.args.clear();
             for arg in call.args.iter().flatten() {
-                let place = match arg.place {
-                    ArgPlace::Gp(register) | ArgPlace::Fp(register) => register,
-                };
-                let mapped = match arg.value {
-                    CallValue::Gp(tmp) => CallArg::gp(Tmp::gp(u32::from(gp(tmp)?)), place),
-                    CallValue::Fp(tmp) => CallArg::fp(Tmp::fp(u32::from(fp(tmp)?)), place),
-                    CallValue::Imm(value) => CallArg::imm(value, place),
+                let mapped = match arg.place {
+                    ArgPlace::Gp(register) => match arg.value {
+                        CallValue::Gp(tmp) => CallArg::gp(Tmp::gp(u32::from(gp(tmp)?)), register),
+                        CallValue::Fp(tmp) => CallArg::fp(Tmp::fp(u32::from(fp(tmp)?)), register),
+                        CallValue::Imm(value) => CallArg::imm(value, register),
+                    },
+                    ArgPlace::Fp(register) => match arg.value {
+                        CallValue::Gp(tmp) => CallArg::gp(Tmp::gp(u32::from(gp(tmp)?)), register),
+                        CallValue::Fp(tmp) => CallArg::fp(Tmp::fp(u32::from(fp(tmp)?)), register),
+                        CallValue::Imm(value) => CallArg::imm(value, register),
+                    },
+                    ArgPlace::Stack(offset) => match arg.value {
+                        CallValue::Gp(tmp) => CallArg::stack(Tmp::gp(u32::from(gp(tmp)?)), offset),
+                        CallValue::Fp(tmp) => CallArg::stack(Tmp::fp(u32::from(fp(tmp)?)), offset),
+                        CallValue::Imm(_) => {
+                            return Err(LowerError::Call(CallError::ImmediatePlace(arg.place)));
+                        }
+                    },
                 };
                 plan.args.push(mapped);
             }

@@ -12,7 +12,9 @@
 //! must allocate that value to a callee-saved register or to a spill slot;
 //! the allocator's clobber model is outside this bounded layer.
 
-use super::encoding::{Assembler, EncodeError, blr, fmov_double, mov_imm, mov_reg};
+use super::encoding::{
+    Assembler, EncodeError, blr, fmov_double, mov_imm, mov_reg, str_double, str_gpr,
+};
 use super::registers::{
     DEFAULT_FP_PALETTE, DEFAULT_GP_PALETTE, is_allocatable_fp, is_allocatable_gpr,
 };
@@ -28,6 +30,8 @@ pub enum ArgPlace {
     Gp(u32),
     /// A floating-point register, `d0`..`d7`.
     Fp(u32),
+    /// An outgoing stack slot, as a byte displacement from `sp`.
+    Stack(u32),
 }
 
 /// Where an argument value comes from.
@@ -67,6 +71,19 @@ impl CallArg {
         Self {
             value: CallValue::Imm(value),
             place: ArgPlace::Gp(place),
+        }
+    }
+
+    /// A stack slot. The value must be an allocated temporary.
+    #[must_use]
+    pub const fn stack(value: Tmp, offset: u32) -> Self {
+        let value = match value.bank {
+            Bank::Gp => CallValue::Gp(value),
+            Bank::Fp => CallValue::Fp(value),
+        };
+        Self {
+            value,
+            place: ArgPlace::Stack(offset),
         }
     }
 }
@@ -127,6 +144,10 @@ pub enum CallError {
     },
     /// An immediate can only be placed in an integer register.
     ImmediatePlace(ArgPlace),
+    /// A stack displacement is not an aligned 8-byte slot in range.
+    StackOffset(u32),
+    /// The callee register is also an argument destination.
+    CalleePlace(u32),
     /// A source or destination register is outside the file.
     Register {
         bank: Bank,
@@ -151,6 +172,15 @@ impl std::fmt::Display for CallError {
             Self::Bank { place, tmp } => write!(f, "{tmp} does not match {place:?}"),
             Self::ImmediatePlace(place) => {
                 write!(f, "an immediate cannot be placed in {place:?}")
+            }
+            Self::StackOffset(offset) => {
+                write!(f, "stack argument offset {offset} is not a valid slot")
+            }
+            Self::CalleePlace(register) => {
+                write!(
+                    f,
+                    "callee register {register} is also an argument destination"
+                )
             }
             Self::Register { bank, register } => {
                 write!(f, "register {register} is outside the {bank:?} file")
@@ -202,6 +232,25 @@ fn place(place: ArgPlace) -> Result<(Bank, u8), CallError> {
     }
 }
 
+const MAX_STACK_ARG_BYTES: u32 = 1024;
+
+fn stack_offset(place: ArgPlace) -> Option<Result<u32, CallError>> {
+    match place {
+        ArgPlace::Stack(offset) => Some(
+            if offset % 8 == 0
+                && offset
+                    .checked_add(8)
+                    .is_some_and(|end| end <= MAX_STACK_ARG_BYTES)
+            {
+                Ok(offset)
+            } else {
+                Err(CallError::StackOffset(offset))
+            },
+        ),
+        _ => None,
+    }
+}
+
 /// Emit one call sequence.
 ///
 /// A register source that is also another argument's destination is refused
@@ -215,37 +264,41 @@ pub fn lower_call(plan: &CallPlan) -> Result<Vec<u8>, CallError> {
         return Err(CallError::Callee(plan.callee.index));
     }
     let callee = gp(plan.callee.index)?;
-    let mut destinations = Vec::with_capacity(plan.args.len());
-    for arg in &plan.args {
-        let (bank, destination) = place(arg.place)?;
-        let register = match arg.place {
-            ArgPlace::Gp(register) | ArgPlace::Fp(register) => register,
-        };
-        destinations.push((bank, register, u32::from(destination)));
-    }
-    for (index, arg) in plan.args.iter().enumerate() {
-        let (source_bank, source_register) = match arg.value {
-            CallValue::Gp(tmp) => (Bank::Gp, tmp.index),
-            CallValue::Fp(tmp) => (Bank::Fp, tmp.index),
-            CallValue::Imm(_) => continue,
-        };
-        let (own_bank, own_register, _) = destinations[index];
-        if own_bank == source_bank && own_register == source_register {
-            continue;
-        }
-        for &(bank, register, _) in &destinations {
-            if bank == source_bank && register == source_register {
-                return Err(CallError::ClobberedSource {
-                    bank: source_bank,
-                    register: source_register,
-                });
-            }
-        }
-    }
+    let mut places = Vec::with_capacity(plan.args.len());
     let mut seen_gp = Vec::new();
     let mut seen_fp = Vec::new();
-    let mut asm = Assembler::new();
+    let mut seen_stack = Vec::new();
     for arg in &plan.args {
+        if let Some(offset) = stack_offset(arg.place) {
+            let offset = offset?;
+            if seen_stack.contains(&offset) {
+                return Err(CallError::DuplicatePlace(arg.place));
+            }
+            seen_stack.push(offset);
+            let bank = match arg.value {
+                CallValue::Gp(tmp) => {
+                    if tmp.bank != Bank::Gp {
+                        return Err(CallError::Bank {
+                            place: arg.place,
+                            tmp,
+                        });
+                    }
+                    Bank::Gp
+                }
+                CallValue::Fp(tmp) => {
+                    if tmp.bank != Bank::Fp {
+                        return Err(CallError::Bank {
+                            place: arg.place,
+                            tmp,
+                        });
+                    }
+                    Bank::Fp
+                }
+                CallValue::Imm(_) => return Err(CallError::ImmediatePlace(arg.place)),
+            };
+            places.push(Place::Stack { offset, bank });
+            continue;
+        }
         let (bank, destination) = place(arg.place)?;
         match (bank, arg.place) {
             (Bank::Gp, ArgPlace::Gp(register)) => {
@@ -260,40 +313,106 @@ pub fn lower_call(plan: &CallPlan) -> Result<Vec<u8>, CallError> {
                 }
                 seen_fp.push(register);
             }
-            _ => unreachable!(),
+            _ => return Err(CallError::Place(arg.place)),
         }
-        match arg.value {
-            CallValue::Gp(tmp) => {
-                if tmp.bank != Bank::Gp {
+        places.push(Place::Register {
+            bank,
+            register: destination,
+        });
+    }
+
+    for place in &places {
+        if let Place::Register { register, .. } = *place
+            && u32::from(register) == plan.callee.index
+        {
+            return Err(CallError::CalleePlace(plan.callee.index));
+        }
+    }
+
+    for (index, arg) in plan.args.iter().enumerate() {
+        let Place::Register {
+            bank: own_bank,
+            register: own_register,
+        } = places[index]
+        else {
+            continue;
+        };
+        let (source_bank, source_register) = match arg.value {
+            CallValue::Gp(tmp) => (Bank::Gp, tmp.index),
+            CallValue::Fp(tmp) => (Bank::Fp, tmp.index),
+            CallValue::Imm(_) => continue,
+        };
+        if own_bank == source_bank && u32::from(own_register) == source_register {
+            continue;
+        }
+        for place in &places {
+            if let Place::Register { bank, register } = *place
+                && bank == source_bank
+                && u32::from(register) == source_register
+            {
+                return Err(CallError::ClobberedSource {
+                    bank: source_bank,
+                    register: source_register,
+                });
+            }
+        }
+    }
+
+    let mut asm = Assembler::new();
+    for (arg, place) in plan.args.iter().zip(&places) {
+        match (*place, arg.value) {
+            (Place::Register { bank, register }, CallValue::Gp(tmp)) => {
+                if bank != Bank::Gp || tmp.bank != Bank::Gp {
                     return Err(CallError::Bank {
                         place: arg.place,
                         tmp,
                     });
                 }
                 let source = gp(tmp.index)?;
-                if source != destination {
-                    asm.emit(mov_reg(destination, source, 8)?);
+                if source != register {
+                    asm.emit(mov_reg(register, source, 8)?);
                 }
             }
-            CallValue::Fp(tmp) => {
-                if tmp.bank != Bank::Fp {
+            (Place::Register { bank, register }, CallValue::Fp(tmp)) => {
+                if bank != Bank::Fp || tmp.bank != Bank::Fp {
                     return Err(CallError::Bank {
                         place: arg.place,
                         tmp,
                     });
                 }
                 let source = fp(tmp.index)?;
-                if source != destination {
-                    asm.emit(fmov_double(destination, source)?);
+                if source != register {
+                    asm.emit(fmov_double(register, source)?);
                 }
             }
-            CallValue::Imm(value) => {
+            (Place::Register { bank, register }, CallValue::Imm(value)) => {
                 if bank != Bank::Gp {
                     return Err(CallError::ImmediatePlace(arg.place));
                 }
-                for word in mov_imm(destination, value, 8)? {
+                for word in mov_imm(register, value, 8)? {
                     asm.emit(word);
                 }
+            }
+            (Place::Stack { offset, bank }, CallValue::Gp(tmp)) => {
+                if bank != Bank::Gp || tmp.bank != Bank::Gp {
+                    return Err(CallError::Bank {
+                        place: arg.place,
+                        tmp,
+                    });
+                }
+                asm.emit(str_gpr(gp(tmp.index)?, 31, i64::from(offset), 8)?);
+            }
+            (Place::Stack { offset, bank }, CallValue::Fp(tmp)) => {
+                if bank != Bank::Fp || tmp.bank != Bank::Fp {
+                    return Err(CallError::Bank {
+                        place: arg.place,
+                        tmp,
+                    });
+                }
+                asm.emit(str_double(fp(tmp.index)?, 31, i64::from(offset))?);
+            }
+            (Place::Stack { .. }, CallValue::Imm(_)) => {
+                return Err(CallError::ImmediatePlace(arg.place));
             }
         }
     }
@@ -353,12 +472,18 @@ pub fn lower_call(plan: &CallPlan) -> Result<Vec<u8>, CallError> {
     Ok(asm.finish()?)
 }
 
+#[derive(Clone, Copy)]
+enum Place {
+    Register { bank: Bank, register: u8 },
+    Stack { offset: u32, bank: Bank },
+}
+
 /// A fixed-size call description for an allocated Air operation.
 ///
-/// The integrated Air op uses at most eight arguments, which is the whole
-/// register argument range when the banks are counted together. The result
-/// is moved from `x0`/`d0` after the call; the `from` fields in
-/// [`CallResult`] are kept for the standalone plan and are ignored here.
+/// The integrated Air op accepts up to sixteen arguments, mixing register
+/// and stack places. The result is moved from `x0`/`d0` after the call; the
+/// `from` fields in [`CallResult`] are kept for the standalone plan and are
+/// ignored here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CallOp {
     pub callee: Tmp,
@@ -367,7 +492,7 @@ pub struct CallOp {
 }
 
 /// Arguments accepted by one integrated call operation.
-pub const MAX_CALL_OP_ARGS: usize = 8;
+pub const MAX_CALL_OP_ARGS: usize = 16;
 
 impl CallOp {
     #[must_use]
@@ -401,6 +526,18 @@ impl CallOp {
         clobbers.extend(DEFAULT_GP_PALETTE.iter().copied().map(Tmp::gp));
         clobbers.extend(DEFAULT_FP_PALETTE.iter().copied().map(Tmp::fp));
         clobbers
+    }
+
+    /// The 16-byte aligned outgoing stack area this call needs.
+    #[must_use]
+    pub fn stack_bytes(&self) -> u32 {
+        let mut bytes = 0u32;
+        for arg in self.args.iter().flatten() {
+            if let ArgPlace::Stack(offset) = arg.place {
+                bytes = bytes.max(offset.saturating_add(8));
+            }
+        }
+        bytes.div_ceil(16) * 16
     }
 
     /// The standalone plan, with the same arguments and result.

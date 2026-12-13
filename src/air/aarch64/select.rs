@@ -146,17 +146,17 @@ impl<'a> Builder<'a> {
 
     fn width(ty: Type) -> Result<u32, SelectError> {
         match ty {
-            Type::Int32 => Ok(4),
+            Type::Int32 | Type::Float => Ok(4),
             Type::Int64 | Type::Double => Ok(8),
-            Type::Float | Type::Void | Type::Tuple(_) => Err(SelectError::UnsupportedType(ty)),
+            Type::Void | Type::Tuple(_) => Err(SelectError::UnsupportedType(ty)),
         }
     }
 
     fn bank(ty: Type) -> Result<Bank, SelectError> {
         match ty {
             Type::Int32 | Type::Int64 => Ok(Bank::Gp),
-            Type::Double => Ok(Bank::Fp),
-            Type::Float | Type::Void | Type::Tuple(_) => Err(SelectError::UnsupportedType(ty)),
+            Type::Float | Type::Double => Ok(Bank::Fp),
+            Type::Void | Type::Tuple(_) => Err(SelectError::UnsupportedType(ty)),
         }
     }
 
@@ -190,7 +190,11 @@ impl<'a> Builder<'a> {
                 self.tmps[id.index() as usize] = Some(self.tmp(child)?);
                 return Ok(());
             }
-            Opcode::Const32 | Opcode::Const64 | Opcode::ConstDouble | Opcode::ArgumentReg => {
+            Opcode::Const32
+            | Opcode::Const64
+            | Opcode::ConstFloat
+            | Opcode::ConstDouble
+            | Opcode::ArgumentReg => {
                 self.select_leaf(id, ty, opcode)?;
                 return Ok(());
             }
@@ -207,6 +211,22 @@ impl<'a> Builder<'a> {
             | Opcode::BitXor => {
                 let left = self.tmp(self.child(id, 0)?)?;
                 let right = self.tmp(self.child(id, 1)?)?;
+                if ty.is_float() {
+                    let op = match (ty, opcode) {
+                        (Type::Float, Opcode::Add) => Op::FAdd32 { dst, left, right },
+                        (Type::Float, Opcode::Sub) => Op::FSub32 { dst, left, right },
+                        (Type::Float, Opcode::Mul) => Op::FMul32 { dst, left, right },
+                        (Type::Float, Opcode::Div) => Op::FDiv32 { dst, left, right },
+                        (Type::Double, Opcode::Add) => Op::FAdd { dst, left, right },
+                        (Type::Double, Opcode::Sub) => Op::FSub { dst, left, right },
+                        (Type::Double, Opcode::Mul) => Op::FMul { dst, left, right },
+                        (Type::Double, Opcode::Div) => Op::FDiv { dst, left, right },
+                        _ => return Err(SelectError::UnsupportedOpcode(opcode)),
+                    };
+                    self.ops.push(op);
+                    self.tmps[id.index() as usize] = Some(dst);
+                    return Ok(());
+                }
                 let width = Self::width(ty)?;
                 let op = match opcode {
                     Opcode::Add => Op::Add {
@@ -300,6 +320,8 @@ impl<'a> Builder<'a> {
                 let source = self.tmp(self.child(id, 0)?)?;
                 if ty == Type::Double {
                     self.ops.push(Op::FNeg { dst, source });
+                } else if ty == Type::Float {
+                    self.ops.push(Op::FNeg32 { dst, source });
                 } else {
                     self.ops.push(Op::Neg {
                         dst,
@@ -309,24 +331,31 @@ impl<'a> Builder<'a> {
                 }
             }
             Opcode::Abs | Opcode::Sqrt => {
-                if ty != Type::Double {
-                    return Err(SelectError::UnsupportedType(ty));
-                }
                 let source = self.tmp(self.child(id, 0)?)?;
-                self.ops.push(if opcode == Opcode::Abs {
-                    Op::FAbs { dst, source }
-                } else {
-                    Op::FSqrt { dst, source }
-                });
+                match (ty, opcode) {
+                    (Type::Double, Opcode::Abs) => self.ops.push(Op::FAbs { dst, source }),
+                    (Type::Double, Opcode::Sqrt) => self.ops.push(Op::FSqrt { dst, source }),
+                    (Type::Float, Opcode::Abs) => self.ops.push(Op::FAbs32 { dst, source }),
+                    (Type::Float, Opcode::Sqrt) => self.ops.push(Op::FSqrt32 { dst, source }),
+                    _ => return Err(SelectError::UnsupportedType(ty)),
+                }
             }
-            Opcode::IToD => {
+            Opcode::IToD | Opcode::IToF => {
                 let source = self.tmp(self.child(id, 0)?)?;
                 let source_ty = self.value(self.child(id, 0)?)?.ty();
-                self.ops.push(Op::Scvtf {
-                    dst,
-                    source,
-                    width: Self::width(source_ty)?,
-                });
+                if ty == Type::Float {
+                    self.ops.push(Op::Scvtf32 {
+                        dst,
+                        source,
+                        width: Self::width(source_ty)?,
+                    });
+                } else {
+                    self.ops.push(Op::Scvtf {
+                        dst,
+                        source,
+                        width: Self::width(source_ty)?,
+                    });
+                }
             }
             Opcode::Trunc => {
                 let source = self.tmp(self.child(id, 0)?)?;
@@ -353,13 +382,28 @@ impl<'a> Builder<'a> {
                     value: 0,
                     width: 4,
                 });
-                self.ops.push(Op::Csel {
-                    dst,
-                    left: when_true,
-                    right: when_false,
-                    condition: super::encoding::Condition::Ne,
-                    width: Self::width(ty)?,
-                });
+                let condition = super::encoding::Condition::Ne;
+                match ty {
+                    Type::Float => self.ops.push(Op::FCsel32 {
+                        dst,
+                        left: when_true,
+                        right: when_false,
+                        condition,
+                    }),
+                    Type::Double => self.ops.push(Op::FCsel {
+                        dst,
+                        left: when_true,
+                        right: when_false,
+                        condition,
+                    }),
+                    _ => self.ops.push(Op::Csel {
+                        dst,
+                        left: when_true,
+                        right: when_false,
+                        condition,
+                        width: Self::width(ty)?,
+                    }),
+                }
             }
             Opcode::Equal
             | Opcode::NotEqual
@@ -370,10 +414,89 @@ impl<'a> Builder<'a> {
             | Opcode::Above
             | Opcode::Below
             | Opcode::AboveEqual
-            | Opcode::BelowEqual => {
+            | Opcode::BelowEqual
+            | Opcode::EqualOrUnordered => {
                 let left = self.tmp(self.child(id, 0)?)?;
                 let right = self.tmp(self.child(id, 1)?)?;
                 let left_ty = self.value(self.child(id, 0)?)?.ty();
+                if left_ty.is_float() {
+                    if matches!(
+                        opcode,
+                        Opcode::Above | Opcode::Below | Opcode::AboveEqual | Opcode::BelowEqual
+                    ) {
+                        return Err(SelectError::UnsupportedOpcode(opcode));
+                    }
+                    if left_ty == Type::Float {
+                        self.ops.push(Op::FCmp32 { left, right });
+                    } else {
+                        self.ops.push(Op::FCmp { left, right });
+                    }
+                    let one = self.fresh_gp();
+                    let zero = self.fresh_gp();
+                    self.ops.push(Op::MoveImm {
+                        dst: one,
+                        value: 1,
+                        width: 4,
+                    });
+                    self.ops.push(Op::MoveImm {
+                        dst: zero,
+                        value: 0,
+                        width: 4,
+                    });
+                    match opcode {
+                        Opcode::EqualOrUnordered => {
+                            self.ops.push(Op::Csel {
+                                dst,
+                                left: one,
+                                right: zero,
+                                condition: super::encoding::Condition::Eq,
+                                width: 4,
+                            });
+                            self.ops.push(Op::Csel {
+                                dst,
+                                left: one,
+                                right: dst,
+                                condition: super::encoding::Condition::Vs,
+                                width: 4,
+                            });
+                        }
+                        Opcode::NotEqual => {
+                            self.ops.push(Op::Csel {
+                                dst,
+                                left: one,
+                                right: zero,
+                                condition: super::encoding::Condition::Ne,
+                                width: 4,
+                            });
+                            self.ops.push(Op::Csel {
+                                dst,
+                                left: zero,
+                                right: dst,
+                                condition: super::encoding::Condition::Vs,
+                                width: 4,
+                            });
+                        }
+                        _ => {
+                            let condition = match opcode {
+                                Opcode::Equal => super::encoding::Condition::Eq,
+                                Opcode::LessThan => super::encoding::Condition::Mi,
+                                Opcode::GreaterThan => super::encoding::Condition::Gt,
+                                Opcode::LessEqual => super::encoding::Condition::Ls,
+                                Opcode::GreaterEqual => super::encoding::Condition::Ge,
+                                _ => return Err(SelectError::UnsupportedOpcode(opcode)),
+                            };
+                            self.ops.push(Op::Csel {
+                                dst,
+                                left: one,
+                                right: zero,
+                                condition,
+                                width: 4,
+                            });
+                        }
+                    }
+                    self.tmps[id.index() as usize] = Some(dst);
+                    return Ok(());
+                }
                 let condition = match opcode {
                     Opcode::Equal => super::encoding::Condition::Eq,
                     Opcode::NotEqual => super::encoding::Condition::Ne,
@@ -445,6 +568,20 @@ impl<'a> Builder<'a> {
                 });
                 dst
             }
+            Opcode::ConstFloat => {
+                let Payload::ConstFloat(raw) = value.payload() else {
+                    return Err(SelectError::UnsupportedOpcode(opcode));
+                };
+                let bits = self.fresh_gp();
+                let dst = self.fresh_fp();
+                self.ops.push(Op::MoveImm {
+                    dst: bits,
+                    value: i64::from(raw.to_bits()),
+                    width: 4,
+                });
+                self.ops.push(Op::FMoveFromGpr32 { dst, source: bits });
+                dst
+            }
             Opcode::ConstDouble => {
                 let Payload::ConstDouble(raw) = value.payload() else {
                     return Err(SelectError::UnsupportedOpcode(opcode));
@@ -499,7 +636,11 @@ impl<'a> Builder<'a> {
             }
             Bank::Fp => {
                 let dst = self.fresh_fp();
-                self.ops.push(Op::FMove { dst, source });
+                if ty == Type::Float {
+                    self.ops.push(Op::FMove32 { dst, source });
+                } else {
+                    self.ops.push(Op::FMove { dst, source });
+                }
                 self.precolored.insert(dst, 0);
             }
         }

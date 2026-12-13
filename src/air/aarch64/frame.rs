@@ -72,7 +72,11 @@ pub struct FramePlan {
     pub frame_size: u32,
     /// The area the allocator asked for, below the saves.
     pub spill_area: u32,
-    /// The aligned callee-save area at the bottom of the frame.
+    /// The aligned outgoing call-argument area at the bottom of the frame.
+    pub call_area: u32,
+    /// The aligned reserved parallel-move scratch area above the call area.
+    pub scratch_area: u32,
+    /// The aligned callee-save area above the scratch area.
     pub save_area: u32,
     pub saves: Vec<SaveSlot>,
     pub prologue: Vec<u32>,
@@ -87,7 +91,9 @@ impl FramePlan {
         }
         let start = i64::from(self.frame_size) + offset_from_fp;
         let end = start + i64::from(byte_size);
-        if start < i64::from(self.save_area) || end > i64::from(self.frame_size) {
+        let floor =
+            i64::from(self.call_area) + i64::from(self.scratch_area) + i64::from(self.save_area);
+        if start < floor || end > i64::from(self.frame_size) {
             return Err(FrameError::SpillOffset(offset_from_fp));
         }
         Ok(start)
@@ -112,8 +118,34 @@ pub fn plan_frame_full(
     gp_saves: &[u32],
     fp_saves: &[u32],
 ) -> Result<FramePlan, FrameError> {
-    if !spill_area.is_multiple_of(16) {
-        return Err(FrameError::Alignment(spill_area));
+    plan_frame_with_call_area(spill_area, gp_saves, fp_saves, 0)
+}
+
+/// Lay out the frame with an outgoing call-argument area below the saves.
+pub fn plan_frame_with_call_area(
+    spill_area: u32,
+    gp_saves: &[u32],
+    fp_saves: &[u32],
+    call_area: u32,
+) -> Result<FramePlan, FrameError> {
+    plan_frame_with_areas(spill_area, gp_saves, fp_saves, call_area, 0)
+}
+
+/// Lay out the frame with outgoing call and parallel-move scratch areas.
+pub fn plan_frame_with_areas(
+    spill_area: u32,
+    gp_saves: &[u32],
+    fp_saves: &[u32],
+    call_area: u32,
+    scratch_area: u32,
+) -> Result<FramePlan, FrameError> {
+    if !spill_area.is_multiple_of(16)
+        || !call_area.is_multiple_of(16)
+        || !scratch_area.is_multiple_of(16)
+    {
+        return Err(FrameError::Alignment(
+            spill_area.max(call_area).max(scratch_area),
+        ));
     }
     let mut seen = Vec::with_capacity(gp_saves.len() + fp_saves.len());
     for &register in gp_saves {
@@ -136,8 +168,10 @@ pub fn plan_frame_full(
     }
     let count = (gp_saves.len() + fp_saves.len()) as u32;
     let save_area = round_up(count * 8, 16);
-    let frame_size = spill_area
-        .checked_add(save_area)
+    let frame_size = call_area
+        .checked_add(scratch_area)
+        .and_then(|size| size.checked_add(spill_area))
+        .and_then(|size| size.checked_add(save_area))
         .ok_or(FrameError::TooLarge(u32::MAX))?;
     if frame_size > MAX_FRAME_BYTES {
         return Err(FrameError::TooLarge(frame_size));
@@ -149,7 +183,7 @@ pub fn plan_frame_full(
     push_adjust(&mut prologue, frame_size, false)?;
 
     let mut slots = Vec::with_capacity(count as usize);
-    let mut offset = 0i64;
+    let mut offset = i64::from(call_area) + i64::from(scratch_area);
     for (bank, saves) in [(Bank::Gp, gp_saves), (Bank::Fp, fp_saves)] {
         for pair in saves.chunks(2) {
             match bank {
@@ -215,6 +249,8 @@ pub fn plan_frame_full(
     Ok(FramePlan {
         frame_size,
         spill_area,
+        call_area,
+        scratch_area,
         save_area,
         saves: slots,
         prologue,

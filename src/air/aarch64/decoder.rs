@@ -263,6 +263,86 @@ pub enum Decoded {
         dst: u8,
         src: u8,
     },
+    FAdd32 {
+        dst: u8,
+        left: u8,
+        right: u8,
+    },
+    FSub32 {
+        dst: u8,
+        left: u8,
+        right: u8,
+    },
+    FMul32 {
+        dst: u8,
+        left: u8,
+        right: u8,
+    },
+    FDiv32 {
+        dst: u8,
+        left: u8,
+        right: u8,
+    },
+    FNeg32 {
+        dst: u8,
+        src: u8,
+    },
+    FAbs32 {
+        dst: u8,
+        src: u8,
+    },
+    FSqrt32 {
+        dst: u8,
+        src: u8,
+    },
+    FCmp32 {
+        left: u8,
+        right: u8,
+    },
+    FCsel32 {
+        dst: u8,
+        left: u8,
+        right: u8,
+        condition: u8,
+    },
+    FCsel {
+        dst: u8,
+        left: u8,
+        right: u8,
+        condition: u8,
+    },
+    FMove32 {
+        dst: u8,
+        src: u8,
+    },
+    FMoveFromGpr32 {
+        dst: u8,
+        src: u8,
+    },
+    FMoveToGpr32 {
+        dst: u8,
+        src: u8,
+    },
+    Scvtf32 {
+        dst: u8,
+        src: u8,
+        width: u32,
+    },
+    Fcvtzs32 {
+        dst: u8,
+        src: u8,
+        width: u32,
+    },
+    LoadSingle {
+        dst: u8,
+        base: u8,
+        offset: i64,
+    },
+    StoreSingle {
+        src: u8,
+        base: u8,
+        offset: i64,
+    },
     Scvtf {
         dst: u8,
         src: u8,
@@ -275,6 +355,10 @@ pub enum Decoded {
     },
     Blr {
         register: u8,
+    },
+    Adr {
+        dst: u8,
+        offset: i64,
     },
     Bl {
         offset: i64,
@@ -345,6 +429,13 @@ fn imm7_scaled(word: u32) -> i64 {
 pub fn decode_word(word: u32) -> Result<Decoded, DecodeError> {
     if word == 0xd65f03c0 {
         return Ok(Decoded::Ret);
+    }
+    if word & 0x9f000000 == 0x10000000 {
+        let value = (bits(word, 5, 19) << 2) | bits(word, 29, 2);
+        return Ok(Decoded::Adr {
+            dst: reg(word, 0),
+            offset: sign_extend(value, 21),
+        });
     }
     if word & 0xfc000000 == 0x94000000 {
         return Ok(Decoded::Bl {
@@ -570,6 +661,120 @@ pub fn decode_word(word: u32) -> Result<Decoded, DecodeError> {
             left: reg(word, 5),
             value: bits(word, 10, 12),
             width: sf(word),
+        });
+    }
+    if word & 0xffe0fc00 == 0x1e202800 {
+        return Ok(Decoded::FAdd32 {
+            dst: reg(word, 0),
+            left: reg(word, 5),
+            right: reg(word, 16),
+        });
+    }
+    if word & 0xffe0fc00 == 0x1e203800 {
+        return Ok(Decoded::FSub32 {
+            dst: reg(word, 0),
+            left: reg(word, 5),
+            right: reg(word, 16),
+        });
+    }
+    if word & 0xffe0fc00 == 0x1e200800 {
+        return Ok(Decoded::FMul32 {
+            dst: reg(word, 0),
+            left: reg(word, 5),
+            right: reg(word, 16),
+        });
+    }
+    if word & 0xffe0fc00 == 0x1e201800 {
+        return Ok(Decoded::FDiv32 {
+            dst: reg(word, 0),
+            left: reg(word, 5),
+            right: reg(word, 16),
+        });
+    }
+    if word & 0xfffffc00 == 0x1e214000 {
+        return Ok(Decoded::FNeg32 {
+            dst: reg(word, 0),
+            src: reg(word, 5),
+        });
+    }
+    if word & 0xfffffc00 == 0x1e20c000 {
+        return Ok(Decoded::FAbs32 {
+            dst: reg(word, 0),
+            src: reg(word, 5),
+        });
+    }
+    if word & 0xfffffc00 == 0x1e21c000 {
+        return Ok(Decoded::FSqrt32 {
+            dst: reg(word, 0),
+            src: reg(word, 5),
+        });
+    }
+    if word & 0xffe00c00 == 0x1e200c00 {
+        return Ok(Decoded::FCsel32 {
+            dst: reg(word, 0),
+            left: reg(word, 5),
+            right: reg(word, 16),
+            condition: bits(word, 12, 4) as u8,
+        });
+    }
+    if word & 0xffe00c00 == 0x1e600c00 {
+        return Ok(Decoded::FCsel {
+            dst: reg(word, 0),
+            left: reg(word, 5),
+            right: reg(word, 16),
+            condition: bits(word, 12, 4) as u8,
+        });
+    }
+    if word & 0xffe0fc1f == 0x1e202000 {
+        return Ok(Decoded::FCmp32 {
+            left: reg(word, 5),
+            right: reg(word, 16),
+        });
+    }
+    if word & 0xfffffc00 == 0x1e204000 {
+        return Ok(Decoded::FMove32 {
+            dst: reg(word, 0),
+            src: reg(word, 5),
+        });
+    }
+    if word & 0xfffffc00 == 0x1e270000 {
+        return Ok(Decoded::FMoveFromGpr32 {
+            dst: reg(word, 0),
+            src: reg(word, 5),
+        });
+    }
+    if word & 0xfffffc00 == 0x1e260000 {
+        return Ok(Decoded::FMoveToGpr32 {
+            dst: reg(word, 0),
+            src: reg(word, 5),
+        });
+    }
+    if word & 0xfffffc00 == 0x1e220000 || word & 0xfffffc00 == 0x9e220000 {
+        return Ok(Decoded::Scvtf32 {
+            dst: reg(word, 0),
+            src: reg(word, 5),
+            width: sf(word),
+        });
+    }
+    if word & 0xfffffc00 == 0x1e380000 || word & 0xfffffc00 == 0x9e380000 {
+        return Ok(Decoded::Fcvtzs32 {
+            dst: reg(word, 0),
+            src: reg(word, 5),
+            width: sf(word),
+        });
+    }
+    if word & 0xffc00000 == 0xbd400000 {
+        return Ok(Decoded::LoadSingle {
+            dst: reg(word, 0),
+            base: reg(word, 5),
+            offset: scaled_imm12(word, 4),
+        });
+    }
+    if word & 0xffc00000 == 0xbd000000 {
+        return Ok(Decoded::StoreSingle {
+            src: reg(word, 0),
+            base: reg(word, 5),
+            offset: scaled_imm12(word, 4),
         });
     }
     if word & 0xffe0fc00 == 0x1e602800 {
@@ -952,6 +1157,12 @@ impl Machine {
         }
     }
 
+    /// Read `width` little-endian bytes from the model memory.
+    #[must_use]
+    pub fn read(&self, address: u64, width: u32) -> u64 {
+        self.read_memory(address, width)
+    }
+
     fn read_memory(&self, address: u64, width: u32) -> u64 {
         let mut value = 0u64;
         for index in 0..width {
@@ -978,12 +1189,23 @@ impl Machine {
         f64::from_bits(self.fp[usize::from(register)])
     }
 
+    fn f32(&self, register: u8) -> f32 {
+        f32::from_bits(self.fp[usize::from(register)] as u32)
+    }
+
+    fn set_f32(&mut self, register: u8, value: f32) {
+        self.fp[usize::from(register)] = u64::from(value.to_bits());
+    }
+
     fn set_f64(&mut self, register: u8, value: f64) {
         self.fp[usize::from(register)] = value.to_bits();
     }
 
     /// Run from `start` bytes until `ret`, an indirect call, or `budget`.
     pub fn run(&mut self, bytes: &[u8], start: usize, budget: usize) -> Result<Stop, RunError> {
+        for (index, byte) in bytes.iter().copied().enumerate() {
+            self.memory.insert(index as u64, byte);
+        }
         self.pc = start;
         for _ in 0..budget {
             if self.pc + 4 > bytes.len() {
@@ -1007,7 +1229,14 @@ impl Machine {
     fn step(&mut self, instruction: Decoded) -> Result<Option<Stop>, RunError> {
         match instruction {
             Decoded::Ret => return Ok(Some(Stop::Ret)),
-            Decoded::Bl { .. } | Decoded::Br { .. } | Decoded::LoadLiteral { .. } => {
+            Decoded::Adr { dst, offset } => {
+                let address = (self.pc as i64 - 4 + offset) as u64;
+                self.set_data(dst, address);
+            }
+            Decoded::Br { register } => {
+                self.pc = self.data(register) as usize;
+            }
+            Decoded::Bl { .. } | Decoded::LoadLiteral { .. } => {
                 return Err(RunError::Unsupported(instruction));
             }
             Decoded::Blr { register } => {
@@ -1366,7 +1595,12 @@ impl Machine {
                         overflow: false,
                     }
                 } else {
-                    Flags::default()
+                    Flags {
+                        negative: false,
+                        zero: false,
+                        carry: true,
+                        overflow: false,
+                    }
                 };
             }
             Decoded::FMove { dst, src } => {
@@ -1377,6 +1611,104 @@ impl Machine {
             }
             Decoded::FMoveToGpr { dst, src } => {
                 self.set_data(dst, self.fp[usize::from(src)]);
+            }
+            Decoded::FAdd32 { dst, left, right } => {
+                self.set_f32(dst, self.f32(left) + self.f32(right));
+            }
+            Decoded::FSub32 { dst, left, right } => {
+                self.set_f32(dst, self.f32(left) - self.f32(right));
+            }
+            Decoded::FMul32 { dst, left, right } => {
+                self.set_f32(dst, self.f32(left) * self.f32(right));
+            }
+            Decoded::FDiv32 { dst, left, right } => {
+                self.set_f32(dst, self.f32(left) / self.f32(right));
+            }
+            Decoded::FNeg32 { dst, src } => self.set_f32(dst, -self.f32(src)),
+            Decoded::FAbs32 { dst, src } => self.set_f32(dst, self.f32(src).abs()),
+            Decoded::FSqrt32 { dst, src } => self.set_f32(dst, self.f32(src).sqrt()),
+            Decoded::FCsel32 {
+                dst,
+                left,
+                right,
+                condition,
+            } => {
+                let value = if self.flags.condition(condition) {
+                    self.f32(left)
+                } else {
+                    self.f32(right)
+                };
+                self.set_f32(dst, value);
+            }
+            Decoded::FCsel {
+                dst,
+                left,
+                right,
+                condition,
+            } => {
+                let value = if self.flags.condition(condition) {
+                    self.f64(left)
+                } else {
+                    self.f64(right)
+                };
+                self.set_f64(dst, value);
+            }
+            Decoded::FCmp32 { left, right } => {
+                let left = self.f32(left);
+                let right = self.f32(right);
+                self.flags = if left.is_nan() || right.is_nan() {
+                    Flags {
+                        negative: false,
+                        zero: false,
+                        carry: true,
+                        overflow: true,
+                    }
+                } else if left < right {
+                    Flags {
+                        negative: true,
+                        zero: false,
+                        carry: false,
+                        overflow: false,
+                    }
+                } else if left == right {
+                    Flags {
+                        negative: false,
+                        zero: true,
+                        carry: true,
+                        overflow: false,
+                    }
+                } else {
+                    Flags {
+                        negative: false,
+                        zero: false,
+                        carry: true,
+                        overflow: false,
+                    }
+                };
+            }
+            Decoded::FMove32 { dst, src } => {
+                self.fp[usize::from(dst)] = self.fp[usize::from(src)] & u64::from(u32::MAX);
+            }
+            Decoded::FMoveFromGpr32 { dst, src } => {
+                self.fp[usize::from(dst)] = self.data(src) & u64::from(u32::MAX);
+            }
+            Decoded::FMoveToGpr32 { dst, src } => {
+                self.set_data(dst, self.fp[usize::from(src)] & u64::from(u32::MAX));
+            }
+            Decoded::Scvtf32 { dst, src, width } => {
+                self.set_f32(dst, signed(self.data(src), width) as f32);
+            }
+            Decoded::Fcvtzs32 { dst, src, width } => {
+                let value = self.f32(src).trunc() as i64;
+                self.set_data(dst, mask(value as u64, width));
+            }
+            Decoded::LoadSingle { dst, base, offset } => {
+                let address = self.address(base).wrapping_add_signed(offset);
+                self.fp[usize::from(dst)] = self.read_memory(address, 4);
+            }
+            Decoded::StoreSingle { src, base, offset } => {
+                let address = self.address(base).wrapping_add_signed(offset);
+                self.write_memory(address, 4, self.fp[usize::from(src)]);
             }
             Decoded::Scvtf { dst, src, width } => {
                 self.set_f64(dst, signed(self.data(src), width) as f64);
