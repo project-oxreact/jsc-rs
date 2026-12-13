@@ -44,7 +44,7 @@ impl Compiler<'_> {
         )
     }
 
-    fn sort_step(&mut self, step: TypedStep, inputs: &[i32]) -> Result<i32> {
+    pub(super) fn sort_step(&mut self, step: TypedStep, inputs: &[i32]) -> Result<i32> {
         self.emit_call(
             Callee::Host(Host::TypedIteration(step)),
             inputs,
@@ -117,6 +117,15 @@ impl Compiler<'_> {
         let more = self.binary(BinaryOp::Lt, index, length, call.0)?;
         self.out
             .branch(opcode("op_jfalse"), &[Register(more)], done)?;
+        self.delete_or_throw(receiver, index)?;
+        self.emit("op_inc", &[Register(index), Unsigned(0)])?;
+        self.out.branch(opcode("op_jmp"), &[], remove)?;
+        self.out.bind(done)?;
+        Ok(receiver)
+    }
+
+    /// `DeleteProperty` of `index`, and the `TypeError` of the pinned engine when it is refused.
+    pub(super) fn delete_or_throw(&mut self, receiver: i32, index: i32) -> Result<()> {
         let deleted = self.local()?;
         // Not throwing: the message is the one the pinned engine gives.
         self.emit(
@@ -133,19 +142,13 @@ impl Compiler<'_> {
             .branch(opcode("op_jtrue"), &[Register(deleted)], kept)?;
         self.throw_error("TypeError", "Unable to delete property.")?;
         self.out.bind(kept)?;
-        self.emit("op_inc", &[Register(index), Unsigned(0)])?;
-        self.out.branch(opcode("op_jmp"), &[], remove)?;
-        self.out.bind(done)?;
-        Ok(receiver)
+        Ok(())
     }
 
-    /// The frame that reads `receiver` into a new array for `toSorted`.
-    pub(super) fn sort_clone(&mut self, receiver: i32) -> Result<i32> {
-        let call = (0, 0);
-        let zero = self.constant(Word::from_i32(0))?;
-        let length = self.array_like_length(receiver, call)?;
+    /// The `RangeError` of the change-by-copy methods for a length above 2 ** 32 - 1.
+    pub(super) fn check_copy_length(&mut self, length: i32) -> Result<()> {
         let largest = self.constant(Word::from_number_purified(4_294_967_295.0))?;
-        let too_long = self.binary(BinaryOp::Gt, length, largest, call.0)?;
+        let too_long = self.binary(BinaryOp::Gt, length, largest, 0)?;
         let valid = self.out.new_label();
         self.out
             .branch(opcode("op_jfalse"), &[Register(too_long)], valid)?;
@@ -154,6 +157,15 @@ impl Compiler<'_> {
             "Array length must be a positive integer of safe magnitude.",
         )?;
         self.out.bind(valid)?;
+        Ok(())
+    }
+
+    /// The frame that reads `receiver` into a new array for `toSorted`.
+    pub(super) fn sort_clone(&mut self, receiver: i32) -> Result<i32> {
+        let call = (0, 0);
+        let zero = self.constant(Word::from_i32(0))?;
+        let length = self.array_like_length(receiver, call)?;
+        self.check_copy_length(length)?;
         let clone = self.sort_step(TypedStep::SortArray, &[receiver, length])?;
         let index = self.snapshot(zero)?;
         let step = self.out.new_label();

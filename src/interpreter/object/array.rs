@@ -87,6 +87,7 @@ mod copying;
 mod flat;
 mod from;
 mod mutators;
+mod reversing;
 mod sort;
 pub(in crate::interpreter::object) use sort::utf16_key;
 

@@ -1,0 +1,511 @@
+function,0,reverse
+{"writable":true,"enumerable":false,"configurable":true}function
+true,true,true
+function reverse() {
+    [native code]
+}
+function reverse() {
+    [native code]
+}
+[object Function]
+length,name
+false,true
+true
+TypeError: function is not a constructor (evaluating 'new R()')
+TypeError: function is not a constructor (evaluating 'new (R.bind(null))()')
+TypeError: Reflect.construct requires the first argument be a constructor
+{"value":0,"writable":false,"enumerable":false,"configurable":true}{"value":"reverse","writable":false,"enumerable":false,"configurable":true}
+bound reverse,0,0
+-1,true,false
+true
+false
+false
+function,0,toReversed
+{"writable":true,"enumerable":false,"configurable":true}function
+true,true,true
+function toReversed() {
+    [native code]
+}
+function toReversed() {
+    [native code]
+}
+[object Function]
+length,name
+false,true
+true
+TypeError: function is not a constructor (evaluating 'new TR()')
+TypeError: function is not a constructor (evaluating 'new (TR.bind(null))()')
+TypeError: Reflect.construct requires the first argument be a constructor
+{"value":0,"writable":false,"enumerable":false,"configurable":true}{"value":"toReversed","writable":false,"enumerable":false,"configurable":true}
+bound toReversed,0,0
+-1,true,false
+true
+false
+false
+2,1,3
+0
+7
+4,3,2,1
+2,1
+2,1,3|3 2,1,3|3true
+TypeError: null is not an object (evaluating 'R.call(null)')
+TypeError: undefined is not an object (evaluating 'R.call(undefined)')
+TypeError: undefined is not an object (evaluating 'R.call()')
+TypeError: undefined is not an object (evaluating 'R()')
+TypeError: null is not an object (evaluating 'a.reverse')
+undefined
+object
+object
+object
+object
+object
+true
+true
+TypeError: Attempted to assign to readonly property.
+object
+object
+TypeError: Attempted to assign to readonly property.
+object
+2,1,3|3 2,1,3|3true
+2,1,3|3 2,1,3|3true
+|0 |0
+5|1 5|1
+a,-,b|3 a,-,b|3
+d,-,-,a|4 d,-,-,a|4
+-,d,-,b,-|5 -,d,-,b,-|5
+a,b|2 a,b|2
+v,ab
+a,b,z|2.9
+|-3
+|NaN
+|undefined
+-,-|2-,-|2
+|x
+object
+function (a, b, c) {}
+object
+2,1,3
+2,1,3falsetruetrue2,1,3
+0,0,1,NaN,3
+2,1,3
+0
+2,1,3|3 2,1,3|3true
+2,1 2,1|2
+2,-,3|3 2,-,3|3
+3
+2,1,3
+0
+7
+4,3,2,1
+2,1
+3,1,2|3 2,1,3|3false
+TypeError: Array.prototype.toReversed requires that |this| not be null or undefined
+TypeError: Array.prototype.toReversed requires that |this| not be null or undefined
+TypeError: Array.prototype.toReversed requires that |this| not be null or undefined
+TypeError: Array.prototype.toReversed requires that |this| not be null or undefined
+TypeError: null is not an object (evaluating 'a.toReversed')
+undefined
+
+
+
+
+object
+false
+false
+c,b,a
+
+c
+a,b,c
+
+3,1,2|3 2,1,3|3false
+3,1,2|3 2,1,3|3false
+|0 |0
+5|1 5|1
+b,-,a|3 a,undefined,b|3
+a,-,-,d|4 d,undefined,undefined,a|4
+-,b,-,d,-|5 undefined,d,undefined,b,undefined|5
+b,a|2 a,b|2
+v,ab
+a,b|2
+|0
+|0
+|0
+-,-|2undefined,undefined|2
+|0
+
+,,
+
+2,1,3
+2,1,3truefalsefalse3,1,2
+0,0,1,NaN,3
+2,1,3
+0
+3,1,2|3 2,1,3|3false
+1,2 2,1|2
+-,-,-|3 2,1,3|3
+3
+3,-,1|3 3,-,1|3
+-,3,-,1|4 -,3,-,1|4
+3,-,-|3 3,-,-|30
+-,-,-,3,2,1|6 -,-,-,3,2,1|6
+x,-,-,-,-,-|6 x,-,-,-,-,-|60
+3,2,1|3e 3,2,1|3e
+3,-,1|3 3,-,1|3
+3,2,p|3 3,2,p|3
+p,2,1|3 p,2,1|3
+5,o3,3,o1,1|5 5,o3,3,o1,1|5
+3,-,1|3 3,-,1|3
+4,3,-,1|4 4,3,-,1|4
+3,,1
+TypeError: Attempted to assign to readonly property.
+1|11|1
+|0|0
+3,2,1|33,2,1|3
+3,-,1|33,-,1|3
+TypeError: Attempted to assign to readonly property.
+3,2,1|33,2,1|3
+3,-,1|33,-,1|3
+TypeError: Attempted to assign to readonly property.
+3,2,1|33,2,1|3
+3,2,1|33,2,1|3
+4,3,-,1|44,3,-,1|4
+4,3,-,1|44,3,-,1|4
+3,2,1|33,2,1|3
+TypeError: Attempted to assign to readonly property.
+g1,s1=3,4,acc,x,1|4 4,acc,x,1|4
+g2,s2=2,4,y,acc,1|4 4,y,acc,1|4
+5,4,acc,2,1|5 5,4,acc,2,1|5
+g0,g3,s0=d,s3=a,acc,3,2,acc|4 acc,3,2,acc|4
+TypeError: Attempted to assign to readonly property.
+s3=1,undefined,3,2,acc|4 undefined,3,2,acc|4
+g4,acc,3,1|4
+s1undefined,2,3,acc|4
+s4acc,2,3,4|4
+4,-,x|3 4,-,x|3
+TypeError: Attempted to assign to readonly property.
+-,3,2,x|4 -,3,2,x|4
+TypeError: Attempted to assign to readonly property.
+1,-,3|3 3,undefined,1|3
+1,-,3,-|4 undefined,3,undefined,1|4
+-,-,3|3 3,undefined,undefined|30,1,2
+1,2,3,-,-,-|6 undefined,undefined,undefined,3,2,1|6
+-,-,-,-,-,x|6 x,undefined,undefined,undefined,undefined,undefined|60,1,2,3,4,5
+1,2,3|3e 3,2,1|3undefined
+1,-,3|3 3,p,1|3
+-,2,3|3 3,2,p|3
+1,2,-|3 p,2,1|3
+1,-,3,-,5|5 5,o3,3,o1,1|5
+pg,1,-,3|3 3,g,1|3
+1,-,3,4|4 4,3,undefined,1|4
+3,ro,1
+1,2,3|33,2,1|3
+1|11|1
+|0|0
+1,2,3|33,2,1|3
+1,-,3|33,undefined,1|3
+1,-,3|33,undefined,1|3
+1,2,3|33,2,1|3
+1,-,3|33,undefined,1|3
+1,2,3|33,2,1|3
+1,2,3|33,2,1|3
+1,2,3|33,2,1|3
+1,-,3,4|44,3,undefined,1|4
+1,-,3,4|44,3,undefined,1|4
+1,2,3|33,2,1|3
+g1,1,acc,3,4|44,3,2,1|4
+g1,1,acc,3,4|4 4,3,x,1|4
+g2,1,2,acc,4|4 4,y,2,1|4
+g2,1,2,acc,4,5|5 5,4,m,2,1|5
+g3,g0,acc,2,3,acc|4 d,3,2,a|4
+g0,acc,2,3,4|4 4,3,2,1|4
+1,2,3,acc|4 undefined,3,2,1|4
+g1,acc,3,4|4
+undefined
+undefined
+1|1 4,3,x,1|4
+1,acc,3,4,5,6|6 4,3,x,1|4
+acc,2,3,-|4 4,3,2,x|4
+acc,2,3,changed|4 4,3,2,x|4
+get:length,has:0,get:0,has:2,get:2,set:0=2,getOwnPropertyDescriptor:0,defineProperty:0,set:2=3,getOwnPropertyDescriptor:2,defineProperty:2,true2,1,3|3
+get:length,has:0,get:0,has:3,get:3,set:0=4,getOwnPropertyDescriptor:0,defineProperty:0,set:3=3,getOwnPropertyDescriptor:3,defineProperty:3,has:1,get:1,has:2,get:2,set:1=2,getOwnPropertyDescriptor:1,defineProperty:1,set:2=1,getOwnPropertyDescriptor:2,defineProperty:2,true
+get:length,has:0,get:0,has:4,get:4,set:0=5,getOwnPropertyDescriptor:0,defineProperty:0,set:4=3,getOwnPropertyDescriptor:4,defineProperty:4,has:1,has:3,true
+get:reverse,get:length,has:0,get:0,has:1,get:1,set:0=2,getOwnPropertyDescriptor:0,defineProperty:0,set:1=1,getOwnPropertyDescriptor:1,defineProperty:1,true
+get:length,has:0,get:0,has:2,get:2,set:0=2,getOwnPropertyDescriptor:0,defineProperty:0,set:2=3,getOwnPropertyDescriptor:2,defineProperty:2,true
+get:length,true
+get:length,true
+get:length,has:0,get:0,has:2,get:2,set:0=c,getOwnPropertyDescriptor:0,defineProperty:0,set:2=a,getOwnPropertyDescriptor:2,defineProperty:2,c,-,a|3
+get:length,has:0,get:0,has:1,get:1,set:0=1,getOwnPropertyDescriptor:0,defineProperty:0,set:1=3,getOwnPropertyDescriptor:1,defineProperty:1,1,3
+RangeError: len
+get3get:length,has:0,get:0,has:3,get:3,
+has1get:length,has:0,get:0,has:3,get:3,set:0=4,getOwnPropertyDescriptor:0,defineProperty:0,set:3=3,getOwnPropertyDescriptor:3,defineProperty:3,has:1,
+get:length,has:0,get:0,has:3,get:3,set:0=4,getOwnPropertyDescriptor:0,defineProperty:0,set:3=3,getOwnPropertyDescriptor:3,defineProperty:3,has:1,has:2,get:2,set:1=2,getOwnPropertyDescriptor:1,defineProperty:1,deleteProperty:2,4,2,-,3|4
+TypeError: Proxy object's 'set' trap returned falsy value for property '0'get:length,has:0,get:0,has:3,get:3,set:0=4,
+set3get:length,has:0,get:0,has:3,get:3,set:0=4,getOwnPropertyDescriptor:0,defineProperty:0,set:3=3,
+TypeError: Unable to delete property.get:length,has:0,get:0,has:3,get:3,set:0=4,getOwnPropertyDescriptor:0,defineProperty:0,set:3=3,getOwnPropertyDescriptor:3,defineProperty:3,has:1,has:2,get:2,set:1=2,getOwnPropertyDescriptor:1,defineProperty:1,deleteProperty:2,
+TypeError: Unable to delete property.get:length,has:0,get:0,has:3,deleteProperty:0,
+del2get:length,has:0,get:0,has:3,get:3,set:0=4,getOwnPropertyDescriptor:0,defineProperty:0,set:3=3,getOwnPropertyDescriptor:3,defineProperty:3,has:1,has:2,get:2,set:1=2,getOwnPropertyDescriptor:1,defineProperty:1,deleteProperty:2,
+TypeError: Proxy has already been revoked. No more operations are allowed to be performed on it
+TypeError: Proxy has already been revoked. No more operations are allowed to be performed on it
+true,true,2,1,3
+true,false,a,b|2
+true
+function reverse() {
+    [native code]
+}
+trapget:reverse,G:reverse,
+2,acc,3|3 2,acc,3|3
+g1,s1=2,4,acc,8,3|4 4,acc,8,3|4
+len,2,1,3|3
+TypeError: Attempted to assign to readonly property.
+TypeError: Attempted to assign to readonly property.
+TypeError: Attempted to assign to readonly property.
+c,-,a|3c,-,a|3
+TypeError: Unable to delete property.
+get:length,get:2,get:1,get:0,false3,1,2|3
+get:length,get:3,get:2,get:1,get:0,false
+get:length,get:4,get:3,get:2,get:1,get:0,false
+get:toReversed,get:length,get:1,get:0,false
+get:length,get:2,get:1,get:0,false
+get:length,false
+get:length,get:0,false
+get:length,get:2,get:1,get:0,c,undefined,a|3
+get:length,get:1,get:0,1,3
+RangeError: len
+get3get:length,get:3,
+undefined
+get:length,get:3,get:2,get:1,get:0,4,2,1,3|4
+undefined
+undefined
+undefined
+undefined
+undefined
+TypeError: Proxy has already been revoked. No more operations are allowed to be performed on it
+TypeError: Proxy has already been revoked. No more operations are allowed to be performed on it
+false,true,2,1,3
+false,true,a,b|2
+false
+function toReversed() {
+    [native code]
+}
+trapget:toReversed,G:toReversed,
+g1,3,acc,2|3 2,8,3|3
+g1,3,acc,2,4|4 4,2,8,3|4
+len,2,1,3|3
+3,1,2|32,1,3|3
+3,1|21,3|2
+a,b|2b,a|2
+a,-,c|3c,undefined,a|3
+a,b,-,-|4undefined,undefined,b,a|4
+2,1,3
+2,1,3
+2,1,3
+2,1,3
+2,1,3
+TypeError: null is not an object (evaluating 'R.apply(null, [])')
+TypeError: null is not an object (evaluating 'R.apply(null)')
+2,1,3
+2,1,3
+2,1,3
+2,1,3
+TypeError: null is not an object (evaluating 'R.bind(null)()')
+TypeError: undefined is not an object (evaluating 'R.bind(undefined)()')
+TypeError: Attempted to assign to readonly property.
+3
+2,1,3
+TypeError: null is not an object (evaluating 'Reflect.apply(R, null, [])')
+TypeError: Attempted to assign to readonly property.
+2,1,3
+2,1,3
+2,1,3
+2,1,3|7,8,9
+2,1,3|7,8,9
+2,1,3|7,8,9
+2,1,3
+2,1,3|3
+a,b|2a,b|2
+7,8,9
+true
+TypeError: undefined is not an object (evaluating 'm()')
+2,1,3
+2,1,3
+2,1,3
+2,1,3
+2,1,3
+2,1,3
+undefined
+TypeError: undefined is not an object (evaluating '(0, a.reverse)()')
+2,1,3
+2,1,3
+2,1,3
+2,1,3
+2,1,3truetruefalse
+2,1,3true
+own
+2,1,3true
+2,1,3|3true
+2,1,3|3true
+TypeError: o.reverse is not a function. (In 'o.reverse()', 'o.reverse' is undefined)
+undefined
+TypeError: ({}).reverse is not a function. (In '({}).reverse()', '({}).reverse' is undefined)
+TypeError: 'abc'.reverse is not a function. (In ''abc'.reverse()', ''abc'.reverse' is undefined)
+TypeError: (5).reverse is not a function. (In '(5).reverse()', '(5).reverse' is undefined)
+TypeError: new Map().reverse is not a function. (In 'new Map().reverse()', 'new Map().reverse' is undefined)
+2,1,3
+2,1,3truetrue2,1,3
+TypeError: Receiver should be a typed array view
+2,1,3
+2,1,3
+2,1,3
+2,1,3
+2,1,3
+2,1,3
+TypeError: Array.prototype.toReversed requires that |this| not be null or undefined
+TypeError: Array.prototype.toReversed requires that |this| not be null or undefined
+2,1,3
+2,1,3
+2,1,3
+2,1,3
+TypeError: Array.prototype.toReversed requires that |this| not be null or undefined
+TypeError: Array.prototype.toReversed requires that |this| not be null or undefined
+c,b,a
+3
+2,1,3
+TypeError: Array.prototype.toReversed requires that |this| not be null or undefined
+b,a
+2,1,3
+2,1,3
+2,1,3
+2,1,3|7,8,9
+2,1,3|7,8,9
+2,1,3|7,8,9
+2,1,3
+2,1,3|3
+a,b|2b,a|2
+7,8,9
+true
+TypeError: Array.prototype.toReversed requires that |this| not be null or undefined
+2,1,3
+2,1,3
+2,1,3
+2,1,3
+2,1,3
+2,1,3
+undefined
+TypeError: Array.prototype.toReversed requires that |this| not be null or undefined
+2,1,3
+2,1,3
+2,1,3
+2,1,3
+2,1,3falsefalsetrue
+2,1,3false
+own
+2,1,3false
+2,1,3|3false
+2,1,3|3false
+TypeError: o.toReversed is not a function. (In 'o.toReversed()', 'o.toReversed' is undefined)
+undefined
+TypeError: ({}).toReversed is not a function. (In '({}).toReversed()', '({}).toReversed' is undefined)
+TypeError: 'abc'.toReversed is not a function. (In ''abc'.toReversed()', ''abc'.toReversed' is undefined)
+TypeError: (5).toReversed is not a function. (In '(5).toReversed()', '(5).toReversed' is undefined)
+TypeError: new Map().toReversed is not a function. (In 'new Map().toReversed()', 'new Map().toReversed' is undefined)
+2,1,3
+2,1,3falsetrue3,1,2
+TypeError: Receiver should be a typed array view
+2,1,3
+own,2,1,3
+TypeError: a.reverse is not a function. (In 'a.reverse()', 'a.reverse' is undefined)
+TypeError: a.reverse is not a function. (In 'a.reverse()', 'a.reverse' is null)
+2,1,3get,
+getterget,
+RangeError: get
+proto
+TypeError: a.reverse is not a function. (In 'a.reverse()', 'a.reverse' is undefined)
+TypeError: a.reverse is not a function. (In 'a.reverse()', 'a.reverse' is undefined)
+2,1,3
+replaced,2,1,3
+TypeError
+TypeError: [3, 1, 2].reverse is not a function. (In '[3, 1, 2].reverse()', '[3, 1, 2].reverse' is undefined)
+false,undefined,function
+2,1,3
+TypeError,optional ok,TypeError
+2,1,3proto get,
+TypeError: Attempted to assign to readonly property.
+2,1,3
+2,1,3|3
+2,1,3polluted
+polluted
+own,2,1,3
+TypeError: a.toReversed is not a function. (In 'a.toReversed()', 'a.toReversed' is undefined)
+TypeError: a.toReversed is not a function. (In 'a.toReversed()', 'a.toReversed' is null)
+2,1,3get,
+getterget,
+RangeError: get
+proto
+TypeError: a.toReversed is not a function. (In 'a.toReversed()', 'a.toReversed' is undefined)
+TypeError: a.toReversed is not a function. (In 'a.toReversed()', 'a.toReversed' is undefined)
+2,1,3
+replaced,2,1,3
+TypeError
+TypeError: [3, 1, 2].toReversed is not a function. (In '[3, 1, 2].toReversed()', '[3, 1, 2].toReversed' is undefined)
+false,undefined,function
+2,1,3
+TypeError,optional ok,TypeError
+2,1,3proto get,
+object,c,b,a,
+2,1,3
+2,1,3|3
+2,1,3polluted
+polluted
+1,-,3|3 3,undefined,1|3truetrue
+RangeError: Array length must be a positive integer of safe magnitude.
+RangeError: Array length must be a positive integer of safe magnitude.
+RangeError: Array length must be a positive integer of safe magnitude.
+RangeError: Array length must be a positive integer of safe magnitude.
+0
+RangeError: len
+RangeError: len
+RangeError: g0
+b,ag1,g0,
+3,2,1
+3,g,1pg,
+RangeError: pg
+g2,g1,1,acc,acc,4|4 4,y,x,1|4
+|0 x,undefined,undefined,undefined|4
+1,2,acc,9|4 x,2,1|3
+3,2,1|3
+5,4,3|3
+2,1,3|3falsetrue
+true2,1,3|3
+2,1,3
+truecba
+true2,1,3false
+len,1,3
+0,2,1,3
+undefined
+undefined
+undefined
+undefined
+undefined
+get@:484:186 reverse@native @:484:210 T@:7:32 global code@:484:87
+get@:485:186 reverse@native @:485:237 outer@:506:80 @:485:209 T@:7:32 global code@:485:87
+set@:486:186 reverse@native @:486:233 T@:7:32 global code@:486:87
+get@:487:179 get@:7:1732 reverse@native @:487:232 T@:7:32 global code@:487:87
+undefined
+undefined
+undefined
+undefined
+undefined
+get@:493:182 toReversed@native @:493:232 T@:7:32 global code@:493:87
+get@:494:182 toReversed@native @:494:227 T@:7:32 global code@:494:87
+get@:495:182 toReversed@native @:495:228 T@:7:32 global code@:495:87
+get@:496:182 toReversed@native @:496:233 T@:7:32 global code@:496:87
+get@:497:182 toReversed@native @:497:259 outer@:506:80 @:497:225 T@:7:32 global code@:497:87
+get@:498:186 toReversed@native @:498:211 T@:7:32 global code@:498:87
+get@:499:186 toReversed@native @:499:238 outer@:506:80 @:499:209 T@:7:32 global code@:499:87
+undefined
+get@:501:179 get@:7:1732 toReversed@native @:501:233 T@:7:32 global code@:501:87
+get@:502:302 toReversed@native get@:502:196 toReversed@native @:502:368 T@:7:32 global code@:502:87
+get@:503:215 toReversed@native
+get@:504:215
+get@:505:202 toReversed@native @:505:253 T@:7:32 global code@:505:87
+get@:506:202 toReversed@native @:506:258 T@:7:32 global code@:506:87

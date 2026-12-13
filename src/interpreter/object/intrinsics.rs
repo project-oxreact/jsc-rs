@@ -180,7 +180,8 @@ impl BuiltinFrame {
             Self::TypedPrototype("reverse" | "toReversed" | "entries" | "keys" | "toString", _) => {
                 0
             }
-            Self::CaptureStackTrace
+            Self::Array(ArrayBuiltin::Reverse | ArrayBuiltin::ToReversed)
+            | Self::CaptureStackTrace
             | Self::FunctionToString
             | Self::ErrorToString
             | Self::TypedOf
