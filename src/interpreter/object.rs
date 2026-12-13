@@ -140,6 +140,9 @@ pub(super) struct Realm {
     arguments: RefCell<HashMap<Value, arguments::Kind>>,
     snapshot_bytes: std::cell::Cell<usize>,
     errors: RefCell<std::collections::HashSet<Value>>,
+    // Only newly created VM errors are pending. Weak handles cannot root a
+    // realm through itself or cause a rethrow to recapture a deleted stack.
+    pending_traces: RefCell<Vec<(std::rc::Weak<Root>, usize)>>,
     // A string stored on an object gets a traced cell. Its immutable data
     // can also be shared directly by registers without a heap lookup.
     strings: RefCell<HashMap<Value, StoredString>>,
@@ -990,7 +993,24 @@ impl Realm {
                 .define_own_property(object.0.id, &key.into(), &descriptor)
                 .map_err(|_| Error::Property)?;
         }
+        if self.globals.shell.get() {
+            let limit = self.trace_limit()?;
+            if limit != 0 {
+                self.pending_traces
+                    .borrow_mut()
+                    .push((Rc::downgrade(&object.0), limit));
+            }
+        }
         Ok(value)
+    }
+
+    pub(super) fn pending_trace(&self) -> Option<(R, usize)> {
+        while let Some((weak, limit)) = self.pending_traces.borrow_mut().pop() {
+            if let Some(root) = weak.upgrade() {
+                return Some((R::Object(ObjectRef(root)), limit));
+            }
+        }
+        None
     }
 
     fn new_error(self: &Rc<Self>, prototype: Value) -> Result<R, Error> {

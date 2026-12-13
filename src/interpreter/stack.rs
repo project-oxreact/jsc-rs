@@ -419,6 +419,8 @@ impl<'a, B> Activation<'a, B> {
 // Retained frames are charged to the same register budget as active ones.
 // Owning them here keeps cycles through the function object out of Rc.
 struct Stack<'a, B> {
+    traces: error_trace::Sources<'a>,
+    budget: usize,
     builtins: HashMap<BuiltinFrame, Code<'a, B>>,
     frames: Vec<Option<Activation<'a, B>>>,
     live: Vec<usize>,
@@ -976,7 +978,7 @@ pub(crate) fn execute_script_with_baseline<B: ScriptHost>(
 fn execute_script_inner<B: ScriptHost>(
     main: &Block<B>,
     functions: &[Block<B>],
-    mut budget: usize,
+    budget: usize,
     script_source: &[u16],
     print: B,
     mut host: impl FnMut(B, &[RuntimeValue], Runtime<'_>, &[u16]) -> Result<RuntimeValue, Error>,
@@ -988,7 +990,6 @@ fn execute_script_inner<B: ScriptHost>(
     let script_function_count = functions.len();
     let mut functions: Vec<_> = functions.iter().map(Code::Script).collect();
     let mut dynamic = dynamic::Dynamic::new();
-    let mut traces = error_trace::Sources::new(script_source, main.shell_eval.is_some());
     #[cfg(feature = "baseline-jit")]
     let entry = {
         let mut entry = Activation::new(Code::Script(main), &[], MAX_STACK_WORDS, None)?;
@@ -999,6 +1000,8 @@ fn execute_script_inner<B: ScriptHost>(
     let entry = Activation::new(Code::Script(main), &[], MAX_STACK_WORDS, None)?;
     let mut available = MAX_STACK_WORDS - entry.registers.len();
     let mut stack = Stack {
+        traces: error_trace::Sources::new(script_source, main.shell_eval.is_some(), realm.clone()),
+        budget,
         builtins: HashMap::new(),
         frames: vec![Some(entry)],
         live: vec![0],
@@ -1008,6 +1011,8 @@ fn execute_script_inner<B: ScriptHost>(
         completion: None,
     };
     loop {
+        // Promise jobs can create rejection reasons without unwinding.
+        stack.capture_pending(None)?;
         if stack.retired_words >= MAX_STACK_WORDS / 16 {
             stack.reclaim(&realm, &mut available, None)?;
         }
@@ -1023,16 +1028,12 @@ fn execute_script_inner<B: ScriptHost>(
                 }
                 return Ok(result);
             }
-            budget = budget.checked_sub(1).ok_or(Error::BudgetExceeded(0))?;
+            stack.budget = stack
+                .budget
+                .checked_sub(1)
+                .ok_or(Error::BudgetExceeded(0))?;
             if stack.tasks.loading.is_some() {
-                stack.load_import(
-                    main,
-                    &realm,
-                    &mut dynamic,
-                    &mut functions,
-                    &mut budget,
-                    &mut available,
-                )?;
+                stack.load_import(main, &realm, &mut dynamic, &mut functions, &mut available)?;
                 continue;
             }
             stack.step(&functions, script_source, &realm, &mut available, |args| {
@@ -1041,7 +1042,7 @@ fn execute_script_inner<B: ScriptHost>(
             continue;
         }
         let id = *stack.live.last().ok_or(Error::Heap)?;
-        let active = stack.last_mut().expect("script frame");
+        let active = stack.frames[id].as_mut().expect("script frame");
         realm.enter_global(active.global);
         let block = active.block.clone();
         let source = block.source(script_source);
@@ -1061,13 +1062,13 @@ fn execute_script_inner<B: ScriptHost>(
                 crate::baseline::EntryKind::FunctionEntry,
                 locals,
                 arguments,
-                budget,
+                stack.budget,
             ) {
                 Some(Ok(crate::baseline::NativeExecution::Return {
                     value,
                     remaining_budget,
                 })) => {
-                    budget = remaining_budget;
+                    stack.budget = remaining_budget;
                     Some(Ok(Exit::Return(value)))
                 }
                 Some(Ok(crate::baseline::NativeExecution::SlowExit {
@@ -1075,7 +1076,7 @@ fn execute_script_inner<B: ScriptHost>(
                     remaining_budget,
                     ..
                 })) => {
-                    budget = remaining_budget;
+                    stack.budget = remaining_budget;
                     active.pc = pc;
                     None
                 }
@@ -1099,7 +1100,7 @@ fn execute_script_inner<B: ScriptHost>(
             frame.resume(
                 &block.code.bytes,
                 pc,
-                &mut budget,
+                &mut stack.budget,
                 &realm,
                 arguments,
                 super::SourceText {
@@ -1120,7 +1121,7 @@ fn execute_script_inner<B: ScriptHost>(
             frame.resume(
                 &block.code.bytes,
                 pc,
-                &mut budget,
+                &mut stack.budget,
                 &realm,
                 arguments,
                 super::SourceText {
@@ -1152,13 +1153,13 @@ fn execute_script_inner<B: ScriptHost>(
                         crate::baseline::EntryKind::OsrLoop(offset),
                         locals,
                         arguments,
-                        budget,
+                        stack.budget,
                     ) {
                         Some(Ok(crate::baseline::NativeExecution::Return {
                             value,
                             remaining_budget,
                         })) => {
-                            budget = remaining_budget;
+                            stack.budget = remaining_budget;
                             Exit::Return(value)
                         }
                         Some(Ok(crate::baseline::NativeExecution::SlowExit {
@@ -1166,7 +1167,7 @@ fn execute_script_inner<B: ScriptHost>(
                             remaining_budget,
                             ..
                         })) => {
-                            budget = remaining_budget;
+                            stack.budget = remaining_budget;
                             active.pc = pc;
                             continue;
                         }
@@ -1275,7 +1276,7 @@ fn execute_script_inner<B: ScriptHost>(
                     offset,
                     opcode: "op_create_lexical_environment",
                 })?;
-                active.reenter(slots, &mut available, &mut budget, offset)?;
+                active.reenter(slots, &mut available, &mut stack.budget, offset)?;
                 active.pc = resume;
             }
             Exit::NewCallback {
@@ -1316,12 +1317,12 @@ fn execute_script_inner<B: ScriptHost>(
                     let (frame, _) = stack.frames[id].as_mut().ok_or(Error::Heap)?.frame();
                     if let Some((key, target)) = importing {
                         let graph = stack.tasks.modules.as_mut().ok_or(Error::Heap)?;
-                        graph.install(&plan.bodies, &frame, &mut budget)?;
+                        graph.install(&plan.bodies, &frame, &mut stack.budget)?;
                         stack.pop(&mut available);
                         stack.tasks.request_module(&realm, key, target)?;
                     } else {
                         let mut graph = microtasks::Modules::new(&realm, value, plan.bodies.len())?;
-                        graph.install(&plan.bodies, &frame, &mut budget)?;
+                        graph.install(&plan.bodies, &frame, &mut stack.budget)?;
                         stack.pop(&mut available);
                         stack.completion = Some(Ok(stack.tasks.start_modules(&realm, graph)?));
                     }
@@ -1331,7 +1332,7 @@ fn execute_script_inner<B: ScriptHost>(
                 // here belong to the caller's construct site, outside any
                 // catch in the constructor that just completed.
                 let result = if let Some(trap) = active.trap.take() {
-                    match trap.finish(value, &mut budget, pc) {
+                    match trap.finish(value, &mut stack.budget, pc) {
                         // A descriptor lookup on a proxy receiver can lead
                         // to a second trap at the same assignment site.
                         Err(Error::Accessor(call)) => {
@@ -1494,7 +1495,12 @@ fn execute_script_inner<B: ScriptHost>(
                 }
                 active.pc = resume;
                 if let Callee::CaptureStack { explicit } = target {
-                    match traces.capture(&stack, &realm, &args, explicit, &mut budget, offset) {
+                    let kind = if explicit {
+                        error_trace::Capture::Explicit
+                    } else {
+                        error_trace::Capture::Constructor
+                    };
+                    match stack.capture_trace(&args, kind, offset) {
                         Ok(()) => stack
                             .frame(id)
                             .frame()
@@ -1507,7 +1513,9 @@ fn execute_script_inner<B: ScriptHost>(
                     continue;
                 }
                 if let Callee::Import { rejected } = target {
-                    let promise = stack.tasks.import(&realm, args, rejected, &mut budget)?;
+                    let promise = stack
+                        .tasks
+                        .import(&realm, args, rejected, &mut stack.budget)?;
                     stack.frame(id).frame().0.write(dst, promise)?;
                     continue;
                 }
@@ -1536,7 +1544,7 @@ fn execute_script_inner<B: ScriptHost>(
                             &mut receiver,
                             &mut args,
                             construct,
-                            &mut budget,
+                            &mut stack.budget,
                             offset,
                         );
                         if matches!(expanded, Err(Error::StackOverflow)) {
@@ -1649,7 +1657,7 @@ fn execute_script_inner<B: ScriptHost>(
                         &mut functions,
                         Runtime::new(&realm),
                         offset,
-                        &mut budget,
+                        &mut stack.budget,
                     ) {
                         Ok(code) => code,
                         Err(Error::Thrown { value, .. }) => {
@@ -1720,7 +1728,7 @@ fn execute_script_inner<B: ScriptHost>(
                         let builtin = host_constructor.ok_or(Error::Heap)?;
                         Some(
                             if builtin == HostConstructor::CreateGlobalObject && !construct {
-                                realm.create_global(&mut budget, offset)
+                                realm.create_global(&mut stack.budget, offset)
                             } else {
                                 builtin.invoke(
                                     Runtime::new(&realm),
@@ -1825,7 +1833,7 @@ fn execute_script_inner<B: ScriptHost>(
                                         construct,
                                         &receiver,
                                         &args,
-                                        &mut budget,
+                                        &mut stack.budget,
                                         offset,
                                     ) {
                                         Ok(target) => value = RuntimeValue::Object(target),
@@ -2008,6 +2016,7 @@ fn unwind<B: Copy>(
     mut site: usize,
     value: RuntimeValue,
 ) -> Result<Option<RuntimeValue>, Error> {
+    stack.capture_pending(Some(site))?;
     while let Some(frame) = stack.last_mut() {
         if let Some(handler) = frame
             .block

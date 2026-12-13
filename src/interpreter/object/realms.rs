@@ -11,7 +11,7 @@ const GLOBAL_COST: usize = 256;
 
 #[derive(Default)]
 pub(super) struct Globals {
-    shell: Cell<bool>,
+    pub(super) shell: Cell<bool>,
     current: Cell<usize>,
     suspended: RefCell<Vec<LocalState>>,
     pub(super) initializing: Cell<bool>,

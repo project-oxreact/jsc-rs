@@ -23,6 +23,18 @@ const CASES: &[(&str, &str)] = &[
         "function inlined(){throw new Error('sort')}function test(){[2,1].sort(inlined)}try{test()}catch(e){print(e.stack)}Error.stackTraceLimit=2;try{test()}catch(e){print(e.stack)}",
         "inlined@[Command Line]:1:35\nsort@[native code]\ntest@[Command Line]:1:70\nglobal code@[Command Line]:1:88\ninlined@[Command Line]:1:35\nsort@[native code]",
     ),
+    (
+        "function bad(){let v=0;v()}\nfunction caller(){try{bad()}catch(e){print(e.stack,e.line,e.column,e.sourceURL);return e}}\nlet err=caller();gc();print(Object.getOwnPropertyNames(err).join());let d=Object.getOwnPropertyDescriptor(err,'stack');print(d.writable,d.enumerable,d.configurable);",
+        "bad@[Command Line]:1:25\ncaller@[Command Line]:2:26\nglobal code@[Command Line]:3:15 1 25 [Command Line]\nmessage,line,column,sourceURL,stack\ntrue false true",
+    ),
+    (
+        "function original(){let x=1;new x()}function again(){try{original()}catch(e){let old=e.stack;try{throw e}finally{print(e.stack===old);e.stack='saved'}}}try{again()}catch(e){print(e.stack);delete e.stack;try{throw e}catch(t){print(t===e,Object.hasOwn(t,'stack'))}}let o={};try{throw o}catch(e){print(e===o,Object.hasOwn(o,'stack'))}",
+        "true\nsaved\ntrue false\ntrue false",
+    ),
+    (
+        "function bad(){let x=0;x()}for(let limit of [0,1,2]){Error.stackTraceLimit=limit;try{bad()}catch(e){print(typeof e.stack,e.stack&&e.stack.split('@').length,Object.hasOwn(e,'line'))}}let g=createGlobalObject();g.Error.stackTraceLimit=0;try{g.Object.keys(null)}catch(e){print(e instanceof g.TypeError,typeof e.stack)}",
+        "undefined undefined false\nstring 2 true\nstring 3 true\ntrue undefined",
+    ),
 ];
 
 fn script(source: &str) -> compiler::Script {
@@ -90,4 +102,36 @@ fn native_sort_inline_stack() {
     assert_eq!(source.matches("testLoopCount").count(), 1);
     // Reach the same exception through several comparator calls in both VMs.
     compare(&source.replace("testLoopCount", "12"));
+}
+
+#[test]
+fn implicit_capture_charges_the_execution_budget() {
+    use jsc_rs::interpreter::Error;
+    let run = |limit| {
+        script(&format!(
+            "Error.stackTraceLimit={limit};function f(n){{if(n)return f(n-1);let x=0;x()}}try{{f(6)}}catch(e){{e.name}}"
+        ))
+    };
+    let plain = run(0);
+    let traced = run(8);
+    let mut low = 0;
+    let mut high = 2048;
+    while low + 1 < high {
+        let mid = (low + high) / 2;
+        match plain.execute_value(mid) {
+            Err(Error::BudgetExceeded(_)) => low = mid,
+            result => {
+                assert_eq!(result.unwrap().to_string(), "TypeError");
+                high = mid;
+            }
+        }
+    }
+    assert!(matches!(
+        traced.execute_value(high),
+        Err(Error::BudgetExceeded(_))
+    ));
+    assert_eq!(
+        traced.execute_value(high + 8).unwrap().to_string(),
+        "TypeError"
+    );
 }

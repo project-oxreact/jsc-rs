@@ -19,7 +19,6 @@ impl<'a, B: Copy> Stack<'a, B> {
         realm: &Rc<Realm>,
         dynamic: &mut dynamic::Dynamic<B>,
         functions: &mut Vec<Code<'a, B>>,
-        budget: &mut usize,
         available: &mut usize,
     ) -> Result<(), Error> {
         let (key, target) = self.tasks.loading.take().ok_or(Error::Heap)?;
@@ -29,7 +28,7 @@ impl<'a, B: Copy> Stack<'a, B> {
             .and_then(|p| p.loader.as_ref())
             .ok_or(Error::Heap)?;
         let graph = self.tasks.modules.as_mut().ok_or(Error::Heap)?;
-        let loaded = match loader(&key, &graph.registry, functions.len(), budget) {
+        let loaded = match loader(&key, &graph.registry, functions.len(), &mut self.budget) {
             Ok(unit) => unit,
             Err(LoadError::Cached(reason)) => {
                 graph.registry.failures.insert(key, reason.clone());
@@ -69,7 +68,7 @@ impl<'a, B: Copy> Stack<'a, B> {
                 return self.tasks.settle(realm, target, true, reason);
             }
         };
-        let block = dynamic.install_import(loaded, functions, budget)?;
+        let block = dynamic.install_import(loaded, functions, &mut self.budget)?;
         let frame = Activation::new(block, &[], *available, None)?;
         *available -= frame.registers.len();
         self.tasks.installing = Some((key, target));

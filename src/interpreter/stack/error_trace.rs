@@ -7,11 +7,45 @@ use super::*;
 use crate::interpreter::{METHOD_ATTRIBUTES, RuntimeValue as R};
 use std::fmt::Write;
 
+pub(super) enum Capture {
+    Explicit,
+    Constructor,
+    Implicit { limit: usize },
+}
+
+impl<B: Copy> Stack<'_, B> {
+    pub(super) fn capture_trace(
+        &mut self,
+        args: &[R],
+        kind: Capture,
+        offset: usize,
+    ) -> Result<(), Error> {
+        let mut budget = self.budget;
+        let result = self.traces.capture(self, args, kind, &mut budget, offset);
+        self.budget = budget;
+        result
+    }
+
+    pub(super) fn capture_pending(&mut self, site: Option<usize>) -> Result<(), Error> {
+        while let Some((value, limit)) = self.traces.realm.pending_trace() {
+            if let Some(frame) = self.last_mut() {
+                if let Some(site) = site {
+                    frame.call_site = site;
+                }
+                let offset = frame.call_site;
+                self.capture_trace(&[value], Capture::Implicit { limit }, offset)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 pub(super) struct Sources<'a> {
+    realm: Rc<Realm>,
     script: &'a [u16],
     shell: bool,
     // Index the script only once, even for errors created in a loop.
-    lines: Option<Vec<usize>>,
+    lines: std::cell::OnceCell<Vec<usize>>,
 }
 
 fn line_starts(source: &[u16]) -> Vec<usize> {
@@ -27,16 +61,17 @@ fn line_starts(source: &[u16]) -> Vec<usize> {
 }
 
 impl<'a> Sources<'a> {
-    pub(super) fn new(script: &'a [u16], shell: bool) -> Self {
+    pub(super) fn new(script: &'a [u16], shell: bool, realm: Rc<Realm>) -> Self {
         Self {
             script,
             shell,
-            lines: None,
+            realm,
+            lines: Default::default(),
         }
     }
 
     fn location<B>(
-        &mut self,
+        &self,
         frame: &Activation<'_, B>,
         budget: &mut usize,
         offset: usize,
@@ -54,9 +89,7 @@ impl<'a> Sources<'a> {
         let (label, lines) = match frame.block {
             Code::Script(_) => (
                 "[Command Line]",
-                self.lines
-                    .get_or_insert_with(|| line_starts(source))
-                    .as_slice(),
+                self.lines.get_or_init(|| line_starts(source)).as_slice(),
             ),
             Code::Eval(_) => {
                 *budget = budget
@@ -70,15 +103,16 @@ impl<'a> Sources<'a> {
         Ok(Some((label, line, 1 + pos - lines[line - 1])))
     }
 
-    pub(super) fn capture<B: Copy>(
-        &mut self,
+    fn capture<B: Copy>(
+        &self,
         stack: &Stack<'_, B>,
-        realm: &Rc<Realm>,
         args: &[R],
-        explicit: bool,
+        kind: Capture,
         budget: &mut usize,
         offset: usize,
     ) -> Result<(), Error> {
+        let realm = &self.realm;
+        let explicit = matches!(kind, Capture::Explicit);
         let Some(target @ R::Object(object)) = args.first() else {
             return Err(Runtime::new(realm).throw_type_error(
                 "captureStackTrace expects the first argument to be an object",
@@ -95,7 +129,12 @@ impl<'a> Sources<'a> {
         if !self.shell && !explicit {
             return Ok(());
         }
-        let mut remaining = realm.trace_limit()?;
+        // A VM exception has no constructor activation to skip. The limit was
+        // read in its creation global, which can differ from the caller's.
+        let (mut remaining, depth_limit) = match kind {
+            Capture::Implicit { limit } => (limit, stack.live.len()),
+            _ => (realm.trace_limit()?, stack.live.len().saturating_sub(1)),
+        };
         let mut skip = args
             .get(1)
             .and_then(|x| x.object().ok())
@@ -112,7 +151,7 @@ impl<'a> Sources<'a> {
         }
         let mut trace = String::new();
         let mut top = None;
-        for depth in (0..stack.live.len() - 1).rev() {
+        for depth in (0..depth_limit).rev() {
             let id = stack.live[depth];
             if remaining == 0 {
                 break;
