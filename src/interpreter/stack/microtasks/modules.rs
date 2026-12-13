@@ -19,6 +19,7 @@ struct Body {
     function: Option<R>,
     has_await: bool,
     dependencies: Vec<usize>,
+    requested: Vec<usize>,
     pending: usize,
     cycle_root: usize,
     state: State,
@@ -104,6 +105,7 @@ impl Modules {
                 function: Some(frame.read(module.register)?),
                 has_await: module.linkage.top_level_await,
                 dependencies: Vec::new(),
+                requested: Vec::new(),
                 pending: 0,
                 cycle_root: base + module.cycle_root,
                 state: State::Fresh,
@@ -114,6 +116,11 @@ impl Modules {
         }
         for (index, module) in plan.iter().enumerate() {
             let id = base + index;
+            let requested = module.requested.as_ref().unwrap_or(&module.dependencies);
+            self.bodies[id].requested = requested
+                .iter()
+                .map(|dep| self.registry.instances[dep].body)
+                .collect();
             for dep in &module.dependencies {
                 let target = self.registry.instances[dep].body;
                 let root = self.bodies[target].cycle_root;
@@ -500,20 +507,25 @@ impl Modules {
         realm: &Rc<Realm>,
         budget: &mut usize,
     ) -> Result<(usize, R), Error> {
-        'walk: loop {
-            let body = &self.bodies[id];
+        // Readiness includes deferred and cyclic back edges. The scheduler
+        // intentionally drops both from its wait list, so using that list
+        // here would allow a suspended ancestor to be entered again.
+        let mut stack = vec![id];
+        let mut seen = std::collections::HashSet::new();
+        while let Some(node) = stack.pop() {
             *budget = budget
-                .checked_sub(1 + body.dependencies.len() + self.walk.len())
+                .checked_sub(1 + self.walk.len())
                 .ok_or(Error::BudgetExceeded(0))?;
-            if let State::Failed(reason) = &body.state {
-                return Err(Error::Thrown {
-                    offset: 0,
-                    value: reason.clone(),
-                });
+            if !seen.insert(node) {
+                continue;
             }
-            if !matches!(body.state, State::Fresh)
-                || body.has_await
-                || self.walk.iter().any(|&(node, _)| node == id)
+            let body = &self.bodies[node];
+            if matches!(body.state, State::Done | State::Failed(_)) {
+                continue;
+            }
+            if body.has_await
+                || matches!(body.state, State::Pending)
+                || self.walk.iter().any(|&(n, _)| n == node)
             {
                 return Err(Error::Thrown {
                     offset: 0,
@@ -522,6 +534,22 @@ impl Modules {
                         R::text("Unable to synchronously evaluate deferred module"),
                     )?,
                 });
+            }
+            stack.extend(body.requested.iter().rev());
+        }
+        'walk: loop {
+            let body = &self.bodies[id];
+            *budget = budget
+                .checked_sub(1 + body.dependencies.len())
+                .ok_or(Error::BudgetExceeded(0))?;
+            if let State::Failed(reason) = &body.state {
+                return Err(Error::Thrown {
+                    offset: 0,
+                    value: reason.clone(),
+                });
+            }
+            if !matches!(body.state, State::Fresh) || body.has_await {
+                return Err(Error::Heap);
             }
             for &dep in &body.dependencies {
                 if !matches!(self.bodies[dep].state, State::Done) {
@@ -572,7 +600,7 @@ impl Modules {
             if body.has_await {
                 dependencies.push(body.cycle_root);
             } else {
-                stack.extend(body.dependencies.iter().rev());
+                stack.extend(body.requested.iter().rev());
             }
         }
         let body = self.bodies.len();
@@ -581,6 +609,7 @@ impl Modules {
             has_await: false,
             deferred: None,
             dependencies,
+            requested: Vec::new(),
             pending: 0,
             cycle_root: body,
             state: State::Fresh,

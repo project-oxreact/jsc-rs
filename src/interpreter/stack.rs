@@ -316,6 +316,7 @@ const MAX_STACK_WORDS: usize = 1 << 20;
 pub(crate) enum Callee<B> {
     Template(usize),
     RunStringGlobal,
+    ModuleJson,
     CheckSourceSyntax(crate::parser::ParseGoal),
     Import { rejected: bool, deferred: bool },
     CaptureStack { explicit: bool },
@@ -3229,6 +3230,25 @@ fn drive_in_place<B: ScriptHost>(
                 }
                 let active = stack.frames[id].as_mut().ok_or(Error::Heap)?;
                 active.pc = resume;
+                if let Callee::ModuleJson = target {
+                    // A static graph can run repeatedly. Charge before
+                    // materializing its JSON values on every execution.
+                    let units = args
+                        .first()
+                        .and_then(RuntimeValue::string_len)
+                        .ok_or(Error::Heap)?;
+                    stack.budget = stack
+                        .budget
+                        .checked_sub(units)
+                        .ok_or(Error::BudgetExceeded(offset))?;
+                    let value = Runtime::new(&realm).json_method(
+                        super::JsonMethod::Parse,
+                        &args,
+                        Site { offset, text: &[] },
+                    )?;
+                    active.frame().0.write(dst, value)?;
+                    continue;
+                }
                 if let Callee::CheckSourceSyntax(goal) = target {
                     let input = args.first().ok_or(Error::Heap)?;
                     match dynamic::check_source_syntax(
@@ -3933,6 +3953,7 @@ fn drive_in_place<B: ScriptHost>(
                             }
                             Callee::Array(_)
                             | Callee::CaptureStack { .. }
+                            | Callee::ModuleJson
                             | Callee::CheckSourceSyntax(_)
                             | Callee::RunStringGlobal
                             | Callee::Template(_)
@@ -3998,6 +4019,7 @@ fn drive_in_place<B: ScriptHost>(
                         None,
                         Callee::Array(_)
                         | Callee::CaptureStack { .. }
+                        | Callee::ModuleJson
                         | Callee::CheckSourceSyntax(_)
                         | Callee::RunStringGlobal
                         | Callee::Template(_)

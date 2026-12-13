@@ -259,6 +259,7 @@ pub(crate) struct ModuleBody {
     pub deferred: Option<i32>,
     pub cells: Vec<(String, i32)>,
     pub dependencies: Vec<String>,
+    pub requested: Option<Vec<String>>,
 }
 
 // The compiler can reuse an existing cell, but never reevaluates user code.

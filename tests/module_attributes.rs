@@ -253,3 +253,75 @@ fn type_specific_cache_and_failures() {
         "SyntaxError\ntrue\n42\nfalse true\nSyntaxError\n1\nTypeError"
     );
 }
+
+#[test]
+fn script_referrer_and_foreign_realm_authority() {
+    let files = HashMap::from([("dir/data", r#"{"xs":[1,2]}"#)]);
+    let text = r#"
+    let g=createGlobalObject(), options=g.eval("({with:{type:'json'}})");
+    let p=import('./data',options);
+    p.then(ns=>{
+        gc();
+        print(ns.default.xs instanceof Array, ns.default.xs instanceof g.Array);
+        let consume=g.eval("(o)=>o.xs[1]");
+        print(consume(ns.default));
+        ns.default.xs[1]=99;
+        return import.defer('./data',options).then(other=>print(other.default===ns.default));
+    });
+    "#;
+    let script = jsc_rs::compiler::compile_with_modules(
+        &text.encode_utf16().collect::<Vec<_>>(),
+        "dir/entry",
+        &files,
+    )
+    .unwrap();
+    for _ in 0..2 {
+        let mut log = vec![];
+        script
+            .execute_value_with_output(80_000, |args| {
+                log.push(
+                    args.iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                )
+            })
+            .unwrap();
+        assert_eq!(log, ["true false", "2", "true"]);
+    }
+    // Injecting an options bag never grants a fresh shell realm the entry's loader.
+    let src = r#"let g=runString("var p=import.defer('./data',{with:{type:'json'}})");
+      g.p.catch(e=>print(e instanceof g.TypeError))"#;
+    let script = jsc_rs::compiler::compile_with_modules(
+        &src.encode_utf16().collect::<Vec<_>>(),
+        "dir/entry",
+        &files,
+    )
+    .unwrap();
+    let mut log = vec![];
+    script
+        .execute_value_with_output(80_000, |args| log.push(args[0].to_string()))
+        .unwrap();
+    assert_eq!(log, ["true"]);
+}
+
+#[test]
+fn json_allocation_shares_the_execution_budget() {
+    let data = format!("{}[42]", " ".repeat(2048));
+    let files = HashMap::from([
+        (
+            "main",
+            "import data from './data' with {type:'json'}; export {data}",
+        ),
+        ("data", data.as_str()),
+    ]);
+    let graph = modules::link("main", &files).unwrap();
+    let program = graph.compile().unwrap();
+    for _ in 0..2 {
+        assert!(matches!(
+            program.execute_value(1000),
+            Err(jsc_rs::interpreter::Error::BudgetExceeded(_))
+        ));
+        program.execute_value(10000).unwrap();
+    }
+}

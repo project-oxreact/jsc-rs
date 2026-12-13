@@ -220,12 +220,7 @@ impl Graph {
                                     let text = root.constant(RuntimeValue::String(
                                         unit.source.clone().into(),
                                     ))?;
-                                    root.emit_call(
-                                        Callee::Host(Host::Json(interpreter::JsonMethod::Parse)),
-                                        &[text],
-                                        (0, 0),
-                                        false,
-                                    )?
+                                    root.emit_call(Callee::ModuleJson, &[text], (0, 0), false)?
                                 }
                             };
                             root.set_member((reg, key), value, true)?;
@@ -313,6 +308,9 @@ impl Graph {
                                         _ => None,
                                     })
                                     .collect(),
+                                requested: unit.requested.as_ref().map(|list| {
+                                    list.iter().map(|&id| self.units[id].key.clone()).collect()
+                                }),
                                 dependencies: unit
                                     .dependencies
                                     .iter()

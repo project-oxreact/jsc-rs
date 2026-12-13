@@ -93,7 +93,12 @@ pub(super) fn defer(units: &mut [Unit]) -> Result<(), super::Error> {
         units[id].deferred = true;
     }
     for (id, deps) in changes {
-        units[id].dependencies = deps;
+        units[id].requested = Some(std::mem::replace(&mut units[id].dependencies, deps));
+    }
+    // Expansion may duplicate the same async prerequisite across many
+    // importing modules. Bound the materialized edges as well as DFS work.
+    if units.iter().map(|u| u.dependencies.len()).sum::<usize>() > 16384 {
+        return Err(super::Error::Limit);
     }
     Ok(())
 }

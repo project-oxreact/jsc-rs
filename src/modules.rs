@@ -213,6 +213,7 @@ pub(crate) struct Unit {
     pub source: Vec<u16>,
     pub syntax: Arc<parser::Module>,
     pub(crate) dependencies: Vec<usize>,
+    pub(crate) requested: Option<Vec<usize>>,
     pub async_dependencies: Vec<usize>,
     pub cycle_root: usize,
     pub imports: HashMap<String, Target>,
@@ -265,7 +266,8 @@ impl Graph {
         self.units[0].is_async()
     }
 
-    /// Module identifiers in dependency-first DFS order. In an async graph
+    /// Linked identifiers in dependency-first instantiation order, including
+    /// deferred units whose bodies may never be requested. In an async graph
     /// a suspended predecessor can finish after an independent successor.
     pub fn evaluation_order(&self) -> impl Iterator<Item = &str> {
         self.order.iter().map(|&i| self.units[i].id.as_str())
@@ -462,6 +464,7 @@ where
             source,
             syntax,
             dependencies,
+            requested: None,
             async_dependencies: Vec::new(),
             cycle_root: units.len(),
             imports: HashMap::new(),
@@ -470,8 +473,12 @@ where
     }
     resolve_bindings(&mut units)?;
     schedule::defer(&mut units)?;
-    let order = postorder(&units);
+    let mut order = postorder(&units);
     schedule::prepare(&mut units, &order);
+    // The VM uses the final body as the entry. Move it only after SCC
+    // discovery, which requires the original DFS finishing order.
+    order.retain(|&i| i != 0);
+    order.push(0);
     Ok(Graph {
         units,
         order,
@@ -502,8 +509,6 @@ fn postorder(units: &[Unit]) -> Vec<usize> {
             }
         }
     }
-    order.retain(|&i| i != 0);
-    order.push(0);
     order
 }
 

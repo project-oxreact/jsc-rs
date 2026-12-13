@@ -230,3 +230,59 @@ fn suspended_deferred_dependencies_and_budget() {
         .execute_value(10000)
         .unwrap();
 }
+
+const REENTRY: Files = &[
+    (
+        "main",
+        "import defer * as ns from './lib';print('before');print(ns.x)",
+    ),
+    (
+        "lib",
+        r#"import defer * as self from './lib';try{print(self.x)}catch(e){print(e.name,e.message)} export const x=42"#,
+    ),
+];
+const REEXPORT: Files = &[
+    (
+        "main",
+        "import {ns} from './barrel'; print('before');gc(); print('x' in ns,ns.x)",
+    ),
+    ("barrel", "import defer * as ns from './lib'; export {ns}"),
+    ("lib", "print('lib');export let x=42"),
+];
+const ALIAS: Files = &[
+    (
+        "main",
+        r#"import defer * as ns from './lib';let o={n:0};function key(){o.n++;return 'x'};print('before');print(ns[key()],o.n);print(Object.getOwnPropertyDescriptor(ns,'x').value)"#,
+    ),
+    ("lib", "print('lib');export let x=42"),
+];
+const READINESS: Files = &[
+    (
+        "main",
+        r#"import defer * as ns from './lib';try{print(ns.x)}catch(e){print(e.name,e.message)}"#,
+    ),
+    ("lib", "import './main';print('lib');export let x=42"),
+];
+#[test]
+fn synchronous_readiness() {
+    let msg = "TypeError Unable to synchronously evaluate deferred module";
+    assert_eq!(run(READINESS), msg);
+    assert_eq!(run(REENTRY), format!("before\n{msg}\n42"));
+    assert_eq!(run(REEXPORT), "before\nlib\ntrue 42");
+    assert_eq!(run(ALIAS), "before\nlib\n42 1\n42");
+}
+#[test]
+#[ignore = "requires bounded NATIVE_JSC"]
+fn native_synchronous_readiness() {
+    for (id, files) in [READINESS, REENTRY, REEXPORT, ALIAS]
+        .into_iter()
+        .enumerate()
+    {
+        let out = fixture::native(id + 20, files);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            run(files),
+            String::from_utf8(out.stdout).unwrap().trim_end()
+        );
+    }
+}
