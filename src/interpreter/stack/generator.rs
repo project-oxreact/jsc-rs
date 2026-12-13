@@ -127,7 +127,6 @@ mod tests {
             shell_eval: None,
             module_plan: None,
             constants: vec![],
-            templates: vec![],
             handlers: vec![],
             environments: vec![],
             calls: HashMap::new(),
