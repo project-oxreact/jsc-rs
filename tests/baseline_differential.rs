@@ -1477,6 +1477,7 @@ fn run_interpreter_and_baseline(case: &DifferentialCase) -> (String, String, Bas
         assert_eq!(stats.scope_cache_hits, 0);
         assert_eq!(stats.scope_cache_misses, 0);
         assert_eq!(stats.scope_cache_invalidations, 0);
+        assert_eq!(stats.native_slow_resumes, 0);
     }
 
     (interp_out, jit_out, stats)

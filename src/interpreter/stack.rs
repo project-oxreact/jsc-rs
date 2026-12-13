@@ -450,6 +450,7 @@ enum BaselineResumeKind {
     Call,
     Property,
     Scope,
+    Slow,
 }
 
 #[cfg(feature = "baseline-jit")]
@@ -472,7 +473,7 @@ struct Activation<'a, B> {
     #[cfg(feature = "baseline-jit")]
     native_entry_attempted: bool,
     #[cfg(feature = "baseline-jit")]
-    osr_attempted: bool,
+    osr_attempted: Vec<usize>,
     #[cfg(feature = "baseline-jit")]
     baseline_resume: Option<BaselinePendingResume>,
     global: usize,
@@ -552,7 +553,7 @@ impl<'a, B> Activation<'a, B> {
             #[cfg(feature = "baseline-jit")]
             native_entry_attempted: false,
             #[cfg(feature = "baseline-jit")]
-            osr_attempted: false,
+            osr_attempted: Vec::new(),
             #[cfg(feature = "baseline-jit")]
             baseline_resume: None,
             global: 0,
@@ -689,6 +690,21 @@ impl<'a, B> Activation<'a, B> {
                 jumps: &self.block.code.out_of_line,
             },
             &mut self.arguments,
+        )
+    }
+
+    #[cfg(feature = "baseline-jit")]
+    fn frame_with_osr(&mut self) -> (Frame<'_, RuntimeValue>, &mut CallArguments, &[usize]) {
+        let (locals, arguments) = self.registers.split_at_mut(self.block.locals);
+        (
+            Frame {
+                locals,
+                arguments,
+                constants: &self.block.constants,
+                jumps: &self.block.code.out_of_line,
+            },
+            &mut self.arguments,
+            &self.osr_attempted,
         )
     }
 
@@ -1529,6 +1545,8 @@ pub(crate) trait BaselineHook {
         pc: usize,
         scope: &mut dyn ScopeAccess,
     ) -> bool;
+
+    fn slow_resume_offset(&self, block_id: Option<usize>, slow_pc: usize) -> Option<usize>;
 }
 
 /// Generate the immutable implementation on first use in a script. This
@@ -1810,6 +1828,9 @@ fn drive<'a, B: ScriptHost>(
                         BaselineResumeKind::Scope => {
                             Some(crate::baseline::EntryKind::ScopeResume(pending.resume_pc))
                         }
+                        BaselineResumeKind::Slow => {
+                            Some(crate::baseline::EntryKind::SlowResume(pending.resume_pc))
+                        }
                     }
                 } else if active.pc == pending.handoff_pc {
                     // Pending handoff is about to run the single handed-off opcode in `frame.resume`.
@@ -1906,6 +1927,14 @@ fn drive<'a, B: ScriptHost>(
                     })) => {
                         stack.budget = remaining_budget;
                         active.pc = pc;
+                        active.baseline_resume =
+                            hook.slow_resume_offset(block_id, pc).map(|resume_pc| {
+                                BaselinePendingResume {
+                                    handoff_pc: pc,
+                                    resume_pc,
+                                    kind: BaselineResumeKind::Slow,
+                                }
+                            });
                         None
                     }
                     Some(Ok(crate::baseline::NativeExecution::BudgetExceeded { pc })) => {
@@ -1953,11 +1982,9 @@ fn drive<'a, B: ScriptHost>(
                 (pending.kind != BaselineResumeKind::Call && pending.handoff_pc == pc)
                     .then_some(pending.resume_pc)
             });
-            let enable_loop_osr = stop_at.is_none()
-                && baseline.is_some()
-                && !active.osr_attempted
-                && active.baseline_eligible().is_some();
-            let (mut frame, arguments) = active.frame();
+            let enable_loop_osr =
+                stop_at.is_none() && baseline.is_some() && active.baseline_eligible().is_some();
+            let (mut frame, arguments, osr_attempted) = active.frame_with_osr();
             frame.resume(
                 &block.code.bytes,
                 pc,
@@ -1972,6 +1999,7 @@ fn drive<'a, B: ScriptHost>(
                     warm_up: Some(&block.warm_up),
                     arithmetic_profiles: &block.arithmetic_profiles,
                     enable_loop_osr,
+                    osr_attempted,
                     stop_at,
                 },
             )
@@ -2004,11 +2032,11 @@ fn drive<'a, B: ScriptHost>(
         #[cfg(feature = "baseline-jit")]
         let exit = match exit {
             Exit::LoopOsr { offset, resume } => {
-                if !active.osr_attempted
+                if !active.osr_attempted.contains(&offset)
                     && let Some(block_id) = active.baseline_eligible()
                     && let Some(hook) = baseline.as_deref_mut()
                 {
-                    active.osr_attempted = true;
+                    active.osr_attempted.push(offset);
                     let (locals, arguments) = active.registers.split_at_mut(block.locals);
                     match hook.try_execute(
                         block_id,
@@ -2107,6 +2135,14 @@ fn drive<'a, B: ScriptHost>(
                         })) => {
                             stack.budget = remaining_budget;
                             active.pc = pc;
+                            active.baseline_resume =
+                                hook.slow_resume_offset(block_id, pc).map(|resume_pc| {
+                                    BaselinePendingResume {
+                                        handoff_pc: pc,
+                                        resume_pc,
+                                        kind: BaselineResumeKind::Slow,
+                                    }
+                                });
                             continue;
                         }
                         Some(Ok(crate::baseline::NativeExecution::BudgetExceeded { pc })) => {

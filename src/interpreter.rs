@@ -478,6 +478,8 @@ struct SourceText<'a> {
     #[cfg(feature = "baseline-jit")]
     enable_loop_osr: bool,
     #[cfg(feature = "baseline-jit")]
+    osr_attempted: &'a [usize],
+    #[cfg(feature = "baseline-jit")]
     stop_at: Option<usize>,
 }
 
@@ -501,6 +503,8 @@ impl Frame<'_> {
                 arithmetic_profiles: &[],
                 #[cfg(feature = "baseline-jit")]
                 enable_loop_osr: false,
+                #[cfg(feature = "baseline-jit")]
+                osr_attempted: &[],
                 #[cfg(feature = "baseline-jit")]
                 stop_at: None,
             },
@@ -1320,9 +1324,8 @@ where
                         *budget += 1;
                         #[cfg(feature = "baseline-jit")]
                         if source.enable_loop_osr
-                            && let Some(opp) = counter.opportunity()
-                            && opp.event == crate::tiering::Event::Loop
-                            && opp.offset == inst.offset()
+                            && counter.opportunity().is_some()
+                            && !source.osr_attempted.contains(&inst.offset())
                         {
                             return Ok(Exit::LoopOsr {
                                 offset: inst.offset(),

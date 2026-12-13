@@ -48,6 +48,7 @@ pub struct BaselineStats {
     pub scope_cache_invalidations: usize,
     pub native_returns: usize,
     pub slow_exits: usize,
+    pub native_slow_resumes: usize,
     pub budget_exits: usize,
     pub last_slow_exit: Option<(Option<usize>, usize, SlowExitReason)>,
 }
@@ -205,7 +206,7 @@ impl BaselineHook for BaselineTier<'_> {
         match entry {
             EntryKind::FunctionEntry => self.stats.native_entries += 1,
             EntryKind::OsrLoop(offset) => {
-                if compiled.osr_bytecode_offset() != Some(offset) {
+                if !compiled.has_osr_offset(offset) {
                     return None;
                 }
                 self.stats.native_osr_entries += 1;
@@ -227,6 +228,12 @@ impl BaselineHook for BaselineTier<'_> {
                     return None;
                 }
                 self.stats.native_scope_resumes += 1;
+            }
+            EntryKind::SlowResume(resume_pc) => {
+                if !compiled.has_slow_resume_offset(resume_pc) {
+                    return None;
+                }
+                self.stats.native_slow_resumes += 1;
             }
         }
         let result = compiled.execute_activation_frame(entry, locals, arguments, budget);
@@ -623,6 +630,11 @@ impl BaselineHook for BaselineTier<'_> {
             self.stats.scope_cache_misses += 1;
             false
         }
+    }
+
+    fn slow_resume_offset(&self, block_id: Option<usize>, slow_pc: usize) -> Option<usize> {
+        let compiled = self.cache.get(&block_id)?.as_ref().ok()?;
+        compiled.slow_resume_offset(slow_pc)
     }
 }
 

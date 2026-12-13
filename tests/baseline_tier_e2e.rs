@@ -1927,3 +1927,122 @@ fn array_holes_prototypes_invalidations_exceptions_gc_and_exact_budgets() {
         );
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn multi_loop_osr_and_slow_exit_reentry_never_replay_side_effects_and_match_budgets() {
+    let source = "
+        function twoStageOsr(n1, n2) {
+            let a = 0;
+            for (let i = 0; i < n1; i++) {
+                a += i;
+            }
+            let b = 0;
+            for (let j = 0; j < n2; j++) {
+                b += j * 3;
+            }
+            return a + b;
+        }
+
+        function slowThenHotLoop(x, n) {
+            let head = x + 5;
+            let acc = 0;
+            for (let i = 0; i < n; i++) {
+                acc += i;
+            }
+            return typeof head === 'string' ? head + ':' + acc : head + acc;
+        }
+
+        // First loop is short (20 < 500), second loop is long (700 > 500) -> OSR on loop #2!
+        let r1 = twoStageOsr(20, 700);
+        // Warm slowThenHotLoop with integers first so it compiles cleanly.
+        let warm = 0;
+        for (let k = 0; k < 55; k++) {
+            warm += slowThenHotLoop(k, 4);
+        }
+
+        // Now pass an object with observable valueOf() + a string: each slow-exits at `x + 5`,
+        // runs valueOf()/concat strictly ONCE in the interpreter, and re-enters native code
+        // at SlowResume to execute the loop natively without replaying `x + 5`!
+        let valueOfCalls = 0;
+        let boxObj = {
+            valueOf() {
+                valueOfCalls++;
+                return 40;
+            }
+        };
+        let r2 = slowThenHotLoop(boxObj, 25);
+        let r3 = slowThenHotLoop('hi', 10);
+
+        '' + r1 + '|' + warm + '|' + r2 + '|' + valueOfCalls + '|' + r3;
+    ";
+    let interp_script = compile_js(source);
+    let interp = interp_script
+        .execute_value(2_000_000)
+        .expect("interpreter ok");
+    let jit_script = compile_js(source);
+    let mut tier = BaselineTier::new(&jit_script);
+    let jit_val = tier.execute_value(2_000_000).expect("baseline ok");
+
+    assert_eq!(jit_val, interp);
+    assert_eq!(tier.refusal(Some(0)), None, "twoStageOsr must compile");
+    assert_eq!(tier.refusal(Some(1)), None, "slowThenHotLoop must compile");
+    let stats = tier.stats();
+    assert!(
+        stats.native_osr_entries >= 1,
+        "expected OSR on second loop in twoStageOsr: {stats:?}"
+    );
+    assert!(
+        stats.slow_exits >= 2,
+        "expected slow exits on valueOf object + string: {stats:?}"
+    );
+    assert!(
+        stats.native_slow_resumes >= 2,
+        "expected native slow-exit continuations without replay: {stats:?}"
+    );
+
+    // Exact instruction budget sweep across slow-exit re-entry (object valueOf + string + loop).
+    let budget_source = "
+        function step(x, n) {
+            let base = x + 3;
+            let s = 0;
+            for (let i = 0; i < n; i++) s += i;
+            return base + s;
+        }
+        let acc = 0;
+        for (let k = 0; k < 45; k++) acc += step(k, 4);
+        let hits = 0;
+        let o = { valueOf() { hits++; return 7; } };
+        acc + step(o, 6) + hits * 100;
+    ";
+    let probe_script = compile_js(budget_source);
+    let mut low = 0usize;
+    let mut high = 120_000usize;
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if probe_script.execute_value(mid).is_ok() {
+            high = mid;
+        } else {
+            low = mid + 1;
+        }
+    }
+    let min_budget = low;
+    assert!(min_budget > 500 && min_budget < 120_000);
+
+    let mut budgets: Vec<usize> = (0..=40).collect();
+    let tail = min_budget.saturating_sub(150);
+    budgets.extend(tail..=min_budget + 2);
+    for b in (40..tail).step_by(109) {
+        budgets.push(b);
+    }
+    for budget in budgets {
+        let i_script = compile_js(budget_source);
+        let j_script = compile_js(budget_source);
+        let interp_res = i_script.execute_value(budget);
+        let jit_res = execute_script_with_baseline(&j_script, budget).map(|r| r.value);
+        assert_eq!(
+            jit_res, interp_res,
+            "exact slow-resume budget mismatch at budget={budget} (min_budget={min_budget})"
+        );
+    }
+}

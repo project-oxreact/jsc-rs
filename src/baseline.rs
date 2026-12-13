@@ -89,8 +89,8 @@ pub use add::{
 pub(crate) use function::EntryKind;
 #[cfg(feature = "baseline-jit")]
 pub use function::{
-    CompileError, CompiledBaselineBlock, ExecError, NativeExecution, PropertyAccessKind,
-    RefusalReason, ScopeAccessKind, SlowExitReason, compile_baseline_candidate,
+    BaselineSiteKind, CompileError, CompiledBaselineBlock, ExecError, NativeExecution,
+    PropertyAccessKind, RefusalReason, ScopeAccessKind, SlowExitReason, compile_baseline_candidate,
     compile_script_entry, compile_script_function,
 };
 #[cfg(feature = "baseline-jit")]

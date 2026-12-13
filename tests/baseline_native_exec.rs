@@ -2512,3 +2512,104 @@ fn native_inc_dec_numeric_overflow_and_double_promotion_match_interpreter() {
         );
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn checked_site_eligibility_multi_loop_osr_and_slow_resume_reentry() {
+    use jsc_rs::baseline::{BaselineSiteKind, ExecError};
+    use jsc_rs::bytecode::{Value, decode_at};
+
+    let script = compile_js(
+        "
+        function twoLoopsAndSlowAdd(x, n) {
+            let base = x + 10;
+            let a = 0;
+            for (let i = 0; i < n; i++) {
+                a = a + i;
+            }
+            let b = 0;
+            for (let j = 0; j < n; j++) {
+                b = b + j * 2;
+            }
+            return base + a + b;
+        }
+        ",
+    );
+    let compiled = compile_script_function(&script, 0).expect("compile twoLoopsAndSlowAdd");
+    let bytes = &script.function_block(0).unwrap().bytecode().bytes;
+
+    // Checked site eligibility: Entry + both OSR loops + linear slow-resume targets.
+    assert_eq!(compiled.site_kind(0), Some(BaselineSiteKind::FunctionEntry));
+    let osr_offsets = compiled.osr_bytecode_offsets();
+    assert_eq!(
+        osr_offsets.len(),
+        2,
+        "expected 2 OSR loop hints: {osr_offsets:?}"
+    );
+    for &off in &osr_offsets {
+        assert!(compiled.has_osr_offset(off));
+        assert_eq!(compiled.site_kind(off), Some(BaselineSiteKind::OsrLoop));
+    }
+
+    // Frame layout verification rejects mismatched local/argument counts before marshaling.
+    assert_eq!(
+        compiled.verify_frame_layout(compiled.locals() + 1, 16),
+        Err(ExecError::FrameSizeMismatch {
+            expected_locals: compiled.locals(),
+            actual_locals: compiled.locals() + 1,
+        })
+    );
+    assert!(matches!(
+        compiled.verify_frame_layout(compiled.locals(), 0),
+        Err(ExecError::ArgumentsTooShort { .. })
+    ));
+
+    // Trigger a SlowExit on `x + 10` with a string argument, then resume at `slow_resume_offset`
+    // without replaying `x + 10`.
+    let str_arg = RuntimeValue::String(std::sync::Arc::from(
+        "5".encode_utf16().collect::<Vec<u16>>(),
+    ));
+    let args = [str_arg, i32_val(4)];
+    let mut locals = vec![RuntimeValue::Scalar(ValueBits::UNDEFINED); compiled.locals()];
+    let NativeExecution::SlowExit {
+        pc: slow_pc,
+        reason,
+        remaining_budget,
+    } = compiled
+        .execute_entry_with_locals(&mut locals, &args, 500)
+        .unwrap()
+    else {
+        panic!("expected SlowExit on string + 10");
+    };
+    assert_eq!(reason, SlowExitReason::LhsNotInt32);
+    let resume_pc = compiled
+        .slow_resume_offset(slow_pc)
+        .expect("op_add must expose a checked slow-resume offset");
+    assert_eq!(
+        compiled.site_kind(resume_pc),
+        Some(BaselineSiteKind::SlowResume)
+    );
+    assert_eq!(
+        compiled
+            .execute_slow_resume_with_locals(slow_pc, &mut locals, &args, remaining_budget)
+            .unwrap_err(),
+        ExecError::MissingSlowResumeEntry(slow_pc)
+    );
+
+    // Materialize the interpreted result of `x + 10` (`100`, proving `x + 10` is NOT replayed)
+    // into `op_add`'s dst local and resume natively through both loops.
+    let inst = decode_at(bytes, slow_pc).unwrap();
+    assert_eq!(inst.opcode().name, "op_add");
+    let Value::Register(dst) = inst.operands().next().unwrap().value else {
+        panic!("expected dst register");
+    };
+    locals[(!dst) as usize] = i32_val(100);
+    let NativeExecution::Return { value, .. } = compiled
+        .execute_slow_resume_with_locals(resume_pc, &mut locals, &args, remaining_budget - 1)
+        .unwrap()
+    else {
+        panic!("expected Return after slow-exit resume");
+    };
+    // 100 + (0+1+2+3=6) + (0+2+4+6=12) = 118
+    assert_eq!(value, i32_val(118));
+}

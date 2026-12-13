@@ -36,7 +36,7 @@ use crate::tiering::Event;
 use crate::values::{
     NOT_CELL_MASK, UNDEFINED_TAG, VALUE_FALSE, VALUE_NULL, VALUE_TRUE, VALUE_UNDEFINED, ValueBits,
 };
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
 /// Why native Baseline compilation declined a bytecode block (falling back to the interpreter).
@@ -289,6 +289,7 @@ pub enum ExecError {
     MissingCallResumeEntry(usize),
     MissingPropertyResumeEntry(usize),
     MissingScopeResumeEntry(usize),
+    MissingSlowResumeEntry(usize),
     CorruptNativeExit {
         exit_kind: u64,
         exit_reason: u64,
@@ -340,6 +341,12 @@ impl fmt::Display for ExecError {
                     "compiled block has no scope continuation entry at bytecode offset {offset}"
                 )
             }
+            Self::MissingSlowResumeEntry(offset) => {
+                write!(
+                    f,
+                    "compiled block has no slow-exit continuation entry at bytecode offset {offset}"
+                )
+            }
             Self::CorruptNativeExit {
                 exit_kind,
                 exit_reason,
@@ -356,6 +363,17 @@ impl fmt::Display for ExecError {
 
 impl std::error::Error for ExecError {}
 
+/// Checked Baseline transition site category recorded during validated block compilation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BaselineSiteKind {
+    FunctionEntry,
+    OsrLoop,
+    CallHandoff,
+    PropertyHandoff(PropertyAccessKind),
+    ScopeHandoff(ScopeAccessKind),
+    SlowResume,
+}
+
 /// A validated compiler-produced bytecode block compiled to strict-W^X Linux
 /// x86-64 machine code.
 pub struct CompiledBaselineBlock {
@@ -363,12 +381,16 @@ pub struct CompiledBaselineBlock {
     locals: usize,
     parameters: usize,
     constants: Vec<RuntimeValue>,
-    osr_entry: Option<(usize, usize)>,
+    primary_osr_offset: Option<usize>,
+    osr_entries: BTreeMap<usize, usize>,
+    call_sites: BTreeSet<usize>,
     call_resume_entries: BTreeMap<usize, usize>,
     property_resume_entries: BTreeMap<usize, usize>,
     property_sites: BTreeMap<usize, PropertySite>,
     scope_resume_entries: BTreeMap<usize, usize>,
     scope_sites: BTreeMap<usize, ScopeSite>,
+    slow_resume_targets: BTreeMap<usize, usize>,
+    slow_resume_entries: BTreeMap<usize, usize>,
     code_bytes: Vec<u8>,
     buffer: ExecutableBuffer,
 }
@@ -379,10 +401,12 @@ impl fmt::Debug for CompiledBaselineBlock {
             .field("function_index", &self.function_index)
             .field("locals", &self.locals)
             .field("parameters", &self.parameters)
-            .field("osr_entry", &self.osr_entry)
+            .field("primary_osr_offset", &self.primary_osr_offset)
+            .field("osr_entry_count", &self.osr_entries.len())
             .field("call_resume_count", &self.call_resume_entries.len())
             .field("property_resume_count", &self.property_resume_entries.len())
             .field("scope_resume_count", &self.scope_resume_entries.len())
+            .field("slow_resume_count", &self.slow_resume_entries.len())
             .field("code_len", &self.code_bytes.len())
             .finish()
     }
@@ -395,6 +419,7 @@ pub(crate) enum EntryKind {
     CallResume(usize),
     PropertyResume(usize),
     ScopeResume(usize),
+    SlowResume(usize),
 }
 
 impl CompiledBaselineBlock {
@@ -416,13 +441,22 @@ impl CompiledBaselineBlock {
         self.parameters
     }
 
-    /// Bytecode offset of the compiled OSR `op_loop_hint` entry, if present.
+    /// Bytecode offset of the primary compiled OSR `op_loop_hint` entry, if present.
     #[must_use]
     pub const fn osr_bytecode_offset(&self) -> Option<usize> {
-        match self.osr_entry {
-            Some((bc_offset, _)) => Some(bc_offset),
-            None => None,
-        }
+        self.primary_osr_offset
+    }
+
+    /// Sorted bytecode offsets of all compiled OSR `op_loop_hint` entries in this block.
+    #[must_use]
+    pub fn osr_bytecode_offsets(&self) -> Vec<usize> {
+        self.osr_entries.keys().copied().collect()
+    }
+
+    /// Whether `offset` is a compiled OSR `op_loop_hint` entry in this block.
+    #[must_use]
+    pub fn has_osr_offset(&self, offset: usize) -> bool {
+        self.osr_entries.contains_key(&offset)
     }
 
     /// Sorted bytecode offsets of compiled post-`op_call` continuation entries.
@@ -469,6 +503,64 @@ impl CompiledBaselineBlock {
     #[allow(dead_code)]
     pub(crate) fn scope_site(&self, pc: usize) -> Option<&ScopeSite> {
         self.scope_sites.get(&pc)
+    }
+
+    /// Sorted bytecode offsets of compiled post-slow-exit continuation entries.
+    #[must_use]
+    pub fn slow_resume_offsets(&self) -> Vec<usize> {
+        self.slow_resume_entries.keys().copied().collect()
+    }
+
+    /// Target bytecode continuation offset after a linear slow-exit at `slow_pc`, if eligible.
+    #[must_use]
+    pub fn slow_resume_offset(&self, slow_pc: usize) -> Option<usize> {
+        self.slow_resume_targets.get(&slow_pc).copied()
+    }
+
+    /// Whether `resume_pc` is a compiled post-slow-exit continuation entry in this block.
+    #[must_use]
+    pub fn has_slow_resume_offset(&self, resume_pc: usize) -> bool {
+        self.slow_resume_entries.contains_key(&resume_pc)
+    }
+
+    /// Inspect the checked Baseline transition eligibility recorded at bytecode offset `pc`.
+    #[must_use]
+    pub fn site_kind(&self, pc: usize) -> Option<BaselineSiteKind> {
+        if let Some(site) = self.property_sites.get(&pc) {
+            return Some(BaselineSiteKind::PropertyHandoff(site.kind));
+        }
+        if let Some(site) = self.scope_sites.get(&pc) {
+            return Some(BaselineSiteKind::ScopeHandoff(site.kind));
+        }
+        if self.call_sites.contains(&pc) {
+            return Some(BaselineSiteKind::CallHandoff);
+        }
+        if self.osr_entries.contains_key(&pc) {
+            return Some(BaselineSiteKind::OsrLoop);
+        }
+        if self.slow_resume_entries.contains_key(&pc) {
+            return Some(BaselineSiteKind::SlowResume);
+        }
+        (pc == 0).then_some(BaselineSiteKind::FunctionEntry)
+    }
+
+    /// Verify that a caller-supplied frame layout matches this compiled block's
+    /// local slot count and minimum JSVALUE64 argument register window.
+    pub fn verify_frame_layout(&self, locals_len: usize, args_len: usize) -> Result<(), ExecError> {
+        if locals_len != self.locals {
+            return Err(ExecError::FrameSizeMismatch {
+                expected_locals: self.locals,
+                actual_locals: locals_len,
+            });
+        }
+        let required_args = (FIRST_ARGUMENT_REGISTER as usize) + self.parameters;
+        if args_len < required_args {
+            return Err(ExecError::ArgumentsTooShort {
+                required: required_args,
+                actual: args_len,
+            });
+        }
+        Ok(())
     }
 
     /// Immutable snapshot of the linked x86-64 machine-code bytes (for inspection/tests).
@@ -572,6 +664,19 @@ impl CompiledBaselineBlock {
         )
     }
 
+    /// Re-enter a compiled post-slow-exit continuation at `resume_pc` with the materialized
+    /// local frame after the interpreter executed the single slow-exited instruction.
+    pub fn execute_slow_resume_with_locals(
+        &self,
+        resume_pc: usize,
+        locals: &mut [RuntimeValue],
+        args: &[RuntimeValue],
+        budget: usize,
+    ) -> Result<NativeExecution, ExecError> {
+        let arg_slots = build_argument_frame(self.parameters, args);
+        self.execute_activation_frame(EntryKind::SlowResume(resume_pc), locals, &arg_slots, budget)
+    }
+
     pub(crate) fn execute_activation_frame(
         &self,
         entry: EntryKind,
@@ -579,26 +684,14 @@ impl CompiledBaselineBlock {
         arguments: &[RuntimeValue],
         budget: usize,
     ) -> Result<NativeExecution, ExecError> {
-        if locals.len() != self.locals {
-            return Err(ExecError::FrameSizeMismatch {
-                expected_locals: self.locals,
-                actual_locals: locals.len(),
-            });
-        }
-        let required_args = (FIRST_ARGUMENT_REGISTER as usize) + self.parameters;
-        if arguments.len() < required_args {
-            return Err(ExecError::ArgumentsTooShort {
-                required: required_args,
-                actual: arguments.len(),
-            });
-        }
+        self.verify_frame_layout(locals.len(), arguments.len())?;
         let native_entry =
             match entry {
                 EntryKind::FunctionEntry => 0usize,
-                EntryKind::OsrLoop(bc_offset) => match self.osr_entry {
-                    Some((expected, native)) if expected == bc_offset => native,
-                    _ => return Err(ExecError::MissingOsrEntry(bc_offset)),
-                },
+                EntryKind::OsrLoop(bc_offset) => *self
+                    .osr_entries
+                    .get(&bc_offset)
+                    .ok_or(ExecError::MissingOsrEntry(bc_offset))?,
                 EntryKind::CallResume(resume_pc) => *self
                     .call_resume_entries
                     .get(&resume_pc)
@@ -611,6 +704,10 @@ impl CompiledBaselineBlock {
                     .scope_resume_entries
                     .get(&resume_pc)
                     .ok_or(ExecError::MissingScopeResumeEntry(resume_pc))?,
+                EntryKind::SlowResume(resume_pc) => *self
+                    .slow_resume_entries
+                    .get(&resume_pc)
+                    .ok_or(ExecError::MissingSlowResumeEntry(resume_pc))?,
             };
 
         // Keep all non-scalar RuntimeValues (Objects, Strings, Ropes, BigInts, Symbols)
@@ -988,10 +1085,12 @@ fn compile_validated_block(
 
     let mut enc = X86_64Encoder::with_capacity(bytes.len() * 8 + 128);
     let mut bc_to_native: HashMap<usize, usize> = HashMap::new();
-    let mut loop_hint_pcs: HashSet<usize> = HashSet::new();
+    let mut loop_hint_pcs: BTreeSet<usize> = BTreeSet::new();
     let mut pending_jumps: Vec<PendingJump> = Vec::new();
     let mut pending_slows: Vec<PendingSlow> = Vec::new();
+    let mut linear_slow_candidates: BTreeMap<usize, usize> = BTreeMap::new();
     let mut pending_calls: Vec<PendingCall> = Vec::new();
+    let mut call_sites: BTreeSet<usize> = BTreeSet::new();
     let mut pending_properties: Vec<PendingProperty> = Vec::new();
     let mut property_sites: BTreeMap<usize, PropertySite> = BTreeMap::new();
     let mut pending_scopes: Vec<PendingScope> = Vec::new();
@@ -1014,6 +1113,7 @@ fn compile_validated_block(
         u32::try_from(pc).map_err(|_| CompileError::Refused(RefusalReason::FrameOffsetOverflow))?;
         bc_to_native.insert(pc, enc.len());
 
+        let slow_before = pending_slows.len();
         let opcode = inst.opcode();
         match opcode.name {
             "op_enter" => {
@@ -2209,6 +2309,17 @@ fn compile_validated_block(
                 enc.decq_r(Gpr::R13);
                 emit_store_local(&mut enc, Gpr::Rax, dst)?;
             }
+            "op_typeof" => {
+                let _dst = expect_local(inst, 0, locals)?;
+                let _src = expect_source(inst, 1, locals, arg_limit, block.constants().len())?;
+                emit_budget_check(&mut enc, pc, &mut pending_budgets);
+                let site = enc.jmp_rel32();
+                pending_slows.push(PendingSlow {
+                    site,
+                    pc,
+                    reason: SlowExitReason::DirectSlowCall,
+                });
+            }
             "op_to_this" => {
                 let _receiver = expect_source(inst, 0, locals, arg_limit, block.constants().len())?;
                 let Some(mode) = inst.operands().nth(1).map(|op| op.raw) else {
@@ -3327,6 +3438,7 @@ fn compile_validated_block(
                 let resume_pc = pc + inst.size();
                 emit_budget_check(&mut enc, pc, &mut pending_budgets);
                 let site = enc.jmp_rel32();
+                call_sites.insert(pc);
                 pending_calls.push(PendingCall {
                     site,
                     pc,
@@ -3348,6 +3460,9 @@ fn compile_validated_block(
                 }));
             }
         }
+        if pending_slows.len() > slow_before && is_linear_slow_resumable_opcode(opcode.name) {
+            linear_slow_candidates.insert(pc, pc + inst.size());
+        }
     }
 
     // Defensive fallthrough guard if bytecode ended without op_ret: report slow exit at end.
@@ -3359,14 +3474,18 @@ fn compile_validated_block(
         reason: SlowExitReason::DirectSlowCall,
     });
 
-    // Optional OSR loop entry stub: runs the identical prologue and jumps to `osr_bc_target`.
+    // Multi-loop OSR entry stubs: emit a validated prologue+jump stub for every `op_loop_hint`
+    // in the block, and enforce that any explicitly requested `osr_bc_target` exists.
     let mut valid_entries = vec![0usize];
-    let osr_entry = if let Some(bc_target) = osr_bc_target {
-        if !loop_hint_pcs.contains(&bc_target) {
-            return Err(CompileError::Refused(RefusalReason::MissingOsrTarget(
-                bc_target,
-            )));
-        }
+    if let Some(bc_target) = osr_bc_target
+        && !loop_hint_pcs.contains(&bc_target)
+    {
+        return Err(CompileError::Refused(RefusalReason::MissingOsrTarget(
+            bc_target,
+        )));
+    }
+    let mut osr_entries: BTreeMap<usize, usize> = BTreeMap::new();
+    for &bc_target in &loop_hint_pcs {
         let &native_target = bc_to_native.get(&bc_target).ok_or(CompileError::Refused(
             RefusalReason::MissingOsrTarget(bc_target),
         ))?;
@@ -3376,10 +3495,9 @@ fn compile_validated_block(
         enc.patch_rel32(jmp, native_target)
             .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
         valid_entries.push(osr_native_entry);
-        Some((bc_target, osr_native_entry))
-    } else {
-        None
-    };
+        osr_entries.insert(bc_target, osr_native_entry);
+    }
+    let primary_osr_offset = osr_bc_target.or_else(|| osr_entries.keys().next().copied());
 
     // Post-`op_call` continuation entry stubs: each unique `resume_pc` runs the standard
     // prologue and jumps directly to the native code at `bc_to_native[resume_pc]`.
@@ -3442,6 +3560,27 @@ fn compile_validated_block(
             .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
         valid_entries.push(resume_native_entry);
         scope_resume_entries.insert(pending.resume_pc, resume_native_entry);
+    }
+
+    // Post-slow-exit continuation entry stubs for linear slow-exit sites: each unique
+    // `resume_pc` re-enters compiled code at `pc + inst.size()` without replaying `pc`.
+    let mut slow_resume_targets: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut slow_resume_entries: BTreeMap<usize, usize> = BTreeMap::new();
+    for (slow_pc, resume_pc) in linear_slow_candidates {
+        let Some(&native_target) = bc_to_native.get(&resume_pc) else {
+            continue;
+        };
+        slow_resume_targets.insert(slow_pc, resume_pc);
+        if slow_resume_entries.contains_key(&resume_pc) {
+            continue;
+        }
+        let resume_native_entry = enc.len();
+        emit_prologue(&mut enc);
+        let jmp = enc.jmp_rel32();
+        enc.patch_rel32(jmp, native_target)
+            .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+        valid_entries.push(resume_native_entry);
+        slow_resume_entries.insert(resume_pc, resume_native_entry);
     }
 
     // Shared return epilogue: `rax` already holds the boxed JSVALUE64 return word.
@@ -3656,15 +3795,58 @@ fn compile_validated_block(
         locals,
         parameters,
         constants: block.constants().to_vec(),
-        osr_entry,
+        primary_osr_offset,
+        osr_entries,
+        call_sites,
         call_resume_entries,
         property_resume_entries,
         property_sites,
         scope_resume_entries,
         scope_sites,
+        slow_resume_targets,
+        slow_resume_entries,
         code_bytes: snapshot,
         buffer,
     })
+}
+
+fn is_linear_slow_resumable_opcode(name: &str) -> bool {
+    matches!(
+        name,
+        "op_add"
+            | "op_sub"
+            | "op_mul"
+            | "op_div"
+            | "op_mod"
+            | "op_bitand"
+            | "op_bitor"
+            | "op_bitxor"
+            | "op_bitnot"
+            | "op_negate"
+            | "op_lshift"
+            | "op_rshift"
+            | "op_urshift"
+            | "op_unsigned"
+            | "op_to_numeric"
+            | "op_to_number"
+            | "op_inc"
+            | "op_dec"
+            | "op_not"
+            | "op_is_object"
+            | "op_is_callable"
+            | "op_typeof"
+            | "op_to_this"
+            | "op_below"
+            | "op_beloweq"
+            | "op_less"
+            | "op_lesseq"
+            | "op_greater"
+            | "op_greatereq"
+            | "op_eq"
+            | "op_neq"
+            | "op_stricteq"
+            | "op_nstricteq"
+    )
 }
 
 fn emit_prologue(enc: &mut X86_64Encoder) {
