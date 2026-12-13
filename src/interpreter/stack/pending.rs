@@ -3,7 +3,7 @@
 //! one-shot evaluation. Eval and import blocks already own their sources.
 
 use super::*;
-use crate::modules::{Evaluation, Turn, TurnError};
+use crate::modules::{Evaluation, HostValue, Turn, TurnError};
 use std::sync::Arc;
 
 pub(crate) struct Session<B: 'static> {
@@ -13,6 +13,7 @@ pub(crate) struct Session<B: 'static> {
     source: Arc<[u16]>,
     url: String,
     jobs: usize,
+    started: bool,
     finished: bool,
 }
 
@@ -49,8 +50,70 @@ impl<B: ScriptHost + 'static> Session<B> {
             url,
             machine: Some(machine),
             jobs,
+            started: false,
             finished: false,
         })
+    }
+
+    pub(crate) fn install_promise(&mut self, name: &str) -> Result<(), TurnError> {
+        let tasks = &mut self.machine.as_mut().ok_or(TurnError::Closed)?.stack.tasks;
+        if self.started || !(1..=256).contains(&name.len()) || tasks.gates.len() >= 256 {
+            return Err(TurnError::InvalidInput);
+        }
+        let global = self.realm.global_this()?;
+        if global.object()?.has(name.into())? {
+            return Err(TurnError::InvalidInput);
+        }
+        let promise = self.realm.new_promise()?;
+        global
+            .object()?
+            .put(name.into(), promise.clone(), true, true)?;
+        tasks.gates.insert(name.to_owned(), promise);
+        Ok(())
+    }
+
+    pub(crate) fn submit(
+        &mut self,
+        name: &str,
+        value: HostValue<'_>,
+        reject: bool,
+    ) -> Result<(), TurnError> {
+        let tasks = &mut self.machine.as_mut().ok_or(TurnError::Closed)?.stack.tasks;
+        if !self.started || name.len() > 256 || !tasks.gates.contains_key(name) {
+            return Err(TurnError::InvalidInput);
+        }
+        self.realm.enter_global(0);
+        let value = match value {
+            HostValue::Undefined => Word::UNDEFINED.into(),
+            HostValue::Null => Word::NULL.into(),
+            HostValue::Bool(b) => Word::from_bool(b).into(),
+            HostValue::Number(n) => Word::from_number_purified(n).into(),
+            HostValue::Text(text) if text.len() <= 65536 => RuntimeValue::text(text),
+            HostValue::GlobalData(key) if key.len() <= 256 => self
+                .realm
+                .global_this()?
+                .object()?
+                .own_data(&key.into())
+                .map_err(|error| match error {
+                    Error::Property => TurnError::InvalidInput,
+                    other => TurnError::Engine(other),
+                })?,
+            _ => return Err(TurnError::InvalidInput),
+        };
+        let target = tasks.gates.remove(name).ok_or(TurnError::InvalidInput)?;
+        tasks.publish_input(target, if reject { Err(value) } else { Ok(value) });
+        Ok(())
+    }
+
+    pub(crate) fn collect(&mut self) -> Result<usize, TurnError> {
+        let machine = self.machine.as_mut().ok_or(TurnError::Closed)?;
+        machine.stack.reclaim_with(
+            &self.realm,
+            &mut machine.available,
+            None,
+            ClosureTrace::new(&self.realm),
+        )?;
+        Ok(Runtime::new(&self.realm).collect_garbage(crate::heap::CollectionScope::Full)?)
     }
 
     pub(crate) fn resume(
@@ -59,6 +122,7 @@ impl<B: ScriptHost + 'static> Session<B> {
         print: B,
         host: impl FnMut(B, &[RuntimeValue], Runtime<'_>, &[u16]) -> Result<RuntimeValue, Error>,
     ) -> Result<Turn, TurnError> {
+        self.started = true;
         let allowance = self.jobs.min(limit);
         let mut left = allowance;
         let (machine, idle) = drive(
@@ -90,7 +154,8 @@ impl<B: ScriptHost + 'static> Session<B> {
         };
         let evaluation = promise.object()?.module_evaluation()?;
         let remaining_instructions = machine.stack.budget;
-        if idle && !matches!(evaluation, Evaluation::Pending) {
+        let pending_host = machine.stack.tasks.gates.len();
+        if idle && pending_host == 0 && !matches!(evaluation, Evaluation::Pending) {
             self.finished = true;
             self.realm.agent.guard().finish()?;
         } else {
@@ -99,6 +164,7 @@ impl<B: ScriptHost + 'static> Session<B> {
         Ok(Turn {
             evaluation,
             runnable: !idle,
+            pending_host,
             jobs,
             remaining_jobs: self.jobs,
             remaining_instructions,

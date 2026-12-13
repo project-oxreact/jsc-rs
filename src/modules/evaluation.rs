@@ -27,6 +27,9 @@ pub struct AsyncGraph(pub(crate) Script);
 pub struct Turn {
     pub evaluation: Evaluation,
     pub runnable: bool,
+    /// Unsettled capabilities keep the session open even if the entry has
+    /// completed. For example a dynamic import may still be awaiting one.
+    pub pending_host: usize,
     pub jobs: usize,
     pub remaining_jobs: usize,
     pub remaining_instructions: usize,
@@ -40,6 +43,9 @@ pub enum TurnError {
     Closed,
     /// Runnable work remains after the lifetime job allowance ran out.
     JobLimit,
+    /// An invalid, duplicate or late registration, unknown settlement,
+    /// oversized input or missing own data property.
+    InvalidInput,
     Engine(Error),
 }
 
@@ -49,11 +55,56 @@ impl From<Error> for TurnError {
     }
 }
 
+/// Input to a host promise. Object references never cross VM boundaries.
+/// GlobalData snapshots an own data property of the entry global without
+/// running getters. The actual Promise resolution procedure runs as a job.
+#[derive(Clone, Copy, Debug)]
+pub enum HostValue<'a> {
+    Undefined,
+    Null,
+    Bool(bool),
+    Number(f64),
+    Text(&'a str),
+    GlobalData(&'a str),
+}
+
 /// A single-threaded evaluation. Dropping or cancelling it releases the
 /// stack and its pending work without executing further JavaScript.
 pub struct PendingEvaluation(std::cell::RefCell<Option<crate::compiler::ModuleSession>>);
 
 impl PendingEvaluation {
+    fn access<T>(
+        &self,
+        f: impl FnOnce(&mut crate::compiler::ModuleSession) -> Result<T, TurnError>,
+    ) -> Result<T, TurnError> {
+        let mut slot = self.0.try_borrow_mut().map_err(|_| TurnError::Busy)?;
+        f(slot.as_mut().ok_or(TurnError::Closed)?)
+    }
+
+    /// Before the first turn, install a fresh promise on globalThis.
+    /// A session accepts at most 256 names of 1..=256 UTF-8 bytes each.
+    /// Existing properties cannot be replaced.
+    pub fn install_promise(&self, name: &str) -> Result<(), TurnError> {
+        self.access(|session| session.install_promise(name))
+    }
+
+    /// After starting, enqueue exactly one settlement for a registered promise. No JS
+    /// executes until resume. Input text is limited to 64 KiB per promise.
+    pub fn resolve(&self, name: &str, value: HostValue<'_>) -> Result<(), TurnError> {
+        self.access(|session| session.submit(name, value, false))
+    }
+
+    /// As in [Self::resolve], without thenable assimilation.
+    pub fn reject(&self, name: &str, reason: HostValue<'_>) -> Result<(), TurnError> {
+        self.access(|session| session.submit(name, reason, true))
+    }
+
+    /// Trace suspended frames, then collect the realm. Scheduled cleanups
+    /// are dispatched on resume, never from inside the collection.
+    pub fn collect_garbage(&self) -> Result<usize, TurnError> {
+        self.access(|session| session.collect())
+    }
+
     /// Execute the initial module batch once and run at most limit queued
     /// jobs. A zero limit can start the graph without draining reactions.
     pub fn resume(&self, limit: usize) -> Result<Turn, TurnError> {
@@ -81,7 +132,8 @@ impl PendingEvaluation {
         let mut slot = self.0.try_borrow_mut().map_err(|_| TurnError::Busy)?;
         let mut session = slot.take().ok_or(TurnError::Closed)?;
         let turn = session.resume(limit, print)?;
-        if turn.runnable || matches!(turn.evaluation, Evaluation::Pending) {
+        if turn.runnable || turn.pending_host != 0 || matches!(turn.evaluation, Evaluation::Pending)
+        {
             *slot = Some(session);
         }
         Ok(turn)

@@ -182,6 +182,7 @@ pub(super) struct Tasks {
     pub(super) modules: Option<Box<Modules>>,
     pub(super) loading: Option<(String, R)>,
     pub(super) installing: Option<(String, R)>,
+    pub(super) gates: std::collections::HashMap<String, R>,
     queue: VecDeque<Job>,
     imports: VecDeque<Job>,
     /// The calls of `WebAssembly.compile` and `instantiate` whose tasks have
@@ -219,6 +220,10 @@ fn argument(args: &[R], index: usize) -> R {
 }
 
 impl Tasks {
+    pub(super) fn publish_input(&mut self, target: R, result: Outcome) {
+        self.queue.push_back(Job::Publish(target, result));
+    }
+
     pub(super) fn busy(&self) -> bool {
         self.next.is_some() || self.loading.is_some()
     }
@@ -250,6 +255,7 @@ impl Tasks {
 
     pub(super) fn trace(&self, trace: &mut ClosureTrace<'_>, frames: &mut Vec<usize>) {
         let mut mark = |v: &R| trace.register(v);
+        self.gates.values().for_each(&mut mark);
         if let Some(graph) = &self.modules {
             graph.trace(&mut mark);
         }

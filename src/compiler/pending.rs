@@ -27,6 +27,23 @@ impl ModuleSession {
         })
     }
 
+    pub(crate) fn install_promise(&mut self, name: &str) -> std::result::Result<(), TurnError> {
+        self.vm.install_promise(name)
+    }
+
+    pub(crate) fn submit(
+        &mut self,
+        name: &str,
+        value: crate::modules::HostValue<'_>,
+        reject: bool,
+    ) -> std::result::Result<(), TurnError> {
+        self.vm.submit(name, value, reject)
+    }
+
+    pub(crate) fn collect(&mut self) -> std::result::Result<usize, TurnError> {
+        self.vm.collect()
+    }
+
     pub(crate) fn resume(
         &mut self,
         limit: usize,
