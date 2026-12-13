@@ -78,15 +78,19 @@ const UPSTREAM: &[(&str, Outcome)] = &[
         "array-from-set-length.js",
         Fails("Invalid or unsupported binding Array at UTF-16 offset 776"),
     ),
-    // Generator functions.
+    // Generator syntax now parses. Both Array.from files subclass
+    // native collection constructors, which are still unsupported.
     (
         "array-from-map-iterator.js",
-        Fails("expected an identifier"),
+        Fails("Unsupported class heritage from a native constructor"),
     ),
-    ("array-from-set.js", Fails("expected an identifier")),
+    (
+        "array-from-set.js",
+        Fails("Unsupported class heritage from a native constructor"),
+    ),
     (
         "for-of-map-without-storage-in-generator.js",
-        Fails("expected an identifier"),
+        PassesWithBudget,
     ),
     // Destructuring assignment, as opposed to declaration.
     (
@@ -164,6 +168,9 @@ fn upstream_map_and_set_iterator_scripts_in_both_shells() {
             reference.output
         );
         let args: &[&str] = match outcome {
+            PassesWithBudget if *file == "for-of-map-without-storage-in-generator.js" => {
+                &["--max-instructions", "30000000"]
+            }
             PassesWithBudget => &["--max-instructions", "4000000000"],
             _ => &[],
         };

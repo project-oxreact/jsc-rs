@@ -231,13 +231,8 @@ const UPSTREAM: &[(&str, Outcome)] = &[
         Fails("opcode: \"Symbol.hasInstance\""),
     ),
     ("symbol-tostringtag-watchpoints.js", Passes),
-    // Generator bodies now run. Custom Set iteration and the budget for
-    // repeatedly constructing classes still limit these stress cases.
-    (
-        "spread-set-own-symbol-iterator-side-effects.js",
-        Fails("opcode: \"op_iterator_open\""),
-    ),
-    ("megamorphic-ic-symbol.js", Fails("BudgetExceeded")),
+    ("spread-set-own-symbol-iterator-side-effects.js", Passes),
+    ("megamorphic-ic-symbol.js", Passes),
     // `instanceof`.
     (
         "instanceof-custom-hasinstancesymbol.js",
@@ -333,7 +328,13 @@ fn upstream_symbol_scripts_in_both_shells() {
             "{file} natively: {}",
             reference.output
         );
-        let result = run(&ours, None, &dir, (file, &[]), 180);
+        // The mixed-key stress loop alone makes 360,000 script calls.
+        let args: &[&str] = if *file == "megamorphic-ic-symbol.js" {
+            &["--max-instructions", "30000000"]
+        } else {
+            &[]
+        };
+        let result = run(&ours, None, &dir, (file, args), 180);
         match outcome {
             Passes => assert!(
                 result.success && result.output.is_empty(),
