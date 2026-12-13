@@ -96,19 +96,14 @@ impl Iteration {
         kind: Combinator,
         constructor: R,
         source: R,
+        target: R,
+        pair: Vec<R>,
     ) -> Result<(), Error> {
-        let target = realm.new_promise()?;
         tasks.after.push(After::Return(target.clone()));
         let mut walk = Self::new(source, target, realm.create(Some(0))?);
         // GetPromiseResolve is observable once, before GetIterator.
         let method = constructor.get(&R::text("resolve"));
-        walk.combination = Some(Combination::new(
-            realm,
-            kind,
-            constructor,
-            &walk.target,
-            &walk.list,
-        )?);
+        walk.combination = Some(Combination::new(kind, constructor, pair, &walk.list)?);
         walk.read(tasks, realm, method, Phase::ResolveMethod)
     }
 
@@ -229,19 +224,17 @@ impl Iteration {
     }
 
     fn invalid(&self, tasks: &mut Tasks, realm: &Rc<Realm>, message: &str) -> Result<(), Error> {
-        self.fail(
-            tasks,
-            realm,
-            realm.exception("TypeError", R::text(message))?,
-        )
+        self.fail(tasks, realm.exception("TypeError", R::text(message))?)
     }
 
-    fn fail(&self, tasks: &mut Tasks, realm: &Rc<Realm>, reason: R) -> Result<(), Error> {
+    fn fail(&self, tasks: &mut Tasks, reason: R) -> Result<(), Error> {
         if let Some(combination) = &self.combination {
-            if !combination.group.settled.replace(true) {
-                return tasks.settle(realm, self.target.clone(), true, reason);
-            }
-            tasks.finish(Ok(UNDEFINED));
+            tasks.call(
+                combination.reject(),
+                UNDEFINED,
+                vec![reason],
+                After::Return(UNDEFINED),
+            );
             return Ok(());
         }
         tasks.finish(Err(reason));
@@ -250,6 +243,9 @@ impl Iteration {
 
     fn done(&self, tasks: &mut Tasks, realm: &Rc<Realm>) -> Result<(), Error> {
         if let Some(combination) = &self.combination {
+            // If the last callback runs here, its exception is still
+            // inside the combinator and must go to the reject function.
+            tasks.after.push(After::RejectOnError(combination.reject()));
             return tasks.count_down(realm, &combination.group);
         }
         realm.define_data(
@@ -272,7 +268,7 @@ impl Iteration {
         reason: R,
     ) -> Result<(), Error> {
         if self.cursor.is_some() {
-            return self.fail(tasks, realm, reason);
+            return self.fail(tasks, reason);
         }
         let method = self.iterator.get(&R::text("return"));
         self.read(tasks, realm, method, Phase::ReturnMethod(reason))
@@ -300,9 +296,9 @@ impl Iteration {
                     );
                     return Ok(());
                 }
-                return self.fail(tasks, realm, reason);
+                return self.fail(tasks, reason);
             }
-            Phase::Closed(reason) => return self.fail(tasks, realm, reason),
+            Phase::Closed(reason) => return self.fail(tasks, reason),
             _ => {}
         }
         let value = match result {
@@ -310,7 +306,7 @@ impl Iteration {
             Err(reason) if matches!(phase, Phase::Resolved | Phase::Then(_) | Phase::Chained) => {
                 return self.close(tasks, realm, reason);
             }
-            Err(reason) => return self.fail(tasks, realm, reason),
+            Err(reason) => return self.fail(tasks, reason),
         };
         match phase {
             Phase::Closed(_) | Phase::ReturnMethod(_) => unreachable!(),
@@ -369,7 +365,7 @@ impl Iteration {
                 {
                     self.iterator = match realm.open_iteration(&self.source, 0, false) {
                         Ok(v) => v,
-                        Err(Error::Thrown { value, .. }) => return self.fail(tasks, realm, value),
+                        Err(Error::Thrown { value, .. }) => return self.fail(tasks, value),
                         Err(e) => return Err(e),
                     };
                     self.cursor = Some(0);

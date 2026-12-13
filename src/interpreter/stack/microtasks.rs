@@ -53,6 +53,7 @@ enum After {
     Module(usize),
     Iterate(Box<Iteration>, Phase),
     Try(R),
+    RejectOnError(R),
     Capability(R, Purpose),
     Constructor {
         source: R,
@@ -153,6 +154,7 @@ impl Tasks {
                 }
                 After::Pump(v)
                 | After::AwaitReturn(v)
+                | After::RejectOnError(v)
                 | After::Try(v)
                 | After::Return(v)
                 | After::Handler(v)
@@ -573,16 +575,11 @@ impl Tasks {
                     return self.fail(realm, "|this| is not an object");
                 }
                 if let Function::Combine(kind) = kind {
-                    if !capability::intrinsic(&receiver) {
-                        if capability::script_constructor(&receiver) {
-                            return Err(Error::Unsupported {
-                                offset: 0,
-                                opcode: "custom promise constructor",
-                            });
-                        }
-                        return self.fail(realm, "argument is not a constructor");
-                    }
-                    return Iteration::combine(self, realm, kind, receiver, first);
+                    return self.new_capability(
+                        realm,
+                        receiver.clone(),
+                        Purpose::Combine(kind, receiver, first),
+                    );
                 }
                 if matches!(kind, Function::WithResolvers) {
                     return self.new_capability(realm, receiver, Purpose::Record);
@@ -809,6 +806,14 @@ impl Tasks {
             After::Iterate(walk, phase) => walk.resume(self, realm, phase, result),
             After::Capability(executor, purpose) => {
                 self.constructed(realm, executor, purpose, result)
+            }
+            After::RejectOnError(reject) => {
+                if let Err(reason) = result {
+                    self.call(reject, UNDEFINED, vec![reason], After::Return(UNDEFINED));
+                } else {
+                    self.finish(Ok(UNDEFINED));
+                }
+                Ok(())
             }
             After::Try(receiver) => {
                 let (method, value) = match result {

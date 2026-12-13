@@ -4,9 +4,11 @@
 //! and the continuation keeps the executor alive until construction ends.
 
 use super::*;
+use crate::objects::promise::Combinator;
 
 pub(super) enum Purpose {
     Record,
+    Combine(Combinator, R, R),
     Settle(Outcome),
 }
 
@@ -14,6 +16,10 @@ impl Purpose {
     pub(super) fn trace(&self, mark: &mut impl FnMut(&R)) {
         match self {
             Self::Record => {}
+            Self::Combine(_, constructor, source) => {
+                mark(constructor);
+                mark(source);
+            }
             Self::Settle(Ok(v) | Err(v)) => mark(v),
         }
     }
@@ -124,6 +130,9 @@ impl Tasks {
         pair: Vec<R>,
     ) -> Result<(), Error> {
         match purpose {
+            Purpose::Combine(kind, constructor, source) => {
+                return Iteration::combine(self, realm, kind, constructor, source, target, pair);
+            }
             Purpose::Record => {
                 let record = realm.create(None)?;
                 for (key, value) in ["resolve", "reject", "promise"]

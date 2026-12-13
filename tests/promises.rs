@@ -7,6 +7,50 @@ use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
     (
+        "function C(e){print('new');e(v=>print('ok',v.join(',')),v=>print('bad',v))}
+         Object.defineProperty(C,'resolve',{get(){print('lookup');return function(x){print(this===C,x);return {then(r){r(x);r(0)}}}}});
+         let src={get [Symbol.iterator](){print('iter');return function(){return [4,5].values()}}};
+         print(Promise.all.call(C,src) instanceof C)",
+        "new\nlookup\niter\ntrue 4\ntrue 5\nok 4,5\ntrue",
+    ),
+    (
+        "let saved;function C(e){let x={n:8};e(v=>print('win',x.n+v),r=>print('bad',r.errors.join(',')))}
+         C.resolve=x=>({then(r,j){if(x===1)saved=j;else j(3)}});
+         Promise.any.call(C,[1,2]);fullGC();saved(7);saved(5);gc();
+         C.resolve=x=>({then(r){r(x);r(9)}});Promise.race.call(C,[2,3])",
+        "bad 7,3\nwin 10\nwin 17\nwin 11\nwin 17",
+    ),
+    (
+        "function C(e){e(a=>print(a[0].value,a[1].reason),print)}
+         C.resolve=x=>({then(r,j){if(x===2)j('no');r(x);j(5)}});
+         Promise.allSettled.call(C,[1,2]);
+         try{Promise.all.call(function(){},[])}catch(e){print(e.message)}",
+        "1 no\nexecutor did not take a resolve function",
+    ),
+    (
+        "function C(e){e(print,x=>print('reject',x))}
+         let src={[Symbol.iterator](){let i=0;return {next(){return {value:1,done:i++>0}},return(){print('close');throw 3}}}};
+         C.resolve=()=>{throw 'resolve'};Promise.any.call(C,src);
+         C.resolve=()=>({get then(){throw 'read'}});Promise.race.call(C,src);
+         C.resolve=()=>({then(){throw 'then'}});Promise.allSettled.call(C,src);
+         Object.defineProperty(C,'resolve',{get(){throw 'lookup'}});Promise.all.call(C,src)",
+        "close\nreject resolve\nclose\nreject read\nclose\nreject then\nreject lookup",
+    ),
+    (
+        "function C(e){e(()=>{throw 'abrupt'},x=>{print('reject',x);throw 7})}
+         C.resolve=x=>({then(r){r(x)}});
+         try{Promise.all.call(C,[])}catch(x){print('escaped',x)}
+         let src={[Symbol.iterator](){return {next(){throw 'step'},return(){print('wrong')}}}};
+         try{Promise.race.call(C,src)}catch(x){print('step failed',x)}",
+        "reject abrupt\nescaped 7\nreject step\nstep failed 7",
+    ),
+    (
+        "let yes,no;function C(e){yes=x=>print('ok',Array.isArray(x)?x[0]:x);no=x=>print('bad',x instanceof AggregateError?x.name:x);e(yes,no)}
+         C.resolve=x=>({then(a,b){print(a===yes,b===no);a(x);b(x)}});
+         Promise.race.call(C,[1]);Promise.any.call(C,[2]);Promise.all.call(C,[3])",
+        "true true\nok 1\nbad 1\ntrue false\nok 2\nbad AggregateError\nfalse true\nbad 3\nok 3",
+    ),
+    (
         "function C(exec){print(new.target===C,exec.length,exec.name==='');let t=this;
          exec(function(v){'use strict';print('ok',this===undefined,v);t.value=v},x=>print('bad',x))}
          print(Promise.resolve.call(C,4).value);print(Promise.reject.call(C,3) instanceof C);
@@ -372,7 +416,6 @@ fn script_promises() {
 #[test]
 fn unsupported_promise_operations_are_explicit() {
     for source in [
-        "function Other(){} Promise.all.call(Other,[])",
         "let Base=Promise;class P extends Base{}",
         "Reflect.construct(Promise, [r=>r(1)], function F(){})",
         "let p=Promise.resolve(1); p.constructor={}; p.then(print)",

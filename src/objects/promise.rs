@@ -19,10 +19,9 @@ pub(crate) enum Combinator {
 // beyond iteration, or store one on the promise it eventually settles.
 pub(crate) struct Group {
     pub kind: Combinator,
-    pub promise: Value,
+    pub pair: [Value; 2],
     pub list: Value,
     pub remaining: Cell<u32>,
-    pub settled: Rc<Cell<bool>>,
 }
 
 #[derive(Clone)]
@@ -129,7 +128,7 @@ impl Slot {
             }
             Slot::Function(Function::Resolver { promise, .. }) => visit(*promise),
             Slot::Function(Function::Element { group, .. }) => {
-                visit(group.promise);
+                group.pair.into_iter().for_each(&mut *visit);
                 visit(group.list);
             }
             Slot::Function(_) => {}

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Shared result state for the four intrinsic Promise combinators.
+//! Shared result state for the four Promise combinators.
 //! Only the iteration holds register roots. Escaping callbacks reference
 //! the promise and its hidden results through traced heap handles.
 
@@ -16,29 +16,25 @@ pub(super) struct Combination {
 }
 
 impl Combination {
-    pub fn new(
-        realm: &Rc<Realm>,
-        kind: Combinator,
-        constructor: R,
-        target: &R,
-        list: &R,
-    ) -> Result<Self, Error> {
+    pub fn new(kind: Combinator, constructor: R, pair: Vec<R>, list: &R) -> Result<Self, Error> {
         // An extra count belongs to the iterator. A synchronous then callback
         // cannot complete the list until we have seen the done result.
         let group = Rc::new(Group {
             kind,
-            promise: target.object()?.identity(),
+            pair: [pair[0].object()?.identity(), pair[1].object()?.identity()],
             list: list.object()?.identity(),
             remaining: Cell::new(1),
-            settled: Rc::new(Cell::new(false)),
         });
-        let pair = realm.resolvers(target, &group.settled)?;
         Ok(Self {
             constructor,
             resolve: UNDEFINED,
             group,
             pair,
         })
+    }
+
+    pub fn reject(&self) -> R {
+        self.pair[1].clone()
     }
 
     pub fn trace(&self, mark: &mut impl FnMut(&R)) {
@@ -84,8 +80,8 @@ impl Tasks {
         value: R,
     ) -> Result<(), Error> {
         // The two callbacks for an allSettled element share this guard. The
-        // capability guard is separate and covers the entire result promise.
-        if called.replace(true) || group.settled.get() {
+        // resolving functions themselves need not have a once-only guard.
+        if called.replace(true) {
             self.finish(Ok(UNDEFINED));
             return Ok(());
         }
@@ -110,18 +106,21 @@ impl Tasks {
     pub(super) fn count_down(&mut self, realm: &Rc<Realm>, group: &Group) -> Result<(), Error> {
         let remaining = group.remaining.get().checked_sub(1).ok_or(Error::Heap)?;
         group.remaining.set(remaining);
-        if group.kind == Combinator::Race || remaining != 0 || group.settled.replace(true) {
+        if group.kind == Combinator::Race || remaining != 0 {
             self.finish(Ok(UNDEFINED));
             return Ok(());
         }
         let list = realm.promise_value(group.list)?;
-        let target = realm.promise_value(group.promise)?;
-        if group.kind == Combinator::Any {
+        let rejected = group.kind == Combinator::Any;
+        let handler = realm.promise_value(group.pair[usize::from(rejected)])?;
+        let value = if rejected {
             let error = realm.error_object(AGGREGATE_ERROR, None, None)?;
             realm.define_data(&error, R::text("errors"), list, METHOD_ATTRIBUTES, 0)?;
-            self.settle(realm, target, true, error)
+            error
         } else {
-            self.resolve(realm, target, list)
-        }
+            list
+        };
+        self.call(handler, UNDEFINED, vec![value], After::Return(UNDEFINED));
+        Ok(())
     }
 }
