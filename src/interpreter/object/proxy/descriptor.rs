@@ -3,8 +3,8 @@
 // See ../../WEBKIT-LICENSES.
 
 use super::{
-    ClosureTrace, Completion, Error, Kind, ObjectRef, Property, R, Runtime, Site, Trap, Word,
-    builtins, unsupported,
+    ClosureTrace, Completion, Error, Kind, ObjError, ObjectRef, Property, R, Runtime, Site, Trap,
+    Word, builtins, unsupported,
 };
 use crate::interpreter::object::{Realm, define_property};
 use crate::objects::Value;
@@ -135,22 +135,29 @@ impl ObjectRef {
     ) -> Result<R, Error> {
         let key = args.get(1).unwrap_or(&UNDEFINED).key()?;
         let name = self.key_value(key.clone())?;
-        let target = self.prepare(Kind::Descriptor(query), vec![name.clone()], true)?;
-        if query != Query::Descriptor {
-            let found = self
-                .0
-                .realm
-                .space
-                .get_own_property(target.identity(), &key)
-                .map_err(|_| Error::Heap)?
-                .is_some_and(|p| query == Query::Has || p.enumerable());
-            return Ok(Word::from_bool(found).into());
+        let mut current = self.clone();
+        for _ in 0..super::MAX_PROXY_CHAIN {
+            let target = current.prepare(Kind::Descriptor(query), vec![name.clone()], true)?;
+            if !target.is_proxy() {
+                if query != Query::Descriptor {
+                    let found = self
+                        .0
+                        .realm
+                        .space
+                        .get_own_property(target.identity(), &key)
+                        .map_err(|_| Error::Heap)?
+                        .is_some_and(|p| query == Query::Has || p.enumerable());
+                    return Ok(Word::from_bool(found).into());
+                }
+                return define_property::get_own(
+                    &Runtime::new(&self.0.realm),
+                    &[R::Object(target), name],
+                    site,
+                );
+            }
+            current = target;
         }
-        define_property::get_own(
-            &Runtime::new(&self.0.realm),
-            &[R::Object(target), name],
-            site,
-        )
+        Err(Error::StackOverflow)
     }
 
     /// Descriptor field getters have already run in script frames. Keep the
@@ -203,7 +210,10 @@ impl Trap {
         let own = realm
             .space
             .get_own_property(self.target.identity(), &self.args[0].key()?)
-            .map_err(|_| Error::Heap)?;
+            .map_err(|error| match error {
+                ObjError::UnsupportedProxy => unsupported(),
+                _ => Error::Heap,
+            })?;
         Ok(match own {
             Some(Property::Data {
                 value,
