@@ -29,6 +29,8 @@
 //   Source/JavaScriptCore/b3/B3SSACalculator.h    (Copyright (C) 2016-2026 Apple Inc.)
 //   Source/JavaScriptCore/b3/B3PureCSE.cpp / B3ValueKey.h / B3EliminateCommonSubexpressions.cpp
 //       (Copyright (C) 2016-2017 / 2015-2019 / 2016-2026 Apple Inc.)
+//   Source/JavaScriptCore/b3/B3EnsureLoopPreHeaders.cpp / B3HoistLoopInvariantValues.cpp
+//       (Copyright (C) 2017 Apple Inc.)
 //   Source/JavaScriptCore/jit/Reg.h              (Copyright (C) 2014-2019 Apple Inc.)
 //   Source/JavaScriptCore/runtime/PureNaN.h         (Copyright (C) 2014 Apple Inc.)
 //   Source/JavaScriptCore/runtime/MathCommon.{h,cpp} (Copyright (C) 2015-2023 / 2015-2016 Apple Inc.)
@@ -68,6 +70,7 @@ pub mod cse;
 pub mod dominators;
 pub mod eval;
 mod float_common;
+pub mod licm;
 pub mod lowering;
 pub mod natural_loops;
 pub mod optimize;
@@ -92,6 +95,10 @@ pub use eval::{
     eval_procedure, eval_procedure_with_memory,
 };
 pub use float_common::{P_NAN, P_NAN_BITS, f_max, f_min, purify_nan, purify_nan_f32};
+pub use licm::{
+    ensure_loop_pre_headers, ensure_loop_pre_headers_with_budget, hoist_loop_invariant_values,
+    hoist_loop_invariant_values_with_budget,
+};
 pub use lowering::{
     LowerBlock, LowerBlockId, LowerOp, LowerPatchpointContract, LowerValueId, LoweringPlan,
     PhiSlotId, optimize_and_prepare_lowering,

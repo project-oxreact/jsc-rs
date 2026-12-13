@@ -27,6 +27,7 @@
 //!   [`PipelineReport`].
 
 use super::cse::eliminate_common_subexpressions_with_budget;
+use super::licm::hoist_loop_invariant_values_with_budget;
 use super::procedure::{CheckFold, CheckedFold, Folded, Procedure};
 use super::ssa::fix_ssa;
 use super::validate::validate_procedure;
@@ -1013,6 +1014,18 @@ pub fn optimize_procedure(
                 cfg_epoch_after: proc.cfg_epoch(),
             });
 
+            let c_licm = if config.opt_level >= 2 {
+                let changed = hoist_loop_invariant_values_with_budget(proc, config.work_budget)?;
+                passes.push(PassRecord {
+                    name: "hoist_loop_invariant_values",
+                    changed,
+                    cfg_epoch_after: proc.cfg_epoch(),
+                });
+                changed
+            } else {
+                false
+            };
+
             let c_cse = eliminate_common_subexpressions_with_budget(proc, config.work_budget)?;
             passes.push(PassRecord {
                 name: "eliminate_common_subexpressions",
@@ -1027,7 +1040,7 @@ pub fn optimize_procedure(
                 cfg_epoch_after: proc.cfg_epoch(),
             });
 
-            if !(c1 || c2 || c_cse || c3) {
+            if !(c1 || c2 || c_licm || c_cse || c3) {
                 break;
             }
         }

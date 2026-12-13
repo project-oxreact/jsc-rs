@@ -1221,6 +1221,54 @@ impl Procedure {
         Ok(removed)
     }
 
+    /// Move a non-terminal value `value` from `from_block` to immediately
+    /// before the terminal of `to_block`, updating ownership and invalidating
+    /// cached CFG/lowering snapshots. Rejects invalid handles, terminals, or
+    /// empty `to_block` without mutating state.
+    pub fn move_value_before_last_in_block(
+        &mut self,
+        from_block: BlockId,
+        value: ValueId,
+        to_block: BlockId,
+    ) -> Result<(), ValueError> {
+        self.check_block(from_block)?;
+        self.check_block(to_block)?;
+        let Some(val) = self.get_value(value) else {
+            return Err(ValueError::OutOfRange {
+                id: HandleId::Value(value),
+            });
+        };
+        if val.is_terminal() {
+            return Err(ValueError::BadTerminalPlacement {
+                block: from_block,
+                detail: "cannot move a terminal value across blocks",
+            });
+        }
+        let from_idx = from_block.index() as usize;
+        let to_idx = to_block.index() as usize;
+        if self.blocks[to_idx].is_empty() {
+            return Err(ValueError::BadTerminalPlacement {
+                block: to_block,
+                detail: "cannot insert before last value in an empty block",
+            });
+        }
+        let Some(pos) = self.blocks[from_idx].iter().position(|&v| v == value) else {
+            return Err(ValueError::NotInBlock {
+                value,
+                block: from_block,
+            });
+        };
+        if from_block == to_block {
+            return Ok(());
+        }
+        self.blocks[from_idx].remove(pos);
+        let insert_pos = self.blocks[to_idx].len() - 1;
+        self.blocks[to_idx].insert(insert_pos, value);
+        self.owner[value.index() as usize] = Some(to_block);
+        self.invalidate_cfg();
+        Ok(())
+    }
+
     /// Per-block terminal placement and outgoing edge checks shared by
     /// [`Procedure::validate_block`] and [`Procedure::validate_cfg`].
     fn validate_block_local(&self, block: BlockId) -> Result<(), ValueError> {
