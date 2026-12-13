@@ -71,6 +71,7 @@ mod const_double;
 mod const_float;
 pub mod cse;
 pub mod dominators;
+pub mod dse;
 pub mod eval;
 mod float_common;
 pub mod licm;
@@ -93,6 +94,7 @@ pub use const32::Const32;
 pub use const64::Const64;
 pub use cse::{eliminate_common_subexpressions, eliminate_common_subexpressions_with_budget};
 pub use dominators::{Dominators, MAX_NODES_FOR_SEMI_NCA, naive_dominator_sets};
+pub use dse::{eliminate_dead_stores, eliminate_dead_stores_with_budget};
 pub use eval::{
     EvalOutcome, EvalTermination, EvalValue, MAX_EVAL_MEMORY_BYTES, PatchpointEvent, TrapKind,
     eval_procedure, eval_procedure_at_entrypoint, eval_procedure_with_memory,

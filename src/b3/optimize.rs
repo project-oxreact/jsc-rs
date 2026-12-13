@@ -27,6 +27,7 @@
 //!   [`PipelineReport`].
 
 use super::cse::eliminate_common_subexpressions_with_budget;
+use super::dse::eliminate_dead_stores_with_budget;
 use super::licm::hoist_loop_invariant_values_with_budget;
 use super::procedure::{CheckFold, CheckedFold, Folded, Procedure};
 use super::ssa::fix_ssa;
@@ -1278,6 +1279,18 @@ pub fn optimize_procedure(
                 cfg_epoch_after: proc.cfg_epoch(),
             });
 
+            let c_dse = if config.opt_level >= 2 {
+                let changed = eliminate_dead_stores_with_budget(proc, config.work_budget)?;
+                passes.push(PassRecord {
+                    name: "eliminate_dead_stores",
+                    changed,
+                    cfg_epoch_after: proc.cfg_epoch(),
+                });
+                changed
+            } else {
+                false
+            };
+
             let c3 = eliminate_dead_code_with_budget(proc, config.work_budget)?;
             passes.push(PassRecord {
                 name: "eliminate_dead_code",
@@ -1285,7 +1298,7 @@ pub fn optimize_procedure(
                 cfg_epoch_after: proc.cfg_epoch(),
             });
 
-            if !(c1 || c2 || c_licm || c_cse || c3) {
+            if !(c1 || c2 || c_licm || c_cse || c_dse || c3) {
                 break;
             }
         }
