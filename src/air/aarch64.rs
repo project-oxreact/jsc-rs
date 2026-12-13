@@ -19,15 +19,21 @@
 
 mod allocate;
 mod call;
+mod decoder;
+mod edge;
 mod encoding;
 mod frame;
 mod lower;
 mod registers;
+mod select;
 
-pub use allocate::{allocate_procedure, options, validate_options};
+pub use allocate::{allocate_procedure, allocate_with_options, options, validate_options};
 pub use call::{
-    ArgPlace, CallArg, CallError, CallPlan, CallResult, CallValue, MAX_CALL_ARGS, lower_call,
+    ArgPlace, CallArg, CallError, CallOp, CallPlan, CallResult, CallValue, MAX_CALL_ARGS,
+    MAX_CALL_OP_ARGS, lower_call,
 };
+pub use decoder::{DecodeError, Decoded, Flags, Machine, RunError, Stop, decode, decode_word};
+pub use edge::{EdgeError, EdgeMove, EdgePlan, plan_edge_moves};
 pub use frame::{FrameError, FramePlan, MAX_FRAME_BYTES, SaveSlot, plan_frame, plan_frame_full};
 pub use lower::{AirBlock, AirInst, Allocated, LowerError, Lowering, Op, Procedure, lower};
 pub use registers::{
@@ -35,6 +41,7 @@ pub use registers::{
     DEFAULT_GP_PALETTE, FP, LR, PLATFORM, SCRATCH0, SCRATCH1, SP, is_allocatable_fp,
     is_allocatable_gpr, is_callee_saved_fp, is_callee_saved_gpr,
 };
+pub use select::{SelectError, Selected, select_b3};
 
 pub use encoding::{
     Assembler, Condition, EncodeError, GPR_COUNT, RET, VECTOR_COUNT, add_imm, add_reg, and_reg,

@@ -5,8 +5,13 @@
 //! the pinned target. No instruction is executed.
 
 use super::encoding::*;
+use super::lower::emit_moves;
 use super::*;
-use crate::air::{AllocateOptions, Bank, Tmp};
+use crate::air::{
+    AllocateOptions, Bank, ParallelCopy, ShuffleLoc, ShuffleScratch, SpillMoves, StepKind, Tmp,
+    plan_shuffle,
+};
+use crate::b3::{Opcode, Origin, Procedure as B3Procedure, Reg};
 
 fn words(bytes: &[u8]) -> Vec<u32> {
     let (words, remainder) = bytes.as_chunks::<4>();
@@ -1231,4 +1236,1159 @@ fn lowering_reports_unsupported_widths_and_bad_block_targets() {
     options.gp.precolored.insert(base, 0);
     let allocated = allocate_with(&bad_target, options);
     assert_eq!(lower(&bad_target, &allocated), Err(LowerError::Block(9)));
+}
+
+#[test]
+fn a_register_cycle_is_broken_through_the_scratch() {
+    let a = Tmp::gp(0);
+    let b = Tmp::gp(1);
+    let scratch = Tmp::gp(2);
+    let shuffle = plan_shuffle(
+        &[
+            ParallelCopy {
+                src: ShuffleLoc::reg(a),
+                dst: ShuffleLoc::reg(b),
+                width: 8,
+            },
+            ParallelCopy {
+                src: ShuffleLoc::reg(b),
+                dst: ShuffleLoc::reg(a),
+                width: 8,
+            },
+        ],
+        &ShuffleScratch {
+            gp: vec![scratch],
+            ..ShuffleScratch::default()
+        },
+    )
+    .unwrap();
+    assert!(shuffle.steps.iter().any(|step| step.kind == StepKind::Save));
+    assert!(
+        shuffle
+            .steps
+            .iter()
+            .any(|step| step.kind == StepKind::Restore)
+    );
+    let moves = SpillMoves {
+        transfers: Vec::new(),
+        shuffle,
+    };
+    let frame = plan_frame(0, &[]).unwrap();
+    let mut asm = Assembler::new();
+    emit_moves(&mut asm, &moves, &frame).unwrap();
+    let expected = [
+        0xaa00_03e2, // mov x2, x0
+        0xaa01_03e0, // mov x0, x1
+        0xaa02_03e1, // mov x1, x2
+    ];
+    assert_eq!(words(&asm.finish().unwrap()), expected);
+}
+
+#[test]
+fn an_edge_cycle_is_broken_before_the_branch() {
+    let a = Tmp::gp(1);
+    let b = Tmp::gp(2);
+    let procedure = Procedure::new([
+        AirBlock::with_edges(
+            [
+                Op::MoveImm {
+                    dst: a,
+                    value: 1,
+                    width: 8,
+                },
+                Op::MoveImm {
+                    dst: b,
+                    value: 2,
+                    width: 8,
+                },
+                Op::Branch { target: 1 },
+            ],
+            [(1, vec![EdgeMove::new(a, b, 8), EdgeMove::new(b, a, 8)])],
+        ),
+        AirBlock::new(
+            [
+                Op::Add {
+                    dst: a,
+                    left: a,
+                    right: b,
+                    width: 8,
+                },
+                Op::Ret,
+            ],
+            [],
+        ),
+    ]);
+    let mut options = procedure.allocate_options();
+    options.gp.precolored.insert(a, 0);
+    options.gp.precolored.insert(b, 1);
+    let allocated = allocate_with(&procedure, options);
+    let lowering = lower(&procedure, &allocated).unwrap();
+    let expected = [
+        0xa9bf_7bfd,
+        0x9100_03fd,
+        0xd280_0020,
+        0xd280_0041,
+        0xaa00_03e2,
+        0xaa01_03e0,
+        0xaa02_03e1,
+        0x1400_0001,
+        0x8b01_0000,
+        0xa8c1_7bfd,
+        0xd65f_03c0,
+    ];
+    assert_eq!(words(&lowering.bytes), expected);
+}
+
+#[test]
+fn an_edge_move_can_load_a_spilled_source() {
+    let t1 = Tmp::gp(1);
+    let t2 = Tmp::gp(2);
+    let t3 = Tmp::gp(3);
+    let d = Tmp::gp(4);
+    let procedure = Procedure::new([
+        AirBlock::with_edges(
+            [
+                Op::MoveImm {
+                    dst: t3,
+                    value: 3,
+                    width: 8,
+                },
+                Op::MoveImm {
+                    dst: t1,
+                    value: 1,
+                    width: 8,
+                },
+                Op::MoveImm {
+                    dst: t2,
+                    value: 2,
+                    width: 8,
+                },
+                Op::Add {
+                    dst: t1,
+                    left: t1,
+                    right: t2,
+                    width: 8,
+                },
+                Op::Add {
+                    dst: t1,
+                    left: t1,
+                    right: t3,
+                    width: 8,
+                },
+                Op::Branch { target: 1 },
+            ],
+            [(1, vec![EdgeMove::new(t3, d, 8)])],
+        ),
+        AirBlock::new(
+            [
+                Op::Add {
+                    dst: d,
+                    left: d,
+                    right: t1,
+                    width: 8,
+                },
+                Op::Ret,
+            ],
+            [],
+        ),
+    ]);
+    let mut options = procedure.allocate_options();
+    options.gp.palette = vec![5];
+    options.gp.precolored.insert(t1, 4);
+    options.gp.precolored.insert(t2, 5);
+    options.gp.precolored.insert(d, 6);
+    let allocated = allocate_with(&procedure, options);
+    assert!(allocated.allocation.gp.coloring.spilled(t3));
+    let lowering = lower(&procedure, &allocated).unwrap();
+    let expected = [
+        0xa9bf_7bfd,
+        0x9100_03fd,
+        0xd100_43ff,
+        0xd280_0065,
+        0xf900_07e5,
+        0xd280_0024,
+        0xd280_0045,
+        0x8b05_0084,
+        0xf940_07e5,
+        0x8b05_0084,
+        0xf940_07e6,
+        0x1400_0001,
+        0x8b04_00c6,
+        0x9100_43ff,
+        0xa8c1_7bfd,
+        0xd65f_03c0,
+    ];
+    assert_eq!(words(&lowering.bytes), expected);
+    assert_eq!(lowering.frame.frame_size, 16);
+}
+
+#[test]
+fn an_edge_scratch_that_is_callee_saved_is_preserved() {
+    let a = Tmp::gp(1);
+    let b = Tmp::gp(2);
+    let procedure = Procedure::new([
+        AirBlock::with_edges(
+            [
+                Op::MoveImm {
+                    dst: a,
+                    value: 1,
+                    width: 8,
+                },
+                Op::MoveImm {
+                    dst: b,
+                    value: 2,
+                    width: 8,
+                },
+                Op::Branch { target: 1 },
+            ],
+            [(1, vec![EdgeMove::new(a, b, 8), EdgeMove::new(b, a, 8)])],
+        ),
+        AirBlock::new(
+            [
+                Op::Add {
+                    dst: a,
+                    left: a,
+                    right: b,
+                    width: 8,
+                },
+                Op::Ret,
+            ],
+            [],
+        ),
+    ]);
+    let mut options = procedure.allocate_options();
+    options.gp.palette = vec![19, 20];
+    options.gp.precolored.insert(a, 0);
+    options.gp.precolored.insert(b, 1);
+    let allocated = allocate_with(&procedure, options);
+    let lowering = lower(&procedure, &allocated).unwrap();
+    let expected = [
+        0xa9bf_7bfd,
+        0x9100_03fd,
+        0xd100_43ff,
+        0xf900_03f3,
+        0xd280_0020,
+        0xd280_0041,
+        0xaa00_03f3,
+        0xaa01_03e0,
+        0xaa13_03e1,
+        0x1400_0001,
+        0x8b01_0000,
+        0xf940_03f3,
+        0x9100_43ff,
+        0xa8c1_7bfd,
+        0xd65f_03c0,
+    ];
+    assert_eq!(words(&lowering.bytes), expected);
+    assert!(lowering.frame.saves.iter().any(|save| save.register == 19));
+}
+
+#[test]
+fn edge_moves_on_a_conditional_edge_are_refused() {
+    let t = Tmp::gp(1);
+    let procedure = Procedure::new([
+        AirBlock::with_edges(
+            [
+                Op::MoveImm {
+                    dst: t,
+                    value: 1,
+                    width: 8,
+                },
+                Op::BranchCond {
+                    condition: Condition::Eq,
+                    target: 1,
+                },
+                Op::Branch { target: 2 },
+            ],
+            [(1, vec![EdgeMove::new(t, t, 8)]), (2, Vec::new())],
+        ),
+        AirBlock::new([Op::Ret], []),
+        AirBlock::new([Op::Ret], []),
+    ]);
+    let mut options = procedure.allocate_options();
+    options.gp.precolored.insert(t, 0);
+    let allocated = allocate_with(&procedure, options);
+    assert_eq!(
+        lower(&procedure, &allocated),
+        Err(LowerError::EdgeShape { block: 0 })
+    );
+}
+
+#[test]
+fn an_edge_move_duplicate_destination_is_refused() {
+    let a = Tmp::gp(1);
+    let b = Tmp::gp(2);
+    let c = Tmp::gp(3);
+    let procedure = Procedure::new([
+        AirBlock::with_edges(
+            [
+                Op::MoveImm {
+                    dst: a,
+                    value: 1,
+                    width: 8,
+                },
+                Op::MoveImm {
+                    dst: b,
+                    value: 2,
+                    width: 8,
+                },
+                Op::MoveImm {
+                    dst: c,
+                    value: 3,
+                    width: 8,
+                },
+                Op::Branch { target: 1 },
+            ],
+            [(1, vec![EdgeMove::new(a, b, 8), EdgeMove::new(c, b, 8)])],
+        ),
+        AirBlock::new(
+            [
+                Op::Add {
+                    dst: a,
+                    left: a,
+                    right: b,
+                    width: 8,
+                },
+                Op::Ret,
+            ],
+            [],
+        ),
+    ]);
+    let mut options = procedure.allocate_options();
+    options.gp.precolored.insert(a, 0);
+    options.gp.precolored.insert(b, 1);
+    options.gp.precolored.insert(c, 2);
+    let allocated = allocate_with(&procedure, options);
+    assert!(matches!(
+        lower(&procedure, &allocated),
+        Err(LowerError::Edge(EdgeError::Shuffle(
+            crate::air::ShuffleError::DuplicateDestination { .. }
+        )))
+    ));
+}
+
+fn run_to_ret(bytes: &[u8]) -> Machine {
+    let mut machine = Machine::new(0x1000);
+    let stop = machine.run(bytes, 0, 500).unwrap();
+    assert_eq!(stop, Stop::Ret);
+    machine
+}
+
+#[test]
+fn the_decoder_runs_a_spilled_procedure_to_the_expected_registers() {
+    let t1 = Tmp::gp(1);
+    let t2 = Tmp::gp(2);
+    let t3 = Tmp::gp(3);
+    let procedure = Procedure::new([AirBlock::new(
+        [
+            Op::MoveImm {
+                dst: t3,
+                value: 3,
+                width: 8,
+            },
+            Op::MoveImm {
+                dst: t1,
+                value: 1,
+                width: 8,
+            },
+            Op::MoveImm {
+                dst: t2,
+                value: 2,
+                width: 8,
+            },
+            Op::Add {
+                dst: t1,
+                left: t1,
+                right: t2,
+                width: 8,
+            },
+            Op::Add {
+                dst: t1,
+                left: t1,
+                right: t3,
+                width: 8,
+            },
+            Op::Ret,
+        ],
+        [],
+    )]);
+    let mut options = procedure.allocate_options();
+    options.gp.palette = vec![5];
+    options.gp.precolored.insert(t1, 4);
+    options.gp.precolored.insert(t2, 5);
+    let allocated = allocate_with(&procedure, options);
+    let lowering = lower(&procedure, &allocated).unwrap();
+    assert!(decode(&lowering.bytes).is_ok());
+    let machine = run_to_ret(&lowering.bytes);
+    assert_eq!(machine.gp[4], 6);
+}
+
+#[test]
+fn the_decoder_runs_an_edge_cycle_and_restores_a_saved_scratch() {
+    let a = Tmp::gp(1);
+    let b = Tmp::gp(2);
+    let procedure = Procedure::new([
+        AirBlock::with_edges(
+            [
+                Op::MoveImm {
+                    dst: a,
+                    value: 1,
+                    width: 8,
+                },
+                Op::MoveImm {
+                    dst: b,
+                    value: 2,
+                    width: 8,
+                },
+                Op::Branch { target: 1 },
+            ],
+            [(1, vec![EdgeMove::new(a, b, 8), EdgeMove::new(b, a, 8)])],
+        ),
+        AirBlock::new(
+            [
+                Op::Add {
+                    dst: a,
+                    left: a,
+                    right: b,
+                    width: 8,
+                },
+                Op::Ret,
+            ],
+            [],
+        ),
+    ]);
+    let mut options = procedure.allocate_options();
+    options.gp.palette = vec![19, 20];
+    options.gp.precolored.insert(a, 0);
+    options.gp.precolored.insert(b, 1);
+    let allocated = allocate_with(&procedure, options);
+    let lowering = lower(&procedure, &allocated).unwrap();
+    let mut machine = Machine::new(0x1000);
+    machine.gp[19] = 0x55;
+    let stop = machine.run(&lowering.bytes, 0, 500).unwrap();
+    println!(
+        "stop={stop:?} gp0={} gp1={} sp={:#x}",
+        machine.gp[0], machine.gp[1], machine.sp
+    );
+    assert_eq!(stop, Stop::Ret);
+    assert_eq!(machine.gp[0], 3);
+    assert_eq!(machine.gp[19], 0x55);
+}
+
+#[test]
+fn the_decoder_runs_a_spilled_edge_source() {
+    let t1 = Tmp::gp(1);
+    let t2 = Tmp::gp(2);
+    let t3 = Tmp::gp(3);
+    let d = Tmp::gp(4);
+    let procedure = Procedure::new([
+        AirBlock::with_edges(
+            [
+                Op::MoveImm {
+                    dst: t3,
+                    value: 3,
+                    width: 8,
+                },
+                Op::MoveImm {
+                    dst: t1,
+                    value: 1,
+                    width: 8,
+                },
+                Op::MoveImm {
+                    dst: t2,
+                    value: 2,
+                    width: 8,
+                },
+                Op::Add {
+                    dst: t1,
+                    left: t1,
+                    right: t2,
+                    width: 8,
+                },
+                Op::Add {
+                    dst: t1,
+                    left: t1,
+                    right: t3,
+                    width: 8,
+                },
+                Op::Branch { target: 1 },
+            ],
+            [(1, vec![EdgeMove::new(t3, d, 8)])],
+        ),
+        AirBlock::new(
+            [
+                Op::Add {
+                    dst: d,
+                    left: d,
+                    right: t1,
+                    width: 8,
+                },
+                Op::Ret,
+            ],
+            [],
+        ),
+    ]);
+    let mut options = procedure.allocate_options();
+    options.gp.palette = vec![5];
+    options.gp.precolored.insert(t1, 4);
+    options.gp.precolored.insert(t2, 5);
+    options.gp.precolored.insert(d, 6);
+    let allocated = allocate_with(&procedure, options);
+    let lowering = lower(&procedure, &allocated).unwrap();
+    let machine = run_to_ret(&lowering.bytes);
+    assert_eq!(machine.gp[6], 9);
+}
+
+#[test]
+fn the_decoder_runs_a_call_and_preserves_a_callee_saved_register() {
+    let plan = CallPlan {
+        callee: Tmp::gp(3),
+        args: vec![
+            CallArg::gp(Tmp::gp(1), 0),
+            CallArg::imm(7, 2),
+            CallArg::fp(Tmp::fp(1), 0),
+        ],
+        result: CallResult::Both {
+            gp_dst: Tmp::gp(4),
+            gp_from: 0,
+            fp_dst: Tmp::fp(5),
+            fp_from: 0,
+        },
+    };
+    let mut bytes = lower_call(&plan).unwrap();
+    bytes.extend_from_slice(&RET.to_le_bytes());
+    assert!(decode(&bytes).is_ok());
+    let mut machine = Machine::new(0x1000);
+    machine.gp[1] = 11;
+    machine.gp[3] = 0x2000;
+    machine.gp[19] = 0x55;
+    machine.fp[1] = 2.5f64.to_bits();
+    let stop = machine.run(&bytes, 0, 100).unwrap();
+    assert_eq!(
+        stop,
+        Stop::Call {
+            register: 3,
+            target: 0x2000
+        }
+    );
+    assert_eq!(machine.gp[0], 11);
+    assert_eq!(machine.gp[2], 7);
+    assert_eq!(machine.fp[0], 2.5f64.to_bits());
+    machine.gp[0] = 42;
+    machine.fp[0] = 9.5f64.to_bits();
+    let stop = machine.run(&bytes, machine.pc, 100).unwrap();
+    assert_eq!(stop, Stop::Ret);
+    assert_eq!(machine.gp[4], 42);
+    assert_eq!(machine.fp[5], 9.5f64.to_bits());
+    assert_eq!(machine.gp[19], 0x55);
+}
+
+#[test]
+fn the_decoder_runs_integer_and_double_effects() {
+    let a = Tmp::gp(1);
+    let b = Tmp::gp(2);
+    let c = Tmp::gp(3);
+    let d0 = Tmp::fp(1);
+    let d1 = Tmp::fp(2);
+    let d2 = Tmp::fp(3);
+    let d3 = Tmp::fp(4);
+    let procedure = Procedure::new([AirBlock::new(
+        [
+            Op::MoveImm {
+                dst: a,
+                value: 6,
+                width: 8,
+            },
+            Op::MoveImm {
+                dst: b,
+                value: 3,
+                width: 8,
+            },
+            Op::Mul {
+                dst: c,
+                left: a,
+                right: b,
+                width: 8,
+            },
+            Op::SDiv {
+                dst: a,
+                left: c,
+                right: b,
+                width: 8,
+            },
+            Op::Neg {
+                dst: b,
+                source: a,
+                width: 8,
+            },
+            Op::Not {
+                dst: c,
+                source: b,
+                width: 8,
+            },
+            Op::Lsl {
+                dst: a,
+                source: c,
+                shift: 2,
+                width: 8,
+            },
+            Op::Lsr {
+                dst: a,
+                source: a,
+                shift: 1,
+                width: 8,
+            },
+            Op::Asr {
+                dst: c,
+                source: a,
+                shift: 1,
+                width: 8,
+            },
+            Op::FAdd {
+                dst: d2,
+                left: d0,
+                right: d1,
+            },
+            Op::FNeg {
+                dst: d0,
+                source: d2,
+            },
+            Op::FAbs {
+                dst: d1,
+                source: d0,
+            },
+            Op::FSqrt {
+                dst: d2,
+                source: d1,
+            },
+            Op::Scvtf {
+                dst: d3,
+                source: a,
+                width: 8,
+            },
+            Op::Fcvtzs {
+                dst: b,
+                source: d3,
+                width: 8,
+            },
+            Op::Ret,
+        ],
+        [],
+    )]);
+    let mut options = procedure.allocate_options();
+    for (tmp, register) in [(a, 0), (b, 1), (c, 2)] {
+        options.gp.precolored.insert(tmp, register);
+    }
+    for (tmp, register) in [(d0, 0), (d1, 1), (d2, 2), (d3, 3)] {
+        options.fp.precolored.insert(tmp, register);
+    }
+    let allocated = allocate_with(&procedure, options);
+    let lowering = lower(&procedure, &allocated).unwrap();
+    let mut machine = Machine::new(0x1000);
+    machine.fp[0] = 3.0f64.to_bits();
+    machine.fp[1] = 4.0f64.to_bits();
+    let stop = machine.run(&lowering.bytes, 0, 500).unwrap();
+    assert_eq!(stop, Stop::Ret);
+    assert_eq!(machine.gp[0], 10);
+    assert_eq!(machine.gp[1], 10);
+    assert_eq!(machine.gp[2], 5);
+    assert_eq!(machine.fp[0], (-7.0f64).to_bits());
+    assert_eq!(machine.fp[1], 7.0f64.to_bits());
+    assert_eq!(machine.fp[2], 7.0f64.sqrt().to_bits());
+    assert_eq!(machine.fp[3], 10.0f64.to_bits());
+}
+
+#[test]
+fn the_decoder_follows_conditional_and_zero_branches() {
+    let a = Tmp::gp(1);
+    let b = Tmp::gp(2);
+    let conditional = Procedure::new([
+        AirBlock::new(
+            [
+                Op::MoveImm {
+                    dst: a,
+                    value: 3,
+                    width: 8,
+                },
+                Op::MoveImm {
+                    dst: b,
+                    value: 3,
+                    width: 8,
+                },
+                Op::Cmp {
+                    left: a,
+                    right: b,
+                    width: 8,
+                },
+                Op::BranchCond {
+                    condition: Condition::Eq,
+                    target: 1,
+                },
+                Op::MoveImm {
+                    dst: a,
+                    value: 0,
+                    width: 8,
+                },
+                Op::Branch { target: 2 },
+            ],
+            [1, 2],
+        ),
+        AirBlock::new(
+            [
+                Op::MoveImm {
+                    dst: a,
+                    value: 1,
+                    width: 8,
+                },
+                Op::Branch { target: 2 },
+            ],
+            [2],
+        ),
+        AirBlock::new([Op::Ret], []),
+    ]);
+    let mut options = conditional.allocate_options();
+    options.gp.precolored.insert(a, 0);
+    options.gp.precolored.insert(b, 1);
+    let allocated = allocate_with(&conditional, options);
+    let lowering = lower(&conditional, &allocated).unwrap();
+    let machine = run_to_ret(&lowering.bytes);
+    assert_eq!(machine.gp[0], 1);
+
+    let zero = Procedure::new([
+        AirBlock::new(
+            [
+                Op::MoveImm {
+                    dst: a,
+                    value: 0,
+                    width: 8,
+                },
+                Op::BranchZero {
+                    value: a,
+                    width: 8,
+                    non_zero: false,
+                    target: 1,
+                },
+                Op::MoveImm {
+                    dst: a,
+                    value: 7,
+                    width: 8,
+                },
+                Op::Branch { target: 2 },
+            ],
+            [1, 2],
+        ),
+        AirBlock::new(
+            [
+                Op::MoveImm {
+                    dst: a,
+                    value: 9,
+                    width: 8,
+                },
+                Op::Branch { target: 2 },
+            ],
+            [2],
+        ),
+        AirBlock::new([Op::Ret], []),
+    ]);
+    let mut options = zero.allocate_options();
+    options.gp.precolored.insert(a, 0);
+    let allocated = allocate_with(&zero, options);
+    let lowering = lower(&zero, &allocated).unwrap();
+    let machine = run_to_ret(&lowering.bytes);
+    assert_eq!(machine.gp[0], 9);
+}
+
+fn try_allocate_with(
+    procedure: &Procedure,
+    options: AllocateOptions,
+) -> Result<Allocated, LowerError> {
+    let code = procedure.code();
+    let allocation = crate::air::allocate(&code, &options).map_err(LowerError::Allocate)?;
+    let rewrite =
+        crate::air::rewrite_spills(&code, &options, &allocation).map_err(LowerError::Rewrite)?;
+    Ok(Allocated {
+        options,
+        allocation,
+        rewrite,
+    })
+}
+
+fn differential_procedure() -> (Procedure, Tmp, Tmp) {
+    let t1 = Tmp::gp(1);
+    let t2 = Tmp::gp(2);
+    let t3 = Tmp::gp(3);
+    let procedure = Procedure::new([AirBlock::new(
+        [
+            Op::MoveImm {
+                dst: t3,
+                value: 3,
+                width: 8,
+            },
+            Op::MoveImm {
+                dst: t1,
+                value: 1,
+                width: 8,
+            },
+            Op::MoveImm {
+                dst: t2,
+                value: 2,
+                width: 8,
+            },
+            Op::Add {
+                dst: t1,
+                left: t1,
+                right: t2,
+                width: 8,
+            },
+            Op::Add {
+                dst: t1,
+                left: t1,
+                right: t3,
+                width: 8,
+            },
+            Op::Ret,
+        ],
+        [],
+    )]);
+    (procedure, t1, t2)
+}
+
+#[test]
+fn differential_allocations_produce_the_same_effect() {
+    let (procedure, t1, t2) = differential_procedure();
+    let variants = [
+        (vec![5], 4, 5),
+        (vec![6], 4, 6),
+        (vec![19, 20, 21], 4, 5),
+        (DEFAULT_GP_PALETTE.to_vec(), 4, 5),
+    ];
+    let mut saw_spill = false;
+    let mut saw_no_spill = false;
+    for (palette, t1_register, t2_register) in variants {
+        let mut options = procedure.allocate_options();
+        options.gp.palette = palette.clone();
+        options.gp.precolored.insert(t1, t1_register);
+        options.gp.precolored.insert(t2, t2_register);
+        let allocated = try_allocate_with(&procedure, options)
+            .unwrap_or_else(|error| panic!("palette {palette:?} failed: {error}"));
+        saw_spill |= !allocated.allocation.gp.coloring.spills.is_empty();
+        saw_no_spill |= allocated.allocation.gp.coloring.spills.is_empty();
+        let lowering = lower(&procedure, &allocated).unwrap();
+        let machine = run_to_ret(&lowering.bytes);
+        assert_eq!(machine.gp[4], 6, "palette {palette:?}");
+    }
+    assert!(saw_spill && saw_no_spill);
+}
+
+#[test]
+fn an_impossible_allocation_is_a_checked_failure() {
+    let (procedure, t1, _) = differential_procedure();
+    let mut options = procedure.allocate_options();
+    options.gp.palette.clear();
+    options.gp.precolored.insert(t1, 0);
+    assert!(matches!(
+        try_allocate_with(&procedure, options),
+        Err(LowerError::Rewrite(_)) | Err(LowerError::Allocate(_))
+    ));
+}
+
+fn append(b3: &mut B3Procedure, block: crate::b3::BlockId, value: crate::b3::ValueId) {
+    b3.append_to_block(block, value).unwrap();
+}
+
+#[test]
+fn a_selected_b3_argument_sum_reaches_x0() {
+    let mut b3 = B3Procedure::new();
+    let block = b3.append_block();
+    let left = b3.add_argument_reg(Origin::NONE, Reg::gpr(0).unwrap());
+    append(&mut b3, block, left);
+    let right = b3.add_argument_reg(Origin::NONE, Reg::gpr(1).unwrap());
+    append(&mut b3, block, right);
+    let sum = b3.add_add(Origin::NONE, left, right).unwrap();
+    append(&mut b3, block, sum);
+    let ret = b3.add_return(Origin::NONE, Some(sum)).unwrap();
+    append(&mut b3, block, ret);
+
+    let selected = select_b3(&b3).unwrap();
+    let allocated = selected.allocate().unwrap();
+    let lowering = lower(&selected.procedure, &allocated).unwrap();
+    let mut machine = Machine::new(0x1000);
+    machine.gp[0] = 5;
+    machine.gp[1] = 7;
+    let stop = machine.run(&lowering.bytes, 0, 200).unwrap();
+    assert_eq!(stop, Stop::Ret);
+    assert_eq!(machine.gp[0], 12);
+}
+
+#[test]
+fn a_selected_b3_integer_constant_reaches_x0() {
+    let mut b3 = B3Procedure::new();
+    let block = b3.append_block();
+    let value = b3.add_const32(Origin::NONE, 42);
+    append(&mut b3, block, value);
+    let ret = b3.add_return(Origin::NONE, Some(value)).unwrap();
+    append(&mut b3, block, ret);
+
+    let selected = select_b3(&b3).unwrap();
+    let allocated = selected.allocate().unwrap();
+    let lowering = lower(&selected.procedure, &allocated).unwrap();
+    let machine = run_to_ret(&lowering.bytes);
+    assert_eq!(machine.gp[0], 42);
+}
+
+#[test]
+fn a_selected_b3_double_conversion_and_sqrt_reach_d0() {
+    let mut b3 = B3Procedure::new();
+    let block = b3.append_block();
+    let argument = b3.add_argument_reg(Origin::NONE, Reg::gpr(0).unwrap());
+    append(&mut b3, block, argument);
+    let double = b3.add_itod(Origin::NONE, argument).unwrap();
+    append(&mut b3, block, double);
+    let root = b3.add_sqrt(Origin::NONE, double).unwrap();
+    append(&mut b3, block, root);
+    let ret = b3.add_return(Origin::NONE, Some(root)).unwrap();
+    append(&mut b3, block, ret);
+
+    let selected = select_b3(&b3).unwrap();
+    let allocated = selected.allocate().unwrap();
+    let lowering = lower(&selected.procedure, &allocated).unwrap();
+    let mut machine = Machine::new(0x1000);
+    machine.gp[0] = 9;
+    let stop = machine.run(&lowering.bytes, 0, 300).unwrap();
+    assert_eq!(stop, Stop::Ret);
+    assert_eq!(machine.fp[0], 3.0f64.to_bits());
+}
+
+#[test]
+fn a_selected_b3_compare_and_select_reaches_x0() {
+    let mut b3 = B3Procedure::new();
+    let block = b3.append_block();
+    let left = b3.add_argument_reg(Origin::NONE, Reg::gpr(0).unwrap());
+    append(&mut b3, block, left);
+    let right = b3.add_argument_reg(Origin::NONE, Reg::gpr(1).unwrap());
+    append(&mut b3, block, right);
+    let less = b3
+        .add_compare(Opcode::LessThan, Origin::NONE, left, right)
+        .unwrap();
+    append(&mut b3, block, less);
+    let when_true = b3.add_const64(Origin::NONE, 11);
+    append(&mut b3, block, when_true);
+    let when_false = b3.add_const64(Origin::NONE, 22);
+    append(&mut b3, block, when_false);
+    let selected_value = b3
+        .add_select(Origin::NONE, less, when_true, when_false)
+        .unwrap();
+    append(&mut b3, block, selected_value);
+    let ret = b3.add_return(Origin::NONE, Some(selected_value)).unwrap();
+    append(&mut b3, block, ret);
+
+    let selected = select_b3(&b3).unwrap();
+    let allocated = selected.allocate().unwrap();
+    let lowering = lower(&selected.procedure, &allocated).unwrap();
+    let mut machine = Machine::new(0x1000);
+    machine.gp[0] = 5;
+    machine.gp[1] = 7;
+    let stop = machine.run(&lowering.bytes, 0, 400).unwrap();
+    assert_eq!(stop, Stop::Ret);
+    assert_eq!(machine.gp[0], 11);
+}
+
+#[test]
+fn a_b3_opcode_outside_the_selector_is_refused() {
+    let mut b3 = B3Procedure::new();
+    let block = b3.append_block();
+    let left = b3.add_argument_reg(Origin::NONE, Reg::gpr(0).unwrap());
+    append(&mut b3, block, left);
+    let right = b3.add_argument_reg(Origin::NONE, Reg::gpr(1).unwrap());
+    append(&mut b3, block, right);
+    let unsupported = b3.add_umod(Origin::NONE, left, right).unwrap();
+    append(&mut b3, block, unsupported);
+    let ret = b3.add_return(Origin::NONE, Some(unsupported)).unwrap();
+    append(&mut b3, block, ret);
+    assert_eq!(
+        select_b3(&b3),
+        Err(SelectError::UnsupportedOpcode(Opcode::UMod))
+    );
+}
+
+#[test]
+fn a_multi_block_b3_procedure_is_refused() {
+    let mut b3 = B3Procedure::new();
+    let block = b3.append_block();
+    let value = b3.add_const32(Origin::NONE, 1);
+    append(&mut b3, block, value);
+    let ret = b3.add_return(Origin::NONE, Some(value)).unwrap();
+    append(&mut b3, block, ret);
+    b3.append_block();
+    assert_eq!(select_b3(&b3), Err(SelectError::MultipleBlocks(2)));
+}
+
+#[test]
+fn an_integrated_call_preserves_live_through_values() {
+    let arg = Tmp::gp(1);
+    let callee = Tmp::gp(2);
+    let live = Tmp::gp(3);
+    let out = Tmp::gp(4);
+    let bits = Tmp::gp(5);
+    let fp_arg = Tmp::fp(1);
+    let fp_out = Tmp::fp(2);
+    let mut call = CallOp::new(callee);
+    call.push(CallArg::gp(arg, 0)).unwrap();
+    call.push(CallArg::imm(7, 2)).unwrap();
+    call.push(CallArg::fp(fp_arg, 0)).unwrap();
+    call.result = CallResult::Both {
+        gp_dst: out,
+        gp_from: 0,
+        fp_dst: fp_out,
+        fp_from: 0,
+    };
+    let procedure = Procedure::new([AirBlock::new(
+        [
+            Op::MoveImm {
+                dst: live,
+                value: 99,
+                width: 8,
+            },
+            Op::MoveImm {
+                dst: arg,
+                value: 11,
+                width: 8,
+            },
+            Op::MoveImm {
+                dst: bits,
+                value: 2.5f64.to_bits() as i64,
+                width: 8,
+            },
+            Op::FMoveFromGpr {
+                dst: fp_arg,
+                source: bits,
+            },
+            Op::Call { call },
+            Op::Add {
+                dst: out,
+                left: out,
+                right: live,
+                width: 8,
+            },
+            Op::Ret,
+        ],
+        [],
+    )]);
+    let mut options = procedure.allocate_options();
+    options.gp.precolored.insert(arg, 1);
+    options.gp.precolored.insert(callee, 3);
+    options.gp.precolored.insert(out, 0);
+    options.gp.precolored.insert(bits, 5);
+    options.fp.precolored.insert(fp_arg, 1);
+    options.fp.precolored.insert(fp_out, 0);
+    let allocated = try_allocate_with(&procedure, options).unwrap();
+    let live_register = allocated.allocation.gp.coloring.register(live);
+    assert!(
+        live_register.is_none_or(crate::air::aarch64::is_callee_saved_gpr),
+        "live-through value was colored to {live_register:?}"
+    );
+    let lowering = lower(&procedure, &allocated).unwrap();
+    let mut machine = Machine::new(0x1000);
+    machine.gp[3] = 0x2000;
+    machine.gp[19] = 0x55;
+    let stop = machine.run(&lowering.bytes, 0, 300).unwrap();
+    assert_eq!(
+        stop,
+        Stop::Call {
+            register: 3,
+            target: 0x2000
+        }
+    );
+    assert_eq!(machine.gp[0], 11);
+    assert_eq!(machine.gp[2], 7);
+    assert_eq!(machine.fp[0], 2.5f64.to_bits());
+    machine.gp[0] = 42;
+    machine.fp[0] = 9.5f64.to_bits();
+    let stop = machine.run(&lowering.bytes, machine.pc, 300).unwrap();
+    println!(
+        "stop={stop:?} gp19={} gp20={} gp21={} sp={:#x}",
+        machine.gp[19], machine.gp[20], machine.gp[21], machine.sp
+    );
+    assert_eq!(stop, Stop::Ret);
+    assert_eq!(machine.gp[0], 141);
+    assert_eq!(machine.fp[0], 9.5f64.to_bits());
+    assert_eq!(machine.gp[19], 0x55);
+    if let Some(register) = live_register {
+        assert!(
+            lowering
+                .frame
+                .saves
+                .iter()
+                .any(|save| save.bank == Bank::Gp && save.register == register)
+        );
+    }
+}
+
+#[test]
+fn a_live_through_value_in_a_caller_saved_register_is_refused() {
+    let live = Tmp::gp(1);
+    let callee = Tmp::gp(2);
+    let out = Tmp::gp(3);
+    let mut call = CallOp::new(callee);
+    call.result = CallResult::Gp { dst: out, from: 0 };
+    let procedure = Procedure::new([AirBlock::new(
+        [
+            Op::MoveImm {
+                dst: live,
+                value: 1,
+                width: 8,
+            },
+            Op::Call { call },
+            Op::Add {
+                dst: out,
+                left: out,
+                right: live,
+                width: 8,
+            },
+            Op::Ret,
+        ],
+        [],
+    )]);
+    let mut options = procedure.allocate_options();
+    options.gp.palette = vec![1, 2, 3];
+    options.gp.precolored.insert(live, 2);
+    options.gp.precolored.insert(callee, 3);
+    options.gp.precolored.insert(out, 0);
+    let allocated = try_allocate_with(&procedure, options).unwrap();
+    assert_eq!(
+        lower(&procedure, &allocated),
+        Err(LowerError::CallClobber {
+            tmp: live,
+            register: 2
+        })
+    );
+}
+
+#[test]
+fn the_decoder_refuses_words_and_lengths_outside_its_subset() {
+    assert_eq!(
+        decode_word(0xffff_ffff),
+        Err(DecodeError::Unsupported(0xffff_ffff))
+    );
+    assert_eq!(decode(&[0, 0, 0]), Err(DecodeError::Length(3)));
+    let mut machine = Machine::new(0x1000);
+    assert_eq!(
+        machine.run(&0xffff_ffffu32.to_le_bytes(), 0, 1),
+        Err(RunError::Decode(DecodeError::Unsupported(0xffff_ffff)))
+    );
+}
+
+#[test]
+fn the_decoder_reads_a_csel_condition_and_its_registers() {
+    let word = csel(0, 1, 2, Condition::Lt, 8).unwrap();
+    assert_eq!(
+        decode_word(word),
+        Ok(Decoded::Csel {
+            dst: 0,
+            left: 1,
+            right: 2,
+            condition: Condition::Lt as u8,
+            width: 8,
+        })
+    );
 }

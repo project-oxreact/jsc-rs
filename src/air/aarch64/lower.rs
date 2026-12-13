@@ -15,6 +15,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::call::{ArgPlace, CallArg, CallError, CallOp, CallResult, CallValue, lower_call};
+use super::edge::{EdgeError, EdgeMove, EdgePlan, plan_edge_moves};
 use super::encoding::{
     Assembler, Condition, EncodeError, add_imm, add_reg, and_reg, asr_imm, cmp_imm, cmp_reg, csel,
     eor_reg, fabs_double, fadd_double, fcmp_double, fcvtzs_gpr, fdiv_double, fmov_double,
@@ -25,11 +27,13 @@ use super::encoding::{
 };
 use super::frame::{FrameError, FramePlan, plan_frame_full};
 use super::registers::{
-    is_allocatable_fp, is_allocatable_gpr, is_callee_saved_fp, is_callee_saved_gpr,
+    CALLER_SAVED_FP, CALLER_SAVED_GPR, is_allocatable_fp, is_allocatable_gpr, is_callee_saved_fp,
+    is_callee_saved_gpr,
 };
 use crate::air::{
-    AllocateError, AllocateOptions, Allocation, Bank, Block, Code, Inst, Mention, RewriteError,
-    Role, ShuffleLoc, SpillMoves, SpillRewrite, StepKind, Tmp,
+    AllocateError, AllocateOptions, Allocation, Bank, Block, Code, Inst, Mention,
+    Options as LivenessOptions, RewriteError, Role, ShuffleLoc, ShuffleStep, SpillMoves,
+    SpillRewrite, Tmp, analyze,
 };
 
 /// One block of Air operations and its control-flow successors.
@@ -37,6 +41,8 @@ use crate::air::{
 pub struct AirBlock {
     pub insts: Vec<AirInst>,
     pub successors: Vec<u32>,
+    /// Parallel moves for each successor, in successor order.
+    pub edge_moves: Vec<Vec<EdgeMove>>,
 }
 
 impl AirBlock {
@@ -44,9 +50,25 @@ impl AirBlock {
         insts: impl IntoIterator<Item = Op>,
         successors: impl IntoIterator<Item = u32>,
     ) -> Self {
+        let successors: Vec<u32> = successors.into_iter().collect();
+        let edge_moves = vec![Vec::new(); successors.len()];
         Self {
             insts: insts.into_iter().map(AirInst::new).collect(),
-            successors: successors.into_iter().collect(),
+            successors,
+            edge_moves,
+        }
+    }
+
+    /// A block whose successors each carry a parallel edge move list.
+    pub fn with_edges(
+        insts: impl IntoIterator<Item = Op>,
+        edges: impl IntoIterator<Item = (u32, Vec<EdgeMove>)>,
+    ) -> Self {
+        let edges: Vec<(u32, Vec<EdgeMove>)> = edges.into_iter().collect();
+        Self {
+            insts: insts.into_iter().map(AirInst::new).collect(),
+            successors: edges.iter().map(|(target, _)| *target).collect(),
+            edge_moves: edges.into_iter().map(|(_, moves)| moves).collect(),
         }
     }
 }
@@ -112,12 +134,13 @@ impl Procedure {
         for block in &self.blocks {
             for inst in &block.insts {
                 for (tmp, width) in inst.op.widths() {
-                    let map = match tmp.bank {
-                        Bank::Gp => &mut gp,
-                        Bank::Fp => &mut fp,
-                    };
-                    let entry = map.entry(tmp).or_insert(0);
-                    *entry = (*entry).max(width);
+                    note_width(&mut gp, &mut fp, tmp, width);
+                }
+            }
+            for moves in &block.edge_moves {
+                for edge in moves {
+                    note_width(&mut gp, &mut fp, edge.src, edge.width);
+                    note_width(&mut gp, &mut fp, edge.dst, edge.width);
                 }
             }
         }
@@ -134,6 +157,39 @@ impl Procedure {
     pub fn allocate(&self) -> Result<Allocated, LowerError> {
         super::allocate::allocate_procedure(self)
     }
+
+    /// Whether any operation is an integrated call.
+    #[must_use]
+    pub fn has_calls(&self) -> bool {
+        self.blocks.iter().any(|block| {
+            block
+                .insts
+                .iter()
+                .any(|inst| matches!(inst.op, Op::Call { .. }))
+        })
+    }
+
+    /// Every physical register a call operation clobbers.
+    #[must_use]
+    pub fn clobbers(&self) -> Vec<Tmp> {
+        let mut clobbers = BTreeSet::new();
+        for block in &self.blocks {
+            for inst in &block.insts {
+                let (_, late) = inst.op.clobbers();
+                clobbers.extend(late);
+            }
+        }
+        clobbers.into_iter().collect()
+    }
+}
+
+fn note_width(gp: &mut BTreeMap<Tmp, u32>, fp: &mut BTreeMap<Tmp, u32>, tmp: Tmp, width: u32) {
+    let map = match tmp.bank {
+        Bank::Gp => gp,
+        Bank::Fp => fp,
+    };
+    let entry = map.entry(tmp).or_insert(0);
+    *entry = (*entry).max(width);
 }
 
 /// Allocation and spill rewrite for one procedure.
@@ -172,6 +228,22 @@ pub enum LowerError {
     Unsupported(&'static str),
     /// A mention had no operand register after the rewrite.
     MissingOperand(Tmp),
+    /// An edge move could not be resolved.
+    Edge(EdgeError),
+    /// An integrated call sequence could not be placed.
+    Call(CallError),
+    /// A value live across a call was left in a caller-saved register.
+    CallClobber {
+        tmp: Tmp,
+        register: u32,
+    },
+    /// Liveness could not be solved for the edge planning.
+    Liveness(crate::air::Error),
+    /// An edge move is attached to a control shape this backend does not
+    /// lower yet.
+    EdgeShape {
+        block: u32,
+    },
     /// The emitted code does not fit a 32-bit byte offset.
     CodeSize,
 }
@@ -192,6 +264,21 @@ impl std::fmt::Display for LowerError {
             }
             Self::Unsupported(what) => write!(f, "{what} is not supported"),
             Self::MissingOperand(tmp) => write!(f, "no operand register for {tmp}"),
+            Self::Edge(error) => write!(f, "{error}"),
+            Self::Call(error) => write!(f, "{error}"),
+            Self::CallClobber { tmp, register } => {
+                write!(
+                    f,
+                    "{tmp} is live across a call in caller-saved register {register}"
+                )
+            }
+            Self::Liveness(error) => write!(f, "{error}"),
+            Self::EdgeShape { block } => {
+                write!(
+                    f,
+                    "block {block} has an edge move shape this backend cannot lower"
+                )
+            }
             Self::CodeSize => write!(f, "emitted code exceeds the 32-bit offset range"),
         }
     }
@@ -202,6 +289,18 @@ impl std::error::Error for LowerError {}
 impl From<EncodeError> for LowerError {
     fn from(error: EncodeError) -> Self {
         Self::Encode(error)
+    }
+}
+
+impl From<EdgeError> for LowerError {
+    fn from(error: EdgeError) -> Self {
+        Self::Edge(error)
+    }
+}
+
+impl From<CallError> for LowerError {
+    fn from(error: CallError) -> Self {
+        Self::Call(error)
     }
 }
 
@@ -460,6 +559,9 @@ pub enum Op {
         offset: i32,
         width: u32,
     },
+    Call {
+        call: CallOp,
+    },
     Ret,
     Pad,
 }
@@ -547,6 +649,35 @@ impl Op {
             Self::StoreUnscaled { source, base, .. } => {
                 (list(&[(base, Use), (source, Use)]), false)
             }
+            Self::Call { call } => {
+                let mut items = vec![Mention::new(call.callee, Use)];
+                for arg in call.args.iter().flatten() {
+                    match arg.value {
+                        CallValue::Gp(tmp) | CallValue::Fp(tmp) => {
+                            items.push(Mention::new(tmp, Use));
+                        }
+                        CallValue::Imm(_) => {}
+                    }
+                }
+                match call.result {
+                    CallResult::None => {}
+                    CallResult::Gp { dst, .. } | CallResult::Fp { dst, .. } => {
+                        items.push(Mention::new(dst, Def));
+                    }
+                    CallResult::Both { gp_dst, fp_dst, .. } => {
+                        items.push(Mention::new(gp_dst, Def));
+                        items.push(Mention::new(fp_dst, Def));
+                    }
+                }
+                (items, false)
+            }
+        }
+    }
+
+    fn clobbers(self) -> (Vec<Tmp>, Vec<Tmp>) {
+        match self {
+            Self::Call { call } => (Vec::new(), call.late_clobbers()),
+            _ => (Vec::new(), Vec::new()),
         }
     }
 
@@ -673,15 +804,60 @@ impl Op {
             } => {
                 vec![(source, width), (base, 8)]
             }
+            Self::Call { call } => {
+                let mut widths = vec![(call.callee, 8)];
+                for arg in call.args.iter().flatten() {
+                    if let CallValue::Gp(tmp) | CallValue::Fp(tmp) = arg.value {
+                        widths.push((tmp, 8));
+                    }
+                }
+                match call.result {
+                    CallResult::None => {}
+                    CallResult::Gp { dst, .. } | CallResult::Fp { dst, .. } => {
+                        widths.push((dst, 8));
+                    }
+                    CallResult::Both { gp_dst, fp_dst, .. } => {
+                        widths.push((gp_dst, 8));
+                        widths.push((fp_dst, 8));
+                    }
+                }
+                widths
+            }
         }
     }
 }
 
 /// Lower an allocated procedure to bytes.
 pub fn lower(procedure: &Procedure, allocated: &Allocated) -> Result<Lowering, LowerError> {
+    let code = procedure.code();
+    let liveness = analyze(
+        &code,
+        LivenessOptions {
+            bank: None,
+            minimum_temperature: allocated.options.minimum_temperature,
+            storage: allocated.options.storage,
+        },
+    )
+    .map_err(LowerError::Liveness)?;
+    validate_call_clobbers(procedure, allocated, &liveness)?;
+    let edge_plans = plan_edges(procedure, allocated, &liveness)?;
+
     let mut gp_saves = BTreeSet::new();
     let mut fp_saves = BTreeSet::new();
     collect_saves(allocated, &mut gp_saves, &mut fp_saves)?;
+    for plan in edge_plans.iter().flatten() {
+        for tmp in plan.registers() {
+            match tmp.bank {
+                Bank::Gp if is_callee_saved_gpr(tmp.index) => {
+                    gp_saves.insert(tmp.index);
+                }
+                Bank::Fp if is_callee_saved_fp(tmp.index) => {
+                    fp_saves.insert(tmp.index);
+                }
+                _ => {}
+            }
+        }
+    }
     let gp: Vec<u32> = gp_saves.into_iter().collect();
     let fp: Vec<u32> = fp_saves.into_iter().collect();
     let frame =
@@ -708,13 +884,33 @@ pub fn lower(procedure: &Procedure, allocated: &Allocated) -> Result<Lowering, L
                 }
             }
         }
+        let edge = edge_plans[block_index].as_ref();
+        let branch_last = matches!(
+            block.insts.last().map(|inst| inst.op),
+            Some(Op::Branch { .. })
+        );
         for (inst_index, inst) in block.insts.iter().enumerate() {
             let spill = rewrite.next().ok_or(LowerError::UnsupportedMove)?;
             debug_assert_eq!(spill.block, block_index as u32);
             debug_assert_eq!(spill.inst, inst_index as u32);
+            if let Some(plan) = edge
+                && branch_last
+                && inst_index + 1 == block.insts.len()
+            {
+                emit_edge(&mut asm, plan, &frame)?;
+            }
             emit_moves(&mut asm, &spill.fills, &frame)?;
             emit_inst(&mut asm, inst, spill, &labels, &frame)?;
             emit_moves(&mut asm, &spill.spills, &frame)?;
+        }
+        if let Some(plan) = edge
+            && !branch_last
+        {
+            emit_edge(&mut asm, plan, &frame)?;
+            let successor = block.successors[0];
+            if successor as usize != block_index + 1 {
+                asm.branch(labels[successor as usize])?;
+            }
         }
         let last = block.insts.last().map(|inst| inst.op);
         if last != Some(Op::Ret) && block.successors.is_empty() {
@@ -732,6 +928,125 @@ pub fn lower(procedure: &Procedure, allocated: &Allocated) -> Result<Lowering, L
         frame,
         block_offsets,
     })
+}
+
+fn validate_call_clobbers(
+    procedure: &Procedure,
+    allocated: &Allocated,
+    liveness: &crate::air::Liveness,
+) -> Result<(), LowerError> {
+    for (block_index, block) in procedure.blocks.iter().enumerate() {
+        for (inst_index, inst) in block.insts.iter().enumerate() {
+            let Op::Call { call } = inst.op else {
+                continue;
+            };
+            let boundary = liveness
+                .blocks
+                .get(block_index)
+                .and_then(|facts| facts.boundaries.get(inst_index + 1))
+                .ok_or(LowerError::Liveness(crate::air::Error::BlockLimit {
+                    blocks: block_index + 1,
+                }))?;
+            let mut defined = BTreeSet::new();
+            match call.result {
+                CallResult::None => {}
+                CallResult::Gp { dst, .. } | CallResult::Fp { dst, .. } => {
+                    defined.insert(dst);
+                }
+                CallResult::Both { gp_dst, fp_dst, .. } => {
+                    defined.insert(gp_dst);
+                    defined.insert(fp_dst);
+                }
+            }
+            for &tmp in &boundary.live {
+                if defined.contains(&tmp) {
+                    continue;
+                }
+                let bank = match tmp.bank {
+                    Bank::Gp => &allocated.allocation.gp,
+                    Bank::Fp => &allocated.allocation.fp,
+                };
+                if bank.coloring.spilled(tmp) {
+                    continue;
+                }
+                let Some(register) = bank.coloring.register(tmp) else {
+                    continue;
+                };
+                let caller_saved = match tmp.bank {
+                    Bank::Gp => CALLER_SAVED_GPR.contains(&register),
+                    Bank::Fp => CALLER_SAVED_FP.contains(&register),
+                };
+                if caller_saved {
+                    return Err(LowerError::CallClobber { tmp, register });
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn plan_edges(
+    procedure: &Procedure,
+    allocated: &Allocated,
+    liveness: &crate::air::Liveness,
+) -> Result<Vec<Option<EdgePlan>>, LowerError> {
+    let mut plans = Vec::with_capacity(procedure.blocks.len());
+    for (block_index, block) in procedure.blocks.iter().enumerate() {
+        if block.edge_moves.len() != block.successors.len() {
+            return Err(LowerError::EdgeShape {
+                block: block_index as u32,
+            });
+        }
+        let non_empty: Vec<usize> = block
+            .edge_moves
+            .iter()
+            .enumerate()
+            .filter(|(_, moves)| !moves.is_empty())
+            .map(|(index, _)| index)
+            .collect();
+        if non_empty.is_empty() {
+            plans.push(None);
+            continue;
+        }
+        if block.successors.len() != 1 || non_empty != [0] {
+            return Err(LowerError::EdgeShape {
+                block: block_index as u32,
+            });
+        }
+        let last = block.insts.last().map(|inst| inst.op);
+        match last {
+            Some(Op::Ret) | Some(Op::BranchCond { .. }) | Some(Op::BranchZero { .. }) => {
+                return Err(LowerError::EdgeShape {
+                    block: block_index as u32,
+                });
+            }
+            Some(Op::Branch { target }) if target != block.successors[0] => {
+                return Err(LowerError::EdgeShape {
+                    block: block_index as u32,
+                });
+            }
+            _ => {}
+        }
+        let live_out = &liveness
+            .blocks
+            .get(block_index)
+            .ok_or(LowerError::EdgeShape {
+                block: block_index as u32,
+            })?
+            .live_out;
+        let plan = plan_edge_moves(
+            &block.edge_moves[0],
+            &allocated.allocation,
+            &allocated.options,
+            live_out,
+        )?;
+        plans.push(Some(plan));
+    }
+    Ok(plans)
+}
+
+fn emit_edge(asm: &mut Assembler, plan: &EdgePlan, frame: &FramePlan) -> Result<(), LowerError> {
+    emit_steps(asm, &plan.steps, &plan.slots, frame)
 }
 
 fn collect_saves(
@@ -771,7 +1086,7 @@ fn collect_saves(
     Ok(())
 }
 
-fn emit_moves(
+pub(super) fn emit_moves(
     asm: &mut Assembler,
     moves: &SpillMoves,
     frame: &FramePlan,
@@ -786,11 +1101,20 @@ fn emit_moves(
             (transfer.offset_from_fp, transfer.byte_size),
         );
     }
-    for step in &moves.shuffle.steps {
-        if step.kind != StepKind::Move {
-            return Err(LowerError::UnsupportedMove);
-        }
+    emit_steps(asm, &moves.shuffle.steps, &slots, frame)
+}
+
+fn emit_steps(
+    asm: &mut Assembler,
+    steps: &[ShuffleStep],
+    slots: &BTreeMap<(Bank, u32), (i64, u32)>,
+    frame: &FramePlan,
+) -> Result<(), LowerError> {
+    for step in steps {
         match (step.src, step.dst) {
+            (ShuffleLoc::Reg(src), ShuffleLoc::Reg(dst)) => {
+                emit_reg_move(asm, src, dst, step.width)?;
+            }
             (ShuffleLoc::Slot { bank, index }, ShuffleLoc::Reg(reg)) => {
                 let &(offset, byte_size) = slots
                     .get(&(bank, index))
@@ -817,8 +1141,31 @@ fn emit_moves(
                     frame,
                 )?;
             }
-            _ => return Err(LowerError::UnsupportedMove),
+            (ShuffleLoc::Slot { .. }, ShuffleLoc::Slot { .. }) => {
+                return Err(LowerError::UnsupportedMove);
+            }
         }
+    }
+    Ok(())
+}
+
+fn emit_reg_move(asm: &mut Assembler, src: Tmp, dst: Tmp, width: u32) -> Result<(), LowerError> {
+    if src.bank != dst.bank {
+        return Err(LowerError::UnsupportedMove);
+    }
+    if src.index == dst.index {
+        return Ok(());
+    }
+    match src.bank {
+        Bank::Gp => asm.emit(mov_reg(
+            checked_gpr(dst.index)?,
+            checked_gpr(src.index)?,
+            width,
+        )?),
+        Bank::Fp if width == 8 => {
+            asm.emit(fmov_double(checked_fp(dst.index)?, checked_fp(src.index)?)?);
+        }
+        Bank::Fp => return Err(LowerError::UnsupportedMove),
     }
     Ok(())
 }
@@ -1127,6 +1474,36 @@ fn emit_inst(
             width,
         } => {
             asm.emit(stur_gpr(gp(source)?, gp(base)?, i64::from(offset), width)?);
+        }
+        Op::Call { call } => {
+            let mut plan = call.plan();
+            plan.callee = Tmp::gp(u32::from(gp(call.callee)?));
+            plan.args.clear();
+            for arg in call.args.iter().flatten() {
+                let place = match arg.place {
+                    ArgPlace::Gp(register) | ArgPlace::Fp(register) => register,
+                };
+                let mapped = match arg.value {
+                    CallValue::Gp(tmp) => CallArg::gp(Tmp::gp(u32::from(gp(tmp)?)), place),
+                    CallValue::Fp(tmp) => CallArg::fp(Tmp::fp(u32::from(fp(tmp)?)), place),
+                    CallValue::Imm(value) => CallArg::imm(value, place),
+                };
+                plan.args.push(mapped);
+            }
+            plan.result = CallResult::None;
+            let bytes = lower_call(&plan)?;
+            for &word in bytes.as_chunks::<4>().0 {
+                asm.emit(u32::from_le_bytes(word));
+            }
+            match call.result {
+                CallResult::None => {}
+                CallResult::Gp { dst, .. } => asm.emit(mov_reg(gp(dst)?, 0, 8)?),
+                CallResult::Fp { dst, .. } => asm.emit(fmov_double(fp(dst)?, 0)?),
+                CallResult::Both { gp_dst, fp_dst, .. } => {
+                    asm.emit(mov_reg(gp(gp_dst)?, 0, 8)?);
+                    asm.emit(fmov_double(fp(fp_dst)?, 0)?);
+                }
+            }
         }
         Op::Ret => {
             for word in &frame.epilogue {

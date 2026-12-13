@@ -13,7 +13,9 @@
 //! the allocator's clobber model is outside this bounded layer.
 
 use super::encoding::{Assembler, EncodeError, blr, fmov_double, mov_imm, mov_reg};
-use super::registers::{is_allocatable_fp, is_allocatable_gpr};
+use super::registers::{
+    DEFAULT_FP_PALETTE, DEFAULT_GP_PALETTE, is_allocatable_fp, is_allocatable_gpr,
+};
 use crate::air::{Bank, Tmp};
 
 /// Largest number of register arguments this layer places.
@@ -349,4 +351,65 @@ pub fn lower_call(plan: &CallPlan) -> Result<Vec<u8>, CallError> {
         }
     }
     Ok(asm.finish()?)
+}
+
+/// A fixed-size call description for an allocated Air operation.
+///
+/// The integrated Air op uses at most eight arguments, which is the whole
+/// register argument range when the banks are counted together. The result
+/// is moved from `x0`/`d0` after the call; the `from` fields in
+/// [`CallResult`] are kept for the standalone plan and are ignored here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CallOp {
+    pub callee: Tmp,
+    pub args: [Option<CallArg>; MAX_CALL_OP_ARGS],
+    pub result: CallResult,
+}
+
+/// Arguments accepted by one integrated call operation.
+pub const MAX_CALL_OP_ARGS: usize = 8;
+
+impl CallOp {
+    #[must_use]
+    pub const fn new(callee: Tmp) -> Self {
+        Self {
+            callee,
+            args: [None; MAX_CALL_OP_ARGS],
+            result: CallResult::None,
+        }
+    }
+
+    /// Fill the next free argument slot.
+    pub fn push(&mut self, arg: CallArg) -> Result<(), CallError> {
+        for slot in &mut self.args {
+            if slot.is_none() {
+                *slot = Some(arg);
+                return Ok(());
+            }
+        }
+        Err(CallError::TooManyArgs(MAX_CALL_OP_ARGS + 1))
+    }
+
+    /// The live-through clobbers of this call.
+    ///
+    /// Only registers the allocator may actually name are listed. The
+    /// platform and intra-procedure scratch registers are reserved, so no
+    /// allocated temporary can live there.
+    #[must_use]
+    pub fn late_clobbers(&self) -> Vec<Tmp> {
+        let mut clobbers = Vec::new();
+        clobbers.extend(DEFAULT_GP_PALETTE.iter().copied().map(Tmp::gp));
+        clobbers.extend(DEFAULT_FP_PALETTE.iter().copied().map(Tmp::fp));
+        clobbers
+    }
+
+    /// The standalone plan, with the same arguments and result.
+    #[must_use]
+    pub fn plan(&self) -> CallPlan {
+        CallPlan {
+            callee: self.callee,
+            args: self.args.iter().flatten().copied().collect(),
+            result: self.result,
+        }
+    }
 }
