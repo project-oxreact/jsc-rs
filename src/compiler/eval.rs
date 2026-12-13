@@ -3,7 +3,7 @@
 //! from the calling activation through the same links as closure variables.
 
 use super::*;
-use interpreter::{Error as VmError, Runtime, Site};
+use interpreter::{DynamicCode, Error as VmError, Runtime, Site};
 
 struct Context {
     scopes: Vec<Scope>,
@@ -52,7 +52,8 @@ impl Compiler<'_> {
                 .flat_map(|s| s.keys())
                 .map(|name| name.len() + 1)
                 .sum::<usize>();
-        if cost > 16 * 1024 {
+        self.functions.scope_cost += cost;
+        if cost > 16 * 1024 || self.functions.scope_cost > 128 * 1024 {
             return Err(Error::Limit);
         }
         let context = Context {
@@ -64,8 +65,8 @@ impl Compiler<'_> {
         };
         self.eval_sites.insert(
             site.offset(),
-            Box::new(move |source, runtime, offset, budget| {
-                context.compile(source, runtime, offset, budget)
+            Box::new(move |source, runtime, offset, budget, base| {
+                context.compile(source, runtime, offset, budget, base)
             }),
         );
         Ok(dst)
@@ -79,15 +80,16 @@ impl Context {
         runtime: Runtime<'_>,
         offset: usize,
         budget: &mut usize,
-    ) -> std::result::Result<Block<Builtin>, VmError> {
+        base: usize,
+    ) -> std::result::Result<DynamicCode<Builtin>, VmError> {
         *budget = budget
             .checked_sub(self.cost)
             .ok_or(VmError::BudgetExceeded(offset))?;
-        let tree = parser::parse_script(source, self.strict).map_err(|err| {
+        let new_target = self.scopes.iter().any(|s| s.contains_key("new.target"));
+        let tree = parser::parse_script(source, self.strict, new_target).map_err(|err| {
             if err.message.contains("limit exceeded")
                 || err.message.contains("unsupported")
                 || err.message.contains("super")
-                || err.message.contains("new.target")
             {
                 return VmError::Unsupported {
                     offset,
@@ -103,37 +105,41 @@ impl Context {
                 },
             )
         })?;
-        if !tree.functions.is_empty()
-            || classes::definitions(&tree).next().is_some()
-            || tree.statements.iter().any(|stmt| {
-                !matches!(
-                    stmt.kind,
-                    StmtKind::Empty | StmtKind::Expression(_) | StmtKind::Throw(_)
-                )
-            })
+        if !tree.strict
+            && (!Compiler::var_bindings(&tree, &tree.body).is_empty()
+                || tree
+                    .body
+                    .iter()
+                    .any(|&id| matches!(tree.stmt(id).kind, StmtKind::Function(_)))
+                || tree.sloppy_hoists.contains_key(&None))
         {
             return Err(VmError::Unsupported {
                 offset,
-                opcode: "eval statements",
+                opcode: "sloppy eval declaration",
             });
         }
-        let block = self.lower(&tree).map_err(|error| VmError::Unsupported {
-            offset,
-            opcode: match error {
-                Error::Unsupported { feature, .. } => feature,
-                Error::Limit => "eval compiler limit",
-                _ => "eval binding",
-            },
-        })?;
+        let unit = self
+            .lower(&tree, base)
+            .map_err(|error| VmError::Unsupported {
+                offset,
+                opcode: match error {
+                    Error::Unsupported { feature, .. } => feature,
+                    Error::Limit => "eval compiler limit",
+                    _ => "eval binding",
+                },
+            })?;
         *budget = budget
-            .checked_sub(block.code.bytes.len())
+            .checked_sub(unit.cost)
             .ok_or(VmError::BudgetExceeded(offset))?;
-        Ok(block)
+        Ok(unit)
     }
 
-    fn lower(&self, tree: &Program) -> Result<Block<Builtin>> {
+    fn lower(&self, tree: &Program, base: usize) -> Result<DynamicCode<Builtin>> {
         let mut scopes = self.scopes.clone();
-        let mut functions = Vec::new();
+        let mut functions = FunctionTable {
+            base: Some(base),
+            ..Default::default()
+        };
         let references = arguments::references(tree);
         let names = block_functions::block_names(tree);
         let mut eval = Compiler::new(&mut scopes, &mut functions, self.shell, &references, &names);
@@ -142,6 +148,19 @@ impl Context {
         eval.eval = true;
         eval.emit("op_enter", &[])?;
         eval.body(tree, &tree.body, None, 0)?;
-        eval.finish(0, FunctionKind::Callable)
+        let main = eval.finish(0, FunctionKind::Callable)?;
+        let scope_cost = functions.scope_cost;
+        let functions = functions.finish();
+        let cost = scope_cost
+            + functions
+                .iter()
+                .chain([&main])
+                .map(|b| b.code.bytes.len())
+                .sum::<usize>();
+        Ok(DynamicCode {
+            main,
+            functions,
+            cost,
+        })
     }
 }

@@ -24,6 +24,24 @@ const CASES: &[(&str, &str)] = &[
       "SyntaxError\ndone\nTypeError\ndone\ndone\n0 0 5"),
     ("function f(){'use strict'; try{eval('missing=1')}catch(e){return e.name}}
       print(f())","ReferenceError"),
+    ("let x=8; print(eval('let x=2; const y=x+4; y; let z;'),x,
+       eval('3; if(false) 9'),eval('let i=0; while(i<3){++i}'),eval('try{2}finally{3}'))",
+      "6 8 undefined 3 2"),
+    ("function f(x){'use strict';let g=eval('var x=7; function h(y){return ++x+y} h');
+       return [g(1),g(2),x,typeof h].join()}print(f(2))","9,11,2,undefined"),
+    ("function make(x){return eval('let v=x; ()=>++v')}
+      let a=make(2),b=make(8);print(a(),b(),a(),a===b)","3 9 4 false"),
+    ("let x=1; let a=eval('({get n(){return ++x}, set n(v){x=v}})');
+      a.n=7; print(a.n,x);
+      let C=eval('class C { constructor(v){this.x=v} read(){return this.x} } C');
+      print(new C(4).read())","8 8\n4"),
+    ("function F(){this.t=eval('new.target')}print(new F().t===F);
+      try{eval('new.target')}catch(e){print(e.name)}
+      try{eval('return 4')}catch(e){print(e.name)}
+      try{eval('let a;let a')}catch(e){print(e.name)}","true\nSyntaxError\nSyntaxError\nSyntaxError"),
+    ("let outer=7; print(eval('\"use strict\";var outer=4;outer'),outer);
+      try{eval('(()=>{throw 17})()')}catch(e){print(e)}","4 7\n17"),
+    ("let a=[];for(let i=0;i<3;i++)a.push(eval('()=>i'));print(a[0](),a[1](),a[2]())","0 1 2"),
 ];
 
 fn script(source: &str) -> Script {
@@ -55,7 +73,15 @@ fn direct_eval() {
 
 #[test]
 fn direct_eval_limits() {
-    for source in ["eval(' '.repeat(300))", "let s='eval(s)';eval(s)"] {
+    let repeat = script("let n=3;let f=eval('()=>++n');f()");
+    for _ in 0..2 {
+        assert_eq!(repeat.execute_value(1000).unwrap().to_string(), "4");
+    }
+    for source in [
+        "eval('let n=200;while(n-->0){}')",
+        "eval(' '.repeat(300))",
+        "let s='eval(s)';eval(s)",
+    ] {
         assert!(
             matches!(
                 script(source).execute_value(200),
@@ -73,7 +99,7 @@ fn direct_eval_limits() {
     );
     for (source, expected) in [
         ("eval(' '.repeat(17000))", "eval source limit"),
-        ("eval('var x=1')", "eval statements"),
+        ("eval('var x=1')", "sloppy eval declaration"),
     ] {
         assert!(
             matches!(script(source).execute_value(100_000),Err(Error::Unsupported{opcode,..}) if opcode==expected),

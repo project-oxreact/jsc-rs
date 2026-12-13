@@ -12,8 +12,8 @@ use crate::parser::FunctionId;
 
 impl Compiler<'_> {
     pub(super) fn reserve_function(&mut self) -> usize {
-        let slot = self.functions.len();
-        self.functions.push(None);
+        let slot = self.functions.base.unwrap_or_default() + self.functions.blocks.len();
+        self.functions.blocks.push(None);
         slot
     }
 

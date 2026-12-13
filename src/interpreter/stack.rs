@@ -9,15 +9,21 @@ use crate::emitter::Bytecode;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
+pub(crate) struct DynamicCode<B> {
+    pub main: Block<B>,
+    pub functions: Vec<Block<B>>,
+    pub cost: usize,
+}
+
 pub(crate) type EvalCompiler<B> =
-    Box<dyn Fn(&[u16], Runtime<'_>, usize, &mut usize) -> Result<Block<B>, Error>>;
+    Box<dyn Fn(&[u16], Runtime<'_>, usize, &mut usize, usize) -> Result<DynamicCode<B>, Error>>;
 
 // A suspended eval frame owns its bytecode and source. Cloning the handle
 // keeps both stable while calls push, pop or reclaim frames.
 #[derive(Clone)]
 enum Code<'a, B> {
     Script(&'a Block<B>),
-    Eval(Rc<(Block<B>, Vec<u16>)>),
+    Eval(Rc<(Block<B>, Rc<[u16]>)>),
 }
 
 impl<B> std::ops::Deref for Code<'_, B> {
@@ -312,7 +318,7 @@ impl<'a, B: Copy> Stack<'a, B> {
     fn accessor(
         &mut self,
         call: super::AccessorCall,
-        functions: &'a [Block<B>],
+        functions: &[Code<'a, B>],
         realm: &std::rc::Rc<Realm>,
         available: &mut usize,
     ) -> Result<(), Error> {
@@ -332,7 +338,7 @@ impl<'a, B: Copy> Stack<'a, B> {
         }
         let args = call.proxy.as_ref().map(|trap| trap.arguments());
         if let Some(mut child) = self.activate(
-            Code::Script(callee),
+            callee.clone(),
             args.as_deref().unwrap_or(call.argument.as_slice()),
             info.parent,
             realm,
@@ -458,6 +464,11 @@ pub(crate) fn execute_script<B: Copy>(
     mut host: impl FnMut(B, &[RuntimeValue], Runtime<'_>, &[u16]) -> Result<RuntimeValue, Error>,
 ) -> Result<RuntimeValue, Error> {
     let realm = std::rc::Rc::<Realm>::default();
+    let mut functions: Vec<_> = functions.iter().map(Code::Script).collect();
+    // Escaping callbacks keep absolute indices until execution ends.
+    // Bound both block count and retained source, bytecode and scope plans.
+    let mut remaining_functions = 8192usize;
+    let mut remaining_code = 4 * 1024 * 1024usize;
     let entry = Activation::new(Code::Script(main), &[], MAX_STACK_WORDS, None)?;
     let mut available = MAX_STACK_WORDS - entry.registers.len();
     let mut stack = Stack {
@@ -474,7 +485,7 @@ pub(crate) fn execute_script<B: Copy>(
         let block = active.block.clone();
         let source = match &block {
             Code::Script(_) => script_source,
-            Code::Eval(unit) => unit.1.as_slice(),
+            Code::Eval(unit) => unit.1.as_ref(),
         };
         let pc = active.pc;
         let field_site = active.field_site;
@@ -525,8 +536,33 @@ pub(crate) fn execute_script<B: Copy>(
                     .ok_or(Error::BudgetExceeded(offset))?;
                 let units = input.try_string_units(MAX_EVAL_UNITS)?;
                 let compile = block.eval_sites.get(&offset).ok_or(Error::Heap)?;
-                let code = match compile(&units, Runtime::new(&realm), offset, &mut budget) {
-                    Ok(code) => Code::Eval(Rc::new((code, units.into_owned()))),
+                let code = match compile(
+                    &units,
+                    Runtime::new(&realm),
+                    offset,
+                    &mut budget,
+                    functions.len(),
+                ) {
+                    Ok(unit) => {
+                        let source: Rc<[u16]> = units.into_owned().into();
+                        if !unit.functions.is_empty() {
+                            let limit = Error::Unsupported {
+                                offset,
+                                opcode: "dynamic function limit",
+                            };
+                            remaining_functions = remaining_functions
+                                .checked_sub(unit.functions.len())
+                                .ok_or_else(|| limit.clone())?;
+                            remaining_code =
+                                remaining_code.checked_sub(unit.cost + len).ok_or(limit)?;
+                            functions.extend(
+                                unit.functions
+                                    .into_iter()
+                                    .map(|b| Code::Eval(Rc::new((b, source.clone())))),
+                            );
+                        }
+                        Code::Eval(Rc::new((unit.main, source)))
+                    }
                     Err(Error::Thrown { value, .. }) => {
                         if let Some(value) = unwind(&mut stack, &mut available, offset, value)? {
                             return Err(Error::Thrown { offset, value });
@@ -551,7 +587,7 @@ pub(crate) fn execute_script<B: Copy>(
                 active.pc = resume;
                 active.call_site = offset;
                 active.dst = dst.map_or(Destination::Discard, Destination::Register);
-                stack.accessor(*call, functions, &realm, &mut available)?;
+                stack.accessor(*call, &functions, &realm, &mut available)?;
             }
             Exit::Environment {
                 offset,
@@ -787,7 +823,7 @@ pub(crate) fn execute_script<B: Copy>(
                                 } else {
                                     Destination::Register(dst)
                                 };
-                                stack.accessor(*call, functions, &realm, &mut available)?;
+                                stack.accessor(*call, &functions, &realm, &mut available)?;
                             }
                             Err(Error::Accessor(_)) => return Err(unsupported),
                             // A builtin's exception is thrown from its call
@@ -981,7 +1017,7 @@ pub(crate) fn execute_script<B: Copy>(
                             continue;
                         }
                         let Some(mut child) = stack.activate(
-                            Code::Script(callee),
+                            callee.clone(),
                             &args,
                             parent,
                             &realm,

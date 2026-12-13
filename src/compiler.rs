@@ -362,7 +362,7 @@ struct Compiler<'a> {
     // outer blocks or to a private function-expression name.
     base: usize,
     level: u32,
-    functions: &'a mut Vec<Option<Block<Builtin>>>,
+    functions: &'a mut FunctionTable,
     out: Emitter,
     constants: Vec<RuntimeValue>,
     locals: i32,
@@ -429,7 +429,7 @@ pub(crate) fn compile_parsed(
     shell: bool,
 ) -> Result<Script> {
     let mut scopes = Vec::new();
-    let mut functions = Vec::new();
+    let mut functions = FunctionTable::default();
     let uses_arguments = arguments::references(tree);
     let block_names = block_functions::block_names(tree);
     let mut script = Compiler::new(
@@ -445,12 +445,40 @@ pub(crate) fn compile_parsed(
     let main = script.finish(0, FunctionKind::Callable)?;
     Ok(Script {
         main,
-        functions: functions
-            .into_iter()
-            .map(|b| b.expect("compiled function"))
-            .collect(),
+        functions: functions.finish(),
         source: source.into(),
     })
+}
+
+// Callback indices are absolute in one execution. A dynamic compilation
+// reserves a suffix without copying or rebasing any already running code.
+#[derive(Default)]
+struct FunctionTable {
+    base: Option<usize>,
+    blocks: Vec<Option<Block<Builtin>>>,
+    scope_cost: usize,
+}
+
+impl FunctionTable {
+    fn finish(self) -> Vec<Block<Builtin>> {
+        self.blocks
+            .into_iter()
+            .map(|b| b.expect("compiled function"))
+            .collect()
+    }
+}
+
+impl std::ops::Index<usize> for FunctionTable {
+    type Output = Option<Block<Builtin>>;
+    fn index(&self, index: usize) -> &Self::Output {
+        &self.blocks[index - self.base.unwrap_or_default()]
+    }
+}
+
+impl std::ops::IndexMut<usize> for FunctionTable {
+    fn index_mut(&mut self, index: usize) -> &mut Self::Output {
+        &mut self.blocks[index - self.base.unwrap_or_default()]
+    }
 }
 
 impl<'a> Compiler<'a> {
@@ -460,7 +488,7 @@ impl<'a> Compiler<'a> {
 
     fn new(
         scopes: &'a mut Vec<Scope>,
-        functions: &'a mut Vec<Option<Block<Builtin>>>,
+        functions: &'a mut FunctionTable,
         shell: bool,
         argument_references: &'a arguments::References,
         block_names: &'a block_functions::BlockNames<'a>,

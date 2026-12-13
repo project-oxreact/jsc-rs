@@ -349,7 +349,10 @@ impl Compiler<'_> {
     pub(super) fn fresh_environment(&mut self) -> Result<()> {
         // A class with just fields still creates closures, even when the
         // parser's function arena is empty and the class is anonymous.
-        if self.argument_references.functions.is_empty() && !self.block_names.has_classes {
+        if self.argument_references.functions.is_empty()
+            && !self.block_names.has_classes
+            && !self.argument_references.direct_eval
+        {
             return Ok(());
         }
         let index = self.environments.len();
@@ -423,7 +426,7 @@ impl Compiler<'_> {
     // Dynamic source may refer to any enclosing slot. Preserve its version
     // on loop re-entry just as for a statically captured identifier.
     pub(super) fn eval_scopes(&mut self) -> Vec<Scope> {
-        for scope in &mut self.scopes[..self.base] {
+        for scope in self.scopes.iter_mut() {
             for entry in scope.values_mut() {
                 entry.captured = true;
                 if let Some(flag) = entry.ready {

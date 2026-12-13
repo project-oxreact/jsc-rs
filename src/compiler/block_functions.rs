@@ -43,7 +43,9 @@ pub(super) fn block_names(p: &Program) -> BlockNames<'_> {
 impl Compiler<'_> {
     pub(super) fn is_hidden_name(&self, name: &str) -> bool {
         self.hidden_in_default(name)
-            || ((self.eval || self.in_static_block || self.block_names.hidden.contains(name))
+            || ((self.functions.base.is_some()
+                || self.in_static_block
+                || self.block_names.hidden.contains(name))
                 && !self.host_global(name))
     }
 

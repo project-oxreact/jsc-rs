@@ -19,6 +19,7 @@ pub(super) struct FunctionReferences {
 }
 
 pub(super) struct References {
+    pub(super) direct_eval: bool,
     pub(super) functions: Vec<FunctionReferences>,
     pub(super) block_arguments: HashSet<usize>,
 }
@@ -69,17 +70,20 @@ pub(super) fn references(p: &Program) -> References {
         Super,
     }
     let mut events = Vec::new();
+    let mut direct_eval = false;
     for expr in &p.expressions {
         match &expr.kind {
-            // A dynamic source can reference either implicit binding,
+            // A dynamic source can reference any implicit binding,
             // including through an arrow with no static uses of its own.
             ExprKind::Call {
                 callee,
                 optional: false,
                 ..
             } if matches!(&p.expr(*callee).kind, ExprKind::Identifier(name) if name == "eval") => {
+                direct_eval = true;
                 events.push((expr.span.start.offset, Event::Arguments));
                 events.push((expr.span.start.offset, Event::Receiver));
+                events.push((expr.span.start.offset, Event::NewTarget));
             }
             ExprKind::Identifier(name) if name == "arguments" => {
                 events.push((expr.span.start.offset, Event::Arguments))
@@ -196,6 +200,7 @@ pub(super) fn references(p: &Program) -> References {
     }
     References {
         functions: needed,
+        direct_eval,
         block_arguments,
     }
 }
