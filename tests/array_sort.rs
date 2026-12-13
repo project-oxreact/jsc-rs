@@ -122,6 +122,41 @@ const EXPECTED: &[&str] = &[
     "sealed-hole-state:len=2[H,1,]",
 ];
 
+const OBSERVABLE: &str = r#"function show(n,f){try{print(n+':'+f())}catch(e){print(n+':'+e.name+'|'+e.message)}}
+function st(a){let s='[';for(let i=0;i<a.length;i++){s+=(i in a)?String(a[i]):'H';s+=','}return s+']'}
+function prop(a,i,get,set){Object.defineProperty(a,String(i),{get,set,configurable:true})}
+show('cmp-order',function(){var log=[];var a=[2,1];a.sort(()=>{log.push('c');return {valueOf(){log.push('v');return -1},toString(){log.push('s');return '1'}}});return [log.join(','),st(a)].join('|')});
+show('cmp-throw',function(){var log=[];var a=[2,1];try{a.sort(()=>{log.push('c');return {valueOf(){log.push('v');throw new RangeError('v')}}})}catch(e){return [e.name,e.message,log.join(','),st(a)].join('|')}return 'no'});
+show('cmp-types',function(){var out=[];for(let v of [true,false,new Boolean(false),new Boolean(true),' -1 ','1',NaN,Infinity,null,undefined]){var a=[2,1];a.sort(()=>v);out.push(st(a))}return out.join('|')});
+show('cmp-bigint',function(){var a=[2,1];try{a.sort(()=>-1n)}catch(e){return e.name+'|'+e.message}return 'no'});
+show('cmp-symbol',function(){var a=[2,1];try{a.sort(()=>Symbol('s'))}catch(e){return e.name+'|'+e.message}return 'no'});
+show('cmp-reenter',function(){var log=[];var a=[3,1,2];var once=false;a.sort((x,y)=>{log.push('c'+x+'>'+y);if(!once){once=true;a.sort((p,q)=>q-p)}if(log.length===2)a[0]=9;return x-y});return [log.join(','),st(a)].join('|')});
+show('cmp-holes',function(){var log=[];var a=[3,,1,undefined,2];delete a[2];prop(a,4,()=>{log.push('g4');return 2},v=>log.push('w4'));a.sort((x,y)=>{log.push('c');return x-y});return [log.join(','),st(a)].join('|')});
+show('def-order',function(){var log=[];var a=[];a.length=3;prop(a,0,()=>({toString(){log.push('s0');return 'b'}}),v=>log.push('w0'));prop(a,1,()=>({toString(){log.push('s1');return 'a'}}),v=>log.push('w1'));prop(a,2,()=>({toString(){log.push('s2');return 'c'}}),v=>log.push('w2'));a.sort();return log.join(',')});
+show('def-getter-order',function(){var log=[];var a=[];a.length=2;prop(a,0,()=>{log.push('g0');return {toString(){log.push('s0');return 'b'}}},v=>log.push('w0'));prop(a,1,()=>{log.push('g1');return {toString(){log.push('s1');return 'a'}}},v=>log.push('w1'));a.sort();return log.join(',')});
+show('def-holes',function(){var log=[];var a=[];a.length=4;a[0]={toString(){log.push('s0');return 'b'}};a[1]=undefined;delete a[2];a[3]={toString(){log.push('s3');return 'a'}};a.sort();return [log.join(','),st(a)].join('|')});
+show('def-symbol',function(){var a=[Symbol('s'),1];try{a.sort()}catch(e){return e.name+'|'+e.message}return 'no'});
+show('def-getter-throw',function(){var log=[];var a=[];a.length=2;prop(a,0,()=>{log.push('g0');return {toString(){log.push('s0');return 'b'}}},v=>log.push('w0'));prop(a,1,()=>{log.push('g1');throw new RangeError('g1')});try{a.sort()}catch(e){return [e.name,e.message,log.join(',')].join('|')}return 'no'});
+show('def-reenter',function(){var log=[];var a=[];a.length=2;var once=false;prop(a,0,()=>({toString(){log.push('s0');if(!once){once=true;a.sort()}return 'b'}}),v=>log.push('w0'));prop(a,1,()=>({toString(){log.push('s1');return 'a'}}),v=>log.push('w1'));a.sort();return [log.join(','),st(a)].join('|')});
+show('def-mutate',function(){var log=[];var a=[];a.length=2;a[0]={toString(){log.push('s0');a[0]=5;return 'b'}};a[1]={toString(){log.push('s1');return 'a'}};a.sort();return [log.join(','),st(a)].join('|')});"#;
+
+const OBSERVABLE_OUT: &[&str] = &[
+    "cmp-order:c,v|[1,2,]",
+    "cmp-throw:RangeError|v|c,v|[2,1,]",
+    "cmp-types:[2,1,]|[1,2,]|[2,1,]|[2,1,]|[1,2,]|[2,1,]|[2,1,]|[2,1,]|[2,1,]|[2,1,]",
+    "cmp-bigint:TypeError|Conversion from 'BigInt' to 'number' is not allowed.",
+    "cmp-symbol:TypeError|Cannot convert a symbol to a number",
+    "cmp-reenter:c1>3,c2>3,c2>1|[1,2,3,]",
+    "cmp-holes:g4,c|[2,3,undefined,H,H,]",
+    "def-order:s0,s1,s2,w0,w1,w2",
+    "def-getter-order:g0,g1,s0,s1,w0,w1",
+    "def-holes:s0,s3|[a,b,undefined,H,]",
+    "def-symbol:TypeError|Cannot convert a symbol to a string",
+    "def-getter-throw:RangeError|g1|g0,g1",
+    "def-reenter:s0,s0,s1,w0,w1,s1,w0,w1|[b,a,]",
+    "def-mutate:s0,s1|[a,b,]",
+];
+
 fn run_script(shell: &OsStr, native_lib: Option<&Path>, source: &str) -> Output {
     let mut command = Command::new("timeout");
     command.arg(TIMEOUT).arg(shell);
@@ -212,6 +247,25 @@ fn sort_rejects_unsupported_inputs_and_bounds_cached_keys() {
         "{:?}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[test]
+fn sort_converts_comparator_results_and_default_keys_observably() {
+    let output = run_script(env!("CARGO_BIN_EXE_jsc").as_ref(), None, OBSERVABLE);
+    assert_success("rust", &output);
+    let actual = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(actual.lines().collect::<Vec<_>>(), OBSERVABLE_OUT);
+}
+
+#[test]
+#[ignore = "needs NATIVE_JSC and WEBKIT_RELEASE"]
+fn sort_observable_conversions_match_native() {
+    let (native, lib) = native_shell();
+    let expected = run_script(&native, Some(&lib), OBSERVABLE);
+    let actual = run_script(env!("CARGO_BIN_EXE_jsc").as_ref(), None, OBSERVABLE);
+    assert_success("native", &expected);
+    assert_success("rust", &actual);
+    assert_eq!(actual.stdout, expected.stdout);
 }
 
 #[test]
