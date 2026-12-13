@@ -19,6 +19,43 @@ impl ScriptHost for Builtin {
         }
     }
 
+    fn deferred_observation(
+        self,
+        table: &crate::modules::DeferredMap,
+        args: &[RuntimeValue],
+    ) -> Option<usize> {
+        use crate::interpreter::{
+            ObjectMethod as O, ObjectPrototypeMethod as P, ReflectMethod as R,
+        };
+        let key = match self.host {
+            Host::Object(O::GetOwnPropertyDescriptor | O::HasOwn | O::DefineProperty)
+            | Host::ObjectPrototype(P::HasOwnProperty | P::PropertyIsEnumerable)
+            | Host::Reflect(
+                R::Get
+                | R::Has
+                | R::DeleteProperty
+                | R::GetOwnPropertyDescriptor
+                | R::DefineProperty,
+            ) => args.get(1),
+            Host::Object(
+                O::Keys
+                | O::Values
+                | O::Entries
+                | O::GetOwnPropertyDescriptors
+                | O::GetOwnPropertyNames
+                | O::GetOwnPropertySymbols
+                | O::Freeze
+                | O::Seal
+                | O::IsFrozen
+                | O::IsSealed,
+            )
+            | Host::ObjectEnumerableKeys(_)
+            | Host::Reflect(R::OwnKeys) => None,
+            _ => return None,
+        };
+        table.pending(args.first()?, key)
+    }
+
     fn native_frame(self) -> Option<&'static str> {
         self.frame_name()
     }

@@ -76,7 +76,8 @@ impl Graph {
         shell: bool,
     ) -> std::result::Result<Script, ModuleError> {
         let instances = &registry.instances;
-        let scheduled = asynchronous || self.sources.is_some();
+        let scheduled =
+            asynchronous || self.sources.is_some() || self.units.iter().any(|u| u.deferred);
         let order: Vec<_> = self
             .order
             .iter()
@@ -158,11 +159,24 @@ impl Graph {
                 environments.push(std::mem::take(&mut root.scopes[1]));
             }
             let mut namespaces = Vec::new();
+            let mut deferred = Vec::new();
             let mut cells = HashMap::new();
             for (index, unit) in self.units.iter().enumerate() {
                 current = index;
                 let existing = instances.get(&unit.key);
                 namespaces.push(root.namespace(existing.map(|old| &old.namespace))?);
+                let previous = existing.and_then(|old| old.deferred.as_ref());
+                deferred.push(
+                    if unit.deferred
+                        || previous.is_some()
+                        || base.is_some()
+                        || self.sources.is_some()
+                    {
+                        Some(root.namespace(previous)?)
+                    } else {
+                        None
+                    },
+                );
                 let key = root.constant(RuntimeValue::text("value"))?;
                 for (_, target) in &unit.exports {
                     if let Target::Local(owner, name) = target
@@ -215,18 +229,41 @@ impl Graph {
                 if instances.contains_key(&unit.key) {
                     continue;
                 }
-                bind_imports(unit, index, &mut environments, &namespaces, root.level);
+                bind_imports(
+                    unit,
+                    index,
+                    &mut environments,
+                    &namespaces,
+                    &deferred,
+                    root.level,
+                );
                 let object = namespaces[index].object;
                 for (name, target) in &unit.exports {
                     let cell = match target {
-                        Target::Namespace(owner) => namespaces[*owner].cell,
+                        Target::Namespace(owner, false) => namespaces[*owner].cell,
+                        Target::Namespace(owner, true) => {
+                            deferred[*owner].as_ref().ok_or(Error::Limit)?.cell
+                        }
                         Target::Local(..) => cells[target],
                     };
                     let key = root.constant(RuntimeValue::text(name))?;
                     root.define_data(object, key, cell, interpreter::GLOBAL_VAR_ATTRIBUTES)?;
+                    if let Some(ns) = &deferred[index]
+                        && name != "then"
+                    {
+                        root.define_data(ns.object, key, cell, interpreter::GLOBAL_VAR_ATTRIBUTES)?;
+                    }
+                }
+                if let Some(ns) = &deferred[index] {
+                    root.emit_call(
+                        Callee::Host(Host::FinishNamespace(true)),
+                        &[ns.object],
+                        (0, 0),
+                        false,
+                    )?;
                 }
                 root.emit_call(
-                    Callee::Host(Host::FinishNamespace),
+                    Callee::Host(Host::FinishNamespace(false)),
                     &[object],
                     (0, 0),
                     false,
@@ -255,6 +292,7 @@ impl Graph {
                                 cycle_root: rank[unit.cycle_root],
                                 name: unit.key.clone(),
                                 namespace: namespaces[index].object,
+                                deferred: deferred[index].as_ref().map(|n| n.object),
                                 cells: unit
                                     .exports
                                     .iter()
@@ -348,11 +386,22 @@ fn bind_imports(
     index: usize,
     scopes: &mut [Scope],
     namespaces: &[Namespace],
+    deferred: &[Option<Namespace>],
     level: u32,
 ) {
     for (local, origin) in &unit.imports {
         let mut entry = match origin {
-            Target::Namespace(owner) => Entry::local(level, namespaces[*owner].object, false),
+            Target::Namespace(owner, false) => {
+                Entry::local(level, namespaces[*owner].object, false)
+            }
+            Target::Namespace(owner, true) => Entry::local(
+                level,
+                deferred[*owner]
+                    .as_ref()
+                    .expect("linked deferred namespace")
+                    .object,
+                false,
+            ),
             Target::Local(owner, name) => scopes[*owner][name],
         };
         let Binding::Local { mutable, .. } = &mut entry.binding else {

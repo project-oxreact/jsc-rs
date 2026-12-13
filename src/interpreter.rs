@@ -221,6 +221,10 @@ pub(crate) enum ResumeMode {
 }
 
 enum Exit {
+    Deferred {
+        offset: usize,
+        body: usize,
+    },
     /// An operand that is an object needs its conversion hooks, which only a
     /// frame of script calls can run. The frame gets the operands and gives
     /// the value of the whole operation. A fused compare and branch has no
@@ -481,6 +485,7 @@ pub(crate) enum FieldSite {
 /// Source text and per-block metadata for diagnostics and profiling.
 #[derive(Clone, Copy)]
 struct SourceText<'a> {
+    deferred: Option<&'a crate::modules::DeferredMap>,
     text: &'a [u16],
     field_site: Option<FieldSite>,
     spread_sites: &'a [usize],
@@ -510,6 +515,7 @@ impl Frame<'_> {
             &Rc::default(),
             &mut object::CallArguments::default(),
             SourceText {
+                deferred: None,
                 text: &[],
                 field_site: None,
                 expression_spans: None,
@@ -579,6 +585,7 @@ impl Frame<'_> {
                 offset,
                 opcode: "op_new_func_exp",
             }),
+            Exit::Deferred { .. } => Err(Error::Heap),
             Exit::Accessor { offset, .. } => Err(Error::Unsupported {
                 offset,
                 opcode: "accessor",
@@ -1128,6 +1135,18 @@ where
                 | "put_by_val"
                 | "del_by_val"
                 | "in_by_val" => {
+                    if let Some(table) = source.deferred
+                        && matches!(
+                            op,
+                            "get_by_val" | "in_by_val" | "get_by_val_with_this" | "del_by_val"
+                        )
+                        && let Some(body) = table.pending(&read(1)?, Some(&read(2)?))
+                    {
+                        return Ok(Exit::Deferred {
+                            offset: inst.offset(),
+                            body,
+                        });
+                    }
                     if let Some(function) = source.block_id {
                         let site = PropertySite::new(function, inst.offset());
                         let named_key = |key_operand: usize, by_id_operand: usize| {

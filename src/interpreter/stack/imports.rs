@@ -96,3 +96,44 @@ impl<'a, B: Copy> Stack<'a, B> {
         Ok(())
     }
 }
+
+impl<'a, B: Copy> Stack<'a, B> {
+    pub(super) fn evaluate_deferred(
+        &mut self,
+        offset: usize,
+        body: usize,
+        functions: &[Code<'a, B>],
+        realm: &Rc<Realm>,
+        available: &mut usize,
+    ) -> Result<(), Error> {
+        let (id, function) = match self.tasks.modules.as_ref().ok_or(Error::Heap)?.inline_body(
+            body,
+            realm,
+            &mut self.budget,
+        ) {
+            Ok(pair) => pair,
+            Err(Error::Thrown { value, .. }) => return self.raise(available, offset, value),
+            Err(error) => return Err(error),
+        };
+        let caller = self.last_mut().ok_or(Error::Heap)?;
+        caller.pc = offset;
+        caller.call_site = offset;
+        caller.dst = Destination::Discard;
+        let info = function.object()?.callback_info().ok_or(Error::Heap)?;
+        let code = functions.get(info.index).ok_or(Error::Heap)?;
+        realm.enter_global(self.frame(info.parent.frame).global);
+        if let Some(mut child) =
+            self.activate(code.clone(), &[], info.parent, None, realm, available)?
+        {
+            self.tasks
+                .modules
+                .as_mut()
+                .ok_or(Error::Heap)?
+                .begin_inline(id);
+            child.deferred_body = Some(id);
+            child.registers[child.block.locals + CALLEE] = function;
+            self.push(child);
+        }
+        Ok(())
+    }
+}

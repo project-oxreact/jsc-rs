@@ -15,6 +15,7 @@ enum State {
 }
 
 struct Body {
+    deferred: Option<crate::objects::Value>,
     function: R,
     has_await: bool,
     dependencies: Vec<usize>,
@@ -36,6 +37,7 @@ struct Entry {
 #[derive(Default)]
 pub(in crate::interpreter::stack) struct Modules {
     entry: Option<Entry>,
+    pub(in crate::interpreter::stack) deferred: crate::modules::DeferredMap,
     pub(in crate::interpreter::stack) registry: Registry,
     bodies: Vec<Body>,
     ready: BinaryHeap<Reverse<usize>>,
@@ -74,6 +76,14 @@ impl Modules {
         for module in plan {
             let body = self.bodies.len();
             let namespace = frame.read(module.namespace)?;
+            let deferred = module.deferred.map(|r| frame.read(r)).transpose()?;
+            let handle = if let Some(ns) = &deferred {
+                let handle = ns.object()?.identity();
+                self.deferred.0.insert(handle, body);
+                Some(handle)
+            } else {
+                None
+            };
             let cells = module
                 .cells
                 .iter()
@@ -85,10 +95,12 @@ impl Modules {
                     linkage: module.linkage.clone(),
                     body,
                     namespace,
+                    deferred,
                     cells,
                 },
             );
             self.bodies.push(Body {
+                deferred: handle,
                 function: frame.read(module.register)?,
                 has_await: module.linkage.top_level_await,
                 dependencies: Vec::new(),
@@ -134,6 +146,9 @@ impl Modules {
         }
         for instance in self.registry.instances.values() {
             mark(&instance.namespace);
+            if let Some(ns) = &instance.deferred {
+                mark(ns);
+            }
             for cell in instance.cells.values() {
                 mark(cell);
             }
@@ -268,6 +283,9 @@ impl Modules {
                 }
             }
         } else {
+            if let Some(handle) = self.bodies[id].deferred {
+                self.deferred.0.remove(&handle);
+            }
             self.bodies[id].state = State::Done;
             self.publish(realm, id, None, queue)?;
             for parent in std::mem::take(&mut self.bodies[id].parents) {
@@ -451,5 +469,62 @@ impl Tasks {
             .unwrap()
             .complete(realm, id, result, &mut self.queue)?;
         self.run_modules(realm)
+    }
+}
+
+impl Modules {
+    // Find one runnable synchronous predecessor. Dispatch it on the current
+    // stack, then retry the original observation. No job checkpoint occurs.
+    pub(in crate::interpreter::stack) fn inline_body(
+        &self,
+        mut id: usize,
+        realm: &Rc<Realm>,
+        budget: &mut usize,
+    ) -> Result<(usize, R), Error> {
+        'walk: loop {
+            let body = &self.bodies[id];
+            *budget = budget
+                .checked_sub(1 + body.dependencies.len() + self.walk.len())
+                .ok_or(Error::BudgetExceeded(0))?;
+            if let State::Failed(reason) = &body.state {
+                return Err(Error::Thrown {
+                    offset: 0,
+                    value: reason.clone(),
+                });
+            }
+            if !matches!(body.state, State::Fresh)
+                || body.has_await
+                || self.walk.iter().any(|&(node, _)| node == id)
+            {
+                return Err(Error::Thrown {
+                    offset: 0,
+                    value: realm.exception(
+                        "TypeError",
+                        R::text("Unable to synchronously evaluate deferred module"),
+                    )?,
+                });
+            }
+            for &dep in &body.dependencies {
+                if !matches!(self.bodies[dep].state, State::Done) {
+                    id = dep;
+                    continue 'walk;
+                }
+            }
+            return Ok((id, body.function.clone()));
+        }
+    }
+    pub(in crate::interpreter::stack) fn begin_inline(&mut self, id: usize) {
+        self.bodies[id].state = State::Pending;
+    }
+    pub(in crate::interpreter::stack) fn finish_inline(&mut self, id: usize, error: Option<R>) {
+        let body = &mut self.bodies[id];
+        if let Some(error) = error {
+            body.state = State::Failed(error)
+        } else {
+            body.state = State::Done;
+            if let Some(handle) = body.deferred {
+                self.deferred.0.remove(&handle);
+            }
+        }
     }
 }

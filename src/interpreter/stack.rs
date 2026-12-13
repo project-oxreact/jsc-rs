@@ -546,6 +546,7 @@ struct Activation<'a, B> {
     trap: Option<Box<super::object::proxy::Trap>>,
     job_callback: bool,
     wasm: Option<WasmWork>,
+    deferred_body: Option<usize>,
     // A running generator roots its iterator. While suspended the link
     // points the other way, from the iterator to this activation.
     generator: Option<RuntimeValue>,
@@ -632,6 +633,7 @@ impl<'a, B> Activation<'a, B> {
             trap: None,
             job_callback: false,
             wasm: None,
+            deferred_body: None,
             generator: None,
             suspension: None,
             async_promise: None,
@@ -1696,6 +1698,11 @@ pub(crate) trait ScriptHost: Copy {
     fn prints(self) -> bool;
     /// Whether this call reports the source URL of its caller.
     fn caller_source_origin(self) -> bool;
+    fn deferred_observation(
+        self,
+        table: &crate::modules::DeferredMap,
+        args: &[RuntimeValue],
+    ) -> Option<usize>;
     fn at_call_site(self, call: (usize, usize)) -> Self;
     fn compile_builtin(method: BuiltinFrame) -> Result<Block<Self>, Error>;
 }
@@ -2458,6 +2465,12 @@ fn drive_in_place<B: ScriptHost>(
                 &realm,
                 arguments,
                 super::SourceText {
+                    deferred: stack
+                        .tasks
+                        .modules
+                        .as_ref()
+                        .map(|m| &m.deferred)
+                        .filter(|t| !t.0.is_empty()),
                     text: source,
                     field_site,
                     expression_spans: Some(&block.expression_spans),
@@ -2483,6 +2496,12 @@ fn drive_in_place<B: ScriptHost>(
                 &realm,
                 arguments,
                 super::SourceText {
+                    deferred: stack
+                        .tasks
+                        .modules
+                        .as_ref()
+                        .map(|m| &m.deferred)
+                        .filter(|t| !t.0.is_empty()),
                     text: source,
                     field_site,
                     expression_spans: Some(&block.expression_spans),
@@ -2674,6 +2693,9 @@ fn drive_in_place<B: ScriptHost>(
             exit => exit,
         };
         match exit {
+            Exit::Deferred { offset, body } => {
+                stack.evaluate_deferred(offset, body, &functions, &realm, &mut available)?;
+            }
             Exit::Await {
                 point: _,
                 offset,
@@ -2828,6 +2850,14 @@ fn drive_in_place<B: ScriptHost>(
                 } else {
                     value
                 };
+                if let Some(id) = active.deferred_body.take() {
+                    stack
+                        .tasks
+                        .modules
+                        .as_mut()
+                        .ok_or(Error::Heap)?
+                        .finish_inline(id, None);
+                }
                 if let Some(ModulePlan::Graph { bodies, .. }) = block.module_plan.as_deref() {
                     let importing = stack.tasks.installing.take();
                     let (frame, _) = stack.frames[id].as_mut().ok_or(Error::Heap)?.frame();
@@ -3026,6 +3056,14 @@ fn drive_in_place<B: ScriptHost>(
                 };
                 if reg != callee || (construct && !matches!(target, Callee::Register(_))) {
                     return Err(unsupported);
+                }
+                if let Callee::Host(host) = target
+                    && let Some(graph) = &stack.tasks.modules
+                    && !graph.deferred.0.is_empty()
+                    && let Some(body) = host.deferred_observation(&graph.deferred, &args)
+                {
+                    stack.evaluate_deferred(offset, body, &functions, &realm, &mut available)?;
+                    continue;
                 }
                 if let Callee::Host(host) = target
                     && let Some(scope) = host.collection_scope()
@@ -3892,7 +3930,14 @@ fn unwind<B: Copy>(
             stack.tasks.reject_request(iterator, value);
             return Ok(None);
         }
-        if frame.job_callback {
+        if let Some(id) = frame.deferred_body.take() {
+            stack
+                .tasks
+                .modules
+                .as_mut()
+                .ok_or(Error::Heap)?
+                .finish_inline(id, Some(value.clone()));
+        } else if frame.job_callback {
             let promise = frame.async_promise.take();
             stack.pop(available);
             #[cfg(feature = "baseline-jit")]

@@ -256,6 +256,7 @@ pub(crate) struct ModuleBody {
     pub cycle_root: usize,
     pub name: String,
     pub namespace: i32,
+    pub deferred: Option<i32>,
     pub cells: Vec<(String, i32)>,
     pub dependencies: Vec<String>,
 }
@@ -266,6 +267,7 @@ pub(crate) struct Instance {
     pub linkage: std::sync::Arc<crate::parser::Module>,
     pub body: usize,
     pub namespace: RuntimeValue,
+    pub deferred: Option<RuntimeValue>,
     pub cells: std::collections::HashMap<String, RuntimeValue>,
 }
 
@@ -307,4 +309,25 @@ pub(crate) enum ModulePlan<B> {
         synchronous: bool,
         loader: Option<Loader<B>>,
     },
+}
+
+// Weak identity index. The instance table roots each live namespace and
+// the VM removes successful bodies from the lookup fast path.
+#[derive(Default)]
+pub(crate) struct DeferredMap(pub std::collections::HashMap<crate::objects::Value, usize>);
+impl DeferredMap {
+    pub(crate) fn pending(&self, base: &RuntimeValue, key: Option<&RuntimeValue>) -> Option<usize> {
+        let RuntimeValue::Object(object) = base else {
+            return None;
+        };
+        let id = *self.0.get(&object.identity())?;
+        if let Some(key) = key
+            && (matches!(key, RuntimeValue::Symbol(_))
+                || (key.string_len() == Some(4)
+                    && key.try_display(4).ok().as_deref() == Some("then")))
+        {
+            return None;
+        }
+        Some(id)
+    }
 }

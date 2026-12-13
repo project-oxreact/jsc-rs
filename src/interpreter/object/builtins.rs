@@ -254,13 +254,17 @@ impl Runtime<'_> {
         Ok(Word::from_bool(define).into())
     }
 
-    pub(crate) fn finish_namespace(&self, value: &R) -> Result<R, Error> {
+    pub(crate) fn finish_namespace(&self, value: &R, deferred: bool) -> Result<R, Error> {
         let id = value.object()?.0.id;
         let key = self
             .realm
             .well_known_key(super::WellKnown::ToStringTag)
             .map_err(|_| Error::Heap)?;
-        let tag = self.realm.store(R::text("Module"))?;
+        let tag = self.realm.store(R::text(if deferred {
+            "Deferred Module"
+        } else {
+            "Module"
+        }))?;
         let descriptor =
             crate::property::Descriptor::data(Some(tag), Some(false), Some(false), Some(false));
         self.realm

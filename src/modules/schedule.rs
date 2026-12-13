@@ -89,3 +89,46 @@ mod tests {
         assert!(waits("side").is_empty());
     }
 }
+
+// Deferred imports link the whole graph, but only dependencies containing
+// top-level await are eager. Walk through synchronous intermediates without
+// evaluating them. Resolution has already consumed the original edge list.
+pub(super) fn defer(units: &mut [Unit]) -> Result<(), super::Error> {
+    let mut work = 1usize << 20;
+    let mut changes = vec![];
+    let mut targets = vec![];
+    for (id, unit) in units.iter().enumerate() {
+        if !unit.syntax.request_info.iter().any(|r| r.deferred) {
+            continue;
+        }
+        let mut seen = vec![false; units.len()];
+        let mut eager = vec![];
+        for (&dep, request) in unit.dependencies.iter().zip(&unit.syntax.request_info) {
+            if !request.deferred {
+                eager.push(dep);
+                continue;
+            }
+            targets.push(dep);
+            let mut stack = vec![dep];
+            while let Some(i) = stack.pop() {
+                work = work.checked_sub(1).ok_or(super::Error::Limit)?;
+                if std::mem::replace(&mut seen[i], true) {
+                    continue;
+                }
+                if units[i].syntax.top_level_await {
+                    eager.push(i);
+                } else {
+                    stack.extend(units[i].dependencies.iter().rev());
+                }
+            }
+        }
+        changes.push((id, eager));
+    }
+    for id in targets {
+        units[id].deferred = true;
+    }
+    for (id, deps) in changes {
+        units[id].dependencies = deps;
+    }
+    Ok(())
+}

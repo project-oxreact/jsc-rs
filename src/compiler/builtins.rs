@@ -168,7 +168,7 @@ pub(super) enum Host {
     ObjectValue,
     DerivedObject,
     LiteralPrototype,
-    FinishNamespace,
+    FinishNamespace(bool),
     NumberMethod(NumberMethod),
     Json(JsonMethod),
     RegexStep(crate::interpreter::RegexStep),
@@ -2282,7 +2282,7 @@ impl Builtin {
             Host::IntlLocaleCreate => return runtime.intl_locale_create(args, site),
             Host::IntlLocaleGet(name) => return runtime.intl_locale_get(name, first, site),
             Host::DerivedObject => return runtime.derived_object(first, argument(args, 1)),
-            Host::FinishNamespace => return runtime.finish_namespace(first),
+            Host::FinishNamespace(deferred) => return runtime.finish_namespace(first, deferred),
             Host::ScriptBinding => return runtime.script_binding(first),
             Host::CheckScriptBinding(write) => {
                 return runtime.check_script_binding(first, argument(args, 1), write, site);

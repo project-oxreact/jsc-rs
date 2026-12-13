@@ -86,7 +86,8 @@
 //! both start as the normalized virtual ID. They expose no host location.
 //! Mutating them does not change the module ID used for resolution.
 //! JSON and text imports each expose a single default binding. CSS, binary
-//! WebAssembly and deferred requests fail explicitly at link time. Dynamic import options
+//! WebAssembly requests fail explicitly at link time. Deferred namespace
+//! imports evaluate synchronous code on first observation. Dynamic import options
 //! follow the same type policy. Calls to `import.defer`
 //! are valid syntax but rejected by the bytecode compiler. Conversion uses
 //! the interpreter's existing subset of object hooks and string conversions.
@@ -105,7 +106,7 @@ pub use evaluation::{
     TurnError, Waiting,
 };
 pub(crate) use evaluation::{
-    Instance, LoadError, LoadedCode, Loader, ModuleBody, ModulePlan, Registry,
+    DeferredMap, Instance, LoadError, LoadedCode, Loader, ModuleBody, ModulePlan, Registry,
 };
 
 use crate::parser::{self, ExportSource, ImportName};
@@ -206,6 +207,7 @@ pub struct Graph {
 #[derive(Debug)]
 pub(crate) struct Unit {
     pub kind: ModuleType,
+    pub deferred: bool,
     pub key: String,
     pub id: String,
     pub source: Vec<u16>,
@@ -254,7 +256,7 @@ impl Unit {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Target {
     Local(usize, String),
-    Namespace(usize),
+    Namespace(usize, bool),
 }
 
 impl Graph {
@@ -433,7 +435,7 @@ where
             .ok_or(Error::Limit)?;
         let mut dependencies = Vec::with_capacity(syntax.requests.len());
         for (request, info) in syntax.requests.iter().zip(&syntax.request_info) {
-            let Some(request_type) = ModuleType::request(info).filter(|_| !info.deferred) else {
+            let Some(request_type) = ModuleType::request(info) else {
                 return Err(Error::UnsupportedRequest {
                     module: id.clone(),
                     specifier: request.clone(),
@@ -455,6 +457,7 @@ where
         units.push(Unit {
             key,
             kind,
+            deferred: false,
             id,
             source,
             syntax,
@@ -465,8 +468,9 @@ where
             exports: Vec::new(),
         });
     }
-    let order = postorder(&units);
     resolve_bindings(&mut units)?;
+    schedule::defer(&mut units)?;
+    let order = postorder(&units);
     schedule::prepare(&mut units, &order);
     Ok(Graph {
         units,
@@ -478,27 +482,35 @@ where
 // Mark on entry, append on exit. Back edges never recurse through Rust.
 fn postorder(units: &[Unit]) -> Vec<usize> {
     let mut seen = vec![false; units.len()];
-    seen[0] = true;
-    let mut stack = vec![(0, 0)];
     let mut order = Vec::with_capacity(units.len());
-    while let Some((module, next)) = stack.last_mut() {
-        if let Some(&dependency) = units[*module].dependencies.get(*next) {
-            *next += 1;
-            if !std::mem::replace(&mut seen[dependency], true) {
-                stack.push((dependency, 0))
+    // Disconnected deferred subgraphs still need instantiation. The entry
+    // remains last, as required by the evaluation checkpoint.
+    for start in 0..units.len() {
+        if std::mem::replace(&mut seen[start], true) {
+            continue;
+        }
+        let mut stack = vec![(start, 0)];
+        while let Some((module, next)) = stack.last_mut() {
+            if let Some(&dependency) = units[*module].dependencies.get(*next) {
+                *next += 1;
+                if !std::mem::replace(&mut seen[dependency], true) {
+                    stack.push((dependency, 0))
+                }
+            } else {
+                order.push(*module);
+                stack.pop();
             }
-        } else {
-            order.push(*module);
-            stack.pop();
         }
     }
+    order.retain(|&i| i != 0);
+    order.push(0);
     order
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Resolution<'a> {
     Local(usize, &'a str),
-    Namespace(usize),
+    Namespace(usize, bool),
     Ambiguous,
 }
 
@@ -538,7 +550,11 @@ fn propagate(units: &[Unit]) -> Result<Vec<Exports<'_>>, Error> {
             };
             let dep = unit.dependencies[request];
             match imported {
-                ImportName::Namespace => queue.push_back((index, name, Resolution::Namespace(dep))),
+                ImportName::Namespace => queue.push_back((
+                    index,
+                    name,
+                    Resolution::Namespace(dep, unit.syntax.request_info[request].deferred),
+                )),
                 ImportName::Name(key) => aliases.entry((dep, key)).or_default().push((index, name)),
             }
         }
@@ -595,7 +611,7 @@ fn resolve_bindings(units: &mut [Unit]) -> Result<(), Error> {
                 .ok_or(Error::Limit)?;
             let target = match target {
                 Resolution::Local(id, local) => Target::Local(id, local.into()),
-                Resolution::Namespace(id) => Target::Namespace(id),
+                Resolution::Namespace(id, deferred) => Target::Namespace(id, deferred),
                 Resolution::Ambiguous => unreachable!(),
             };
             Ok((name.to_owned(), target))
@@ -604,7 +620,9 @@ fn resolve_bindings(units: &mut [Unit]) -> Result<(), Error> {
         for import in &unit.syntax.imports {
             let dep = unit.dependencies[import.request];
             let target = match &import.imported {
-                ImportName::Namespace => Resolution::Namespace(dep),
+                ImportName::Namespace => {
+                    Resolution::Namespace(dep, unit.syntax.request_info[import.request].deferred)
+                }
                 ImportName::Name(name) => require(dep, name)?,
             };
             let (name, target) = materialize(&import.local, target)?;
