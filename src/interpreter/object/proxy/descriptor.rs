@@ -7,7 +7,8 @@ use super::{
     builtins, unsupported,
 };
 use crate::interpreter::object::{Realm, define_property};
-use crate::property::{Descriptor, validate_and_apply};
+use crate::objects::Value;
+use crate::property::{Descriptor, PropertyKey, validate_and_apply};
 use std::rc::Rc;
 
 const UNDEFINED: R = R::Scalar(Word::UNDEFINED);
@@ -33,6 +34,14 @@ impl Snapshot {
             return Err(unsupported());
         }
         let desc = define_property::to_descriptor(&Runtime::new(realm), value, site)?;
+        Self::from_descriptor(realm, &desc, complete)
+    }
+
+    fn from_descriptor(
+        realm: &Rc<Realm>,
+        desc: &Descriptor<Value>,
+        complete: bool,
+    ) -> Result<Self, Error> {
         let load = |v: Option<&_>| {
             v.map(|v| realm.load(*v))
                 .transpose()
@@ -144,6 +153,28 @@ impl ObjectRef {
         )
     }
 
+    /// Descriptor field getters have already run in script frames. Keep the
+    /// result for invariant checks even if the trap mutates its argument.
+    pub(in crate::interpreter::object) fn proxy_definition_target(
+        &self,
+        key: PropertyKey,
+        descriptor: &Descriptor<Value>,
+        reflect: bool,
+    ) -> Result<ObjectRef, Error> {
+        let desc = Snapshot::from_descriptor(&self.0.realm, descriptor, false)?;
+        self.prepare_definition(self.key_value(key)?, desc, !reflect)
+    }
+
+    fn prepare_definition(&self, key: R, desc: Snapshot, object: bool) -> Result<ObjectRef, Error> {
+        let params = vec![key, desc.object(&self.0.realm)?];
+        let mode = if object {
+            Define::Object
+        } else {
+            Define::Reflect
+        };
+        self.prepare(Kind::Define(mode, Box::new(desc)), params, true)
+    }
+
     pub(super) fn proxy_define(
         &self,
         args: &[R],
@@ -154,19 +185,7 @@ impl ObjectRef {
         let key = self.key_value(args.get(1).unwrap_or(&UNDEFINED).key()?)?;
         let input = args.get(2).unwrap_or(&UNDEFINED);
         let desc = Snapshot::read(realm, input, site, false)?;
-        let params = vec![key.clone(), desc.object(realm)?];
-        let target = self.prepare(
-            Kind::Define(
-                if object {
-                    Define::Object
-                } else {
-                    Define::Reflect
-                },
-                Box::new(desc),
-            ),
-            params,
-            true,
-        )?;
+        let target = self.prepare_definition(key.clone(), desc, object)?;
         let forwarded = [R::Object(target), key, input.clone()];
         let runtime = Runtime::new(realm);
         if object {

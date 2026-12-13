@@ -153,13 +153,7 @@ impl Runtime<'_> {
         site: Site<'_>,
     ) -> Result<R, Error> {
         let proxy = |value: &R| matches!(value, R::Object(object) if object.is_proxy());
-        if if reflect {
-            proxy(target)
-        } else {
-            [target, property, descriptor]
-                .iter()
-                .any(|value| proxy(value))
-        } {
+        if proxy(property) || proxy(descriptor) {
             return Err(super::proxy::unsupported());
         }
         if !reflect
@@ -284,7 +278,21 @@ impl Runtime<'_> {
             },
         )
         .map_err(|error| descriptor_error(self, error, site))?;
-        let success = define_one(self, object.0.id, &property, &descriptor, site, reflect)?;
+        let forwarded;
+        let destination = if object.is_proxy() {
+            forwarded = object.proxy_definition_target(property.clone(), &descriptor, reflect)?;
+            &forwarded
+        } else {
+            object
+        };
+        let success = define_one(
+            self,
+            destination.0.id,
+            &property,
+            &descriptor,
+            site,
+            reflect,
+        )?;
         Ok(if reflect {
             Word::from_bool(success).into()
         } else {

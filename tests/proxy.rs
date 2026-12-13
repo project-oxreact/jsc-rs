@@ -345,6 +345,18 @@ fn native_prototype_traps() {
 
 const DESCRIPTORS: &[(&str, &str)] = &[
     (
+        r"
+        let t={}, n=0, h={get defineProperty(){print('lookup',n);return function(o,k,d){
+            gc();print(k,d.value,n);return Reflect.defineProperty(o,k,d)
+        }}};
+        let p=new Proxy(t,h), d={get value(){return ++n},configurable:true};
+        print(Object.defineProperty(p,'x',d)===p,t.x,n);
+        delete h.defineProperty;
+        print(Reflect.defineProperty(p,'x',d),t.x,n);
+        ",
+        "lookup 1\nx 1 1\ntrue 1 1\ntrue 2 2",
+    ),
+    (
         r#"
         let s=Symbol(), t={}, h={}, p=new Proxy(t,h);
         print(Object.defineProperty(p,s,{value:1,configurable:true})===p,Object.hasOwn(p,s));
