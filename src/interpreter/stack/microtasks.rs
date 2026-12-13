@@ -510,7 +510,7 @@ impl Tasks {
                 if !callable(&first) {
                     return self.fail(realm, "Promise constructor takes a function argument");
                 }
-                let target = realm.new_promise()?;
+                let target = realm.construct_promise(&receiver)?;
                 self.after.push(After::Return(target.clone()));
                 self.executor(realm, target, first, UNDEFINED)
             }

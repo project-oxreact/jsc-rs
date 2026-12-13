@@ -140,12 +140,7 @@ impl Runtime<'_> {
                 site,
             ));
         }
-        if native
-            || (target != new_target
-                && [target, new_target]
-                    .iter()
-                    .any(|v| v.object().is_ok_and(|o| o.is_promise_constructor())))
-        {
+        if native {
             return Err(Error::Unsupported {
                 offset: site.offset,
                 opcode: "Reflect.construct native constructor",

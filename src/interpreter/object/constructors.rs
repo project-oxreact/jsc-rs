@@ -83,20 +83,16 @@ impl Runtime<'_> {
         let parent = if base.as_scalar().is_some_and(Word::is_null) {
             None
         } else {
-            if base
-                .object()
-                .is_ok_and(|o| o.is_promise_constructor() || o.is_boxing_constructor())
-            {
+            if base.object().is_ok_and(|o| o.is_boxing_constructor()) {
                 return Err(Error::Unsupported {
                     offset: site.offset,
                     opcode: "class heritage from a native constructor",
                 });
             }
-            let Some(function) = base
-                .object()
-                .ok()
-                .filter(|o| o.callback_info().is_some_and(|info| info.constructible))
-            else {
+            let Some(function) = base.object().ok().filter(|o| {
+                o.is_promise_constructor()
+                    || o.callback_info().is_some_and(|info| info.constructible)
+            }) else {
                 return Err(self.throw_type_error("The superclass is not a constructor.", site));
             };
             let parent = match base.get(&R::text("prototype"))? {

@@ -208,6 +208,27 @@ fn shared_dependency_batches_ready_ancestors_in_dfs_order() {
     assert!(matches!(state, Evaluation::Fulfilled(_)));
 }
 
+const SUBCLASS: Files = &[
+    (
+        "main",
+        "import { answer } from './dep';print('main',answer);export {answer}",
+    ),
+    (
+        "dep",
+        "class P extends Promise{static get [Symbol.species](){print('species');return Promise}}
+             let x=P.resolve(20);async function* values(){yield x}
+             let result=values().next();print('intrinsic',result instanceof P);
+             let v=await result;gc();export let answer=v.value+await P.resolve(22)",
+    ),
+];
+
+#[test]
+fn subclass_await_keeps_module_and_generator_promises_intrinsic() {
+    let (state, log) = run(SUBCLASS);
+    assert_eq!(export(state, "answer"), "42");
+    assert_eq!(log, "intrinsic false\nspecies\nspecies\nmain 42");
+}
+
 #[path = "modules/fixture.rs"]
 mod fixture;
 
@@ -225,6 +246,7 @@ fn native_async_module_graphs() {
         EARLY,
         FAILED_CYCLE,
         ASYNC_LOOP,
+        SUBCLASS,
     ]
     .into_iter()
     .enumerate()

@@ -94,7 +94,7 @@ impl Compiler<'_> {
                 && self.host_global(name)
                 && !matches!(
                     name.as_str(),
-                    "undefined" | "Infinity" | "NaN" | "globalThis"
+                    "undefined" | "Infinity" | "NaN" | "globalThis" | "Promise"
                 )
             {
                 return Err(Error::Unsupported {

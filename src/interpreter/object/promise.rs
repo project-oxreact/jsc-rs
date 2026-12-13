@@ -204,7 +204,33 @@ impl Realm {
     }
 
     pub(in crate::interpreter) fn new_promise(self: &Rc<Self>) -> Result<R, Error> {
-        let p = self.create_with_prototype(self.prototypes()?.promise_prototype)?;
+        self.allocate_promise(self.prototypes()?.promise_prototype)
+    }
+
+    // Script class constructors have a data prototype. Super construction
+    // forwards the most derived new.target, including through multiple bases.
+    pub(in crate::interpreter) fn construct_promise(
+        self: &Rc<Self>,
+        target: &R,
+    ) -> Result<R, Error> {
+        let Ok(object) = target.object() else {
+            return self.new_promise();
+        };
+        if object.is_promise_constructor() {
+            return self.new_promise();
+        }
+        if object.is_proxy() {
+            return Err(super::proxy::unsupported());
+        }
+        match self.read_property(target, &R::text("prototype"))? {
+            R::Object(proto) if proto.is_proxy() => Err(super::proxy::unsupported()),
+            R::Object(proto) => self.allocate_promise(proto.identity()),
+            _ => self.new_promise(),
+        }
+    }
+
+    fn allocate_promise(self: &Rc<Self>, prototype: Value) -> Result<R, Error> {
+        let p = self.create_with_prototype(prototype)?;
         self.space
             .vm()
             .write(p.object()?.identity(), |o| {

@@ -7,6 +7,65 @@ use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
     (
+        "class P extends Promise{}class Q extends P{}
+         let p=new Q(r=>r(4)),q=p.then(x=>x+1);
+         print(Object.getPrototypeOf(P)===Promise,Object.getPrototypeOf(Q.prototype)===P.prototype);
+         print(p instanceof Q,p instanceof P,p instanceof Promise,Object.getPrototypeOf(p)===Q.prototype,p.constructor===Q,Q[Symbol.species]===Q);
+         print(Q.resolve(p)===p,P.resolve(p)===p,q instanceof Q);q.then(print)",
+        "true true\ntrue true true true true true\ntrue false true\n5",
+    ),
+    (
+        "let Base=Promise;class P extends Base{tag=7;constructor(e){print('new',new.target===P);super(e);print(this.tag)}static get [Symbol.species](){print('base');return Promise}}
+         let c=P.withResolvers();print(c.promise instanceof P);let v=c.promise.then(x=>x+1);print(v instanceof P,v instanceof Promise);c.resolve(4);v.then(print)",
+        "new true\n7\ntrue\nbase\nfalse true\n5",
+    ),
+    (
+        "class P extends Promise{constructor(e){super((r,j)=>e(x=>{print('r',x);r(x)},j))}static get [Symbol.species](){return null}}
+         let x=P.try(()=>5);let y=x.finally(()=>print('clean'));print(x instanceof P,y instanceof P);y.then(print)",
+        "r 5\ntrue false\nclean\n5",
+    ),
+    (
+        "class P extends Promise{static resolve(x){print('resolve',x,this===P);return super.resolve(x)}}
+         let a=P.all([3,4]);print(a instanceof P);a.then(v=>print(v.join(',')));
+         let b=P.reject('bad').catch(e=>print(e));print(b instanceof P)",
+        "resolve 3 true\nresolve 4 true\ntrue\ntrue\nbad\n3,4",
+    ),
+    (
+        "class P extends Promise{}let a=P.any([P.reject(2),P.reject(5)]);
+         let b=P.allSettled([P.resolve(8),P.reject(9)]),c=P.race([P.resolve(4)]);
+         print(a instanceof P,b instanceof P,c instanceof P);
+         a.catch(e=>print(e.errors.join(',')));b.then(v=>print(v[0].value,v[1].reason));c.then(print)",
+        "true true true\n2,5\n8 9\n4",
+    ),
+    (
+        "class P extends Promise{}let p=P.resolve(7);
+         async function f(){return await p}async function* g(){yield p}
+         let q=f(),r=g().next();print(q instanceof Promise,q instanceof P,r instanceof P,r instanceof Promise);
+         q.then(print);r.then(v=>print(v.value,v.done));fullGC()",
+        "true false false true\n7\n7 false",
+    ),
+    (
+        "function F(){}let p=Reflect.construct(Promise,[r=>r(7)],F);
+         print(p instanceof F,p instanceof Promise,Object.getPrototypeOf(p)===F.prototype);Promise.prototype.then.call(p,print);
+         F.prototype=0;let q=Reflect.construct(Promise,[r=>r(8)],F);print(q instanceof Promise);q.then(print)",
+        "true false true\ntrue\n7\n8",
+    ),
+    (
+        "class P extends Promise{}try{new P(1)}catch(e){print(e.message)}
+         class A extends Promise{constructor(e){super(e);throw 4}}
+         try{A.resolve(2)}catch(e){print(e)}
+         class Bad extends Promise{constructor(e){super(r=>r(1))}}
+         try{Bad.resolve(2)}catch(e){print(e.message)}
+         class B extends Promise{constructor(e){super(e);super(e)}}
+         try{new B(()=>print('run'))}catch(e){print(e.name)}",
+        "Promise constructor takes a function argument\n4\nexecutor did not take a resolve function\nrun\nrun\nReferenceError",
+    ),
+    (
+        "class Q extends Promise{}class P extends Promise{static get [Symbol.species](){return Q}}
+         let x=P.reject(8).finally(()=>Q.resolve(5));print(x instanceof Q,x instanceof P);x.catch(print)",
+        "true false\n8",
+    ),
+    (
         "let d=Object.getOwnPropertyDescriptor(Promise,Symbol.species);
          print(Promise[Symbol.species]===Promise,d.get.name,d.get.length,d.enumerable,d.configurable,d.set===undefined,d.get.call(7))",
         "true get [Symbol.species] 0 false true true 7",
@@ -481,8 +540,8 @@ fn script_promises() {
 #[test]
 fn unsupported_promise_operations_are_explicit() {
     for source in [
-        "let Base=Promise;class P extends Base{}",
-        "Reflect.construct(Promise, [r=>r(1)], function F(){})",
+        "Promise.resolve.call(new Proxy(function C(){},{}),1)",
+        "Promise.withResolvers.call(RegExp)",
     ] {
         assert!(
             matches!(
