@@ -67,8 +67,11 @@
 //! stack destination that aliases another source, is moved. A scratch
 //! register that is a source or a destination of any of those copies is
 //! not used, including a source that is already in its destination.
-//! Result moves stay in result order unless a destination is a hardware
-//! register. Nothing is emitted.
+//! A callee or an address base that an argument move would replace is
+//! copied to a fresh GP temporary before those moves and before an
+//! immediate is materialized. The call uses that copy. A source that is
+//! already the callee register is not copied. Result moves stay in result
+//! order unless a destination is a hardware register. Nothing is emitted.
 //!
 //! An integer argument may be an immediate. A value that fits in a signed
 //! 32-bit immediate uses that form: `Move` sign-extends it and `Move32`
@@ -85,7 +88,7 @@
 use super::{
     Bank, Inst, LINUX_X64_CALLEE_SAVES, MAX_TMP_INDEX, Mention, ParallelCopy, Role,
     STACK_ALIGNMENT_BYTES, ShuffleError, ShuffleLoc, ShufflePlan, ShuffleScratch, ShuffleStep,
-    StackAccess, Tmp, plan_shuffle,
+    StackAccess, StepKind, Tmp, plan_shuffle,
 };
 use std::collections::BTreeSet;
 
@@ -793,22 +796,30 @@ pub enum CCallResults {
     Simultaneous(ShufflePlan),
 }
 
-/// A scalar C call lowered to argument moves, the patch, and result moves.
+/// A scalar C call lowered to a callee copy, argument moves, the patch,
+/// and result moves.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CCallLowering {
     pub plan: CCallPlan,
+    /// Copies of a callee or address base that an argument move would
+    /// replace. Empty when the call still uses the original register.
+    pub preserve: Vec<CCallMove>,
     pub arguments: CCallArguments,
     pub call: CCallInst,
     pub results: CCallResults,
 }
 
 impl CCallLowering {
-    /// Straight-line instructions: argument moves, the patch, then result
-    /// moves. A GP move of 4 bytes is a zero-extending copy. This does not
-    /// emit a call.
+    /// Straight-line instructions: a callee copy when an argument move
+    /// would replace that register, then argument moves, the patch, and
+    /// result moves. A GP move of 4 bytes is a zero-extending copy. This
+    /// does not emit a call.
     #[must_use = "c-call lowering errors are returned, not logged"]
     pub fn insts(&self) -> Result<Vec<Inst>, CCallError> {
         let mut insts = Vec::new();
+        for mov in &self.preserve {
+            insts.push(move_inst(*mov)?);
+        }
         match &self.arguments {
             CCallArguments::Split { stack, registers } => {
                 for mov in stack.iter().chain(registers) {
@@ -855,7 +866,10 @@ impl CCallLowering {
 /// into a register first. An empty result-destination list leaves the
 /// result moves empty. A non-empty list must match the placed results.
 /// Every argument is checked before a fresh temporary is chosen or a
-/// shuffle is planned.
+/// shuffle is planned. When an argument register would replace the callee
+/// or an address base, that GP is copied to a fresh temporary before any
+/// argument move or immediate, and the patch uses the copy. A source that
+/// is already that register is left in place.
 ///
 /// ```
 /// use jsc_rs::air::{
@@ -873,6 +887,7 @@ impl CCallLowering {
 ///     &[],
 ///     &ShuffleScratch::default(),
 /// )?;
+/// assert!(lowered.preserve.is_empty());
 /// let CCallArguments::Split { stack, registers } = &lowered.arguments else {
 ///     panic!("a virtual source is not shuffled as a group");
 /// };
@@ -896,15 +911,20 @@ pub fn lower_c_call(
     let values: Vec<CValue> = args.iter().map(|arg| arg.value).collect();
     let plan = place_c_call(convention, &values, result)?;
     let prepared = prepare_args(args, &plan)?;
-    let call = build_c_call(&plan, callee)?;
+    let mut call = build_c_call(&plan, callee)?;
     reject_callee_scratch(callee, scratch)?;
     let result_copies = result_copies(&plan, result_destinations)?;
     reject_duplicate_destinations(&result_copies)?;
     let mut forbidden = forbidden_gp(callee, &prepared, result_destinations, scratch);
+    let (callee, preserve) = preserve_overwritten(callee, &prepared, &mut forbidden)?;
+    if !preserve.is_empty() {
+        call = build_c_call(&plan, callee)?;
+    }
     let arguments = lower_argument_moves(&prepared, scratch, &mut forbidden)?;
     let results = lower_result_moves(&result_copies, scratch)?;
     Ok(CCallLowering {
         plan,
+        preserve,
         arguments,
         call,
         results,
@@ -1187,6 +1207,58 @@ fn forbidden_gp(
         forbidden.insert(tmp.index);
     }
     forbidden
+}
+
+/// Copy a GP callee or address base that an argument register would
+/// replace. The copy runs before argument moves, so a shuffle may then
+/// donate that register. An identity source is not a replacement.
+fn preserve_overwritten(
+    callee: CCallee,
+    prepared: &[PreparedArg],
+    forbidden: &mut BTreeSet<u32>,
+) -> Result<(CCallee, Vec<CCallMove>), CCallError> {
+    enum Held {
+        Tmp { width: u32 },
+        Addr { offset: i64 },
+    }
+    let (saved, held) = match callee {
+        CCallee::Tmp { tmp, width } if tmp.bank == Bank::Gp => (tmp, Held::Tmp { width }),
+        CCallee::Addr { base, offset } if base.bank == Bank::Gp => (base, Held::Addr { offset }),
+        _ => return Ok((callee, Vec::new())),
+    };
+    if !argument_overwrites(prepared, saved) {
+        return Ok((callee, Vec::new()));
+    }
+    let relay = allocate_relay(forbidden)?;
+    let retargeted = match held {
+        Held::Tmp { width } => CCallee::Tmp { tmp: relay, width },
+        Held::Addr { offset } => CCallee::Addr {
+            base: relay,
+            offset,
+        },
+    };
+    let copy = CCallMove::Copy(ShuffleStep {
+        kind: StepKind::Move,
+        src: ShuffleLoc::reg(saved),
+        dst: ShuffleLoc::reg(relay),
+        width: 8,
+    });
+    Ok((retargeted, vec![copy]))
+}
+
+fn argument_overwrites(prepared: &[PreparedArg], tmp: Tmp) -> bool {
+    prepared.iter().any(|arg| {
+        let CPlace::Reg { tmp: dest, .. } = arg.place else {
+            return false;
+        };
+        if dest != tmp {
+            return false;
+        }
+        match arg.source {
+            PreparedSource::Loc(ShuffleLoc::Reg(src)) => src != tmp,
+            PreparedSource::Loc(ShuffleLoc::Slot { .. }) | PreparedSource::Imm { .. } => true,
+        }
+    })
 }
 
 fn allocate_relay(forbidden: &mut BTreeSet<u32>) -> Result<Tmp, CCallError> {

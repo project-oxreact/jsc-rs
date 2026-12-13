@@ -8457,6 +8457,7 @@ fn ccall_lowering_records_bigimm_and_address_callees() {
         &[],
     )
     .unwrap();
+    assert!(big.preserve.is_empty());
     assert_eq!(
         big.call.operands[1],
         CCallOperand::Callee(CCallee::BigImm { value: -1 })
@@ -8481,6 +8482,7 @@ fn ccall_lowering_records_bigimm_and_address_callees() {
         &[],
     )
     .unwrap();
+    assert!(addr.preserve.is_empty());
     assert_eq!(
         addr.call.operands[1],
         CCallOperand::Callee(CCallee::Addr {
@@ -8503,8 +8505,23 @@ fn ccall_lowering_records_bigimm_and_address_callees() {
         &[],
     )
     .unwrap();
+    let relay = gp(22);
+    assert_eq!(based.preserve.len(), 1);
+    expect_copy(
+        &based.preserve[0],
+        ShuffleLoc::reg(gp(7)),
+        ShuffleLoc::reg(relay),
+        8,
+    );
+    assert_eq!(
+        based.call.operands[1],
+        CCallOperand::Callee(CCallee::Addr {
+            base: relay,
+            offset: 8,
+        })
+    );
     let based_inst = based.call.inst().unwrap();
-    assert_eq!(based_inst.mentions[0], mention(gp(7), Role::Use));
+    assert_eq!(based_inst.mentions[0], mention(relay, Role::Use));
     assert!(based_inst.late_clobbers.contains(&gp(7)));
     assert_eq!(
         based_inst
@@ -8512,8 +8529,12 @@ fn ccall_lowering_records_bigimm_and_address_callees() {
             .iter()
             .filter(|item| item.tmp == gp(7))
             .count(),
-        2
+        1
     );
+    let based_insts = based.insts().unwrap();
+    assert_eq!(based_insts[0], Inst::coalescable_move(gp(7), relay));
+    assert_eq!(based_insts[1], Inst::coalescable_move(gp(21), gp(7)));
+    assert_eq!(based_insts[2].mentions[0], mention(relay, Role::Use));
 }
 
 #[test]
@@ -10035,6 +10056,609 @@ fn ccall_lowering_checks_abi_boundaries_of_overlapping_sources() {
         CCallError::ArgLimit { count: 65 },
         "65 c arguments exceeds the limit of 64",
     );
+}
+
+#[test]
+fn ccall_lowering_preserves_callee_across_immediate_materialization() {
+    let rdi = gp(7);
+    let none = ShuffleScratch::default();
+    let direct = lower_c_call(
+        CallingConvention::LinuxX64SysV,
+        CCallee::tmp(rdi),
+        &[CCallArg::imm(CValue::Int64, 1)],
+        CReturn::Value(CValue::Void),
+        &[],
+        &none,
+    )
+    .unwrap();
+    let relay = gp(16);
+    assert_eq!(direct.preserve.len(), 1);
+    expect_copy(
+        &direct.preserve[0],
+        ShuffleLoc::reg(rdi),
+        ShuffleLoc::reg(relay),
+        8,
+    );
+    let CCallArguments::Split { stack, registers } = &direct.arguments else {
+        panic!("an immediate with no hardware source stays ordered");
+    };
+    assert!(stack.is_empty());
+    expect_imm(&registers[0], 1, ShuffleLoc::reg(rdi), 8, ImmForm::Imm, 1);
+    assert_eq!(
+        direct.call.operands[1],
+        CCallOperand::Callee(CCallee::tmp(relay))
+    );
+    let insts = direct.insts().unwrap();
+    assert_eq!(insts.len(), 3);
+    assert_eq!(insts[0], Inst::coalescable_move(rdi, relay));
+    assert_eq!(insts[1].mentions, vec![mention(rdi, Role::Def)]);
+    assert!(!insts[1].coalescable_move);
+    assert_eq!(insts[2].mentions[0], mention(relay, Role::Use));
+    let mut memory: BTreeMap<ShuffleLoc, u32> = gp_seed(&[(7, 42)], &[]).into_iter().collect();
+    let saved = direct.preserve[0].as_copy().unwrap();
+    memory.insert(saved.dst, memory[&saved.src]);
+    assert_eq!(memory[&ShuffleLoc::reg(relay)], 42);
+
+    let narrow = lower_c_call(
+        CallingConvention::LinuxX64SysV,
+        CCallee::tmp(rdi),
+        &[CCallArg::imm(CValue::Int32, -1)],
+        CReturn::Value(CValue::Void),
+        &[],
+        &none,
+    )
+    .unwrap();
+    expect_copy(
+        &narrow.preserve[0],
+        ShuffleLoc::reg(rdi),
+        ShuffleLoc::reg(relay),
+        8,
+    );
+    let CCallArguments::Split {
+        registers: narrow_regs,
+        ..
+    } = &narrow.arguments
+    else {
+        panic!("an in-range int32 immediate stays ordered");
+    };
+    expect_imm(
+        &narrow_regs[0],
+        -1,
+        ShuffleLoc::reg(rdi),
+        4,
+        ImmForm::Imm,
+        0xffff_ffff,
+    );
+    let narrow_insts = narrow.insts().unwrap();
+    assert_eq!(narrow_insts[0], Inst::coalescable_move(rdi, relay));
+    assert_eq!(narrow_insts[1].mentions, vec![mention(rdi, Role::ZDef)]);
+
+    let mut wide_args = Vec::new();
+    for _ in 0..6 {
+        wide_args.push(CCallArg::imm(CValue::Int64, 1));
+    }
+    wide_args[0] = CCallArg::imm(CValue::Int64, 1i64 << 32);
+    wide_args.push(CCallArg::imm(CValue::Int64, 1i64 << 40));
+    let widened = lower_c_call(
+        CallingConvention::LinuxX64SysV,
+        CCallee::tmp(rdi),
+        &wide_args,
+        CReturn::Value(CValue::Void),
+        &[],
+        &none,
+    )
+    .unwrap();
+    let stack_relay = gp(17);
+    expect_copy(
+        &widened.preserve[0],
+        ShuffleLoc::reg(rdi),
+        ShuffleLoc::reg(relay),
+        8,
+    );
+    let CCallArguments::Split {
+        stack: wide_stack,
+        registers: wide_regs,
+    } = &widened.arguments
+    else {
+        panic!("immediates with no hardware source stay ordered");
+    };
+    assert_eq!(relay_of(&wide_stack[0]), stack_relay);
+    expect_imm(
+        &wide_regs[0],
+        1i64 << 32,
+        ShuffleLoc::reg(rdi),
+        8,
+        ImmForm::BigImm,
+        1u64 << 32,
+    );
+    let wide_insts = widened.insts().unwrap();
+    assert_eq!(wide_insts[0], Inst::coalescable_move(rdi, relay));
+    assert_eq!(
+        wide_insts[1].mentions,
+        vec![mention(stack_relay, Role::Def)]
+    );
+    assert!(wide_insts.iter().any(|inst| {
+        inst.mentions
+            .iter()
+            .any(|item| item.tmp == rdi && item.role == Role::Def)
+    }));
+
+    let addressed = lower_c_call(
+        CallingConvention::LinuxX64SysV,
+        CCallee::Addr {
+            base: rdi,
+            offset: 8,
+        },
+        &[CCallArg::imm(CValue::Int64, 1)],
+        CReturn::Value(CValue::Void),
+        &[],
+        &none,
+    )
+    .unwrap();
+    assert_eq!(
+        addressed.call.operands[1],
+        CCallOperand::Callee(CCallee::Addr {
+            base: relay,
+            offset: 8,
+        })
+    );
+    assert_eq!(
+        addressed.insts().unwrap()[0],
+        Inst::coalescable_move(rdi, relay)
+    );
+
+    let blocked = lower_c_call(
+        CallingConvention::LinuxX64SysV,
+        CCallee::tmp(rdi),
+        &[CCallArg::imm(CValue::Int64, 1)],
+        CReturn::Value(CValue::Int64),
+        &[ShuffleLoc::reg(gp(16))],
+        &none,
+    )
+    .unwrap();
+    expect_copy(
+        &blocked.preserve[0],
+        ShuffleLoc::reg(rdi),
+        ShuffleLoc::reg(gp(17)),
+        8,
+    );
+    let CCallResults::Sequential(results) = &blocked.results else {
+        panic!("a virtual result stays sequential");
+    };
+    expect_move(
+        &results[0],
+        ShuffleLoc::reg(gp(RETURN_GPR)),
+        ShuffleLoc::reg(gp(16)),
+        8,
+    );
+
+    let wide = 1i64 << 32;
+    let bad = [CCallArg::imm(CValue::Int32, wide)];
+    let before = bad;
+    let message = format!("argument 0 immediate {wide} does not fit in a signed 32-bit immediate");
+    assert_ccall(
+        lower_c_call(
+            CallingConvention::LinuxX64SysV,
+            CCallee::tmp(rdi),
+            &bad,
+            CReturn::Value(CValue::Void),
+            &[],
+            &none,
+        )
+        .unwrap_err(),
+        CCallError::ImmediateRange {
+            index: 0,
+            value: wide,
+        },
+        &message,
+    );
+    assert_eq!(bad, before);
+    assert_ccall(
+        lower_c_call(
+            CallingConvention::LinuxX64SysV,
+            CCallee::tmp(rdi),
+            &[CCallArg::imm(CValue::Int64, 1)],
+            CReturn::Value(CValue::Void),
+            &[],
+            &ShuffleScratch {
+                gp: vec![rdi],
+                fp: vec![],
+            },
+        )
+        .unwrap_err(),
+        CCallError::Scratch { tmp: rdi },
+        "c-call scratch gp7 is the callee and is live across the moves",
+    );
+}
+
+#[test]
+fn ccall_lowering_preserves_callee_with_no_spare_register() {
+    let rdi = gp(7);
+    let rsi = gp(6);
+    let none = ShuffleScratch::default();
+    let args = donated_stack_args(CCallArg::loc(CValue::Int64, ShuffleLoc::reg(gp(21))));
+    let lowered = lower_c_call(
+        CallingConvention::LinuxX64SysV,
+        CCallee::tmp(rdi),
+        &args,
+        CReturn::Value(CValue::Void),
+        &[],
+        &none,
+    )
+    .unwrap();
+    let relay = gp(22);
+    assert_eq!(lowered.plan.call_arg_area, 16);
+    expect_copy(
+        &lowered.preserve[0],
+        ShuffleLoc::reg(rdi),
+        ShuffleLoc::reg(relay),
+        8,
+    );
+    let CCallArguments::Simultaneous { copies, immediates } = &lowered.arguments else {
+        panic!("a stack source is one shuffle");
+    };
+    assert!(immediates.is_empty());
+    assert!(
+        copies
+            .steps
+            .iter()
+            .any(|step| { step.kind == StepKind::Save && step.dst == ShuffleLoc::reg(rdi) })
+    );
+    assert!(
+        copies.steps.iter().all(|step| {
+            step.src != ShuffleLoc::reg(relay) && step.dst != ShuffleLoc::reg(relay)
+        })
+    );
+    let copies_in = argument_copies(&args, &lowered.plan);
+    assert_eq!(
+        *copies,
+        plan_shuffle(&copies_in, &ShuffleScratch::default()).unwrap()
+    );
+    let seed = gp_seed(&[(7, 42), (6, 11), (21, 7)], &[(0, 9)]);
+    assert_parallel_copies(&copies.steps, &copies_in, &seed);
+    let mut steps = vec![lowered.preserve[0].as_copy().unwrap()];
+    steps.extend(copies.steps.iter().copied());
+    let memory = run_moves(&steps, &seed);
+    assert_eq!(memory[&ShuffleLoc::reg(relay)], 42);
+    assert_eq!(memory[&ShuffleLoc::reg(rdi)], 7);
+    assert_eq!(memory[&ShuffleLoc::reg(rsi)], 9);
+    assert_eq!(memory[&ShuffleLoc::slot(Bank::Gp, 0)], 11);
+    assert_eq!(
+        lowered.call.operands[1],
+        CCallOperand::Callee(CCallee::tmp(relay))
+    );
+    assert_eq!(
+        lowered.insts().unwrap()[0],
+        Inst::coalescable_move(rdi, relay)
+    );
+
+    let immediate_args = donated_stack_args(CCallArg::imm(CValue::Int64, 5));
+    let materialized = lower_c_call(
+        CallingConvention::LinuxX64SysV,
+        CCallee::tmp(rdi),
+        &immediate_args,
+        CReturn::Value(CValue::Void),
+        &[],
+        &none,
+    )
+    .unwrap();
+    expect_copy(
+        &materialized.preserve[0],
+        ShuffleLoc::reg(rdi),
+        ShuffleLoc::reg(gp(16)),
+        8,
+    );
+    let CCallArguments::Simultaneous {
+        copies: imm_copies,
+        immediates,
+    } = &materialized.arguments
+    else {
+        panic!("a stack source is one shuffle");
+    };
+    assert_eq!(immediates.len(), 1);
+    expect_imm(
+        &immediates[0],
+        5,
+        ShuffleLoc::reg(gp(17)),
+        8,
+        ImmForm::Imm,
+        5,
+    );
+    assert!(
+        imm_copies
+            .steps
+            .iter()
+            .any(|step| { step.kind == StepKind::Save && step.dst == ShuffleLoc::reg(rdi) })
+    );
+    let mut imm_seed = gp_seed(&[(7, 42), (6, 11)], &[(0, 9)]);
+    imm_seed.push((ShuffleLoc::reg(gp(17)), 5));
+    let mut imm_steps = vec![materialized.preserve[0].as_copy().unwrap()];
+    imm_steps.extend(imm_copies.steps.iter().copied());
+    let imm_memory = run_moves(&imm_steps, &imm_seed);
+    assert_eq!(imm_memory[&ShuffleLoc::reg(gp(16))], 42);
+    assert_eq!(imm_memory[&ShuffleLoc::reg(rdi)], 5);
+    assert_eq!(imm_memory[&ShuffleLoc::reg(rsi)], 9);
+    assert_eq!(imm_memory[&ShuffleLoc::slot(Bank::Gp, 0)], 11);
+    let imm_insts = materialized.insts().unwrap();
+    assert_eq!(imm_insts[0], Inst::coalescable_move(rdi, gp(16)));
+    assert_eq!(imm_insts[1].mentions, vec![mention(gp(17), Role::Def)]);
+    assert_eq!(
+        imm_insts.last().unwrap().mentions[0],
+        mention(gp(16), Role::Use)
+    );
+
+    let addressed = lower_c_call(
+        CallingConvention::LinuxX64SysV,
+        CCallee::Addr {
+            base: rdi,
+            offset: 8,
+        },
+        &args,
+        CReturn::Value(CValue::Void),
+        &[],
+        &none,
+    )
+    .unwrap();
+    assert_eq!(
+        addressed.call.operands[1],
+        CCallOperand::Callee(CCallee::Addr {
+            base: relay,
+            offset: 8,
+        })
+    );
+    assert_eq!(
+        addressed.insts().unwrap()[0],
+        Inst::coalescable_move(rdi, relay)
+    );
+}
+
+#[test]
+fn ccall_lowering_preserves_callee_through_a_register_cycle() {
+    let rdi = gp(7);
+    let rsi = gp(6);
+    let args = [
+        CCallArg::loc(CValue::Int64, ShuffleLoc::reg(rsi)),
+        CCallArg::loc(CValue::Int64, ShuffleLoc::reg(rdi)),
+    ];
+    let lowered = lower_sysv(CCallee::tmp(rdi), &args, CReturn::Value(CValue::Void), &[]).unwrap();
+    let relay = gp(16);
+    expect_copy(
+        &lowered.preserve[0],
+        ShuffleLoc::reg(rdi),
+        ShuffleLoc::reg(relay),
+        8,
+    );
+    let CCallArguments::Simultaneous { copies, immediates } = &lowered.arguments else {
+        panic!("a hardware cycle is one shuffle");
+    };
+    assert!(immediates.is_empty());
+    let copies_in = argument_copies(&args, &lowered.plan);
+    let seed = gp_seed(&[(7, 42), (6, 7)], &[]);
+    assert_parallel_copies(&copies.steps, &copies_in, &seed);
+    let mut steps = vec![lowered.preserve[0].as_copy().unwrap()];
+    steps.extend(copies.steps.iter().copied());
+    let memory = run_moves(&steps, &seed);
+    assert_eq!(memory[&ShuffleLoc::reg(relay)], 42);
+    assert_eq!(memory[&ShuffleLoc::reg(rdi)], 7);
+    assert_eq!(memory[&ShuffleLoc::reg(rsi)], 42);
+    assert_eq!(
+        lowered.call.operands[1],
+        CCallOperand::Callee(CCallee::tmp(relay))
+    );
+    assert_eq!(
+        lowered.insts().unwrap()[0],
+        Inst::coalescable_move(rdi, relay)
+    );
+    assert_ccall(
+        lower_c_call(
+            CallingConvention::LinuxX64SysV,
+            CCallee::tmp(rdi),
+            &args,
+            CReturn::Value(CValue::Void),
+            &[],
+            &ShuffleScratch::default(),
+        )
+        .unwrap_err(),
+        CCallError::Move(ShuffleError::NeedScratch { bank: Bank::Gp }),
+        "c-call move failed: a Gp shuffle needs a scratch register",
+    );
+}
+
+#[test]
+fn ccall_lowering_keeps_saved_callee_live_across_argument_def() {
+    let preserved = gp(3);
+    let rdi = gp(7);
+    let relay = gp(16);
+    let lowered = lower_c_call(
+        CallingConvention::LinuxX64SysV,
+        CCallee::tmp(rdi),
+        &[CCallArg::imm(CValue::Int64, 1)],
+        CReturn::Value(CValue::Void),
+        &[],
+        &ShuffleScratch::default(),
+    )
+    .unwrap();
+    let insts = lowered.insts().unwrap();
+    assert_eq!(insts.len(), 3);
+    assert_eq!(insts[0], Inst::coalescable_move(rdi, relay));
+    assert_eq!(insts[1].mentions, vec![mention(rdi, Role::Def)]);
+    assert_eq!(insts[2].mentions[0], mention(relay, Role::Use));
+    let procedure = code([block(
+        [
+            Inst::mentions([mention(preserved, Role::Def)]),
+            insts[0].clone(),
+            insts[1].clone(),
+            insts[2].clone(),
+            Inst::mentions([mention(preserved, Role::Use)]),
+        ],
+        [],
+    )]);
+    let facts = &analyze(&procedure, Options::default()).unwrap().blocks[0];
+    assert!(!facts.live_in.contains(&relay));
+    assert!(facts.boundaries[2].live.contains(&relay));
+    assert!(facts.boundaries[3].live.contains(&relay));
+    assert!(facts.boundaries[3].uses.contains(&relay));
+    assert!(!facts.boundaries[4].live.contains(&relay));
+    assert!(!facts.live_out.contains(&relay));
+    let graph = build_interference(&procedure, Options::default()).unwrap();
+    assert!(graph.gp.contains(relay, rdi));
+    assert!(!graph.gp.contains(relay, gp(CCALL_SCRATCH_GPR)));
+    assert!(graph.gp.contains(preserved, rdi));
+    assert!(graph.gp.contains(preserved, gp(CCALL_SCRATCH_GPR)));
+}
+
+#[test]
+fn ccall_lowering_leaves_unreplaced_callee_in_place() {
+    let rdi = gp(7);
+    let rsi = gp(6);
+    let identity = lower_sysv(
+        CCallee::tmp(rdi),
+        &[
+            CCallArg::loc(CValue::Int64, ShuffleLoc::reg(rdi)),
+            CCallArg::loc(CValue::Int64, ShuffleLoc::reg(gp(21))),
+        ],
+        CReturn::Value(CValue::Void),
+        &[],
+    )
+    .unwrap();
+    assert!(identity.preserve.is_empty());
+    assert_eq!(
+        identity.call.operands[1],
+        CCallOperand::Callee(CCallee::tmp(rdi))
+    );
+    assert_eq!(
+        identity.insts().unwrap()[0],
+        Inst::coalescable_move(gp(21), rsi)
+    );
+
+    let read = lower_sysv(
+        CCallee::tmp(rsi),
+        &[
+            CCallArg::loc(CValue::Int64, ShuffleLoc::reg(rsi)),
+            CCallArg::loc(CValue::Int64, ShuffleLoc::reg(rsi)),
+        ],
+        CReturn::Value(CValue::Void),
+        &[],
+    )
+    .unwrap();
+    assert!(read.preserve.is_empty());
+    assert_eq!(
+        read.call.operands[1],
+        CCallOperand::Callee(CCallee::tmp(rsi))
+    );
+    let CCallArguments::Simultaneous {
+        copies: read_copies,
+        ..
+    } = &read.arguments
+    else {
+        panic!("a hardware source is one shuffle");
+    };
+    let read_seed = gp_seed(&[(6, 42)], &[]);
+    let read_memory = run_moves(&read_copies.steps, &read_seed);
+    assert_eq!(read_memory[&ShuffleLoc::reg(rdi)], 42);
+    assert_eq!(read_memory[&ShuffleLoc::reg(rsi)], 42);
+
+    let result = lower_sysv(
+        CCallee::tmp(gp(RETURN_GPR)),
+        &[CCallArg::loc(CValue::Int64, ShuffleLoc::reg(gp(21)))],
+        CReturn::Value(CValue::Int64),
+        &[ShuffleLoc::reg(gp(40))],
+    )
+    .unwrap();
+    assert!(result.preserve.is_empty());
+    assert_eq!(
+        result.call.operands[1],
+        CCallOperand::Callee(CCallee::tmp(gp(RETURN_GPR)))
+    );
+
+    let virtual_callee = lower_sysv(
+        CCallee::tmp(gp(20)),
+        &[CCallArg::loc(CValue::Int64, ShuffleLoc::reg(gp(21)))],
+        CReturn::Value(CValue::Void),
+        &[],
+    )
+    .unwrap();
+    assert!(virtual_callee.preserve.is_empty());
+    assert_eq!(
+        virtual_callee.call.operands[1],
+        CCallOperand::Callee(CCallee::tmp(gp(20)))
+    );
+
+    let mut inplace = Vec::new();
+    for reg in [7u32, 6, 2, 1, 8, 9] {
+        inplace.push(CCallArg::loc(CValue::Int64, ShuffleLoc::reg(gp(reg))));
+    }
+    inplace.push(CCallArg::loc(CValue::Int64, ShuffleLoc::slot(Bank::Gp, 1)));
+    inplace.push(CCallArg::loc(CValue::Int64, ShuffleLoc::slot(Bank::Gp, 0)));
+    let stacked = lower_sysv(
+        CCallee::tmp(rdi),
+        &inplace,
+        CReturn::Value(CValue::Void),
+        &[],
+    )
+    .unwrap();
+    assert!(stacked.preserve.is_empty());
+    assert_eq!(
+        stacked.call.operands[1],
+        CCallOperand::Callee(CCallee::tmp(rdi))
+    );
+    let CCallArguments::Simultaneous {
+        copies: stacked_copies,
+        ..
+    } = &stacked.arguments
+    else {
+        panic!("a stack cycle is one shuffle");
+    };
+    let stacked_seed = gp_seed(
+        &[(7, 42), (6, 43), (2, 44), (1, 45), (8, 46), (9, 47)],
+        &[(0, 10), (1, 20)],
+    );
+    let stacked_memory = run_moves(&stacked_copies.steps, &stacked_seed);
+    assert_eq!(stacked_memory[&ShuffleLoc::reg(rdi)], 42);
+    assert_eq!(stacked_memory[&ShuffleLoc::slot(Bank::Gp, 0)], 20);
+    assert_eq!(stacked_memory[&ShuffleLoc::slot(Bank::Gp, 1)], 10);
+
+    assert_ccall(
+        lower_c_call(
+            CallingConvention::LinuxX64SysV,
+            CCallee::tmp(rdi),
+            &inplace,
+            CReturn::Value(CValue::Void),
+            &[],
+            &ShuffleScratch::default(),
+        )
+        .unwrap_err(),
+        CCallError::Move(ShuffleError::NeedScratch { bank: Bank::Gp }),
+        "c-call move failed: a Gp shuffle needs a scratch register",
+    );
+}
+
+fn donated_stack_args(first: CCallArg) -> Vec<CCallArg> {
+    let mut args = vec![
+        first,
+        CCallArg::loc(CValue::Int64, ShuffleLoc::slot(Bank::Gp, 0)),
+    ];
+    for reg in [2u32, 1, 8, 9] {
+        args.push(CCallArg::loc(CValue::Int64, ShuffleLoc::reg(gp(reg))));
+    }
+    args.push(CCallArg::loc(CValue::Int64, ShuffleLoc::reg(gp(6))));
+    args
+}
+
+fn argument_copies(args: &[CCallArg], plan: &CCallPlan) -> Vec<ParallelCopy> {
+    args.iter()
+        .zip(&plan.args)
+        .map(|(arg, place)| {
+            let CCallSource::Loc(src) = arg.source else {
+                panic!("argument immediate is not a shuffle source");
+            };
+            ParallelCopy {
+                src,
+                dst: place.shuffle_loc(),
+                width: place.width(),
+            }
+        })
+        .collect()
 }
 
 fn c_values_as_locs(count: usize) -> Vec<CCallArg> {

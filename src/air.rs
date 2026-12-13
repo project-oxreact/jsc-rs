@@ -72,8 +72,10 @@
 //! used. An integer immediate that fits in a signed 32-bit form moves
 //! directly at the argument width. A wider integer is materialized with
 //! `BigImm` into a temporary and then moved. A bad immediate is refused
-//! before any move is produced. This does not emit code or allocate
-//! executable memory.
+//! before any move is produced. A callee or an address base that an
+//! argument move would replace is copied to a fresh temporary first,
+//! including when no scratch remains and a stack argument reuses that
+//! register. This does not emit code or allocate executable memory.
 //!
 //! ```
 //! use jsc_rs::air::{analyze, Block, Code, Inst, Mention, Options, Role, Tmp};
