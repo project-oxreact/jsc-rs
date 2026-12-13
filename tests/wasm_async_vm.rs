@@ -70,13 +70,20 @@ fn the_corpus_prints_what_the_native_shell_printed() {
 /// What the promises do, spelled out beside the corpus: the native shell prints the same, which
 /// the live test checks.
 const SPELLED_OUT: &[(&str, &[&str])] = &[
-    // The microtasks run before the first task, and a task's own microtasks before the next.
+    // Native compilations can finish in either order. Number the completions
+    // when they arrive and check the microtask checkpoint after each task.
     (
-        "WebAssembly.compile(EMPTY).then(function () { print('compiled'); Promise.resolve().then(function () { print('after compiled') }) });
-         WebAssembly.compile(EMPTY).then(function () { print('compiled again') });
+        "var count = 0;
+         function completed() {
+             var n = ++count;
+             print('compiled', n);
+             Promise.resolve().then(function () { print('after', n) });
+         }
+         WebAssembly.compile(EMPTY).then(completed);
+         WebAssembly.compile(EMPTY).then(completed);
          Promise.resolve().then(function () { print('microtask') });
          print('sync');",
-        &["sync", "microtask", "compiled", "after compiled", "compiled again"],
+        &["sync", "microtask", "compiled 1", "after 1", "compiled 2", "after 2"],
     ),
     // The bytes are copied when the call is made.
     (
