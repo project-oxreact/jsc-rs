@@ -4,11 +4,16 @@
 //! Tests for the linked, non-executable ARM64 block builder in
 //! `jsc_rs::baseline::aarch64::linked`.
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use jsc_rs::baseline::aarch64::double::Fpr;
 use jsc_rs::baseline::aarch64::frame::{FrameKind, FrameLayout};
-use jsc_rs::baseline::aarch64::integer::{RelocKind, SiteId};
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+use jsc_rs::baseline::aarch64::integer::RelocKind;
+use jsc_rs::baseline::aarch64::integer::SiteId;
 use jsc_rs::baseline::aarch64::linked::{BlockBuilder, BlockError, checked_literal_displacement};
-use jsc_rs::baseline::aarch64::metadata::{MetadataError, ResumeEdge, StackMapEntry};
+use jsc_rs::baseline::aarch64::metadata::MetadataError;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+use jsc_rs::baseline::aarch64::metadata::{ResumeEdge, StackMapEntry};
 use jsc_rs::baseline::aarch64::{
     AddOp, Condition, DataSize, Gpr, NOP, add_sub_imm_word, compare_imm_word,
 };
@@ -475,6 +480,7 @@ fn linked_block_bounded_model_equivalence() {
     let machine = run_model(block.bytes(), block.code_size, 0x1000);
     // 3 - 1 - 1 - 1 == 0; the frame is balanced and fp/lr are restored.
     assert_eq!(machine.x[0], 0);
+    assert!(machine.z);
     assert_eq!(machine.sp, 0x1000);
     assert_eq!(machine.x[29], 0);
     assert_eq!(machine.x[30], 0);
