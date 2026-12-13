@@ -2034,3 +2034,135 @@ fn sqrt_folds_finite_negative_zero_infinities_and_nan() {
     let id = proc.add_sqrt(Origin::NONE, idd).unwrap();
     assert_eq!(proc.fold_binary(id), None);
 }
+
+// ---- Ceil / Floor / FTrunc for Float/Double through the SSA representation ----
+
+#[test]
+fn rounding_opcodes_validate_float_only_arity_type_and_origin() {
+    let mut proc = Procedure::new();
+    let d = proc.add_const_double(Origin::bytecode(1600), -1.5);
+    for op in [Opcode::Ceil, Opcode::Floor, Opcode::FTrunc] {
+        let id = proc.add_rounding(op, Origin::bytecode(1601), d).unwrap();
+        let v = proc.value(id);
+        assert_eq!(v.opcode(), op);
+        assert_eq!(v.num_children(), 1);
+        assert_eq!(v.ty(), Type::Double);
+        assert_eq!(v.origin().bytecode_index(), Some(1601));
+    }
+    let f = proc.add_const_float(Origin::NONE, 2.5);
+    let id = proc.add_ceil(Origin::NONE, f).unwrap();
+    assert_eq!(proc.value(id).ty(), Type::Float);
+    // Integer children rejected (float-only per B3Validate).
+    let i = proc.add_const32(Origin::NONE, -3);
+    assert!(matches!(
+        proc.add_floor(Origin::NONE, i),
+        Err(ValueError::BadType {
+            opcode: Opcode::Floor,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn rounding_folds_cover_negative_zero_nan_and_inexact_finite() {
+    let mut proc = Procedure::new();
+    // (bits, ceil, floor, trunc) as raw double bits; NaN rows marked for NaN check.
+    let cases: [(u64, u64, u64, u64); 8] = [
+        (
+            0x8000_0000_0000_0000,
+            0x8000_0000_0000_0000,
+            0x8000_0000_0000_0000,
+            0x8000_0000_0000_0000,
+        ), // -0 -> -0 all
+        (
+            0x0000_0000_0000_0000,
+            0x0000_0000_0000_0000,
+            0x0000_0000_0000_0000,
+            0x0000_0000_0000_0000,
+        ), // +0 -> +0 all
+        // -0.5: ceil = -0.0 (0x8000...), floor = -1.0 (0xBFF0...), trunc = -0.0 (0x8000...)
+        (
+            0xbfe0_0000_0000_0000,
+            0x8000_0000_0000_0000,
+            0xbff0_0000_0000_0000,
+            0x8000_0000_0000_0000,
+        ),
+        (
+            0x3fe0_0000_0000_0000,
+            0x3ff0_0000_0000_0000,
+            0x0000_0000_0000_0000,
+            0x0000_0000_0000_0000,
+        ), // 0.5: ceil 1, floor +0, trunc +0
+        (
+            0xbff0_0000_0000_0000,
+            0xbff0_0000_0000_0000,
+            0xbff0_0000_0000_0000,
+            0xbff0_0000_0000_0000,
+        ), // -1 (exact): identity
+        (
+            0x4000_0000_0000_0000,
+            0x4000_0000_0000_0000,
+            0x4000_0000_0000_0000,
+            0x4000_0000_0000_0000,
+        ), // 2 exact: identity
+        (
+            0x7ff0_0000_0000_0000,
+            0x7ff0_0000_0000_0000,
+            0x7ff0_0000_0000_0000,
+            0x7ff0_0000_0000_0000,
+        ), // +Inf
+        (
+            0xfff0_0000_0000_0000,
+            0xfff0_0000_0000_0000,
+            0xfff0_0000_0000_0000,
+            0xfff0_0000_0000_0000,
+        ), // -Inf
+    ];
+    for (bits, ceil_b, floor_b, trunc_b) in cases {
+        let c = proc.add_const_double(Origin::NONE, f64::from_bits(bits));
+        let idc = proc.add_ceil(Origin::NONE, c).unwrap();
+        let idf = proc.add_floor(Origin::NONE, c).unwrap();
+        let idt = proc.add_ftrunc(Origin::NONE, c).unwrap();
+        for (id, want) in [(idc, ceil_b), (idf, floor_b), (idt, trunc_b)] {
+            match proc.fold_binary(id).expect("constant rounding folds") {
+                Folded::F64(x) => assert_eq!(x.to_bits(), want, "bits={bits:016x}"),
+                other => panic!("expected F64, got {other:?}"),
+            }
+        }
+    }
+    // NaN input: result stays NaN (payload may be quieted; check NaN-ness + sign).
+    let c = proc.add_const_double(Origin::NONE, f64::from_bits(0xfff8_0000_0000_0001));
+    for id in [
+        proc.add_ceil(Origin::NONE, c).unwrap(),
+        proc.add_floor(Origin::NONE, c).unwrap(),
+        proc.add_ftrunc(Origin::NONE, c).unwrap(),
+    ] {
+        match proc.fold_binary(id).expect("NaN rounding folds to NaN") {
+            Folded::F64(x) => {
+                assert!(x.is_nan());
+                assert!(x.is_sign_negative(), "NaN sign preserved");
+            }
+            other => panic!("expected F64 NaN, got {other:?}"),
+        }
+    }
+    // Float spot checks: -0.5f, 2.5f.
+    let f = proc.add_const_float(Origin::NONE, -0.5f32);
+    let idc = proc.add_ceil(Origin::NONE, f).unwrap();
+    let idf = proc.add_floor(Origin::NONE, f).unwrap();
+    let idt = proc.add_ftrunc(Origin::NONE, f).unwrap();
+    assert_eq!(proc.fold_binary(idc), Some(Folded::F32(-0.0)));
+    assert_eq!(proc.fold_binary(idf), Some(Folded::F32(-1.0)));
+    assert_eq!(proc.fold_binary(idt), Some(Folded::F32(-0.0)));
+    let f = proc.add_const_float(Origin::NONE, 2.5f32);
+    let idc = proc.add_ceil(Origin::NONE, f).unwrap();
+    let idf = proc.add_floor(Origin::NONE, f).unwrap();
+    let idt = proc.add_ftrunc(Origin::NONE, f).unwrap();
+    assert_eq!(proc.fold_binary(idc), Some(Folded::F32(3.0)));
+    assert_eq!(proc.fold_binary(idf), Some(Folded::F32(2.0)));
+    assert_eq!(proc.fold_binary(idt), Some(Folded::F32(2.0)));
+    // Non-constant child: no fold.
+    let cd = proc.add_const_double(Origin::NONE, 1.5);
+    let idd = proc.add_identity(Origin::NONE, cd);
+    let id = proc.add_ceil(Origin::NONE, idd).unwrap();
+    assert_eq!(proc.fold_binary(id), None);
+}

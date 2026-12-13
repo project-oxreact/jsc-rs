@@ -386,6 +386,33 @@ impl Procedure {
         self.add(Kind::new(Opcode::Sqrt), origin, vec![child], Payload::None)
     }
 
+    /// Float rounding opcodes (Ceil/Floor/FTrunc): one Float/Double child,
+    /// result keeps the child type, origin preserved.
+    pub fn add_rounding(
+        &mut self,
+        opcode: Opcode,
+        origin: Origin,
+        child: ValueId,
+    ) -> Result<ValueId, ValueError> {
+        debug_assert!(matches!(
+            opcode,
+            Opcode::Ceil | Opcode::Floor | Opcode::FTrunc
+        ));
+        self.add(Kind::new(opcode), origin, vec![child], Payload::None)
+    }
+
+    pub fn add_ceil(&mut self, origin: Origin, child: ValueId) -> Result<ValueId, ValueError> {
+        self.add_rounding(Opcode::Ceil, origin, child)
+    }
+
+    pub fn add_floor(&mut self, origin: Origin, child: ValueId) -> Result<ValueId, ValueError> {
+        self.add_rounding(Opcode::Floor, origin, child)
+    }
+
+    pub fn add_ftrunc(&mut self, origin: Origin, child: ValueId) -> Result<ValueId, ValueError> {
+        self.add_rounding(Opcode::FTrunc, origin, child)
+    }
+
     /// `root->appendNew<Value>(proc, Return, origin, child?)`.
     pub fn add_return(
         &mut self,
@@ -747,6 +774,34 @@ impl Procedure {
                     }
                     (Payload::ConstDouble(a), Type::Double) => {
                         Some(Folded::F64(ConstDouble::new(a).sqrt().value()))
+                    }
+                    _ => None,
+                }
+            }
+            // Ceil/Floor/FTrunc fold a constant child with the landed
+            // ceilConstant/floorConstant/fTruncConstant folds. IEEE rules:
+            // ceil(-0.0) = -0.0, floor(-0.0) = -0.0, trunc(-0.0) = -0.0;
+            // NaN stays NaN (payload may be quieted by hardware).
+            Opcode::Ceil | Opcode::Floor | Opcode::FTrunc => {
+                let child = self.value(value.child(0));
+                match (value.opcode(), child.payload(), value.ty()) {
+                    (Opcode::Ceil, Payload::ConstFloat(a), Type::Float) => {
+                        Some(Folded::F32(ConstFloat::new(a).ceil().value()))
+                    }
+                    (Opcode::Floor, Payload::ConstFloat(a), Type::Float) => {
+                        Some(Folded::F32(ConstFloat::new(a).floor().value()))
+                    }
+                    (Opcode::FTrunc, Payload::ConstFloat(a), Type::Float) => {
+                        Some(Folded::F32(ConstFloat::new(a).trunc().value()))
+                    }
+                    (Opcode::Ceil, Payload::ConstDouble(a), Type::Double) => {
+                        Some(Folded::F64(ConstDouble::new(a).ceil().value()))
+                    }
+                    (Opcode::Floor, Payload::ConstDouble(a), Type::Double) => {
+                        Some(Folded::F64(ConstDouble::new(a).floor().value()))
+                    }
+                    (Opcode::FTrunc, Payload::ConstDouble(a), Type::Double) => {
+                        Some(Folded::F64(ConstDouble::new(a).trunc().value()))
                     }
                     _ => None,
                 }

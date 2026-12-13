@@ -113,6 +113,9 @@ pub enum Opcode {
     Neg,
     Abs,
     Sqrt,
+    Ceil,
+    Floor,
+    FTrunc,
     Return,
 }
 
@@ -453,8 +456,14 @@ pub(crate) fn num_children_for_kind(kind: Kind, num_args: usize) -> Result<usize
         Opcode::Trunc | Opcode::ZExt32 | Opcode::SExt32 => num_args == 1,
         // Bitwise ops are binary like arithmetic (pinned `return Two`).
         Opcode::BitAnd | Opcode::BitOr | Opcode::BitXor => num_args == 2,
-        // Clz, Neg, Abs, Sqrt are unary (pinned `return One`).
-        Opcode::Clz | Opcode::Neg | Opcode::Abs | Opcode::Sqrt => num_args == 1,
+        // Clz, Neg, Abs, Sqrt, Ceil, Floor, FTrunc are unary (pinned `return One`).
+        Opcode::Clz
+        | Opcode::Neg
+        | Opcode::Abs
+        | Opcode::Sqrt
+        | Opcode::Ceil
+        | Opcode::Floor
+        | Opcode::FTrunc => num_args == 1,
         Opcode::Return => num_args <= 1,
     };
     if ok {
@@ -676,6 +685,18 @@ pub(crate) fn type_for(
                 return Err(ValueError::BadType {
                     opcode,
                     detail: "Sqrt requires a Float or Double child",
+                });
+            }
+            child
+        }
+        // Ceil/Floor/FTrunc: same float-only rule as Abs/Sqrt (B3Validate:
+        // child and result must be float types).
+        Opcode::Ceil | Opcode::Floor | Opcode::FTrunc => {
+            let child = children[0].ty;
+            if child != Type::Float && child != Type::Double {
+                return Err(ValueError::BadType {
+                    opcode,
+                    detail: "Ceil/Floor/FTrunc require a Float or Double child",
                 });
             }
             child
