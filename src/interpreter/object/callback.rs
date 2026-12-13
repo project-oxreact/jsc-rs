@@ -24,7 +24,9 @@ impl Realm {
         } else {
             self.create(None)?
         };
-        if let FunctionKind::Async { name, length, .. } = kind {
+        if let FunctionKind::Async { name, length, .. }
+        | FunctionKind::Generator { name, length, .. } = kind
+        {
             for (key, property) in [
                 ("length", Word::from_u32(*length).into()),
                 ("name", R::text(name.as_deref().unwrap_or_default())),
@@ -39,8 +41,14 @@ impl Realm {
             }
         }
         let id = value.object()?.identity();
+        let prototype = if matches!(kind, FunctionKind::Generator { .. }) {
+            self.install_generator_prototype(id)?;
+            self.prototypes()?.generator_function
+        } else {
+            self.prototypes()?.function_prototype
+        };
         self.space
-            .set_prototype_of(id, Some(self.prototypes()?.function_prototype))
+            .set_prototype_of(id, Some(prototype))
             .map_err(|_| Error::Heap)?;
         // Class declarations define their own read-only prototype in bytecode.
         if matches!(kind, FunctionKind::Ordinary) {
@@ -66,6 +74,7 @@ impl ObjectRef {
             || self.collection_function().is_some()
             || self.host_constructor().is_some()
             || self.proxy_callable(false)
+            || self.generator_method().is_some()
             || self.is_revoker()
             || self.is_wasm_function()
             || self.promise_function().is_some()
@@ -139,6 +148,9 @@ impl<'a> ClosureTrace<'a> {
         let realm = self.realm;
         let functions = realm.callbacks.borrow();
         while let Some(value) = self.pending.pop() {
+            if let Some(GeneratorState::Suspended(id)) = realm.generators.borrow().get(&value) {
+                frames.push(*id);
+            }
             if let Some(callback) = functions.get(&value) {
                 frames.push(callback.parent.frame);
             }

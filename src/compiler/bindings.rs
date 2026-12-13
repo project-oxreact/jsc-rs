@@ -158,7 +158,9 @@ impl Compiler<'_> {
                         // A named expression needs the actual callee as its
                         // private binding, including on ordinary calls.
                         ExprKind::Function(id) => {
-                            !p.function(id).is_async && p.function(id).name.is_none()
+                            !p.function(id).is_async
+                                && !p.function(id).is_generator
+                                && p.function(id).name.is_none()
                         }
                         ExprKind::Arrow { function, .. } => !p.function(function).is_async,
                         _ => false,

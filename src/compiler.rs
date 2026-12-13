@@ -83,6 +83,7 @@ mod eval;
 mod eval_bindings;
 mod finally;
 mod from_entries;
+mod generator;
 mod group_by;
 mod hot_blocks;
 pub use hot_blocks::{BaselineCandidate, LoopLivenessError};
@@ -1148,10 +1149,19 @@ impl<'a> Compiler<'a> {
             ExprKind::Bool(b) => self.constant(Word::from_bool(*b)),
             ExprKind::Null => self.constant(Word::NULL),
             ExprKind::Identifier(name) => self.identifier(name, offset),
-            ExprKind::Yield { .. } => Err(Error::Unsupported {
-                offset,
-                feature: "generator execution",
-            }),
+            ExprKind::Yield { value, delegate } => {
+                if *delegate {
+                    return Err(Error::Unsupported {
+                        offset,
+                        feature: "yield* delegation",
+                    });
+                }
+                let src = match value {
+                    Some(id) => self.expr(p, *id, next)?,
+                    None => self.constant(Word::UNDEFINED)?,
+                };
+                self.yield_expression(src)
+            }
             ExprKind::Unary { op, argument } => {
                 // A bare unresolvable name is special to typeof. Never bypass
                 // lexical initialization checks or evaluate an operand twice.
@@ -1376,7 +1386,9 @@ impl<'a> Compiler<'a> {
             ExprKind::Function(id) | ExprKind::Arrow { function: id, .. } => {
                 let index = self.direct_function(p, *id, None, next)?;
                 let value = self.function_value(index, false)?;
-                if p.function(*id).is_async && p.function(*id).name.is_none() {
+                if (p.function(*id).is_async || p.function(*id).is_generator)
+                    && p.function(*id).name.is_none()
+                {
                     let key = match inferred_name {
                         InferredName::None => return Ok(value),
                         InferredName::Binding(name) => self.constant(RuntimeValue::text(name))?,

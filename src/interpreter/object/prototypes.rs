@@ -59,6 +59,8 @@ pub(super) struct Prototypes {
     regexp_constructor: Value,
     eval: Value,
     function: Value,
+    pub(super) generator: Value,
+    pub(super) generator_function: Value,
     pub(super) function_prototype: Value,
     pub(super) map_iterator: Value,
     pub(super) set_iterator: Value,
@@ -93,6 +95,8 @@ impl Prototypes {
             self.regexp_constructor,
             self.eval,
             self.function,
+            self.generator,
+            self.generator_function,
             self.function_prototype,
             self.map_iterator,
             self.set_iterator,
@@ -761,7 +765,11 @@ impl Realm {
                 Some(false),
             ),
         )?;
+        let (generator, generator_function) =
+            self.generator_prototypes(iterator_prototype, function_prototype)?;
         let roots = Prototypes {
+            generator,
+            generator_function,
             promise,
             promise_prototype,
             drain,

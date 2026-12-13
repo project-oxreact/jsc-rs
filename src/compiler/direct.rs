@@ -102,12 +102,6 @@ impl Compiler<'_> {
             return Err(Error::Limit);
         }
         let function = p.function(id);
-        if function.is_generator {
-            return Err(Error::Unsupported {
-                offset: function.span.start.offset,
-                feature: "generator execution",
-            });
-        }
         let params = p.parameter_patterns.get(&id);
         let hidden =
             params.map(|_| arguments::body_names(p, &function.body, self.hidden_body_names));
@@ -140,11 +134,16 @@ impl Compiler<'_> {
         if params.is_some() {
             child.scopes.push(Scope::new());
         }
+        if function.is_generator {
+            // Evaluate and bind parameters at call time, before parking the
+            // activation. The first next never supplies an expression value.
+            child.emit("op_yield", &[Unsigned(0), Register(child.completion)])?;
+        }
         child.body(p, &function.body, Some(id), depth)?;
         if params.is_some() {
             child.leave_scope();
         }
-        let kind = if function.is_async {
+        let kind = if function.is_async || function.is_generator {
             let length = params.map_or_else(
                 || function.params.len(),
                 |params| {
@@ -154,10 +153,21 @@ impl Compiler<'_> {
                         .count()
                 },
             );
-            FunctionKind::Async {
-                name: function.name.clone(),
-                length: length.try_into().map_err(|_| Error::Limit)?,
-                class_member: kind.is_class_member(),
+            let length = length.try_into().map_err(|_| Error::Limit)?;
+            let name = function.name.clone();
+            let class_member = kind.is_class_member();
+            if function.is_generator {
+                FunctionKind::Generator {
+                    name,
+                    length,
+                    class_member,
+                }
+            } else {
+                FunctionKind::Async {
+                    name,
+                    length,
+                    class_member,
+                }
             }
         } else {
             kind
@@ -265,7 +275,9 @@ impl Compiler<'_> {
                     _ => return self.member_call(p, id, member, host, next),
                 }
             }
-            ExprKind::Function(id) if p.function(*id).name.is_some() => {
+            ExprKind::Function(id)
+                if p.function(*id).name.is_some() || p.function(*id).is_generator =>
+            {
                 Callee::Register(self.expr(p, callee, next)?)
             }
             ExprKind::Function(id) | ExprKind::Arrow { function: id, .. } => {
@@ -621,15 +633,17 @@ impl Compiler<'_> {
         let dst = self.local()?;
         // Declarations materialize once in the lexical parent's frame.
         // Each evaluation of a literal instead produces a fresh object.
-        let is_async = self.functions[index]
-            .as_ref()
-            .is_some_and(|b| matches!(b.kind, FunctionKind::Async { .. }));
         self.emit(
-            match (declaration, is_async) {
-                (true, true) => "op_new_async_func",
-                (false, true) => "op_new_async_func_exp",
-                (true, false) => "op_new_func",
-                (false, false) => "op_new_func_exp",
+            match (
+                declaration,
+                self.functions[index].as_ref().map(|block| &block.kind),
+            ) {
+                (true, Some(FunctionKind::Generator { .. })) => "op_new_generator_func",
+                (false, Some(FunctionKind::Generator { .. })) => "op_new_generator_func_exp",
+                (true, Some(FunctionKind::Async { .. })) => "op_new_async_func",
+                (false, Some(FunctionKind::Async { .. })) => "op_new_async_func_exp",
+                (true, _) => "op_new_func",
+                (false, _) => "op_new_func_exp",
             },
             &[
                 Register(dst),

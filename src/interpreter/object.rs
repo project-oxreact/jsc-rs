@@ -13,7 +13,9 @@ pub(super) use callback::ClosureTrace;
 mod collection_iterators;
 mod collections;
 mod define_property;
+mod generator;
 mod iteration;
+pub(super) use generator::GeneratorState;
 mod object_assign;
 mod object_enumerable;
 mod object_prototype;
@@ -140,6 +142,8 @@ pub(super) struct Realm {
     // Host functions exposed as first-class script values.
     host_constructors: RefCell<HashMap<Value, constructors::HostConstructor>>,
     collection_functions: RefCell<HashMap<Value, (CollectionKind, CollectionFunction)>>,
+    generators: RefCell<HashMap<Value, GeneratorState>>,
+    generator_methods: RefCell<HashMap<Value, super::ResumeMode>>,
     callbacks: RefCell<HashMap<Value, callback::Callback>>,
     // The ArrayBuffer and typed array behind each such object, and the bytes
     // the live buffers reserve.
@@ -238,6 +242,12 @@ impl Realm {
             .borrow_mut()
             .retain(|id, _| vm.is_live(*id).unwrap_or(true));
         self.sums.retain(|id| vm.is_live(id).unwrap_or(true));
+        self.generators
+            .borrow_mut()
+            .retain(|id, _| vm.is_live(*id).unwrap_or(true));
+        self.generator_methods
+            .borrow_mut()
+            .retain(|id, _| vm.is_live(*id).unwrap_or(true));
         self.callbacks
             .borrow_mut()
             .retain(|id, _| vm.is_live(*id).unwrap_or(true));

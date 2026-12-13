@@ -184,8 +184,16 @@ impl CallKind {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ResumeMode {
+    Next,
+    Return,
+    Throw,
+}
+
 enum Exit {
     Await {
+        point: u32,
         offset: usize,
         resume: usize,
         dst: i32,
@@ -596,9 +604,17 @@ where
                         table: table as usize,
                     });
                 }
-                "new_func_exp" | "new_func" | "new_async_func" | "new_async_func_exp" => {
+                "new_func_exp"
+                | "new_func"
+                | "new_async_func"
+                | "new_async_func_exp"
+                | "new_generator_func"
+                | "new_generator_func_exp" => {
                     return Ok(Exit::NewCallback {
-                        declaration: matches!(op, "new_func" | "new_async_func"),
+                        declaration: matches!(
+                            op,
+                            "new_func" | "new_async_func" | "new_generator_func"
+                        ),
                         offset: inst.offset(),
                         resume: pc,
                         dst: reg(0)?,
@@ -607,6 +623,11 @@ where
                 }
                 "yield" => {
                     return Ok(Exit::Await {
+                        point: inst
+                            .operands()
+                            .next()
+                            .ok_or_else(|| unsupported.clone())?
+                            .raw,
                         offset: inst.offset(),
                         resume: pc,
                         dst: reg(1)?,

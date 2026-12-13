@@ -3,7 +3,9 @@
 // adapted from WebKit Source/JavaScriptCore/interpreter/CallFrame.h and
 // llint/LowLevelInterpreter{,64}.asm. See WEBKIT-LICENSES and COPYING.LIB.
 
+mod generator;
 mod microtasks;
+use super::object::GeneratorState;
 
 use super::object::{CallArguments, ClosureTrace, HostConstructor, Realm};
 use super::{CallKind, Error, Exit, FieldSite, Frame, Runtime, RuntimeValue, Site, Word};
@@ -73,6 +75,11 @@ pub(crate) enum FunctionKind {
         class_member: bool,
     },
     Ordinary,
+    Generator {
+        name: Option<String>,
+        length: u32,
+        class_member: bool,
+    },
     Async {
         name: Option<String>,
         length: u32,
@@ -95,6 +102,10 @@ impl FunctionKind {
             self,
             Self::ClassConstructor(_)
                 | Self::ClassMethod
+                | Self::Generator {
+                    class_member: true,
+                    ..
+                }
                 | Self::Async {
                     class_member: true,
                     ..
@@ -172,6 +183,10 @@ struct Activation<'a, B> {
     constructing: bool,
     trap: Option<Box<super::object::proxy::Trap>>,
     job_callback: bool,
+    // A running generator roots its iterator. While suspended the link
+    // points the other way, from the iterator to this activation.
+    generator: Option<RuntimeValue>,
+    suspension: Option<generator::Suspension>,
     async_promise: Option<RuntimeValue>,
     // When suspended, this is the destination in this frame for op_ret.
     dst: Destination,
@@ -216,6 +231,8 @@ impl<'a, B> Activation<'a, B> {
             constructing: false,
             trap: None,
             job_callback: false,
+            generator: None,
+            suspension: None,
             async_promise: None,
             dst: Destination::Discard,
         })
@@ -310,6 +327,7 @@ impl<'a, B> Activation<'a, B> {
             || matches!(
                 self.block.kind,
                 FunctionKind::Async { .. }
+                    | FunctionKind::Generator { .. }
                     | FunctionKind::ClassConstructor(_)
                     | FunctionKind::FieldInitializer(_)
             )
@@ -360,7 +378,7 @@ impl<'a, B: Copy> Stack<'a, B> {
             Err(Error::StackOverflow)
         } else {
             match Activation::new(callee.clone(), args, *available, Some(parent)) {
-                Err(Error::StackOverflow) if self.retired_words != 0 => {
+                Err(Error::StackOverflow) => {
                     self.reclaim(realm, available, pending_call)?;
                     Activation::new(callee, args, *available, Some(parent))
                 }
@@ -494,8 +512,12 @@ impl<'a, B: Copy> Stack<'a, B> {
         let slot = &mut self.frames[id];
         let frame = slot.as_mut().unwrap();
         frame.trap = None;
-        if frame.last_capture.is_some() {
-            self.retired_words += frame.words();
+        if let Some(RuntimeValue::Object(iterator)) = frame.generator.take() {
+            iterator.set_generator_state(GeneratorState::Completed);
+        }
+        if frame.last_capture.is_some() || frame.suspension.is_some() {
+            frame.job_callback = false;
+            self.retired_words = self.retired_words.saturating_add(frame.words());
         } else {
             *available += slot.take().unwrap().words();
             self.free.push(id);
@@ -543,6 +565,9 @@ impl<'a, B: Copy> Stack<'a, B> {
             if let Some(trap) = &frame.trap {
                 trap.trace(&mut objects);
             }
+            if let Some(generator) = &frame.generator {
+                objects.register(generator);
+            }
             if let Some(promise) = &frame.async_promise {
                 objects.register(promise);
             }
@@ -560,6 +585,7 @@ impl<'a, B: Copy> Stack<'a, B> {
                 .visit_detached(|value| objects.register(value));
             objects.follow(&mut pending)?;
         }
+        realm.sweep_generators(&marked);
         for (id, slot) in self.frames.iter_mut().enumerate() {
             if !marked[id]
                 && let Some(frame) = slot.take()
@@ -593,6 +619,38 @@ impl<'a, B: Copy> Stack<'a, B> {
     fn last_mut(&mut self) -> Option<&mut Activation<'a, B>> {
         let id = *self.live.last()?;
         Some(self.frame(id))
+    }
+
+    // Direct calls to generator declarations also need a callee object:
+    // the iterator inherits from the current value of its prototype.
+    fn callback(
+        &mut self,
+        realm: &Rc<Realm>,
+        index: usize,
+        parent: Link,
+        kind: &FunctionKind,
+        declaration: bool,
+    ) -> Result<RuntimeValue, Error> {
+        Ok(
+            if declaration
+                && let Some((_, value)) = self
+                    .frame(parent.frame)
+                    .declarations
+                    .iter()
+                    .find(|(key, _)| *key == index)
+            {
+                value.clone()
+            } else {
+                let value = realm.callback(index, parent, kind)?;
+                self.capture(parent);
+                if declaration {
+                    self.frame(parent.frame)
+                        .declarations
+                        .push((index, value.clone()));
+                }
+                value
+            },
+        )
     }
 
     fn capture(&mut self, id: Link) {
@@ -718,6 +776,7 @@ fn execute_script_inner<B: Copy>(
             })?;
             continue;
         }
+        let id = *stack.live.last().ok_or(Error::Heap)?;
         let active = stack.last_mut().expect("script frame");
         let block = active.block.clone();
         let source = match &block {
@@ -864,8 +923,25 @@ fn execute_script_inner<B: Copy>(
             }
             other => other,
         };
+        let exit = match exit {
+            Exit::Await {
+                point,
+                resume,
+                dst,
+                value,
+                ..
+            } if matches!(block.kind, FunctionKind::Generator { .. }) => {
+                active.pc = resume;
+                Exit::Return(active.suspend(&realm, id, point, dst, value)?)
+            }
+            Exit::Return(value) if active.generator.is_some() => {
+                Exit::Return(realm.iterator_result(value, true)?)
+            }
+            exit => exit,
+        };
         match exit {
             Exit::Await {
+                point: _,
                 offset,
                 resume,
                 dst,
@@ -933,27 +1009,8 @@ fn execute_script_inner<B: Copy>(
                             "op_new_func_exp"
                         },
                     })?;
-                // Keep a single identity across references in sibling and
-                // recursive calls, without allocating on direct calls.
-                let callback = if declaration
-                    && let Some((_, value)) = stack
-                        .frame(parent.frame)
-                        .declarations
-                        .iter()
-                        .find(|(key, _)| *key == index)
-                {
-                    value.clone()
-                } else {
-                    let value = realm.callback(index, parent, &functions[index].kind)?;
-                    stack.capture(parent);
-                    if declaration {
-                        stack
-                            .frame(parent.frame)
-                            .declarations
-                            .push((index, value.clone()));
-                    }
-                    value
-                };
+                let callback =
+                    stack.callback(&realm, index, parent, &functions[index].kind, declaration)?;
                 stack.last_mut().unwrap().frame().0.write(dst, callback)?;
             }
             Exit::Return(value) => {
@@ -1316,7 +1373,19 @@ fn execute_script_inner<B: Copy>(
                                     .and_then(|level| block.level.checked_sub(level))
                                     .and_then(|hops| stack.ancestor(hops))
                                     .ok_or_else(|| unsupported.clone())?;
-                                (index, parent, None)
+                                let identity =
+                                    if matches!(callee.kind, FunctionKind::Generator { .. }) {
+                                        Some(stack.callback(
+                                            &realm,
+                                            index,
+                                            parent,
+                                            &callee.kind,
+                                            true,
+                                        )?)
+                                    } else {
+                                        None
+                                    };
+                                (index, parent, identity)
                             }
                             Callee::Register(reg) => {
                                 let mut value = active.frame().0.read(reg)?;
@@ -1347,6 +1416,21 @@ fn execute_script_inner<B: Copy>(
                                         }
                                         Err(error) => return Err(error),
                                     }
+                                }
+                                if !construct
+                                    && let RuntimeValue::Object(obj) = &value
+                                    && let Some(method) = obj.generator_method()
+                                {
+                                    stack.resume_generator(
+                                        method,
+                                        receiver,
+                                        args.first()
+                                            .cloned()
+                                            .unwrap_or_else(|| Word::UNDEFINED.into()),
+                                        &realm,
+                                        &mut available,
+                                    )?;
+                                    continue;
                                 }
                                 if !construct
                                     && let RuntimeValue::Object(obj) = &value
