@@ -70,13 +70,13 @@ fn forward_script_calls() {
 
 #[test]
 fn plain_arguments_are_charged_once() {
-    let source = "function f(){return arguments.length} f.apply(null,new Array(1200))";
+    let source = "function f(x){return x} let a=new Array(1200); a[0]=42; f.apply(null,a)";
     let code = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
     assert!(matches!(
         code.execute_value(1100),
         Err(Error::BudgetExceeded(_))
     ));
-    assert_eq!(code.execute_value(2000).unwrap().to_string(), "1200");
+    assert_eq!(code.execute_value(2000).unwrap().to_string(), "42");
 }
 
 #[test]
