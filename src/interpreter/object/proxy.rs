@@ -355,6 +355,9 @@ enum Kind {
     Delete(bool),
     OwnKeys(Keys),
     Descriptor(descriptor::Query),
+    /// Continue `getOwnPropertyDescriptor` validation after the target proxy's
+    /// `isExtensible` trap has run.
+    DescriptorExtensible(descriptor::Query),
     Define(descriptor::Define, Box<descriptor::Snapshot>),
     /// A define forwarded through a proxy whose own trap was absent. The
     /// result is the outermost proxy for Object.defineProperty.
@@ -398,6 +401,7 @@ impl Kind {
         }
         match self {
             Self::Descriptor(_) | Self::Receiver { .. } => trap!("getOwnPropertyDescriptor"),
+            Self::DescriptorExtensible(_) => trap!("isExtensible"),
             Self::Define(..) | Self::DefineNested { .. } => trap!("defineProperty"),
             Self::Get => trap!("get"),
             Self::Set(_) => trap!("set"),
@@ -505,6 +509,9 @@ impl Trap {
                 return self.finish_receiver(result, value, strict);
             }
             Kind::Descriptor(query) => return self.finish_descriptor(result, query),
+            Kind::DescriptorExtensible(query) => {
+                return self.finish_descriptor_extensible(result, query);
+            }
             Kind::Define(object, ref desc) => {
                 return self.finish_define(result, object, desc, None);
             }

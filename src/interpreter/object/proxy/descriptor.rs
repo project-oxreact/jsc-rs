@@ -13,6 +13,14 @@ use std::rc::Rc;
 
 const UNDEFINED: R = R::Scalar(Word::UNDEFINED);
 
+fn descriptor_absent(query: Query) -> R {
+    if matches!(query, Query::Has | Query::Enumerable) {
+        Word::FALSE.into()
+    } else {
+        UNDEFINED
+    }
+}
+
 // Hold rooted values separately from the mutable trap argument. In particular,
 // a trap can remove a function from that argument and then trigger collection.
 #[derive(Debug, Clone, PartialEq)]
@@ -84,6 +92,25 @@ impl Snapshot {
             }
         }
         Ok(result)
+    }
+
+    fn property(&self) -> Property<R> {
+        let d = &self.0;
+        if d.is_accessor() {
+            Property::accessor(
+                d.getter().cloned().unwrap_or(UNDEFINED),
+                d.setter().cloned().unwrap_or(UNDEFINED),
+                d.enumerable(),
+                d.configurable(),
+            )
+        } else {
+            Property::data(
+                d.value().cloned().unwrap_or(UNDEFINED),
+                d.writable(),
+                d.enumerable(),
+                d.configurable(),
+            )
+        }
     }
 
     fn compatible(&self, current: Option<&Property<R>>, extensible: bool) -> bool {
@@ -271,9 +298,42 @@ impl ObjectRef {
 impl Trap {
     fn current(&self) -> Result<Option<Property<R>>, Error> {
         let realm = &self.target.0.realm;
+        let key = self.args[0].key()?;
+        if self.target.is_proxy() {
+            // A nested target's descriptor goes through its own gOPD trap
+            // when one exists; the synchronous forwarding path covers an
+            // absent trap. A script trap needs a continuation this validation
+            // does not yet provide, so keep that shape explicitly unsupported.
+            let key_value = self.args[0].clone();
+            let result = match self.target.proxy_descriptor(
+                &[R::Object(self.target.clone()), key_value],
+                Query::Descriptor,
+                Site {
+                    offset: 0,
+                    text: &[],
+                },
+            ) {
+                Ok(result) => result,
+                Err(Error::Accessor(_)) => return Err(unsupported()),
+                Err(error) => return Err(error),
+            };
+            if result.as_scalar().is_some_and(Word::is_undefined) {
+                return Ok(None);
+            }
+            return Snapshot::read(
+                realm,
+                &result,
+                Site {
+                    offset: 0,
+                    text: &[],
+                },
+                true,
+            )
+            .map(|snapshot| Some(snapshot.property()));
+        }
         let own = realm
             .space
-            .get_own_property(self.target.identity(), &self.args[0].key()?)
+            .get_own_property(self.target.identity(), &key)
             .map_err(|error| match error {
                 ObjError::UnsupportedProxy => unsupported(),
                 _ => Error::Heap,
@@ -312,15 +372,9 @@ impl Trap {
                 if !p.configurable() {
                     return self.fail("When the result of 'getOwnPropertyDescriptor' is undefined the target must be configurable");
                 }
-                if !self.extensible()? {
-                    return self.fail("When 'getOwnPropertyDescriptor' returns undefined, the 'target' of a Proxy should be extensible");
-                }
+                return self.descriptor_extensible(query);
             }
-            return Ok(Ok(if matches!(query, Query::Has | Query::Enumerable) {
-                Word::FALSE.into()
-            } else {
-                UNDEFINED
-            }));
+            return Ok(Ok(descriptor_absent(query)));
         }
         if !matches!(result, R::Object(_)) {
             return self.fail(
@@ -357,6 +411,50 @@ impl Trap {
             Query::Enumerable => Word::from_bool(desc.0.enumerable()).into(),
             Query::Descriptor => desc.object(realm)?,
         }))
+    }
+
+    /// The `target` has a configurable own property but the trap returned
+    /// undefined, so the result depends on the target's extensibility. A
+    /// proxy target answers through its own `isExtensible` trap, which may
+    /// suspend with this kind and resume here.
+    fn descriptor_extensible(&self, query: Query) -> Completion {
+        if !self.target.is_proxy() {
+            let extensible = self.extensible()?;
+            return self.finish_descriptor_extensible_value(extensible, query);
+        }
+        let realm = &self.target.0.realm;
+        let mut current = self.target.clone();
+        for _ in 0..super::MAX_PROXY_CHAIN {
+            let target = current.prepare(Kind::DescriptorExtensible(query), vec![], true)?;
+            if !target.is_proxy() {
+                let extensible = realm
+                    .space
+                    .is_extensible(target.identity())
+                    .map_err(|_| Error::Heap)?;
+                return self.finish_descriptor_extensible_value(extensible, query);
+            }
+            current = target;
+        }
+        Err(Error::StackOverflow)
+    }
+
+    pub(super) fn finish_descriptor_extensible(&self, result: R, query: Query) -> Completion {
+        let success = result.truthy();
+        if success != self.extensible()? {
+            return self.fail(if success {
+                "Proxy object's 'isExtensible' trap returned true when the target is non-extensible. It should have returned false"
+            } else {
+                "Proxy object's 'isExtensible' trap returned false when the target is extensible. It should have returned true"
+            });
+        }
+        self.finish_descriptor_extensible_value(success, query)
+    }
+
+    fn finish_descriptor_extensible_value(&self, extensible: bool, query: Query) -> Completion {
+        if extensible {
+            return Ok(Ok(descriptor_absent(query)));
+        }
+        self.fail("When 'getOwnPropertyDescriptor' returns undefined, the 'target' of a Proxy should be extensible")
     }
 
     pub(super) fn finish_define(

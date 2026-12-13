@@ -165,6 +165,7 @@ impl Trap {
                 return Err(self.schedule(target, receiver, true));
             }
             Kind::Forward(_) => return Err(Error::Heap),
+            Kind::DescriptorExtensible(_) => return Err(unsupported()),
         };
         Ok(Ok(result))
     }
