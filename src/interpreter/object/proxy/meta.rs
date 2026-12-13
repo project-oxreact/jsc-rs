@@ -2,7 +2,9 @@
 // Adapted from WebKit Source/JavaScriptCore/runtime/ProxyObject.cpp.
 // See ../../WEBKIT-LICENSES.
 
-use super::{Completion, Error, Keys, Kind, ObjectRef, R, Runtime, Site, Trap, Word, unsupported};
+use super::{
+    Completion, Error, Keys, Kind, ObjError, ObjectRef, R, Runtime, Site, Trap, Word, unsupported,
+};
 use crate::interpreter::object::{ObjectMethod as Object, ReflectMethod as Reflect, reflect_call};
 
 fn prototype(value: &R) -> bool {
@@ -48,6 +50,22 @@ impl ObjectRef {
         site: Site<'_>,
     ) -> Result<R, Error> {
         let runtime = Runtime::new(&self.0.realm);
+        if op == Reflect::GetPrototypeOf {
+            let mut current = self.clone();
+            for _ in 0..super::MAX_PROXY_CHAIN {
+                let target = current.prepare(Kind::GetPrototype, vec![], true)?;
+                if !target.is_proxy() {
+                    let forwarded = [R::Object(target)];
+                    return if let Some(method) = object {
+                        runtime.object_method(method, &forwarded, site)
+                    } else {
+                        reflect_call(op, &forwarded, &runtime, site)
+                    };
+                }
+                current = target;
+            }
+            return Err(Error::StackOverflow);
+        }
         let mut params = vec![];
         let kind = match op {
             Reflect::GetPrototypeOf => Kind::GetPrototype,
@@ -143,7 +161,10 @@ impl Trap {
             .realm
             .space
             .get_prototype_of(self.target.identity())
-            .map_err(|_| Error::Heap)?;
+            .map_err(|error| match error {
+                ObjError::UnsupportedProxy => unsupported(),
+                _ => Error::Heap,
+            })?;
         Ok(proto == value.object().ok().map(ObjectRef::identity))
     }
 }
