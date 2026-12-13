@@ -22,7 +22,12 @@ show('typed-def-enumfalse', function(){ var a=new Uint8Array(1); return Reflect.
 show('typed-def-getter', function(){ var a=new Uint8Array(1); return Reflect.defineProperty(a,0,{get:function(){return 1;}}); });
 show('typed-def-oob', function(){ var a=new Uint8Array(1); return Reflect.defineProperty(a,5,{value:1}); });
 show('typed-def-config', function(){ var a=new Uint8Array(1); var ok=Reflect.defineProperty(a,0,{value:45,configurable:true}); return ok+','+a[0]; });
+show('typed-def-configfalse', function(){ var a=new Uint8Array([7]); return Reflect.defineProperty(a,0,{value:9,configurable:false})+','+a[0]; });
+show('typed-obj-configfalse', function(){ var a=new Uint8Array([7]); Object.defineProperty(a,0,{value:9,configurable:false}); return a[0]; });
 show('typed-obj-wfalse', function(){ var a=new Uint8Array(1); Object.defineProperty(a,0,{value:1,writable:false}); return a[0]; });
+show('typed-canonical', function(){ var a=new Uint8Array([7]); var out=[]; for (var k of ['-0','NaN','-1','Infinity','1.5']) out.push(Reflect.defineProperty(a,k,{value:9})); return out.join(',')+','+a[0]; });
+show('typed-canonical-error', function(){ var a=new Uint8Array([7]); try { Object.defineProperty(a,'-1',{value:9}); } catch (e) { return e.name+'|'+e.message; } });
+show('typed-error-order', function(){ var a=new Uint8Array([7]); try { Object.defineProperty(a,0,{value:9,writable:false,configurable:false}); } catch (e) { return e.name+'|'+e.message; } });
 show('array-len-hex', function(){ var a=[]; var ok=Reflect.set(a,'length','0x14'); return ok+','+a.length; });
 show('array-len-empty', function(){ var a=[]; var ok=Reflect.set(a,'length',''); return ok+','+a.length; });
 show('array-len-bool', function(){ var a=[]; var ok=Reflect.set(a,'length',true); return ok+','+a.length; });
@@ -44,7 +49,12 @@ typed-def-enumfalse:false
 typed-def-getter:false
 typed-def-oob:false
 typed-def-config:true,45
+typed-def-configfalse:false,7
+typed-obj-configfalse:TypeError|Attempting to store non-configurable property on a typed array at index: 0
 typed-obj-wfalse:TypeError|Attempting to store non-writable property on a typed array at index: 0
+typed-canonical:false,false,false,false,false,7
+typed-canonical-error:TypeError|Attempting to store canonical numeric string property on a typed array
+typed-error-order:TypeError|Attempting to store non-configurable property on a typed array at index: 0
 array-len-hex:true,20
 array-len-empty:true,0
 array-len-bool:true,1

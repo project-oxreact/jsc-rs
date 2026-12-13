@@ -193,15 +193,10 @@ impl Runtime<'_> {
         let typed = |value: &R| matches!(value,R::Object(o) if o.is_typed());
         // A DataView's prototype accessors are ordinary own properties of the
         // instance when script defines them, so the target check only refuses
-        // other typed objects' exotic paths.
-        let ordinary_key = matches!(target,R::Object(o) if o.is_typed_array())
-            && (matches!(property, R::Symbol(_))
-                || property
-                    .as_utf16()
-                    .is_some_and(|key| super::typed::canonical_numeric(key).is_none()));
+        // other typed objects' exotic paths. Typed array index rules are
+        // applied by `define_one` after descriptor conversion.
         let target_refused = matches!(target,R::Object(o)
-            if o.is_typed() && !o.is_typed_array() && !o.is_data_view() && !o.is_shared_buffer())
-            && !ordinary_key;
+            if o.is_typed() && !o.is_typed_array() && !o.is_data_view() && !o.is_shared_buffer());
         if !reflect && (typed(property) || typed(descriptor) || target_refused) {
             return Err(self.unsupported(site));
         }
@@ -773,24 +768,39 @@ fn define_typed_element(
 ) -> Result<bool, Error> {
     let length = usize::try_from(object.typed_array_length().unwrap_or(0)).unwrap_or(usize::MAX);
     let refusal = if super::typed::valid_index(index, length).is_none() {
-        Some("out-of-bounds")
+        let out_of_bounds = index.is_finite()
+            && index >= 0.0
+            && index.fract() == 0.0
+            && !(index == 0.0 && index.is_sign_negative());
+        Some(if out_of_bounds {
+            format!("Attempting to store out-of-bounds property on a typed array at index: {index}")
+        } else {
+            "Attempting to store canonical numeric string property on a typed array".to_owned()
+        })
     } else if descriptor.is_accessor() {
-        Some("accessor")
+        Some(format!(
+            "Attempting to store accessor property on a typed array at index: {index}"
+        ))
+    } else if descriptor.configurable_state() == Some(false) {
+        Some(format!(
+            "Attempting to store non-configurable property on a typed array at index: {index}"
+        ))
     } else if descriptor.enumerable_state() == Some(false) {
-        Some("non-enumerable")
+        Some(format!(
+            "Attempting to store non-enumerable property on a typed array at index: {index}"
+        ))
     } else if descriptor.writable_state() == Some(false) {
-        Some("non-writable")
+        Some(format!(
+            "Attempting to store non-writable property on a typed array at index: {index}"
+        ))
     } else {
         None
     };
-    if let Some(kind) = refusal {
+    if let Some(message) = refusal {
         if reflect {
             return Ok(false);
         }
-        return Err(runtime.throw_type_error(
-            &format!("Attempting to store {kind} property on a typed array at index: {index}"),
-            site,
-        ));
+        return Err(runtime.throw_type_error(&message, site));
     }
     if let Some(value) = descriptor.value() {
         let value = runtime.realm().load(*value)?;
