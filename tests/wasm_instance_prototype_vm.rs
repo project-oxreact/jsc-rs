@@ -10,8 +10,7 @@
 //!     cargo test --test wasm_instance_prototype_vm -- --include-ignored
 //! ```
 
-use jsc_rs::compiler::{Error as CompileError, compile};
-use jsc_rs::interpreter::Error;
+use jsc_rs::compiler::compile;
 use std::process::Command;
 
 /// The corpus: the helpers, then one independent test per line.
@@ -48,17 +47,6 @@ fn lines(source: &str) -> Vec<String> {
     out
 }
 
-fn refused(source: &str) -> bool {
-    match compile(&source.encode_utf16().collect::<Vec<_>>()) {
-        Err(CompileError::Unsupported { .. } | CompileError::Binding { .. }) => true,
-        Err(other) => panic!("{source}: {other:?}"),
-        Ok(script) => matches!(
-            script.execute_value(100_000_000),
-            Err(Error::Unsupported { .. })
-        ),
-    }
-}
-
 fn assert_prints(source: &str, golden: &str, what: &str) {
     let printed = lines(source).join("\n");
     let out: Vec<&str> = printed.lines().collect();
@@ -87,6 +75,11 @@ const PROGRAMS: &[(&str, &[&str])] = &[
         "var m = new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0,1,5,1,96,0,1,127,3,2,1,0,7,9,1,5,115,101,118,101,110,0,0,10,6,1,4,0,65,7,11]));\nvar get = Object.getOwnPropertyDescriptor(WebAssembly.Instance.prototype, 'exports').get, n = 0;\nfor (var i = 0; i < 40; i++) { var x = new WebAssembly.Instance(m); n += get.call(x).seven() + (x.exports === get.call(x) ? 1 : 0) }\nprint(n);",
         &["320"],
     ),
+    // The enumerable exports getter rejects the prototype as its receiver.
+    (
+        r#"t('json', function(){ return JSON.stringify(inst) + ':' + JSON.stringify(I) });"#,
+        &["json !! TypeError: expected |this| value to be an instance of WebAssembly.Instance"],
+    ),
     // A subclass keeps what the engine's accessor does for it.
     (
         "var m = new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0,1,5,1,96,0,1,127,3,2,1,0,7,9,1,5,115,101,118,101,110,0,0,10,6,1,4,0,65,7,11]));\nclass Wrapped extends WebAssembly.Instance {\n  constructor(m) { super(m); this.calls = 0 }\n  get exports() { this.calls++; return super.exports }\n}\nvar w = new Wrapped(m);\nprint(w.exports.seven(), w.exports.seven(), w.calls, w instanceof WebAssembly.Instance);",
@@ -98,17 +91,6 @@ const PROGRAMS: &[(&str, &[&str])] = &[
 fn programs_print_what_the_native_shell_printed() {
     for &(body, expected) in PROGRAMS {
         assert_eq!(lines(&program(body)), expected, "{body}");
-    }
-}
-
-/// Programs that run natively and require what this engine does not model: `JSON.stringify` of the prototype, which calls the accessor with the prototype as its receiver.
-const REFUSED: &[&str] =
-    &[r#"t('json', function(){ return JSON.stringify(inst) + ':' + JSON.stringify(I) });"#];
-
-#[test]
-fn unsupported_paths_fail_explicitly() {
-    for &body in REFUSED {
-        assert!(refused(&program(body)), "{body}");
     }
 }
 
@@ -200,21 +182,5 @@ fn native_programs() {
     for &(body, expected) in PROGRAMS {
         let printed = compare_with_native(&program(body));
         assert_eq!(printed.lines().collect::<Vec<_>>(), expected, "{body}");
-    }
-}
-
-/// What this engine refuses is what the native shell runs, so each refusal marks a real gap.
-#[test]
-#[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
-fn native_runs_what_this_engine_refuses() {
-    let (native, library) = live_binaries();
-    for &body in REFUSED {
-        // The native shell runs the program to its end, whatever it throws.
-        let wrapped =
-            format!("try {{ {body} }} catch (e) {{ print('threw', e.name) }}\nprint('done')");
-        let file = program_file(&program(&wrapped));
-        let output = run_program(&native, Some(&library), &file, &[]);
-        std::fs::remove_file(&file).expect("remove the program");
-        assert!(output.ends_with("done\n"), "{body}: {output}");
     }
 }
