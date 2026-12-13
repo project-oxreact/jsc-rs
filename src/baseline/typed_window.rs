@@ -109,6 +109,12 @@ pub struct NativeTypedStats {
     /// Images a buffer would not take back. Always zero: nothing runs between the copy and the
     /// write.
     pub write_failures: usize,
+    /// Buffers copied into images and the bytes copied, and the images given back to their
+    /// buffers and the bytes written. The traffic windows cost.
+    pub images: usize,
+    pub bytes_copied: usize,
+    pub write_backs: usize,
+    pub bytes_written: usize,
 }
 
 impl NativeTypedStats {
@@ -120,6 +126,10 @@ impl NativeTypedStats {
         self.skips += other.skips;
         self.unprofitable += other.unprofitable;
         self.write_failures += other.write_failures;
+        self.images += other.images;
+        self.bytes_copied += other.bytes_copied;
+        self.write_backs += other.write_backs;
+        self.bytes_written += other.bytes_written;
     }
 }
 
@@ -282,7 +292,11 @@ impl TypedPlan {
         }
         self.health.empty.set(0);
         table[3] = described as u64;
-        self.note(|stats| stats.fills += 1);
+        self.note(|stats| {
+            stats.fills += 1;
+            stats.images += images.len();
+            stats.bytes_copied += total;
+        });
         Some(Windows {
             table,
             images,
@@ -369,7 +383,16 @@ impl Windows {
             }
         }
         for (image, touched) in self.images.iter_mut().zip(dirty) {
-            if touched && !image.write_back() {
+            if !touched {
+                continue;
+            }
+            let bytes = image.len();
+            if image.write_back() {
+                plan.note(|stats| {
+                    stats.write_backs += 1;
+                    stats.bytes_written += bytes;
+                });
+            } else {
                 plan.note(|stats| stats.write_failures += 1);
                 return Err(super::ExecError::TypedWriteBack);
             }
