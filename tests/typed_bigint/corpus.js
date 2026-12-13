@@ -152,46 +152,46 @@ try { var a = new BigInt64Array([5n, 6n]); try { a[0] = -0 } catch (e) { print(e
 try { var a = new BigInt64Array([5n, 6n]); try { a[0] = 1.5 } catch (e) { print(e.name, e.message) } try { a[9] = 1.5 } catch (e) { print(e.name, e.message) } try { a[-1] = 1.5 } catch (e) { print(e.name, e.message) } print(a + '') } catch (e) { print(e) }
 try { var a = new BigInt64Array([5n, 6n]); try { a[0] = NaN } catch (e) { print(e.name, e.message) } try { a[9] = NaN } catch (e) { print(e.name, e.message) } try { a[-1] = NaN } catch (e) { print(e.name, e.message) } print(a + '') } catch (e) { print(e) }
 try { var a = new BigInt64Array([5n, 6n]); try { a[0] = Infinity } catch (e) { print(e.name, e.message) } try { a[9] = Infinity } catch (e) { print(e.name, e.message) } try { a[-1] = Infinity } catch (e) { print(e.name, e.message) } print(a + '') } catch (e) { print(e) }
-try { var a = new BigInt64Array(0); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigInt64Array(1); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigInt64Array(5); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigInt64Array('3'); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigInt64Array(true); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigInt64Array(undefined); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigInt64Array(null); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigInt64Array(NaN); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigInt64Array(2.7); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigInt64Array(-0); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigInt64Array([]); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigInt64Array([1n]); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigInt64Array([1n, 2n, 3n]); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigInt64Array([0n, , 2n]); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigInt64Array({length: 2, 0: 5n, 1: 6n}); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigInt64Array({length: 2}); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigInt64Array({length: 1, 0: 1}); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigInt64Array({}); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigInt64Array(new BigInt64Array([-1n, 2n])); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigInt64Array(new BigUint64Array([2n ** 64n - 1n, 2n])); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigInt64Array(new Uint8Array(2)); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigInt64Array(new Float64Array(1)); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigInt64Array(new ArrayBuffer(16)); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigInt64Array(new ArrayBuffer(0)); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigInt64Array(new ArrayBuffer(8)); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigInt64Array(new ArrayBuffer(12)); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigInt64Array(new ArrayBuffer(7)); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigInt64Array(new DataView(new ArrayBuffer(8))); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigInt64Array(-1); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigInt64Array(2 ** 53); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigInt64Array(1e10); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigInt64Array('abc'); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigInt64Array([undefined]); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigInt64Array([null]); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigInt64Array([1]); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigInt64Array(['x']); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigInt64Array([true, false]); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigInt64Array([1n, 1]); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigInt64Array([2n ** 70n]); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigInt64Array(Symbol()); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
+try { var a = new BigInt64Array(0); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigInt64Array(1); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigInt64Array(5); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigInt64Array('3'); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigInt64Array(true); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigInt64Array(undefined); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigInt64Array(null); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigInt64Array(NaN); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigInt64Array(2.7); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigInt64Array(-0); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigInt64Array([]); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigInt64Array([1n]); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigInt64Array([1n, 2n, 3n]); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigInt64Array([0n, , 2n]); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigInt64Array({length: 2, 0: 5n, 1: 6n}); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigInt64Array({length: 2}); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigInt64Array({length: 1, 0: 1}); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigInt64Array({}); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigInt64Array(new BigInt64Array([-1n, 2n])); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigInt64Array(new BigUint64Array([2n ** 64n - 1n, 2n])); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigInt64Array(new Uint8Array(2)); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigInt64Array(new Float64Array(1)); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigInt64Array(new ArrayBuffer(16)); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigInt64Array(new ArrayBuffer(0)); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigInt64Array(new ArrayBuffer(8)); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigInt64Array(new ArrayBuffer(12)); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigInt64Array(new ArrayBuffer(7)); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigInt64Array(new DataView(new ArrayBuffer(8))); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigInt64Array(-1); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigInt64Array(2 ** 53); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigInt64Array(1e10); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigInt64Array('abc'); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigInt64Array([undefined]); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigInt64Array([null]); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigInt64Array([1]); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigInt64Array(['x']); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigInt64Array([true, false]); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigInt64Array([1n, 1]); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigInt64Array([2n ** 70n]); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigInt64Array(Symbol()); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
 try { var b = new ArrayBuffer(16); var a = new BigInt64Array(b, 8); print(a.length, a.byteLength, a.byteOffset, a.buffer === b) } catch (e) { print(e) }
 try { var b = new ArrayBuffer(16); var a = new BigInt64Array(b, 0); print(a.length, a.byteLength, a.byteOffset, a.buffer === b) } catch (e) { print(e) }
 try { var b = new ArrayBuffer(16); var a = new BigInt64Array(b, 4); print(a.length, a.byteLength, a.byteOffset, a.buffer === b) } catch (e) { print(e) }
@@ -216,7 +216,7 @@ try { var b = new ArrayBuffer(20); var a = new BigInt64Array(b, 8, 1); print(a.l
 try { var b = new ArrayBuffer(0); var a = new BigInt64Array(b, 0); print(a.length, a.byteLength, a.byteOffset, a.buffer === b) } catch (e) { print(e) }
 try { var b = new ArrayBuffer(0); var a = new BigInt64Array(b, 8); print(a.length, a.byteLength, a.byteOffset, a.buffer === b) } catch (e) { print(e) }
 try { var a = BigInt64Array(1); print(a) } catch (e) { print(e) }
-try { var a = new BigInt64Array(); print(a.length, a.byteLength, a + '') } catch (e) { print(e) }
+try { var a = new BigInt64Array(); print(a.length, a.byteLength, '[' + (a + '') + ']') } catch (e) { print(e) }
 try { var a = new BigInt64Array(0); print(a.length, a[0], a + '', '0' in a) } catch (e) { print(e) }
 try { var a = new BigInt64Array(2 ** 40) } catch (e) { print(e) }
 try { var a = new BigInt64Array(1 << 21); print(a.length, a.byteLength, a[a.length - 1]) } catch (e) { print(e) }
@@ -416,46 +416,46 @@ try { var a = new BigUint64Array([5n, 6n]); try { a[0] = -0 } catch (e) { print(
 try { var a = new BigUint64Array([5n, 6n]); try { a[0] = 1.5 } catch (e) { print(e.name, e.message) } try { a[9] = 1.5 } catch (e) { print(e.name, e.message) } try { a[-1] = 1.5 } catch (e) { print(e.name, e.message) } print(a + '') } catch (e) { print(e) }
 try { var a = new BigUint64Array([5n, 6n]); try { a[0] = NaN } catch (e) { print(e.name, e.message) } try { a[9] = NaN } catch (e) { print(e.name, e.message) } try { a[-1] = NaN } catch (e) { print(e.name, e.message) } print(a + '') } catch (e) { print(e) }
 try { var a = new BigUint64Array([5n, 6n]); try { a[0] = Infinity } catch (e) { print(e.name, e.message) } try { a[9] = Infinity } catch (e) { print(e.name, e.message) } try { a[-1] = Infinity } catch (e) { print(e.name, e.message) } print(a + '') } catch (e) { print(e) }
-try { var a = new BigUint64Array(0); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigUint64Array(1); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigUint64Array(5); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigUint64Array('3'); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigUint64Array(true); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigUint64Array(undefined); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigUint64Array(null); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigUint64Array(NaN); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigUint64Array(2.7); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigUint64Array(-0); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigUint64Array([]); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigUint64Array([1n]); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigUint64Array([1n, 2n, 3n]); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigUint64Array([0n, , 2n]); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigUint64Array({length: 2, 0: 5n, 1: 6n}); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigUint64Array({length: 2}); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigUint64Array({length: 1, 0: 1}); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigUint64Array({}); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigUint64Array(new BigInt64Array([-1n, 2n])); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigUint64Array(new BigUint64Array([2n ** 64n - 1n, 2n])); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigUint64Array(new Uint8Array(2)); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigUint64Array(new Float64Array(1)); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigUint64Array(new ArrayBuffer(16)); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigUint64Array(new ArrayBuffer(0)); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigUint64Array(new ArrayBuffer(8)); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigUint64Array(new ArrayBuffer(12)); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigUint64Array(new ArrayBuffer(7)); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigUint64Array(new DataView(new ArrayBuffer(8))); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigUint64Array(-1); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigUint64Array(2 ** 53); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigUint64Array(1e10); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigUint64Array('abc'); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigUint64Array([undefined]); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigUint64Array([null]); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigUint64Array([1]); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigUint64Array(['x']); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigUint64Array([true, false]); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigUint64Array([1n, 1]); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigUint64Array([2n ** 70n]); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
-try { var a = new BigUint64Array(Symbol()); print(a.length, a.byteLength, a.byteOffset, a + '') } catch (e) { print(e) }
+try { var a = new BigUint64Array(0); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigUint64Array(1); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigUint64Array(5); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigUint64Array('3'); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigUint64Array(true); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigUint64Array(undefined); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigUint64Array(null); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigUint64Array(NaN); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigUint64Array(2.7); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigUint64Array(-0); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigUint64Array([]); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigUint64Array([1n]); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigUint64Array([1n, 2n, 3n]); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigUint64Array([0n, , 2n]); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigUint64Array({length: 2, 0: 5n, 1: 6n}); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigUint64Array({length: 2}); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigUint64Array({length: 1, 0: 1}); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigUint64Array({}); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigUint64Array(new BigInt64Array([-1n, 2n])); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigUint64Array(new BigUint64Array([2n ** 64n - 1n, 2n])); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigUint64Array(new Uint8Array(2)); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigUint64Array(new Float64Array(1)); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigUint64Array(new ArrayBuffer(16)); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigUint64Array(new ArrayBuffer(0)); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigUint64Array(new ArrayBuffer(8)); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigUint64Array(new ArrayBuffer(12)); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigUint64Array(new ArrayBuffer(7)); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigUint64Array(new DataView(new ArrayBuffer(8))); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigUint64Array(-1); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigUint64Array(2 ** 53); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigUint64Array(1e10); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigUint64Array('abc'); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigUint64Array([undefined]); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigUint64Array([null]); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigUint64Array([1]); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigUint64Array(['x']); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigUint64Array([true, false]); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigUint64Array([1n, 1]); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigUint64Array([2n ** 70n]); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
+try { var a = new BigUint64Array(Symbol()); print(a.length, a.byteLength, a.byteOffset, '[' + (a + '') + ']') } catch (e) { print(e) }
 try { var b = new ArrayBuffer(16); var a = new BigUint64Array(b, 8); print(a.length, a.byteLength, a.byteOffset, a.buffer === b) } catch (e) { print(e) }
 try { var b = new ArrayBuffer(16); var a = new BigUint64Array(b, 0); print(a.length, a.byteLength, a.byteOffset, a.buffer === b) } catch (e) { print(e) }
 try { var b = new ArrayBuffer(16); var a = new BigUint64Array(b, 4); print(a.length, a.byteLength, a.byteOffset, a.buffer === b) } catch (e) { print(e) }
@@ -480,7 +480,7 @@ try { var b = new ArrayBuffer(20); var a = new BigUint64Array(b, 8, 1); print(a.
 try { var b = new ArrayBuffer(0); var a = new BigUint64Array(b, 0); print(a.length, a.byteLength, a.byteOffset, a.buffer === b) } catch (e) { print(e) }
 try { var b = new ArrayBuffer(0); var a = new BigUint64Array(b, 8); print(a.length, a.byteLength, a.byteOffset, a.buffer === b) } catch (e) { print(e) }
 try { var a = BigUint64Array(1); print(a) } catch (e) { print(e) }
-try { var a = new BigUint64Array(); print(a.length, a.byteLength, a + '') } catch (e) { print(e) }
+try { var a = new BigUint64Array(); print(a.length, a.byteLength, '[' + (a + '') + ']') } catch (e) { print(e) }
 try { var a = new BigUint64Array(0); print(a.length, a[0], a + '', '0' in a) } catch (e) { print(e) }
 try { var a = new BigUint64Array(2 ** 40) } catch (e) { print(e) }
 try { var a = new BigUint64Array(1 << 21); print(a.length, a.byteLength, a[a.length - 1]) } catch (e) { print(e) }
