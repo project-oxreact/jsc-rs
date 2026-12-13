@@ -59,6 +59,39 @@ fn real_int32_graph_selects_checked_add_and_mul() {
     let encoded = plan.encode().unwrap();
     assert_eq!(encoded.words[0], 0x0b03_0041);
     assert_eq!(plan.apple_assembly()[0], "add w1, w2, w3");
+
+    // Precise live sets: the add recovers its two aliases, the multiply only
+    // the alias that carries the add result.
+    let add_node = graph
+        .nodes
+        .iter()
+        .position(|node| node.kind == NodeKind::ValueAdd)
+        .unwrap();
+    let mul_node = graph
+        .nodes
+        .iter()
+        .position(|node| node.kind == NodeKind::ValueMul)
+        .unwrap();
+    let add_live: Vec<usize> = plan
+        .bailouts
+        .iter()
+        .find(|edge| edge.node == add_node)
+        .unwrap()
+        .live
+        .iter()
+        .map(|value| value.node)
+        .collect();
+    let mul_live: Vec<usize> = plan
+        .bailouts
+        .iter()
+        .find(|edge| edge.node == mul_node)
+        .unwrap()
+        .live
+        .iter()
+        .map(|value| value.node)
+        .collect();
+    assert_eq!(add_live, vec![4, 5]);
+    assert_eq!(mul_live, vec![10, 11]);
 }
 
 #[test]

@@ -9,7 +9,7 @@
 //! the only inputs are the existing [`DfgGraph`] nodes, their predictions and
 //! the interpreter constant pool.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use super::convert::{int32_to_double, int64_to_double};
@@ -39,24 +39,32 @@ impl NumericKind {
 }
 
 /// A concrete machine location assigned to a graph node or input.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Location {
     Gpr(Gpr),
     Fpr(Fpr),
+    Frame(u32),
 }
 
 impl Location {
     pub fn gpr(self) -> Option<Gpr> {
         match self {
             Self::Gpr(register) => Some(register),
-            Self::Fpr(_) => None,
+            Self::Fpr(_) | Self::Frame(_) => None,
         }
     }
 
     pub fn fpr(self) -> Option<Fpr> {
         match self {
             Self::Fpr(register) => Some(register),
-            Self::Gpr(_) => None,
+            Self::Gpr(_) | Self::Frame(_) => None,
+        }
+    }
+
+    pub fn frame(self) -> Option<u32> {
+        match self {
+            Self::Frame(slot) => Some(slot),
+            Self::Gpr(_) | Self::Fpr(_) => None,
         }
     }
 }
@@ -709,18 +717,40 @@ impl<'a> Lowering<'a> {
         }
     }
 
+    fn graph_liveness(&self, result_node: usize) -> Vec<BTreeSet<usize>> {
+        let n = self.graph.nodes.len();
+        let mut live_in = vec![BTreeSet::new(); n];
+        let mut live_out = vec![BTreeSet::new(); n];
+        live_out[result_node].insert(result_node);
+        for node in (0..n).rev() {
+            if self.graph.nodes[node].kind == NodeKind::Return {
+                continue;
+            }
+            let mut set = live_out[node].clone();
+            set.remove(&node);
+            for &child in &self.graph.nodes[node].children {
+                set.insert(child);
+            }
+            live_in[node] = set.clone();
+            for &child in &self.graph.nodes[node].children {
+                for &value in &set {
+                    // A value defined after the child is not live before it.
+                    if value <= child {
+                        live_out[child].insert(value);
+                    }
+                }
+            }
+        }
+        live_in
+    }
+
     fn finish(
         mut self,
         result_node: usize,
         result_kind: NumericKind,
         result: Location,
     ) -> Result<GraphPlan, PlanError> {
-        let mut last_use = vec![0usize; self.graph.nodes.len()];
-        for (index, node) in self.graph.nodes.iter().enumerate() {
-            for &child in &node.children {
-                last_use[child] = last_use[child].max(index);
-            }
-        }
+        let live_in = self.graph_liveness(result_node);
         let live_kinds = self.node_kinds.clone();
         for plan in &mut self.nodes {
             let (start, end) = self.node_ranges[&plan.node];
@@ -729,13 +759,8 @@ impl<'a> Lowering<'a> {
                     continue;
                 };
                 let mut live = Vec::new();
-                for (&node, &kind) in &live_kinds {
+                for &node in &live_in[plan.node] {
                     if node == plan.node {
-                        continue;
-                    }
-                    let used_later = last_use.get(node).copied().unwrap_or(0) > plan.node;
-                    let is_operand = self.graph.nodes[plan.node].children.contains(&node);
-                    if !used_later && !is_operand {
                         continue;
                     }
                     if let Some((start_of_node, _)) = self.node_ranges.get(&node)
@@ -743,6 +768,9 @@ impl<'a> Lowering<'a> {
                     {
                         continue;
                     }
+                    let Some(&kind) = live_kinds.get(&node) else {
+                        continue;
+                    };
                     if let Some(location) = self.cache.get(&(node, kind)) {
                         live.push(LiveValue {
                             node,

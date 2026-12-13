@@ -163,6 +163,21 @@ fn every_supported_instruction_matches_apple_words() {
         0x9e67_0000,
     );
     assert_word(
+        Instruction::FmovToGpr {
+            dst: w(0),
+            src: d(0),
+        },
+        0x9e66_0000,
+    );
+    assert_word(
+        Instruction::Lsr64 {
+            dst: w(0),
+            src: w(0),
+            shift: 63,
+        },
+        0xd37f_fc00,
+    );
+    assert_word(
         Instruction::Scvtf32 {
             dst: d(0),
             src: w(0),
@@ -231,6 +246,20 @@ fn every_supported_instruction_matches_apple_words() {
             src: w(1),
         },
         0x2a01_03e0,
+    );
+    assert_word(
+        Instruction::Mov64 {
+            dst: w(0),
+            src: w(1),
+        },
+        0xaa01_03e0,
+    );
+    assert_word(
+        Instruction::FmovFpr {
+            dst: d(0),
+            src: d(1),
+        },
+        0x1e60_4020,
     );
     assert_word(
         Instruction::Sxtw {

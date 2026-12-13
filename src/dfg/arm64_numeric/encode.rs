@@ -1,4 +1,10 @@
 // SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
+// Original Rust code is BSD-3-Clause (see LICENSE).
+// Adapted from WebKit revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b:
+//   Source/JavaScriptCore/assembler/{ARM64Assembler.h,MacroAssemblerARM64.h}
+//   Source/JavaScriptCore/dfg/DFGOSRExit.cpp
+// See src/dfg/WEBKIT-LICENSES for complete original notices and terms.
+
 //! Checked ARM64 word encoding, bounded branch relocation and an independent
 //! decoder for the numeric sequences.
 //!
@@ -15,6 +21,7 @@ pub enum BranchKind {
     B,
     Bcond(Condition),
     Bailout(BailoutKind),
+    Call(u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,6 +42,8 @@ pub struct EncodedProgram {
     pub bailout_offset: Option<usize>,
     /// One trampoline word per distinct bailout kind.
     pub bailout_offsets: BTreeMap<BailoutKind, usize>,
+    /// One trampoline word per distinct call builtin.
+    pub call_stubs: BTreeMap<u32, usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,6 +52,7 @@ pub enum EncodeError {
     DuplicateLabel(u32),
     UnknownLabel(u32),
     BranchOutOfRange { from: usize, to: usize },
+    FrameOutOfRange { slot: u32 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,16 +78,31 @@ pub enum DecodedWord {
     B {
         offset: i32,
     },
+    Bl {
+        offset: i32,
+    },
     Bcond {
         condition: Condition,
         offset: i32,
+    },
+    Ret,
+    Frame {
+        load: bool,
+        fpr: bool,
+        wide: bool,
+        register: u8,
+        slot: u32,
     },
 }
 
 impl DecodedWord {
     pub fn word(self) -> u32 {
         match self {
-            Self::Instruction(instruction) => encode_instruction(&instruction).words[0],
+            Self::Instruction(instruction) => {
+                encode_instruction(&instruction)
+                    .expect("decoded instruction re-encodes")
+                    .words[0]
+            }
             Self::MovZ {
                 dst,
                 imm16,
@@ -91,9 +116,18 @@ impl DecodedWord {
                 is64,
             } => mov_word(false, is64, dst, imm16, shift),
             Self::B { offset } => encode_branch(BranchKind::B, offset).unwrap(),
+            Self::Bl { offset } => encode_branch(BranchKind::Call(0), offset).unwrap(),
             Self::Bcond { condition, offset } => {
                 encode_branch(BranchKind::Bcond(condition), offset).unwrap()
             }
+            Self::Ret => 0xd65f_03c0,
+            Self::Frame {
+                load,
+                fpr,
+                wide,
+                register,
+                slot,
+            } => frame_word(load, fpr, wide, register, slot).unwrap(),
         }
     }
 }
@@ -164,6 +198,32 @@ fn inverted(condition: Condition) -> Condition {
     }
 }
 
+fn frame_word(
+    load: bool,
+    fpr: bool,
+    wide: bool,
+    register: u8,
+    slot: u32,
+) -> Result<u32, EncodeError> {
+    let immediate = if wide || fpr {
+        slot
+    } else {
+        slot.saturating_mul(2)
+    };
+    if immediate > 0xfff {
+        return Err(EncodeError::FrameOutOfRange { slot });
+    }
+    let base = match (load, fpr, wide) {
+        (true, false, false) => 0xb940_0000,
+        (false, false, false) => 0xb900_0000,
+        (true, false, true) => 0xf940_0000,
+        (false, false, true) => 0xf900_0000,
+        (true, true, _) => 0xfd40_0000,
+        (false, true, _) => 0xfd00_0000,
+    };
+    Ok(base | (immediate << 10) | (28 << 5) | u32::from(register))
+}
+
 fn mov_word(is_movz: bool, is64: bool, dst: Gpr, imm16: u16, shift: u32) -> u32 {
     let base = match (is_movz, is64) {
         (true, false) => 0x5280_0000,
@@ -228,6 +288,15 @@ fn encode_branch(kind: BranchKind, offset: i32) -> Result<u32, EncodeError> {
             }
             Ok(0x5400_0000 | (((offset as u32) & 0x7ffff) << 5) | cond_code(Condition::Vs))
         }
+        BranchKind::Call(_) => {
+            if !(-(1 << 25)..(1 << 25)).contains(&offset) {
+                return Err(EncodeError::BranchOutOfRange {
+                    from: 0,
+                    to: offset.max(0) as usize,
+                });
+            }
+            Ok(0x9400_0000 | ((offset as u32) & 0x03ff_ffff))
+        }
     }
 }
 
@@ -241,7 +310,7 @@ fn instruction_words(instruction: &Instruction) -> usize {
     }
 }
 
-fn encode_instruction(instruction: &Instruction) -> EncodedProgram {
+fn encode_instruction(instruction: &Instruction) -> Result<EncodedProgram, EncodeError> {
     let mut words = Vec::new();
     match instruction {
         Instruction::Fadd { dst, lhs, rhs } => {
@@ -304,6 +373,13 @@ fn encode_instruction(instruction: &Instruction) -> EncodedProgram {
         Instruction::FmovFromGpr { dst, src } => {
             words.push(0x9e67_0000 | (gd(*src) << 5) | rd(*dst));
         }
+        Instruction::FmovToGpr { dst, src } => {
+            words.push(0x9e66_0000 | (rd(*src) << 5) | gd(*dst));
+        }
+        Instruction::Lsr64 { dst, src, shift } => {
+            let shift = shift & 63;
+            words.push(0xd340_0000 | (shift << 16) | (63 << 10) | (gd(*src) << 5) | gd(*dst));
+        }
         Instruction::Scvtf32 { dst, src } => words.push(0x1e62_0000 | (gd(*src) << 5) | rd(*dst)),
         Instruction::Ucvtf32 { dst, src } => words.push(0x1e63_0000 | (gd(*src) << 5) | rd(*dst)),
         Instruction::Scvtf64 { dst, src } => words.push(0x9e62_0000 | (gd(*src) << 5) | rd(*dst)),
@@ -314,6 +390,26 @@ fn encode_instruction(instruction: &Instruction) -> EncodedProgram {
         Instruction::Fcvtzu64 { dst, src } => words.push(0x9e79_0000 | (rd(*src) << 5) | gd(*dst)),
         Instruction::Fjcvtzs { dst, src } => words.push(0x1e7e_0000 | (rd(*src) << 5) | gd(*dst)),
         Instruction::Mov32 { dst, src } => words.push(0x2a00_03e0 | (gd(*src) << 16) | gd(*dst)),
+        Instruction::Mov64 { dst, src } => words.push(0xaa00_03e0 | (gd(*src) << 16) | gd(*dst)),
+        Instruction::FmovFpr { dst, src } => words.push(0x1e60_4000 | (rd(*src) << 5) | rd(*dst)),
+        Instruction::LoadFrame32 { dst, slot } => {
+            words.push(frame_word(true, false, false, dst.0, *slot)?)
+        }
+        Instruction::LoadFrame64 { dst, slot } => {
+            words.push(frame_word(true, false, true, dst.0, *slot)?)
+        }
+        Instruction::LoadFrameFpr { dst, slot } => {
+            words.push(frame_word(true, true, true, dst.0, *slot)?)
+        }
+        Instruction::StoreFrame32 { src, slot } => {
+            words.push(frame_word(false, false, false, src.0, *slot)?)
+        }
+        Instruction::StoreFrame64 { src, slot } => {
+            words.push(frame_word(false, false, true, src.0, *slot)?)
+        }
+        Instruction::StoreFrameFpr { src, slot } => {
+            words.push(frame_word(false, true, true, src.0, *slot)?)
+        }
         Instruction::Sxtw { dst, src } => words.push(0x9340_7c00 | (gd(*src) << 5) | gd(*dst)),
         Instruction::Add32 { dst, lhs, rhs } => {
             words.push(0x0b00_0000 | (gd(*rhs) << 16) | (gd(*lhs) << 5) | gd(*dst));
@@ -363,15 +459,17 @@ fn encode_instruction(instruction: &Instruction) -> EncodedProgram {
             words.push(0xeb00_0000 | (gd(*rhs) << 16) | (gd(*lhs) << 5) | 31);
         }
         Instruction::B { .. } | Instruction::Bcond { .. } | Instruction::BailoutIf(_) => {}
+        Instruction::Call { .. } => {}
         Instruction::Label(_) => {}
     }
-    EncodedProgram {
+    Ok(EncodedProgram {
         words,
         relocations: Vec::new(),
         labels: BTreeMap::new(),
         bailout_offset: None,
         bailout_offsets: BTreeMap::new(),
-    }
+        call_stubs: BTreeMap::new(),
+    })
 }
 
 /// Encodes a sequence, resolves labels and records bounded relocations.
@@ -380,6 +478,7 @@ pub fn encode(code: &[Instruction]) -> Result<EncodedProgram, EncodeError> {
     let mut cursor = 0usize;
     let mut labels = BTreeMap::new();
     let mut bailout_kinds = std::collections::BTreeSet::new();
+    let mut call_builtins = std::collections::BTreeSet::new();
     for instruction in code {
         if cursor > MAX_PROGRAM_WORDS {
             return Err(EncodeError::TooManyWords);
@@ -393,6 +492,9 @@ pub fn encode(code: &[Instruction]) -> Result<EncodedProgram, EncodeError> {
         if let Instruction::BailoutIf(plan) = instruction {
             bailout_kinds.insert(plan.kind);
         }
+        if let Instruction::Call { builtin } = instruction {
+            call_builtins.insert(*builtin);
+        }
         cursor += instruction_words(instruction);
     }
     offsets.push(cursor);
@@ -400,6 +502,11 @@ pub fn encode(code: &[Instruction]) -> Result<EncodedProgram, EncodeError> {
     let mut bailout_offsets = BTreeMap::new();
     for kind in bailout_kinds {
         bailout_offsets.insert(kind, cursor);
+        cursor += 1;
+    }
+    let mut call_stubs = BTreeMap::new();
+    for builtin in call_builtins {
+        call_stubs.insert(builtin, cursor);
         cursor += 1;
     }
     let bailout_offset = bailout_offsets.values().next().copied();
@@ -441,6 +548,18 @@ pub fn encode(code: &[Instruction]) -> Result<EncodedProgram, EncodeError> {
                     offset,
                 });
             }
+            Instruction::Call { builtin } => {
+                let to = *call_stubs.get(builtin).expect("call stub exists");
+                let offset = to as i32 - at as i32;
+                let word = encode_branch(BranchKind::Call(*builtin), offset)?;
+                words.push(word);
+                relocations.push(Relocation {
+                    word_index: at,
+                    label: u32::MAX,
+                    kind: BranchKind::Call(*builtin),
+                    offset,
+                });
+            }
             Instruction::BailoutIf(plan) => {
                 let to = *bailout_offsets
                     .get(&plan.kind)
@@ -455,14 +574,17 @@ pub fn encode(code: &[Instruction]) -> Result<EncodedProgram, EncodeError> {
                     offset,
                 });
             }
-            _ => words.extend(encode_instruction(instruction).words),
+            _ => words.extend(encode_instruction(instruction)?.words),
         }
     }
     if words.len() != instruction_words_end {
         return Err(EncodeError::TooManyWords);
     }
     // One `ret` trampoline per distinct bailout kind, in sorted order.
-    words.extend(std::iter::repeat_n(0xd65f_03c0, bailout_offsets.len()));
+    words.extend(std::iter::repeat_n(
+        0xd65f_03c0,
+        bailout_offsets.len() + call_stubs.len(),
+    ));
     if words.len() != cursor {
         return Err(EncodeError::TooManyWords);
     }
@@ -472,6 +594,7 @@ pub fn encode(code: &[Instruction]) -> Result<EncodedProgram, EncodeError> {
         labels,
         bailout_offset,
         bailout_offsets,
+        call_stubs,
     })
 }
 
@@ -483,10 +606,39 @@ fn sign_extend(value: u32, bits: u32) -> i32 {
 /// Independently decodes one supported word.
 pub fn decode_word(word: u32) -> Result<DecodedWord, DecodeError> {
     if word == 0xd65f_03c0 {
-        return Ok(DecodedWord::Instruction(Instruction::Label(0)));
+        return Ok(DecodedWord::Ret);
+    }
+    let frame_base = word & 0xffc0_0000;
+    if matches!(
+        frame_base,
+        0xb940_0000 | 0xb900_0000 | 0xf940_0000 | 0xf900_0000 | 0xfd40_0000 | 0xfd00_0000
+    ) {
+        if ((word >> 5) & 31) != 28 {
+            return Err(DecodeError::UnknownWord(word));
+        }
+        let load = matches!(frame_base, 0xb940_0000 | 0xf940_0000 | 0xfd40_0000);
+        let fpr = matches!(frame_base, 0xfd40_0000 | 0xfd00_0000);
+        let wide = fpr || matches!(frame_base, 0xf940_0000 | 0xf900_0000);
+        let immediate = (word >> 10) & 0xfff;
+        if !wide && !immediate.is_multiple_of(2) {
+            return Err(DecodeError::UnknownWord(word));
+        }
+        let slot = if wide { immediate } else { immediate / 2 };
+        return Ok(DecodedWord::Frame {
+            load,
+            fpr,
+            wide,
+            register: (word & 31) as u8,
+            slot,
+        });
     }
     if word & 0xfc00_0000 == 0x1400_0000 {
         return Ok(DecodedWord::B {
+            offset: sign_extend(word & 0x03ff_ffff, 26),
+        });
+    }
+    if word & 0xfc00_0000 == 0x9400_0000 {
+        return Ok(DecodedWord::Bl {
             offset: sign_extend(word & 0x03ff_ffff, 26),
         });
     }
@@ -515,6 +667,12 @@ pub fn decode_word(word: u32) -> Result<DecodedWord, DecodeError> {
     }
     if word & 0xffe0_ffe0 == 0x2a00_03e0 {
         return Ok(DecodedWord::Instruction(Instruction::Mov32 {
+            dst: Gpr((word & 31) as u8),
+            src: Gpr(((word >> 16) & 31) as u8),
+        }));
+    }
+    if word & 0xffe0_ffe0 == 0xaa00_03e0 {
+        return Ok(DecodedWord::Instruction(Instruction::Mov64 {
             dst: Gpr((word & 31) as u8),
             src: Gpr(((word >> 16) & 31) as u8),
         }));
@@ -612,6 +770,14 @@ pub fn decode_word(word: u32) -> Result<DecodedWord, DecodeError> {
     }
     let conversion_mask = word & 0xffff_fc00;
     let conversion = match conversion_mask {
+        0x1e60_4000 => Some(Instruction::FmovFpr {
+            dst: Fpr((word & 31) as u8),
+            src: Fpr(((word >> 5) & 31) as u8),
+        }),
+        0x9e66_0000 => Some(Instruction::FmovToGpr {
+            dst: Gpr((word & 31) as u8),
+            src: Fpr(((word >> 5) & 31) as u8),
+        }),
         0x9e67_0000 => {
             let src = Gpr(((word >> 5) & 31) as u8);
             Some(if src.0 == 31 {
@@ -758,6 +924,13 @@ pub fn decode_word(word: u32) -> Result<DecodedWord, DecodeError> {
     }
     if word & 0xffc0_0000 == 0x1300_0000 {
         return Ok(DecodedWord::Instruction(Instruction::Asr32 {
+            dst: Gpr((word & 31) as u8),
+            src: Gpr(((word >> 5) & 31) as u8),
+            shift: (word >> 16) & 0x3f,
+        }));
+    }
+    if word & 0xffc0_0000 == 0xd340_0000 {
+        return Ok(DecodedWord::Instruction(Instruction::Lsr64 {
             dst: Gpr((word & 31) as u8),
             src: Gpr(((word >> 5) & 31) as u8),
             shift: (word >> 16) & 0x3f,

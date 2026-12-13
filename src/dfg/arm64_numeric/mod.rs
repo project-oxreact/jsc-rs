@@ -16,22 +16,31 @@
 //! the assembler text is Apple-syntax fixture material.
 
 pub mod adapter;
+pub mod bytecode_loop;
+pub mod call_frame;
+pub mod call_sim;
 pub mod compare;
 pub mod convert;
+pub mod deopt;
 pub mod double;
+pub mod emitted;
 pub mod encode;
+pub mod exit;
 pub mod hot_loop;
 pub mod int32;
 pub mod int52;
+pub mod interval;
+pub mod kernel;
+pub mod loop_plan;
 
 use std::fmt;
 
 /// A general-purpose register number (`wN`/`xN`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Gpr(pub u8);
 
 /// A double-precision floating-point register (`dN`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Fpr(pub u8);
 
 impl Gpr {
@@ -214,6 +223,15 @@ pub enum Instruction {
         dst: Fpr,
         src: Gpr,
     },
+    FmovToGpr {
+        dst: Gpr,
+        src: Fpr,
+    },
+    Lsr64 {
+        dst: Gpr,
+        src: Gpr,
+        shift: u32,
+    },
     Scvtf32 {
         dst: Fpr,
         src: Gpr,
@@ -253,6 +271,41 @@ pub enum Instruction {
     Mov32 {
         dst: Gpr,
         src: Gpr,
+    },
+    Mov64 {
+        dst: Gpr,
+        src: Gpr,
+    },
+    FmovFpr {
+        dst: Fpr,
+        src: Fpr,
+    },
+    LoadFrame32 {
+        dst: Gpr,
+        slot: u32,
+    },
+    LoadFrame64 {
+        dst: Gpr,
+        slot: u32,
+    },
+    LoadFrameFpr {
+        dst: Fpr,
+        slot: u32,
+    },
+    StoreFrame32 {
+        src: Gpr,
+        slot: u32,
+    },
+    StoreFrame64 {
+        src: Gpr,
+        slot: u32,
+    },
+    StoreFrameFpr {
+        src: Fpr,
+        slot: u32,
+    },
+    Call {
+        builtin: u32,
     },
     Sxtw {
         dst: Gpr,
@@ -369,6 +422,10 @@ impl Instruction {
             Self::FmovZero { dst } => format!("fmov {}, #0.0", dst.d()),
             Self::FmovBits { dst, bits } => format!("fmov {}, #bits(0x{bits:016x})", dst.d()),
             Self::FmovFromGpr { dst, src } => format!("fmov {}, {}", dst.d(), src.x()),
+            Self::FmovToGpr { dst, src } => format!("fmov {}, {}", dst.x(), src.d()),
+            Self::Lsr64 { dst, src, shift } => {
+                format!("lsr {}, {}, #{}", dst.x(), src.x(), shift)
+            }
             Self::Scvtf32 { dst, src } => format!("scvtf {}, {}", dst.d(), src.w()),
             Self::Ucvtf32 { dst, src } => format!("ucvtf {}, {}", dst.d(), src.w()),
             Self::Scvtf64 { dst, src } => format!("scvtf {}, {}", dst.d(), src.x()),
@@ -379,6 +436,27 @@ impl Instruction {
             Self::Fcvtzu64 { dst, src } => format!("fcvtzu {}, {}", dst.x(), src.d()),
             Self::Fjcvtzs { dst, src } => format!("fjcvtzs {}, {}", dst.w(), src.d()),
             Self::Mov32 { dst, src } => format!("mov {}, {}", dst.w(), src.w()),
+            Self::Mov64 { dst, src } => format!("mov {}, {}", dst.x(), src.x()),
+            Self::FmovFpr { dst, src } => format!("fmov {}, {}", dst.d(), src.d()),
+            Self::LoadFrame32 { dst, slot } => {
+                format!("ldr {}, [x28, #{}]", dst.w(), slot * 8)
+            }
+            Self::LoadFrame64 { dst, slot } => {
+                format!("ldr {}, [x28, #{}]", dst.x(), slot * 8)
+            }
+            Self::LoadFrameFpr { dst, slot } => {
+                format!("ldr {}, [x28, #{}]", dst.d(), slot * 8)
+            }
+            Self::StoreFrame32 { src, slot } => {
+                format!("str {}, [x28, #{}]", src.w(), slot * 8)
+            }
+            Self::StoreFrame64 { src, slot } => {
+                format!("str {}, [x28, #{}]", src.x(), slot * 8)
+            }
+            Self::StoreFrameFpr { src, slot } => {
+                format!("str {}, [x28, #{}]", src.d(), slot * 8)
+            }
+            Self::Call { builtin } => format!("bl call_{builtin}"),
             Self::Sxtw { dst, src } => format!("sxtw {}, {}", dst.x(), src.w()),
             Self::Add32 { dst, lhs, rhs } => format!("add {}, {}, {}", dst.w(), lhs.w(), rhs.w()),
             Self::Sub32 { dst, lhs, rhs } => format!("sub {}, {}, {}", dst.w(), lhs.w(), rhs.w()),
@@ -450,6 +528,7 @@ pub enum RunOutcome {
 pub struct Machine {
     pub gpr: [u64; 32],
     pub fpr: [u64; 32],
+    pub frame: Vec<u64>,
     pub flags: Flags,
     pub pc: usize,
     pub outcome: RunOutcome,
@@ -468,6 +547,7 @@ impl Machine {
         Self {
             gpr: [0; 32],
             fpr: [0; 32],
+            frame: Vec::new(),
             flags: Flags::default(),
             pc: 0,
             outcome: RunOutcome::Completed,
@@ -489,6 +569,29 @@ impl Machine {
 
     pub fn u64(&self, register: Gpr) -> u64 {
         self.gpr[register.0 as usize]
+    }
+
+    pub fn ensure_frame(&mut self, slots: usize) {
+        if self.frame.len() < slots {
+            self.frame.resize(slots, 0);
+        }
+    }
+
+    pub fn set_frame_u64(&mut self, slot: u32, value: u64) {
+        self.ensure_frame(slot as usize + 1);
+        self.frame[slot as usize] = value;
+    }
+
+    pub fn frame_u64(&self, slot: u32) -> u64 {
+        self.frame.get(slot as usize).copied().unwrap_or(0)
+    }
+
+    pub fn set_frame_f64(&mut self, slot: u32, value: f64) {
+        self.set_frame_u64(slot, value.to_bits());
+    }
+
+    pub fn frame_f64(&self, slot: u32) -> f64 {
+        f64::from_bits(self.frame_u64(slot))
     }
 
     pub fn run(&mut self, code: &[Instruction]) -> RunOutcome {
@@ -610,6 +713,12 @@ impl Machine {
                 Instruction::FmovFromGpr { dst, src } => {
                     self.fpr[dst.0 as usize] = self.gpr[src.0 as usize];
                 }
+                Instruction::FmovToGpr { dst, src } => {
+                    self.gpr[dst.0 as usize] = self.fpr[src.0 as usize];
+                }
+                Instruction::Lsr64 { dst, src, shift } => {
+                    self.gpr[dst.0 as usize] = self.gpr[src.0 as usize] >> (shift & 63);
+                }
                 Instruction::Scvtf32 { dst, src } => {
                     self.set_f64(*dst, f64::from(self.gpr[src.0 as usize] as i32));
                 }
@@ -640,6 +749,58 @@ impl Machine {
                 }
                 Instruction::Mov32 { dst, src } => {
                     self.gpr[dst.0 as usize] = self.gpr[src.0 as usize] & 0xffff_ffff;
+                }
+                Instruction::Mov64 { dst, src } => {
+                    self.gpr[dst.0 as usize] = self.gpr[src.0 as usize];
+                }
+                Instruction::FmovFpr { dst, src } => {
+                    self.fpr[dst.0 as usize] = self.fpr[src.0 as usize];
+                }
+                Instruction::LoadFrame32 { dst, slot } => {
+                    self.gpr[dst.0 as usize] = self.frame_u64(*slot) & 0xffff_ffff;
+                }
+                Instruction::LoadFrame64 { dst, slot } => {
+                    self.gpr[dst.0 as usize] = self.frame_u64(*slot);
+                }
+                Instruction::LoadFrameFpr { dst, slot } => {
+                    self.fpr[dst.0 as usize] = self.frame_u64(*slot);
+                }
+                Instruction::StoreFrame32 { src, slot } => {
+                    let value = self.gpr[src.0 as usize] & 0xffff_ffff;
+                    self.set_frame_u64(*slot, value);
+                }
+                Instruction::StoreFrame64 { src, slot } => {
+                    self.set_frame_u64(*slot, self.gpr[src.0 as usize]);
+                }
+                Instruction::StoreFrameFpr { src, slot } => {
+                    self.set_frame_u64(*slot, self.fpr[src.0 as usize]);
+                }
+                Instruction::Call { builtin } => {
+                    let gpr_result = match builtin {
+                        1 => Some(u64::from(
+                            (self.gpr[0] as u32).wrapping_add(self.gpr[1] as u32),
+                        )),
+                        _ => Some(self.gpr[0]),
+                    };
+                    let fpr_result = match builtin {
+                        3 => Some(self.fpr[0].wrapping_add(self.fpr[1])),
+                        _ => Some(self.fpr[0]),
+                    };
+                    let saved_gpr: [u64; 10] = std::array::from_fn(|index| self.gpr[19 + index]);
+                    let saved_fpr: [u64; 8] = std::array::from_fn(|index| self.fpr[8 + index]);
+                    self.gpr = [0; 32];
+                    self.fpr = [0; 32];
+                    for (index, value) in saved_gpr.into_iter().enumerate() {
+                        self.gpr[19 + index] = value;
+                    }
+                    for (index, value) in saved_fpr.into_iter().enumerate() {
+                        self.fpr[8 + index] = value;
+                    }
+                    if *builtin == 2 || *builtin == 3 {
+                        self.fpr[0] = fpr_result.unwrap_or(0);
+                    } else {
+                        self.gpr[0] = gpr_result.unwrap_or(0);
+                    }
                 }
                 Instruction::Sxtw { dst, src } => {
                     let value = self.gpr[src.0 as usize] as u32 as i32;
