@@ -7,6 +7,16 @@ use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
     (
+        "function start(x){let f=eval('v => x+v');Promise.resolve(4).then(f).then(print)}
+         start(6);gc();print('ready')",
+        "ready\n10",
+    ),
+    (
+        "let p=new Proxy({value:4},{get(t,k,r){return t[k]+3}});
+         Promise.resolve(1).then(v=>p.value+v).then(print);print('first')",
+        "first\n8",
+    ),
+    (
         "let f=Promise.resolve;try{f(1)}catch(e){print(e.name,e.message)}
          Promise.resolve().then(()=>{print('a');drainMicrotasks();print('b')});
          Promise.resolve('c').then(print);print('s')",
