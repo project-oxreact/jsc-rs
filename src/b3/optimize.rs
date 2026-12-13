@@ -199,7 +199,8 @@ pub fn simplify_cfg_with_budget(
             round_changed = true;
         }
 
-        // Step 1: fold constant / duplicate-arm / zero-compare Branches.
+        // Step 1: fold constant / duplicate-arm / zero-compare Branches,
+        // constant / degenerate / 1-case Switches, and uniform EntrySwitches.
         let rpo = proc.blocks_in_reverse_post_order();
         for block in rpo {
             tracker.tick()?;
@@ -209,46 +210,126 @@ pub fn simplify_cfg_with_budget(
             let Some(&term_id) = proc.get_block_values(block).and_then(|v| v.last()) else {
                 continue;
             };
-            let term = proc.value(term_id);
-            if term.opcode() != Opcode::Branch {
-                continue;
-            }
-            let succs = proc.successors_of(block).unwrap_or(&[]).to_vec();
-            if succs.len() != 2 {
-                continue;
-            }
-            let (taken, not_taken) = (succs[0], succs[1]);
-            let cond = peel_identity(proc, term.child(0));
+            let term = proc.value(term_id).clone();
             let origin = term.origin();
+            let succs = proc.successors_of(block).unwrap_or(&[]).to_vec();
 
-            if taken == not_taken {
-                let jump = proc.add_jump(origin);
-                let _ = proc.replace_last_in_block(block, jump)?;
-                proc.set_jump(block, taken)?;
-                round_changed = true;
-                continue;
-            }
+            match term.opcode() {
+                Opcode::Branch => {
+                    if succs.len() != 2 {
+                        continue;
+                    }
+                    let (taken, not_taken) = (succs[0], succs[1]);
+                    let cond = peel_identity(proc, term.child(0));
 
-            let const_cond = match proc.get_value(cond).map(|v| v.payload()) {
-                Some(Payload::Const32(c)) => Some(c != 0),
-                Some(Payload::Const64(c)) => Some(c != 0),
-                _ => None,
-            };
-            if let Some(is_taken) = const_cond {
-                let target = if is_taken { taken } else { not_taken };
-                let jump = proc.add_jump(origin);
-                let _ = proc.replace_last_in_block(block, jump)?;
-                proc.set_jump(block, target)?;
-                round_changed = true;
-                continue;
-            }
+                    if taken == not_taken {
+                        let jump = proc.add_jump(origin);
+                        let _ = proc.replace_last_in_block(block, jump)?;
+                        proc.set_jump(block, taken)?;
+                        round_changed = true;
+                        continue;
+                    }
 
-            if let Some((cmp_op, inner)) = as_int_zero_predicate(proc, cond) {
-                proc.replace_child(term_id, 0, inner)?;
-                if cmp_op == Opcode::Equal {
-                    proc.set_branch(block, not_taken, taken)?;
+                    let const_cond = match proc.get_value(cond).map(|v| v.payload()) {
+                        Some(Payload::Const32(c)) => Some(c != 0),
+                        Some(Payload::Const64(c)) => Some(c != 0),
+                        _ => None,
+                    };
+                    if let Some(is_taken) = const_cond {
+                        let target = if is_taken { taken } else { not_taken };
+                        let jump = proc.add_jump(origin);
+                        let _ = proc.replace_last_in_block(block, jump)?;
+                        proc.set_jump(block, target)?;
+                        round_changed = true;
+                        continue;
+                    }
+
+                    if let Some((cmp_op, inner)) = as_int_zero_predicate(proc, cond) {
+                        proc.replace_child(term_id, 0, inner)?;
+                        if cmp_op == Opcode::Equal {
+                            proc.set_branch(block, not_taken, taken)?;
+                        }
+                        round_changed = true;
+                    }
                 }
-                round_changed = true;
+                Opcode::Switch => {
+                    let Some(case_vals) = proc.switch_case_values(term_id).map(|s| s.to_vec())
+                    else {
+                        continue;
+                    };
+                    if succs.len() != case_vals.len() + 1 {
+                        continue;
+                    }
+                    let fall_through = *succs.last().expect("switch fall-through");
+                    let disc = peel_identity(proc, term.child(0));
+                    let disc_ty = proc.value(disc).ty();
+
+                    // Constant discriminant folds directly to Jump.
+                    let const_disc = match proc.get_value(disc).map(|v| v.payload()) {
+                        Some(Payload::Const32(c)) => Some(i64::from(c)),
+                        Some(Payload::Const64(c)) => Some(c),
+                        _ => None,
+                    };
+                    if let Some(val_i64) = const_disc {
+                        let target = case_vals
+                            .iter()
+                            .position(|&c| c == val_i64)
+                            .map_or(fall_through, |idx| succs[idx]);
+                        let jump = proc.add_jump(origin);
+                        let _ = proc.replace_last_in_block(block, jump)?;
+                        proc.set_jump(block, target)?;
+                        round_changed = true;
+                        continue;
+                    }
+
+                    // Prune cases targeting fall_through or impossible for Int32.
+                    let mut kept_vals = Vec::with_capacity(case_vals.len());
+                    let mut kept_targets = Vec::with_capacity(case_vals.len());
+                    for (&cv, &tgt) in case_vals.iter().zip(&succs[..case_vals.len()]) {
+                        let reachable_val = disc_ty != Type::Int32 || i64::from(cv as i32) == cv;
+                        if tgt != fall_through && reachable_val {
+                            kept_vals.push(cv);
+                            kept_targets.push(tgt);
+                        }
+                    }
+
+                    if kept_vals.is_empty() {
+                        let jump = proc.add_jump(origin);
+                        let _ = proc.replace_last_in_block(block, jump)?;
+                        proc.set_jump(block, fall_through)?;
+                        round_changed = true;
+                    } else if kept_vals.len() == 1 {
+                        // Single-case switch folds to Equal + Branch (B3ReduceStrength).
+                        let cv = kept_vals[0];
+                        let target = kept_targets[0];
+                        let c_val = if disc_ty == Type::Int32 {
+                            proc.add_const32(origin, cv as i32)
+                        } else {
+                            proc.add_const64(origin, cv)
+                        };
+                        let eq = proc.add_compare(Opcode::Equal, origin, disc, c_val)?;
+                        let br = proc.add_branch(origin, eq)?;
+                        proc.insert_before_last_in_block(block, c_val)?;
+                        proc.insert_before_last_in_block(block, eq)?;
+                        let _ = proc.replace_last_in_block(block, br)?;
+                        proc.set_branch(block, target, fall_through)?;
+                        round_changed = true;
+                    } else if kept_vals.len() < case_vals.len() {
+                        proc.set_switch_case_values(term_id, kept_vals)?;
+                        proc.set_switch(block, &kept_targets, fall_through)?;
+                        round_changed = true;
+                    }
+                }
+                Opcode::EntrySwitch
+                    if !succs.is_empty() && succs.iter().all(|&t| t == succs[0]) =>
+                {
+                    let target = succs[0];
+                    let jump = proc.add_jump(origin);
+                    let _ = proc.replace_last_in_block(block, jump)?;
+                    proc.set_jump(block, target)?;
+                    round_changed = true;
+                }
+                _ => {}
             }
         }
 
@@ -468,6 +549,26 @@ fn try_strength_reduce_value(
 
     // 3. Type-polymorphic & bit-exact float/int identities.
     match op {
+        Opcode::Extract => {
+            // Extract(BottomTuple, i) always yields the zero constant of element i.
+            let tuple_id = peel_identity(proc, val.child(0));
+            if proc
+                .get_value(tuple_id)
+                .is_some_and(|v| v.opcode() == Opcode::BottomTuple)
+            {
+                let zero = match ty {
+                    Type::Int32 => Some(Folded::I32(0)),
+                    Type::Int64 => Some(Folded::I64(0)),
+                    Type::Float => Some(Folded::F32(0.0)),
+                    Type::Double => Some(Folded::F64(0.0)),
+                    Type::Void | Type::Tuple(_) => None,
+                };
+                if let Some(folded) = zero {
+                    proc.replace_with_constant(vid, folded)?;
+                    return Ok(true);
+                }
+            }
+        }
         Opcode::Select => {
             let (cond, a, b) = (val.child(0), val.child(1), val.child(2));
             if a == b {
@@ -942,6 +1043,146 @@ pub fn eliminate_dead_code_with_budget(
     }
 
     Ok(changed)
+}
+
+/// Iteratively lower every `Switch` terminal in `proc` into a balanced binary
+/// search tree of `LessThan`/`Equal` + `Branch` blocks (adapted from pinned
+/// `B3LowerMacros.cpp` without recursion), preserving `Phi`/`Upsilon`
+/// dominance and enforcing `budget`.
+pub fn lower_switches_to_branches_with_budget(
+    proc: &mut Procedure,
+    budget: WorkBudget,
+) -> Result<bool, ValueError> {
+    proc.validate_cfg()?;
+    let mut tracker = budget.tracker("lower_switches_to_branches");
+
+    let blocks: Vec<BlockId> = proc.blocks().collect();
+    let mut changed = false;
+
+    for block in blocks {
+        tracker.tick()?;
+        if !proc.is_block_live(block) {
+            continue;
+        }
+        let Some(&term_id) = proc.get_block_values(block).and_then(|v| v.last()) else {
+            continue;
+        };
+        if proc.value(term_id).opcode() != Opcode::Switch {
+            continue;
+        }
+
+        let origin = proc.value(term_id).origin();
+        let disc = peel_identity(proc, proc.value(term_id).child(0));
+        let disc_ty = proc.value(disc).ty();
+        let fall_through = proc.switch_fall_through(block).ok_or(ValueError::BadEdge {
+            block,
+            detail: "Switch missing fall-through target",
+        })?;
+        let mut cases: Vec<(i64, BlockId)> = proc
+            .switch_cases_of(block)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|&(cv, tgt)| {
+                tgt != fall_through && (disc_ty != Type::Int32 || i64::from(cv as i32) == cv)
+            })
+            .collect();
+        cases.sort_unstable_by_key(|&(cv, _)| cv);
+
+        // Helper to emit a matching Int32/Int64 constant into `target_block`.
+        let add_case_const = |proc: &mut Procedure, cv: i64| -> ValueId {
+            if disc_ty == Type::Int32 {
+                proc.add_const32(origin, cv as i32)
+            } else {
+                proc.add_const64(origin, cv)
+            }
+        };
+
+        if cases.is_empty() {
+            let jump = proc.add_jump(origin);
+            let _ = proc.replace_last_in_block(block, jump)?;
+            proc.set_jump(block, fall_through)?;
+            changed = true;
+            continue;
+        }
+
+        if cases.len() == 1 {
+            let (cv, tgt) = cases[0];
+            let c_val = add_case_const(proc, cv);
+            let eq = proc.add_compare(Opcode::Equal, origin, disc, c_val)?;
+            let br = proc.add_branch(origin, eq)?;
+            proc.insert_before_last_in_block(block, c_val)?;
+            proc.insert_before_last_in_block(block, eq)?;
+            let _ = proc.replace_last_in_block(block, br)?;
+            proc.set_branch(block, tgt, fall_through)?;
+            changed = true;
+            continue;
+        }
+
+        // Explicit iterative stack: `(target_block, is_original_switch_block, lo, hi)`.
+        let mut work: Vec<(BlockId, bool, usize, usize)> = vec![(block, true, 0, cases.len())];
+        while let Some((cur, is_root, lo, hi)) = work.pop() {
+            tracker.tick()?;
+            let count = hi - lo;
+            if count == 0 {
+                let jump = proc.add_jump(origin);
+                if is_root {
+                    let _ = proc.replace_last_in_block(cur, jump)?;
+                } else {
+                    proc.append_to_block(cur, jump)?;
+                }
+                proc.set_jump(cur, fall_through)?;
+            } else if count == 1 {
+                let (cv, tgt) = cases[lo];
+                let c_val = add_case_const(proc, cv);
+                let eq = proc.add_compare(Opcode::Equal, origin, disc, c_val)?;
+                let br = proc.add_branch(origin, eq)?;
+                if is_root {
+                    proc.insert_before_last_in_block(cur, c_val)?;
+                    proc.insert_before_last_in_block(cur, eq)?;
+                    let _ = proc.replace_last_in_block(cur, br)?;
+                } else {
+                    proc.append_to_block(cur, c_val)?;
+                    proc.append_to_block(cur, eq)?;
+                    proc.append_to_block(cur, br)?;
+                }
+                proc.set_branch(cur, tgt, fall_through)?;
+            } else {
+                let mid = lo + count / 2;
+                let pivot = cases[mid].0;
+                let lt_block = proc.append_block();
+                let ge_block = proc.append_block();
+
+                let c_pivot = add_case_const(proc, pivot);
+                let lt = proc.add_compare(Opcode::LessThan, origin, disc, c_pivot)?;
+                let br = proc.add_branch(origin, lt)?;
+                if is_root {
+                    proc.insert_before_last_in_block(cur, c_pivot)?;
+                    proc.insert_before_last_in_block(cur, lt)?;
+                    let _ = proc.replace_last_in_block(cur, br)?;
+                } else {
+                    proc.append_to_block(cur, c_pivot)?;
+                    proc.append_to_block(cur, lt)?;
+                    proc.append_to_block(cur, br)?;
+                }
+                proc.set_branch(cur, lt_block, ge_block)?;
+
+                work.push((ge_block, false, mid, hi));
+                work.push((lt_block, false, lo, mid));
+            }
+        }
+        changed = true;
+    }
+
+    if changed {
+        let _ = proc.reset_reachability();
+    }
+    Ok(changed)
+}
+
+/// Lower all `Switch` terminals to balanced binary-search `Branch` trees using
+/// the default [`WorkBudget`].
+pub fn lower_switches_to_branches(proc: &mut Procedure) -> Result<bool, ValueError> {
+    lower_switches_to_branches_with_budget(proc, WorkBudget::DEFAULT)
 }
 
 /// Dead-value elimination adapted from pinned `B3EliminateDeadCode.cpp`.

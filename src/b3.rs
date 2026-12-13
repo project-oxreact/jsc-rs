@@ -33,6 +33,7 @@
 //       (Copyright (C) 2017 Apple Inc.)
 //   Source/JavaScriptCore/b3/B3SwitchValue.{h,cpp} / B3SwitchCase.h / B3ExtractValue.h
 //       (Copyright (C) 2015-2016 / 2015 / 2019 Apple Inc.)
+//   Source/JavaScriptCore/b3/B3LowerMacros.cpp     (Copyright (C) 2015-2020 Apple Inc.)
 //   Source/JavaScriptCore/jit/Reg.h              (Copyright (C) 2014-2019 Apple Inc.)
 //   Source/JavaScriptCore/runtime/PureNaN.h         (Copyright (C) 2014 Apple Inc.)
 //   Source/JavaScriptCore/runtime/MathCommon.{h,cpp} (Copyright (C) 2015-2023 / 2015-2016 Apple Inc.)
@@ -108,7 +109,8 @@ pub use lowering::{
 pub use natural_loops::{CfgEdge, NaturalLoop, NaturalLoops};
 pub use optimize::{
     PassRecord, PipelineConfig, PipelineReport, eliminate_dead_code,
-    eliminate_dead_code_with_budget, optimize_procedure, reduce_strength,
+    eliminate_dead_code_with_budget, lower_switches_to_branches,
+    lower_switches_to_branches_with_budget, optimize_procedure, reduce_strength,
     reduce_strength_with_budget, simplify_cfg, simplify_cfg_with_budget,
 };
 pub use procedure::{

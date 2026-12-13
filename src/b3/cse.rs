@@ -50,6 +50,12 @@ fn peel_identity(proc: &Procedure, mut id: ValueId) -> ValueId {
 enum PureKey {
     FramePointer,
     ArgumentReg(u8),
+    BottomTuple(Type),
+    Extract {
+        tuple: ValueId,
+        index: u32,
+        ty: Type,
+    },
     Unary {
         kind: Kind,
         ty: Type,
@@ -106,8 +112,6 @@ fn compute_pure_key(proc: &Procedure, id: ValueId) -> Option<PureKey> {
         | Opcode::Load
         | Opcode::Store
         | Opcode::Fence
-        | Opcode::BottomTuple
-        | Opcode::Extract
         | Opcode::Patchpoint
         | Opcode::Check
         | Opcode::CheckAdd
@@ -119,6 +123,12 @@ fn compute_pure_key(proc: &Procedure, id: ValueId) -> Option<PureKey> {
         | Opcode::EntrySwitch
         | Opcode::Return
         | Opcode::Oops => None,
+        Opcode::BottomTuple => Some(PureKey::BottomTuple(val.ty())),
+        Opcode::Extract => Some(PureKey::Extract {
+            tuple: peel_identity(proc, val.child(0)),
+            index: val.as_extract_index()?,
+            ty: val.ty(),
+        }),
         Opcode::FramePointer => Some(PureKey::FramePointer),
         Opcode::ArgumentReg => Some(PureKey::ArgumentReg(val.as_argument_reg()?.index())),
         _ => {
