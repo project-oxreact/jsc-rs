@@ -25,6 +25,6 @@ show("Reflect.construct nt2", function () { function F() {} var n = Reflect.cons
 show("Reflect.construct class", function () { class X extends Number {} var n = Reflect.construct(X, [{valueOf: function () { return 52; }}]); return n.valueOf() + " " + (n instanceof X); });
 show("mixin", function () { var M = function (B) { return class extends B {}; }; class X extends M(Number) {} return +new X(53) + " " + Number(new X({valueOf: function () { return 54; }})); });
 show("shadowed Number", function () { var Number = function (v) { return "shadow"; }; return Number({valueOf: function () { return 1; }}); });
-show("super non-number parent", function () { class P { constructor(v) { this.v = v; } } class X extends P { constructor() { super({valueOf: rec("v", 1)}); } } log = []; var x = new X(); return typeof x.v + " " + log.join(); });
-show("super Boolean parent", function () { class X extends Boolean { constructor() { super({valueOf: rec("v", 0)}); } } log = []; var x = new X(); return x.valueOf() + " " + log.join(); });
+show("super non-number parent", function () { class P { constructor(v) { this.v = v; } } class X extends P { constructor() { super({valueOf: rec("v", 1)}); } } log = []; var x = new X(); return typeof x.v + " [" + log.join() + "]"; });
+show("super Boolean parent", function () { class X extends Boolean { constructor() { super({valueOf: rec("v", 0)}); } } log = []; var x = new X(); return x.valueOf() + " [" + log.join() + "]"; });
 show("super hook", function () { class X extends Number { constructor() { super({valueOf: function () { return 6; }}); } } return new X().valueOf(); });

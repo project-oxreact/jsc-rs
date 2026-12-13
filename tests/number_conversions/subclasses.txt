@@ -21,6 +21,6 @@ Reflect.construct nt2 true
 Reflect.construct class 52 true
 mixin 53 54
 shadowed Number shadow
-super non-number parent object 
-super Boolean parent true 
+super non-number parent object []
+super Boolean parent true []
 super hook 6
