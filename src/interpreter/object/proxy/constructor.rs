@@ -115,9 +115,14 @@ impl Runtime<'_> {
         let intrinsic_callable = target
             .host_constructor()
             .is_some_and(HostConstructor::proxy_callable_intrinsic);
+        // An array iterator's state is an internal slot, not a forwarded
+        // property. Its ordinary properties still forward, and its methods
+        // keep the brand check, so a proxy receiver is rejected by `next`.
+        let iterator_target = target.is_array_iterator();
         if !(supported(target)
             || collection_target
             || intrinsic_callable
+            || iterator_target
             || target.is_bound()
             || target.is_proxy())
             || !supported(handler)
