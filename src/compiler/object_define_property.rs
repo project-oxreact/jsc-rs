@@ -68,12 +68,7 @@ impl Compiler<'_> {
             call,
             false,
         )?;
-        let property = self.emit_call(
-            Callee::Host(Host::DefinePropertyKey),
-            &[property_input],
-            call,
-            false,
-        )?;
+        let property = self.property_key_with_hooks(property_input, call)?;
         let descriptor = self.emit_call(
             Callee::Host(Host::DescriptorPrepare),
             &[descriptor_input],

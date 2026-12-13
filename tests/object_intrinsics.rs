@@ -4,6 +4,44 @@ use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
     (
+        "let O=Object;print(O.getOwnPropertyNames(O).join());
+         let names=[],ok=true;for(let k of O.getOwnPropertyNames(O)){
+         let f=O[k];if(typeof f==='function'){let d=O.getOwnPropertyDescriptor(O,k);
+         names.push(f.name+f.length);ok=ok&&f===O[k]&&f instanceof Function&&d.writable&&!d.enumerable&&d.configurable}}
+         print(ok,names.join());print(O.keys(O).length);
+         let g=createGlobalObject();print(O.keys!==g.Object.keys,g.Object.keys instanceof g.Function,g.Object.keys({}) instanceof g.Array)",
+        "getPrototypeOf,setPrototypeOf,getOwnPropertyDescriptor,getOwnPropertyDescriptors,getOwnPropertyNames,getOwnPropertySymbols,keys,defineProperty,defineProperties,create,seal,freeze,preventExtensions,isSealed,isFrozen,isExtensible,is,assign,values,entries,fromEntries,hasOwn,groupBy,length,name,prototype\ntrue getPrototypeOf1,setPrototypeOf2,getOwnPropertyDescriptor2,getOwnPropertyDescriptors1,getOwnPropertyNames1,getOwnPropertySymbols1,keys1,defineProperty3,defineProperties2,create2,seal1,freeze1,preventExtensions1,isSealed1,isFrozen1,isExtensible1,is2,assign2,values1,entries1,fromEntries1,hasOwn2,groupBy2\n0\ntrue true true",
+    ),
+    (
+        "let O=Object,keys=O.keys,v=O.values,e=O.entries,f=O.fromEntries,g=O.groupBy,o={x:3};
+         print(keys(o).join(),v.call(null,o).join(),e.apply(undefined,[o])[0].join(),f([['a',4]]).a,g([3,5],x=>0)[0].join());
+         class A extends O{}print(A.keys===keys,A.entries(o)[0][1],A.create(null) instanceof A);
+         print(Object.keys((Object.keys=()=>[9],o))[0],Object.keys(o)[0]);
+         Object={keys:()=>[6]};print(Object.keys(o)[0],keys(o)[0]);Object=O;delete Object.keys;
+         try{Object.keys(o)}catch(x){print(x.name)}try{new keys(o)}catch(x){print(x.name)}",
+        "x 3 x,3 4 3,5\ntrue 3 false\nx 9\n6 x\nTypeError\nTypeError",
+    ),
+    (
+        "let {defineProperty:def,getOwnPropertyDescriptor:desc,hasOwn:has,defineProperties:defs,assign}=Object;
+         let o={},k={[Symbol.toPrimitive](hint){print(hint);return 'n'}};
+         def(o,k,{get value(){print('value');return 3},enumerable:true});print(desc(o,k).value,has(o,k));
+         try{def(null,k,{})}catch(e){print(e.name)}try{desc(null,k)}catch(e){print(e.name)}
+         let log='',t={set x(v){log+=v}},s={get x(){log+='g';gc();return 2}};
+         print(assign.apply(null,[t,null,s,{x:4},{a:5}])===t,log,t.a);
+         try{defs(o,{a:{value:2},get b(){throw 'fail'}})}catch(e){print(e,has(o,'a'))}",
+        "string\nvalue\nstring\nstring\n3 true\nTypeError\nTypeError\ntrue g24 5\nfail false",
+    ),
+    (
+        "let O=Object,g=createGlobalObject(),G=g.Object;
+         let getters=G.getOwnPropertyDescriptors,m=G.fromEntries([['a',1]]),r=getters(m);
+         print(r instanceof G,r.a instanceof G,m instanceof G,m instanceof O,G.values(m) instanceof g.Array);
+         let group=G.groupBy([1,2],x=>0);print(O.getPrototypeOf(group)===null,group[0] instanceof g.Array);
+         try{G.keys(null)}catch(e){print(e instanceof g.TypeError,e instanceof TypeError)}
+         let p=new Proxy({a:1},{ownKeys(){print('keys');return ['a']},getOwnPropertyDescriptor(t,k){print('desc',k);return O.getOwnPropertyDescriptor(t,k)},get(t,k){print('get',k);return t[k]}});
+         let values=O.values;print(values(p)[0])",
+        "true true true false true\ntrue true\ntrue false\nkeys\ndesc a\nget a\n1",
+    ),
+    (
         "let O=Object,a={x:1};print(O===globalThis.Object,O===a.constructor,O===O.prototype.constructor,O.name,O.length,O instanceof Function);
          print(O(a)===a,new O(a)===a,O.call(null,a)===a,new Object(...[a])===a);
          print(O(3) instanceof Number,new O('x') instanceof String,O(false) instanceof Boolean,O(null) instanceof O);

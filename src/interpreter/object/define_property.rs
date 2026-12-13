@@ -200,10 +200,6 @@ impl Runtime<'_> {
         reflect: bool,
         site: Site<'_>,
     ) -> Result<R, Error> {
-        let proxy = |value: &R| matches!(value, R::Object(object) if object.is_proxy());
-        if proxy(property) || proxy(descriptor) {
-            return Err(super::proxy::unsupported());
-        }
         // A symbol (including @@iterator) cannot be a canonical numeric
         // index, so a typed array stores it as an ordinary descriptor.
         let typed = |value: &R| matches!(value,R::Object(o) if o.is_typed());
@@ -222,14 +218,6 @@ impl Runtime<'_> {
             "Properties can only be defined on Objects."
         };
         Err(self.throw_type_error(message, site))
-    }
-
-    /// `ToPropertyKey` once, before any descriptor field is read.
-    pub(crate) fn define_property_key(&self, value: &R, site: Site<'_>) -> Result<R, Error> {
-        match key(value, site)? {
-            PropertyKey::String(units) => Ok(R::String(units.into())),
-            PropertyKey::Symbol(id) => self.realm().symbol_value(id)?.ok_or(Error::Heap),
-        }
     }
 
     /// `ToPropertyDescriptor`'s initial `Type(Desc) is Object` check.
@@ -251,6 +239,9 @@ impl Runtime<'_> {
             return Err(descriptor_error(self, DescriptorError::NotAnObject, site));
         };
         let key = name.key().map_err(|_| self.unsupported(site))?;
+        if object.is_proxy() {
+            return object.proxy_query(key, false, false, true);
+        }
         let found = self
             .realm()
             .space

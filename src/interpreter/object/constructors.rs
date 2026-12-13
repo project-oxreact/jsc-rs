@@ -19,7 +19,6 @@ pub(crate) enum HostConstructor {
     TypedArray(Option<crate::buffers::ElementType>),
     CreateGlobalObject,
     Object,
-    ObjectMethod(ObjectMethod),
     Collection(CollectionKind),
     Eval,
     Function,

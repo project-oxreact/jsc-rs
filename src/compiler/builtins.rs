@@ -20,7 +20,6 @@ use super::{
     date::{self, Date},
     json_builtins,
     math_builtins::{self, MathMethod},
-    object_builtins,
     parser::Property,
     uri::{self, UriBuiltin},
 };
@@ -258,14 +257,9 @@ pub(super) enum Host {
     ErrorConstructorValue(usize),
     CollectionForEachCheck(CollectionKind),
     MapGetOrInsertComputedKey,
-    /// The static `Object.groupBy` and `Map.groupBy` marker, lowered to a
-    /// callback loop, plus the host calls that loop makes.
-    GroupBy(GroupByKind),
+    /// The host steps of Object.groupBy and Map.groupBy.
     GroupByPrepare(GroupByKind),
     GroupByAdd(GroupByKind),
-    /// The `Object.fromEntries` marker, lowered to an iterator loop, plus the
-    /// host calls that loop makes.
-    ObjectFromEntries,
     ObjectFromEntriesPrepare,
     ObjectFromEntriesEntry,
     ObjectFromEntriesAdd,
@@ -280,7 +274,6 @@ pub(super) enum Host {
     /// The ordered `ToPropertyDescriptor` steps and final definition for
     /// `Object.defineProperty` and `Reflect.defineProperty`.
     DefinePropertyTarget(bool),
-    DefinePropertyKey,
     DescriptorPrepare,
     DescriptorHasField,
     DescriptorCheckGetter,
@@ -657,15 +650,7 @@ impl Compiler<'_> {
                 "ArrayBuffer" if key == "isView" => return Some(Host::IsView),
                 "Uint8Array" if key == "fromHex" => return Some(Host::Uint8FromHex),
                 "Uint8Array" if key == "fromBase64" => return Some(Host::Uint8FromBase64),
-                "Object" if key == "fromEntries" => return Some(Host::ObjectFromEntries),
-                "Object" if key == "groupBy" => {
-                    return Some(Host::GroupBy(GroupByKind::Object));
-                }
-                // The shell exposes a writable function value. Read it before
-                // argument evaluation so the VM can select the callee's realm
-                // for the result array and any exceptions.
-                "Object" if self.shell && key == "getOwnPropertySymbols" => return None,
-                "Object" => return object_builtins::resolve(key).map(Host::Object),
+                "Object" => return None,
                 "Date" => return Some(Host::Date(Date::static_method(key)?)),
                 "JSON" => return json_builtins::resolve(key).map(Host::Json),
                 "Number"
@@ -1750,7 +1735,7 @@ impl Builtin {
                 return Ok(first.clone());
             }
             Host::Object(method) => {
-                return object_builtins::call(method, args, runtime, site.offset, site.text);
+                return runtime.object_method(method, args, site);
             }
             Host::Reflect(method) => return reflect_call(method, args, &runtime, site),
             Host::ReflectHasTarget => return runtime.reflect_has_target(first, site),
@@ -2579,12 +2564,6 @@ impl Builtin {
                     opcode: "op_call",
                 });
             }
-            Host::GroupBy(_) => {
-                return Err(Error::Unsupported {
-                    offset: self.offset,
-                    opcode: "op_call",
-                });
-            }
             Host::GroupByIteratorError(kind) => {
                 return Err(runtime.group_by_iterator_error(kind, site));
             }
@@ -2616,12 +2595,6 @@ impl Builtin {
                         site,
                     )
                     .map(|()| Word::UNDEFINED.into());
-            }
-            Host::ObjectFromEntries => {
-                return Err(Error::Unsupported {
-                    offset: self.offset,
-                    opcode: "op_call",
-                });
             }
             Host::ObjectFromEntriesPrepare => {
                 return runtime.object_from_entries_prepare(argument(args, 0), site);
@@ -2669,9 +2642,6 @@ impl Builtin {
                     reflect,
                     site,
                 );
-            }
-            Host::DefinePropertyKey => {
-                return runtime.define_property_key(argument(args, 0), site);
             }
             Host::DescriptorPrepare => {
                 return runtime.descriptor_prepare(argument(args, 0), site);

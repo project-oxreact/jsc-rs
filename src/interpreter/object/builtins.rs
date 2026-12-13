@@ -35,7 +35,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 /// A function of the `Object` constructor that a script can call directly.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ObjectMethod {
     Create,
     Keys,
@@ -61,6 +61,20 @@ pub(crate) enum ObjectMethod {
 }
 
 impl ObjectMethod {
+    pub(crate) fn length(self) -> u32 {
+        match self {
+            Self::DefineProperty => 3,
+            Self::Create
+            | Self::Assign
+            | Self::DefineProperties
+            | Self::Is
+            | Self::HasOwn
+            | Self::SetPrototypeOf
+            | Self::GetOwnPropertyDescriptor => 2,
+            _ => 1,
+        }
+    }
+
     pub(crate) fn from_name(name: &str) -> Option<Self> {
         Some(match name {
             "create" => Self::Create,

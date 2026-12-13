@@ -316,9 +316,11 @@ fn pinned_group_by_stress_files_document_known_gaps() {
     );
     let (native, lib) = native_shell();
     for (name, reason) in [
-        ("object-groupBy.js", "Invalid or unsupported binding Object"),
-        // Map.groupBy is first-class. The comparison helper now reaches
-        // JSON.stringify with a script replacer.
+        // Both comparison helpers reach JSON.stringify with a script replacer.
+        (
+            "object-groupBy.js",
+            r#"Unsupported { offset: 17, opcode: "op_call" }"#,
+        ),
         (
             "map-groupBy.js",
             r#"Unsupported { offset: 17, opcode: "op_call" }"#,

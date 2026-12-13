@@ -8,6 +8,10 @@ use crate::interpreter::{BuiltinFrame, Error as VmError, ScriptHost};
 use conversion::Hint;
 
 impl ScriptHost for Builtin {
+    fn at_call_site(self, call: (usize, usize)) -> Self {
+        Self { call, ..self }
+    }
+
     fn compile_builtin(method: BuiltinFrame) -> std::result::Result<Block<Self>, VmError> {
         compile_frame(method).map_err(|_| VmError::Unsupported {
             offset: 0,
@@ -36,6 +40,14 @@ impl Compiler<'_> {
         let first = FIRST_ARGUMENT as i32;
         let call = (0, 0);
         let (host, inputs) = match method {
+            Object(method) => return self.object_frame(method),
+            ObjectGroupBy => {
+                return Ok((
+                    self.group_by(GroupByKind::Object, &[first, first + 1], call)?,
+                    2,
+                ));
+            }
+            ObjectFromEntries => return Ok((self.object_from_entries(&[first], call)?, 1)),
             DerivedObject => {
                 let target = first - 1;
                 let prototype = self.iterator_member(target, "prototype")?;

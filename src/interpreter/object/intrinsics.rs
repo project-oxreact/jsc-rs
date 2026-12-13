@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Shell methods whose observable conversions run in interpreter frames.
+//! Realm methods whose observable conversions run in interpreter frames.
 //! The cache key contains no heap handles and is shared by every global.
 
 use super::*;
@@ -10,6 +10,9 @@ use prototypes::Prototypes;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum BuiltinFrame {
     DerivedObject,
+    Object(ObjectMethod),
+    ObjectGroupBy,
+    ObjectFromEntries,
     Iterator(IteratorBuiltin),
     Array(ArrayBuiltin),
     TypedConstruct,
@@ -38,6 +41,8 @@ impl BuiltinFrame {
     pub(super) fn length(self) -> u32 {
         match self {
             Self::Iterator(method) => method.length(),
+            Self::Object(method) => method.length(),
+            Self::ObjectGroupBy => 2,
             Self::Math("random") => 0,
             Self::ParseInt | Self::Math("atan2" | "hypot" | "imul" | "min" | "max" | "pow") => 2,
             _ => 1,
@@ -118,36 +123,60 @@ impl Realm {
                 &Descriptor::data(Some(value), Some(mutable), Some(false), Some(mutable)),
             )
         };
-        let function =
-            self.dynamic_intrinsic(function_prototype, "Object", HostConstructor::Object)?;
-        define(global, "Object", function, true)?;
-        define(function, "prototype", object, false)?;
-        define(object, "constructor", function, true)?;
+        let function = self.space.new_object(Some(function_prototype))?;
+        self.host_constructors
+            .borrow_mut()
+            .insert(function, HostConstructor::Object);
+        // JSC enumerates the statics before the function metadata.
         for key in [
             "getPrototypeOf",
             "setPrototypeOf",
-            "create",
-            "keys",
+            "getOwnPropertyDescriptor",
+            "getOwnPropertyDescriptors",
             "getOwnPropertyNames",
             "getOwnPropertySymbols",
-            "getOwnPropertyDescriptor",
-            "hasOwn",
-            "is",
-            "freeze",
+            "keys",
+            "defineProperty",
+            "defineProperties",
+            "create",
             "seal",
+            "freeze",
             "preventExtensions",
-            "isFrozen",
             "isSealed",
+            "isFrozen",
             "isExtensible",
+            "is",
+            "assign",
+            "values",
+            "entries",
+            "fromEntries",
+            "hasOwn",
+            "groupBy",
         ] {
-            let method = ObjectMethod::from_name(key).ok_or(ObjError::NotCallable)?;
-            let value = self.dynamic_intrinsic(
-                function_prototype,
-                key,
-                HostConstructor::ObjectMethod(method),
-            )?;
+            let frame = match key {
+                "fromEntries" => BuiltinFrame::ObjectFromEntries,
+                "groupBy" => BuiltinFrame::ObjectGroupBy,
+                _ => {
+                    BuiltinFrame::Object(ObjectMethod::from_name(key).ok_or(ObjError::NotCallable)?)
+                }
+            };
+            let value =
+                self.dynamic_intrinsic(function_prototype, key, HostConstructor::Builtin(frame))?;
             define(function, key, value, true)?;
         }
+        for (key, value) in [
+            ("length", Value::int32(1)),
+            ("name", self.prototype_string("Object")?),
+        ] {
+            self.space.define_own_property(
+                function,
+                &key.into(),
+                &Descriptor::data(Some(value), Some(false), Some(false), Some(true)),
+            )?;
+        }
+        define(global, "Object", function, true)?;
+        define(function, "prototype", object, false)?;
+        define(object, "constructor", function, true)?;
         Ok(function)
     }
 
@@ -281,7 +310,6 @@ impl HostConstructor {
             )
             .into()),
             Self::Object => runtime.construct_object(args.first(), offset),
-            Self::ObjectMethod(method) if !construct => runtime.object_method(method, args, site),
             Self::Iterator => Err(runtime
                 .throw_type_error("calling Iterator constructor without new is invalid", site)),
             Self::Collection(kind) => Err(runtime.collection_call_error(kind, site)),
@@ -305,7 +333,6 @@ impl HostConstructor {
             | Self::CreateGlobalObject
             | Self::Builtin(_)
             | Self::IsView
-            | Self::ObjectMethod(_)
             | Self::Eval
             | Self::FunctionPrototype => Err(Error::Thrown {
                 offset,

@@ -229,12 +229,6 @@ impl Realm {
             | HostConstructor::Iterator
             | HostConstructor::Collection(_)
             | HostConstructor::CreateGlobalObject => 0.0,
-            HostConstructor::ObjectMethod(
-                ObjectMethod::Is
-                | ObjectMethod::HasOwn
-                | ObjectMethod::GetOwnPropertyDescriptor
-                | ObjectMethod::SetPrototypeOf,
-            ) => 2.0,
             _ => 1.0,
         };
         for (key, value) in [("length", Value::number(length)), ("name", label)] {

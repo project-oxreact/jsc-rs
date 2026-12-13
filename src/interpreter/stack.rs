@@ -174,6 +174,9 @@ enum Destination {
 }
 
 struct Activation<'a, B> {
+    // Only the activation retains the caller's expression for diagnostics.
+    // The cached builtin code is independent of any script or eval source.
+    builtin_origin: Option<(Code<'a, B>, usize)>,
     block: Code<'a, B>,
     #[cfg(feature = "baseline-jit")]
     block_id: Option<Option<usize>>,
@@ -231,6 +234,7 @@ impl<'a, B> Activation<'a, B> {
             #[cfg(feature = "baseline-jit")]
             osr_attempted: false,
             global: 0,
+            builtin_origin: None,
             parent,
             last_capture: None,
             version: 0,
@@ -776,6 +780,7 @@ pub(crate) trait BaselineHook {
 /// Generate the immutable implementation on first use in a script. This
 /// keeps host methods out of the user's function table and tiering counters.
 pub(crate) trait ScriptHost: Copy {
+    fn at_call_site(self, call: (usize, usize)) -> Self;
     fn compile_builtin(method: BuiltinFrame) -> Result<Block<Self>, Error>;
 }
 
@@ -1366,6 +1371,7 @@ fn execute_script_inner<B: ScriptHost>(
                     if let Some(mut child) =
                         stack.activate(code, &args, parent, None, &realm, &mut available)?
                     {
+                        child.builtin_origin = Some((block.clone(), offset));
                         child.registers[child.block.locals + FIRST_ARGUMENT - 1] = receiver;
                         if let Some(function) = function {
                             child.registers[child.block.locals + CALLEE] = function;
@@ -1478,6 +1484,17 @@ fn execute_script_inner<B: ScriptHost>(
                         ))
                     }
                     (None, Callee::Host(builtin)) => {
+                        let (builtin, source) = if let Some((caller, pc)) = &active.builtin_origin
+                            && let Some(span) = caller.expression_spans.get(pc)
+                        {
+                            let source = match caller {
+                                Code::Script(_) => script_source,
+                                Code::Eval(unit) => unit.1.as_ref(),
+                            };
+                            (builtin.at_call_site(*span), source)
+                        } else {
+                            (builtin, source)
+                        };
                         Some(host(builtin, &args, Runtime::new(&realm), source))
                     }
                     (None, Callee::Register(_)) if host_constructor.is_some() => {

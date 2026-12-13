@@ -107,7 +107,6 @@ impl Runtime<'_> {
                             | super::HostConstructor::CreateGlobalObject
                             | super::HostConstructor::Builtin(_)
                             | super::HostConstructor::IsView
-                            | super::HostConstructor::ObjectMethod(_)
                             | super::HostConstructor::FunctionPrototype
                     )
                 ) {

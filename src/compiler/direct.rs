@@ -7,7 +7,7 @@
 //! at its definition, even when invoked by a sibling or recursive caller.
 
 use super::*;
-use crate::interpreter::{ObjectMethod, ReflectMethod, SymbolMethod};
+use crate::interpreter::{ReflectMethod, SymbolMethod};
 use crate::parser::FunctionId;
 
 impl Compiler<'_> {
@@ -454,70 +454,6 @@ impl Compiler<'_> {
             && !construct
         {
             return self.symbol_create(&inputs, call);
-        }
-        if let Callee::Host(Host::GroupBy(kind)) = callee {
-            if construct {
-                return Err(unsupported());
-            }
-            return self.group_by(kind, &inputs, call);
-        }
-        if let Callee::Host(Host::ObjectFromEntries) = callee {
-            if construct {
-                return Err(unsupported());
-            }
-            return self.object_from_entries(&inputs, call);
-        }
-        if let Callee::Host(Host::Object(ObjectMethod::HasOwn)) = callee
-            && !construct
-        {
-            let undefined = self.constant(Word::UNDEFINED)?;
-            let target = inputs.first().copied().unwrap_or(undefined);
-            self.emit_call(
-                Callee::Host(Host::ObjectHasOwnTarget),
-                &[target],
-                call,
-                false,
-            )?;
-            let key_input = inputs.get(1).copied().unwrap_or(undefined);
-            let key = self.property_key_with_hooks(key_input, call)?;
-            let args = if inputs.get(1).is_some() {
-                let mut args = inputs.clone();
-                args[1] = key;
-                args
-            } else {
-                vec![target, key]
-            };
-            return self.emit_call(callee, &args, call, false);
-        }
-        if let Callee::Host(Host::Object(method)) = callee {
-            if !inputs.is_empty()
-                && matches!(
-                    method,
-                    ObjectMethod::Keys
-                        | ObjectMethod::Freeze
-                        | ObjectMethod::Seal
-                        | ObjectMethod::IsFrozen
-                        | ObjectMethod::IsSealed
-                        | ObjectMethod::GetOwnPropertyDescriptors
-                )
-            {
-                return self.object_with_proxy(method, &inputs, call);
-            }
-            if method == ObjectMethod::Assign {
-                return self.object_assign(&inputs, call);
-            }
-            if method == ObjectMethod::DefineProperty {
-                return self.object_define_property(&inputs, call, false);
-            }
-            if method == ObjectMethod::DefineProperties {
-                return self.object_define_properties(&inputs, call);
-            }
-            if method == ObjectMethod::Create {
-                return self.object_create(&inputs, call);
-            }
-            if matches!(method, ObjectMethod::Values | ObjectMethod::Entries) {
-                return self.object_enumerable(method, &inputs, call);
-            }
         }
         if let Callee::Host(Host::SumPrecise) = callee {
             if construct {

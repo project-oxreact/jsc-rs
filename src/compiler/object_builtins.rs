@@ -1,28 +1,40 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Direct calls of the `Object` constructor's static functions.
-//!
-//! `Object.keys(...)` and its siblings are resolved at compile time when
-//! `Object` is the unshadowed global, like the `Number` and `Math` functions in
-//! the neighbouring module. They have their own host variant, so the table of
-//! string methods that serves every other receiver is never consulted for them
-//! and an unknown `Object.name` is rejected rather than treated as a string
-//! method. The behaviour lives in `interpreter::object`.
+//! Each Object static runs in its own realm. The caller has already
+//! evaluated all arguments, including any extras.
 
-use crate::interpreter::{Error, ObjectMethod, Runtime, RuntimeValue, Site};
+use super::*;
+use crate::interpreter::ObjectMethod;
 
-/// The `Object` function a call names, if it is one this engine implements.
-pub(super) fn resolve(name: &str) -> Option<ObjectMethod> {
-    ObjectMethod::from_name(name)
-}
-
-/// Runs `method`. `call` is the source text of the call expression and
-/// `offset` the call instruction, from which an exception unwinds.
-pub(super) fn call(
-    method: ObjectMethod,
-    args: &[RuntimeValue],
-    runtime: Runtime<'_>,
-    offset: usize,
-    call: &[u16],
-) -> Result<RuntimeValue, Error> {
-    runtime.object_method(method, args, Site { offset, text: call })
+impl Compiler<'_> {
+    pub(super) fn object_frame(&mut self, method: ObjectMethod) -> Result<(i32, usize)> {
+        use ObjectMethod::*;
+        let first = FIRST_ARGUMENT as i32;
+        let arity = method.length() as usize;
+        let mut args = [first, first + 1, first + 2];
+        let inputs = &mut args[..arity];
+        let call = (0, 0);
+        let result = match method {
+            Keys | Freeze | Seal | IsFrozen | IsSealed | GetOwnPropertyDescriptors => {
+                self.object_with_proxy(method, inputs, call)?
+            }
+            Values | Entries => self.object_enumerable(method, inputs, call)?,
+            Assign => self.object_assign(first, call)?,
+            DefineProperty => self.object_define_property(inputs, call, false)?,
+            DefineProperties => self.object_define_properties(inputs, call)?,
+            Create => self.object_create(inputs, call)?,
+            _ => {
+                if matches!(method, HasOwn | GetOwnPropertyDescriptor) {
+                    self.emit_call(
+                        Callee::Host(Host::ObjectHasOwnTarget),
+                        &[first],
+                        call,
+                        false,
+                    )?;
+                    inputs[1] = self.property_key_with_hooks(first + 1, call)?;
+                }
+                self.emit_call(Callee::Host(Host::Object(method)), inputs, call, false)?
+            }
+        };
+        Ok((result, arity))
+    }
 }
