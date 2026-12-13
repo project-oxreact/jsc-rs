@@ -289,13 +289,33 @@ impl Runtime<'_> {
         self.realm.create_regex(&source, Flags::EMPTY, site.offset)
     }
 
-    fn regexp_flags(&self, value: &R, site: Site<'_>) -> Result<Flags, Error> {
+    fn regexp_string(&self, value: &R, site: Site<'_>) -> Result<R, Error> {
         if value.is_symbol() {
             return Err(super::symbol_string_error());
         }
-        let text = value.to_js_string();
-        let units = text.as_utf16().ok_or_else(|| self.unsupported(site))?;
-        parse_flags(units).ok_or_else(|| {
+        if let Some(text) = value.intrinsic_string()? {
+            return Ok(text);
+        }
+        // A user-defined conversion method has to run script code, which this
+        // host path cannot enter. Refuse it instead of silently producing the
+        // ordinary object tag.
+        if matches!(value, R::Object(object)
+            if object.has_conversion_hook()?
+                || (value.is_array()
+                    && object.has(crate::property::PropertyKey::from("join"))?))
+        {
+            return Err(Error::Unsupported {
+                offset: site.offset,
+                opcode: "op_call",
+            });
+        }
+        Ok(value.to_js_string())
+    }
+
+    fn regexp_flags(&self, value: &R, site: Site<'_>) -> Result<Flags, Error> {
+        let text = self.regexp_string(value, site)?;
+        let units = text.try_string_units(crate::interpreter::HOST_STRING_LIMIT)?;
+        parse_flags(&units).ok_or_else(|| {
             self.throw_error(
                 "SyntaxError",
                 "Invalid flags supplied to RegExp constructor.",
@@ -305,13 +325,10 @@ impl Runtime<'_> {
     }
 
     fn regexp_units(&self, value: &R, site: Site<'_>) -> Result<Vec<u16>, Error> {
-        if value.is_symbol() {
-            return Err(super::symbol_string_error());
-        }
-        let text = value.to_js_string();
-        text.as_utf16()
-            .map(<[u16]>::to_vec)
-            .ok_or_else(|| self.unsupported(site))
+        let text = self.regexp_string(value, site)?;
+        text.try_string_units(crate::interpreter::HOST_STRING_LIMIT)
+            .map(|units| units.into_owned())
+            .map_err(|_| self.unsupported(site))
     }
 
     /// Runs `method` on `args`. A JavaScript exception is

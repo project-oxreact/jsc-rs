@@ -345,10 +345,11 @@ fn own_descriptor(
                     // Native hooks such as __proto__ have no script function
                     // identity. Never expose those internal cells as objects.
                     let callbacks = realm.callbacks.borrow();
-                    if [get, set]
-                        .iter()
-                        .any(|id| *id != Value::UNDEFINED && !callbacks.contains_key(id))
-                    {
+                    if [get, set].iter().any(|id| {
+                        *id != Value::UNDEFINED
+                            && !callbacks.contains_key(id)
+                            && !realm.collection_functions.borrow().contains_key(id)
+                    }) {
                         return Err(Error::Unsupported {
                             offset: site.offset,
                             opcode: "op_call",

@@ -449,6 +449,62 @@ impl Realm {
             )?;
         }
         let weak = Rc::downgrade(self);
+        for (name, flag, message) in super::regex::REGEXP_FLAG_ACCESSORS {
+            let getter_weak = weak.clone();
+            let getter = space.new_function(
+                Rc::new(move |_space, call| {
+                    let realm = getter_weak.upgrade().ok_or(ObjError::NotAnObject)?;
+                    realm.regexp_proto_flag_getter(call.this, flag, message)
+                }),
+                vec![],
+            )?;
+            space.define_own_property(
+                regexp,
+                &name.into(),
+                &Descriptor::accessor(Some(getter), None, Some(false), Some(true)),
+            )?;
+            self.collection_functions.borrow_mut().insert(
+                getter,
+                (
+                    CollectionKind::Map,
+                    CollectionFunction::RegExpProtoFlag(flag, message),
+                ),
+            );
+        }
+        let getter_weak = weak.clone();
+        let source_getter = space.new_function(
+            Rc::new(move |_space, call| {
+                let realm = getter_weak.upgrade().ok_or(ObjError::NotAnObject)?;
+                realm.regexp_proto_source_getter(call.this)
+            }),
+            vec![],
+        )?;
+        space.define_own_property(
+            regexp,
+            &"source".into(),
+            &Descriptor::accessor(Some(source_getter), None, Some(false), Some(true)),
+        )?;
+        self.collection_functions.borrow_mut().insert(
+            source_getter,
+            (CollectionKind::Map, CollectionFunction::RegExpProtoSource),
+        );
+        let getter_weak = weak.clone();
+        let flags_getter = space.new_function(
+            Rc::new(move |_space, call| {
+                let realm = getter_weak.upgrade().ok_or(ObjError::NotAnObject)?;
+                realm.regexp_proto_flags_getter(call.this)
+            }),
+            vec![],
+        )?;
+        space.define_own_property(
+            regexp,
+            &"flags".into(),
+            &Descriptor::accessor(Some(flags_getter), None, Some(false), Some(true)),
+        )?;
+        self.collection_functions.borrow_mut().insert(
+            flags_getter,
+            (CollectionKind::Map, CollectionFunction::RegExpProtoFlags),
+        );
         for (name, field, writable) in [
             ("input", LegacyField::Input, true),
             ("$_", LegacyField::Input, true),

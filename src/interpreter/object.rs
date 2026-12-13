@@ -33,6 +33,7 @@ use crate::{
     handles::Value,
     objects::{CollectionKind, ObjError, ObjectSpace},
     property::{Property, PropertyKey},
+    regexp::Flags,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -68,6 +69,11 @@ pub(in crate::interpreter) enum CollectionFunction {
     /// `RegExp.escape` as a function value. The receiver and construction
     /// state are checked by the caller; the algorithm only reads the argument.
     RegExpEscape,
+    /// `RegExp.prototype` flag, source and flags getters as first-class
+    /// functions as well as real accessors.
+    RegExpProtoFlag(Flags, &'static str),
+    RegExpProtoSource,
+    RegExpProtoFlags,
     /// `String.prototype[Symbol.iterator]`. Iterating a string is intrinsic,
     /// but there are no string iterator objects, so calling it is unsupported.
     StringIterator,

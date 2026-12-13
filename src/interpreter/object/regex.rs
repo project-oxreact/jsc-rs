@@ -52,8 +52,6 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 const LAST_INDEX: &str = "lastIndex";
-const SOURCE: &str = "source";
-const FLAGS: &str = "flags";
 const INDEX: &str = "index";
 const INPUT: &str = "input";
 const INDICES: &str = "indices";
@@ -137,7 +135,150 @@ fn property(key: &str) -> PropertyKey {
     PropertyKey::from(key)
 }
 
+/// The `RegExp.prototype` flag accessors in canonical flag order. The third
+/// field is the native error message for a non-RegExp receiver.
+pub(super) const REGEXP_FLAG_ACCESSORS: [(&str, Flags, &str); 8] = [
+    (
+        "hasIndices",
+        Flags::HAS_INDICES,
+        "The RegExp.prototype.hasIndices getter can only be called on a RegExp object",
+    ),
+    (
+        "global",
+        Flags::GLOBAL,
+        "The RegExp.prototype.global getter can only be called on a RegExp object",
+    ),
+    (
+        "ignoreCase",
+        Flags::IGNORE_CASE,
+        "The RegExp.prototype.ignoreCase getter can only be called on a RegExp object",
+    ),
+    (
+        "multiline",
+        Flags::MULTILINE,
+        "The RegExp.prototype.multiline getter can only be called on a RegExp object",
+    ),
+    (
+        "dotAll",
+        Flags::DOT_ALL,
+        "The RegExp.prototype.dotAll getter can only be called on a RegExp object",
+    ),
+    (
+        "unicode",
+        Flags::UNICODE,
+        "The RegExp.prototype.unicode getter can only be called on a RegExp object",
+    ),
+    (
+        "unicodeSets",
+        Flags::UNICODE_SETS,
+        "The RegExp.prototype.unicodeSets getter can only be called on a RegExp object",
+    ),
+    (
+        "sticky",
+        Flags::STICKY,
+        "The RegExp.prototype.sticky getter can only be called on a RegExp object",
+    ),
+];
+
 impl Realm {
+    /// The `RegExp.prototype.<flag>` getter for a real regex or the prototype
+    /// itself. Other receivers are a TypeError, as in `RegExpPrototype.cpp`.
+    pub(super) fn regexp_proto_flag_getter(
+        self: &Rc<Self>,
+        this: Value,
+        flag: Flags,
+        message: &'static str,
+    ) -> Result<Value, ObjError> {
+        let value = self.load(this).map_err(|_| ObjError::NotAnObject)?;
+        self.regexp_proto_flag_value(&value, flag, message)
+    }
+
+    pub(super) fn regexp_proto_flag_value(
+        self: &Rc<Self>,
+        value: &R,
+        flag: Flags,
+        message: &'static str,
+    ) -> Result<Value, ObjError> {
+        if let R::Object(object) = value
+            && object.is_regexp()
+        {
+            let (_, flags) = object.regex_parts().ok_or(ObjError::NotAnObject)?;
+            return Ok(if flags.contains(flag) {
+                Value::TRUE
+            } else {
+                Value::FALSE
+            });
+        }
+        if matches!(value, R::Object(object)
+            if object.identity()
+                == self.prototypes().map_err(|_| ObjError::NotAnObject)?.regexp)
+        {
+            return Ok(Value::UNDEFINED);
+        }
+        Err(ObjError::TypeError(message))
+    }
+
+    /// The `RegExp.prototype.source` getter. The prototype itself reports the
+    /// empty pattern, while every other non-RegExp receiver is a TypeError.
+    pub(super) fn regexp_proto_source_getter(
+        self: &Rc<Self>,
+        this: Value,
+    ) -> Result<Value, ObjError> {
+        let value = self.load(this).map_err(|_| ObjError::NotAnObject)?;
+        self.regexp_proto_source_value(&value)
+    }
+
+    pub(super) fn regexp_proto_source_value(self: &Rc<Self>, value: &R) -> Result<Value, ObjError> {
+        let text = if let R::Object(object) = value
+            && object.is_regexp()
+        {
+            let (source, _) = object.regex_parts().ok_or(ObjError::NotAnObject)?;
+            R::String(literal_source(&source))
+        } else if matches!(value, R::Object(object)
+            if object.identity()
+                == self.prototypes().map_err(|_| ObjError::NotAnObject)?.regexp)
+        {
+            R::text("(?:)")
+        } else {
+            return Err(ObjError::TypeError(
+                "The RegExp.prototype.source getter can only be called on a RegExp object",
+            ));
+        };
+        self.store(text).map_err(|_| ObjError::NotAnObject)
+    }
+
+    /// The `RegExp.prototype.flags` getter. It accepts any object and reads the
+    /// individual flag properties in canonical order, so overridden getters and
+    /// plain objects are observed like the generic algorithm in the native
+    /// implementation.
+    pub(super) fn regexp_proto_flags_getter(
+        self: &Rc<Self>,
+        this: Value,
+    ) -> Result<Value, ObjError> {
+        let value = self.load(this).map_err(|_| ObjError::NotAnObject)?;
+        self.regexp_proto_flags_value(&value)
+    }
+
+    pub(super) fn regexp_proto_flags_value(self: &Rc<Self>, value: &R) -> Result<Value, ObjError> {
+        let R::Object(object) = value else {
+            return Err(ObjError::TypeError(
+                "The RegExp.prototype.flags getter can only be called on an object",
+            ));
+        };
+        let mut flags = Flags::EMPTY;
+        for (name, flag, _) in REGEXP_FLAG_ACCESSORS {
+            let key = PropertyKey::from(name);
+            let value = self.space.get(object.identity(), &key, object.identity())?;
+            let value = self.load(value).map_err(|_| ObjError::NotAnObject)?;
+            if value.truthy() {
+                flags = flags.union(flag);
+            }
+        }
+        let text = flags_string(flags);
+        self.store(R::text(text.as_str()))
+            .map_err(|_| ObjError::NotAnObject)
+    }
+
     fn syntax_error(self: &Rc<Self>, error: CompileError, offset: usize) -> Error {
         let message = match error {
             CompileError::PatternTooLarge => {
@@ -247,36 +388,7 @@ impl Realm {
             .new_object(Some(roots.regexp))
             .map_err(|_| Error::Heap)?;
         let object = self.root(id)?;
-        self.set_regex_property(&object, SOURCE, R::String(literal_source(source)), false)?;
-        self.set_regex_property(
-            &object,
-            FLAGS,
-            R::String(flags_string(flags).as_str().encode_utf16().collect()),
-            false,
-        )?;
         self.set_regex_property(&object, LAST_INDEX, Word::from_i32(0).into(), true)?;
-        for (name, flag) in [
-            ("global", Flags::GLOBAL),
-            ("ignoreCase", Flags::IGNORE_CASE),
-            ("multiline", Flags::MULTILINE),
-            ("dotAll", Flags::DOT_ALL),
-            ("sticky", Flags::STICKY),
-            ("hasIndices", Flags::HAS_INDICES),
-        ] {
-            self.set_regex_property(
-                &object,
-                name,
-                Word::from_bool(flags.contains(flag)).into(),
-                false,
-            )?;
-        }
-        self.set_regex_property(
-            &object,
-            "unicode",
-            Word::from_bool(flags.contains(Flags::UNICODE)).into(),
-            false,
-        )?;
-        self.set_regex_property(&object, "unicodeSets", Word::from_bool(false).into(), false)?;
         self.regexes.insert(object.identity(), regex);
         Ok(R::Object(object))
     }

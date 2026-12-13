@@ -201,7 +201,8 @@ impl Snapshot {
                 Ok(self.prototypes.array)
             }
             PrototypeKind::RegExp
-                if parent == Some(self.prototypes.object) && keys == ["constructor".into()] =>
+                if parent == Some(self.prototypes.object)
+                    && pristine_regexp_prototype(object, &keys)? =>
             {
                 Ok(self.prototypes.regexp)
             }
@@ -215,6 +216,37 @@ impl Snapshot {
             _ => Err(Failure::Unsupported),
         }
     }
+}
+
+fn pristine_regexp_prototype(object: &ObjectRef, keys: &[PropertyKey]) -> Result<bool, Failure> {
+    // constructor plus the eight flag accessors and source/flags.
+    if keys.len() != 11 {
+        return Ok(false);
+    }
+    let mut constructor = false;
+    for key in keys {
+        if key == &PropertyKey::from("constructor") {
+            let property = object
+                .own_data_property(key)
+                .map_err(|_| Failure::Unsupported)?;
+            if !property.writable || property.enumerable || !property.configurable {
+                return Ok(false);
+            }
+            constructor = true;
+        } else {
+            let Some(name) = key.as_string() else {
+                return Ok(false);
+            };
+            if !super::regexp::is_accessor(name) {
+                return Ok(false);
+            }
+            // The accessor must still be an accessor, not a data replacement.
+            if object.own_data_property(key).is_ok() {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(constructor)
 }
 
 fn check_error_prototype(

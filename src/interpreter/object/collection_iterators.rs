@@ -417,6 +417,27 @@ impl Runtime<'_> {
                 let value = args.first().unwrap_or(&R::Scalar(Word::UNDEFINED));
                 return self.regexp_escape(value, Site { offset, text: &[] });
             }
+            CollectionFunction::RegExpProtoFlag(flag, message) => {
+                let value = self
+                    .realm()
+                    .regexp_proto_flag_value(receiver, flag, message)
+                    .map_err(|error| self.fail(error, Site { offset, text: &[] }))?;
+                return self.realm().load(value).map_err(|_| Error::Heap);
+            }
+            CollectionFunction::RegExpProtoSource => {
+                let value = self
+                    .realm()
+                    .regexp_proto_source_value(receiver)
+                    .map_err(|error| self.fail(error, Site { offset, text: &[] }))?;
+                return self.realm().load(value).map_err(|_| Error::Heap);
+            }
+            CollectionFunction::RegExpProtoFlags => {
+                let value = self
+                    .realm()
+                    .regexp_proto_flags_value(receiver)
+                    .map_err(|error| self.fail(error, Site { offset, text: &[] }))?;
+                return self.realm().load(value).map_err(|_| Error::Heap);
+            }
             CollectionFunction::StringIterator => {
                 return Err(Error::Unsupported {
                     offset,
@@ -479,6 +500,9 @@ impl Runtime<'_> {
             | CollectionFunction::ArrayNext
             | CollectionFunction::Symbol(_)
             | CollectionFunction::RegExpEscape
+            | CollectionFunction::RegExpProtoFlag(_, _)
+            | CollectionFunction::RegExpProtoSource
+            | CollectionFunction::RegExpProtoFlags
             | CollectionFunction::StringIterator => unreachable!(),
             CollectionFunction::Iterator(op) => {
                 self.iterator_method(op, std::slice::from_ref(receiver))
