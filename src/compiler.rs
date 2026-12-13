@@ -28,8 +28,9 @@
 //! Literal getters and setters use ordinary call frames. Computed method
 //! and accessor keys support primitive values including symbols.
 //! Script construction snapshots the callee before arguments, then uses
-//! the current prototype for the receiver. Ordinary functions can construct.
-//! Arrows and concise methods remain callable even without that capability.
+//! the current prototype for the receiver. Reflect.construct reads the
+//! array-like argument list before looking up the new target's prototype.
+//! Ordinary functions and classes can construct. Arrows and concise methods cannot.
 //! Class declarations and expressions support strict constructors, methods
 //! and accessors. Derived constructors forward new.target and initialize this
 //! on a successful super call. Field keys are evaluated during definition.
@@ -1085,7 +1086,7 @@ impl<'a> Compiler<'a> {
             ExprKind::Construct { callee, .. }
                 if matches!(&p.expr(*callee).kind,
                     ExprKind::Member { object, property, .. }
-                        if matches!(self.method(p, *object, property), Some(Host::WebAssembly(_)))) =>
+                        if matches!(self.method(p, *object, property), Some(Host::WebAssembly(_) | Host::ReflectConstruct))) =>
             {
                 self.call(p, id, next)
             }

@@ -284,6 +284,29 @@ impl Compiler<'_> {
         for &arg in arguments {
             inputs.push(self.expr(p, arg, next)?);
         }
+        if let Callee::Host(Host::ReflectConstruct) = callee {
+            // Discard extras only after their side effects. An explicitly
+            // supplied undefined newTarget must still fail validation.
+            inputs.truncate(3);
+            let new_target = self.emit_call(callee, &inputs, call, construct)?;
+            if construct || inputs.len() < 2 {
+                // Missing arguments and new Reflect.construct(...) always throw.
+                return Ok(new_target);
+            }
+            let list = match &p.expr(arguments[1]).kind {
+                // A fresh dense literal already has an own value at every
+                // index. A hole, by contrast, can expose an inherited getter.
+                ExprKind::Array(items) if items.iter().all(Option::is_some) => inputs[1],
+                _ => self.snapshot_arguments(inputs[1], call)?,
+            };
+            return self.emit_varargs(
+                Callee::Register(inputs[0]),
+                new_target,
+                list,
+                call,
+                CallKind::Construct,
+            );
+        }
         if let Callee::Host(Host::ArrayFrom) = callee
             && inputs.len() >= 2
         {
@@ -316,6 +339,33 @@ impl Compiler<'_> {
             return self.collection_from(kind, source, call);
         }
         self.emit_call(callee, &inputs, call, construct)
+    }
+
+    // Ordinary Get bytecodes let length and index getters suspend the
+    // caller, mutate later entries or unwind through the enclosing handler.
+    // Snapshot every index, including holes, without consulting @@iterator.
+    fn snapshot_arguments(&mut self, list: i32, call: (usize, usize)) -> Result<i32> {
+        let key = self.constant(RuntimeValue::text("length"))?;
+        let length = self.get_member((list, key))?;
+        let count = self.emit_call(Callee::Host(Host::ArgumentCount), &[length], call, false)?;
+        let args = self.local()?;
+        let zero = self.constant(Word::from_i32(0))?;
+        self.emit("op_new_array_with_size", &[Register(args), Register(zero)])?;
+        let index = self.snapshot(zero)?;
+        let step = self.out.new_label();
+        let done = self.out.new_label();
+        self.out.bind(step)?;
+        self.out.branch(
+            opcode("op_jstricteq"),
+            &[Register(index), Register(count)],
+            done,
+        )?;
+        let value = self.get_member((list, index))?;
+        self.set_member((args, index), value, true)?;
+        self.emit("op_inc", &[Register(index), Unsigned(0)])?;
+        self.out.branch(opcode("op_jmp"), &[], step)?;
+        self.out.bind(done)?;
+        Ok(args)
     }
 
     /// Capture the adder once, before opening the iterator. A script method

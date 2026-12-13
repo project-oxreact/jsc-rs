@@ -145,20 +145,8 @@ impl Realm {
             }),
         };
         let length = object.get(&"length".encode_utf16().collect::<Vec<_>>())?;
-        if matches!(length, R::Object(_)) {
-            return Err(Error::Unsupported {
-                offset,
-                opcode: "op_call_varargs",
-            });
-        }
-        let count = length.try_to_number()?.trunc() as usize;
-        if count > crate::interpreter::MAX_ARGUMENTS {
-            return Err(Error::Thrown {
-                offset,
-                value: self
-                    .exception("RangeError", R::text("Maximum call stack size exceeded."))?,
-            });
-        }
+        let count =
+            Runtime::new(self).argument_count(&length, Site { offset, text: &[] })? as usize;
         *budget = budget
             .checked_sub(count)
             .ok_or(Error::BudgetExceeded(offset))?;
@@ -167,5 +155,23 @@ impl Realm {
             values.push(object.get(&i.to_string().encode_utf16().collect::<Vec<_>>())?);
         }
         Ok(values)
+    }
+}
+
+impl Runtime<'_> {
+    // Both apply and Reflect.construct use LengthOfArrayLike. Saturating
+    // conversion maps NaN and negative lengths to zero and truncates fractions.
+    pub(crate) fn argument_count(&self, length: &R, site: Site<'_>) -> Result<u32, Error> {
+        if matches!(length, R::Object(_)) {
+            return Err(Error::Unsupported {
+                offset: site.offset,
+                opcode: "op_call_varargs",
+            });
+        }
+        let count = length.try_to_number()? as usize;
+        if count > crate::interpreter::MAX_ARGUMENTS {
+            return Err(self.throw_range_error("Maximum call stack size exceeded.", site));
+        }
+        Ok(count as u32)
     }
 }

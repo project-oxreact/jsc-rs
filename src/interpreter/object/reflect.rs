@@ -1,4 +1,7 @@
-// SPDX-License-Identifier: BSD-3-Clause
+// SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
+// Original Rust code is BSD-3-Clause. Reflect.construct validation and
+// diagnostics follow WebKit Source/JavaScriptCore/runtime/ReflectObject.cpp
+// (reflectObjectConstruct). See ../WEBKIT-LICENSES.
 //! The `Reflect` object's ordinary-object operations.
 //!
 //! Each function delegates to [`ObjectSpace`](crate::objects::ObjectSpace),
@@ -68,6 +71,71 @@ const UNDEFINED: R = R::Scalar(Word::UNDEFINED);
 
 fn argument(args: &[R], index: usize) -> &R {
     args.get(index).unwrap_or(&UNDEFINED)
+}
+
+impl Runtime<'_> {
+    // Validate both constructors before any observable access to the list.
+    // The compiler forwards the checked newTarget to op_construct_varargs.
+    pub(crate) fn reflect_construct_target(
+        &self,
+        args: &[R],
+        construct: bool,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        if construct {
+            let text = String::from_utf16_lossy(site.text);
+            return Err(self.throw_type_error(
+                &format!("function is not a constructor (evaluating '{text}')"),
+                site,
+            ));
+        }
+        let mut native = false;
+        let mut check = |value: &R, message| {
+            if let R::Object(object) = value {
+                if object
+                    .callback_info()
+                    .is_some_and(|info| info.constructible)
+                {
+                    return Ok(());
+                }
+                // These are constructors, but their host paths do not
+                // implement script newTarget semantics.
+                if object.host_constructor().is_some() || object.error_constructor_kind().is_some()
+                {
+                    native = true;
+                    return Ok(());
+                }
+            }
+            Err(self.throw_type_error(message, site))
+        };
+        let target = argument(args, 0);
+        check(
+            target,
+            "Reflect.construct requires the first argument be a constructor",
+        )?;
+        let new_target = if let Some(value) = args.get(2) {
+            check(
+                value,
+                "Reflect.construct requires the third argument be a constructor if present",
+            )?;
+            value
+        } else {
+            target
+        };
+        if !matches!(argument(args, 1), R::Object(_)) {
+            return Err(self.throw_type_error(
+                "Reflect.construct requires the second argument be an object",
+                site,
+            ));
+        }
+        if native {
+            return Err(Error::Unsupported {
+                offset: site.offset,
+                opcode: "Reflect.construct native constructor",
+            });
+        }
+        Ok(new_target.clone())
+    }
 }
 
 fn key(value: &R, site: Site<'_>) -> Result<PropertyKey, Error> {

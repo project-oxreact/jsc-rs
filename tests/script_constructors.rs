@@ -146,6 +146,122 @@ const CASES: &[(&str, &str)] = &[
     ),
 ];
 
+const REFLECT: &[(&str, &str)] = &[
+    (
+        "function F(a,b=5){this.sum=a+b;this.count=arguments.length;this.who=()=>new.target;return 1}
+         let x=Reflect.construct(F,[2]),y=Reflect['construct'](F,[3,4,5]);
+         print(x.sum,x.count,x.who()===F,x instanceof F,y.sum,y.count,y.who()===F)",
+        "7 1 true true 7 3 true",
+    ),
+    (
+        "function Base(x){this.x=x;this.seen=new.target}
+         class Child extends Base {n=this.x+1;constructor(x){super(x);this.target=new.target}}
+         class Grandchild extends Child {}
+         class Other {ignored=1;constructor(){throw 4}}
+         let a=Reflect.construct(Grandchild,[8],Other);
+         print(a.x,a.n,a.ignored,a.seen===Other,a.target===Other,a instanceof Other,a instanceof Child);
+         let b=Reflect.construct(Child,[2]);
+         print(b.n,b.target===Child,b.seen===Child,b instanceof Base)",
+        "8 9 undefined true true true false\n3 true true true",
+    ),
+    (
+        "function C(){this.n=this.value;this.target=new.target}
+         function N(){throw 9}
+         let p={value:17},list={length:1,get 0(){N.prototype=p;return 0}};
+         let a=Reflect.construct(C,list,N);
+         print(a.n,a.target===N,Object.getPrototypeOf(a)===p,a instanceof N,a instanceof C);
+         for(let v of [null,3,'x']){N.prototype=v;
+           let b=Reflect.construct(C,[],N);print(Object.getPrototypeOf(b)===Object.prototype,b.target===N)}",
+        "17 true true true false\ntrue true\ntrue true\ntrue true",
+    ),
+    (
+        "function N(){}
+         class Base {constructor(v){this.x=v;this.t=new.target}}
+         class Derived extends Base {constructor(v){N.prototype={late:7};super(v)}}
+         let obj=Reflect.construct(Derived,[6],N);
+         print(obj.x,obj.late,obj.t===N,obj instanceof N,obj instanceof Base)",
+        "6 7 true true false",
+    ),
+    (
+        "let log='';
+         function mark(k,v){log+=k;return v}
+         function F(x,y,z){log+='F';this.v=[x,y,z,arguments.length].join();this.t=new.target}
+         function N(){}
+         let f=F,n=N;
+         let proto={get 1(){log+='b';return this.x}};
+         let list={__proto__:proto,get length(){log+='l';return '3.9'},
+           get 0(){log+='a';this.x=8;delete this[2];n=F;return 7},2:9,
+           get [Symbol.iterator](){throw 9}};
+         let a=Reflect.construct(mark('t',f),mark('i',list),mark('n',n),mark('e',f=N));
+         print(log,a.v,a.t===N,a instanceof N)",
+        "tinelabF 7,8,,3 true true",
+    ),
+    (
+        "class C {constructor(...args){this.items=args}}
+         function fromArgs(){return Reflect.construct(C,arguments)}
+         print(fromArgs(1,2).items.join(),Reflect.construct(C,new Uint8Array([3,4])).items.join());
+         let a=[5,,7];a[Symbol.iterator]=()=>{throw 1};
+         let r=Reflect.construct(C,a);print(r.items.length,r.items.join(),1 in r.items);
+         for(let o of [{},{length:-2},{length:NaN},{length:true,0:8}])
+           print(Reflect.construct(C,o).items.length)",
+        "1,2 3,4\n3 5,,7 true\n0\n0\n0\n1",
+    ),
+    (
+        "let a=[4,5],override={ok:1};
+         class F {constructor(x,y){a[1]=0;this.sum=x+y}}
+         class G extends F {constructor(){return override}}
+         function H(){return override}
+         print(Reflect.construct(F,a).sum,a[1]);
+         print(Reflect.construct(G,[],H)===override,Reflect.construct(H,[],G)===override);
+         let make=k=>class {constructor(x){this.y=k+x}};
+         print(Reflect.construct(make(2),[3]).y)",
+        "9 0\ntrue true\n5",
+    ),
+    (
+        "function F(){} let log='';
+         function arg(k,v){log+=k;return v}
+         let list={get length(){log+='l';throw 1}};
+         try{Reflect.construct(arg('t',{}),arg('a',list),arg('n',null),arg('x',0))}
+         catch(e){print(e.name,e.message,log)}
+         try{Reflect.construct(F,null,undefined)}catch(e){print(e.name,e.message)}
+         try{Reflect.construct(F)}catch(e){print(e.name,e.message)}
+         try{Reflect.construct(F,list,()=>{})}catch(e){print(e.name,log)}
+         try{Reflect.construct()}catch(e){print(e.name)}
+         try{Reflect.construct(F,'abc')}catch(e){print(e.name)}
+         try{Reflect.construct(Error,null,0)}catch(e){print(e.name,e.message)}
+         try{new Reflect.construct(F,[])}catch(e){print(e.name,e.message)}",
+        "TypeError Reflect.construct requires the first argument be a constructor tanx\nTypeError Reflect.construct requires the third argument be a constructor if present\nTypeError Reflect.construct requires the second argument be an object\nTypeError tanx\nTypeError\nTypeError\nTypeError Reflect.construct requires the third argument be a constructor if present\nTypeError function is not a constructor (evaluating 'new Reflect.construct(F,[])')",
+    ),
+    (
+        "let hits=0;function F(){hits++}
+         class A {m(){} static get x(){throw 1}}
+         for(let bad of [null,3,{},()=>{},new A().m,Object.getOwnPropertyDescriptor(A,'x').get]){
+           try{Reflect.construct(bad,[],F)}catch(e){if(e instanceof TypeError)hits+=10}
+           try{Reflect.construct(F,[],bad)}catch(e){if(e instanceof TypeError)hits+=100}
+         } print(hits)",
+        "660",
+    ),
+    (
+        "let log='';function fail(c){log+=c;throw c}
+         class C {constructor(){fail('c')}}
+         let list={get length(){log+='l';return 2},get 0(){fail('i')},get 1(){fail('x')}};
+         try{Reflect.construct(null,list,fail('t'))}catch(e){log+=e}
+         try{Reflect.construct(C,{get length(){fail('n')}})}catch(e){log+=e}
+         try{Reflect.construct(C,list)}catch(e){log+=e}finally{log+='f'}
+         try{Reflect.construct(C,[])}catch(e){log+=e}finally{log+='F'}
+         print(log)",
+        "ttnnliifccF",
+    ),
+    (
+        "function F(){} for(let length of [Symbol(),1n]){
+           try{Reflect.construct(F,{length})}catch(e){print(e.name,e.message)}
+         }
+         function shadow(Reflect){return Reflect.construct(F,[2])}
+         print(shadow({n:8,construct(t,a){return this.n+a[0]}}))",
+        "TypeError Cannot convert a symbol to a number\nTypeError Conversion from 'BigInt' to 'number' is not allowed.\n10",
+    ),
+];
+
 fn script(source: &str) -> compiler::Script {
     compile(&source.encode_utf16().collect::<Vec<_>>())
         .unwrap_or_else(|e| panic!("{source}\n{e:?}"))
@@ -153,7 +269,7 @@ fn script(source: &str) -> compiler::Script {
 
 #[test]
 fn construct_and_test_identity() {
-    for &(source, expected) in CASES {
+    for &(source, expected) in CASES.iter().chain(REFLECT) {
         let mut lines = vec![];
         script(source)
             .execute_value_with_output(100_000, |args| {
@@ -191,6 +307,46 @@ fn bytecode_and_budgets() {
 }
 
 #[test]
+fn reflect_construct_bytecode_and_limits() {
+    let code = script("function F(){}Reflect.construct(F,{length:128})");
+    assert!(
+        bytecode::instructions(&code.bytecode().bytes)
+            .any(|op| op.unwrap().opcode().name == "op_construct_varargs")
+    );
+    assert!(matches!(
+        code.execute_value(100),
+        Err(Error::BudgetExceeded(_))
+    ));
+    let oversized = script("function F(){}try{Reflect.construct(F,{length:1e12})}catch(e){e.name}");
+    assert_eq!(
+        oversized.execute_value(200).unwrap().to_string(),
+        "RangeError"
+    );
+    for (source, expected) in [
+        (
+            "function C(){}Reflect.construct(C,{length:{valueOf(){return 2}}})",
+            "op_call_varargs",
+        ),
+        (
+            "Reflect.construct(Error,[])",
+            "Reflect.construct native constructor",
+        ),
+        (
+            "function C(){}Reflect.construct(C,[],RegExp)",
+            "Reflect.construct native constructor",
+        ),
+    ] {
+        assert!(
+            matches!(
+                script(source).execute_value(1000),
+                Err(Error::Unsupported { opcode, .. }) if opcode == expected
+            ),
+            "{source}"
+        );
+    }
+}
+
+#[test]
 fn unsupported_constructor_protocols() {
     for source in [
         "let k={toString(){return 'C'}};let obj={C:function(){}};new obj[k]()",
@@ -218,7 +374,6 @@ fn unsupported_constructor_protocols() {
 
     for source in [
         "class C extends Object{}new C()",
-        "function C(){}Reflect.construct(C,[])",
         "function C(){}new Proxy(C,{})",
     ] {
         assert!(
@@ -258,7 +413,7 @@ fn compare(args: &[&OsStr]) -> Vec<u8> {
 #[test]
 #[ignore = "requires NATIVE_JSC and timeout"]
 fn native_constructors() {
-    for &(source, _) in CASES {
+    for &(source, _) in CASES.iter().chain(REFLECT) {
         compare(&["-e".as_ref(), source.as_ref()]);
     }
 }
@@ -268,6 +423,21 @@ fn native_constructors() {
 fn upstream_constructors() {
     let root = PathBuf::from(std::env::var_os("WEBKIT_SOURCE").expect("set WEBKIT_SOURCE"))
         .join("JSTests/stress");
+    // Bound the stress harness on both shells. The two Collect helpers
+    // use a borrowed Array.prototype.slice, unavailable in this VM.
+    for file in [
+        "reflect-construct-constant-array-literal.js",
+        "reflect-construct-array-literal-argument-counts.js",
+        "reflect-construct-array-literal-shapes.js",
+    ] {
+        let source = std::fs::read_to_string(root.join(file)).unwrap();
+        let source = source.replace("Array.prototype.slice.call(arguments)", "[...arguments]");
+        let source = format!("const testLoopCount=3;\n{source}");
+        assert!(
+            compare(&["-e".as_ref(), source.as_ref()]).is_empty(),
+            "{file}"
+        );
+    }
     for file in [
         "construct-overwritten-variable.js",
         "instanceof-non-object-prototype.js",
