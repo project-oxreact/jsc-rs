@@ -242,6 +242,59 @@ t('assign-proto-setter', function () {
     Object.assign(target, src);
     return [Object.getPrototypeOf(target).tag, Object.hasOwn(target, '__proto__')].join(',');
 });
+t('assign-number-target', function () {
+    let r = Object.assign(1, {a: 2});
+    return [typeof r, r instanceof Number, Object.getPrototypeOf(r) === Number.prototype, r.valueOf(), r.a, keys(r), desc(r, 'a')].join('|');
+});
+t('assign-boolean-target', function () {
+    let tr = Object.assign(true, {x: 1});
+    let fa = Object.assign(false);
+    return [typeof tr, tr instanceof Boolean, Object.getPrototypeOf(tr) === Boolean.prototype, tr.valueOf(), tr.x, fa.valueOf(), fa instanceof Boolean, keys(fa)].join('|');
+});
+t('assign-number-symbol', function () {
+    let s = Symbol('s'), log = [], src = {get a(){ log.push('a'); return 1 }};
+    src[s] = 2;
+    let r = Object.assign(3, src);
+    let syms = Object.getOwnPropertySymbols(r);
+    return [r.valueOf(), r.a, r[s], log.join(','), syms.length, syms[0] === s, Object.getOwnPropertyDescriptor(r, s).enumerable, keys(r)].join('|');
+});
+t('assign-number-symbol-getter', function () {
+    let s = Symbol('s'), log = [], src = {};
+    Object.defineProperty(src, s, {get: function(){ log.push('s'); return 9 }, enumerable: true});
+    let r = Object.assign(6, src);
+    return [r[s], log.join(','), Object.getOwnPropertyDescriptor(r, s).enumerable].join('|');
+});
+t('assign-number-negative-zero', function () {
+    let r = Object.assign(-0, {});
+    return [Object.is(r.valueOf(), -0), r instanceof Number, String(Object.assign(NaN, {}).valueOf())].join('|');
+});
+t('assign-number-string-source', function () {
+    let r = Object.assign(1, 'ab');
+    return [r[0], r[1], Object.keys(r).join(','), r.length].join('|');
+});
+t('assign-number-descriptors', function () {
+    let r = Object.assign(1, {a: 2});
+    let d = Object.getOwnPropertyDescriptor(r, 'a');
+    return [Object.isExtensible(r), Object.isFrozen(r), d.writable, d.enumerable, d.configurable, Object.getOwnPropertyNames(r).join(','), Object.getOwnPropertySymbols(r).length].join('|');
+});
+t('assign-number-existing-prototype', function () {
+    let r = Object.assign(1, {toString: 'own'});
+    return [r.toString, typeof Number.prototype.toString, Object.getOwnPropertyDescriptor(r, 'toString').value, r.valueOf()].join('|');
+});
+t('assign-number-mutation', function () {
+    let log = [];
+    let src = {get a(){ log.push('a'); delete src.b; return 1 }, b: 2, c: 3};
+    let r = Object.assign(4, src);
+    return [r.a, r.b, r.c, Object.keys(r).join(','), log.join(',')].join('|');
+});
+t('assign-number-typed-source', function () {
+    let r = Object.assign(5, new Uint8Array([7, 8]));
+    return [r[0], r[1], r.valueOf(), keys(r)].join('|');
+});
+t('assign-number-identity', function () {
+    let r = Object.assign(7, {});
+    return [r !== 7, r == 7, r === r, Object.assign(7, {}) === r].join('|');
+});
 "#;
 
 const EXPECTED: &[&str] = &[
@@ -285,6 +338,17 @@ const EXPECTED: &[&str] = &[
     "assign-setter-order:ok:get a+set a=1+get b+set b=2",
     "assign-symbol-setter:ok:6,get+set6,1",
     "assign-proto-setter:ok:5,false",
+    "assign-number-target:ok:object|true|true|1|2|a|2,true,true,true",
+    "assign-boolean-target:ok:object|true|true|true|1|false|true|",
+    "assign-number-symbol:ok:3|1|2|a|1|true|true|a,sym:s",
+    "assign-number-symbol-getter:ok:9|s|true",
+    "assign-number-negative-zero:ok:true|true|NaN",
+    "assign-number-string-source:ok:a|b|0,1|",
+    "assign-number-descriptors:ok:true|false|true|true|true|a|0",
+    "assign-number-existing-prototype:ok:own|function|own|1",
+    "assign-number-mutation:ok:1||3|a,c|a",
+    "assign-number-typed-source:ok:7|8|5|0,1",
+    "assign-number-identity:ok:true|true|true|false",
 ];
 
 fn run_script(shell: &OsStr, native_lib: Option<&Path>, source: &str) -> Output {

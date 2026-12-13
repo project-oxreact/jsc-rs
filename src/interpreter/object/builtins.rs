@@ -17,9 +17,10 @@
 //!
 //! # Limits
 //!
-//! Object.assign cannot box a primitive target and cannot write a typed-array
-//! target. Typed-array sources contribute their virtual indices and any
-//! ordinary own properties the script added. String subjects expose indexed
+//! Object.assign boxes Number and Boolean primitive targets into the existing
+//! wrapper objects, but cannot box other primitive targets and cannot write a
+//! typed-array target. Typed-array sources contribute their virtual indices and
+//! any ordinary own properties the script added. String subjects expose indexed
 //! properties and length. Prototype objects lack general methods.
 
 use super::{ObjectRef, Realm};

@@ -347,8 +347,8 @@ fn shadowed_object_is_not_the_builtin() {
 fn unknown_object_functions_and_unsupported_wrappers_are_rejected_not_faked() {
     for source in [
         "Object.getOwnPropertyDescriptor(Object.getPrototypeOf({}), '__proto__')",
-        // These would box a primitive into a wrapper object.
-        "Object.assign(5, {})",
+        // A string target still needs a wrapper this path does not provide.
+        "Object.assign('x', {})",
     ] {
         assert!(eval(source).is_err(), "{source}");
     }

@@ -8,24 +8,31 @@
 //!
 //! The behaviour follows `objectConstructorAssign` in the pinned
 //! `Source/JavaScriptCore/runtime/ObjectConstructor.cpp`, but no WebKit text is
-//! copied, so only the repository BSD-3-Clause license applies. The existing
-//! limitation that a primitive target would need boxing is preserved.
+//! copied, so only the repository BSD-3-Clause license applies. Number and
+//! Boolean primitive targets use the existing wrapper objects; other primitive
+//! targets remain unsupported.
 
 use super::*;
 
 impl Runtime<'_> {
     /// Validate the target before any source is processed and return it as the
-    /// write receiver. Nullish targets throw; primitives and typed targets are
-    /// still unsupported.
+    /// write receiver. Nullish targets throw, Number and Boolean primitives are
+    /// boxed with the existing wrapper objects, and other primitive or typed
+    /// targets remain unsupported.
     pub(crate) fn object_assign_prepare(&self, target: &R, site: Site<'_>) -> Result<R, Error> {
         let R::Object(object) = target else {
-            if target.as_scalar().is_some_and(Word::is_undefined_or_null) {
-                return Err(self.throw_type_error(
-                    "Object.assign requires that input parameter not be null or undefined",
-                    site,
-                ));
+            match target {
+                R::Scalar(word) if word.is_undefined_or_null() => {
+                    return Err(self.throw_type_error(
+                        "Object.assign requires that input parameter not be null or undefined",
+                        site,
+                    ));
+                }
+                R::Scalar(word) if word.is_number() || word.is_boolean() => {
+                    return self.box_primitive(*word);
+                }
+                _ => return Err(self.unsupported(site)),
             }
-            return Err(self.unsupported(site));
         };
         if object.is_typed() {
             return Err(self.unsupported(site));
