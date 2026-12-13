@@ -108,6 +108,9 @@ impl Checked {
     }
 }
 
+/// Maximum number of backedges between cancellation checks.
+pub const POLL_INTERVAL: usize = 64;
+
 pub struct NativeFunction {
     index: usize,
     image: Image,
@@ -157,9 +160,19 @@ impl NativeFunction {
         fuel: usize,
         stop: &AtomicBool,
     ) -> Result<NativeRun, NativeError> {
-        self.run_with_poll(args, fuel, || {
+        self.run_batched(args, fuel, || {
             stop.load(std::sync::atomic::Ordering::Acquire)
         })
+    }
+    /// Run direct machine-code loops, polling every POLL_INTERVAL
+    /// backedges, including transitions between nested loops.
+    pub fn run_batched(
+        &self,
+        args: &[RuntimeValue],
+        fuel: usize,
+        cancelled: impl FnMut() -> bool,
+    ) -> Result<NativeRun, NativeError> {
+        self.image.run(args, fuel, POLL_INTERVAL, cancelled)
     }
     /// Poll only in Rust, before the first entry and after each backward
     /// edge. The callback has no access to the native scratch frame.
@@ -169,7 +182,7 @@ impl NativeFunction {
         fuel: usize,
         cancelled: impl FnMut() -> bool,
     ) -> Result<NativeRun, NativeError> {
-        self.image.run(args, fuel, cancelled)
+        self.image.run(args, fuel, 1, cancelled)
     }
 }
 

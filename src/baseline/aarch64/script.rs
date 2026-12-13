@@ -2,7 +2,8 @@
 // Original Rust code is BSD-3-Clause (see LICENSE).
 // Adapted from WebKit revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b:
 //   Source/JavaScriptCore/bytecode/{PreciseJumpTargetsInlines.h,CodeBlock.cpp}
-//   Source/JavaScriptCore/jit/{JIT.cpp,JITCall.cpp,JITArithmetic.cpp,AssemblyHelpers.h}
+//   Source/JavaScriptCore/jit/{JIT.cpp,JITCall.cpp,JITArithmetic.cpp,JITOpcodes.cpp,AssemblyHelpers.h}
+//   Source/JavaScriptCore/llint/LowLevelInterpreter64.asm
 // See src/baseline/WEBKIT-LICENSES for complete original notices and terms.
 
 //! End-to-end analysis and compilation of real frontend script blocks.
@@ -31,6 +32,33 @@
 //! scheduling. Every slow exit records a stack map, a resume edge and a source
 //! PC. The linked block is data only and is never mapped executable.
 //!
+//! # Numeric mixtures
+//!
+//! Values inferred as [`ValueKind::Number`] (or left [`ValueKind::Unknown`])
+//! may be a tagged Int32 or an encoded Double at runtime. Arithmetic and
+//! relational operators guard the tags, keep the exact Int32 fast path with an
+//! overflow slow exit, and convert both sides to doubles otherwise. Division
+//! always converts to doubles, matching JavaScript's IEEE result including
+//! infinities and signed zero. The double
+//! path compares with `fcmp`, so `-0 == 0`, `NaN != NaN` and ordered relational
+//! comparisons match JavaScript. Every slow exit records a [`TypedStackMap`]
+//! with the live values' homes and inferred kinds.
+//!
+//! Bitwise operators, shifts, `++`/`--`, `~`, `-` and the checked
+//! `op_to_number`/`op_to_numeric`/`op_unsigned` conversions keep an exact
+//! Int32 fast path and take a recorded slow exit when the operand is not in
+//! the fast path's domain, rather than silently truncating a double.
+//!
+//! # Frame and spill slots
+//!
+//! The longest-lived virtual registers stay in the seven home registers. The
+//! remaining values are coloured onto spill slots by an interference graph
+//! built from per-instruction `live_in`/`live_out`; two values share a slot
+//! only when they are never live at the same instruction. Because a block's
+//! `live_out` is the union of its successors' `live_in`, the same proof covers
+//! branch edges. [`CompiledScriptBlock::slot_reuse_is_sound`] re-checks the
+//! invariant, and typed stack maps name the exact slot of every live value.
+//!
 //! # Calls and recovery
 //!
 //! A supported `op_call`/`op_call_ignore_result` emits a branch to a shared call
@@ -58,6 +86,7 @@ const OP_GET_ARGUMENT: u8 = 52;
 const OP_ADD: u8 = 161;
 const OP_SUB: u8 = 164;
 const OP_MUL: u8 = 162;
+const OP_DIV: u8 = 163;
 const OP_LESS: u8 = 152;
 const OP_LESSEQ: u8 = 153;
 const OP_GREATER: u8 = 154;
@@ -78,6 +107,19 @@ const OP_LOOP_HINT: u8 = 94;
 const OP_CHECK_TRAPS: u8 = 125;
 const OP_CALL: u8 = 27;
 const OP_CALL_IGNORE_RESULT: u8 = 28;
+const OP_BITAND: u8 = 165;
+const OP_BITOR: u8 = 166;
+const OP_BITXOR: u8 = 167;
+const OP_LSHIFT: u8 = 168;
+const OP_RSHIFT: u8 = 169;
+const OP_URSHIFT: u8 = 160;
+const OP_BITNOT: u8 = 193;
+const OP_INC: u8 = 183;
+const OP_DEC: u8 = 184;
+const OP_NEGATE: u8 = 185;
+const OP_TO_NUMBER: u8 = 191;
+const OP_TO_NUMERIC: u8 = 192;
+const OP_UNSIGNED: u8 = 194;
 
 /// Which block of a compiled script is being analyzed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -132,7 +174,9 @@ pub enum ValueKind {
     Boolean,
     Null,
     Undefined,
-    /// Unknown at compile time; integer operations use guarded fast paths.
+    /// A numeric value that may be Int32 or Double at runtime.
+    Number,
+    /// Unknown at compile time; numeric operations use guarded fast paths.
     Unknown,
     /// Not a supported scalar (string, object, BigInt, symbol, ...).
     NonNumber,
@@ -191,6 +235,10 @@ pub struct ScriptAnalysis {
     pub kinds: BTreeMap<i32, ValueKind>,
     pub live_in: Vec<BTreeSet<i32>>,
     pub live_out: Vec<BTreeSet<i32>>,
+    /// Registers defined by each instruction.
+    pub defs: Vec<BTreeSet<i32>>,
+    /// Branch edges as `(source instruction index, target instruction index)`.
+    pub branch_edges: Vec<(usize, usize)>,
     pub arithmetic_feedback: Vec<(usize, u32)>,
     pub unsupported: Vec<UnsupportedOp>,
 }
@@ -386,6 +434,7 @@ fn is_supported(opcode: u8) -> bool {
             | OP_ADD
             | OP_SUB
             | OP_MUL
+            | OP_DIV
             | OP_LESS
             | OP_LESSEQ
             | OP_GREATER
@@ -405,6 +454,19 @@ fn is_supported(opcode: u8) -> bool {
             | OP_LOOP_HINT
             | OP_CALL
             | OP_CALL_IGNORE_RESULT
+            | OP_BITAND
+            | OP_BITOR
+            | OP_BITXOR
+            | OP_LSHIFT
+            | OP_RSHIFT
+            | OP_URSHIFT
+            | OP_BITNOT
+            | OP_INC
+            | OP_DEC
+            | OP_NEGATE
+            | OP_TO_NUMBER
+            | OP_TO_NUMERIC
+            | OP_UNSIGNED
     )
 }
 
@@ -469,25 +531,26 @@ fn join(left: Option<ValueKind>, right: ValueKind) -> ValueKind {
     }
 }
 
+fn is_numeric_kind(kind: ValueKind) -> bool {
+    matches!(
+        kind,
+        ValueKind::Int32 | ValueKind::Double | ValueKind::Number | ValueKind::Unknown
+    )
+}
+
 fn arithmetic_kind(left: ValueKind, right: ValueKind) -> ValueKind {
     match (left, right) {
         (ValueKind::Int32, ValueKind::Int32) => ValueKind::Int32,
         (ValueKind::Double, ValueKind::Double) => ValueKind::Double,
-        (ValueKind::Int32, ValueKind::Unknown)
-        | (ValueKind::Unknown, ValueKind::Int32)
-        | (ValueKind::Unknown, ValueKind::Unknown) => ValueKind::Int32,
+        _ if is_numeric_kind(left) && is_numeric_kind(right) => ValueKind::Number,
         _ => ValueKind::NonNumber,
     }
 }
 
 fn comparison_kind(left: ValueKind, right: ValueKind) -> ValueKind {
     match (left, right) {
-        (ValueKind::Int32, ValueKind::Int32) => ValueKind::Boolean,
-        (ValueKind::Double, ValueKind::Double) => ValueKind::Boolean,
         (ValueKind::Boolean, ValueKind::Boolean) => ValueKind::Boolean,
-        (ValueKind::Int32, ValueKind::Unknown)
-        | (ValueKind::Unknown, ValueKind::Int32)
-        | (ValueKind::Unknown, ValueKind::Unknown) => ValueKind::Boolean,
+        _ if is_numeric_kind(left) && is_numeric_kind(right) => ValueKind::Boolean,
         _ => ValueKind::NonNumber,
     }
 }
@@ -564,6 +627,9 @@ pub fn analyze_block(
                         operand_kind(block, &kinds, rhs)?,
                     )
                 }
+                // JavaScript division always yields a Number, encoded here as
+                // a double after both operands are converted.
+                OP_DIV => ValueKind::Double,
                 OP_LESS | OP_LESSEQ | OP_GREATER | OP_GREATEREQ | OP_EQ | OP_NEQ | OP_STRICTEQ
                 | OP_NSTRICTEQ => {
                     let (Some(lhs), Some(rhs)) =
@@ -575,6 +641,37 @@ pub fn analyze_block(
                         operand_kind(block, &kinds, lhs)?,
                         operand_kind(block, &kinds, rhs)?,
                     )
+                }
+                OP_BITAND | OP_BITOR | OP_BITXOR | OP_LSHIFT | OP_RSHIFT | OP_URSHIFT
+                | OP_BITNOT | OP_UNSIGNED => ValueKind::Int32,
+                OP_INC | OP_DEC => match kinds.get(&dst).copied().unwrap_or(ValueKind::Unknown) {
+                    ValueKind::Int32 => ValueKind::Int32,
+                    ValueKind::Double | ValueKind::Number | ValueKind::Unknown => ValueKind::Number,
+                    other => other,
+                },
+                OP_NEGATE => {
+                    let Some(operand) = op.operands.get(1).copied() else {
+                        continue;
+                    };
+                    match operand_kind(block, &kinds, operand)? {
+                        ValueKind::Double => ValueKind::Double,
+                        ValueKind::Int32 | ValueKind::Number | ValueKind::Unknown => {
+                            ValueKind::Number
+                        }
+                        _ => ValueKind::NonNumber,
+                    }
+                }
+                OP_TO_NUMBER | OP_TO_NUMERIC => {
+                    let Some(operand) = op.operands.get(1).copied() else {
+                        continue;
+                    };
+                    match operand_kind(block, &kinds, operand)? {
+                        ValueKind::Boolean | ValueKind::Null => ValueKind::Int32,
+                        ValueKind::Undefined | ValueKind::Double => ValueKind::Double,
+                        ValueKind::Int32 => ValueKind::Int32,
+                        ValueKind::Number | ValueKind::Unknown => ValueKind::Number,
+                        ValueKind::NonNumber => ValueKind::NonNumber,
+                    }
                 }
                 _ => continue,
             };
@@ -620,10 +717,10 @@ pub fn analyze_block(
         }
         let dst = register(&op.operands, 0);
         match op.opcode {
-            OP_ADD | OP_SUB | OP_MUL | OP_LESS | OP_LESSEQ | OP_GREATER | OP_GREATEREQ | OP_EQ
-            | OP_NEQ => {
+            OP_ADD | OP_SUB | OP_MUL | OP_DIV | OP_LESS | OP_LESSEQ | OP_GREATER | OP_GREATEREQ
+            | OP_EQ | OP_NEQ => {
                 if let Some(dst) = dst
-                    && kinds.get(&dst) == Some(&ValueKind::NonNumber)
+                    && matches!(kinds.get(&dst), Some(&ValueKind::NonNumber))
                 {
                     unsupported.push(UnsupportedOp {
                         offset: op.offset,
@@ -658,15 +755,8 @@ pub fn analyze_block(
                     .map(|value| operand_kind(block, &kinds, *value))
                     .transpose()?
                     .unwrap_or(ValueKind::NonNumber);
-                let allowed = matches!(
-                    (left, right),
-                    (ValueKind::Int32, ValueKind::Int32)
-                        | (ValueKind::Int32, ValueKind::Unknown)
-                        | (ValueKind::Unknown, ValueKind::Int32)
-                        | (ValueKind::Unknown, ValueKind::Unknown)
-                        | (ValueKind::Boolean, ValueKind::Boolean)
-                        | (ValueKind::Double, ValueKind::Double)
-                );
+                let allowed = (is_numeric_kind(left) && is_numeric_kind(right))
+                    || (left == ValueKind::Boolean && right == ValueKind::Boolean);
                 if !allowed {
                     unsupported.push(UnsupportedOp {
                         offset: op.offset,
@@ -720,13 +810,28 @@ pub fn analyze_block(
         }
     }
 
-    let (live_in, live_out) = compute_liveness(&ops)?;
+    let (live_in, live_out, defs) = compute_liveness(&ops)?;
+
+    let mut index_of = BTreeMap::new();
+    for (index, op) in ops.iter().enumerate() {
+        index_of.insert(op.offset, index);
+    }
+    let mut branch_edges = Vec::new();
+    for (index, op) in ops.iter().enumerate() {
+        if let Some(target) = op.branch_target
+            && let Some(&target_index) = index_of.get(&target)
+        {
+            branch_edges.push((index, target_index));
+        }
+    }
 
     Ok(ScriptAnalysis {
         info,
         kinds,
         live_in,
         live_out,
+        defs,
+        branch_edges,
         arithmetic_feedback,
         unsupported,
     })
@@ -735,10 +840,10 @@ pub fn analyze_block(
 type LiveSets = Vec<BTreeSet<i32>>;
 
 /// Liveness over virtual registers, precise across the block CFG.
-fn compute_liveness(ops: &[DecodedOp]) -> Result<(LiveSets, LiveSets), ScriptError> {
+fn compute_liveness(ops: &[DecodedOp]) -> Result<(LiveSets, LiveSets, LiveSets), ScriptError> {
     let count = ops.len();
     if count == 0 {
-        return Ok((Vec::new(), Vec::new()));
+        return Ok((Vec::new(), Vec::new(), Vec::new()));
     }
     let mut index_of: BTreeMap<usize, usize> = BTreeMap::new();
     for (index, op) in ops.iter().enumerate() {
@@ -784,8 +889,9 @@ fn compute_liveness(ops: &[DecodedOp]) -> Result<(LiveSets, LiveSets), ScriptErr
                     use_operand(callee);
                 }
             }
-            OP_ADD | OP_SUB | OP_MUL | OP_LESS | OP_LESSEQ | OP_GREATER | OP_GREATEREQ | OP_EQ
-            | OP_NEQ => {
+            OP_ADD | OP_SUB | OP_MUL | OP_DIV | OP_LESS | OP_LESSEQ | OP_GREATER | OP_GREATEREQ
+            | OP_EQ | OP_NEQ | OP_BITAND | OP_BITOR | OP_BITXOR | OP_LSHIFT | OP_RSHIFT
+            | OP_URSHIFT => {
                 if let Some(dst) = register(&op.operands, 0) {
                     defs.insert(dst);
                 }
@@ -794,6 +900,20 @@ fn compute_liveness(ops: &[DecodedOp]) -> Result<(LiveSets, LiveSets), ScriptErr
                 }
                 if let Some(rhs) = op.operands.get(2).copied() {
                     use_operand(rhs);
+                }
+            }
+            OP_BITNOT | OP_NEGATE | OP_TO_NUMBER | OP_TO_NUMERIC | OP_UNSIGNED => {
+                if let Some(dst) = register(&op.operands, 0) {
+                    defs.insert(dst);
+                }
+                if let Some(operand) = op.operands.get(1).copied() {
+                    use_operand(operand);
+                }
+            }
+            OP_INC | OP_DEC => {
+                if let Some(register) = register(&op.operands, 0) {
+                    uses.insert(register);
+                    defs.insert(register);
                 }
             }
             OP_JTRUE | OP_JFALSE => {
@@ -951,7 +1071,7 @@ fn compute_liveness(ops: &[DecodedOp]) -> Result<(LiveSets, LiveSets), ScriptErr
         }
     }
 
-    Ok((live_in, live_out))
+    Ok((live_in, live_out, op_defs))
 }
 
 /// Site identity for a bytecode instruction.
@@ -966,7 +1086,7 @@ pub const fn instruction_site(index: usize) -> SiteId {
 
 use super::double::{
     fadd_word, fcmp_word, fcmp_zero_word, fmov_from_gpr_word, fmov_to_gpr_word, fmul_word,
-    fsub_word,
+    fsub_word, scvtf_w_word,
 };
 use super::frame::{FrameKind, FrameLayout, emit_stack_adjust};
 use super::integer::{LabelId, schedule_parallel_moves};
@@ -974,7 +1094,7 @@ use super::linked::{BlockBuilder, BlockError, LinkedBlock};
 use super::metadata::{ResumeEdge, StackMapEntry};
 use super::{
     AddOp, Condition, DataSize, EncodeError, Gpr, LogicalOp, MemOp, MemSize, MoveWideOp, Shift,
-    add_sub_reg_flags_word, compare_imm_word, compare_reg_word, cset_word,
+    add_sub_imm_flags_word, add_sub_reg_flags_word, compare_imm_word, compare_reg_word, cset_word,
     load_store_unsigned_word, logical_shifted_reg_word, mov_reg_word, move_wide_word, smull_word,
     sxtw_word,
 };
@@ -1003,6 +1123,7 @@ pub enum ScriptSlowExitKind {
     Int32Overflow,
     UnsupportedTruthiness,
     UnsupportedEquality,
+    NonNumberOperand,
 }
 
 impl fmt::Display for ScriptSlowExitKind {
@@ -1013,6 +1134,7 @@ impl fmt::Display for ScriptSlowExitKind {
             Self::Int32Overflow => "int32-overflow",
             Self::UnsupportedTruthiness => "unsupported-truthiness",
             Self::UnsupportedEquality => "unsupported-equality",
+            Self::NonNumberOperand => "non-number-operand",
         })
     }
 }
@@ -1046,12 +1168,41 @@ pub enum ScriptHome {
 pub struct CallHandoffSite {
     pub pc: usize,
     pub resume_pc: usize,
+    pub instruction: usize,
     pub code_offset: usize,
     pub callee: i32,
     pub argc: u32,
     pub argv: u32,
     pub dst: Option<i32>,
     pub dst_home: Option<ScriptHome>,
+}
+
+/// How the dispatcher re-enters a compiled block after a call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallResume {
+    pub pc: usize,
+    pub resume_pc: usize,
+    pub resume_entry: usize,
+    pub dst_home: Option<ScriptHome>,
+    /// The destination was produced by the VM, so its kind is not trusted.
+    pub dst_kind: ValueKind,
+    /// Values live after the call, with the destination typed as unknown.
+    pub live: Vec<TypedStackValue>,
+}
+
+/// One typed live value in a script stack map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TypedStackValue {
+    pub register: i32,
+    pub home: ScriptHome,
+    pub kind: ValueKind,
+}
+
+/// A precise typed stack map at a script slow exit or call handoff.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypedStackMap {
+    pub byte_offset: usize,
+    pub values: Vec<TypedStackValue>,
 }
 
 /// A safe dispatcher outcome, mirroring the existing Baseline execution seam
@@ -1087,6 +1238,9 @@ pub struct CompiledScriptBlock {
     pub call_handoffs: Vec<CallHandoffSite>,
     pub resume_entries: BTreeMap<usize, usize>,
     pub call_stub_offset: usize,
+    pub typed_stack_maps: Vec<TypedStackMap>,
+    /// Physical home of every virtual register, including reused spill slots.
+    pub homes: BTreeMap<i32, ScriptHome>,
 }
 
 impl CompiledScriptBlock {
@@ -1122,6 +1276,98 @@ impl CompiledScriptBlock {
             resume_pc: site.resume_pc,
             remaining_budget,
         }
+    }
+
+    /// Continuation metadata for a call handoff: where to store the VM result
+    /// and which compiled instruction to re-enter. The result is deliberately
+    /// typed [`ValueKind::Unknown`], so later numeric operations re-guard it.
+    #[must_use]
+    pub fn call_resume(&self, site: &CallHandoffSite) -> Option<CallResume> {
+        let resume_entry = self.resume_entry(site.resume_pc)?;
+        let dst_kind = site
+            .dst
+            .and_then(|register| self.analysis.kinds.get(&register).copied())
+            .unwrap_or(ValueKind::Unknown);
+        let live = self
+            .analysis
+            .live_out
+            .get(site.instruction)
+            .into_iter()
+            .flatten()
+            .filter_map(|register| {
+                let home = self.homes.get(register).copied()?;
+                let kind = if Some(*register) == site.dst {
+                    ValueKind::Unknown
+                } else {
+                    self.analysis
+                        .kinds
+                        .get(register)
+                        .copied()
+                        .unwrap_or(ValueKind::Unknown)
+                };
+                Some(TypedStackValue {
+                    register: *register,
+                    home,
+                    kind,
+                })
+            })
+            .collect();
+        Some(CallResume {
+            pc: site.pc,
+            resume_pc: site.resume_pc,
+            resume_entry,
+            dst_home: site.dst_home,
+            dst_kind,
+            live,
+        })
+    }
+
+    /// Number of distinct spill slots after liveness-based reuse.
+    #[must_use]
+    pub fn spill_slot_count(&self) -> u32 {
+        self.homes
+            .values()
+            .filter_map(|home| match home {
+                ScriptHome::Slot(slot) => Some(*slot + 1),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Whether two distinct values that are live at the same instruction never
+    /// share a spill slot. This checks both `live_in` and `live_out` at every
+    /// instruction, which covers branch edges because a block's `live_out` is
+    /// the union of its successors' `live_in`.
+    #[must_use]
+    pub fn slot_reuse_is_sound(&self) -> bool {
+        for point in 0..self.analysis.live_in.len() {
+            let mut owners: BTreeMap<u32, i32> = BTreeMap::new();
+            for register in self.analysis.live_in[point]
+                .iter()
+                .chain(self.analysis.live_out[point].iter())
+                .chain(self.analysis.defs[point].iter())
+            {
+                if let Some(ScriptHome::Slot(slot)) = self.homes.get(register) {
+                    match owners.get(slot) {
+                        Some(&other) if other != *register => return false,
+                        Some(_) => {}
+                        None => {
+                            owners.insert(*slot, *register);
+                        }
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// Typed stack map at an emitted byte offset.
+    #[must_use]
+    pub fn typed_stack_map_at(&self, byte_offset: usize) -> Option<&TypedStackMap> {
+        self.typed_stack_maps
+            .iter()
+            .find(|map| map.byte_offset == byte_offset)
     }
 
     /// Find the slow exit whose branch is at `byte_offset` and return its
@@ -1165,7 +1411,8 @@ impl From<ScriptExecution> for super::super::function::NativeExecution {
                     ScriptSlowExitKind::RhsNotInt32 => SlowExitReason::RhsNotInt32,
                     ScriptSlowExitKind::Int32Overflow => SlowExitReason::Int32Overflow,
                     ScriptSlowExitKind::UnsupportedTruthiness
-                    | ScriptSlowExitKind::UnsupportedEquality => {
+                    | ScriptSlowExitKind::UnsupportedEquality
+                    | ScriptSlowExitKind::NonNumberOperand => {
                         SlowExitReason::NonInt32OrBooleanCondition
                     }
                 },
@@ -1237,20 +1484,75 @@ fn allocate(block: BlockView<'_>, analysis: &ScriptAnalysis) -> Result<Allocatio
     }
     candidates.sort_by(|left, right| right.1.cmp(&left.1).then(left.0.cmp(&right.0)));
 
-    let mut slot_count = 0u32;
-    for (index, (register, _)) in candidates.into_iter().enumerate() {
+    // The longest-lived candidates stay in registers; the rest are spilled.
+    let mut spill_candidates: BTreeSet<i32> = BTreeSet::new();
+    for (index, (register, _)) in candidates.iter().enumerate() {
         if index < HOME_REGS.len() {
-            homes.insert(register, Home::Reg(HOME_REGS[index]));
+            homes.insert(*register, Home::Reg(HOME_REGS[index]));
         } else {
-            if slot_count >= 4095 {
-                return Err(ScriptError::UnsupportedValue {
-                    offset: 0,
-                    reason: "spill slot area exceeds the 12-bit scaled offset",
-                });
-            }
-            homes.insert(register, Home::Slot(slot_count));
-            slot_count += 1;
+            spill_candidates.insert(*register);
         }
+    }
+
+    // Interference: two spilled values may share a slot only when they are
+    // never simultaneously live at an instruction. Checking `live_in` and
+    // `live_out` also reconciles branch edges, because `live_out` is the union
+    // of the successors' `live_in`.
+    let mut conflicts: BTreeMap<i32, BTreeSet<i32>> = spill_candidates
+        .iter()
+        .map(|register| (*register, BTreeSet::new()))
+        .collect();
+    for point in 0..analysis.live_in.len() {
+        let mut live: Vec<i32> = Vec::new();
+        for register in analysis.live_in[point]
+            .iter()
+            .chain(analysis.live_out[point].iter())
+            .chain(analysis.defs[point].iter())
+        {
+            if spill_candidates.contains(register) && !live.contains(register) {
+                live.push(*register);
+            }
+        }
+        for (index, left) in live.iter().enumerate() {
+            for right in &live[index + 1..] {
+                conflicts.get_mut(left).expect("spill set").insert(*right);
+                conflicts.get_mut(right).expect("spill set").insert(*left);
+            }
+        }
+    }
+
+    let first_live = |register: i32| {
+        analysis
+            .live_in
+            .iter()
+            .position(|set| set.contains(&register))
+            .unwrap_or(usize::MAX)
+    };
+    let mut order: Vec<i32> = spill_candidates.iter().copied().collect();
+    order.sort_by_key(|register| (first_live(*register), *register));
+
+    let mut slots: BTreeMap<i32, u32> = BTreeMap::new();
+    for register in order {
+        let mut used = BTreeSet::new();
+        for other in &conflicts[&register] {
+            if let Some(slot) = slots.get(other) {
+                used.insert(*slot);
+            }
+        }
+        let slot = (0u32..)
+            .find(|slot| !used.contains(slot))
+            .expect("unbounded slot search");
+        if slot >= 4095 {
+            return Err(ScriptError::UnsupportedValue {
+                offset: 0,
+                reason: "spill slot area exceeds the 12-bit scaled offset",
+            });
+        }
+        slots.insert(register, slot);
+    }
+    let slot_count = slots.values().map(|slot| slot + 1).max().unwrap_or(0);
+    for (register, slot) in slots {
+        homes.insert(register, Home::Slot(slot));
     }
 
     let frame = FrameLayout::new(FrameKind::Leaf, &[], &[], 0, slot_count * 8)
@@ -1288,6 +1590,7 @@ struct ScriptCompiler<'a> {
     resume_entries: BTreeMap<usize, usize>,
     call_stub: LabelId,
     call_stub_offset: usize,
+    typed_stack_maps: Vec<TypedStackMap>,
 }
 
 impl<'a> ScriptCompiler<'a> {
@@ -1326,6 +1629,7 @@ impl<'a> ScriptCompiler<'a> {
             resume_entries: BTreeMap::new(),
             call_stub,
             call_stub_offset: 0,
+            typed_stack_maps: Vec::new(),
         })
     }
 
@@ -1511,6 +1815,32 @@ impl<'a> ScriptCompiler<'a> {
             .map_err(|error| ScriptError::Block(BlockError::Metadata(error)))?;
         self.builder.add_stack_map(map);
 
+        let values = self
+            .analysis
+            .live_in
+            .get(index)
+            .into_iter()
+            .flatten()
+            .filter_map(|register| {
+                let home = self.allocation.homes.get(register).copied()?;
+                let kind = self
+                    .analysis
+                    .kinds
+                    .get(register)
+                    .copied()
+                    .unwrap_or(ValueKind::Unknown);
+                Some(TypedStackValue {
+                    register: *register,
+                    home: public_home(home),
+                    kind,
+                })
+            })
+            .collect();
+        self.typed_stack_maps.push(TypedStackMap {
+            byte_offset: branch_offset,
+            values,
+        });
+
         self.slow_exits.push(ScriptSlowExit {
             site: exit_site,
             kind,
@@ -1557,7 +1887,12 @@ impl<'a> ScriptCompiler<'a> {
         } else {
             self.load_operand(rhs, SCRATCH_B)?;
         }
+        self.emit_int_binary_body(index, opcode)
+    }
 
+    /// Integer add/sub/mul over the raw tagged values already in the scratch
+    /// registers, with an overflow slow exit and a boxed result in `SCRATCH_A`.
+    fn emit_int_binary_body(&mut self, index: usize, opcode: u8) -> Result<(), ScriptError> {
         match opcode {
             OP_ADD | OP_SUB => {
                 let op = if opcode == OP_ADD {
@@ -1606,6 +1941,537 @@ impl<'a> ScriptCompiler<'a> {
             Shift::Lsl,
             0,
             false,
+        )
+        .map_err(ScriptError::Encode)?;
+        self.builder.encoder_mut().emit_instruction_word(word);
+        Ok(())
+    }
+
+    /// Slow exit unless `reg` is a Number tag (any of the top 15 bits set).
+    fn emit_number_guard(&mut self, index: usize, reg: Gpr) -> Result<(), ScriptError> {
+        self.builder
+            .encoder_mut()
+            .tst_reg(DataSize::X, reg, NUMBER_TAG, Shift::Lsl, 0)
+            .map_err(ScriptError::Encode)?;
+        self.emit_slow_branch(index, Condition::Eq, ScriptSlowExitKind::NonNumberOperand)
+    }
+
+    /// Branch to `target` when `reg` is not an Int32-tagged value.
+    fn emit_branch_if_not_int32(
+        &mut self,
+        index: usize,
+        reg: Gpr,
+        target: LabelId,
+    ) -> Result<(), ScriptError> {
+        let word = logical_shifted_reg_word(
+            DataSize::X,
+            LogicalOp::And,
+            SCRATCH_C,
+            reg,
+            NUMBER_TAG,
+            Shift::Lsl,
+            0,
+            false,
+        )
+        .map_err(ScriptError::Encode)?;
+        self.builder.encoder_mut().emit_instruction_word(word);
+        let word = compare_reg_word(
+            DataSize::X,
+            AddOp::Sub,
+            SCRATCH_C,
+            NUMBER_TAG,
+            Shift::Lsl,
+            0,
+        )
+        .map_err(ScriptError::Encode)?;
+        self.builder.encoder_mut().emit_instruction_word(word);
+        self.builder
+            .cond_branch(SiteId(index as u32), Condition::Ne, target)
+            .map_err(ScriptError::Block)
+    }
+
+    /// Convert the raw tagged value in `bits` to a double in `fpr`.
+    fn emit_to_double(
+        &mut self,
+        index: usize,
+        bits: Gpr,
+        kind: ValueKind,
+        fpr: super::double::Fpr,
+    ) -> Result<(), ScriptError> {
+        match kind {
+            ValueKind::Int32 => {
+                self.builder
+                    .encoder_mut()
+                    .emit_instruction_word(scvtf_w_word(fpr, bits));
+                Ok(())
+            }
+            ValueKind::Double => {
+                self.materialize(DOUBLE_OFFSET, SCRATCH_C)?;
+                let word = add_sub_reg_flags_word(
+                    DataSize::X,
+                    AddOp::Sub,
+                    false,
+                    bits,
+                    bits,
+                    SCRATCH_C,
+                    Shift::Lsl,
+                    0,
+                )
+                .map_err(ScriptError::Encode)?;
+                self.builder.encoder_mut().emit_instruction_word(word);
+                self.builder
+                    .encoder_mut()
+                    .emit_instruction_word(fmov_from_gpr_word(fpr, bits));
+                Ok(())
+            }
+            _ => {
+                let int_path = self.builder.new_label().map_err(ScriptError::Block)?;
+                let done = self.builder.new_label().map_err(ScriptError::Block)?;
+                let word = logical_shifted_reg_word(
+                    DataSize::X,
+                    LogicalOp::And,
+                    SCRATCH_C,
+                    bits,
+                    NUMBER_TAG,
+                    Shift::Lsl,
+                    0,
+                    false,
+                )
+                .map_err(ScriptError::Encode)?;
+                self.builder.encoder_mut().emit_instruction_word(word);
+                let word = compare_reg_word(
+                    DataSize::X,
+                    AddOp::Sub,
+                    SCRATCH_C,
+                    NUMBER_TAG,
+                    Shift::Lsl,
+                    0,
+                )
+                .map_err(ScriptError::Encode)?;
+                self.builder.encoder_mut().emit_instruction_word(word);
+                self.builder
+                    .cond_branch(SiteId(index as u32), Condition::Eq, int_path)
+                    .map_err(ScriptError::Block)?;
+                self.materialize(DOUBLE_OFFSET, SCRATCH_C)?;
+                let word = add_sub_reg_flags_word(
+                    DataSize::X,
+                    AddOp::Sub,
+                    false,
+                    bits,
+                    bits,
+                    SCRATCH_C,
+                    Shift::Lsl,
+                    0,
+                )
+                .map_err(ScriptError::Encode)?;
+                self.builder.encoder_mut().emit_instruction_word(word);
+                self.builder
+                    .encoder_mut()
+                    .emit_instruction_word(fmov_from_gpr_word(fpr, bits));
+                self.builder
+                    .branch(SiteId(index as u32), done)
+                    .map_err(ScriptError::Block)?;
+                self.builder.bind(int_path).map_err(ScriptError::Block)?;
+                self.builder
+                    .encoder_mut()
+                    .emit_instruction_word(scvtf_w_word(fpr, bits));
+                self.builder.bind(done).map_err(ScriptError::Block)?;
+                Ok(())
+            }
+        }
+    }
+
+    /// Numeric add/sub/mul where one or both operands may be Int32 or Double at
+    /// runtime. Both operands are guarded as numbers, the int32 fast path keeps
+    /// exact integer semantics with an overflow slow exit, and everything else
+    /// is converted to a double.
+    fn emit_numeric_binary(
+        &mut self,
+        index: usize,
+        opcode: u8,
+        lhs: Value,
+        rhs: Value,
+        left_kind: ValueKind,
+        right_kind: ValueKind,
+    ) -> Result<(), ScriptError> {
+        self.load_operand(lhs, SCRATCH_A)?;
+        self.load_operand(rhs, SCRATCH_B)?;
+        if !matches!(left_kind, ValueKind::Int32 | ValueKind::Double) {
+            self.emit_number_guard(index, SCRATCH_A)?;
+        }
+        if !matches!(right_kind, ValueKind::Int32 | ValueKind::Double) {
+            self.emit_number_guard(index, SCRATCH_B)?;
+        }
+
+        let double_path = self.builder.new_label().map_err(ScriptError::Block)?;
+        let done = self.builder.new_label().map_err(ScriptError::Block)?;
+        for (reg, kind) in [(SCRATCH_A, left_kind), (SCRATCH_B, right_kind)] {
+            match kind {
+                ValueKind::Int32 => {}
+                ValueKind::Double => self
+                    .builder
+                    .branch(SiteId(index as u32), double_path)
+                    .map_err(ScriptError::Block)?,
+                _ => self.emit_branch_if_not_int32(index, reg, double_path)?,
+            }
+        }
+
+        self.emit_int_binary_body(index, opcode)?;
+        self.builder
+            .branch(SiteId(index as u32), done)
+            .map_err(ScriptError::Block)?;
+
+        self.builder.bind(double_path).map_err(ScriptError::Block)?;
+        let left = super::double::Fpr::D16;
+        let right = super::double::Fpr::D17;
+        self.emit_to_double(index, SCRATCH_A, left_kind, left)?;
+        self.emit_to_double(index, SCRATCH_B, right_kind, right)?;
+        let word = match opcode {
+            OP_ADD => fadd_word(left, left, right),
+            OP_SUB => fsub_word(left, left, right),
+            OP_MUL => fmul_word(left, left, right),
+            _ => unreachable!("numeric binary opcode"),
+        };
+        self.builder.encoder_mut().emit_instruction_word(word);
+        self.builder
+            .encoder_mut()
+            .emit_instruction_word(fmov_to_gpr_word(SCRATCH_A, left));
+        self.materialize(DOUBLE_OFFSET, SCRATCH_C)?;
+        let word = add_sub_reg_flags_word(
+            DataSize::X,
+            AddOp::Add,
+            false,
+            SCRATCH_A,
+            SCRATCH_A,
+            SCRATCH_C,
+            Shift::Lsl,
+            0,
+        )
+        .map_err(ScriptError::Encode)?;
+        self.builder.encoder_mut().emit_instruction_word(word);
+        self.builder.bind(done).map_err(ScriptError::Block)
+    }
+
+    /// Set the zero flag when `reg` is an Int32-tagged value.
+    fn emit_test_int32(&mut self, reg: Gpr) -> Result<(), ScriptError> {
+        let word = logical_shifted_reg_word(
+            DataSize::X,
+            LogicalOp::And,
+            SCRATCH_C,
+            reg,
+            NUMBER_TAG,
+            Shift::Lsl,
+            0,
+            false,
+        )
+        .map_err(ScriptError::Encode)?;
+        self.builder.encoder_mut().emit_instruction_word(word);
+        let word = compare_reg_word(
+            DataSize::X,
+            AddOp::Sub,
+            SCRATCH_C,
+            NUMBER_TAG,
+            Shift::Lsl,
+            0,
+        )
+        .map_err(ScriptError::Encode)?;
+        self.builder.encoder_mut().emit_instruction_word(word);
+        Ok(())
+    }
+
+    /// Load `value` into `scratch`, taking a slow exit unless it is an Int32.
+    fn emit_require_int32(
+        &mut self,
+        index: usize,
+        value: Value,
+        scratch: Gpr,
+        side: ScriptSlowExitKind,
+    ) -> Result<(), ScriptError> {
+        self.load_operand(value, scratch)?;
+        match self.kind_of(value)? {
+            ValueKind::Int32 => Ok(()),
+            ValueKind::Number | ValueKind::Unknown => {
+                self.emit_test_int32(scratch)?;
+                self.emit_slow_branch(index, Condition::Ne, side)
+            }
+            _ => self.emit_slow_branch(index, Condition::Al, side),
+        }
+    }
+
+    /// Box the low 32 bits of `SCRATCH_A` as a tagged Int32.
+    fn emit_box_int32(&mut self) -> Result<(), ScriptError> {
+        let word = logical_shifted_reg_word(
+            DataSize::X,
+            LogicalOp::Orr,
+            SCRATCH_A,
+            SCRATCH_A,
+            NUMBER_TAG,
+            Shift::Lsl,
+            0,
+            false,
+        )
+        .map_err(ScriptError::Encode)?;
+        self.builder.encoder_mut().emit_instruction_word(word);
+        Ok(())
+    }
+
+    fn emit_bit_binary(
+        &mut self,
+        index: usize,
+        opcode: u8,
+        lhs: Value,
+        rhs: Value,
+    ) -> Result<(), ScriptError> {
+        self.emit_require_int32(index, lhs, SCRATCH_A, ScriptSlowExitKind::LhsNotInt32)?;
+        self.emit_require_int32(index, rhs, SCRATCH_B, ScriptSlowExitKind::RhsNotInt32)?;
+        let op = match opcode {
+            OP_BITAND => LogicalOp::And,
+            OP_BITOR => LogicalOp::Orr,
+            OP_BITXOR => LogicalOp::Eor,
+            _ => unreachable!("bitwise opcode"),
+        };
+        let word = logical_shifted_reg_word(
+            DataSize::W,
+            op,
+            SCRATCH_A,
+            SCRATCH_A,
+            SCRATCH_B,
+            Shift::Lsl,
+            0,
+            false,
+        )
+        .map_err(ScriptError::Encode)?;
+        self.builder.encoder_mut().emit_instruction_word(word);
+        self.emit_box_int32()
+    }
+
+    fn emit_shift(
+        &mut self,
+        index: usize,
+        opcode: u8,
+        lhs: Value,
+        rhs: Value,
+    ) -> Result<(), ScriptError> {
+        self.emit_require_int32(index, lhs, SCRATCH_A, ScriptSlowExitKind::LhsNotInt32)?;
+        self.emit_require_int32(index, rhs, SCRATCH_B, ScriptSlowExitKind::RhsNotInt32)?;
+        let shift = match opcode {
+            OP_LSHIFT => Shift::Lsl,
+            OP_RSHIFT => Shift::Asr,
+            OP_URSHIFT => Shift::Lsr,
+            _ => unreachable!("shift opcode"),
+        };
+        // AArch64 variable shifts already reduce the count modulo 32 for `W`,
+        // which is exactly the JavaScript shift count semantics.
+        let word = super::shift_reg_word(DataSize::W, shift, SCRATCH_A, SCRATCH_A, SCRATCH_B)
+            .map_err(ScriptError::Encode)?;
+        self.builder.encoder_mut().emit_instruction_word(word);
+        self.emit_box_int32()
+    }
+
+    fn emit_bitnot(&mut self, index: usize, value: Value) -> Result<(), ScriptError> {
+        self.emit_require_int32(index, value, SCRATCH_A, ScriptSlowExitKind::LhsNotInt32)?;
+        // ORN with a zero base is bitwise NOT.
+        let word = logical_shifted_reg_word(
+            DataSize::W,
+            LogicalOp::Orr,
+            SCRATCH_A,
+            Gpr::ZR,
+            SCRATCH_A,
+            Shift::Lsl,
+            0,
+            true,
+        )
+        .map_err(ScriptError::Encode)?;
+        self.builder.encoder_mut().emit_instruction_word(word);
+        self.emit_box_int32()
+    }
+
+    fn emit_inc_dec(
+        &mut self,
+        index: usize,
+        value: Value,
+        increment: bool,
+    ) -> Result<(), ScriptError> {
+        self.emit_require_int32(index, value, SCRATCH_A, ScriptSlowExitKind::LhsNotInt32)?;
+        let op = if increment { AddOp::Add } else { AddOp::Sub };
+        let word = add_sub_imm_flags_word(DataSize::W, op, true, SCRATCH_A, SCRATCH_A, 1, 0)
+            .map_err(ScriptError::Encode)?;
+        self.builder.encoder_mut().emit_instruction_word(word);
+        self.emit_slow_branch(index, Condition::Vs, ScriptSlowExitKind::Int32Overflow)?;
+        self.emit_box_int32()
+    }
+
+    fn emit_unsigned(&mut self, index: usize, value: Value) -> Result<(), ScriptError> {
+        let kind = self.kind_of(value)?;
+        match kind {
+            ValueKind::Int32 | ValueKind::Number | ValueKind::Unknown => {
+                self.load_operand(value, SCRATCH_A)?;
+                if kind != ValueKind::Int32 {
+                    self.emit_test_int32(SCRATCH_A)?;
+                    self.emit_slow_branch(
+                        index,
+                        Condition::Ne,
+                        ScriptSlowExitKind::NonNumberOperand,
+                    )?;
+                }
+                let word = compare_imm_word(DataSize::W, AddOp::Sub, SCRATCH_A, 0, 0)
+                    .map_err(ScriptError::Encode)?;
+                self.builder.encoder_mut().emit_instruction_word(word);
+                self.emit_slow_branch(index, Condition::Mi, ScriptSlowExitKind::NonNumberOperand)
+            }
+            _ => self.emit_slow_branch(index, Condition::Al, ScriptSlowExitKind::NonNumberOperand),
+        }
+    }
+
+    fn emit_negate(&mut self, index: usize, value: Value) -> Result<(), ScriptError> {
+        let kind = self.kind_of(value)?;
+        match kind {
+            ValueKind::Int32 => {
+                self.load_operand(value, SCRATCH_A)?;
+                self.emit_negate_int(index)
+            }
+            ValueKind::Double => {
+                self.load_operand(value, SCRATCH_A)?;
+                self.emit_negate_double(index, kind)
+            }
+            ValueKind::Number | ValueKind::Unknown => {
+                self.load_operand(value, SCRATCH_A)?;
+                self.emit_number_guard(index, SCRATCH_A)?;
+                let int_path = self.builder.new_label().map_err(ScriptError::Block)?;
+                let done = self.builder.new_label().map_err(ScriptError::Block)?;
+                self.emit_test_int32(SCRATCH_A)?;
+                self.builder
+                    .cond_branch(SiteId(index as u32), Condition::Eq, int_path)
+                    .map_err(ScriptError::Block)?;
+                self.emit_negate_double(index, kind)?;
+                self.builder
+                    .branch(SiteId(index as u32), done)
+                    .map_err(ScriptError::Block)?;
+                self.builder.bind(int_path).map_err(ScriptError::Block)?;
+                self.emit_negate_int(index)?;
+                self.builder.bind(done).map_err(ScriptError::Block)
+            }
+            _ => self.emit_slow_branch(index, Condition::Al, ScriptSlowExitKind::NonNumberOperand),
+        }
+    }
+
+    fn emit_negate_int(&mut self, index: usize) -> Result<(), ScriptError> {
+        let word = add_sub_reg_flags_word(
+            DataSize::W,
+            AddOp::Sub,
+            true,
+            SCRATCH_A,
+            Gpr::ZR,
+            SCRATCH_A,
+            Shift::Lsl,
+            0,
+        )
+        .map_err(ScriptError::Encode)?;
+        self.builder.encoder_mut().emit_instruction_word(word);
+        self.emit_slow_branch(index, Condition::Vs, ScriptSlowExitKind::Int32Overflow)?;
+        self.emit_box_int32()
+    }
+
+    fn emit_negate_double(&mut self, index: usize, kind: ValueKind) -> Result<(), ScriptError> {
+        let left = super::double::Fpr::D16;
+        self.emit_to_double(index, SCRATCH_A, kind, left)?;
+        self.builder
+            .encoder_mut()
+            .emit_instruction_word(super::double::fneg_word(left, left));
+        self.builder
+            .encoder_mut()
+            .emit_instruction_word(fmov_to_gpr_word(SCRATCH_A, left));
+        self.materialize(DOUBLE_OFFSET, SCRATCH_C)?;
+        let word = add_sub_reg_flags_word(
+            DataSize::X,
+            AddOp::Add,
+            false,
+            SCRATCH_A,
+            SCRATCH_A,
+            SCRATCH_C,
+            Shift::Lsl,
+            0,
+        )
+        .map_err(ScriptError::Encode)?;
+        self.builder.encoder_mut().emit_instruction_word(word);
+        Ok(())
+    }
+
+    fn emit_to_number(&mut self, index: usize, value: Value) -> Result<(), ScriptError> {
+        let kind = self.kind_of(value)?;
+        match kind {
+            ValueKind::Int32 | ValueKind::Double => self.load_operand(value, SCRATCH_A)?,
+            ValueKind::Number | ValueKind::Unknown => {
+                self.load_operand(value, SCRATCH_A)?;
+                self.emit_number_guard(index, SCRATCH_A)?;
+            }
+            ValueKind::Boolean => {
+                self.load_operand(value, SCRATCH_A)?;
+                self.materialize(1, SCRATCH_B)?;
+                let word = logical_shifted_reg_word(
+                    DataSize::W,
+                    LogicalOp::And,
+                    SCRATCH_A,
+                    SCRATCH_A,
+                    SCRATCH_B,
+                    Shift::Lsl,
+                    0,
+                    false,
+                )
+                .map_err(ScriptError::Encode)?;
+                self.builder.encoder_mut().emit_instruction_word(word);
+                self.emit_box_int32()?;
+            }
+            ValueKind::Null => self.materialize(ValueBits::from_i32(0).raw(), SCRATCH_A)?,
+            ValueKind::Undefined => {
+                let nan = ValueBits::from_number_purified(f64::NAN);
+                self.materialize(nan.raw(), SCRATCH_A)?;
+            }
+            ValueKind::NonNumber => {
+                self.emit_slow_branch(index, Condition::Al, ScriptSlowExitKind::NonNumberOperand)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// JavaScript division: convert both operands to doubles and divide. Zero
+    /// divisors produce the IEEE infinities/NaN, and signed zero is preserved.
+    fn emit_division(
+        &mut self,
+        index: usize,
+        lhs: Value,
+        rhs: Value,
+        left_kind: ValueKind,
+        right_kind: ValueKind,
+    ) -> Result<(), ScriptError> {
+        self.load_operand(lhs, SCRATCH_A)?;
+        self.load_operand(rhs, SCRATCH_B)?;
+        if !matches!(left_kind, ValueKind::Int32 | ValueKind::Double) {
+            self.emit_number_guard(index, SCRATCH_A)?;
+        }
+        if !matches!(right_kind, ValueKind::Int32 | ValueKind::Double) {
+            self.emit_number_guard(index, SCRATCH_B)?;
+        }
+        let left = super::double::Fpr::D16;
+        let right = super::double::Fpr::D17;
+        self.emit_to_double(index, SCRATCH_A, left_kind, left)?;
+        self.emit_to_double(index, SCRATCH_B, right_kind, right)?;
+        self.builder
+            .encoder_mut()
+            .emit_instruction_word(super::double::fdiv_word(left, left, right));
+        self.builder
+            .encoder_mut()
+            .emit_instruction_word(fmov_to_gpr_word(SCRATCH_A, left));
+        self.materialize(DOUBLE_OFFSET, SCRATCH_C)?;
+        let word = add_sub_reg_flags_word(
+            DataSize::X,
+            AddOp::Add,
+            false,
+            SCRATCH_A,
+            SCRATCH_A,
+            SCRATCH_C,
+            Shift::Lsl,
+            0,
         )
         .map_err(ScriptError::Encode)?;
         self.builder.encoder_mut().emit_instruction_word(word);
@@ -1675,15 +2541,8 @@ impl<'a> ScriptCompiler<'a> {
     ) -> Result<(), ScriptError> {
         let left_kind = self.kind_of(lhs)?;
         let right_kind = self.kind_of(rhs)?;
-        let condition = match opcode {
-            OP_LESS => Condition::Mi,
-            OP_LESSEQ => Condition::Ls,
-            OP_GREATER => Condition::Gt,
-            OP_GREATEREQ => Condition::Ge,
-            OP_EQ | OP_STRICTEQ => Condition::Eq,
-            OP_NEQ | OP_NSTRICTEQ => Condition::Ne,
-            _ => unreachable!("comparison opcode"),
-        };
+        let int_condition = int_comparison_condition(opcode);
+        let float_condition = float_comparison_condition(opcode);
 
         if left_kind == ValueKind::Boolean && right_kind == ValueKind::Boolean {
             self.load_operand(lhs, SCRATCH_A)?;
@@ -1693,50 +2552,125 @@ impl<'a> ScriptCompiler<'a> {
                     .map_err(ScriptError::Encode)?;
             self.builder.encoder_mut().emit_instruction_word(word);
         } else if left_kind == ValueKind::Double && right_kind == ValueKind::Double {
-            self.load_operand(lhs, SCRATCH_A)?;
-            self.load_operand(rhs, SCRATCH_B)?;
-            self.materialize(DOUBLE_OFFSET, SCRATCH_C)?;
-            for (bits, fpr) in [(SCRATCH_A, 16u8), (SCRATCH_B, 17u8)] {
-                let word = add_sub_reg_flags_word(
-                    DataSize::X,
-                    AddOp::Sub,
-                    false,
-                    bits,
-                    bits,
-                    SCRATCH_C,
-                    Shift::Lsl,
-                    0,
-                )
-                .map_err(ScriptError::Encode)?;
-                self.builder.encoder_mut().emit_instruction_word(word);
-                let fpr = super::double::Fpr::new(fpr).expect("d16/d17 are valid");
-                self.builder
-                    .encoder_mut()
-                    .emit_instruction_word(fmov_from_gpr_word(fpr, bits));
-            }
+            self.emit_decode_double_pair(lhs, rhs)?;
             let word = fcmp_word(super::double::Fpr::D16, super::double::Fpr::D17);
             self.builder.encoder_mut().emit_instruction_word(word);
-        } else {
-            let guarded_lhs = left_kind != ValueKind::Int32;
-            let guarded_rhs = right_kind != ValueKind::Int32;
-            if guarded_lhs {
-                self.emit_guarded_operand(index, lhs, SCRATCH_A, ScriptSlowExitKind::LhsNotInt32)?;
-            } else {
-                self.load_operand(lhs, SCRATCH_A)?;
-            }
-            if guarded_rhs {
-                self.emit_guarded_operand(index, rhs, SCRATCH_B, ScriptSlowExitKind::RhsNotInt32)?;
-            } else {
-                self.load_operand(rhs, SCRATCH_B)?;
-            }
+        } else if left_kind == ValueKind::Int32 && right_kind == ValueKind::Int32 {
+            self.load_operand(lhs, SCRATCH_A)?;
+            self.load_operand(rhs, SCRATCH_B)?;
             let word =
                 compare_reg_word(DataSize::W, AddOp::Sub, SCRATCH_A, SCRATCH_B, Shift::Lsl, 0)
                     .map_err(ScriptError::Encode)?;
             self.builder.encoder_mut().emit_instruction_word(word);
+        } else {
+            return self.emit_numeric_comparison(
+                index,
+                (lhs, left_kind),
+                (rhs, right_kind),
+                int_condition,
+                float_condition,
+            );
         }
 
+        let condition = if left_kind == ValueKind::Double {
+            float_condition
+        } else {
+            int_condition
+        };
+        self.emit_box_boolean(condition)
+    }
+
+    /// Decode two statically-Double tagged operands into `D16`/`D17`.
+    fn emit_decode_double_pair(&mut self, lhs: Value, rhs: Value) -> Result<(), ScriptError> {
+        self.load_operand(lhs, SCRATCH_A)?;
+        self.load_operand(rhs, SCRATCH_B)?;
+        self.materialize(DOUBLE_OFFSET, SCRATCH_C)?;
+        for (bits, fpr) in [(SCRATCH_A, 16u8), (SCRATCH_B, 17u8)] {
+            let word = add_sub_reg_flags_word(
+                DataSize::X,
+                AddOp::Sub,
+                false,
+                bits,
+                bits,
+                SCRATCH_C,
+                Shift::Lsl,
+                0,
+            )
+            .map_err(ScriptError::Encode)?;
+            self.builder.encoder_mut().emit_instruction_word(word);
+            let fpr = super::double::Fpr::new(fpr).expect("d16/d17 are valid");
+            self.builder
+                .encoder_mut()
+                .emit_instruction_word(fmov_from_gpr_word(fpr, bits));
+        }
+        Ok(())
+    }
+
+    /// Compare a numeric pair that may be Int32 or Double at runtime. The int
+    /// path keeps exact tagged comparisons; the double path decodes both
+    /// operands, so `-0 == 0`, `NaN != NaN` and ordered comparisons are exact.
+    fn emit_numeric_comparison(
+        &mut self,
+        index: usize,
+        (lhs, left_kind): (Value, ValueKind),
+        (rhs, right_kind): (Value, ValueKind),
+        int_condition: Condition,
+        float_condition: Condition,
+    ) -> Result<(), ScriptError> {
+        self.load_operand(lhs, SCRATCH_A)?;
+        self.load_operand(rhs, SCRATCH_B)?;
+        if !matches!(left_kind, ValueKind::Int32 | ValueKind::Double) {
+            self.emit_number_guard(index, SCRATCH_A)?;
+        }
+        if !matches!(right_kind, ValueKind::Int32 | ValueKind::Double) {
+            self.emit_number_guard(index, SCRATCH_B)?;
+        }
+
+        let double_path = self.builder.new_label().map_err(ScriptError::Block)?;
+        let done = self.builder.new_label().map_err(ScriptError::Block)?;
+        for (reg, kind) in [(SCRATCH_A, left_kind), (SCRATCH_B, right_kind)] {
+            match kind {
+                ValueKind::Int32 => {}
+                ValueKind::Double => self
+                    .builder
+                    .branch(SiteId(index as u32), double_path)
+                    .map_err(ScriptError::Block)?,
+                _ => self.emit_branch_if_not_int32(index, reg, double_path)?,
+            }
+        }
+
+        let word = compare_reg_word(DataSize::W, AddOp::Sub, SCRATCH_A, SCRATCH_B, Shift::Lsl, 0)
+            .map_err(ScriptError::Encode)?;
+        self.builder.encoder_mut().emit_instruction_word(word);
+        let word = cset_word(DataSize::W, SCRATCH_A, int_condition).map_err(ScriptError::Encode)?;
+        self.builder.encoder_mut().emit_instruction_word(word);
+        self.builder
+            .branch(SiteId(index as u32), done)
+            .map_err(ScriptError::Block)?;
+
+        self.builder.bind(double_path).map_err(ScriptError::Block)?;
+        let left = super::double::Fpr::D16;
+        let right = super::double::Fpr::D17;
+        self.emit_to_double(index, SCRATCH_A, left_kind, left)?;
+        self.emit_to_double(index, SCRATCH_B, right_kind, right)?;
+        let word = fcmp_word(left, right);
+        self.builder.encoder_mut().emit_instruction_word(word);
+        let word =
+            cset_word(DataSize::W, SCRATCH_A, float_condition).map_err(ScriptError::Encode)?;
+        self.builder.encoder_mut().emit_instruction_word(word);
+        self.builder.bind(done).map_err(ScriptError::Block)?;
+        self.emit_bool_from_zero_one()
+    }
+
+    /// Materialize the 0/1 condition code as the tagged JS boolean.
+    fn emit_box_boolean(&mut self, condition: Condition) -> Result<(), ScriptError> {
         let word = cset_word(DataSize::W, SCRATCH_A, condition).map_err(ScriptError::Encode)?;
         self.builder.encoder_mut().emit_instruction_word(word);
+        self.emit_bool_from_zero_one()
+    }
+
+    /// Turn the 0/1 in `SCRATCH_A` into the tagged JS boolean.
+    fn emit_bool_from_zero_one(&mut self) -> Result<(), ScriptError> {
         // ValueFalse == 6, so 6 + (0|1) yields the boolean JSValue.
         self.materialize(ValueBits::FALSE.raw(), SCRATCH_B)?;
         let word = add_sub_reg_flags_word(
@@ -1845,48 +2779,13 @@ impl<'a> ScriptCompiler<'a> {
                         .map_err(ScriptError::Block)?;
                 }
             }
-            ValueKind::Unknown => {
+            ValueKind::Unknown | ValueKind::Number => {
                 self.load_operand(value, SCRATCH_A)?;
-                let after = self.builder.new_label().map_err(ScriptError::Block)?;
-                let word = compare_imm_word(DataSize::X, AddOp::Sub, SCRATCH_A, 7, 0)
-                    .map_err(ScriptError::Encode)?;
-                self.builder.encoder_mut().emit_instruction_word(word);
-                if jump_if_true {
-                    self.builder
-                        .cond_branch(SiteId(index as u32), Condition::Eq, target)
-                        .map_err(ScriptError::Block)?;
-                } else {
-                    self.builder
-                        .cond_branch(SiteId(index as u32), Condition::Eq, after)
-                        .map_err(ScriptError::Block)?;
-                }
-                let word = compare_imm_word(DataSize::X, AddOp::Sub, SCRATCH_A, 6, 0)
-                    .map_err(ScriptError::Encode)?;
-                self.builder.encoder_mut().emit_instruction_word(word);
-                if jump_if_true {
-                    self.builder
-                        .cond_branch(SiteId(index as u32), Condition::Eq, after)
-                        .map_err(ScriptError::Block)?;
-                } else {
-                    self.builder
-                        .cond_branch(SiteId(index as u32), Condition::Eq, target)
-                        .map_err(ScriptError::Block)?;
-                }
-                let word = compare_reg_word(
-                    DataSize::X,
-                    AddOp::Sub,
-                    SCRATCH_A,
-                    NUMBER_TAG,
-                    Shift::Lsl,
-                    0,
-                )
-                .map_err(ScriptError::Encode)?;
-                self.builder.encoder_mut().emit_instruction_word(word);
-                self.emit_slow_branch(
-                    index,
-                    Condition::Lo,
-                    ScriptSlowExitKind::UnsupportedTruthiness,
-                )?;
+                self.emit_number_guard(index, SCRATCH_A)?;
+                let double_path = self.builder.new_label().map_err(ScriptError::Block)?;
+                let done = self.builder.new_label().map_err(ScriptError::Block)?;
+                self.emit_branch_if_not_int32(index, SCRATCH_A, double_path)?;
+
                 let word = compare_imm_word(DataSize::W, AddOp::Sub, SCRATCH_A, 0, 0)
                     .map_err(ScriptError::Encode)?;
                 self.builder.encoder_mut().emit_instruction_word(word);
@@ -1898,7 +2797,53 @@ impl<'a> ScriptCompiler<'a> {
                 self.builder
                     .cond_branch(SiteId(index as u32), condition, target)
                     .map_err(ScriptError::Block)?;
-                self.builder.bind(after).map_err(ScriptError::Block)?;
+                self.builder
+                    .branch(SiteId(index as u32), done)
+                    .map_err(ScriptError::Block)?;
+
+                self.builder.bind(double_path).map_err(ScriptError::Block)?;
+                self.materialize(DOUBLE_OFFSET, SCRATCH_C)?;
+                let word = add_sub_reg_flags_word(
+                    DataSize::X,
+                    AddOp::Sub,
+                    false,
+                    SCRATCH_A,
+                    SCRATCH_A,
+                    SCRATCH_C,
+                    Shift::Lsl,
+                    0,
+                )
+                .map_err(ScriptError::Encode)?;
+                self.builder.encoder_mut().emit_instruction_word(word);
+                self.builder
+                    .encoder_mut()
+                    .emit_instruction_word(fmov_from_gpr_word(super::double::Fpr::D16, SCRATCH_A));
+                // An unordered comparison is set for NaN; NaN is false.
+                self.builder.encoder_mut().emit_instruction_word(fcmp_word(
+                    super::double::Fpr::D16,
+                    super::double::Fpr::D16,
+                ));
+                if jump_if_true {
+                    self.builder
+                        .cond_branch(SiteId(index as u32), Condition::Vs, done)
+                        .map_err(ScriptError::Block)?;
+                } else {
+                    self.builder
+                        .cond_branch(SiteId(index as u32), Condition::Vs, target)
+                        .map_err(ScriptError::Block)?;
+                }
+                self.builder
+                    .encoder_mut()
+                    .emit_instruction_word(fcmp_zero_word(super::double::Fpr::D16));
+                let condition = if jump_if_true {
+                    Condition::Ne
+                } else {
+                    Condition::Eq
+                };
+                self.builder
+                    .cond_branch(SiteId(index as u32), condition, target)
+                    .map_err(ScriptError::Block)?;
+                self.builder.bind(done).map_err(ScriptError::Block)?;
             }
             ValueKind::NonNumber => {
                 return Err(ScriptError::UnsupportedValue {
@@ -2095,6 +3040,7 @@ impl<'a> ScriptCompiler<'a> {
                     self.call_handoffs.push(CallHandoffSite {
                         pc: offset,
                         resume_pc,
+                        instruction: index,
                         code_offset,
                         callee,
                         argc: argc.unwrap_or(0),
@@ -2130,7 +3076,7 @@ impl<'a> ScriptCompiler<'a> {
                             let home = self.home(dst)?;
                             self.store_home(home, argument_register(argument))?;
                         }
-                        OP_ADD | OP_SUB | OP_MUL => {
+                        OP_ADD | OP_SUB | OP_MUL | OP_DIV => {
                             let dst =
                                 register(&operands, 0).ok_or(ScriptError::InvalidRegister {
                                     offset,
@@ -2146,18 +3092,19 @@ impl<'a> ScriptCompiler<'a> {
                             })?;
                             let left_kind = self.kind_of(lhs)?;
                             let right_kind = self.kind_of(rhs)?;
-                            if left_kind == ValueKind::Double && right_kind == ValueKind::Double {
+                            if opcode == OP_DIV {
+                                self.emit_division(index, lhs, rhs, left_kind, right_kind)?;
+                            } else if left_kind == ValueKind::Int32
+                                && right_kind == ValueKind::Int32
+                            {
+                                self.emit_int_binary(index, opcode, lhs, rhs, false, false)?;
+                            } else if left_kind == ValueKind::Double
+                                && right_kind == ValueKind::Double
+                            {
                                 self.emit_double_binary(opcode, lhs, rhs)?;
                             } else {
-                                let guarded_lhs = left_kind != ValueKind::Int32;
-                                let guarded_rhs = right_kind != ValueKind::Int32;
-                                self.emit_int_binary(
-                                    index,
-                                    opcode,
-                                    lhs,
-                                    rhs,
-                                    guarded_lhs,
-                                    guarded_rhs,
+                                self.emit_numeric_binary(
+                                    index, opcode, lhs, rhs, left_kind, right_kind,
                                 )?;
                             }
                             let home = self.home(dst)?;
@@ -2179,6 +3126,94 @@ impl<'a> ScriptCompiler<'a> {
                                 reason: "missing rhs",
                             })?;
                             self.emit_comparison(index, opcode, lhs, rhs)?;
+                            let home = self.home(dst)?;
+                            self.store_home(home, SCRATCH_A)?;
+                        }
+                        OP_BITAND | OP_BITOR | OP_BITXOR | OP_LSHIFT | OP_RSHIFT | OP_URSHIFT => {
+                            let dst =
+                                register(&operands, 0).ok_or(ScriptError::InvalidRegister {
+                                    offset,
+                                    register: 0,
+                                })?;
+                            let lhs = *operands.get(1).ok_or(ScriptError::UnsupportedValue {
+                                offset,
+                                reason: "missing lhs",
+                            })?;
+                            let rhs = *operands.get(2).ok_or(ScriptError::UnsupportedValue {
+                                offset,
+                                reason: "missing rhs",
+                            })?;
+                            if matches!(opcode, OP_LSHIFT | OP_RSHIFT | OP_URSHIFT) {
+                                self.emit_shift(index, opcode, lhs, rhs)?;
+                            } else {
+                                self.emit_bit_binary(index, opcode, lhs, rhs)?;
+                            }
+                            let home = self.home(dst)?;
+                            self.store_home(home, SCRATCH_A)?;
+                        }
+                        OP_BITNOT => {
+                            let dst =
+                                register(&operands, 0).ok_or(ScriptError::InvalidRegister {
+                                    offset,
+                                    register: 0,
+                                })?;
+                            let value = *operands.get(1).ok_or(ScriptError::UnsupportedValue {
+                                offset,
+                                reason: "missing operand",
+                            })?;
+                            self.emit_bitnot(index, value)?;
+                            let home = self.home(dst)?;
+                            self.store_home(home, SCRATCH_A)?;
+                        }
+                        OP_INC | OP_DEC => {
+                            let dst =
+                                register(&operands, 0).ok_or(ScriptError::InvalidRegister {
+                                    offset,
+                                    register: 0,
+                                })?;
+                            self.emit_inc_dec(index, Value::Register(dst), opcode == OP_INC)?;
+                            let home = self.home(dst)?;
+                            self.store_home(home, SCRATCH_A)?;
+                        }
+                        OP_NEGATE => {
+                            let dst =
+                                register(&operands, 0).ok_or(ScriptError::InvalidRegister {
+                                    offset,
+                                    register: 0,
+                                })?;
+                            let value = *operands.get(1).ok_or(ScriptError::UnsupportedValue {
+                                offset,
+                                reason: "missing operand",
+                            })?;
+                            self.emit_negate(index, value)?;
+                            let home = self.home(dst)?;
+                            self.store_home(home, SCRATCH_A)?;
+                        }
+                        OP_TO_NUMBER | OP_TO_NUMERIC => {
+                            let dst =
+                                register(&operands, 0).ok_or(ScriptError::InvalidRegister {
+                                    offset,
+                                    register: 0,
+                                })?;
+                            let value = *operands.get(1).ok_or(ScriptError::UnsupportedValue {
+                                offset,
+                                reason: "missing operand",
+                            })?;
+                            self.emit_to_number(index, value)?;
+                            let home = self.home(dst)?;
+                            self.store_home(home, SCRATCH_A)?;
+                        }
+                        OP_UNSIGNED => {
+                            let dst =
+                                register(&operands, 0).ok_or(ScriptError::InvalidRegister {
+                                    offset,
+                                    register: 0,
+                                })?;
+                            let value = *operands.get(1).ok_or(ScriptError::UnsupportedValue {
+                                offset,
+                                reason: "missing operand",
+                            })?;
+                            self.emit_unsigned(index, value)?;
                             let home = self.home(dst)?;
                             self.store_home(home, SCRATCH_A)?;
                         }
@@ -2370,10 +3405,15 @@ impl<'a> ScriptCompiler<'a> {
             call_handoffs,
             resume_entries,
             call_stub_offset,
+            typed_stack_maps,
             ..
         } = self;
         let linked = builder.finish().map_err(ScriptError::Block)?;
-        let _ = allocation;
+        let homes = allocation
+            .homes
+            .iter()
+            .map(|(register, home)| (*register, public_home(*home)))
+            .collect();
         Ok(CompiledScriptBlock {
             linked,
             info: analysis.info.clone(),
@@ -2382,7 +3422,35 @@ impl<'a> ScriptCompiler<'a> {
             call_handoffs,
             resume_entries,
             call_stub_offset,
+            typed_stack_maps,
+            homes,
         })
+    }
+}
+
+fn int_comparison_condition(opcode: u8) -> Condition {
+    match opcode {
+        OP_LESS => Condition::Lt,
+        OP_LESSEQ => Condition::Le,
+        OP_GREATER => Condition::Gt,
+        OP_GREATEREQ => Condition::Ge,
+        OP_EQ | OP_STRICTEQ => Condition::Eq,
+        OP_NEQ | OP_NSTRICTEQ => Condition::Ne,
+        _ => unreachable!("comparison opcode"),
+    }
+}
+
+fn float_comparison_condition(opcode: u8) -> Condition {
+    match opcode {
+        // After FCMP, ordered less-than is `MI` and less-than-or-equal is `LS`;
+        // `LT`/`LE` would also accept unordered NaN.
+        OP_LESS => Condition::Mi,
+        OP_LESSEQ => Condition::Ls,
+        OP_GREATER => Condition::Gt,
+        OP_GREATEREQ => Condition::Ge,
+        OP_EQ | OP_STRICTEQ => Condition::Eq,
+        OP_NEQ | OP_NSTRICTEQ => Condition::Ne,
+        _ => unreachable!("comparison opcode"),
     }
 }
 

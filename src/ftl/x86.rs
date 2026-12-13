@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! SysV leaf code. RDI is always the sealed context, RSI points to
 //! compiler-sized scratch, R9 holds remaining bytecodes, R10 the tag.
-//! RAX, RCX and RDX are temporaries. There are no calls, stack changes,
+//! R11 is the shared backedge countdown. RAX, RCX and RDX are temporaries. There are no calls, stack changes,
 //! computed addresses or stores through pointers supplied by JavaScript.
 use super::{
     platform::*,
@@ -40,6 +40,7 @@ fn here(a: &mut Asm, b: BranchSite) -> Result<()> {
 }
 fn finish(a: &mut Asm, kind: u64, detail: i32) {
     a.movq_rm(R9, CTX_BUDGET_OFFSET, Rdi);
+    a.movq_rm(R11, CTX_EXIT_REASON_OFFSET, Rdi);
     a.movq_i32m(kind as i32, CTX_EXIT_KIND_OFFSET, Rdi);
     a.movq_i32m(detail, CTX_EXIT_PC_OFFSET, Rdi);
     a.ret();
@@ -47,6 +48,7 @@ fn finish(a: &mut Asm, kind: u64, detail: i32) {
 fn prologue(a: &mut Asm) {
     a.movq_mr(CTX_LOCALS_PTR_OFFSET, Rdi, Rsi);
     a.movq_mr(CTX_BUDGET_OFFSET, Rdi, R9);
+    a.movq_mr(CTX_EXIT_REASON_OFFSET, Rdi, R11);
     a.movq_i64r(NUMBER_TAG, R10);
 }
 fn guards(a: &mut Asm, code: &Lowered) -> Result<()> {
@@ -262,8 +264,12 @@ impl Image {
         &self,
         args: &[RuntimeValue],
         fuel: usize,
+        interval: usize,
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<NativeRun> {
+        if !(1..=crate::ftl::POLL_INTERVAL).contains(&interval) {
+            return Err(ErrKind::InvalidPlan);
+        }
         if args.len() != self.code.signature().len() {
             return Err(ErrKind::Arity);
         }
@@ -293,16 +299,23 @@ impl Image {
             }
             let before = ctx.remaining_budget;
             ctx.exit_kind = u64::MAX;
+            // This context field is private to the image while a call
+            // is in flight. Every epilogue exports the unused count.
+            ctx.exit_reason = interval as u64;
             let raw = self.buffer.call(entry, &mut ctx)?;
             entries = entries.saturating_add(1);
             let detail = ctx.exit_pc as usize;
+            let taken = interval
+                .checked_sub(ctx.exit_reason as usize)
+                .ok_or(ErrKind::InvalidExit)?;
+            backedges = backedges.checked_add(taken).ok_or(ErrKind::InvalidExit)?;
             if ctx.remaining_budget > before {
                 return Err(ErrKind::InvalidExit);
             }
             if ctx.exit_kind == BACKEDGE {
                 // Every block pays at least one bytecode before any edge.
                 // Refuse non-progress even if a future lowering violates that contract.
-                if ctx.remaining_budget == before {
+                if ctx.remaining_budget == before || taken != interval {
                     return Err(ErrKind::InvalidExit);
                 }
                 entry = self
@@ -311,7 +324,6 @@ impl Image {
                     .copied()
                     .flatten()
                     .ok_or(ErrKind::InvalidExit)?;
-                backedges += 1;
                 continue;
             }
             break match ctx.exit_kind {

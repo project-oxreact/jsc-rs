@@ -2,6 +2,8 @@
 #![cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
 #[path = "ftl/live.rs"]
 mod live;
+#[path = "ftl/polling.rs"]
+mod polling;
 use jsc_rs::{
     compiler::{Script, compile},
     ftl::{
@@ -193,7 +195,7 @@ fn native_diamonds_and_parallel_transfers() {
     for (i, n) in [(0, -5), (1, 5), (2, -5), (5, 5)] {
         let r = compare(&swap, [i, 6]);
         assert_eq!(r.completion, Completion::Return(Scalar::Int32(n)));
-        assert_eq!((r.entries, r.backedges), (1 + i as usize, i as usize));
+        assert_eq!((r.entries, r.backedges), (1, i as usize));
     }
     let nested = function(
         "let i=0;let s=0;while(i<a){if(i<b){s=s+i}else{s=s-1}i=i+1}return s",
@@ -257,7 +259,7 @@ fn hot(source: &str) -> (RuntimeValue, ftl::Stats) {
     assert_eq!(value, expected);
     let stats = tier.stats();
     assert_eq!(stats.errors, 0);
-    assert_eq!(stats.native_calls + stats.backedges, stats.machine_entries);
+    assert_eq!(stats.native_calls, stats.machine_entries);
     assert_eq!(
         stats.native_calls,
         stats.native_returns + stats.guards + stats.exits

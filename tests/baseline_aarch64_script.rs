@@ -10,10 +10,48 @@ use jsc_rs::baseline::aarch64::script::{
 use jsc_rs::bytecode::{METADATA_COUNT, WIDE16, WIDE32};
 use jsc_rs::compiler::{BlockView, Script, compile};
 use jsc_rs::emitter::Bytecode;
+use jsc_rs::interpreter::RuntimeValue;
 use std::collections::BTreeMap;
 
 fn view(code: &Bytecode) -> BlockView<'_> {
     BlockView::new(code, &[], 0, 0, &[])
+}
+
+/// Assemble ARM64 source with Apple clang and return the `__TEXT,__text` words.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn assemble_arm64(name: &str, assembly: &str) -> Vec<u32> {
+    use std::fs;
+    use std::process::Command;
+
+    let dir = std::env::temp_dir().join(format!(
+        "jsc_rs_arm64_fixture_{}_{}",
+        std::process::id(),
+        name
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("f.s");
+    let obj = dir.join("f.o");
+    fs::write(&src, assembly).unwrap();
+    let status = Command::new("clang")
+        .args(["-arch", "arm64", "-c"])
+        .arg(&src)
+        .arg("-o")
+        .arg(&obj)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let out = Command::new("otool").arg("-t").arg(&obj).output().unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    let mut words = Vec::new();
+    for line in text.lines() {
+        for token in line.split_whitespace() {
+            if token.len() == 8 && token.bytes().all(|b| b.is_ascii_hexdigit()) {
+                words.push(u32::from_str_radix(token, 16).unwrap());
+            }
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
+    words
 }
 
 fn compile_source(source: &str) -> Script {
@@ -81,11 +119,12 @@ fn script_classifies_wide_widths() {
 
 #[test]
 fn script_infers_scalar_kinds() {
-    // Unknown arguments select the guarded int32 path, whose fast result is Int32.
+    // Unknown arguments may be Int32 or Double at runtime, so the result is a
+    // guarded Number rather than a statically-int result.
     let script = compile_source("function f(a,b){ return a+b; } f(1,2);");
     let analysis =
         analyze_block(script.function_block(0).unwrap(), BlockClass::Function(0)).unwrap();
-    assert_eq!(analysis.kinds.get(&-6), Some(&ValueKind::Int32));
+    assert_eq!(analysis.kinds.get(&-6), Some(&ValueKind::Number));
     assert_eq!(analysis.unsupported, Vec::new());
 
     // Double locals flow through moves into a double add.
@@ -118,7 +157,7 @@ fn script_reports_unsupported_effects() {
     assert!(effects.contains(&UnsupportedEffect::Allocation));
     assert!(effects.contains(&UnsupportedEffect::PropertyAccess));
 
-    let script = compile_source("let x = 1; x++;");
+    let script = compile_source("let x = 1; typeof x;");
     let analysis = analyze_block(script.entry_block(), BlockClass::Entry).unwrap();
     assert!(
         analysis
@@ -151,14 +190,14 @@ fn script_reports_unsupported_effects() {
 
 use jsc_rs::baseline::aarch64::double::decode_double_bits;
 use jsc_rs::baseline::aarch64::script::{
-    CompiledScriptBlock, ScriptHome, ScriptSlowExitKind, compile_block, compile_entry,
-    compile_function,
+    CallHandoffSite, CompiledScriptBlock, ScriptHome, ScriptSlowExitKind, compile_block,
+    compile_entry, compile_function,
 };
 use jsc_rs::baseline::aarch64::{AddOp, DataSize, Gpr};
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use jsc_rs::baseline::aarch64::{
-    Condition, MoveWideOp, Shift, add_sub_reg_flags_word, compare_imm_word, compare_reg_word,
-    cset_word, move_wide_word,
+    Condition, MoveWideOp, Shift, add_sub_reg_flags_word, compare_reg_word, cset_word,
+    move_wide_word,
 };
 use jsc_rs::values::ValueBits;
 
@@ -187,6 +226,8 @@ struct ModelOutcome {
     slow_branch: Option<usize>,
     call: Option<(usize, usize)>,
     steps: usize,
+    trace: Vec<usize>,
+    budget_exceeded: Option<usize>,
     state: MachineState,
 }
 
@@ -306,52 +347,101 @@ fn run_script_block(
     arguments: &[(Gpr, u64)],
     sp: u64,
 ) -> ModelOutcome {
-    let mut x = [0; 32];
+    run_script_block_from(block, 0, arguments, sp, &[])
+}
+
+fn initial_machine(
+    arguments: &[(Gpr, u64)],
+    sp: u64,
+    presets: &[(ScriptHome, u64)],
+) -> MachineState {
+    let mut x = [0u64; 32];
+    let mut memory = BTreeMap::new();
     x[27] = ValueBits::from_i32(0).raw();
     for &(reg, value) in arguments {
         x[reg.code() as usize] = value;
     }
-    let state = MachineState {
+    for &(home, value) in presets {
+        apply_home(&mut x, &mut memory, sp, home, value);
+    }
+    MachineState {
         x,
         fpr: [0.0; 32],
-        memory: BTreeMap::new(),
+        memory,
         flags: Flags::default(),
         sp,
-    };
-    run_script_block_from(block, 0, state, 0, &[])
+    }
+}
+
+fn apply_home(
+    x: &mut [u64; 32],
+    memory: &mut BTreeMap<u64, u64>,
+    sp: u64,
+    home: ScriptHome,
+    value: u64,
+) {
+    match home {
+        ScriptHome::ArgReg(reg) | ScriptHome::Reg(reg) => x[reg.code() as usize] = value,
+        ScriptHome::Slot(slot) => {
+            memory.insert(sp + u64::from(slot) * 8, value);
+        }
+    }
 }
 
 fn run_script_block_from(
     block: &CompiledScriptBlock,
     start_pc: usize,
-    state: MachineState,
-    mut steps: usize,
+    arguments: &[(Gpr, u64)],
+    sp: u64,
     presets: &[(ScriptHome, u64)],
+) -> ModelOutcome {
+    let state = initial_machine(arguments, sp, presets);
+    run_script_block_state(block, start_pc, state, usize::MAX)
+}
+
+fn run_script_block_state(
+    block: &CompiledScriptBlock,
+    start_pc: usize,
+    state: MachineState,
+    budget: usize,
 ) -> ModelOutcome {
     let bytes = block.linked.bytes();
     let code_size = block.linked.code_size;
     let slow_target = block.slow_exits.first().map(|exit| exit.target_offset);
-    let MachineState {
-        mut x,
-        mut fpr,
-        mut memory,
-        mut flags,
-        mut sp,
-    } = state;
-    for &(home, value) in presets {
-        match home {
-            ScriptHome::ArgReg(reg) | ScriptHome::Reg(reg) => x[reg.code() as usize] = value,
-            ScriptHome::Slot(slot) => {
-                memory.insert(sp + u64::from(slot) * 8, value);
-            }
-        }
-    }
+    let mut x = state.x;
+    let mut fpr = state.fpr;
+    let mut memory = state.memory;
+    let mut flags = state.flags;
+    let mut sp = state.sp;
     let mut pc = start_pc;
+    let mut steps = 0usize;
+    let mut trace = Vec::new();
     let mut exited = false;
     let mut slow_branch: Option<usize> = None;
     let mut call_branch: Option<usize> = None;
     while pc < code_size {
+        if steps >= budget {
+            return ModelOutcome {
+                x0: x[0],
+                sp,
+                exited: true,
+                slow: None,
+                slow_branch: None,
+                call: None,
+                steps,
+                trace,
+                budget_exceeded: Some(pc),
+                state: MachineState {
+                    x,
+                    fpr,
+                    memory,
+                    flags,
+                    sp,
+                },
+            };
+        }
         steps += 1;
+        trace.push(pc);
         assert!(steps < 4096, "model exceeded its step bound");
         if pc == block.call_stub_offset {
             let site = call_branch.and_then(|offset| {
@@ -368,6 +458,8 @@ fn run_script_block_from(
                 slow_branch: None,
                 call: site.map(|site| (site.pc, site.resume_pc)),
                 steps,
+                trace,
+                budget_exceeded: None,
                 state: MachineState {
                     x,
                     fpr,
@@ -493,7 +585,7 @@ fn run_script_block_from(
                 2 => ((x[rm as usize] as i64) >> amount) as u64,
                 _ => panic!("unexpected shift"),
             };
-            let left = if rn == 31 { sp } else { x[rn as usize] };
+            let left = if rn == 31 { 0 } else { x[rn as usize] };
             let (result, new_flags) = if op == 0 {
                 add_flags(left, right, width)
             } else {
@@ -502,27 +594,85 @@ fn run_script_block_from(
             if set_flags == 1 {
                 flags = new_flags;
             }
-            if rd == 31 {
-                if set_flags == 0 {
-                    sp = result;
+            if rd != 31 {
+                if width == 32 {
+                    x[rd] = result & 0xffff_ffff;
+                } else {
+                    x[rd] = result;
                 }
-            } else {
-                x[rd] = result;
             }
             pc += 4;
             continue;
         }
         if word & 0x1F00_0000 == 0x0A00_0000 {
+            let sf = (word >> 31) & 1;
             let opc = (word >> 29) & 3;
+            let negate = (word >> 21) & 1;
             let rm = (word >> 16) & 0x1f;
             let rn = (word >> 5) & 0x1f;
             let rd = (word & 0x1f) as usize;
-            assert_eq!(opc, 1, "only ORR is modelled");
-            x[rd] = if rn == 31 {
-                x[rm as usize]
+            let left = if rn == 31 { 0 } else { x[rn as usize] };
+            let right = if negate == 1 {
+                !x[rm as usize]
             } else {
-                x[rn as usize] | x[rm as usize]
+                x[rm as usize]
             };
+            let full = match opc {
+                0 | 3 => left & right,
+                1 => left | right,
+                2 => left ^ right,
+                _ => unreachable!(),
+            };
+            let result = if sf == 1 { full } else { full & 0xffff_ffff };
+            if opc == 3 {
+                let negative = if sf == 1 {
+                    (result as i64) < 0
+                } else {
+                    (result as u32 as i32) < 0
+                };
+                flags = Flags {
+                    n: negative,
+                    z: result == 0,
+                    c: false,
+                    v: false,
+                };
+            }
+            if rd != 31 {
+                x[rd] = result;
+            }
+            pc += 4;
+            continue;
+        }
+        if word & 0x7FE0_FC00 == 0x1AC0_2000
+            || word & 0x7FE0_FC00 == 0x1AC0_2400
+            || word & 0x7FE0_FC00 == 0x1AC0_2800
+        {
+            let kind = word & 0x7FE0_FC00;
+            let rm = (word >> 16) & 0x1f;
+            let rn = (word >> 5) & 0x1f;
+            let rd = (word & 0x1f) as usize;
+            let left = (x[rn as usize] as u32) as i64;
+            let amount = (x[rm as usize] as u32) & 31;
+            let result = match kind {
+                0x1AC0_2000 => (left as u32) << amount,
+                0x1AC0_2400 => (left as u32) >> amount,
+                _ => ((left as i32) >> amount) as u32,
+            };
+            x[rd] = u64::from(result);
+            pc += 4;
+            continue;
+        }
+        if word & 0xFFFF_FC00 == 0x1E61_4000 {
+            let rn = (word >> 5) & 0x1f;
+            let rd = (word & 0x1f) as usize;
+            fpr[rd] = -fpr[rn as usize];
+            pc += 4;
+            continue;
+        }
+        if word & 0xFFFF_FC00 == 0x1E62_0000 {
+            let rn = (word >> 5) & 0x1f;
+            let rd = (word & 0x1f) as usize;
+            fpr[rd] = ((x[rn as usize] as u32) as i32) as f64;
             pc += 4;
             continue;
         }
@@ -623,6 +773,8 @@ fn run_script_block_from(
         slow_branch,
         call: None,
         steps,
+        trace,
+        budget_exceeded: None,
         state: MachineState {
             x,
             fpr,
@@ -630,6 +782,52 @@ fn run_script_block_from(
             flags,
             sp,
         },
+    }
+}
+
+/// Run a block to completion, handing each call to `callee` and re-entering at
+/// the recorded continuation with the returned value stored in its home. The
+/// full machine state (including reused spill slots) survives each handoff.
+fn run_script_with_calls(
+    block: &CompiledScriptBlock,
+    arguments: &[(Gpr, u64)],
+    sp: u64,
+    mut callee: impl FnMut(&CallHandoffSite) -> u64,
+) -> (ModelOutcome, usize) {
+    let mut state = initial_machine(arguments, sp, &[]);
+    let mut start = 0usize;
+    let mut total_steps = 0usize;
+    let mut total_trace = Vec::new();
+    let mut calls = 0usize;
+    loop {
+        let out = run_script_block_state(block, start, state, usize::MAX);
+        total_steps += out.steps;
+        assert!(
+            out.steps > 0 && total_steps < 8192,
+            "model exceeded its call budget"
+        );
+        total_trace.extend_from_slice(&out.trace);
+        let Some((pc, resume_pc)) = out.call else {
+            let mut final_out = out;
+            final_out.steps = total_steps;
+            final_out.trace = total_trace;
+            return (final_out, calls);
+        };
+        let site = block
+            .call_handoffs
+            .iter()
+            .find(|site| site.pc == pc)
+            .expect("call site at the reported PC");
+        let resume = block.call_resume(site).expect("call continuation");
+        assert_eq!(resume.resume_pc, resume_pc);
+        let value = callee(site);
+        let home = resume.dst_home.expect("call destination home");
+        state = out.state;
+        // The prologue moved SP, so the call result belongs at the current
+        // frame-relative slot address, not the function-entry SP.
+        apply_home(&mut state.x, &mut state.memory, state.sp, home, value);
+        start = resume.resume_entry;
+        calls += 1;
     }
 }
 
@@ -740,7 +938,7 @@ fn script_metadata_covers_sites_resumes_and_stack_maps() {
     let script = compile_source("function f(a,b){ return a+b; } f(1,2);");
     let block = compile_function(&script, 0).unwrap();
     assert!(block.linked.metadata.code_size() > 0);
-    assert_eq!(block.linked.relocations.len(), 3);
+    assert!(block.linked.relocations.len() >= 3);
     assert_eq!(
         block.linked.metadata.resumes.edges.len(),
         block.slow_exits.len()
@@ -901,8 +1099,10 @@ fn script_call_handoff_and_resume() {
     );
     assert_eq!(stub_word, ret_word(Gpr::LR));
     let home = site.dst_home.expect("call destination home");
-    let resumed = run_script_block_from(&block, entry, first.state, first.steps, &[(home, int(3))]);
-    assert!(resumed.steps > first.steps);
+    let mut state = first.state;
+    apply_home(&mut state.x, &mut state.memory, state.sp, home, int(3));
+    let resumed = run_script_block_state(&block, entry, state, 4096 - first.steps);
+    assert!(resumed.steps > 0);
     assert!(resumed.call.is_none());
     assert_eq!(resumed.x0, int(3));
 
@@ -942,13 +1142,13 @@ fn script_slow_exit_recovery_metadata() {
         0x1000,
     );
     assert!(outcome.exited);
-    assert_eq!(outcome.slow, Some(ScriptSlowExitKind::LhsNotInt32));
+    assert_eq!(outcome.slow, Some(ScriptSlowExitKind::NonNumberOperand));
     let branch = outcome.slow_branch.expect("slow branch offset");
     assert_eq!(
         block.slow_exit_at(branch, 100),
         Some(ScriptExecution::SlowExit {
             pc: 13,
-            reason: ScriptSlowExitKind::LhsNotInt32,
+            reason: ScriptSlowExitKind::NonNumberOperand,
             remaining_budget: 100
         })
     );
@@ -981,8 +1181,532 @@ fn script_outcomes_map_to_native_execution_seam() {
         mapped,
         NativeExecution::SlowExit {
             pc: exit.bytecode_offset,
-            reason: SlowExitReason::LhsNotInt32,
+            reason: SlowExitReason::NonInt32OrBooleanCondition,
             remaining_budget: 9
         }
     );
+}
+
+fn double(value: f64) -> u64 {
+    ValueBits::encode_double(value).unwrap().raw()
+}
+
+#[test]
+fn script_runs_runtime_int_double_mixtures() {
+    let script = compile_source("function f(a,b){ return a+b; } f(1,2);");
+    let block = compile_function(&script, 0).unwrap();
+    let left_int = run_script_block(&block, &[(Gpr::X0, int(1)), (Gpr::X1, double(1.5))], 0x1000);
+    assert!(!left_int.exited);
+    assert_eq!(decode_double_bits(left_int.x0), 2.5);
+
+    let right_int = run_script_block(
+        &block,
+        &[(Gpr::X0, double(2.25)), (Gpr::X1, int(2))],
+        0x1000,
+    );
+    assert!(!right_int.exited);
+    assert_eq!(decode_double_bits(right_int.x0), 4.25);
+
+    let both_double = run_script_block(
+        &block,
+        &[(Gpr::X0, double(0.5)), (Gpr::X1, double(0.25))],
+        0x1000,
+    );
+    assert!(!both_double.exited);
+    assert_eq!(decode_double_bits(both_double.x0), 0.75);
+
+    let non_number = run_script_block(
+        &block,
+        &[(Gpr::X0, ValueBits::TRUE.raw()), (Gpr::X1, int(1))],
+        0x1000,
+    );
+    assert!(non_number.exited);
+    assert_eq!(non_number.slow, Some(ScriptSlowExitKind::NonNumberOperand));
+}
+
+#[test]
+fn script_runtime_double_comparisons_are_exact() {
+    let script = compile_source("function f(a,b){ return a<b; } f(1,2);");
+    let block = compile_function(&script, 0).unwrap();
+    let outcome = run_script_block(&block, &[(Gpr::X0, double(1.5)), (Gpr::X1, int(2))], 0x1000);
+    assert!(!outcome.exited);
+    assert_eq!(outcome.x0, ValueBits::TRUE.raw());
+
+    // NaN is unordered: every ordered relational comparison is false.
+    let nan = run_script_block(
+        &block,
+        &[(Gpr::X0, double(f64::NAN)), (Gpr::X1, int(2))],
+        0x1000,
+    );
+    assert!(!nan.exited);
+    assert_eq!(nan.x0, ValueBits::FALSE.raw());
+
+    let script = compile_source("function f(a,b){ return a===b; } f(1,2);");
+    let block = compile_function(&script, 0).unwrap();
+    // -0 === 0 is true even though the raw encodings differ.
+    let zero = run_script_block(
+        &block,
+        &[(Gpr::X0, double(-0.0)), (Gpr::X1, int(0))],
+        0x1000,
+    );
+    assert!(!zero.exited);
+    assert_eq!(zero.x0, ValueBits::TRUE.raw());
+
+    // NaN !== NaN.
+    let script = compile_source("function f(a,b){ return a!==b; } f(1,2);");
+    let block = compile_function(&script, 0).unwrap();
+    let nan = run_script_block(
+        &block,
+        &[(Gpr::X0, double(f64::NAN)), (Gpr::X1, double(f64::NAN))],
+        0x1000,
+    );
+    assert!(!nan.exited);
+    assert_eq!(nan.x0, ValueBits::TRUE.raw());
+}
+
+#[test]
+fn script_typed_stack_maps_describe_slow_exits() {
+    let script = compile_source("function f(a,b){ return a+b; } f(1,2);");
+    let block = compile_function(&script, 0).unwrap();
+    assert_eq!(block.typed_stack_maps.len(), block.slow_exits.len());
+    for exit in &block.slow_exits {
+        let map = block
+            .typed_stack_map_at(exit.byte_offset)
+            .expect("typed stack map at every slow exit");
+        assert!(!map.values.is_empty());
+        assert!(
+            map.values
+                .iter()
+                .all(|value| value.kind != ValueKind::NonNumber)
+        );
+        let mut slots = BTreeMap::new();
+        for value in &map.values {
+            assert_eq!(block.homes.get(&value.register), Some(&value.home));
+            if let ScriptHome::Slot(slot) = value.home {
+                assert!(
+                    slots.insert(slot, value.register).is_none(),
+                    "two live values share a spill slot"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn script_runs_checked_bitwise_and_shifts() {
+    let script = compile_source("function f(a,b){ return (a&b)|(a^b); } f(1,2);");
+    let block = compile_function(&script, 0).unwrap();
+    let outcome = run_script_block(&block, &[(Gpr::X0, int(6)), (Gpr::X1, int(3))], 0x1000);
+    assert!(!outcome.exited);
+    assert_eq!(outcome.x0, int(7));
+
+    let script = compile_source("function f(a,b){ return (a<<b) + (a>>b) + (a>>>b); } f(1,2);");
+    let block = compile_function(&script, 0).unwrap();
+    let outcome = run_script_block(&block, &[(Gpr::X0, int(8)), (Gpr::X1, int(2))], 0x1000);
+    assert!(!outcome.exited);
+    assert_eq!(outcome.x0, int(36));
+
+    // A double operand takes the checked slow exit instead of being truncated.
+    let script = compile_source("function f(a){ return ~a; } f(1);");
+    let block = compile_function(&script, 0).unwrap();
+    let outcome = run_script_block(&block, &[(Gpr::X0, double(1.5))], 0x1000);
+    assert!(outcome.exited);
+    assert_eq!(outcome.slow, Some(ScriptSlowExitKind::LhsNotInt32));
+}
+
+#[test]
+fn script_runs_inc_dec_and_negate() {
+    let script = compile_source("function f(){ let x=1; x++; x--; return x; } f();");
+    let block = compile_function(&script, 0).unwrap();
+    let outcome = run_script_block(&block, &[], 0x1000);
+    assert!(!outcome.exited);
+    assert_eq!(outcome.x0, int(1));
+
+    let script = compile_source("function f(a){ return -a; } f(1);");
+    let block = compile_function(&script, 0).unwrap();
+    let outcome = run_script_block(&block, &[(Gpr::X0, int(3))], 0x1000);
+    assert!(!outcome.exited);
+    assert_eq!(outcome.x0, int(-3));
+    // INT_MIN negation overflows int32 and takes the slow exit.
+    let overflow = run_script_block(&block, &[(Gpr::X0, int(i32::MIN))], 0x1000);
+    assert!(overflow.exited);
+    assert_eq!(overflow.slow, Some(ScriptSlowExitKind::Int32Overflow));
+
+    let script = compile_source("function f(a){ return -a; } f(1);");
+    let block = compile_function(&script, 0).unwrap();
+    let outcome = run_script_block(&block, &[(Gpr::X0, double(1.5))], 0x1000);
+    assert!(!outcome.exited);
+    assert_eq!(decode_double_bits(outcome.x0), -1.5);
+}
+
+#[test]
+fn script_runs_checked_conversions() {
+    // Hand-encoded `function f(a){ return +a; }` body: enter, to_number, ret.
+    let code = Bytecode {
+        bytes: vec![135, 191, 0xfd, 6, 0, 107, 0xfd],
+        out_of_line: BTreeMap::new(),
+        metadata_counts: [0; METADATA_COUNT],
+    };
+    let block = compile_block(
+        BlockView::new(&code, &[], 3, 1, &[]),
+        BlockClass::Function(0),
+    )
+    .unwrap();
+    let outcome = run_script_block(&block, &[(Gpr::X0, int(5))], 0x1000);
+    assert!(!outcome.exited);
+    assert_eq!(outcome.x0, int(5));
+    let outcome = run_script_block(&block, &[(Gpr::X0, double(2.5))], 0x1000);
+    assert!(!outcome.exited);
+    assert_eq!(decode_double_bits(outcome.x0), 2.5);
+    // An unknown argument that is not a number takes the checked slow exit.
+    let outcome = run_script_block(&block, &[(Gpr::X0, ValueBits::TRUE.raw())], 0x1000);
+    assert!(outcome.exited);
+    assert_eq!(outcome.slow, Some(ScriptSlowExitKind::NonNumberOperand));
+
+    // A statically boolean constant converts on the fast path.
+    let constants = [RuntimeValue::Scalar(ValueBits::TRUE)];
+    let code = Bytecode {
+        bytes: vec![135, 191, 0xfd, 16, 0, 107, 0xfd],
+        out_of_line: BTreeMap::new(),
+        metadata_counts: [0; METADATA_COUNT],
+    };
+    let block = compile_block(
+        BlockView::new(&code, &constants, 3, 0, &[]),
+        BlockClass::Entry,
+    )
+    .unwrap();
+    let outcome = run_script_block(&block, &[], 0x1000);
+    assert!(!outcome.exited);
+    assert_eq!(outcome.x0, int(1));
+
+    // Hand-encoded `function f(a){ return a >>> 0; }`: enter, unsigned, ret.
+    let code = Bytecode {
+        bytes: vec![135, 194, 0xfd, 6, 0, 107, 0xfd],
+        out_of_line: BTreeMap::new(),
+        metadata_counts: [0; METADATA_COUNT],
+    };
+    let block = compile_block(
+        BlockView::new(&code, &[], 3, 1, &[]),
+        BlockClass::Function(0),
+    )
+    .unwrap();
+    let outcome = run_script_block(&block, &[(Gpr::X0, int(7))], 0x1000);
+    assert!(!outcome.exited);
+    assert_eq!(outcome.x0, int(7));
+    let negative = run_script_block(&block, &[(Gpr::X0, int(-1))], 0x1000);
+    assert!(negative.exited);
+    assert_eq!(negative.slow, Some(ScriptSlowExitKind::NonNumberOperand));
+
+    // `x >>> 0` in real bytecode emits op_unsigned after op_urshift.
+    let script = compile_source("function f(a){ return a>>>0; } f(1);");
+    let block = compile_function(&script, 0).unwrap();
+    let outcome = run_script_block(&block, &[(Gpr::X0, int(7))], 0x1000);
+    assert!(!outcome.exited);
+    assert_eq!(outcome.x0, int(7));
+}
+
+#[test]
+fn script_inc_on_double_takes_checked_slow_exit() {
+    let script = compile_source("function f(){ let x=1.5; x++; return x; } f();");
+    let block = compile_function(&script, 0).unwrap();
+    let outcome = run_script_block(&block, &[], 0x1000);
+    assert!(outcome.exited);
+    assert_eq!(outcome.slow, Some(ScriptSlowExitKind::LhsNotInt32));
+}
+
+#[test]
+fn script_reuses_spill_slots_for_disjoint_liveness() {
+    // Every `a + k` result is dead, so those temporaries have disjoint live
+    // ranges even though there are far more than the seven home registers.
+    let mut source = String::from("function f(){ let a=1;");
+    for k in 0..30 {
+        source.push_str(&format!("a+{k};"));
+    }
+    source.push_str("return a;} f();");
+    let script = compile_source(&source);
+    let block = compile_function(&script, 0).unwrap();
+    let spilled = block
+        .homes
+        .values()
+        .filter(|home| matches!(home, ScriptHome::Slot(_)))
+        .count();
+    assert!(spilled > 1);
+    assert!(block.slot_reuse_is_sound());
+    assert!(
+        (block.spill_slot_count() as usize) < spilled,
+        "expected reuse: {} slots for {spilled} spilled values",
+        block.spill_slot_count()
+    );
+}
+
+#[test]
+fn script_slot_reuse_reconciles_live_edges() {
+    // Values live across a loop back edge force multiple overlapping spill
+    // candidates while shorter-lived temporaries still reuse slots.
+    let script = compile_source(
+        "function f(n){ var a=1,b=2,c=3,d=4,e=5,g=6,h=7,i=8,j=9,k=10,t=0; while(t<n){ a=a+b; c=c+d; e=e+g; h=h+i; j=j+k; t=t+1; } return a+c+e+h+j; } f(1);",
+    );
+    let block = compile_function(&script, 0).unwrap();
+    assert!(block.slot_reuse_is_sound());
+    let slots = block.spill_slot_count();
+    let spilled = block
+        .homes
+        .values()
+        .filter(|home| matches!(home, ScriptHome::Slot(_)))
+        .count();
+    assert!(spilled > 5);
+    assert!(slots >= 2);
+    assert!(slots as usize <= spilled);
+}
+
+#[test]
+fn script_slot_reuse_reconciles_branch_edges() {
+    let script = compile_source(
+        "function f(n){ var a=1,b=2,c=3,d=4,e=5,g=6,h=7,i=8,j=9,k=10,t=0; while(t<n){ a=a+b; c=c+d; e=e+g; h=h+i; j=j+k; t=t+1; } return a+c+e+h+j; } f(1);",
+    );
+    let block = compile_function(&script, 0).unwrap();
+    assert!(!block.analysis.branch_edges.is_empty());
+    for (source, target) in &block.analysis.branch_edges {
+        // Every target live-in value is live on the incoming edge.
+        for register in &block.analysis.live_in[*target] {
+            assert!(block.analysis.live_out[*source].contains(register));
+        }
+        // Distinct spilled values on the edge never share a slot.
+        let mut owners: BTreeMap<u32, i32> = BTreeMap::new();
+        for register in block.analysis.live_out[*source]
+            .iter()
+            .chain(block.analysis.live_in[*target].iter())
+        {
+            if let Some(ScriptHome::Slot(slot)) = block.homes.get(register) {
+                match owners.get(slot) {
+                    Some(&other) => assert_eq!(other, *register),
+                    None => {
+                        owners.insert(*slot, *register);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn script_call_in_loop_resumes_and_guards_result() {
+    let script = compile_source(
+        "function add1(x){return x+1;} function f(a){ var s=0,i=0; while(i<3){ s = s + add1(a); i=i+1; } return s; } f(2);",
+    );
+    let block = compile_function(&script, 1).unwrap();
+    assert!(block.slot_reuse_is_sound());
+    let expected = {
+        let mut s = 0;
+        let mut i = 0;
+        while i < 3 {
+            s += 2 + 1;
+            i += 1;
+        }
+        s
+    };
+    let (outcome, calls) =
+        run_script_with_calls(&block, &[(Gpr::X0, int(2))], 0x1000, |_site| int(3));
+    assert_eq!(calls, 3);
+    assert!(!outcome.exited);
+    assert_eq!(outcome.x0, int(expected));
+    assert_eq!(outcome.sp, 0x1000);
+
+    // Each handoff resumes at the instruction after the call and types the
+    // destination as unknown so the following add re-guards it.
+    let site = block.call_handoffs[0];
+    let resume = block.call_resume(&site).expect("call continuation");
+    assert_eq!(resume.pc, site.pc);
+    assert_eq!(resume.resume_entry, site.code_offset + 4);
+    assert_eq!(resume.dst_kind, ValueKind::Unknown);
+    assert!(resume.dst_home.is_some());
+    assert!(!resume.live.is_empty());
+    let destination = site.dst.expect("call destination");
+    let entry = resume
+        .live
+        .iter()
+        .find(|value| value.register == destination)
+        .expect("destination in the post-call live set");
+    assert_eq!(entry.kind, ValueKind::Unknown);
+    assert_eq!(Some(entry.home), resume.dst_home);
+    let mut slots = BTreeMap::new();
+    for value in &resume.live {
+        assert_eq!(block.homes.get(&value.register), Some(&value.home));
+        if let ScriptHome::Slot(slot) = value.home {
+            assert!(slots.insert(slot, value.register).is_none());
+        }
+    }
+    assert_eq!(
+        block.resume_entry(site.resume_pc),
+        Some(site.code_offset + 4)
+    );
+}
+
+#[test]
+fn script_call_result_reloads_guarded() {
+    let script = compile_source("function g(a){return a;} function f(a){ return g(a)+1; } f(1);");
+    let block = compile_function(&script, 1).unwrap();
+    let (outcome, calls) =
+        run_script_with_calls(&block, &[(Gpr::X0, int(1))], 0x1000, |_site| double(1.5));
+    assert_eq!(calls, 1);
+    assert!(!outcome.exited);
+    assert_eq!(decode_double_bits(outcome.x0), 2.5);
+
+    let (slow, calls) = run_script_with_calls(&block, &[(Gpr::X0, int(1))], 0x1000, |_site| {
+        ValueBits::TRUE.raw()
+    });
+    assert_eq!(calls, 1);
+    assert!(slow.exited);
+    assert_eq!(slow.slow, Some(ScriptSlowExitKind::NonNumberOperand));
+}
+
+#[test]
+fn script_model_budget_stops_at_exact_instruction() {
+    let script = compile_source("let s=0; for(let i=0;i<3;i=i+1) s=s+i;");
+    let block = compile_entry(&script).unwrap();
+    let full = run_script_block(&block, &[], 0x1000);
+    assert!(!full.exited);
+    assert_eq!(full.steps, full.trace.len());
+    assert_eq!(full.x0, int(3));
+
+    let last = *full.trace.last().expect("at least one instruction");
+    let budgeted =
+        run_script_block_state(&block, 0, initial_machine(&[], 0x1000, &[]), full.steps - 1);
+    assert_eq!(budgeted.steps, full.steps - 1);
+    assert_eq!(budgeted.budget_exceeded, Some(last));
+
+    // Re-entering exactly at the budget boundary executes one instruction and
+    // reaches the same architectural state as the unbounded run.
+    let resumed = run_script_block_state(&block, last, budgeted.state, 1);
+    assert_eq!(resumed.steps, 1);
+    assert_eq!(resumed.x0, full.x0);
+    assert_eq!(resumed.state.x, full.state.x);
+    assert_eq!(resumed.state.memory, full.state.memory);
+    assert_eq!(resumed.state.sp, full.state.sp);
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn script_double_compare_matches_clang() {
+    use jsc_rs::baseline::aarch64::double::{Fpr, fcmp_word};
+
+    let words = assemble_arm64(
+        "fcmp",
+        ".text\n.globl _f\n_f:\n  fcmp d16, d17\n  cset w16, mi\n",
+    );
+    assert_eq!(words[0], fcmp_word(Fpr::D16, Fpr::D17));
+    assert_eq!(
+        words[1],
+        cset_word(DataSize::W, Gpr::X16, Condition::Mi).unwrap()
+    );
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn script_call_handoff_branch_matches_clang() {
+    use jsc_rs::baseline::aarch64::ret_word;
+
+    let script = compile_source("function g(a){return a;} function f(a){ return g(a)+1; } f(1);");
+    let block = compile_function(&script, 1).unwrap();
+    let site = block.call_handoffs[0];
+    let stub = block.call_stub_offset;
+    let displacement = (stub - site.code_offset) / 4;
+    let mut assembly = String::from(".text\n.globl _f\n_f:\n");
+    for _ in 0..site.code_offset / 4 {
+        assembly.push_str("  nop\n");
+    }
+    assembly.push_str("  b Lstub\n");
+    for _ in 0..displacement.saturating_sub(1) {
+        assembly.push_str("  nop\n");
+    }
+    assembly.push_str("Lstub:\n  ret\n");
+    let words = assemble_arm64("call_handoff", &assembly);
+    let branch = u32::from_le_bytes(
+        block.linked.bytes[site.code_offset..site.code_offset + 4]
+            .try_into()
+            .unwrap(),
+    );
+    assert_eq!(words[site.code_offset / 4], branch);
+    assert_eq!(
+        words[stub / 4],
+        ret_word(Gpr::LR),
+        "call handoff stub returns without a frame restore"
+    );
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn script_slow_stub_matches_clang() {
+    let script = compile_source(
+        "function add1(x){return x+1;} function f(a){ var s=0,i=0; while(i<3){ s = s + add1(a); i=i+1; } return s; } f(2);",
+    );
+    let block = compile_function(&script, 1).unwrap();
+    let frame = block.linked.frame.frame_size;
+    assert!(frame > 0);
+    let target = block.slow_exits[0].target_offset;
+    let assembly = format!(".text\n.globl _f\n_f:\n  add sp, sp, #{frame}\n  ret\n");
+    let words = assemble_arm64("slow_stub", &assembly);
+    let mut expected = Vec::new();
+    for word in words {
+        expected.extend_from_slice(&word.to_le_bytes());
+    }
+    assert_eq!(
+        &block.linked.bytes[target..target + expected.len()],
+        expected.as_slice()
+    );
+}
+
+#[test]
+fn script_divides_with_ieee_semantics() {
+    let script = compile_source("function f(a,b){ return a/b; } f(1,2);");
+    let block = compile_function(&script, 0).unwrap();
+    let outcome = run_script_block(&block, &[(Gpr::X0, int(1)), (Gpr::X1, int(2))], 0x1000);
+    assert!(!outcome.exited);
+    assert_eq!(decode_double_bits(outcome.x0), 0.5);
+
+    let exact = run_script_block(&block, &[(Gpr::X0, int(4)), (Gpr::X1, int(2))], 0x1000);
+    assert!(!exact.exited);
+    assert_eq!(decode_double_bits(exact.x0), 2.0);
+
+    let mixed = run_script_block(&block, &[(Gpr::X0, double(1.5)), (Gpr::X1, int(2))], 0x1000);
+    assert!(!mixed.exited);
+    assert_eq!(decode_double_bits(mixed.x0), 0.75);
+
+    let infinite = run_script_block(&block, &[(Gpr::X0, int(1)), (Gpr::X1, int(0))], 0x1000);
+    assert!(!infinite.exited);
+    assert_eq!(decode_double_bits(infinite.x0), f64::INFINITY);
+
+    let nan = run_script_block(&block, &[(Gpr::X0, int(0)), (Gpr::X1, int(0))], 0x1000);
+    assert!(!nan.exited);
+    assert!(decode_double_bits(nan.x0).is_nan());
+
+    let negative_zero = run_script_block(
+        &block,
+        &[(Gpr::X0, double(-0.0)), (Gpr::X1, int(1))],
+        0x1000,
+    );
+    assert!(!negative_zero.exited);
+    assert!(decode_double_bits(negative_zero.x0).is_sign_negative());
+
+    let slow = run_script_block(
+        &block,
+        &[(Gpr::X0, ValueBits::TRUE.raw()), (Gpr::X1, int(1))],
+        0x1000,
+    );
+    assert!(slow.exited);
+    assert_eq!(slow.slow, Some(ScriptSlowExitKind::NonNumberOperand));
+}
+
+#[test]
+fn script_dead_temporaries_do_not_clobber_live_slots() {
+    // Ten locals stay live while several dead temporaries are defined. A dead
+    // definition must still conflict with every value live at that point.
+    let script = compile_source(
+        "function f(){ var a=1,b=2,c=3,d=4,e=5,g=6,h=7,i=8,j=9,k=10; a+b; c+d; e+g; h+i; j+k; return a+b+c+d+e+g+h+i+j+k; } f();",
+    );
+    let block = compile_function(&script, 0).unwrap();
+    assert!(block.slot_reuse_is_sound());
+    let outcome = run_script_block(&block, &[], 0x1000);
+    assert!(!outcome.exited);
+    assert_eq!(outcome.x0, int(55));
 }

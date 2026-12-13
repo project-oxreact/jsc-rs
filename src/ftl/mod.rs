@@ -16,7 +16,9 @@ mod abi;
 #[cfg(feature = "baseline-jit")]
 pub(crate) mod native;
 #[cfg(feature = "baseline-jit")]
-pub use native::{Completion, NativeError, NativeFunction, NativeRun, compile_function};
+pub use native::{
+    Completion, NativeError, NativeFunction, NativeRun, POLL_INTERVAL, compile_function,
+};
 mod cfg;
 mod contract;
 use contract::{ACTIVE, poll};

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Direct rel32 branches for forward edges. Backward edges terminate
-//! the current native invocation. After polling cancellation the host
+//! Direct rel32 branches. Backward edges share a bounded countdown
+//! across every loop in the frame. After polling cancellation the host
 //! can enter only a registered stub that reloads the context registers.
 use super::*;
 use b3::BlockId;
@@ -31,6 +31,9 @@ impl Edges {
             a.movq_rm(Rax, slot(code.procedure().len() + reg)?, Rsi);
         }
         if to.index() <= from.index() {
+            a.decq_r(R11);
+            let direct = a.jne_rel32();
+            link(a, direct, self.labels[to.index() as usize])?;
             self.resume.insert(to);
             finish(a, BACKEDGE, to.index() as i32);
         } else {
