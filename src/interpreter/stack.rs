@@ -3,6 +3,8 @@
 // adapted from WebKit Source/JavaScriptCore/interpreter/CallFrame.h and
 // llint/LowLevelInterpreter{,64}.asm. See WEBKIT-LICENSES and COPYING.LIB.
 
+mod microtasks;
+
 use super::object::{CallArguments, ClosureTrace, HostConstructor, Realm};
 use super::{CallKind, Error, Exit, FieldSite, Frame, Runtime, RuntimeValue, Site, Word};
 use crate::emitter::Bytecode;
@@ -156,6 +158,7 @@ struct Activation<'a, B> {
     field_site: Option<FieldSite>,
     constructing: bool,
     trap: Option<Box<super::object::proxy::Trap>>,
+    job_callback: bool,
     // When suspended, this is the destination in this frame for op_ret.
     dst: Destination,
 }
@@ -192,6 +195,7 @@ impl<'a, B> Activation<'a, B> {
             field_site: None,
             constructing: false,
             trap: None,
+            job_callback: false,
             dst: Destination::Discard,
         })
     }
@@ -271,6 +275,7 @@ struct Stack<'a, B> {
     live: Vec<usize>,
     free: Vec<usize>,
     retired_words: usize,
+    tasks: microtasks::Tasks,
 }
 
 impl<'a, B: Copy> Stack<'a, B> {
@@ -384,6 +389,8 @@ impl<'a, B: Copy> Stack<'a, B> {
         let mut marked = vec![false; self.frames.len()];
         let mut pending = self.live.clone();
         let mut objects = ClosureTrace::new(realm);
+        self.tasks.trace(&mut objects);
+        objects.follow(&mut pending)?;
         while let Some(id) = pending.pop() {
             if marked[id] {
                 continue;
@@ -461,6 +468,7 @@ pub(crate) fn execute_script<B: Copy>(
     functions: &[Block<B>],
     mut budget: usize,
     script_source: &[u16],
+    print: B,
     mut host: impl FnMut(B, &[RuntimeValue], Runtime<'_>, &[u16]) -> Result<RuntimeValue, Error>,
 ) -> Result<RuntimeValue, Error> {
     let realm = std::rc::Rc::<Realm>::default();
@@ -476,10 +484,22 @@ pub(crate) fn execute_script<B: Copy>(
         live: vec![0],
         free: Vec::new(),
         retired_words: 0,
+        tasks: microtasks::Tasks::default(),
     };
+    let mut completion = None;
     loop {
         if stack.retired_words >= MAX_STACK_WORDS / 16 {
             stack.reclaim(&realm, &mut available)?;
+        }
+        if stack.tasks.busy() || stack.live.is_empty() {
+            if stack.live.is_empty() && stack.tasks.idle() {
+                return completion.ok_or(Error::Heap);
+            }
+            budget = budget.checked_sub(1).ok_or(Error::BudgetExceeded(0))?;
+            stack.step(&functions, &realm, &mut available, |args| {
+                host(print, args, Runtime::new(&realm), script_source)
+            })?;
+            continue;
         }
         let active = stack.last_mut().expect("script frame");
         let block = active.block.clone();
@@ -647,6 +667,11 @@ pub(crate) fn execute_script<B: Copy>(
                 stack.last_mut().unwrap().frame().0.write(dst, callback)?;
             }
             Exit::Return(value) => {
+                if active.job_callback {
+                    stack.pop(&mut available);
+                    stack.tasks.finish(Ok(value));
+                    continue;
+                }
                 // Validate a derived return after all finally clauses. Errors
                 // here belong to the caller's construct site, outside any
                 // catch in the constructor that just completed.
@@ -691,7 +716,8 @@ pub(crate) fn execute_script<B: Copy>(
                     }
                 };
                 let Some(caller) = stack.last_mut() else {
-                    return Ok(value);
+                    completion = Some(value);
+                    continue;
                 };
                 match caller.dst {
                     Destination::Register(dst) => caller.frame().0.write(dst, value)?,
@@ -757,6 +783,17 @@ pub(crate) fn execute_script<B: Copy>(
                     return Err(unsupported);
                 }
                 active.pc = resume;
+                if let Callee::Register(reg) = target {
+                    let function = active.frame().0.read(reg)?;
+                    if function
+                        .object()
+                        .is_ok_and(|o| o.promise_function().is_some())
+                    {
+                        active.call_site = offset;
+                        stack.tasks.start(function, receiver, args, construct, dst);
+                        continue;
+                    }
+                }
                 // An exported function of a WebAssembly instance is a value that
                 // runs here, like a builtin, and not a script function.
                 let host_constructor = match target {
@@ -1086,6 +1123,11 @@ fn unwind<B: Copy>(
             }
             let binding = handler.binding;
             frame.frame().0.write(binding, value)?;
+            return Ok(None);
+        }
+        if frame.job_callback {
+            stack.pop(available);
+            stack.tasks.finish(Err(value));
             return Ok(None);
         }
         stack.pop(available);

@@ -114,6 +114,8 @@ pub(super) enum Host {
     RegExpTestResult,
     RegExpTestBuiltin,
     IsCallable,
+    PromiseValue,
+    ShellFunction(bool),
     Date(Date),
     ArrayBuffer,
     IsView,
@@ -1397,6 +1399,8 @@ impl Builtin {
                 return runtime.construct_regex(args, self.construct, site);
             }
             Host::RegExpValue => return runtime.regexp_constructor(),
+            Host::PromiseValue => return runtime.promise_constructor(),
+            Host::ShellFunction(print) => return runtime.shell_function(print),
             Host::ArrayBuffer => {
                 return runtime.construct_array_buffer(args, self.construct, site);
             }

@@ -1,0 +1,668 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Script checkpoints use VM frames and the instruction budget. Unlike the
+//! stand-alone jobs module, queued handlers can capture live lexical frames.
+//! Keep calls and completions iterative, including nested thenable getters.
+
+use super::*;
+use crate::handles::Value;
+use crate::objects::promise::{Function, Reaction};
+use RuntimeValue as R;
+use std::{cell::Cell, collections::VecDeque, rc::Rc};
+
+type Outcome = Result<R, R>;
+const UNDEFINED: R = R::Scalar(Word::UNDEFINED);
+
+enum Job {
+    Reaction(R),
+    Thenable { target: R, object: R, then: R },
+}
+
+enum Step {
+    Call {
+        function: R,
+        receiver: R,
+        args: Vec<R>,
+        construct: bool,
+    },
+    Complete(Outcome),
+    Drain,
+}
+
+enum After {
+    Script(i32),
+    Job,
+    Drain,
+    Return(R),
+    Executor {
+        target: R,
+        called: Rc<Cell<bool>>,
+    },
+    Getter {
+        target: R,
+        object: R,
+        original: Option<Outcome>,
+    },
+    Handler(R),
+    Finally {
+        target: R,
+        original: Outcome,
+    },
+}
+
+#[derive(Default)]
+pub(super) struct Tasks {
+    queue: VecDeque<Job>,
+    next: Option<Step>,
+    after: Vec<After>,
+}
+
+fn callable(value: &R) -> bool {
+    value.object().is_ok_and(|o| o.is_callback())
+}
+
+fn handler_id(value: &R) -> Value {
+    value
+        .object()
+        .ok()
+        .filter(|o| o.is_callback())
+        .map_or(Value::UNDEFINED, |o| o.identity())
+}
+
+fn argument(args: &[R], index: usize) -> R {
+    args.get(index).cloned().unwrap_or(UNDEFINED)
+}
+
+impl Tasks {
+    pub(super) fn busy(&self) -> bool {
+        self.next.is_some()
+    }
+    pub(super) fn idle(&self) -> bool {
+        !self.busy() && self.queue.is_empty()
+    }
+
+    pub(super) fn trace(&self, trace: &mut ClosureTrace<'_>) {
+        let mut mark = |v: &R| trace.register(v);
+        for job in &self.queue {
+            match job {
+                Job::Reaction(source) => mark(source),
+                Job::Thenable {
+                    target,
+                    object,
+                    then,
+                } => {
+                    mark(target);
+                    mark(object);
+                    mark(then)
+                }
+            }
+        }
+        for after in &self.after {
+            match after {
+                After::Return(v) | After::Handler(v) | After::Executor { target: v, .. } => mark(v),
+                After::Getter {
+                    target,
+                    object,
+                    original,
+                } => {
+                    mark(target);
+                    mark(object);
+                    if let Some(Ok(value) | Err(value)) = original {
+                        mark(value)
+                    }
+                }
+                After::Finally { target, original } => {
+                    mark(target);
+                    mark(original.as_ref().unwrap_or_else(|v| v))
+                }
+                After::Script(_) | After::Job | After::Drain => {}
+            }
+        }
+        match &self.next {
+            Some(Step::Call {
+                function,
+                receiver,
+                args,
+                ..
+            }) => {
+                mark(function);
+                mark(receiver);
+                args.iter().for_each(mark)
+            }
+            Some(Step::Complete(Ok(value) | Err(value))) => mark(value),
+            _ => {}
+        }
+    }
+
+    pub(super) fn start(
+        &mut self,
+        function: R,
+        receiver: R,
+        args: Vec<R>,
+        construct: bool,
+        dst: i32,
+    ) {
+        self.after.push(After::Script(dst));
+        self.next = Some(Step::Call {
+            function,
+            receiver,
+            args,
+            construct,
+        });
+    }
+
+    fn call(&mut self, function: R, receiver: R, args: Vec<R>, after: After) {
+        self.after.push(after);
+        self.next = Some(Step::Call {
+            function,
+            receiver,
+            args,
+            construct: false,
+        });
+    }
+
+    pub(super) fn finish(&mut self, result: Outcome) {
+        self.next = Some(Step::Complete(result));
+    }
+
+    fn fail(&mut self, realm: &Rc<Realm>, message: &str) -> Result<(), Error> {
+        self.finish(Err(realm.exception("TypeError", R::text(message))?));
+        Ok(())
+    }
+
+    fn settle(
+        &mut self,
+        realm: &Rc<Realm>,
+        target: R,
+        rejected: bool,
+        result: R,
+    ) -> Result<(), Error> {
+        let n = realm.settle(&target, rejected, result)?;
+        self.queue
+            .extend((0..n).map(|_| Job::Reaction(target.clone())));
+        self.finish(Ok(UNDEFINED));
+        Ok(())
+    }
+
+    fn attach(&mut self, realm: &Realm, source: R, reaction: Reaction) -> Result<(), Error> {
+        if realm.attach(&source, reaction)? {
+            self.queue.push_back(Job::Reaction(source));
+        }
+        Ok(())
+    }
+
+    // Get(then) is synchronous, but calling it is always a new microtask.
+    fn resolve(&mut self, realm: &Rc<Realm>, target: R, value: R) -> Result<(), Error> {
+        if target == value {
+            let reason =
+                realm.exception("TypeError", R::text("Cannot resolve a promise with itself"))?;
+            return self.settle(realm, target, true, reason);
+        }
+        self.get_then(realm, target, value, None)
+    }
+
+    // A finally callback only delays propagation if its result is thenable.
+    fn get_then(
+        &mut self,
+        realm: &Rc<Realm>,
+        target: R,
+        value: R,
+        original: Option<Outcome>,
+    ) -> Result<(), Error> {
+        let R::Object(object) = &value else {
+            return self.then_value(realm, target, value, UNDEFINED, original);
+        };
+        match object.get(&"then".encode_utf16().collect::<Vec<_>>()) {
+            Ok(then) => self.then_value(realm, target, value, then, original),
+            Err(Error::Accessor(call)) => {
+                self.call(
+                    R::Object(call.function),
+                    call.receiver,
+                    vec![],
+                    After::Getter {
+                        target,
+                        object: value,
+                        original,
+                    },
+                );
+                Ok(())
+            }
+            Err(Error::Thrown { value, .. }) => self.settle(realm, target, true, value),
+            Err(Error::Property) => self.settle(realm, target, true, realm.property_error()?),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn then_value(
+        &mut self,
+        realm: &Rc<Realm>,
+        target: R,
+        object: R,
+        then: R,
+        original: Option<Outcome>,
+    ) -> Result<(), Error> {
+        if let Some(original) = original {
+            if !callable(&then) {
+                return self.complete(realm, After::Handler(target), original);
+            }
+            let native = object.object()?.is_promise()
+                && matches!(then.object()?.promise_function(), Some(Function::Then));
+            let wait = if native {
+                object.clone()
+            } else {
+                realm.new_promise()?
+            };
+            let rejected = original.is_err();
+            let result = realm.promise_result(original.unwrap_or_else(|v| v))?;
+            self.attach(
+                realm,
+                wait.clone(),
+                Reaction::Restore {
+                    target: target.object()?.identity(),
+                    result,
+                    rejected,
+                },
+            )?;
+            if !native {
+                self.queue.push_back(Job::Thenable {
+                    target: wait,
+                    object,
+                    then,
+                });
+            }
+            self.finish(Ok(UNDEFINED));
+            return Ok(());
+        }
+        if !callable(&then) {
+            return self.settle(realm, target, false, object);
+        }
+        self.queue.push_back(Job::Thenable {
+            target,
+            object,
+            then,
+        });
+        self.finish(Ok(UNDEFINED));
+        Ok(())
+    }
+
+    fn executor(
+        &mut self,
+        realm: &Rc<Realm>,
+        target: R,
+        function: R,
+        receiver: R,
+    ) -> Result<(), Error> {
+        let called = Rc::new(Cell::new(false));
+        let pair = realm.resolvers(&target, &called)?;
+        self.call(function, receiver, pair, After::Executor { target, called });
+        Ok(())
+    }
+
+    fn intrinsic(
+        &mut self,
+        realm: &Rc<Realm>,
+        kind: Function,
+        receiver: R,
+        args: &[R],
+        construct: bool,
+    ) -> Result<(), Error> {
+        if construct && !matches!(kind, Function::Constructor) {
+            return self.fail(realm, "Value is not a constructor");
+        }
+        let first = argument(args, 0);
+        match kind {
+            Function::Constructor => {
+                if !construct {
+                    return self.fail(realm, "Cannot call a constructor Promise without |new|");
+                }
+                if !callable(&first) {
+                    return self.fail(realm, "Promise constructor takes a function argument");
+                }
+                let target = realm.new_promise()?;
+                self.after.push(After::Return(target.clone()));
+                self.executor(realm, target, first, UNDEFINED)
+            }
+            Function::Resolver {
+                promise,
+                called,
+                reject,
+            } => {
+                if called.replace(true) {
+                    self.finish(Ok(UNDEFINED));
+                    return Ok(());
+                }
+                let target = realm.promise_value(promise)?;
+                if reject {
+                    self.settle(realm, target, true, first)
+                } else {
+                    self.resolve(realm, target, first)
+                }
+            }
+            Function::Resolve | Function::Reject => {
+                if !matches!(receiver, R::Object(_)) {
+                    return self.fail(realm, "|this| is not an object");
+                }
+                if !matches!(
+                    receiver.object().ok().and_then(|o| o.promise_function()),
+                    Some(Function::Constructor)
+                ) {
+                    if receiver
+                        .object()
+                        .is_ok_and(|o| o.callback_info().is_some_and(|info| info.constructible))
+                    {
+                        return Err(Error::Unsupported {
+                            offset: 0,
+                            opcode: "custom promise constructor",
+                        });
+                    }
+                    return self.fail(realm, "argument is not a constructor");
+                }
+                if matches!(kind, Function::Resolve) && first.object().is_ok_and(|o| o.is_promise())
+                {
+                    first.object()?.check_promise_constructor()?;
+                    self.finish(Ok(first));
+                    return Ok(());
+                }
+                let target = realm.new_promise()?;
+                self.after.push(After::Return(target.clone()));
+                if matches!(kind, Function::Reject) {
+                    self.settle(realm, target, true, first)
+                } else {
+                    self.resolve(realm, target, first)
+                }
+            }
+            Function::Then | Function::Catch | Function::Finally => {
+                if !matches!(kind, Function::Then) {
+                    let Ok(object) = receiver.object() else {
+                        return self.fail(realm, "|this| is not an object");
+                    };
+                    let then = object
+                        .get(&"then".encode_utf16().collect::<Vec<_>>())
+                        .map_err(|e| match e {
+                            Error::Accessor(_) => Error::Unsupported {
+                                offset: 0,
+                                opcode: "custom then accessor",
+                            },
+                            error => error,
+                        })?;
+                    if !callable(&then) {
+                        return self.fail(realm, "|this|.then is not a function");
+                    }
+                    if !matches!(then.object()?.promise_function(), Some(Function::Then)) {
+                        if matches!(kind, Function::Finally) {
+                            return Err(Error::Unsupported {
+                                offset: 0,
+                                opcode: "custom then in finally",
+                            });
+                        }
+                        self.next = Some(Step::Call {
+                            function: then,
+                            receiver,
+                            args: vec![UNDEFINED, first],
+                            construct: false,
+                        });
+                        return Ok(());
+                    }
+                }
+                if !receiver.object().is_ok_and(|o| o.is_promise()) {
+                    return self.fail(realm, "|this| is not a Promise");
+                }
+                receiver.object()?.check_promise_constructor()?;
+                let child = realm.new_promise()?;
+                let target = child.object()?.identity();
+                let reaction = match kind {
+                    Function::Finally if callable(&first) => Reaction::Finally {
+                        target,
+                        callback: handler_id(&first),
+                    },
+                    Function::Finally => Reaction::Forward(target),
+                    Function::Catch => Reaction::Then {
+                        target,
+                        fulfilled: Value::UNDEFINED,
+                        rejected: handler_id(&first),
+                    },
+                    _ => Reaction::Then {
+                        target,
+                        fulfilled: handler_id(&first),
+                        rejected: handler_id(&argument(args, 1)),
+                    },
+                };
+                self.attach(realm, receiver, reaction)?;
+                self.finish(Ok(child));
+                Ok(())
+            }
+            Function::Drain => {
+                self.next = Some(Step::Drain);
+                Ok(())
+            }
+            Function::Print => unreachable!(),
+        }
+    }
+
+    fn run_job(&mut self, realm: &Rc<Realm>, job: Job) -> Result<(), Error> {
+        let source = match job {
+            Job::Thenable {
+                target,
+                object,
+                then,
+            } => {
+                if object.object()?.is_promise()
+                    && matches!(then.object()?.promise_function(), Some(Function::Then))
+                {
+                    self.attach(
+                        realm,
+                        object,
+                        Reaction::Forward(target.object()?.identity()),
+                    )?;
+                    self.finish(Ok(UNDEFINED));
+                    return Ok(());
+                }
+                return self.executor(realm, target, then, object);
+            }
+            Job::Reaction(source) => source,
+        };
+        let (reaction, rejected, value) = realm.take_reaction(&source)?;
+        match reaction {
+            Reaction::Forward(target) => {
+                self.settle(realm, realm.promise_value(target)?, rejected, value)
+            }
+            Reaction::Then {
+                target,
+                fulfilled,
+                rejected: on_error,
+            } => {
+                let callback = if rejected { on_error } else { fulfilled };
+                let target = realm.promise_value(target)?;
+                if callback == Value::UNDEFINED {
+                    if rejected {
+                        return self.settle(realm, target, true, value);
+                    }
+                    return self.resolve(realm, target, value);
+                }
+                self.call(
+                    realm.promise_value(callback)?,
+                    UNDEFINED,
+                    vec![value],
+                    After::Handler(target),
+                );
+                Ok(())
+            }
+            Reaction::Finally { target, callback } => {
+                let original = if rejected { Err(value) } else { Ok(value) };
+                self.call(
+                    realm.promise_value(callback)?,
+                    UNDEFINED,
+                    vec![],
+                    After::Finally {
+                        target: realm.promise_value(target)?,
+                        original,
+                    },
+                );
+                Ok(())
+            }
+            Reaction::Restore {
+                target,
+                result,
+                rejected: original_error,
+            } => {
+                if rejected {
+                    self.settle(realm, realm.promise_value(target)?, true, value)
+                } else {
+                    let value = realm.promise_value(result)?;
+                    let original = if original_error {
+                        Err(value)
+                    } else {
+                        Ok(value)
+                    };
+                    self.complete(
+                        realm,
+                        After::Handler(realm.promise_value(target)?),
+                        original,
+                    )
+                }
+            }
+        }
+    }
+
+    fn complete(&mut self, realm: &Rc<Realm>, after: After, result: Outcome) -> Result<(), Error> {
+        match after {
+            After::Job => Ok(()),
+            After::Drain => {
+                self.next = Some(Step::Drain);
+                Ok(())
+            }
+            After::Return(value) => {
+                self.finish(Ok(value));
+                Ok(())
+            }
+            After::Executor { target, called } => {
+                if let Err(reason) = result
+                    && !called.replace(true)
+                {
+                    return self.settle(realm, target, true, reason);
+                }
+                self.finish(Ok(UNDEFINED));
+                Ok(())
+            }
+            After::Getter {
+                target,
+                object,
+                original,
+            } => match result {
+                Ok(then) => self.then_value(realm, target, object, then, original),
+                Err(reason) => self.settle(realm, target, true, reason),
+            },
+            After::Handler(target) => match result {
+                Ok(value) => self.resolve(realm, target, value),
+                Err(reason) => self.settle(realm, target, true, reason),
+            },
+            After::Finally { target, original } => {
+                let value = match result {
+                    Ok(v) => v,
+                    Err(reason) => return self.settle(realm, target, true, reason),
+                };
+                self.get_then(realm, target, value, Some(original))
+            }
+            After::Script(_) => unreachable!(),
+        }
+    }
+}
+
+impl<'a, B: Copy> Stack<'a, B> {
+    pub(super) fn step(
+        &mut self,
+        functions: &[Code<'a, B>],
+        realm: &Rc<Realm>,
+        available: &mut usize,
+        print: impl FnOnce(&[R]) -> Result<R, Error>,
+    ) -> Result<(), Error> {
+        let Some(step) = self.tasks.next.take() else {
+            let job = self.tasks.queue.pop_front().ok_or(Error::Heap)?;
+            self.tasks.after.push(After::Job);
+            return self.tasks.run_job(realm, job);
+        };
+        match step {
+            Step::Drain => {
+                if let Some(job) = self.tasks.queue.pop_front() {
+                    self.tasks.after.push(After::Drain);
+                    self.tasks.run_job(realm, job)
+                } else {
+                    self.tasks.finish(Ok(UNDEFINED));
+                    Ok(())
+                }
+            }
+            Step::Complete(outcome) => {
+                let after = self.tasks.after.pop().ok_or(Error::Heap)?;
+                if let After::Script(dst) = after {
+                    let caller = self.last_mut().ok_or(Error::Heap)?;
+                    let offset = caller.call_site;
+                    match outcome {
+                        Ok(v) => caller.frame().0.write(dst, v)?,
+                        Err(value) => {
+                            if let Some(value) = unwind(self, available, offset, value)? {
+                                return Err(Error::Thrown { offset, value });
+                            }
+                        }
+                    }
+                    Ok(())
+                } else {
+                    self.tasks.complete(realm, after, outcome)
+                }
+            }
+            Step::Call {
+                function,
+                receiver,
+                args,
+                construct,
+            } => {
+                let object = function.object()?;
+                if let Some(kind) = object.promise_function() {
+                    if matches!(kind, Function::Print) {
+                        self.tasks.finish(Ok(print(&args)?));
+                        return Ok(());
+                    }
+                    return self
+                        .tasks
+                        .intrinsic(realm, kind, receiver, &args, construct);
+                }
+                let Some(info) = object.callback_info() else {
+                    return Err(Error::Unsupported {
+                        offset: 0,
+                        opcode: "promise host callback",
+                    });
+                };
+                let block = functions.get(info.index).ok_or(Error::Heap)?;
+                if let FunctionKind::ClassConstructor(name) = &block.kind {
+                    return self.tasks.fail(
+                        realm,
+                        &format!(
+                            "Cannot call a class constructor{} without |new|",
+                            class_suffix(name.as_deref())
+                        ),
+                    );
+                }
+                let child = if self.live.len() > MAX_CALLS {
+                    Err(Error::StackOverflow)
+                } else {
+                    Activation::new(block.clone(), &args, *available, Some(info.parent))
+                };
+                let mut child = match child {
+                    Ok(frame) => frame,
+                    Err(Error::StackOverflow) => {
+                        self.tasks.finish(Err(realm.exception(
+                            "RangeError",
+                            R::text("Maximum call stack size exceeded."),
+                        )?));
+                        return Ok(());
+                    }
+                    Err(e) => return Err(e),
+                };
+                *available -= child.registers.len();
+                child.job_callback = true;
+                child.registers[block.locals + CALLEE] = function;
+                child.registers[block.locals + FIRST_ARGUMENT - 1] = receiver;
+                self.push(child);
+                Ok(())
+            }
+        }
+    }
+}

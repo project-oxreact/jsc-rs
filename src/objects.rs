@@ -82,6 +82,7 @@ mod array_exotic;
 mod collection;
 mod integrity;
 mod private_fields;
+pub(crate) mod promise;
 mod proxy;
 mod storage;
 
@@ -254,6 +255,7 @@ pub struct Object {
     // on receivers that actually acquire a private field.
     private_fields: Option<Box<PrivateFields>>,
     proxy: Option<Box<proxy::State>>,
+    pub(crate) promise: Option<Box<promise::Slot>>,
     function: Option<Function>,
     /// Present for array exotic objects: indexed elements and `length`.
     array: Option<Elements>,
@@ -289,6 +291,9 @@ impl Object {
     pub(crate) fn visit_values(&self, visit: &mut impl FnMut(Value)) {
         if let Some(proto) = self.proto {
             visit(Value::Cell(proto));
+        }
+        if let Some(slot) = &self.promise {
+            slot.visit(visit);
         }
         if let Some(fields) = &self.private_fields {
             fields.visit_values(visit);
@@ -545,6 +550,7 @@ impl ObjectSpace {
             props: PropertyMap::default(),
             private_fields: None,
             proxy: None,
+            promise: None,
             function,
             array,
             collection: None,

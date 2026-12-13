@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Promise intrinsics are first-class objects. No user code runs while
+//! manipulating heap slots. Reactions are dispatched by the VM stack.
+
+use super::*;
+use crate::jobs::PromiseStatus;
+use crate::objects::promise::{Function, Reaction, Slot, State};
+use crate::property::Descriptor;
+
+impl ObjectRef {
+    pub(in crate::interpreter) fn check_promise_constructor(&self) -> Result<(), Error> {
+        let unsupported = || Error::Unsupported {
+            offset: 0,
+            opcode: "custom promise constructor",
+        };
+        let ctor = self
+            .get(&"constructor".encode_utf16().collect::<Vec<_>>())
+            .map_err(|error| {
+                if matches!(error, Error::Accessor(_)) {
+                    unsupported()
+                } else {
+                    error
+                }
+            })?;
+        if !matches!(
+            ctor.object().ok().and_then(|o| o.promise_function()),
+            Some(Function::Constructor)
+        ) || ctor.object()?.has_well_known(WellKnown::Species)?
+        {
+            return Err(unsupported());
+        }
+        Ok(())
+    }
+
+    pub(in crate::interpreter) fn promise_function(&self) -> Option<Function> {
+        self.0
+            .realm
+            .space
+            .vm()
+            .read(self.identity(), |o| match o.promise.as_deref() {
+                Some(Slot::Function(f)) => Some(f.clone()),
+                _ => None,
+            })
+            .ok()
+            .flatten()
+    }
+
+    pub(in crate::interpreter) fn is_promise(&self) -> bool {
+        self.0
+            .realm
+            .space
+            .vm()
+            .read(self.identity(), |o| {
+                matches!(o.promise.as_deref(), Some(Slot::Promise(_)))
+            })
+            .unwrap_or(false)
+    }
+}
+
+impl Runtime<'_> {
+    pub(crate) fn promise_constructor(&self) -> Result<R, Error> {
+        self.realm.load(self.realm.prototypes()?.promise)
+    }
+
+    pub(crate) fn shell_function(&self, print: bool) -> Result<R, Error> {
+        let roots = self.realm.prototypes()?;
+        self.realm
+            .load(if print { roots.print } else { roots.drain })
+    }
+}
+
+impl Realm {
+    fn promise_property(
+        &self,
+        owner: Value,
+        key: &str,
+        value: Value,
+        writable: bool,
+        configurable: bool,
+    ) -> Result<(), ObjError> {
+        self.space.define_own_property(
+            owner,
+            &key.into(),
+            &Descriptor::data(Some(value), Some(writable), Some(false), Some(configurable)),
+        )
+    }
+
+    fn promise_function(
+        self: &Rc<Self>,
+        proto: Value,
+        function: Function,
+        name: &str,
+        length: i32,
+    ) -> Result<Value, ObjError> {
+        let id = self.space.new_object(Some(proto))?;
+        self.space
+            .vm()
+            .write(id, |o| o.promise = Some(Box::new(Slot::Function(function))))?;
+        self.promise_property(id, "length", Value::int32(length), false, true)?;
+        self.promise_property(id, "name", self.prototype_string(name)?, false, true)?;
+        Ok(id)
+    }
+
+    pub(super) fn promise_intrinsics(
+        self: &Rc<Self>,
+        object: Value,
+        global: Value,
+    ) -> Result<[Value; 4], ObjError> {
+        let prototype = self.space.new_object(Some(object))?;
+        let constructor = self.promise_function(object, Function::Constructor, "Promise", 1)?;
+        self.promise_property(global, "Promise", constructor, true, true)?;
+        self.promise_property(constructor, "prototype", prototype, false, false)?;
+        self.promise_property(prototype, "constructor", constructor, true, true)?;
+        self.define_tag(prototype, "Promise")?;
+        for (owner, name, kind, length) in [
+            (constructor, "resolve", Function::Resolve, 1),
+            (constructor, "reject", Function::Reject, 1),
+            (prototype, "then", Function::Then, 2),
+            (prototype, "catch", Function::Catch, 1),
+            (prototype, "finally", Function::Finally, 1),
+        ] {
+            let f = self.promise_function(object, kind, name, length)?;
+            self.promise_property(owner, name, f, true, true)?;
+        }
+        let drain = self.promise_function(object, Function::Drain, "drainMicrotasks", 0)?;
+        let print = self.promise_function(object, Function::Print, "print", 1)?;
+        Ok([constructor, prototype, drain, print])
+    }
+
+    pub(in crate::interpreter) fn new_promise(self: &Rc<Self>) -> Result<R, Error> {
+        let p = self.create_with_prototype(self.prototypes()?.promise_prototype)?;
+        self.space
+            .vm()
+            .write(p.object()?.identity(), |o| {
+                o.promise = Some(Box::new(Slot::Promise(State::default())))
+            })
+            .map_err(|_| Error::Heap)?;
+        Ok(p)
+    }
+
+    pub(in crate::interpreter) fn resolvers(
+        self: &Rc<Self>,
+        promise: &R,
+        called: &Rc<Cell<bool>>,
+    ) -> Result<Vec<R>, Error> {
+        let promise = promise.object()?.identity();
+        let proto = self.prototypes()?.object;
+        [false, true]
+            .into_iter()
+            .map(|reject| {
+                let f = Function::Resolver {
+                    promise,
+                    called: called.clone(),
+                    reject,
+                };
+                let id = self
+                    .promise_function(proto, f, "", 1)
+                    .map_err(|_| Error::Heap)?;
+                self.load(id)
+            })
+            .collect()
+    }
+
+    pub(in crate::interpreter) fn promise_value(self: &Rc<Self>, value: Value) -> Result<R, Error> {
+        self.load(value)
+    }
+
+    pub(in crate::interpreter) fn promise_result(
+        self: &Rc<Self>,
+        value: R,
+    ) -> Result<Value, Error> {
+        self.store(value)
+    }
+
+    fn with_promise<T>(&self, p: &R, f: impl FnOnce(&mut State) -> T) -> Result<T, Error> {
+        self.space
+            .vm()
+            .write(p.object()?.identity(), |o| match o.promise.as_deref_mut() {
+                Some(Slot::Promise(state)) => Ok(f(state)),
+                _ => Err(Error::Heap),
+            })
+            .map_err(|_| Error::Heap)?
+    }
+
+    pub(in crate::interpreter) fn attach(&self, p: &R, reaction: Reaction) -> Result<bool, Error> {
+        self.with_promise(p, |state| {
+            state.reactions.push_back(reaction);
+            state.status != PromiseStatus::Pending
+        })
+    }
+
+    pub(in crate::interpreter) fn settle(
+        self: &Rc<Self>,
+        p: &R,
+        rejected: bool,
+        result: R,
+    ) -> Result<usize, Error> {
+        let result = self.store(result)?;
+        self.with_promise(p, |state| {
+            if state.status != PromiseStatus::Pending {
+                return 0;
+            }
+            state.status = if rejected {
+                PromiseStatus::Rejected
+            } else {
+                PromiseStatus::Fulfilled
+            };
+            state.result = result;
+            state.reactions.len()
+        })
+    }
+
+    pub(in crate::interpreter) fn take_reaction(
+        self: &Rc<Self>,
+        p: &R,
+    ) -> Result<(Reaction, bool, R), Error> {
+        let (reaction, rejected, value) = self.with_promise(p, |state| {
+            (
+                state.reactions.pop_front(),
+                state.status == PromiseStatus::Rejected,
+                state.result,
+            )
+        })?;
+        Ok((reaction.ok_or(Error::Heap)?, rejected, self.load(value)?))
+    }
+}

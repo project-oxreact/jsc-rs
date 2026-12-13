@@ -259,7 +259,7 @@ impl Compiler<'_> {
             ExprKind::Identifier(name) if self.dynamic_name(name) => false,
             ExprKind::Identifier(name) if self.binding(name).is_none() => !matches!(
                 name.as_str(),
-                "undefined" | "globalThis" | "NaN" | "Infinity" | "RegExp"
+                "undefined" | "globalThis" | "NaN" | "Infinity" | "RegExp" | "Promise"
             ),
             ExprKind::Identifier(name) => matches!(self.binding(name), Some(Binding::Function(_))),
             ExprKind::Function(_) | ExprKind::Arrow { .. } => true,

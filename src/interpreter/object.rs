@@ -19,6 +19,7 @@ mod object_enumerable;
 mod object_prototype;
 mod object_spread;
 mod private_fields;
+mod promise;
 pub(super) use private_fields::PrivateAccess;
 mod prototypes;
 pub(super) mod proxy;
@@ -463,6 +464,20 @@ impl ObjectRef {
 
     /// Read a string-keyed property of a result, preserving object identity.
     pub fn get(&self, key: &[u16]) -> Result<R, Error> {
+        if ["all", "allSettled", "any", "race", "try", "withResolvers"]
+            .iter()
+            .any(|name| key.iter().copied().eq(name.encode_utf16()))
+            && matches!(
+                self.promise_function(),
+                Some(crate::objects::promise::Function::Constructor)
+            )
+            && !self.has(PropertyKey::string(key))?
+        {
+            return Err(Error::Unsupported {
+                offset: 0,
+                opcode: "promise static method",
+            });
+        }
         if self.is_callback()
             && !self.is_wasm_function()
             && (["arguments", "caller"]

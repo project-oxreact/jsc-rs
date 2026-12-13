@@ -37,6 +37,9 @@
 //! Static fields and blocks run in source order. Super operations use the
 //! defining home object. Native subclassing remains unsupported. Private
 //! methods and accessors share a class brand, data fields have individual slots.
+//! Promise executors and microtasks run on the same VM with a shared
+//! instruction budget. The script checkpoint drains the FIFO before return.
+//! Promise combinators and custom species constructors are unsupported.
 //! Only ordinary instanceof is supported, without custom Symbol.hasInstance.
 //! Blocks target the Rust interpreter, without native VM metadata.
 //!
@@ -339,6 +342,12 @@ impl Script {
             &self.functions,
             budget,
             &self.source,
+            Builtin {
+                host: Host::Print,
+                offset: 0,
+                call: (0, 0),
+                construct: false,
+            },
             |builtin, args, runtime, source| {
                 builtin.call(args, &mut print, runtime, source, &mut zone)
             },
@@ -836,6 +845,18 @@ impl<'a> Compiler<'a> {
                 Ok(receiver)
             }
             "undefined" => self.constant(Word::UNDEFINED),
+            "Promise" => self.emit_call(
+                Callee::Host(Host::PromiseValue),
+                &[],
+                (offset, offset),
+                false,
+            ),
+            "drainMicrotasks" | "print" if self.shell => self.emit_call(
+                Callee::Host(Host::ShellFunction(name == "print")),
+                &[],
+                (offset, offset),
+                false,
+            ),
             "Symbol" => self.emit_call(
                 Callee::Host(Host::SymbolObject),
                 &[],
@@ -1029,7 +1050,8 @@ impl<'a> Compiler<'a> {
                         None if self.builtin(name).is_some() => Some("function"),
                         None => match name.as_str() {
                             "Math" | "globalThis" | "WebAssembly" => Some("object"),
-                            "Date" => Some("function"),
+                            "Date" | "Promise" => Some("function"),
+                            "drainMicrotasks" if self.shell => Some("function"),
                             "testLoopCount" if self.shell => Some("number"),
                             "noInline" | "noDFG" | "noFTL" | "neverInlineFunction"
                                 if self.shell =>
@@ -1172,7 +1194,7 @@ impl<'a> Compiler<'a> {
                     && !self.dynamic_name(name)
                     && !matches!(
                         name.as_str(),
-                        "undefined" | "NaN" | "Infinity" | "globalThis"
+                        "undefined" | "NaN" | "Infinity" | "globalThis" | "Promise"
                     )
                 {
                     // Keep unsupported built-in constructors explicit.

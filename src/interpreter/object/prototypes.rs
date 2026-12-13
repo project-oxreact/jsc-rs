@@ -49,6 +49,10 @@ pub(super) struct Prototypes {
     bigint: Value,
     pub(super) map: Value,
     pub(super) set: Value,
+    pub(super) promise: Value,
+    pub(super) promise_prototype: Value,
+    pub(super) drain: Value,
+    pub(super) print: Value,
     pub(super) regexp: Value,
     regexp_constructor: Value,
     pub(super) map_iterator: Value,
@@ -74,6 +78,10 @@ impl Prototypes {
             self.bigint,
             self.map,
             self.set,
+            self.promise,
+            self.promise_prototype,
+            self.drain,
+            self.print,
             self.regexp,
             self.regexp_constructor,
             self.map_iterator,
@@ -649,7 +657,12 @@ impl Realm {
         }
         let symbol_prototype = space.new_object(Some(object))?;
         self.init_symbol_prototype(symbol_prototype, symbol, object)?;
+        let [promise, promise_prototype, drain, print] = self.promise_intrinsics(object, global)?;
         let roots = Prototypes {
+            promise,
+            promise_prototype,
+            drain,
+            print,
             object,
             global,
             array,

@@ -245,6 +245,9 @@ impl Compiler<'_> {
                     // Evaluate the callee before any argument can reassign it.
                     Callee::Register(self.load(slot)?)
                 }
+                None if name == "Promise" || (self.shell && name == "drainMicrotasks") => {
+                    Callee::Register(self.identifier(name, offset)?)
+                }
                 // Shell hints have no effect on interpreted frames. Preserve
                 // TDZ checks and the observable lookup of a class method.
                 None if self.shell

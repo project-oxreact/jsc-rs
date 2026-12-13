@@ -50,6 +50,7 @@ impl ObjectRef {
             || self.host_constructor().is_some()
             || self.is_revoker()
             || self.is_wasm_function()
+            || self.promise_function().is_some()
     }
 
     /// Whether the object is callable in this model, including native functions
