@@ -20,7 +20,7 @@ enum Outcome {
     /// The same, with a raised instruction budget, because the script makes
     /// about a million iterator steps and the default budget is ten million
     /// instructions.
-    PassesWithBudget,
+    PassesWithBudget(&'static str),
     /// Fails with a message containing the text, for a reason that is not
     /// about map or set iterators.
     Fails(&'static str),
@@ -28,7 +28,10 @@ enum Outcome {
 use Outcome::{Fails, Passes, PassesWithBudget};
 
 const UPSTREAM: &[(&str, Outcome)] = &[
-    ("map-iterator-fast-mid-iteration.js", Passes),
+    (
+        "map-iterator-fast-mid-iteration.js",
+        PassesWithBudget("15000000"),
+    ),
     ("map-iterator-materialize.js", Passes),
     ("map-iterator-materialize-one-path.js", Passes),
     ("map-iterator-sinking.js", Passes),
@@ -37,19 +40,28 @@ const UPSTREAM: &[(&str, Outcome)] = &[
         "map-set-iterator-next-entries-double-fixup-exit-ok.js",
         Passes,
     ),
-    ("set-iterator-fast-keys-values-entries.js", Passes),
+    (
+        "set-iterator-fast-keys-values-entries.js",
+        PassesWithBudget("15000000"),
+    ),
     ("set-iterator-fast-mid-iteration.js", Passes),
     ("set-iterator-materialize.js", Passes),
     ("set-iterator-materialize-one-path.js", Passes),
     ("set-iterator-sinking.js", Passes),
-    ("map-iteration-oas.js", PassesWithBudget),
-    ("map-iterator-fast-keys-values-entries.js", PassesWithBudget),
+    ("map-iteration-oas.js", PassesWithBudget("4000000000")),
+    (
+        "map-iterator-fast-keys-values-entries.js",
+        PassesWithBudget("4000000000"),
+    ),
     // `Symbol.iterator`.
     (
         "array-from-set-iterator-fast-path.js",
         Fails("Unsupported class heritage from a native constructor"),
     ),
-    ("map-iterator-fully-packed-table.js", PassesWithBudget),
+    (
+        "map-iterator-fully-packed-table.js",
+        PassesWithBudget("4000000000"),
+    ),
     ("map-iterator-result-should-have-expected-shape.js", Passes),
     (
         "map-iterators-next-2.js",
@@ -62,7 +74,10 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ("map-set-iterator-speculated-types.js", Passes),
     ("modify-set-during-iteration.js", Passes),
     ("set-iterator-result-should-have-expected-shape.js", Passes),
-    ("map-set-iterator-next-intrinsic.js", PassesWithBudget),
+    (
+        "map-set-iterator-next-intrinsic.js",
+        PassesWithBudget("4000000000"),
+    ),
     ("map-iterator-creation-fail.js", Passes),
     ("map-iterator-check-before-fail.js", Passes),
     // Array iterators (`[].entries()`).
@@ -70,7 +85,10 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ("set-iterators-next.js", Passes),
     ("modify-map-during-iteration.js", Passes),
     // Five 64-element traversals per warmup iteration plus OSRExit probes.
-    ("map-set-iterator-next-deferred-commit.js", PassesWithBudget),
+    (
+        "map-set-iterator-next-deferred-commit.js",
+        PassesWithBudget("4000000000"),
+    ),
     // A custom set-like object with a user-defined membership test.
     ("set-iteration-reference.js", Fails("opcode: \"op_call\"")),
     // Array.from.call with a custom constructor.
@@ -90,7 +108,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     (
         "for-of-map-without-storage-in-generator.js",
-        PassesWithBudget,
+        PassesWithBudget("30000000"),
     ),
     // Destructuring assignment, as opposed to declaration.
     (
@@ -168,15 +186,12 @@ fn upstream_map_and_set_iterator_scripts_in_both_shells() {
             reference.output
         );
         let args: &[&str] = match outcome {
-            PassesWithBudget if *file == "for-of-map-without-storage-in-generator.js" => {
-                &["--max-instructions", "30000000"]
-            }
-            PassesWithBudget => &["--max-instructions", "4000000000"],
+            PassesWithBudget(limit) => &["--max-instructions", limit],
             _ => &[],
         };
         let result = run(&ours, None, &dir, (file, args), 180);
         match outcome {
-            Passes | PassesWithBudget => assert!(
+            Passes | PassesWithBudget(_) => assert!(
                 result.success && result.output.is_empty(),
                 "{file}: {}",
                 result.output

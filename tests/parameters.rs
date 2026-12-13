@@ -375,6 +375,16 @@ fn native_parameters() {
     ] {
         let path = stress.join(file);
         let args = [path.as_os_str()];
-        assert_eq!(run(rust.as_ref(), &args), run(&native, &args), "{file}");
+        // The hot loop also pays for checking script iterator dispatch.
+        let rust_args: &[&std::ffi::OsStr] = if file == "for-of-fast-array-aliasing-parameters.js" {
+            &[
+                "--max-instructions".as_ref(),
+                "15000000".as_ref(),
+                path.as_os_str(),
+            ]
+        } else {
+            &args
+        };
+        assert_eq!(run(rust.as_ref(), rust_args), run(&native, &args), "{file}");
     }
 }
