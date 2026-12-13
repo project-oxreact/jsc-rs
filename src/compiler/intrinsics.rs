@@ -32,7 +32,18 @@ fn compile_frame(method: BuiltinFrame) -> Result<Block<Builtin>> {
     compiler.emit("op_enter", &[])?;
     let (value, parameters) = compiler.intrinsic(method)?;
     compiler.emit("op_ret", &[Register(value)])?;
-    compiler.finish(parameters, FunctionKind::Callable)
+    // Async builtins get a realm-owned promise and suspend on the same
+    // stack as script async functions. Their function objects stay native.
+    let kind = if method.is_async() {
+        FunctionKind::Async {
+            name: None,
+            length: 0,
+            class_member: false,
+        }
+    } else {
+        FunctionKind::Callable
+    };
+    compiler.finish(parameters, kind)
 }
 
 impl Compiler<'_> {
@@ -41,6 +52,8 @@ impl Compiler<'_> {
         let first = FIRST_ARGUMENT as i32;
         let call = (0, 0);
         let (host, inputs) = match method {
+            AsyncIteratorIdentity => return Ok((first - 1, 0)),
+            AsyncDispose => return self.async_iterator_dispose(first - 1),
             Addition => {
                 let left = self.primitive(first, call, Hint::Default)?;
                 let right = self.primitive(first + 1, call, Hint::Default)?;

@@ -28,15 +28,8 @@
 //! (`prototypes.rs`) share one identity. `Symbol` itself is a function value
 //! with those symbols as read-only, non-configurable properties.
 //!
-//! Reading a well-known symbol is all that most of them can do. These are the
-//! consumers that exist: `iterator` (the iteration paths in `iteration.rs`),
-//! `toStringTag` (`String(object)`), `toPrimitive` and `hasInstance`
-//! (refused as unsupported when an object has one), `isConcatSpreadable`,
-//! `match`, `matchAll`, `replace`, `search` and `split` (dispatched when an
-//! argument has one). `species`, `unscopables`, `asyncIterator`, `dispose`
-//! and `asyncDispose` have no consumer here: there are no
-//! subclassed built-ins, `with`, async iteration or `using`, so they are only
-//! symbols.
+//! Iterator prototypes use the shared iterator and disposal symbols.
+//! The presence of a disposal method is independent of declaration syntax.
 //!
 //! # Symbol.prototype and wrappers
 //!

@@ -76,6 +76,7 @@ pub(super) struct Prototypes {
     pub(super) regexp_flags_getter: Value,
     eval: Value,
     function: Value,
+    pub(super) async_iterator: Value,
     pub(super) async_generator: Value,
     pub(super) async_generator_function: Value,
     pub(super) generator: Value,
@@ -137,6 +138,7 @@ impl Prototypes {
             self.regexp_flags_getter,
             self.eval,
             self.function,
+            self.async_iterator,
             self.async_generator,
             self.async_generator_function,
             self.generator,
@@ -980,26 +982,26 @@ impl Realm {
             )?;
         }
         let async_iterator = space.new_object(Some(object))?;
-        let async_identity = space.new_object(Some(function_prototype))?;
-        self.collection_functions.borrow_mut().insert(
-            async_identity,
-            (CollectionKind::Map, CollectionFunction::Identity),
-        );
-        for (name, value) in [
-            ("name", self.prototype_string("[Symbol.asyncIterator]")?),
-            ("length", Value::int32(0)),
+        for (symbol, name, method) in [
+            (
+                WellKnown::AsyncIterator,
+                "[Symbol.asyncIterator]",
+                BuiltinFrame::AsyncIteratorIdentity,
+            ),
+            (
+                WellKnown::AsyncDispose,
+                "[Symbol.asyncDispose]",
+                BuiltinFrame::AsyncDispose,
+            ),
         ] {
+            let function =
+                self.dynamic_intrinsic(function_prototype, name, HostConstructor::Builtin(method))?;
             space.define_own_property(
-                async_identity,
-                &name.into(),
-                &Descriptor::data(Some(value), Some(false), Some(false), Some(true)),
+                async_iterator,
+                &self.well_known_key(symbol)?,
+                &Descriptor::data(Some(function), Some(true), Some(false), Some(true)),
             )?;
         }
-        space.define_own_property(
-            async_iterator,
-            &self.well_known_key(WellKnown::AsyncIterator)?,
-            &Descriptor::data(Some(async_identity), Some(true), Some(false), Some(true)),
-        )?;
         let (async_generator, async_generator_function) =
             self.generator_prototypes(async_iterator, function_prototype, true)?;
         let object_constructor = self.install_object(global, object, function_prototype)?;
@@ -1019,6 +1021,7 @@ impl Realm {
             iterator,
             collection_constructors,
             array_constructor,
+            async_iterator,
             async_generator,
             async_generator_function,
             generator,

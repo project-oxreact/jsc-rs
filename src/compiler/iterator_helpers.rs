@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
 // Original Rust code is BSD-3-Clause. Iterator algorithms and diagnostics
-// adapted from WebKit under the terms in src/compiler/ITERATOR-LICENSES.
+// adapted from WebKit under the terms in src/compiler/ITERATOR-LICENSES and WEBKIT-LICENSES.
 //! Iterator builtins run in ordinary strict VM frames. Only internal
 //! slots are host operations. Property lookups and calls can run script.
 use super::*;
@@ -41,6 +41,19 @@ impl Compiler<'_> {
         self.out.bind(object)?;
         Ok((iter, self.iterator_member(iter, "next")?))
     }
+    // AsyncIteratorPrototype.js (asyncDispose). GetMethod is synchronous.
+    // Only a present return method introduces an await boundary.
+    pub(super) fn async_iterator_dispose(&mut self, receiver: i32) -> Result<(i32, usize)> {
+        let close = self.iterator_member(receiver, "return")?;
+        let done = self.out.new_label();
+        self.out
+            .branch(opcode("op_jundefined_or_null"), &[Register(close)], done)?;
+        let value = self.script_method(close, &[receiver], None, (0, 0))?;
+        self.emit_await(value)?;
+        self.out.bind(done)?;
+        Ok((self.constant(Word::UNDEFINED)?, 0))
+    }
+
     pub(super) fn iterator_frame(&mut self, method: IteratorBuiltin) -> Result<(i32, usize)> {
         use IteratorBuiltin::*;
         use IteratorOp::*;

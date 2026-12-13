@@ -9,6 +9,8 @@ use prototypes::Prototypes;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum BuiltinFrame {
+    AsyncIteratorIdentity,
+    AsyncDispose,
     /// `a + b` where an operand is an object: both convert with the default
     /// hint, left to right, and the primitives are added.
     Addition,
@@ -94,8 +96,13 @@ pub(crate) enum BuiltinFrame {
 }
 
 impl BuiltinFrame {
+    pub(crate) fn is_async(self) -> bool {
+        matches!(self, Self::AsyncDispose)
+    }
+
     pub(super) fn length(self) -> u32 {
         match self {
+            Self::AsyncIteratorIdentity | Self::AsyncDispose => 0,
             Self::DateMethod(name, _) => dates::arity(name),
             Self::Iterator(method) => method.length(),
             Self::Object(method) => method.length(),
