@@ -616,6 +616,700 @@ pub fn resolve_options(
     })
 }
 
+/// A structured number part, matching ECMA-402 part types.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PartType {
+    Integer,
+    Group,
+    Decimal,
+    Fraction,
+    PlusSign,
+    MinusSign,
+    PercentSign,
+    ExponentSeparator,
+    ExponentMinusSign,
+    ExponentInteger,
+    Nan,
+    Infinity,
+}
+
+/// One entry of `formatToParts`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Part {
+    pub kind: PartType,
+    pub value: String,
+}
+
+/// The unsigned rounding modes from ECMA-402 Table 31.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UnsignedRoundingMode {
+    Zero,
+    Infinity,
+    HalfZero,
+    HalfInfinity,
+    HalfEven,
+}
+
+fn unsigned_rounding_mode(mode: RoundingMode, negative: bool) -> UnsignedRoundingMode {
+    match (mode, negative) {
+        (RoundingMode::Ceil, false) | (RoundingMode::Floor, true) => UnsignedRoundingMode::Infinity,
+        (RoundingMode::Ceil, true) | (RoundingMode::Floor, false) => UnsignedRoundingMode::Zero,
+        (RoundingMode::Expand, _) => UnsignedRoundingMode::Infinity,
+        (RoundingMode::Trunc, _) => UnsignedRoundingMode::Zero,
+        (RoundingMode::HalfCeil, false) | (RoundingMode::HalfFloor, true) => {
+            UnsignedRoundingMode::HalfInfinity
+        }
+        (RoundingMode::HalfCeil, true) | (RoundingMode::HalfFloor, false) => {
+            UnsignedRoundingMode::HalfZero
+        }
+        (RoundingMode::HalfExpand, _) => UnsignedRoundingMode::HalfInfinity,
+        (RoundingMode::HalfTrunc, _) => UnsignedRoundingMode::HalfZero,
+        (RoundingMode::HalfEven, _) => UnsignedRoundingMode::HalfEven,
+    }
+}
+
+/// Chooses the upper bracket when `compare` is the sign of `2x - (r1 + r2)`.
+fn choose_upper(compare: std::cmp::Ordering, mode: UnsignedRoundingMode, tie_upper: bool) -> bool {
+    use std::cmp::Ordering;
+    match mode {
+        UnsignedRoundingMode::Zero => false,
+        UnsignedRoundingMode::Infinity => true,
+        UnsignedRoundingMode::HalfZero => compare == Ordering::Greater,
+        UnsignedRoundingMode::HalfInfinity => compare != Ordering::Less,
+        UnsignedRoundingMode::HalfEven => match compare {
+            Ordering::Less => false,
+            Ordering::Greater => true,
+            Ordering::Equal => tie_upper,
+        },
+    }
+}
+
+/// The result of `ToRawPrecision` or `ToRawFixed`.
+struct RawNumber {
+    formatted: String,
+    integer_digits_count: usize,
+    rounding_magnitude: i32,
+    scientific_exponent: Option<i32>,
+    zero: bool,
+}
+
+fn zeros(count: usize) -> String {
+    "0".repeat(count)
+}
+
+fn normalize_digits(digits: &str) -> String {
+    let trimmed = digits.trim_start_matches('0');
+    if trimmed.is_empty() {
+        String::from("0")
+    } else {
+        String::from(trimmed)
+    }
+}
+
+fn all_zero(digits: &str) -> bool {
+    digits.bytes().all(|byte| byte == b'0')
+}
+
+fn compare_unsigned(left: &str, right: &str) -> std::cmp::Ordering {
+    let left = normalize_digits(left);
+    let right = normalize_digits(right);
+    left.len()
+        .cmp(&right.len())
+        .then_with(|| left.as_bytes().cmp(right.as_bytes()))
+}
+
+fn div_rem_small(digits: &str, divisor: u32) -> (String, u32) {
+    let divisor = u64::from(divisor);
+    let mut quotient = Vec::with_capacity(digits.len());
+    let mut remainder = 0_u64;
+    for byte in digits.bytes() {
+        let current = remainder * 10 + u64::from(byte - b'0');
+        quotient.push(b'0' + (current / divisor) as u8);
+        remainder = current % divisor;
+    }
+    (
+        normalize_digits(std::str::from_utf8(&quotient).expect("decimal digits")),
+        remainder as u32,
+    )
+}
+
+fn add_small(digits: &str, addend: u32) -> String {
+    let mut bytes = digits.as_bytes().to_vec();
+    let mut carry = u64::from(addend);
+    let mut index = bytes.len();
+    while index > 0 && carry != 0 {
+        index -= 1;
+        let value = u64::from(bytes[index] - b'0') + carry;
+        bytes[index] = b'0' + (value % 10) as u8;
+        carry = value / 10;
+    }
+    while carry != 0 {
+        bytes.insert(0, b'0' + (carry % 10) as u8);
+        carry /= 10;
+    }
+    normalize_digits(std::str::from_utf8(&bytes).expect("decimal digits"))
+}
+
+fn sub_small(digits: &str, subtrahend: u32) -> String {
+    let mut bytes = digits.as_bytes().to_vec();
+    let mut borrow = i64::from(subtrahend);
+    let mut index = bytes.len();
+    while index > 0 && borrow != 0 {
+        index -= 1;
+        let mut value = i64::from(bytes[index] - b'0') - borrow;
+        if value < 0 {
+            value += 10;
+            borrow = 1;
+        } else {
+            borrow = 0;
+        }
+        bytes[index] = b'0' + value as u8;
+    }
+    normalize_digits(std::str::from_utf8(&bytes).expect("decimal digits"))
+}
+
+fn double_unsigned(digits: &str) -> String {
+    let mut bytes = digits.as_bytes().to_vec();
+    let mut carry = 0_u8;
+    let mut index = bytes.len();
+    while index > 0 {
+        index -= 1;
+        let value = (bytes[index] - b'0') * 2 + carry;
+        bytes[index] = b'0' + value % 10;
+        carry = value / 10;
+    }
+    if carry != 0 {
+        bytes.insert(0, b'0' + carry);
+    }
+    normalize_digits(std::str::from_utf8(&bytes).expect("decimal digits"))
+}
+
+/// Splits the last `count` decimal places off `digits`.
+fn split_low(digits: &str, count: usize) -> (String, String) {
+    if count == 0 {
+        return (String::from(digits), String::new());
+    }
+    if count >= digits.len() {
+        return (
+            String::from("0"),
+            format!("{}{}", zeros(count - digits.len()), digits),
+        );
+    }
+    let split = digits.len() - count;
+    (
+        String::from(&digits[..split]),
+        String::from(&digits[split..]),
+    )
+}
+
+fn strip_fraction_zeros(formatted: &mut String, mut cut: usize) {
+    // ECMA-402 trims only when the formatted string contains a decimal point.
+    if !formatted.contains('.') {
+        return;
+    }
+    while cut > 0 && formatted.ends_with('0') {
+        formatted.pop();
+        cut -= 1;
+    }
+    if formatted.ends_with('.') {
+        formatted.pop();
+    }
+}
+
+/// ECMA-402 `ToRawFixed`.
+fn raw_fixed(
+    digits: &str,
+    exponent: i32,
+    minimum_fraction: usize,
+    maximum_fraction: usize,
+    rounding_increment: u32,
+    mode: UnsignedRoundingMode,
+) -> RawNumber {
+    let fraction = maximum_fraction;
+    let shift = i64::from(exponent) + fraction as i64;
+    let (high, low, low_count) = if shift >= 0 {
+        (
+            normalize_digits(&format!("{}{}", digits, zeros(shift as usize))),
+            String::new(),
+            0,
+        )
+    } else {
+        let count = (-shift) as usize;
+        let (high, low) = split_low(digits, count);
+        (high, low, count)
+    };
+
+    let (quotient, remainder) = div_rem_small(&high, rounding_increment);
+    let rounded_down = if remainder == 0 {
+        high.clone()
+    } else {
+        sub_small(&high, remainder)
+    };
+    let exactly_lower = remainder == 0 && all_zero(&low);
+    let upper = if exactly_lower {
+        false
+    } else {
+        let remainder_digits = if low_count == 0 {
+            remainder.to_string()
+        } else {
+            format!("{}{}", remainder, low)
+        };
+        let left = double_unsigned(&remainder_digits);
+        let right = if low_count == 0 {
+            rounding_increment.to_string()
+        } else {
+            format!("{}{}", rounding_increment, zeros(low_count))
+        };
+        let tie_upper = quotient
+            .bytes()
+            .last()
+            .is_some_and(|digit| (digit - b'0') % 2 == 1);
+        choose_upper(compare_unsigned(&left, &right), mode, tie_upper)
+    };
+
+    let coefficient = if upper {
+        add_small(&rounded_down, rounding_increment)
+    } else {
+        rounded_down
+    };
+    let zero = coefficient == "0";
+    let mut formatted = if zero {
+        String::from("0")
+    } else {
+        coefficient.clone()
+    };
+    let mut integer_digits_count = formatted.len();
+    if fraction != 0 {
+        let mut digits = formatted;
+        if digits.len() <= fraction {
+            digits = format!("{}{}", zeros(fraction + 1 - digits.len()), digits);
+        }
+        let split = digits.len() - fraction;
+        integer_digits_count = split;
+        formatted = format!("{}.{}", &digits[..split], &digits[split..]);
+    }
+    strip_fraction_zeros(&mut formatted, maximum_fraction - minimum_fraction);
+
+    let scientific_exponent = if zero {
+        None
+    } else {
+        Some(coefficient.len() as i32 - 1 - fraction as i32)
+    };
+    RawNumber {
+        formatted,
+        integer_digits_count,
+        rounding_magnitude: -(fraction as i32),
+        scientific_exponent,
+        zero,
+    }
+}
+
+fn compare_remainder_to_half(remainder: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let Some(&first) = remainder.as_bytes().first() else {
+        return Ordering::Less;
+    };
+    match first {
+        b'0'..=b'4' => Ordering::Less,
+        b'5' => {
+            if remainder.as_bytes()[1..].iter().any(|digit| *digit != b'0') {
+                Ordering::Greater
+            } else {
+                Ordering::Equal
+            }
+        }
+        _ => Ordering::Greater,
+    }
+}
+
+/// ECMA-402 `ToRawPrecision` for zero.
+fn raw_precision_zero(minimum: usize, maximum: usize) -> RawNumber {
+    let precision = maximum;
+    let mut formatted = if precision == 1 {
+        String::from("0")
+    } else {
+        format!("0.{}", zeros(precision - 1))
+    };
+    strip_fraction_zeros(&mut formatted, maximum - minimum);
+    RawNumber {
+        formatted,
+        integer_digits_count: 1,
+        rounding_magnitude: 1 - precision as i32,
+        scientific_exponent: None,
+        zero: true,
+    }
+}
+
+/// ECMA-402 `ToRawPrecision` for a positive non-zero value.
+fn raw_precision(
+    digits: &str,
+    exponent: i32,
+    minimum_precision: usize,
+    maximum_precision: usize,
+    mode: UnsignedRoundingMode,
+) -> RawNumber {
+    let precision = maximum_precision;
+    let scientific = digits.len() as i32 + exponent - 1;
+
+    let mut floor_coefficient = if digits.len() >= precision {
+        String::from(&digits[..precision])
+    } else {
+        format!("{}{}", digits, zeros(precision - digits.len()))
+    };
+    let exactly_lower = digits.len() <= precision;
+    let upper = if exactly_lower {
+        false
+    } else {
+        let remainder = &digits[precision..];
+        let tie_upper = floor_coefficient
+            .bytes()
+            .last()
+            .is_some_and(|digit| (digit - b'0') % 2 == 1);
+        choose_upper(compare_remainder_to_half(remainder), mode, tie_upper)
+    };
+
+    let mut scientific_exponent = scientific;
+    let coefficient = if upper {
+        let incremented = add_small(&floor_coefficient, 1);
+        if incremented.len() > precision {
+            floor_coefficient = format!("1{}", zeros(precision - 1));
+            scientific_exponent += 1;
+            floor_coefficient
+        } else {
+            incremented
+        }
+    } else {
+        floor_coefficient
+    };
+
+    let mut formatted = if scientific_exponent >= precision as i32 - 1 {
+        format!(
+            "{}{}",
+            coefficient,
+            zeros((scientific_exponent - precision as i32 + 1) as usize)
+        )
+    } else if scientific_exponent >= 0 {
+        let split = scientific_exponent as usize + 1;
+        format!("{}.{}", &coefficient[..split], &coefficient[split..])
+    } else {
+        format!(
+            "0.{}{}",
+            zeros((-(scientific_exponent + 1)) as usize),
+            coefficient
+        )
+    };
+    let integer_digits_count = if scientific_exponent >= 0 {
+        scientific_exponent as usize + 1
+    } else {
+        1
+    };
+    strip_fraction_zeros(&mut formatted, maximum_precision - minimum_precision);
+
+    RawNumber {
+        formatted,
+        integer_digits_count,
+        rounding_magnitude: scientific_exponent - precision as i32 + 1,
+        scientific_exponent: Some(scientific_exponent),
+        zero: false,
+    }
+}
+
+/// The rounded text produced by `FormatNumericToString`.
+struct FormattedNumeric {
+    string: String,
+    negative: bool,
+    zero: bool,
+    scientific_exponent: Option<i32>,
+}
+
+fn is_integer_text(text: &str) -> bool {
+    match text.split_once('.') {
+        Some((_, fraction)) => all_zero(fraction),
+        None => true,
+    }
+}
+
+fn format_numeric_to_string(
+    quantity: &DecimalQuantity,
+    resolved: &ResolvedNumberFormat,
+) -> FormattedNumeric {
+    let mode = unsigned_rounding_mode(resolved.rounding_mode, quantity.negative);
+    let fraction = || {
+        raw_fixed(
+            &quantity.digits,
+            quantity.exponent,
+            resolved.minimum_fraction_digits as usize,
+            resolved.maximum_fraction_digits as usize,
+            resolved.rounding_increment,
+            mode,
+        )
+    };
+    let precision = || {
+        if quantity.is_zero() {
+            raw_precision_zero(
+                resolved.minimum_significant_digits as usize,
+                resolved.maximum_significant_digits as usize,
+            )
+        } else {
+            raw_precision(
+                &quantity.digits,
+                quantity.exponent,
+                resolved.minimum_significant_digits as usize,
+                resolved.maximum_significant_digits as usize,
+                mode,
+            )
+        }
+    };
+
+    let raw = match resolved.rounding_type {
+        RoundingType::FractionDigits => fraction(),
+        RoundingType::SignificantDigits => precision(),
+        RoundingType::MorePrecision | RoundingType::LessPrecision => {
+            let fraction_result = fraction();
+            let precision_result = precision();
+            let fixed_is_more_precise =
+                fraction_result.rounding_magnitude < precision_result.rounding_magnitude;
+            let choose_fraction = match resolved.rounding_type {
+                RoundingType::MorePrecision => fixed_is_more_precise,
+                RoundingType::LessPrecision => !fixed_is_more_precise,
+                _ => unreachable!(),
+            };
+            if choose_fraction {
+                fraction_result
+            } else {
+                precision_result
+            }
+        }
+    };
+
+    let mut string = raw.formatted;
+    if resolved.trailing_zero_display == TrailingZeroDisplay::StripIfInteger
+        && is_integer_text(&string)
+    {
+        if let Some(index) = string.find('.') {
+            string.truncate(index);
+        }
+    }
+    let minimum_integer = resolved.minimum_integer_digits as usize;
+    if raw.integer_digits_count < minimum_integer {
+        string = format!(
+            "{}{}",
+            zeros(minimum_integer - raw.integer_digits_count),
+            string
+        );
+    }
+
+    FormattedNumeric {
+        string,
+        negative: quantity.negative,
+        zero: raw.zero,
+        scientific_exponent: raw.scientific_exponent,
+    }
+}
+
+/// Sign category used to pick the locale pattern.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SignCategory {
+    PositiveNonZero,
+    PositiveZero,
+    NegativeNonZero,
+    NegativeZero,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PatternKind {
+    Positive,
+    Zero,
+    Negative,
+}
+
+fn select_pattern(sign_display: SignDisplay, category: SignCategory) -> PatternKind {
+    match sign_display {
+        SignDisplay::Auto => match category {
+            SignCategory::PositiveNonZero | SignCategory::PositiveZero => PatternKind::Zero,
+            SignCategory::NegativeNonZero | SignCategory::NegativeZero => PatternKind::Negative,
+        },
+        SignDisplay::Always => match category {
+            SignCategory::PositiveNonZero | SignCategory::PositiveZero => PatternKind::Positive,
+            SignCategory::NegativeNonZero | SignCategory::NegativeZero => PatternKind::Negative,
+        },
+        SignDisplay::ExceptZero => match category {
+            SignCategory::PositiveZero | SignCategory::NegativeZero => PatternKind::Zero,
+            SignCategory::PositiveNonZero => PatternKind::Positive,
+            SignCategory::NegativeNonZero => PatternKind::Negative,
+        },
+        SignDisplay::Negative => match category {
+            SignCategory::NegativeNonZero => PatternKind::Negative,
+            _ => PatternKind::Zero,
+        },
+        SignDisplay::Never => PatternKind::Zero,
+    }
+}
+
+fn localize_digits(text: &str, symbols: &NumberSymbols) -> String {
+    let mut localized = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_digit() {
+            localized.push_str(&symbols.digits[(byte - b'0') as usize]);
+        } else {
+            localized.push(byte as char);
+        }
+    }
+    localized
+}
+
+fn group_integer(text: &str, use_grouping: UseGrouping) -> Vec<&str> {
+    let length = text.len();
+    let should_group = match use_grouping {
+        UseGrouping::False => false,
+        UseGrouping::Min2 => length >= 5,
+        UseGrouping::Auto | UseGrouping::Always => length >= 4,
+    };
+    if !should_group {
+        return vec![text];
+    }
+    let first = if length % 3 == 0 { 3 } else { length % 3 };
+    let mut groups = Vec::with_capacity(length / 3 + 1);
+    groups.push(&text[..first]);
+    let mut index = first;
+    while index < length {
+        groups.push(&text[index..index + 3]);
+        index += 3;
+    }
+    groups
+}
+
+fn number_parts(
+    formatted: &str,
+    resolved: &ResolvedNumberFormat,
+    symbols: &NumberSymbols,
+) -> Vec<Part> {
+    let (integer, fraction) = match formatted.split_once('.') {
+        Some((integer, fraction)) => (integer, Some(fraction)),
+        None => (formatted, None),
+    };
+    let mut parts = Vec::new();
+    let groups = group_integer(integer, resolved.use_grouping);
+    for (index, group) in groups.iter().enumerate() {
+        if index > 0 {
+            parts.push(Part {
+                kind: PartType::Group,
+                value: symbols.group.clone(),
+            });
+        }
+        parts.push(Part {
+            kind: PartType::Integer,
+            value: localize_digits(group, symbols),
+        });
+    }
+    if let Some(fraction) = fraction {
+        parts.push(Part {
+            kind: PartType::Decimal,
+            value: symbols.decimal.clone(),
+        });
+        parts.push(Part {
+            kind: PartType::Fraction,
+            value: localize_digits(fraction, symbols),
+        });
+    }
+    parts
+}
+
+impl NumberFormat {
+    /// Formats a value with `PartitionNumberPattern` for standard and percent
+    /// notation. Scientific notation is completed in the next milestone.
+    pub fn format_to_parts(&self, input: NumberInput<'_>) -> Result<Vec<Part>, NumberFormatError> {
+        if matches!(
+            self.resolved.notation,
+            Notation::Scientific | Notation::Engineering
+        ) {
+            return Err(NumberFormatError::Unsupported(
+                "scientific notation is not implemented yet",
+            ));
+        }
+        let quantity = DecimalQuantity::from_input(input)?;
+        let mut parts = Vec::new();
+
+        let (number, category) = match quantity.category {
+            InputCategory::Nan => (
+                vec![Part {
+                    kind: PartType::Nan,
+                    value: self.symbols.nan.clone(),
+                }],
+                SignCategory::PositiveZero,
+            ),
+            InputCategory::PositiveInfinity => (
+                vec![Part {
+                    kind: PartType::Infinity,
+                    value: self.symbols.infinity.clone(),
+                }],
+                SignCategory::PositiveNonZero,
+            ),
+            InputCategory::NegativeInfinity => (
+                vec![Part {
+                    kind: PartType::Infinity,
+                    value: self.symbols.infinity.clone(),
+                }],
+                SignCategory::NegativeNonZero,
+            ),
+            InputCategory::Finite => {
+                let mut scaled = quantity;
+                if self.resolved.style == Style::Percent {
+                    scaled.exponent = scaled
+                        .exponent
+                        .checked_add(2)
+                        .ok_or(NumberFormatError::InvalidInput("exponent overflow"))?;
+                }
+                let formatted = format_numeric_to_string(&scaled, &self.resolved);
+                let category = if formatted.zero {
+                    if formatted.negative {
+                        SignCategory::NegativeZero
+                    } else {
+                        SignCategory::PositiveZero
+                    }
+                } else if formatted.negative {
+                    SignCategory::NegativeNonZero
+                } else {
+                    SignCategory::PositiveNonZero
+                };
+                (
+                    number_parts(&formatted.string, &self.resolved, &self.symbols),
+                    category,
+                )
+            }
+        };
+
+        match select_pattern(self.resolved.sign_display, category) {
+            PatternKind::Positive => parts.push(Part {
+                kind: PartType::PlusSign,
+                value: self.symbols.plus_sign.clone(),
+            }),
+            PatternKind::Negative => parts.push(Part {
+                kind: PartType::MinusSign,
+                value: self.symbols.minus_sign.clone(),
+            }),
+            PatternKind::Zero => {}
+        }
+        parts.extend(number);
+        if self.resolved.style == Style::Percent {
+            parts.push(Part {
+                kind: PartType::PercentSign,
+                value: self.symbols.percent_sign.clone(),
+            });
+        }
+        Ok(parts)
+    }
+
+    /// Formats a value and joins the parts.
+    pub fn format(&self, input: NumberInput<'_>) -> Result<String, NumberFormatError> {
+        Ok(self
+            .format_to_parts(input)?
+            .into_iter()
+            .map(|part| part.value)
+            .collect())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -868,6 +1562,345 @@ mod tests {
         assert_eq!(exact.digits, "12345");
         assert_eq!(exact.exponent, -3);
         assert_eq!(exact.scientific_exponent(), 1);
+    }
+
+    fn format_number(value: f64, options: NumberFormatOptions) -> String {
+        NumberFormat::new(options)
+            .unwrap()
+            .format(NumberInput::Number(value))
+            .unwrap()
+    }
+
+    fn options_with(update: impl FnOnce(&mut NumberFormatOptions)) -> NumberFormatOptions {
+        let mut options = NumberFormatOptions::default();
+        update(&mut options);
+        options
+    }
+
+    #[test]
+    fn standard_formatting_and_grouping() {
+        assert_eq!(
+            format_number(299_792_458.0, NumberFormatOptions::default()),
+            "299,792,458"
+        );
+        assert_eq!(format_number(0.0, NumberFormatOptions::default()), "0");
+        assert_eq!(format_number(-0.0, NumberFormatOptions::default()), "-0");
+        assert_eq!(
+            format_number(1234.5678, NumberFormatOptions::default()),
+            "1,234.568"
+        );
+        assert_eq!(format_number(0.1, NumberFormatOptions::default()), "0.1");
+        assert_eq!(
+            format_number(
+                1234.0,
+                options_with(|options| options.use_grouping = Some(UseGrouping::False))
+            ),
+            "1234"
+        );
+        assert_eq!(
+            format_number(
+                1234.0,
+                options_with(|options| options.use_grouping = Some(UseGrouping::Min2))
+            ),
+            "1234"
+        );
+        assert_eq!(
+            format_number(
+                12345.0,
+                options_with(|options| options.use_grouping = Some(UseGrouping::Min2))
+            ),
+            "12,345"
+        );
+    }
+
+    #[test]
+    fn integer_padding_fraction_digits_and_strip_if_integer() {
+        assert_eq!(
+            format_number(
+                5.0,
+                options_with(|options| options.minimum_integer_digits = Some(3))
+            ),
+            "005"
+        );
+        assert_eq!(
+            format_number(
+                1.5,
+                options_with(|options| options.minimum_fraction_digits = Some(2))
+            ),
+            "1.50"
+        );
+        assert_eq!(
+            format_number(
+                1.5,
+                options_with(|options| options.maximum_fraction_digits = Some(0))
+            ),
+            "2"
+        );
+        assert_eq!(
+            format_number(
+                1.0,
+                options_with(|options| {
+                    options.minimum_fraction_digits = Some(2);
+                    options.maximum_fraction_digits = Some(2);
+                    options.trailing_zero_display = Some(TrailingZeroDisplay::StripIfInteger);
+                })
+            ),
+            "1"
+        );
+        assert_eq!(
+            format_number(
+                1.0,
+                options_with(|options| {
+                    options.minimum_fraction_digits = Some(2);
+                    options.maximum_fraction_digits = Some(2);
+                })
+            ),
+            "1.00"
+        );
+    }
+
+    #[test]
+    fn significant_digits_and_rounding_priority() {
+        assert_eq!(
+            format_number(
+                1234.0,
+                options_with(|options| options.maximum_significant_digits = Some(2))
+            ),
+            "1,200"
+        );
+        assert_eq!(
+            format_number(
+                1234.0,
+                options_with(|options| {
+                    options.minimum_significant_digits = Some(5);
+                    options.maximum_significant_digits = Some(5);
+                })
+            ),
+            "1,234.0"
+        );
+
+        let more = options_with(|options| {
+            options.minimum_significant_digits = Some(1);
+            options.maximum_significant_digits = Some(2);
+            options.minimum_fraction_digits = Some(0);
+            options.maximum_fraction_digits = Some(5);
+            options.rounding_priority = Some(RoundingPriority::MorePrecision);
+        });
+        assert_eq!(format_number(1234.5678, more), "1,234.5678");
+
+        let less = options_with(|options| {
+            options.minimum_significant_digits = Some(1);
+            options.maximum_significant_digits = Some(2);
+            options.minimum_fraction_digits = Some(0);
+            options.maximum_fraction_digits = Some(5);
+            options.rounding_priority = Some(RoundingPriority::LessPrecision);
+        });
+        assert_eq!(format_number(1234.5678, less), "1,200");
+    }
+
+    #[test]
+    fn all_rounding_modes_choose_the_expected_bracket() {
+        let expectations = [
+            (RoundingMode::Ceil, "3", "-2"),
+            (RoundingMode::Floor, "2", "-3"),
+            (RoundingMode::Expand, "3", "-3"),
+            (RoundingMode::Trunc, "2", "-2"),
+            (RoundingMode::HalfCeil, "3", "-2"),
+            (RoundingMode::HalfFloor, "2", "-3"),
+            (RoundingMode::HalfExpand, "3", "-3"),
+            (RoundingMode::HalfTrunc, "2", "-2"),
+            (RoundingMode::HalfEven, "2", "-2"),
+        ];
+        for (mode, positive, negative) in expectations {
+            let options = options_with(|options| {
+                options.rounding_mode = Some(mode);
+                options.maximum_fraction_digits = Some(0);
+            });
+            assert_eq!(format_number(2.5, options.clone()), positive, "{mode:?}");
+            assert_eq!(format_number(-2.5, options), negative, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn rounding_increment_rounds_to_the_grid() {
+        let grid = options_with(|options| {
+            options.minimum_fraction_digits = Some(2);
+            options.maximum_fraction_digits = Some(2);
+            options.rounding_increment = Some(5);
+        });
+        assert_eq!(format_number(1.234, grid.clone()), "1.25");
+        assert_eq!(format_number(1.22, grid), "1.20");
+    }
+
+    #[test]
+    fn sign_display_covers_zero_and_non_finite() {
+        let expectations = [
+            (
+                SignDisplay::Auto,
+                ["5", "-5", "0", "-0", "NaN", "\u{221e}", "-\u{221e}"],
+            ),
+            (
+                SignDisplay::Never,
+                ["5", "5", "0", "0", "NaN", "\u{221e}", "\u{221e}"],
+            ),
+            (
+                SignDisplay::Always,
+                ["+5", "-5", "+0", "-0", "+NaN", "+\u{221e}", "-\u{221e}"],
+            ),
+            (
+                SignDisplay::ExceptZero,
+                ["+5", "-5", "0", "0", "NaN", "+\u{221e}", "-\u{221e}"],
+            ),
+            (
+                SignDisplay::Negative,
+                ["5", "-5", "0", "0", "NaN", "\u{221e}", "-\u{221e}"],
+            ),
+        ];
+        for (sign_display, expected) in expectations {
+            let options = options_with(|options| options.sign_display = Some(sign_display));
+            let values = [
+                5.0,
+                -5.0,
+                0.0,
+                -0.0,
+                f64::NAN,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+            ];
+            for (value, expected) in values.into_iter().zip(expected) {
+                assert_eq!(
+                    format_number(value, options.clone()),
+                    expected,
+                    "{sign_display:?} {value}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn percent_style_scales_and_appends_the_sign() {
+        assert_eq!(
+            format_number(
+                0.55,
+                options_with(|options| {
+                    options.style = Some(Style::Percent);
+                    options.sign_display = Some(SignDisplay::ExceptZero);
+                })
+            ),
+            "+55%"
+        );
+        assert_eq!(
+            format_number(
+                0.55,
+                options_with(|options| options.style = Some(Style::Percent))
+            ),
+            "55%"
+        );
+        assert_eq!(
+            format_number(
+                -0.55,
+                options_with(|options| options.style = Some(Style::Percent))
+            ),
+            "-55%"
+        );
+        assert_eq!(
+            format_number(
+                1.5,
+                options_with(|options| {
+                    options.style = Some(Style::Percent);
+                    options.minimum_fraction_digits = Some(2);
+                })
+            ),
+            "150.00%"
+        );
+        assert_eq!(
+            format_number(
+                f64::NAN,
+                options_with(|options| options.style = Some(Style::Percent))
+            ),
+            "NaN%"
+        );
+    }
+
+    #[test]
+    fn structured_parts_cover_decimal_grouping_and_percent() {
+        let format = NumberFormat::new(NumberFormatOptions::default()).unwrap();
+        let parts = format.format_to_parts(NumberInput::Number(1234.5)).unwrap();
+        assert_eq!(
+            parts,
+            vec![
+                Part {
+                    kind: PartType::Integer,
+                    value: String::from("1")
+                },
+                Part {
+                    kind: PartType::Group,
+                    value: String::from(",")
+                },
+                Part {
+                    kind: PartType::Integer,
+                    value: String::from("234")
+                },
+                Part {
+                    kind: PartType::Decimal,
+                    value: String::from(".")
+                },
+                Part {
+                    kind: PartType::Fraction,
+                    value: String::from("5")
+                },
+            ]
+        );
+
+        let percent = NumberFormat::new(options_with(|options| {
+            options.style = Some(Style::Percent);
+        }))
+        .unwrap();
+        let parts = percent.format_to_parts(NumberInput::Number(0.55)).unwrap();
+        assert_eq!(parts.last().unwrap().kind, PartType::PercentSign);
+        assert_eq!(parts.last().unwrap().value, "%");
+    }
+
+    #[test]
+    fn bigint_and_exact_decimal_inputs_group_correctly() {
+        let format = NumberFormat::new(NumberFormatOptions::default()).unwrap();
+        assert_eq!(
+            format
+                .format(NumberInput::BigIntDecimal("1234567890123"))
+                .unwrap(),
+            "1,234,567,890,123"
+        );
+        assert_eq!(
+            format
+                .format(NumberInput::ExactDecimal {
+                    negative: false,
+                    digits: "12345",
+                    exponent: -3,
+                })
+                .unwrap(),
+            "12.345"
+        );
+        assert_eq!(
+            format
+                .format(NumberInput::BigIntDecimal(
+                    "-1234567890123456789012345678901234567890"
+                ))
+                .unwrap(),
+            "-1,234,567,890,123,456,789,012,345,678,901,234,567,890"
+        );
+    }
+
+    #[test]
+    fn scientific_notation_is_completed_later() {
+        let format = NumberFormat::new(NumberFormatOptions {
+            notation: Some(Notation::Scientific),
+            ..NumberFormatOptions::default()
+        })
+        .unwrap();
+        assert!(matches!(
+            format.format(NumberInput::Number(1.0)),
+            Err(NumberFormatError::Unsupported(_))
+        ));
     }
 
     #[test]
