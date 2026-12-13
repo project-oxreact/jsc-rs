@@ -75,7 +75,10 @@ impl Compiler<'_> {
         let mut output_index = None;
         let result = self.local()?;
         let stop = self.out.new_label();
-        if !matches!(method, FlatMap | Reduce | ReduceRight) {
+        // Where the typed loop ends: past the seed check of the array loop, which only
+        // that loop initializes.
+        let done = self.out.new_label();
+        if method != FlatMap {
             // The prepare call returns `true` for a typed array, whose loop differs from
             // the array's: it never skips an index, so it has a body of its own.
             let truth = self.constant(Word::TRUE)?;
@@ -86,7 +89,7 @@ impl Compiler<'_> {
                 &[Register(is_typed)],
                 array_or_collection,
             )?;
-            self.typed_iteration(method, inputs, call, result, stop)?;
+            self.typed_iteration(method, inputs, call, result, done)?;
             self.out.bind(array_or_collection)?;
         }
         if method == ForEach {
@@ -239,12 +242,15 @@ impl Compiler<'_> {
             )?;
             self.out.bind(ready)?;
         }
+        self.out.bind(done)?;
         Ok(result)
     }
 
-    /// `forEach`, `map`, `filter` or a predicate search of a typed array: the length is read
-    /// once, each index below it is visited, and an element that has gone reads as
-    /// `undefined`. The searches stop at the first callback that decides the answer.
+    /// `forEach`, `map`, `filter`, a predicate search or a fold of a typed array: the length is
+    /// read once, each index below it is visited, and an element that has gone reads as
+    /// `undefined`. The searches stop at the first callback that decides the answer. A fold
+    /// without an initial value starts from the first (or last) element and is an error on an
+    /// empty array before any callback runs.
     fn typed_iteration(
         &mut self,
         method: Iteration,
@@ -267,7 +273,11 @@ impl Compiler<'_> {
             }
             _ => None,
         };
-        let reverse = matches!(method, Iteration::FindLast | Iteration::FindLastIndex);
+        let reverse = matches!(
+            method,
+            Iteration::FindLast | Iteration::FindLastIndex | Iteration::ReduceRight
+        );
+        let reducing = matches!(method, Iteration::Reduce | Iteration::ReduceRight);
         match (method, output) {
             (Iteration::Map, Some(output)) => self.mov(result, output)?,
             // What a search answers when no callback decides it.
@@ -283,6 +293,10 @@ impl Compiler<'_> {
                 let missing = self.constant(Word::from_i32(-1))?;
                 self.mov(result, missing)?;
             }
+            // An initial value that was passed, even `undefined`, is the first accumulator.
+            (Iteration::Reduce | Iteration::ReduceRight, _) => {
+                self.mov(result, inputs.get(2).copied().unwrap_or(undefined))?
+            }
             _ => self.mov(result, undefined)?,
         }
         let kept = match method {
@@ -290,6 +304,28 @@ impl Compiler<'_> {
             _ => None,
         };
         let index = self.snapshot(if reverse { length } else { zero })?;
+        if reducing && inputs.len() < 3 {
+            let seedable = self.out.new_label();
+            self.out
+                .branch(opcode("op_jtrue"), &[Register(length)], seedable)?;
+            self.throw_error(
+                "TypeError",
+                &format!(
+                    "TypedArray.prototype.{} of empty array with no initial value",
+                    method.name()
+                ),
+            )?;
+            self.out.bind(seedable)?;
+            // The seed is read like any element, and the loop continues after it.
+            if reverse {
+                self.emit("op_dec", &[Register(index), Unsigned(0)])?;
+            }
+            let seed = self.get_member((receiver, index))?;
+            self.mov(result, seed)?;
+            if !reverse {
+                self.emit("op_inc", &[Register(index), Unsigned(0)])?;
+            }
+        }
         let start = self.out.new_label();
         let advance = self.out.new_label();
         let finish = self.out.new_label();
@@ -312,14 +348,17 @@ impl Compiler<'_> {
             )?,
             _ => self.get_member((receiver, index))?,
         };
-        let value = self.emit_call_with_receiver(
-            Callee::Register(callback),
-            &[element, index, receiver],
-            call,
-            false,
-            inputs.get(2).copied(),
-        )?;
+        // A fold passes the accumulator first and calls with an undefined `this`.
+        let fold = [result, element, index, receiver];
+        let (args, this_arg) = if reducing {
+            (&fold[..], None)
+        } else {
+            (&fold[1..], inputs.get(2).copied())
+        };
+        let value =
+            self.emit_call_with_receiver(Callee::Register(callback), args, call, false, this_arg)?;
         match (method, kept) {
+            (Iteration::Reduce | Iteration::ReduceRight, _) => self.mov(result, value)?,
             // An ordinary `Set`, which converts the value to the element type, not the
             // `CreateDataProperty` of the array path.
             (Iteration::Map, _) => self.set_member((result, index), value, false)?,

@@ -4,8 +4,8 @@
 // LICENSE.
 //
 // This file adapts the order of operations of the TypedArray prototype
-// methods forEach, map, filter, every, some, find, findIndex, findLast and
-// findLastIndex from WebKit:
+// methods forEach, map, filter, every, some, find, findIndex, findLast,
+// findLastIndex, reduce and reduceRight from WebKit:
 //
 //   Source/JavaScriptCore/runtime/JSGenericTypedArrayViewPrototypeFunctions.h
 //     typedArrayViewForEachImpl
@@ -18,6 +18,8 @@
 //     genericTypedArrayViewProtoFuncFindIndex
 //     genericTypedArrayViewProtoFuncFindLast
 //     genericTypedArrayViewProtoFuncFindLastIndex
+//     genericTypedArrayViewProtoFuncReduce
+//     genericTypedArrayViewProtoFuncReduceRight
 //
 // at WebKit revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b.
 //
@@ -50,7 +52,8 @@
 //
 
 //! The host steps behind `forEach`, `map`, `filter` and the predicate searches (`every`, `some`,
-//! `find`, `findIndex`, `findLast`, `findLastIndex`) on a numeric typed array.
+//! `find`, `findIndex`, `findLast`, `findLastIndex`) and the folds (`reduce`, `reduceRight`) on a
+//! numeric typed array.
 //!
 //! The callbacks are called by ordinary bytecode that `crate::compiler` emits, as for the
 //! array methods, so they share the VM's call stack, exception handlers and instruction

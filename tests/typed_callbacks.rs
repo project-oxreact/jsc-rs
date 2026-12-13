@@ -332,7 +332,7 @@ fn results_reserve_storage_and_give_it_back() {
 
 /// Programs that run natively and that this engine must refuse, not answer. Each prints
 /// something natively.
-const REFUSED: [&str; 14] = [
+const REFUSED: [&str; 12] = [
     "print(typeof new Uint8Array(2).map)",
     "print(typeof new Uint8Array(2).forEach)",
     // The species constructor would be user code.
@@ -342,9 +342,6 @@ const REFUSED: [&str; 14] = [
     "Object.prototype.map = function () { return 'polluted' }; print(new Uint8Array(3).map(function () { return 7 }) + '')",
     "Object.prototype.forEach = function () { print('polluted') }; new Uint8Array(2).forEach(function () { print('real') })",
     "Object.prototype.filter = function () { return 'polluted' }; print(new Uint8Array([1, 2]).filter(function (x) { return x > 1 }) + '')",
-    // The folds are not implemented for typed arrays; the searches are (typed_predicates).
-    "print(new Uint8Array([3, 1, 2]).reduce(function (s, x) { return s + x }, 0))",
-    "print(new Uint8Array([3, 1, 2]).reduceRight(function (s, x) { return s + x }, 0))",
     // Converting the result of a callback that is an object needs its valueOf.
     "print(new Uint8Array(2).map(function () { return {valueOf: function () { return 3 }} }) + '')",
     // A sloppy function boxes a primitive thisArg.

@@ -395,7 +395,7 @@ fn the_searches_reserve_no_storage() {
 
 /// Programs that run natively and that this engine must refuse, not answer. Each prints
 /// something natively.
-const REFUSED: [&str; 12] = [
+const REFUSED: [&str; 10] = [
     "print(typeof new Uint8Array(2).every)",
     "print(typeof new Uint8Array(2).findLastIndex)",
     // `map` and `filter` still create their result through the species constructor.
@@ -405,9 +405,7 @@ const REFUSED: [&str; 12] = [
     "Object.prototype.every = function () { return 'polluted' }; print(new Uint8Array(3).every(function () { return true }))",
     "Object.prototype.find = function () { return 'polluted' }; print(new Uint8Array([1, 2]).find(function (x) { return x > 1 }))",
     "Object.prototype.findLast = function () { return 'polluted' }; print(new Uint8Array([1, 2]).findLast(function (x) { return x > 1 }))",
-    // `reduce`, `reduceRight` and `flatMap` are still not implemented for typed arrays.
-    "print(new Uint8Array([3, 1, 2]).reduce(function (s, x) { return s + x }, 0))",
-    "print(new Uint8Array([3, 1, 2]).reduceRight(function (s, x) { return s + x }, 0))",
+    // `flatMap` is still not implemented for typed arrays.
     "try { new Uint8Array(2).flatMap(function () {}) } catch (e) { print(e.name) }",
     // A sloppy function boxes a primitive thisArg.
     "new Uint8Array(1).find(function () { print(typeof this); return true }, 5)",

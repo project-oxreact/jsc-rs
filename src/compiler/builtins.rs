@@ -905,12 +905,10 @@ impl Builtin {
                 {
                     // The typed array methods of this name have a loop of their own.
                     return match method {
-                        Iteration::FlatMap | Iteration::Reduce | Iteration::ReduceRight => {
-                            Err(Error::Unsupported {
-                                offset: self.offset,
-                                opcode: "op_call",
-                            })
-                        }
+                        Iteration::FlatMap => Err(Error::Unsupported {
+                            offset: self.offset,
+                            opcode: "op_call",
+                        }),
                         _ => runtime.typed_callback_prepare(
                             view,
                             method.name(),
