@@ -467,7 +467,7 @@ impl Trap {
             return Err(self.invoke(result, handler, true));
         }
         match self.kind {
-            Kind::Forward(false) | Kind::Apply => return Ok(Ok(result)),
+            Kind::Forward(_) | Kind::Apply => return Ok(Ok(result)),
             Kind::Construct => {
                 return if matches!(result, R::Object(_)) {
                     Ok(Ok(result))
