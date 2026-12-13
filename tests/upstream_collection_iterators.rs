@@ -47,46 +47,34 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     // `Symbol.iterator`.
     (
         "array-from-set-iterator-fast-path.js",
-        Fails("Invalid or unsupported binding Symbol"),
+        Fails("Unsupported class heritage from a native constructor"),
     ),
-    (
-        "map-iterator-fully-packed-table.js",
-        Fails("Invalid or unsupported binding Symbol"),
-    ),
-    (
-        "map-iterator-result-should-have-expected-shape.js",
-        Fails("Invalid or unsupported binding Symbol"),
-    ),
+    ("map-iterator-fully-packed-table.js", PassesWithBudget),
+    ("map-iterator-result-should-have-expected-shape.js", Passes),
     (
         "map-iterators-next-2.js",
-        Fails("Invalid or unsupported binding Symbol"),
+        Fails("Invalid or unsupported binding element"),
     ),
     (
         "set-iterators-next-2.js",
-        Fails("Invalid or unsupported binding Symbol"),
+        Fails("Invalid or unsupported binding element"),
     ),
-    (
-        "map-set-iterator-speculated-types.js",
-        Fails("Invalid or unsupported binding Symbol"),
-    ),
+    ("map-set-iterator-speculated-types.js", Passes),
     (
         "modify-set-during-iteration.js",
-        Fails("Invalid or unsupported binding Symbol"),
+        Fails("Unsupported call target at UTF-16 offset 1852"),
     ),
-    (
-        "set-iterator-result-should-have-expected-shape.js",
-        Fails("Invalid or unsupported binding Symbol"),
-    ),
+    ("set-iterator-result-should-have-expected-shape.js", Passes),
     ("map-set-iterator-next-intrinsic.js", PassesWithBudget),
     ("map-iterator-creation-fail.js", Passes),
     ("map-iterator-check-before-fail.js", Passes),
-    // Array iterators (`[].entries()`), which are not provided.
+    // Array iterators (`[].entries()`).
     ("map-iterators-next.js", Passes),
     ("set-iterators-next.js", Passes),
-    // A computed Symbol.iterator call and callback helpers.
+    // The shell gc() call remains unsupported.
     (
         "modify-map-during-iteration.js",
-        Fails("Invalid or unsupported binding Symbol"),
+        Fails("Unsupported call target at UTF-16 offset 2044"),
     ),
     (
         "map-set-iterator-next-deferred-commit.js",
