@@ -70,6 +70,8 @@ pub(super) struct Prototypes {
     array_slice: Value,
     array_splice: Value,
     array_concat: Value,
+    array_to_string: Value,
+    array_join: Value,
     array_sort: Value,
     array_to_sorted: Value,
     array_reverse: Value,
@@ -1273,6 +1275,8 @@ impl Realm {
             array_slice: slice,
             array_splice: splice,
             array_concat: concat,
+            array_to_string: to_string,
+            array_join: join,
             array_sort: sort,
             array_to_sorted: to_sorted,
             array_reverse: reverse,
@@ -1620,7 +1624,7 @@ impl ObjectRef {
     /// Reject a missing or modified member before sharing the context prototype.
     pub(crate) fn pristine_array_members(&self, keys: &[PropertyKey]) -> Result<bool, Error> {
         let realm = &self.0.realm;
-        if keys.len() != 28 {
+        if keys.len() != 30 {
             return Ok(false);
         }
         let function = |key: &PropertyKey, expected: CollectionFunction| {
@@ -1634,13 +1638,15 @@ impl ObjectRef {
         let unscopables = realm
             .well_known_key(WellKnown::Unscopables)
             .map_err(|_| Error::Heap)?;
-        let (at, slice, splice, concat) = {
+        let (at, slice, splice, concat, to_string, join) = {
             let roots = realm.prototypes()?;
             (
                 roots.array_at,
                 roots.array_slice,
                 roots.array_splice,
                 roots.array_concat,
+                roots.array_to_string,
+                roots.array_join,
             )
         };
         let (sort, to_sorted, reverse, to_reversed, fill, copy_within, iteration) = {
@@ -1665,6 +1671,8 @@ impl ObjectRef {
                 ("slice", slice),
                 ("splice", splice),
                 ("concat", concat),
+                ("toString", to_string),
+                ("join", join),
                 ("sort", sort),
                 ("toSorted", to_sorted),
                 ("reverse", reverse),
