@@ -65,6 +65,25 @@ fn unused_loader_preserves_static_global_access() {
 }
 
 #[test]
+fn standalone_files_resolve_sloppy_global_assignments() {
+    for (source, expected) in [
+        ("function read(){return x} x=42;print(read())", "42\n"),
+        ("function put(){x=7}put();print(x)", "7\n"),
+        ("function f(x){x=2;return x}x=1;print(f(),x)", "2 1\n"),
+        (
+            "'use strict';try{x=42}catch(e){print(e.name)}",
+            "ReferenceError\n",
+        ),
+        (
+            "try{x=JSON.parse('!')}catch(e){}print(typeof x)",
+            "undefined\n",
+        ),
+    ] {
+        assert_eq!(execute(source, 100_000).unwrap(), expected, "{source}");
+    }
+}
+
+#[test]
 fn indirect_loader_calls_can_introduce_global_bindings() {
     for source in [
         "let alias=load;alias('lex');print(x+y)",

@@ -692,7 +692,21 @@ fn compile_entry(
     let mut uses_arguments = arguments::references(tree);
     // Imported modules may read global bindings even if the entry does not.
     uses_arguments.dynamic |= imports.is_some();
-    let block_names = block_functions::block_names(tree);
+    let mut block_names = block_functions::block_names(tree);
+    if loader.is_some() {
+        // A sloppy assignment can create a global even in a file that never
+        // calls load. Plan object lookup for those names alone. The usual
+        // scope walk still stops at a shadowing local or parameter.
+        let declared = arguments::body_names(tree, &tree.body, None);
+        for expr in &tree.expressions {
+            if let ExprKind::Assignment { target, .. } = expr.kind
+                && let ExprKind::Identifier(name) = &tree.expr(target).kind
+                && !declared.contains(name.as_str())
+            {
+                block_names.mutable_names.insert(name);
+            }
+        }
+    }
     let mut script = Compiler::new(
         &mut scopes,
         &mut functions,
