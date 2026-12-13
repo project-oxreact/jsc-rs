@@ -23,6 +23,8 @@ enum Borrowed {
     ForEach,
     Find,
     FindIndex,
+    FindLast,
+    FindLastIndex,
 }
 
 impl Compiler<'_> {
@@ -129,9 +131,13 @@ impl Compiler<'_> {
                 Some((Borrowed::ForEach, shadow, args))
             } else if let Some((shadow, args)) = self.find_shadow(p, *object, depth, call)? {
                 Some((Borrowed::Find, shadow, args))
+            } else if let Some((shadow, args)) = self.find_index_shadow(p, *object, depth, call)? {
+                Some((Borrowed::FindIndex, shadow, args))
+            } else if let Some((shadow, args)) = self.find_last_shadow(p, *object, depth, call)? {
+                Some((Borrowed::FindLast, shadow, args))
             } else {
-                self.find_index_shadow(p, *object, depth, call)?
-                    .map(|(shadow, args)| (Borrowed::FindIndex, shadow, args))
+                self.find_last_index_shadow(p, *object, depth, call)?
+                    .map(|(shadow, args)| (Borrowed::FindLastIndex, shadow, args))
             }
         } else if matches!(host, Some(Host::Forward(true))) {
             if let Some((shadow, args)) = self.at_shadow(p, *object, depth, call)? {
@@ -152,9 +158,13 @@ impl Compiler<'_> {
                 Some((Borrowed::ForEach, shadow, args))
             } else if let Some((shadow, args)) = self.find_shadow(p, *object, depth, call)? {
                 Some((Borrowed::Find, shadow, args))
+            } else if let Some((shadow, args)) = self.find_index_shadow(p, *object, depth, call)? {
+                Some((Borrowed::FindIndex, shadow, args))
+            } else if let Some((shadow, args)) = self.find_last_shadow(p, *object, depth, call)? {
+                Some((Borrowed::FindLast, shadow, args))
             } else {
-                self.find_index_shadow(p, *object, depth, call)?
-                    .map(|(shadow, args)| (Borrowed::FindIndex, shadow, args))
+                self.find_last_index_shadow(p, *object, depth, call)?
+                    .map(|(shadow, args)| (Borrowed::FindLastIndex, shadow, args))
             }
         } else {
             None
@@ -410,6 +420,16 @@ impl Compiler<'_> {
                     self.borrowed_find(&inputs[1..], matches!(host, Host::Forward(true)), call)?
                 }
                 Some((Borrowed::FindIndex, _, _)) => self.borrowed_find_index(
+                    &inputs[1..],
+                    matches!(host, Host::Forward(true)),
+                    call,
+                )?,
+                Some((Borrowed::FindLast, _, _)) => self.borrowed_find_last(
+                    &inputs[1..],
+                    matches!(host, Host::Forward(true)),
+                    call,
+                )?,
+                Some((Borrowed::FindLastIndex, _, _)) => self.borrowed_find_last_index(
                     &inputs[1..],
                     matches!(host, Host::Forward(true)),
                     call,

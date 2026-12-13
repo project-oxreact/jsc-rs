@@ -2,14 +2,17 @@
 //
 // Original jsc-rs code is BSD 3-Clause (see LICENSE). The receiver, length,
 // callback and short-circuit order of `Array.prototype.some`,
-// `Array.prototype.every`, `Array.prototype.forEach`, `Array.prototype.find`
-// and `Array.prototype.findIndex` is adapted from WebKit at revision
+// `Array.prototype.every`, `Array.prototype.forEach`, `Array.prototype.find`,
+// `Array.prototype.findLast`, `Array.prototype.findIndex` and
+// `Array.prototype.findLastIndex` is adapted from WebKit at revision
 // 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b:
 //
 //   Source/JavaScriptCore/builtins/ArrayPrototype.js
 //     every
 //     find
 //     findIndex
+//     findLast
+//     findLastIndex
 //     forEach
 //     some
 //
@@ -40,16 +43,18 @@
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 //! Lower the explicit `Array.prototype.some.call`/`.every.call`/`.forEach.call`
-//! and `.find.call`/`.findIndex.call` forms for array-like receivers. The
+//! and `.find.call`/`.findIndex.call`/`.findLast.call`/`.findLastIndex.call`
+//! forms for array-like receivers. The
 //! receiver is boxed as needed, `length` is read and converted, then the
 //! callback is checked for callability, matching the pinned builtins' order.
 //! The shared indexed loop reads each index with an ordinary get and calls back
 //! with `(element, index, receiver)`, honoring `thisArg`. `some` stops at the
 //! first truthy result, `every` at the first falsy one, and `forEach` ignores
-//! the result. `find` returns the first element whose callback is truthy and
-//! `findIndex` its index. Holes are skipped by the predicate and forEach
-//! methods, while find and findIndex read them as `undefined`; inherited
-//! values, accessors and proxies stay visible.
+//! the result. `find`/`findLast` return the first element whose callback is
+//! truthy and `findIndex`/`findLastIndex` its index, searching forward or
+//! backward. Holes are skipped by the predicate and forEach methods, while the
+//! find family reads them as `undefined`; inherited values, accessors and
+//! proxies stay visible.
 
 use super::array_iteration::Iteration;
 use super::conversion::Hint;
@@ -117,6 +122,26 @@ impl Compiler<'_> {
         self.predicate_shadow(p, object, depth, call, "findIndex")
     }
 
+    pub(super) fn find_last_shadow(
+        &mut self,
+        p: &Program,
+        object: ExprId,
+        depth: u16,
+        call: (usize, usize),
+    ) -> Result<Option<(i32, Label)>> {
+        self.predicate_shadow(p, object, depth, call, "findLast")
+    }
+
+    pub(super) fn find_last_index_shadow(
+        &mut self,
+        p: &Program,
+        object: ExprId,
+        depth: u16,
+        call: (usize, usize),
+    ) -> Result<Option<(i32, Label)>> {
+        self.predicate_shadow(p, object, depth, call, "findLastIndex")
+    }
+
     pub(super) fn borrowed_some(
         &mut self,
         inputs: &[i32],
@@ -160,6 +185,24 @@ impl Compiler<'_> {
         call: (usize, usize),
     ) -> Result<i32> {
         self.borrowed_iteration(Iteration::FindIndex, inputs, apply, call)
+    }
+
+    pub(super) fn borrowed_find_last(
+        &mut self,
+        inputs: &[i32],
+        apply: bool,
+        call: (usize, usize),
+    ) -> Result<i32> {
+        self.borrowed_iteration(Iteration::FindLast, inputs, apply, call)
+    }
+
+    pub(super) fn borrowed_find_last_index(
+        &mut self,
+        inputs: &[i32],
+        apply: bool,
+        call: (usize, usize),
+    ) -> Result<i32> {
+        self.borrowed_iteration(Iteration::FindLastIndex, inputs, apply, call)
     }
 
     /// The intrinsic callback algorithm for
