@@ -2,10 +2,15 @@
 // Adapted from WebKit Source/JavaScriptCore/API/JSTypedArray.{h,cpp} and
 // JSValueRef.h. See src/embedding/NOTICE for the complete original terms.
 
-use super::{Failure, JSContextRef, JSObjectRef, JSValueRef, OpaqueJSContext, finish};
+use super::{
+    Failure, JSContextRef, JSObjectRef, JSValueRef, OpaqueJSContext, objects::finish_construction,
+};
 use crate::buffers::ElementType;
 use crate::embedding::context::typed::Typed;
 use std::{ffi::c_void, ptr};
+
+mod external;
+pub use external::*;
 
 /// JSValueRef.h discriminants. Accept raw C values without assuming the
 /// caller supplied a valid Rust enum discriminant.
@@ -75,7 +80,7 @@ macro_rules! constructor {
                 None => Err(Failure::Unsupported),
             };
             // SAFETY: The caller provides an exclusive writable slot or null.
-            ptr::without_provenance_mut(unsafe { finish(&ctx, exception, result) }.unwrap_or(0))
+            unsafe { finish_construction(&ctx, exception, result) }
         }
     };
 }

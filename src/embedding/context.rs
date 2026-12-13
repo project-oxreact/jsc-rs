@@ -149,7 +149,12 @@ impl OpaqueJSContext {
             // A context borrowed through a surviving object can become a
             // group member again. Joining rechecks liveness against teardown.
             let context = OpaqueJSContextGroup::borrowed(id)?;
-            let (group, _) = OpaqueJSContextGroup::join(context.group_id)?;
+            let Some((group, _)) = OpaqueJSContextGroup::join(context.group_id) else {
+                // Teardown won the race. This temporary context may now
+                // own the last heap reference and run external deallocators.
+                drop(contexts);
+                return None;
+            };
             contexts.insert(
                 id,
                 Retained {

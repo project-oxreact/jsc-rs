@@ -123,9 +123,19 @@
 //! Add the view byte offset before accessing its elements. Reacquire the
 //! pointer after every JSC call. Keep the context and object live and exclude
 //! concurrent calls, release and raw access. Never free or resize the storage.
-//! Empty buffers have no accessible bytes. External no-copy buffers and
-//! deallocator callbacks are not exported. There are no typed prototypes or
-//! callable methods. String conversion joins at most 65,536 elements.
+//! Empty buffers have no accessible bytes. There are no typed prototypes
+//! or callable methods. String conversion joins at most 65,536 elements.
+//!
+//! The two WithBytesNoCopy constructors borrow mutable storage. Views alias
+//! the exact caller range, including the original base pointer. Keep it
+//! initialized and live and synchronize access across all aliases. Without
+//! a callback the caller owns storage through group teardown and completion
+//! of in-flight calls. Otherwise the last backing release invokes the
+//! deallocator once with both original pointers, outside embedding locks.
+//! A throwing constructor invokes it before returning. Invalid contexts
+//! and the None and ArrayBuffer element tags transfer no ownership.
+//! A null base with zero bytes represents a detached ArrayBuffer. Creating
+//! a view over it throws TypeError. Null with nonzero length is rejected.
 //!
 //! Snapshots reject functions, maps, sets, resizable buffers, Float16 views and DataViews,
 //! including nested instances, because copying data properties alone

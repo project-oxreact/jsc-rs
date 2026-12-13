@@ -698,6 +698,19 @@ fn native_globals() {
     );
 }
 
+#[test]
+#[ignore = "requires WEBKIT_RELEASE headers and libJavaScriptCore, cc and timeout"]
+fn native_external_buffers() {
+    live_clients(
+        "external",
+        &["src/embedding/external.c"],
+        |reference, actual, tz| {
+            assert_eq!(reference.lines().count(), 17);
+            assert_eq!(actual, reference, "external buffers in {tz}");
+        },
+    );
+}
+
 fn live_clients(name: &str, sources: &[&str], compare: impl Fn(&str, &str, &str)) {
     use std::path::{Path, PathBuf};
     use std::process::Command;
@@ -738,7 +751,7 @@ fn live_clients(name: &str, sources: &[&str], compare: impl Fn(&str, &str, &str)
         if name == "classes" {
             // The threaded class client must build with public headers alone.
             cc.arg("-pthread");
-        } else {
+        } else if name != "external" {
             cc.arg("-I")
                 .arg(native.join("JavaScriptCore/PrivateHeaders"));
         }

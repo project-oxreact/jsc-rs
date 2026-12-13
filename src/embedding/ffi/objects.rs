@@ -273,7 +273,18 @@ unsafe fn construct<T: Into<Construction>>(
         build(&ctx, &ids)
     };
     // SAFETY: The caller guarantees exclusive slot access or null.
-    match unsafe { finish(&ctx, exception, result) }.map(Into::into) {
+    unsafe { finish_construction(&ctx, exception, result) }
+}
+
+/// # Safety
+/// The exception slot must satisfy the requirements of finish.
+pub(super) unsafe fn finish_construction<T: Into<Construction>>(
+    ctx: &OpaqueJSContext,
+    exception: *mut JSValueRef,
+    result: Result<T, Failure>,
+) -> JSObjectRef {
+    // SAFETY: The caller guarantees exclusive slot access or null.
+    match unsafe { finish(ctx, exception, result) }.map(Into::into) {
         Some(Construction::Object(id)) => value_ref(Some(id)).cast_mut(),
         Some(Construction::ThrowTypeError(message)) => {
             if !exception.is_null() {

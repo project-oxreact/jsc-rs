@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
 // Adapted from WebKit Source/JavaScriptCore/API/JSTypedArray.cpp.
+// Detached buffer diagnostic from runtime/JSArrayBufferView.cpp.
 // See src/embedding/NOTICE for the original terms and paths.
 
 use super::{
@@ -7,9 +8,9 @@ use super::{
     RuntimeValue, Snapshot, Value, Values, date, mutation, value,
 };
 use crate::buffers::{self, ElementType};
-use crate::embedding::bigint;
+use crate::embedding::{Construction, ExternalBytes, bigint};
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicU64, Ordering},
 };
 
@@ -32,15 +33,24 @@ pub(in crate::embedding) struct View {
     pub length: usize,
 }
 
-// One stable, naturally aligned allocation, including for empty buffers.
-// Every supported element is aligned and fits entirely within one word.
-// Atomic interior mutability permits a writable C pointer without creating
-// any Rust references to mutable bytes. API access uses the group lock.
-// Clients must synchronize raw access, which is non-atomic.
+const DETACHED: Construction = Construction::ThrowTypeError(
+    "Underlying ArrayBuffer has been detached from the view or out-of-bounds",
+);
+
+#[derive(Debug)]
+enum Backing {
+    // Aligned, padded allocation with interior mutability for raw C access.
+    Owned(Vec<AtomicU64>),
+    // Never assume client alignment or padding. The outer group lock
+    // serializes all views. This inner lock grants exclusive access to the
+    // record only, never a Rust borrow of the caller's memory.
+    External(Mutex<ExternalBytes>),
+}
+
 #[derive(Debug)]
 pub(in crate::embedding) struct Storage {
     pub length: usize,
-    words: Vec<AtomicU64>,
+    backing: Backing,
 }
 
 impl Storage {
@@ -61,16 +71,18 @@ impl Storage {
             }
         }
         words.resize_with(count, || AtomicU64::new(0));
-        Ok(Arc::new(Self { length, words }))
+        Ok(Arc::new(Self {
+            length,
+            backing: Backing::Owned(words),
+        }))
     }
 
     pub(in crate::embedding) fn base(&self) -> *mut std::ffi::c_void {
-        // Derive provenance from the entire allocation, not just word zero.
-        self.words.as_ptr().cast_mut().cast()
-    }
-
-    fn word(&self, address: usize) -> Result<&AtomicU64, Failure> {
-        self.words.get(address / 8).ok_or(Failure::Execution)
+        match &self.backing {
+            // Derive provenance from the entire allocation, not just word zero.
+            Backing::Owned(words) => words.as_ptr().cast_mut().cast(),
+            Backing::External(bytes) => bytes.lock().unwrap_or_else(|e| e.into_inner()).base(),
+        }
     }
 }
 
@@ -84,7 +96,9 @@ impl Budget {
     pub(super) fn add(&mut self, typed: &Typed) -> Result<(), Failure> {
         self.objects += 1;
         if let Typed::Buffer(storage) = typed {
-            self.bytes += storage.words.len() * 8;
+            // Apply the same budget to external allocations, without
+            // ever accessing the padding charged for accounting.
+            self.bytes += storage.length.div_ceil(8).max(1) * 8;
         }
         self.check(0, 0)
     }
@@ -207,9 +221,44 @@ impl OpaqueJSContext {
         length: usize,
     ) -> Result<usize, Failure> {
         let size = length.checked_mul(kind.size()).ok_or(Failure::Execution)?;
+        self.publish_buffer(Storage::new(size, None)?, Some(kind))
+    }
+
+    pub(in crate::embedding) fn make_external(
+        &self,
+        bytes: ExternalBytes,
+        kind: Option<ElementType>,
+    ) -> Result<Construction, Failure> {
+        let length = bytes.length();
+        if length > MAX_BUFFER_BYTES || (bytes.base().is_null() && length != 0) {
+            return Err(Failure::Execution);
+        }
+        if bytes.base().is_null() && kind.is_some() {
+            return Ok(DETACHED);
+        }
+        let storage = Arc::new(Storage {
+            length,
+            backing: Backing::External(Mutex::new(bytes)),
+        });
+        self.publish_buffer(storage, kind).map(Construction::Object)
+    }
+
+    fn publish_buffer(
+        &self,
+        storage: Arc<Storage>,
+        kind: Option<ElementType>,
+    ) -> Result<usize, Failure> {
         let mut graph = Snapshot::new(self.prototypes);
-        let id = graph.insert_typed(Typed::Buffer(Storage::new(size, None)?))?;
-        let root = graph.insert_typed(Typed::View(View::new(id, size, kind, None)?))?;
+        // Pin through publication. On failure the last Arc drops here,
+        // after publish has released the heap and registry locks. On
+        // success the group owns the backing and views carry only its ID.
+        let id = graph.insert_typed(Typed::Buffer(storage.clone()))?;
+        let root = match kind {
+            Some(kind) => {
+                graph.insert_typed(Typed::View(View::new(id, storage.length, kind, None)?))?
+            }
+            None => id,
+        };
         self.publish(graph, root)
     }
 
@@ -218,14 +267,17 @@ impl OpaqueJSContext {
         id: usize,
         kind: ElementType,
         range: Option<(usize, usize)>,
-    ) -> Result<usize, Failure> {
+    ) -> Result<Construction, Failure> {
         let Some(Typed::Buffer(storage)) = self.typed(id) else {
             return Err(Failure::Unsupported);
         };
+        if storage.base().is_null() {
+            return Ok(DETACHED);
+        }
         let mut graph = Snapshot::new(self.prototypes);
         let view = View::new(id, storage.length, kind, range)?;
         let root = graph.insert_typed(Typed::View(view))?;
-        self.publish(graph, root)
+        self.publish(graph, root).map(Construction::Object)
     }
 }
 
@@ -241,7 +293,9 @@ impl Typed {
             Self::Buffer(storage) => {
                 if named("byteLength") || named("maxByteLength") {
                     Property::Length(storage.length)
-                } else if named("resizable") || named("detached") {
+                } else if named("detached") {
+                    Property::Boolean(storage.base().is_null())
+                } else if named("resizable") {
                     Property::Boolean(false)
                 } else {
                     return None;
@@ -293,11 +347,18 @@ impl View {
 
     pub(super) fn read(self, values: &Values, index: usize) -> Result<buffers::Value, Failure> {
         let (address, range) = self.address(index)?;
-        let word = buffer(values, self.buffer)?
-            .word(address)?
-            .load(Ordering::Relaxed);
         let mut bytes = [0; 8];
-        bytes[..self.kind.size()].copy_from_slice(&word.to_ne_bytes()[range]);
+        let out = &mut bytes[..self.kind.size()];
+        match &buffer(values, self.buffer)?.backing {
+            Backing::Owned(words) => {
+                let word = words.get(address / 8).ok_or(Failure::Execution)?;
+                out.copy_from_slice(&word.load(Ordering::Relaxed).to_ne_bytes()[range]);
+            }
+            Backing::External(bytes) => bytes
+                .lock()
+                .map_err(|_| Failure::Execution)?
+                .read(address, out)?,
+        }
         Ok(buffers::Value::from_native_bytes(self.kind, bytes))
     }
 
@@ -328,10 +389,19 @@ impl View {
         let encoded = element
             .to_native_bytes(self.kind)
             .map_err(|_| Failure::Unsupported)?;
-        let word = buffer(values, self.buffer)?.word(address)?;
-        let mut bytes = word.load(Ordering::Relaxed).to_ne_bytes();
-        bytes[range].copy_from_slice(&encoded[..self.kind.size()]);
-        word.store(u64::from_ne_bytes(bytes), Ordering::Relaxed);
+        let input = &encoded[..self.kind.size()];
+        match &buffer(values, self.buffer)?.backing {
+            Backing::Owned(words) => {
+                let word = words.get(address / 8).ok_or(Failure::Execution)?;
+                let mut bytes = word.load(Ordering::Relaxed).to_ne_bytes();
+                bytes[range].copy_from_slice(input);
+                word.store(u64::from_ne_bytes(bytes), Ordering::Relaxed);
+            }
+            Backing::External(bytes) => bytes
+                .lock()
+                .map_err(|_| Failure::Execution)?
+                .write(address, input)?,
+        }
         Ok(())
     }
 }
@@ -399,6 +469,13 @@ mod tests {
         s.encode_utf16().collect()
     }
 
+    fn view_handle(result: Result<Construction, Failure>) -> usize {
+        let Construction::Object(handle) = result.unwrap() else {
+            panic!("unexpected detached buffer")
+        };
+        handle
+    }
+
     fn backing(ctx: &OpaqueJSContext, view: usize) -> usize {
         ctx.get_property(view, &key("buffer")).unwrap()
     }
@@ -411,7 +488,7 @@ mod tests {
         let other = OpaqueJSContext::lookup(peer).unwrap();
         let bytes = ctx.make_typed(ElementType::Uint8, 15).unwrap();
         let b = backing(&ctx, bytes);
-        let whole = other.make_view(b, ElementType::Int32, None).unwrap();
+        let whole = view_handle(other.make_view(b, ElementType::Int32, None));
         assert_eq!(backing(&other, whole), b);
         let count = ctx.values.lock().unwrap().len();
         for range in [
@@ -451,7 +528,7 @@ mod tests {
             Err(Failure::Execution)
         );
         assert_eq!(ctx.values.lock().unwrap().len(), count);
-        let alias = other.make_view(b, ElementType::Int8, None).unwrap();
+        let alias = view_handle(other.make_view(b, ElementType::Int8, None));
         assert_eq!(backing(&other, alias), b);
         ctx.values.lock().unwrap().typed_objects = MAX_OBJECTS;
         assert_eq!(
@@ -464,6 +541,43 @@ mod tests {
         drop(values);
         OpaqueJSContext::release(id);
         OpaqueJSContext::release(peer);
+    }
+
+    #[test]
+    fn failed_external_publication_releases_once_outside_heap_lock() {
+        use std::{ffi::c_void, sync::atomic::AtomicUsize};
+        static CALLBACKS: AtomicUsize = AtomicUsize::new(0);
+
+        extern "C" fn reenter(_: *mut c_void, token: *mut c_void) {
+            // These operations require both registries and the same heap.
+            if let Some(ctx) = OpaqueJSContext::lookup(token.addr())
+                && ctx.make_object(None).is_ok()
+            {
+                CALLBACKS.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
+        let id = OpaqueJSContext::create().unwrap();
+        let ctx = OpaqueJSContext::lookup(id).unwrap();
+        let before = {
+            let mut values = ctx.values.lock().unwrap();
+            values.typed_objects = MAX_OBJECTS;
+            values.len()
+        };
+        let bytes = ExternalBytes::detached_for_test(reenter, id);
+        assert_eq!(ctx.make_external(bytes, None), Err(Failure::Execution));
+        assert_eq!(CALLBACKS.load(Ordering::Relaxed), 1);
+        {
+            let values = ctx.values.lock().unwrap();
+            assert_eq!(values.len(), before + 1); // only reenter's ordinary object
+            assert_eq!(
+                (values.typed_objects, values.buffer_bytes),
+                (MAX_OBJECTS, 0)
+            );
+        }
+        drop(ctx);
+        OpaqueJSContext::release(id);
+        assert_eq!(CALLBACKS.load(Ordering::Relaxed), 1);
     }
 
     #[test]
@@ -486,7 +600,7 @@ mod tests {
         let ctx = OpaqueJSContext::lookup(peer).unwrap();
         let b = backing(&ctx, view);
         assert_eq!(ctx.get_property(b, &key("view")), Ok(view));
-        let alias = ctx.make_view(b, ElementType::Uint8, None).unwrap();
+        let alias = view_handle(ctx.make_view(b, ElementType::Uint8, None));
         let number = |v, k| {
             ctx.to_number(ctx.get_property(v, &key(k)).unwrap())
                 .unwrap()
@@ -508,7 +622,7 @@ mod tests {
         let ctx = OpaqueJSContext::lookup(id).unwrap();
         let signed = ctx.make_typed(ElementType::BigInt64, 2).unwrap();
         let b = backing(&ctx, signed);
-        let unsigned = ctx.make_view(b, ElementType::BigUint64, None).unwrap();
+        let unsigned = view_handle(ctx.make_view(b, ElementType::BigUint64, None));
         let text = ctx
             .allocate(Value::String(key("18446744073709551615").into()))
             .unwrap();
