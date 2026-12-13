@@ -4,6 +4,35 @@ use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
     (
+        "class A extends Array{}let a=A.of(4),b=A.from([1,2],function(x,i){gc();return x+this.n+i},{n:2});
+         print(a instanceof A,a.length,a[0],b instanceof A,b.join(),A.of===Array.of,A.from===Array.from);
+         let of=A.of,from=A.from;print(of(3).length,from('abc').join(),of(4) instanceof A,from([1]) instanceof Array);
+         print(Array.isArray instanceof Function,of instanceof Function,Object.getOwnPropertyDescriptor(Array,Symbol.species).get instanceof Function)",
+        "true 1 4 true 3,5 true true\n1 a,b,c false true\ntrue true true",
+    ),
+    (
+        "class C{constructor(...args){print('new',args.length,args[0])}set length(n){print('length',n)}}
+         let input={get [Symbol.iterator](){print('get');return function(){print('call');return [5].values()}}};
+         let a=Array.from.call(C,input,x=>x*2);print(a instanceof C,a[0]);
+         let b=Array.from.call(C,{get length(){print('len');return 1},0:3});print(b[0]);
+         let c=Array.of.call(C,4,6);print(c[1])",
+        "get\nnew 0 undefined\ncall\nlength 1\ntrue 10\nlen\nnew 1 1\nlength 1\n3\nnew 1 2\nlength 2\n6",
+    ),
+    (
+        "let f=Array.from;
+         let i=0;let items={[Symbol.iterator](){return this},next(){return {value:1,done:i++>0}},return(){print('closed');return {}}};
+         try{f.call(class {constructor(){return Object.freeze({})}},items)}catch(e){print(e.name)}
+         for(let k of ['from','of','isArray']){let d=Object.getOwnPropertyDescriptor(Array,k);print(k,d.writable,d.enumerable,d.configurable,d.value.length,d.value.name)}
+         Array.from=()=>4;Array.isArray=()=>3;Array.of=()=>2;print(Array.from([]),Array.isArray([]),Array.of(1),f([5])[0])",
+        "closed\nTypeError\nfrom true false true 1 from\nof true false true 0 of\nisArray true false true 1 isArray\n4 3 2 5",
+    ),
+    (
+        "let Old=Array;globalThis.Array={prototype:5,of(){return 6}};gc();
+         print(typeof Array,Array.prototype,Array.of(),[] instanceof Old,[1].constructor===Old);
+         let a=Old.of(2,4);print(a instanceof Old,Old.isArray(a),Old.from(a).join())",
+        "object 5 6 true true\ntrue true 2,4",
+    ),
+    (
         "class A extends Array{}function copy(a){return a.splice(2,2).slice(0,5).concat([1,2,3])}
          for(let i=0;i<2;i++){let p=copy([1,2,3,4,5]);let d=copy(new A(1,2,3,4,5));
          print(p instanceof A,d instanceof A,d.join());delete Array.prototype.sort;gc()}",

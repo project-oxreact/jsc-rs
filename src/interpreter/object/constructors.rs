@@ -363,6 +363,15 @@ impl Realm {
             && self.intrinsic_global(object).is_none()
             && object.promise_function().is_none()
             && !matches!(
+                object.collection_function(),
+                Some((
+                    _,
+                    CollectionFunction::ArrayStatic(_)
+                        | CollectionFunction::IsArray
+                        | CollectionFunction::Identity
+                ))
+            )
+            && !matches!(
                 object.host_constructor(),
                 Some(
                     HostConstructor::Array

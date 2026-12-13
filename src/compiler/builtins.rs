@@ -88,7 +88,7 @@ pub(super) enum Host {
     ArgumentCount,
     Array,
     ArrayOf,
-    ArrayFrom,
+    CustomArrayConstructor,
     IntrinsicDelegate,
     NeedsIteratorCursor,
     IteratorCursorMode,
@@ -621,9 +621,6 @@ impl Compiler<'_> {
             && self.binding(name).is_none()
         {
             match name.as_str() {
-                "Array" if key == "of" => return Some(Host::ArrayOf),
-                "Array" if key == "from" => return Some(Host::ArrayFrom),
-                "Array" if key == "isArray" => return Some(Host::IsArray),
                 "ArrayBuffer" if key == "isView" => return Some(Host::IsView),
                 "Uint8Array" if key == "fromHex" => return Some(Host::Uint8FromHex),
                 "Uint8Array" if key == "fromBase64" => return Some(Host::Uint8FromBase64),
@@ -1591,11 +1588,8 @@ impl Builtin {
                     opcode: "array spread materialization limit",
                 });
             }
-            Host::ArrayFrom => {
-                return Err(Error::Unsupported {
-                    offset: self.offset,
-                    opcode: "op_call",
-                });
+            Host::CustomArrayConstructor => {
+                Word::from_bool(runtime.custom_array_constructor(first)?)
             }
             Host::ArrayFromIteratorError => return Err(runtime.array_from_iterator_error(site)),
             Host::ArrayFromPrepare => {

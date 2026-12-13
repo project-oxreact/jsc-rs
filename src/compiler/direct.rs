@@ -419,11 +419,6 @@ impl Compiler<'_> {
         {
             self.prepare_json_gap(&mut inputs, call)?;
         }
-        if let Callee::Host(Host::ArrayFrom) = callee
-            && !construct
-        {
-            return self.array_from(&inputs, call);
-        }
         if let Callee::Host(Host::Symbol(SymbolMethod::For)) = callee
             && !construct
         {

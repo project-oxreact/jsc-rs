@@ -5,6 +5,12 @@
 use super::*;
 use crate::property::Descriptor;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum ArrayStatic {
+    From,
+    Of,
+}
+
 impl Realm {
     pub(super) fn install_array_constructor(
         self: &Rc<Self>,
@@ -23,8 +29,18 @@ impl Realm {
                 &Descriptor::data(Some(value), Some(writable), Some(false), Some(configurable)),
             )
         };
-        let is_array = self.function_value(function, "isArray", 1, CollectionFunction::IsArray)?;
-        define(constructor, "isArray", is_array, true, true)?;
+        for (name, length, method) in [
+            (
+                "from",
+                1,
+                CollectionFunction::ArrayStatic(ArrayStatic::From),
+            ),
+            ("isArray", 1, CollectionFunction::IsArray),
+            ("of", 0, CollectionFunction::ArrayStatic(ArrayStatic::Of)),
+        ] {
+            let value = self.function_value(function, name, length, method)?;
+            define(constructor, name, value, true, true)?;
+        }
         define(constructor, "length", Value::int32(1), false, true)?;
         define(
             constructor,
@@ -133,22 +149,29 @@ impl Runtime<'_> {
         species: &R,
         site: Site<'_>,
     ) -> Result<bool, Error> {
-        if let R::Object(o) = species {
-            if o.is_array_constructor() {
-                return Ok(true);
-            }
+        if matches!(species,R::Object(o) if o.is_array_constructor()) {
+            return Ok(true);
+        }
+        if self.custom_array_constructor(species)? {
+            return Ok(false);
+        }
+        Err(self.throw_type_error("Species construction did not get a valid constructor", site))
+    }
+
+    pub(crate) fn custom_array_constructor(&self, receiver: &R) -> Result<bool, Error> {
+        if let R::Object(o) = receiver {
             if o.callback_info().is_some_and(|info| info.constructible)
                 || o.is_promise_constructor()
                 || o.is_boxing_constructor()
                 || o.error_constructor_kind().is_some()
                 || o.host_constructor() == Some(HostConstructor::RegExp)
             {
-                return Ok(false);
+                return Ok(true);
             }
             if o.proxy_callable(true) {
                 return Err(super::proxy::unsupported());
             }
         }
-        Err(self.throw_type_error("Species construction did not get a valid constructor", site))
+        Ok(false)
     }
 }

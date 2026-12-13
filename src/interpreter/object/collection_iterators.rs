@@ -466,6 +466,12 @@ impl Runtime<'_> {
             CollectionFunction::PrimitivePrototype(method) => {
                 return self.primitive_method(method, receiver, args, Site { offset, text: &[] });
             }
+            CollectionFunction::ArrayStatic(_) => {
+                return Err(Error::Unsupported {
+                    offset,
+                    opcode: "array static method outside bytecode",
+                });
+            }
             CollectionFunction::IsArray => {
                 let is_array = match args.first() {
                     Some(R::Object(o)) if o.is_proxy() => o.proxy_is_array()?,
@@ -569,6 +575,7 @@ impl Runtime<'_> {
         match method {
             CollectionFunction::Array(_)
             | CollectionFunction::Identity
+            | CollectionFunction::ArrayStatic(_)
             | CollectionFunction::IsArray
             | CollectionFunction::TypedValues
             | CollectionFunction::ArrayNext

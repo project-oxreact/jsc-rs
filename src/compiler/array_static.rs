@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! First-class Array.from and Array.of run in ordinary VM frames. Their
+//! receiver can supply a constructor even when detached from Array.
+
+use super::*;
+use crate::interpreter::{ArrayStatic, Error as VmError, ScriptHost};
+
+impl ScriptHost for Builtin {
+    fn array_static(method: ArrayStatic) -> std::result::Result<Block<Self>, VmError> {
+        compile_static(method).map_err(|_| VmError::Unsupported {
+            offset: 0,
+            opcode: "array static bytecode limit",
+        })
+    }
+}
+
+fn compile_static(method: ArrayStatic) -> Result<Block<Builtin>> {
+    let mut scopes = Vec::new();
+    let mut functions = FunctionTable::default();
+    let program = Program::default();
+    let refs = arguments::references(&program);
+    let names = block_functions::block_names(&program);
+    let mut compiler = Compiler::new(&mut scopes, &mut functions, false, &refs, &names);
+    compiler.strict = true;
+    compiler.emit("op_enter", &[])?;
+    let first = FIRST_ARGUMENT as i32;
+    let (value, parameters) = match method {
+        ArrayStatic::From => (
+            compiler.array_from(&[first, first + 1, first + 2], (0, 0))?,
+            3,
+        ),
+        ArrayStatic::Of => (compiler.array_of()?, 0),
+    };
+    compiler.emit("op_ret", &[Register(value)])?;
+    compiler.finish(parameters, FunctionKind::Callable)
+}
+
+impl Compiler<'_> {
+    // Iterable Array.from calls the constructor without arguments after
+    // GetMethod and before invoking the iterator. Array-likes and Array.of
+    // instead pass their known length.
+    pub(super) fn array_static_result(&mut self, result: i32, length: Option<i32>) -> Result<()> {
+        let receiver = FIRST_ARGUMENT as i32 - 1;
+        let custom = self.emit_call(
+            Callee::Host(Host::CustomArrayConstructor),
+            &[receiver],
+            (0, 0),
+            false,
+        )?;
+        let plain = self.out.new_label();
+        let done = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(custom)], plain)?;
+        let object = self.emit_call_with_receiver(
+            Callee::Register(receiver),
+            length.as_slice(),
+            (0, 0),
+            true,
+            Some(receiver),
+        )?;
+        self.mov(result, object)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(plain)?;
+        let size = match length {
+            Some(length) => length,
+            None => self.constant(Word::from_i32(0))?,
+        };
+        self.emit(
+            "op_new_array_with_size",
+            &[Register(result), Register(size)],
+        )?;
+        self.out.bind(done)?;
+        Ok(())
+    }
+
+    fn array_of(&mut self) -> Result<i32> {
+        let items = self.local()?;
+        self.emit("op_create_rest", &[Register(items), Unsigned(0)])?;
+        let length = self.iterator_member(items, "length")?;
+        let result = self.local()?;
+        self.array_static_result(result, Some(length))?;
+        let zero = self.constant(Word::from_i32(0))?;
+        let index = self.snapshot(zero)?;
+        let step = self.out.new_label();
+        let done = self.out.new_label();
+        self.out.bind(step)?;
+        self.out.branch(
+            opcode("op_jstricteq"),
+            &[Register(index), Register(length)],
+            done,
+        )?;
+        let value = self.get_member((items, index))?;
+        self.set_member((result, index), value, true)?;
+        self.emit("op_inc", &[Register(index), Unsigned(0)])?;
+        self.out.branch(opcode("op_jmp"), &[], step)?;
+        self.out.bind(done)?;
+        self.set_array_result_length(result, length)?;
+        Ok(result)
+    }
+}

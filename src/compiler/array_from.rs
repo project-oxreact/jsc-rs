@@ -27,18 +27,20 @@ impl Compiler<'_> {
             call,
             false,
         )?;
-        self.emit(
-            "op_new_array_with_size",
-            &[Register(result), Register(zero)],
-        )?;
         let index = self.snapshot(zero)?;
         let step = self.out.new_label();
         let indexed = self.out.new_label();
         let invoke = self.out.new_label();
         let element = self.local()?;
         let fallback = self.out.new_label();
-        let iterator =
-            self.open_sync_iterator(items, true, enumeration::Consumer::ArrayFrom(fallback))?;
+        let iterator = self.open_sync_iterator(
+            items,
+            true,
+            enumeration::Consumer::ArrayFrom {
+                indexed: fallback,
+                result,
+            },
+        )?;
         let length = self.snapshot(undefined)?;
         self.out.bind(step)?;
         self.out.branch(
@@ -65,6 +67,7 @@ impl Compiler<'_> {
         let raw = self.iterator_member(items, "length")?;
         let raw = self.primitive(raw, call, Hint::Number)?;
         let count = self.emit_call(Callee::Host(Host::ArrayFromLength), &[raw], call, false)?;
+        self.array_static_result(result, Some(count))?;
         self.mov(length, count)?;
         self.out.bind(indexed)?;
         let more = self.binary(BinaryOp::Lt, index, length, call.0)?;
@@ -91,6 +94,7 @@ impl Compiler<'_> {
         self.finish_iterator(guard, &iterator, step)?;
 
         self.out.bind(done)?;
+        self.set_array_result_length(result, index)?;
         Ok(result)
     }
 }

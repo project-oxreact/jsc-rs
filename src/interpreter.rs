@@ -35,10 +35,10 @@ mod date;
 mod object;
 pub use object::ObjectRef;
 pub(crate) use object::{
-    AGGREGATE_ERROR, CollectionMethod, ERROR_KIND_COUNT, ERROR_NAMES, GroupByKind, HexMethod,
-    IteratorMethod, JsonMethod, ObjectMethod, ObjectPrototypeMethod, PrimitiveMethod, Receiver,
-    ReflectMethod, Runtime, Site, SymbolMethod, TypedMethod, TypedStep, WellKnown, error_kinds,
-    reflect_call, symbol_number_error, symbol_string_error,
+    AGGREGATE_ERROR, ArrayStatic, CollectionMethod, ERROR_KIND_COUNT, ERROR_NAMES, GroupByKind,
+    HexMethod, IteratorMethod, JsonMethod, ObjectMethod, ObjectPrototypeMethod, PrimitiveMethod,
+    Receiver, ReflectMethod, Runtime, Site, SymbolMethod, TypedMethod, TypedStep, WellKnown,
+    error_kinds, reflect_call, symbol_number_error, symbol_string_error,
 };
 use std::rc::Rc;
 mod stack;
@@ -46,7 +46,7 @@ mod stack;
 pub(crate) use stack::{BaselineHook, execute_script_with_baseline};
 pub(crate) use stack::{
     Block, CALLEE, Callee, DynamicCode, DynamicGoal, DynamicSource, EvalCompiler, FIRST_ARGUMENT,
-    FunctionKind, Handler, NEW_TARGET, execute_script,
+    FunctionKind, Handler, NEW_TARGET, ScriptHost, execute_script,
 };
 mod value;
 pub use value::{HOST_STRING_LIMIT, MAX_FLAT_STRING_LENGTH, RuntimeValue};

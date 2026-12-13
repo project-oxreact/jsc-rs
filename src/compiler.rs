@@ -85,6 +85,7 @@ mod array_locale;
 mod array_predicate;
 mod array_slice;
 mod array_splice;
+mod array_static;
 mod bindings;
 mod block_functions;
 mod builtins;
@@ -1167,7 +1168,9 @@ impl<'a> Compiler<'a> {
                     let (_, value, _) = self.super_member(p, property, offset, next)?;
                     return Ok(value);
                 }
-                if let Some(kind) = self.prototype_kind(p, *object, property) {
+                if let Some(kind) = self.prototype_kind(p, *object, property)
+                    && kind != interpreter::PrototypeKind::Array
+                {
                     return self.emit_call(
                         Callee::Host(Host::Prototype(kind)),
                         &[],
@@ -1254,6 +1257,7 @@ impl<'a> Compiler<'a> {
                             Some("function")
                         }
                         Some(_) => None,
+                        None if name == "Array" => None,
                         None if self.builtin(name).is_some() => Some("function"),
                         None => match name.as_str() {
                             "Math" | "globalThis" | "WebAssembly" => Some("object"),

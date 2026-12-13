@@ -17,7 +17,7 @@ pub(super) enum Kind {
 
 pub(super) enum Consumer {
     Ordinary,
-    ArrayFrom(Label),
+    ArrayFrom { indexed: Label, result: i32 },
     GroupBy(GroupByKind),
     FromEntries,
     Collection,
@@ -86,7 +86,7 @@ impl Compiler<'_> {
             .branch(opcode("op_jundefined_or_null"), &[Register(source)], open)?;
         let resolved = self.iterator_method(source, (0, 0))?;
         self.mov(method, resolved)?;
-        if let Consumer::ArrayFrom(indexed) = consumer {
+        if let Consumer::ArrayFrom { indexed, .. } = consumer {
             self.out.branch(
                 opcode("op_jundefined_or_null"),
                 &[Register(method)],
@@ -98,7 +98,7 @@ impl Compiler<'_> {
         self.out
             .branch(opcode("op_jtrue"), &[Register(callable)], valid)?;
         let failure = match consumer {
-            Consumer::ArrayFrom(_) => Host::ArrayFromIteratorError,
+            Consumer::ArrayFrom { .. } => Host::ArrayFromIteratorError,
             Consumer::GroupBy(kind) => Host::GroupByIteratorError(kind),
             Consumer::Collection | Consumer::SumPrecise => Host::IteratorError("Type error"),
             Consumer::Ordinary if spread => Host::IteratorError(
@@ -109,6 +109,9 @@ impl Compiler<'_> {
         self.emit_call(Callee::Host(failure), &[source], (0, 0), false)?;
         self.out.bind(valid)?;
         self.out.bind(open)?;
+        if let Consumer::ArrayFrom { result, .. } = consumer {
+            self.array_static_result(result, None)?;
+        }
         if let Some(site) = self.spread_sites.last_mut()
             && *site == begin
         {

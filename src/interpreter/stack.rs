@@ -7,7 +7,9 @@ mod generator;
 mod microtasks;
 use super::object::GeneratorState;
 
-use super::object::{CallArguments, ClosureTrace, HostConstructor, Realm};
+use super::object::{
+    ArrayStatic, CallArguments, ClosureTrace, CollectionFunction, HostConstructor, Realm,
+};
 use super::{CallKind, Error, Exit, FieldSite, Frame, Runtime, RuntimeValue, Site, Word};
 use crate::emitter::Bytecode;
 use std::collections::{BTreeMap, HashMap};
@@ -703,9 +705,15 @@ pub(crate) trait BaselineHook {
     ) -> Option<Result<crate::baseline::NativeExecution, crate::baseline::ExecError>>;
 }
 
+/// Generate the immutable implementation on first use in a script. This
+/// keeps host methods out of the user's function table and tiering counters.
+pub(crate) trait ScriptHost: Copy {
+    fn array_static(method: ArrayStatic) -> Result<Block<Self>, Error>;
+}
+
 // JavaScript recursion never recurses through Rust. Bound both the number
 // of calls and their aggregate register storage, including the script.
-pub(crate) fn execute_script<B: Copy>(
+pub(crate) fn execute_script<B: ScriptHost>(
     main: &Block<B>,
     functions: &[Block<B>],
     budget: usize,
@@ -724,7 +732,7 @@ pub(crate) fn execute_script<B: Copy>(
 }
 
 #[cfg(feature = "baseline-jit")]
-pub(crate) fn execute_script_with_baseline<B: Copy>(
+pub(crate) fn execute_script_with_baseline<B: ScriptHost>(
     main: &Block<B>,
     functions: &[Block<B>],
     budget: usize,
@@ -744,7 +752,7 @@ pub(crate) fn execute_script_with_baseline<B: Copy>(
     )
 }
 
-fn execute_script_inner<B: Copy>(
+fn execute_script_inner<B: ScriptHost>(
     main: &Block<B>,
     functions: &[Block<B>],
     mut budget: usize,
@@ -759,6 +767,7 @@ fn execute_script_inner<B: Copy>(
     let script_function_count = functions.len();
     let mut functions: Vec<_> = functions.iter().map(Code::Script).collect();
     let mut dynamic = dynamic::Dynamic::new();
+    let mut array_statics = HashMap::new();
     #[cfg(feature = "baseline-jit")]
     let entry = {
         let mut entry = Activation::new(Code::Script(main), &[], MAX_STACK_WORDS, None)?;
@@ -1595,6 +1604,33 @@ fn execute_script_inner<B: Copy>(
                                         .ok()
                                         .and_then(|obj| obj.collection_function())
                                 {
+                                    if let CollectionFunction::ArrayStatic(method) = method.1 {
+                                        let code = match array_statics.entry(method) {
+                                            std::collections::hash_map::Entry::Occupied(e) => {
+                                                e.into_mut()
+                                            }
+                                            std::collections::hash_map::Entry::Vacant(e) => e
+                                                .insert(Code::Eval(Rc::new((
+                                                    B::array_static(method)?,
+                                                    Rc::from([]),
+                                                )))),
+                                        };
+                                        let parent = stack.ancestor(0).ok_or(Error::Heap)?;
+                                        if let Some(mut child) = stack.activate(
+                                            code.clone(),
+                                            &args,
+                                            parent,
+                                            None,
+                                            &realm,
+                                            &mut available,
+                                        )? {
+                                            child.registers
+                                                [child.block.locals + FIRST_ARGUMENT - 1] =
+                                                receiver;
+                                            stack.push(child);
+                                        }
+                                        continue;
+                                    }
                                     let text = block
                                         .expression_spans
                                         .get(&offset)
