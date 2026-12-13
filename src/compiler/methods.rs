@@ -259,6 +259,25 @@ impl Compiler<'_> {
         if let Some((_, _, absent)) = dispatch {
             self.out.bind(absent)?;
         }
+        // A dynamic key can name the virtual string `slice`. Resolve the
+        // shadow now, before arguments, so the ordinary call path still sees
+        // a concrete replacement or an explicit undefined.
+        let dynamic_slice = if host.is_none()
+            && !spread
+            && !*optional
+            && !grouped
+            && matches!(property, Property::Computed(id)
+                if !matches!(p.expr(*id).kind, ExprKind::String(_) | ExprKind::Number(_)))
+        {
+            Some(self.emit_call(
+                Callee::Host(Host::DynamicSliceCheck),
+                &[receiver, key, function],
+                call,
+                false,
+            )?)
+        } else {
+            None
+        };
         if let Some((short, outer)) = boundary {
             self.optional_target = outer;
             let ready = self.out.new_label();
@@ -309,6 +328,42 @@ impl Compiler<'_> {
         }
         let Some((host, found, _)) = dispatch else {
             let public_key = !grouped && !matches!(property, Property::Private(_));
+            if let Some(mode) = dynamic_slice {
+                let native = self.out.new_label();
+                let shadow_undefined = self.out.new_label();
+                let done = self.out.new_label();
+                let result = self.local()?;
+                let one = self.constant(Word::from_i32(1))?;
+                let two = self.constant(Word::from_i32(2))?;
+                let is_native = self.binary(BinaryOp::StrictEq, mode, one, call.0)?;
+                self.out
+                    .branch(opcode("op_jtrue"), &[Register(is_native)], native)?;
+                let is_undefined = self.binary(BinaryOp::StrictEq, mode, two, call.0)?;
+                self.out.branch(
+                    opcode("op_jtrue"),
+                    &[Register(is_undefined)],
+                    shadow_undefined,
+                )?;
+                let value =
+                    self.script_method(function, &inputs, public_key.then_some(key), call)?;
+                self.mov(result, value)?;
+                self.out.branch(opcode("op_jmp"), &[], done)?;
+                self.out.bind(shadow_undefined)?;
+                let value =
+                    self.emit_call(Callee::Host(Host::CheckMethod), &[function], call, false)?;
+                self.mov(result, value)?;
+                self.out.branch(opcode("op_jmp"), &[], done)?;
+                self.out.bind(native)?;
+                let value = self.emit_call(
+                    Callee::Host(Host::StringMethod(StringMethod::Slice)),
+                    &inputs,
+                    call,
+                    false,
+                )?;
+                self.mov(result, value)?;
+                self.out.bind(done)?;
+                return Ok(result);
+            }
             return self.script_method(function, &inputs, public_key.then_some(key), call);
         };
         if let Some(skip) = skip {

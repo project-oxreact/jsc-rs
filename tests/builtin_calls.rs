@@ -75,15 +75,7 @@ fn resolve_shadowing_and_snapshot_receiver_before_arguments() {
         "x"
     );
     assert_eq!(value("let Number='xy'; Number['at'](-1)").to_string(), "y");
-    // A computed key may resolve to Symbol.iterator. Resolution now runs
-    // in the VM, which still refuses virtual string methods here.
-    assert!(matches!(
-        script("let k='slice'; 's'[k](0)").execute_value(1000),
-        Err(Error::Unsupported {
-            opcode: "op_call",
-            ..
-        })
-    ));
+    assert_eq!(value("let k='slice'; 'abcd'[k](1,3)").to_string(), "bc");
     for source in ["Math.unknown(1)", "'s'.unknown()"] {
         assert!(
             compile(&source.encode_utf16().collect::<Vec<_>>()).is_err(),
