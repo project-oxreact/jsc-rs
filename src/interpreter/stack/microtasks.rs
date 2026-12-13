@@ -1172,7 +1172,7 @@ impl<'a, B: ScriptHost> Stack<'a, B> {
                 let mut message = format!("{value} is not an object");
                 if let Some(caller) = self.last_mut() {
                     let source = match &caller.block {
-                        Code::Script(_) => script_source,
+                        Code::Script(_) | Code::Owned(_) => script_source,
                         Code::Eval(unit) => unit.1.as_ref(),
                     };
                     if let Some(&(start, end)) =

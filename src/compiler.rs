@@ -118,6 +118,8 @@ mod builtins;
 mod classes;
 mod conversion;
 mod date;
+mod pending;
+pub(crate) use pending::ModuleSession;
 mod destructuring;
 mod direct;
 mod dynamic_names;

@@ -78,7 +78,8 @@
 //! dynamically imported module is supported with either compilation API.
 //! Loading shares the execution budget and dynamic code limits with eval.
 //!
-//! A pending evaluation has no external job source. The shell helper
+//! [AsyncGraph::into_evaluation] keeps pending frames between host turns.
+//! The shell helper
 //! `drainMicrotasks()` cannot reenter an active batch of module bodies.
 //! Each module has its own extensible, null-prototype `import.meta` object.
 //! Its writable, enumerable and configurable `filename` and `url` properties
@@ -95,7 +96,7 @@
 
 mod evaluation;
 mod schedule;
-pub use evaluation::{AsyncGraph, Evaluation};
+pub use evaluation::{AsyncGraph, Evaluation, PendingEvaluation, Turn, TurnError};
 pub(crate) use evaluation::{
     Instance, LoadError, LoadedCode, Loader, ModuleBody, ModulePlan, Registry,
 };

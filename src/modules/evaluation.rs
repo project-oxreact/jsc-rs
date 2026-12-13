@@ -6,9 +6,9 @@ use crate::{
     interpreter::{Error, RuntimeValue},
 };
 
-/// The graph promise's state after all runnable microtasks have completed.
-/// A pending run has no external event source and cannot be resumed. A new
-/// execution of the compiled graph creates a fresh realm and bindings.
+/// The graph promise's state at a checkpoint. The one-shot execute methods
+/// drain runnable jobs and release pending frames. Use [PendingEvaluation]
+/// to keep the same execution across turns.
 #[derive(Debug)]
 pub enum Evaluation {
     Pending,
@@ -21,7 +21,91 @@ pub enum Evaluation {
 /// A compiled graph with a promise-based evaluation checkpoint.
 pub struct AsyncGraph(pub(crate) Script);
 
+/// A checkpoint between complete jobs. A settled graph may still have
+/// runnable work, including reactions queued by the entry module.
+#[derive(Debug)]
+pub struct Turn {
+    pub evaluation: Evaluation,
+    pub runnable: bool,
+    pub jobs: usize,
+    pub remaining_jobs: usize,
+    pub remaining_instructions: usize,
+}
+
+#[derive(Debug)]
+pub enum TurnError {
+    /// A callback attempted to enter the active handle.
+    Busy,
+    /// Execution finished, failed or was cancelled.
+    Closed,
+    /// Runnable work remains after the lifetime job allowance ran out.
+    JobLimit,
+    Engine(Error),
+}
+
+impl From<Error> for TurnError {
+    fn from(value: Error) -> Self {
+        Self::Engine(value)
+    }
+}
+
+/// A single-threaded evaluation. Dropping or cancelling it releases the
+/// stack and its pending work without executing further JavaScript.
+pub struct PendingEvaluation(std::cell::RefCell<Option<crate::compiler::ModuleSession>>);
+
+impl PendingEvaluation {
+    /// Execute the initial module batch once and run at most limit queued
+    /// jobs. A zero limit can start the graph without draining reactions.
+    pub fn resume(&self, limit: usize) -> Result<Turn, TurnError> {
+        self.resume_with_output_result(limit, |_| Ok(()))
+    }
+
+    pub fn resume_with_output(
+        &self,
+        limit: usize,
+        mut print: impl FnMut(&[RuntimeValue]),
+    ) -> Result<Turn, TurnError> {
+        self.resume_with_output_result(limit, |args| {
+            print(args);
+            Ok(())
+        })
+    }
+
+    /// The output callback is borrowed for this turn only. A failed turn
+    /// consumes the execution so side effects cannot be replayed.
+    pub fn resume_with_output_result(
+        &self,
+        limit: usize,
+        print: impl FnMut(&[RuntimeValue]) -> Result<(), Error>,
+    ) -> Result<Turn, TurnError> {
+        let mut slot = self.0.try_borrow_mut().map_err(|_| TurnError::Busy)?;
+        let mut session = slot.take().ok_or(TurnError::Closed)?;
+        let turn = session.resume(limit, print)?;
+        if turn.runnable || matches!(turn.evaluation, Evaluation::Pending) {
+            *slot = Some(session);
+        }
+        Ok(turn)
+    }
+
+    /// Returns false if this execution is already closed.
+    pub fn cancel(&self) -> Result<bool, TurnError> {
+        let mut slot = self.0.try_borrow_mut().map_err(|_| TurnError::Busy)?;
+        Ok(slot.take().is_some())
+    }
+}
+
 impl AsyncGraph {
+    /// Transfer the compiled graph into an owned VM without running it.
+    /// Both limits apply to the entire execution, across all resumes.
+    pub fn into_evaluation(
+        self,
+        instructions: usize,
+        jobs: usize,
+    ) -> Result<PendingEvaluation, Error> {
+        let session = crate::compiler::ModuleSession::new(self.0, instructions, jobs)?;
+        Ok(PendingEvaluation(std::cell::RefCell::new(Some(session))))
+    }
+
     /// Evaluate in a fresh realm. Engine limits and unsupported operations
     /// are errors, distinct from JavaScript promise rejections.
     pub fn execute(&self, budget: usize) -> Result<Evaluation, Error> {

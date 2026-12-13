@@ -42,8 +42,8 @@ impl<B: Copy> Stack<'_, B> {
 
 pub(super) struct Sources<'a> {
     realm: Rc<Realm>,
-    script: &'a [u16],
-    source_url: &'a str,
+    script: std::borrow::Cow<'a, [u16]>,
+    source_url: std::borrow::Cow<'a, str>,
     shell: bool,
     // Index the script only once, even for errors created in a loop.
     lines: std::cell::OnceCell<Vec<usize>>,
@@ -63,14 +63,14 @@ fn line_starts(source: &[u16]) -> Vec<usize> {
 
 impl<'a> Sources<'a> {
     pub(super) fn new(
-        script: &'a [u16],
-        source_url: &'a str,
+        script: impl Into<std::borrow::Cow<'a, [u16]>>,
+        source_url: impl Into<std::borrow::Cow<'a, str>>,
         shell: bool,
         realm: Rc<Realm>,
     ) -> Self {
         Self {
-            script,
-            source_url,
+            script: script.into(),
+            source_url: source_url.into(),
             shell,
             realm,
             lines: Default::default(),
@@ -88,14 +88,14 @@ impl<'a> Sources<'a> {
         let Some(&(_, pos)) = locations[..index].last() else {
             return Ok(None);
         };
-        let source = frame.block.source(self.script);
+        let source = frame.block.source(&self.script);
         if pos > source.len() {
             return Ok(None);
         }
         let local;
         let (label, lines) = match frame.block {
-            Code::Script(_) => (
-                self.source_url,
+            Code::Script(_) | Code::Owned(_) => (
+                self.source_url.as_ref(),
                 self.lines.get_or_init(|| line_starts(source)).as_slice(),
             ),
             Code::Eval(ref unit) => {

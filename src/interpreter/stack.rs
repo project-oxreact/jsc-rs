@@ -6,7 +6,9 @@
 mod error_trace;
 mod generator;
 mod microtasks;
+mod pending;
 use super::object::GeneratorState;
+pub(crate) use pending::Session;
 
 use super::object::{
     ArrayBuiltin, BuiltinFrame, CallArguments, ClosureTrace, DeferredWasm, HostConstructor, Realm,
@@ -239,13 +241,14 @@ type OwnedBlock<B> = Rc<(Block<B>, Rc<[u16]>, Origin)>;
 #[derive(Clone)]
 enum Code<'a, B> {
     Script(&'a Block<B>),
+    Owned(Rc<Block<B>>),
     Eval(OwnedBlock<B>),
 }
 
 impl<B> Code<'_, B> {
     fn file(&self) -> Option<Rc<str>> {
         match self {
-            Self::Script(_) => None,
+            Self::Script(_) | Self::Owned(_) => None,
             Self::Eval(unit) => unit.2.file.clone(),
         }
     }
@@ -254,7 +257,7 @@ impl<B> Code<'_, B> {
     }
     fn source<'s>(&'s self, script: &'s [u16]) -> &'s [u16] {
         match self {
-            Self::Script(_) => script,
+            Self::Script(_) | Self::Owned(_) => script,
             Self::Eval(unit) => &unit.1,
         }
     }
@@ -265,6 +268,7 @@ impl<B> std::ops::Deref for Code<'_, B> {
     fn deref(&self) -> &Self::Target {
         match self {
             Self::Script(block) => block,
+            Self::Owned(block) => block,
             Self::Eval(unit) => &unit.0,
         }
     }
@@ -1307,7 +1311,7 @@ impl<'a, B: Copy> Stack<'a, B> {
                     &code.kind,
                     code.function_info.as_ref(),
                     || match code {
-                        Code::Script(_) => realm
+                        Code::Script(_) | Code::Owned(_) => realm
                             .script_text
                             .get_or_init(|| Rc::from(script_source))
                             .clone(),
@@ -1604,51 +1608,129 @@ fn execute_script_inner<B: ScriptHost>(
     budget: usize,
     script_source: (&[u16], &str, Option<&dyn crate::compiler::ScriptLoader>),
     print: B,
-    mut host: impl FnMut(B, &[RuntimeValue], Runtime<'_>, &[u16]) -> Result<RuntimeValue, Error>,
+    host: impl FnMut(B, &[RuntimeValue], Runtime<'_>, &[u16]) -> Result<RuntimeValue, Error>,
     agent: super::Agent,
-    #[cfg(feature = "baseline-jit")] mut baseline: Option<&mut dyn BaselineHook>,
+    #[cfg(feature = "baseline-jit")] baseline: Option<&mut dyn BaselineHook>,
 ) -> Result<RuntimeValue, Error> {
     let (script_source, source_url, loader) = script_source;
     let realm = std::rc::Rc::new(Realm::with_agent(agent));
     let agents = realm.agent.guard();
     realm.enable_shell(main.shell_eval.is_some(), loader.is_some());
-    #[cfg(feature = "baseline-jit")]
-    let script_function_count = functions.len();
-    let mut functions: Vec<_> = functions.iter().map(Code::Script).collect();
-    let mut dynamic = dynamic::Dynamic::new();
-    #[cfg(feature = "baseline-jit")]
-    let entry = {
-        let mut entry = Activation::new(Code::Script(main), &[], MAX_STACK_WORDS, None)?;
-        entry.block_id = Some(None);
-        entry
-    };
-    #[cfg(not(feature = "baseline-jit"))]
-    let entry = Activation::new(Code::Script(main), &[], MAX_STACK_WORDS, None)?;
-    let mut templates = super::object::templates::Cache::default();
-    let mut available = MAX_STACK_WORDS - entry.registers.len();
-    let mut stack = Stack {
-        load_depth: 0,
-        traces: error_trace::Sources::new(
+    let machine = Machine::new(
+        Code::Script(main),
+        functions.iter().map(Code::Script).collect(),
+        budget,
+        error_trace::Sources::new(
             script_source,
             source_url,
             main.shell_eval.is_some(),
             realm.clone(),
         ),
-        budget,
-        builtins: HashMap::new(),
-        frames: vec![Some(entry)],
-        live: vec![0],
-        free: Vec::new(),
+    )?;
+    let (mut machine, _) = drive(
+        machine,
+        main,
+        realm.clone(),
+        (script_source, source_url, loader),
+        print,
+        host,
+        None,
         #[cfg(feature = "baseline-jit")]
-        next_activation_id: 1,
-        retired_words: 0,
-        tasks: microtasks::Tasks::default(),
-        completion: None,
-    };
-    if matches!(main.module_plan.as_deref(), Some(ModulePlan::Script(_))) {
-        stack.tasks.modules = Some(Box::default());
+        baseline,
+    )?;
+    let result = machine.stack.completion.take().ok_or(Error::Heap)??;
+    agents.finish()?;
+    if matches!(
+        main.module_plan.as_deref(),
+        Some(ModulePlan::Graph {
+            synchronous: true,
+            ..
+        })
+    ) {
+        return imports::synchronous_result(result);
     }
-    loop {
+    Ok(result)
+}
+
+// Own everything that can change between VM checkpoints. The one-shot
+// entry borrows its static code. A session owns that code as well.
+struct Machine<'a, B> {
+    stack: Stack<'a, B>,
+    functions: Vec<Code<'a, B>>,
+    dynamic: dynamic::Dynamic<B>,
+    templates: super::object::templates::Cache,
+    available: usize,
+    #[cfg(feature = "baseline-jit")]
+    script_function_count: usize,
+}
+
+impl<'a, B: ScriptHost> Machine<'a, B> {
+    fn new(
+        main: Code<'a, B>,
+        functions: Vec<Code<'a, B>>,
+        budget: usize,
+        traces: error_trace::Sources<'a>,
+    ) -> Result<Self, Error> {
+        let is_script = matches!(main.module_plan.as_deref(), Some(ModulePlan::Script(_)));
+        let entry = Activation::new(main, &[], MAX_STACK_WORDS, None)?;
+        #[cfg(feature = "baseline-jit")]
+        let entry = {
+            let mut entry = entry;
+            entry.block_id = Some(None);
+            entry
+        };
+        let available = MAX_STACK_WORDS - entry.registers.len();
+        let mut stack = Stack {
+            load_depth: 0,
+            traces,
+            budget,
+            builtins: HashMap::new(),
+            frames: vec![Some(entry)],
+            live: vec![0],
+            free: Vec::new(),
+            #[cfg(feature = "baseline-jit")]
+            next_activation_id: 1,
+            retired_words: 0,
+            tasks: microtasks::Tasks::default(),
+            completion: None,
+        };
+        if is_script {
+            stack.tasks.modules = Some(Box::default());
+        }
+        Ok(Self {
+            stack,
+            available,
+            dynamic: dynamic::Dynamic::new(),
+            templates: Default::default(),
+            #[cfg(feature = "baseline-jit")]
+            script_function_count: functions.len(),
+            functions,
+        })
+    }
+}
+
+#[cfg_attr(feature = "baseline-jit", allow(clippy::too_many_arguments))]
+fn drive<'a, B: ScriptHost>(
+    machine: Machine<'a, B>,
+    main: &Block<B>,
+    realm: Rc<Realm>,
+    script_source: (&[u16], &str, Option<&dyn crate::compiler::ScriptLoader>),
+    print: B,
+    mut host: impl FnMut(B, &[RuntimeValue], Runtime<'_>, &[u16]) -> Result<RuntimeValue, Error>,
+    mut quota: Option<&mut usize>,
+    #[cfg(feature = "baseline-jit")] mut baseline: Option<&mut dyn BaselineHook>,
+) -> Result<(Machine<'a, B>, bool), Error> {
+    let (script_source, source_url, loader) = script_source;
+    let Machine {
+        mut stack,
+        mut available,
+        mut dynamic,
+        mut templates,
+        mut functions,
+        #[cfg(feature = "baseline-jit")]
+        script_function_count,
+    } = machine;
+    let idle = loop {
         // `quit` ends the run where it was called: no instruction, job or
         // timer runs after it, and dropping the stack cancels what was queued.
         if stack.tasks.quit {
@@ -1672,18 +1754,18 @@ fn execute_script_inner<B: ScriptHost>(
                     stack.tasks.cleanup(&realm, registry)?;
                     continue;
                 }
-                let result = stack.completion.ok_or(Error::Heap)??;
-                agents.finish()?;
-                if matches!(
-                    main.module_plan.as_deref(),
-                    Some(ModulePlan::Graph {
-                        synchronous: true,
-                        ..
-                    })
-                ) {
-                    return imports::synchronous_result(result);
+                break true;
+            }
+            // Never split an invocation, its exception unwinding, or the
+            // synchronous part of a module batch across host checkpoints.
+            if stack.live.is_empty()
+                && !stack.tasks.busy()
+                && let Some(left) = quota.as_deref_mut()
+            {
+                if *left == 0 {
+                    break false;
                 }
-                return Ok(result);
+                *left -= 1;
             }
             stack.budget = stack
                 .budget
@@ -3156,7 +3238,19 @@ fn execute_script_inner<B: ScriptHost>(
             #[cfg(feature = "baseline-jit")]
             Exit::LoopOsr { .. } => unreachable!("LoopOsr handled before exit dispatch"),
         }
-    }
+    };
+    Ok((
+        Machine {
+            stack,
+            available,
+            dynamic,
+            templates,
+            functions,
+            #[cfg(feature = "baseline-jit")]
+            script_function_count,
+        },
+        idle,
+    ))
 }
 
 // Returning Some means no handler claimed this exception. Always search the
