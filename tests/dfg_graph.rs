@@ -1126,3 +1126,105 @@ fn graph_type_test_rejects_undefined_operand() {
         "{err:?}"
     );
 }
+
+#[test]
+fn graph_less_and_lesseq_are_boolean_with_two_operands() {
+    use jsc_rs::bytecode::{Value, Width, decode_at};
+    use jsc_rs::compiler::BlockView;
+    use jsc_rs::dfg::{RelOp, build_graph};
+    use jsc_rs::emitter::{Bytecode, encode, opcode_id};
+    for (name, op) in [("op_less", RelOp::Less), ("op_lesseq", RelOp::LessEq)] {
+        let enter = encode(opcode_id("op_enter").unwrap(), &[], Width::Narrow).unwrap();
+        let mov1 = encode(
+            opcode_id("op_mov").unwrap(),
+            &[Value::Register(-2), Value::Register(6)],
+            Width::Narrow,
+        )
+        .unwrap();
+        let mov2 = encode(
+            opcode_id("op_mov").unwrap(),
+            &[Value::Register(-3), Value::Register(7)],
+            Width::Narrow,
+        )
+        .unwrap();
+        let cmp_start = enter.len() + mov1.len() + mov2.len();
+        let cmp = encode(
+            opcode_id(name).unwrap(),
+            &[
+                Value::Register(-4),
+                Value::Register(-2),
+                Value::Register(-3),
+            ],
+            Width::Narrow,
+        )
+        .unwrap();
+        let ret = encode(
+            opcode_id("op_ret").unwrap(),
+            &[Value::Register(-4)],
+            Width::Narrow,
+        )
+        .unwrap();
+        let code = Bytecode {
+            bytes: [enter, mov1, mov2, cmp, ret].concat(),
+            out_of_line: Default::default(),
+            metadata_counts: [0; jsc_rs::bytecode::METADATA_COUNT],
+        };
+        let block = BlockView::new(&code, &[], 5, 0, &[]);
+        let graph = build_graph(&block).unwrap();
+        let idx = graph
+            .nodes
+            .iter()
+            .position(|n| matches!(n.kind, NodeKind::Relational(k) if k == op))
+            .expect("relational node");
+        let node = &graph.nodes[idx];
+        // Both operands are children; def/use chain through ret; origin exact.
+        assert_eq!(node.children.len(), 2, "{name}");
+        assert_eq!(graph.nodes[graph.return_node].children[0], idx, "{name}");
+        assert!(graph.uses_of(idx).contains(&graph.return_node), "{name}");
+        let inst = decode_at(&code.bytes, cmp_start).unwrap();
+        assert_eq!(inst.opcode().name, name);
+        assert_eq!(node.origin.offset, cmp_start);
+        let Prediction::Relational(pred) = node.prediction.unwrap() else {
+            panic!("relational prediction")
+        };
+        assert_eq!(pred.kind, ResultKind::Boolean, "{name}");
+        assert_eq!(pred.result.bits(), SpeculatedType::BOOLEAN, "{name}");
+        assert!(!pred.speculates_int32(), "{name}");
+    }
+}
+
+#[test]
+fn graph_less_rejects_undefined_operands() {
+    use jsc_rs::bytecode::{Value, Width};
+    use jsc_rs::compiler::BlockView;
+    use jsc_rs::dfg::build_graph;
+    use jsc_rs::emitter::{Bytecode, encode, opcode_id};
+    // No op_enter: reading local -9 as rhs is undefined.
+    let cmp = encode(
+        opcode_id("op_less").unwrap(),
+        &[
+            Value::Register(-4),
+            Value::Register(-2),
+            Value::Register(-9),
+        ],
+        Width::Narrow,
+    )
+    .unwrap();
+    let ret = encode(
+        opcode_id("op_ret").unwrap(),
+        &[Value::Register(-4)],
+        Width::Narrow,
+    )
+    .unwrap();
+    let code = Bytecode {
+        bytes: [cmp, ret].concat(),
+        out_of_line: Default::default(),
+        metadata_counts: [0; jsc_rs::bytecode::METADATA_COUNT],
+    };
+    let block = BlockView::new(&code, &[], 5, 0, &[]);
+    let err = build_graph(&block).unwrap_err();
+    assert!(
+        matches!(err, GraphError::UndefinedRegister { .. }),
+        "{err:?}"
+    );
+}
