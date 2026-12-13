@@ -112,7 +112,7 @@ impl Checked {
         view: BlockView<'_>,
         code: Lowered,
         imports: bool,
-        args: &[RuntimeValue],
+        spec: Specialization<'_>,
     ) -> Result<Self, NativeError> {
         let p = code.procedure();
         let mut charges = vec![Vec::new(); p.len()];
@@ -132,6 +132,13 @@ impl Checked {
                 while next <= origin.offset {
                     let ins = decode_at(&view.bytecode().bytes, next)
                         .map_err(|_| NativeError::InvalidPlan)?;
+                    if spec.keep_alive.binary_search(&next).is_ok() {
+                        if ins.opcode().name != "op_mov" {
+                            return Err(NativeError::InvalidPlan);
+                        }
+                        next = ins.next_offset();
+                        continue;
+                    }
                     charges[id.index() as usize].push(Step {
                         pc: next as u32,
                         consumes: ins.opcode().name != "op_loop_hint",
@@ -144,7 +151,8 @@ impl Checked {
                 return Err(NativeError::InvalidPlan);
             }
         }
-        let observed = args
+        let observed = spec
+            .observed
             .iter()
             .map(|v| v.as_scalar().and_then(|x| x.as_i32()))
             .collect();
@@ -177,6 +185,7 @@ pub fn compile_function(
 #[derive(Default, Clone, Copy)]
 pub(super) struct Specialization<'a> {
     pub(super) widen: Option<usize>,
+    pub(super) keep_alive: &'a [usize],
     pub(super) observed: &'a [RuntimeValue],
 }
 pub(super) fn compile_version(
@@ -223,7 +232,7 @@ pub(super) fn seal(
         source.resolve_joins(stop, true)?;
     }
     let code = plan.emit_with_checks(stop, true)?;
-    let plan = Checked::new(view, code, imports, spec.observed)?;
+    let plan = Checked::new(view, code, imports, spec)?;
     let image = Image::compile(plan, stop)?;
     poll(stop)?;
     Ok(NativeFunction { index, image })

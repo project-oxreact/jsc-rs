@@ -100,3 +100,499 @@ fn refuse_unproven_bindings_and_effects() {
         assert!(inline::compile(&s, idx, &sig, &ACTIVE).is_err(), "{src}");
     }
 }
+
+#[test]
+fn warm_dispatch_restores_exact_callee() {
+    let text = format!("{SIMPLE} for(var j=0;j<42;j++)g(j);g(2147483647)");
+    let s = script(&text);
+    let mut tier = ftl::FtlTier::new(&s);
+    assert_eq!(tier.execute_value(4000).unwrap().to_number(), 4294967296.);
+    let st = tier.stats();
+    assert!(
+        st.inline_entries > 1 && st.inlined_sites == 1 && st.recovered_frames == 1,
+        "{st:?}"
+    );
+    let (reason, chain) = st.last_inline_exit.as_ref().unwrap();
+    assert_eq!(*reason, ftl::Reason::Overflow);
+    assert_eq!(chain.iter().map(|l| l.function).collect::<Vec<_>>(), [1, 0]);
+}
+#[test]
+fn warm_nested_fuel_matches_interpreter() {
+    use jsc_rs::interpreter::Error;
+    let straight = ["17", "2147483647", "1073741823"].map(|x| (format!("{SIMPLE} g({x})"), 38));
+    let child_loop = "function sum(n,b){var s=0;for(var i=0;i<n;i++)s+=b;return s}function f(x,y){return sum(x,y)+7}f(4,715827883)";
+    let loops = [
+        (child_loop.to_owned(), 115),
+        (format!("{CALL_LOOP}sum(4,715827883)"), 115),
+    ];
+    for (source, limit) in straight.into_iter().chain(loops) {
+        let s = script(&source);
+        let reference = script(&source);
+        for _ in 0..36 {
+            s.execute_value(256).unwrap();
+        }
+        let mut tier = ftl::FtlTier::new(&s);
+        for fuel in 0..limit {
+            match (tier.execute_value(fuel), reference.execute_value(fuel)) {
+                (Ok(x), Ok(y)) => assert_eq!(x, y),
+                (Err(Error::BudgetExceeded(a)), Err(Error::BudgetExceeded(b))) => {
+                    assert_eq!(a, b, "fuel {fuel}")
+                }
+                pair => panic!("fuel {fuel} {pair:?}"),
+            }
+        }
+        assert!(
+            tier.stats().inline_entries > 0 && tier.stats().budget_exits > 0,
+            "{:?}",
+            tier.stats()
+        );
+    }
+}
+
+#[test]
+fn stack_limit_and_coercion_stay_observable() {
+    let source = format!(
+        "{SIMPLE}
+        function go(n){{if(n>0)return go(n-1);return g(2)}}
+        for(var j=0;j<40;j++)g(j);
+        var hits=0;
+        var x={{valueOf(){{hits++;throw 47}}}};
+        var tag=0;try{{g(x)}}catch(e){{tag=e}}
+        try{{go(254)}}catch(e){{if(e instanceof RangeError)tag+=100}}
+        tag+hits"
+    );
+    let reference = script(&source).execute_value(15000).unwrap();
+    let s = script(&source);
+    let mut tier = ftl::FtlTier::new(&s);
+    assert_eq!(tier.execute_value(15000).unwrap(), reference);
+    assert_eq!(reference, int(148));
+    assert!(tier.stats().inline_stack_refusals > 0, "{:?}", tier.stats());
+}
+
+const CALL_LOOP: &str = "function add(x,y){return x+y}function sum(n,b){var s=0;for(var i=0;i<n;i++)s=add(s,b);return s}";
+#[test]
+fn caller_loop_osr_overflow_restores_iteration_and_callee() {
+    for (args, expected, exits) in [
+        ("534,2", 1068., 0),
+        ("520,4250000", 2210000000., 1),
+        ("539,0.5", 269.5, 0),
+    ] {
+        let s = script(&format!("{CALL_LOOP}sum({args})"));
+        let mut tier = ftl::FtlTier::new(&s);
+        let result = tier.execute_value(20000).unwrap();
+        assert_eq!(result.to_number(), expected);
+        let st = tier.stats();
+        assert_eq!(
+            (st.inline_osr, st.recovered_frames, st.errors),
+            (1, exits, 0),
+            "{st:?}"
+        );
+        if exits == 1 {
+            assert_eq!(st.last_inline_exit.as_ref().unwrap().1[1].function, 0);
+        }
+    }
+}
+#[test]
+fn callee_loop_budget_cancel_and_frame_recovery() {
+    let text = "function sum(n,b){var s=0;for(var i=0;i<n;i++)s+=b;return s}function f(x,y){return sum(x,y)+7}";
+    let s = script(text);
+    let f = inline::compile(&s, 1, &[I, I], &ACTIVE).unwrap();
+    let args = [int(80), int(30000000)];
+    let run = f.run(&args, 5000, &ACTIVE).unwrap();
+    let Outcome::Exit { frames, .. } = run.outcome else {
+        panic!()
+    };
+    assert_eq!(
+        frames[1].arguments,
+        [Scalar::Int32(80), Scalar::Int32(30000000)]
+    );
+    assert!(frames[1].locals.contains(&Some(Scalar::Int32(71))));
+    assert_eq!(run.backedges, 71);
+    let mut polls = 0;
+    let cancel = f
+        .run_batched(&args, 5000, || {
+            polls += 1;
+            polls == 2
+        })
+        .unwrap();
+    assert!(matches!(cancel.outcome, Outcome::Cancelled));
+    assert_eq!(cancel.backedges, ftl::POLL_INTERVAL);
+    let text = format!("{text} for(var i=0;i<40;i++)f(1,2); f(80,30000000)");
+    let s = script(&text);
+    let mut tier = ftl::FtlTier::new(&s);
+    assert_eq!(tier.execute_value(5000).unwrap().to_number(), 2400000007.);
+    assert_eq!(tier.stats().recovered_frames, 1, "{:?}", tier.stats());
+}
+
+const NESTED: &str = "function inc(x){return x+1}function twice(y){return inc(y)*2}function run(z){return twice(z)-7}";
+#[test]
+fn nested_exits_restore_only_active_frames() {
+    for (arg, expected, chain) in [
+        (2147483647, 4294967289., &[2, 1, 0][..]),
+        (1073741823, 2147483641., &[2, 1][..]),
+        (-1073741825, -2147483655., &[2][..]),
+    ] {
+        let source = format!("{NESTED}for(var j=0;j<40;j++)run(j); run({arg})");
+        let s = script(&source);
+        let mut tier = ftl::FtlTier::new(&s);
+        let result = tier.execute_value(4000).unwrap();
+        assert_eq!(result, script(&source).execute_value(4000).unwrap());
+        assert_eq!(result.to_number(), expected);
+        let st = tier.stats();
+        assert!(st.inlined_sites >= 2 && st.inline_entries > 0, "{st:?}");
+        assert_eq!(st.recovered_frames, chain.len() - 1, "{st:?}");
+        assert_eq!(
+            st.last_inline_exit
+                .as_ref()
+                .unwrap()
+                .1
+                .iter()
+                .map(|at| at.function)
+                .collect::<Vec<_>>(),
+            chain
+        );
+    }
+}
+#[test]
+fn deep_loop_keeps_all_original_arguments_live() {
+    let text = "function sum(n,b){var s=0;for(var i=0;i<n;i++)s+=b;return s}function f(x,y){return sum(x-1,y*2)+7}function g(x){return f(x+1,15000000)*2}";
+    let s = script(text);
+    let code = inline::compile(&s, 2, &[I], &ACTIVE).unwrap();
+    assert_eq!(code.sites(), 2);
+    let r = code.run(&[int(80)], 3000, &ACTIVE).unwrap();
+    let Outcome::Exit { frames, .. } = r.outcome else {
+        panic!()
+    };
+    assert_eq!(frames[0].arguments, [Scalar::Int32(80)]);
+    assert_eq!(
+        frames[1].arguments,
+        [Scalar::Int32(81), Scalar::Int32(15000000)]
+    );
+    assert_eq!(
+        frames[2].arguments,
+        [Scalar::Int32(80), Scalar::Int32(30000000)]
+    );
+    let s = script(&format!("{text}for(var i=0;i<40;i++)g(1);g(80)"));
+    let mut tier = ftl::FtlTier::new(&s);
+    assert_eq!(tier.execute_value(10000).unwrap().to_number(), 4800000014.);
+    assert!(tier.stats().recovered_frames >= 2);
+}
+
+#[test]
+fn recursive_and_oversized_trees_never_partially_expand() {
+    for (src,idx) in [
+        (format!("{NESTED}function deep(x){{return run(x)}}"),3),
+        ("function inc(x){return x+1}function wide(x){return inc(x)+inc(x)+inc(x)+inc(x)+inc(x)+inc(x)+inc(x)}".into(),1),
+    ] {
+        assert!(matches!(inline::compile(&script(&src),idx,&[I],&ACTIVE),Err(inline::Error::Limit)));
+    }
+    let s = script("function f(x){return g(x)}function g(x){return f(x)}");
+    assert!(inline::compile(&s, 1, &[I], &ACTIVE).is_err());
+}
+
+const CALLBACK: &str =
+    "function plus(x){return x+1}function minus(x){return x-1}function apply(h,x){return h(x)*2}";
+#[test]
+fn changing_callback_retires_before_entry() {
+    let s = script(&format!(
+        "{CALLBACK}
+        var a=0;
+        for(var i=0;i<46;i++)a+=apply(plus,i);
+        for(var j=0;j<8;j++)a+=apply(minus,j);
+        a+apply(minus,-2147483648)"
+    ));
+    let mut tier = ftl::FtlTier::new(&s);
+    assert_eq!(tier.execute_value(6000).unwrap().to_number(), -4294965096.);
+    let st = tier.stats();
+    assert!(
+        st.guarded_entries > 5
+            && st.inline_replacements == 1
+            && st.retired >= 1
+            && st.recovered_frames == 1,
+        "{st:?}"
+    );
+}
+
+#[test]
+fn guarded_loop_restores_identity_across_nested_exit() {
+    let source = "function plus(x){return x+1}
+    function next(x){return plus(x)}
+    function apply(h,n,b){var x=b;for(var j=0;j<n;j++)x=h(x);return x}
+    for(var i=0;i<45;i++)apply(next,2,0);
+    apply(next,100,2147483570)";
+    let s = script(source);
+    let mut tier = ftl::FtlTier::new(&s);
+    assert_eq!(tier.execute_value(12000).unwrap().to_number(), 2147483670.);
+    let st = tier.stats();
+    assert!(st.guarded_entries > 0 && st.recovered_frames == 2, "{st:?}");
+}
+
+#[test]
+fn mutable_or_observable_callback_binding_is_never_elided() {
+    for body in ["h=minus;return h(x)", "return h(h)", "return h(x)+h(x)"] {
+        let source = format!(
+            "function plus(x){{return x+1}}function minus(x){{return x-1}}function apply(h,x){{{body}}}var a=0;for(var j=0;j<45;j++)a=apply(plus,j);a"
+        );
+        let s = script(&source);
+        let mut tier = ftl::FtlTier::new(&s);
+        assert_eq!(
+            tier.execute_value(7000).unwrap(),
+            script(&source).execute_value(7000).unwrap()
+        );
+        assert_eq!(tier.stats().guarded_entries, 0);
+    }
+}
+
+#[test]
+fn repeated_overflow_retires_only_failing_signature() {
+    let s = script(&format!(
+        "{SIMPLE}
+    for(var i=0;i<42;i++)g(i);
+    for(var j=0;j<20;j++)g(2147483647);
+    g(2.25)"
+    ));
+    let mut tier = ftl::FtlTier::new(&s);
+    assert_eq!(tier.execute_value(8000).unwrap().to_number(), 6.5);
+    let st = tier.stats();
+    assert_eq!(
+        (st.inline_retired, st.recovered_frames, st.inlined_sites),
+        (1, 8, 2),
+        "{st:?}"
+    );
+    assert!(st.resident_bytes < st.code_bytes);
+}
+
+#[test]
+fn callback_replacement_before_loop_osr_rechecks_live_formal() {
+    let text = "function plus(x){return x+1}function minus(x){return x-1}
+    function apply(h,n,b){var x=b;for(var j=0;j<n;j++)x=h(x);return x}
+    apply(plus,510,0);apply(minus,100,-2147483600)";
+    let s = script(text);
+    let mut tier = ftl::FtlTier::new(&s);
+    assert_eq!(tier.execute_value(20000).unwrap().to_number(), -2147483700.);
+    let st = tier.stats();
+    assert!(
+        st.inline_osr > 0 && st.guarded_entries > 0 && st.recovered_frames == 1,
+        "{st:?}"
+    );
+}
+
+#[test]
+fn replacement_closures_throw_once_and_do_not_pin_feedback() {
+    let text = format!(
+        "{CALLBACK}
+    var hits=0;
+    function make(k){{return function(x){{hits++;throw k+x}}}}
+    for(var i=0;i<43;i++)apply(plus,i);
+    var a=make(7),b=make(20),s=0;
+    gc();
+    for(var j=0;j<5;j++){{try{{apply(a,1)}}catch(e){{s+=e}}}}
+    for(var k=0;k<5;k++){{try{{apply(b,2)}}catch(e){{s+=e}}}}
+    s+hits"
+    );
+    let s = script(&text);
+    let mut tier = ftl::FtlTier::new(&s);
+    assert_eq!(tier.execute_value(10000).unwrap(), int(160));
+    let st = tier.stats();
+    assert!(
+        st.guarded_entries > 0
+            && st.inline_retired == 1
+            && st.inline_replacements == 2
+            && st.inline_refusals == 2,
+        "{st:?}"
+    );
+}
+#[test]
+fn distinct_objects_with_the_same_code_exhaust_replacement_limit() {
+    let source = format!(
+        "{CALLBACK}
+    function make(){{return function(x){{return x+1}}}}
+    for(var i=0;i<45;i++)apply(plus,i);
+    var result=0;
+    for(var j=0;j<10;j++)result+=apply(make(),j);result"
+    );
+    let s = script(&source);
+    let mut tier = ftl::FtlTier::new(&s);
+    assert_eq!(tier.execute_value(10000).unwrap(), int(110));
+    let st = tier.stats();
+    assert_eq!(
+        (st.inline_retired, st.inline_replacements, st.inlined_sites),
+        (1, 3, 1),
+        "{st:?}"
+    );
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and RUST_SHELL"]
+fn bounded_inline_comparison() {
+    use std::process::Command;
+    let text = format!(
+        "{CALL_LOOP}{NESTED}{CALLBACK}
+    print(sum(520,4250000));
+    for(var i=0;i<45;i++){{run(i);apply(plus,i)}}
+    print(run(2147483647));print(run(1.25));
+    print(apply(plus,3));
+    for(var k=0;k<8;k++)apply(minus,k);
+    print(apply(minus,-2147483648));
+    var hits=0;
+    try{{run({{valueOf(){{hits++;throw 13}}}})}}catch(e){{print(e,hits)}}
+    function mul(x){{return x*0}}function zero(x){{return mul(x)}}
+    for(var j=0;j<42;j++)zero(j);
+    print(1/zero(-1));print(zero(Infinity))"
+    );
+    let reference = Command::new("timeout")
+        .arg("15s")
+        .arg(std::env::var_os("NATIVE_JSC").unwrap())
+        .args(["-e", &text])
+        .output()
+        .unwrap();
+    assert!(reference.status.success(), "{:?}", reference.status);
+    for flags in [&[][..], &["--ftl-jit", "--ftl-jit-stats"][..]] {
+        let output = Command::new(std::env::var_os("RUST_SHELL").unwrap())
+            .arg(env!("CARGO_BIN_EXE_jsc"))
+            .args(flags)
+            .args(["-e", &text])
+            .output()
+            .unwrap();
+        let stats = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stats}");
+        assert_eq!(output.stdout, reference.stdout, "{stats}");
+        if !flags.is_empty() {
+            let count = |key: &str| {
+                stats
+                    .split_whitespace()
+                    .find_map(|s| s.strip_prefix(key))
+                    .unwrap()
+                    .parse::<usize>()
+                    .unwrap()
+            };
+            assert_eq!(count("errors="), 0, "{stats}");
+            assert!(
+                count("inlined_sites=") >= 6
+                    && count("inline_entries=") >= 15
+                    && count("guarded_entries=") > 0,
+                "{stats}"
+            );
+            assert!(
+                count("inline_osr=") > 0
+                    && count("inline_retired=") > 0
+                    && count("recovered_frames=") >= 5,
+                "{stats}"
+            );
+            eprintln!("{stats}");
+        }
+    }
+}
+
+// One cold execution (including any promotion) followed by two executions
+// of the same Script. Each bounded process executes 1800 iterations total.
+fn measure(name: &str) {
+    use std::time::Instant;
+    let s = script(
+        "function inc(x){return x+1}function next(x){return inc(x)+1}function sum(n){var s=0;for(var i=0;i<n;i++)s=next(s);return s}sum(600)",
+    );
+    let mut tier = match name {
+        "vm" => None,
+        "leaf" => Some(ftl::FtlTier::without_inlining(&s)),
+        "inline" => Some(ftl::FtlTier::new(&s)),
+        _ => unreachable!(),
+    };
+    let times = [(); 3].map(|_| {
+        let start = Instant::now();
+        let value = if let Some(t) = tier.as_mut() {
+            t.execute_value(30000)
+        } else {
+            s.execute_value(30000)
+        };
+        let elapsed = start.elapsed().as_nanos();
+        assert_eq!(value.unwrap(), int(1200));
+        elapsed
+    });
+    let st = tier.map(|t| t.stats().clone()).unwrap_or_default();
+    assert_eq!(st.errors, 0);
+    if name == "inline" {
+        assert_eq!(st.inline_osr, 1);
+        assert!(st.inline_entries >= 3 && st.inlined_sites >= 2);
+    } else {
+        assert_eq!(st.inline_entries, 0);
+        if name == "leaf" {
+            assert!(st.native_calls > 0);
+        }
+    }
+    eprintln!(
+        "{name} ns={times:?} sites={} inline={} calls={} osr={} bytes={}",
+        st.inlined_sites, st.inline_entries, st.native_calls, st.inline_osr, st.code_bytes
+    );
+}
+#[test]
+#[ignore = "bounded release comparison"]
+fn measure_interpreter() {
+    measure("vm")
+}
+#[test]
+#[ignore = "bounded release comparison"]
+fn measure_uninlined() {
+    measure("leaf")
+}
+#[test]
+#[ignore = "bounded release comparison"]
+fn measure_inlined() {
+    measure("inline")
+}
+
+#[test]
+fn osr_fuel_stops_at_nested_arithmetic_before_overflow() {
+    use jsc_rs::interpreter::Error;
+    // Compute the exact charge up to the first overflowing add (after
+    // OSR), then give both full scripts precisely that much fuel.
+    let source = format!("{CALL_LOOP}sum(520,4250000)");
+    let s = script(&source);
+    let code = inline::compile(&s, 1, &[I, I], &ACTIVE).unwrap();
+    let run = code.run(&[int(520), int(4250000)], 20000, &ACTIVE).unwrap();
+    let Outcome::Exit { frames, .. } = run.outcome else {
+        panic!()
+    };
+    let leaf = frames.last().unwrap().location;
+    assert_eq!(leaf.function, 0);
+    let mut fuel = run.steps;
+    for inst in bytecode::instructions(&s.entry_block().bytecode().bytes) {
+        fuel += 1;
+        if inst.unwrap().opcode().name == "op_call" {
+            break;
+        }
+    }
+    let mut tier = ftl::FtlTier::new(&s);
+    for result in [
+        script(&source).execute_value(fuel),
+        tier.execute_value(fuel),
+    ] {
+        assert!(
+            matches!(result,Err(Error::BudgetExceeded(pc)) if pc==leaf.pc),
+            "{result:?}"
+        );
+    }
+    let st = tier.stats();
+    assert_eq!(st.inline_osr, 1, "{st:?}");
+    assert_eq!(st.last_inline_budget, Some(leaf));
+    assert_eq!(st.recovered_frames, 0);
+}
+
+#[test]
+fn replaced_declaration_and_proxy_remain_observable() {
+    let source = format!(
+        "{CALLBACK}
+        function caller(x){{return plus(x)}}
+        var hits=0;
+        for(var i=0;i<42;i++){{caller(i);apply(minus,i)}}
+        plus=function(x){{hits++;return x-2}};
+        var p=new Proxy(minus,{{apply(t,h,a){{hits++;throw a[0]}}}});
+        var result=caller(10);
+        try{{apply(p,27)}}catch(e){{result+=e}}
+        result+hits"
+    );
+    let s = script(&source);
+    let mut tier = ftl::FtlTier::new(&s);
+    assert_eq!(tier.execute_value(9000).unwrap(), int(37));
+    let st = tier.stats();
+    assert!(st.guarded_entries > 0 && st.inline_retired == 1, "{st:?}");
+}

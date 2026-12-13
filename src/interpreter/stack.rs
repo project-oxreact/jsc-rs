@@ -5,6 +5,9 @@
 
 mod error_trace;
 mod generator;
+#[cfg(feature = "baseline-jit")]
+#[path = "../ftl/activation.rs"]
+mod inline_activation;
 mod microtasks;
 mod pending;
 use super::object::{Direct, GeneratorState, HostSetup};
@@ -1795,6 +1798,12 @@ pub(crate) enum ChainExecution {
 
 #[cfg(feature = "baseline-jit")]
 pub(crate) trait BaselineHook {
+    fn try_inline(
+        &mut self,
+        _input: crate::ftl::inline_cache::Request<'_>,
+    ) -> Option<crate::ftl::inline_cache::Action> {
+        None
+    }
     // Only Baseline has a return continuation. An FTL exit stays in the VM.
     fn bind_script_call(
         &mut self,
@@ -2825,6 +2834,14 @@ fn drive_in_place<B: ScriptHost>(
         let source = block.source(script_source);
         let field_site = active.field_site;
         let block_id = active.block_id;
+        #[cfg(all(feature = "baseline-jit", feature = "dfg-tier"))]
+        let tiering_active = baseline.is_some() || dfg.is_some();
+        #[cfg(all(feature = "baseline-jit", not(feature = "dfg-tier")))]
+        let tiering_active = baseline.is_some();
+        #[cfg(all(feature = "dfg-tier", not(feature = "baseline-jit")))]
+        let tiering_active = dfg.is_some();
+        #[cfg(not(any(feature = "baseline-jit", feature = "dfg-tier")))]
+        let tiering_active = false;
         #[cfg(feature = "baseline-jit")]
         let tier_profile = realm.tier_profile();
 
@@ -2905,7 +2922,8 @@ fn drive_in_place<B: ScriptHost>(
                 if hook.needs_string_methods(block_id) {
                     hook.set_pristine_string_methods(realm.pristine_string_methods());
                 }
-                match hook.try_execute_chained(
+                let execution = match inline_activation::execute(
+                    hook,
                     block_id,
                     entry_kind,
                     crate::baseline::NativeFrame {
@@ -2914,9 +2932,17 @@ fn drive_in_place<B: ScriptHost>(
                         captured: &block.captured,
                         pending: &mut active.baseline_lease,
                     },
+                    &realm,
                     stack.budget,
                     chain_limits,
                 ) {
+                    Ok(execution) => execution,
+                    Err(exit) => {
+                        stack.restore_inline(exit, functions, available)?;
+                        continue;
+                    }
+                };
+                match execution {
                     Some(Ok(ChainExecution::Direct(
                         crate::baseline::NativeExecution::Return {
                             value,
@@ -3201,6 +3227,7 @@ fn drive_in_place<B: ScriptHost>(
                     expression_spans: Some(&block.expression_spans),
                     spread_sites: &block.spread_sites,
                     warm_up: Some(&block.warm_up),
+                    tiering_active,
                     arithmetic_profiles: &block.arithmetic_profiles,
                     block_id,
                     #[cfg(feature = "baseline-jit")]
@@ -3238,6 +3265,7 @@ fn drive_in_place<B: ScriptHost>(
                     expression_spans: Some(&block.expression_spans),
                     spread_sites: &block.spread_sites,
                     warm_up: Some(&block.warm_up),
+                    tiering_active,
                     arithmetic_profiles: &block.arithmetic_profiles,
                     block_id,
                 },
@@ -3290,7 +3318,8 @@ fn drive_in_place<B: ScriptHost>(
                     if hook.needs_string_methods(block_id) {
                         hook.set_pristine_string_methods(realm.pristine_string_methods());
                     }
-                    match hook.try_execute_chained(
+                    let execution = match inline_activation::execute(
+                        hook,
                         block_id,
                         crate::baseline::EntryKind::OsrLoop(offset),
                         crate::baseline::NativeFrame {
@@ -3299,9 +3328,17 @@ fn drive_in_place<B: ScriptHost>(
                             captured: &block.captured,
                             pending: &mut active.baseline_lease,
                         },
+                        &realm,
                         stack.budget,
                         chain_limits,
                     ) {
+                        Ok(execution) => execution,
+                        Err(exit) => {
+                            stack.restore_inline(exit, functions, available)?;
+                            continue;
+                        }
+                    };
+                    match execution {
                         Some(Ok(ChainExecution::Direct(
                             crate::baseline::NativeExecution::Return {
                                 value,

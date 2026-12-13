@@ -432,6 +432,23 @@ pub(crate) enum BaselineCallKind {
 }
 
 impl Script {
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) fn has_direct_calls(&self, index: usize, limit: usize) -> bool {
+        self.functions.get(index).is_some_and(|b| {
+            b.calls.len() <= limit
+                && b.calls
+                    .values()
+                    .any(|(_, c)| matches!(c, interpreter::Callee::Function(_)))
+        })
+    }
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) fn inline_register(&self, index: usize) -> Option<(usize, i32)> {
+        let calls = &self.functions.get(index)?.calls;
+        let (&pc, &(operand, interpreter::Callee::Register(reg))) = calls.iter().next()? else {
+            return None;
+        };
+        (calls.len() == 1 && operand == reg).then_some((pc, reg))
+    }
     // Read the same immutable call-site decision as the interpreter.
     // A register containing a function is never a direct-call proof.
     #[cfg(feature = "baseline-jit")]

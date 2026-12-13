@@ -32,7 +32,7 @@ impl Options {
     fn report(&self, s: &Stats) {
         if self.stats {
             eprintln!(
-                "ftl-jit: compiled={} refused={} code_bytes={} calls={} entries={} osr_attempts={} osr={} osr_rejected={} returns={} guards={} slow_exits={} budget_exits={} steps={} backedges={} errors={}",
+                "ftl-jit: compiled={} refused={} code_bytes={} calls={} entries={} osr_attempts={} osr={} osr_rejected={} returns={} guards={} slow_exits={} budget_exits={} steps={} backedges={} errors={} inlined_sites={} inline_entries={} recovered_frames={} guarded_entries={} inline_osr={} inline_retired={}",
                 s.compiled,
                 s.refused,
                 s.code_bytes,
@@ -47,7 +47,13 @@ impl Options {
                 s.budget_exits,
                 s.native_steps,
                 s.backedges,
-                s.errors
+                s.errors,
+                s.inlined_sites,
+                s.inline_entries,
+                s.recovered_frames,
+                s.guarded_entries,
+                s.inline_osr,
+                s.inline_retired
             );
         }
     }

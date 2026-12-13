@@ -22,6 +22,10 @@ pub struct ExitSiteProfile {
 pub struct FunctionProfile {
     /// Bytecode instructions interpreted in this function while profiling.
     pub interpreted_bytecodes: u64,
+    /// Function-entry events observed by the dispatch hook.
+    pub entry_visits: u64,
+    /// Loop-hint events observed by the dispatch hook.
+    pub loop_hint_visits: u64,
     /// Native entries at function offset zero.
     pub native_entries: u64,
     /// Native returns to the interpreter.
@@ -99,6 +103,14 @@ impl TierProfile {
 
     pub(crate) fn record_interpreted(&self, index: Option<usize>) {
         self.with(index, |profile| profile.interpreted_bytecodes += 1);
+    }
+
+    pub(crate) fn record_entry_visit(&self, index: Option<usize>) {
+        self.with(index, |profile| profile.entry_visits += 1);
+    }
+
+    pub(crate) fn record_loop_hint_visit(&self, index: Option<usize>) {
+        self.with(index, |profile| profile.loop_hint_visits += 1);
     }
 
     pub(crate) fn record_entry(&self, index: Option<usize>, osr: bool) {

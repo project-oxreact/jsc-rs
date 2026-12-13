@@ -37,6 +37,8 @@ mod object;
 pub(crate) use object::Direct;
 pub(crate) use object::HostSetup;
 pub(crate) mod string_fast_path;
+#[cfg(feature = "baseline-jit")]
+pub(crate) use object::InlineIdentity;
 pub use object::ObjectRef;
 #[cfg(feature = "baseline-jit")]
 pub(crate) use object::Realm;
@@ -506,6 +508,9 @@ struct SourceText<'a> {
     field_site: Option<FieldSite>,
     spread_sites: &'a [usize],
     warm_up: Option<&'a crate::tiering::WarmUp>,
+    /// False in the common no-tier/no-sampler path, so dispatch skips all
+    /// warm-up and OSR hint bookkeeping for ordinary interpretation.
+    tiering_active: bool,
     arithmetic_profiles: &'a [BinaryArithProfile],
     expression_spans: Option<&'a std::collections::HashMap<usize, (usize, usize)>>,
     /// `Some(function)` enables per-site property caches; `None` is used by
@@ -541,6 +546,7 @@ impl Frame<'_> {
                 expression_spans: None,
                 spread_sites: &[],
                 warm_up: None,
+                tiering_active: false,
                 arithmetic_profiles: &[],
                 block_id: None,
                 #[cfg(feature = "baseline-jit")]
@@ -1438,36 +1444,54 @@ where
                 }
                 "nop" => {}
                 "enter" => {
+                    if source.tiering_active {
+                        #[cfg(feature = "baseline-jit")]
+                        if let Some(profile) = source.profile
+                            && source.block_id.is_some()
+                        {
+                            profile.record_entry_visit(source.block_id.flatten());
+                        }
+                    }
                     if let Some(counter) = source.warm_up {
                         counter.observe(crate::tiering::Event::Entry, inst.offset());
                     }
                     self.locals.fill(T::from(Word::UNDEFINED));
                 }
                 "loop_hint" => {
+                    // This compiler-generated profiling hint falls through.
+                    // The loop branch still spends a step, so even an empty
+                    // loop consumes budget. Raw streams pay for every opcode.
+                    *budget += 1;
+                    if source.tiering_active {
+                        #[cfg(feature = "baseline-jit")]
+                        if let Some(profile) = source.profile
+                            && source.block_id.is_some()
+                        {
+                            profile.record_loop_hint_visit(source.block_id.flatten());
+                        }
+                    }
                     if let Some(counter) = source.warm_up {
                         counter.observe(crate::tiering::Event::Loop, inst.offset());
-                        // This compiler-generated profiling hint falls through.
-                        // The loop branch still spends a step, so even an empty
-                        // loop consumes budget. Raw streams pay for every opcode.
-                        *budget += 1;
-                        #[cfg(feature = "baseline-jit")]
-                        let baseline_osr_ready = source.enable_loop_osr
-                            && counter.opportunity().is_some()
-                            && !source.osr_attempted.contains(&inst.offset());
-                        #[cfg(all(feature = "dfg-tier", not(feature = "baseline-jit")))]
-                        let baseline_osr_ready = false;
-                        #[cfg(feature = "dfg-tier")]
-                        let dfg_osr_ready = source.enable_dfg_loop_osr
-                            && counter.upper_opportunity().is_some()
-                            && !source.osr_attempted.contains(&inst.offset());
-                        #[cfg(all(feature = "baseline-jit", not(feature = "dfg-tier")))]
-                        let dfg_osr_ready = false;
-                        #[cfg(any(feature = "baseline-jit", feature = "dfg-tier"))]
-                        if baseline_osr_ready || dfg_osr_ready {
-                            return Ok(Exit::LoopOsr {
-                                offset: inst.offset(),
-                                resume: pc,
-                            });
+                        if source.tiering_active {
+                            #[cfg(feature = "baseline-jit")]
+                            let baseline_osr_ready = source.enable_loop_osr
+                                && counter.opportunity().is_some()
+                                && !source.osr_attempted.contains(&inst.offset());
+                            #[cfg(all(feature = "dfg-tier", not(feature = "baseline-jit")))]
+                            let baseline_osr_ready = false;
+                            #[cfg(feature = "dfg-tier")]
+                            let dfg_osr_ready = source.enable_dfg_loop_osr
+                                && counter.upper_opportunity().is_some()
+                                && !source.osr_attempted.contains(&inst.offset());
+                            #[cfg(all(feature = "baseline-jit", not(feature = "dfg-tier")))]
+                            let dfg_osr_ready = false;
+                            #[cfg(any(feature = "baseline-jit", feature = "dfg-tier"))]
+                            if baseline_osr_ready || dfg_osr_ready {
+                                return Ok(Exit::LoopOsr {
+                                    offset: inst.offset(),
+                                    resume: pc,
+                                });
+                            }
                         }
                     }
                 }

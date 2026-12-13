@@ -18,6 +18,8 @@ mod dfg_adapter;
 #[cfg(feature = "baseline-jit")]
 pub mod inline;
 #[cfg(feature = "baseline-jit")]
+pub(crate) mod inline_cache;
+#[cfg(feature = "baseline-jit")]
 pub(crate) mod native;
 #[cfg(all(feature = "baseline-jit", feature = "dfg-tier"))]
 pub use dfg_adapter::{

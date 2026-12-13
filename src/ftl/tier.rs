@@ -16,6 +16,17 @@ use super::select::Cache;
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub struct Stats {
     pub compiled: usize,
+    pub inlined_sites: usize,
+    pub inline_entries: usize,
+    pub guarded_entries: usize,
+    pub inline_replacements: usize,
+    pub inline_retired: usize,
+    pub inline_osr: usize,
+    pub inline_refusals: usize,
+    pub inline_stack_refusals: usize,
+    pub recovered_frames: usize,
+    pub last_inline_budget: Option<inline::Location>,
+    pub last_inline_exit: Option<(Reason, Vec<inline::Location>)>,
     pub cache_hits: usize,
     pub retired: usize,
     pub widened: usize,
@@ -47,6 +58,7 @@ pub struct Stats {
 pub struct FtlTier<'a> {
     script: &'a Script,
     cache: Cache,
+    inline: Option<inline_cache::Cache>,
     loops: super::region::Loops,
     stats: Stats,
     exits: deopt::Exits<'a>,
@@ -56,6 +68,7 @@ impl<'a> FtlTier<'a> {
         Self {
             script,
             cache: Cache::default(),
+            inline: Some(inline_cache::Cache::default()),
             loops: super::region::Loops::default(),
             stats: Stats::default(),
             exits: deopt::Exits::default(),
@@ -66,6 +79,13 @@ impl<'a> FtlTier<'a> {
     }
     pub fn set_recovery_mode(&mut self, mode: crate::baseline::deopt::Mode) {
         self.exits.mode = mode;
+    }
+    /// Control for comparing native leaf dispatch with caller inlining.
+    pub fn without_inlining(script: &'a Script) -> Self {
+        Self {
+            inline: None,
+            ..Self::new(script)
+        }
     }
     pub fn stats(&self) -> &Stats {
         &self.stats
@@ -182,6 +202,18 @@ impl<'a> FtlTier<'a> {
 }
 
 impl BaselineHook for FtlTier<'_> {
+    fn try_inline(&mut self, input: inline_cache::Request<'_>) -> Option<inline_cache::Action> {
+        let osr = input.osr.is_some();
+        let action = self
+            .inline
+            .as_mut()?
+            .run(self.script, input, &mut self.stats)?;
+        if osr && matches!(action, inline_cache::Action::Interpret) {
+            self.stats.osr_attempts += 1;
+            self.stats.osr_rejected += 1;
+        }
+        Some(action)
+    }
     fn try_execute_chained(
         &mut self,
         block_id: Option<usize>,

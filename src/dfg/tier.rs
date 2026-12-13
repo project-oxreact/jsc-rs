@@ -46,10 +46,22 @@ use crate::interpreter::{DfgHook, RuntimeValue};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
+use std::time::Instant;
 
 /// How many speculative exits the tier tolerates before it stops entering a
 /// block. The next entry falls back to the interpreter for the rest of the run.
 pub const DEFAULT_MAX_EXIT_RETRIES: u32 = 2;
+
+/// Bound cached optimizing-tier plans and one batch enumeration.
+const MAX_DFG_ENTRIES: usize = 64;
+
+/// Explicit enumeration examines a bounded number of script positions even
+/// when the cache still has room. Indexed admission handles later sites.
+const MAX_DFG_SCAN_POSITIONS: usize = MAX_DFG_ENTRIES * 4;
+
+/// A compiled graph that never executes natively is retired after this many
+/// consecutive fallbacks. Interpreted work is never charged for the decline.
+const MAX_NONPROFITABLE_FALLBACKS: u32 = 4;
 
 /// Entry point selected from the optimizing-tier counter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,6 +179,16 @@ pub struct DfgStats {
     pub fallback_entries: usize,
     /// Graph executions stopped by the shared instruction budget.
     pub budget_exits: usize,
+    /// Script positions examined by explicit hot-block enumeration, including
+    /// cold positions. Indexed admissions do not scan unrelated functions.
+    pub candidate_visits: u64,
+    /// Hot candidates yielded by explicit enumeration. A yielded candidate can
+    /// already be cached or can be compiled if the shared cache has room.
+    pub candidate_yields: u64,
+    /// Wall-clock nanoseconds spent compiling or recompiling graphs.
+    pub compile_nanos: u64,
+    /// Compiled graphs retired because they never executed natively.
+    pub nonprofitable_retired: usize,
     /// `(function index, exit kind, semantic bytecode offset)` of the last
     /// guard exit.
     pub last_exit: Option<(Option<usize>, ExitKind, usize)>,
@@ -184,12 +206,26 @@ pub enum DfgRefusal {
     Recompile(String),
 }
 
+/// Recorded per-site admission and execution counters.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct DfgBlockStats {
+    pub entries: u32,
+    pub osr_entries: u32,
+    pub fallbacks: u32,
+    pub exits: u32,
+    pub drift_recompiles: u32,
+    pub retired: bool,
+}
+
 /// One cached compiled block and its retry state.
 struct DfgCompiledBlock {
     plan: CompiledDfgPlan,
     code: Box<dyn DfgCompiledCode>,
     exits: u32,
     drift_recompiles: u32,
+    entries: u32,
+    osr_entries: u32,
+    fallbacks: u32,
     disabled: bool,
 }
 
@@ -391,17 +427,38 @@ impl<'a> DfgTier<'a> {
         self.script.run_with_dfg(budget, print, self)
     }
 
-    /// Compile every block whose optimizing-tier counter fired, returning the
-    /// number of newly compiled plans. Refusals are cached and never retried.
+    /// Compile hot blocks found by a bounded explicit scan. The scan examines
+    /// at most [`MAX_DFG_SCAN_POSITIONS`] script positions and never grows the
+    /// cache past the same [`MAX_DFG_ENTRIES`] ceiling used by indexed
+    /// admission. Refusals are cached and never retried.
     pub fn compile_hot_candidates(&mut self) -> usize {
-        let candidates: Vec<DfgCandidate<'a>> = self.script.dfg_candidates().collect();
+        if self.cache.len() >= MAX_DFG_ENTRIES {
+            return 0;
+        }
+        let positions = self
+            .script
+            .function_count()
+            .saturating_add(1)
+            .min(MAX_DFG_SCAN_POSITIONS);
         let mut newly_compiled = 0;
-        for candidate in candidates {
-            let id = candidate.function_index();
+        let mut scanned = 0_u64;
+        for position in 0..positions {
+            if self.cache.len() >= MAX_DFG_ENTRIES {
+                break;
+            }
+            scanned = scanned.saturating_add(1);
+            let id = match position {
+                0 => None,
+                n => Some(n - 1),
+            };
+            let Some(candidate) = self.script.hot_dfg_candidate(id) else {
+                continue;
+            };
+            self.stats.candidate_yields = self.stats.candidate_yields.saturating_add(1);
             if self.cache.contains_key(&id) {
                 continue;
             }
-            match self.compile_candidate(candidate) {
+            match self.compile_timed(candidate) {
                 Ok(block) => {
                     self.stats.compiled_blocks += 1;
                     newly_compiled += 1;
@@ -413,7 +470,30 @@ impl<'a> DfgTier<'a> {
                 }
             }
         }
+        self.stats.candidate_visits = self.stats.candidate_visits.saturating_add(scanned);
         newly_compiled
+    }
+
+    /// On a cache miss admit only the block that is executing. This mirrors
+    /// the bounded Baseline ensure() path and avoids rescanning every function
+    /// on each hook call.
+    fn ensure(&mut self, function_index: Option<usize>) {
+        if self.cache.contains_key(&function_index) || self.cache.len() >= MAX_DFG_ENTRIES {
+            return;
+        }
+        let Some(candidate) = self.script.hot_dfg_candidate(function_index) else {
+            return;
+        };
+        match self.compile_timed(candidate) {
+            Ok(block) => {
+                self.stats.compiled_blocks += 1;
+                self.cache.insert(function_index, Ok(block));
+            }
+            Err(refusal) => {
+                self.stats.refused_blocks += 1;
+                self.cache.insert(function_index, Err(refusal));
+            }
+        }
     }
 
     /// The compiled plan for `function_index`, when the block was selected and
@@ -432,6 +512,20 @@ impl<'a> DfgTier<'a> {
         self.cache
             .get(&function_index)
             .and_then(|entry| entry.as_ref().err())
+    }
+
+    /// Per-site admission and execution counters for a compiled graph.
+    #[must_use]
+    pub fn block_stats(&self, function_index: Option<usize>) -> Option<DfgBlockStats> {
+        let compiled = self.cache.get(&function_index)?.as_ref().ok()?;
+        Some(DfgBlockStats {
+            entries: compiled.entries,
+            osr_entries: compiled.osr_entries,
+            fallbacks: compiled.fallbacks,
+            exits: compiled.exits,
+            drift_recompiles: compiled.drift_recompiles,
+            retired: compiled.disabled,
+        })
     }
 
     fn refresh_profile_drift(&mut self) {
@@ -500,8 +594,24 @@ impl<'a> DfgTier<'a> {
             code,
             exits: 0,
             drift_recompiles: 0,
+            entries: 0,
+            osr_entries: 0,
+            fallbacks: 0,
             disabled: false,
         })
+    }
+
+    fn compile_timed(
+        &mut self,
+        candidate: DfgCandidate<'a>,
+    ) -> Result<DfgCompiledBlock, DfgRefusal> {
+        let started = Instant::now();
+        let result = self.compile_candidate(candidate);
+        self.stats.compile_nanos = self
+            .stats
+            .compile_nanos
+            .saturating_add(started.elapsed().as_nanos() as u64);
+        result
     }
 
     fn block(&self, function_index: Option<usize>) -> Option<BlockView<'a>> {
@@ -561,8 +671,13 @@ impl<'a> DfgTier<'a> {
             self.stats.refused_blocks += 1;
             return;
         };
+        let compile_started = Instant::now();
         match self.backend.compile(&plan) {
             Ok(code) => {
+                self.stats.compile_nanos = self
+                    .stats
+                    .compile_nanos
+                    .saturating_add(compile_started.elapsed().as_nanos() as u64);
                 if let Some(compiled) = self
                     .cache
                     .get_mut(&function_index)
@@ -574,6 +689,10 @@ impl<'a> DfgTier<'a> {
                 self.stats.recompiles += 1;
             }
             Err(_) => {
+                self.stats.compile_nanos = self
+                    .stats
+                    .compile_nanos
+                    .saturating_add(compile_started.elapsed().as_nanos() as u64);
                 if let Some(compiled) = self
                     .cache
                     .get_mut(&function_index)
@@ -598,7 +717,7 @@ impl DfgHook for DfgTier<'_> {
     ) -> Option<DfgExecution> {
         self.stats.hook_calls += 1;
         self.stats.last_hook_function = Some(function_index);
-        self.compile_hot_candidates();
+        self.ensure(function_index);
         self.refresh_profile_drift();
         let (result, exit) = {
             let compiled = self.cache.get_mut(&function_index)?.as_mut().ok()?;
@@ -658,6 +777,41 @@ impl DfgHook for DfgTier<'_> {
             self.stats.invalidations += 1;
             self.stats.last_exit = Some((function_index, kind, origin.0));
             self.recompile_after_exit(function_index);
+        }
+        let retired = if matches!(result, DfgExecution::Unsupported) {
+            let mut retired = false;
+            if let Some(compiled) = self
+                .cache
+                .get_mut(&function_index)
+                .and_then(|entry| entry.as_mut().ok())
+            {
+                compiled.fallbacks = compiled.fallbacks.saturating_add(1);
+                if compiled.entries == 0
+                    && compiled.osr_entries == 0
+                    && compiled.fallbacks >= MAX_NONPROFITABLE_FALLBACKS
+                {
+                    compiled.disabled = true;
+                    retired = true;
+                }
+            }
+            retired
+        } else {
+            if let Some(compiled) = self
+                .cache
+                .get_mut(&function_index)
+                .and_then(|entry| entry.as_mut().ok())
+            {
+                if matches!(entry, DfgEntry::FunctionEntry) {
+                    compiled.entries = compiled.entries.saturating_add(1);
+                } else {
+                    compiled.osr_entries = compiled.osr_entries.saturating_add(1);
+                }
+                compiled.fallbacks = 0;
+            }
+            false
+        };
+        if retired {
+            self.stats.nonprofitable_retired += 1;
         }
         if !matches!(result, DfgExecution::Unsupported) {
             if matches!(entry, DfgEntry::FunctionEntry) {
@@ -1091,5 +1245,63 @@ impl DfgBackend for CheckedTransferBackend {
         } else {
             Err(DfgRefusal::UnsupportedGraph)
         }
+    }
+}
+
+#[cfg(test)]
+mod scheduling_tests {
+    use super::*;
+    use crate::compiler::compile;
+
+    fn warm_upper(source: &str) -> Script {
+        let units: Vec<u16> = source.encode_utf16().collect();
+        let script = compile(&units).unwrap();
+        script.execute_value(200_000).unwrap();
+        script
+    }
+
+    #[test]
+    fn explicit_scan_counts_cold_positions_separately_from_yields() {
+        let mut source = String::new();
+        for index in 0..8 {
+            source.push_str(&format!(
+                "function cold{index}(x) {{ return x + {index}; }}\n"
+            ));
+        }
+        source.push_str(
+            "function hot(n) { let s = 0; let i = 0; while (i < n) { s = s + 1; i = i + 1; } return s; }\nhot(1500);\n",
+        );
+        let script = warm_upper(&source);
+        let mut tier = DfgTier::new(&script);
+        assert_eq!(tier.compile_hot_candidates(), 1);
+        let stats = tier.stats();
+        assert_eq!(stats.candidate_yields, 1, "{stats:?}");
+        assert_eq!(stats.candidate_visits, 10, "{stats:?}");
+        assert!(stats.candidate_visits > stats.candidate_yields);
+        assert_eq!(tier.cache.len(), 1);
+    }
+
+    #[test]
+    fn mixed_indexed_and_explicit_admission_share_the_total_ceiling() {
+        let script = warm_upper(
+            "function hot(n) { let s = 0; let i = 0; while (i < n) { s = s + 1; i = i + 1; } return s; }\nhot(1500);\n",
+        );
+        let index = (0..script.function_count())
+            .find(|&index| script.tier_function_name(Some(index)) == Some("hot"))
+            .unwrap();
+        let mut tier = DfgTier::new(&script);
+        for offset in 0..(MAX_DFG_ENTRIES - 1) {
+            tier.cache
+                .insert(Some(1000 + offset), Err(DfgRefusal::UnsupportedGraph));
+        }
+        assert_eq!(tier.cache.len(), MAX_DFG_ENTRIES - 1);
+        tier.ensure(Some(index));
+        assert_eq!(tier.cache.len(), MAX_DFG_ENTRIES);
+        assert_eq!(tier.stats().candidate_visits, 0);
+        let yields = tier.stats().candidate_yields;
+        assert_eq!(tier.compile_hot_candidates(), 0);
+        assert_eq!(tier.cache.len(), MAX_DFG_ENTRIES);
+        assert_eq!(tier.stats().candidate_visits, 0);
+        assert_eq!(tier.stats().candidate_yields, yields);
     }
 }

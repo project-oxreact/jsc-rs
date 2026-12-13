@@ -5,10 +5,10 @@
 use super::*;
 use crate::compiler::Script;
 
-const MAX_PLANS: usize = 32;
+pub(super) const MAX_PLANS: usize = 32;
 const MAX_VERSIONS: usize = 4;
 const MAX_ATTEMPTS: usize = 8;
-const MAX_BYTES: usize = 4 << 20;
+pub(super) const MAX_BYTES: usize = 4 << 20;
 const EXIT_LIMIT: usize = 8;
 
 type Run = Result<NativeRun, NativeError>;
@@ -65,6 +65,7 @@ impl Versions {
         let mut spec = native::Specialization {
             widen: None,
             observed: args,
+            keep_alive: &[],
         };
         if let Some(pos) = self
             .cases
@@ -96,7 +97,7 @@ impl Versions {
             }
         }
         if self.attempts >= MAX_ATTEMPTS
-            || stats.compiled + stats.refused >= MAX_PLANS
+            || stats.compiled + stats.refused + stats.inline_refusals >= MAX_PLANS
             || stats.code_bytes >= MAX_BYTES
         {
             stats.version_limit = stats.version_limit.saturating_add(1);

@@ -64,6 +64,16 @@ impl Script {
         BaselineCandidate::new(id, block)
     }
 
+    /// Indexed optimizing-tier counterpart for an executing block.
+    #[cfg(feature = "dfg-tier")]
+    pub(crate) fn hot_dfg_candidate(&self, id: Option<usize>) -> Option<DfgCandidate<'_>> {
+        let block = match id {
+            None => &self.main,
+            Some(i) => self.functions.get(i)?,
+        };
+        DfgCandidate::new(id, block)
+    }
+
     /// Visit hot blocks in script order, followed by nested function index order.
     /// Cold blocks incur no bytecode analysis or lowering.
     pub fn baseline_candidates(&self) -> impl Iterator<Item = BaselineCandidate<'_>> {

@@ -297,6 +297,30 @@ impl Drop for Root {
 #[derive(Clone)]
 pub struct ObjectRef(Rc<Root>);
 
+// A weak observation never keeps a closure or its realm alive. An
+// independently rooted alias may conservatively miss the guard.
+#[cfg(feature = "baseline-jit")]
+pub(crate) struct InlineIdentity(std::rc::Weak<Root>);
+#[cfg(feature = "baseline-jit")]
+impl InlineIdentity {
+    pub(crate) fn matches(&self, object: &ObjectRef) -> bool {
+        self.0
+            .upgrade()
+            .is_some_and(|root| Rc::ptr_eq(&root, &object.0))
+    }
+}
+
+#[cfg(feature = "baseline-jit")]
+impl ObjectRef {
+    pub(crate) fn inline_identity(&self, realm: &Rc<Realm>) -> Option<(usize, InlineIdentity)> {
+        let info = self.callback_info()?;
+        (Rc::ptr_eq(realm, &self.0.realm)
+            && info.global == realm.current_global()
+            && !info.class_member)
+            .then(|| (info.index, InlineIdentity(Rc::downgrade(&self.0))))
+    }
+}
+
 impl PartialEq for ObjectRef {
     fn eq(&self, other: &Self) -> bool {
         self.0.id == other.0.id && Rc::ptr_eq(&self.0.realm, &other.0.realm)

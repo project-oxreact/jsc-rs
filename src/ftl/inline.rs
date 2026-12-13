@@ -13,8 +13,12 @@ use crate::{
     interpreter::BinaryArithProfile,
 };
 
-const MAX_SITES: usize = 6;
-const MAX_DEPTH: usize = 1;
+#[path = "inline_feedback.rs"]
+mod feedback;
+pub(super) use feedback::Edge;
+
+pub(super) const MAX_SITES: usize = 6;
+const MAX_DEPTH: usize = 2;
 const MAX_OPS: usize = 192;
 const MAX_BODY: usize = 32;
 const MAX_CONSTANTS: usize = 256;
@@ -141,6 +145,23 @@ pub struct Code {
     map: Map,
 }
 impl Code {
+    pub(super) fn stack_space(&self) -> (usize, usize) {
+        let mut depth = 0;
+        let mut words = 0;
+        for f in self.map.frames.iter().skip(1) {
+            let mut d = 0;
+            let mut w = 0;
+            let mut cursor = f;
+            while let Some(parent) = cursor.caller {
+                d += 1;
+                w += cursor.count + FIRST as usize + cursor.args.len();
+                cursor = &self.map.frames[parent.frame];
+            }
+            depth = depth.max(d);
+            words = words.max(w);
+        }
+        (depth, words)
+    }
     pub fn sites(&self) -> usize {
         self.map.frames.len() - 1
     }
@@ -152,6 +173,40 @@ impl Code {
     }
     pub fn run(&self, args: &[RuntimeValue], budget: usize, stop: &AtomicBool) -> Result<Run> {
         self.finish(self.image.run(args, budget, stop)?)
+    }
+    pub fn run_batched(
+        &self,
+        args: &[RuntimeValue],
+        budget: usize,
+        cancelled: impl FnMut() -> bool,
+    ) -> Result<Run> {
+        self.finish(self.image.run_batched(args, budget, cancelled)?)
+    }
+    pub fn run_osr(
+        &self,
+        pc: usize,
+        locals: &[RuntimeValue],
+        args: &[RuntimeValue],
+        budget: usize,
+        stop: &AtomicBool,
+    ) -> Result<Run> {
+        let Some((&offset, _)) = self
+            .map
+            .origins
+            .iter()
+            .find(|(_, at)| at.frame == 0 && at.pc == pc)
+        else {
+            return Err(NativeError::MissingOsr(pc).into());
+        };
+        if locals.len() != self.map.frames[0].count {
+            return Err(Error::Arity);
+        }
+        let mut flat = locals.to_vec();
+        flat.resize(
+            self.image.lowered().frame_size().1,
+            RuntimeValue::Scalar(crate::values::ValueBits::UNDEFINED),
+        );
+        self.finish(self.image.run_osr(offset, &flat, args, budget, stop)?)
     }
     fn finish(&self, r: NativeRun) -> Result<Run> {
         let outcome = match r.completion {
@@ -180,9 +235,12 @@ impl Code {
 struct Builder<'a> {
     script: &'a Script,
     out: Emitter,
+    guard: Option<(Edge, usize)>,
     map: Map,
     constants: Vec<RuntimeValue>,
     profiles: usize,
+    loops: usize,
+    keep_alive: Vec<usize>,
     locals: usize,
     path: Vec<usize>,
     stop: &'a AtomicBool,
@@ -194,7 +252,18 @@ pub fn compile(
     signature: &[Rep],
     stop: &AtomicBool,
 ) -> Result<Code> {
+    compile_guarded(script, index, signature, stop, None)
+}
+
+pub(super) fn compile_guarded(
+    script: &Script,
+    index: usize,
+    signature: &[Rep],
+    stop: &AtomicBool,
+    guard: Option<(Edge, usize)>,
+) -> Result<Code> {
     let mut b = Builder {
+        guard,
         script,
         out: Emitter::new(),
         map: Map {
@@ -203,12 +272,14 @@ pub fn compile(
         },
         constants: Vec::new(),
         profiles: 0,
+        loops: 0,
+        keep_alive: Vec::new(),
         locals: 0,
         path: Vec::new(),
         stop,
     };
     let root = native::eligible_view(script, index)?;
-    if root.parameters() != signature.len() {
+    if root.parameters() != signature.len() + usize::from(guard.is_some()) {
         return Err(Error::Arity);
     }
     b.expand(index, None, Vec::new(), None)?;
@@ -226,9 +297,34 @@ pub fn compile(
         index,
         plan,
         stop,
-        native::Specialization::default(),
+        native::Specialization {
+            keep_alive: &b.keep_alive,
+            ..Default::default()
+        },
         false,
     )?;
+    // Every nested retry must be able to construct its exact argument
+    // vector before the image can be selected for dispatch.
+    let lowered = image.lowered();
+    for site in lowered.exits() {
+        let saved = lowered.stack_map(site.node).ok_or(Error::Invalid)?;
+        let mut at = *b
+            .map
+            .origins
+            .get(&site.origin.offset)
+            .ok_or(Error::Invalid)?;
+        while let Some(parent) = b.map.frames[at.frame].caller {
+            let base = b.map.frames[parent.frame].base;
+            if b.map.frames[at.frame]
+                .args
+                .iter()
+                .any(|arg| saved.get(base + arg).is_none_or(Option::is_none))
+            {
+                return Err(Error::Invalid);
+            }
+            at = parent;
+        }
+    }
     Ok(Code { image, map: b.map })
 }
 
@@ -273,6 +369,16 @@ impl Builder<'_> {
             args,
         });
         self.path.push(function);
+        let mut labels = HashMap::new();
+        let loops_before = self.loops;
+        for item in bytecode::instructions(&view.bytecode().bytes).take(MAX_BODY) {
+            let ins = item.map_err(|_| Error::Invalid)?;
+            labels.insert(ins.offset(), self.out.new_label());
+            self.loops += usize::from(ins.opcode().name == "op_loop_hint");
+            if ins.opcode().name == "op_ret" {
+                break;
+            }
+        }
         let mut returned = false;
         for (i, item) in bytecode::instructions(&view.bytecode().bytes).enumerate() {
             if i >= MAX_BODY || self.map.origins.len() >= MAX_OPS {
@@ -280,18 +386,56 @@ impl Builder<'_> {
             }
             poll(self.stop).map_err(NativeError::Lowering)?;
             let ins = item.map_err(|_| Error::Invalid)?;
+            self.out
+                .bind(*labels.get(&ins.offset()).ok_or(Error::Invalid)?)
+                .map_err(|_| Error::Invalid)?;
             let at = Origin {
                 frame,
                 pc: ins.offset(),
             };
-            self.map.origins.insert(self.out.position(), at);
+            let position = self.out.position();
+            self.map.origins.insert(position, at);
             let unsupported = Error::Unsupported(function, ins.offset());
+            // Only moves may import formals. In particular never rewrite
+            // a write to an argument as a write to its caller's window.
+            if ins.operands().enumerate().any(|(i,o)|
+                matches!(o.value,Register(raw) if matches!(Vr::from_offset(raw),Some(Vr::Argument(_))))
+                    && !(ins.opcode().name=="op_mov" && i==1)
+            ){
+                return Err(unsupported);
+            }
+            let edge = self.guard.filter(|_| frame == 0);
+            if edge.is_some_and(|(e, _)| e.copies.iter().any(|&(pc, _)| pc == ins.offset())) {
+                self.out
+                    .emit(opcode_id("op_nop").ok_or(Error::Invalid)?, &[])
+                    .map_err(|_| Error::Invalid)?;
+                continue;
+            }
             match ins.opcode().name {
+                "op_jmp" | "op_jtrue" | "op_jfalse" => {
+                    let target = ins
+                        .branch_target(|pos| view.bytecode().out_of_line.get(&pos).copied())
+                        .map_err(|_| Error::Invalid)?
+                        .ok_or(Error::Invalid)?;
+                    let label = *labels.get(&target).ok_or(unsupported)?;
+                    let mut args = Vec::new();
+                    if ins.opcode().name != "op_jmp" {
+                        args.push(Register(self.reg(
+                            frame,
+                            pool,
+                            ins.register(0).ok_or(Error::Invalid)?,
+                        )?));
+                    }
+                    self.out
+                        .branch(ins.opcode().id, &args, label)
+                        .map_err(|_| Error::Invalid)?;
+                }
                 "op_call" => {
                     let operand = ins.register(1).ok_or(Error::Invalid)?;
                     let target = self
                         .script
                         .inline_target(function, ins.offset(), operand)
+                        .or_else(|| edge.filter(|(e, _)| e.pc == at.pc).map(|(_, index)| index))
                         .ok_or(Error::Indirect)?;
                     let count = ins.operands().nth(2).ok_or(Error::Invalid)?.raw as usize;
                     let end = (ins.operands().nth(3).ok_or(Error::Invalid)?.raw as usize)
@@ -319,6 +463,32 @@ impl Builder<'_> {
                 "op_ret" => {
                     let value = self.reg(frame, pool, ins.register(0).ok_or(Error::Invalid)?)?;
                     if let Some(to) = dst {
+                        // The interpreter keeps the original argument
+                        // window through a callee loop. Make these reads
+                        // visible to liveness without charging fake ops.
+                        if self.loops != loops_before
+                            && let Some(parent) = caller
+                        {
+                            let scratch = Vr::Local(self.locals as u32).offset();
+                            self.locals += 1;
+                            if self.locals > MAX_LOCALS {
+                                return Err(Error::Limit);
+                            }
+                            for &arg in &self.map.frames[frame].args {
+                                let src =
+                                    Vr::Local((self.map.frames[parent.frame].base + arg) as u32)
+                                        .offset();
+                                self.keep_alive.push(self.out.position());
+                                self.out
+                                    .emit(
+                                        opcode_id("op_mov").ok_or(Error::Invalid)?,
+                                        &[Register(scratch), Register(src)],
+                                    )
+                                    .map_err(|_| Error::Invalid)?;
+                            }
+                            self.map.origins.remove(&position);
+                            self.map.origins.insert(self.out.position(), at);
+                        }
                         self.out
                             .emit(
                                 opcode_id("op_mov").ok_or(Error::Invalid)?,
@@ -333,13 +503,12 @@ impl Builder<'_> {
                     returned = true;
                     break;
                 }
-                "op_enter" | "op_mov" | "op_add" | "op_sub" | "op_mul" | "op_div" | "op_mod"
-                | "op_negate" | "op_bitand" | "op_bitor" | "op_bitxor" | "op_lshift"
-                | "op_rshift" | "op_urshift" | "op_unsigned" | "op_bitnot" | "op_not" | "op_eq"
-                | "op_neq" | "op_stricteq" | "op_nstricteq" | "op_less" | "op_lesseq"
-                | "op_greater" | "op_greatereq" | "op_to_numeric" | "op_inc" | "op_dec" => {
-                    self.emit(ins, frame, pool)?
-                }
+                "op_loop_hint" | "op_enter" | "op_mov" | "op_add" | "op_sub" | "op_mul"
+                | "op_div" | "op_mod" | "op_negate" | "op_bitand" | "op_bitor" | "op_bitxor"
+                | "op_lshift" | "op_rshift" | "op_urshift" | "op_unsigned" | "op_bitnot"
+                | "op_not" | "op_eq" | "op_neq" | "op_stricteq" | "op_nstricteq" | "op_less"
+                | "op_lesseq" | "op_greater" | "op_greatereq" | "op_to_numeric" | "op_inc"
+                | "op_dec" => self.emit(ins, frame, pool)?,
                 _ => return Err(unsupported),
             }
         }
@@ -359,7 +528,14 @@ impl Builder<'_> {
             Some(Vr::Local(i)) if (i as usize) < f.count => Vr::Local(f.base as u32 + i),
             Some(Vr::Argument(i)) if i >= FIRST => {
                 let Some(parent) = f.caller else {
-                    return Ok(raw);
+                    return if self.guard.is_some() {
+                        if i == FIRST {
+                            return Err(Error::Invalid);
+                        }
+                        Ok(Vr::Argument(i - 1).offset())
+                    } else {
+                        Ok(raw)
+                    };
                 };
                 let src = *f.args.get((i - FIRST) as usize).ok_or(Error::Invalid)?;
                 Vr::Local((self.map.frames[parent.frame].base + src) as u32)
