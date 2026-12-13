@@ -11,7 +11,8 @@
 //! Locale data is **not** modelled. The caller supplies an explicit symbol set;
 //! [`NumberSymbols::en_us`] is a small deterministic fixture used by the tests
 //! and the differential corpus. It is not a substitute for CLDR data and does
-//! not claim locale coverage. Currency and unit styles are rejected explicitly.
+//! not claim locale coverage. Currency and unit styles, and compact notation,
+//! are rejected explicitly.
 //!
 //! Source correspondence in WebKit (observed behavior, independently
 //! reimplemented in safe Rust without copying source text):
@@ -1107,6 +1108,35 @@ fn format_numeric_to_string(
     }
 }
 
+/// ECMA-402 `ComputeExponentForMagnitude` for the supported notations.
+fn exponent_for_magnitude(magnitude: i32, notation: Notation) -> i32 {
+    match notation {
+        Notation::Standard => 0,
+        Notation::Scientific => magnitude,
+        Notation::Engineering => magnitude.div_euclid(3) * 3,
+        Notation::Compact => 0,
+    }
+}
+
+/// ECMA-402 `ComputeExponent`, including the carry to the next magnitude.
+fn compute_exponent(quantity: &DecimalQuantity, resolved: &ResolvedNumberFormat) -> i32 {
+    if quantity.is_zero() {
+        return 0;
+    }
+    let magnitude = quantity.scientific_exponent();
+    let exponent = exponent_for_magnitude(magnitude, resolved.notation);
+    let mut scaled = quantity.clone();
+    // ComputeExponent operates on the absolute value.
+    scaled.negative = false;
+    scaled.exponent -= exponent;
+    let rounded = format_numeric_to_string(&scaled, resolved);
+    match rounded.scientific_exponent {
+        None => exponent,
+        Some(rounded_magnitude) if rounded_magnitude == magnitude - exponent => exponent,
+        Some(_) => exponent_for_magnitude(magnitude + 1, resolved.notation),
+    }
+}
+
 /// Sign category used to pick the locale pattern.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SignCategory {
@@ -1216,19 +1246,12 @@ fn number_parts(
 }
 
 impl NumberFormat {
-    /// Formats a value with `PartitionNumberPattern` for standard and percent
-    /// notation. Scientific notation is completed in the next milestone.
+    /// Formats a value with `PartitionNumberPattern`.
     pub fn format_to_parts(&self, input: NumberInput<'_>) -> Result<Vec<Part>, NumberFormatError> {
-        if matches!(
-            self.resolved.notation,
-            Notation::Scientific | Notation::Engineering
-        ) {
-            return Err(NumberFormatError::Unsupported(
-                "scientific notation is not implemented yet",
-            ));
-        }
         let quantity = DecimalQuantity::from_input(input)?;
         let mut parts = Vec::new();
+        let mut exponent = 0_i32;
+        let mut finite = false;
 
         let (number, category) = match quantity.category {
             InputCategory::Nan => (
@@ -1253,12 +1276,20 @@ impl NumberFormat {
                 SignCategory::NegativeNonZero,
             ),
             InputCategory::Finite => {
+                finite = true;
                 let mut scaled = quantity;
                 if self.resolved.style == Style::Percent {
                     scaled.exponent = scaled
                         .exponent
                         .checked_add(2)
                         .ok_or(NumberFormatError::InvalidInput("exponent overflow"))?;
+                }
+                if matches!(
+                    self.resolved.notation,
+                    Notation::Scientific | Notation::Engineering
+                ) {
+                    exponent = compute_exponent(&scaled, &self.resolved);
+                    scaled.exponent -= exponent;
                 }
                 let formatted = format_numeric_to_string(&scaled, &self.resolved);
                 let category = if formatted.zero {
@@ -1291,6 +1322,29 @@ impl NumberFormat {
             PatternKind::Zero => {}
         }
         parts.extend(number);
+        if finite
+            && matches!(
+                self.resolved.notation,
+                Notation::Scientific | Notation::Engineering
+            )
+        {
+            parts.push(Part {
+                kind: PartType::ExponentSeparator,
+                value: self.symbols.exponent_separator.clone(),
+            });
+            let mut magnitude = exponent;
+            if magnitude < 0 {
+                parts.push(Part {
+                    kind: PartType::ExponentMinusSign,
+                    value: self.symbols.exponent_minus_sign.clone(),
+                });
+                magnitude = -magnitude;
+            }
+            parts.push(Part {
+                kind: PartType::ExponentInteger,
+                value: localize_digits(&magnitude.to_string(), &self.symbols),
+            });
+        }
         if self.resolved.style == Style::Percent {
             parts.push(Part {
                 kind: PartType::PercentSign,
@@ -1891,16 +1945,117 @@ mod tests {
     }
 
     #[test]
-    fn scientific_notation_is_completed_later() {
-        let format = NumberFormat::new(NumberFormatOptions {
-            notation: Some(Notation::Scientific),
-            ..NumberFormatOptions::default()
-        })
+    fn scientific_and_engineering_notation() {
+        let scientific = options_with(|options| options.notation = Some(Notation::Scientific));
+        let engineering = options_with(|options| options.notation = Some(Notation::Engineering));
+
+        assert_eq!(format_number(987_654_321.0, scientific.clone()), "9.877E8");
+        assert_eq!(
+            format_number(987_654_321.0, engineering.clone()),
+            "987.654E6"
+        );
+        assert_eq!(
+            format_number(
+                12_345.0,
+                options_with(|options| {
+                    options.notation = Some(Notation::Scientific);
+                    options.minimum_fraction_digits = Some(2);
+                    options.maximum_fraction_digits = Some(2);
+                })
+            ),
+            "1.23E4"
+        );
+        assert_eq!(format_number(0.000123, scientific.clone()), "1.23E-4");
+        assert_eq!(format_number(0.000123, engineering.clone()), "123E-6");
+        assert_eq!(format_number(0.0, scientific.clone()), "0E0");
+        assert_eq!(format_number(-0.0, scientific.clone()), "-0E0");
+
+        // Rounding across a power of ten must update the exponent.
+        let carry = options_with(|options| {
+            options.notation = Some(Notation::Scientific);
+            options.minimum_fraction_digits = Some(2);
+            options.maximum_fraction_digits = Some(2);
+        });
+        assert_eq!(format_number(999_999.0, carry.clone()), "1.00E6");
+        let engineering_carry = options_with(|options| {
+            options.notation = Some(Notation::Engineering);
+            options.minimum_fraction_digits = Some(2);
+            options.maximum_fraction_digits = Some(2);
+        });
+        assert_eq!(format_number(999_999.0, engineering_carry), "1.00E6");
+
+        // Percent scales before the exponent is computed; percent defaults to
+        // zero fraction digits, so the coefficient rounds to six.
+        assert_eq!(
+            format_number(
+                0.55,
+                options_with(|options| {
+                    options.style = Some(Style::Percent);
+                    options.notation = Some(Notation::Scientific);
+                })
+            ),
+            "6E1%"
+        );
+        assert_eq!(
+            format_number(
+                0.55,
+                options_with(|options| {
+                    options.style = Some(Style::Percent);
+                    options.notation = Some(Notation::Scientific);
+                    options.minimum_fraction_digits = Some(1);
+                })
+            ),
+            "5.5E1%"
+        );
+    }
+
+    #[test]
+    fn scientific_parts_include_exponent_entries() {
+        let format = NumberFormat::new(options_with(|options| {
+            options.notation = Some(Notation::Scientific);
+        }))
         .unwrap();
-        assert!(matches!(
-            format.format(NumberInput::Number(1.0)),
-            Err(NumberFormatError::Unsupported(_))
-        ));
+        let parts = format
+            .format_to_parts(NumberInput::Number(987_654_321.0))
+            .unwrap();
+        assert_eq!(
+            parts,
+            vec![
+                Part {
+                    kind: PartType::Integer,
+                    value: String::from("9")
+                },
+                Part {
+                    kind: PartType::Decimal,
+                    value: String::from(".")
+                },
+                Part {
+                    kind: PartType::Fraction,
+                    value: String::from("877")
+                },
+                Part {
+                    kind: PartType::ExponentSeparator,
+                    value: String::from("E")
+                },
+                Part {
+                    kind: PartType::ExponentInteger,
+                    value: String::from("8")
+                },
+            ]
+        );
+
+        let negative = NumberFormat::new(options_with(|options| {
+            options.notation = Some(Notation::Scientific);
+        }))
+        .unwrap();
+        let parts = negative
+            .format_to_parts(NumberInput::Number(0.000123))
+            .unwrap();
+        assert!(
+            parts
+                .iter()
+                .any(|part| part.kind == PartType::ExponentMinusSign)
+        );
     }
 
     #[test]
