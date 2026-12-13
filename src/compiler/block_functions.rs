@@ -110,6 +110,7 @@ impl Compiler<'_> {
                     | "Proxy"
                     | "ArrayBuffer"
                     | "SharedArrayBuffer"
+                    | "Atomics"
             )
             || self.shell
                 && matches!(

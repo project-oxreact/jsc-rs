@@ -95,6 +95,7 @@ impl Realm {
                 install(name)?;
             }
             roots.buffers = Some(self.install_buffers(roots)?);
+            self.install_atomics(roots)?;
             roots.wasm = Some(self.install_wasm_namespace(roots)?);
             let name = "createGlobalObject";
             let function = self.dynamic_intrinsic(

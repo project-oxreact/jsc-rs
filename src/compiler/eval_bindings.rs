@@ -352,7 +352,7 @@ impl Compiler<'_> {
                 | "Reflect"
                 | "Date"
         ) || interpreter::is_error_global(name)
-            || (self.shell && matches!(name, "Math" | "SharedArrayBuffer"))
+            || (self.shell && matches!(name, "Math" | "SharedArrayBuffer" | "Atomics"))
     }
 
     pub(super) fn dynamic_name(&self, name: &str) -> bool {

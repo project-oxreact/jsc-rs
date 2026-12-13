@@ -1441,6 +1441,8 @@ impl TypedArray {
     }
 }
 
+mod atomics;
+pub(crate) use atomics::AtomicAction;
 mod base64;
 mod hex;
 

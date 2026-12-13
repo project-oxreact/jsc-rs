@@ -186,3 +186,128 @@ fn views_keep_the_buffer_alive_and_dead_reservations_are_reclaimed() {
     let source = "function make(){let b=new SharedArrayBuffer(1,{maxByteLength:16777216});return new Uint8Array(b)}let v=make();v[0]=17;for(let i=0;i<10;i++){make();gc()}v.buffer.grow(2);print(v[0],v.length,v[1])";
     assert_eq!(output(source, BUDGET), "17 2 0");
 }
+
+const ATOMIC: &[Case] = &[
+    (
+        r#"let A=Atomics;print(Object.prototype.toString.call(A),Object.keys(A).length,typeof A.wait,typeof A.waitAsync,A.pause.length);
+let a=new Int8Array(new SharedArrayBuffer(4),1,2),u=new Uint8Array(a.buffer);
+let add=A.add,store=A.store.bind(null,a);print(add.name,add.length,A.compareExchange.length,A.load.length);print(store(0,255.9),add(a,0,3),u.join());print(A.compareExchange(a,0,258,-2),A.compareExchange(a,0,1,7),a[0]);
+print(A.and(a,0,15),A.or(a,0,16),A.xor(a,0,3),A.sub(a,0,4),A.exchange(a,0,128),A.load(a,0));"#,
+        "[object Atomics] 0 function function 0\nadd 3 4 2\n255 -1 0,2,0,0\n2 -2 -2\n-2 14 30 29 25 -128",
+    ),
+    (
+        r#"let b=new SharedArrayBuffer(16),s=new BigInt64Array(b),u=new BigUint64Array(b);
+let x=1n<<70n;print(Atomics.store(s,1,x-1n),Atomics.load(u,1),Atomics.add(s,1,'2'),s[1]);print(Atomics.compareExchange(u,1,x+1n,-1n),Atomics.sub(s,1,true),s[1]);
+for(let v of [1,'bad',null,Symbol()])try{Atomics.store(s,0,v)}catch(e){print(e.name)}
+try{Atomics.store(new Int32Array(1),0,1n)}catch(e){print(e.name)}"#,
+        "1180591620717411303423 18446744073709551615 -1 1\n1 -1 -2\nTypeError\nSyntaxError\nTypeError\nTypeError\nTypeError",
+    ),
+    (
+        r#"let a=new Uint8Array(2);for(let i of [-1,Infinity,9007199254740992,NaN,1n,Symbol()])try{print(Atomics.load(a,i))}catch(e){print(String(e))}
+for(let x of [257.5,NaN,Infinity,-0,-1n])try{let v=Atomics.store(a,0,x);print(v,Object.is(v,-0),a[0])}catch(e){print(String(e))}
+for(let x of [1,2,4,8,8.1,3,2**32+4])print(Atomics.isLockFree(x))"#,
+        "RangeError: accessIndex cannot be negative\nRangeError: accessIndex larger than (2 ** 53) - 1\nRangeError: accessIndex larger than (2 ** 53) - 1\n0\nTypeError: Conversion from 'BigInt' to 'number' is not allowed.\nTypeError: Cannot convert a symbol to a number\n257 false 1\n0 false 0\nInfinity false 0\n0 false 0\nTypeError: Conversion from 'BigInt' to 'number' is not allowed.\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\nfalse",
+    ),
+    (
+        r#"let b=new ArrayBuffer(4,{maxByteLength:8}),a=new Uint8Array(b);for(let f of [()=>Atomics.load(a,{valueOf(){b.resize(8);return 5}}),()=>Atomics.add(a,0,{valueOf(){b.resize(0);return 7}}),()=>Atomics.load(a,0),()=>{b.transfer();return Atomics.load(a,0)}])try{print(f())}catch(e){print(String(e))}"#,
+        "RangeError: Access index out of bounds for atomic access.\nTypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds\nRangeError: Access index out of bounds for atomic access.\nTypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds",
+    ),
+    (
+        r#"let b=new SharedArrayBuffer(4,{maxByteLength:8}),a=new Int32Array(b),log='';
+let index={valueOf(){log+='i';b.grow(8);return 1}},x={valueOf(){log+='x';gc();return Atomics.exchange(a,1,12)}},y={[Symbol.toPrimitive](h){log+=h;return 7}};
+try{Atomics.compareExchange(a,index,x,y)}catch(e){print(e.name,log)}
+print(Atomics.compareExchange(a,1,x,y),a[1],log);try{Atomics.compareExchange(a,1,Symbol(),y)}catch(e){print(e.name,log)}
+let g=createGlobalObject();print(Reflect.apply(g.Atomics.add,null,[a,1,1]),a[1]);try{g.Atomics.load([],0)}catch(e){print(e instanceof g.TypeError,e instanceof TypeError)}"#,
+        "RangeError i\n12 12 ixnumber\nTypeError ixnumber\n12 13\ntrue false",
+    ),
+    (
+        r#"for(let a of [null,new Uint32Array(1),new Int32Array(1),new Int32Array(new SharedArrayBuffer(4)),new BigInt64Array(1)])try{print(Atomics.notify(a,0,{valueOf(){print('count');return -3}}))}catch(e){print(String(e))}
+for(let v of [undefined,null,-1,1,1.4,Infinity,'1',{},1n])try{print(Atomics.pause(v))}catch(e){print(e.name)}"#,
+        "TypeError: Argument needs to be a typed array.\nTypeError: Typed array argument must be an Int32Array or BigInt64Array.\ncount\n0\ncount\n0\ncount\n0\nundefined\nTypeError\nundefined\nundefined\nTypeError\nTypeError\nTypeError\nTypeError\nTypeError",
+    ),
+];
+#[test]
+fn atomic_operations() {
+    check(ATOMIC)
+}
+#[test]
+#[ignore = "requires bounded NATIVE_JSC"]
+fn live_atomic_operations() {
+    live(ATOMIC);
+    compare(
+        r#"for(let C of [Int8Array,Uint8Array,Int16Array,Uint16Array,Int32Array,Uint32Array,BigInt64Array,BigUint64Array]){
+        let a=new C(new SharedArrayBuffer(16),8,1);let big=C.BYTES_PER_ELEMENT===8;
+        let x=big?18446744073709551615n:4294967295,y=big?3n:3;
+        print(C.name,Atomics.store(a,0,x),Atomics.add(a,0,y),Atomics.sub(a,0,y),Atomics.and(a,0,y),Atomics.or(a,0,x),Atomics.xor(a,0,y),Atomics.exchange(a,0,x),Atomics.compareExchange(a,0,x,y),Atomics.load(a,0));
+    }
+    for(let bad of [new Float64Array(1),new Uint8ClampedArray(1),new DataView(new ArrayBuffer(1)),new Proxy({},{get(){throw 42}})])try{Atomics.load(bad,0)}catch(e){print(e.message)}"#,
+        BUDGET,
+    );
+}
+
+#[test]
+fn waiting_is_explicitly_unsupported() {
+    for source in ["Atomics.wait()", "Atomics.waitAsync()"] {
+        let code = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
+        assert!(matches!(
+            code.execute_value(10000),
+            Err(Error::Unsupported {
+                opcode: "Atomics waiting",
+                ..
+            })
+        ));
+    }
+}
+
+fn stress(name: &str) {
+    let path = std::path::PathBuf::from(
+        std::env::var_os("WEBKIT_SOURCE").expect("set pinned WEBKIT_SOURCE"),
+    )
+    .join("JSTests/stress")
+    .join(name);
+    let source = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("{path:?}: {error}"))
+        .replace("testLoopCount", "2");
+    assert!(source.len() < 10000);
+    compare(&source, 3_000_000)
+}
+
+#[test]
+#[ignore = "requires pinned WEBKIT_SOURCE and bounded NATIVE_JSC"]
+fn live_pinned_atomics() {
+    stress("SharedArrayBuffer-opt.js")
+}
+
+#[cfg(feature = "baseline-jit")]
+#[test]
+fn baseline_buffers_and_atomics() {
+    for &(source, expected) in BUFFERS.iter().chain(VIEWS).chain(ATOMIC) {
+        let script = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
+        let mut lines = Vec::new();
+        jsc_rs::baseline::execute_script_with_baseline_and_output(&script, BUDGET, |args| {
+            assert!(lines.len() < 64);
+            lines.push(
+                args.iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            );
+        })
+        .unwrap_or_else(|e| panic!("{source} {e:?}"));
+        assert_eq!(lines.join("\n"), expected, "{source}");
+    }
+}
+
+#[test]
+#[ignore = "requires pinned WEBKIT_SOURCE and bounded NATIVE_JSC"]
+fn live_pinned_spread() {
+    stress("spread-typed-array.js")
+}
+
+#[test]
+fn a_shared_view_can_inherit_a_custom_iterator() {
+    check(&[(
+        r#"let a=new Uint8Array(new SharedArrayBuffer(2));a[0]=3;Object.setPrototypeOf(a,{__proto__:Uint8Array.prototype,*[Symbol.iterator](){yield this[0]+1}});gc();print([...a].join(),a.length,a[0])"#,
+        "4 2 3",
+    )]);
+}

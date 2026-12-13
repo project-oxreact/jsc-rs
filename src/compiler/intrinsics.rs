@@ -868,6 +868,7 @@ impl Compiler<'_> {
                     vec![first - 1, value],
                 )
             }
+            Atomic(method) => return self.atomic_frame(method, first),
             Buffer(method) => return self.buffer_frame(method, first),
             BufferLength => {
                 let length = self.numeric_input(first)?;

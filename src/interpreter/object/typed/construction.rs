@@ -6,6 +6,7 @@ use super::*;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum TypedOp {
+    Atomic(AtomicOp),
     BufferOp(BufferOp),
     CheckLength,
     ElementDefault,
@@ -44,6 +45,7 @@ impl Runtime<'_> {
                 .ok_or_else(|| self.throw_type_error("Receiver should be a typed array view", site))
         };
         match op {
+            TypedOp::Atomic(op) => self.atomic_op(op, args, site),
             TypedOp::BufferOp(op) => self.buffer_op(op, args, site),
             TypedOp::Method(method) => {
                 view_at(0)?;

@@ -136,7 +136,8 @@ pub(crate) use symbols::{
     to_string_error as symbol_string_error,
 };
 pub(crate) use typed::{
-    BufferMethod, BufferOp, HexMethod, SortMode, TypedMethod, TypedOp, TypedStep,
+    AtomicMethod, AtomicOp, BufferMethod, BufferOp, HexMethod, SortMode, TypedMethod, TypedOp,
+    TypedStep,
 };
 
 #[derive(Default)]

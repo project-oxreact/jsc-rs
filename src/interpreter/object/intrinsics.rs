@@ -170,6 +170,7 @@ pub(crate) enum BuiltinFrame {
     ObjectLookupGetter,
     ObjectLookupSetter,
     BufferLength,
+    Atomic(super::AtomicMethod),
     Buffer(super::BufferMethod),
     /// `WebAssembly.Module.customSections` with a name that is an object,
     /// whose conversion runs after the module is checked.
@@ -197,6 +198,7 @@ impl BuiltinFrame {
             Self::Global("gc" | "fullGC" | "edenGC") => 0,
             Self::AsyncIteratorIdentity | Self::AsyncDispose => 0,
             Self::DateMethod(name, _) => dates::arity(name),
+            Self::Atomic(method) => method.length(),
             Self::Buffer(method) => method.length(),
             Self::Iterator(method) => method.length(),
             Self::WeakMethod(_, method) => method.length(),
@@ -582,6 +584,7 @@ impl HostConstructor {
             Self::BigInt => "BigInt",
             Self::Builtin(BuiltinFrame::WeakMethod(_, method)) => method.name(),
             Self::SharedArrayBuffer => "SharedArrayBuffer",
+            Self::Builtin(BuiltinFrame::Atomic(method)) => method.name(),
             Self::Builtin(BuiltinFrame::Buffer(method)) => method.name(),
             Self::Builtin(BuiltinFrame::StringRaw) => "raw",
             Self::Builtin(BuiltinFrame::SymbolCreate) => "Symbol",
@@ -604,6 +607,7 @@ impl HostConstructor {
                 | Self::Disposable(_)
                 | Self::Builtin(
                     WeakMethod(..)
+                        | Atomic(_)
                         | Buffer(_)
                         | Disposable(..)
                         | IsError

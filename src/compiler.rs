@@ -129,6 +129,7 @@ mod iterator_helpers;
 mod set_superset;
 mod typed;
 pub use hot_blocks::{BaselineCandidate, LoopLivenessError};
+mod atomics;
 mod json_builtins;
 mod map_upsert;
 mod math_builtins;

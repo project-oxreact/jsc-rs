@@ -96,6 +96,8 @@
 use super::*;
 use crate::buffers::{self, ArrayBuffer, ElementType, TypedArray};
 
+mod atomics;
+pub(crate) use atomics::{AtomicMethod, AtomicOp};
 mod base64;
 mod callbacks;
 mod construction;
@@ -338,7 +340,11 @@ pub(crate) fn element_number(value: &R) -> Result<f64, Error> {
 
 /// The element of `view` at the valid `index`, a Number or a BigInt.
 fn element_value(view: &TypedArray, index: u64) -> R {
-    match view.get(index) {
+    element_result(view.get(index))
+}
+
+fn element_result(result: Option<buffers::Value>) -> R {
+    match result {
         Some(buffers::Value::Number(number)) => Word::from_number_purified(number).into(),
         Some(buffers::Value::BigInt64(value)) => {
             crate::interpreter::bigint::make(crate::bigint::BigInt::from_i64(value))

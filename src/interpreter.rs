@@ -36,12 +36,13 @@ mod object;
 pub use object::ObjectRef;
 pub(crate) use object::templates::TemplateSite;
 pub(crate) use object::{
-    AGGREGATE_ERROR, ArrayBuiltin, BufferMethod, BufferOp, BuiltinFrame, CollectionConstructor,
-    CollectionMethod, ERROR_KIND_COUNT, ERROR_NAMES, GroupByKind, HexMethod, IteratorBuiltin,
-    IteratorMethod, IteratorOp, JsonMethod, ObjectMethod, ObjectPrototypeMethod, PrimitiveMethod,
-    Receiver, ReflectMethod, Runtime, SUPPRESSED_ERROR, Site, SortMode, StackMethod, StackOp,
-    SymbolMethod, TypedMethod, TypedOp, TypedStep, WasmFunction, WeakMethod, WellKnown,
-    error_kinds, is_error_global, reflect_call, symbol_number_error, symbol_string_error,
+    AGGREGATE_ERROR, ArrayBuiltin, AtomicMethod, AtomicOp, BufferMethod, BufferOp, BuiltinFrame,
+    CollectionConstructor, CollectionMethod, ERROR_KIND_COUNT, ERROR_NAMES, GroupByKind, HexMethod,
+    IteratorBuiltin, IteratorMethod, IteratorOp, JsonMethod, ObjectMethod, ObjectPrototypeMethod,
+    PrimitiveMethod, Receiver, ReflectMethod, Runtime, SUPPRESSED_ERROR, Site, SortMode,
+    StackMethod, StackOp, SymbolMethod, TypedMethod, TypedOp, TypedStep, WasmFunction, WeakMethod,
+    WellKnown, error_kinds, is_error_global, reflect_call, symbol_number_error,
+    symbol_string_error,
 };
 use std::rc::Rc;
 mod stack;
