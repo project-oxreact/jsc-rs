@@ -895,13 +895,9 @@ fn execute_script_inner<B: ScriptHost>(
                 )?;
                 continue;
             }
-            stack.step(
-                &functions,
-                script_source,
-                &realm,
-                &mut available,
-                |args| host(print, args, Runtime::new(&realm), script_source),
-            )?;
+            stack.step(&functions, script_source, &realm, &mut available, |args| {
+                host(print, args, Runtime::new(&realm), script_source)
+            })?;
             continue;
         }
         let id = *stack.live.last().ok_or(Error::Heap)?;
