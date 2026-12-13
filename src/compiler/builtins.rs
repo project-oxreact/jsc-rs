@@ -920,13 +920,9 @@ fn virtual_method(receiver: &RuntimeValue, key: &RuntimeValue) -> Option<Host> {
                     ))
         }
         Host::ArrayIteration(method) => {
-            // Only `map`, `filter` and `flatMap` are still virtual methods of an array. The
-            // other iteration methods are functions of `Array.prototype` to find.
-            (receiver.is_array()
-                && matches!(
-                    method,
-                    Iteration::Map | Iteration::Filter | Iteration::FlatMap
-                ))
+            // Only `flatMap` is still a virtual method of an array. The other iteration methods
+            // are functions of `Array.prototype` to find.
+            (receiver.is_array() && method == Iteration::FlatMap)
                 || (typed && method != Iteration::FlatMap)
         }
         Host::NumberMethod(_) => receiver.as_scalar().is_some_and(Word::is_number),

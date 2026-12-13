@@ -45,14 +45,16 @@
 // (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-//! The frames of `Array.prototype.forEach`, `some`, `every`, `find`, `findIndex`, `findLast`,
-//! `findLastIndex`, `reduce` and `reduceRight`, which are functions of the realm. The
-//! receiver is boxed as needed, `length` is read and converted, then the
+//! The frames of `Array.prototype.forEach`, `map`, `filter`, `some`, `every`, `find`,
+//! `findIndex`, `findLast`, `findLastIndex`, `reduce` and `reduceRight`, which are functions of
+//! the realm. The receiver is boxed as needed, `length` is read and converted, then the
 //! callback is checked for callability, matching the pinned builtins' order.
 //! The shared indexed loop reads each index with an ordinary get and calls back
 //! with `(element, index, receiver)`, honoring `thisArg`. `some` stops at the
 //! first truthy result, `every` at the first falsy one, and `forEach` ignores
-//! the result. `find`/`findLast` return the first element whose callback is
+//! the result. `map` and `filter` build their result with the species constructor of an array
+//! receiver (a plain array otherwise), after the callback has been checked and before the
+//! first element is read, and add each value with `CreateDataPropertyOrThrow`. `find`/`findLast` return the first element whose callback is
 //! truthy and `findIndex`/`findLastIndex` its index, searching forward or
 //! backward. Holes are skipped by the predicate and forEach methods, while the
 //! find family reads them as `undefined`; inherited values, accessors and
@@ -65,8 +67,9 @@ use super::conversion::Hint;
 use super::*;
 
 impl Compiler<'_> {
-    /// The frame of `Array.prototype.forEach`, `some`, `every`, `find`, `findIndex`, `findLast`
-    /// and `findLastIndex`, with `this`, the callback and `thisArg` in its first three registers.
+    /// The frame of `Array.prototype.forEach`, `map`, `filter`, `some`, `every`, `find`,
+    /// `findIndex`, `findLast` and `findLastIndex`, with `this`, the callback and `thisArg` in
+    /// its first three registers.
     /// The receiver is converted, its length read and the callback checked in the order of
     /// the pinned engine, and then every index is read and offered to the callback in the
     /// loop shared with the other iteration methods. A throw from a getter, a trap or the
@@ -75,7 +78,7 @@ impl Compiler<'_> {
         let first = FIRST_ARGUMENT as i32;
         let start = self.out.position();
         let inputs = [first - 1, first, first + 1];
-        let result = self.borrowed_iteration(method, &inputs, false, (0, 0))?;
+        let result = self.borrowed_iteration(method, &inputs, (0, 0))?;
         self.native_frames
             .push((start..self.out.position(), method.name()));
         Ok(result)
@@ -141,37 +144,18 @@ impl Compiler<'_> {
         Ok((receiver, length))
     }
 
-    /// The intrinsic callback algorithm for
-    /// `inputs = [receiver, callback, thisArg]`, or `[receiver, argumentList]`
-    /// for `apply`.
-    pub(super) fn borrowed_iteration(
+    /// The callback algorithm for `inputs = [receiver, callback, thisArg]`: the receiver, its
+    /// length and the callback are checked in the order of the pinned engine, and then the
+    /// shared loop walks the indices.
+    fn borrowed_iteration(
         &mut self,
         method: Iteration,
         inputs: &[i32],
-        apply: bool,
         call: (usize, usize),
     ) -> Result<i32> {
         let undefined = self.constant(Word::UNDEFINED)?;
-        let (callback, this_arg) = if apply {
-            let list = inputs.get(1).copied().unwrap_or(undefined);
-            let zero = self.constant(Word::from_i32(0))?;
-            let one = self.constant(Word::from_i32(1))?;
-            let callback = self.emit_call(
-                Callee::Host(Host::ApplyArgument),
-                &[list, zero],
-                call,
-                false,
-            )?;
-            let this_arg =
-                self.emit_call(Callee::Host(Host::ApplyArgument), &[list, one], call, false)?;
-            (callback, this_arg)
-        } else {
-            (
-                inputs.get(1).copied().unwrap_or(undefined),
-                inputs.get(2).copied().unwrap_or(undefined),
-            )
-        };
-
+        let callback = inputs.get(1).copied().unwrap_or(undefined);
+        let this_arg = inputs.get(2).copied().unwrap_or(undefined);
         let receiver_value = inputs.first().copied().unwrap_or(undefined);
         let (receiver, length) = self.prepare_callback(method, receiver_value, callback, call)?;
 

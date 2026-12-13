@@ -677,9 +677,17 @@ impl ObjectRef {
         let Root { realm, id, .. } = &*self.0;
         let cell = realm.store(value)?;
         if direct {
-            return match realm.space.create_data_property(*id, &key, cell) {
-                Ok(true) => Ok(()),
-                _ => Err(Error::Property),
+            // `CreateDataPropertyOrThrow` reports why the definition was refused, as the
+            // pinned engine does ("not extensible", "unconfigurable property").
+            let descriptor =
+                crate::property::Descriptor::data(Some(cell), Some(true), Some(true), Some(true));
+            return match realm.space.define_own_property(*id, &key, &descriptor) {
+                Ok(()) => Ok(()),
+                Err(ObjError::Define(error)) => {
+                    realm.refuse("TypeError", error.message());
+                    Err(Error::Property)
+                }
+                Err(_) => Err(Error::Property),
             };
         }
         self.set(key, cell, *id, strict)

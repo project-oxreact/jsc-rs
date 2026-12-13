@@ -244,6 +244,8 @@ impl Runtime<'_> {
                 "every",
                 "reduce",
                 "reduceRight",
+                "map",
+                "filter",
             ]
             .iter()
             .any(|name| key == PropertyKey::from(*name))

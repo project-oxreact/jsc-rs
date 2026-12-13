@@ -432,6 +432,9 @@ impl Compiler<'_> {
         self.mov(result, custom)?;
         self.out.branch(opcode("op_jmp"), &[], done)?;
         self.out.bind(default)?;
+        // `ArrayCreate` refuses a length above 2 ** 32 - 1, which a receiver that is not an
+        // array can have. A species constructor is given any length.
+        self.check_copy_length(size)?;
         self.emit(
             "op_new_array_with_size",
             &[Register(result), Register(size)],

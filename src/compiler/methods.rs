@@ -30,7 +30,6 @@ enum Borrowed {
     Slice,
     Splice,
     Concat,
-    Transform(array_iteration::Iteration),
     At,
     Includes,
     IndexOf,
@@ -152,24 +151,6 @@ impl Compiler<'_> {
                 self.array_method_shadow(p, *object, depth, call, "join")?
         {
             Some((Borrowed::Join, shadow, args))
-        } else if matches!(host, Some(Host::Forward(_)))
-            && let Some((shadow, args)) =
-                self.array_method_shadow(p, *object, depth, call, "map")?
-        {
-            Some((
-                Borrowed::Transform(array_iteration::Iteration::Map),
-                shadow,
-                args,
-            ))
-        } else if matches!(host, Some(Host::Forward(_)))
-            && let Some((shadow, args)) =
-                self.array_method_shadow(p, *object, depth, call, "filter")?
-        {
-            Some((
-                Borrowed::Transform(array_iteration::Iteration::Filter),
-                shadow,
-                args,
-            ))
         } else if matches!(host, Some(Host::Forward(false))) {
             if let Some((shadow, args)) =
                 self.object_prototype_keyed_shadow(p, *object, depth, call, "toString")?
@@ -712,12 +693,6 @@ impl Compiler<'_> {
             self.out.branch(opcode("op_jmp"), &[], done)?;
             self.out.bind(intrinsic)?;
             let copy = match borrowed {
-                Some((Borrowed::Transform(method), _, _)) => self.borrowed_iteration(
-                    method,
-                    &inputs[1..],
-                    matches!(host, Host::Forward(true)),
-                    call,
-                )?,
                 Some((Borrowed::Concat, _, _)) => self.borrowed_concat(&inputs[1..], call)?,
                 Some((Borrowed::Splice, _, _)) => self.borrowed_splice(&inputs[1..], call)?,
                 Some((Borrowed::Join, _, _)) => {

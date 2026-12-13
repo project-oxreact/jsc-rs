@@ -30,6 +30,8 @@ pub(crate) enum ArrayBuiltin {
     Every,
     Reduce,
     ReduceRight,
+    Map,
+    Filter,
     SortRead,
     SortWrite,
     SortClone,

@@ -1,0 +1,646 @@
+function,1,map
+function,1,filter
+{"writable":true,"enumerable":false,"configurable":true}function
+{"writable":true,"enumerable":false,"configurable":true}function
+true,true,true
+true,true,true
+function map() {
+    [native code]
+}
+function filter() {
+    [native code]
+}
+[object Function]
+[object Function]
+length,name
+length,name
+false
+false
+TypeError: function is not a constructor (evaluating 'new FMP()')
+TypeError: function is not a constructor (evaluating 'new FLT()')
+TypeError: Reflect.construct requires the first argument be a constructor
+TypeError: Reflect.construct requires the first argument be a constructor
+{"value":1,"writable":false,"enumerable":false,"configurable":true}{"value":"map","writable":false,"enumerable":false,"configurable":true}
+{"value":1,"writable":false,"enumerable":false,"configurable":true}{"value":"filter","writable":false,"enumerable":false,"configurable":true}
+bound map,1,0
+bound filter,1,0
+-1,true,false
+-1,true,false
+undefined
+undefined
+false
+false
+false
+false
+1map
+1filter
+true
+true
+1
+1
+true,1,map
+true,1,filter
+false,false0:3,1:4,
+0:3,1:4,
+false,false0:3,1:4,
+0:3,1:4,
+false,false0:3,1:4,
+0:3,1:4,
+true,false,Array.prototype.map requires that |this| not be null or undefined
+true,false,Array.prototype.filter requires that |this| not be null or undefined
+true,false,Array.prototype.map callback must be a function
+true,false,Array.prototype.filter callback must be a function
+false,true
+false,true
+true,cb
+true,cb
+true
+true
+true,false,object
+true,false,object
+false,false,undefined
+false,false,undefined
+false,gr,false,false
+,gr,
+false,false
+
+true,false
+true,false
+true,false
+true,false
+false,true
+4
+false,true,false|0:3,1:1,2:2,
+false,false,false|0:3,1:1,2:2,
+|
+TypeError: Array.prototype.map requires that |this| not be null or undefined
+TypeError: Array.prototype.map requires that |this| not be null or undefined
+TypeError: Array.prototype.map requires that |this| not be null or undefined
+TypeError: Array.prototype.map requires that |this| not be null or undefined
+TypeError: null is not an object (evaluating 'a.map')
+undefined
+false,false0:1,1:2,
+false,false0:1,1:2,
+false,false0:1,1:2,
+
+
+
+
+false,true,false|0:a,1:b,2:c,
+
+false,false,true|0:a,1:b,2:c,
+false,false,false,false|0:a,1:�,2:�,3:b,
+objecttrue2object|objecttrue2object
+false,true,false|0:3,1:1,2:2,
+false,true,false|0:3,1:1,2:2,
+false,,,false|0:a,3:d,
+|
+false,,|0:a,
+false,false|len,0:a,1:b,
+false,false|len,0:a,1:b,
+|
+|
+false,false|0:a,1:b,
+TypeError: Cannot convert a symbol to a number
+TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+false,falselen,x,y,
+RangeErrorlen
+RangeErrorlen
+RangeErrorv
+TypeErrorArray.prototype.map callback must be a functionlen,
+
+,
+,
+false,false,false0:3,1:1,2:2,
+false,falsefalse,false,
+false,true,false0:3,1:1,2:2,
+false,true,false0:3,1:1.5,2:2,
+0,1,00:3,1:1,2:2,
+true
+false,true0:3,1:1,
+false,false,false3,1,9,
+0,0,03,1,9,
+0,0,0,01,2,undefined,undefined,
+false,false,,1,2,
+TypeError: Receiver should be a typed array view
+TypeError: Receiver should be a typed array view
+TypeError: TypedArray.prototype.map callback must be a function
+TypeError: Array.prototype.map callback must be a function
+TypeError: Array.prototype.map callback must be a function
+TypeError: Array.prototype.filter callback must be a function
+TypeError: Array.prototype.map callback must be a function
+TypeError: Array.prototype.filter callback must be a function
+TypeError: Array.prototype.map callback must be a function
+TypeError: Array.prototype.filter callback must be a function
+TypeError: Array.prototype.map callback must be a function
+TypeError: Array.prototype.filter callback must be a function
+TypeError: Array.prototype.map callback must be a function
+TypeError: Array.prototype.filter callback must be a function
+TypeError: Array.prototype.map callback must be a function
+TypeError: Array.prototype.filter callback must be a function
+TypeError: Array.prototype.map callback must be a function
+TypeError: Array.prototype.filter callback must be a function
+TypeError: Array.prototype.map callback must be a function
+TypeError: Array.prototype.filter callback must be a function
+TypeError: Array.prototype.map callback must be a function
+TypeError: Array.prototype.filter callback must be a function
+TypeError: Array.prototype.map callback must be a function
+TypeError: Array.prototype.filter callback must be a function
+TypeError: Array.prototype.map callback must be a function
+TypeError: Array.prototype.filter callback must be a function
+TypeError: Array.prototype.map callback must be a function
+TypeError: Array.prototype.filter callback must be a function
+TypeError: Array.prototype.map callback must be a function
+TypeError: Array.prototype.filter callback must be a function
+TypeErrorlen,
+TypeErrorlen,
+TypeError: Cannot call a class constructor C without |new|
+TypeError: Cannot call a class constructor C without |new|
+TypeError: Cannot call a class constructor C without |new|
+TypeError: Cannot call a class constructor C without |new|
+false,false
+
+true,true
+1,2
+false,trueapply3,apply3,
+2apply3,apply3,
+[object Promise],[object Promise]
+1,2
+[object Generator],[object Generator]
+1,2
+1,1
+1,2
+NaN,NaN
+
+1,2
+1,2
+1,0,1,2,2,1,1,2
+1,2
+true,true
+1,2
+false,false,true
+2
+3:3:0:true,3:4:1:true
+3:3:0:true,3:4:1:true
+true
+true
+undefined
+undefined
+number5
+number5
+objecttrue
+objecttrue
+objecttrue
+objecttrue
+true
+true
+null
+null
+true
+true
+true
+true
+true,true
+true,true
+bigint
+bigint
+object
+object
+symbol
+symbol
+5,7,9
+5,7,9
+0,0|0,1,
+|0,1,
+,|0,1,
+|0,1,
+NaN,NaN|0,1,
+|0,1,
+,|0,1,
+|0,1,
+,|0,1,
+|0,1,
+false,false|0,1,
+|0,1,
+1,1|0,1,
+7,8|0,1,
+x,x|0,1,
+7,8|0,1,
+[object Object],[object Object]|0,1,
+7,8|0,1,
+,|0,1,
+7,8|0,1,
+TypeError: Cannot convert a symbol to a string
+7,8|0,1,
+0,0|0,1,
+|0,1,
+1,1|0,1,
+7,8|0,1,
+0,0|0,1,
+|0,1,
+false,false|0,1,
+7,8|0,1,
+[object Object],[object Object],[object Object]|0,1,2,
+7,8,9|0,1,2,
+RangeError: stop
+RangeError: stop
+RangeErrorstop0,1,
+RangeErrorstop0,1,
+number5
+number5
+undefined
+undefined
+false,true,false
+8
+false,false,true
+9
+true,false,false
+7
+true,true,true
+7,7,7
+false,false,false
+
+true,false
+
+true,false
+
+true,false
+NaN
+false,false,true,false
+false,[object Object]
+false
+false
+false,,false,,false|0:1,2:3,4:5,
+|0:1,2:3,4:5,
+,|
+|
+,,,false|3:x,
+|3:x,
+,,,,|
+|
+false,false,false|0:1,1:p,2:3,
+|0:1,1:p,2:3,
+false,false,false|0:1,1:o,2:3,
+|0:1,1:o,2:3,
+false,false,false|0:1,pg,1:g,2:3,
+|0:1,pg,1:g,2:3,
+TypeError: a.map is not a function. (In 'a.map(Log)', 'a.map' is undefined)
+TypeError: a.filter is not a function. (In 'a.filter(Log)', 'a.filter' is undefined)
+TypeError: a.map is not a function. (In 'a.map(Log)', 'a.map' is undefined)
+TypeError: a.filter is not a function. (In 'a.filter(Log)', 'a.filter' is undefined)
+false,false,false,|1,2,3,3
+|1,2,3,3
+false,,,|1,1
+|1,1
+false,,,|1,
+|1,
+false,false,false,false|1,2,3,4,6
+|1,2,3,4,6
+false,false,false,false|1,2,changed,4,
+|1,2,changed,4,
+false,false,,false|1,2,4,
+|1,2,4,
+false,false,false,|1,3,4,
+|1,3,4,
+false,false,false,false|1,1,2,3,
+|1,1,2,3,
+false,false,false,false|1,3,2,1,
+|1,3,2,1,
+false,false,false,false|1,3,2,1,
+|1,3,2,1,
+false,false,,|1,4,
+|1,4,
+false,false,false,false|1,2,3,4,
+|1,2,3,4,
+false,false,false,false|1,2,3,4,
+|1,2,3,4,
+false,false,false,false|1,2,G,g,4,
+|1,2,G,g,4,
+false,false,false,false|1,2,3,4,6
+|1,2,3,4,6
+false,false,falsetrue,true,true,
+true,true,true,
+false0:9,
+0:9,
+false,false,false|0:1,g1,1:x,2:3,
+|0:1,g1,1:x,2:3,
+false,true,false|0:1,g1,1:x,2:3,
+x|0:1,g1,1:x,2:3,
+g10:1,
+g10:1,
+g20:1,1:2,
+g20:1,1:2,
+g0
+g0
+false,false,|0:1,1:x,
+|0:1,1:x,
+false,true,false,false|0,g1,1,2,3,
+x|0,g1,1,2,3,
+false,false,false|0:1,1:2,2:3,
+|0:1,1:2,2:3,
+false,false,false|0:1,1:2,2:3,
+|0:1,1:2,2:3,
+false,false,false|0:1,1:2,2:3,
+|0:1,1:2,2:3,
+|
+|
+false,,false|g0,0:a,g2,2:c,
+|g0,0:a,g2,2:c,
+false,true,false|get:length,get:constructor,has:0,get:0,0:3,has:1,get:1,1:1,has:2,get:2,2:2,
+1|get:length,get:constructor,has:0,get:0,0:3,has:1,get:1,1:1,has:2,get:2,2:2,
+false,false,false|get:length,get:constructor,has:0,get:0,0:3,has:1,get:1,1:1,has:2,get:2,2:2,
+|get:length,get:constructor,has:0,get:0,0:3,has:1,get:1,1:1,has:2,get:2,2:2,
+false,,false|get:length,get:constructor,has:0,get:0,0:3,has:1,has:2,get:2,2:2,
+|get:length,get:constructor,has:0,get:0,0:3,has:1,has:2,get:2,2:2,
+false,false|get:length,has:0,get:0,0:a,has:1,get:1,1:b,
+|get:length,has:0,get:0,0:a,has:1,get:1,1:b,
+lenget:length,
+lenget:length,
+get1get:length,get:constructor,has:0,get:0,0:3,has:1,get:1,
+get1get:length,get:constructor,has:0,get:0,0:3,has:1,get:1,
+has1get:length,get:constructor,has:0,get:0,0:3,has:1,
+has1get:length,get:constructor,has:0,get:0,0:3,has:1,
+false,,false|get:length,get:constructor,has:0,get:0,0:3,has:1,has:2,get:2,2:2,
+|get:length,get:constructor,has:0,get:0,0:3,has:1,has:2,get:2,2:2,
+false,false|get:length,get:constructor,has:0,get:0,0:3,has:1,get:1,1:1,
+|get:length,get:constructor,has:0,get:0,0:3,has:1,get:1,1:1,
+false|get:length,lv,get:constructor,has:0,get:0,0:3,
+|get:length,lv,get:constructor,has:0,get:0,0:3,
+TypeError: Proxy has already been revoked. No more operations are allowed to be performed on it
+TypeError: Proxy has already been revoked. No more operations are allowed to be performed on it
+TypeError1
+TypeError1
+false,falseget:map,get:length,get:constructor,has:0,get:0,0:1,has:1,get:1,1:2,
+get:filter,get:length,get:constructor,has:0,get:0,0:1,has:1,get:1,1:2,
+trapget:map,G:map,
+trapget:filter,G:filter,
+false,falsetrue,true,
+true,true,
+false,false0:a,1:b,
+0:a,1:b,
+false,true,false
+false,true,false
+TypeError: Array.prototype.map callback must be a function
+TypeError: Array.prototype.map callback must be a function
+false,false,false0:1,1:2,2:3,
+false,true,false
+false,true,false
+true
+false
+false,true,false
+TypeError: Array.prototype.map requires that |this| not be null or undefined
+false,true,false
+false,true,false
+false,true,false
+false,true,false
+false,true,false
+false,false|true,false
+false,true,false
+false,true,false
+truefalse,true
+TypeError: Array.prototype.map requires that |this| not be null or undefined
+false,true,false
+false,true,false
+false,true,false
+false,true,false
+false,true,false
+false,true,false
+false,true,false
+false,true,false
+false,true,false
+false,true,false
+own
+false,true,false
+false,true,false
+TypeError: o.map is not a function. (In 'o.map(Log)', 'o.map' is undefined)
+TypeError: ({}).map is not a function. (In '({}).map(Log)', '({}).map' is undefined)
+TypeError: 'abc'.map is not a function. (In ''abc'.map(Log)', ''abc'.map' is undefined)
+TypeError: (5).map is not a function. (In '(5).map(Log)', '(5).map' is undefined)
+own,false,true,false
+TypeError: a.map is not a function. (In 'a.map()', 'a.map' is undefined)
+TypeError: a.map is not a function. (In 'a.map()', 'a.map' is null)
+false,true,falseget,0:1,1:2,2:3,
+RangeError: get
+proto
+TypeError: a.map is not a function. (In 'a.map()', 'a.map' is undefined)
+TypeError: a.map is not a function. (In 'a.map()', 'a.map' is undefined)
+false,true,false
+replaced,false,true,false
+TypeError
+TypeError: [1, 2].map is not a function. (In '[1, 2].map()', '[1, 2].map' is undefined)
+false,undefined,function
+TypeError,optional ok,TypeError
+false,true,falseproto get,0:1,1:2,2:3,
+object,false,true,false
+3,2,1
+false,true,falsepolluted
+TypeError: a.map is not a function. (In 'a.map(Log)', 'a.map' is 5)
+true
+TypeError: Attempted to assign to readonly property.
+true
+true,true
+TypeError: Array.prototype.map callback must be a function
+false,false,true,false
+true,true
+cb@:449:144 map@native @:449:112 T@:8:32 global code@:449:87
+cb@:450:147 filter@native @:450:115 T@:8:32 global code@:450:87
+cb@:451:150 map@native @:451:110 T@:8:32 global code@:451:87
+cb@:452:150 filter@native @:452:110 T@:8:32 global code@:452:87
+cb@:453:152 map@native @:453:111 T@:8:32 global code@:453:87
+cb@:454:152 filter@native @:454:111 T@:8:32 global code@:454:87
+cb@:455:161 map@native @:455:115 T@:8:32 global code@:455:87
+cb@:456:161 filter@native @:456:115 T@:8:32 global code@:456:87
+inner@:480:43 cb@:457:168 map@native @:457:139 outer@:480:80 @:457:107 T@:8:32 global code@:457:87
+inner@:480:43 cb@:458:171 filter@native @:458:142 outer@:480:80 @:458:107 T@:8:32 global code@:458:87
+inner@:480:43 cb@:459:170 map@native @:459:110 T@:8:32 global code@:459:87
+inner@:480:43 cb@:460:170 filter@native @:460:110 T@:8:32 global code@:460:87
+get@:461:179 map@native @:461:222 T@:8:32 global code@:461:87
+get@:462:179 filter@native @:462:225 T@:8:32 global code@:462:87
+get@:463:179 map@native @:463:225 T@:8:32 global code@:463:87
+get@:464:179 filter@native @:464:225 T@:8:32 global code@:464:87
+get@:465:176 get@:8:2221 map@native @:465:231 T@:8:32 global code@:465:87
+get@:466:176 get@:8:2221 filter@native @:466:231 T@:8:32 global code@:466:87
+lengthGetter@:467:191 map@native @:467:219 T@:8:32 global code@:467:87
+lengthGetter@:468:191 filter@native @:468:219 T@:8:32 global code@:468:87
+valueOf@:469:161 map@native @:469:190 T@:8:32 global code@:469:87
+valueOf@:470:161 filter@native @:470:190 T@:8:32 global code@:470:87
+ok
+ok
+cb@:473:171 map@native
+cb@:474:174 filter@native
+cb@:475:155 map@native @:475:115 T@:8:32 global code@:475:87
+cb@:476:158 filter@native @:476:118 T@:8:32 global code@:476:87
+cb@:477:161 map@native @:477:116 T@:8:32 global code@:477:87
+cb@:478:161 filter@native @:478:116 T@:8:32 global code@:478:87
+b@:479:177 map@native a@:479:138 map@native @:479:115 T@:8:32 global code@:479:87
+b@:480:183 filter@native a@:480:144 filter@native @:480:118 T@:8:32 global code@:480:87
+string,4
+string,4
+map@[native code]
+filter@[native code]
+false
+
+RangeError,true
+RangeError,true
+false,false,false10,11,12,
+10,11,12,
+false,false,false,false00,01,10,11,
+1,200,01,10,11,
+false,false0,caught,1,
+0,caught,1,
+function
+function
+false,false
+
+RangeErrorev
+RangeErrorev
+false,true,falsef1,f2,f3,
+2f1,f2,f3,
+false,true,false
+2
+Error: once
+Error: once
+1,2,3|3
+1,2,3|3
+1,-,3,-,5|5
+1,3,5|3
+-,-,-,-|4
+|0
+-,-,-,-,-,x|6
+x|1
+undefined,undefined,undefined|3
+|0
+0,1,0,2|4
+1,2|2
+a,-,c|3
+a,c|2
+aa,bb,cc|3
+a,b,c|3
+true,true,true
+true,true,true
+true,Array
+true,Array
+false,2,3|3
+2,3|2
+true,true,-,-|4
+1,2|2
+true,true,true|3
+1,2,3|3
+true,-,true|3
+1,3|2
+1,changed,3|3
+1,changed,3|3
+true,true,true|3
+1,2,3|3
+1,2,3|3
+1,2,3|3
+RangeError: stop1
+RangeError: stop1
+x0,1
+x0,1
+RangeError: Array length must be a positive integer of safe magnitude.
+RangeError: Array length must be a positive integer of safe magnitude.
+|0
+|0
+RangeError: Array length must be a positive integer of safe magnitude.|
+TypeError: Array.prototype.map callback must be a function
+true,1,2,3|3
+true,1,2,3|3
+new:3,true
+new:0,true
+species,falsetrue
+species,falsetrue
+false,Array
+false,Array
+false,Array
+false,Array
+TypeError: Species construction did not get a valid constructor
+TypeError: Species construction did not get a valid constructor
+TypeError: Species construction did not get a valid constructor
+TypeError: Species construction did not get a valid constructor
+TypeError: Species construction did not get a valid constructor
+TypeError: Species construction did not get a valid constructor
+species|
+species|
+TypeError: Species construction did not get a valid constructor
+TypeError: Species construction did not get a valid constructor
+1,2|2
+1,2|2
+TypeError: Species construction did not get a valid constructor
+TypeError: Species construction did not get a valid constructor
+ctor,cb,cb,
+ctor,cb,cb,
+ctor|
+ctor|
+TypeError: Array.prototype.map callback must be a function
+TypeError: Array.prototype.filter callback must be a function
+1:3|true|0,1,2,made
+1:0|true|0,1,made
+TypeError: Attempting to define property on object that is not extensible.
+TypeError: Attempting to define property on object that is not extensible.
+0,1,length|true|false
+0,1,length|true|false
+TypeError: Attempting to change configurable attribute of unconfigurable property.
+TypeError: Attempting to change configurable attribute of unconfigurable property.
+C2,cb,cb,2
+C0,cb,cb,2
+2,false
+0,false
+get species,true
+get species,true
+true
+true
+true,false,true,true|3
+true,2,3|2
+true,3
+true,2
+true,3
+true,2
+true,false
+true,false
+true,false
+true,false
+false,true
+false,true
+false,true
+false,true
+false,true
+false,true
+false,true
+false,true
+true,1,2|2
+true,1,2|2
+true|get:map,get:length,get:constructor,has:0,get:0,has:1,get:1,has:2,get:2,
+true|get:filter,get:length,get:constructor,has:0,get:0,has:1,get:1,has:2,get:2,
+1,2,3|3|get:length,get:constructor,has:0,get:0,has:1,get:1,has:2,get:2,
+1,2,3|3|get:length,get:constructor,has:0,get:0,has:1,get:1,has:2,get:2,
+1,2|2|get:length,get:constructor,sp2,has:0,get:0,has:1,get:1,
+1,2|2|get:length,get:constructor,sp0,has:0,get:0,has:1,get:1,
+a,b|2|get:length,has:0,get:0,has:1,get:1,
+a,b|2|get:length,has:0,get:0,has:1,get:1,
+TypeError
+TypeError
+TypeError1
+TypeError1
+ok
+ok
+object,object,object,object,object,object|6object
+1,2,3,4,5,6|6number
+4
+10
+3,1
+3,1
+3,50
+TypeError: undefined is not an object (evaluating 'r[0].big.length')
+true,3
+true,3
+40
+20
+3,3,3|3
+1,2,3|3
+true,true
+true,true
+3,4|2
+3,4|2
+true,true
+true,true

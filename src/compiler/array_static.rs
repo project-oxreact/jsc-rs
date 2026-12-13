@@ -59,6 +59,8 @@ impl Compiler<'_> {
             ),
             ArrayBuiltin::Some => (self.iteration_frame(array_iteration::Iteration::Any)?, 2),
             ArrayBuiltin::Every => (self.iteration_frame(array_iteration::Iteration::Every)?, 2),
+            ArrayBuiltin::Map => (self.iteration_frame(array_iteration::Iteration::Map)?, 2),
+            ArrayBuiltin::Filter => (self.iteration_frame(array_iteration::Iteration::Filter)?, 2),
             ArrayBuiltin::Reduce => (self.reduce_frame(array_iteration::Iteration::Reduce)?, 2),
             ArrayBuiltin::ReduceRight => (
                 self.reduce_frame(array_iteration::Iteration::ReduceRight)?,

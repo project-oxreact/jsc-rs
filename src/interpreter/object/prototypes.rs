@@ -40,7 +40,7 @@ const ARRAY_UNSCOPABLES: [&str; 16] = [
 
 /// The array methods that run a callback over the elements and are functions of
 /// `Array.prototype`, in the order of `Prototypes::array_iteration`.
-const ITERATION_BUILTINS: [(&str, ArrayBuiltin); 9] = [
+const ITERATION_BUILTINS: [(&str, ArrayBuiltin); 11] = [
     ("forEach", ArrayBuiltin::ForEach),
     ("find", ArrayBuiltin::Find),
     ("findIndex", ArrayBuiltin::FindIndex),
@@ -50,6 +50,8 @@ const ITERATION_BUILTINS: [(&str, ArrayBuiltin); 9] = [
     ("every", ArrayBuiltin::Every),
     ("reduce", ArrayBuiltin::Reduce),
     ("reduceRight", ArrayBuiltin::ReduceRight),
+    ("map", ArrayBuiltin::Map),
+    ("filter", ArrayBuiltin::Filter),
 ];
 
 #[derive(Clone, Copy)]
@@ -72,7 +74,7 @@ pub(super) struct Prototypes {
     array_fill: Value,
     array_copy_within: Value,
     /// The functions of `ITERATION_BUILTINS`, in that order.
-    array_iteration: [Value; 9],
+    array_iteration: [Value; 11],
     reflect: Value,
     pub(super) global: Value,
     pub(super) script_lexicals: Option<Value>,
@@ -697,8 +699,9 @@ impl Realm {
             &"copyWithin".into(),
             &Descriptor::data(Some(copy_within), Some(true), Some(false), Some(true)),
         )?;
-        // `forEach`, `some`, `every`, the `find` family and the folds, each of length 1.
-        let mut iteration = [Value::UNDEFINED; 9];
+        // `forEach`, `map`, `filter`, `some`, `every`, the `find` family and the folds, each of
+        // length 1.
+        let mut iteration = [Value::UNDEFINED; 11];
         for (slot, (name, builtin)) in iteration.iter_mut().zip(ITERATION_BUILTINS) {
             let function = self.dynamic_intrinsic(
                 function_prototype,
@@ -1456,7 +1459,7 @@ impl ObjectRef {
     /// Reject a missing or modified member before sharing the context prototype.
     pub(crate) fn pristine_array_members(&self, keys: &[PropertyKey]) -> Result<bool, Error> {
         let realm = &self.0.realm;
-        if keys.len() != 23 {
+        if keys.len() != 25 {
             return Ok(false);
         }
         let function = |key: &PropertyKey, expected: CollectionFunction| {
