@@ -199,6 +199,73 @@ fn in_works_inside_functions_and_loops() {
     );
 }
 
+const OBJECT_KEY_SCRIPT: &str = r#"
+function show(name, f) { try { print(name + ':' + f()); } catch (e) { print(name + ':' + e.name + '|' + e.message); } }
+show('plain', function () { var log = [], key = {toString: function () { log.push('key'); return 'a'; }}; return [key in {a: 1}, log.join(',')].join('|'); });
+show('valueof', function () { var log = [], key = {toString: function () { log.push('toString'); return {}; }, valueOf: function () { log.push('valueOf'); return 7; }}; return [key in {7: 1}, log.join(',')].join('|'); });
+show('symbol-key', function () { var k = Symbol('k'), key = {}; key[Symbol.toPrimitive] = function () { return k; }; return key in {[k]: 1}; });
+show('rhs-first', function () { var log = [], key = {toString: function () { log.push('key'); return 'a'; }}; try { key in 1; return 'no'; } catch (e) { return [e.name, e.message, log.join(',')].join('|'); } });
+show('rhs-null', function () { var log = [], key = {toString: function () { log.push('key'); return 'a'; }}; try { key in null; return 'no'; } catch (e) { return [e.name, e.message, log.join(',')].join('|'); } });
+show('proxy', function () { var log = [], p = new Proxy({a: 1}, {has: function (t, k) { log.push('has:' + String(k)); return k in t; }}); var key = {toString: function () { log.push('key'); return 'a'; }}; return [key in p, log.join(',')].join('|'); });
+show('proxy-symbol', function () { var log = [], k = Symbol('k'), p = new Proxy({[k]: 1}, {has: function (t, key) { log.push('has:' + String(key)); return key in t; }}); var key = {}; key[Symbol.toPrimitive] = function (hint) { log.push('hook:' + hint); return k; }; return [key in p, log.join(',')].join('|'); });
+show('proxy-throws', function () { var p = new Proxy({}, {has: function () { throw new RangeError('has'); }}); var key = {toString: function () { return 'a'; }}; try { key in p; return 'no'; } catch (e) { return [e.name, e.message].join('|'); } });
+show('proxy-revoked', function () { var p = Proxy.revocable({}, {}); p.revoke(); var key = {toString: function () { return 'a'; }}; try { key in p.proxy; return 'no'; } catch (e) { return [e.name, e.message].join('|'); } });
+show('key-throws', function () { var key = {toString: function () { throw new SyntaxError('key'); }}; var log = [], p = new Proxy({}, {has: function () { log.push('has'); return true; }}); try { key in p; return 'no'; } catch (e) { return [e.name, e.message, log.join(',')].join('|'); } });
+show('key-revokes', function () { var p = Proxy.revocable({}, {has: function () { return true; }}); var key = {toString: function () { p.revoke(); return 'a'; }}; try { key in p.proxy; return 'no'; } catch (e) { return [e.name, e.message].join('|'); } });
+show('object-result', function () { var key = {}; key[Symbol.toPrimitive] = function () { return {}; }; try { key in {}; return 'no'; } catch (e) { return [e.name, e.message].join('|'); } });
+show('no-default', function () { try { Object.create(null) in {}; return 'no'; } catch (e) { return [e.name, e.message].join('|'); } });
+show('array-key', function () { return [1,2] in {'1,2': 1}; });
+show('this-custom', function () { function Node(next) { this.next = next; this.value = next ? next.value + 1 : 0; } Node.prototype.toString = function () { return 'node' + this.value; }; var n = new Node(new Node()); return n in {node1: 1}; });
+"#;
+
+const OBJECT_KEY_EXPECTED: &str = "\
+plain:true|key
+valueof:true|toString,valueOf
+symbol-key:true
+rhs-first:TypeError|1 is not an Object. (evaluating 'key in 1')|
+rhs-null:TypeError|null is not an Object. (evaluating 'key in null')|
+proxy:true|key,has:a
+proxy-symbol:true|hook:string,has:Symbol(k)
+proxy-throws:RangeError|has
+proxy-revoked:TypeError|Proxy has already been revoked. No more operations are allowed to be performed on it
+key-throws:SyntaxError|key|
+key-revokes:TypeError|Proxy has already been revoked. No more operations are allowed to be performed on it
+object-result:TypeError|Symbol.toPrimitive returned an object
+no-default:TypeError|No default value
+array-key:true
+this-custom:true
+";
+
+fn run_shell(source: &str) -> String {
+    let output = Command::new("timeout")
+        .arg("20s")
+        .arg(env!("CARGO_BIN_EXE_jsc"))
+        .arg("-e")
+        .arg(source)
+        .output()
+        .expect("run Rust shell");
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "rust: {:?} {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn in_converts_object_keys_observably() {
+    assert_eq!(run_shell(OBJECT_KEY_SCRIPT), OBJECT_KEY_EXPECTED);
+}
+
+#[test]
+#[ignore = "needs NATIVE_JSC and WEBKIT_RELEASE"]
+fn in_object_keys_match_native_jsc() {
+    let native = native_jsc(OBJECT_KEY_SCRIPT);
+    assert_eq!(native, OBJECT_KEY_EXPECTED);
+    assert_eq!(run_shell(OBJECT_KEY_SCRIPT), native);
+}
+
 fn native_jsc(source: &str) -> String {
     let native = std::env::var_os("NATIVE_JSC").expect("NATIVE_JSC must name the pinned jsc shell");
     let release = std::env::var_os("WEBKIT_RELEASE")

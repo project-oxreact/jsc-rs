@@ -1343,7 +1343,8 @@ impl<'a> Compiler<'a> {
                 Ok(dst)
             }
             ExprKind::Binary { op, left, right } => {
-                let left = self.expr(p, *left, next)?;
+                let left_expr = *left;
+                let left = self.expr(p, left_expr, next)?;
                 if *op == BinaryOp::Instanceof {
                     let constructor = self.constructor_operand(p, *right, next)?;
                     let dst = self.local()?;
@@ -1365,15 +1366,55 @@ impl<'a> Compiler<'a> {
                 }
                 if *op == BinaryOp::In {
                     let base = self.expr(p, *right, next)?;
+                    let dst = self.local()?;
+                    let primitive_key = matches!(
+                        p.expr(left_expr).kind,
+                        ExprKind::Number(_)
+                            | ExprKind::BigInt { .. }
+                            | ExprKind::String(_)
+                            | ExprKind::Template { .. }
+                            | ExprKind::Bool(_)
+                            | ExprKind::Null
+                    );
+                    if primitive_key {
+                        self.expression_spans.insert(
+                            self.out.position(),
+                            (e.span.start.offset, e.span.end.offset),
+                        );
+                        self.emit(
+                            "op_in_by_val",
+                            &[Register(dst), Register(base), Register(left)],
+                        )?;
+                        return Ok(dst);
+                    }
+                    // JSC checks the right-hand object before converting the
+                    // left key. Keep the original opcode on the non-object
+                    // branch so its expression-specific error survives.
+                    let object = self.conversion_test("op_is_object", base)?;
+                    let convert = self.out.new_label();
+                    let done = self.out.new_label();
+                    self.out
+                        .branch(opcode("op_jtrue"), &[Register(object)], convert)?;
                     self.expression_spans.insert(
                         self.out.position(),
                         (e.span.start.offset, e.span.end.offset),
                     );
-                    let dst = self.local()?;
                     self.emit(
                         "op_in_by_val",
                         &[Register(dst), Register(base), Register(left)],
                     )?;
+                    self.out.branch(opcode("op_jmp"), &[], done)?;
+                    self.out.bind(convert)?;
+                    let key = self.property_key_with_hooks(left, (offset, e.span.end.offset))?;
+                    self.expression_spans.insert(
+                        self.out.position(),
+                        (e.span.start.offset, e.span.end.offset),
+                    );
+                    self.emit(
+                        "op_in_by_val",
+                        &[Register(dst), Register(base), Register(key)],
+                    )?;
+                    self.out.bind(done)?;
                     return Ok(dst);
                 }
                 if *op == BinaryOp::Comma {
