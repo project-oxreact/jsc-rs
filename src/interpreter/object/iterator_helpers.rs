@@ -23,6 +23,7 @@ pub(crate) enum IteratorBuiltin {
     Drop,
     HelperNext,
     HelperReturn,
+    Dispose,
     Getter { tag: bool },
     Setter { tag: bool },
 }
@@ -261,6 +262,16 @@ impl Realm {
             )?;
             define(owner, name, f, true)?;
         }
+        let dispose = self.dynamic_intrinsic(
+            function,
+            "[Symbol.dispose]",
+            HostConstructor::Builtin(BuiltinFrame::Iterator(Dispose)),
+        )?;
+        self.space.define_own_property(
+            proto,
+            &self.well_known_key(WellKnown::Dispose)?,
+            &Descriptor::data(Some(dispose), Some(true), Some(false), Some(true)),
+        )?;
         Ok(Roots {
             constructor,
             wrapper,

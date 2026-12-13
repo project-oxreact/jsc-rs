@@ -52,6 +52,22 @@ impl Compiler<'_> {
             }
             Map | Filter | FlatMap | Take | Drop => self.create_helper(method, this, first)?,
             HelperNext | HelperReturn => self.resume_helper(this, method == HelperReturn)?,
+            Dispose => {
+                // Read `return` once; an absent value ends disposal. A present
+                // method is called with the original receiver and its result
+                // is ignored.
+                let key = self.constant(RuntimeValue::text("return"))?;
+                let return_method = self.get_member((this, key))?;
+                let done = self.out.new_label();
+                self.out.branch(
+                    opcode("op_jundefined_or_null"),
+                    &[Register(return_method)],
+                    done,
+                )?;
+                self.script_method(return_method, &[this], None, (0, 0))?;
+                self.out.bind(done)?;
+                self.constant(Word::UNDEFINED)?
+            }
             Getter { tag: true } => self.constant(RuntimeValue::text("Iterator"))?,
             Getter { tag: false } => self.helper_op(Constructor, &[])?,
             Setter { tag } => self.set_iterator_property(this, first, tag)?,
