@@ -786,7 +786,7 @@ impl<'a, B> Activation<'a, B> {
         if self.last_capture.is_some()
             || !self.saved.is_empty()
             || !self.declarations.is_empty()
-            || self.constructing
+            || (self.constructing && self.block.derived_this.is_some())
             || self.trap.is_some()
             || self.async_promise.is_some()
             || self.field_site.is_some()
@@ -1606,7 +1606,7 @@ impl<B: Copy> ScopeAccess for Stack<'_, B> {
     }
 }
 
-/// Observed synchronous callee classification at a Baseline `op_call` site.
+/// Observed synchronous callee classification at a Baseline call/construct site.
 #[cfg(feature = "baseline-jit")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ObservedCallCallee {
@@ -1617,6 +1617,16 @@ pub(crate) enum ObservedCallCallee {
         callee_index: usize,
         identity: crate::handles::Value,
     },
+    /// Construct site targeting an ordinary synchronous JS constructor with guarded
+    /// `new.target` and prototype identity (`runtime/FunctionRareData.h`).
+    ConstructScript {
+        callee_index: usize,
+        callee_identity: crate::handles::Value,
+        new_target_identity: crate::handles::Value,
+        prototype_identity: crate::handles::Value,
+    },
+    /// Construct site whose `new.target.prototype` cannot be guarded (getter, proxy, deleted).
+    ConstructPrototypeInvalidated,
     /// Excluded callee (generator, async, class constructor, field initializer, bound,
     /// proxy, builtin/host/wasm/collection/promise, non-callable, dynamic eval, or `needs_callee`).
     Unsupported,
@@ -1770,9 +1780,15 @@ fn try_baseline_call_fast_path<'a, B: ScriptHost>(
     let Some(site) = hook.call_site_info(block_id, pc) else {
         return fallback(stack);
     };
-    if site.resume_pc != resume_pc || site.kind != crate::baseline::CallSiteKind::Call {
+    if site.resume_pc != resume_pc
+        || !matches!(
+            site.kind,
+            crate::baseline::CallSiteKind::Call | crate::baseline::CallSiteKind::Construct
+        )
+    {
         return fallback(stack);
     }
+    let is_construct = site.kind == crate::baseline::CallSiteKind::Construct;
     let CallSiteInfo {
         dst_local,
         callee_raw_reg,
@@ -1789,7 +1805,13 @@ fn try_baseline_call_fast_path<'a, B: ScriptHost>(
     let Some(&(reg, target)) = caller_block.calls.get(&pc) else {
         return fallback(stack);
     };
-    if reg != callee_raw_reg {
+    if reg != callee_raw_reg || (is_construct && !matches!(target, Callee::Register(_))) {
+        return fallback(stack);
+    }
+
+    let end = this_local as usize;
+    let count = count as usize;
+    if count == 0 || end >= caller_block.locals || count - 1 > end {
         return fallback(stack);
     }
 
@@ -1806,7 +1828,7 @@ fn try_baseline_call_fast_path<'a, B: ScriptHost>(
     };
 
     let (observed, resolved) = match target {
-        Callee::Function(index) => {
+        Callee::Function(index) if !is_construct => {
             if let Some(callee) = (index < script_function_count)
                 .then(|| functions.get(index))
                 .flatten()
@@ -1830,19 +1852,19 @@ fn try_baseline_call_fast_path<'a, B: ScriptHost>(
                     ObservedCallCallee::DirectScript {
                         callee_index: index,
                     },
-                    Some((index, parent, None)),
+                    Some((index, parent, None, None)),
                 )
             } else {
                 (ObservedCallCallee::Unsupported, None)
             }
         }
         Callee::Register(callee_reg) => {
-            let callee_val = stack.frames[caller_id]
-                .as_mut()
-                .ok_or(Error::Heap)?
-                .frame()
-                .0
-                .read(callee_reg)?;
+            let (callee_val, new_target_val) = {
+                let active = stack.frames[caller_id].as_mut().ok_or(Error::Heap)?;
+                let nt = is_construct.then(|| active.registers[end].clone());
+                let callee_val = active.frame().0.read(callee_reg)?;
+                (callee_val, nt)
+            };
             if let RuntimeValue::Object(obj) = &callee_val
                 && !obj.is_bound()
                 && !obj.is_proxy()
@@ -1856,6 +1878,10 @@ fn try_baseline_call_fast_path<'a, B: ScriptHost>(
                 && info.index < script_function_count
                 && let Some(callee) = functions.get(info.index)
                 && is_ordinary_sync_script(callee)
+                && (!is_construct
+                    || (info.constructible
+                        && callee.derived_this.is_none()
+                        && matches!(callee.kind, FunctionKind::Ordinary)))
                 && stack
                     .frames
                     .get(info.parent.frame)
@@ -1863,13 +1889,34 @@ fn try_baseline_call_fast_path<'a, B: ScriptHost>(
                     .is_some_and(|f| f.version == info.parent.version)
             {
                 let identity = obj.identity();
-                (
-                    ObservedCallCallee::ClosureScript {
-                        callee_index: info.index,
-                        identity,
-                    },
-                    Some((info.index, info.parent, Some(callee_val))),
-                )
+                if is_construct {
+                    let Some(nt_val) = new_target_val else {
+                        return fallback(stack);
+                    };
+                    if let RuntimeValue::Object(nt_obj) = &nt_val
+                        && let Some(proto_root) = realm.inspect_construct_prototype(&nt_val)?
+                    {
+                        (
+                            ObservedCallCallee::ConstructScript {
+                                callee_index: info.index,
+                                callee_identity: identity,
+                                new_target_identity: nt_obj.identity(),
+                                prototype_identity: proto_root.identity(),
+                            },
+                            Some((info.index, info.parent, Some(callee_val), Some(proto_root))),
+                        )
+                    } else {
+                        (ObservedCallCallee::ConstructPrototypeInvalidated, None)
+                    }
+                } else {
+                    (
+                        ObservedCallCallee::ClosureScript {
+                            callee_index: info.index,
+                            identity,
+                        },
+                        Some((info.index, info.parent, Some(callee_val), None)),
+                    )
+                }
             } else {
                 (ObservedCallCallee::Unsupported, None)
             }
@@ -1880,15 +1927,10 @@ fn try_baseline_call_fast_path<'a, B: ScriptHost>(
     if !hook.try_call_fast_path(block_id, pc, observed) {
         return fallback(stack);
     }
-    let Some((callee_index, parent, callee_val)) = resolved else {
+    let Some((callee_index, parent, callee_val, construct_proto)) = resolved else {
         return fallback(stack);
     };
 
-    let end = this_local as usize;
-    let count = count as usize;
-    if count == 0 || end >= caller_block.locals || count - 1 > end {
-        return fallback(stack);
-    }
     let (receiver, args) = {
         let active = stack.frames[caller_id].as_mut().ok_or(Error::Heap)?;
         let locals = &active.registers[..caller_block.locals];
@@ -1917,7 +1959,20 @@ fn try_baseline_call_fast_path<'a, B: ScriptHost>(
         if let Some(identity) = callee_val {
             child.registers[callee.locals + CALLEE] = identity;
         }
-        child.registers[callee.locals + FIRST_ARGUMENT - 1] = receiver;
+        if let Some(proto_root) = construct_proto {
+            child.constructing = true;
+            child.registers[callee.locals + NEW_TARGET] = receiver;
+            let this = match realm.allocate_construct_receiver(&proto_root) {
+                Ok(this) => this,
+                Err(error) => {
+                    *available += child.registers.len();
+                    return Err(error);
+                }
+            };
+            child.registers[callee.locals + FIRST_ARGUMENT - 1] = this;
+        } else {
+            child.registers[callee.locals + FIRST_ARGUMENT - 1] = receiver;
+        }
         stack.push(child);
     }
     Ok(true)

@@ -2825,3 +2825,288 @@ fn guarded_polymorphic_call_sites_megamorphic_invalidation_gc_and_exact_budgets(
         );
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn guarded_construct_sites_new_target_prototype_watch_returns_and_exact_budgets() {
+    use jsc_rs::baseline::{CallSiteState, JettisonReason};
+
+    let source = "
+        'use strict';
+        let constructed = 0;
+        let protoGetters = 0;
+        let proxyConstructs = 0;
+        let finHits = 0;
+
+        function Point(x, y, mode) {
+            constructed++;
+            this.x = x;
+            this.y = y;
+            this.nt = new.target;
+            if (mode === 1) return { x: x * 10, y: y * 10, custom: 1 };
+            if (mode === 2) return 42;
+            if (mode === 3) return 'ignored';
+            if (mode === 4) return null;
+            if (mode === 5) throw 73;
+        }
+        Point.prototype.tag = 100;
+
+        function Vec(x, y) {
+            constructed++;
+            this.x = x + 1;
+            this.y = y + 2;
+        }
+        Vec.prototype.tag = 200;
+
+        function Pair(x, y) {
+            constructed++;
+            this.x = x * 2;
+            this.y = y * 3;
+        }
+        Pair.prototype.tag = 300;
+
+        function Box(x, y) {
+            constructed++;
+            let acc = x;
+            for (let i = 0; i < y; i++) acc += i;
+            this.x = acc;
+            this.y = y;
+        }
+        Box.prototype.tag = 400;
+
+        function OsrBox(x, n) {
+            constructed++;
+            let acc = x;
+            for (let i = 0; i < n; i++) acc += i;
+            this.x = acc;
+        }
+        OsrBox.prototype.tag = 450;
+
+        function SubTarget() {}
+        SubTarget.prototype.tag = 555;
+
+        function monoMake(C, x, y, mode) {
+            let out = 0;
+            try {
+                let obj = new C(x, y, mode);
+                if (mode === 1) {
+                    out = obj.x + obj.y + obj.custom;
+                } else {
+                    out = obj.x + obj.y + (obj.tag | 0);
+                }
+            } catch (e) {
+                out = typeof e === 'number' ? e : 999;
+            } finally {
+                finHits++;
+            }
+            return out;
+        }
+
+        function polyMake(C, x, y) {
+            let obj = new C(x, y, 0);
+            return obj.x + obj.y + obj.tag;
+        }
+
+        function reflectMake(C, x, y, NT) {
+            let obj = Reflect.construct(C, [x, y, 0], NT);
+            return obj.x + obj.y + obj.tag + (obj.nt === NT ? 1 : 0);
+        }
+
+        let ctors = [Point, Vec, Pair, Box];
+        let total = 0;
+        // Warm monomorphic + 4-way polymorphic construct sites so all 4 constructors promote.
+        for (let i = 0; i < 150; i++) {
+            total += monoMake(Point, i % 7, i % 5, 0);
+            total += polyMake(ctors[i % 4], i % 6, i % 4);
+        }
+        // Trigger mid-loop OSR inside a cold constructor (`OsrBox`).
+        let osrInst = new OsrBox(3, 620);
+        total += osrInst.x + osrInst.tag;
+
+        // Object vs primitive returns and constructor throws.
+        let rObj = monoMake(Point, 4, 5, 1);
+        let rNum = monoMake(Point, 4, 5, 2);
+        let rStr = monoMake(Point, 4, 5, 3);
+        let rNull = monoMake(Point, 4, 5, 4);
+        let rThrow = monoMake(Point, 4, 5, 5);
+
+        // Arbitrary new.target via Reflect.construct and derived subclass.
+        let rReflect = 0;
+        for (let i = 0; i < 65; i++) {
+            rReflect += reflectMake(Point, i % 5, 2, SubTarget);
+        }
+        class SubPoint extends Point {
+            constructor(x, y) {
+                super(x, y, 0);
+            }
+        }
+        SubPoint.prototype.tag = 777;
+        let subInst = new SubPoint(3, 4);
+        let rSub = subInst.x + subInst.y + subInst.tag + (subInst.nt === SubPoint ? 1 : 0);
+
+        // Prototype watch invalidation 1: reassign Point.prototype to a new object.
+        let protoV2 = { tag: 888 };
+        Point.prototype = protoV2;
+        let rProtoV2 = 0;
+        for (let i = 0; i < 12; i++) {
+            rProtoV2 += monoMake(Point, i, 1, 0);
+        }
+
+        // Prototype watch invalidation 2: replace Point.prototype with a primitive -> %Object.prototype%.
+        Point.prototype = 123;
+        let rProtoPrim = 0;
+        for (let i = 0; i < 10; i++) {
+            let inst = new Point(i, 2, 0);
+            rProtoPrim += inst.x + (Object.getPrototypeOf(inst) === Object.prototype ? 10 : 0);
+            total += monoMake(Point, i, 3, 0);
+        }
+
+        // Prototype watch invalidation 3: accessor getter on arbitrary new.target.prototype
+        // (a bound constructor has no own non-configurable prototype property in ECMAScript).
+        let getterNewTarget = Point.bind();
+        Object.defineProperty(getterNewTarget, 'prototype', {
+            configurable: true,
+            get() {
+                protoGetters++;
+                return protoV2;
+            }
+        });
+        let rGetAfter = reflectMake(Point, 4, 5, getterNewTarget)
+            + reflectMake(Point, 6, 7, getterNewTarget);
+        let rGetWarm = 0;
+        let proxyProtoCtor = new Proxy(Vec, {
+            get(target, key, receiver) {
+                if (key === 'prototype') {
+                    protoGetters++;
+                    return protoV2;
+                }
+                return Reflect.get(target, key, receiver);
+            }
+        });
+        rGetWarm += monoMake(proxyProtoCtor, 4, 5, 0);
+
+        // Excluded construct targets: Proxy construct trap + non-constructor arrow.
+        let proxyCtor = new Proxy(Vec, {
+            construct(target, args, newTarget) {
+                proxyConstructs++;
+                return Reflect.construct(target, args, newTarget);
+            }
+        });
+        let rProxy = monoMake(proxyCtor, 6, 7, 0);
+        let arrow = (x) => x + 1;
+        let rArrow = monoMake(arrow, 6, 7, 0);
+
+        // Restore Point.prototype so rerun is deterministic on the same Script.
+        Point.prototype = { tag: 100 };
+
+        '' + total + '|' + rObj + '|' + rNum + '|' + rStr + '|' + rNull + '|' + rThrow
+            + '|' + rReflect + '|' + rSub + '|' + rProtoV2 + '|' + rProtoPrim
+            + '|' + rGetWarm + '|' + rGetAfter + '|' + rProxy + '|' + rArrow
+            + '|' + constructed + '|' + protoGetters + '|' + proxyConstructs + '|' + finHits;
+    ";
+
+    let interp_script = compile_js(source);
+    let expected = interp_script
+        .execute_value(8_000_000)
+        .expect("interpreter ok");
+
+    let jit_script = compile_js(source);
+    let mut tier = BaselineTier::new(&jit_script);
+    let actual = tier.execute_value(8_000_000).expect("baseline ok");
+    assert_eq!(actual, expected);
+
+    let stats = tier.stats();
+    assert!(
+        stats.construct_ic_hits >= 150,
+        "expected guarded construct IC hits: {stats:?}"
+    );
+    assert!(
+        stats.call_ic_polymorphic_hits >= 50,
+        "expected polymorphic construct IC hits: {stats:?}"
+    );
+    assert!(
+        stats.construct_ic_invalidations >= 3,
+        "expected prototype watch + excluded construct invalidations: {stats:?}"
+    );
+    assert!(
+        stats.native_osr_entries >= 1,
+        "expected OSR inside Box constructor: {stats:?}"
+    );
+    assert!(
+        tier.all_call_site_feedback()
+            .values()
+            .any(|fb| fb.state == CallSiteState::Polymorphic && fb.polymorphic_hits >= 50),
+        "expected Polymorphic construct feedback: {:?}",
+        tier.all_call_site_feedback()
+    );
+
+    // Explicitly jettison compiled constructor `Vec` (function 1) and verify incoming construct sites unlink!
+    let inv_before = tier.stats().construct_ic_invalidations;
+    assert!(
+        tier.invalidate_block(Some(1), JettisonReason::Explicit),
+        "expected Vec (function 1) to be compiled"
+    );
+    assert!(
+        tier.stats().construct_ic_invalidations > inv_before,
+        "expected construct sites targeting Vec to unlink: {:?}",
+        tier.stats()
+    );
+    assert_eq!(tier.recompile_block(Some(1)), Ok(true));
+    let rerun = tier.execute_value(8_000_000).expect("rerun ok");
+    assert_eq!(rerun, expected);
+
+    // Exact instruction budget sweep across construct + prototype mutation + try/catch/finally.
+    let budget_src = "
+        function C(x) {
+            this.v = x + 1;
+            if (x === 3) throw 19;
+            if (x === 4) return { v: 50 };
+            return 7;
+        }
+        C.prototype.k = 10;
+        function build(n) {
+            let s = 0;
+            for (let i = 0; i < n; i++) {
+                if (i === 25) C.prototype = { k: 20 };
+                try {
+                    let o = new C(i % 5);
+                    s += o.v + (o.k === undefined ? 0 : o.k);
+                } catch (e) {
+                    s += e;
+                }
+            }
+            return s;
+        }
+        let acc = 0;
+        for (let r = 0; r < 14; r++) acc += build(30);
+        acc;
+    ";
+    let probe = compile_js(budget_src);
+    let mut low = 0usize;
+    let mut high = 400_000usize;
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if probe.execute_value(mid).is_ok() {
+            high = mid;
+        } else {
+            low = mid + 1;
+        }
+    }
+    let min_budget = low;
+    assert!(min_budget > 500 && min_budget < 400_000);
+    let mut budgets: Vec<usize> = (0..=30).collect();
+    let tail = min_budget.saturating_sub(120);
+    budgets.extend(tail..=min_budget + 2);
+    for b in (30..tail).step_by(113) {
+        budgets.push(b);
+    }
+    for budget in budgets {
+        let i_s = compile_js(budget_src);
+        let j_s = compile_js(budget_src);
+        assert_eq!(
+            execute_script_with_baseline(&j_s, budget).map(|r| r.value),
+            i_s.execute_value(budget),
+            "construct call budget mismatch at budget={budget} (min_budget={min_budget})"
+        );
+    }
+}

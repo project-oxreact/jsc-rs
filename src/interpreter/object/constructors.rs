@@ -441,6 +441,60 @@ impl Realm {
         Ok(R::Object(self.root(id)?))
     }
 
+    /// Side-effect-free inspection of `new_target.prototype` for a guarded Baseline
+    /// construct site (`runtime/FunctionRareData.h` / `ObjectAllocationProfile`).
+    ///
+    /// Returns a rooted prototype object when `new_target` is an ordinary non-Proxy
+    /// object with an own data `"prototype"` property (resolving non-object data values
+    /// to `new_target`'s realm `%Object.prototype%`), or `None` when a getter, proxy,
+    /// deleted property, or exotic receiver requires full VM `construct_receiver`.
+    #[cfg(feature = "baseline-jit")]
+    pub(in crate::interpreter) fn inspect_construct_prototype(
+        self: &Rc<Self>,
+        new_target: &R,
+    ) -> Result<Option<ObjectRef>, Error> {
+        let R::Object(nt) = new_target else {
+            return Ok(None);
+        };
+        if nt.is_proxy() || nt.is_wasm() {
+            return Ok(None);
+        }
+        let own = match self
+            .space
+            .get_own_property(nt.identity(), &PropertyKey::from("prototype"))
+        {
+            Ok(own) => own,
+            Err(_) => return Ok(None),
+        };
+        let Some(Property::Data { value, .. }) = own else {
+            // Accessor getter or absent own `prototype` must take the full VM path.
+            return Ok(None);
+        };
+        match self.load(value)? {
+            R::Object(proto) if proto.is_proxy() => Ok(None),
+            R::Object(proto) => Ok(Some(proto)),
+            _ => match self.constructor_roots(new_target) {
+                Ok(roots) => Ok(Some(self.root(roots.object)?)),
+                Err(_) => Ok(None),
+            },
+        }
+    }
+
+    /// Allocate a fresh construct receiver whose `[[Prototype]]` is the already-rooted
+    /// guarded `prototype` object.
+    #[cfg(feature = "baseline-jit")]
+    pub(in crate::interpreter) fn allocate_construct_receiver(
+        self: &Rc<Self>,
+        prototype: &ObjectRef,
+    ) -> Result<R, Error> {
+        self.collect()?;
+        let id = self
+            .space
+            .new_object(Some(prototype.identity()))
+            .map_err(|_| Error::Heap)?;
+        Ok(R::Object(self.root(id)?))
+    }
+
     pub(in crate::interpreter) fn not_constructor(
         self: &Rc<Self>,
         target: &R,

@@ -12,8 +12,8 @@
 
 use super::VirtualRegister;
 use super::function::{
-    CompileError, CompiledBaselineBlock, EntryKind, ExecError, NativeExecution, PropertyAccessKind,
-    ScopeAccessKind, SlowExitReason, compile_baseline_candidate,
+    CallSiteKind, CompileError, CompiledBaselineBlock, EntryKind, ExecError, NativeExecution,
+    PropertyAccessKind, ScopeAccessKind, SlowExitReason, compile_baseline_candidate,
 };
 use crate::compiler::Script;
 use crate::inline_cache::{AccessKind, PropertyInlineCache};
@@ -209,6 +209,8 @@ struct ArrayAccessProfile {
 struct CallVariantEntry {
     callee_index: usize,
     identity: Option<crate::handles::Value>,
+    new_target_identity: Option<crate::handles::Value>,
+    expected_prototype: Option<crate::handles::Value>,
 }
 
 #[derive(Default, Debug)]
@@ -355,12 +357,25 @@ impl<'a> BaselineTier<'a> {
                 }
             }
             for (caller_id, pc) in unlinked_callers {
+                let is_construct_site = self
+                    .compiled_block(caller_id)
+                    .and_then(|block| block.call_site(pc))
+                    .is_some_and(|site| {
+                        matches!(
+                            site.kind,
+                            CallSiteKind::Construct | CallSiteKind::ConstructVarargs
+                        )
+                    });
                 let fb = self.call_feedback.entry((caller_id, pc)).or_default();
                 fb.state = CallSiteState::Unlinked;
                 fb.targets.clear();
                 fb.invalidations += 1;
                 self.stats.call_ic_invalidations += 1;
                 self.counters_mut(caller_id).call_ic_invalidations += 1;
+                if is_construct_site {
+                    self.stats.construct_ic_invalidations += 1;
+                    self.counters_mut(caller_id).construct_ic_invalidations += 1;
+                }
             }
         }
         self.stats.jettisons += 1;
@@ -672,16 +687,25 @@ impl BaselineHook for BaselineTier<'_> {
         pc: usize,
         observed: ObservedCallCallee,
     ) -> bool {
-        if self.compiled_block(block_id).is_none() {
+        let Some(site_kind) = self
+            .compiled_block(block_id)
+            .and_then(|block| block.call_site(pc))
+            .map(|site| site.kind)
+        else {
             return false;
-        }
+        };
+        let is_construct_site = matches!(
+            site_kind,
+            CallSiteKind::Construct | CallSiteKind::ConstructVarargs
+        );
         let mut hit = false;
         let mut polymorphic_hit = false;
         let mut invalidated_now = false;
         let (new_state, new_targets) = {
             let link = self.call_links.entry((block_id, pc)).or_default();
             match observed {
-                ObservedCallCallee::Unsupported => {
+                ObservedCallCallee::Unsupported
+                | ObservedCallCallee::ConstructPrototypeInvalidated => {
                     if matches!(
                         link.state,
                         CallSiteState::Monomorphic | CallSiteState::Polymorphic
@@ -706,11 +730,14 @@ impl BaselineHook for BaselineTier<'_> {
                             link.variants.push(CallVariantEntry {
                                 callee_index,
                                 identity: observed_id,
+                                new_target_identity: None,
+                                expected_prototype: None,
                             });
                         }
                         CallSiteState::Monomorphic => {
                             if let Some(variant) = link.variants.first_mut()
                                 && variant.callee_index == callee_index
+                                && variant.new_target_identity.is_none()
                             {
                                 if variant.identity.is_some() && variant.identity != observed_id {
                                     // Multiple closure instances of the same script function
@@ -725,15 +752,15 @@ impl BaselineHook for BaselineTier<'_> {
                                 link.variants.push(CallVariantEntry {
                                     callee_index,
                                     identity: observed_id,
+                                    new_target_identity: None,
+                                    expected_prototype: None,
                                 });
                             }
                         }
                         CallSiteState::Polymorphic => {
-                            if let Some(variant) = link
-                                .variants
-                                .iter_mut()
-                                .find(|v| v.callee_index == callee_index)
-                            {
+                            if let Some(variant) = link.variants.iter_mut().find(|v| {
+                                v.callee_index == callee_index && v.new_target_identity.is_none()
+                            }) {
                                 if variant.identity.is_some() && variant.identity != observed_id {
                                     variant.identity = None;
                                 }
@@ -743,6 +770,8 @@ impl BaselineHook for BaselineTier<'_> {
                                 link.variants.push(CallVariantEntry {
                                     callee_index,
                                     identity: observed_id,
+                                    new_target_identity: None,
+                                    expected_prototype: None,
                                 });
                             } else {
                                 // Exceeded polymorphic variant cap: transition to Megamorphic
@@ -755,6 +784,83 @@ impl BaselineHook for BaselineTier<'_> {
                         CallSiteState::Megamorphic => {}
                     }
                 }
+                ObservedCallCallee::ConstructScript {
+                    callee_index,
+                    callee_identity,
+                    new_target_identity,
+                    prototype_identity,
+                } => match link.state {
+                    CallSiteState::Unlinked => {
+                        link.state = CallSiteState::Monomorphic;
+                        link.variants.clear();
+                        link.variants.push(CallVariantEntry {
+                            callee_index,
+                            identity: Some(callee_identity),
+                            new_target_identity: Some(new_target_identity),
+                            expected_prototype: Some(prototype_identity),
+                        });
+                    }
+                    CallSiteState::Monomorphic => {
+                        if let Some(variant) = link.variants.first_mut()
+                            && variant.callee_index == callee_index
+                            && variant.new_target_identity == Some(new_target_identity)
+                        {
+                            if variant.expected_prototype == Some(prototype_identity) {
+                                if variant.identity.is_some()
+                                    && variant.identity != Some(callee_identity)
+                                {
+                                    variant.identity = None;
+                                }
+                                hit = true;
+                            } else {
+                                // Prototype watch/guard fired: `new.target.prototype` mutated.
+                                link.state = CallSiteState::Unlinked;
+                                link.variants.clear();
+                                invalidated_now = true;
+                            }
+                        } else {
+                            link.state = CallSiteState::Polymorphic;
+                            link.variants.push(CallVariantEntry {
+                                callee_index,
+                                identity: Some(callee_identity),
+                                new_target_identity: Some(new_target_identity),
+                                expected_prototype: Some(prototype_identity),
+                            });
+                        }
+                    }
+                    CallSiteState::Polymorphic => {
+                        if let Some(variant) = link.variants.iter_mut().find(|v| {
+                            v.callee_index == callee_index
+                                && v.new_target_identity == Some(new_target_identity)
+                        }) {
+                            if variant.expected_prototype == Some(prototype_identity) {
+                                if variant.identity.is_some()
+                                    && variant.identity != Some(callee_identity)
+                                {
+                                    variant.identity = None;
+                                }
+                                hit = true;
+                                polymorphic_hit = true;
+                            } else {
+                                link.state = CallSiteState::Unlinked;
+                                link.variants.clear();
+                                invalidated_now = true;
+                            }
+                        } else if link.variants.len() < MAX_POLYMORPHIC_CALL_VARIANTS {
+                            link.variants.push(CallVariantEntry {
+                                callee_index,
+                                identity: Some(callee_identity),
+                                new_target_identity: Some(new_target_identity),
+                                expected_prototype: Some(prototype_identity),
+                            });
+                        } else {
+                            link.state = CallSiteState::Megamorphic;
+                            link.variants.clear();
+                            invalidated_now = true;
+                        }
+                    }
+                    CallSiteState::Megamorphic => {}
+                },
             }
             (
                 link.state,
@@ -780,6 +886,10 @@ impl BaselineHook for BaselineTier<'_> {
         if invalidated_now {
             self.stats.call_ic_invalidations += 1;
             self.counters_mut(block_id).call_ic_invalidations += 1;
+            if is_construct_site {
+                self.stats.construct_ic_invalidations += 1;
+                self.counters_mut(block_id).construct_ic_invalidations += 1;
+            }
             if let Some(BlockSlot::Compiled {
                 call_invalidations_since_compile,
                 ..
@@ -798,6 +908,10 @@ impl BaselineHook for BaselineTier<'_> {
         if hit {
             self.stats.call_ic_hits += 1;
             self.counters_mut(block_id).call_ic_hits += 1;
+            if is_construct_site {
+                self.stats.construct_ic_hits += 1;
+                self.counters_mut(block_id).construct_ic_hits += 1;
+            }
             if polymorphic_hit {
                 self.stats.call_ic_polymorphic_hits += 1;
                 self.counters_mut(block_id).call_ic_polymorphic_hits += 1;
@@ -806,6 +920,10 @@ impl BaselineHook for BaselineTier<'_> {
         } else {
             self.stats.call_ic_misses += 1;
             self.counters_mut(block_id).call_ic_misses += 1;
+            if is_construct_site {
+                self.stats.construct_ic_misses += 1;
+                self.counters_mut(block_id).construct_ic_misses += 1;
+            }
             false
         }
     }
