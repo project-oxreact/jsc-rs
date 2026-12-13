@@ -15,16 +15,19 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 
-use crate::baseline::VirtualRegister;
+use crate::baseline::{FIRST_ARGUMENT_REGISTER, VirtualRegister};
 use crate::bytecode::{Value, instructions};
 use crate::compiler::BlockView;
-use crate::dfg::cfg::{Cfg, CfgError, build_cfg};
-use crate::dfg::phis::{PhiWithInputs, PlanPhisError, plan_block_phi_inputs};
+use crate::dfg::cfg::{Cfg, CfgBlock, CfgError, build_cfg};
+use crate::dfg::dominators::{DominatorError, Dominators};
+use crate::dfg::phis::plan_phis;
+use crate::dfg::phis::{PhiWithInputs, PlanPhisError, phi_inputs, plan_block_phi_inputs};
 use crate::interpreter::RuntimeValue;
 use crate::values::ValueBits;
 
 use super::Condition;
 use super::adapter::NumericKind;
+use super::call_registry::{CallRegistry, CallRegistryError, numeric_kind};
 use super::exit::{Block, Op, Phi, PhiInput, Program, Terminator, ValueId};
 
 /// One lowered real-bytecode loop.
@@ -76,6 +79,21 @@ pub enum BytecodeLoopError {
         block: usize,
     },
     NoReachableBlocks,
+    UnknownCall {
+        offset: usize,
+    },
+    CallAbi {
+        offset: usize,
+        expected: usize,
+        found: usize,
+    },
+    CallArgumentKind {
+        offset: usize,
+        expected: NumericKind,
+        found: NumericKind,
+    },
+    CallRegistry(CallRegistryError),
+    Dominators(DominatorError),
     Validation(super::exit::ProgramError),
 }
 
@@ -103,12 +121,42 @@ impl fmt::Display for BytecodeLoopError {
             }
             Self::MissingTerminator { block } => write!(f, "block {block} has no terminator"),
             Self::NoReachableBlocks => write!(f, "no reachable blocks"),
+            Self::UnknownCall { offset } => {
+                write!(f, "call at {offset} has no registered numeric callee")
+            }
+            Self::CallAbi {
+                offset,
+                expected,
+                found,
+            } => write!(
+                f,
+                "call at {offset} needs {expected} ABI arguments, found {found}"
+            ),
+            Self::CallArgumentKind {
+                offset,
+                expected,
+                found,
+            } => write!(f, "call at {offset} expects {expected:?}, found {found:?}"),
+            Self::CallRegistry(error) => write!(f, "call registry: {error}"),
+            Self::Dominators(error) => write!(f, "dominators: {error}"),
             Self::Validation(error) => write!(f, "program: {error}"),
         }
     }
 }
 
 impl std::error::Error for BytecodeLoopError {}
+
+impl From<DominatorError> for BytecodeLoopError {
+    fn from(error: DominatorError) -> Self {
+        Self::Dominators(error)
+    }
+}
+
+impl From<CallRegistryError> for BytecodeLoopError {
+    fn from(error: CallRegistryError) -> Self {
+        Self::CallRegistry(error)
+    }
+}
 
 impl From<CfgError> for BytecodeLoopError {
     fn from(error: CfgError) -> Self {
@@ -174,12 +222,25 @@ struct Builder<'a> {
     block_offsets: Vec<u32>,
     result_values: Vec<ValueId>,
     processed: Vec<bool>,
+    registry: CallRegistry,
 }
 
 impl<'a> Builder<'a> {
     fn new(block: &'a BlockView<'a>) -> Result<Self, BytecodeLoopError> {
-        let cfg = build_cfg(block)?;
-        let (_, _, _, phi_inputs) = plan_block_phi_inputs(block)?;
+        Self::new_with_registry(block, CallRegistry::new())
+    }
+
+    fn new_with_registry(
+        block: &'a BlockView<'a>,
+        registry: CallRegistry,
+    ) -> Result<Self, BytecodeLoopError> {
+        let (cfg, phi_inputs) = if registry.is_empty() && !stream_has_calls(block)? {
+            let cfg = build_cfg(block)?;
+            let (_, _, _, phi_inputs) = plan_block_phi_inputs(block)?;
+            (cfg, phi_inputs)
+        } else {
+            local_cfg_and_phis(block)?
+        };
         let mut real_to_new = vec![None; cfg.blocks.len()];
         let mut new_to_real = Vec::new();
         for (real, block) in cfg.blocks.iter().enumerate() {
@@ -212,6 +273,7 @@ impl<'a> Builder<'a> {
             block_offsets: vec![0; n],
             result_values: Vec::new(),
             processed: vec![false; n],
+            registry,
         };
         builder.assign_phi_values();
         Ok(builder)
@@ -381,6 +443,171 @@ impl<'a> Builder<'a> {
                         });
                     };
                     current.insert(local, value);
+                }
+                "op_call" | "op_call_ignore_result" => {
+                    let ignore_result = name == "op_call_ignore_result";
+                    let dst_raw = if ignore_result {
+                        None
+                    } else {
+                        Some(register(0)?)
+                    };
+                    let callee_raw = register(if ignore_result { 0 } else { 1 })?;
+                    let argc = match operand(if ignore_result { 1 } else { 2 })? {
+                        Value::Unsigned(value) => value as usize,
+                        _ => {
+                            return Err(BytecodeLoopError::Schema {
+                                offset,
+                                opcode: name,
+                            });
+                        }
+                    };
+                    let argv = match operand(if ignore_result { 2 } else { 3 })? {
+                        Value::Unsigned(value) => value as usize,
+                        _ => {
+                            return Err(BytecodeLoopError::Schema {
+                                offset,
+                                opcode: name,
+                            });
+                        }
+                    };
+                    let spec = self
+                        .registry
+                        .get(offset)
+                        .cloned()
+                        .ok_or(BytecodeLoopError::UnknownCall { offset })?;
+                    if argc == 0 {
+                        return Err(BytecodeLoopError::Schema {
+                            offset,
+                            opcode: name,
+                        });
+                    }
+                    let end = argv.checked_sub(FIRST_ARGUMENT_REGISTER as usize).ok_or(
+                        BytecodeLoopError::Schema {
+                            offset,
+                            opcode: name,
+                        },
+                    )?;
+                    let argument_count = argc - 1;
+                    if end >= self.block.locals() || argument_count > end {
+                        return Err(BytecodeLoopError::Schema {
+                            offset,
+                            opcode: name,
+                        });
+                    }
+                    let mut values = Vec::new();
+                    for slot in (end - argument_count..end).rev() {
+                        let raw = !(slot as i32);
+                        values.push(self.value_for_register(raw, &current, offset)?);
+                    }
+                    if spec.include_receiver {
+                        let receiver = self.value_for_register(!(end as i32), &current, offset)?;
+                        values.insert(0, receiver);
+                    }
+                    let expected = spec.node.plan.args.len();
+                    if values.len() != expected {
+                        return Err(BytecodeLoopError::CallAbi {
+                            offset,
+                            expected,
+                            found: values.len(),
+                        });
+                    }
+                    for (value, kind) in values.iter().zip(&spec.node.plan.args) {
+                        let expected = numeric_kind(*kind)?;
+                        let found = self.value_kinds.get(value).copied().ok_or(
+                            BytecodeLoopError::CallAbi {
+                                offset,
+                                expected: expected as usize,
+                                found: 0,
+                            },
+                        )?;
+                        if found != expected {
+                            return Err(BytecodeLoopError::CallArgumentKind {
+                                offset,
+                                expected,
+                                found,
+                            });
+                        }
+                    }
+                    if let Some(callee_local) = spec.callee_local {
+                        if callee_local != callee_raw {
+                            return Err(BytecodeLoopError::CallAbi {
+                                offset,
+                                expected: 1,
+                                found: 0,
+                            });
+                        }
+                        let callee = self.value_for_register(callee_local, &current, offset)?;
+                        if self.value_kinds.get(&callee) != Some(&NumericKind::Int32) {
+                            return Err(BytecodeLoopError::CallAbi {
+                                offset,
+                                expected: 1,
+                                found: 0,
+                            });
+                        }
+                        ops.push(Op::CheckCallIdentity {
+                            callee,
+                            identity: spec.identity,
+                            call_site: offset as u32,
+                        });
+                    }
+                    let result_kind = spec.result_kind()?;
+                    let dst = if ignore_result {
+                        if result_kind.is_some() {
+                            return Err(BytecodeLoopError::CallAbi {
+                                offset,
+                                expected: 0,
+                                found: 1,
+                            });
+                        }
+                        None
+                    } else {
+                        let result_kind = result_kind.ok_or(BytecodeLoopError::CallAbi {
+                            offset,
+                            expected: 1,
+                            found: 0,
+                        })?;
+                        let dst = self.new_value(result_kind);
+                        Some(dst)
+                    };
+                    ops.push(Op::CallKnown {
+                        dst,
+                        callee: spec.identity,
+                        args: values,
+                        arg_kinds: spec
+                            .node
+                            .plan
+                            .args
+                            .iter()
+                            .copied()
+                            .map(numeric_kind)
+                            .collect::<Result<Vec<_>, _>>()?,
+                        receiver: spec.include_receiver.then_some(0),
+                        result: result_kind,
+                        arg_locations: spec.abi()?,
+                        call_site: offset as u32,
+                    });
+                    if let Some(value) = dst {
+                        let dst_raw = dst_raw.ok_or(BytecodeLoopError::Schema {
+                            offset,
+                            opcode: name,
+                        })?;
+                        let register = VirtualRegister::from_offset(dst_raw).ok_or(
+                            BytecodeLoopError::Schema {
+                                offset,
+                                opcode: name,
+                            },
+                        )?;
+                        let VirtualRegister::Local(local) = register else {
+                            return Err(BytecodeLoopError::Schema {
+                                offset,
+                                opcode: name,
+                            });
+                        };
+                        current.insert(local, value);
+                    }
+                    if !ignore_result {
+                        continue;
+                    }
                 }
                 "op_add" => {
                     let dst = register(0)?;
@@ -803,11 +1030,459 @@ impl<'a> Builder<'a> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LocalFlow {
+    Next,
+    Conditional,
+    Jump,
+    Return,
+}
+
+struct LocalInst {
+    offset: usize,
+    end: usize,
+    opcode: &'static str,
+    flow: LocalFlow,
+    target: Option<usize>,
+    uses: Vec<u32>,
+    defs: Vec<u32>,
+}
+
+fn stream_has_calls(block: &BlockView<'_>) -> Result<bool, BytecodeLoopError> {
+    for item in instructions(&block.bytecode().bytes) {
+        let inst = item.map_err(|error| BytecodeLoopError::Decode { offset: 0, error })?;
+        if inst.opcode().name.starts_with("op_call") {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn local_index(raw: i32) -> Option<u32> {
+    (raw < 0).then_some(!raw as u32)
+}
+
+fn numeric_binary(name: &str) -> bool {
+    matches!(
+        name,
+        "op_add"
+            | "op_sub"
+            | "op_mul"
+            | "op_div"
+            | "op_mod"
+            | "op_pow"
+            | "op_bitand"
+            | "op_bitor"
+            | "op_bitxor"
+            | "op_lshift"
+            | "op_rshift"
+            | "op_urshift"
+            | "op_less"
+            | "op_lesseq"
+            | "op_greater"
+            | "op_greatereq"
+            | "op_eq"
+            | "op_neq"
+            | "op_stricteq"
+            | "op_nstricteq"
+    )
+}
+
+fn numeric_unary(name: &str) -> bool {
+    matches!(
+        name,
+        "op_mov"
+            | "op_to_numeric"
+            | "op_to_number"
+            | "op_negate"
+            | "op_bitnot"
+            | "op_not"
+            | "op_unsigned"
+            | "op_typeof"
+    )
+}
+
+fn decode_local_inst(
+    inst: &crate::bytecode::Instruction<'_>,
+) -> Result<LocalInst, BytecodeLoopError> {
+    let name = inst.opcode().name;
+    let offset = inst.offset();
+    let end = offset + inst.size();
+    let values: Vec<crate::bytecode::Value> =
+        inst.operands().map(|operand| operand.value).collect();
+    let mut uses = Vec::new();
+    let mut defs = Vec::new();
+    let mut flow = LocalFlow::Next;
+    let mut target = None;
+    match name {
+        "op_enter" => {
+            // The fixed-point below adds every frame local as a definition.
+        }
+        "op_call" | "op_call_ignore_result" => {
+            let ignore = name == "op_call_ignore_result";
+            let dst = if ignore {
+                None
+            } else {
+                values.first().copied()
+            };
+            let callee = values.get(if ignore { 0 } else { 1 }).copied();
+            let argc = values.get(if ignore { 1 } else { 2 }).copied();
+            let argv = values.get(if ignore { 2 } else { 3 }).copied();
+            let (
+                Some(crate::bytecode::Value::Register(callee)),
+                Some(crate::bytecode::Value::Unsigned(argc)),
+                Some(crate::bytecode::Value::Unsigned(argv)),
+            ) = (callee, argc, argv)
+            else {
+                return Err(BytecodeLoopError::Schema {
+                    offset,
+                    opcode: name,
+                });
+            };
+            if let Some(crate::bytecode::Value::Register(raw)) = dst
+                && let Some(local) = local_index(raw)
+            {
+                defs.push(local);
+            }
+            if let Some(local) = local_index(callee) {
+                uses.push(local);
+            }
+            let end = (argv as usize)
+                .checked_sub(FIRST_ARGUMENT_REGISTER as usize)
+                .ok_or(BytecodeLoopError::Schema {
+                    offset,
+                    opcode: name,
+                })?;
+            if argc == 0 {
+                return Err(BytecodeLoopError::Schema {
+                    offset,
+                    opcode: name,
+                });
+            }
+            let count = argc as usize - 1;
+            if count > end {
+                return Err(BytecodeLoopError::Schema {
+                    offset,
+                    opcode: name,
+                });
+            }
+            uses.push(end as u32);
+            for slot in end - count..end {
+                uses.push(slot as u32);
+            }
+        }
+        "op_inc" | "op_dec" => {
+            if let Some(Value::Register(raw)) = values.first()
+                && let Some(local) = local_index(*raw)
+            {
+                uses.push(local);
+                defs.push(local);
+            }
+        }
+        "op_jmp" => {
+            flow = LocalFlow::Jump;
+            target = inst
+                .branch_target(|_| None)
+                .map_err(|error| BytecodeLoopError::Decode { offset, error })?;
+        }
+        "op_jfalse" | "op_jtrue" => {
+            flow = LocalFlow::Conditional;
+            target = inst
+                .branch_target(|_| None)
+                .map_err(|error| BytecodeLoopError::Decode { offset, error })?;
+            if let Some(Value::Register(raw)) = values.first()
+                && let Some(local) = local_index(*raw)
+            {
+                uses.push(local);
+            }
+        }
+        "op_ret" => {
+            flow = LocalFlow::Return;
+            if let Some(Value::Register(raw)) = values.first()
+                && let Some(local) = local_index(*raw)
+            {
+                uses.push(local);
+            }
+        }
+        "op_loop_hint" => {}
+        _ if numeric_binary(name) => {
+            if let Some(Value::Register(raw)) = values.first()
+                && let Some(local) = local_index(*raw)
+            {
+                defs.push(local);
+            }
+            for value in values.iter().skip(1).take(2) {
+                if let Value::Register(raw) = value
+                    && let Some(local) = local_index(*raw)
+                {
+                    uses.push(local);
+                }
+            }
+        }
+        _ if numeric_unary(name) => {
+            if let Some(Value::Register(raw)) = values.first()
+                && let Some(local) = local_index(*raw)
+            {
+                defs.push(local);
+            }
+            if let Some(Value::Register(raw)) = values.get(1)
+                && let Some(local) = local_index(*raw)
+            {
+                uses.push(local);
+            }
+        }
+        _ => {
+            return Err(BytecodeLoopError::Unsupported {
+                offset,
+                opcode: name,
+            });
+        }
+    }
+    if flow != LocalFlow::Next && flow != LocalFlow::Return && target.is_none() {
+        return Err(BytecodeLoopError::Schema {
+            offset,
+            opcode: name,
+        });
+    }
+    uses.sort_unstable();
+    uses.dedup();
+    defs.sort_unstable();
+    defs.dedup();
+    Ok(LocalInst {
+        offset,
+        end,
+        opcode: name,
+        flow,
+        target,
+        uses,
+        defs,
+    })
+}
+
+fn local_cfg_and_phis(
+    block: &BlockView<'_>,
+) -> Result<(Cfg, Vec<PhiWithInputs>), BytecodeLoopError> {
+    let mut insts = Vec::new();
+    for item in instructions(&block.bytecode().bytes) {
+        let inst = item.map_err(|error| BytecodeLoopError::Decode { offset: 0, error })?;
+        insts.push(decode_local_inst(&inst)?);
+    }
+    if insts.is_empty() {
+        return Err(BytecodeLoopError::NoReachableBlocks);
+    }
+    let stream_len = block.bytecode().bytes.len();
+    let mut leaders = std::collections::BTreeSet::new();
+    leaders.insert(0usize);
+    for inst in &insts {
+        if let Some(target) = inst.target {
+            leaders.insert(target);
+        }
+        if inst.flow != LocalFlow::Next && inst.end < stream_len {
+            leaders.insert(inst.end);
+        }
+    }
+    if leaders.is_empty() {
+        return Err(BytecodeLoopError::NoReachableBlocks);
+    }
+    let leaders: Vec<usize> = leaders.into_iter().collect();
+    let block_at = |offset: usize| -> Option<usize> {
+        leaders.binary_search(&offset).ok().or_else(|| {
+            leaders
+                .iter()
+                .position(|start| *start <= offset && offset < next_block_start(&leaders, *start))
+        })
+    };
+    let mut blocks: Vec<CfgBlock> = Vec::with_capacity(leaders.len());
+    for (index, start) in leaders.iter().copied().enumerate() {
+        let end = leaders.get(index + 1).copied().unwrap_or(stream_len);
+        if start >= stream_len {
+            continue;
+        }
+        let mut instruction_offsets = Vec::new();
+        let mut last = None;
+        for inst in insts
+            .iter()
+            .filter(|inst| inst.offset >= start && inst.offset < end)
+        {
+            instruction_offsets.push(inst.offset);
+            last = Some(inst);
+        }
+        let Some(last) = last else {
+            continue;
+        };
+        let mut successors = Vec::new();
+        match last.flow {
+            LocalFlow::Jump => {
+                if let Some(target) = last.target.and_then(block_at) {
+                    successors.push(target);
+                }
+            }
+            LocalFlow::Conditional => {
+                if let Some(target) = last.target.and_then(block_at) {
+                    successors.push(target);
+                }
+                if let Some(fallthrough) = block_at(last.end) {
+                    successors.push(fallthrough);
+                }
+            }
+            LocalFlow::Return => {}
+            LocalFlow::Next => {
+                if let Some(fallthrough) = block_at(last.end) {
+                    successors.push(fallthrough);
+                }
+            }
+        }
+        successors.sort_unstable();
+        successors.dedup();
+        blocks.push(CfgBlock {
+            index: blocks.len(),
+            bytes: start..end,
+            instruction_offsets,
+            terminator: last.opcode,
+            successors,
+            predecessors: Vec::new(),
+            reachable: false,
+            live_in: BTreeSet::new(),
+            live_out: BTreeSet::new(),
+        });
+    }
+    if blocks.is_empty() {
+        return Err(BytecodeLoopError::NoReachableBlocks);
+    }
+    let mut cfg = Cfg { blocks };
+    for index in 0..cfg.blocks.len() {
+        for successor in cfg.blocks[index].successors.clone() {
+            if let Some(target) = cfg.blocks.get_mut(successor)
+                && !target.predecessors.contains(&index)
+            {
+                target.predecessors.push(index);
+            }
+        }
+    }
+    for block in &mut cfg.blocks {
+        block.predecessors.sort_unstable();
+    }
+    let mut reachable = vec![false; cfg.blocks.len()];
+    let mut stack = vec![0usize];
+    while let Some(index) = stack.pop() {
+        if reachable[index] {
+            continue;
+        }
+        reachable[index] = true;
+        for successor in &cfg.blocks[index].successors {
+            if !reachable[*successor] {
+                stack.push(*successor);
+            }
+        }
+    }
+    for (index, value) in reachable.into_iter().enumerate() {
+        cfg.blocks[index].reachable = value;
+    }
+
+    let local_count = block.locals();
+    let mut block_uses = vec![BTreeSet::new(); cfg.blocks.len()];
+    let mut block_defs = vec![BTreeSet::new(); cfg.blocks.len()];
+    let mut def_blocks = vec![Vec::new(); local_count];
+    for (index, cfg_block) in cfg.blocks.iter().enumerate() {
+        let mut defined = BTreeSet::new();
+        let mut used = BTreeSet::new();
+        for inst in insts.iter().filter(|inst| {
+            inst.offset >= cfg_block.bytes.start && inst.offset < cfg_block.bytes.end
+        }) {
+            for value in &inst.uses {
+                if !defined.contains(value) {
+                    used.insert(*value);
+                }
+            }
+            for value in &inst.defs {
+                if *value >= local_count as u32 {
+                    return Err(BytecodeLoopError::UndefinedLocal {
+                        offset: inst.offset,
+                        local: *value,
+                    });
+                }
+                defined.insert(*value);
+                block_defs[index].insert(*value);
+                if !def_blocks[*value as usize].contains(&index) {
+                    def_blocks[*value as usize].push(index);
+                }
+            }
+        }
+        if cfg_block.bytes.start == 0 && insts.first().is_some_and(|inst| inst.opcode == "op_enter")
+        {
+            for local in 0..local_count as u32 {
+                defined.insert(local);
+                block_defs[index].insert(local);
+                if !def_blocks[local as usize].contains(&index) {
+                    def_blocks[local as usize].push(index);
+                }
+            }
+        }
+        block_uses[index] = used;
+    }
+
+    let mut live_in = vec![BTreeSet::new(); cfg.blocks.len()];
+    let mut live_out = vec![BTreeSet::new(); cfg.blocks.len()];
+    loop {
+        let mut changed = false;
+        for index in (0..cfg.blocks.len()).rev() {
+            let mut out = BTreeSet::new();
+            for successor in &cfg.blocks[index].successors {
+                out.extend(live_in[*successor].iter().copied());
+            }
+            let mut incoming = block_uses[index].clone();
+            for value in out.difference(&block_defs[index]) {
+                incoming.insert(*value);
+            }
+            if live_out[index] != out {
+                live_out[index] = out;
+                changed = true;
+            }
+            if live_in[index] != incoming {
+                live_in[index] = incoming;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    for index in 0..cfg.blocks.len() {
+        cfg.blocks[index].live_in = live_in[index].clone();
+        cfg.blocks[index].live_out = live_out[index].clone();
+    }
+    for defs in &mut def_blocks {
+        defs.sort_unstable();
+    }
+    let dominators = Dominators::new(&cfg)?;
+    let plan = plan_phis(&cfg, &dominators, &def_blocks, &|block, variable| {
+        cfg.blocks[block].live_in.contains(&variable)
+    });
+    let inputs = phi_inputs(&cfg, &dominators, &def_blocks, &plan);
+    Ok((cfg, inputs))
+}
+
+fn next_block_start(leaders: &[usize], start: usize) -> usize {
+    leaders
+        .iter()
+        .copied()
+        .find(|candidate| *candidate > start)
+        .unwrap_or(usize::MAX)
+}
+
 /// Lower a real bytecode function block into the numeric CFG.
 pub fn lower_bytecode_loop(
     block: &BlockView<'_>,
 ) -> Result<LoweredBytecodeLoop, BytecodeLoopError> {
     Builder::new(block)?.build()
+}
+
+/// Lower a function with a registry of known numeric call sites.
+pub fn lower_bytecode_loop_with_calls(
+    block: &BlockView<'_>,
+    registry: &CallRegistry,
+) -> Result<LoweredBytecodeLoop, BytecodeLoopError> {
+    Builder::new_with_registry(block, registry.clone())?.build()
 }
 
 /// The reachable real loop header, if the lowered CFG has a backedge.

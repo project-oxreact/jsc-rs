@@ -18,6 +18,7 @@
 pub mod adapter;
 pub mod bytecode_loop;
 pub mod call_frame;
+pub mod call_registry;
 pub mod call_sim;
 pub mod compare;
 pub mod convert;
@@ -34,7 +35,7 @@ pub mod kernel;
 pub mod loop_plan;
 pub mod transfer;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 /// A general-purpose register number (`wN`/`xN`).
@@ -687,6 +688,10 @@ pub enum MachineError {
     InvalidRegister(u8),
     FrameSlotOutOfRange { slot: u32, limit: usize },
     StepLimit { steps: usize },
+    UnknownCallee(u32),
+    Call(self::call_sim::CallError),
+    CallException,
+    CallAbi,
 }
 
 impl fmt::Display for MachineError {
@@ -706,6 +711,12 @@ impl fmt::Display for MachineError {
             Self::StepLimit { steps } => {
                 write!(f, "execution exceeded the {steps}-step budget")
             }
+            Self::UnknownCallee(builtin) => {
+                write!(f, "no registered nested callee for builtin {builtin}")
+            }
+            Self::Call(error) => write!(f, "nested call: {error}"),
+            Self::CallException => write!(f, "nested call raised an exception"),
+            Self::CallAbi => write!(f, "nested call argument ABI mismatch"),
         }
     }
 }
@@ -731,6 +742,12 @@ pub struct Machine {
     pub stopped_at: Option<u32>,
     /// Instructions retired by the last run.
     pub steps: usize,
+    /// Opt-in bounded nested call graph for registered call builtins.
+    pub call_graph: BTreeMap<u32, self::call_sim::CallNode>,
+    /// Fuel granted to one registered nested call chain.
+    pub call_fuel: usize,
+    /// Last completed or throwing nested call tree, when one executed.
+    pub last_call: Option<self::call_sim::Simulation>,
 }
 
 impl Default for Machine {
@@ -753,7 +770,21 @@ impl Machine {
             stop_label: None,
             stopped_at: None,
             steps: 0,
+            call_graph: BTreeMap::new(),
+            call_fuel: 0,
+            last_call: None,
         }
+    }
+
+    /// Install an opt-in nested call graph and its per-call fuel.
+    pub fn with_calls(
+        mut self,
+        call_graph: BTreeMap<u32, self::call_sim::CallNode>,
+        call_fuel: usize,
+    ) -> Self {
+        self.call_graph = call_graph;
+        self.call_fuel = call_fuel;
+        self
     }
 
     pub fn set_f64(&mut self, register: Fpr, value: f64) {
@@ -818,6 +849,7 @@ impl Machine {
         max_steps: usize,
     ) -> Result<RunOutcome, MachineError> {
         Self::validate_code(code, start, self.frame_limit)?;
+        self.validate_calls(code)?;
         self.pc = start;
         self.outcome = RunOutcome::Completed;
         self.bailout_pc = None;
@@ -1017,30 +1049,35 @@ impl Machine {
                     self.set_frame_u64(*slot, self.fpr[src.0 as usize]);
                 }
                 Instruction::Call { builtin } => {
-                    let gpr_result = match builtin {
-                        1 => Some(u64::from(
-                            (self.gpr[0] as u32).wrapping_add(self.gpr[1] as u32),
-                        )),
-                        _ => Some(self.gpr[0]),
-                    };
-                    let fpr_result = match builtin {
-                        3 => Some(self.fpr[0].wrapping_add(self.fpr[1])),
-                        _ => Some(self.fpr[0]),
-                    };
-                    let saved_gpr: [u64; 10] = std::array::from_fn(|index| self.gpr[19 + index]);
-                    let saved_fpr: [u64; 8] = std::array::from_fn(|index| self.fpr[8 + index]);
-                    self.gpr = [0; 32];
-                    self.fpr = [0; 32];
-                    for (index, value) in saved_gpr.into_iter().enumerate() {
-                        self.gpr[19 + index] = value;
-                    }
-                    for (index, value) in saved_fpr.into_iter().enumerate() {
-                        self.fpr[8 + index] = value;
-                    }
-                    if *builtin == 2 || *builtin == 3 {
-                        self.fpr[0] = fpr_result.unwrap_or(0);
+                    if self::call_registry::CallRegistry::is_registered_builtin(*builtin) {
+                        self.call_registered(*builtin)?;
                     } else {
-                        self.gpr[0] = gpr_result.unwrap_or(0);
+                        let gpr_result = match builtin {
+                            1 => Some(u64::from(
+                                (self.gpr[0] as u32).wrapping_add(self.gpr[1] as u32),
+                            )),
+                            _ => Some(self.gpr[0]),
+                        };
+                        let fpr_result = match builtin {
+                            3 => Some(self.fpr[0].wrapping_add(self.fpr[1])),
+                            _ => Some(self.fpr[0]),
+                        };
+                        let saved_gpr: [u64; 10] =
+                            std::array::from_fn(|index| self.gpr[19 + index]);
+                        let saved_fpr: [u64; 8] = std::array::from_fn(|index| self.fpr[8 + index]);
+                        self.gpr = [0; 32];
+                        self.fpr = [0; 32];
+                        for (index, value) in saved_gpr.into_iter().enumerate() {
+                            self.gpr[19 + index] = value;
+                        }
+                        for (index, value) in saved_fpr.into_iter().enumerate() {
+                            self.fpr[8 + index] = value;
+                        }
+                        if *builtin == 2 || *builtin == 3 {
+                            self.fpr[0] = fpr_result.unwrap_or(0);
+                        } else {
+                            self.gpr[0] = gpr_result.unwrap_or(0);
+                        }
                     }
                 }
                 Instruction::Sxtw { dst, src } => {
@@ -1184,6 +1221,97 @@ impl Machine {
         let result = self.try_run_from(code, start, max_steps);
         self.stop_label = None;
         result
+    }
+
+    fn call_registered(&mut self, builtin: u32) -> Result<(), MachineError> {
+        let node = self
+            .call_graph
+            .get(&builtin)
+            .cloned()
+            .ok_or(MachineError::UnknownCallee(builtin))?;
+        let mut args = Vec::with_capacity(node.plan.args.len());
+        for (kind, location) in node.plan.args.iter().zip(&node.plan.arg_locations) {
+            let value = match (kind, location) {
+                (
+                    self::call_frame::ArgKind::Int32,
+                    self::call_frame::ArgLocation::Gpr(register),
+                ) => self::call_sim::CallValue::Int32(self.gpr[register.0 as usize] as u32 as i32),
+                (
+                    self::call_frame::ArgKind::Int52,
+                    self::call_frame::ArgLocation::Gpr(register),
+                ) => self::call_sim::CallValue::Int52(self.gpr[register.0 as usize] as i64),
+                (
+                    self::call_frame::ArgKind::Double,
+                    self::call_frame::ArgLocation::Fpr(register),
+                ) => self::call_sim::CallValue::Double(self.f64(*register)),
+                _ => return Err(MachineError::CallAbi),
+            };
+            args.push(value);
+        }
+        let mut call = node;
+        call.args = args;
+        let simulation =
+            self::call_sim::simulate(&call, self.call_fuel).map_err(MachineError::Call)?;
+        self.last_call = Some(simulation.clone());
+        if simulation.outcome != self::call_sim::CallOutcome::Return {
+            return Err(MachineError::CallException);
+        }
+        // Match the shared call-clobber convention: caller-saved registers are
+        // destroyed, callee-saved values come back from the child snapshot.
+        self.gpr[0..19].fill(0);
+        self.fpr[0..8].fill(0);
+        for (saved, value) in &simulation.snapshot.callee_saved {
+            match (saved, value) {
+                (
+                    self::call_frame::CalleeSaved::Gpr(register),
+                    self::call_sim::CallValue::Int32(value),
+                ) => self.gpr[register.0 as usize] = u64::from(*value as u32),
+                (
+                    self::call_frame::CalleeSaved::Gpr(register),
+                    self::call_sim::CallValue::Int52(value),
+                ) => self.gpr[register.0 as usize] = *value as u64,
+                (
+                    self::call_frame::CalleeSaved::Fpr(register),
+                    self::call_sim::CallValue::Double(value),
+                ) => self.fpr[register.0 as usize] = value.to_bits(),
+                _ => {}
+            }
+        }
+        match (call.plan.result, simulation.result) {
+            (None, _) => {}
+            (
+                Some(self::call_frame::ArgKind::Double),
+                Some(self::call_sim::CallValue::Double(value)),
+            ) => {
+                self.fpr[0] = value.to_bits();
+            }
+            (
+                Some(self::call_frame::ArgKind::Int32),
+                Some(self::call_sim::CallValue::Int32(value)),
+            ) => {
+                self.gpr[0] = u64::from(value as u32);
+            }
+            (
+                Some(self::call_frame::ArgKind::Int52),
+                Some(self::call_sim::CallValue::Int52(value)),
+            ) => {
+                self.gpr[0] = value as u64;
+            }
+            _ => return Err(MachineError::CallAbi),
+        }
+        Ok(())
+    }
+
+    fn validate_calls(&self, code: &[Instruction]) -> Result<(), MachineError> {
+        for instruction in code {
+            if let Instruction::Call { builtin } = instruction
+                && self::call_registry::CallRegistry::is_registered_builtin(*builtin)
+                && !self.call_graph.contains_key(builtin)
+            {
+                return Err(MachineError::UnknownCallee(*builtin));
+            }
+        }
+        Ok(())
     }
 
     /// Validate labels, registers, start and frame slots without executing.

@@ -218,6 +218,23 @@ pub enum Op {
         args: Vec<ValueId>,
         builtin: u32,
     },
+    /// Check that a call-site register holds the registered callee token.
+    CheckCallIdentity {
+        callee: ValueId,
+        identity: u32,
+        call_site: u32,
+    },
+    /// A registered numeric call with explicit ABI locations.
+    CallKnown {
+        dst: Option<ValueId>,
+        callee: u32,
+        args: Vec<ValueId>,
+        arg_kinds: Vec<NumericKind>,
+        receiver: Option<usize>,
+        result: Option<NumericKind>,
+        arg_locations: Vec<Location>,
+        call_site: u32,
+    },
     BailoutIf {
         kind: BailoutKind,
         condition: Condition,
@@ -246,7 +263,8 @@ impl Op {
                 vec![*lhs, *rhs]
             }
             Self::Cmp32 { lhs, rhs } => vec![*lhs, *rhs],
-            Self::Call { args, .. } => args.clone(),
+            Self::Call { args, .. } | Self::CallKnown { args, .. } => args.clone(),
+            Self::CheckCallIdentity { callee, .. } => vec![*callee],
             Self::BailoutIf { .. } => Vec::new(),
         }
     }
@@ -268,8 +286,10 @@ impl Op {
             | Self::Neg32 { dst, .. }
             | Self::Add64 { dst, .. }
             | Self::Fadd { dst, .. } => vec![*dst],
-            Self::Call { dst, .. } => dst.iter().copied().collect(),
-            Self::Cmp32 { .. } | Self::BailoutIf { .. } => Vec::new(),
+            Self::Call { dst, .. } | Self::CallKnown { dst, .. } => dst.iter().copied().collect(),
+            Self::Cmp32 { .. } | Self::CheckCallIdentity { .. } | Self::BailoutIf { .. } => {
+                Vec::new()
+            }
         }
     }
 
@@ -665,6 +685,99 @@ impl Op {
                     }
                     if let Some(slot) = slot {
                         code.push(Instruction::StoreFrame32 { src: dst, slot });
+                    }
+                }
+            }
+            Self::CheckCallIdentity {
+                callee, identity, ..
+            } => {
+                let callee = self.load_gpr(
+                    *callee,
+                    NumericKind::Int32,
+                    allocation,
+                    Gpr(SPILL_SCRATCH_GPR2),
+                    &mut code,
+                );
+                code.push(Instruction::MovImm32 {
+                    dst: Gpr(SPILL_SCRATCH_GPR),
+                    value: *identity,
+                });
+                code.push(Instruction::Cmp32 {
+                    lhs: callee,
+                    rhs: Gpr(SPILL_SCRATCH_GPR),
+                });
+                exits.push(OpExit {
+                    instruction: code.len(),
+                    kind: BailoutKind::BadType,
+                    condition: Condition::Ne,
+                    recovery: Recovery::None,
+                });
+                code.push(Instruction::BailoutIf(BailoutPlan {
+                    kind: BailoutKind::BadType,
+                    condition: Condition::Ne,
+                    recovery: Recovery::None,
+                }));
+            }
+            Self::CallKnown {
+                dst,
+                callee,
+                args,
+                arg_kinds,
+                result,
+                arg_locations,
+                ..
+            } => {
+                for ((arg, kind), location) in args.iter().zip(arg_kinds).zip(arg_locations) {
+                    match (location, kind) {
+                        (Location::Gpr(target), NumericKind::Int32)
+                        | (Location::Gpr(target), NumericKind::Int52) => {
+                            let src = self.load_gpr(
+                                *arg,
+                                *kind,
+                                allocation,
+                                Gpr(SPILL_SCRATCH_GPR),
+                                &mut code,
+                            );
+                            if src != *target {
+                                if *kind == NumericKind::Int52 {
+                                    code.push(Instruction::Mov64 { dst: *target, src });
+                                } else {
+                                    code.push(Instruction::Mov32 { dst: *target, src });
+                                }
+                            }
+                        }
+                        (Location::Fpr(target), NumericKind::Double) => {
+                            let src =
+                                self.load_fpr(*arg, allocation, Fpr(SPILL_SCRATCH_FPR), &mut code);
+                            if src != *target {
+                                code.push(Instruction::FmovFpr { dst: *target, src });
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                code.push(Instruction::Call {
+                    builtin: super::call_registry::CallRegistry::builtin(*callee),
+                });
+                if let (Some(dst), Some(kind)) = (dst, result) {
+                    if *kind == NumericKind::Double {
+                        let (dst, slot) =
+                            self.fpr_destination(*dst, allocation, Fpr(SPILL_SCRATCH_FPR));
+                        if dst != Fpr(0) {
+                            code.push(Instruction::FmovFpr { dst, src: Fpr(0) });
+                        }
+                        if let Some(slot) = slot {
+                            code.push(Instruction::StoreFrameFpr { src: dst, slot });
+                        }
+                    } else {
+                        let (dst, slot) =
+                            self.gpr_destination(*dst, allocation, Gpr(SPILL_SCRATCH_GPR));
+                        if dst != Gpr(0) {
+                            code.push(Instruction::Mov32 { dst, src: Gpr(0) });
+                        }
+                        if let Some(slot) = slot {
+                            code.push(Instruction::StoreFrame32 { src: dst, slot });
+                        }
                     }
                 }
             }
@@ -1076,6 +1189,38 @@ impl Program {
                 }
                 Ok(())
             }
+            Op::CheckCallIdentity { callee, .. } => expect(*callee, NumericKind::Int32),
+            Op::CallKnown {
+                dst,
+                args,
+                arg_kinds,
+                receiver,
+                result,
+                arg_locations,
+                ..
+            } => {
+                if args.len() != arg_kinds.len() || args.len() != arg_locations.len() {
+                    return Err(ProgramError::CallAbi);
+                }
+                if receiver.is_some_and(|index| index >= args.len()) {
+                    return Err(ProgramError::CallAbi);
+                }
+                for ((arg, kind), location) in args.iter().zip(arg_kinds).zip(arg_locations) {
+                    expect(*arg, *kind)?;
+                    match (kind, location) {
+                        (NumericKind::Double, Location::Gpr(_))
+                        | (NumericKind::Int32 | NumericKind::Int52, Location::Fpr(_)) => {
+                            return Err(ProgramError::CallAbi);
+                        }
+                        _ => {}
+                    }
+                }
+                match (dst, result) {
+                    (Some(dst), Some(kind)) => expect(*dst, *kind),
+                    (None, None) => Ok(()),
+                    _ => Err(ProgramError::CallAbi),
+                }
+            }
             Op::BailoutIf { .. } => Ok(()),
         }
     }
@@ -1243,6 +1388,7 @@ pub enum ProgramError {
         value: ValueId,
         what: &'static str,
     },
+    CallAbi,
     KindMismatch {
         value: ValueId,
         kind: NumericKind,
@@ -1299,6 +1445,7 @@ impl fmt::Display for ProgramError {
             Self::BadRecoveryKind(value) => {
                 write!(f, "recovery destination {value} is not Int32")
             }
+            Self::CallAbi => write!(f, "call argument or result kinds do not match its ABI"),
             Self::LivenessDidNotConverge => write!(f, "liveness did not converge"),
         }
     }
@@ -1451,7 +1598,7 @@ impl Program {
         let mut call_live = BTreeSet::new();
         for block in 0..self.blocks.len() {
             for (index, op) in self.blocks[block].instructions.iter().enumerate() {
-                if let Op::Call { dst, .. } = op {
+                if let Op::Call { dst, .. } | Op::CallKnown { dst, .. } = op {
                     for value in &liveness.live_after[block][index] {
                         if Some(*value) != *dst {
                             call_live.insert(*value);

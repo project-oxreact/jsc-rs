@@ -69,11 +69,13 @@ pub struct FrameSnapshot {
     pub callee_saved: BTreeMap<CalleeSaved, CallValue>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Simulation {
     pub outcome: CallOutcome,
     pub result: Option<CallValue>,
     pub snapshot: FrameSnapshot,
+    /// Direct child simulation, retained for caller/child reconstruction.
+    pub child: Option<Box<Simulation>>,
     pub calls: usize,
 }
 
@@ -171,6 +173,7 @@ fn simulate_at(node: &CallNode, fuel: usize, depth: usize) -> Result<Simulation,
                 outcome: CallOutcome::Return,
                 result: Some(*value),
                 snapshot,
+                child: None,
                 calls: 1,
             })
         }
@@ -178,6 +181,7 @@ fn simulate_at(node: &CallNode, fuel: usize, depth: usize) -> Result<Simulation,
             outcome: CallOutcome::Exception,
             result: None,
             snapshot,
+            child: None,
             calls: 1,
         }),
         CallBody::Call { callee, op } => {
@@ -187,7 +191,8 @@ fn simulate_at(node: &CallNode, fuel: usize, depth: usize) -> Result<Simulation,
                     outcome: CallOutcome::Exception,
                     result: None,
                     snapshot,
-                    calls: child.calls + 1,
+                    child: Some(Box::new(child)),
+                    calls: 1,
                 });
             }
             // Caller-saved registers are clobbered; callee-saved values survive.
@@ -218,11 +223,13 @@ fn simulate_at(node: &CallNode, fuel: usize, depth: usize) -> Result<Simulation,
                 }
             };
             set_result(&mut snapshot, node.plan.result_location, result)?;
+            let calls = child.calls + 1;
             Ok(Simulation {
                 outcome: CallOutcome::Return,
                 result: Some(result),
                 snapshot,
-                calls: child.calls + 1,
+                child: Some(Box::new(child)),
+                calls,
             })
         }
     }

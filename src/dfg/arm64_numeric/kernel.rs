@@ -712,6 +712,62 @@ pub struct OsrRun {
 }
 
 impl OsrEntry {
+    /// Check every import against the header's allocation home and kind
+    /// before the first resumed instruction executes.
+    pub fn verify_imports(&self) -> Result<(), LoopKernelError> {
+        let position = Position {
+            block: self.header,
+            index: 0,
+        };
+        for (value, (location, _)) in &self.imports {
+            let kind = *self
+                .plan
+                .program
+                .value_kinds
+                .get(value)
+                .ok_or(LoopKernelError::MissingFunction)?;
+            let home = self.plan.allocation.location_at(*value, position).ok_or(
+                LoopKernelError::LocationKind {
+                    value: *value,
+                    location: *location,
+                },
+            )?;
+            let home_matches = matches!(
+                (kind, home),
+                (
+                    super::adapter::NumericKind::Int32 | super::adapter::NumericKind::Int52,
+                    Location::Gpr(_) | Location::Frame(_)
+                ) | (
+                    super::adapter::NumericKind::Double,
+                    Location::Fpr(_) | Location::Frame(_)
+                )
+            );
+            if !home_matches {
+                return Err(LoopKernelError::LocationKind {
+                    value: *value,
+                    location: home,
+                });
+            }
+            let file_matches = matches!(
+                (kind, location),
+                (
+                    super::adapter::NumericKind::Int32 | super::adapter::NumericKind::Int52,
+                    Location::Gpr(_) | Location::Frame(_)
+                ) | (
+                    super::adapter::NumericKind::Double,
+                    Location::Fpr(_) | Location::Frame(_)
+                )
+            );
+            if !file_matches {
+                return Err(LoopKernelError::LocationKind {
+                    value: *value,
+                    location: *location,
+                });
+            }
+        }
+        Ok(())
+    }
+
     pub fn run(&self) -> Result<OsrRun, LoopKernelError> {
         self.run_budget(OSR_STEP_LIMIT)
     }
@@ -719,24 +775,47 @@ impl OsrEntry {
     /// Resume at the loop header with an explicit step budget for the entry
     /// moves and the resumed code.
     pub fn run_budget(&self, fuel: usize) -> Result<OsrRun, LoopKernelError> {
+        self.run_budget_with_calls(fuel, BTreeMap::new(), 0)
+    }
+
+    /// Resume with an opt-in nested call graph for call-bearing loops.
+    pub fn run_budget_with_calls(
+        &self,
+        fuel: usize,
+        call_graph: BTreeMap<u32, super::call_sim::CallNode>,
+        call_fuel: usize,
+    ) -> Result<OsrRun, LoopKernelError> {
+        self.verify_imports()?;
         let frame = self.plan.allocation.frame.len();
         let limit = frame + self.plan.input_slots.len();
-        let mut machine = Machine::new();
+        let mut machine = Machine::new().with_calls(call_graph, call_fuel);
         machine.ensure_frame(limit);
         machine.frame_limit = Some(limit);
         for (location, value) in self.imports.values() {
             set_location(&mut machine, *location, *value)?;
         }
-        if let super::RunOutcome::Bailed(kind) = machine
-            .try_run_from(&self.moves, 0, fuel)
-            .map_err(LoopKernelError::Machine)?
-        {
+        let moves = match machine.try_run_from(&self.moves, 0, fuel) {
+            Ok(outcome) => outcome,
+            Err(super::MachineError::CallException) => {
+                return Err(LoopKernelError::CallException(
+                    machine.last_call.clone().map(Box::new),
+                ));
+            }
+            Err(error) => return Err(LoopKernelError::Machine(error)),
+        };
+        if let super::RunOutcome::Bailed(kind) = moves {
             return Err(LoopKernelError::Bailed(kind));
         }
-        if let super::RunOutcome::Bailed(kind) = machine
-            .try_run_from(&self.code, self.entry_pc, fuel)
-            .map_err(LoopKernelError::Machine)?
-        {
+        let outcome = match machine.try_run_from(&self.code, self.entry_pc, fuel) {
+            Ok(outcome) => outcome,
+            Err(super::MachineError::CallException) => {
+                return Err(LoopKernelError::CallException(
+                    machine.last_call.clone().map(Box::new),
+                ));
+            }
+            Err(error) => return Err(LoopKernelError::Machine(error)),
+        };
+        if let super::RunOutcome::Bailed(kind) = outcome {
             return Err(LoopKernelError::Bailed(kind));
         }
         let block = self
@@ -832,6 +911,11 @@ pub enum LoopKernelError {
     Bailed(BailoutKind),
     Move(MoveError),
     Machine(super::MachineError),
+    CallException(Option<Box<super::call_sim::Simulation>>),
+    LocationKind {
+        value: super::exit::ValueId,
+        location: Location,
+    },
     Bytecode(super::bytecode_loop::BytecodeLoopError),
     Interval(super::interval::IntervalError),
 }
@@ -848,6 +932,10 @@ impl fmt::Display for LoopKernelError {
             Self::Bailed(kind) => write!(f, "osr bailed with {kind:?}"),
             Self::Move(error) => write!(f, "osr move: {error}"),
             Self::Machine(error) => write!(f, "machine: {error}"),
+            Self::CallException(_) => write!(f, "nested call raised an exception"),
+            Self::LocationKind { value, location } => {
+                write!(f, "OSR import {value} does not fit {location:?}")
+            }
             Self::Bytecode(error) => write!(f, "bytecode: {error}"),
             Self::Interval(error) => write!(f, "interval: {error}"),
         }

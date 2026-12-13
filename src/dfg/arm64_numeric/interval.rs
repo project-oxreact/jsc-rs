@@ -114,7 +114,7 @@ impl IntervalAllocation {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum IntervalError {
     MissingKind(ValueId),
     NoLocation(ValueId, Position),
@@ -143,6 +143,7 @@ pub enum IntervalError {
     MultipleReturns(usize),
     StepLimit,
     Machine(super::MachineError),
+    CallException(Option<Box<super::call_sim::Simulation>>),
     Frame(super::exit::FrameError),
     Exit(ExitError),
 }
@@ -185,6 +186,7 @@ impl fmt::Display for IntervalError {
             }
             Self::StepLimit => write!(f, "execution exceeded the bounded step limit"),
             Self::Machine(error) => write!(f, "machine: {error}"),
+            Self::CallException(_) => write!(f, "nested call raised an exception"),
             Self::Frame(error) => write!(f, "frame: {error}"),
             Self::Exit(error) => write!(f, "exit: {error}"),
         }
@@ -242,7 +244,7 @@ pub fn allocate(
         }
         let mut calls = Vec::new();
         for (index, op) in block.instructions.iter().enumerate() {
-            if matches!(op, Op::Call { .. }) {
+            if matches!(op, Op::Call { .. } | Op::CallKnown { .. }) {
                 calls.push(index as u32);
             }
         }
@@ -799,7 +801,7 @@ fn coalesce(
             let has_call = block
                 .instructions
                 .iter()
-                .any(|op| matches!(op, Op::Call { .. }));
+                .any(|op| matches!(op, Op::Call { .. } | Op::CallKnown { .. }));
             for successor in block.successors() {
                 let successor_index = successor;
                 let values: Vec<ValueId> = liveness.live_out[block_index as usize]
@@ -926,7 +928,7 @@ fn build_safepoints(
             .or_default()
             .extend(liveness.live_in[block_index as usize].iter().copied());
         for (index, op) in block.instructions.iter().enumerate() {
-            if matches!(op, Op::Call { .. }) {
+            if matches!(op, Op::Call { .. } | Op::CallKnown { .. }) {
                 points
                     .entry(Position {
                         block: block_index,
@@ -1023,6 +1025,27 @@ pub fn validate_allocation(
                     position,
                     location: segment.location,
                 });
+            }
+            match (kind, segment.location) {
+                (NumericKind::Double, Location::Gpr(register))
+                    if register.0 <= super::exit::MAX_ALLOC_GPR =>
+                {
+                    return Err(IntervalError::KindMismatch {
+                        value: *value,
+                        position,
+                        location: Location::Gpr(register),
+                    });
+                }
+                (NumericKind::Int32 | NumericKind::Int52, Location::Fpr(register))
+                    if register.0 <= super::exit::MAX_ALLOC_FPR =>
+                {
+                    return Err(IntervalError::KindMismatch {
+                        value: *value,
+                        position,
+                        location: Location::Fpr(register),
+                    });
+                }
+                _ => {}
             }
             match segment.location {
                 Location::Gpr(register) => {
@@ -1243,7 +1266,18 @@ impl LoweredIntervalPlan {
         &self,
         inputs: &BTreeMap<ValueId, ExitValue>,
     ) -> Result<IntervalRun, IntervalError> {
-        let mut machine = Machine::new();
+        self.run_with_inputs_calls(inputs, BTreeMap::new(), 0)
+    }
+
+    /// Execute with an opt-in bounded nested call graph. Registered call
+    /// builtins are refused if the graph is empty.
+    pub fn run_with_inputs_calls(
+        &self,
+        inputs: &BTreeMap<ValueId, ExitValue>,
+        call_graph: BTreeMap<u32, super::call_sim::CallNode>,
+        call_fuel: usize,
+    ) -> Result<IntervalRun, IntervalError> {
+        let mut machine = Machine::new().with_calls(call_graph, call_fuel);
         let frame = self.allocation.frame.len();
         let limit = frame + self.input_slots.len();
         machine.ensure_frame(limit);
@@ -1267,9 +1301,15 @@ impl LoweredIntervalPlan {
             }
             set_argument(&mut machine, *slot, input);
         }
-        let outcome = machine
-            .try_run_from(&self.code, 0, STEP_LIMIT)
-            .map_err(IntervalError::Machine)?;
+        let outcome = match machine.try_run_from(&self.code, 0, STEP_LIMIT) {
+            Ok(outcome) => outcome,
+            Err(super::MachineError::CallException) => {
+                return Err(IntervalError::CallException(
+                    machine.last_call.clone().map(Box::new),
+                ));
+            }
+            Err(error) => return Err(IntervalError::Machine(error)),
+        };
         if outcome == RunOutcome::Completed {
             let block = self
                 .program
@@ -1980,7 +2020,7 @@ fn lower_op(
                 if Some(*value) == *dst {
                     continue;
                 }
-                let Some(post) = allocation.location_at(*value, result) else {
+                let Some(post) = allocation.location_at(*value, position.after()) else {
                     continue;
                 };
                 let pre = allocation.location_at(*value, position);
@@ -2075,6 +2115,187 @@ fn lower_op(
                 }
                 if let Some(slot) = slot {
                     code.push(Instruction::StoreFrame32 { src: dst, slot });
+                }
+            }
+        }
+        Op::CheckCallIdentity {
+            callee, identity, ..
+        } => {
+            let callee = load_gpr(
+                *callee,
+                NumericKind::Int32,
+                allocation,
+                position,
+                Gpr(super::exit::SPILL_SCRATCH_GPR2),
+                &mut code,
+            );
+            code.push(Instruction::MovImm32 {
+                dst: Gpr(super::exit::SPILL_SCRATCH_GPR),
+                value: *identity,
+            });
+            code.push(Instruction::Cmp32 {
+                lhs: callee,
+                rhs: Gpr(super::exit::SPILL_SCRATCH_GPR),
+            });
+            exits.push(OpExit {
+                instruction: code.len(),
+                kind: BailoutKind::BadType,
+                condition: Condition::Ne,
+                recovery: Recovery::None,
+            });
+            code.push(Instruction::BailoutIf(BailoutPlan {
+                kind: BailoutKind::BadType,
+                condition: Condition::Ne,
+                recovery: Recovery::None,
+            }));
+        }
+        Op::CallKnown {
+            dst,
+            callee,
+            args,
+            arg_kinds,
+            result,
+            arg_locations,
+            ..
+        } => {
+            let live = &liveness.live_after[block.id as usize][index as usize];
+            for value in live {
+                if Some(*value) == *dst {
+                    continue;
+                }
+                let Some(post) = allocation.location_at(*value, position.after()) else {
+                    continue;
+                };
+                let pre = allocation.location_at(*value, position);
+                if pre == Some(post) {
+                    continue;
+                }
+                let kind = allocation
+                    .segments
+                    .get(value)
+                    .and_then(|segments| segments.first())
+                    .map(|segment| segment.kind)
+                    .unwrap_or(NumericKind::Int32);
+                match post {
+                    Location::Frame(slot) => {
+                        if let Some(pre) = pre {
+                            code.extend(store_location(pre, slot, allocation, *value));
+                        } else if let Some(remat) = allocation.remat_at(*value, position) {
+                            code.extend(materialize_to(remat, Location::Frame(slot)));
+                        }
+                    }
+                    Location::Gpr(target) => match pre {
+                        Some(Location::Gpr(source)) => {
+                            if kind == NumericKind::Int52 {
+                                code.push(Instruction::Mov64 {
+                                    dst: target,
+                                    src: source,
+                                });
+                            } else {
+                                code.push(Instruction::Mov32 {
+                                    dst: target,
+                                    src: source,
+                                });
+                            }
+                        }
+                        Some(Location::Frame(slot)) => {
+                            if kind == NumericKind::Int52 {
+                                code.push(Instruction::LoadFrame64 { dst: target, slot });
+                            } else {
+                                code.push(Instruction::LoadFrame32 { dst: target, slot });
+                            }
+                        }
+                        None => {
+                            if let Some(remat) = allocation.remat_at(*value, position) {
+                                code.extend(materialize_to(remat, Location::Gpr(target)));
+                            }
+                        }
+                        Some(Location::Fpr(_)) => {}
+                    },
+                    Location::Fpr(target) => match pre {
+                        Some(Location::Fpr(source)) => {
+                            code.push(Instruction::FmovFpr {
+                                dst: target,
+                                src: source,
+                            });
+                        }
+                        Some(Location::Frame(slot)) => {
+                            code.push(Instruction::LoadFrameFpr { dst: target, slot });
+                        }
+                        None => {
+                            if let Some(remat) = allocation.remat_at(*value, position) {
+                                code.extend(materialize_to(remat, Location::Fpr(target)));
+                            }
+                        }
+                        Some(Location::Gpr(_)) => {}
+                    },
+                }
+            }
+            for ((arg, kind), location) in args.iter().zip(arg_kinds).zip(arg_locations) {
+                match (location, kind) {
+                    (Location::Gpr(target), NumericKind::Int32)
+                    | (Location::Gpr(target), NumericKind::Int52) => {
+                        let src = load_gpr(
+                            *arg,
+                            *kind,
+                            allocation,
+                            position,
+                            Gpr(super::exit::SPILL_SCRATCH_GPR),
+                            &mut code,
+                        );
+                        if src != *target {
+                            if *kind == NumericKind::Int52 {
+                                code.push(Instruction::Mov64 { dst: *target, src });
+                            } else {
+                                code.push(Instruction::Mov32 { dst: *target, src });
+                            }
+                        }
+                    }
+                    (Location::Fpr(target), NumericKind::Double) => {
+                        let src = load_fpr(
+                            *arg,
+                            allocation,
+                            position,
+                            Fpr(super::exit::SPILL_SCRATCH_FPR),
+                            &mut code,
+                        );
+                        if src != *target {
+                            code.push(Instruction::FmovFpr { dst: *target, src });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            code.push(Instruction::Call {
+                builtin: super::call_registry::CallRegistry::builtin(*callee),
+            });
+            if let (Some(dst), Some(kind)) = (dst, result) {
+                if *kind == NumericKind::Double {
+                    let (dst, slot) = dest_fpr(
+                        *dst,
+                        allocation,
+                        position.after(),
+                        Fpr(super::exit::SPILL_SCRATCH_FPR),
+                    );
+                    if dst != Fpr(0) {
+                        code.push(Instruction::FmovFpr { dst, src: Fpr(0) });
+                    }
+                    if let Some(slot) = slot {
+                        code.push(Instruction::StoreFrameFpr { src: dst, slot });
+                    }
+                } else {
+                    let (dst, slot) = dest_gpr(
+                        *dst,
+                        allocation,
+                        position.after(),
+                        Gpr(super::exit::SPILL_SCRATCH_GPR),
+                    );
+                    if dst != Gpr(0) {
+                        code.push(Instruction::Mov32 { dst, src: Gpr(0) });
+                    }
+                    if let Some(slot) = slot {
+                        code.push(Instruction::StoreFrame32 { src: dst, slot });
+                    }
                 }
             }
         }

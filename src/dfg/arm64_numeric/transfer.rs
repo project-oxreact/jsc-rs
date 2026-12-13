@@ -16,7 +16,10 @@ use std::fmt;
 use crate::compiler::Script;
 
 use super::adapter::{ExitValue, Location};
-use super::bytecode_loop::{BytecodeLoopError, LoweredBytecodeLoop, lower_bytecode_loop};
+use super::bytecode_loop::{
+    BytecodeLoopError, LoweredBytecodeLoop, lower_bytecode_loop, lower_bytecode_loop_with_calls,
+};
+use super::call_registry::CallRegistry;
 use super::call_sim::{CallError, CallNode, CallValue, Simulation, simulate};
 use super::encode::EncodeError;
 use super::exit::{Position, ValueId, ValueLocator};
@@ -69,6 +72,7 @@ pub enum TransferError {
     Bytecode(BytecodeLoopError),
     Interval(IntervalError),
     Machine(MachineError),
+    CallException(Option<Box<Simulation>>),
     Encode(EncodeError),
     Call(CallError),
 }
@@ -96,6 +100,7 @@ impl fmt::Display for TransferError {
             Self::Bytecode(error) => write!(f, "bytecode: {error}"),
             Self::Interval(error) => write!(f, "interval: {error}"),
             Self::Machine(error) => write!(f, "machine: {error}"),
+            Self::CallException(_) => write!(f, "nested call raised an exception"),
             Self::Encode(error) => write!(f, "encode: {error:?}"),
             Self::Call(error) => write!(f, "call: {error}"),
         }
@@ -136,10 +141,30 @@ impl From<CallError> for TransferError {
 
 impl LoopTransferPlan {
     pub fn from_script(script: &Script) -> Result<Self, TransferError> {
+        Self::from_script_with_calls(script, &CallRegistry::new())
+    }
+
+    pub fn from_script_with_calls(
+        script: &Script,
+        registry: &CallRegistry,
+    ) -> Result<Self, TransferError> {
+        Self::from_script_at(script, 0, registry)
+    }
+
+    /// Build a plan from a specific nested function block.
+    pub fn from_script_at(
+        script: &Script,
+        function: usize,
+        registry: &CallRegistry,
+    ) -> Result<Self, TransferError> {
         let block = script
-            .function_block(0)
+            .function_block(function)
             .ok_or(TransferError::MissingFunction)?;
-        let lowered = lower_bytecode_loop(&block)?;
+        let lowered = if registry.is_empty() {
+            lower_bytecode_loop(&block)?
+        } else {
+            lower_bytecode_loop_with_calls(&block, registry)?
+        };
         let plan = LoweredIntervalPlan::compile(lowered.program.clone())?;
         let stages = build_stages(&lowered, &plan)?;
         if stages.is_empty() {
@@ -169,7 +194,41 @@ impl LoopTransferPlan {
 
     /// Execute all stages with one step budget per loop segment.
     pub fn run(&self, input: i32, budgets: &[usize]) -> Result<TransferRun, TransferError> {
-        self.run_inner(input, budgets, None)
+        let arguments = self.default_arguments(input);
+        self.run_inner(&arguments, budgets, None, None)
+    }
+
+    /// Execute with explicit values for every input value, keyed by ValueId.
+    pub fn run_arguments(
+        &self,
+        arguments: &BTreeMap<ValueId, i32>,
+        budgets: &[usize],
+    ) -> Result<TransferRun, TransferError> {
+        self.run_inner(arguments, budgets, None, None)
+    }
+
+    /// Execute with explicit input values and a loop-local nested call graph.
+    pub fn run_loop_arguments_with_calls(
+        &self,
+        arguments: &BTreeMap<ValueId, i32>,
+        budgets: &[usize],
+        call_graph: &BTreeMap<u32, CallNode>,
+        call_fuel: usize,
+    ) -> Result<TransferRun, TransferError> {
+        self.run_inner(arguments, budgets, None, Some((call_graph, call_fuel)))
+    }
+
+    /// Execute the loop transfer with an opt-in nested call graph for calls
+    /// inside the loops.
+    pub fn run_with_loop_calls(
+        &self,
+        input: i32,
+        budgets: &[usize],
+        call_graph: &BTreeMap<u32, CallNode>,
+        call_fuel: usize,
+    ) -> Result<TransferRun, TransferError> {
+        let arguments = self.default_arguments(input);
+        self.run_inner(&arguments, budgets, None, Some((call_graph, call_fuel)))
     }
 
     /// Execute the loop transfer, then a nested bounded call chain representing
@@ -181,14 +240,24 @@ impl LoopTransferPlan {
         call: &CallNode,
         call_fuel: usize,
     ) -> Result<TransferRun, TransferError> {
-        self.run_inner(input, budgets, Some((call, call_fuel)))
+        let arguments = self.default_arguments(input);
+        self.run_inner(&arguments, budgets, Some((call, call_fuel)), None)
+    }
+
+    fn default_arguments(&self, input: i32) -> BTreeMap<ValueId, i32> {
+        self.plan
+            .input_slots
+            .keys()
+            .map(|value| (*value, if *value == self.input_value { input } else { 0 }))
+            .collect()
     }
 
     fn run_inner(
         &self,
-        input: i32,
+        arguments: &BTreeMap<ValueId, i32>,
         budgets: &[usize],
         call: Option<(&CallNode, usize)>,
+        loop_calls: Option<(&BTreeMap<u32, CallNode>, usize)>,
     ) -> Result<TransferRun, TransferError> {
         if budgets.len() != self.stages.len() {
             return Err(TransferError::BudgetMismatch {
@@ -198,20 +267,32 @@ impl LoopTransferPlan {
         }
         let frame = self.plan.allocation.frame.len();
         let limit = frame + self.plan.input_slots.len();
-        let mut machine = self.machine(limit);
+        let mut machine = self.machine(limit, loop_calls);
         for (value, slot) in &self.plan.input_slots {
-            let argument = if *value == self.input_value { input } else { 0 };
+            let argument = arguments
+                .get(value)
+                .copied()
+                .ok_or(TransferError::MissingInput(*value))?;
             machine.set_frame_u64(*slot, u64::from(argument as u32));
         }
         let mut steps = 0usize;
         let mut start = 0usize;
         for (index, budget) in budgets.iter().enumerate() {
             let next = self.stages.get(index + 1);
-            let outcome = match next {
+            let result = match next {
                 Some(stage) => {
-                    machine.run_until_label(&self.plan.code, start, stage.header, *budget)?
+                    machine.run_until_label(&self.plan.code, start, stage.header, *budget)
                 }
-                None => machine.try_run_from(&self.plan.code, start, *budget)?,
+                None => machine.try_run_from(&self.plan.code, start, *budget),
+            };
+            let outcome = match result {
+                Ok(outcome) => outcome,
+                Err(MachineError::CallException) => {
+                    return Err(TransferError::CallException(
+                        machine.last_call.clone().map(Box::new),
+                    ));
+                }
+                Err(error) => return Err(TransferError::Machine(error)),
             };
             steps += machine.steps;
             match outcome {
@@ -254,7 +335,7 @@ impl LoopTransferPlan {
                     compile_words: self.compile_words,
                 });
             };
-            let mut resumed = self.machine(limit);
+            let mut resumed = self.machine(limit, loop_calls);
             seed_live(&machine, &mut resumed, &next.live, &self.plan)?;
             machine = resumed;
             start = next.entry_pc;
@@ -262,8 +343,11 @@ impl LoopTransferPlan {
         Err(TransferError::NoStages)
     }
 
-    fn machine(&self, limit: usize) -> Machine {
+    fn machine(&self, limit: usize, calls: Option<(&BTreeMap<u32, CallNode>, usize)>) -> Machine {
         let mut machine = Machine::new();
+        if let Some((graph, fuel)) = calls {
+            machine = machine.with_calls(graph.clone(), fuel);
+        }
         machine.ensure_frame(limit);
         machine.frame_limit = Some(limit);
         machine
