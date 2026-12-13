@@ -84,6 +84,10 @@ fn the_prototype_reads_as_it_does_natively() {
 
 /// Programs and what the native shell printed for them.
 const PROGRAMS: &[(&str, &[&str])] = &[
+    (
+        r#"t('ov eq', function(){ return ov(function(){ return (gi == 3) + ':' + (gi < 4) }) });"#,
+        &["ov eq => true:true"],
+    ),
     // A getter and a setter read once and called many times answer like the property on the global.
     (
         "var d = Object.getOwnPropertyDescriptor(WebAssembly.Global.prototype, 'value'), g = new WebAssembly.Global({ value: 'i32', mutable: true }, 0), n = 0;\nfor (var i = 0; i < 40; i++) { d.set.call(g, i); n += d.get.call(g) }\nprint(n, g.value, g.valueOf === WebAssembly.Global.prototype.valueOf);",
@@ -111,7 +115,6 @@ fn programs_print_what_the_native_shell_printed() {
 /// Programs that run natively and require what this engine does not model: a global whose `valueOf` the script replaced, converted where a host function reads its arguments without a frame (a string method, a comparison, the argument of a constructor or of a method of memories and tables), and the text of a global whose tag the script replaced.
 const REFUSED: &[&str] = &[
     r#"t('ov charAt', function(){ return ov(function(){ return 'abcdef'.charAt(gi) }) });"#,
-    r#"t('ov eq', function(){ return ov(function(){ return (gi == 3) + ':' + (gi < 4) }) });"#,
     r#"t('ov slice', function(){ return ov(function(){ return 'abcdef'.slice(gi) }) });"#,
     r#"t('ov wasm ctor', function(){ return ov(function(){ return new WebAssembly.Global({value:'i32'}, gi).value }) });"#,
     r#"t('ov table', function(){ return ov(function(){ var t2 = new WebAssembly.Table({element:'externref', initial:5}); t2.set(gi, 'q'); return t2.get(3) }) });"#,

@@ -95,6 +95,10 @@ fn the_namespace_reads_as_it_does_natively() {
 
 /// Programs and what the native shell printed for them.
 const PROGRAMS: &[(&str, &[&str])] = &[
+    (
+        r#"t('overwrite', function(){ var W = WebAssembly; WebAssembly = 5; var r = typeof WebAssembly; WebAssembly = W; return r });"#,
+        &["overwrite => number"],
+    ),
     #[cfg(feature = "system-icu")]
     (
         r#"t('cs date', function(){ var m = new WebAssembly.Module(B); return WebAssembly.Module.customSections(m, new Date(0)).length });"#,
@@ -132,7 +136,6 @@ fn programs_print_what_the_native_shell_printed() {
 /// prototypes and of the namespace that it has no value for, enumeration of the namespace, a
 /// replaced function a direct path would have to call, `bind`, and assignment to the global.
 const REFUSED: &[&str] = &[
-    r#"t('overwrite', function(){ var W = WebAssembly; WebAssembly = 5; var r = typeof WebAssembly; WebAssembly = W; return r });"#,
     r#"t('Object.keys', function(){ return Object.keys(WebAssembly).join() });"#,
     #[cfg(not(feature = "system-icu"))]
     r#"t('cs date', function(){ var m = new WebAssembly.Module(B); return WebAssembly.Module.customSections(m, new Date(0)).length });"#,
