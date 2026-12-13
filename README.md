@@ -278,6 +278,9 @@ accept objects and non-registered symbols. A weak entry keeps a map value
 alive only while its key is reachable through another path.
 Creating a [`WeakRef`](tests/weak_refs.rs) or successfully calling
 `deref()` keeps its target alive until the microtask checkpoint.
+A `FinalizationRegistry` holds the cleanup callback and associated values
+while allowing targets to be collected. Ready cleanup callbacks run after
+queued microtasks and before the next shell timer.
 
 The Set methods [`union`](tests/set_union_setlike.rs),
 [`intersection`](tests/set_intersection_setlike.rs),
@@ -290,10 +293,16 @@ objects with `size`, `has` and `keys`. Scripts can borrow
 [Array sorting methods](tests/array_sort_builtin.rs) for array-like
 objects. `sort` writes back to the receiver and `toSorted` returns a copy.
 [`forEach`, `find`, `findIndex`, `findLast` and `findLastIndex`](tests/array_iteration_builtin.rs)
+and [`some`, `every`, `reduce` and `reduceRight`](tests/array_reduction_builtin.rs)
 can also be passed around as functions or borrowed by other objects.
 
-Scripts can parse and serialize JSON and access `ArrayBuffer` storage
-through typed arrays and `DataView`. A buffer transfer detaches the
+[`JSON.parse`](tests/json_callbacks.rs) supports reviver callbacks. For an
+unchanged primitive, the callback can inspect its original source text
+through `context.source`. [`JSON.stringify`](tests/json_builtins.rs)
+serializes typed array indices before named properties.
+
+Scripts can access `ArrayBuffer` storage through typed arrays and
+[`DataView` subclasses](tests/dataview_subclass.rs). A buffer transfer detaches the
 original buffer and its views. [`SharedArrayBuffer`](tests/shared_buffers.rs)
 supports fixed and growable storage in one VM. Length-tracking views see
 growth through the same backing storage. Integer views support nonblocking
@@ -423,8 +432,11 @@ Compiled code can start at function entry or a hot loop. At a supported
 call site, it hands the interpreter the current locals, call position and
 remaining budget. On a normal return, an eligible caller can
 [resume compiled code](tests/baseline_tier_e2e.rs) at the next instruction.
-Supported property reads and writes also hand control to the VM and
-can resume in compiled code. An exception discards the pending continuation.
+At supported property reads and writes, the runtime checks a
+[per-site cache](tests/baseline_tier_e2e.rs) against the current shapes
+of the object and its prototypes. A miss routes the operation through
+the interpreter. Compiled code can resume after a successful operation.
+An exception discards the pending continuation.
 If a guard fails, the interpreter resumes at the affected bytecode with
 the remaining instruction budget. Dynamically compiled functions, async
 functions, generators and blocks with exception handlers stay in the interpreter.
@@ -454,7 +466,7 @@ the call itself is still pending.
 | --- | --- | --- |
 | Language and bytecode | Tokenization, syntax trees, bytecode emission, decoding, liveness analysis and in-memory module linking and evaluation | Full ECMAScript grammar and semantics, scope analysis, lazy compilation, import attributes and code caches |
 | VM and runtime | Call frames, exceptions, tagged values, property descriptors, shared prototypes, generators, promise combinators, microtasks and async suspension | Full call and construction semantics, realms, host callbacks, builtins, iterator protocols and module loading |
-| Memory management | Handles, roots, tracing, weak references and object storage | Production allocation, write barriers, generational and concurrent collection, finalization and external storage lifetimes |
+| Memory management | Handles, roots, tracing, weak references, finalization callbacks and object storage | Production allocation, write barriers, generational and concurrent collection and external storage lifetimes |
 | Standard library | Rust components for BigInt, JSON, collections, dates, typed buffers, array methods and jobs | Complete script integration, cross-thread shared memory, atomic waits, internationalization, locale and time-zone behavior |
 | JavaScript execution | Rust interpreter, inline caches, arithmetic profiles, opt-in Linux x86-64 Baseline execution and DFG analysis | Low-level interpreter parity, full profiling, broader Baseline coverage, DFG and FTL optimization, on-stack replacement and deoptimization across tiers |
 | Machine code | Linux x86-64 executable memory, B3 constant folding and Air register coloring | B3 and Air lowering, register allocation, assemblers, relocation, other platforms, disassembly and DOMJIT integration |
