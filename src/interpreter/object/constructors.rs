@@ -21,6 +21,13 @@ pub(crate) enum HostConstructor {
 }
 
 impl ObjectRef {
+    pub(super) fn is_boxing_constructor(&self) -> bool {
+        matches!(
+            self.host_constructor(),
+            Some(HostConstructor::Number | HostConstructor::Boolean)
+        )
+    }
+
     pub(crate) fn host_constructor(&self) -> Option<HostConstructor> {
         self.0
             .realm
@@ -67,7 +74,10 @@ impl Runtime<'_> {
         let parent = if base.as_scalar().is_some_and(Word::is_null) {
             None
         } else {
-            if base.object().is_ok_and(|o| o.is_promise_constructor()) {
+            if base
+                .object()
+                .is_ok_and(|o| o.is_promise_constructor() || o.is_boxing_constructor())
+            {
                 return Err(Error::Unsupported {
                     offset: site.offset,
                     opcode: "class heritage from a native constructor",

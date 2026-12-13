@@ -106,7 +106,7 @@ impl Runtime<'_> {
                 ) {
                     return Err(self.throw_type_error(message, site));
                 }
-                if object.is_promise_constructor() {
+                if object.is_promise_constructor() || object.is_boxing_constructor() {
                     return Ok(());
                 }
                 // These are constructors, but their host paths do not
@@ -142,9 +142,10 @@ impl Runtime<'_> {
         }
         if native
             || (target != new_target
-                && [target, new_target]
-                    .iter()
-                    .any(|v| v.object().is_ok_and(|o| o.is_promise_constructor())))
+                && [target, new_target].iter().any(|v| {
+                    v.object()
+                        .is_ok_and(|o| o.is_promise_constructor() || o.is_boxing_constructor())
+                }))
         {
             return Err(Error::Unsupported {
                 offset: site.offset,

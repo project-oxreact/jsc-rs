@@ -313,7 +313,8 @@ fn what_has_no_value_here_is_refused_by_name() {
         "(0.5).toLocaleString(undefined, {style: 'percent'})",
         // Calling or constructing through the function object's own methods.
         "Number.call(null, '5')",
-        "Reflect.construct(Number, [1])",
+        "Reflect.construct(Number, [1], Boolean)",
+        "Reflect.construct(Boolean, [], function C(){})",
         // A subclass of a native constructor.
         "class A extends Number {}; new A(5)",
         // An element of a typed array would need the wrapper's conversion.

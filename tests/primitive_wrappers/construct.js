@@ -22,3 +22,5 @@ show("object ops", function () { var n = new Number(5); n.x = 1; n.y = 2; return
 show("freeze", function () { var n = new Number(5); Object.freeze(n); n.z = 1; return n.z + " " + Object.isFrozen(n) + (n + 1); });
 show("sealed", function () { var w = new Number(3); Object.preventExtensions(w); w.q = 1; return w.q + " " + (w + 1) + Object.isExtensible(w) + Object.isSealed(w); });
 show("bigint", function () { return new Number(5n) + Number(2n) + " " + typeof new Number(10n); });
+show("reflect number", function () { var n = Reflect.construct(Number, ['17']); return (n instanceof Number) + " " + n.valueOf(); });
+show("reflect boolean", function () { var b = Reflect.construct(Boolean, [0], Boolean); return (b instanceof Boolean) + " " + b.valueOf(); });

@@ -19,3 +19,5 @@ object ops x,y5 x,y truefalse 02{"x":{"value":1,"writable":true,"enumerable":tru
 freeze undefined true6
 sealed undefined 4falsetrue
 bigint 7 object
+reflect number true 17
+reflect boolean true false
