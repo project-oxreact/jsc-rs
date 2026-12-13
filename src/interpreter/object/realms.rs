@@ -86,6 +86,21 @@ impl Realm {
         if self.globals.shell.get() {
             let dollar = self.space.new_object(Some(roots.object))?;
             define(roots.global, "$", dollar)?;
+            define(roots.global, "$262", dollar)?;
+            let agent = self.space.new_object(Some(roots.object))?;
+            self.space.define_own_property(
+                dollar,
+                &"agent".into(),
+                &Descriptor::data(Some(agent), Some(true), Some(true), Some(true)),
+            )?;
+            for &method in AgentMethod::ALL {
+                let function = self.dynamic_intrinsic(
+                    roots.function_prototype,
+                    method.name(),
+                    HostConstructor::Builtin(BuiltinFrame::Agent(method)),
+                )?;
+                define(agent, method.name(), function)?;
+            }
             for (owner, name, op) in [
                 (roots.global, "releaseWeakRefs", WeakOp::Release),
                 (dollar, "clearKeptObjects", WeakOp::Release),

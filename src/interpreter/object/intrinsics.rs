@@ -16,6 +16,7 @@ pub(crate) enum BuiltinFrame {
     Global(&'static str),
     /// `$.globalObjectFor(value)`.
     DollarGlobalObjectFor,
+    Agent(AgentMethod),
     /// `$.evalScript(source)`: evaluate in `this.global`'s realm.
     DollarEvalScript,
     AsyncIteratorIdentity,
@@ -223,6 +224,7 @@ impl BuiltinFrame {
             Self::AsyncIteratorIdentity | Self::AsyncDispose => 0,
             Self::DateMethod(name, _) => dates::arity(name),
             Self::Atomic(method) => method.length(),
+            Self::Agent(method) => method.length(),
             Self::Buffer(method) => method.length(),
             Self::Iterator(method) => method.length(),
             Self::WeakMethod(_, method) => method.length(),
@@ -658,6 +660,7 @@ impl HostConstructor {
             Self::Builtin(BuiltinFrame::WeakMethod(_, method)) => method.name(),
             Self::SharedArrayBuffer => "SharedArrayBuffer",
             Self::Builtin(BuiltinFrame::Atomic(method)) => method.name(),
+            Self::Builtin(BuiltinFrame::Agent(method)) => method.name(),
             Self::Builtin(BuiltinFrame::Buffer(method)) => method.name(),
             Self::Builtin(BuiltinFrame::RegExpReplace) => "[Symbol.replace]",
             Self::Builtin(BuiltinFrame::StringReplace(false)) => "replace",
@@ -708,6 +711,7 @@ impl HostConstructor {
                         | IsRawJson
                         | WeakMethod(..)
                         | Atomic(_)
+                        | Agent(_)
                         | Buffer(_)
                         | WeakReference(_)
                         | Disposable(..)

@@ -461,7 +461,16 @@ impl Script {
     fn run(
         &self,
         budget: usize,
+        print: impl FnMut(&[RuntimeValue]) -> std::result::Result<(), interpreter::Error>,
+    ) -> std::result::Result<RuntimeValue, interpreter::Error> {
+        self.run_with_agent(budget, print, interpreter::Agent::default())
+    }
+
+    pub(crate) fn run_with_agent(
+        &self,
+        budget: usize,
         mut print: impl FnMut(&[RuntimeValue]) -> std::result::Result<(), interpreter::Error>,
+        agent: interpreter::Agent,
     ) -> std::result::Result<RuntimeValue, interpreter::Error> {
         // The local time zone is opened by the first call that needs it.
         let mut zone = date::Zone::default();
@@ -479,6 +488,7 @@ impl Script {
             |builtin, args, runtime, source| {
                 builtin.call(args, &mut print, runtime, source, &mut zone)
             },
+            agent,
         )
     }
 
@@ -697,7 +707,7 @@ fn compile_entry(
             || script.observes_globals(tree, &tree.body)
             || tree.expressions.iter().any(|expr| match &expr.kind {
                 ExprKind::This => true,
-                ExprKind::Identifier(name) => matches!(name.as_str(), "load" | "$"),
+                ExprKind::Identifier(name) => matches!(name.as_str(), "load" | "$" | "$262"),
                 _ => false,
             }));
     script.strict = tree.strict;

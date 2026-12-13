@@ -72,6 +72,8 @@ use std::{
     sync::Arc,
 };
 
+mod agents;
+pub(crate) use agents::{Agent, Method as AgentMethod};
 mod builtins;
 mod from_entries;
 mod group_by;
@@ -150,6 +152,7 @@ pub(crate) use typed::{
 
 #[derive(Default)]
 pub(crate) struct Realm {
+    pub(in crate::interpreter) agent: Agent,
     space: ObjectSpace,
     globals: realms::Globals,
     prototypes: Cell<Option<prototypes::Prototypes>>,
@@ -259,6 +262,13 @@ impl fmt::Debug for ObjectRef {
 }
 
 impl Realm {
+    pub(super) fn with_agent(agent: Agent) -> Self {
+        Self {
+            agent,
+            ..Self::default()
+        }
+    }
+
     /// Names the exception for the `Error::Property` about to be returned.
     pub(super) fn refuse(&self, name: &'static str, message: &'static str) {
         self.refusal.set(Some((name, message)));

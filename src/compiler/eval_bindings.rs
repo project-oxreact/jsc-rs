@@ -435,6 +435,7 @@ impl Compiler<'_> {
                         | "SharedArrayBuffer"
                         | "Atomics"
                         | "$"
+                        | "$262"
                         | "finalizationRegistryLiveCount"
                         | "finalizationRegistryDeadCount"
                         | "releaseWeakRefs"

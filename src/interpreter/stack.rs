@@ -1347,15 +1347,19 @@ pub(crate) fn execute_script<B: ScriptHost>(
     script_source: (&[u16], &str, Option<&dyn crate::compiler::ScriptLoader>),
     print: B,
     host: impl FnMut(B, &[RuntimeValue], Runtime<'_>, &[u16]) -> Result<RuntimeValue, Error>,
+    agent: super::Agent,
 ) -> Result<RuntimeValue, Error> {
-    #[cfg(feature = "baseline-jit")]
-    {
-        execute_script_with_baseline(main, functions, budget, script_source, print, host, None)
-    }
-    #[cfg(not(feature = "baseline-jit"))]
-    {
-        execute_script_inner(main, functions, budget, script_source, print, host)
-    }
+    execute_script_inner(
+        main,
+        functions,
+        budget,
+        script_source,
+        print,
+        host,
+        agent,
+        #[cfg(feature = "baseline-jit")]
+        None,
+    )
 }
 
 #[cfg(feature = "baseline-jit")]
@@ -1375,10 +1379,12 @@ pub(crate) fn execute_script_with_baseline<B: ScriptHost>(
         script_source,
         print,
         host,
+        super::Agent::default(),
         baseline,
     )
 }
 
+#[cfg_attr(feature = "baseline-jit", allow(clippy::too_many_arguments))]
 fn execute_script_inner<B: ScriptHost>(
     main: &Block<B>,
     functions: &[Block<B>],
@@ -1386,10 +1392,12 @@ fn execute_script_inner<B: ScriptHost>(
     script_source: (&[u16], &str, Option<&dyn crate::compiler::ScriptLoader>),
     print: B,
     mut host: impl FnMut(B, &[RuntimeValue], Runtime<'_>, &[u16]) -> Result<RuntimeValue, Error>,
+    agent: super::Agent,
     #[cfg(feature = "baseline-jit")] mut baseline: Option<&mut dyn BaselineHook>,
 ) -> Result<RuntimeValue, Error> {
     let (script_source, source_url, loader) = script_source;
-    let realm = std::rc::Rc::<Realm>::default();
+    let realm = std::rc::Rc::new(Realm::with_agent(agent));
+    let agents = realm.agent.guard();
     realm.enable_shell(main.shell_eval.is_some(), loader.is_some());
     #[cfg(feature = "baseline-jit")]
     let script_function_count = functions.len();
@@ -1431,6 +1439,7 @@ fn execute_script_inner<B: ScriptHost>(
         if stack.tasks.quit {
             return Err(Error::Quit);
         }
+        realm.agent.poll(0)?;
         // Promise jobs can create rejection reasons without unwinding.
         stack.capture_pending(None)?;
         if stack.retired_words >= MAX_STACK_WORDS / 16 {
@@ -1449,6 +1458,7 @@ fn execute_script_inner<B: ScriptHost>(
                     continue;
                 }
                 let result = stack.completion.ok_or(Error::Heap)??;
+                agents.finish()?;
                 if matches!(
                     main.module_plan.as_deref(),
                     Some(ModulePlan::Graph {

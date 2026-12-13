@@ -64,6 +64,7 @@ pub(super) enum Host {
     TransferArrayBuffer,
     /// The shell-only `$.globalObjectFor` method.
     DollarGlobalObjectFor,
+    Agent(crate::interpreter::AgentMethod),
     /// Resolve the original global `eval` intrinsic for `$.evalScript`.
     DollarEvalFunction,
     /// Reject a null or undefined `$.evalScript` receiver before reading
@@ -1213,6 +1214,9 @@ impl Builtin {
                 }
             });
         }
+        if let Host::Agent(method) = self.host {
+            return runtime.agent(method, args, site);
+        }
         if let Host::Typed(op) = self.host {
             return runtime.typed_op(op, args, site);
         }
@@ -1967,6 +1971,7 @@ impl Builtin {
             | Host::HasMethod { .. }
             | Host::CheckMethod
             | Host::Replace(_)
+            | Host::Agent(_)
             | Host::FunctionString
             | Host::BorrowedSlice(_)
             | Host::ClassHeritage

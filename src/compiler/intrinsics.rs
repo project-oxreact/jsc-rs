@@ -497,6 +497,16 @@ impl Compiler<'_> {
         Ok((value, 3))
     }
 
+    fn agent_text(&mut self, input: i32) -> Result<i32> {
+        let primitive = self.primitive(input, (0, 0), Hint::Source)?;
+        self.emit_call(
+            Callee::Host(Host::FunctionString),
+            &[primitive],
+            (0, 0),
+            false,
+        )
+    }
+
     fn intrinsic(&mut self, method: BuiltinFrame) -> Result<(i32, usize)> {
         use BuiltinFrame::*;
         let first = FIRST_ARGUMENT as i32;
@@ -979,6 +989,33 @@ impl Compiler<'_> {
                     Host::WasmReceiver(interpreter::WasmFunction::GlobalSetValue),
                     vec![first - 1, value],
                 )
+            }
+            Agent(method) => {
+                use interpreter::AgentMethod::*;
+                let inputs = match method {
+                    Start | Report => {
+                        let text = self.agent_text(first)?;
+                        if method == Start {
+                            let path = self.snapshot(first + 1)?;
+                            let done = self.out.new_label();
+                            let undefined = self.constant(Word::UNDEFINED)?;
+                            self.out.branch(
+                                opcode("op_jstricteq"),
+                                &[Register(path), Register(undefined)],
+                                done,
+                            )?;
+                            let label = self.agent_text(path)?;
+                            self.mov(path, label)?;
+                            self.out.bind(done)?;
+                            vec![text, path]
+                        } else {
+                            vec![text]
+                        }
+                    }
+                    Sleep => vec![self.numeric_input(first)?],
+                    Leaving | GetReport | MonotonicNow => vec![],
+                };
+                (Host::Agent(method), inputs)
             }
             Atomic(method) => return self.atomic_frame(method, first),
             Buffer(method) => return self.buffer_frame(method, first),

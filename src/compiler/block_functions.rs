@@ -121,6 +121,7 @@ impl Compiler<'_> {
                         | "finalizationRegistryDeadCount"
                         | "releaseWeakRefs"
                         | "$"
+                        | "$262"
                         | "drainMicrotasks"
                         | "createGlobalObject"
                         | "setTimeout"
