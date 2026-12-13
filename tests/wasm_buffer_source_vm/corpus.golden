@@ -1,0 +1,180 @@
+v ab => true
+v detached ab !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+v detached ta !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+v detached ta len0 !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+v detached dv !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+v oob ta !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+v oob ta restored => false
+v oob dv !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+v tracking ta => [true,false,false]
+v tracking ta offset oob !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+v tracking ta offset ok => true
+v tracking dv => [true,false]
+v tracking dv offset oob !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+v tracking grows => [true,38]
+v resizable ab whole => [true,false]
+v window !! RangeError: Range consisting of offset and length are out of bounds
+v dv window => [true,false]
+v other typed => [true,true,true,true]
+v bigint typed => true
+v float16 => false
+v not buffer => ["TypeError:first argument must be an ArrayBufferView or an ArrayBuffer (evaluating 'WebAssembly.validate(v)')","TypeError:first argument must be an ArrayBufferView or an ArrayBuffer (evaluating 'WebAssembly.validate(v)')","TypeError:first argument must be an ArrayBufferView or an ArrayBuffer (evaluating 'WebAssembly.validate(v)')","TypeError:first argument must be an ArrayBufferView or an ArrayBuffer (evaluating 'WebAssembly.validate(v)')","TypeError:first argument must be an ArrayBufferView or an ArrayBuffer (evaluating 'WebAssembly.validate(v)')","TypeError:first argument must be an ArrayBufferView or an ArrayBuffer (evaluating 'WebAssembly.validate(v)')","TypeError:first argument must be an ArrayBufferView or an ArrayBuffer (evaluating 'WebAssembly.validate(v)')","TypeError:first argument must be an ArrayBufferView or an ArrayBuffer (evaluating 'WebAssembly.validate(v)')","TypeError:first argument must be an ArrayBufferView or an ArrayBuffer (evaluating 'WebAssembly.validate(v)')","TypeError:first argument must be an ArrayBufferView or an ArrayBuffer (evaluating 'WebAssembly.validate(v)')"]
+v no args !! TypeError: first argument must be an ArrayBufferView or an ArrayBuffer (evaluating 'WebAssembly.validate()')
+v opts bad => ["TypeError:second argument to WebAssembly.validate must be undefined or an Object (evaluating 'WebAssembly.validate(EMPTY, v)')","TypeError:second argument to WebAssembly.validate must be undefined or an Object (evaluating 'WebAssembly.validate(EMPTY, v)')","TypeError:second argument to WebAssembly.validate must be undefined or an Object (evaluating 'WebAssembly.validate(EMPTY, v)')","TypeError:second argument to WebAssembly.validate must be undefined or an Object (evaluating 'WebAssembly.validate(EMPTY, v)')","TypeError:second argument to WebAssembly.validate must be undefined or an Object (evaluating 'WebAssembly.validate(EMPTY, v)')"]
+v opts bad, src bad !! TypeError: first argument must be an ArrayBufferView or an ArrayBuffer (evaluating 'WebAssembly.validate(1, 1)')
+v opts bad, src detached !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+v opts bad, src invalid !! TypeError: second argument to WebAssembly.validate must be undefined or an Object (evaluating 'WebAssembly.validate(BAD, 1)')
+v opts obj => [true,true,true,true]
+v opts getters invalid => [false,""]
+v opts getter throws invalid => false
+v extra arg => true
+v new !! TypeError: function is not a constructor (evaluating 'new WebAssembly.validate(EMPTY)')
+v alias => [true,false,true,true,true]
+v alias detached !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+v borrowed !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+v replaced => ["mine",true]
+v foreign => [true,false,"Underlying ArrayBuffer has been detached from the view or out-of-bounds"]
+v foreign ok => [true,true,true,false]
+v foreign src bad => [true,"first argument must be an ArrayBufferView or an ArrayBuffer (evaluating 'OW.validate(1)')"]
+v foreign opts bad => [true,"second argument to WebAssembly.validate must be undefined or an Object (evaluating 'OW.validate(EMPTY, 1)')"]
+v foreign detached by foreign buffer => [true,"Underlying ArrayBuffer has been detached from the view or out-of-bounds"]
+v message detached ta => "Underlying ArrayBuffer has been detached from the view or out-of-bounds"
+v message oob => "Underlying ArrayBuffer has been detached from the view or out-of-bounds"
+v message dv => "Underlying ArrayBuffer has been detached from the view or out-of-bounds"
+v message ab => "Underlying ArrayBuffer has been detached from the view or out-of-bounds"
+v subclass => true
+v subclass detached !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+v typed tag => true
+v typed length own => true
+v gc => 100
+m ab detached !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+m ta detached !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+m dv detached !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+m oob ta !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+m oob dv !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+m tracking => [true,"CompileError"]
+m opts bad, src detached !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+m opts bad !! TypeError: second argument to WebAssembly.Module must be undefined or an Object (evaluating 'new WebAssembly.Module(EMPTY, 1)')
+m opts bad, src invalid !! TypeError: second argument to WebAssembly.Module must be undefined or an Object (evaluating 'new WebAssembly.Module(BAD, 1)')
+m not buffer => ["TypeError:first argument must be an ArrayBufferView or an ArrayBuffer (evaluating 'new WebAssembly.Module(v)')","TypeError:first argument must be an ArrayBufferView or an ArrayBuffer (evaluating 'new WebAssembly.Module(v)')","TypeError:first argument must be an ArrayBufferView or an ArrayBuffer (evaluating 'new WebAssembly.Module(v)')","TypeError:first argument must be an ArrayBufferView or an ArrayBuffer (evaluating 'new WebAssembly.Module(v)')","TypeError:first argument must be an ArrayBufferView or an ArrayBuffer (evaluating 'new WebAssembly.Module(v)')"]
+m call !! TypeError: calling WebAssembly.Module constructor without new is invalid
+m foreign => [true,"Underlying ArrayBuffer has been detached from the view or out-of-bounds"]
+m foreign compile err => [true,false]
+m reflect construct => [true,false]
+m reflect construct ok => [true,false,true]
+m gc => 100
+m subclass => "TypeError"
+v memory buffer => false
+v memory buffer detached by grow !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+v memory view detached by grow !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+m memory view detached by grow !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+m memory buffer invalid => "CompileError: WebAssembly.Module doesn't parse at byte 0: module doesn't start with '\\0asm' (evaluating 'new WebAssembly.Module(m.buffer)')"
+m memory module bytes => true
+c ab ok Module
+c detached ab rej TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+c detached ta rej TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+c detached dv rej TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+c oob ta rej TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+c oob dv rej TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+c tracking rej CompileError: WebAssembly.Module doesn't parse at byte 0: expected a module of at least 8 bytes
+c tracking ok ok Module
+c resized after call ok Module
+c detached after call ok Module
+c detached after call ab ok Module
+c mutated after call ok Module
+c not buffer rej TypeError: first argument must be an ArrayBufferView or an ArrayBuffer (evaluating 'WebAssembly.compile(1)')
+c no args rej TypeError: first argument must be an ArrayBufferView or an ArrayBuffer (evaluating 'WebAssembly.compile()')
+c opts bad rej TypeError: second argument to WebAssembly.compile must be undefined or an Object (evaluating 'WebAssembly.compile(EMPTY, 1)')
+c opts bad src bad rej TypeError: first argument must be an ArrayBufferView or an ArrayBuffer (evaluating 'WebAssembly.compile(1, 1)')
+c opts bad src detached rej TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+c opts bad src invalid rej TypeError: second argument to WebAssembly.compile must be undefined or an Object (evaluating 'WebAssembly.compile(BAD, 1)')
+c log3 
+c opts getters src detached rej TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+c invalid rej CompileError: WebAssembly.Module doesn't parse at byte 0: unexpected version number 2 expected 1
+c new SYNC TypeError: function is not a constructor (evaluating 'new WebAssembly.compile(EMPTY)')
+c alias ok Module
+c alias detached rej TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+c call rej TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+c apply ok Module
+c reflect rej TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+c borrowed ok Module
+c replaced ok string
+c foreign ok object
+c foreign realm true false
+c foreign detached rej TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+c foreign realm2 true false
+c foreign invalid rej CompileError: WebAssembly.Module doesn't parse at byte 0: unexpected version number 2 expected 1
+c promise realm true false
+c module realm true false
+c foreign promise ok object
+c foreign src ok object
+c realm3 true
+c main src into foreign rej TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+c rej promise realm true
+c rejected promise realm rej TypeError: first argument must be an ArrayBufferView or an ArrayBuffer (evaluating 'OW.compile(1)')
+c rejects not thrown rej TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+c fresh false true
+c rejection reason fresh rej TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+c gc ok number
+c order rej,tick1
+c order ok undefined
+c order valid tick1,tick2,res
+c order valid ok undefined
+i ab detached rej TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+i ab ok pair
+i ta detached rej TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+i dv detached rej TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+i oob ta rej TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+i oob dv rej TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+i tracking rej CompileError: WebAssembly.Module doesn't parse at byte 0: expected a module of at least 8 bytes
+i tracking ok ok pair
+i detached after call ok pair
+i mutated after call ok pair
+i resized after call ok pair
+i not buffer rej TypeError: first argument must be an ArrayBufferView or an ArrayBuffer (evaluating 'WebAssembly.instantiate(1)')
+i no args rej TypeError: first argument must be an ArrayBufferView or an ArrayBuffer (evaluating 'WebAssembly.instantiate()')
+i imports bad rej TypeError: second argument to WebAssembly.instantiate must be undefined or an Object (evaluating 'WebAssembly.instantiate(SEVEN, 1)')
+i imports bad src detached rej TypeError: second argument to WebAssembly.instantiate must be undefined or an Object (evaluating 'WebAssembly.instantiate(detached(SEVEN), 1)')
+i imports bad src bad rej TypeError: second argument to WebAssembly.instantiate must be undefined or an Object (evaluating 'WebAssembly.instantiate(1, 1)')
+i imports bad module rej TypeError: second argument to WebAssembly.instantiate must be undefined or an Object (evaluating 'WebAssembly.instantiate(new WebAssembly.Module(SEVEN), 1)')
+i opts bad rej TypeError: third argument to WebAssembly.instantiate must be undefined or an Object (evaluating 'WebAssembly.instantiate(SEVEN, undefined, 1)')
+i opts bad src detached rej TypeError: third argument to WebAssembly.instantiate must be undefined or an Object (evaluating 'WebAssembly.instantiate(detached(SEVEN), undefined, 1)')
+i opts bad module rej TypeError: third argument to WebAssembly.instantiate must be undefined or an Object (evaluating 'WebAssembly.instantiate(new WebAssembly.Module(SEVEN), undefined, 1)')
+i opts bad imports bad rej TypeError: second argument to WebAssembly.instantiate must be undefined or an Object (evaluating 'WebAssembly.instantiate(SEVEN, 1, 1)')
+i log2 
+i opts getters module ok Instance
+i opts getter throws module ok Instance
+i opts getter detaches module ok Instance
+i invalid rej CompileError: WebAssembly.Module doesn't parse at byte 0: unexpected version number 2 expected 1
+i module ok Instance
+i new SYNC TypeError: function is not a constructor (evaluating 'new WebAssembly.instantiate(SEVEN)')
+i alias ok pair
+i alias detached rej TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+i call rej TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+i apply ok pair
+i reflect rej TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+i borrowed ok pair
+i replaced ok string
+i foreign ok pair
+i foreign realm true false
+i foreign detached rej TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+i foreign realm2 true false
+i foreign imports bad rej TypeError: second argument to WebAssembly.instantiate must be undefined or an Object (evaluating 'OW.instantiate(SEVEN, 1)')
+i foreign realm3 true false
+i foreign invalid rej CompileError: WebAssembly.Module doesn't parse at byte 0: unexpected version number 2 expected 1
+i result realm true true true false
+i foreign result ok pair
+i foreign mod true false
+i foreign module of main ok object
+i promise realm true
+i foreign promise rej TypeError: first argument must be an ArrayBufferView or an ArrayBuffer (evaluating 'OW.instantiate(1)')
+i gc ok number
+i gc ok ok number
+i order rej,tick1
+i order ok undefined
+i order2 rej,tick1
+i order imports bad ok undefined
+c memory buffer detached by grow rej TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+c memory bytes grow after call ok Module
+i memory buffer detached by grow rej TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+i memory bytes grow after call ok pair

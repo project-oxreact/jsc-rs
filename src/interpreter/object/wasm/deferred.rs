@@ -286,11 +286,12 @@ impl Runtime<'_> {
                 ));
             }
         };
-        self.wasm_options_at(args, 2, "third", "instantiate", site)?;
+        let options = self.wasm_options_object(args, 2, "third", "instantiate", site)?;
         let first = args.first().unwrap_or(&UNDEFINED);
         if let R::Object(object) = first
             && let Some(Slot::Module(module)) = object.wasm_slot()
         {
+            // A module is not compiled, so the options are not read.
             let linking = self.wasm_link(&module, imports.as_ref(), site)?;
             let linking = Box::new(linking);
             let pins = self.realm().extern_pin();
@@ -300,6 +301,8 @@ impl Runtime<'_> {
                 pins,
             });
         }
+        // The options are read before the bytes are, as the engine does.
+        self.wasm_options_read(options.as_ref(), site)?;
         let bytes = self.wasm_source(first, site)?;
         Ok(Work::Instantiate { bytes, imports })
     }

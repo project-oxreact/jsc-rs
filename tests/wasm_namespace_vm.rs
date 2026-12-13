@@ -137,6 +137,7 @@ fn programs_print_what_the_native_shell_printed() {
 /// replaced function a direct path would have to call, `bind`, and assignment to the global.
 const REFUSED: &[&str] = &[
     r#"t('Object.keys', function(){ return Object.keys(WebAssembly).join() });"#,
+    r#"t('Reflect.ownKeys', function(){ return Reflect.ownKeys(WebAssembly).length });"#,
     #[cfg(not(feature = "system-icu"))]
     r#"t('cs date', function(){ var m = new WebAssembly.Module(B); return WebAssembly.Module.customSections(m, new Date(0)).length });"#,
     r#"t('Namespace Tag', function(){ return typeof WebAssembly.Tag });"#,

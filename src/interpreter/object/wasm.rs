@@ -251,7 +251,14 @@
 //!   with a maximum (the buffer would have to follow the memory as it grows),
 //!   and an argument of `grow` whose conversion would run the script's own
 //!   `valueOf`. The errors for the other argument checks are the engine's.
-//! * Compile options that name `builtins` or `importedStringConstants`.
+//! * Compile options that name `builtins` or `importedStringConstants`, and
+//!   options that are a proxy or have a getter for either, where the engine
+//!   reads them: for `new WebAssembly.Module`, `compile`, an `instantiate` of
+//!   bytes, and a `validate` of bytes that are a module. The engine reads
+//!   `importedStringConstants` and then `builtins`, so a getter could run, throw
+//!   or detach the buffer there. It does not read them for an `instantiate` of
+//!   a module or a `validate` of bytes that are not one, and neither does this
+//!   engine: those calls run with any options object.
 //! * `WebAssembly.Module.customSections` with a name that is a `Date`, which the
 //!   engine cannot convert on its own. A name with a script's own `toString` or
 //!   `valueOf` converts as any argument does, in the frame of the function.
@@ -264,14 +271,20 @@
 //! * Arguments whose conversion would run script code (an object with a
 //!   `valueOf`).
 //! * Anything of the interface not named above: `Tag`, `Exception`, `JSTag`,
-//!   `compileStreaming` and `instantiateStreaming`, and enumeration of the
-//!   namespace or of a prototype (`Object.keys(WebAssembly)`), which would list
-//!   what is missing. Reading one of those names, or a member of a prototype
-//!   that this engine has no value for, is refused, not answered as
-//!   missing. `compile`
-//!   and `instantiate` refuse a buffer that is detached or out of bounds, which
-//!   the engine rejects with a `TypeError`, more than [`MAX_MODULE_BYTES`] of
-//!   bytes, and more requests waiting at once than the realm bounds. A realm
+//!   `promising`, `Suspending`, `SuspendError`, `compileStreaming` and
+//!   `instantiateStreaming`. Reading one of those names, or a member of a
+//!   prototype that this engine has no value for, is refused, not answered as
+//!   missing. So is a list of the own properties of the namespace that
+//!   `Object.keys`, `values`, `entries`, `getOwnPropertyNames`,
+//!   `getOwnPropertyDescriptors` and `Reflect.ownKeys` make, which would leave
+//!   those names out. `for`-`in` over the namespace and `hasOwnProperty` of
+//!   one of those names are not refused and answer with what this engine
+//!   has. `compile` and `instantiate` refuse more than [`MAX_MODULE_BYTES`]
+//!   of bytes, and more requests waiting at once than the realm bounds. A
+//!   buffer that is detached, or a view that is detached or out of bounds,
+//!   is not refused: the engine's `TypeError` is thrown by `validate` and
+//!   `new WebAssembly.Module` and rejects the promise of `compile` and
+//!   `instantiate`, before any later argument is read. A realm
 //!   the engine makes without a shell (not `createGlobalObject`) has no
 //!   `WebAssembly`.
 //!
@@ -291,7 +304,7 @@ use namespace::CellKind;
 pub(in crate::interpreter::object) use namespace::Roots;
 pub(crate) use namespace::WasmFunction;
 
-use super::typed::{MAX_BUFFER_BYTES, SHARED_NAMES, Slot as TypedSlot};
+use super::typed::{MAX_BUFFER_BYTES, OUT_OF_BOUNDS_VIEW, SHARED_NAMES, Slot as TypedSlot};
 use super::*;
 use crate::buffers::{self, ArrayBuffer, ElementType};
 use crate::property::{Descriptor, SymbolId};
@@ -1067,29 +1080,33 @@ impl Runtime<'_> {
         self.unsupported(site)
     }
 
-    /// The bytes of a `BufferSource`, or the engine's `TypeError`.
+    /// The bytes of a `BufferSource`, copied, or the engine's `TypeError`: a
+    /// value that is no buffer or view, a buffer that was detached, and a view
+    /// of one that was detached or shrank below it all throw before anything
+    /// else of the call is read.
     fn wasm_source(&self, value: &R, site: Site<'_>) -> Result<Vec<u8>, Error> {
         let not_a_buffer = || self.wasm_error("TypeError", NOT_A_BUFFER, site);
+        let out_of_bounds = || self.throw_type_error(OUT_OF_BOUNDS_VIEW, site);
         let R::Object(object) = value else {
             return Err(not_a_buffer());
         };
         let (buffer, offset, length) = match object.typed_slot() {
             Some(TypedSlot::Buffer { buffer, .. }) => {
                 if buffer.is_detached() {
-                    return Err(self.wasm_refuse(site));
+                    return Err(out_of_bounds());
                 }
                 let length = buffer.byte_length();
                 (buffer, 0, length)
             }
             Some(TypedSlot::View(view)) => {
                 if view.is_detached() || view.is_out_of_bounds() {
-                    return Err(self.wasm_refuse(site));
+                    return Err(out_of_bounds());
                 }
                 (view.buffer(), view.byte_offset(), view.byte_length())
             }
             Some(TypedSlot::DataView(view)) => match (view.byte_offset(), view.byte_length()) {
                 (Ok(offset), Ok(length)) => (view.buffer(), offset, length),
-                _ => return Err(self.wasm_refuse(site)),
+                _ => return Err(out_of_bounds()),
             },
             Some(TypedSlot::Sort { .. }) | None => return Err(not_a_buffer()),
         };
@@ -1114,7 +1131,7 @@ impl Runtime<'_> {
     }
 
     /// The options at position `index`, which the engine's message calls
-    /// `ordinal`.
+    /// `ordinal`: checked, then read.
     fn wasm_options_at(
         &self,
         args: &[R],
@@ -1123,18 +1140,41 @@ impl Runtime<'_> {
         what: &str,
         site: Site<'_>,
     ) -> Result<(), Error> {
-        let Some(options) = args.get(index) else {
-            return Ok(());
-        };
-        if options.as_scalar().is_some_and(Word::is_undefined) {
-            return Ok(());
-        }
-        let R::Object(object) = options else {
-            return Err(self.wasm_error(
+        let options = self.wasm_options_object(args, index, ordinal, what, site)?;
+        self.wasm_options_read(options.as_ref(), site)
+    }
+
+    /// The options at position `index` as an object, or `None` for
+    /// `undefined`, and the engine's `TypeError` for anything else. The call
+    /// makes this check where the engine does, whether or not it goes on to
+    /// read the options.
+    fn wasm_options_object(
+        &self,
+        args: &[R],
+        index: usize,
+        ordinal: &str,
+        what: &str,
+        site: Site<'_>,
+    ) -> Result<Option<ObjectRef>, Error> {
+        match args.get(index) {
+            None => Ok(None),
+            Some(options) if options.as_scalar().is_some_and(Word::is_undefined) => Ok(None),
+            Some(R::Object(object)) => Ok(Some(object.clone())),
+            Some(_) => Err(self.wasm_error(
                 "TypeError",
                 &format!("{ordinal} argument to WebAssembly.{what} must be undefined or an Object"),
                 site,
-            ));
+            )),
+        }
+    }
+
+    /// Reads the options an engine reads for a module it compiles: a call that
+    /// names a builtin set or imported string constants is refused. A call that
+    /// never reaches this does not read the options at all, as the engine does
+    /// not (a getter there never runs).
+    fn wasm_options_read(&self, options: Option<&ObjectRef>, site: Site<'_>) -> Result<(), Error> {
+        let Some(object) = options else {
+            return Ok(());
         };
         for name in ["builtins", "importedStringConstants"] {
             let value = object.get(&units(name))?;
@@ -1175,8 +1215,12 @@ impl Runtime<'_> {
             return Err(self.wasm_error("TypeError", "function is not a constructor", site));
         }
         let bytes = self.wasm_source(args.first().unwrap_or(&UNDEFINED), site)?;
-        self.wasm_options(args, "validate", site)?;
+        let options = self.wasm_options_object(args, 1, "second", "validate", site)?;
+        // The options are only read for bytes that are a module.
         let valid = self.wasm_check(&bytes, site)?.is_none();
+        if valid {
+            self.wasm_options_read(options.as_ref(), site)?;
+        }
         Ok(Word::from_bool(valid).into())
     }
 
