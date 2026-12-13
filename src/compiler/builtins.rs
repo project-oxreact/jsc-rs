@@ -290,11 +290,13 @@ pub(super) enum Host {
     SetSupersetReal,
     SetSubsetReal,
     SetUnionReal,
+    SetIntersectionReal,
     SetDisjointReal,
     SetLikeObject,
     SetLikeSize,
     SetHasValue,
     SetCloneReceiver,
+    SetNewResult,
     SetAddValue,
     AllocateError(usize),
     SuppressError,
@@ -2790,12 +2792,16 @@ impl Builtin {
             Host::SetUnionReal => {
                 return runtime.set_union_real(first, argument(args, 1), site);
             }
+            Host::SetIntersectionReal => {
+                return runtime.set_intersection_real(first, argument(args, 1), site);
+            }
             Host::SetLikeObject => return runtime.set_like_object(first, site),
             Host::SetLikeSize => return runtime.set_like_size(first, site),
             Host::SetHasValue => {
                 return runtime.set_has_value(first, argument(args, 1), site);
             }
             Host::SetCloneReceiver => return runtime.set_clone_receiver(first, site),
+            Host::SetNewResult => return runtime.set_new_result(),
             Host::SetAddValue => {
                 return runtime.set_add_value(first, argument(args, 1), site);
             }

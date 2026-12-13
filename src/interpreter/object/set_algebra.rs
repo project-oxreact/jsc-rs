@@ -173,6 +173,35 @@ impl Runtime<'_> {
         )
     }
 
+    /// The real-Set/Map fast path for `intersection`, or `undefined` when the
+    /// argument needs the generic set-like protocol.
+    pub(crate) fn set_intersection_real(
+        &self,
+        receiver: &R,
+        other: &R,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        if receiver.collection_kind() != Some(CollectionKind::Set) {
+            return Err(self.throw_type_error("Set operation called on non-Set object", site));
+        }
+        if !matches!(
+            other.collection_kind(),
+            Some(CollectionKind::Set | CollectionKind::Map)
+        ) || !self.set_superset_storage_safe(other)?
+        {
+            return Ok(UNDEFINED);
+        }
+        self.set_algebra(
+            CollectionMethod::Intersection,
+            &[receiver.clone(), other.clone()],
+            site,
+        )
+    }
+
+    pub(crate) fn set_new_result(&self) -> Result<R, Error> {
+        Ok(R::Object(self.algebra_result()?))
+    }
+
     /// The real-Set/Map fast path for `union`, or `undefined` when the
     /// argument needs the generic set-like protocol.
     pub(crate) fn set_union_real(

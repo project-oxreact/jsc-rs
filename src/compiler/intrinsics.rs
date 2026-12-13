@@ -445,6 +445,7 @@ impl Compiler<'_> {
                 return Ok((self.constant(Word::UNDEFINED)?, 2));
             }
             SetUnion => return self.set_union(call),
+            SetIntersection => return self.set_intersection(call),
             SetIsSubsetOf => return self.set_is_subset_of(call),
             SetIsSupersetOf => return self.set_is_superset_of(call),
             SetIsDisjointFrom => return self.set_is_disjoint_from(call),

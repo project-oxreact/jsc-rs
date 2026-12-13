@@ -162,24 +162,20 @@ fn set_algebra_distinguishes_bigints_from_other_primitive_keys() {
 
 #[test]
 fn set_algebra_guards_unsupported_set_like_protocols() {
-    for source in [
-        "new Set([1]).intersection({ size: 0, has: function () {}, keys: function () {} })",
-        "new Set([1]).difference([1])",
-    ] {
-        let result = compile(&source.encode_utf16().collect::<Vec<_>>())
-            .unwrap()
-            .execute_value(100_000);
-        assert!(
-            matches!(
-                result,
-                Err(Error::Unsupported {
-                    opcode: "op_call",
-                    ..
-                })
-            ),
-            "{source}: {result:?}"
-        );
-    }
+    let source = "new Set([1]).difference([1])";
+    let result = compile(&source.encode_utf16().collect::<Vec<_>>())
+        .unwrap()
+        .execute_value(100_000);
+    assert!(
+        matches!(
+            result,
+            Err(Error::Unsupported {
+                opcode: "op_call",
+                ..
+            })
+        ),
+        "{source}: {result:?}"
+    );
     for (source, expected) in [
         (
             "var e; try { new Set([1]).union(1) } catch (x) { e = x.name + ':' + x.message } e",
@@ -276,7 +272,7 @@ fn set_algebra_matches_native_jsc() {
 
 #[test]
 #[ignore = "needs WEBKIT_SOURCE, NATIVE_JSC and WEBKIT_RELEASE"]
-fn set_iteration_reference_is_an_explicit_unsupported_case() {
+fn set_iteration_reference_matches_native() {
     let root = std::path::PathBuf::from(
         std::env::var_os("WEBKIT_SOURCE").expect("WEBKIT_SOURCE must name the pinned checkout"),
     );
@@ -305,10 +301,10 @@ fn set_iteration_reference_is_an_explicit_unsupported_case() {
         .arg(&path)
         .output()
         .expect("run Rust shell");
-    assert!(!result.status.success());
     assert!(
-        String::from_utf8_lossy(&result.stderr).contains("Unsupported"),
-        "{}",
+        result.status.success() && result.stderr.is_empty(),
+        "rust: {:?} {}",
+        result.status,
         String::from_utf8_lossy(&result.stderr)
     );
 }

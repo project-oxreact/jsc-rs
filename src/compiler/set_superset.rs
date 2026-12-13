@@ -210,6 +210,117 @@ impl Compiler<'_> {
         Ok((result, 1))
     }
 
+    pub(super) fn set_intersection(&mut self, call: (usize, usize)) -> Result<(i32, usize)> {
+        let first = FIRST_ARGUMENT as i32;
+        let receiver = first - 1;
+        let fast = self.emit_call(
+            Callee::Host(Host::SetIntersectionReal),
+            &[receiver, first],
+            call,
+            false,
+        )?;
+        let generic = self.out.new_label();
+        let done = self.out.new_label();
+        let result = self.local()?;
+        self.out
+            .branch(opcode("op_jundefined_or_null"), &[Register(fast)], generic)?;
+        self.mov(result, fast)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(generic)?;
+
+        let (other_size, has, keys) = self.set_like_record(call, "Set.prototype.intersection")?;
+        // The result exists before the size branch and the keys call.
+        let result_set = self.emit_call(Callee::Host(Host::SetNewResult), &[], call, false)?;
+        self.mov(result, result_set)?;
+        let this_size = self.emit_call(
+            Callee::Host(Host::SetInternalSize),
+            &[receiver],
+            call,
+            false,
+        )?;
+        let keys_path = self.out.new_label();
+        let larger = self.binary(BinaryOp::Gt, this_size, other_size, call.0)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(larger)], keys_path)?;
+
+        // thisSize <= otherSize: walk this Set live and keep values other has.
+        let iterator = self.emit_call(
+            Callee::Host(Host::SetInternalKeysIterator),
+            &[receiver],
+            call,
+            false,
+        )?;
+        let zero = self.constant(Word::from_i32(0))?;
+        let one = self.constant(Word::from_i32(1))?;
+        let own_loop = self.out.new_label();
+        self.out.bind(own_loop)?;
+        let step = self.emit_call(
+            Callee::Host(Host::SetInternalIteratorNext),
+            &[iterator],
+            call,
+            false,
+        )?;
+        let step_done = self.get_member((step, zero))?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(step_done)], done)?;
+        let item = self.get_member((step, one))?;
+        let other_has =
+            self.emit_call_with_receiver(Callee::Register(has), &[item], call, false, Some(first))?;
+        let keep = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(other_has)], keep)?;
+        self.out.branch(opcode("op_jmp"), &[], own_loop)?;
+        self.out.bind(keep)?;
+        self.emit_call(
+            Callee::Host(Host::SetAddValue),
+            &[result_set, item],
+            call,
+            false,
+        )?;
+        self.out.branch(opcode("op_jmp"), &[], own_loop)?;
+
+        // thisSize > otherSize: drain other.keys, keeping internal members.
+        self.out.bind(keys_path)?;
+        let keys_result =
+            self.emit_call_with_receiver(Callee::Register(keys), &[], call, false, Some(first))?;
+        let object = self.conversion_test("op_is_object", keys_result)?;
+        let valid = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(object)], valid)?;
+        self.throw_error("TypeError", "Type error")?;
+        self.out.bind(valid)?;
+        let next = self.iterator_member(keys_result, "next")?;
+        self.require_callable(next, "Type error")?;
+        let iter = self.direct_iterator(keys_result, next)?;
+        let keys_loop = self.out.new_label();
+        self.out.bind(keys_loop)?;
+        self.iterator_next(&iter)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(iter.done)], done)?;
+        let has_value = self.emit_call(
+            Callee::Host(Host::SetHasValue),
+            &[receiver, iter.item],
+            call,
+            false,
+        )?;
+        let skip = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(has_value)], skip)?;
+        let guard = self.protect_iterator(None)?;
+        self.emit_call(
+            Callee::Host(Host::SetAddValue),
+            &[result_set, iter.item],
+            call,
+            false,
+        )?;
+        self.finish_iterator(guard, &iter, keys_loop)?;
+        self.out.bind(skip)?;
+        self.out.branch(opcode("op_jmp"), &[], keys_loop)?;
+
+        self.out.bind(done)?;
+        Ok((result, 1))
+    }
+
     pub(super) fn set_union(&mut self, call: (usize, usize)) -> Result<(i32, usize)> {
         let first = FIRST_ARGUMENT as i32;
         let receiver = first - 1;
