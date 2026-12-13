@@ -484,3 +484,57 @@ fn native_exception_payload_contract() {
         EXCEPTION_PAYLOAD_CONTRACT_RESULT,
     );
 }
+
+const PRECISE_FUNCTION_CONTRACTS: &str = r#"function T(ts){return sec(1,vec(ts.map(function(t){return [96].concat(vec(t[0]),vec(t[1]))})))}
+var neg=[[[I32]],[[I32]]],nul=[99,0],nn=[100,0],f=p().neg,wrong=p().seven;
+function show(q){try{print(q())}catch(e){print(e.name,e.message.split(' (evaluating')[0])}}
+function cons(ty){return mod(T([neg,[[ty],[[I32]]]]),funcs([1]),exports([exp('x',0,0)]),code([body([65,7,32,0,21,0])]))}
+var a=inst(cons(nul)).exports.x,b=inst(cons(nn)).exports.x;
+show(()=>a(f));show(()=>a(null));show(()=>b(null));show(()=>b(wrong));show(()=>b(function(){}));
+function ret(ty){return mod(T([neg,[[],[ty]],[[],[[I32]]]]),sec(2,vec([imp('env','f',[0,1])])),funcs([2]),exports([exp('x',0,1)]),code([body([65,8,16,0,20,0])]))}
+function runRet(v){show(()=>c(ret(nn),function(){gc();return v}).x())}
+runRet(f);runRet(null);runRet(wrong);
+var ext=inst(mod(T([[[[100,111]],[[100,111]]]]),funcs([0]),exports([exp('x',0,0)]),code([body([32,0])]))).exports.x;
+show(()=>ext(null));show(()=>ext(9));
+function link(ty,fn){
+ var q=mod(T([[[],[]],neg,[[ty],[[I32]]]]),sec(2,vec([imp('env','f',[0,2]),imp('env','g',[0,0])])),exports([exp('re',0,0)]));
+ var n=0;show(function(){var x=inst(q,{env:{f:fn,get g(){n++;return function(){}}}}).exports.re;return [x===fn,x(f)].join(',')});print(n)
+}
+link([99,1],a);link([100,1],a);link([99,0],a);
+var r=mod(T([neg,[[nul],[[I32]]]]),sec(2,vec([imp('env','f',[0,1])])),exports([exp('re',0,0)]));
+var wr=c(r,function(v){return v(6)}).re;link([99,1],wr);"#;
+const PRECISE_FUNCTION_CONTRACTS_RESULT:&str="-7
+RuntimeError call_ref to a null reference
+TypeError Argument value did not match the reference type
+TypeError Argument value did not match the reference type
+TypeError Argument value did not match the reference type
+-8
+TypeError Host function incorrectly returned null for a nonnullable reference type
+TypeError Argument value did not match the reference type
+TypeError Non-null Externref cannot be null
+9
+true,-7
+1
+LinkError imported function env:f signature doesn't match the provided WebAssembly function's signature
+0
+LinkError imported function env:f signature doesn't match the provided WebAssembly function's signature
+0
+false,-6
+1";
+
+#[test]
+fn precise_function_contracts() {
+    validated_fixture(
+        PRECISE_FUNCTION_CONTRACTS,
+        PRECISE_FUNCTION_CONTRACTS_RESULT,
+    );
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC"]
+fn native_precise_function_contracts() {
+    native_fixture(
+        PRECISE_FUNCTION_CONTRACTS,
+        PRECISE_FUNCTION_CONTRACTS_RESULT,
+    );
+}

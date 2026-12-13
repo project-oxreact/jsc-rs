@@ -165,6 +165,7 @@ pub struct HostFunction {
     pub(super) results: Vec<ValueType>,
     call: Callee,
     pub(super) origin: Option<Origin>,
+    pub(super) signature: Option<super::Signature>,
 }
 
 impl HostFunction {
@@ -173,10 +174,15 @@ impl HostFunction {
             params: params.to_vec(),
             results: results.to_vec(),
             call: Callee::Suspend(slot),
+            signature: None,
             origin: None,
         }
     }
 
+    pub(crate) fn typed(mut self, signature: &super::Signature) -> Self {
+        self.signature = Some(signature.clone());
+        self
+    }
     pub(super) fn vm_slot(&self) -> Option<u32> {
         match self.call {
             Callee::Suspend(slot) => Some(slot),
@@ -196,6 +202,7 @@ impl HostFunction {
             params: params.to_vec(),
             results: results.to_vec(),
             call: Callee::Mutable(Rc::new(RefCell::new(Box::new(call)))),
+            signature: None,
             origin: None,
         }
     }
@@ -213,6 +220,7 @@ impl HostFunction {
             params: params.to_vec(),
             results: results.to_vec(),
             call: Callee::Shared(Rc::new(call)),
+            signature: None,
             origin: None,
         }
     }
@@ -499,7 +507,7 @@ pub(super) struct Linked {
     pub foreign: RefCell<Foreign>,
     /// The canonical id of each signature the module declares, for the type
     /// of a function that is not one of its own.
-    pub signatures: HashMap<(Vec<ValueType>, Vec<ValueType>), u32>,
+    pub signatures: super::Signatures,
 }
 
 /// The functions of other instances an instance's tables hold, each once.
@@ -530,7 +538,7 @@ impl Linked {
             memory: None,
             tables: Vec::new(),
             foreign: RefCell::new(Foreign::default()),
-            signatures: HashMap::new(),
+            signatures: Default::default(),
         }
     }
 }

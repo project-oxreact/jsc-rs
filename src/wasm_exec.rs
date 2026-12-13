@@ -360,6 +360,8 @@ pub(crate) mod compile;
 #[cfg(test)]
 mod compiler_tests;
 mod host;
+mod signatures;
+pub(crate) use signatures::{Signature, Signatures};
 mod interp;
 pub(crate) mod numeric;
 mod shared;
@@ -731,7 +733,10 @@ pub struct Instance {
 
 // Coarse ValueType slots cannot by themselves enforce a reference contract.
 // Check this before import getters in the VM and before linking Rust hosts.
-pub(crate) fn check_boundary(module: &wasm_module::Module<'_>) -> Result<(), InstantiateError> {
+pub(crate) fn check_boundary(
+    module: &wasm_module::Module<'_>,
+    vm: bool,
+) -> Result<(), InstantiateError> {
     use wasm_module::ValType;
     let exposed: std::collections::HashSet<_> = module
         .function_types
@@ -739,12 +744,13 @@ pub(crate) fn check_boundary(module: &wasm_module::Module<'_>) -> Result<(), Ins
         .chain(&module.tag_types)
         .copied()
         .collect();
+    let tags: std::collections::HashSet<_> = module.tag_types.iter().copied().collect();
     if module.type_signatures.iter().enumerate().any(|(i, sig)| {
         sig.params.iter().chain(&sig.results).any(|&v| {
             if v.is_exception() {
                 exposed.contains(&(i as u32))
             } else {
-                ValType::from_value(v.coarse()) != v
+                (!vm || tags.contains(&(i as u32))) && ValType::from_value(v.coarse()) != v
             }
         })
     }) {
@@ -790,11 +796,13 @@ fn add_foreign(linked: &Linked, own: usize, function: HostFunction) -> Option<u3
     {
         return Some(index);
     }
-    let id = linked
-        .signatures
-        .get(&(function.params.clone(), function.results.clone()))
-        .copied()
-        .unwrap_or(u32::MAX);
+    let id = match &function.signature {
+        Some(sig) => linked.signatures.resolve(sig),
+        None => linked
+            .signatures
+            .host_id(&function.params, &function.results),
+    }
+    .unwrap_or(u32::MAX);
     let mut foreign = linked.foreign.try_borrow_mut().ok()?;
     if foreign.entries.len() >= MAX_FOREIGN_FUNCTIONS {
         return None;
@@ -917,7 +925,7 @@ fn link_imports(
         memory,
         tables,
         foreign: Default::default(),
-        signatures: HashMap::new(),
+        signatures: Default::default(),
     })
 }
 
@@ -982,7 +990,7 @@ impl Instance {
         imports: Imports,
         limits: Limits,
     ) -> Result<Prepared, InstantiateError> {
-        let mut prepared = Instance::prepare_with(bytes, Some(imports), limits)?;
+        let mut prepared = Instance::prepare_with(bytes, Some(imports), limits, None)?;
         prepared.source = Some(bytes.into());
         Ok(prepared)
     }
@@ -993,13 +1001,23 @@ impl Instance {
         limits: Limits,
     ) -> Result<Instance, InstantiateError> {
         let fuel = limits.fuel;
-        Instance::prepare_with(bytes, imports, limits)?.finish(bytes, fuel)
+        Instance::prepare_with(bytes, imports, limits, None)?.finish(bytes, fuel)
+    }
+
+    pub(crate) fn prepare_vm(
+        bytes: &[u8],
+        imports: Imports,
+        limits: Limits,
+        signatures: Signatures,
+    ) -> Result<Prepared, InstantiateError> {
+        Self::prepare_with(bytes, Some(imports), limits, Some(signatures))
     }
 
     fn prepare_with(
         bytes: &[u8],
         imports: Option<Imports>,
         limits: Limits,
+        vm: Option<Signatures>,
     ) -> Result<Prepared, InstantiateError> {
         let module = wasm_module::parse(bytes).map_err(|error| match error.kind {
             wasm_module::ErrorKind::Unsupported => unsupported(&error.to_string()),
@@ -1012,7 +1030,7 @@ impl Instance {
             _ => InstantiateError::Invalid(ValidateError::Function(error)),
         })?;
 
-        check_boundary(&module)?;
+        check_boundary(&module, vm.is_some())?;
         if imports.is_none() && !module.imports.is_empty() {
             return Err(unsupported("imports: the module must be import-free"));
         }
@@ -1037,13 +1055,14 @@ impl Instance {
             Some(imports) => link_imports(&module, imports, canonical, &numeric_only)?,
             None => Linked::none(),
         };
-        for (ty, &id) in module.types.iter().zip(canonical) {
-            linked
-                .signatures
-                .entry((ty.params.clone(), ty.results.clone()))
-                .or_insert(id);
+        linked.signatures = vm.unwrap_or_else(|| Signatures::new(&module));
+        for (index, &slot) in linked.slots.iter().enumerate() {
+            if let Some(sig) = &linked.hosts[slot].signature
+                && linked.signatures.resolve(sig) != Some(linked.type_ids[index])
+            {
+                return Err(unsupported("function import contract changed"));
+            }
         }
-
         let env = compile::Env {
             module: &module,
             canonical,
@@ -1368,14 +1387,14 @@ impl Suspension {
         &mut self,
         instance: &Instance,
         ty: u32,
-        params: &[ValueType],
-        results: &[ValueType],
+        target: &Signature,
     ) -> Result<(), Trap> {
         if !Rc::ptr_eq(&self.state.data, &instance.state.data) {
             return Err(Trap::Inconsistent);
         }
         let sig = instance.types.get(ty as usize).ok_or(Trap::Inconsistent)?;
-        if sig.params != params || sig.results != results {
+        let params = &sig.params;
+        if instance.linked.signatures.resolve(target) != Some(ty) {
             return Err(Trap::BadSignature);
         }
         let stack = &mut self.state.stack;
@@ -1541,6 +1560,12 @@ impl Instance {
 
     /// The type of the function at `index` of the function index space,
     /// exported or not.
+    pub(crate) fn contract(&self, index: u32) -> Option<Signature> {
+        self.linked
+            .signatures
+            .get(*self.function_types.get(index as usize)?)
+    }
+
     pub fn function_type_at(&self, index: u32) -> Option<&FuncType> {
         let type_index = *self.function_types.get(index as usize)?;
         self.types.get(type_index as usize)

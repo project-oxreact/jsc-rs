@@ -396,11 +396,14 @@ impl FunctionData {
     fn host_function(&self) -> HostFunction {
         // The importing cell keeps this function and its instance alive.
         // Dispatch by index in the VM so the callee can itself suspend.
-        HostFunction::suspending(&self.params, &self.results, self.index).with_origin(self.origin())
+        HostFunction::suspending(&self.params, &self.results, self.index)
+            .with_origin(self.origin())
+            .typed(&self.signature)
     }
 }
 
 pub(crate) struct FunctionData {
+    signature: wasm_exec::Signature,
     wrapper: bool,
     instance: Rc<InstanceData>,
     /// The function's place in the instance's function index space, which its
@@ -676,13 +679,18 @@ impl Realm {
         index: u32,
         target: Option<&ObjectRef>,
     ) -> Result<ObjectRef, Error> {
-        let (params, results) = {
+        let (params, results, signature) = {
             let guard = data.instance.try_borrow().map_err(|_| Error::Heap)?;
             let ty = guard.function_type_at(index).ok_or(Error::Heap)?;
-            (ty.params.clone(), ty.results.clone())
+            (
+                ty.params.clone(),
+                ty.results.clone(),
+                guard.contract(index).ok_or(Error::Heap)?,
+            )
         };
         let length = params.len() as f64;
         let function = Rc::new(FunctionData {
+            signature,
             wrapper: target.is_some(),
             instance: Rc::clone(data),
             index,
@@ -2093,7 +2101,8 @@ impl Runtime<'_> {
                 }
                 imports.vm_functions.insert(
                     position,
-                    HostFunction::suspending(&ty.params, &ty.results, index),
+                    HostFunction::suspending(&ty.params, &ty.results, index)
+                        .typed(&plan.signatures.get(type_index).ok_or(Error::Heap)?),
                 );
                 offered.scripts.push((index, target));
             }
@@ -2392,8 +2401,13 @@ impl Runtime<'_> {
             fuel: realm.wasm.fuel(),
             ..Limits::default()
         };
-        wasm_exec::Instance::prepare(&module.bytes, imports, limits)
-            .map_err(|error| self.wasm_instantiate_error(error, offered, site))
+        wasm_exec::Instance::prepare_vm(
+            &module.bytes,
+            imports,
+            limits,
+            module.plan.signatures.clone(),
+        )
+        .map_err(|error| self.wasm_instantiate_error(error, offered, site))
     }
 
     fn wasm_instantiate_error(

@@ -8,6 +8,7 @@ use super::*;
 use crate::wasm_module::FuncType;
 
 pub(super) struct Plan {
+    pub(super) signatures: wasm_exec::Signatures,
     pub(super) types: Vec<FuncType>,
     pub(super) tags: Vec<u32>,
     reads: Vec<Read>,
@@ -22,7 +23,7 @@ struct Read {
 impl Plan {
     pub(super) fn new(bytes: &[u8]) -> Result<Self, Error> {
         let module = wasm_module::parse(bytes).map_err(|_| Error::Heap)?;
-        wasm_exec::check_boundary(&module).map_err(|_| Error::Unsupported {
+        wasm_exec::check_boundary(&module, true).map_err(|_| Error::Unsupported {
             offset: 0,
             opcode: "wasm reference contract",
         })?;
@@ -47,6 +48,7 @@ impl Plan {
                 });
             }
         }
+        let signatures = wasm_exec::Signatures::new(&module);
         let reads = module
             .imports
             .into_iter()
@@ -57,6 +59,7 @@ impl Plan {
             })
             .collect();
         Ok(Self {
+            signatures,
             types: module.types,
             tags: module.tag_types,
             reads,
@@ -232,7 +235,7 @@ impl Reads {
                     }
                 }
                 if let ImportDesc::Func(index) = read.desc {
-                    let ty = plan.types.get(index as usize).ok_or(Error::Heap)?;
+                    let signature = plan.signatures.get(index).ok_or(Error::Heap)?;
                     let callable = match &value {
                         R::Object(o) if o.is_callable()? => o,
                         _ => {
@@ -247,7 +250,7 @@ impl Reads {
                         }
                     };
                     if let Some(function) = callable.wasm_function()
-                        && (function.params != ty.params || function.results != ty.results)
+                        && !signature.matches(&function.signature)
                     {
                         return Err(runtime.wasm_error("LinkError",&format!("imported function {}:{} signature doesn't match the provided WebAssembly function's signature",read.module,read.name),site));
                     }

@@ -41,6 +41,7 @@ pub(in crate::interpreter) struct Invocation {
     instance: ObjectRef,
     function: Rc<FunctionData>,
     phase: Phase,
+    returning: Option<wasm_exec::Signature>,
     inputs: Vec<R>,
     converted: Vec<W>,
     // A rethrow must use the original JS value, including its identity.
@@ -80,7 +81,14 @@ impl Invocation {
         let Some(Slot::Instance(data)) = instance.wasm_slot() else {
             return Err(Error::Heap);
         };
+        let signature = data
+            .instance
+            .try_borrow()
+            .map_err(|_| Error::Heap)?
+            .contract(index)
+            .ok_or(Error::Heap)?;
         let function = Rc::new(FunctionData {
+            signature,
             instance: data,
             index,
             params: vec![],
@@ -119,6 +127,7 @@ impl Invocation {
             instance,
             function,
             phase,
+            returning: None,
             inputs: args,
             converted: vec![],
             caught: HashMap::new(),
@@ -315,7 +324,7 @@ impl Invocation {
                         .instance
                         .try_borrow()
                         .map_err(|_| Error::Heap)?;
-                    call.indirect(&instance, ty, &function.params, &function.results)
+                    call.indirect(&instance, ty, &function.signature)
                 };
                 checked.map_err(|trap| runtime.wasm_trap(trap, site))?;
                 return Ok(AccessOutcome::Call(value.object()?.clone()));
@@ -437,6 +446,32 @@ impl Invocation {
         }
         while let Some(&ty) = self.types().get(self.converted.len()) {
             let input = self.inputs.get(self.converted.len()).unwrap_or(&UNDEFINED);
+            if matches!(ty, ValueType::Ref(_)) && (self.call.is_none() || self.returning.is_some())
+            {
+                let signature = self.returning.as_ref().unwrap_or(&self.function.signature);
+                let expected = signature
+                    .slot(self.returning.is_some(), self.converted.len())
+                    .ok_or(Error::Heap)?;
+                if input.as_scalar().is_some_and(Word::is_null) {
+                    if !expected.is_nullable() {
+                        let message = if self.returning.is_some() {
+                            "Host function incorrectly returned null for a nonnullable reference type"
+                        } else if expected.is_func() {
+                            MISMATCH
+                        } else {
+                            "Non-null Externref cannot be null"
+                        };
+                        return Err(runtime.throw_type_error(message, site));
+                    }
+                } else if expected.is_func() {
+                    let target = runtime
+                        .wasm_func_value(input, site, MISMATCH)?
+                        .ok_or(Error::Heap)?;
+                    if !signature.accepts(expected, &target.signature) {
+                        return Err(runtime.throw_type_error(MISMATCH, site));
+                    }
+                }
+            }
             let converted = match ty {
                 ValueType::Ref(RefType::ExternRef) => {
                     // A thrown JS null is a non-null exception reference.
@@ -474,6 +509,7 @@ impl Invocation {
             };
             self.converted.push(converted);
         }
+        self.returning = None;
         let mut args = std::mem::take(&mut self.converted);
         self.inputs.clear();
         loop {
@@ -629,6 +665,7 @@ impl Invocation {
                         .collect::<Result<Vec<_>, _>>()?;
                     self.pin_call(&call)?;
                     self.call = Some(call);
+                    self.returning = Some(function.signature.clone());
                     self.phase = Phase::Returned;
                     return self.invoke(&cell, args);
                 }
@@ -691,6 +728,7 @@ impl Invocation {
                     }
                     self.caught.insert(key, value.clone());
                 }
+                self.returning = None;
                 self.phase = if handler.by_ref {
                     // Keep the original value after the payload, using the same
                     // rooted handle pool as externrefs across VM transitions.
