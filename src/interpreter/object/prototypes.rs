@@ -315,7 +315,7 @@ impl Realm {
         self.load(self.prototypes()?.symbol)
     }
 
-    pub(in crate::interpreter) fn global_this(self: &Rc<Self>) -> Result<R, Error> {
+    pub(crate) fn global_this(self: &Rc<Self>) -> Result<R, Error> {
         self.load(self.prototypes()?.global)
     }
 

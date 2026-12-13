@@ -16,6 +16,7 @@ pub(super) struct Resume {
     frames: Vec<inline::Restore>,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn execute(
     hook: &mut dyn BaselineHook,
     block: Option<usize>,
@@ -24,6 +25,7 @@ pub(super) fn execute(
     realm: &Rc<Realm>,
     budget: usize,
     limits: ChainLimits,
+    global_scope_mask: u64,
 ) -> Result<Option<Result<ChainExecution, ExecError>>, Resume> {
     if let Some(index) = block
         && frame.captured.is_empty()
@@ -54,7 +56,15 @@ pub(super) fn execute(
             }
         };
     }
-    Ok(hook.try_execute_chained(block, entry, frame, budget, limits))
+    Ok(hook.try_execute_chained(
+        block,
+        entry,
+        frame,
+        budget,
+        limits,
+        Some(realm),
+        global_scope_mask,
+    ))
 }
 
 impl<'a, B: Copy> Stack<'a, B> {

@@ -78,6 +78,7 @@ const OP_CMP_EAX_IV: u8 = 0x3d;
 const PRE_REX: u8 = 0x40;
 const OP_PUSH_EAX: u8 = 0x50;
 const OP_POP_EAX: u8 = 0x58;
+const OP_MOVSXD: u8 = 0x63;
 const OP_IMUL_GV_EV_IZ: u8 = 0x69;
 const OP_IMUL_GV_EV_IB: u8 = 0x6b;
 const OP_GROUP1_EV_IZ: u8 = 0x81;
@@ -1298,6 +1299,14 @@ impl X86_64Encoder {
         }
         self.bytes.push(OP_2BYTE_ESCAPE);
         self.bytes.push(OP2_IMUL_GV_EV);
+        self.bytes
+            .push(MOD_RM_REGISTER | (dst.low3() << 3) | src.low3());
+    }
+
+    /// Emit `movsxd dst64, src32` (`REX.W 63 /r`, sign-extend 32-bit `src` into 64-bit `dst`).
+    pub fn movslq_rr(&mut self, src: Gpr, dst: Gpr) {
+        self.emit_rex(true, dst.code(), src);
+        self.bytes.push(OP_MOVSXD);
         self.bytes
             .push(MOD_RM_REGISTER | (dst.low3() << 3) | src.low3());
     }

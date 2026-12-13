@@ -197,6 +197,7 @@ impl BaselineTier<'_> {
         Some((frame, (pc, resume, site.dst_local), child_limits))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn dispatch_chain(
         &mut self,
         root_id: Option<usize>,
@@ -204,6 +205,8 @@ impl BaselineTier<'_> {
         mut root: NativeFrame<'_>,
         budget: usize,
         mut limits: ChainLimits,
+        realm: Option<&Rc<Realm>>,
+        global_scope_mask: u64,
     ) -> Option<Result<ChainExecution, ExecError>> {
         let mut parked = Default::default();
         let exit = match self.run_frame(
@@ -212,6 +215,8 @@ impl BaselineTier<'_> {
             limits,
             borrow_frame(&mut root),
             budget,
+            realm,
+            global_scope_mask,
             &mut parked,
         )? {
             Ok(exit) => exit,
@@ -220,7 +225,7 @@ impl BaselineTier<'_> {
         if !matches!(exit, NativeExecution::CallHandoff { .. }) {
             return Some(Ok(ChainExecution::Direct(exit)));
         }
-        Some(self.continue_chain(root_id, &mut root, exit, &mut limits, parked))
+        Some(self.continue_chain(root_id, &mut root, exit, &mut limits, parked, realm))
     }
 
     fn continue_chain(
@@ -230,6 +235,7 @@ impl BaselineTier<'_> {
         mut exit: NativeExecution,
         limits: &mut ChainLimits,
         mut parked: super::super::function::active::Exits,
+        realm: Option<&Rc<Realm>>,
     ) -> Result<ChainExecution, ExecError> {
         let mut frames = Vec::<Frame>::new();
         let mut root_pending = None;
@@ -320,7 +326,7 @@ impl BaselineTier<'_> {
             // stores. All fallible guards precede descent. A broken invariant
             // here is terminal and releases the entire private frame stack.
             exit = self
-                .run_frame(id, entry, *limits, frame, budget, &mut parked)
+                .run_frame(id, entry, *limits, frame, budget, realm, 0, &mut parked)
                 .and_then(Result::ok)
                 .ok_or(ExecError::ChainTransfer)?;
         }

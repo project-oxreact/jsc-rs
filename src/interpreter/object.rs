@@ -1617,6 +1617,40 @@ impl Realm {
         Ok((outcome, invalidated))
     }
 
+    /// Side-effect-free plain data property lookup for hoisted Baseline entry site
+    /// facts. Returns `Ok(Some(value))` only when `base` is an ordinary non-proxy
+    /// object and `name` resolves to an existing plain data property with no
+    /// proxies or accessors along the prototype chain.
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) fn try_plain_data_property(
+        self: &Rc<Self>,
+        base: &R,
+        name: &str,
+    ) -> Result<Option<R>, Error> {
+        let R::Object(object) = base else {
+            return Ok(None);
+        };
+        if object.is_proxy()
+            || object.is_bound()
+            || object.is_callback()
+            || object.is_arguments()
+            || object.is_primitive_wrapper()
+            || object.typed_slot().is_some()
+            || object.is_wasm()
+        {
+            return Ok(None);
+        }
+        let key = crate::property::PropertyKey::from(name);
+        let Some(val) = self
+            .space
+            .read_plain_data_property(object.0.id, &key)
+            .map_err(|_| Error::Heap)?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(self.load(val)?))
+    }
+
     /// Guarded ordinary-object own writable data property write via
     /// [`crate::inline_cache::PropertyInlineCache`] and `Vm::write`.
     ///

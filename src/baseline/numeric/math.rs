@@ -78,15 +78,17 @@ pub(crate) enum MathIntrinsic {
     Min = 11,
     Max = 12,
     Pow = 13,
+    Hypot = 14,
 }
 
 impl MathIntrinsic {
     /// All specializable `Math` intrinsics in dispatch order.
-    pub(crate) const ALL: [Self; 13] = [
+    pub(crate) const ALL: [Self; 14] = [
         Self::Imul,
         Self::Min,
         Self::Max,
         Self::Pow,
+        Self::Hypot,
         Self::Abs,
         Self::Sqrt,
         Self::Floor,
@@ -122,8 +124,33 @@ impl MathIntrinsic {
             MathMethod::Min => Self::Min,
             MathMethod::Max => Self::Max,
             MathMethod::Pow => Self::Pow,
+            MathMethod::Hypot => Self::Hypot,
             _ => return None,
         })
+    }
+
+    /// Maximum table length covering all [`MathIntrinsic::tag`] values (`1..MAX_TAG`).
+    pub(crate) const MAX_TAG: usize = 16;
+
+    /// Canonical `Math.<name>` property name corresponding to this intrinsic.
+    #[must_use]
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Abs => "abs",
+            Self::Sqrt => "sqrt",
+            Self::Fround => "fround",
+            Self::Floor => "floor",
+            Self::Ceil => "ceil",
+            Self::Trunc => "trunc",
+            Self::Round => "round",
+            Self::Sign => "sign",
+            Self::Clz32 => "clz32",
+            Self::Imul => "imul",
+            Self::Min => "min",
+            Self::Max => "max",
+            Self::Pow => "pow",
+            Self::Hypot => "hypot",
+        }
     }
 
     /// Map a runtime `BuiltinFrame::Math(name)` name to its intrinsic identity.
@@ -145,7 +172,7 @@ impl MathIntrinsic {
             | Self::Round
             | Self::Sign
             | Self::Clz32 => 1,
-            Self::Imul | Self::Pow | Self::Min | Self::Max => 2,
+            Self::Imul | Self::Pow | Self::Min | Self::Max | Self::Hypot => 2,
         }
     }
 
@@ -164,6 +191,7 @@ impl MathIntrinsic {
             | Self::Clz32 => argc == 1,
             Self::Imul | Self::Pow => argc == 2,
             Self::Min | Self::Max => argc <= MAX_VARIADIC_ARGS,
+            Self::Hypot => argc <= 3,
         }
     }
 
@@ -200,6 +228,7 @@ impl MathIntrinsic {
             Self::Min | Self::Max => value,
             Self::Imul => 0.0,
             Self::Pow => f64::NAN,
+            Self::Hypot => value.abs(),
         }
     }
 
@@ -224,6 +253,34 @@ impl MathIntrinsic {
                 values.first().copied().unwrap_or(f64::NAN),
                 values.get(1).copied().unwrap_or(f64::NAN),
             ),
+            Self::Hypot => match values.len() {
+                0 => 0.0,
+                1 => values[0].abs(),
+                2 => {
+                    if values[0].is_infinite() || values[1].is_infinite() {
+                        f64::INFINITY
+                    } else {
+                        values[0].hypot(values[1])
+                    }
+                }
+                3 => {
+                    if values.iter().any(|a| a.is_infinite()) {
+                        f64::INFINITY
+                    } else if values.iter().any(|a| a.is_nan()) {
+                        f64::NAN
+                    } else {
+                        let (ax, ay, az) = (values[0].abs(), values[1].abs(), values[2].abs());
+                        let max_abs = ax.max(ay).max(az);
+                        if max_abs == 0.0 {
+                            0.0
+                        } else {
+                            let (dx, dy, dz) = (ax / max_abs, ay / max_abs, az / max_abs);
+                            max_abs * (dx * dx + dy * dy + dz * dz).sqrt()
+                        }
+                    }
+                }
+                _ => f64::NAN,
+            },
             _ => self.apply(values.first().copied().unwrap_or(f64::NAN)),
         }
     }
@@ -506,8 +563,8 @@ pub(crate) fn emit_min_max_2_fast(
 
 /// Emit native `Math.pow(base, exp)` matching `crate::numeric::pow` bit-for-bit
 /// for Int32 exponents in `0..=1000` and double exponents `-0.0`, `+0.5`, `-0.5`.
-/// General exponents (`2.5`, `-3`, `NaN`, `±Infinity`, `> 1000`) and non-numbers
-/// jump cleanly to `fallbacks`.
+/// General exponents (`-1`, `-2`, `2.5`, `NaN`, `±Infinity`, `> 1000`) and non-numbers
+/// jump cleanly to `fallbacks` so negative exponents stay bit-exact with libm `pow`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_pow(
     enc: &mut X86_64Encoder,
@@ -523,10 +580,8 @@ pub(crate) fn emit_pow(
     fallbacks.push(enc.extract_number_to_xmm(base_gpr, scratch_gpr, Xmm::Xmm0, number_tag)?);
 
     let exp_not_i32 = enc.branch_if_not_int32(exp_gpr, number_tag);
-    // Int32 exponent fast path (`0..=1000`).
+    // Int32 exponent fast path (`0..=1000`). Unsigned compare rejects `< 0` and `> 1000`.
     enc.movl_rr(exp_gpr, exp_bits_gpr);
-    // The unsigned bound also rejects negative exponents. In particular,
-    // 1 / base and pow(base, -1) can differ by one ULP.
     enc.cmpl_ir(1000, exp_bits_gpr);
     fallbacks.push(enc.ja_rel32());
     // Binary squaring loop matching `crate::numeric::pow` exactly.
@@ -612,6 +667,389 @@ pub(crate) fn emit_pow(
     enc.patch_rel32(done_i32_pow, box_label)?;
     enc.patch_rel32(done_neg_zero, box_label)?;
     enc.box_number_purified(Xmm::Xmm0, Xmm::Xmm1, dst_gpr, scratch_gpr, number_tag)?;
+    Ok(())
+}
+
+/// Small constant exponents for zero-loop, bit-exact `Math.pow(base, c)` specialization.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ConstPowExp {
+    Zero,
+    One,
+    Two,
+    Three,
+    Half,
+    NegHalf,
+}
+
+impl ConstPowExp {
+    /// Classify a constant numeric `ValueBits` into a specialized constant exponent,
+    /// returning `(kind, expected_raw_bits)` so generated code can still verify the
+    /// exact runtime JSVALUE64 word before taking the specialized body.
+    #[must_use]
+    pub(crate) fn from_bits(bits: ValueBits) -> Option<(Self, u64)> {
+        if let Some(i) = bits.as_i32() {
+            let kind = match i {
+                0 => Self::Zero,
+                1 => Self::One,
+                2 => Self::Two,
+                3 => Self::Three,
+                _ => return None,
+            };
+            return Some((kind, bits.raw()));
+        }
+        let d = bits.as_number()?;
+        if d == 0.0 {
+            Some((Self::Zero, bits.raw()))
+        } else if d == 0.5 {
+            Some((Self::Half, bits.raw()))
+        } else if d == -0.5 {
+            Some((Self::NegHalf, bits.raw()))
+        } else {
+            None
+        }
+    }
+}
+
+/// Emit a guarded, zero-loop `Math.pow(base, exp)` specialized for a known constant
+/// exponent (`0`, `-0`, `1`, `2`, `3`, `-1`, `0.5`, `-0.5`).
+///
+/// Still verifies `exp_gpr == expected_bits` in two instructions so stale hints are
+/// unconditionally sound, falling back to `fallbacks` on any mismatch or non-number.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_pow_const(
+    enc: &mut X86_64Encoder,
+    kind: ConstPowExp,
+    expected_exp_bits: u64,
+    base_gpr: Gpr,
+    exp_gpr: Gpr,
+    dst_gpr: Gpr,
+    scratch_gpr: Gpr,
+    number_tag: Gpr,
+    fallbacks: &mut Vec<BranchSite>,
+) -> Result<(), LinkError> {
+    enc.movq_i64r(expected_exp_bits, scratch_gpr);
+    enc.cmpq_rr(scratch_gpr, exp_gpr);
+    fallbacks.push(enc.jne_rel32());
+
+    match kind {
+        ConstPowExp::Zero => {
+            // `Math.pow(x, ±0) === 1` for every JS number (including NaN and ±Infinity).
+            fallbacks.push(enc.branch_if_not_number(base_gpr, number_tag));
+            enc.movl_i32r(1, dst_gpr);
+            enc.box_int32(dst_gpr, dst_gpr, number_tag);
+        }
+        ConstPowExp::One => {
+            // `Math.pow(x, 1) === x` with NaN purified and `-0.0` / `±Infinity` preserved.
+            let not_i32 = enc.branch_if_not_int32(base_gpr, number_tag);
+            enc.movq_rr(base_gpr, dst_gpr);
+            let done = enc.jmp_rel32();
+            let double_label = enc.len();
+            enc.patch_rel32(not_i32, double_label)?;
+            fallbacks.push(enc.branch_if_not_number(base_gpr, number_tag));
+            enc.unbox_double(base_gpr, scratch_gpr, Xmm::Xmm0, number_tag);
+            enc.box_number_purified(Xmm::Xmm0, Xmm::Xmm1, dst_gpr, scratch_gpr, number_tag)?;
+            let done_label = enc.len();
+            enc.patch_rel32(done, done_label)?;
+        }
+        ConstPowExp::Two => {
+            // Int32 fast path (`|x| <= 46340` never overflows i32 and is never -0.0);
+            // overflow or double falls to exact `mulsd(x, x)`.
+            let not_i32 = enc.branch_if_not_int32(base_gpr, number_tag);
+            enc.movl_rr(base_gpr, dst_gpr);
+            enc.imull_rr(dst_gpr, dst_gpr);
+            let overflow = enc.jo_rel32();
+            enc.box_int32(dst_gpr, dst_gpr, number_tag);
+            let done = enc.jmp_rel32();
+
+            let double_label = enc.len();
+            enc.patch_rel32(not_i32, double_label)?;
+            enc.patch_rel32(overflow, double_label)?;
+            fallbacks.push(enc.extract_number_to_xmm(
+                base_gpr,
+                scratch_gpr,
+                Xmm::Xmm0,
+                number_tag,
+            )?);
+            enc.mulsd_rr(Xmm::Xmm0, Xmm::Xmm0);
+            enc.box_number_purified(Xmm::Xmm0, Xmm::Xmm1, dst_gpr, scratch_gpr, number_tag)?;
+            let done_label = enc.len();
+            enc.patch_rel32(done, done_label)?;
+        }
+        ConstPowExp::Three => {
+            fallbacks.push(enc.extract_number_to_xmm(
+                base_gpr,
+                scratch_gpr,
+                Xmm::Xmm0,
+                number_tag,
+            )?);
+            enc.movsd_rr(Xmm::Xmm0, Xmm::Xmm1);
+            enc.mulsd_rr(Xmm::Xmm0, Xmm::Xmm0);
+            enc.mulsd_rr(Xmm::Xmm1, Xmm::Xmm0);
+            enc.box_number_purified(Xmm::Xmm0, Xmm::Xmm1, dst_gpr, scratch_gpr, number_tag)?;
+        }
+        ConstPowExp::Half | ConstPowExp::NegHalf => {
+            fallbacks.push(enc.extract_number_to_xmm(
+                base_gpr,
+                scratch_gpr,
+                Xmm::Xmm0,
+                number_tag,
+            )?);
+            // `Xmm1 = abs(base)` so `±0.0` and `±Infinity` preserve ECMA-262 rules
+            // (`pow(-0.0, 0.5) === +0.0`, `pow(-Infinity, 0.5) === +Infinity`).
+            enc.movq_i64r(0x7fff_ffff_ffff_ffff, scratch_gpr);
+            enc.movq_gpr_xmm(scratch_gpr, Xmm::Xmm2);
+            enc.movsd_rr(Xmm::Xmm0, Xmm::Xmm1);
+            enc.andpd_rr(Xmm::Xmm2, Xmm::Xmm1);
+            enc.movq_xmm_gpr(Xmm::Xmm1, scratch_gpr);
+            enc.testq_rr(scratch_gpr, scratch_gpr);
+            let root_is_abs_0 = enc.je_rel32();
+            enc.movq_i64r(f64::INFINITY.to_bits(), dst_gpr);
+            enc.cmpq_rr(dst_gpr, scratch_gpr);
+            let root_is_abs_inf = enc.je_rel32();
+            enc.sqrtsd_rr(Xmm::Xmm0, Xmm::Xmm1);
+            let root_ready = enc.len();
+            enc.patch_rel32(root_is_abs_0, root_ready)?;
+            enc.patch_rel32(root_is_abs_inf, root_ready)?;
+            if kind == ConstPowExp::NegHalf {
+                enc.movq_i64r(1.0_f64.to_bits(), scratch_gpr);
+                enc.movq_gpr_xmm(scratch_gpr, Xmm::Xmm2);
+                enc.divsd_rr(Xmm::Xmm1, Xmm::Xmm2);
+                enc.movsd_rr(Xmm::Xmm2, Xmm::Xmm1);
+            }
+            enc.box_number_purified(Xmm::Xmm1, Xmm::Xmm0, dst_gpr, scratch_gpr, number_tag)?;
+        }
+    }
+    Ok(())
+}
+
+/// Emit exact `Math.hypot()` -> `+0.0` (Int32 `0`).
+pub(crate) fn emit_hypot_0(enc: &mut X86_64Encoder, dst_gpr: Gpr, number_tag: Gpr) {
+    enc.movq_rr(number_tag, dst_gpr);
+}
+
+/// Emit exact `Math.hypot(x)` -> `Math.abs(x)` (including `-0.0 -> +0.0`, `±Inf -> +Inf`, `NaN`).
+pub(crate) fn emit_hypot_1(
+    enc: &mut X86_64Encoder,
+    arg_gpr: Gpr,
+    dst_gpr: Gpr,
+    scratch_gpr: Gpr,
+    number_tag: Gpr,
+    fallbacks: &mut Vec<BranchSite>,
+) -> Result<(), LinkError> {
+    fallbacks.push(enc.extract_number_to_xmm(arg_gpr, scratch_gpr, Xmm::Xmm0, number_tag)?);
+    emit_unary_float(
+        enc,
+        MathIntrinsic::Abs,
+        Xmm::Xmm0,
+        Xmm::Xmm1,
+        Xmm::Xmm2,
+        Xmm::Xmm3,
+        scratch_gpr,
+    )?;
+    enc.box_number_purified(Xmm::Xmm0, Xmm::Xmm1, dst_gpr, scratch_gpr, number_tag)?;
+    Ok(())
+}
+
+/// Emit bit-exact `Math.hypot(a, b)`:
+/// - Both `Int32` with `a^2 + b^2 <= 2^53`: exact 64-bit integer sum of squares +
+///   correctly-rounded IEEE-754 `sqrtsd` (0 ULP guaranteed vs `libm hypot`).
+/// - Either operand `±Infinity`: `+Infinity` (takes precedence over `NaN`).
+/// - Either operand `NaN`: canonical `NaN`.
+/// - Either operand `±0.0`: exact `|other|` (preserving subnormals and `f64::MAX`).
+/// - General non-zero doubles or huge Int32 sums `> 2^53`: clean fallback to `libm hypot`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_hypot_2(
+    enc: &mut X86_64Encoder,
+    lhs_gpr: Gpr,
+    rhs_gpr: Gpr,
+    dst_gpr: Gpr,
+    tmp_gpr: Gpr,
+    scratch_gpr: Gpr,
+    number_tag: Gpr,
+    fallbacks: &mut Vec<BranchSite>,
+) -> Result<(), LinkError> {
+    let lhs_not_i32 = enc.branch_if_not_int32(lhs_gpr, number_tag);
+    let rhs_not_i32 = enc.branch_if_not_int32(rhs_gpr, number_tag);
+
+    // Exact 64-bit integer `a^2 + b^2` (max `2 * 2^62 = 2^63`, cannot overflow u64).
+    enc.movslq_rr(lhs_gpr, dst_gpr);
+    enc.imulq_rr(dst_gpr, dst_gpr);
+    enc.movslq_rr(rhs_gpr, tmp_gpr);
+    enc.imulq_rr(tmp_gpr, tmp_gpr);
+    enc.addq_rr(tmp_gpr, dst_gpr);
+    // Exact `f64` conversion requires `a^2 + b^2 <= 2^53`.
+    enc.movq_i64r(1_u64 << 53, scratch_gpr);
+    enc.cmpq_rr(scratch_gpr, dst_gpr);
+    fallbacks.push(enc.ja_rel32());
+    enc.cvtsi2sd_rr64(dst_gpr, Xmm::Xmm0);
+    enc.sqrtsd_rr(Xmm::Xmm0, Xmm::Xmm0);
+    enc.box_number_purified(Xmm::Xmm0, Xmm::Xmm1, dst_gpr, scratch_gpr, number_tag)?;
+    let done_i32 = enc.jmp_rel32();
+
+    // Double/mixed special-case exact path: ±Infinity, NaN, and ±0.0.
+    let double_label = enc.len();
+    enc.patch_rel32(lhs_not_i32, double_label)?;
+    enc.patch_rel32(rhs_not_i32, double_label)?;
+    fallbacks.push(enc.extract_number_to_xmm(lhs_gpr, scratch_gpr, Xmm::Xmm0, number_tag)?);
+    fallbacks.push(enc.extract_number_to_xmm(rhs_gpr, scratch_gpr, Xmm::Xmm1, number_tag)?);
+
+    // Clear sign bits into `dst_gpr = |a|_bits` and `tmp_gpr = |b|_bits`.
+    enc.movq_i64r(0x7fff_ffff_ffff_ffff, scratch_gpr);
+    enc.movq_gpr_xmm(scratch_gpr, Xmm::Xmm2);
+    enc.andpd_rr(Xmm::Xmm2, Xmm::Xmm0);
+    enc.andpd_rr(Xmm::Xmm2, Xmm::Xmm1);
+    enc.movq_xmm_gpr(Xmm::Xmm0, dst_gpr);
+    enc.movq_xmm_gpr(Xmm::Xmm1, tmp_gpr);
+
+    // Infinity dominates NaN per ECMA-262.
+    enc.movq_i64r(f64::INFINITY.to_bits(), scratch_gpr);
+    enc.cmpq_rr(scratch_gpr, dst_gpr);
+    let inf_1 = enc.je_rel32();
+    enc.cmpq_rr(scratch_gpr, tmp_gpr);
+    let inf_2 = enc.je_rel32();
+
+    // NaN check (`|x|_bits > INF_BITS`).
+    enc.cmpq_rr(scratch_gpr, dst_gpr);
+    let nan_1 = enc.ja_rel32();
+    enc.cmpq_rr(scratch_gpr, tmp_gpr);
+    let nan_2 = enc.ja_rel32();
+
+    // Zero check: if `|a| == 0`, return `|b|`; if `|b| == 0`, return `|a|`.
+    enc.testq_rr(dst_gpr, dst_gpr);
+    let a_is_zero = enc.je_rel32();
+    enc.testq_rr(tmp_gpr, tmp_gpr);
+    let b_is_zero = enc.je_rel32();
+    // Both finite non-zero with at least one double -> delegate to libm `hypot`.
+    fallbacks.push(enc.jmp_rel32());
+
+    let a_zero_label = enc.len();
+    enc.patch_rel32(a_is_zero, a_zero_label)?;
+    enc.movq_rr(tmp_gpr, dst_gpr);
+    let box_abs_label = enc.len();
+    enc.patch_rel32(b_is_zero, box_abs_label)?;
+    enc.movq_gpr_xmm(dst_gpr, Xmm::Xmm0);
+    enc.box_number_purified(Xmm::Xmm0, Xmm::Xmm1, dst_gpr, scratch_gpr, number_tag)?;
+    let done_zero = enc.jmp_rel32();
+
+    let inf_label = enc.len();
+    enc.patch_rel32(inf_1, inf_label)?;
+    enc.patch_rel32(inf_2, inf_label)?;
+    enc.movq_i64r(
+        ValueBits::from_number_purified(f64::INFINITY).raw(),
+        dst_gpr,
+    );
+    let done_inf = enc.jmp_rel32();
+
+    let nan_label = enc.len();
+    enc.patch_rel32(nan_1, nan_label)?;
+    enc.patch_rel32(nan_2, nan_label)?;
+    enc.movq_i64r(ValueBits::nan().raw(), dst_gpr);
+
+    let done_label = enc.len();
+    enc.patch_rel32(done_i32, done_label)?;
+    enc.patch_rel32(done_zero, done_label)?;
+    enc.patch_rel32(done_inf, done_label)?;
+    Ok(())
+}
+
+/// Emit bit-exact 3-argument `Math.hypot(a, b, c)` matching `math_builtins::hypot`
+/// and pinned JSC's `std::hypot(a, b, c)`: scales all three terms by `max(|a|, |b|, |c|)`
+/// to prevent overflow and underflow while preserving `Infinity > NaN` precedence and `+0.0`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_hypot_3(
+    enc: &mut X86_64Encoder,
+    a_gpr: Gpr,
+    b_gpr: Gpr,
+    c_gpr: Gpr,
+    dst_gpr: Gpr,
+    scratch_gpr: Gpr,
+    number_tag: Gpr,
+    fallbacks: &mut Vec<BranchSite>,
+) -> Result<(), LinkError> {
+    fallbacks.push(enc.extract_number_to_xmm(a_gpr, scratch_gpr, Xmm::Xmm0, number_tag)?);
+    fallbacks.push(enc.extract_number_to_xmm(b_gpr, scratch_gpr, Xmm::Xmm1, number_tag)?);
+    fallbacks.push(enc.extract_number_to_xmm(c_gpr, scratch_gpr, Xmm::Xmm2, number_tag)?);
+
+    // Clear sign bits on all three values (`Xmm0 = |a|`, `Xmm1 = |b|`, `Xmm2 = |c|`).
+    enc.movq_i64r(0x7fff_ffff_ffff_ffff, scratch_gpr);
+    enc.movq_gpr_xmm(scratch_gpr, Xmm::Xmm3);
+    enc.andpd_rr(Xmm::Xmm3, Xmm::Xmm0);
+    enc.andpd_rr(Xmm::Xmm3, Xmm::Xmm1);
+    enc.andpd_rr(Xmm::Xmm3, Xmm::Xmm2);
+
+    // Extract absolute bits: check ALL three for ±Infinity BEFORE checking NaN,
+    // because ECMA-262 requires `Math.hypot(NaN, Infinity, 1) === +Infinity`.
+    enc.movq_i64r(f64::INFINITY.to_bits(), scratch_gpr);
+    let mut inf_jumps = Vec::with_capacity(3);
+    for xmm in [Xmm::Xmm0, Xmm::Xmm1, Xmm::Xmm2] {
+        enc.movq_xmm_gpr(xmm, dst_gpr);
+        enc.cmpq_rr(scratch_gpr, dst_gpr);
+        inf_jumps.push(enc.je_rel32());
+    }
+    let mut nan_jumps = Vec::with_capacity(3);
+    for xmm in [Xmm::Xmm0, Xmm::Xmm1, Xmm::Xmm2] {
+        enc.movq_xmm_gpr(xmm, dst_gpr);
+        enc.cmpq_rr(scratch_gpr, dst_gpr);
+        nan_jumps.push(enc.ja_rel32());
+    }
+
+    // All three are finite non-negative: compute `Xmm3 = max(Xmm0, Xmm1, Xmm2)`.
+    enc.movsd_rr(Xmm::Xmm0, Xmm::Xmm3);
+    enc.ucomisd_rr(Xmm::Xmm1, Xmm::Xmm3);
+    let keep_0 = enc.jae_rel32();
+    enc.movsd_rr(Xmm::Xmm1, Xmm::Xmm3);
+    let after_1 = enc.len();
+    enc.patch_rel32(keep_0, after_1)?;
+    enc.ucomisd_rr(Xmm::Xmm2, Xmm::Xmm3);
+    let keep_01 = enc.jae_rel32();
+    enc.movsd_rr(Xmm::Xmm2, Xmm::Xmm3);
+    let after_2 = enc.len();
+    enc.patch_rel32(keep_01, after_2)?;
+
+    // If `max_abs == 0.0`, return `+0.0` (Int32 `0`).
+    enc.movq_xmm_gpr(Xmm::Xmm3, dst_gpr);
+    enc.testq_rr(dst_gpr, dst_gpr);
+    let all_zero = enc.je_rel32();
+
+    // `max_abs * (((ax / max_abs)^2 + (ay / max_abs)^2) + (az / max_abs)^2).sqrt()`
+    enc.divsd_rr(Xmm::Xmm3, Xmm::Xmm0);
+    enc.mulsd_rr(Xmm::Xmm0, Xmm::Xmm0);
+    enc.divsd_rr(Xmm::Xmm3, Xmm::Xmm1);
+    enc.mulsd_rr(Xmm::Xmm1, Xmm::Xmm1);
+    enc.addsd_rr(Xmm::Xmm1, Xmm::Xmm0);
+    enc.divsd_rr(Xmm::Xmm3, Xmm::Xmm2);
+    enc.mulsd_rr(Xmm::Xmm2, Xmm::Xmm2);
+    enc.addsd_rr(Xmm::Xmm2, Xmm::Xmm0);
+    enc.sqrtsd_rr(Xmm::Xmm0, Xmm::Xmm0);
+    enc.mulsd_rr(Xmm::Xmm3, Xmm::Xmm0);
+    enc.box_number_purified(Xmm::Xmm0, Xmm::Xmm1, dst_gpr, scratch_gpr, number_tag)?;
+    let done_scaled = enc.jmp_rel32();
+
+    let zero_label = enc.len();
+    enc.patch_rel32(all_zero, zero_label)?;
+    enc.movq_rr(number_tag, dst_gpr);
+    let done_zero = enc.jmp_rel32();
+
+    let inf_label = enc.len();
+    for j in inf_jumps {
+        enc.patch_rel32(j, inf_label)?;
+    }
+    enc.movq_i64r(
+        ValueBits::from_number_purified(f64::INFINITY).raw(),
+        dst_gpr,
+    );
+    let done_inf = enc.jmp_rel32();
+
+    let nan_label = enc.len();
+    for j in nan_jumps {
+        enc.patch_rel32(j, nan_label)?;
+    }
+    enc.movq_i64r(ValueBits::nan().raw(), dst_gpr);
+
+    let done_label = enc.len();
+    enc.patch_rel32(done_scaled, done_label)?;
+    enc.patch_rel32(done_zero, done_label)?;
+    enc.patch_rel32(done_inf, done_label)?;
     Ok(())
 }
 

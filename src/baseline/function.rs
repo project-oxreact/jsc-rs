@@ -14,13 +14,16 @@
 
 pub(super) mod active;
 use super::array_frame::{ArrayPlan, NativeArrayStats};
-use super::numeric::math::{self, CpuFeatures, MathIntrinsic};
+use super::numeric::math::{self, ConstPowExp, CpuFeatures, MathIntrinsic};
 use super::platform::{
     CTX_ARGS_PTR_OFFSET, CTX_BUDGET_OFFSET, CTX_CONSTANTS_PTR_OFFSET, CTX_EXIT_KIND_OFFSET,
-    CTX_EXIT_PC_OFFSET, CTX_EXIT_REASON_OFFSET, CTX_INLINED_CALLS_OFFSET, CTX_LOCALS_PTR_OFFSET,
-    EXIT_KIND_BUDGET_EXCEEDED, EXIT_KIND_CALL_HANDOFF, EXIT_KIND_PROPERTY_HANDOFF,
-    EXIT_KIND_RETURN, EXIT_KIND_SCOPE_HANDOFF, EXIT_KIND_SLOW_EXIT, ExecutableBuffer,
-    MAX_CODE_BYTES, NativeFrameContext, PlatformError, VerifiedCode,
+    CTX_EXIT_PC_OFFSET, CTX_EXIT_REASON_OFFSET, CTX_GLOBAL_SCOPE_MASK_OFFSET,
+    CTX_GLOBAL_THIS_OFFSET, CTX_INLINED_CALLS_OFFSET, CTX_LOCALS_PTR_OFFSET, CTX_MATH_HITS_OFFSET,
+    CTX_MATH_LOOKUP_HITS_OFFSET, CTX_MATH_METHODS_PTR_OFFSET, CTX_MATH_OBJ_OFFSET,
+    CTX_MATH_SCOPE_FALLBACKS_OFFSET, CTX_MATH_SCOPE_HITS_OFFSET, EXIT_KIND_BUDGET_EXCEEDED,
+    EXIT_KIND_CALL_HANDOFF, EXIT_KIND_PROPERTY_HANDOFF, EXIT_KIND_RETURN, EXIT_KIND_SCOPE_HANDOFF,
+    EXIT_KIND_SLOW_EXIT, ExecutableBuffer, MAX_CODE_BYTES, NativeFrameContext, PlatformError,
+    VerifiedCode,
 };
 use super::profile::BinaryArithProfile;
 use super::runtime::{CELL_CALLABLE_BIT, CELL_OBJECT_BIT, FrameScratch, Incoming};
@@ -45,13 +48,14 @@ use super::{
 };
 use crate::bytecode::{DecodeError, Instruction, Opcode, Value, instructions, validate_branches};
 use crate::compiler::{BaselineCandidate, BlockView, LoopLivenessError, Script};
-use crate::interpreter::RuntimeValue;
+use crate::interpreter::{Realm, RuntimeValue};
 use crate::tiering::Event;
 use crate::values::{
     NOT_CELL_MASK, UNDEFINED_TAG, VALUE_FALSE, VALUE_NULL, VALUE_TRUE, VALUE_UNDEFINED, ValueBits,
 };
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
+use std::rc::Rc;
 
 /// Why native Baseline compilation declined a bytecode block (falling back to the interpreter).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -205,6 +209,15 @@ pub enum ScopeAccessKind {
     PutToScope,
     GetFromArguments,
     PutToArguments,
+}
+
+/// What a verified ancestor slot must hold before a hoisted scope read is valid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScopeProvenance {
+    /// The slot holds the current realm's exact `globalThis` object.
+    GlobalThis,
+    /// The slot holds a compiler readiness flag equal to `true` (non-TDZ).
+    ReadyFlag,
 }
 
 /// Static operand metadata for a compiled captured-scope or aliased-arguments access site.
@@ -459,6 +472,9 @@ pub struct CompiledBaselineBlock {
     needs_string_methods: bool,
     /// The arrays the sites of this block read natively, and how well their copies pay.
     arrays: ArrayPlan,
+    uses_global_this_fact: bool,
+    math_lookup_mask: u32,
+    math_global_scope_slots: Vec<(u32, usize, ScopeProvenance)>,
 }
 
 impl fmt::Debug for CompiledBaselineBlock {
@@ -792,6 +808,14 @@ impl CompiledBaselineBlock {
         self.typed.take_stats()
     }
 
+    /// Ancestor `(hops, slot_index, provenance)` triples whose `op_get_from_scope`
+    /// reads feed `"Math"` lookups or the compiler readiness checks that guard
+    /// them, and may be verified at native entry.
+    #[must_use]
+    pub(crate) fn math_global_scope_slots(&self) -> &[(u32, usize, ScopeProvenance)] {
+        &self.math_global_scope_slots
+    }
+
     pub(crate) fn execute_activation_frame(
         &self,
         entry: EntryKind,
@@ -805,9 +829,12 @@ impl CompiledBaselineBlock {
             arguments,
             budget,
             &mut FrameScratch::default(),
+            None,
+            0,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn execute_with_scratch(
         &self,
         entry: EntryKind,
@@ -815,6 +842,8 @@ impl CompiledBaselineBlock {
         arguments: &[RuntimeValue],
         budget: usize,
         scratch: &mut FrameScratch,
+        realm: Option<&Rc<Realm>>,
+        global_scope_mask: u64,
     ) -> Result<NativeExecution, ExecError> {
         self.execute_incoming(
             entry,
@@ -822,10 +851,13 @@ impl CompiledBaselineBlock {
             Incoming::Direct(arguments),
             budget,
             scratch,
+            realm,
+            global_scope_mask,
             None,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn execute_incoming(
         &self,
         entry: EntryKind,
@@ -833,9 +865,21 @@ impl CompiledBaselineBlock {
         arguments: Incoming<'_>,
         budget: usize,
         scratch: &mut FrameScratch,
+        realm: Option<&Rc<Realm>>,
+        global_scope_mask: u64,
         window: Option<&mut active::Window<'_>>,
     ) -> Result<NativeExecution, ExecError> {
-        self.execute_incoming_with_methods(entry, locals, arguments, budget, scratch, window, None)
+        self.execute_incoming_with_methods(
+            entry,
+            locals,
+            arguments,
+            budget,
+            scratch,
+            realm,
+            global_scope_mask,
+            window,
+            None,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -846,6 +890,8 @@ impl CompiledBaselineBlock {
         arguments: Incoming<'_>,
         budget: usize,
         scratch: &mut FrameScratch,
+        realm: Option<&Rc<Realm>>,
+        global_scope_mask: u64,
         window: Option<&mut active::Window<'_>>,
         pristine_methods: Option<&[Option<RuntimeValue>; PRISTINE_STRING_METHOD_COUNT]>,
     ) -> Result<NativeExecution, ExecError> {
@@ -858,6 +904,8 @@ impl CompiledBaselineBlock {
             arguments,
             budget,
             &mut words,
+            realm,
+            global_scope_mask,
             window,
             pristine_methods,
         );
@@ -874,6 +922,8 @@ impl CompiledBaselineBlock {
         incoming: Incoming<'_>,
         budget: usize,
         scratch: &mut FrameScratch,
+        realm: Option<&Rc<Realm>>,
+        global_scope_mask: u64,
         window: Option<&mut active::Window<'_>>,
         pristine_methods: Option<&[Option<RuntimeValue>; PRISTINE_STRING_METHOD_COUNT]>,
     ) -> Result<NativeExecution, ExecError> {
@@ -906,6 +956,78 @@ impl CompiledBaselineBlock {
 
         // Finish growing the allocation before deriving any bank pointer.
         scratch.marshal(locals, arguments, &self.constants)?;
+
+        // Snapshot verified entry-time `"Math"` facts for this single non-collecting
+        // native run. Because sealed native code cannot invoke JS callbacks, getters,
+        // or mutations, plain data properties resolved here stay valid until any VM
+        // exit or resume. The words are shared with the marshaled frame so the same
+        // object is never described twice.
+        let mut global_this_id = None;
+        let mut math_obj_id = None;
+        let mut global_this_word = 0_u64;
+        let mut math_obj_word = 0_u64;
+        let mut math_method_words = [0_u64; MathIntrinsic::MAX_TAG];
+        if let Some(realm) = realm
+            && (self.uses_global_this_fact || self.math_lookup_mask != 0)
+            && let Ok(global_val) = realm.global_this()
+            && let RuntimeValue::Object(ref global_obj) = global_val
+            && !global_obj.is_proxy()
+        {
+            global_this_id = Some(global_obj.identity());
+            global_this_word = scratch.push_synthetic(global_val.clone()).unwrap_or(0);
+            if let Ok(Some(math_val)) = realm.try_plain_data_property(&global_val, "Math")
+                && let RuntimeValue::Object(ref math_obj) = math_val
+                && !math_obj.is_proxy()
+            {
+                math_obj_id = Some(math_obj.identity());
+                math_obj_word = scratch.push_synthetic(math_val.clone()).unwrap_or(0);
+                if self.math_lookup_mask != 0 {
+                    for intrinsic in MathIntrinsic::ALL {
+                        let tag = intrinsic.tag();
+                        if (self.math_lookup_mask & (1_u32 << tag)) == 0 {
+                            continue;
+                        }
+                        let name = intrinsic.name();
+                        if let Ok(Some(fn_val)) = realm.try_plain_data_property(&math_val, name)
+                            && fn_val.math_builtin_name() == Some(name)
+                        {
+                            math_method_words[usize::from(tag)] =
+                                scratch.push_synthetic(fn_val).unwrap_or(0);
+                        }
+                    }
+                }
+            }
+        }
+        let fact_word = |value: &RuntimeValue| -> Option<u64> {
+            if let RuntimeValue::Object(obj) = value {
+                let id = obj.identity();
+                if global_this_id == Some(id) {
+                    return Some(global_this_word);
+                }
+                if math_obj_id == Some(id) {
+                    return Some(math_obj_word);
+                }
+            }
+            None
+        };
+        let local_count = locals.len();
+        let arg_count = arguments.len();
+        for (i, value) in locals.iter().enumerate() {
+            if let Some(word) = fact_word(value) {
+                scratch.words[i] = word;
+            }
+        }
+        for (i, value) in arguments.iter().enumerate() {
+            if let Some(word) = fact_word(value) {
+                scratch.words[local_count + i] = word;
+            }
+        }
+        for (i, value) in self.constants.iter().enumerate() {
+            if let Some(word) = fact_word(value) {
+                scratch.words[local_count + arg_count + i] = word;
+            }
+        }
+
         let arguments = incoming.recover(locals, scratch);
         let mut window = window;
         if let Some(active) = window.as_mut() {
@@ -972,6 +1094,14 @@ impl CompiledBaselineBlock {
             string_methods_ptr: string_tables
                 .as_ref()
                 .map_or(std::ptr::null(), ActivationStringTables::string_methods_ptr),
+            global_this_word,
+            math_obj_word,
+            math_methods_ptr: math_method_words.as_ptr(),
+            global_scope_mask,
+            math_intrinsic_hits: 0,
+            math_lookup_hits: 0,
+            math_scope_hits: 0,
+            math_scope_fallbacks: 0,
         };
         // Typed array windows live exactly as long as the native run and are given back to
         // their buffers before anything else can look at them, on every exit.
@@ -999,6 +1129,10 @@ impl CompiledBaselineBlock {
             self.arrays.leave(scratch, admission)?;
         }
         scratch.inlined = ctx.inlined_calls as usize;
+        scratch.math_intrinsic_hits = ctx.math_intrinsic_hits;
+        scratch.math_lookup_hits = ctx.math_lookup_hits;
+        scratch.math_scope_hits = ctx.math_scope_hits;
+        scratch.math_scope_fallbacks = ctx.math_scope_fallbacks;
         let raw_return = called?;
 
         let returned = scratch.materialize(
@@ -1437,6 +1571,14 @@ fn compile_validated_block(
     let mut needs_string_methods = false;
     let mut pending_budgets: Vec<PendingBudget> = Vec::new();
     let mut pending_returns: Vec<BranchSite> = Vec::new();
+    let mut uses_global_this_fact = false;
+    let mut math_lookup_mask: u32 = 0;
+    let mut known_math_local: HashMap<u32, MathIntrinsic> = HashMap::new();
+    let mut known_const_local: HashMap<u32, ValueBits> = HashMap::new();
+    let (math_global_scope_slots, math_scope_get_pcs) =
+        collect_math_global_scope_sites(bytes, block.constants(), locals, arg_limit)?;
+    let branch_targets =
+        collect_branch_targets(bytes, |at| bytecode.out_of_line.get(&at).copied())?;
     let mut typed_plan = TypedPlan::default();
     let mut array_plan = ArrayPlan::default();
     let mut register_moves: Vec<(VirtualRegister, VirtualRegister)> = Vec::new();
@@ -1516,6 +1658,22 @@ fn compile_validated_block(
         }
         let inst = item.map_err(|e| CompileError::Refused(RefusalReason::Decode(e)))?;
         let pc = inst.offset();
+
+        // Constant and Math-alias facts only hold on straight-line paths. A branch
+        // target is a merge point between this stream and another predecessor, so
+        // drop both maps before compiling it. Operand 0 is the destination for every
+        // supported writer, so conservatively invalidate that local before each
+        // instruction and let the arms below re-record a folded result.
+        if branch_targets.contains(&pc) {
+            known_const_local.clear();
+            known_math_local.clear();
+        }
+        if let Some(raw) = inst.register(0)
+            && let Some(VirtualRegister::Local(index)) = VirtualRegister::from_offset(raw)
+        {
+            known_const_local.remove(&index);
+            known_math_local.remove(&index);
+        }
         u32::try_from(pc).map_err(|_| CompileError::Refused(RefusalReason::FrameOffsetOverflow))?;
         bc_to_native.insert(pc, enc.len());
 
@@ -1560,12 +1718,23 @@ fn compile_validated_block(
             "op_loop_hint" => {
                 // Compiled blocks refund the loop_hint step (`interpreter.rs:1006`),
                 // so check budget == 0 without decrementing.
+                known_const_local.clear();
+                known_math_local.clear();
                 loop_hint_pcs.insert(pc);
                 emit_budget_check(&mut enc, pc, &mut pending_budgets);
             }
             "op_mov" => {
                 let dst = expect_local(inst, 0, locals)?;
                 let src = expect_source(inst, 1, locals, arg_limit, block.constants().len())?;
+                known_math_local.remove(&dst);
+                match known_number(src, block.constants(), &known_const_local) {
+                    Some(bits) => {
+                        known_const_local.insert(dst, bits);
+                    }
+                    None => {
+                        known_const_local.remove(&dst);
+                    }
+                }
                 emit_budget_check(&mut enc, pc, &mut pending_budgets);
                 enc.decq_r(Gpr::R13);
                 emit_load_vreg(&mut enc, src, Gpr::Rax)?;
@@ -1797,6 +1966,14 @@ fn compile_validated_block(
                         }
                     }
                 }
+                record_binary_constant(
+                    opcode.name,
+                    dst_local,
+                    plan.lhs,
+                    plan.rhs,
+                    block.constants(),
+                    &mut known_const_local,
+                );
             }
             "op_mul" => {
                 let dst = expect_local(inst, 0, locals)?;
@@ -1807,6 +1984,40 @@ fn compile_validated_block(
                 let lhs_const = const_int32(lhs, block.constants());
                 let rhs_const = const_int32(rhs, block.constants());
                 emit_budget_check(&mut enc, pc, &mut pending_budgets);
+
+                // Weight the primary path by interpreter feedback when neither
+                // operand is a compile-time number. A double-only profile skips
+                // the Int32 tag checks; a non-number profile exits immediately.
+                if lhs_const.is_none()
+                    && rhs_const.is_none()
+                    && !const_double_only(lhs, block.constants())
+                    && !const_double_only(rhs, block.constants())
+                    && let Some(hint) = arithmetic_profile_hint(inst, sites)
+                {
+                    match hint {
+                        ProfileHint::Double => {
+                            emit_double_binary_op(
+                                &mut enc,
+                                DoubleBinaryOp::Mul,
+                                lhs,
+                                rhs,
+                                dst,
+                                pc,
+                                block.constants(),
+                                &mut pending_slows,
+                            )?;
+                        }
+                        ProfileHint::NonNumber => {
+                            let site = enc.jmp_rel32();
+                            pending_slows.push(PendingSlow {
+                                site,
+                                pc,
+                                reason: SlowExitReason::DirectSlowCall,
+                            });
+                        }
+                    }
+                    continue;
+                }
 
                 if const_double_only(lhs, block.constants())
                     || const_double_only(rhs, block.constants())
@@ -1936,6 +2147,14 @@ fn compile_validated_block(
                         }
                     }
                 }
+                record_binary_constant(
+                    opcode.name,
+                    dst,
+                    lhs,
+                    rhs,
+                    block.constants(),
+                    &mut known_const_local,
+                );
             }
             "op_div" => {
                 let dst = expect_local(inst, 0, locals)?;
@@ -1946,6 +2165,39 @@ fn compile_validated_block(
                 let lhs_const = const_int32(lhs, block.constants());
                 let rhs_const = const_int32(rhs, block.constants());
                 emit_budget_check(&mut enc, pc, &mut pending_budgets);
+
+                // Profile-weighted primary path, skipped whenever a compile-time
+                // number already selects a stronger specialization.
+                if lhs_const.is_none()
+                    && rhs_const.is_none()
+                    && !const_double_only(lhs, block.constants())
+                    && !const_double_only(rhs, block.constants())
+                    && let Some(hint) = arithmetic_profile_hint(inst, sites)
+                {
+                    match hint {
+                        ProfileHint::Double => {
+                            emit_double_binary_op(
+                                &mut enc,
+                                DoubleBinaryOp::Div,
+                                lhs,
+                                rhs,
+                                dst,
+                                pc,
+                                block.constants(),
+                                &mut pending_slows,
+                            )?;
+                        }
+                        ProfileHint::NonNumber => {
+                            let site = enc.jmp_rel32();
+                            pending_slows.push(PendingSlow {
+                                site,
+                                pc,
+                                reason: SlowExitReason::DirectSlowCall,
+                            });
+                        }
+                    }
+                    continue;
+                }
 
                 if const_double_only(lhs, block.constants())
                     || const_double_only(rhs, block.constants())
@@ -2139,6 +2391,14 @@ fn compile_validated_block(
                         }
                     }
                 }
+                record_binary_constant(
+                    opcode.name,
+                    dst,
+                    lhs,
+                    rhs,
+                    block.constants(),
+                    &mut known_const_local,
+                );
             }
             "op_pow" => {
                 // `**` lowers to `op_pow` (`BinaryOp::Pow`). The interpreter converts both
@@ -2394,29 +2654,35 @@ fn compile_validated_block(
                             (lhs, SlowExitReason::LhsNotInt32)
                         };
                         emit_load_vreg(&mut enc, var, Gpr::Rsi)?;
-                        let bad = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
-                        pending_slows.push(PendingSlow {
-                            site: bad,
-                            pc,
-                            reason,
-                        });
+                        let mut fallbacks = Vec::new();
+                        math::emit_to_int32_fast(
+                            &mut enc,
+                            Gpr::Rsi,
+                            Gpr::Rax,
+                            Gpr::Rcx,
+                            Xmm::Xmm0,
+                            Gpr::R14,
+                            &mut fallbacks,
+                        )
+                        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                        for site in fallbacks {
+                            pending_slows.push(PendingSlow { site, pc, reason });
+                        }
                         enc.decq_r(Gpr::R13);
                         match (opcode.name, c) {
                             ("op_bitand", -1) | ("op_bitor" | "op_bitxor", 0) => {
-                                enc.movq_rr(Gpr::Rsi, Gpr::Rax);
+                                enc.movl_rr(Gpr::Rax, Gpr::Rax);
+                                enc.orq_rr(Gpr::R14, Gpr::Rax);
                             }
                             ("op_bitand", imm) => {
-                                enc.movl_rr(Gpr::Rsi, Gpr::Rax);
                                 enc.andl_ir(imm, Gpr::Rax);
                                 enc.orq_rr(Gpr::R14, Gpr::Rax);
                             }
                             ("op_bitor", imm) => {
-                                enc.movl_rr(Gpr::Rsi, Gpr::Rax);
                                 enc.orl_ir(imm, Gpr::Rax);
                                 enc.orq_rr(Gpr::R14, Gpr::Rax);
                             }
                             ("op_bitxor", imm) => {
-                                enc.movl_rr(Gpr::Rsi, Gpr::Rax);
                                 enc.xorl_ir(imm, Gpr::Rax);
                                 enc.orq_rr(Gpr::R14, Gpr::Rax);
                             }
@@ -2513,6 +2779,13 @@ fn compile_validated_block(
                 let after = enc.len();
                 enc.patch_rel32(done, after)
                     .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                record_unary_constant(
+                    opcode.name,
+                    dst,
+                    src,
+                    block.constants(),
+                    &mut known_const_local,
+                );
             }
             "op_lshift" | "op_rshift" | "op_urshift" => {
                 let dst = expect_local(inst, 0, locals)?;
@@ -2541,18 +2814,30 @@ fn compile_validated_block(
                     }
                     (None, Some(rc)) => {
                         emit_load_vreg(&mut enc, lhs, Gpr::Rsi)?;
-                        let lhs_bad = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
-                        pending_slows.push(PendingSlow {
-                            site: lhs_bad,
-                            pc,
-                            reason: SlowExitReason::LhsNotInt32,
-                        });
+                        let mut fallbacks = Vec::new();
+                        math::emit_to_int32_fast(
+                            &mut enc,
+                            Gpr::Rsi,
+                            Gpr::Rax,
+                            Gpr::Rcx,
+                            Xmm::Xmm0,
+                            Gpr::R14,
+                            &mut fallbacks,
+                        )
+                        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                        for site in fallbacks {
+                            pending_slows.push(PendingSlow {
+                                site,
+                                pc,
+                                reason: SlowExitReason::LhsNotInt32,
+                            });
+                        }
                         enc.decq_r(Gpr::R13);
                         let shift = ((rc as u32) & 0x1f) as u8;
                         if shift == 0 {
-                            enc.movq_rr(Gpr::Rsi, Gpr::Rax);
+                            enc.movl_rr(Gpr::Rax, Gpr::Rax);
+                            enc.orq_rr(Gpr::R14, Gpr::Rax);
                         } else {
-                            enc.movl_rr(Gpr::Rsi, Gpr::Rax);
                             match opcode.name {
                                 "op_lshift" => enc.shll_i8r(shift, Gpr::Rax),
                                 "op_rshift" => enc.sarl_i8r(shift, Gpr::Rax),
@@ -2649,6 +2934,13 @@ fn compile_validated_block(
                 });
                 enc.decq_r(Gpr::R13);
                 emit_store_local(&mut enc, Gpr::Rsi, dst)?;
+                record_unary_constant(
+                    opcode.name,
+                    dst,
+                    src,
+                    block.constants(),
+                    &mut known_const_local,
+                );
             }
             "op_inc" | "op_dec" => {
                 let slot = expect_local(inst, 0, locals)?;
@@ -3805,6 +4097,17 @@ fn compile_validated_block(
                 }
                 let resume_pc = pc + inst.size();
                 emit_budget_check(&mut enc, pc, &mut pending_budgets);
+                known_math_local.remove(&dst);
+                let hoisted = emit_hoisted_math_property_get(
+                    &mut enc,
+                    block.constants(),
+                    Some(prop_idx),
+                    base,
+                    dst,
+                    &mut uses_global_this_fact,
+                    &mut math_lookup_mask,
+                    &mut known_math_local,
+                )?;
                 let site = enc.jmp_rel32();
                 property_sites.insert(
                     pc,
@@ -3825,6 +4128,11 @@ fn compile_validated_block(
                     pc,
                     resume_pc,
                 });
+                if let Some(done) = hoisted {
+                    let after = enc.len();
+                    enc.patch_rel32(done, after)
+                        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                }
             }
             "op_put_by_id" => {
                 let base = expect_source(inst, 0, locals, arg_limit, block.constants().len())?;
@@ -3904,6 +4212,28 @@ fn compile_validated_block(
                 let key = expect_source(inst, 2, locals, arg_limit, block.constants().len())?;
                 let resume_pc = pc + inst.size();
                 emit_budget_check(&mut enc, pc, &mut pending_budgets);
+                known_math_local.remove(&dst);
+                let hoisted = if opcode.name == "op_get_by_val" {
+                    emit_hoisted_math_property_get(
+                        &mut enc,
+                        block.constants(),
+                        key.constant_index(),
+                        base,
+                        dst,
+                        &mut uses_global_this_fact,
+                        &mut math_lookup_mask,
+                        &mut known_math_local,
+                    )?
+                } else {
+                    emit_hoisted_math_in_global(
+                        &mut enc,
+                        block.constants(),
+                        key.constant_index(),
+                        base,
+                        dst,
+                        &mut uses_global_this_fact,
+                    )?
+                };
                 // The typed array fast path, if the instruction has one: each of its guards
                 // leaves for the host at this instruction, and passing them all falls through
                 // to the next instruction having charged this one.
@@ -4064,6 +4394,11 @@ fn compile_validated_block(
                         resume_pc,
                     });
                 }
+                if let Some(done) = hoisted {
+                    let after = enc.len();
+                    enc.patch_rel32(done, after)
+                        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                }
             }
             "op_put_by_val" | "op_put_by_val_direct" => {
                 let base = expect_source(inst, 0, locals, arg_limit, block.constants().len())?;
@@ -4173,6 +4508,43 @@ fn compile_validated_block(
                 }
                 let resume_pc = pc + inst.size();
                 emit_budget_check(&mut enc, pc, &mut pending_budgets);
+                known_math_local.remove(&dst);
+                known_const_local.remove(&dst);
+                let hoisted_done = if let Some(&(bit, kind)) = math_scope_get_pcs.get(&pc) {
+                    let link = |e| CompileError::Refused(RefusalReason::Link(e));
+                    enc.movq_mr(CTX_GLOBAL_SCOPE_MASK_OFFSET, Gpr::R15, Gpr::Rax);
+                    enc.movq_i64r(1_u64 << bit, Gpr::Rcx);
+                    enc.testq_rr(Gpr::Rcx, Gpr::Rax);
+                    let miss1 = enc.je_rel32();
+                    let miss2 = match kind {
+                        ScopeProvenance::GlobalThis => {
+                            uses_global_this_fact = true;
+                            enc.movq_mr(CTX_GLOBAL_THIS_OFFSET, Gpr::R15, Gpr::Rax);
+                            enc.testq_rr(Gpr::Rax, Gpr::Rax);
+                            Some(enc.je_rel32())
+                        }
+                        ScopeProvenance::ReadyFlag => {
+                            enc.movq_i64r(VALUE_TRUE, Gpr::Rax);
+                            None
+                        }
+                    };
+                    emit_inc_ctx_counter(&mut enc, CTX_MATH_SCOPE_HITS_OFFSET, Gpr::Rcx);
+                    emit_inc_ctx_counter(&mut enc, CTX_MATH_LOOKUP_HITS_OFFSET, Gpr::Rcx);
+                    enc.decq_r(Gpr::R13);
+                    emit_store_local(&mut enc, Gpr::Rax, dst)?;
+                    let done = enc.jmp_rel32();
+                    let miss_label = enc.len();
+                    enc.patch_rel32(miss1, miss_label).map_err(link)?;
+                    if let Some(miss2) = miss2 {
+                        enc.patch_rel32(miss2, miss_label).map_err(link)?;
+                    }
+                    // Count guarded-provenance fallbacks on the cold handoff path so the
+                    // hot hit path keeps its single counter pair.
+                    emit_inc_ctx_counter(&mut enc, CTX_MATH_SCOPE_FALLBACKS_OFFSET, Gpr::Rcx);
+                    Some(done)
+                } else {
+                    None
+                };
                 let site = enc.jmp_rel32();
                 scope_sites.insert(
                     pc,
@@ -4189,6 +4561,11 @@ fn compile_validated_block(
                     pc,
                     resume_pc,
                 });
+                if let Some(done) = hoisted_done {
+                    let after = enc.len();
+                    enc.patch_rel32(done, after)
+                        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                }
             }
             "op_put_to_scope" => {
                 let src = expect_source(inst, 2, locals, arg_limit, block.constants().len())?;
@@ -4449,6 +4826,14 @@ fn compile_validated_block(
                 }
                 let resume_pc = pc + inst.size();
                 let argc = count_usize - 1;
+                let pow_const_exp = (argc == 2)
+                    .then(|| {
+                        known_const_local
+                            .get(&((end - 2) as u32))
+                            .copied()
+                            .and_then(ConstPowExp::from_bits)
+                    })
+                    .flatten();
                 call_sites.insert(
                     pc,
                     CallSite {
@@ -4501,8 +4886,10 @@ fn compile_validated_block(
                                     intrinsic,
                                     end,
                                     argc,
+                                    pow_const_exp,
                                     &mut fallbacks,
                                 )?;
+                                emit_inc_ctx_counter(&mut enc, CTX_MATH_HITS_OFFSET, Gpr::Rcx);
                                 enc.decq_r(Gpr::R13);
                                 emit_store_local(&mut enc, Gpr::Rax, dst)?;
                                 let done = enc.jmp_rel32();
@@ -4559,13 +4946,19 @@ fn compile_validated_block(
                         crate::compiler::BaselineCallKind::DynamicRegister
                             if argc <= math::MAX_VARIADIC_ARGS =>
                         {
-                            let candidates: Vec<MathIntrinsic> = MathIntrinsic::ALL
+                            let mut candidates: Vec<MathIntrinsic> = MathIntrinsic::ALL
                                 .into_iter()
                                 .filter(|intrinsic| {
                                     intrinsic.is_emittable(features)
                                         && intrinsic.supports_arity(argc)
                                 })
                                 .collect();
+                            if let VirtualRegister::Local(local_idx) = callee
+                                && let Some(&hint) = known_math_local.get(&local_idx)
+                                && let Some(pos) = candidates.iter().position(|&c| c == hint)
+                            {
+                                candidates.swap(0, pos);
+                            }
                             if !candidates.is_empty() {
                                 let link = |e| CompileError::Refused(RefusalReason::Link(e));
                                 emit_budget_check(&mut enc, pc, &mut pending_budgets);
@@ -4592,6 +4985,7 @@ fn compile_validated_block(
                                         intrinsic,
                                         end,
                                         argc,
+                                        pow_const_exp,
                                         &mut fallbacks,
                                     )?;
                                     done_jumps.push(enc.jmp_rel32());
@@ -4652,6 +5046,7 @@ fn compile_validated_block(
                                 for site in done_jumps {
                                     enc.patch_rel32(site, store_label).map_err(link)?;
                                 }
+                                emit_inc_ctx_counter(&mut enc, CTX_MATH_HITS_OFFSET, Gpr::Rcx);
                                 enc.decq_r(Gpr::R13);
                                 emit_store_local(&mut enc, Gpr::Rax, dst)?;
                                 if let Some(site) = string_done {
@@ -5186,6 +5581,9 @@ fn compile_validated_block(
         scope_sites,
         slow_resume_targets,
         slow_resume_entries,
+        uses_global_this_fact,
+        math_lookup_mask,
+        math_global_scope_slots,
         code_bytes: snapshot,
         buffer,
         typed: typed_plan,
@@ -5891,6 +6289,281 @@ fn emit_inlined_scalar_leaf(
     Ok(())
 }
 
+/// Distinct ancestor slots whose verified `globalThis` or readiness value can be
+/// hoisted for guarded `"Math"` lookups, with per-site bit and kind assignments.
+type MathGlobalScopeSites = (
+    Vec<(u32, usize, ScopeProvenance)>,
+    HashMap<usize, (u32, ScopeProvenance)>,
+);
+
+#[derive(Clone, Copy)]
+struct ScopeRead {
+    pc: usize,
+    dst: u32,
+    hops: u32,
+    slot: usize,
+}
+
+/// Pre-scan the block to identify `op_get_from_scope` sites whose destination local is
+/// immediately consumed by a `"Math"` membership or property read, plus the
+/// readability-flag checks that guard sibling captured bindings in the same ancestor
+/// frame. Slots written by `op_put_to_scope` in this block are excluded.
+fn collect_math_global_scope_sites(
+    bytes: &[u8],
+    constants: &[RuntimeValue],
+    locals: usize,
+    arg_limit: usize,
+) -> Result<MathGlobalScopeSites, CompileError> {
+    let mut written: HashSet<(u32, usize)> = HashSet::new();
+    let mut math_candidates: Vec<ScopeRead> = Vec::new();
+    let mut ready_candidates: Vec<ScopeRead> = Vec::new();
+    let mut prev_scope: Option<ScopeRead> = None;
+
+    for item in instructions(bytes) {
+        let inst = item.map_err(|e| CompileError::Refused(RefusalReason::Decode(e)))?;
+        let pc = inst.offset();
+        let name = inst.opcode().name;
+
+        if let Some(previous) = prev_scope.take() {
+            let scope_dst = previous.dst;
+            let feeds_math = match name {
+                "op_in_by_val" | "op_get_by_val" => {
+                    let base = expect_source(inst, 1, locals, arg_limit, constants.len()).ok();
+                    let key = expect_source(inst, 2, locals, arg_limit, constants.len()).ok();
+                    base == Some(VirtualRegister::Local(scope_dst))
+                        && key
+                            .and_then(VirtualRegister::constant_index)
+                            .and_then(|idx| ascii_const_key(constants, idx))
+                            .as_deref()
+                            == Some("Math")
+                }
+                "op_get_by_id" => {
+                    let base = expect_source(inst, 1, locals, arg_limit, constants.len()).ok();
+                    let key_idx = match inst.operands().nth(2).map(|op| op.value) {
+                        Some(Value::Unsigned(idx)) => Some(idx),
+                        _ => None,
+                    };
+                    base == Some(VirtualRegister::Local(scope_dst))
+                        && key_idx
+                            .and_then(|idx| ascii_const_key(constants, idx))
+                            .as_deref()
+                            == Some("Math")
+                }
+                _ => false,
+            };
+            if feeds_math {
+                math_candidates.push(previous);
+            } else if name == "op_jtrue"
+                && inst.register(0).and_then(VirtualRegister::from_offset)
+                    == Some(VirtualRegister::Local(scope_dst))
+            {
+                // `op_get_from_scope ready; op_jtrue ready` is the compiler's
+                // temporal-dead-zone check for a captured binding.
+                ready_candidates.push(previous);
+            }
+        }
+
+        match name {
+            "op_put_to_scope" => {
+                if let (Some(hops), Some(slot)) = (
+                    inst.operands().nth(4).map(|op| op.raw),
+                    inst.operands().nth(5).map(|op| op.raw),
+                ) {
+                    written.insert((hops, slot as usize));
+                }
+            }
+            "op_get_from_scope" => {
+                if let (Ok(dst), Some(hops), Some(slot)) = (
+                    expect_local(inst, 0, locals),
+                    inst.operands().nth(4).map(|op| op.raw),
+                    inst.operands().nth(5).map(|op| op.raw),
+                ) && hops > 0
+                    && i32::try_from(slot).is_ok()
+                {
+                    prev_scope = Some(ScopeRead {
+                        pc,
+                        dst,
+                        hops,
+                        slot: slot as usize,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let math_hops: HashSet<u32> = math_candidates.iter().map(|read| read.hops).collect();
+    let mut slots: Vec<(u32, usize, ScopeProvenance)> = Vec::new();
+    let mut pc_to_site: HashMap<usize, (u32, ScopeProvenance)> = HashMap::new();
+    for (candidates, kind) in [
+        (&math_candidates, ScopeProvenance::GlobalThis),
+        (&ready_candidates, ScopeProvenance::ReadyFlag),
+    ] {
+        for read in candidates {
+            // Readiness checks are only useful for the ancestor frame that also
+            // supplies a hoisted `"Math"` base.
+            if kind == ScopeProvenance::ReadyFlag && !math_hops.contains(&read.hops) {
+                continue;
+            }
+            if written.contains(&(read.hops, read.slot)) {
+                continue;
+            }
+            let bit = if let Some(pos) = slots.iter().position(|&(hops, slot, site_kind)| {
+                hops == read.hops && slot == read.slot && site_kind == kind
+            }) {
+                pos as u32
+            } else if slots.len() < 64 {
+                let pos = slots.len() as u32;
+                slots.push((read.hops, read.slot, kind));
+                pos
+            } else {
+                continue;
+            };
+            pc_to_site.insert(read.pc, (bit, kind));
+        }
+    }
+    Ok((slots, pc_to_site))
+}
+
+/// Collect every bytecode offset that is the destination of a branch. Constant
+/// and alias facts may not cross a merge point, so the compiler drops them here.
+fn collect_branch_targets(
+    bytes: &[u8],
+    mut lookup: impl FnMut(usize) -> Option<i32>,
+) -> Result<HashSet<usize>, CompileError> {
+    let mut targets = HashSet::new();
+    for item in instructions(bytes) {
+        let inst = item.map_err(|e| CompileError::Refused(RefusalReason::Decode(e)))?;
+        if let Some(target) = inst
+            .branch_target(&mut lookup)
+            .map_err(|e| CompileError::Refused(RefusalReason::Decode(e)))?
+        {
+            targets.insert(target);
+        }
+    }
+    Ok(targets)
+}
+
+fn emit_inc_ctx_counter(enc: &mut X86_64Encoder, offset: i32, scratch: Gpr) {
+    enc.movq_mr(offset, Gpr::R15, scratch);
+    enc.addq_ir(1, scratch);
+    enc.movq_rm(scratch, offset, Gpr::R15);
+}
+
+fn ascii_const_key(constants: &[RuntimeValue], index: u32) -> Option<String> {
+    let units = constants.get(index as usize)?.as_utf16()?;
+    if units.len() > 16 || !units.iter().all(|&u| u < 128) {
+        return None;
+    }
+    Some(units.iter().map(|&u| u as u8 as char).collect())
+}
+
+fn emit_hoisted_math_in_global(
+    enc: &mut X86_64Encoder,
+    constants: &[RuntimeValue],
+    key_const_index: Option<u32>,
+    base: VirtualRegister,
+    dst: u32,
+    uses_global_this_fact: &mut bool,
+) -> Result<Option<BranchSite>, CompileError> {
+    let Some(key_idx) = key_const_index else {
+        return Ok(None);
+    };
+    let Some(key_name) = ascii_const_key(constants, key_idx) else {
+        return Ok(None);
+    };
+    if key_name != "Math" {
+        return Ok(None);
+    }
+    let link = |e| CompileError::Refused(RefusalReason::Link(e));
+    *uses_global_this_fact = true;
+    emit_load_vreg(enc, base, Gpr::Rsi)?;
+    enc.movq_mr(CTX_GLOBAL_THIS_OFFSET, Gpr::R15, Gpr::Rax);
+    enc.testq_rr(Gpr::Rax, Gpr::Rax);
+    let miss1 = enc.je_rel32();
+    enc.cmpq_rr(Gpr::Rax, Gpr::Rsi);
+    let miss2 = enc.jne_rel32();
+    enc.movq_mr(CTX_MATH_OBJ_OFFSET, Gpr::R15, Gpr::Rax);
+    enc.testq_rr(Gpr::Rax, Gpr::Rax);
+    let miss3 = enc.je_rel32();
+    emit_inc_ctx_counter(enc, CTX_MATH_LOOKUP_HITS_OFFSET, Gpr::Rcx);
+    enc.movq_i64r(VALUE_TRUE, Gpr::Rax);
+    enc.decq_r(Gpr::R13);
+    emit_store_local(enc, Gpr::Rax, dst)?;
+    let done = enc.jmp_rel32();
+    let handoff = enc.len();
+    enc.patch_rel32(miss1, handoff).map_err(link)?;
+    enc.patch_rel32(miss2, handoff).map_err(link)?;
+    enc.patch_rel32(miss3, handoff).map_err(link)?;
+    Ok(Some(done))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_hoisted_math_property_get(
+    enc: &mut X86_64Encoder,
+    constants: &[RuntimeValue],
+    key_const_index: Option<u32>,
+    base: VirtualRegister,
+    dst: u32,
+    uses_global_this_fact: &mut bool,
+    math_lookup_mask: &mut u32,
+    known_math_local: &mut HashMap<u32, MathIntrinsic>,
+) -> Result<Option<BranchSite>, CompileError> {
+    let Some(key_idx) = key_const_index else {
+        return Ok(None);
+    };
+    let Some(key_name) = ascii_const_key(constants, key_idx) else {
+        return Ok(None);
+    };
+    let link = |e| CompileError::Refused(RefusalReason::Link(e));
+    if key_name == "Math" {
+        *uses_global_this_fact = true;
+        emit_load_vreg(enc, base, Gpr::Rsi)?;
+        enc.movq_mr(CTX_GLOBAL_THIS_OFFSET, Gpr::R15, Gpr::Rax);
+        enc.testq_rr(Gpr::Rax, Gpr::Rax);
+        let miss1 = enc.je_rel32();
+        enc.cmpq_rr(Gpr::Rax, Gpr::Rsi);
+        let miss2 = enc.jne_rel32();
+        enc.movq_mr(CTX_MATH_OBJ_OFFSET, Gpr::R15, Gpr::Rax);
+        enc.testq_rr(Gpr::Rax, Gpr::Rax);
+        let miss3 = enc.je_rel32();
+        emit_inc_ctx_counter(enc, CTX_MATH_LOOKUP_HITS_OFFSET, Gpr::Rcx);
+        enc.decq_r(Gpr::R13);
+        emit_store_local(enc, Gpr::Rax, dst)?;
+        let done = enc.jmp_rel32();
+        let handoff = enc.len();
+        enc.patch_rel32(miss1, handoff).map_err(link)?;
+        enc.patch_rel32(miss2, handoff).map_err(link)?;
+        enc.patch_rel32(miss3, handoff).map_err(link)?;
+        return Ok(Some(done));
+    }
+    if let Some(intrinsic) = MathIntrinsic::from_name(&key_name) {
+        *uses_global_this_fact = true;
+        *math_lookup_mask |= 1_u32 << intrinsic.tag();
+        known_math_local.insert(dst, intrinsic);
+        emit_load_vreg(enc, base, Gpr::Rsi)?;
+        enc.movq_mr(CTX_MATH_OBJ_OFFSET, Gpr::R15, Gpr::Rax);
+        enc.testq_rr(Gpr::Rax, Gpr::Rax);
+        let miss1 = enc.je_rel32();
+        enc.cmpq_rr(Gpr::Rax, Gpr::Rsi);
+        let miss2 = enc.jne_rel32();
+        enc.movq_mr(CTX_MATH_METHODS_PTR_OFFSET, Gpr::R15, Gpr::Rcx);
+        enc.movq_mr(i32::from(intrinsic.tag()) * 8, Gpr::Rcx, Gpr::Rax);
+        enc.testq_rr(Gpr::Rax, Gpr::Rax);
+        let miss3 = enc.je_rel32();
+        emit_inc_ctx_counter(enc, CTX_MATH_LOOKUP_HITS_OFFSET, Gpr::Rcx);
+        enc.decq_r(Gpr::R13);
+        emit_store_local(enc, Gpr::Rax, dst)?;
+        let done = enc.jmp_rel32();
+        let handoff = enc.len();
+        enc.patch_rel32(miss1, handoff).map_err(link)?;
+        enc.patch_rel32(miss2, handoff).map_err(link)?;
+        enc.patch_rel32(miss3, handoff).map_err(link)?;
+        return Ok(Some(done));
+    }
+    Ok(None)
+}
+
 fn emit_prologue(enc: &mut X86_64Encoder, stack_frame_bytes: i32) {
     enc.push_r(Gpr::Rbx);
     enc.push_r(Gpr::Rbp);
@@ -6099,6 +6772,7 @@ fn emit_inline_math_intrinsic(
     intrinsic: MathIntrinsic,
     end: usize,
     argc: usize,
+    pow_const_exp: Option<(ConstPowExp, u64)>,
     fallbacks: &mut Vec<BranchSite>,
 ) -> Result<(), CompileError> {
     let link = |e| CompileError::Refused(RefusalReason::Link(e));
@@ -6210,18 +6884,73 @@ fn emit_inline_math_intrinsic(
         MathIntrinsic::Pow => {
             emit_load_vreg(enc, arg_reg(0), Gpr::Rsi)?;
             emit_load_vreg(enc, arg_reg(1), Gpr::Rdi)?;
-            math::emit_pow(
-                enc,
-                Gpr::Rsi,
-                Gpr::Rdi,
-                Gpr::Rax,
-                Gpr::Rdx,
-                Gpr::Rcx,
-                Gpr::R14,
-                fallbacks,
-            )
-            .map_err(link)?;
+            if let Some((kind, expected_bits)) = pow_const_exp {
+                math::emit_pow_const(
+                    enc,
+                    kind,
+                    expected_bits,
+                    Gpr::Rsi,
+                    Gpr::Rdi,
+                    Gpr::Rax,
+                    Gpr::Rcx,
+                    Gpr::R14,
+                    fallbacks,
+                )
+                .map_err(link)?;
+            } else {
+                math::emit_pow(
+                    enc,
+                    Gpr::Rsi,
+                    Gpr::Rdi,
+                    Gpr::Rax,
+                    Gpr::Rdx,
+                    Gpr::Rcx,
+                    Gpr::R14,
+                    fallbacks,
+                )
+                .map_err(link)?;
+            }
         }
+        MathIntrinsic::Hypot => match argc {
+            0 => math::emit_hypot_0(enc, Gpr::Rax, Gpr::R14),
+            1 => {
+                emit_load_vreg(enc, arg_reg(0), Gpr::Rsi)?;
+                math::emit_hypot_1(enc, Gpr::Rsi, Gpr::Rax, Gpr::Rcx, Gpr::R14, fallbacks)
+                    .map_err(link)?;
+            }
+            2 => {
+                emit_load_vreg(enc, arg_reg(0), Gpr::Rsi)?;
+                emit_load_vreg(enc, arg_reg(1), Gpr::Rdi)?;
+                math::emit_hypot_2(
+                    enc,
+                    Gpr::Rsi,
+                    Gpr::Rdi,
+                    Gpr::Rax,
+                    Gpr::Rdx,
+                    Gpr::Rcx,
+                    Gpr::R14,
+                    fallbacks,
+                )
+                .map_err(link)?;
+            }
+            3 => {
+                emit_load_vreg(enc, arg_reg(0), Gpr::Rsi)?;
+                emit_load_vreg(enc, arg_reg(1), Gpr::Rdi)?;
+                emit_load_vreg(enc, arg_reg(2), Gpr::Rdx)?;
+                math::emit_hypot_3(
+                    enc,
+                    Gpr::Rsi,
+                    Gpr::Rdi,
+                    Gpr::Rdx,
+                    Gpr::Rax,
+                    Gpr::Rcx,
+                    Gpr::R14,
+                    fallbacks,
+                )
+                .map_err(link)?;
+            }
+            _ => unreachable!("hypot supports_arity enforces argc <= 3"),
+        },
     }
     Ok(())
 }
@@ -6841,6 +7570,83 @@ fn emit_double_compare_branch(
     Ok(())
 }
 
+/// A numeric constant known either from the pool or from straight-line propagation.
+fn known_number(
+    vreg: VirtualRegister,
+    constants: &[RuntimeValue],
+    known: &HashMap<u32, ValueBits>,
+) -> Option<ValueBits> {
+    match vreg {
+        VirtualRegister::Constant(index) => constants
+            .get(index as usize)
+            .and_then(RuntimeValue::as_scalar)
+            .filter(|bits| bits.is_number()),
+        VirtualRegister::Local(index) => known.get(&index).copied(),
+        VirtualRegister::Argument(_) => None,
+    }
+}
+
+/// Record (or clear) the destination of a guarded scalar binary op after its
+/// native path has been emitted. The emitted code is unchanged; only later
+/// constant-exponent and lookup decisions observe the folded value.
+fn record_binary_constant(
+    op: &str,
+    dst: u32,
+    lhs: VirtualRegister,
+    rhs: VirtualRegister,
+    constants: &[RuntimeValue],
+    known: &mut HashMap<u32, ValueBits>,
+) {
+    let folded = known_number(lhs, constants, known)
+        .zip(known_number(rhs, constants, known))
+        .and_then(|(lhs, rhs)| {
+            let lhs = lhs.as_number()?;
+            let rhs = rhs.as_number()?;
+            let value = match op {
+                "op_add" => lhs + rhs,
+                "op_sub" => lhs - rhs,
+                "op_mul" => lhs * rhs,
+                "op_div" => lhs / rhs,
+                _ => return None,
+            };
+            Some(ValueBits::from_number_purified(value))
+        });
+    match folded {
+        Some(bits) => {
+            known.insert(dst, bits);
+        }
+        None => {
+            known.remove(&dst);
+        }
+    }
+}
+
+/// Record (or clear) the destination of a guarded scalar unary op. Identity
+/// conversion and increment/decrement results are exact for every known number.
+fn record_unary_constant(
+    op: &str,
+    dst: u32,
+    src: VirtualRegister,
+    constants: &[RuntimeValue],
+    known: &mut HashMap<u32, ValueBits>,
+) {
+    let folded = known_number(src, constants, known).and_then(|bits| match op {
+        "op_to_number" | "op_to_numeric" => Some(bits),
+        "op_negate" => Some(ValueBits::from_number_purified(-bits.as_number()?)),
+        "op_inc" => Some(ValueBits::from_number_purified(bits.as_number()? + 1.0)),
+        "op_dec" => Some(ValueBits::from_number_purified(bits.as_number()? - 1.0)),
+        _ => None,
+    });
+    match folded {
+        Some(bits) => {
+            known.insert(dst, bits);
+        }
+        None => {
+            known.remove(&dst);
+        }
+    }
+}
+
 fn const_int32(vreg: VirtualRegister, constants: &[RuntimeValue]) -> Option<i32> {
     let index = vreg.constant_index()?;
     constants
@@ -6923,6 +7729,39 @@ fn eval_double_cond(cond: DoubleCompareCondition, lhs: f64, rhs: f64) -> bool {
         DoubleCompareCondition::NotGreaterOrEqual => lhs < rhs || lhs.is_nan() || rhs.is_nan(),
         DoubleCompareCondition::Equal => lhs == rhs,
         DoubleCompareCondition::NotEqual => lhs != rhs,
+    }
+}
+
+/// A profile-derived primary path for an arithmetic opcode. Profiles only guide
+/// which fast path is emitted first; any guard miss still hands the exact
+/// pre-instruction state to the interpreter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProfileHint {
+    /// Both operands were observed only as non-Int32 doubles.
+    Double,
+    /// Both operands were observed only as non-numbers.
+    NonNumber,
+}
+
+fn arithmetic_profile_hint(
+    inst: Instruction<'_>,
+    sites: &[crate::interpreter::BinaryArithProfile],
+) -> Option<ProfileHint> {
+    let Some(Value::Unsigned(index)) = inst.operands().nth(3).map(|op| op.value) else {
+        return None;
+    };
+    let site = sites.get(index as usize)?;
+    let profile = BinaryArithProfile::from_bits(site.bits())?;
+    let (lhs, rhs) = (profile.lhs_observed_type(), profile.rhs_observed_type());
+    if lhs.is_empty() || rhs.is_empty() {
+        return None;
+    }
+    if lhs.is_only_number() && rhs.is_only_number() {
+        Some(ProfileHint::Double)
+    } else if lhs.is_only_non_number() && rhs.is_only_non_number() {
+        Some(ProfileHint::NonNumber)
+    } else {
+        None
     }
 }
 
@@ -7081,6 +7920,8 @@ mod tests {
                     &args,
                     budget,
                     &mut scratch,
+                    None,
+                    0,
                 )
                 .unwrap();
             assert!(scratch.non_scalars.is_empty() && scratch.words.is_empty());
@@ -7095,7 +7936,9 @@ mod tests {
                 &mut locals,
                 &args,
                 9,
-                &mut scratch
+                &mut scratch,
+                None,
+                0
             ),
             Err(ExecError::InvalidScalarBits(16))
         ));
@@ -8160,7 +9003,9 @@ mod tests {
             );
         }
 
-        // Pow: native for Int32 exponents in -1..=1000 and double -0.0, +0.5, -0.5.
+        // Pow: native for Int32 exponents in 0..=1000 and double -0.0, +0.5, -0.5.
+        // Negative integer exponents (including -1) hand off so libm pow rounding matches
+        // pinned JSC bit-for-bit (e.g. `Math.pow(0.5_f64.next_down(), -1)`).
         let pow = compile_script_function(&script, 18).unwrap();
         let pow_bases = [
             0.0,
@@ -8169,15 +9014,14 @@ mod tests {
             -1.0,
             2.0,
             -2.0,
+            0.5_f64.next_down(),
             1.1,
             -0.5,
             f64::INFINITY,
             f64::NEG_INFINITY,
             f64::NAN,
         ];
-        let pow_exps = [
-            -1.0, 0.0, -0.0, 0.5, -0.5, 1.0, 2.0, 3.0, 10.0, 37.0, 1000.0,
-        ];
+        let pow_exps = [0.0, -0.0, 0.5, -0.5, 1.0, 2.0, 3.0, 10.0, 37.0, 1000.0];
         for &base in &pow_bases {
             for &exp in &pow_exps {
                 let NativeExecution::Return { value, .. } = pow
@@ -8194,7 +9038,7 @@ mod tests {
             }
         }
         // Non-specialized exponents cleanly hand off.
-        for exp in [2.5, -2.0, 1001.0, f64::NAN, f64::INFINITY] {
+        for exp in [-1.0, 2.5, -2.0, 1001.0, f64::NAN, f64::INFINITY] {
             assert!(
                 matches!(
                     pow.execute_entry(&[scalar(2.0), scalar(exp)], 10_000),
@@ -8259,5 +9103,73 @@ mod tests {
             ),
             "libm transcendental Math.sin stays on the generic handoff"
         );
+    }
+
+    #[test]
+    fn propagated_scalar_constants_fold_to_exact_engine_bits() {
+        let num = |v: f64| RuntimeValue::Scalar(ValueBits::from_number_purified(v));
+        let constants = [
+            num(2.0),
+            num(0.5),
+            RuntimeValue::Scalar(ValueBits::from_i32(3)),
+            num(0.0),
+        ];
+        let two = VirtualRegister::Constant(0);
+        let half = VirtualRegister::Constant(1);
+        let three = VirtualRegister::Constant(2);
+        let zero = VirtualRegister::Constant(3);
+        let mut known = HashMap::new();
+        known.insert(0, ValueBits::from_i32(7));
+
+        // Int32 + Int32 stays Int32; Int32 + double promotes exactly.
+        record_binary_constant("op_add", 1, three, three, &constants, &mut known);
+        assert_eq!(known.get(&1).copied().and_then(ValueBits::as_i32), Some(6));
+        record_binary_constant("op_add", 2, three, half, &constants, &mut known);
+        assert_eq!(
+            known.get(&2).copied().and_then(ValueBits::as_number),
+            Some(3.5)
+        );
+
+        // A propagated local participates in a later fold.
+        record_binary_constant(
+            "op_mul",
+            3,
+            VirtualRegister::Local(0),
+            two,
+            &constants,
+            &mut known,
+        );
+        assert_eq!(known.get(&3).copied().and_then(ValueBits::as_i32), Some(14));
+
+        // Division by zero yields IEEE Infinity with a double representation.
+        record_binary_constant("op_div", 4, two, zero, &constants, &mut known);
+        assert_eq!(
+            known.get(&4).copied().and_then(ValueBits::as_number),
+            Some(f64::INFINITY)
+        );
+
+        // Unary identity keeps the exact Int32 word; negation canonicalizes -0.0.
+        let mut unary = HashMap::new();
+        record_unary_constant("op_to_number", 0, three, &constants, &mut unary);
+        assert_eq!(unary.get(&0).copied().and_then(ValueBits::as_i32), Some(3));
+        record_unary_constant("op_negate", 1, zero, &constants, &mut unary);
+        let neg_zero = unary.get(&1).copied().expect("folded negation");
+        assert!(neg_zero.is_double());
+        assert!(
+            neg_zero
+                .as_number()
+                .is_some_and(|v| v == 0.0 && v.is_sign_negative())
+        );
+
+        // Unknown operands clear a stale destination instead of keeping it.
+        unary.insert(2, ValueBits::from_i32(9));
+        record_unary_constant(
+            "op_negate",
+            2,
+            VirtualRegister::Argument(0),
+            &constants,
+            &mut unary,
+        );
+        assert!(!unary.contains_key(&2));
     }
 }

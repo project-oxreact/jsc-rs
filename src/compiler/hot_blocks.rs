@@ -11,6 +11,7 @@ pub struct BaselineCandidate<'a> {
     function_index: Option<usize>,
     block: BlockView<'a>,
     opportunity: Opportunity,
+    weight: u64,
     has_handlers: bool,
     #[cfg(feature = "baseline-jit")]
     has_eval_sites: bool,
@@ -173,10 +174,17 @@ impl<'a> BaselineCandidate<'a> {
         block: &'a Block<Builtin>,
         opportunity: Opportunity,
     ) -> Self {
+        let points = block.warm_up.points().max(0.0) as u64;
+        let profile_activity = block
+            .arithmetic_profiles
+            .iter()
+            .map(|profile| u64::from(profile.bits().count_ones()))
+            .sum::<u64>();
         Self {
             function_index,
             block: BlockView::from_block(block),
             opportunity,
+            weight: points.saturating_mul(16).saturating_add(profile_activity),
             has_handlers: !block.handlers.is_empty(),
             #[cfg(feature = "baseline-jit")]
             has_eval_sites: !block.eval_sites.is_empty(),
@@ -196,6 +204,12 @@ impl<'a> BaselineCandidate<'a> {
 
     pub fn opportunity(self) -> Opportunity {
         self.opportunity
+    }
+
+    /// Profile-weighted promotion score: observed execution points plus the
+    /// arithmetic feedback collected by the block.
+    pub fn weight(self) -> u64 {
+        self.weight
     }
 
     #[cfg(feature = "baseline-jit")]

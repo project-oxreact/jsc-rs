@@ -1498,6 +1498,48 @@ impl ObjectSpace {
         })?)
     }
 
+    /// Side-effect-free lookup of a plain data property along an ordinary,
+    /// non-proxy prototype chain. Returns `Ok(None)` if any object on the chain
+    /// is a proxy/exotic, if the property is an accessor, or if it is absent.
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) fn read_plain_data_property(
+        &self,
+        receiver: Value,
+        key: &PropertyKey,
+    ) -> Result<Option<Value>, ObjError> {
+        let Some(mut cur) = receiver.handle() else {
+            return Ok(None);
+        };
+        let is_array_exotic_key = key.array_index().is_some() || array_exotic::is_length(key);
+        for _ in 0..64 {
+            enum Step {
+                Found(Value),
+                Next(Option<Handle>),
+                Bail,
+            }
+            let step = self.vm.read(Value::Cell(cur), |o| {
+                if o.proxy.is_some()
+                    || o.module_namespace
+                    || o.function_name.get() == FunctionName::Pending
+                    || (o.array.is_some() && is_array_exotic_key)
+                {
+                    return Step::Bail;
+                }
+                match o.props.get(key) {
+                    Some(Property::Data { value, .. }) => Step::Found(*value),
+                    Some(Property::Accessor { .. }) => Step::Bail,
+                    None => Step::Next(o.proto),
+                }
+            })?;
+            match step {
+                Step::Found(val) => return Ok(Some(val)),
+                Step::Next(Some(next)) => cur = next,
+                Step::Next(None) | Step::Bail => return Ok(None),
+            }
+        }
+        Ok(None)
+    }
+
     /// Safe cached write of an existing own writable data property at `offset` via `Vm::write`.
     pub(crate) fn write_cached_data_property(
         &self,

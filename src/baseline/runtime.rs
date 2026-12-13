@@ -167,6 +167,12 @@ pub struct BaselineStats {
     pub active_stack_growths: usize,
     pub compiled_blocks: usize,
     pub refused_blocks: usize,
+    /// Machine-code bytes emitted by successful Baseline compilations.
+    pub emitted_code_bytes: usize,
+    /// Function indices in profile-weighted promotion order, and their weights.
+    pub promotion_order: Vec<Option<usize>>,
+    pub promotion_weights: Vec<u64>,
+    pub promotion_weight: u64,
     pub jettisons: usize,
     pub recompilations: usize,
     pub native_entries: usize,
@@ -227,6 +233,10 @@ pub struct BaselineStats {
     pub scope_cache_misses: usize,
     pub scope_cache_invalidations: usize,
     pub native_returns: usize,
+    pub math_intrinsic_hits: usize,
+    pub math_lookup_hits: usize,
+    pub math_scope_hits: usize,
+    pub math_scope_fallbacks: usize,
     pub slow_exits: usize,
     pub native_slow_resumes: usize,
     pub abrupt_completions: usize,
@@ -492,15 +502,22 @@ impl<'a> BaselineTier<'a> {
     pub fn compile_hot_candidates(&mut self) -> usize {
         self.retire_revoked();
         let mut newly_compiled = 0usize;
-        for candidate in self
-            .script
-            .baseline_candidates()
-            .take(super::capacity::MAX_ENTRIES)
-        {
+        // Promote the most strongly profiled hot blocks first so the block
+        // that triggered promotion reaches native code before colder ones.
+        let mut candidates: Vec<_> = self.script.baseline_candidates().collect();
+        candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.weight()));
+        candidates.truncate(super::capacity::MAX_ENTRIES);
+        for candidate in candidates {
             let id = candidate.function_index();
             if self.cache.contains_key(&id) {
                 continue;
             }
+            self.stats.promotion_order.push(id);
+            self.stats.promotion_weights.push(candidate.weight());
+            self.stats.promotion_weight = self
+                .stats
+                .promotion_weight
+                .saturating_add(candidate.weight());
             if matches!(self.admit(candidate, None), Some(Ok(()))) {
                 newly_compiled += 1;
             }
@@ -789,6 +806,7 @@ impl<'a> BaselineTier<'a> {
 }
 
 impl BaselineTier<'_> {
+    #[allow(clippy::too_many_arguments)]
     fn run_frame(
         &mut self,
         block_id: Option<usize>,
@@ -796,6 +814,8 @@ impl BaselineTier<'_> {
         limits: ChainLimits,
         mut frame: NativeFrame<'_>,
         budget: usize,
+        realm: Option<&Rc<Realm>>,
+        global_scope_mask: u64,
         parked: &mut super::function::active::Exits,
     ) -> Option<Result<NativeExecution, ExecError>> {
         let prior = frame.pending.take();
@@ -892,13 +912,31 @@ impl BaselineTier<'_> {
             } else {
                 self.window(block_id, &lease, &frame, limits)
             };
+            self.scratch.math_intrinsic_hits = 0;
+            self.scratch.math_lookup_hits = 0;
+            self.scratch.math_scope_hits = 0;
+            self.scratch.math_scope_fallbacks = 0;
             let result = self.dispatch_exit(
                 compiled,
                 block_id,
                 entry,
                 &mut frame,
                 budget,
+                realm,
+                global_scope_mask,
                 window.as_mut(),
+            );
+            self.stats.math_intrinsic_hits = self.stats.math_intrinsic_hits.saturating_add(
+                usize::try_from(self.scratch.math_intrinsic_hits).unwrap_or(usize::MAX),
+            );
+            self.stats.math_lookup_hits = self.stats.math_lookup_hits.saturating_add(
+                usize::try_from(self.scratch.math_lookup_hits).unwrap_or(usize::MAX),
+            );
+            self.stats.math_scope_hits = self.stats.math_scope_hits.saturating_add(
+                usize::try_from(self.scratch.math_scope_hits).unwrap_or(usize::MAX),
+            );
+            self.stats.math_scope_fallbacks = self.stats.math_scope_fallbacks.saturating_add(
+                usize::try_from(self.scratch.math_scope_fallbacks).unwrap_or(usize::MAX),
             );
             if let Some(active) = window {
                 *parked = self.finish_window(block_id, active);
@@ -1022,6 +1060,14 @@ impl BaselineTier<'_> {
 }
 
 impl BaselineHook for BaselineTier<'_> {
+    fn math_global_scope_slots(
+        &self,
+        block_id: Option<usize>,
+    ) -> &[(u32, usize, super::ScopeProvenance)] {
+        self.compiled_block(block_id)
+            .map_or(&[], CompiledBaselineBlock::math_global_scope_slots)
+    }
+
     fn host_functions(&self) -> Vec<crate::domjit::HostFunction> {
         self.host_calls.functions.clone()
     }
@@ -1054,8 +1100,18 @@ impl BaselineHook for BaselineTier<'_> {
         frame: NativeFrame<'_>,
         budget: usize,
         limits: ChainLimits,
+        realm: Option<&Rc<Realm>>,
+        global_scope_mask: u64,
     ) -> Option<Result<ChainExecution, ExecError>> {
-        self.dispatch_chain(block_id, entry, frame, budget, limits)
+        self.dispatch_chain(
+            block_id,
+            entry,
+            frame,
+            budget,
+            limits,
+            realm,
+            global_scope_mask,
+        )
     }
     fn observe_ineligible(&mut self, id: Option<usize>) {
         self.record_static_refusal(id);

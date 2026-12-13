@@ -227,6 +227,7 @@ impl BaselineHook for FtlTier<'_> {
         }
         Some(action)
     }
+    #[allow(clippy::too_many_arguments)]
     fn try_execute_chained(
         &mut self,
         block_id: Option<usize>,
@@ -234,6 +235,8 @@ impl BaselineHook for FtlTier<'_> {
         frame: crate::baseline::NativeFrame<'_>,
         budget: usize,
         _limits: interpreter::ChainLimits,
+        _realm: Option<&std::rc::Rc<interpreter::Realm>>,
+        _global_scope_mask: u64,
     ) -> Option<Result<interpreter::ChainExecution, ExecError>> {
         let crate::baseline::NativeFrame {
             locals,

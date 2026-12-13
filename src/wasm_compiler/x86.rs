@@ -512,6 +512,14 @@ impl Leaf {
             ascii_base: 0,
             empty_string_word: 0,
             string_methods_ptr: std::ptr::null(),
+            global_this_word: 0,
+            math_obj_word: 0,
+            math_methods_ptr: std::ptr::null(),
+            global_scope_mask: 0,
+            math_intrinsic_hits: 0,
+            math_lookup_hits: 0,
+            math_scope_hits: 0,
+            math_scope_fallbacks: 0,
         };
         let status = self
             .buffer
@@ -660,6 +668,14 @@ impl Leaf {
             ascii_base: 0,
             empty_string_word: 0,
             string_methods_ptr: std::ptr::null(),
+            global_this_word: 0,
+            math_obj_word: 0,
+            math_methods_ptr: std::ptr::null(),
+            global_scope_mask: 0,
+            math_intrinsic_hits: 0,
+            math_lookup_hits: 0,
+            math_scope_hits: 0,
+            math_scope_fallbacks: 0,
         };
         let bits = self
             .buffer

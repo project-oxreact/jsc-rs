@@ -76,6 +76,18 @@ pub(super) struct NativeFrameContext {
     /// Pointer to `[u64; 5]` pristine `String.prototype` method handles
     /// (`charCodeAt`, `charAt`, `codePointAt`, `startsWith`, `endsWith`), or null.
     pub string_methods_ptr: *const u64,
+    /// Verified current-realm `globalThis` word, or zero when unused.
+    pub global_this_word: u64,
+    /// Verified current-realm `Math` object word, or zero when unused.
+    pub math_obj_word: u64,
+    /// Verified `Math` method words indexed by intrinsic tag.
+    pub math_methods_ptr: *const u64,
+    /// Provenance bits for hoisted ancestor scope reads.
+    pub global_scope_mask: u64,
+    pub math_intrinsic_hits: u64,
+    pub math_lookup_hits: u64,
+    pub math_scope_hits: u64,
+    pub math_scope_fallbacks: u64,
 }
 
 pub(super) const CTX_LOCALS_PTR_OFFSET: i32 = offset_of!(NativeFrameContext, locals_ptr) as i32;
@@ -102,6 +114,21 @@ pub(super) const CTX_EMPTY_STRING_WORD_OFFSET: i32 =
     offset_of!(NativeFrameContext, empty_string_word) as i32;
 pub(super) const CTX_STRING_METHODS_PTR_OFFSET: i32 =
     offset_of!(NativeFrameContext, string_methods_ptr) as i32;
+pub(super) const CTX_GLOBAL_THIS_OFFSET: i32 =
+    offset_of!(NativeFrameContext, global_this_word) as i32;
+pub(super) const CTX_MATH_OBJ_OFFSET: i32 = offset_of!(NativeFrameContext, math_obj_word) as i32;
+pub(super) const CTX_MATH_METHODS_PTR_OFFSET: i32 =
+    offset_of!(NativeFrameContext, math_methods_ptr) as i32;
+pub(super) const CTX_GLOBAL_SCOPE_MASK_OFFSET: i32 =
+    offset_of!(NativeFrameContext, global_scope_mask) as i32;
+pub(super) const CTX_MATH_HITS_OFFSET: i32 =
+    offset_of!(NativeFrameContext, math_intrinsic_hits) as i32;
+pub(super) const CTX_MATH_LOOKUP_HITS_OFFSET: i32 =
+    offset_of!(NativeFrameContext, math_lookup_hits) as i32;
+pub(super) const CTX_MATH_SCOPE_HITS_OFFSET: i32 =
+    offset_of!(NativeFrameContext, math_scope_hits) as i32;
+pub(super) const CTX_MATH_SCOPE_FALLBACKS_OFFSET: i32 =
+    offset_of!(NativeFrameContext, math_scope_fallbacks) as i32;
 
 /// Sealed machine-code package constructible only inside `src/baseline`.
 pub(super) struct VerifiedCode {

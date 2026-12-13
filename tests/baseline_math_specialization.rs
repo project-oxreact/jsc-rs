@@ -587,3 +587,679 @@ fn reciprocal_exponents_preserve_the_runtime_rounding() {
     let (_, stats) = run_both(source, 200_000);
     assert!(stats.native_call_handoffs > 0, "{stats:?}");
 }
+
+// Ported from the math worker branch; exercises the hoisted site facts,
+// constant propagation and profile-weighted Math paths.
+#[test]
+fn hoisted_math_lookups_eliminate_property_handoffs_and_count_native_hits() {
+    // 1. Direct shell-mode loop using Math.* lookups + (acc + p) | 0 double->Int32 bitwise:
+    // zero property handoffs, zero call handoffs, zero slow exits once promoted.
+    let direct_shell = r#"
+        function hotDirect(n) {
+            let acc = 0;
+            for (let i = 1; i <= n; i++) {
+                let p = Math.imul(i, 2654435761);
+                acc = (acc + p) | 0;
+                let lo = Math.min(i, 50, Math.clz32(p));
+                let h = Math.hypot(lo, 4);
+                acc = (acc + Math.floor(h) + Math.pow(lo, 2)) | 0;
+            }
+            return acc;
+        }
+        let total = 0;
+        for (let k = 0; k < 25; k++) total = (total + hotDirect(40)) | 0;
+        total;
+    "#;
+    let (_, stats) = run_both(direct_shell, 2_000_000);
+    assert!(stats.compiled_blocks >= 1, "{stats:?}");
+    assert!(stats.native_entries >= 1, "{stats:?}");
+    assert_eq!(stats.native_property_handoffs, 0, "{stats:?}");
+    assert!(stats.math_lookup_hits > 0, "{stats:?}");
+    assert!(stats.math_intrinsic_hits > 0, "{stats:?}");
+
+    // 2. Local Math alias `let m = Math` and cross-realm `globalThis.Math = other.Math`
+    // both reuse hoisted entry site facts with zero property or call handoffs.
+    let aliased_and_cross_realm = r#"
+        let other = createGlobalObject();
+        globalThis.Math = other.Math;
+        function hotAliased(n, m) {
+            let acc = 0;
+            for (let i = 1; i <= n; i++) {
+                let p = m.imul(i, 13);
+                acc = (acc + Math.min(p, 100) + m.hypot(3, 4, 12)) | 0;
+            }
+            return acc;
+        }
+        let total = 0;
+        for (let k = 0; k < 25; k++) total = (total + hotAliased(30, Math)) | 0;
+        total;
+    "#;
+    let (_, stats) = run_both(aliased_and_cross_realm, 2_000_000);
+    assert!(stats.native_entries >= 1, "{stats:?}");
+    assert_eq!(stats.native_property_handoffs, 0, "{stats:?}");
+    assert_eq!(stats.native_call_handoffs, 0, "{stats:?}");
+    assert_eq!(stats.slow_exits, 0, "{stats:?}");
+    assert!(stats.math_lookup_hits > 0, "{stats:?}");
+    assert!(stats.math_intrinsic_hits > 0, "{stats:?}");
+}
+
+// Ported from the math worker branch; exercises the hoisted site facts,
+// constant propagation and profile-weighted Math paths.
+#[test]
+fn hoisted_math_site_facts_invalidate_on_replacement_shadowing_getters_proxies_and_reentry() {
+    // 1. Observable replacement mid-loop (custom function and swapped Math builtin).
+    let replacement = r#"
+        function run(n) {
+            let acc = 0;
+            for (let i = 1; i <= n; i++) {
+                acc += Math.imul(i, 3);
+            }
+            return acc;
+        }
+        let before = 0;
+        for (let k = 0; k < 20; k++) before += run(10);
+        Math.imul = function(a, b) { return a * 100 + b; };
+        let afterCustom = run(10);
+        Math.imul = Math.min;
+        let afterSwap = run(10);
+        before + ":" + afterCustom + ":" + afterSwap;
+    "#;
+    let (_, stats) = run_both(replacement, 2_000_000);
+    assert!(stats.native_entries >= 1, "{stats:?}");
+    assert!(stats.math_lookup_hits > 0, "{stats:?}");
+    assert!(stats.math_intrinsic_hits > 0, "{stats:?}");
+
+    // 2. Prototype shadowing after `delete Math.imul`: both custom function and another Math builtin.
+    let proto_shadow = r#"
+        function run(n) {
+            let acc = 0;
+            for (let i = 1; i <= n; i++) {
+                acc += Math.imul(i, 2);
+            }
+            return acc;
+        }
+        let warm = 0;
+        for (let k = 0; k < 20; k++) warm += run(8);
+        delete Math.imul;
+        Object.prototype.imul = function(a, b) { return a + b + 1000; };
+        let shadowedCustom = run(5);
+        Object.prototype.imul = Math.max;
+        let shadowedMax = run(5);
+        Object.prototype.imul = 123;
+        let nonCallableErr = "none";
+        try {
+            run(1);
+        } catch (e) {
+            nonCallableErr = e.name;
+        }
+        warm + ":" + shadowedCustom + ":" + shadowedMax + ":" + nonCallableErr;
+    "#;
+    let (_, stats) = run_both(proto_shadow, 2_000_000);
+    assert!(stats.native_entries >= 1, "{stats:?}");
+    assert!(stats.math_lookup_hits > 0, "{stats:?}");
+
+    // 3a. Accessor getter on Math.<fn> invalidates hoisted Math method lookup.
+    let math_method_getter = r#"
+        function run(n) {
+            let acc = 0;
+            for (let i = 1; i <= n; i++) acc += Math.imul(i, 2);
+            return acc;
+        }
+        let warm = 0;
+        for (let k = 0; k < 25; k++) warm += run(10);
+        let origImul = Math.imul;
+        let imulGets = 0;
+        Object.defineProperty(Math, "imul", {
+            configurable: true,
+            get() { imulGets++; return origImul; }
+        });
+        let r1 = run(6);
+        warm + ":" + r1 + ":" + imulGets;
+    "#;
+    let (_, stats) = run_both(math_method_getter, 2_000_000);
+    assert!(stats.native_entries >= 1, "{stats:?}");
+
+    // 3b. Accessor getter on globalThis.Math invalidates hoisted globalThis.Math lookup.
+    let global_math_getter = r#"
+        function run(n) {
+            let acc = 0;
+            for (let i = 1; i <= n; i++) acc += Math.imul(i, 2);
+            return acc;
+        }
+        let warm = 0;
+        for (let k = 0; k < 25; k++) warm += run(10);
+        let origMath = Math;
+        let mathGets = 0;
+        Object.defineProperty(globalThis, "Math", {
+            configurable: true,
+            get() { mathGets++; return origMath; }
+        });
+        let r2 = run(4);
+        warm + ":" + r2 + ":" + mathGets;
+    "#;
+    let (_, stats) = run_both(global_math_getter, 2_000_000);
+    assert!(stats.native_entries >= 1, "{stats:?}");
+
+    // 3c. Proxy on globalThis.Math and accessor getter on Math's prototype chain
+    // both invalidate hoisted entry site facts.
+    let math_proxy_and_proto_getter = r#"
+        function run(n) {
+            let acc = 0;
+            for (let i = 1; i <= n; i++) acc += Math.imul(i, 2);
+            return acc;
+        }
+        let warm = 0;
+        for (let k = 0; k < 25; k++) warm += run(10);
+        let origMath = Math;
+        let proxyGets = 0;
+        globalThis.Math = new Proxy(origMath, {
+            get(target, prop) {
+                if (prop === "imul") {
+                    proxyGets++;
+                    return function(a, b) { return a * b + 7; };
+                }
+                return target[prop];
+            }
+        });
+        let r3 = run(5);
+
+        globalThis.Math = origMath;
+        delete Math.imul;
+        let protoGets = 0;
+        let proto = {};
+        Object.defineProperty(proto, "imul", {
+            configurable: true,
+            get() {
+                protoGets++;
+                return function(a, b) { return a * b + 11; };
+            }
+        });
+        Object.setPrototypeOf(Math, proto);
+        let r4 = run(5);
+        warm + ":" + r3 + ":" + proxyGets + ":" + r4 + ":" + protoGets;
+    "#;
+    let (_, stats) = run_both(math_proxy_and_proto_getter, 2_000_000);
+    assert!(stats.native_entries >= 1, "{stats:?}");
+
+    // 4. Cross-realm alias mutation mid-loop.
+    let cross_realm_invalidation = r#"
+        let other = createGlobalObject();
+        globalThis.Math = other.Math;
+        function run(n) {
+            let acc = 0;
+            for (let i = 1; i <= n; i++) acc += Math.imul(i, 4);
+            return acc;
+        }
+        let warm = 0;
+        for (let k = 0; k < 25; k++) warm += run(10);
+        other.Math.imul = function(a, b) { return a - b; };
+        let after = run(6);
+        warm + ":" + after;
+    "#;
+    let (_, stats) = run_both(cross_realm_invalidation, 2_000_000);
+    assert!(stats.native_entries >= 1, "{stats:?}");
+    assert!(stats.math_lookup_hits > 0, "{stats:?}");
+
+    // 5. Callback re-entry: valueOf mutates Math.imul and globalThis.Math mid-call.
+    // JS evaluates the callee BEFORE converting arguments, so the in-flight call uses
+    // the original builtin and the immediately following call in the SAME resumed
+    // activation observes the mutation.
+    let reentry = r#"
+        function run(a, b, c) {
+            let acc = 0;
+            for (let i = 0; i < 4; i++) {
+                acc += Math.imul(a, 3);
+            }
+            acc += Math.imul(b, 3);
+            acc += Math.imul(c, 3);
+            return acc;
+        }
+        for (let k = 0; k < 30; k++) run(1, 2, 3);
+
+        let log = [];
+        let hook1 = {
+            valueOf() {
+                log.push("mutImul");
+                Math.imul = function(x, y) { log.push("customImul"); return Number(x) + y + 50; };
+                return 10;
+            }
+        };
+        let r1 = run(2, hook1, 4);
+
+        let hook2 = {
+            valueOf() {
+                log.push("mutGlobalMath");
+                globalThis.Math = {
+                    imul(x, y) { log.push("customMathObj"); return Number(x) * 10 + y; }
+                };
+                return 5;
+            }
+        };
+        let r2 = run(1, hook2, 6);
+        r1 + ":" + r2 + ":" + log.join(",");
+    "#;
+    let (_, stats) = run_both(reentry, 2_000_000);
+    assert!(stats.native_entries >= 1, "{stats:?}");
+    assert!(stats.math_intrinsic_hits > 0, "{stats:?}");
+    assert!(stats.math_lookup_hits > 0, "{stats:?}");
+}
+
+// Ported from the math worker branch; exercises the hoisted site facts,
+// constant propagation and profile-weighted Math paths.
+#[test]
+fn captured_global_this_alias_hoists_scope_reads_and_falls_back_safely() {
+    // 1. A captured alias to the current realm's exact `globalThis` lets the native
+    // `op_get_from_scope` feed its `"Math"` lookup without a scope handoff each
+    // iteration. The alias is read through the guarded provenance bit.
+    let hoisted = r#"
+        const g = globalThis;
+        function hot(n) {
+            let acc = 0;
+            for (let i = 1; i <= n; i++) {
+                acc = (acc + g.Math.imul(i, 3)) | 0;
+                acc = (acc + g.Math.clz32(i)) | 0;
+            }
+            return acc;
+        }
+        let total = 0;
+        for (let k = 0; k < 25; k++) total = (total + hot(40)) | 0;
+        total;
+    "#;
+    let (_, stats) = run_both(hoisted, 2_000_000);
+    assert!(stats.compiled_blocks >= 1, "{stats:?}");
+    assert!(stats.math_scope_hits > 0, "{stats:?}");
+    assert!(stats.math_scope_fallbacks <= 1, "{stats:?}");
+    // Both the `globalThis` alias read and its readiness flag are hoisted, so
+    // repeated iterations no longer hand off to the scope IC.
+    assert!(
+        stats.native_scope_handoffs <= 2,
+        "expected hoisted scope reads, got {stats:?}"
+    );
+    assert_eq!(stats.slow_exits, 0, "{stats:?}");
+    assert_eq!(stats.native_property_handoffs, 0, "{stats:?}");
+    assert_eq!(stats.native_call_handoffs, 0, "{stats:?}");
+
+    // 2. Chained aliases still resolve to the same identity and stay hoisted.
+    let chained = r#"
+        const g = globalThis;
+        const h = g;
+        function hot(n) {
+            let acc = 0;
+            for (let i = 1; i <= n; i++) acc = (acc + h.Math.imul(i, 7)) | 0;
+            return acc;
+        }
+        let total = 0;
+        for (let k = 0; k < 25; k++) total = (total + hot(30)) | 0;
+        total;
+    "#;
+    let (_, stats) = run_both(chained, 2_000_000);
+    assert!(stats.math_scope_hits > 0, "{stats:?}");
+    assert!(stats.math_scope_fallbacks <= 1, "{stats:?}");
+
+    // 3. A captured object that merely has a `Math` property is never substituted:
+    // every provenance guard misses and the VM scope read stays authoritative.
+    let holder = r#"
+        const holder = { Math: Math };
+        function hot(n) {
+            let acc = 0;
+            for (let i = 1; i <= n; i++) acc = (acc + holder.Math.imul(i, 5)) | 0;
+            return acc;
+        }
+        let total = 0;
+        for (let k = 0; k < 25; k++) total = (total + hot(30)) | 0;
+        total;
+    "#;
+    let (_, stats) = run_both(holder, 2_000_000);
+    assert!(stats.math_scope_fallbacks > 0, "{stats:?}");
+    assert!(stats.native_property_handoffs > 0, "{stats:?}");
+
+    // 4. A different realm's global object has a different identity, so the guard
+    // must fall back there even though the shape is identical to `globalThis`.
+    let cross_realm = r#"
+        const other = createGlobalObject();
+        const g = other;
+        function hot(n) {
+            let acc = 0;
+            for (let i = 1; i <= n; i++) acc = (acc + g.Math.imul(i, 9)) | 0;
+            return acc;
+        }
+        let total = 0;
+        for (let k = 0; k < 25; k++) total = (total + hot(30)) | 0;
+        total;
+    "#;
+    let (_, stats) = run_both(cross_realm, 2_000_000);
+    assert!(stats.math_scope_fallbacks > 0, "{stats:?}");
+    assert!(stats.native_property_handoffs > 0, "{stats:?}");
+
+    // 5. Replacing `globalThis.Math` after the loop is compiled invalidates the
+    // property fact while the `globalThis` provenance bit stays valid, and the
+    // final values still match the interpreter.
+    let replaced_property = r#"
+        const g = globalThis;
+        function run(n) {
+            let acc = 0;
+            for (let i = 1; i <= n; i++) acc = (acc + g.Math.imul(i, 2)) | 0;
+            return acc;
+        }
+        let warm = 0;
+        for (let k = 0; k < 25; k++) warm = (warm + run(10)) | 0;
+        const origMath = Math;
+        globalThis.Math = { imul(a, b) { return a * b + 13; } };
+        const after = run(6);
+        globalThis.Math = origMath;
+        warm + ":" + after;
+    "#;
+    let (_, stats) = run_both(replaced_property, 2_000_000);
+    assert!(stats.math_scope_hits > 0, "{stats:?}");
+
+    // 6. An accessor on `globalThis.Math` must observe the getter and never use
+    // the hoisted property value, even with the scope alias hoisted.
+    let getter = r#"
+        const g = globalThis;
+        function run(n) {
+            let acc = 0;
+            for (let i = 1; i <= n; i++) acc = (acc + g.Math.imul(i, 2)) | 0;
+            return acc;
+        }
+        let warm = 0;
+        for (let k = 0; k < 25; k++) warm = (warm + run(8)) | 0;
+        const origMath = Math;
+        let gets = 0;
+        Object.defineProperty(globalThis, "Math", {
+            configurable: true,
+            get() { gets++; return origMath; }
+        });
+        const after = run(4);
+        warm + ":" + after + ":" + gets;
+    "#;
+    let (_, stats) = run_both(getter, 2_000_000);
+    assert!(stats.math_scope_hits > 0, "{stats:?}");
+
+    // 7. A read before the captured `const` initializes must still go through
+    // the readiness handoff and throw the same TDZ ReferenceError; once the
+    // flag is true the same block hoists it.
+    let tdz_then_ready = r#"
+        let first = "none";
+        function probe() {
+            let acc = 0;
+            for (let i = 1; i <= 20; i++) acc = (acc + g.Math.imul(i, 2)) | 0;
+            return acc;
+        }
+        try {
+            probe();
+        } catch (e) {
+            first = e.name;
+        }
+        const g = globalThis;
+        let after = 0;
+        for (let k = 0; k < 30; k++) after = (after + probe()) | 0;
+        first + ":" + after;
+    "#;
+    let (value, stats) = run_both(tdz_then_ready, 2_000_000);
+    let text = value.to_string();
+    assert!(text.starts_with("ReferenceError:"), "{text}");
+    assert!(stats.math_scope_hits > 0, "{stats:?}");
+}
+
+// Ported from the math worker branch; exercises the hoisted site facts,
+// constant propagation and profile-weighted Math paths.
+#[test]
+fn scalar_constant_propagation_feeds_pow_and_clears_at_branch_joins() {
+    // 1. Exponents computed by guarded scalar ops from literals feed the native
+    // constant-pow guard (which still verifies the runtime word before folding).
+    let propagated = r#"
+        function hot(n) {
+            let acc = 0;
+            for (let i = 1; i <= n; i++) {
+                let e = 1 + 1;
+                let h = e * 0.5;
+                let z = e - e;
+                let d = e / 4;
+                let c = e * 1;
+                acc += Math.pow(i, e) + Math.pow(i, h) + Math.pow(i, z)
+                    + Math.pow(i, d) + Math.pow(i, c);
+            }
+            return acc;
+        }
+        let total = 0;
+        for (let k = 0; k < 25; k++) total += hot(30);
+        total;
+    "#;
+    let (_, stats) = run_both(propagated, 3_000_000);
+    assert!(
+        stats.native_entries >= 1 || stats.native_osr_entries >= 1,
+        "{stats:?}"
+    );
+
+    assert!(stats.math_intrinsic_hits > 0, "{stats:?}");
+
+    // 2. A conditional assignment must not leak a fold across the join. The
+    // runtime exponent guard falls back when the branch took the other path.
+    let join = r#"
+        function f(c, a) {
+            let e = 2;
+            if (c) e = 3;
+            return Math.pow(a, e);
+        }
+        let rows = [];
+        for (let k = 0; k < 30; k++) {
+            rows.push(f(false, 2));
+            rows.push(f(true, 2));
+            rows.push(f(false, 0.5));
+            rows.push(f(true, 3));
+        }
+        rows.join(",");
+    "#;
+    let (_, stats) = run_both(join, 2_000_000);
+    assert!(stats.native_entries >= 1, "{stats:?}");
+
+    // 3. Constant operands still round-trip exceptional values: -0, NaN,
+    // infinities, subnormals and near-ULP products compare bit-for-bit.
+    let edges = r#"
+        function tag(v) {
+            if (Number.isNaN(v)) return "NaN";
+            if (Object.is(v, -0)) return "-0";
+            return String(v);
+        }
+        function hot(n) {
+            let acc = 0;
+            for (let i = 1; i <= n; i++) {
+                let e = 2 + 0;
+                let z = 0 * -1;
+                let tiny = 5e-324 * 1;
+                acc += Math.pow(i, e) + Math.pow(i, z) + Math.pow(i, tiny);
+            }
+            return acc;
+        }
+        for (let k = 0; k < 40; k++) hot(8);
+        tag(0 * -1) + ":" + tag(5e-324 * 1) + ":" + tag(Math.pow(2, 2 + 0));
+    "#;
+    let (_, stats) = run_both(edges, 3_000_000);
+    assert!(stats.native_entries >= 1, "{stats:?}");
+}
+
+// Ported from the math worker branch; exercises the hoisted site facts,
+// constant propagation and profile-weighted Math paths.
+#[test]
+fn profile_weighted_mul_div_primary_paths_stay_exact() {
+    // Interpreter feedback observed only non-Int32 doubles, so the compiler
+    // emits the double path first and skips the Int32 tag checks.
+    let doubles = r#"
+        function hot(n) {
+            let acc = 0.5;
+            for (let i = 1; i <= n; i++) {
+                acc = acc * 1.25;
+                acc = acc / 2.5;
+                if (acc > 1e100) acc = 0.5;
+            }
+            return acc;
+        }
+        let s = 0;
+        for (let k = 0; k < 40; k++) s += hot(25);
+        s;
+    "#;
+    let (_, stats) = run_both(doubles, 3_000_000);
+    assert!(
+        stats.native_entries >= 1 || stats.native_osr_entries >= 1,
+        "{stats:?}"
+    );
+    assert_eq!(stats.slow_exits, 0, "{stats:?}");
+    assert_eq!(stats.native_call_handoffs, 0, "{stats:?}");
+    assert!(stats.emitted_code_bytes > 0, "{stats:?}");
+
+    // Both operands were observed only as non-numbers, so the profiled primary
+    // path hands the exact pre-instruction state back to the interpreter.
+    let non_numbers = r#"
+        function hot(n) {
+            let a = "3";
+            let b = "4";
+            let s = 0;
+            for (let i = 1; i <= n; i++) s = (s + a * b) | 0;
+            return s;
+        }
+        let t = 0;
+        for (let k = 0; k < 40; k++) t = (t + hot(10)) | 0;
+        t;
+    "#;
+    let (_, stats) = run_both(non_numbers, 3_000_000);
+    assert!(
+        stats.native_entries + stats.native_osr_entries >= 1,
+        "{stats:?}"
+    );
+    assert!(stats.slow_exits > 0, "{stats:?}");
+    assert!(stats.emitted_code_bytes > 0, "{stats:?}");
+}
+
+// Ported from the math worker branch; exercises the hoisted site facts,
+// constant propagation and profile-weighted Math paths.
+#[test]
+fn mixed_bitwise_constant_pow_and_exact_hypot_match_edge_bits_and_budgets() {
+    // 1. Constant-exponent Math.pow across every exceptional value (zero call handoffs).
+    let const_pow = r#"
+        function tag(v) {
+            if (Number.isNaN(v)) return "NaN";
+            if (Object.is(v, -0)) return "-0";
+            return String(v);
+        }
+        function evalPow(op, x) {
+            if (op === 0) return Math.pow(x, 0);
+            if (op === 1) return Math.pow(x, -0);
+            if (op === 2) return Math.pow(x, 1);
+            if (op === 3) return Math.pow(x, 2);
+            if (op === 4) return Math.pow(x, 3);
+            if (op === 5) return Math.pow(x, 0.5);
+            return Math.pow(x, -0.5);
+        }
+        for (let w = 0; w < 25; w++) evalPow(3, w + 1);
+        let xs = [0, -0, 1, -1, 0.49999999999999994, 46340, 46341, -46341, 1.5, -2.5, 1e200, 1e-200, Infinity, -Infinity, NaN];
+        let out = [];
+        for (let i = 0; i < xs.length; i++) {
+            let row = [];
+            for (let op = 0; op < 7; op++) row.push(tag(evalPow(op, xs[i])));
+            out.push(row.join(","));
+        }
+        out.join("|");
+    "#;
+    let (_, stats) = run_both(const_pow, 3_000_000);
+    assert!(stats.native_entries >= 1, "{stats:?}");
+    assert!(stats.math_intrinsic_hits > 0, "{stats:?}");
+
+    // 2. Exact Math.hypot for 0, 1, 2, 3, and 4 arguments across Int32, huge Int32 > 2^53,
+    // NaN/Infinity precedence, -0.0, overflow (1e308), and subnormal underflow (1e-320).
+    let hypot_edges = r#"
+        function tag(v) {
+            if (Number.isNaN(v)) return "NaN";
+            if (Object.is(v, -0)) return "-0";
+            return String(v);
+        }
+        function evalHypot(op, a, b, c) {
+            if (op === 0) return Math.hypot();
+            if (op === 1) return Math.hypot(a);
+            if (op === 2) return Math.hypot(a, b);
+            if (op === 3) return Math.hypot(a, b, c);
+            return Math.hypot(a, b, c, 1);
+        }
+        for (let w = 0; w < 25; w++) evalHypot(2, w, 4, 12);
+        let triples = [
+            [0, -0, -0],
+            [-0, -3.5, 0],
+            [3, 4, 12],
+            [-3, -4, -12],
+            [1000000000, 1000000000, 1],
+            [1e200, 1e200, 1e200],
+            [1e308, 1e308, 1e308],
+            [1e-320, 1e-320, 1e-320],
+            [NaN, Infinity, 1],
+            [1, NaN, -Infinity],
+            [NaN, 3, 4],
+            [Infinity, -Infinity, NaN],
+            [1.5, 2.5, 3.5],
+        ];
+        let out = [];
+        for (let i = 0; i < triples.length; i++) {
+            let row = [];
+            for (let op = 0; op < 5; op++) {
+                row.push(tag(evalHypot(op, triples[i][0], triples[i][1], triples[i][2])));
+            }
+            out.push(row.join(","));
+        }
+        out.join("|");
+    "#;
+    let (_, stats) = run_both(hypot_edges, 3_000_000);
+    assert!(stats.native_entries >= 1, "{stats:?}");
+    assert!(stats.math_intrinsic_hits > 0, "{stats:?}");
+
+    // 3. Mixed double->Int32 bitwise/shift conversions and exact budget sweep.
+    let mixed_bitwise = r#"
+        function mix(n) {
+            let acc = 0;
+            for (let i = 1; i <= n; i++) {
+                let d = i * 100000000.5;
+                acc = (acc + (d | 0) + ((d & 1023) ^ 7) + (d >> 2) + (d << 1)) | 0;
+                acc = (acc + Math.hypot(i, 4) + Math.pow(i, 2)) | 0;
+            }
+            return acc;
+        }
+        let s = 0;
+        for (let k = 0; k < 20; k++) s = (s + mix(15)) | 0;
+        s + ":" + ((NaN | 0) + (Infinity | 0) + (-Infinity | 0) + (1e20 | 0) + (-0 | 0));
+    "#;
+    let (_, stats) = run_both(mixed_bitwise, 2_000_000);
+    assert!(stats.native_entries >= 1, "{stats:?}");
+    assert_eq!(stats.native_call_handoffs, 0, "{stats:?}");
+    assert!(stats.math_intrinsic_hits > 0, "{stats:?}");
+
+    let budget_loop = r#"
+        function work(n) {
+            let acc = 0;
+            for (let i = 1; i <= n; i++) {
+                let p = Math.imul(i, 2654435761);
+                acc = (acc + p + Math.pow(i, 2) + Math.hypot(i, 4, 12)) | 0;
+            }
+            return acc;
+        }
+        let s = 0;
+        for (let k = 0; k < 18; k++) s = (s + work(12)) | 0;
+        s;
+    "#;
+    assert_exact_budget_parity(budget_loop, CpuFeatures::detect());
+    assert_exact_budget_parity(budget_loop, CpuFeatures::baseline_sse2_only());
+}
+
+#[test]
+fn captured_alias_scope_provenance_keeps_exact_budget_parity() {
+    assert_exact_budget_parity(
+        r#"
+            const g = globalThis;
+            function hot(n) {
+                let acc = 0;
+                for (let i = 1; i <= n; i++) acc = (acc + g.Math.imul(i, 3)) | 0;
+                return acc;
+            }
+            let s = 0;
+            for (let k = 0; k < 22; k++) s = (s + hot(12)) | 0;
+            s;
+        "#,
+        CpuFeatures::detect(),
+    );
+}

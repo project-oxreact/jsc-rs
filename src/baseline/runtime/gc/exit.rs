@@ -9,7 +9,8 @@ use crate::baseline::{
     deopt::{Mode, Origin, WriteStats},
     safepoint::{RootMap, Slot},
 };
-use crate::interpreter::RuntimeValue;
+use crate::interpreter::{Realm, RuntimeValue};
+use std::rc::Rc;
 
 #[derive(Default, PartialEq, Eq)]
 pub(super) enum Phase {
@@ -54,6 +55,7 @@ impl BaselineTier<'_> {
         self.writes
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::baseline::runtime) fn dispatch_exit(
         &mut self,
         compiled: &CompiledBaselineBlock,
@@ -61,6 +63,8 @@ impl BaselineTier<'_> {
         entry: EntryKind,
         frame: &mut Frame<'_>,
         budget: usize,
+        realm: Option<&Rc<Realm>>,
+        global_scope_mask: u64,
         window: Option<&mut crate::baseline::function::active::Window<'_>>,
     ) -> Result<NativeExecution, ExecError> {
         let incoming = self.roots.enter(
@@ -79,6 +83,8 @@ impl BaselineTier<'_> {
             incoming,
             budget,
             scratch,
+            realm,
+            global_scope_mask,
             window,
             pristine.as_ref(),
         );

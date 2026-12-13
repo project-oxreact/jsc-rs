@@ -127,9 +127,10 @@ pub(crate) use function::EntryKind;
 #[cfg(feature = "baseline-jit")]
 pub use function::{
     BaselineSiteKind, CallSiteKind, CompileError, CompiledBaselineBlock, ExecError,
-    NativeExecution, PropertyAccessKind, RefusalReason, ScopeAccessKind, SlowExitReason,
-    compile_baseline_candidate, compile_script_entry, compile_script_entry_with_features,
-    compile_script_function, compile_script_function_with_features,
+    NativeExecution, PropertyAccessKind, RefusalReason, ScopeAccessKind, ScopeProvenance,
+    SlowExitReason, compile_baseline_candidate, compile_script_entry,
+    compile_script_entry_with_features, compile_script_function,
+    compile_script_function_with_features,
 };
 #[cfg(feature = "baseline-jit")]
 pub use numeric::math::CpuFeatures;

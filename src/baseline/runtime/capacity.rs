@@ -192,6 +192,10 @@ impl BaselineTier<'_> {
         } else {
             None
         };
+        let emitted_bytes = body
+            .as_ref()
+            .ok()
+            .map_or(0, |block| block.mapped_code_len());
         let cost = charge(&body, block, plan.as_ref());
         let result = body.as_ref().map(|_| ()).map_err(Clone::clone);
         if result.is_err() && !self.resident.fits_without_eviction(cost) {
@@ -211,6 +215,8 @@ impl BaselineTier<'_> {
                 self.stats.recompilations += 1;
             } else {
                 self.stats.compiled_blocks += 1;
+                self.stats.emitted_code_bytes =
+                    self.stats.emitted_code_bytes.saturating_add(emitted_bytes);
             }
             let counters = self.counters_mut(id);
             counters.generation = counters.generation.saturating_add(1);

@@ -4357,3 +4357,58 @@ fn native_rope_affixes_index_of_includes_and_zero_copy_slicing_stay_native() {
         }
     }
 }
+
+// Ported: profile-weighted promotion orders the strongest hot candidates first.
+#[test]
+fn profile_weight_orders_hot_candidates_hottest_first() {
+    let source = "
+        function cold(x) {
+            let t = 0;
+            for (let i = 0; i < x; i++) t = (t + i * 3) | 0;
+            return t;
+        }
+        function hot(x) {
+            let t = 0;
+            for (let i = 0; i < x; i++) {
+                t = (t + i * 5) | 0;
+                t = (t + (i / 2 | 0)) | 0;
+                t = (t - (i % 7)) | 0;
+            }
+            return t;
+        }
+        let c = 0;
+        for (let k = 0; k < 40; k++) c = (c + cold(20)) | 0;
+        let h = 0;
+        for (let k = 0; k < 200; k++) h = (h + hot(20)) | 0;
+        c + h;
+    ";
+    let script = compile_js(source);
+    // Warm both functions in the interpreter so every candidate carries
+    // arithmetic feedback, then promote them in one batch.
+    script.execute_value(3_000_000).unwrap();
+    let mut tier = BaselineTier::new(&script);
+    tier.compile_hot_candidates();
+    let stats = tier.stats();
+    assert!(stats.compiled_blocks >= 2, "{stats:?}");
+    assert!(
+        stats
+            .promotion_weights
+            .windows(2)
+            .all(|pair| pair[0] >= pair[1]),
+        "promotion weights must be non-increasing: {stats:?}"
+    );
+    let hot_pos = stats
+        .promotion_order
+        .iter()
+        .position(|id| *id == Some(1))
+        .expect("hot function promoted");
+    let cold_pos = stats
+        .promotion_order
+        .iter()
+        .position(|id| *id == Some(0))
+        .expect("cold function promoted");
+    assert!(
+        hot_pos < cold_pos,
+        "more strongly profiled function must be promoted first: {stats:?}"
+    );
+}

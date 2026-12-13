@@ -93,6 +93,10 @@ pub(in crate::baseline) struct FrameScratch {
     pub(in crate::baseline) growths: usize,
     pub(in crate::baseline) borrowed_inputs: usize,
     pub(in crate::baseline) output_clones: usize,
+    pub(in crate::baseline) math_intrinsic_hits: u64,
+    pub(in crate::baseline) math_lookup_hits: u64,
+    pub(in crate::baseline) math_scope_hits: u64,
+    pub(in crate::baseline) math_scope_fallbacks: u64,
 }
 
 fn scalar(word: u64) -> Result<RuntimeValue, ExecError> {

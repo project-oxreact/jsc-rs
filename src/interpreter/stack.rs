@@ -1797,6 +1797,55 @@ pub(crate) enum ChainExecution {
 }
 
 #[cfg(feature = "baseline-jit")]
+impl<B: Copy> Stack<'_, B> {
+    /// Side-effect-free entry-time check for narrowly guarded global `Math` scope
+    /// lookups and the readiness flags that guard them. Sets bit `i` only when
+    /// ancestor `(hops, slot_index)` is live and holds either the current realm's
+    /// exact `globalThis` object or the compiler's `true` readiness flag.
+    fn verify_global_scope_mask(
+        &self,
+        slots: &[(u32, usize, crate::baseline::ScopeProvenance)],
+        realm: &Rc<Realm>,
+    ) -> u64 {
+        if slots.is_empty() {
+            return 0;
+        }
+        let Ok(RuntimeValue::Object(global_obj)) = realm.global_this() else {
+            return 0;
+        };
+        if global_obj.is_proxy() {
+            return 0;
+        }
+        let global_id = global_obj.identity();
+        let mut mask = 0_u64;
+        for (bit, &(hops, slot_index, kind)) in slots.iter().take(64).enumerate() {
+            let Some(owner) = self.resolve_direct_owner(hops, slot_index) else {
+                continue;
+            };
+            let Some(owner_frame) = self.frames.get(owner.frame).and_then(Option::as_ref) else {
+                continue;
+            };
+            let Some(value) = owner_frame.registers.get(slot_index) else {
+                continue;
+            };
+            let verified = match kind {
+                crate::baseline::ScopeProvenance::GlobalThis => {
+                    matches!(value, RuntimeValue::Object(obj)
+                        if !obj.is_proxy() && obj.identity() == global_id)
+                }
+                crate::baseline::ScopeProvenance::ReadyFlag => value
+                    .as_scalar()
+                    .is_some_and(|bits| bits.raw() == crate::values::VALUE_TRUE),
+            };
+            if verified {
+                mask |= 1_u64 << bit;
+            }
+        }
+        mask
+    }
+}
+
+#[cfg(feature = "baseline-jit")]
 pub(crate) trait BaselineHook {
     fn try_inline(
         &mut self,
@@ -1804,6 +1853,14 @@ pub(crate) trait BaselineHook {
     ) -> Option<crate::ftl::inline_cache::Action> {
         None
     }
+    fn math_global_scope_slots(
+        &self,
+        block_id: Option<usize>,
+    ) -> &[(u32, usize, crate::baseline::ScopeProvenance)] {
+        let _ = block_id;
+        &[]
+    }
+
     // Only Baseline has a return continuation. An FTL exit stays in the VM.
     fn bind_script_call(
         &mut self,
@@ -1829,6 +1886,7 @@ pub(crate) trait BaselineHook {
         None
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn try_execute_chained(
         &mut self,
         block_id: Option<usize>,
@@ -1836,6 +1894,8 @@ pub(crate) trait BaselineHook {
         frame: crate::baseline::NativeFrame<'_>,
         budget: usize,
         limits: ChainLimits,
+        realm: Option<&std::rc::Rc<Realm>>,
+        global_scope_mask: u64,
     ) -> Option<Result<ChainExecution, crate::baseline::ExecError>>;
 
     fn call_site_info(&self, block_id: Option<usize>, pc: usize) -> Option<CallSiteInfo>;
@@ -2913,6 +2973,19 @@ fn drive_in_place<B: ScriptHost>(
             let mut call_handoff = None;
             let mut scope_handoff = None;
             let mut chain_transfer = None;
+            // The mask needs the live ancestors, so resolve it before the frame
+            // is borrowed mutably. Only the root block can see these slots.
+            let global_scope_mask = entry_kind
+                .zip(eligible_block_id)
+                .and_then(|(_, block_id)| {
+                    baseline.as_deref().map(|hook| {
+                        stack.verify_global_scope_mask(
+                            hook.math_global_scope_slots(block_id),
+                            &realm,
+                        )
+                    })
+                })
+                .unwrap_or(0);
             let active = stack.frames[id].as_mut().expect("script frame");
             let mut outcome = if let Some(entry_kind) = entry_kind
                 && let Some(block_id) = eligible_block_id
@@ -2935,6 +3008,7 @@ fn drive_in_place<B: ScriptHost>(
                     &realm,
                     stack.budget,
                     chain_limits,
+                    global_scope_mask,
                 ) {
                     Ok(execution) => execution,
                     Err(exit) => {
@@ -3312,6 +3386,8 @@ fn drive_in_place<B: ScriptHost>(
                         root_parent,
                     };
                     let hook = baseline.as_deref_mut().expect("baseline hook");
+                    let global_scope_mask = stack
+                        .verify_global_scope_mask(hook.math_global_scope_slots(block_id), &realm);
                     let active = stack.frames[id].as_mut().expect("script frame");
                     active.osr_attempted.push(offset);
                     let (locals, arguments) = active.registers.split_at_mut(block.locals);
@@ -3331,6 +3407,7 @@ fn drive_in_place<B: ScriptHost>(
                         &realm,
                         stack.budget,
                         chain_limits,
+                        global_scope_mask,
                     ) {
                         Ok(execution) => execution,
                         Err(exit) => {
