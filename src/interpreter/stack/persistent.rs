@@ -73,6 +73,13 @@ impl<B: ScriptHost + Copy + 'static> Persistent<B> {
         })
     }
 
+    pub(crate) fn install_kernels(
+        &self,
+        kernels: &[crate::domjit::NumericKernel],
+    ) -> Result<(), Error> {
+        self.realm.install_typed_functions(&[], kernels)
+    }
+
     /// Start one script. The instruction budget applies to a top-level request
     /// alone and is replenished by the caller between requests; a request that
     /// starts while a host call waits shares the budget that is left. It ends

@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: BSD-3-Clause
+use jsc_rs::application::{Context, Error, Primitive};
+use jsc_rs::domjit::NumericKernel;
+use jsc_rs::interpreter;
+
+fn units(source: &str) -> Vec<u16> {
+    source.encode_utf16().collect()
+}
+
+#[test]
+fn retains_callbacks_and_owned_kernels_across_events() {
+    let mut sent = vec![];
+    {
+        let mut app = Context::new(
+            &[("submit", 1)],
+            &[NumericKernel::binary("add", |x, y| x + y)],
+            |i, args| {
+                assert_eq!(i, 0);
+                sent.push(args[0].as_scalar().unwrap().as_number().unwrap());
+                Ok(Primitive::Boolean(true))
+            },
+        )
+        .unwrap();
+        let handler = app
+            .evaluate(
+                &units("let n = 0; (d => { n = add(n,d); return submit(n) && n; })"),
+                10000,
+            )
+            .unwrap();
+        for i in 1..=4 {
+            let v = app.call(&handler, &[Primitive::Number(2.)], 10000).unwrap();
+            assert_eq!(
+                v.value().as_scalar().unwrap().as_number(),
+                Some(f64::from(i * 2))
+            );
+        }
+        assert_eq!(app.stats().direct, 4);
+        assert_eq!(app.stats().allocations, 0);
+        let mut foreign = Context::new(&[], &[], |_, _| unreachable!()).unwrap();
+        assert!(matches!(
+            foreign.call(&handler, &[], 100),
+            Err(Error::ForeignHandle)
+        ));
+    }
+    assert_eq!(sent, [2., 4., 6., 8.]);
+}
+
+#[test]
+fn host_throws_are_catchable_and_exhaustion_aborts_one_event() {
+    let mut app = Context::new(&[("fail", 0)], &[], |_, _| {
+        Err(Primitive::Text("stop".into()))
+    })
+    .unwrap();
+    let f = app
+        .evaluate(
+            &units(
+                "(limit => { if (limit) while (true) {} try { fail() } catch(e) { return e } })",
+            ),
+            10000,
+        )
+        .unwrap();
+    assert!(matches!(
+        app.call(&f, &[Primitive::Boolean(true)], 100),
+        Err(Error::Engine(interpreter::Error::BudgetExceeded(_)))
+    ));
+    assert_eq!(
+        app.call(&f, &[], 10000).unwrap().value().to_string(),
+        "stop"
+    );
+    assert!(
+        matches!(app.evaluate(&units("fail()"),1000),Err(Error::Thrown(v)) if v.value().to_string()=="stop")
+    );
+    assert!(matches!(
+        Context::new(
+            &[("f", 1)],
+            &[NumericKernel::unary("f", |x| x)],
+            |_, _| unreachable!()
+        ),
+        Err(Error::DuplicateName)
+    ));
+}
+
+#[test]
+fn event_handlers_see_typed_constructors_without_shell_services() {
+    let mut app = Context::new(&[], &[], |_, _| unreachable!()).unwrap();
+    let f=app.evaluate(&units("const Bytes=Uint8ClampedArray; () => { const b=new Bytes([270]); return [b instanceof Uint8ClampedArray,b[0],typeof gc,typeof print, typeof load].join() }"),20000).unwrap();
+    assert_eq!(
+        app.call(&f, &[], 10000).unwrap().value().to_string(),
+        "true,255,undefined,undefined,undefined"
+    );
+    app.evaluate(&units("Uint8ClampedArray=Array"), 10000)
+        .unwrap();
+    assert_eq!(
+        app.call(&f, &[], 10000).unwrap().value().to_string(),
+        "false,255,undefined,undefined,undefined"
+    );
+}

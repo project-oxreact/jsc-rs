@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! A single-threaded application realm. A host can retain JS callbacks across
+//! events, answer synchronous calls, and install owned scalar kernels once.
+//! Requests run to completion on the interpreter with an instruction budget.
+//! The trusted host is responsible for bounding its own work.
+
+use super::{Persistent, PersistentOutcome as Outcome, PersistentStep as Step};
+use crate::domjit::{DirectStats, NumericKernel};
+use crate::interpreter::{self, RuntimeValue};
+use crate::values::ValueBits;
+use std::rc::Rc;
+
+/// A result rooted in its original realm. Only its owner can invoke it.
+#[derive(Debug, Clone)]
+pub struct Handle {
+    owner: Rc<()>,
+    value: RuntimeValue,
+}
+
+impl Handle {
+    pub fn value(&self) -> &RuntimeValue {
+        &self.value
+    }
+}
+
+/// Inputs from the host cannot introduce foreign cells or internal VM words.
+#[derive(Debug, Clone)]
+pub enum Primitive {
+    Undefined,
+    Null,
+    Boolean(bool),
+    Number(f64),
+    Text(String),
+}
+
+impl Primitive {
+    fn into_value(self) -> RuntimeValue {
+        match self {
+            Self::Undefined => ValueBits::UNDEFINED,
+            Self::Null => ValueBits::NULL,
+            Self::Boolean(b) => ValueBits::from_bool(b),
+            Self::Number(n) => ValueBits::from_number_purified(n),
+            Self::Text(s) => return RuntimeValue::text(&s),
+        }
+        .into()
+    }
+}
+
+#[derive(Debug)]
+pub enum Error {
+    ForeignHandle,
+    DuplicateName,
+    Thrown(Handle),
+    Engine(interpreter::Error),
+}
+
+impl From<interpreter::Error> for Error {
+    fn from(value: interpreter::Error) -> Self {
+        Self::Engine(value)
+    }
+}
+
+pub struct Context<H> {
+    owner: Rc<()>,
+    session: Persistent,
+    host: H,
+    first_host: u32,
+}
+
+impl<H: FnMut(usize, &[RuntimeValue]) -> Result<Primitive, Primitive>> Context<H> {
+    /// Install non-constructible host globals by (name, length). The host
+    /// receives the index in this list and the actual arguments. Returning
+    /// Err throws the supplied primitive at the call site in JavaScript.
+    pub fn new(globals: &[(&str, u32)], kernels: &[NumericKernel], host: H) -> Result<Self, Error> {
+        let mut names = std::collections::HashSet::new();
+        for name in globals
+            .iter()
+            .map(|g| g.0)
+            .chain(kernels.iter().map(|k| k.name.as_str()))
+        {
+            if !names.insert(name) {
+                return Err(Error::DuplicateName);
+            }
+        }
+        let session = Persistent::new().ok_or(interpreter::Error::Heap)?;
+        session.inner.install_kernels(kernels)?;
+        let first_host = u32::try_from(kernels.len()).map_err(|_| interpreter::Error::Heap)?;
+        for (index, &(name, length)) in globals.iter().enumerate() {
+            let id = u32::try_from(index)
+                .ok()
+                .and_then(|i| first_host.checked_add(i))
+                .ok_or(interpreter::Error::Heap)?;
+            let name: Vec<_> = name.encode_utf16().collect();
+            let function = session.embedded_function(id, &name, length.into(), false)?;
+            session.define_global_builtin(&name, &function)?;
+        }
+        Ok(Self {
+            owner: Rc::new(()),
+            session,
+            host,
+            first_host,
+        })
+    }
+
+    pub fn stats(&self) -> DirectStats {
+        self.session.direct_stats()
+    }
+
+    pub fn evaluate(&mut self, source: &[u16], budget: usize) -> Result<Handle, Error> {
+        self.check_ready()?;
+        let step = self.session.begin(source, budget)?;
+        self.finish(step)
+    }
+
+    /// Invoke an event callback with undefined as the receiver.
+    pub fn call(
+        &mut self,
+        function: &Handle,
+        args: &[Primitive],
+        budget: usize,
+    ) -> Result<Handle, Error> {
+        if !Rc::ptr_eq(&self.owner, &function.owner) {
+            return Err(Error::ForeignHandle);
+        }
+        self.check_ready()?;
+        let args: Vec<_> = args.iter().cloned().map(Primitive::into_value).collect();
+        let step = self.session.call(
+            function.value.clone(),
+            ValueBits::UNDEFINED.into(),
+            &args,
+            budget,
+        )?;
+        self.finish(step)
+    }
+
+    fn check_ready(&self) -> Result<(), Error> {
+        // A host panic caught by the embedder may have left a request open.
+        if self.session.is_suspended() {
+            return Err(Error::Engine(interpreter::Error::Heap));
+        }
+        Ok(())
+    }
+
+    fn finish(&mut self, mut step: Step) -> Result<Handle, Error> {
+        let root = |value| Handle {
+            owner: self.owner.clone(),
+            value,
+        };
+        loop {
+            match step {
+                Step::Done(Outcome::Value(value)) => return Ok(root(value)),
+                Step::Done(Outcome::Thrown(value)) => return Err(Error::Thrown(root(value))),
+                Step::Host(call) => {
+                    let index = call
+                        .id
+                        .checked_sub(self.first_host)
+                        .ok_or(interpreter::Error::Heap)?;
+                    let answer = (self.host)(index as usize, &call.args);
+                    step = self.session.resume(
+                        answer
+                            .map(Primitive::into_value)
+                            .map_err(Primitive::into_value),
+                    )?;
+                }
+            }
+        }
+    }
+}

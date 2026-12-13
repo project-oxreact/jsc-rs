@@ -1148,6 +1148,8 @@ where
     Ok(script)
 }
 
+pub mod application;
+
 /// A global environment that outlives its evaluations: each script sees the
 /// bindings, global writes and lexical declarations of the ones before it.
 /// It has no shell globals and one realm, owned by whoever holds the session.

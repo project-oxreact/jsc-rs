@@ -311,6 +311,8 @@ impl Realm {
                 )?;
             }
         } else if self.globals.session.get() {
+            roots.buffers = Some(self.install_buffers(roots)?);
+            self.install_atomics(roots)?;
             roots.script_lexicals = Some(self.space.new_object(None)?);
         }
         Ok(())

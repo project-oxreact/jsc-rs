@@ -16,6 +16,7 @@ pub mod calendar;
 pub mod collections;
 pub mod comparator_sort;
 pub mod compiler;
+pub use compiler::application;
 pub mod date_legacy;
 pub mod date_parse;
 pub mod date_utc;

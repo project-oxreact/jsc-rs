@@ -463,7 +463,9 @@ impl Compiler<'_> {
             && name != "this"
             && !name.contains('.')
             && self.environments_for(name).next().is_some()
-            && (self.shell || name != "WebAssembly" && !builtins::is_buffer_constructor(name))
+            && (self.shell
+                || name != "WebAssembly"
+                    && (self.functions.loadable || !builtins::is_buffer_constructor(name)))
     }
 
     // Resolve before the RHS. A call on the RHS may itself add a closer
