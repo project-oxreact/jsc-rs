@@ -1514,6 +1514,7 @@ impl<'a, B: Copy> Stack<'a, B> {
                     index,
                     parent,
                     &code.kind,
+                    code.strict,
                     code.function_info.as_ref(),
                     || match code {
                         Code::Script(_) | Code::Owned(_) => realm

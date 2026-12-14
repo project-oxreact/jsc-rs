@@ -124,14 +124,17 @@ fn nested_proxy_calls_match_native() {
 }
 
 #[test]
-fn an_unsupported_exotic_proxy_target_is_explicitly_refused() {
+fn a_typed_array_proxy_target_behaves_as_natively() {
     let output = run_script(
         OsStr::new(env!("CARGO_BIN_EXE_jsc")),
         None,
-        "new Proxy(new Uint8Array(2), {})",
+        "var p = new Proxy(new Uint8Array(2), {}); p[0] = 300;
+         print(p[0], p[1], p[2], Object.keys(p).join());
+         try { p.length } catch (e) { print(e.constructor.name, e.message) }",
     );
-    assert!(!output.status.success(), "{output:?}");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("Unsupported"), "{stderr}");
-    assert!(!stderr.contains("Heap"), "{stderr}");
+    assert_success("typed array proxy target", &output);
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "44 0 undefined 0,1\nTypeError Receiver should be a typed array view\n"
+    );
 }

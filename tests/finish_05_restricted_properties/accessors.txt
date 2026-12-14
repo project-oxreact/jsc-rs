@@ -1,0 +1,258 @@
+arrow.caller get THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+arrow.caller set THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+arrow.caller strictset THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+arrow.caller own none
+arrow.caller in true false
+arrow.caller delete true
+arrow.arguments get THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+arrow.arguments set THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+arrow.arguments strictset THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+arrow.arguments own none
+arrow.arguments in true false
+arrow.arguments delete true
+arrow names length,name
+strictfn.caller get THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+strictfn.caller set THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+strictfn.caller strictset THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+strictfn.caller own none
+strictfn.caller in true false
+strictfn.caller delete true
+strictfn.arguments get THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+strictfn.arguments set THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+strictfn.arguments strictset THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+strictfn.arguments own none
+strictfn.arguments in true false
+strictfn.arguments delete true
+strictfn names length,name,prototype
+sloppy.caller set ok
+sloppy.caller strictset ok
+sloppy.caller own none
+sloppy.caller in true false
+sloppy.caller delete true
+sloppy.arguments set ok
+sloppy.arguments strictset ok
+sloppy.arguments own none
+sloppy.arguments in true false
+sloppy.arguments delete true
+sloppy names length,name,prototype
+method.caller get THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+method.caller set THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+method.caller strictset THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+method.caller own none
+method.caller in true false
+method.caller delete true
+method.arguments get THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+method.arguments set THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+method.arguments strictset THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+method.arguments own none
+method.arguments in true false
+method.arguments delete true
+method names length,name
+klass.caller get THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+klass.caller set THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+klass.caller strictset THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+klass.caller own none
+klass.caller in true false
+klass.caller delete true
+klass.arguments get THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+klass.arguments set THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+klass.arguments strictset THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+klass.arguments own none
+klass.arguments in true false
+klass.arguments delete true
+klass names length,name,prototype
+gen.caller get THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+gen.caller set THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+gen.caller strictset THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+gen.caller own none
+gen.caller in true false
+gen.caller delete true
+gen.arguments get THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+gen.arguments set THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+gen.arguments strictset THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+gen.arguments own none
+gen.arguments in true false
+gen.arguments delete true
+gen names length,name,prototype
+asy.caller get THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+asy.caller set THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+asy.caller strictset THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+asy.caller own none
+asy.caller in true false
+asy.caller delete true
+asy.arguments get THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+asy.arguments set THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+asy.arguments strictset THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+asy.arguments own none
+asy.arguments in true false
+asy.arguments delete true
+asy names length,name
+asyarrow.caller get THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+asyarrow.caller set THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+asyarrow.caller strictset THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+asyarrow.caller own none
+asyarrow.caller in true false
+asyarrow.caller delete true
+asyarrow.arguments get THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+asyarrow.arguments set THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+asyarrow.arguments strictset THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+asyarrow.arguments own none
+asyarrow.arguments in true false
+asyarrow.arguments delete true
+asyarrow names length,name
+asygen.caller get THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+asygen.caller set THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+asygen.caller strictset THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+asygen.caller own none
+asygen.caller in true false
+asygen.caller delete true
+asygen.arguments get THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+asygen.arguments set THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+asygen.arguments strictset THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+asygen.arguments own none
+asygen.arguments in true false
+asygen.arguments delete true
+asygen names length,name,prototype
+bound.caller get THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+bound.caller set THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+bound.caller strictset THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+bound.caller own none
+bound.caller in true false
+bound.caller delete true
+bound.arguments get THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+bound.arguments set THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+bound.arguments strictset THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+bound.arguments own none
+bound.arguments in true false
+bound.arguments delete true
+bound names length,name
+boundArrow.caller get THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+boundArrow.caller set THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+boundArrow.caller strictset THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+boundArrow.caller own none
+boundArrow.caller in true false
+boundArrow.caller delete true
+boundArrow.arguments get THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+boundArrow.arguments set THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+boundArrow.arguments strictset THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+boundArrow.arguments own none
+boundArrow.arguments in true false
+boundArrow.arguments delete true
+boundArrow names length,name
+native.caller get THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+native.caller set THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+native.caller strictset THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+native.caller own none
+native.caller in true false
+native.caller delete true
+native.arguments get THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+native.arguments set THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+native.arguments strictset THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+native.arguments own none
+native.arguments in true false
+native.arguments delete true
+native names length,name
+getter.caller get THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+getter.caller set THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+getter.caller strictset THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+getter.caller own none
+getter.caller in true false
+getter.caller delete true
+getter.arguments get THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+getter.arguments set THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+getter.arguments strictset THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+getter.arguments own none
+getter.arguments in true false
+getter.arguments delete true
+getter names length,name
+ctorF.caller set ok
+ctorF.caller strictset ok
+ctorF.caller own none
+ctorF.caller in true false
+ctorF.caller delete true
+ctorF.arguments set ok
+ctorF.arguments strictset ok
+ctorF.arguments own none
+ctorF.arguments in true false
+ctorF.arguments delete true
+ctorF names length,name,prototype
+strictCtor.caller get THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+strictCtor.caller set THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+strictCtor.caller strictset THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+strictCtor.caller own none
+strictCtor.caller in true false
+strictCtor.caller delete true
+strictCtor.arguments get THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+strictCtor.arguments set THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+strictCtor.arguments strictset THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+strictCtor.arguments own none
+strictCtor.arguments in true false
+strictCtor.arguments delete true
+strictCtor names length,name,prototype
+Ctor.caller get THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+Ctor.caller set THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+Ctor.caller strictset THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+Ctor.caller own none
+Ctor.caller in true false
+Ctor.caller delete true
+Ctor.arguments get THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+Ctor.arguments set THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+Ctor.arguments strictset THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+Ctor.arguments own none
+Ctor.arguments in true false
+Ctor.arguments delete true
+Ctor names length,name,prototype
+proxyArrow.caller get THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+proxyArrow.caller set THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+proxyArrow.caller strictset THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+proxyArrow.caller own none
+proxyArrow.caller in true false
+proxyArrow.caller delete true
+proxyArrow.arguments get THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+proxyArrow.arguments set THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+proxyArrow.arguments strictset THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+proxyArrow.arguments own none
+proxyArrow.arguments in true false
+proxyArrow.arguments delete true
+proxyArrow names length,name
+proxySloppy.caller get THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+proxySloppy.caller set THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+proxySloppy.caller strictset THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+proxySloppy.caller own none
+proxySloppy.caller in true false
+proxySloppy.caller delete true
+proxySloppy.arguments get THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+proxySloppy.arguments set THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+proxySloppy.arguments strictset THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+proxySloppy.arguments own none
+proxySloppy.arguments in true false
+proxySloppy.arguments delete true
+proxySloppy names length,name,prototype
+FP names length,name,toString,apply,call,bind,arguments,caller,constructor
+caller false true function function false false 0 1
+desc fn function caller() {
+    [native code]
+}|length,name|true|false|{"value":"get caller","writable":false,"enumerable":false,"configurable":true}|{"value":0,"writable":false,"enumerable":false,"configurable":true}
+get call undefined THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+get call arrow THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+get call obj THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+set call sloppy undefined
+arguments false true function function false false 0 1
+desc fn function arguments() {
+    [native code]
+}|length,name|true|false|{"value":"get arguments","writable":false,"enumerable":false,"configurable":true}|{"value":0,"writable":false,"enumerable":false,"configurable":true}
+get call undefined THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+get call arrow THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+get call obj THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+set call sloppy undefined
+same false false
+callee false true false false
+callee get THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+ownKeys FP length,name,toString,apply,call,bind,arguments,caller,constructor,Symbol(Symbol.hasInstance)
+sloppy inherit obj THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+class static caller function ["length","name","prototype","caller"]
+define on arrow 3
+instance true
+Reflect.get THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+destructure THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+optional THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.

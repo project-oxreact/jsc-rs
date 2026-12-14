@@ -145,6 +145,8 @@ pub(super) struct Prototypes {
     pub(super) set_iterator: Value,
     pub(super) array_iterator: Value,
     pub(super) array_values: Value,
+    /// `%ThrowTypeError%`.
+    pub(super) throw_type_error: Value,
     pub(super) typed_iterator_prototype: Value,
     pub(super) buffers: Option<typed::BufferPrototypes>,
     /// The prototypes of the `WebAssembly` constructors, where the global has
@@ -234,6 +236,7 @@ impl Prototypes {
             self.set_iterator,
             self.array_iterator,
             self.array_values,
+            self.throw_type_error,
             self.typed_iterator_prototype,
             self.string_iterator,
             self.regexp_string_iterator,
@@ -1242,6 +1245,7 @@ impl Realm {
             &Descriptor::data(array_values, Some(true), Some(false), Some(true)),
         )?;
         self.install_bind(function_prototype)?;
+        let throw_type_error = self.install_restricted_properties(function_prototype)?;
         let query = |name: &'static str, frame| -> Result<Value, ObjError> {
             let function =
                 self.dynamic_intrinsic(function_prototype, name, HostConstructor::Builtin(frame))?;
@@ -1624,6 +1628,7 @@ impl Realm {
             set_iterator,
             array_iterator,
             array_values: array_values.ok_or(ObjError::NotAnObject)?,
+            throw_type_error,
             typed_iterator_prototype,
             buffers: None,
             wasm: None,

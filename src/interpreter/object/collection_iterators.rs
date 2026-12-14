@@ -446,6 +446,12 @@ impl Runtime<'_> {
         match method {
             CollectionFunction::TypedMethod(_) => unreachable!(),
             CollectionFunction::Identity => return Ok(receiver.clone()),
+            CollectionFunction::FunctionReflection { setter, .. } => {
+                return self.function_reflection(receiver, setter, Site { offset, text: &[] });
+            }
+            CollectionFunction::ThrowTypeError => {
+                return Err(self.throw_restricted(Site { offset, text: &[] }));
+            }
             CollectionFunction::Symbol(method) => {
                 return self.symbol_method(method, args, Site { offset, text: &[] });
             }
@@ -646,7 +652,9 @@ impl Runtime<'_> {
             | CollectionFunction::NumberStatic(_)
             | CollectionFunction::BigIntStatic(_)
             | CollectionFunction::StringNext
-            | CollectionFunction::StringIterator => unreachable!(),
+            | CollectionFunction::StringIterator
+            | CollectionFunction::FunctionReflection { .. }
+            | CollectionFunction::ThrowTypeError => unreachable!(),
             CollectionFunction::Size => {
                 let size = self
                     .realm()

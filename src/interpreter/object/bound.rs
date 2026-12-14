@@ -42,8 +42,8 @@ impl Realm {
     pub(super) fn install_bind(self: &Rc<Self>, function: Value) -> Result<(), ObjError> {
         for (name, method) in [
             ("toString", BuiltinFrame::FunctionToString),
-            ("call", BuiltinFrame::FunctionCall),
             ("apply", BuiltinFrame::FunctionApply),
+            ("call", BuiltinFrame::FunctionCall),
         ] {
             let id = self.dynamic_intrinsic(function, name, HostConstructor::Builtin(method))?;
             self.space.define_own_property(
@@ -142,24 +142,6 @@ impl Runtime<'_> {
 }
 
 impl ObjectRef {
-    pub(super) fn inherits_function_prototype(&self) -> Result<bool, Error> {
-        let realm = &self.0.realm;
-        let mut current = self.identity();
-        while let Some(parent) = realm
-            .space
-            .get_prototype_of(current)
-            .map_err(|_| Error::Heap)?
-        {
-            if realm.host_constructors.borrow().get(&parent)
-                == Some(&HostConstructor::FunctionPrototype)
-            {
-                return Ok(true);
-            }
-            current = parent;
-        }
-        Ok(false)
-    }
-
     /// `IsConstructor` for a function object.
     pub(crate) fn is_constructor(&self) -> bool {
         self.bound_constructor()

@@ -140,16 +140,20 @@ fn borrowed_methods() {
 
 #[test]
 fn unsupported_native_paths_are_explicit() {
-    for source in [
-        "const g=createGlobalObject();g.RegExp({[Symbol.match]:true,source:'a'})",
-        "const g=createGlobalObject();Reflect.construct(g.ArrayBuffer,[2],function C(){})",
-    ] {
-        let script = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
-        assert!(
-            matches!(script.execute_value(10_000), Err(Error::Unsupported { .. })),
-            "{source}"
-        );
-    }
+    let source = "const g=createGlobalObject();g.RegExp({[Symbol.match]:true,source:'a'})";
+    let script = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
+    assert!(
+        matches!(script.execute_value(10_000), Err(Error::Unsupported { .. })),
+        "{source}"
+    );
+}
+
+#[test]
+fn a_borrowed_constructor_takes_the_new_target_prototype() {
+    let source = "const g=createGlobalObject();function C(){}
+        const b=Reflect.construct(g.ArrayBuffer,[2],C);
+        print(b instanceof C, Object.getPrototypeOf(b)===C.prototype, b.byteLength)";
+    assert_eq!(output(source, 100_000), "true true undefined");
 }
 
 #[test]

@@ -150,6 +150,7 @@ fn text(source: &str) -> String {
         .to_string()
 }
 
+#[cfg(not(feature = "system-icu"))]
 fn refused(source: &str, what: &str) {
     let error = eval(source).expect_err(source);
     assert!(
@@ -159,10 +160,23 @@ fn refused(source: &str, what: &str) {
 }
 
 #[test]
-fn a_value_without_text_to_convert_is_refused_by_name() {
+fn a_value_converts_to_text_as_it_does_natively() {
     assert_eq!(text("(class K {}) == 'class K {}'"), "true");
     assert_eq!(text("Math.abs == 'x'"), "false");
-    refused("new Proxy({}, {}) == 'x'", "Proxy operation");
+    assert_eq!(text("new Proxy({}, {}) == 'x'"), "false");
+    // A revoked proxy and a throwing hook still throw.
+    assert_eq!(
+        text(
+            "var p = Proxy.revocable({}, {}); p.revoke(); p = p.proxy; try { p == 'x'; 'no throw' } catch (e) { e.constructor.name + ': ' + e.message }"
+        ),
+        "TypeError: Proxy has already been revoked. No more operations are allowed to be performed on it"
+    );
+    assert_eq!(
+        text(
+            "var p = new Proxy({}, { get() { throw new EvalError('trap'); } }); try { p == 'x'; 'no throw' } catch (e) { e.constructor.name + ': ' + e.message }"
+        ),
+        "EvalError: trap"
+    );
     // Two objects compare by identity, and null never converts.
     assert_eq!(
         text("var p = new Proxy({}, {}); (p == p) + ',' + (p == null)"),
