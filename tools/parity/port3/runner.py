@@ -8,9 +8,12 @@ required. It derives strict/sloppy modes from the test frontmatter, handles
 ``includes``, ``raw``, ``async`` and negative parse/early/resolution/runtime
 expectations, and runs each case in separate native and Rust processes.
 
-The first slice deliberately reports module tests as unsupported: module
-harness loading is a separate dependency. Unsupported features and missing
-blobs are named, never counted as passes.
+Every feature is attempted by default, including Temporal, unknown proposals
+and partially implemented features. Module mode remains explicitly
+unsupported because module harness loading is a separate dependency. Use
+``--exclude-feature`` or ``--exclude-known`` only for triage: excluded rows are
+reported as ``excluded`` and are never counted as passes. Missing blobs and
+structural unsupported rows are named, never counted as passes.
 
 Exit status: 0 the runner completed (individual Rust failures are evidence),
 2 unusable input or harness control failure.
@@ -41,15 +44,15 @@ STARTED = "Test262:Port3EnteredRuntime"
 ASYNC_OK = "Test262:AsyncTestComplete"
 ASYNC_FAIL = "Test262:AsyncTestFailure"
 
-# Features known to be absent or incomplete at the 49ab9317 baseline. A test
-# requiring one is reported unsupported instead of a false red or green.
-KNOWN_UNSUPPORTED = {
+# Optional triage exclusions. The default run attempts every feature,
+# including Temporal and partially implemented proposals, so a skip cannot
+# hide a regression. Passing `--exclude-known` opts into this list for a
+# focused triage run; excluded rows are reported as `excluded`, never `pass`.
+TRIAGE_EXCLUSIONS = {
     "Temporal",
     "Intl.DateTimeFormat",
     "Intl.Locale",
-    "Intl.Segmenter",
     "Intl.DurationFormat",
-    "Intl.DisplayNames",
     "Intl.ListFormat",
     "Intl.RelativeTimeFormat",
     "iterator-helpers",
@@ -356,17 +359,19 @@ def modes_for(meta: dict) -> list[str]:
     return ["sloppy", "strict"]
 
 
-def unsupported_reason(meta: dict, include_unsupported: bool) -> str | None:
+def unsupported_reason(meta: dict, excluded_features: set[str] | None = None) -> str | None:
     if meta["raw"] and meta["negative"]:
         return "cannot instrument a raw negative for phase"
     if meta["module"]:
         return "module mode is not implemented in this slice"
-    if include_unsupported:
-        return None
     for feature in meta["features"]:
-        if feature in KNOWN_UNSUPPORTED:
-            return f"feature {feature}"
+        if feature in (excluded_features or set()):
+            return f"excluded feature {feature}"
     return None
+
+
+def exclusion_status(reason: str) -> str:
+    return "excluded" if reason.startswith("excluded feature ") else "unsupported"
 
 
 def assemble(store: BlobStore, source: bytes, meta: dict, mode: str) -> tuple[bytes, str | None]:
@@ -540,7 +545,7 @@ def harness_control(engine: str, native_engine: str, store: BlobStore, work: pat
     return None
 
 
-def run_case(store: BlobStore, relative: str, native: str, rust: str, work: pathlib.Path, timeout: int, include_unsupported: bool) -> list[dict]:
+def run_case(store: BlobStore, relative: str, native: str, rust: str, work: pathlib.Path, timeout: int, excluded_features: set[str]) -> list[dict]:
     def blank() -> dict:
         return {
             "path": relative,
@@ -567,14 +572,14 @@ def run_case(store: BlobStore, relative: str, native: str, rust: str, work: path
     meta = parse_metadata(source)
     flags = ",".join(meta["flags"])
     features = ",".join(meta["features"])
-    reason = unsupported_reason(meta, include_unsupported)
+    reason = unsupported_reason(meta, excluded_features)
     if reason:
         row = blank()
         row.update(
             mode=",".join(modes_for(meta)),
             flags=flags,
             features=features,
-            status="unsupported",
+            status=exclusion_status(reason),
             detail=reason,
         )
         return [row]
@@ -615,7 +620,23 @@ def main() -> int:
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--cache-bytes", type=int, default=64 * 1024 * 1024)
     parser.add_argument("--cache-entries", type=int, default=4096)
-    parser.add_argument("--include-unsupported", action="store_true")
+    parser.add_argument(
+        "--exclude-feature",
+        action="append",
+        default=[],
+        metavar="FEATURE",
+        help="opt out of a feature for triage (repeatable, comma-separated); rows are excluded, not passes",
+    )
+    parser.add_argument(
+        "--exclude-known",
+        action="store_true",
+        help="opt into the built-in triage exclusion list",
+    )
+    parser.add_argument(
+        "--include-unsupported",
+        action="store_true",
+        help="deprecated: all features are attempted by default",
+    )
     parser.add_argument("--out", default="")
     parser.add_argument("--json", default="")
     options = parser.parse_args()
@@ -641,6 +662,10 @@ def main() -> int:
     if options.cache_bytes <= 0 or options.cache_entries <= 0:
         print("runner: cache bounds must be positive", file=sys.stderr)
         return 2
+
+    excluded = set(TRIAGE_EXCLUSIONS) if options.exclude_known else set()
+    for value in options.exclude_feature:
+        excluded.update(part.strip() for part in value.split(",") if part.strip())
 
     store = BlobStore(
         webkit, max_bytes=options.cache_bytes, max_entries=options.cache_entries
@@ -671,7 +696,7 @@ def main() -> int:
                 row
                 for path in paths
                 for row in run_case(
-                    store, path, native, rust, work, options.timeout, options.include_unsupported
+                    store, path, native, rust, work, options.timeout, excluded
                 )
             ]
         else:
@@ -679,7 +704,7 @@ def main() -> int:
                 batches = list(
                     pool.map(
                         lambda path: run_case(
-                            store, path, native, rust, work, options.timeout, options.include_unsupported
+                            store, path, native, rust, work, options.timeout, excluded
                         ),
                         paths,
                     )
@@ -725,6 +750,7 @@ def main() -> int:
         "rust": rust,
         "cases": len(rows),
         "status_counts": counts,
+        "excluded_features": sorted(excluded),
         "blob_batch_calls": store.batch_calls,
         "blob_cache_bytes": store.cache_bytes,
         "blob_cache_entries": len(store.cache),

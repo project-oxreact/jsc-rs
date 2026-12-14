@@ -86,10 +86,25 @@ def test_modes() -> None:
 
 def test_unsupported() -> None:
     temporal = runner.parse_metadata(source("features: [Temporal]"))
-    check(runner.unsupported_reason(temporal, False) == "feature Temporal", "Temporal unsupported")
-    check(runner.unsupported_reason(temporal, True) is None, "force unsupported feature")
+    check(runner.unsupported_reason(temporal) is None, "Temporal is attempted by default")
+    check(
+        runner.unsupported_reason(temporal, {"Temporal"}) == "excluded feature Temporal",
+        "Temporal can be explicitly excluded",
+    )
+    check(
+        runner.exclusion_status("excluded feature Temporal") == "excluded",
+        "excluded feature is not a pass",
+    )
+    for feature in ("Intl.Segmenter", "Intl.DisplayNames"):
+        meta = runner.parse_metadata(source(f"features: [{feature}]"))
+        check(runner.unsupported_reason(meta) is None, f"{feature} is attempted")
+        check(feature not in runner.TRIAGE_EXCLUSIONS, f"{feature} stale skip removed")
+    unknown = runner.parse_metadata(source("features: [FutureProposal]"))
+    check(runner.unsupported_reason(unknown) is None, "unknown feature is attempted")
     module = runner.parse_metadata(source("flags: [module]"))
-    check("module" in (runner.unsupported_reason(module, True) or ""), "module unsupported")
+    check("module" in (runner.unsupported_reason(module) or ""), "module unsupported")
+    raw = runner.parse_metadata(source("flags: [raw]\nnegative:\n  phase: parse\n  type: SyntaxError"))
+    check("raw negative" in (runner.unsupported_reason(raw) or ""), "raw negative unsupported")
 
 
 def result(exit_code: int, stdout: str = "", stderr: str = "") -> dict:
@@ -210,6 +225,17 @@ def test_blob_store() -> None:
         check(bounded.batch_calls >= 2, "bounded cache refetches")
 
 
+def test_exclusion_regression() -> None:
+    meta = runner.parse_metadata(source("features: [Temporal]"))
+    reason = runner.unsupported_reason(meta, {"Temporal"})
+    check(reason is not None, "excluded case has a reason")
+    check(runner.exclusion_status(reason) == "excluded", "excluded status")
+    check(runner.exclusion_status(reason) != "pass", "excluded case is never a pass")
+    check(runner.unsupported_reason(meta, set()) is None, "default attempts Temporal")
+    check("Intl.Segmenter" not in runner.TRIAGE_EXCLUSIONS, "Segmenter not stale")
+    check("Intl.DisplayNames" not in runner.TRIAGE_EXCLUSIONS, "DisplayNames not stale")
+
+
 def test_async_markers() -> None:
     positive = runner.parse_metadata(source("flags: [async]"))
     ok = runner.classify(
@@ -227,6 +253,7 @@ def main() -> int:
     test_modes()
     test_unsupported()
     test_classification()
+    test_exclusion_regression()
     test_blob_store()
     test_async_markers()
     print("runner_selftest: all checks passed")
