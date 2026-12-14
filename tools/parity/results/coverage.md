@@ -50,5 +50,10 @@ exact input in the recorded environment.
 | candidate | `ae139cdd5b88f957075e896bed36fba1afcc44d3111a73357eb8ea765a0bb06f` |
 | candidate_library | `6848b2b7e984c01fe4364e2f2056dfad8ed482d54161c018fcf69a165d8fd708` |
 
-- Source revision: `9fc10554e06066f5cf2f3ac6c92ce7e7d4d94ccc`
+- Source revision: `b4894a6f7dae88d7717768a1263953160c86c45d`
 - Source dirty: False
+- ICU: 78.3
+- Unicode: 17.0
+- CLDR: 48.0
+- tz: 2026a
+- tzdata sha256: `76f36b09780cd03f8d0576d0208813395e01bbc9bd861e9bdeadb4db35721fda`
