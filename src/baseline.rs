@@ -146,7 +146,8 @@ pub use profile::{
 #[cfg(feature = "baseline-jit")]
 pub use runtime::{
     BaselineRunResult, BaselineStats, BaselineTier, BlockTransitionCounters, CallSiteFeedback,
-    CallSiteState, JettisonReason, RootStats, execute_script_with_baseline,
+    CallSiteState, JettisonReason, PropertySiteFeedback, PropertySiteState, RootStats,
+    execute_script_with_baseline,
     execute_script_with_baseline_and_output,
 };
 #[cfg(feature = "baseline-jit")]

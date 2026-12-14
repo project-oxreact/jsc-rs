@@ -6,7 +6,7 @@
 
 use crate::baseline::{BaselineStats, BaselineTier, JettisonReason, SlowExitReason};
 use crate::compiler::Script;
-use crate::tier_profile::FunctionProfile;
+use crate::tier_profile::{FunctionProfile, HandoffKind};
 use std::fmt::Write;
 
 /// Maximum number of function rows in one rendered report.
@@ -127,6 +127,8 @@ pub struct FunctionTierReport {
     pub status: TierStatus,
     /// Successful compilations of this block, including recompilations.
     pub compiles: usize,
+    /// Generated machine-code bytes for the currently resident block, if any.
+    pub code_bytes: usize,
     /// Refusal diagnostic when `status` is [`TierStatus::Refused`].
     pub refusal: Option<String>,
     /// Times the tier discarded this compiled block.
@@ -163,7 +165,9 @@ impl TierReport {
                 0 => None,
                 n => Some(n - 1),
             };
-            let compiled = tier.compiled_block(index).is_some();
+            let compiled_block = tier.compiled_block(index);
+            let compiled = compiled_block.is_some();
+            let code_bytes = compiled_block.map_or(0, |block| block.code_bytes().len());
             let refusal = tier.refusal(index).map(ToString::to_string);
             let status = if compiled {
                 TierStatus::Baseline
@@ -181,6 +185,7 @@ impl TierReport {
                     .map(str::to_owned),
                 status,
                 compiles: counters.map_or(0, |c| c.compilations),
+                code_bytes,
                 refusal,
                 jettisons: counters.map_or(0, |c| c.jettisons),
                 last_jettison: counters.and_then(|c| c.last_jettison),
@@ -254,7 +259,7 @@ impl TierReport {
             {
                 let _ = writeln!(
                     out,
-                    "tier-profile {} interpreted={} entries={} returns={} osr={} budget_exits={} exits={} compiles={} compile_nanos={}",
+                    "tier-profile {} interpreted={} entries={} returns={} osr={} budget_exits={} exits={} compiles={} compile_nanos={} code_bytes={} handoffs={}",
                     function.id.label(),
                     profile.interpreted_bytecodes,
                     profile.native_entries,
@@ -264,6 +269,8 @@ impl TierReport {
                     render_exits(profile),
                     profile.compilations,
                     profile.compile_nanos,
+                    profile.code_bytes,
+                    render_handoffs(profile),
                 );
             }
         }
@@ -323,6 +330,31 @@ fn render_exits(profile: &FunctionProfile) -> String {
     }
     if profile.omitted_exit_events > 0 {
         let _ = write!(out, ",omitted-events={}", profile.omitted_exit_events);
+    }
+    if out.is_empty() {
+        out.push('-');
+    }
+    out
+}
+
+fn render_handoffs(profile: &FunctionProfile) -> String {
+    let mut out = String::new();
+    for (index, site) in profile.handoffs.iter().take(4).enumerate() {
+        if index != 0 {
+            out.push(',');
+        }
+        let kind = match site.kind {
+            HandoffKind::Call => "call",
+            HandoffKind::Property => "property",
+            HandoffKind::Scope => "scope",
+        };
+        let _ = write!(out, "{kind}@{}({})", site.pc, site.count);
+    }
+    if profile.handoffs.len() > 4 {
+        let _ = write!(out, ",+{}", profile.handoffs.len() - 4);
+    }
+    if profile.omitted_handoff_events > 0 {
+        let _ = write!(out, ",omitted-events={}", profile.omitted_handoff_events);
     }
     if out.is_empty() {
         out.push('-');

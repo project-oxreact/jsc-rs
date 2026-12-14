@@ -13,7 +13,7 @@
 
 use crate::baseline::{
     BaselineTier, BlockTransitionCounters, EntryKind, ExecError, FrameLease, NativeExecution,
-    NativeFrame,
+    NativeFrame, PropertySiteFeedback,
 };
 use crate::compiler::Script;
 use crate::ftl::FtlTier;
@@ -183,6 +183,22 @@ impl<'a> AutoTier<'a> {
         function_index: Option<usize>,
     ) -> Option<&BlockTransitionCounters> {
         self.baseline.block_stats(function_index)
+    }
+
+    /// Per-property-site Baseline feedback for `(function_index, pc)`.
+    #[must_use]
+    pub fn baseline_property_site_feedback(
+        &self,
+        function_index: Option<usize>,
+        pc: usize,
+    ) -> Option<&PropertySiteFeedback> {
+        self.baseline.property_site_feedback(function_index, pc)
+    }
+
+    /// Accumulated Baseline session counters from the underlying Baseline tier.
+    #[must_use]
+    pub const fn baseline_stats(&self) -> &crate::baseline::BaselineStats {
+        self.baseline.stats()
     }
 
     pub fn execute_value(&mut self, budget: usize) -> Result<RuntimeValue, interpreter::Error> {

@@ -41,7 +41,7 @@ use crate::interpreter::{
 };
 use crate::objects::{ArrayReadOutcome, ArrayWritePlan};
 use crate::property::{MAX_ARRAY_INDEX, PropertyKey, parse_array_index};
-use crate::tier_profile::TierSession;
+use crate::tier_profile::{HandoffKind, TierSession};
 use crate::values::ValueBits;
 pub(crate) use continuation::FrameLease;
 pub use gc::RootStats;
@@ -69,6 +69,33 @@ pub struct CallSiteFeedback {
     pub polymorphic_hits: usize,
     pub misses: usize,
     pub invalidations: usize,
+}
+
+/// Inline cache state for a compiled Baseline property or array access site.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PropertySiteState {
+    #[default]
+    Unlinked,
+    Monomorphic,
+    Polymorphic,
+    Megamorphic,
+    Invalidated,
+}
+
+/// Inspectable per-property-site feedback and inline cache counters.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct PropertySiteFeedback {
+    pub kind: Option<PropertyAccessKind>,
+    pub state: PropertySiteState,
+    pub cases: usize,
+    pub handoffs: usize,
+    pub hits: usize,
+    pub fast_hits: usize,
+    pub misses: usize,
+    pub invalidations: usize,
+    pub array_hits: usize,
+    pub array_misses: usize,
+    pub array_invalidations: usize,
 }
 
 /// Why a compiled Baseline block was jettisoned back to the interpreter.
@@ -372,6 +399,7 @@ pub struct BaselineTier<'a> {
     call_links: HashMap<(Option<usize>, usize), CallLinkEntry>,
     call_feedback: BTreeMap<(Option<usize>, usize), CallSiteFeedback>,
     property_caches: HashMap<(Option<usize>, usize), PropertyInlineCache>,
+    property_feedback: BTreeMap<(Option<usize>, usize), PropertySiteFeedback>,
     array_profiles: HashMap<(Option<usize>, usize), ArrayAccessProfile>,
     scope_caches: HashMap<(Option<usize>, usize), ScopeInlineCache>,
     small_index_keys: Vec<Option<Arc<[u16]>>>,
@@ -428,6 +456,7 @@ impl<'a> BaselineTier<'a> {
             call_links: HashMap::new(),
             call_feedback: BTreeMap::new(),
             property_caches: HashMap::new(),
+            property_feedback: BTreeMap::new(),
             array_profiles: HashMap::new(),
             scope_caches: HashMap::new(),
             small_index_keys: vec![None; SMALL_INDEX_KEY_CACHE_LEN],
@@ -474,7 +503,11 @@ impl<'a> BaselineTier<'a> {
         // current script bytecode, and these leaves have no effect boundary.
         let compiled = compiled;
         if let Some(start) = start {
-            profile.record_compile(index, start.elapsed().as_nanos() as u64);
+            profile.record_compile(
+                index,
+                start.elapsed().as_nanos() as u64,
+                compiled.code_bytes().len(),
+            );
         }
         Ok(compiled)
     }
@@ -625,6 +658,8 @@ impl<'a> BaselineTier<'a> {
         self.weak.forget(function_index);
         self.roots.forget(function_index);
         self.property_caches
+            .retain(|(id, _), _| *id != function_index);
+        self.property_feedback
             .retain(|(id, _), _| *id != function_index);
         self.typed_sites.retain(|(id, _), _| *id != function_index);
         self.array_profiles
@@ -902,6 +937,24 @@ impl<'a> BaselineTier<'a> {
         &self,
     ) -> &BTreeMap<(Option<usize>, usize), CallSiteFeedback> {
         &self.call_feedback
+    }
+
+    /// Per-property-site cache feedback for `(function_index, pc)`.
+    #[must_use]
+    pub fn property_site_feedback(
+        &self,
+        function_index: Option<usize>,
+        pc: usize,
+    ) -> Option<&PropertySiteFeedback> {
+        self.property_feedback.get(&(function_index, pc))
+    }
+
+    /// All recorded per-property-site feedback snapshots in deterministic `(block_id, pc)` order.
+    #[must_use]
+    pub const fn all_property_site_feedback(
+        &self,
+    ) -> &BTreeMap<(Option<usize>, usize), PropertySiteFeedback> {
+        &self.property_feedback
     }
 
     /// Accumulated compilation and native execution statistics for this session.
@@ -1319,16 +1372,28 @@ impl BaselineTier<'_> {
                 self.session.profile().record_return(block_id);
                 self.counters_mut(block_id).returns += 1;
             }
-            Ok(NativeExecution::CallHandoff { .. }) => {
+            Ok(NativeExecution::CallHandoff { pc, .. }) => {
                 self.stats.native_call_handoffs += 1;
+                self.session
+                    .profile()
+                    .record_handoff(block_id, *pc, HandoffKind::Call);
                 self.counters_mut(block_id).call_handoffs += 1;
             }
-            Ok(NativeExecution::PropertyHandoff { .. }) => {
+            Ok(NativeExecution::PropertyHandoff { pc, kind, .. }) => {
                 self.stats.native_property_handoffs += 1;
+                self.session
+                    .profile()
+                    .record_handoff(block_id, *pc, HandoffKind::Property);
                 self.counters_mut(block_id).property_handoffs += 1;
+                let fb = self.property_feedback.entry((block_id, *pc)).or_default();
+                fb.kind = Some(*kind);
+                fb.handoffs += 1;
             }
-            Ok(NativeExecution::ScopeHandoff { .. }) => {
+            Ok(NativeExecution::ScopeHandoff { pc, .. }) => {
                 self.stats.native_scope_handoffs += 1;
+                self.session
+                    .profile()
+                    .record_handoff(block_id, *pc, HandoffKind::Scope);
                 self.counters_mut(block_id).scope_handoffs += 1;
             }
             Ok(NativeExecution::SlowExit { pc, reason, .. }) => {
@@ -1908,6 +1973,8 @@ impl BaselineHook for BaselineTier<'_> {
             return Ok(false);
         }
         if site.direct {
+            let fb = self.property_feedback.entry((block_id, pc)).or_default();
+            fb.kind = Some(site.kind);
             if site.kind == PropertyAccessKind::PutByValDirect
                 && site
                     .key_vreg
@@ -1915,9 +1982,11 @@ impl BaselineHook for BaselineTier<'_> {
                     .and_then(extract_array_index)
                     .is_some()
             {
+                fb.array_misses += 1;
                 self.stats.array_index_misses += 1;
                 self.counters_mut(block_id).array_index_misses += 1;
             } else {
+                fb.misses += 1;
                 self.stats.property_cache_misses += 1;
                 self.counters_mut(block_id).property_cache_misses += 1;
             }
@@ -1939,6 +2008,10 @@ impl BaselineHook for BaselineTier<'_> {
             if let Some(index) = extract_array_index(key_val) {
                 let profile = self.array_profiles.entry((block_id, pc)).or_default();
                 if profile.invalidated {
+                    let fb = self.property_feedback.entry((block_id, pc)).or_default();
+                    fb.kind = Some(site.kind);
+                    fb.state = PropertySiteState::Invalidated;
+                    fb.array_misses += 1;
                     self.stats.array_index_misses += 1;
                     self.counters_mut(block_id).array_index_misses += 1;
                     return Ok(false);
@@ -2009,6 +2082,10 @@ impl BaselineHook for BaselineTier<'_> {
                     _ => unreachable!(),
                 };
                 if invalidated_now {
+                    let fb = self.property_feedback.entry((block_id, pc)).or_default();
+                    fb.kind = Some(site.kind);
+                    fb.state = PropertySiteState::Invalidated;
+                    fb.array_invalidations += 1;
                     self.stats.array_index_invalidations += 1;
                     self.counters_mut(block_id).array_index_invalidations += 1;
                     if let Some(BlockSlot::Compiled {
@@ -2027,10 +2104,17 @@ impl BaselineHook for BaselineTier<'_> {
                     }
                 }
                 if outcome {
+                    let fb = self.property_feedback.entry((block_id, pc)).or_default();
+                    fb.kind = Some(site.kind);
+                    fb.state = PropertySiteState::Monomorphic;
+                    fb.array_hits += 1;
                     self.stats.array_index_hits += 1;
                     self.counters_mut(block_id).array_index_hits += 1;
                     return Ok(true);
                 }
+                let fb = self.property_feedback.entry((block_id, pc)).or_default();
+                fb.kind = Some(site.kind);
+                fb.array_misses += 1;
                 self.stats.array_index_misses += 1;
                 self.counters_mut(block_id).array_index_misses += 1;
                 return Ok(false);
@@ -2136,7 +2220,32 @@ impl BaselineHook for BaselineTier<'_> {
             AccessKind::In => unreachable!(),
         };
         let fast_hits = cache.fast_hits().saturating_sub(fast_before) as usize;
+        let case_count = cache.case_count();
+        let site_state = if cache.is_megamorphic() {
+            PropertySiteState::Megamorphic
+        } else if case_count == 0 {
+            PropertySiteState::Unlinked
+        } else if case_count == 1 {
+            PropertySiteState::Monomorphic
+        } else {
+            PropertySiteState::Polymorphic
+        };
         self.stats.property_cache_fast_hits += fast_hits;
+        {
+            let fb = self.property_feedback.entry((block_id, pc)).or_default();
+            fb.kind = Some(site.kind);
+            fb.state = site_state;
+            fb.cases = case_count;
+            fb.fast_hits += fast_hits;
+            if invalidated {
+                fb.invalidations += 1;
+            }
+            if hit_ok {
+                fb.hits += 1;
+            } else {
+                fb.misses += 1;
+            }
+        }
 
         if invalidated {
             self.stats.property_cache_invalidations += 1;
