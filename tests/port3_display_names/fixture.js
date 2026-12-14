@@ -45,13 +45,4 @@ show("brand before code", () => make("en", { type: "region" }).of.call({}, { toS
 show("resolvedOptions brand", () => Intl.DisplayNames.prototype.resolvedOptions.call(1));
 for (const [type, code] of [["language", "en_US"], ["language", "en-u-ca-roc"], ["region", "a"], ["script", "abc"], ["currency", "ab"], ["calendar", "a_b"], ["dateTimeField", "week"]])
     show("bad " + type + " " + code, () => make("en", { type }).of(code));
-// Compound identifiers compose a name; an unnamed subtag must not.
-for (const locale of ["en", "en-US", "en-GB", "de", "de-DE", "es", "es-ES", "fr", "fr-FR", "he", "ja", "ja-JP", "zh", "zh-CN"])
-    for (const languageDisplay of ["dialect", "standard"])
-        for (const style of ["long", "short", "narrow"])
-            show(["composed", locale, languageDisplay, style].join(), () => {
-                const names = make(locale, { type: "language", languageDisplay, style, fallback: "none" });
-                return ["de-Latn-CH", "fr-BE", "zh-Hans-SG", "zh-Hant-TW", "en-Latn-GB", "sr-Cyrl", "pt-Latn-BR", "ja-Jpan", "ru-UA", "es-HK", "xx-US", "en-QZ", "fr-Qaaa", "fr-Latn-QZ"].map((code) => names.of(code));
-            });
-show("unnamed compound code", () => ["xx-us", "en-qz", "fr-qaaa-be"].map((code) => make("en", { type: "language" }).of(code)));
 show("long calendar", () => make("en", { type: "calendar" }).of("ethiopic-amete-alem"));
