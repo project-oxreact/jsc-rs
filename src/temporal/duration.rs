@@ -58,6 +58,138 @@ use super::{
 };
 use crate::calendar;
 
+/// Unit group for `GetDifferenceSettings`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UnitGroup {
+    Date,
+    Time,
+    #[allow(dead_code)]
+    DateTime,
+}
+
+/// Resolved settings from `GetDifferenceSettings`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DifferenceSettings {
+    pub(crate) smallest_unit: TemporalUnit,
+    pub(crate) largest_unit: TemporalUnit,
+    pub(crate) rounding_mode: RoundingMode,
+    pub(crate) rounding_increment: u64,
+}
+
+/// `GetDifferenceSettings` (`TemporalObject.cpp:307-395`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_difference_settings(
+    largest_arg: Option<&str>,
+    increment_arg: Option<u64>,
+    mode_arg: Option<&str>,
+    smallest_arg: Option<&str>,
+    unit_group: UnitGroup,
+    fallback_smallest: TemporalUnit,
+    smallest_largest_default: TemporalUnit,
+    since: bool,
+) -> Result<DifferenceSettings, TemporalError> {
+    let unit_allowed = |u: TemporalUnit| -> bool {
+        match unit_group {
+            UnitGroup::Date => u <= TemporalUnit::Day,
+            UnitGroup::Time => u >= TemporalUnit::Hour,
+            UnitGroup::DateTime => true,
+        }
+    };
+
+    let largest_opt = match largest_arg {
+        None | Some("auto") => None,
+        Some(s) => {
+            let u = TemporalUnit::parse(s)?;
+            if !unit_allowed(u) {
+                return Err(TemporalError::range("largestUnit is a disallowed unit"));
+            }
+            Some(u)
+        }
+    };
+
+    let smallest_unit = match smallest_arg {
+        None => fallback_smallest,
+        Some("auto") => {
+            return Err(TemporalError::range("smallestUnit cannot be \"auto\""));
+        }
+        Some(s) => {
+            let u = TemporalUnit::parse(s)?;
+            if !unit_allowed(u) {
+                return Err(TemporalError::range("smallestUnit is a disallowed unit"));
+            }
+            u
+        }
+    };
+
+    let default_largest = TemporalUnit::larger(smallest_largest_default, smallest_unit);
+    let largest_unit = largest_opt.unwrap_or(default_largest);
+    if smallest_unit < largest_unit {
+        return Err(TemporalError::range(
+            "smallestUnit must be smaller than largestUnit",
+        ));
+    }
+
+    let rounding_increment = increment_arg.unwrap_or(1);
+    if let Some(max) = smallest_unit.maximum_duration_rounding_increment() {
+        validate_rounding_increment(rounding_increment, Some(max), false)?;
+    }
+
+    let mut rounding_mode = match mode_arg {
+        None => RoundingMode::Trunc,
+        Some(s) => RoundingMode::parse(s)?,
+    };
+    if since {
+        rounding_mode = rounding_mode.negate();
+    }
+
+    Ok(DifferenceSettings {
+        smallest_unit,
+        largest_unit,
+        rounding_mode,
+        rounding_increment,
+    })
+}
+
+/// `DifferenceTemporalPlainDate` (`TemporalPlainDate.cpp:401-460`).
+pub(crate) fn difference_plain_date(
+    one: PlainDate,
+    two: PlainDate,
+    settings: DifferenceSettings,
+    since: bool,
+) -> Result<Duration, TemporalError> {
+    if one.calendar != two.calendar {
+        return Err(TemporalError::range(
+            "cannot compute difference between dates with different calendars",
+        ));
+    }
+    if one.year == two.year && one.month == two.month && one.day == two.day {
+        return Ok(Duration::default());
+    }
+    let date_diff = diff_iso_date(one, two, settings.largest_unit);
+    let mut internal = InternalDuration::combine(date_diff, 0);
+    if settings.smallest_unit != TemporalUnit::Day || settings.rounding_increment != 1 {
+        let origin_ns = get_utc_epoch_nanoseconds(one, PlainTime::MIDNIGHT);
+        let dest_ns = get_utc_epoch_nanoseconds(two, PlainTime::MIDNIGHT);
+        internal = round_relative_duration(
+            internal,
+            origin_ns,
+            dest_ns,
+            one,
+            PlainTime::MIDNIGHT,
+            settings.largest_unit,
+            settings.rounding_increment,
+            settings.smallest_unit,
+            settings.rounding_mode,
+            None,
+        )?;
+    }
+    let mut dur = temporal_duration_from_internal(internal, settings.largest_unit)?;
+    if since {
+        dur = dur.negated();
+    }
+    Ok(dur)
+}
+
 /// Partial duration fields for `Temporal.Duration.prototype.with`.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct PartialDuration {
