@@ -1017,10 +1017,12 @@ fn missing_intrinsic(receiver: &RuntimeValue, key: &RuntimeValue) -> bool {
     {
         return false;
     }
-    if matches!(receiver, RuntimeValue::Object(o) if o.is_typed()
-        && !o.has_real_data_view_members())
+    if let RuntimeValue::Object(object) = receiver
+        && object.is_typed()
     {
-        return true;
+        // With real prototypes, which every shell realm has, a name that is
+        // not there is simply missing.
+        return !object.has_typed_intrinsics();
     }
     if matches!(receiver, RuntimeValue::Object(o) if o.is_regexp()) && is_regexp_function_key(key) {
         return false;
