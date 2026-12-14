@@ -36,28 +36,6 @@ pub(super) const REGION_ALIASES: &[(&str, &str)] = &[
 /// Variant aliases. ICU 78 leaves the deprecated variants (`heploc`, `polytoni`, ...) alone.
 pub(super) const VARIANT_ALIASES: &[(&str, &str)] = &[];
 
-/// One Unicode extension key and the type spellings it rewrites. The type is compared as the
-/// joined `-` form, so a multi-subtag type such as `islamic-civil` is one entry.
-pub(super) struct UnicodeTypeAlias {
-    pub(super) key: &'static str,
-    pub(super) types: &'static [(&'static str, &'static str)],
-}
-
-/// Unicode extension type aliases that ICU 78 applies.
-pub(super) const UNICODE_TYPE_ALIASES: &[UnicodeTypeAlias] = &[
-    UnicodeTypeAlias {
-        key: "ca",
-        types: &[
-            ("islamicc", "islamic-civil"),
-            ("ethiopic-amete-alem", "ethioaa"),
-        ],
-    },
-    UnicodeTypeAlias {
-        key: "ks",
-        types: &[("primary", "level1")],
-    },
-];
-
 /// A Unicode extension type that is the default for its key, which ICU drops so that only the
 /// key remains. The value is the joined `-` form. Only values that can actually appear in a
 /// structurally valid tag are listed; spellings longer than eight characters (ICU's internal

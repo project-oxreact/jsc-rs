@@ -133,6 +133,14 @@ pub(super) fn language_alias(id: &str) -> Option<&'static str> {
     )
 }
 
+pub(super) fn keyword_alias(key: &str, value: &str) -> Option<&'static str> {
+    static ROWS: OnceLock<Vec<(&str, &str)>> = OnceLock::new();
+    lookup(
+        ROWS.get_or_init(|| pairs(include_str!("services/keyword_aliases.tsv"))),
+        &format!("{key}-{value}"),
+    )
+}
+
 fn maximize(language: &str, script: Option<&str>, region: Option<&str>) -> String {
     static ROWS: OnceLock<Vec<(&str, &str)>> = OnceLock::new();
     let rows = ROWS.get_or_init(|| pairs(include_str!("services/likely.tsv")));

@@ -16,3 +16,11 @@ for (const key of ["calendar","collation","numberingSystem","firstDayOfWeek"]) {
         print(key,l.toString(),JSON.stringify(l[key]));
     }
 }
+for (const tag of ["ja-Latn-hepburn-heploc","ja-Latn-heploc","en-hepburn-heploc",
+                   "ja-Latn-hepburn-heploc-alalc97","de-u-ms-imperial-ks-tertiary",
+                   "und-u-tz-cnckg","en-u-tz-eire","en-u-tz-est","en-u-tz-zulu"]) {
+    try {
+        const locale = new Intl.Locale(tag);
+        print(locale.toString(),locale.variants,Intl.getCanonicalLocales(tag)[0]);
+    } catch(e) {print(e.name)}
+}

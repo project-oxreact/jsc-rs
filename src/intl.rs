@@ -396,6 +396,28 @@ pub struct LanguageTag {
 }
 
 impl LanguageTag {
+    // The registered heploc preferred value replaces its whole prefix.
+    // Apply this before sorting variants and recheck duplicate variants.
+    fn parse_for_canonicalization(tag: &str) -> Option<Self> {
+        let mut parsed = Self::parse(tag)?;
+        if parsed.language.eq_ignore_ascii_case("ja")
+            && parsed
+                .script
+                .as_deref()
+                .is_some_and(|s| s.eq_ignore_ascii_case("Latn"))
+            && parsed.region.is_none()
+            && let [first, second, rest @ ..] = parsed.variants.as_slice()
+            && first.eq_ignore_ascii_case("hepburn")
+            && second.eq_ignore_ascii_case("heploc")
+        {
+            if rest.iter().any(|s| s.eq_ignore_ascii_case("alalc97")) {
+                return None;
+            }
+            parsed.variants.splice(..2, ["alalc97".to_owned()]);
+        }
+        Some(parsed)
+    }
+
     /// Parses a structurally valid Unicode BCP 47 locale identifier.
     ///
     /// Returns `None` for an empty, non-ASCII or over-long tag, a malformed subtag, a repeated
@@ -773,7 +795,7 @@ fn titlecase(script: &mut String) {
 /// Parses and canonicalizes a tag, or returns `None` when it is not structurally valid.
 #[must_use]
 pub fn canonicalize_language_tag(tag: &str) -> Option<String> {
-    let mut parsed = LanguageTag::parse(tag)?;
+    let mut parsed = LanguageTag::parse_for_canonicalization(tag)?;
     parsed.canonicalize();
     Some(parsed.to_string())
 }
@@ -985,7 +1007,8 @@ impl Locale {
     /// [`LocaleOptionError::InvalidTag`] for a malformed tag, or the option's variant when a
     /// value is not in the shape `Intl.Locale` requires.
     pub fn new(tag: &str, options: LocaleOptions) -> Result<Self, LocaleOptionError> {
-        let mut tag = LanguageTag::parse(tag).ok_or(LocaleOptionError::InvalidTag)?;
+        let mut tag =
+            LanguageTag::parse_for_canonicalization(tag).ok_or(LocaleOptionError::InvalidTag)?;
         let getter_values = [
             ("ca", options.calendar.as_ref()),
             ("co", options.collation.as_ref()),
@@ -1424,16 +1447,7 @@ fn canonicalize_unicode_extension(subtags: &[String]) -> Vec<String> {
         }
         values.retain(|value| value != data::UNICODE_TRUE);
         let joined = values.join("-");
-        let mut canonical = match data::UNICODE_TYPE_ALIASES
-            .iter()
-            .find(|alias| alias.key == key)
-            .and_then(|alias| {
-                alias
-                    .types
-                    .iter()
-                    .find(|(from, _)| *from == joined)
-                    .map(|(_, to)| *to)
-            }) {
+        let mut canonical = match services::keyword_alias(&key, &joined) {
             Some(alias) => alias.split('-').map(str::to_owned).collect::<Vec<String>>(),
             None => values,
         };

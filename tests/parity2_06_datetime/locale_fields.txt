@@ -29,3 +29,12 @@ numberingSystem de-u-nu "yes"
 firstDayOfWeek de-u-fw-unknown "UNKNOWN"
 firstDayOfWeek de-u-fw ""
 firstDayOfWeek de-u-fw "yes"
+ja-Latn-alalc97 alalc97 ja-Latn-alalc97
+ja-Latn-heploc heploc ja-Latn-heploc
+en-hepburn-heploc hepburn-heploc en-hepburn-heploc
+RangeError
+de-u-ks-level3-ms-uksystem undefined de-u-ks-level3-ms-uksystem
+und-u-tz-cnsha undefined und-u-tz-cnsha
+en-u-tz-iedub undefined en-u-tz-iedub
+en-u-tz-papty undefined en-u-tz-papty
+en-u-tz-utc undefined en-u-tz-utc
