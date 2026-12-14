@@ -325,6 +325,7 @@ pub(super) enum Host {
     /// Steps used by the bytecode lowering of `RegExp.prototype.test`.
     RegExpTestResult,
     RegExpTestBuiltin,
+    RegExpTestSkipsExec,
     /// Steps used by the bytecode lowering of `RegExp.prototype.compile`.
     RegExpCompileReceiver,
     RegExpCompileFrom,
@@ -2988,6 +2989,12 @@ impl Builtin {
                     ));
                 }
             }
+            Host::RegExpTestSkipsExec => Word::from_bool(match (first, argument(args, 1)) {
+                (RuntimeValue::Object(exec), RuntimeValue::Object(regexp)) => {
+                    regexp.exec_is_unobservable(exec)?
+                }
+                _ => false,
+            }),
             Host::RegExpTestBuiltin => {
                 let RuntimeValue::Object(object) = first else {
                     return Err(runtime.throw_type_error(

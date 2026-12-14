@@ -93,6 +93,14 @@ impl Compiler<'_> {
         let done = self.out.new_label();
         self.out
             .branch(opcode("op_jfalse"), &[Register(callable)], builtin)?;
+        let skips = self.emit_call(
+            Callee::Host(Host::RegExpTestSkipsExec),
+            &[exec, receiver],
+            call,
+            false,
+        )?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(skips)], builtin)?;
 
         let matched = self.emit_call_with_receiver(
             Callee::Register(exec),
