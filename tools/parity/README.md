@@ -1,5 +1,7 @@
 # Parity gate
 
+See the [Linux checkpoint](STATUS.md) for measured coverage and remaining gaps.
+
 `tools/parity/` is the behaviour ledger for the port. It records the pinned
 native reference, replays the same eleven cases against the Rust candidate in
 separate processes, and keeps the failures visible.
