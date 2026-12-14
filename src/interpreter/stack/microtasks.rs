@@ -1438,7 +1438,9 @@ impl<'a, B: ScriptHost> Stack<'a, B> {
                         text: &[],
                     };
                     let result = if let Some(method) = object.collection_function() {
-                        runtime.call_collection_function(method, &receiver, &args, site)
+                        runtime.call_collection_function(method, &receiver, &args, site, || {
+                            self.reflected_caller(&receiver, realm)
+                        })
                     } else if !construct && object.is_revoker() {
                         object.revoke().map(|()| UNDEFINED)
                     } else if !construct && let Some(builtin) = object.host_constructor() {

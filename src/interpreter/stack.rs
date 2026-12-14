@@ -10,6 +10,7 @@ mod generator;
 mod inline_activation;
 mod microtasks;
 mod pending;
+mod reflection;
 use super::object::{Direct, GeneratorState, HostSetup};
 pub(crate) use pending::Session;
 
@@ -261,6 +262,7 @@ struct Origin {
     label: bool,
     entry: bool,
     script: bool,
+    forwarding: bool,
 }
 type OwnedBlock<B> = Rc<(Block<B>, Rc<[u16]>, Origin)>;
 
@@ -537,6 +539,8 @@ struct Activation<'a, B> {
     #[cfg(feature = "dfg-tier")]
     dfg_entry_attempted: bool,
     global: usize,
+    // Direct calls can omit the callee object until reflection needs it.
+    direct_callee: Option<usize>,
     // Stack index of the lexical parent, which can differ from the caller.
     parent: Option<Link>,
     last_capture: Option<usize>,
@@ -634,6 +638,7 @@ impl<'a, B> Activation<'a, B> {
             dfg_entry_attempted: false,
             global: 0,
             builtin_origin: None,
+            direct_callee: None,
             parent,
             last_capture: None,
             version: 0,
@@ -1159,6 +1164,7 @@ impl<'a, B: Copy> Stack<'a, B> {
                     &call.receiver,
                     args,
                     site,
+                    || self.reflected_caller(&call.receiver, realm),
                 ),
             };
             return match result {
@@ -1499,7 +1505,6 @@ impl<'a, B: Copy> Stack<'a, B> {
         index: usize,
         parent: Link,
         code: &Code<'a, B>,
-        script_source: &[u16],
         declaration: bool,
     ) -> Result<RuntimeValue, Error> {
         Ok(
@@ -1521,7 +1526,7 @@ impl<'a, B: Copy> Stack<'a, B> {
                     || match code {
                         Code::Script(_) | Code::Owned(_) => realm
                             .script_text
-                            .get_or_init(|| Rc::from(script_source))
+                            .get_or_init(|| Rc::from(self.traces.script.as_ref()))
                             .clone(),
                         Code::Eval(unit) => unit.1.clone(),
                     },
@@ -2009,13 +2014,24 @@ fn builtin_code<'a, B: ScriptHost>(
     cache: &mut HashMap<BuiltinFrame, Code<'a, B>>,
     method: BuiltinFrame,
 ) -> Result<Code<'a, B>, Error> {
-    let code =
-        match cache.entry(method) {
-            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-            std::collections::hash_map::Entry::Vacant(entry) => entry.insert(Code::Eval(Rc::new(
-                (B::compile_builtin(method)?, Rc::from([]), Origin::default()),
-            ))),
-        };
+    let code = match cache.entry(method) {
+        std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+        std::collections::hash_map::Entry::Vacant(entry) => entry.insert(Code::Eval(Rc::new((
+            B::compile_builtin(method)?,
+            Rc::from([]),
+            Origin {
+                forwarding: matches!(
+                    method,
+                    BuiltinFrame::FunctionCall
+                        | BuiltinFrame::FunctionApply
+                        | BuiltinFrame::ForwardBound { .. }
+                        | BuiltinFrame::ReflectApply
+                        | BuiltinFrame::ReflectConstruct { .. }
+                ),
+                ..Origin::default()
+            },
+        )))),
+    };
     Ok(code.clone())
 }
 
@@ -2474,6 +2490,8 @@ fn try_baseline_call_fast_path<'a, B: ScriptHost>(
         }
         if let Some(identity) = callee_val {
             child.registers[callee.locals + CALLEE] = identity;
+        } else {
+            child.direct_callee = Some(callee_index);
         }
         if let Some(proto_root) = construct_proto {
             child.constructing = true;
@@ -3828,14 +3846,8 @@ fn drive_in_place<B: ScriptHost>(
                             "op_new_func_exp"
                         },
                     })?;
-                let callback = stack.callback(
-                    &realm,
-                    index,
-                    parent,
-                    &functions[index],
-                    script_source,
-                    declaration,
-                )?;
+                let callback =
+                    stack.callback(&realm, index, parent, &functions[index], declaration)?;
                 stack.last_mut().unwrap().frame().0.write(dst, callback)?;
             }
             Exit::Return(value) => {
@@ -4747,7 +4759,6 @@ fn drive_in_place<B: ScriptHost>(
                                             index,
                                             parent,
                                             callee,
-                                            script_source,
                                             // Immediately invoked anonymous expressions are fresh.
                                             info.is_some_and(|info| info.name.is_some()),
                                         )?)
@@ -4863,14 +4874,24 @@ fn drive_in_place<B: ScriptHost>(
                                         )?;
                                         continue;
                                     }
-                                    let text = active.call_text(offset, script_source);
+                                    let (origin, pc) = active.call_origin(offset);
+                                    let text = origin
+                                        .expression_spans
+                                        .get(&pc)
+                                        .and_then(|&(start, end)| {
+                                            origin.source(script_source).get(start..end)
+                                        })
+                                        .unwrap_or_default();
                                     match Runtime::new(&realm).call_collection_function(
                                         method,
                                         &receiver,
                                         &args,
                                         Site { offset, text },
+                                        || stack.reflected_caller(&receiver, &realm),
                                     ) {
-                                        Ok(result) => active.frame().0.write(dst, result)?,
+                                        Ok(result) => {
+                                            stack.frame(id).frame().0.write(dst, result)?
+                                        }
                                         Err(error) => stack.raise(
                                             &mut available,
                                             offset,
@@ -4979,6 +5000,8 @@ fn drive_in_place<B: ScriptHost>(
                                 )?;
                                 continue;
                             }
+                        } else {
+                            child.direct_callee = Some(index);
                         }
                         child.registers[callee.locals + FIRST_ARGUMENT - 1] = receiver;
                         stack.push(child);
