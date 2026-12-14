@@ -10,7 +10,7 @@
 use super::prototypes::Intrinsic;
 use super::{
     Chain, Failure, Field, MAX_UNITS, Object, OpaqueJSContext, Properties, Property, RuntimeValue,
-    Slot, Snapshot, Value, ValueBits, Values, date, register_immediate, value,
+    Slot, Snapshot, Value, ValueBits, Values, register_immediate, value,
 };
 use crate::regex_exec::RegExp;
 use crate::regexp::{Flags, flags_string, parse_flags};
@@ -264,44 +264,50 @@ fn validate(pattern: &[u16], flags: Flags) -> Result<(), Failure> {
         })
 }
 
-fn argument(values: &Values, id: usize) -> Result<Arc<[u16]>, Failure> {
-    match date::string_input(values, id)? {
-        Value::String(text) => Ok(text),
-        value => Ok(value.text()?.as_ref().into()),
-    }
-}
-
-fn arguments(values: &Values, ids: &[usize]) -> Result<(Arc<[u16]>, Flags), Failure> {
-    for &id in ids {
-        value(values, id)?;
-    }
-    let supplied = |i| {
-        ids.get(i)
-            .copied()
-            .filter(|&id| !matches!(value(values, id), Ok(Value::Undefined)))
-    };
-    let (raw, old_flags) = match supplied(0) {
-        None => (Arc::from([]), Flags::EMPTY),
-        Some(id) => match value(values, id)?
-            .regexp_receiver()
-            .and_then(|props| props.regexp.as_ref())
-        {
-            Some(pattern) => (pattern.raw.clone(), pattern.flags),
-            None => (argument(values, id)?, Flags::EMPTY),
-        },
-    };
-    let flags = match supplied(1) {
-        None => old_flags,
-        Some(id) => parse_flags(&argument(values, id)?).ok_or(Failure::Syntax)?,
-    };
-    Ok((raw, flags))
-}
-
 impl OpaqueJSContext {
+    fn regexp_argument(&self, id: usize) -> Result<Arc<[u16]>, Failure> {
+        match self.string_input(id)? {
+            Value::String(text) => Ok(text),
+            value => Ok(value.text()?.as_ref().into()),
+        }
+    }
+
     pub(in crate::embedding) fn make_regexp(&self, args: &[usize]) -> Result<usize, Failure> {
-        let (raw, flags) = {
+        // Validate even ignored arguments before observable conversions.
+        let (input, flags_id) = {
             let values = self.values.lock().map_err(|_| Failure::Execution)?;
-            arguments(&values, args)?
+            for &id in args {
+                value(&values, id)?;
+            }
+            let supplied = |i| {
+                args.get(i)
+                    .copied()
+                    .filter(|&id| !matches!(value(&values, id), Ok(Value::Undefined)))
+            };
+            (supplied(0), supplied(1))
+        };
+        let (raw, original_flags) = match input {
+            None => (Arc::from([]), Flags::EMPTY),
+            Some(id) => {
+                let object = self.decode(id).ok_or(Failure::Unsupported)?;
+                if let Some(props) = object.regexp_receiver()
+                    && let Some(pattern) = &props.regexp
+                {
+                    // Copy the private source and flags, never shadowable
+                    // accessors or the current lastIndex.
+                    if let Some(owner) = props.live_owner {
+                        self.live_regexp_slot(owner, id)?
+                    } else {
+                        (pattern.raw.clone(), pattern.flags)
+                    }
+                } else {
+                    (self.regexp_argument(id)?, Flags::EMPTY)
+                }
+            }
+        };
+        let flags = match flags_id {
+            None => original_flags,
+            Some(id) => parse_flags(&self.regexp_argument(id)?).ok_or(Failure::Syntax)?,
         };
         validate(&raw, flags)?;
         let mut graph = Snapshot::new(self.prototypes);

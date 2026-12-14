@@ -4,7 +4,7 @@
 
 use super::{
     Failure, Key, Object, OpaqueJSContext, Properties, Property, RuntimeValue, Slot, Snapshot,
-    Value, Values, date, mutation, value,
+    Value, Values, live, mutation, value,
 };
 use crate::embedding::Construction;
 use std::sync::Arc;
@@ -32,12 +32,14 @@ fn cause(values: &Values, options: usize) -> Result<Option<Cause>, Failure> {
 
 impl OpaqueJSContext {
     pub(in crate::embedding) fn make_error(&self, args: &[usize]) -> Result<Construction, Failure> {
-        let values = self.values.lock().map_err(|_| Failure::Execution)?;
-        for &arg in args {
-            value(&values, arg)?;
+        {
+            let values = self.values.lock().map_err(|_| Failure::Execution)?;
+            for &arg in args {
+                value(&values, arg)?;
+            }
         }
         let message = if let Some(&first) = args.first() {
-            let input = date::string_input(&values, first)?;
+            let input = self.string_input(first)?;
             let primitive = match &input {
                 Value::Object(object) => object.unbox()?,
                 other => other,
@@ -61,12 +63,28 @@ impl OpaqueJSContext {
         // Read options only after coercion. A present undefined is a real
         // property, distinct from absence. Retain the group's original ID.
         let cause = match args.get(1) {
-            Some(&options) => cause(&values, options)?,
+            Some(&options) => self.error_cause(options)?,
             None => None,
         };
-        drop(values);
         self.publish_error("Error", message, cause)
             .map(Construction::Object)
+    }
+
+    fn error_cause(&self, options: usize) -> Result<Option<Cause>, Failure> {
+        let Some(owner) = self.live_owner(options) else {
+            let values = self.values.lock().map_err(|_| Failure::Execution)?;
+            return cause(&values, options);
+        };
+        let key = || live::OwnedKey::Name("cause".encode_utf16().collect());
+        if !self.live_has(owner, options, key())? {
+            return Ok(None);
+        }
+        let id = self.live_get(owner, options, key())?;
+        let values = self.values.lock().map_err(|_| Failure::Execution)?;
+        Ok(Some(Cause {
+            id,
+            units: mutation::payload_units(Some(value(&values, id)?)),
+        }))
     }
 
     pub(in crate::embedding) fn make_syntax_error(&self, message: &str) -> Result<usize, Failure> {
