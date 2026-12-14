@@ -23,10 +23,33 @@ pub(crate) struct FastPropertySite {
     pub(crate) index: usize,
     pub(crate) pc: usize,
     pub(crate) base: VirtualRegister,
+    /// `base` followed by transitive `op_mov` source registers (nearest first),
+    /// so entry publication can read a parameter or local before the block's
+    /// leading `op_mov` copies it into `base`.
+    pub(crate) base_sources: Vec<VirtualRegister>,
     pub(crate) dst_local: u32,
     pub(crate) key: PropertyKey,
     /// `Some` for a store site; the value register.
     pub(crate) store: Option<FastStoreSite>,
+}
+
+impl FastPropertySite {
+    /// Expands `base_sources` with transitive `op_mov` sources in nearest-first order.
+    pub(crate) fn close_base_sources(&mut self, moves: &[(VirtualRegister, VirtualRegister)]) {
+        let mut next = 0;
+        while next < self.base_sources.len() {
+            let reg = self.base_sources[next];
+            next += 1;
+            for &(dst, src) in moves {
+                if dst == reg
+                    && !matches!(src, VirtualRegister::Constant(_))
+                    && !self.base_sources.contains(&src)
+                {
+                    self.base_sources.push(src);
+                }
+            }
+        }
+    }
 }
 
 /// Compile-time metadata for a store that appends to the ordered log.

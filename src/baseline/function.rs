@@ -6087,6 +6087,9 @@ fn compile_validated_block_with_feedback(
     let buffer = ExecutableBuffer::map(&verified).map_err(CompileError::Platform)?;
     let snapshot = verified.bytes().to_vec();
     array_plan.close(&register_moves);
+    for site in &mut fast_property_sites {
+        site.close_base_sources(&register_moves);
+    }
 
     let constants = block.constants().to_vec();
     let fast_property_slot_count = fast_property_sites
@@ -6096,7 +6099,8 @@ fn compile_validated_block_with_feedback(
         .unwrap_or(0);
     let mut fast_base_locals: Vec<u32> = fast_property_sites
         .iter()
-        .filter_map(|site| match site.base {
+        .flat_map(|site| site.base_sources.iter().copied())
+        .filter_map(|reg| match reg {
             VirtualRegister::Local(index) => Some(index),
             _ => None,
         })
@@ -6105,7 +6109,8 @@ fn compile_validated_block_with_feedback(
     fast_base_locals.dedup();
     let mut fast_base_args: Vec<u32> = fast_property_sites
         .iter()
-        .filter_map(|site| match site.base {
+        .flat_map(|site| site.base_sources.iter().copied())
+        .filter_map(|reg| match reg {
             VirtualRegister::Argument(offset) => Some(offset),
             _ => None,
         })
@@ -6555,7 +6560,7 @@ fn fast_store_site(
     }
     let key = constants.get(key_index as usize)?.as_utf16()?;
     let key = PropertyKey::string(key.to_vec());
-    if read_keys.iter().any(|read| read == &key) {
+    if key.array_index().is_some() || read_keys.iter().any(|read| read == &key) {
         return None;
     }
     let index = fast_sites.len();
@@ -6563,6 +6568,7 @@ fn fast_store_site(
         index,
         pc,
         base,
+        base_sources: vec![base],
         dst_local: 0,
         key,
         store: Some(super::property_fast::FastStoreSite { value }),
@@ -6618,6 +6624,9 @@ fn fast_get_site(
     }
     let key = constants.get(key_index as usize)?.as_utf16()?;
     let key = PropertyKey::string(key.to_vec());
+    if key.array_index().is_some() {
+        return None;
+    }
     if let Some(existing) = fast_sites
         .iter()
         .find(|site| site.base == base && site.key == key && site.store.is_none())
@@ -6627,6 +6636,7 @@ fn fast_get_site(
             index: index as usize,
             pc,
             base,
+            base_sources: vec![base],
             dst_local,
             key,
             store: None,
@@ -6638,6 +6648,7 @@ fn fast_get_site(
         index,
         pc,
         base,
+        base_sources: vec![base],
         dst_local,
         key,
         store: None,

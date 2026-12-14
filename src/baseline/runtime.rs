@@ -1087,6 +1087,9 @@ impl BaselineTier<'_> {
     ) {
         let sites = compiled.fast_property_sites();
         let slots = compiled.fast_property_slot_count();
+        if sites.is_empty() || slots == 0 {
+            return (Vec::new(), PublicationOutcome::default());
+        }
         let mut result = vec![None; slots];
         let mut seen = vec![false; slots];
         let mut outcome = PublicationOutcome::default();
@@ -1096,7 +1099,10 @@ impl BaselineTier<'_> {
             }
             seen[site.index] = true;
             outcome.sites += 1;
-            let Some(base) = read_vreg(site.base, locals, arguments, &[]) else {
+            let Some((base_vreg, base)) = site.base_sources.iter().copied().find_map(|vreg| {
+                let value = read_vreg(vreg, locals, arguments, &[])?;
+                matches!(value, RuntimeValue::Object(_)).then_some((vreg, value))
+            }) else {
                 outcome.skips += 1;
                 continue;
             };
@@ -1116,7 +1122,7 @@ impl BaselineTier<'_> {
                     outcome.store_hits += 1;
                     result[site.index] = Some(super::property_fast::FastPropertyPublication {
                         index: site.index,
-                        base: site.base,
+                        base: base_vreg,
                         value: RuntimeValue::Scalar(crate::values::ValueBits::UNDEFINED),
                         store: Some(super::property_fast::FastStoreProof {
                             base: base.clone(),
@@ -1138,7 +1144,7 @@ impl BaselineTier<'_> {
                 outcome.hits += 1;
                 result[site.index] = Some(super::property_fast::FastPropertyPublication {
                     index: site.index,
-                    base: site.base,
+                    base: base_vreg,
                     value,
                     store: None,
                 });
@@ -1304,12 +1310,15 @@ impl BaselineTier<'_> {
             self.stats.property_store_sites += outcome.store_sites;
             self.stats.property_store_hits += outcome.store_hits;
             self.stats.property_store_misses += outcome.store_misses;
-            self.stats.property_store_replays += self.scratch.store_replays as usize;
-            if self.scratch.native_hits > 0 {
-                let hits = self.scratch.native_hits as usize;
-                self.stats.property_cache_hits += hits;
-                self.stats.property_cache_fast_hits += hits;
-                self.counters_mut(block_id).property_cache_hits += hits;
+            let store_replays = self.scratch.store_replays as usize;
+            self.stats.property_store_replays += store_replays;
+            let native_hits = (self.scratch.native_hits as usize).saturating_add(store_replays);
+            if native_hits > 0 {
+                self.stats.property_cache_hits += native_hits;
+                self.stats.property_cache_fast_hits += native_hits;
+                let counters = self.counters_mut(block_id);
+                counters.property_cache_hits += native_hits;
+                counters.property_cache_fast_hits += native_hits;
             }
             if let Some(active) = window {
                 *parked = self.finish_window(block_id, active);
