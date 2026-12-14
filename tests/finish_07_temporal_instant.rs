@@ -336,9 +336,10 @@ fn temporal_instant_matches_pinned_native_jsc() {
 fn temporal_instant_exposes_no_placeholders_and_survives_gc() {
     let out = run_rust(
         r#"
-        print("absent cross-type methods:",
+        print("implemented diff methods:",
           typeof Temporal.Instant.prototype.until,
-          typeof Temporal.Instant.prototype.since,
+          typeof Temporal.Instant.prototype.since);
+        print("absent cross-type methods:",
           typeof Temporal.Instant.prototype.toZonedDateTimeISO,
           Object.hasOwn(Temporal.Instant.prototype, "toLocaleString"),
           Temporal.Instant.prototype.toLocaleString === Object.prototype.toLocaleString);
@@ -354,7 +355,8 @@ fn temporal_instant_exposes_no_placeholders_and_survives_gc() {
     assert_eq!(
         out,
         [
-            "absent cross-type methods: undefined undefined undefined false true",
+            "implemented diff methods: function function",
+            "absent cross-type methods: undefined false true",
             "gc survivor: 1969-12-31T23:59:59.876543211Z -124 -123456789",
         ]
     );

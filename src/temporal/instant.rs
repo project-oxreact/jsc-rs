@@ -8,10 +8,11 @@
 //! * `Source/JavaScriptCore/runtime/temporal/core/InstantCore.cpp`
 //! * `Source/JavaScriptCore/runtime/temporal/core/Rounding.cpp`
 
+use super::duration::{DifferenceSettings, round_time_duration, temporal_duration_from_internal};
 use super::iso::{
     NS_PER_DAY, NS_PER_HOUR, NS_PER_MICROSECOND, NS_PER_MILLISECOND, NS_PER_MINUTE, NS_PER_SECOND,
 };
-use super::{Duration, TemporalError};
+use super::{Duration, InternalDuration, TemporalError};
 use crate::calendar;
 
 /// Minimum representable epoch nanoseconds (`-10^8` days = `-8.64e21` ns).
@@ -177,6 +178,30 @@ impl ExactTime {
         }
         Ok(result)
     }
+
+    /// `DifferenceTemporalInstant` (`TemporalInstantPrototype.cpp:188-216`).
+    pub(crate) fn difference(
+        self,
+        other: Self,
+        settings: DifferenceSettings,
+        since: bool,
+    ) -> Result<Duration, TemporalError> {
+        let diff_ns = other.0 - self.0;
+        let rounded = round_time_duration(
+            diff_ns,
+            settings.rounding_increment,
+            settings.smallest_unit,
+            settings.rounding_mode,
+        )?;
+        let mut dur = temporal_duration_from_internal(
+            InternalDuration::from_time(rounded),
+            settings.largest_unit,
+        )?;
+        if since {
+            dur = dur.negated();
+        }
+        Ok(dur)
+    }
 }
 
 /// Time units accepted by `Temporal.Instant.prototype.round` and `toString`.
@@ -262,6 +287,16 @@ impl RoundingMode {
             _ => Err(TemporalError::range(
                 "roundingMode must be \"ceil\", \"floor\", \"expand\", \"trunc\", \"halfCeil\", \"halfFloor\", \"halfExpand\", \"halfTrunc\", or \"halfEven\"",
             )),
+        }
+    }
+
+    pub(crate) const fn negate(self) -> Self {
+        match self {
+            Self::Ceil => Self::Floor,
+            Self::Floor => Self::Ceil,
+            Self::HalfCeil => Self::HalfFloor,
+            Self::HalfFloor => Self::HalfCeil,
+            other => other,
         }
     }
 }

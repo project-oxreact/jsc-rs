@@ -10,7 +10,10 @@ mod partial_date;
 use super::*;
 use crate::calendar;
 use crate::property::Descriptor;
-use crate::temporal::duration::{DurationRoundOptions, PartialDuration};
+use crate::temporal::duration::{
+    DifferenceSettings, DurationRoundOptions, PartialDuration, UnitGroup, difference_plain_date,
+    resolve_difference_settings,
+};
 use crate::temporal::instant::{
     ExactTime, Precision, RoundingMode, TimeUnit, format_instant, parse_rounding_increment,
     to_seconds_string_precision,
@@ -195,6 +198,8 @@ const PLAIN_DATE_METHODS: &[&str] = &[
     "withCalendar",
     "add",
     "subtract",
+    "until",
+    "since",
     "with",
     "equals",
     "toString",
@@ -222,21 +227,21 @@ const PLAIN_DATE_GETTERS: &[&str] = &[
 ];
 
 const INSTANT_METHODS: &[&str] = &[
-    "add", "subtract", "round", "equals", "toString", "toJSON", "valueOf",
+    "add", "subtract", "until", "since", "round", "equals", "toString", "toJSON", "valueOf",
 ];
 
 const INSTANT_GETTERS: &[&str] = &["epochMilliseconds", "epochNanoseconds"];
 
 pub(super) fn plain_date_method_arity(name: &str) -> u32 {
     match name {
-        "withCalendar" | "add" | "subtract" | "with" | "equals" => 1,
+        "withCalendar" | "add" | "subtract" | "until" | "since" | "with" | "equals" => 1,
         _ => 0,
     }
 }
 
 pub(super) fn instant_method_arity(name: &str) -> u32 {
     match name {
-        "add" | "subtract" | "round" | "equals" => 1,
+        "add" | "subtract" | "until" | "since" | "round" | "equals" => 1,
         _ => 0,
     }
 }
@@ -820,6 +825,54 @@ impl Runtime<'_> {
             weeks: opt_i64(8)?,
             years: opt_i64(9)?,
         })
+    }
+
+    fn extract_difference_settings(
+        &self,
+        args: &[R],
+        unit_group: UnitGroup,
+        fallback_smallest: TemporalUnit,
+        smallest_largest_default: TemporalUnit,
+        since: bool,
+        site: Site<'_>,
+    ) -> Result<DifferenceSettings, Error> {
+        let largest_arg = argument(args, 0);
+        let inc_arg = argument(args, 1);
+        let mode_arg = argument(args, 2);
+        let smallest_arg = argument(args, 3);
+
+        let largest_str = if is_undefined(&largest_arg) {
+            None
+        } else {
+            Some(value_to_string(&largest_arg)?)
+        };
+        let inc = if is_undefined(&inc_arg) {
+            None
+        } else {
+            Some(inc_arg.try_to_number()? as u64)
+        };
+        let mode_str = if is_undefined(&mode_arg) {
+            None
+        } else {
+            Some(value_to_string(&mode_arg)?)
+        };
+        let smallest_str = if is_undefined(&smallest_arg) {
+            None
+        } else {
+            Some(value_to_string(&smallest_arg)?)
+        };
+
+        resolve_difference_settings(
+            largest_str.as_deref(),
+            inc,
+            mode_str.as_deref(),
+            smallest_str.as_deref(),
+            unit_group,
+            fallback_smallest,
+            smallest_largest_default,
+            since,
+        )
+        .map_err(|err| self.throw_temporal_error(err, site))
     }
 
     pub(crate) fn temporal_op(
@@ -1427,6 +1480,41 @@ impl Runtime<'_> {
                     exact
                 };
                 Ok(R::text(&format_instant(rounded, offset_ns, prec.precision)))
+            }
+            TemporalOp::InstantDifference { since } => {
+                let one = self.instant_slot(&argument(args, 0)).ok_or(Error::Heap)?;
+                let two = self.instant_slot(&argument(args, 1)).ok_or(Error::Heap)?;
+                let settings = self.extract_difference_settings(
+                    &args[2..6],
+                    UnitGroup::Time,
+                    TemporalUnit::Nanosecond,
+                    TemporalUnit::Second,
+                    since,
+                    site,
+                )?;
+                let dur = one
+                    .difference(two, settings, since)
+                    .map_err(|err| self.throw_temporal_error(err, site))?;
+                self.create_duration_intrinsic(dur)
+            }
+            TemporalOp::PlainDateDifference { since } => {
+                let one = self
+                    .plain_date_slot(&argument(args, 0))
+                    .ok_or(Error::Heap)?;
+                let two = self
+                    .plain_date_slot(&argument(args, 1))
+                    .ok_or(Error::Heap)?;
+                let settings = self.extract_difference_settings(
+                    &args[2..6],
+                    UnitGroup::Date,
+                    TemporalUnit::Day,
+                    TemporalUnit::Day,
+                    since,
+                    site,
+                )?;
+                let dur = difference_plain_date(one, two, settings, since)
+                    .map_err(|err| self.throw_temporal_error(err, site))?;
+                self.create_duration_intrinsic(dur)
             }
             TemporalOp::RequireDuration(name) => {
                 self.require_duration(&first, name, site)?;

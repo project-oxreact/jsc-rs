@@ -440,9 +440,10 @@ fn temporal_exposes_no_placeholder_constructors_and_survives_gc() {
           typeof Temporal.PlainMonthDay,
           typeof Temporal.ZonedDateTime,
           typeof Temporal.Now);
-        print("cross-type methods:",
+        print("implemented diff methods:",
           typeof Temporal.PlainDate.prototype.until,
-          typeof Temporal.PlainDate.prototype.since,
+          typeof Temporal.PlainDate.prototype.since);
+        print("cross-type methods:",
           typeof Temporal.PlainDate.prototype.toPlainDateTime,
           typeof Temporal.PlainDate.prototype.toPlainYearMonth,
           typeof Temporal.PlainDate.prototype.toPlainMonthDay,
@@ -462,7 +463,8 @@ fn temporal_exposes_no_placeholder_constructors_and_survives_gc() {
         out,
         [
             "constructors: function undefined undefined function function undefined undefined",
-            "cross-type methods: undefined undefined undefined function function undefined false true",
+            "implemented diff methods: function function",
+            "cross-type methods: undefined function function undefined false true",
             "gc survivor: 2024-02-29 2024 2 29 true",
         ]
     );

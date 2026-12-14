@@ -71,6 +71,8 @@ pub(crate) enum TemporalOp {
     ValidateFractionalSecondDigits,
     InstantRound,
     InstantToString,
+    InstantDifference { since: bool },
+    PlainDateDifference { since: bool },
     RequireDuration(&'static str),
     ValidateDurationComponents,
     DurationCreate,
@@ -628,6 +630,98 @@ impl Compiler<'_> {
         Ok(cal_name)
     }
 
+    /// Reads `GetDifferenceSettings` options in alphabetical order:
+    /// `largestUnit`, `roundingIncrement`, `roundingMode`, `smallestUnit`.
+    fn temporal_read_difference_options(&mut self, opts_arg: i32) -> Result<[i32; 4]> {
+        self.temporal_host(
+            TemporalOp::ValidateOptionsObject("options argument is not an object or undefined"),
+            &[opts_arg],
+        )?;
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let largest_reg = self.local()?;
+        let inc_reg = self.local()?;
+        let mode_reg = self.local()?;
+        let smallest_reg = self.local()?;
+        for reg in [largest_reg, inc_reg, mode_reg, smallest_reg] {
+            self.mov(reg, undefined)?;
+        }
+
+        let opts_undef =
+            self.emit_call(Callee::Host(Host::IsUndefined), &[opts_arg], (0, 0), false)?;
+        let done = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(opts_undef)], done)?;
+
+        {
+            let key = self.constant(RuntimeValue::text("largestUnit"))?;
+            let raw = self.get_member((opts_arg, key))?;
+            let skip = self.out.new_label();
+            let u = self.emit_call(Callee::Host(Host::IsUndefined), &[raw], (0, 0), false)?;
+            self.out.branch(opcode("op_jtrue"), &[Register(u)], skip)?;
+            let prim = self.primitive(raw, (0, 0), Hint::String)?;
+            let text = self.emit_call(Callee::Host(Host::ToStringValue), &[prim], (0, 0), false)?;
+            let validated = self.temporal_host(TemporalOp::ValidateUnitSyntax, &[text])?;
+            self.mov(largest_reg, validated)?;
+            self.out.bind(skip)?;
+        }
+        {
+            let key = self.constant(RuntimeValue::text("roundingIncrement"))?;
+            let raw = self.get_member((opts_arg, key))?;
+            let skip = self.out.new_label();
+            let u = self.emit_call(Callee::Host(Host::IsUndefined), &[raw], (0, 0), false)?;
+            self.out.branch(opcode("op_jtrue"), &[Register(u)], skip)?;
+            let num = self.numeric_input(raw)?;
+            let validated = self.temporal_host(TemporalOp::ValidateRoundingIncrement, &[num])?;
+            self.mov(inc_reg, validated)?;
+            self.out.bind(skip)?;
+        }
+        {
+            let key = self.constant(RuntimeValue::text("roundingMode"))?;
+            let raw = self.get_member((opts_arg, key))?;
+            let skip = self.out.new_label();
+            let u = self.emit_call(Callee::Host(Host::IsUndefined), &[raw], (0, 0), false)?;
+            self.out.branch(opcode("op_jtrue"), &[Register(u)], skip)?;
+            let prim = self.primitive(raw, (0, 0), Hint::String)?;
+            let text = self.emit_call(Callee::Host(Host::ToStringValue), &[prim], (0, 0), false)?;
+            let validated = self.temporal_host(TemporalOp::ValidateRoundingMode, &[text])?;
+            self.mov(mode_reg, validated)?;
+            self.out.bind(skip)?;
+        }
+        {
+            let key = self.constant(RuntimeValue::text("smallestUnit"))?;
+            let raw = self.get_member((opts_arg, key))?;
+            let skip = self.out.new_label();
+            let u = self.emit_call(Callee::Host(Host::IsUndefined), &[raw], (0, 0), false)?;
+            self.out.branch(opcode("op_jtrue"), &[Register(u)], skip)?;
+            let prim = self.primitive(raw, (0, 0), Hint::String)?;
+            let text = self.emit_call(Callee::Host(Host::ToStringValue), &[prim], (0, 0), false)?;
+            let validated = self.temporal_host(TemporalOp::ValidateUnitSyntax, &[text])?;
+            self.mov(smallest_reg, validated)?;
+            self.out.bind(skip)?;
+        }
+
+        self.out.bind(done)?;
+        Ok([largest_reg, inc_reg, mode_reg, smallest_reg])
+    }
+
+    /// `Temporal.PlainDate.prototype.until` and `since`.
+    fn temporal_plain_date_diff(
+        &mut self,
+        name: &'static str,
+        since: bool,
+        first: i32,
+    ) -> Result<(i32, usize)> {
+        let receiver = first - 1;
+        self.temporal_host(TemporalOp::RequirePlainDate(name), &[receiver])?;
+        let other = self.temporal_to_plain_date(first, None)?;
+        let [largest, inc, mode, smallest] = self.temporal_read_difference_options(first + 1)?;
+        let dur = self.temporal_host(
+            TemporalOp::PlainDateDifference { since },
+            &[receiver, other, largest, inc, mode, smallest],
+        )?;
+        Ok((dur, 2))
+    }
+
     /// One `Temporal.PlainDate.prototype` method or getter.
     pub(in crate::compiler) fn temporal_plain_date_method(
         &mut self,
@@ -638,6 +732,8 @@ impl Compiler<'_> {
         match name {
             "add" => self.temporal_plain_date_add_or_subtract("add", false, first),
             "subtract" => self.temporal_plain_date_add_or_subtract("subtract", true, first),
+            "until" => self.temporal_plain_date_diff("until", false, first),
+            "since" => self.temporal_plain_date_diff("since", true, first),
             "with" => self.temporal_plain_date_with(first),
             "toString" => self.temporal_plain_date_to_string(first),
             "equals" => {
@@ -1049,6 +1145,24 @@ impl Compiler<'_> {
         Ok((formatted, 1))
     }
 
+    /// `Temporal.Instant.prototype.until` and `since`.
+    fn temporal_instant_diff(
+        &mut self,
+        name: &'static str,
+        since: bool,
+        first: i32,
+    ) -> Result<(i32, usize)> {
+        let receiver = first - 1;
+        self.temporal_host(TemporalOp::RequireInstant(name), &[receiver])?;
+        let other = self.temporal_to_instant(first)?;
+        let [largest, inc, mode, smallest] = self.temporal_read_difference_options(first + 1)?;
+        let dur = self.temporal_host(
+            TemporalOp::InstantDifference { since },
+            &[receiver, other, largest, inc, mode, smallest],
+        )?;
+        Ok((dur, 2))
+    }
+
     /// One `Temporal.Instant.prototype` method or getter.
     pub(in crate::compiler) fn temporal_instant_method(
         &mut self,
@@ -1059,6 +1173,8 @@ impl Compiler<'_> {
         match name {
             "add" => self.temporal_instant_add_or_subtract("add", false, first),
             "subtract" => self.temporal_instant_add_or_subtract("subtract", true, first),
+            "until" => self.temporal_instant_diff("until", false, first),
+            "since" => self.temporal_instant_diff("since", true, first),
             "round" => self.temporal_instant_round(first),
             "toString" => self.temporal_instant_to_string(first),
             "equals" => {
