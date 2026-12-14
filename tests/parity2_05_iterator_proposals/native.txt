@@ -1,0 +1,559 @@
+shape concat 0 concat true false true function concat() { [native code] } false
+new concat throws TypeError function is not a constructor (evaluating 'new d.value()')
+shape zipKeyed 1 zipKeyed true false true function zipKeyed() { [native code] } false
+new zipKeyed throws TypeError function is not a constructor (evaluating 'new d.value()')
+shape chunks 1 chunks true false true function chunks() { [native code] } false
+new chunks throws TypeError function is not a constructor (evaluating 'new d.value()')
+shape includes 1 includes true false true function includes() { [native code] } false
+new includes throws TypeError function is not a constructor (evaluating 'new d.value()')
+shape join 1 join true false true function join() { [native code] } false
+new join throws TypeError function is not a constructor (evaluating 'new d.value()')
+keys length,name,prototype,from,concat,zip,zipKeyed
+keys constructor,toArray,forEach,some,every,find,reduce,map,filter,take,drop,flatMap,chunks,windows,includes,join,Symbol(Symbol.iterator),Symbol(Symbol.toStringTag),Symbol(Symbol.dispose)
+concat empty []
+concat arrays [1,2,3,4]
+concat string object ["h","i"]
+concat primitive throws TypeError Iterator.concat expects all arguments to be objects
+concat number throws TypeError Iterator.concat expects all arguments to be objects
+concat nullish iterator throws TypeError Iterator.concat expects all arguments to be iterable
+concat bad iterator throws TypeError Iterator.concat expects all arguments to be iterable
+concat bad result throws TypeError Iterator.concat expects all arguments to be iterable
+a get @@iterator
+b get @@iterator
+created
+a open true 0
+a get next
+a next 0
+a done 0
+a value 0
+got 1
+a next 1
+a done 1
+b open true 0
+b get next
+b next 0
+b done 0
+b value 0
+got 2
+b next 1
+b done 1
+b value 1
+got 3
+b next 2
+b done 2
+after {value:undefined,done:true}
+c get @@iterator
+d get @@iterator
+return before start {value:undefined,done:true}
+next after return {value:undefined,done:true}
+e get @@iterator
+f get @@iterator
+e open true 0
+e get next
+e next 0
+e done 0
+e value 0
+first {value:1,done:false}
+e get return
+e return
+return suspended {value:undefined,done:true}
+return again {value:undefined,done:true}
+next after {value:undefined,done:true}
+g get @@iterator
+g open true 0
+g get next
+g next 0
+g done 0
+g value 0
+g get return
+g return
+return throws throws Error g return
+next after {value:undefined,done:true}
+h get @@iterator
+h open true 0
+h get next
+h next 0
+h done 0
+h value 0
+h get return
+h return
+return primitive throws TypeError Iterator result interface is not an object.
+i get @@iterator
+j get @@iterator
+i open true 0
+i get next
+i next 0
+next throws throws Error i next
+next after throw {value:undefined,done:true}
+k get @@iterator
+k open true 0
+k get next
+k next 0
+k done 0
+k value 0
+value throws throws Error k value
+after {value:undefined,done:true}
+l get @@iterator
+l open true 0
+l get next
+l next 0
+primitive result throws TypeError Iterator result interface is not an object.
+m get @@iterator
+m open true 0
+m get next
+next not callable throws TypeError 1 is not a function
+reentrant next throws TypeError Generator is executing
+reentrant return throws TypeError Generator is executing
+concat tag [object Iterator Helper]
+chunks exact [[1,2],[3,4]]
+chunks rest [[1,2],[3]]
+chunks big [[1,2]]
+chunks empty []
+cs get return
+cs return
+chunks size 0 throws RangeError Iterator.prototype.chunks requires that first argument be between 1 and 2**32 - 1.
+cs get return
+cs return
+chunks size -1 throws RangeError Iterator.prototype.chunks requires that first argument be between 1 and 2**32 - 1.
+cs get return
+cs return
+chunks size 1.5 throws TypeError Iterator.prototype.chunks requires that first argument be an integral Number.
+cs get return
+cs return
+chunks size NaN throws TypeError Iterator.prototype.chunks requires that first argument be an integral Number.
+cs get return
+cs return
+chunks size Infinity throws TypeError Iterator.prototype.chunks requires that first argument be an integral Number.
+cs get return
+cs return
+chunks size -Infinity throws TypeError Iterator.prototype.chunks requires that first argument be an integral Number.
+cs get return
+cs return
+chunks size 4294967296 throws RangeError Iterator.prototype.chunks requires that first argument be between 1 and 2**32 - 1.
+cs get return
+cs return
+chunks size 2 throws TypeError Iterator.prototype.chunks requires that first argument be an integral Number.
+cs get return
+cs return
+chunks size undefined throws TypeError Iterator.prototype.chunks requires that first argument be an integral Number.
+cs get return
+cs return
+chunks size 2 throws TypeError Iterator.prototype.chunks requires that first argument be an integral Number.
+cs get return
+cs return
+chunks size [object Object] throws TypeError Iterator.prototype.chunks requires that first argument be an integral Number.
+cs get return
+cs return
+chunks size null throws TypeError Iterator.prototype.chunks requires that first argument be an integral Number.
+cs get return
+cs return
+chunks size 0 throws RangeError Iterator.prototype.chunks requires that first argument be between 1 and 2**32 - 1.
+ct get return
+ct return
+chunks size close throws throws RangeError Iterator.prototype.chunks requires that first argument be between 1 and 2**32 - 1.
+chunks this throws TypeError Iterator.prototype.chunks requires that |this| be an Object.
+chunks this string throws TypeError Iterator.prototype.chunks requires that |this| be an Object.
+chunks no next throws TypeError undefined is not a function
+ca get next
+created
+ca next 0
+ca done 0
+ca value 0
+ca next 1
+ca done 1
+ca value 1
+n {value:[1,2],done:false}
+ca next 2
+ca done 2
+ca value 2
+ca next 3
+ca done 3
+n {value:[3],done:false}
+n {value:undefined,done:true}
+n {value:undefined,done:true}
+cb get next
+cb get return
+cb return
+return before start {value:undefined,done:true}
+n {value:undefined,done:true}
+cc get next
+cc next 0
+cc done 0
+cc value 0
+cc next 1
+cc done 1
+cc value 1
+cc get return
+cc return
+return suspended {value:undefined,done:true}
+n {value:undefined,done:true}
+cd get next
+cd next 0
+cd done 0
+cd value 0
+cd next 1
+cd done 1
+cd value 1
+cd next 2
+cd done 2
+cd value 2
+cd next 3
+cd done 3
+return after short {value:undefined,done:true}
+n {value:undefined,done:true}
+ce get next
+ce next 0
+ce done 0
+ce value 0
+ce next 1
+n throws throws Error ce next
+n {value:undefined,done:true}
+cf get next
+cf next 0
+cf done 0
+cf value 0
+cf next 1
+cf done 1
+cf value 1
+value throws throws Error cf value
+cg get next
+cg next 0
+primitive throws TypeError Iterator result interface is not an object.
+ch get next
+ch next 0
+ch done 0
+ch value 0
+ch get return
+ch return
+return throws throws Error ch return
+n {value:undefined,done:true}
+distinct [1,2,"x"] [3,4] true
+includes hit true
+includes miss false
+includes nan true
+includes zero true
+includes string true
+includes bigint true
+includes no coercion false
+includes undefined true
+includes skip false
+includes skip inf false
+includes skip max false
+ia get next
+ia next 0
+ia done 0
+ia value 0
+ia next 1
+ia done 1
+ia value 1
+ia get return
+ia return
+includes order hit true
+ib get next
+ib next 0
+ib done 0
+ib next 1
+ib done 1
+ib next 2
+ib done 2
+ib value 2
+ib get return
+ib return
+includes order skip true
+ic get next
+ic next 0
+ic done 0
+ic next 1
+ic done 1
+includes order miss false
+is get return
+is return
+includes skip -1 throws RangeError Iterator.prototype.includes requires that the second argument is a non-negative safe integral Number or Infinity.
+is get next
+is next 0
+is done 0
+is value 0
+is get return
+is return
+includes skip 0 true
+is get return
+is return
+includes skip 1.5 throws TypeError Iterator.prototype.includes requires that the second argument is a non-negative safe integral Number or Infinity.
+is get return
+is return
+includes skip -1.5 throws TypeError Iterator.prototype.includes requires that the second argument is a non-negative safe integral Number or Infinity.
+is get return
+is return
+includes skip NaN throws TypeError Iterator.prototype.includes requires that the second argument is a non-negative safe integral Number or Infinity.
+is get return
+is return
+includes skip -Infinity throws RangeError Iterator.prototype.includes requires that the second argument is a non-negative safe integral Number or Infinity.
+is get return
+is return
+includes skip 9007199254740992 throws RangeError Iterator.prototype.includes requires that the second argument is a non-negative safe integral Number or Infinity.
+is get return
+is return
+includes skip 1e+300 throws RangeError Iterator.prototype.includes requires that the second argument is a non-negative safe integral Number or Infinity.
+is get return
+is return
+includes skip -1e+300 throws RangeError Iterator.prototype.includes requires that the second argument is a non-negative safe integral Number or Infinity.
+is get return
+is return
+includes skip 1 throws TypeError Iterator.prototype.includes requires that the second argument is a non-negative safe integral Number or Infinity.
+is get return
+is return
+includes skip null throws TypeError Iterator.prototype.includes requires that the second argument is a non-negative safe integral Number or Infinity.
+is get return
+is return
+includes skip 1 throws TypeError Iterator.prototype.includes requires that the second argument is a non-negative safe integral Number or Infinity.
+is get return
+is return
+includes skip [object Object] throws TypeError Iterator.prototype.includes requires that the second argument is a non-negative safe integral Number or Infinity.
+is get return
+is return
+includes skip true throws TypeError Iterator.prototype.includes requires that the second argument is a non-negative safe integral Number or Infinity.
+it get return
+it return
+includes bad skip close throws throws RangeError Iterator.prototype.includes requires that the second argument is a non-negative safe integral Number or Infinity.
+iu get next
+iu next 0
+iu done 0
+iu value 0
+iu get return
+iu return
+includes hit close throws throws Error iu return
+iv get next
+iv next 0
+iv done 0
+iv value 0
+iv get return
+iv return
+includes hit close primitive throws TypeError Iterator result interface is not an object.
+iw get next
+iw next 0
+includes next throws throws Error iw next
+ix get next
+ix next 0
+ix done 0
+ix value 0
+includes value throws throws Error ix value
+iy get next
+iy next 0
+includes primitive throws TypeError Iterator result interface is not an object.
+iz get next
+includes next not callable throws TypeError Type error
+includes this throws TypeError Iterator.prototype.includes requires that |this| be an Object.
+includes this string throws TypeError Iterator.prototype.includes requires that |this| be an Object.
+includes empty this throws TypeError Type error
+join "1,2,3"
+join sep "1 - 2 - 3"
+join undefined "1,2"
+join null sep "1null2"
+join nullish "||1|"
+join empty ""
+join one ""
+join objects "1,2;o;1;true"
+ja get next
+ja next 0
+ja done 0
+ja value 0
+ja get return
+ja return
+join symbol value throws TypeError Cannot convert a symbol to a string
+jb get return
+jb return
+join symbol sep throws TypeError Cannot convert a symbol to a string
+sep
+jc get return
+jc return
+join sep throws throws Error sep
+jd get return
+jd return
+join sep and close throws throws Error sep
+sep
+je get next
+je next 0
+je done 0
+je value 0
+v0
+je next 1
+je done 1
+je value 1
+je next 2
+je done 2
+join order "a+2"
+jf get next
+jf next 0
+jf done 0
+jf value 0
+jf next 1
+jf done 1
+jf value 1
+jf get return
+jf return
+join value toString throws throws Error ts
+jg get next
+jg next 0
+join next throws throws Error jg next
+jh get next
+jh next 0
+jh done 0
+jh value 0
+join value throws throws Error jh value
+ji get next
+ji next 0
+join primitive throws TypeError Iterator result interface is not an object.
+jj get next
+join next not callable throws TypeError Type error
+join this throws TypeError Iterator.prototype.join requires that |this| be an Object.
+never
+join this symbol sep throws TypeError Type error
+closed
+join too long throws RangeError Out of memory
+zk basic [{a:1,b:3}^null,{a:2,b:4}^null]
+zk longest [{a:1,b:3}^null,{a:undefined,b:4}^null]
+zk padding [{a:1,b:3,c:"C"}^null,{a:"A",b:4,c:"C"}^null]
+zk strict [{a:1,b:3}^null]
+zk strict uneven throws TypeError Iterator.zip strict mode requires all iterables to have the same number of elements
+zk empty []
+zk symbols {1:3,2:1,x:2,Symbol(s):4}^null
+zk proto key {__proto__:1}^null
+zk array input [{0:1,1:2}^null]
+zk input 1 throws TypeError Iterator.zipKeyed expects its first argument to be an object
+zk input ab throws TypeError Iterator.zipKeyed expects its first argument to be an object
+zk input undefined throws TypeError Iterator.zipKeyed expects its first argument to be an object
+zk input null throws TypeError Iterator.zipKeyed expects its first argument to be an object
+za get next
+za get return
+za return
+zk value 1 throws TypeError GetIteratorFlattenable expects its first argument to be an object
+za get next
+za get return
+za return
+zk value ab throws TypeError GetIteratorFlattenable expects its first argument to be an object
+za get next
+za get return
+za return
+zk value null throws TypeError GetIteratorFlattenable expects its first argument to be an object
+za get next
+za get return
+za return
+zk value true throws TypeError GetIteratorFlattenable expects its first argument to be an object
+zk options 1 throws TypeError Expected object or null for options argument
+zk options null throws TypeError Expected object or null for options argument
+zk options {mode:"x"} throws TypeError Expected "shortest", "longest" or "strict" for options.mode
+zk options {mode:1} throws TypeError Expected "shortest", "longest" or "strict" for options.mode
+zk options {mode:"longest",padding:1} throws TypeError Expected options.padding to be an object
+zk options {mode:"longest",padding:null} throws TypeError Expected options.padding to be an object
+zk options {mode:"shortest",padding:1} [{a:1}^null]
+opt get mode
+opt get padding
+in ownKeys
+in gopd a
+in get a
+a get next
+in gopd skip
+in gopd b
+in get b
+b get next
+pad get a
+pad get b
+created
+a next 0
+a done 0
+a value 0
+b next 0
+b done 0
+b value 0
+a next 1
+a done 1
+a value 1
+b next 1
+b done 1
+a next 2
+a done 2
+zk order [{value:{a:1,b:3}^null,done:false},{value:{a:2,b:"B"}^null,done:false},{value:undefined,done:true}]
+zk ownKeys throws throws Error ok
+p get next
+p get return
+p return
+zk gopd throws throws Error gopd
+q get next
+r get next
+r get return
+r return
+q get return
+q return
+zk get throws throws Error get c
+s get next
+s get return
+s return
+zk flatten throws throws Error nxt
+t get next
+u get next
+u get return
+u return
+t get return
+t return
+zk padding throws throws Error pad b
+v get next
+w get next
+x get next
+v next 0
+v done 0
+v value 0
+w next 0
+x get return
+x return
+v get return
+v return
+zk next throws throws Error w next
+y get next
+z get next
+z get return
+z return
+y get return
+y return
+zk return before start {value:undefined,done:true}
+n {value:undefined,done:true}
+y2 get next
+z2 get next
+y2 next 0
+y2 done 0
+y2 value 0
+z2 next 0
+z2 done 0
+z2 value 0
+z2 get return
+z2 return
+y2 get return
+y2 return
+zk return suspended throws Error z2 return
+n {value:undefined,done:true}
+zk tag [object Iterator Helper]
+realm true false true 1 true true
+realm error true false false
+realm error true false false
+realm error true false false
+realm error true false false
+realm error false false true
+borrowed {value:7,done:false}
+a0
+a1
+a2
+b0
+b1
+b2
+c closed
+{long:{id:"e0"},Symbol(kept):{id:"f0"}}^null
+{long:{id:"e1"},Symbol(kept):{id:"f1"}}^null
+{long:{id:"e2"},Symbol(kept):{id:"f2"}}^null
+[{id:"g0"},{id:"g1"}]
+[{id:"g2"}]
+h closed
+false
+v0separatorv1separatorv2separatorv3
+deleted join undefined
+deleted join call throws TypeError [1].values().join is not a function. (In '[1].values().join()', '[1].values().join' is undefined)
+deleted concat undefined
+false false

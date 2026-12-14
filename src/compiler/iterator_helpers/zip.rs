@@ -15,34 +15,34 @@ const UNEVEN: &str =
     "Iterator.zip strict mode requires all iterables to have the same number of elements";
 
 impl Compiler<'_> {
-    fn zip_number(&mut self, value: i32) -> Result<i32> {
+    pub(super) fn zip_number(&mut self, value: i32) -> Result<i32> {
         self.constant(Word::from_i32(value))
     }
 
-    fn zip_array(&mut self) -> Result<i32> {
+    pub(super) fn zip_array(&mut self) -> Result<i32> {
         let zero = self.zip_number(0)?;
         let array = self.local()?;
         self.emit("op_new_array_with_size", &[Register(array), Register(zero)])?;
         Ok(array)
     }
 
-    fn zip_counter(&mut self, start: i32) -> Result<i32> {
+    pub(super) fn zip_counter(&mut self, start: i32) -> Result<i32> {
         let start = self.zip_number(start)?;
         self.snapshot(start)
     }
 
-    fn zip_increment(&mut self, register: i32) -> Result<()> {
+    pub(super) fn zip_increment(&mut self, register: i32) -> Result<()> {
         self.emit("op_inc", &[Register(register), Unsigned(0)])?;
         Ok(())
     }
 
-    fn zip_jump(&mut self, to: Label) -> Result<()> {
+    pub(super) fn zip_jump(&mut self, to: Label) -> Result<()> {
         self.out.branch(opcode("op_jmp"), &[], to)?;
         Ok(())
     }
 
     // Branch away unless `value` is an object or, if allowed, undefined.
-    fn zip_require_object(
+    pub(super) fn zip_require_object(
         &mut self,
         value: i32,
         or_undefined: bool,
@@ -116,7 +116,7 @@ impl Compiler<'_> {
         })
     }
 
-    fn zip_close_listed(&mut self, count: i32, list: i32) -> Result<()> {
+    pub(super) fn zip_close_listed(&mut self, count: i32, list: i32) -> Result<()> {
         self.zip_close_all(count, false, |c, index| c.get_member((list, index)))
     }
 
@@ -161,7 +161,7 @@ impl Compiler<'_> {
     }
 
     // The mode as a number, and `options.padding` when the mode is longest.
-    fn zip_options(&mut self) -> Result<(i32, i32)> {
+    pub(super) fn zip_options(&mut self) -> Result<(i32, i32)> {
         let undefined = self.constant(Word::UNDEFINED)?;
         let mode = self.zip_counter(SHORTEST)?;
         let padding = self.snapshot(undefined)?;
@@ -258,7 +258,11 @@ impl Compiler<'_> {
         self.zip_jump(head)?;
         self.out.bind(opened)?;
         self.zip_padding(mode, padding_option, padding, count, iterators)?;
-        self.helper_op(IteratorOp::ZipCreate, &[iterators, nexts, padding, mode])
+        let keys = self.constant(Word::UNDEFINED)?;
+        self.helper_op(
+            IteratorOp::ZipCreate,
+            &[iterators, nexts, padding, mode, keys],
+        )
     }
 
     fn zip_padding(
@@ -453,7 +457,8 @@ impl Compiler<'_> {
         self.zip_increment(index)?;
         self.zip_jump(head)?;
         self.out.bind(full)?;
-        let result = self.helper_result(results, false)?;
+        let value = self.helper_op(IteratorOp::ZipResult, &[owner, results])?;
+        let result = self.helper_result(value, false)?;
         self.helper_op(IteratorOp::Suspend, &[owner])?;
         self.emit("op_ret", &[Register(result)])
     }

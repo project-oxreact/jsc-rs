@@ -261,16 +261,33 @@ fn opt_in_baseline_preserves_suspensions_and_limits() {
     }
 }
 #[test]
-fn unsupported_proposals_do_not_fall_through_to_array_methods() {
-    for source in [
-        "[1].values().join()",
-        "[1].values().includes(1)",
-        "Iterator.zipKeyed",
+fn proposal_methods_advance_the_iterator_instead_of_using_array_methods() {
+    // Array.prototype.join over an iterator would yield "" and leave it unread.
+    for (source, expected) in [
+        (
+            "var i=[1,2].values(); print(i.join(), i.next().done)",
+            "1,2 true",
+        ),
+        (
+            "var i=[1,2].values(); print(i.includes(1), i.next().done)",
+            "true false",
+        ),
+        (
+            "print(typeof Iterator.zipKeyed, typeof Iterator.concat)",
+            "function function",
+        ),
     ] {
-        let result = script(source).execute_value_with_output(2000, |_| {});
-        assert!(
-            matches!(result, Err(jsc_rs::interpreter::Error::Unsupported { .. })),
-            "{source} {result:?}"
-        );
+        let mut lines = Vec::new();
+        script(source)
+            .execute_value_with_output(20_000, |args| {
+                lines.push(
+                    args.iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                )
+            })
+            .unwrap_or_else(|e| panic!("{source}\n{e:?}"));
+        assert_eq!(lines.join("\n"), expected, "{source}");
     }
 }
