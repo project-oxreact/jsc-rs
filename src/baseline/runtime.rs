@@ -2114,7 +2114,30 @@ impl BaselineHook for BaselineTier<'_> {
                 return Ok(false);
             };
             let converted = match value {
+                RuntimeValue::String(units)
+                    if site.index_only
+                        && let Some(idx) =
+                            parse_array_index(units).filter(|&idx| idx <= i32::MAX as u32) =>
+                {
+                    // Canonical non-negative integer index strings (`"0"`, `"2"`, `"4"`, ...)
+                    // have the exact same `ToPropertyKey` semantics as `Int32(idx)`, so keeping
+                    // them unboxed on index-only sites lets native ArrayPlan / TypedPlan answer
+                    // the following `op_get_by_val` / `op_put_by_val` directly without a handoff.
+                    // Non-canonical strings (`"-0"`, `"01"`, `"-1"`, `"1.5"`, `"NaN"`, ...) return
+                    // `None` from `parse_array_index` and stay strings.
+                    RuntimeValue::Scalar(ValueBits::from_i32(idx as i32))
+                }
                 RuntimeValue::Symbol(_) | RuntimeValue::String(_) => value.clone(),
+                RuntimeValue::Scalar(word)
+                    if site.index_only
+                        && let Some(number) = word.as_number()
+                        && number.is_finite()
+                        && number.fract() == 0.0
+                        && (0.0..=f64::from(i32::MAX)).contains(&number) =>
+                {
+                    // Includes `-0.0` (which converts to `"0"` == `Int32(0)`).
+                    RuntimeValue::Scalar(ValueBits::from_i32(number as i32))
+                }
                 RuntimeValue::Scalar(word)
                     if word
                         .as_i32()

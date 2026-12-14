@@ -295,6 +295,7 @@ pub(crate) struct PropertySite {
     pub value_vreg: Option<VirtualRegister>,
     pub direct: bool,
     pub strict: bool,
+    pub index_only: bool,
     pub resume_pc: usize,
     pub fast_index: Option<u32>,
 }
@@ -1318,7 +1319,9 @@ impl CompiledBaselineBlock {
         };
         // Typed array windows live exactly as long as the native run and are given back to
         // their buffers before anything else can look at them, on every exit.
-        let mut windows = self.typed.enter(locals, local_words, arguments, arg_words);
+        let mut windows = self
+            .typed
+            .enter(locals, local_words, arguments, arg_words, entry);
         if let Some(windows) = windows.as_mut() {
             ctx.typed_ptr = windows.table();
         }
@@ -1339,7 +1342,7 @@ impl CompiledBaselineBlock {
         // Whatever native code stored in a copy goes back to its array before anything else
         // can look at the array, on every exit.
         if let Some(admission) = &admission {
-            self.arrays.leave(scratch, admission)?;
+            self.arrays.leave(scratch, admission, entry)?;
         }
         scratch.inlined = ctx.inlined_calls as usize;
         scratch.math_intrinsic_hits = ctx.math_intrinsic_hits;
@@ -4521,11 +4524,24 @@ fn compile_validated_block_with_feedback(
                     Some(keys) => keys,
                     None => index_keys.insert(index_key_copies(bytes)?),
                 };
-                let site = if !keys.contains(&pc) {
+                let is_index_only = keys.contains(&pc);
+                let site = if !is_index_only {
                     enc.jmp_rel32()
                 } else {
                     emit_load_vreg(&mut enc, src, Gpr::Rax)?;
-                    let site = enc.branch_if_not_int32(Gpr::Rax, Gpr::R14);
+                    let not_int32 = enc.branch_if_not_int32(Gpr::Rax, Gpr::R14);
+                    let ok_int32 = enc.jmp_rel32();
+                    // Number `-0.0` converts to `"0"` in `ToPropertyKey`, identical to Int32 `0`.
+                    let check_neg_zero = enc.len();
+                    enc.patch_rel32(not_int32, check_neg_zero)
+                        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                    enc.movq_i64r(ValueBits::from_number_purified(-0.0).raw(), Gpr::Rcx);
+                    enc.cmpq_rr(Gpr::Rcx, Gpr::Rax);
+                    let site = enc.jne_rel32();
+                    enc.movq_rr(Gpr::R14, Gpr::Rax);
+                    let store_key = enc.len();
+                    enc.patch_rel32(ok_int32, store_key)
+                        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
                     enc.decq_r(Gpr::R13);
                     emit_store_local(&mut enc, Gpr::Rax, dst)?;
                     site
@@ -4541,6 +4557,7 @@ fn compile_validated_block_with_feedback(
                         value_vreg: None,
                         direct: false,
                         strict: false,
+                        index_only: is_index_only,
                         resume_pc,
                         fast_index: None,
                     },
@@ -4605,6 +4622,7 @@ fn compile_validated_block_with_feedback(
                         value_vreg: None,
                         direct: false,
                         strict: false,
+                        index_only: false,
                         resume_pc,
                         fast_index,
                     },
@@ -4702,6 +4720,7 @@ fn compile_validated_block_with_feedback(
                         value_vreg: Some(value),
                         direct,
                         strict,
+                        index_only: false,
                         resume_pc,
                         fast_index,
                     },
@@ -4895,7 +4914,6 @@ fn compile_validated_block_with_feedback(
                     let after = enc.len();
                     super::array_native::link_branches(&mut enc, array, typed_at, after)?;
                     array_plan.use_base(base);
-                    array_plan.mark_writes();
                 }
                 property_sites.insert(
                     pc,
@@ -4912,6 +4930,7 @@ fn compile_validated_block_with_feedback(
                         value_vreg: None,
                         direct: false,
                         strict: false,
+                        index_only: false,
                         resume_pc,
                         fast_index,
                     },
@@ -5028,6 +5047,7 @@ fn compile_validated_block_with_feedback(
                         value_vreg: Some(value),
                         direct,
                         strict,
+                        index_only: false,
                         resume_pc,
                         fast_index,
                     },

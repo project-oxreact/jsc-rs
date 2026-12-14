@@ -23,6 +23,11 @@ use crate::interpreter::typed_access::{Typed, TypedMiss, ViewKind};
 
 /// The view kinds one site answers before it gives up.
 pub(super) const MAX_KINDS: usize = 4;
+/// How many active-to-non-view invalidations (e.g. alternating ordinary arrays or objects with
+/// typed arrays) a site tolerates before going megamorphic.
+pub(super) const MAX_NON_VIEW_INVALIDATIONS: u8 = 4;
+/// How many active-to-miss invalidations of any kind a site tolerates before going megamorphic.
+pub(super) const MAX_INVALIDATIONS: u8 = 8;
 
 /// What one execution of a typed site did to its cache.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -31,7 +36,8 @@ pub(super) struct Recorded {
     pub hit: bool,
     /// The site was answering and its guard no longer holds, or it gave up specializing.
     pub invalidated: bool,
-    /// The site met more kinds than it holds and will not be tried again.
+    /// The site met more kinds or repeated guard invalidations than it tolerates and will not be
+    /// tried again.
     pub went_megamorphic: bool,
 }
 
@@ -40,6 +46,8 @@ pub(super) struct TypedSiteCache {
     kinds: Vec<ViewKind>,
     megamorphic: bool,
     answering: bool,
+    invalidations: u8,
+    non_view_invalidations: u8,
     last_miss: Option<TypedMiss>,
 }
 
@@ -63,6 +71,9 @@ impl TypedSiteCache {
 
     /// Records the answer to one execution.
     pub(super) fn record<T>(&mut self, answer: &Typed<T>) -> Recorded {
+        if self.megamorphic {
+            return Recorded::default();
+        }
         match answer {
             Typed::Hit(_, kind) => {
                 self.answering = true;
@@ -91,9 +102,24 @@ impl TypedSiteCache {
             }
             Typed::Miss(reason) => {
                 self.last_miss = Some(*reason);
+                let invalidated = std::mem::take(&mut self.answering);
+                if !invalidated {
+                    return Recorded::default();
+                }
+                self.invalidations = self.invalidations.saturating_add(1);
+                if matches!(reason, TypedMiss::NotView) {
+                    self.non_view_invalidations = self.non_view_invalidations.saturating_add(1);
+                }
+                let went_megamorphic = self.non_view_invalidations >= MAX_NON_VIEW_INVALIDATIONS
+                    || self.invalidations >= MAX_INVALIDATIONS;
+                if went_megamorphic {
+                    self.kinds.clear();
+                    self.megamorphic = true;
+                }
                 Recorded {
-                    invalidated: std::mem::take(&mut self.answering),
-                    ..Recorded::default()
+                    hit: false,
+                    invalidated: true,
+                    went_megamorphic,
                 }
             }
         }
@@ -174,5 +200,39 @@ mod tests {
             },
         ));
         assert_eq!(other.kinds().len(), 2);
+    }
+
+    #[test]
+    fn repeated_non_view_and_guard_invalidations_cap_at_megamorphic() {
+        // Alternating typed views with non-view objects (e.g. dense Arrays) transitions cleanly
+        // to megamorphic after MAX_NON_VIEW_INVALIDATIONS instead of invalidating unboundedly.
+        let mut mixed = TypedSiteCache::default();
+        for round in 0..MAX_NON_VIEW_INVALIDATIONS {
+            assert!(mixed.record(&hit(ElementType::Uint8)).hit);
+            let miss = mixed.record(&Typed::<()>::Miss(TypedMiss::NotView));
+            assert!(!miss.hit && miss.invalidated);
+            let expected_mega = round + 1 == MAX_NON_VIEW_INVALIDATIONS;
+            assert_eq!(miss.went_megamorphic, expected_mega);
+            assert_eq!(mixed.is_megamorphic(), expected_mega);
+        }
+        assert!(mixed.kinds().is_empty());
+        // Once megamorphic, further calls never invalidate again.
+        assert_eq!(mixed.record(&hit(ElementType::Uint8)), Recorded::default());
+        assert_eq!(
+            mixed.record(&Typed::<()>::Miss(TypedMiss::NotView)),
+            Recorded::default()
+        );
+
+        // Alternating view hits with out-of-bounds/detached misses is also bounded.
+        let mut guard = TypedSiteCache::default();
+        for round in 0..MAX_INVALIDATIONS {
+            assert!(guard.record(&hit(ElementType::Int16)).hit);
+            let miss = guard.record(&Typed::<()>::Miss(TypedMiss::OutOfBounds));
+            assert!(miss.invalidated);
+            let expected_mega = round + 1 == MAX_INVALIDATIONS;
+            assert_eq!(miss.went_megamorphic, expected_mega);
+            assert_eq!(guard.is_megamorphic(), expected_mega);
+        }
+        assert!(guard.kinds().is_empty());
     }
 }

@@ -33,6 +33,7 @@
 //! accesses (because it leaves at every call, say) stops getting windows for a while, backing off
 //! longer each time it is still not worth it.
 
+use super::function::EntryKind;
 use crate::buffers::{BlockShape, ElementType};
 use crate::interpreter::RuntimeValue;
 use crate::interpreter::typed_access::{
@@ -128,6 +129,10 @@ const RUN_COST_BYTES: u64 = 104;
 
 /// Entries in a row that find no view before the plan stops looking for a while.
 const EMPTY_AFTER: u32 = 4;
+/// Consecutive `PropertyResume` empty entries tolerated once a block has windowed a view.
+/// Exceeds a single leaf call's property resumes while ensuring a hot loop whose buffer detaches
+/// mid-loop still backs off instead of scanning the frame indefinitely.
+const RESUME_EMPTY_AFTER: u32 = 16;
 /// Entries watched before the plan judges what its windows earn, and before one view's window
 /// is judged on what it earned for that view alone.
 const JUDGE_AFTER: u32 = 16;
@@ -348,6 +353,10 @@ struct Health {
     backoff: Cell<u32>,
     /// Entries in a row that found no view to window.
     empty: Cell<u32>,
+    /// Consecutive `PropertyResume` entries that found no view once `seen_view` is set.
+    resume_empty: Cell<u32>,
+    /// Whether this block has built at least one typed window.
+    seen_view: Cell<bool>,
 }
 
 /// The bytes of an image after its entry, as the buffer then held them, and the epoch the
@@ -658,6 +667,7 @@ impl TypedPlan {
         local_words: &[u64],
         arguments: &[RuntimeValue],
         argument_words: &[u64],
+        entry: EntryKind,
     ) -> Option<Windows> {
         if !self.sites {
             return None;
@@ -692,6 +702,17 @@ impl TypedPlan {
             }
         }
         if views.is_empty() {
+            if self.health.seen_view.get() && matches!(entry, EntryKind::PropertyResume(_)) {
+                let next = self.health.resume_empty.get().saturating_add(1);
+                if next < RESUME_EMPTY_AFTER {
+                    self.health.resume_empty.set(next);
+                    return None;
+                }
+                self.health.resume_empty.set(0);
+                self.health.empty.set(EMPTY_AFTER);
+            } else {
+                self.health.resume_empty.set(0);
+            }
             self.found_nothing();
             return None;
         }
@@ -1061,6 +1082,8 @@ impl TypedPlan {
             return None;
         }
         self.health.empty.set(0);
+        self.health.resume_empty.set(0);
+        self.health.seen_view.set(true);
         table[3] = described.len() as u64;
         let image_bytes: usize = images
             .iter()

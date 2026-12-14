@@ -37,7 +37,7 @@ use super::array_frame::{
 };
 use super::x86_64::{BranchSite, Gpr, X86_64Encoder};
 use super::{CompileError, RefusalReason, VirtualRegister};
-use crate::values::{VALUE_FALSE, VALUE_UNDEFINED};
+use crate::values::{VALUE_FALSE, VALUE_UNDEFINED, ValueBits};
 
 type Result<T> = std::result::Result<T, CompileError>;
 
@@ -129,6 +129,20 @@ fn emit_element_address(enc: &mut X86_64Encoder) -> Result<()> {
     Ok(())
 }
 
+/// Guard that `rdi` holds a boxed Int32 or `-0.0` (normalized to `Int32(0)`).
+fn emit_guard_index_key(enc: &mut X86_64Encoder, slow: &mut Vec<BranchSite>) -> Result<()> {
+    let not_int32 = enc.branch_if_not_int32(Gpr::Rdi, Gpr::R14);
+    let ok_int32 = enc.jmp_rel32();
+    let check_neg_zero = enc.len();
+    link(enc, not_int32, check_neg_zero)?;
+    enc.movq_i64r(ValueBits::from_number_purified(-0.0).raw(), Gpr::Rax);
+    enc.cmpq_rr(Gpr::Rax, Gpr::Rdi);
+    slow.push(enc.jne_rel32());
+    enc.movq_rr(Gpr::R14, Gpr::Rdi);
+    let done = enc.len();
+    link(enc, ok_int32, done)
+}
+
 /// `dst = base[key]` from a copy, or a branch to the slow list.
 pub(super) fn emit_element_read(
     enc: &mut X86_64Encoder,
@@ -140,7 +154,7 @@ pub(super) fn emit_element_read(
     let mut slow = Vec::new();
     load_vreg(enc, base, Gpr::Rsi)?;
     load_vreg(enc, key, Gpr::Rdi)?;
-    slow.push(enc.branch_if_not_int32(Gpr::Rdi, Gpr::R14));
+    emit_guard_index_key(enc, &mut slow)?;
     emit_lookup(enc, constants, Gpr::Rsi, &mut slow)?;
     enc.movq_mr(field(R_LENGTH)?, Gpr::R9, Gpr::Rcx);
     // An index at or past the length is unsigned-above, and so is every negative int32.
@@ -209,7 +223,7 @@ pub(super) fn emit_element_store(
     load_vreg(enc, base, Gpr::Rsi)?;
     load_vreg(enc, key, Gpr::Rdi)?;
     load_vreg(enc, value, Gpr::R8)?;
-    slow.push(enc.branch_if_not_int32(Gpr::Rdi, Gpr::R14));
+    emit_guard_index_key(enc, &mut slow)?;
     slow.push(enc.branch_if_not_number(Gpr::R8, Gpr::R14));
     emit_lookup(enc, constants, Gpr::Rsi, &mut slow)?;
     enc.movq_mr(field(R_LENGTH)?, Gpr::R9, Gpr::Rcx);
