@@ -476,6 +476,19 @@ impl Compiler<'_> {
         kind: Kind,
         depth: u16,
     ) -> Result<()> {
+        // JSC's ForInNode and ForOfNode reject a call target before even
+        // evaluating the source, including for empty or throwing iterables.
+        if let ForInit::Expression(id) = left
+            && matches!(p.expr(*id).kind, ExprKind::Call { .. })
+        {
+            let message = if kind == Kind::Keys {
+                "Left side of for-in statement is not a reference."
+            } else {
+                "Left side of for-of statement is not a reference."
+            };
+            self.call_target_error(p, *id, depth, message)?;
+            return Ok(());
+        }
         self.scopes.push(Scope::new());
         let lexical = Self::lexical_header(left).is_some();
         if lexical && !self.controls.is_empty() {

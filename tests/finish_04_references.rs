@@ -68,6 +68,30 @@ const CASES: &[(&str, &str)] = &[
         r#"for(var s of ["if(false) let\n[x]=1","if(false) let x=1","'use strict';if(false) let\nx=1"])try{eval(s)}catch(e){print(e.name)}"#,
         "SyntaxError\nSyntaxError\nSyntaxError",
     ),
+    // Test262 annexB/language/expressions/assignmenttargettype. A call
+    // completes before the reference fails, even when named "async".
+    (
+        r#"function async(){print("call");return {valueOf(){print("converted")}}}
+        try{async()=print("rhs")}catch(e){print(e.name)}
+        try{(async())+=print("rhs")}catch(e){print(e.name)}
+        try{++async()}catch(e){print(e.name)}
+        try{async()--}catch(e){print(e.name)}"#,
+        "call\nReferenceError\ncall\nReferenceError\ncall\nReferenceError\ncall\nReferenceError",
+    ),
+    (
+        r#"function f(){print("call")}
+        try{for(f() in (print("rhs"),{})){print("body")}}catch(e){print(e.name)}
+        try{for(f() of (print("rhs"),[])){print("body")}}catch(e){print(e.name)}
+        function fail(){throw "inner"}
+        try{fail()=print("rhs")}catch(e){print(e)}"#,
+        "call\nReferenceError\ncall\nReferenceError\ninner",
+    ),
+    (
+        r#"function f(){print("called")}
+        for(var s of ["'use strict';f()=1","'use strict';f()++","f() ||= 2","f?.()=3","[f()]=[]"])
+            try{eval(s)}catch(e){print(e.name)}"#,
+        "SyntaxError\nSyntaxError\nSyntaxError\nSyntaxError\nSyntaxError",
+    ),
 ];
 
 fn replay(shell: impl AsRef<OsStr>) {
@@ -75,8 +99,7 @@ fn replay(shell: impl AsRef<OsStr>) {
         let output = Command::new(&shell).args(["-e", source]).output().unwrap();
         assert!(
             output.status.success() && output.stderr.is_empty(),
-            "{source}: {}",
-            String::from_utf8_lossy(&output.stderr)
+            "{source}: {output:?}"
         );
         assert_eq!(
             String::from_utf8_lossy(&output.stdout),
