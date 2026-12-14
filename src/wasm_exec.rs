@@ -795,18 +795,12 @@ pub(crate) fn check_boundary(
         .chain(&module.tag_types)
         .copied()
         .collect();
-    let tags: std::collections::HashSet<_> = module.tag_types.iter().copied().collect();
     if module.type_signatures.iter().enumerate().any(|(i, sig)| {
-        sig.params.iter().chain(&sig.results).any(|&v| {
+        !vm && sig.params.iter().chain(&sig.results).any(|&v| {
             if v.is_exception() {
-                if vm {
-                    tags.contains(&(i as u32))
-                } else {
-                    exposed.contains(&(i as u32))
-                }
+                exposed.contains(&(i as u32))
             } else {
-                !vm && v
-                    .coarse()
+                v.coarse()
                     .is_none_or(|coarse| ValType::from_value(coarse) != v)
             }
         })

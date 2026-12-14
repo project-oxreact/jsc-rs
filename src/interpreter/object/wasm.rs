@@ -239,7 +239,7 @@
 //!   `i64` parameter given a number is the engine's `TypeError`.
 //! * Memories: `address: 'i64'` memories, memories of more than
 //!   [`MAX_PAGES`] pages or that would have to grow past it,
-//!   `toResizableBuffer` of an ordinary memory with a maximum,
+//!   `toResizableBuffer` of a shared memory whose maximum is past it,
 //!   and an argument of `grow` whose conversion would run the script's own
 //!   `valueOf`. The errors for the other argument checks are the engine's.
 //! * Compile options that name `builtins` or `importedStringConstants`, and
@@ -437,8 +437,9 @@ const EDGE_TABLES: usize = 5;
 #[derive(Default)]
 pub(super) struct WasmStore {
     slots: RefCell<HashMap<Value, Slot>>,
-    // Weak by identity. Only execution traps bypass Wasm catch handlers,
-    // including after JS catches, mutates and rethrows the original object.
+    // Weak by identity. Execution traps, stack overflow and out of memory
+    // errors bypass Wasm catch handlers, including after JS catches, mutates
+    // and rethrows the original object.
     traps: RefCell<std::collections::HashSet<Value>>,
     /// The private keys of the hidden edges, by position: an instance holds its
     /// `exports` at [`EDGE_EXPORTS`], the memory it imports at
@@ -481,6 +482,11 @@ impl Drop for WasmStore {
 impl WasmStore {
     fn get(&self, id: Value) -> Option<Slot> {
         self.slots.borrow().get(&id).cloned()
+    }
+
+    /// Has no WebAssembly handler catch the error object `id`.
+    pub(super) fn bypass_handlers(&self, id: Value) {
+        self.traps.borrow_mut().insert(id);
     }
 
     /// Whether the cell `id` is a struct or array.
@@ -872,29 +878,36 @@ impl ObjectRef {
     }
 
     /// A mode switch creates a fresh wrapper. Old shared wrappers keep
-    /// aliasing the memory even after the cache points to another wrapper.
+    /// aliasing the memory even after the cache points to another wrapper;
+    /// a memory that is not shared has one live wrapper, and the old one is
+    /// detached.
     fn wasm_memory_buffer(&self, memory: &MemoryData, requested: Option<bool>) -> Result<R, Error> {
         let realm = &self.0.realm;
         let handle = &memory.memory;
         let shared = handle.is_shared();
-        let growable = shared
-            && requested.unwrap_or_else(|| {
-                memory
-                    .buffer_generation
-                    .get()
-                    .is_some_and(|(growable, _)| growable)
-            });
-        let key = if !shared {
-            handle.generation()
-        } else if growable {
+        let growable = requested.unwrap_or_else(|| {
+            memory
+                .buffer_generation
+                .get()
+                .is_some_and(|(growable, _)| growable)
+        });
+        let key = if growable {
             0
-        } else {
+        } else if shared {
             u64::from(handle.pages())
+        } else {
+            handle.generation()
         };
         if memory.buffer_generation.get() == Some((growable, key))
             && let Some(buffer) = realm.held_at(self.0.id, 1)?
         {
             return Ok(buffer);
+        }
+        if !shared
+            && let Some(old) = realm.held_at(self.0.id, 1)?
+            && let Some(TypedSlot::Buffer { buffer, .. }) = old.object()?.typed_slot()
+        {
+            buffer.detach();
         }
         let max = if growable {
             Some(handle.maximum().ok_or(Error::Heap)? as usize * 65536)
@@ -902,10 +915,13 @@ impl ObjectRef {
             None
         };
         let buffer = realm.new_buffer_object(ArrayBuffer::memory_view(handle, max), 0)?;
-        if shared {
-            // A live view can be the only reference to an old wrapper. The
-            // traced edge keeps the original allocation charged exactly once.
+        if shared || growable {
+            // A live view can be the only reference to an old wrapper, and a
+            // resizable one can still grow the memory. The traced edge keeps
+            // the original allocation charged exactly once.
             realm.hold(&buffer, self)?;
+        }
+        if shared {
             realm
                 .space
                 .freeze(buffer.identity())
@@ -1910,15 +1926,17 @@ impl Runtime<'_> {
                         site,
                     ));
                 }
+                // A shared memory reserves its whole maximum, so this engine
+                // bounds it.
                 if memory.memory.is_shared()
                     && memory
                         .memory
                         .maximum()
-                        .is_some_and(|pages| pages <= MAX_PAGES)
+                        .is_some_and(|pages| pages > MAX_PAGES)
                 {
-                    return receiver.wasm_memory_buffer(&memory, Some(true));
+                    return Err(self.wasm_refuse(site));
                 }
-                Err(self.wasm_refuse(site))
+                receiver.wasm_memory_buffer(&memory, Some(true))
             }
             _ => Err(self.wasm_refuse(site)),
         }
@@ -2562,16 +2580,8 @@ impl Runtime<'_> {
         let roots = realm.prototypes()?;
         let mut tags = offered.tags.clone();
         for &index in plan.tags.iter().skip(tags.len()) {
-            tags.push(
-                self.tag_cell(
-                    plan.types
-                        .get(index as usize)
-                        .ok_or(Error::Heap)?
-                        .params
-                        .clone(),
-                    Some(plan.signatures.get(index).ok_or(Error::Heap)?),
-                )?,
-            );
+            let signature = plan.signatures.get(index).ok_or(Error::Heap)?;
+            tags.push(self.tag_cell(signature.params().to_vec(), Some(signature))?);
         }
         let tag_data = tags
             .iter()

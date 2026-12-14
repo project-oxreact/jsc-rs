@@ -999,7 +999,8 @@ impl BufferInner {
         }
     }
 
-    /// Detaches the buffer if it is the view of a memory that has grown.
+    /// Detaches the buffer if it is the fixed view of a memory that has grown.
+    /// A resizable view follows the memory instead.
     fn refresh(&mut self) {
         if let Storage::Host(host) = &self.data
             && host.detached()
@@ -1011,6 +1012,7 @@ impl BufferInner {
             memory, generation, ..
         } = &self.data
             && !memory.is_shared()
+            && self.max_byte_length.is_none()
             && memory.generation() != *generation
         {
             self.detached = true;
@@ -1399,7 +1401,18 @@ impl ArrayBuffer {
                     return Err(TypeError::ReceiverDetached.into());
                 }
             }
-            // A memory's buffer is never resizable, so the check above refused.
+            // The view of a memory grows it, by whole pages, and never
+            // shrinks it. The memory may refuse.
+            Storage::Memory { memory, .. } if !memory.is_shared() => {
+                let grown = new_byte_length
+                    .checked_sub(memory.len())
+                    .filter(|delta| delta.is_multiple_of(65536))
+                    .and_then(|delta| u32::try_from(delta / 65536).ok())
+                    .and_then(|pages| memory.grow(pages));
+                if grown.is_none() {
+                    return Err(RangeError::ResizeFailed.into());
+                }
+            }
             Storage::Memory { .. } | Storage::Shared(_) => {
                 return Err(TypeError::NotResizable.into());
             }

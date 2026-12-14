@@ -452,6 +452,7 @@ impl Realm {
             Slot::Tag(Rc::new(TagData {
                 signature: None,
                 params: vec![ValueType::Ref(RefType::ExternRef)],
+                declared: vec![crate::wasm_module::ValType::ExternRef],
                 js: true,
             })),
         );

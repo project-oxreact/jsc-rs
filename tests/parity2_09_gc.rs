@@ -11,13 +11,18 @@ const PROGRAMS: &[&str] = &[
     "dispatch",
     "exceptions",
     "initializers",
+    "lifetime",
+    "nested_exceptions",
     "null_casts",
     "objects",
     "pressure",
     "properties",
+    "resizable",
     "typed_boundary",
+    "vector_aggregates",
     "vector_globals",
     "vector_signatures",
+    "waiting",
 ];
 
 fn directory() -> PathBuf {

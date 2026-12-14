@@ -44,6 +44,8 @@ pub(in crate::interpreter) struct Invocation {
     returning: Option<wasm_exec::Signature>,
     inputs: Vec<R>,
     converted: Vec<W>,
+    // Positions of `inputs` that are non-null exception references.
+    references: Vec<usize>,
     // A rethrow must use the original JS value, including its identity.
     caught: HashMap<(usize, usize, usize), R>,
     call: Option<Box<Suspension>>,
@@ -130,6 +132,7 @@ impl Invocation {
             returning: None,
             inputs: args,
             converted: vec![],
+            references: vec![],
             caught: HashMap::new(),
             call: None,
             pins: vec![],
@@ -522,7 +525,8 @@ impl Invocation {
                 ValueType::Ref(RefType::ExternRef) => {
                     // A thrown JS null is a non-null exception reference.
                     let exception = matches!(self.phase, Phase::CaughtRef)
-                        && self.converted.len() + 1 == self.inputs.len();
+                        && self.converted.len() + 1 == self.inputs.len()
+                        || self.references.contains(&self.converted.len());
                     let handle = if !exception && input.as_scalar().is_some_and(Word::is_null) {
                         None
                     } else {
@@ -558,6 +562,7 @@ impl Invocation {
         self.returning = None;
         let mut args = std::mem::take(&mut self.converted);
         self.inputs.clear();
+        self.references.clear();
         loop {
             realm.enter_global(self.global());
             let turn = {
@@ -637,8 +642,20 @@ impl Invocation {
                                 let payload = bits
                                     .into_iter()
                                     .zip(&tag.params)
-                                    .map(|(bits, &ty)| {
-                                        self.decode(W::from_bits(ty, bits).ok_or(Error::Heap)?)
+                                    .enumerate()
+                                    .map(|(slot, (bits, &ty))| {
+                                        let value = W::from_bits(ty, bits).ok_or(Error::Heap)?;
+                                        let decoded = self.decode(value)?;
+                                        // As natively, a foreign value held
+                                        // by an exception reference is an
+                                        // exception of the `JSTag`.
+                                        if matches!(value, W::ExternRef(Some(_)))
+                                            && tag.holds_exception(slot)
+                                            && !runtime.is_wasm_exception(&decoded)
+                                        {
+                                            return runtime.js_exception(decoded);
+                                        }
+                                        Ok(decoded)
                                     })
                                     .collect::<Result<Vec<_>, _>>()?;
                                 if tag.js {
@@ -767,6 +784,7 @@ impl Invocation {
             };
             if let Some(handler) = handler {
                 self.inputs.clear();
+                self.references.clear();
                 self.converted.clear();
                 call.request.results.clear();
                 if let Some(index) = handler.tag {
@@ -776,9 +794,20 @@ impl Invocation {
                         self.inputs.push(value.clone());
                     } else {
                         let array = self.realm.held(value.object()?.identity())?;
-                        self.inputs = (0..matched.params.len())
-                            .map(|i| array.object()?.array_get(i as u32))
-                            .collect::<Result<_, _>>()?;
+                        for i in 0..matched.params.len() {
+                            let mut item = array.object()?.array_get(i as u32)?;
+                            if matched.holds_exception(i)
+                                && !item.as_scalar().is_some_and(Word::is_null)
+                            {
+                                self.references.push(i);
+                                if let Some(value) =
+                                    Runtime::new(&self.realm).js_exception_value(&item)?
+                                {
+                                    item = value;
+                                }
+                            }
+                            self.inputs.push(item);
+                        }
                     }
                 }
                 // Only arms containing a rethrow need a JS root. Sibling

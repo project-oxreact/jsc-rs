@@ -145,6 +145,11 @@ impl Signature {
             .any(|&v| v == ValType::V128 || is_exception(v))
     }
 
+    /// The declared parameter types.
+    pub(crate) fn params(&self) -> &[ValType] {
+        &self.shape.params
+    }
+
     /// Whether a function of signature `other` may be used as one of this.
     pub(crate) fn matches(&self, other: &Self) -> bool {
         types::is_subtype_id(other.id, self.id)

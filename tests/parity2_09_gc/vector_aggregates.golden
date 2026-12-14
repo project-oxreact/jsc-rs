@@ -1,0 +1,18 @@
+filled0 = 12
+filled2 = 12
+filled3 ! RuntimeError: Out of bounds array.get
+fixed0 = 1
+fixed1 = 5
+set0 = 10
+set2 ! RuntimeError: Out of bounds array.set
+data0 = 117835012
+data1 = 387323156
+data2 ! RuntimeError: Out of bounds array.get
+caught = 43
+is = true
+getArg ! TypeError: argument type cannot be a V128 or exnref
+construct ! TypeError: WebAssembly.Exception constructor expects payload includes neither v128 nor exnref.
+back into wasm = 43
+shared store = 21 21
+misaligned atomic after store ! RuntimeError: Unaligned memory access
+new page = 0 131072

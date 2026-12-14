@@ -1310,7 +1310,18 @@ impl Realm {
             R::Scalar(w) if w.is_undefined() => None,
             other => Some(other.to_js_string()),
         };
-        self.error_object(kind, message, None)
+        // As natively, no WebAssembly handler catches the engine's stack
+        // overflow and out of memory errors.
+        let fatal = name == "RangeError"
+            && message.as_ref().is_some_and(|text| {
+                let text = text.to_string();
+                text == "Maximum call stack size exceeded." || text.starts_with("Out of memory")
+            });
+        let value = self.error_object(kind, message, None)?;
+        if fatal {
+            self.wasm.bypass_handlers(value.object()?.identity());
+        }
+        Ok(value)
     }
 
     /// Creates an Error instance with the shared prototype for `kind`.

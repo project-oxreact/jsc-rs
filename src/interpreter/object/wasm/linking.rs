@@ -235,10 +235,11 @@ impl Reads {
                         Some(actual) => expected.matches(actual),
                         None => {
                             tag.params == ty.params
-                                && tag.params.iter().enumerate().all(|(i, &ty)| {
-                                    expected.slot(false, i)
-                                        == Some(wasm_module::ValType::from_value(ty))
-                                })
+                                && tag
+                                    .declared
+                                    .iter()
+                                    .enumerate()
+                                    .all(|(i, &ty)| expected.slot(false, i) == Some(ty))
                         }
                     };
                     if !same {

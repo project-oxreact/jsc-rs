@@ -1812,15 +1812,34 @@ impl Runtime<'_> {
         // The shared message omits the length that this one reports.
         let limit = buffer.max_byte_length().unwrap_or(0);
         let length = usize::try_from(length).unwrap_or(usize::MAX);
+        if buffer.is_memory() {
+            if length < buffer.byte_length() {
+                return Err(self.throw_range_error("Cannot shrink WebAssembly memory", site));
+            }
+            if !length.is_multiple_of(65536) {
+                return Err(self.throw_range_error(
+                    &format!(
+                        "WebAssembly memory cannot be resized to new byte length {length} because it is not a multiple of 65536"
+                    ),
+                    site,
+                ));
+            }
+        }
         if length > limit {
             return Err(self.throw_range_error(
                 &format!("ArrayBuffer resize failed with new byte length {length}"),
                 site,
             ));
         }
-        buffer
-            .resize(length)
-            .map_err(|error| self.buffer_error(error, site))?;
+        buffer.resize(length).map_err(|error| {
+            // Every other refusal was checked above: the engine could grow
+            // this memory and this one cannot hold it.
+            if buffer.is_memory() {
+                self.unsupported(site)
+            } else {
+                self.buffer_error(error, site)
+            }
+        })?;
         Ok(UNDEFINED)
     }
 

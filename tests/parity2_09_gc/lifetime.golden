@@ -1,0 +1,51 @@
+before = 65536 65536 3 false
+instruction grow 0 = 1 0 0 undefined true false
+instruction grow 1 = 1 0 0 undefined true 131072
+instruction grow too far = -1 131072 131072 3 false true
+method grow 0 = 2 0 0 undefined true
+method grow 1 = 2 0 0 undefined true
+method grow too far ! RangeError: WebAssembly.Memory.grow would exceed the memory's declared maximum size
+detached element = undefined
+detached write = undefined
+detached fill ! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+detached subarray ! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+detached set ! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+detached DataView get ! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+detached DataView length ! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+detached slice ! TypeError: Receiver is detached
+detached Atomics ! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+new view over detached ! TypeError: Buffer is already detached
+transfer a memory buffer ! TypeError: Receiver cannot be detached because it is WebAssembly.Memory
+transferToFixedLength a memory buffer ! TypeError: Receiver cannot be detached because it is WebAssembly.Memory
+resize a memory buffer ! TypeError: ArrayBuffer is not resizable
+detach by grow during sort = 0
+detach by grow during map = 4,0,0
+detach in an index conversion = 0
+detach in a value conversion = 0 3
+resizable = true,196608,327680 262144,262144,false,true
+fixed again = object
+grow inside import = 105
+size = 2
+reentry = 21 21
+reentry trap = Out of bounds memory access (evaluating 'e.load(-1)') 26
+reentry throw identity = true
+trap after import = Unreachable code should not be executed (evaluating 'e.thenTrap(9)') 9
+unbounded reentry = RangeError Maximum call stack size exceeded.
+after unbounded reentry = 9
+externref result held = kept1
+locals held = kept2 42
+locals held through reentry = outer 7
+exnref held = 31
+unwound through a collection = out 8
+trap not caught ! RuntimeError: Division by zero
+trap not taken = 1
+script error caught by catch_all = -7
+wasm trap from import not caught ! RuntimeError: Out of bounds memory access
+stack overflow from import ! RangeError: Maximum call stack size exceeded.
+overflow thrown again ! RangeError: Maximum call stack size exceeded.
+own RangeError = -7
+own out of memory = -7
+own RuntimeError = -7
+string out of memory = -2147483648
+trap thrown again ! RuntimeError: Out of bounds memory access
+still running = 9

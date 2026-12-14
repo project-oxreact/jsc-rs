@@ -1,0 +1,20 @@
+notify none = 0
+notify one = 1
+notify two = 2
+notify rest = 0
+notify again = 0
+script notify = 1
+wait32 mismatch = 1
+wait32 zero = 2
+wait32 short = 2
+wait64 mismatch = 1
+wait64 short = 2
+wait misaligned ! RuntimeError: Out of bounds memory access
+wait out of bounds ! RuntimeError: Out of bounds memory access
+wait after growth = 2
+old view = 16384
+new view = 32768
+woken 0: ok
+woken 1: ok
+woken 2: ok
+woken 3: ok
