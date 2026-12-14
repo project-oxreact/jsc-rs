@@ -247,12 +247,20 @@ mod data;
 pub(crate) enum Service {
     List,
     Relative,
+    Plural,
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) enum NumberService {
+    Format,
+    Plural,
 }
 
 impl Service {
     pub(crate) fn arity(self, name: &str) -> u32 {
         match name {
             "resolvedOptions" => 0,
+            "selectRange" if self == Self::Plural => 2,
             "format" | "formatToParts" if self == Self::Relative => 2,
             _ => 1,
         }

@@ -12,6 +12,7 @@ mod collator;
 mod date;
 mod list;
 mod number;
+mod plural;
 mod relative;
 use super::*;
 use crate::intl::{Locale, LocaleOptions};
@@ -22,6 +23,7 @@ use std::rc::Rc;
 #[derive(Default)]
 pub(super) struct LocaleSlots {
     locales: RefCell<HashMap<Value, Rc<Locale>>>,
+    plurals: RefCell<HashMap<Value, Rc<plural::Rules>>>,
     relatives: RefCell<HashMap<Value, Rc<relative::Formatter>>>,
     lists: RefCell<HashMap<Value, list::Formatter>>,
     numbers: RefCell<HashMap<Value, Rc<number::Formatter>>>,
@@ -41,6 +43,7 @@ impl LocaleSlots {
 
     pub(super) fn retain(&self, mut live: impl FnMut(Value) -> bool) {
         self.collators.borrow_mut().retain(|id, _| live(*id));
+        self.plurals.borrow_mut().retain(|id, _| live(*id));
         self.relatives.borrow_mut().retain(|id, _| live(*id));
         self.lists.borrow_mut().retain(|id, _| live(*id));
         self.dates.borrow_mut().retain(|id, _| live(*id));
@@ -52,11 +55,12 @@ impl LocaleSlots {
 #[derive(Clone, Copy)]
 pub(super) struct ServiceRoots {
     list: Value,
+    plural: Value,
     relative: Value,
 }
 impl ServiceRoots {
     pub(super) fn roots(self) -> impl Iterator<Item = Value> {
-        [self.list, self.relative].into_iter()
+        [self.list, self.relative, self.plural].into_iter()
     }
 }
 
@@ -70,6 +74,7 @@ impl Runtime<'_> {
     ) -> Result<R, Error> {
         match service {
             crate::intl::Service::List => self.intl_list_format(name, args, site),
+            crate::intl::Service::Plural => self.intl_plural(name, args, site),
             crate::intl::Service::Relative => self.intl_relative_time_format(name, args, site),
         }
     }
@@ -227,6 +232,7 @@ impl Realm {
         }
         define(number_format, "constructor", ctor, true)?;
         let list_format = self.install_list_format(namespace, object, function)?;
+        let plural = self.install_plural(namespace, object, function)?;
         let relative_time_format =
             self.install_relative_time_format(namespace, object, function)?;
         // Without ICU there is no constructor, and these roots are unused.
@@ -333,6 +339,7 @@ impl Realm {
             services: ServiceRoots {
                 list: list_format,
                 relative: relative_time_format,
+                plural,
             },
             number_format,
             number_format_target: method("")?,

@@ -2,6 +2,7 @@
 //! `Intl` intrinsic frames use the caller's stack, budget and exception handlers.
 
 mod list;
+mod plural;
 mod relative;
 
 use crate::compiler::builtins::Host;
@@ -254,7 +255,6 @@ impl Compiler<'_> {
         &mut self,
         construct: bool,
     ) -> Result<(i32, usize)> {
-        use crate::intl_number_format::{NUMBER_OPTIONS, OptionKey::*};
         let target = if construct {
             FIRST_ARGUMENT as i32 - 1
         } else {
@@ -268,9 +268,43 @@ impl Compiler<'_> {
         let (locales, options) = self.intl_locales_and_options()?;
         let system = self.intl_option_text(options, "numberingSystem")?;
         self.intl_host(Host::IntlNumberMethod("numberingSystem"), &[system])?;
-        let mut args = vec![target, prototype, locales, system];
+        let args = self.number_format_arguments(
+            options,
+            [target, prototype, locales, system],
+            crate::intl::NumberService::Format,
+        )?;
+        Ok((self.intl_host(Host::IntlNumberCreate, &args)?, 2))
+    }
+
+    fn number_format_arguments(
+        &mut self,
+        options: i32,
+        prefix: [i32; 4],
+        service: crate::intl::NumberService,
+    ) -> Result<Vec<i32>> {
+        use crate::intl_number_format::{NUMBER_OPTIONS, OptionKey::*};
+        let mut args = prefix.to_vec();
+        let mut compact = self.constant(Word::UNDEFINED)?;
+        let plural = service == crate::intl::NumberService::Plural;
+
         let mut digits = Vec::new();
         for &(key, name) in NUMBER_OPTIONS {
+            // PluralRules shares SetNumberFormatDigitOptions and the formatter
+            // argument layout, but has no currency, style, unit or sign getters.
+            if plural {
+                match key {
+                    Style | Currency | CurrencyDisplay | CurrencySign | Unit | UnitDisplay
+                    | UseGrouping | SignDisplay => {
+                        args.push(self.constant(Word::UNDEFINED)?);
+                        continue;
+                    }
+                    CompactDisplay => {
+                        args.push(compact);
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
             let value = match key {
                 MinimumFractionDigits
                 | MaximumFractionDigits
@@ -300,6 +334,10 @@ impl Compiler<'_> {
                 self.intl_host(Host::IntlNumberOption(key), &[value])?
             };
             args.push(option);
+            if plural && key == Notation {
+                let raw = self.intl_option_text(options, "compactDisplay")?;
+                compact = self.intl_host(Host::IntlNumberOption(CompactDisplay), &[raw])?;
+            }
             if key == TrailingZeroDisplay {
                 // Digit getters precede rounding options. Conversion happens later,
                 // significant digits first, skipping ignored fraction options.
@@ -333,7 +371,7 @@ impl Compiler<'_> {
                 self.intl_host(Host::IntlNumberMethod("validateDigits"), &args[4..])?;
             }
         }
-        Ok((self.intl_host(Host::IntlNumberCreate, &args)?, 2))
+        Ok(args)
     }
 
     pub(in crate::compiler) fn intl_number_method(
@@ -500,6 +538,7 @@ impl Compiler<'_> {
     ) -> Result<(i32, usize)> {
         match service {
             crate::intl::Service::List => self.intl_list_construct(construct),
+            crate::intl::Service::Plural => self.intl_plural_construct(construct),
             crate::intl::Service::Relative => self.intl_relative_construct(construct),
         }
     }
@@ -511,6 +550,7 @@ impl Compiler<'_> {
     ) -> Result<(i32, usize)> {
         match service {
             crate::intl::Service::List => self.intl_list_method(name),
+            crate::intl::Service::Plural => self.intl_plural_method(name),
             crate::intl::Service::Relative => self.intl_relative_method(name),
         }
     }

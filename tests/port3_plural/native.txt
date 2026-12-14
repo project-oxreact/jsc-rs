@@ -1,0 +1,50 @@
+PluralRules 0 1 2 0
+localeMatcher,type,notation,compactDisplay,minimumIntegerDigits,minimumFractionDigits,maximumFractionDigits,minimumSignificantDigits,maximumSignificantDigits,roundingIncrement,roundingMode,roundingPriority,trailingZeroDisplay
+{"locale":"en-US","type":"ordinal","notation":"standard","minimumIntegerDigits":1,"minimumSignificantDigits":2,"maximumSignificantDigits":21,"pluralCategories":["one","two","few","other"],"roundingIncrement":1,"roundingMode":"halfExpand","roundingPriority":"auto","trailingZeroDisplay":"auto"}
+en ordinal one,two,few,other other,other,one,other,other,one,other,two,few,other,other,other,other,other,other,other,other,other,other,one,two,few,one,other other other
+en cardinal one,other other,other,one,other,other,one,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other other other
+de ordinal other other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other other other
+de cardinal one,other other,other,one,other,other,one,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other other one
+pt-PT ordinal other other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other other other
+pt-PT cardinal one,many,other other,other,one,other,other,one,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,many other other
+fr ordinal one,other other,other,one,other,other,one,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other other other
+fr cardinal one,many,other other,other,one,one,one,one,one,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,many other other
+ar ordinal other other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other other other
+ar cardinal zero,one,two,few,many,other other,other,one,zero,other,one,other,two,few,few,few,few,few,few,few,few,many,many,many,many,many,many,other,other other other
+he ordinal other other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other other other
+he cardinal one,two,other other,other,one,other,one,one,other,two,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other other other
+pl ordinal other other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other other other
+pl cardinal one,few,many,other other,other,one,many,other,one,other,few,few,few,many,many,many,many,many,many,many,many,many,many,few,few,many,many few other
+ru ordinal other other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other other other
+ru cardinal one,few,many,other other,other,one,many,other,one,other,few,few,few,many,many,many,many,many,many,many,many,many,one,few,few,one,many few one
+hi ordinal one,two,few,many,other other,other,one,other,other,one,other,two,two,few,other,many,other,other,other,other,other,other,other,other,other,other,other,other other other
+hi cardinal one,other other,other,one,one,one,one,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other other other
+bn ordinal one,two,few,many,other other,other,one,other,other,one,other,two,two,few,one,many,one,one,one,one,other,other,other,other,other,other,other,other other other
+bn cardinal one,other other,other,one,one,one,one,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other other other
+it ordinal many,other other,other,other,other,other,other,other,other,other,other,other,other,other,many,other,other,many,other,other,other,other,other,other,other other other
+it cardinal one,many,other other,other,one,other,other,one,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,many other one
+sv ordinal one,other other,other,one,other,other,one,other,one,other,other,other,other,other,other,other,other,other,other,other,one,one,other,one,other other other
+sv cardinal one,other other,other,one,other,other,one,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other other other
+ja ordinal other other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other other other
+ja cardinal other other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other other other
+{"locale":"fr","type":"cardinal","notation":"compact","compactDisplay":"short","minimumIntegerDigits":1,"minimumFractionDigits":0,"maximumFractionDigits":0,"minimumSignificantDigits":1,"maximumSignificantDigits":2,"pluralCategories":["one","many","other"],"roundingIncrement":1,"roundingMode":"halfExpand","roundingPriority":"morePrecision","trailingZeroDisplay":"auto"}
+one,one,other,many,many,one
+{"locale":"fr","type":"cardinal","notation":"standard","minimumIntegerDigits":1,"minimumFractionDigits":1,"maximumFractionDigits":3,"pluralCategories":["one","many","other"],"roundingIncrement":1,"roundingMode":"halfExpand","roundingPriority":"auto","trailingZeroDisplay":"auto"}
+one,one,other,other,other,one
+{"locale":"fr","type":"cardinal","notation":"standard","minimumIntegerDigits":1,"minimumFractionDigits":0,"maximumFractionDigits":0,"pluralCategories":["one","many","other"],"roundingIncrement":1,"roundingMode":"floor","roundingPriority":"auto","trailingZeroDisplay":"auto"}
+one,one,other,many,other,one
+other other
+[object Intl.PluralRules]
+TypeError
+TypeError
+TypeError
+RangeError
+TypeError
+RangeError
+TypeError
+one
+TypeError
+false
+end
+RangeError
+other other

@@ -200,7 +200,7 @@ impl Formatter {
         self.data.system
     }
 
-    fn new(
+    pub(super) fn new(
         locales: &[String],
         system: Option<String>,
         options: NumberFormatOptions,
@@ -240,6 +240,14 @@ impl Formatter {
     // Preserve exact decimal strings. Zero uses the binary64 path because
     // normalizing an all-zero coefficient would discard its sign.
     fn parts(&self, value: &R) -> Result<Vec<Part>, Error> {
+        self.with_input(value, |input| self.partition(input))
+    }
+
+    fn with_input<T>(
+        &self,
+        value: &R,
+        apply: impl FnOnce(NumberInput<'_>) -> Result<T, Error>,
+    ) -> Result<T, Error> {
         let text;
         let digits;
         let radix_integer;
@@ -285,7 +293,7 @@ impl Formatter {
                 NumberInput::Number(n)
             }
         };
-        self.partition(numeric)
+        apply(numeric)
     }
 }
 
@@ -345,7 +353,11 @@ impl Runtime<'_> {
         }
     }
 
-    fn number_options(&self, args: &[R], site: Site<'_>) -> Result<NumberFormatOptions, Error> {
+    pub(super) fn number_options(
+        &self,
+        args: &[R],
+        site: Site<'_>,
+    ) -> Result<NumberFormatOptions, Error> {
         let mut source = Options::default();
         for (&(key, _), value) in NUMBER_OPTIONS.iter().zip(args) {
             source.add(key, value)?;
@@ -685,7 +697,7 @@ impl Runtime<'_> {
     fn number_resolved(&self, formatter: &Formatter) -> Result<R, Error> {
         let object = self.realm().create(None)?;
         let put = |name, value| self.number_field(&object, name, value);
-        let integer = |n: u8| Word::from_i32(n.into()).into();
+
         let r = &formatter.resolved;
         put("locale", R::text(&formatter.locale))?;
         put("numberingSystem", R::text(formatter.data.system))?;
@@ -726,6 +738,34 @@ impl Runtime<'_> {
                 R::text(patterns::unit_display(r.unit_display)),
             )?;
         }
+        self.digit_fields(&object, formatter)?;
+        put(
+            "useGrouping",
+            match r.use_grouping {
+                UseGrouping::False => Word::from_bool(false).into(),
+                UseGrouping::Auto => R::text("auto"),
+                UseGrouping::Always => R::text("always"),
+                UseGrouping::Min2 => R::text("min2"),
+            },
+        )?;
+        self.notation_fields(&object, formatter)?;
+        put(
+            "signDisplay",
+            R::text(match r.sign_display {
+                SignDisplay::Auto => "auto",
+                SignDisplay::Always => "always",
+                SignDisplay::Negative => "negative",
+                SignDisplay::Never => "never",
+                SignDisplay::ExceptZero => "exceptZero",
+            }),
+        )?;
+        self.rounding_fields(&object, formatter)?;
+        Ok(object)
+    }
+    pub(super) fn digit_fields(&self, object: &R, formatter: &Formatter) -> Result<(), Error> {
+        let put = |name, value| self.number_field(object, name, value);
+        let r = &formatter.resolved;
+        let integer = |n: u8| Word::from_i32(n.into()).into();
         put("minimumIntegerDigits", integer(r.minimum_integer_digits))?;
         if r.rounding_type != RoundingType::SignificantDigits {
             put("minimumFractionDigits", integer(r.minimum_fraction_digits))?;
@@ -741,15 +781,11 @@ impl Runtime<'_> {
                 integer(r.maximum_significant_digits),
             )?;
         }
-        put(
-            "useGrouping",
-            match r.use_grouping {
-                UseGrouping::False => Word::from_bool(false).into(),
-                UseGrouping::Auto => R::text("auto"),
-                UseGrouping::Always => R::text("always"),
-                UseGrouping::Min2 => R::text("min2"),
-            },
-        )?;
+        Ok(())
+    }
+    pub(super) fn notation_fields(&self, object: &R, formatter: &Formatter) -> Result<(), Error> {
+        let put = |name, value| self.number_field(object, name, value);
+        let r = &formatter.resolved;
         put(
             "notation",
             R::text(match r.notation {
@@ -765,16 +801,11 @@ impl Runtime<'_> {
                 R::text(patterns::compact_display(r.compact_display)),
             )?;
         }
-        put(
-            "signDisplay",
-            R::text(match r.sign_display {
-                SignDisplay::Auto => "auto",
-                SignDisplay::Always => "always",
-                SignDisplay::Negative => "negative",
-                SignDisplay::Never => "never",
-                SignDisplay::ExceptZero => "exceptZero",
-            }),
-        )?;
+        Ok(())
+    }
+    pub(super) fn rounding_fields(&self, object: &R, formatter: &Formatter) -> Result<(), Error> {
+        let put = |name, value| self.number_field(object, name, value);
+        let r = &formatter.resolved;
         put(
             "roundingIncrement",
             Word::from_i32(r.rounding_increment as i32).into(),
@@ -808,7 +839,7 @@ impl Runtime<'_> {
                 TrailingZeroDisplay::StripIfInteger => "stripIfInteger",
             }),
         )?;
-        Ok(object)
+        Ok(())
     }
 }
 

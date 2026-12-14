@@ -156,15 +156,24 @@ impl Patterns {
     // For the snapshot languages the integer categories repeat in blocks
     // of 100 after the small integers. Separate tables cover visible zeros
     // and nonzero fractions. Never convert a large coefficient to f64.
-    fn category(&self, coefficient: Option<&str>) -> u8 {
-        let Some(text) = coefficient else { return b'x' };
+    fn category(&self, coefficient: Option<&str>) -> Result<u8, Error> {
+        let Some(text) = coefficient else {
+            return Ok(b'x');
+        };
         let (integer, fraction) = text.split_once('.').unwrap_or((text, ""));
         let integer = integer.trim_start_matches('0');
-        let index = match integer.len() {
-            0 => 0,
-            1 | 2 => integer.parse::<usize>().unwrap(),
-            n => 100 + integer[n - 2..].parse::<usize>().unwrap(),
-        };
+        // Only the final two decimal digits are needed for the repeating
+        // portion. A malformed coefficient must not panic in a host call.
+        let tail = integer.as_bytes();
+        let mut index = if tail.len() > 2 { 100 } else { 0 };
+        let mut place = 1;
+        for &digit in tail.iter().rev().take(2) {
+            if !digit.is_ascii_digit() {
+                return Err(Error::Heap);
+            }
+            index += usize::from(digit - b'0') * place;
+            place *= 10;
+        }
         let table = if fraction.is_empty() {
             0
         } else if fraction.bytes().all(|d| d == b'0') {
@@ -172,7 +181,11 @@ impl Patterns {
         } else {
             2
         };
-        self.plural.as_bytes()[table * 201 + index]
+        self.plural
+            .as_bytes()
+            .get(table * 201 + index)
+            .copied()
+            .ok_or(Error::Heap)
     }
 }
 
@@ -285,7 +298,7 @@ impl Formatter {
             )
             .map_err(|_| Error::StringLimit)?;
         Ok((
-            self.patterns.category(numeric.coefficient.as_deref()),
+            self.patterns.category(numeric.coefficient.as_deref())?,
             numeric.parts,
         ))
     }
@@ -304,7 +317,7 @@ impl Formatter {
             .numeric_parts(input, symbols, grouping, |m| self.patterns.scale(m))
             .map_err(|_| Error::StringLimit)?;
         let coefficient = numeric.coefficient.as_deref();
-        let category = self.patterns.category(coefficient);
+        let category = self.patterns.category(coefficient)?;
         let mut parts = Vec::new();
         for mut part in numeric.parts {
             if let Some(currency) = &self.patterns.currency
@@ -385,5 +398,21 @@ impl Formatter {
             result = apply(self.patterns.style.unwrap(), category, false, None, result);
         }
         Ok(result)
+    }
+}
+
+impl Formatter {
+    pub(in crate::interpreter::object::intl) fn plural_coefficient(
+        &self,
+        value: &R,
+    ) -> Result<(Option<String>, i32), Error> {
+        let numeric = self.with_input(value, |input| {
+            self.resolved
+                .numeric_parts(input, &self.data.symbols, self.data.decimal_grouping, |m| {
+                    self.patterns.scale(m)
+                })
+                .map_err(|_| Error::StringLimit)
+        })?;
+        Ok((numeric.coefficient, numeric.exponent))
     }
 }
