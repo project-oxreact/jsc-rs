@@ -374,3 +374,72 @@ impl Compiler<'_> {
         ))
     }
 }
+
+impl Compiler<'_> {
+    /// `new Intl.DateTimeFormat(locales, options)` and a plain call. Options are
+    /// read and converted in spec order before any object is allocated.
+    pub(in crate::compiler) fn intl_datetime_construct(&mut self) -> Result<(i32, usize)> {
+        let first = FIRST_ARGUMENT as i32;
+        let target = first - 1;
+        let prototype = self.iterator_member(target, "prototype")?;
+        let (locales, _) = self.intl_get_canonical_locales(first)?;
+        let options = self.intl_host(Host::IntlDateTimeMethod("options"), &[first + 1])?;
+        let matcher = self.intl_option_text(options, "localeMatcher")?;
+        self.intl_host(Host::IntlDateTimeMethod("localeMatcher"), &[matcher])?;
+        let calendar = self.intl_option_text(options, "calendar")?;
+        let numbering = self.intl_option_text(options, "numberingSystem")?;
+        let hour12 = self.iterator_member(options, "hour12")?;
+        let hour_cycle = self.intl_option_text(options, "hourCycle")?;
+        let time_zone = self.intl_option_text(options, "timeZone")?;
+        let weekday = self.intl_option_text(options, "weekday")?;
+        let year = self.intl_option_text(options, "year")?;
+        let month = self.intl_option_text(options, "month")?;
+        let day = self.intl_option_text(options, "day")?;
+        let hour = self.intl_option_text(options, "hour")?;
+        let minute = self.intl_option_text(options, "minute")?;
+        let second = self.intl_option_text(options, "second")?;
+        let mut args = vec![
+            target, prototype, locales, calendar, numbering, time_zone, hour12, hour_cycle,
+            weekday, year, month, day, hour, minute, second,
+        ];
+        for name in [
+            "era",
+            "dayPeriod",
+            "fractionalSecondDigits",
+            "timeZoneName",
+            "dateStyle",
+            "timeStyle",
+        ] {
+            args.push(self.iterator_member(options, name)?);
+        }
+        Ok((self.intl_host(Host::IntlDateTimeCreate, &args)?, 2))
+    }
+
+    /// `Intl.DateTimeFormat.prototype.format`, `resolvedOptions` and
+    /// `supportedLocalesOf`.
+    pub(in crate::compiler) fn intl_datetime_method(
+        &mut self,
+        name: &'static str,
+    ) -> Result<(i32, usize)> {
+        let first = FIRST_ARGUMENT as i32;
+        if name == "supportedLocalesOf" {
+            let (locales, _) = self.intl_get_canonical_locales(first)?;
+            return Ok((
+                self.intl_host(Host::IntlDateTimeMethod(name), &[locales])?,
+                2,
+            ));
+        }
+        let receiver = first - 1;
+        if name.is_empty() {
+            self.intl_host(Host::IntlDateTimeMethod("brand"), &[receiver])?;
+            return Ok((
+                self.intl_host(Host::IntlDateTimeMethod(name), &[receiver, first])?,
+                1,
+            ));
+        }
+        Ok((
+            self.intl_host(Host::IntlDateTimeMethod(name), &[receiver])?,
+            0,
+        ))
+    }
+}

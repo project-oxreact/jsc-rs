@@ -120,6 +120,8 @@ pub(crate) enum BuiltinFrame {
     IntlGetCanonicalLocales,
     IntlNumberConstruct(bool),
     IntlNumberMethod(&'static str),
+    IntlDateTimeConstruct,
+    IntlDateTimeMethod(&'static str),
     IntlLocaleConstruct,
     IntlLocaleCall,
     IntlLocaleMethod(&'static str),
@@ -300,7 +302,9 @@ impl BuiltinFrame {
             Self::DateMethod(name, _) => dates::arity(name),
             Self::IntlGetCanonicalLocales | Self::IntlLocaleConstruct | Self::IntlLocaleCall => 1,
             Self::IntlNumberConstruct(_)
-            | Self::IntlNumberMethod("get format" | "resolvedOptions") => 0,
+            | Self::IntlNumberMethod("get format" | "resolvedOptions")
+            | Self::IntlDateTimeConstruct
+            | Self::IntlDateTimeMethod("get format" | "resolvedOptions") => 0,
             Self::IntlLocaleMethod(_) => 0,
             Self::Atomic(method) => method.length(),
             Self::Agent(method) => method.length(),
@@ -407,6 +411,9 @@ impl BuiltinFrame {
             }
             Some(HostConstructor::IntlNumberFormat) => {
                 return Some(Self::IntlNumberConstruct(construct));
+            }
+            Some(HostConstructor::IntlDateTimeFormat) => {
+                return Some(Self::IntlDateTimeConstruct);
             }
             Some(HostConstructor::IntlLocale) => {
                 return Some(if construct {
@@ -1096,6 +1103,8 @@ impl HostConstructor {
                         | IntlGetCanonicalLocales
                         | IntlNumberConstruct(_)
                         | IntlNumberMethod(_)
+                        | IntlDateTimeConstruct
+                        | IntlDateTimeMethod(_)
                         | IntlLocaleConstruct
                         | IntlLocaleCall
                         | IntlLocaleMethod(_)
@@ -1171,6 +1180,7 @@ impl HostConstructor {
             Self::Date
             | Self::IntlLocale
             | Self::IntlNumberFormat
+            | Self::IntlDateTimeFormat
             | Self::Function
             | Self::GeneratorFunction
             | Self::AsyncFunction

@@ -33,6 +33,7 @@ pub mod heap;
 pub mod inline_cache;
 pub mod interpreter;
 pub mod intl;
+pub mod intl_date_time_format;
 pub mod intl_number_format;
 pub mod jobs;
 pub mod json;
