@@ -869,6 +869,11 @@ impl Compiler<'_> {
                 Unsigned(0),
             ],
         )?;
+        // The superclass check is a host operation on a user expression.
+        // Keep its source range visible to linked sites as well as the host.
+        if matches!(callee, Callee::Host(Host::ClassHeritage)) {
+            self.expression_spans.insert(site.offset(), call);
+        }
         let callee = match callee {
             Callee::Array(method) => Callee::Array(method),
             Callee::CaptureStack { explicit } => Callee::CaptureStack { explicit },

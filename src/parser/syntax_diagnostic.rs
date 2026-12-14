@@ -33,6 +33,7 @@ fn unexpected(token: &TokenKind) -> String {
     match token {
         TokenKind::Eof => "Unexpected end of script".into(),
         TokenKind::Identifier(name) => format!("Unexpected identifier '{name}'"),
+        TokenKind::PrivateName(name) => format!("Unexpected private name {name}"),
         TokenKind::Keyword("enum") => "Unexpected use of reserved word 'enum'".into(),
         TokenKind::Keyword(word) => format!("Unexpected keyword '{word}'"),
         TokenKind::Number { value, .. } => format!("Unexpected number '{value}'"),
@@ -98,7 +99,8 @@ impl ParseError {
             }
             // Simple declarations check for conflicts just after consuming
             // the identifier, before an initializer (if any) is parsed.
-            text if text.starts_with("Cannot declare a var variable that shadows ")
+            text if text.starts_with("Cannot declare a parameter named ")
+                || text.starts_with("Cannot declare a var variable that shadows ")
                 || text.starts_with("Cannot declare a let variable twice:")
                 || text.starts_with("Cannot declare a const variable twice:") =>
             {

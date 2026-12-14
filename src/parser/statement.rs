@@ -883,7 +883,13 @@ impl Parser<'_> {
                 }
                 return Err(ParseError {
                     span,
-                    message: "duplicate parameter".into(),
+                    message: if strict && self.dynamic_parameters_end.is_none() {
+                        format!(
+                            "Cannot declare a parameter named '{param}' in strict mode as it has already been declared."
+                        )
+                    } else {
+                        "duplicate parameter".into()
+                    },
                 });
             }
         }

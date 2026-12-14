@@ -127,7 +127,7 @@ impl Compiler<'_> {
                     feature: "class heritage from a native constructor",
                 });
             }
-            Some(self.expr(p, id, depth)?)
+            Some((self.expr(p, id, depth)?, p.expr(id).span))
         } else {
             None
         };
@@ -193,13 +193,17 @@ impl Compiler<'_> {
             Entry::local(self.level, function, false),
         );
         self.emit("op_new_object", &[Register(prototype), Unsigned(0)])?;
-        if let Some(base) = heritage {
+        if let Some((base, span)) = heritage {
+            // ClassExprNode checks the superclass at the heritage expression.
+            // A throwing [[Construct]] is valid here and fails later at super.
+            let previous = self.mark_location(span.start.offset);
             self.emit_call(
                 Callee::Host(Host::ClassHeritage),
                 &[base, function, prototype],
-                (offset, offset),
+                (span.start.offset, span.end.offset),
                 false,
             )?;
+            self.mark_location(previous);
         }
         let key = self.constant(RuntimeValue::text("prototype"))?;
         self.define_data(function, key, prototype, interpreter::PROTOTYPE_ATTRIBUTES)?;

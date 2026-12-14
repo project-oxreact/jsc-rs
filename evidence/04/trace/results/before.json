@@ -1,0 +1,8 @@
+{
+  "case": "symbol",
+  "goal": "script",
+  "engine": "rust",
+  "revision": "82a2fe927475803578f56104396ad51e341324ad",
+  "sha256": "045895a42b4af19d03747bd6fe1b17d58f59c2c2692572bb593405edaa620775",
+  "stdout": "true true\ndefault threw TypeError 1 28  function is not a constructor (evaluating 'super(...args)')\nexplicit threw TypeError 6 48 before,argument,finally function is not a constructor (evaluating 'super(arg())')\nreturn ok object 42 \ncatch ok object TypeError \nabrupt threw sentinel undefined undefined  undefined\nspread threw TypeError 11 44 argument function is not a constructor (evaluating 'super(...[arg()])')\nconstruct threw TypeError 24 33 argument function is not a constructor (evaluating 'new Symbol(arg())')\ncall ok symbol undefined argument,coerce\nreflect threw TypeError 26 38 argument function is not a constructor (evaluating 'Reflect.construct(Symbol,[arg()])')\nnewTarget ok object undefined \nheritage threw TypeError 28 22  The superclass is not a constructor.\nordinary ok function undefined \n"
+}
