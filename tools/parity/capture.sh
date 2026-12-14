@@ -233,6 +233,15 @@ summary["binaries"] = {
 }
 summary["repository_revision"] = profile.get("repository_revision")
 summary["repository_dirty"] = profile.get("repository_dirty")
+params = (profile.get("icu") or {}).get("params") or {}
+tzdata = (profile.get("icu") or {}).get("tzdata") or {}
+summary["data"] = {
+    "icu": params.get("version"),
+    "unicode": params.get("version.unicode"),
+    "cldr": params.get("cldr.version"),
+    "tz": params.get("tz.version"),
+    "tzdata_sha256": tzdata.get("sha256"),
+}
 summary["native_binary"] = "$WEBKIT_RELEASE/bin/jsc"
 summary["native_library"] = "$WEBKIT_RELEASE/lib/libJavaScriptCore.so.1"
 summary["candidate_library"] = "$CARGO_TARGET_DIR/$PARITY_PROFILE/libjsc_rs.so"

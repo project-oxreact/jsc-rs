@@ -59,7 +59,8 @@ One profile directory is resolved for the whole run. `capture.sh` and
 that exact library, and check the native shell and library against
 `webkit-pin.json`. A release shell with a stale debug library is unusable
 input, not a result. The matrix needs `--all-features`; capture fails before
-running if the candidate rejects `--auto-jit`.
+running if the candidate rejects `--auto-jit`. Capture also requires a clean
+tracked tree, so commit code first and then commit the refreshed results.
 
 `capture.sh` writes raw evidence (absolute paths, local environment) to
 `tools/parity/evidence/`, which is git-ignored, and portable results to

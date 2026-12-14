@@ -55,8 +55,15 @@
       "LC_ALL": "C.UTF-8",
       "LANGUAGE": ""
     },
-    "repository_revision": "9fc10554e06066f5cf2f3ac6c92ce7e7d4d94ccc",
+    "repository_revision": "a50fdd5a6ef4ec738ef238be3b0d8f0eb696a8d0",
     "repository_dirty": false,
+    "data": {
+      "icu": "78.3",
+      "unicode": "17.0",
+      "cldr": "48.0",
+      "tz": "2026a",
+      "tzdata_sha256": "76f36b09780cd03f8d0576d0208813395e01bbc9bd861e9bdeadb4db35721fda"
+    },
     "native_binary": "$WEBKIT_RELEASE/bin/jsc",
     "native_library": "$WEBKIT_RELEASE/lib/libJavaScriptCore.so.1",
     "candidate_library": "$CARGO_TARGET_DIR/$PARITY_PROFILE/libjsc_rs.so"
@@ -86,6 +93,32 @@
     }
   },
   "clients": 13,
+  "tier_entries": {
+    "recorded": true,
+    "modes": {
+      "baseline": {
+        "cases": 11,
+        "with_entries": 1,
+        "entries": 460
+      },
+      "dfg": {
+        "cases": 11,
+        "with_entries": 1,
+        "entries": 933
+      },
+      "ftl": {
+        "cases": 11,
+        "with_entries": 1,
+        "entries": 966
+      },
+      "auto": {
+        "cases": 11,
+        "with_entries": 1,
+        "entries": 461
+      }
+    },
+    "ok": true
+  },
   "test262": {
     "open": 387,
     "gained": 0,

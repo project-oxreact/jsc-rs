@@ -26,6 +26,15 @@ exact input in the recorded environment.
 
 - Paired clients matched: 13
 
+## Tier entries
+
+| mode | cases | cases with entries | total entries |
+| --- | ---: | ---: | ---: |
+| auto | 11 | 1 | 461 |
+| baseline | 11 | 1 | 460 |
+| dfg | 11 | 1 | 933 |
+| ftl | 11 | 1 | 966 |
+
 ## Test262 open rows
 
 - Open rows: 387
@@ -50,5 +59,10 @@ exact input in the recorded environment.
 | candidate | `ae139cdd5b88f957075e896bed36fba1afcc44d3111a73357eb8ea765a0bb06f` |
 | candidate_library | `6848b2b7e984c01fe4364e2f2056dfad8ed482d54161c018fcf69a165d8fd708` |
 
-- Source revision: `9fc10554e06066f5cf2f3ac6c92ce7e7d4d94ccc`
+- Source revision: `a50fdd5a6ef4ec738ef238be3b0d8f0eb696a8d0`
 - Source dirty: False
+- ICU: 78.3
+- Unicode: 17.0
+- CLDR: 48.0
+- tz: 2026a
+- tzdata sha256: `76f36b09780cd03f8d0576d0208813395e01bbc9bd861e9bdeadb4db35721fda`
