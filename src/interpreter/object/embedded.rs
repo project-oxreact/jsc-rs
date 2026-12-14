@@ -292,3 +292,32 @@ impl ObjectRef {
         self.0.realm.new_view_object(self, view)
     }
 }
+
+impl ObjectRef {
+    pub(crate) fn embedding_new_date(&self, time: f64) -> Result<R, Error> {
+        let realm = &self.0.realm;
+        let result = realm.create_with_prototype(realm.prototypes()?.date)?;
+        result.object()?.set_date_value(time);
+        Ok(result)
+    }
+
+    pub(crate) fn embedding_new_regexp(
+        &self,
+        source: &[u16],
+        flags: crate::regexp::Flags,
+    ) -> Result<R, Error> {
+        self.0.realm.create_regex(source, flags, 0)
+    }
+
+    pub(crate) fn embedding_new_error(&self, kind: usize) -> Result<R, Error> {
+        self.0.realm.error_object(kind, None, None)
+    }
+
+    pub(crate) fn embedding_conversion(&self, numeric: bool) -> Result<R, Error> {
+        if numeric {
+            self.0.realm.number_constructor_value()
+        } else {
+            self.0.realm.string_constructor_value()
+        }
+    }
+}

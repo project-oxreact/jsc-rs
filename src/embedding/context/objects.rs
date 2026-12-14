@@ -45,6 +45,7 @@ pub(in crate::embedding) struct Properties {
     constructor: Option<constructor::Constructor>,
     intrinsic: Option<prototypes::Intrinsic>,
     date: Option<crate::date_utc::UtcDate>,
+    error_kind: Option<usize>,
     regexp: Option<Arc<regexp::Pattern>>,
     typed: Option<typed::Typed>,
     frozen: bool,
@@ -317,11 +318,7 @@ impl Snapshot<'_> {
             // lazily so a temporary parent cannot permanently publish its
             // strings and other payloads. The detached array writer still
             // needs length metadata for its index accounting.
-            let live = self.live.is_some()
-                && object.date_value().is_none()
-                && object.regex_parts().is_none()
-                && !object.is_error();
-            let mut keys = if live {
+            let mut keys = if self.live.is_some() {
                 if array {
                     vec![PropertyKey::string(mutation::LENGTH)]
                 } else {
@@ -343,10 +340,10 @@ impl Snapshot<'_> {
                     .snapshot_properties(prototype, object.date_value(), frozen);
             properties.typed = typed;
             if let Some((owner, _)) = self.live {
-                // Slot-bearing exotic objects keep their snapshot operations,
-                // but still reuse the same token across property reads.
-                if live {
-                    properties.live_owner = Some(owner);
+                properties.live_owner = Some(owner);
+                if object.is_error() {
+                    properties.error_kind =
+                        Some(self.prototypes.error_index(prototype).unwrap_or(0));
                 }
                 self.bindings
                     .push((id, RuntimeValue::Object(object.clone())));

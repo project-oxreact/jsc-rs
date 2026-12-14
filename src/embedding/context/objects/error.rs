@@ -84,8 +84,10 @@ impl OpaqueJSContext {
         cause: Option<Cause>,
     ) -> Result<usize, Failure> {
         let mut graph = Snapshot::new(self.prototypes);
+        let prototype = Some(self.prototypes.error(kind)?);
         let mut props = Properties {
-            prototype: Some(self.prototypes.error(kind)?),
+            prototype,
+            error_kind: self.prototypes.error_index(prototype),
             ..Properties::default()
         };
         // Existing handles are absent from graph.entries. Charge the

@@ -263,8 +263,16 @@ fn construct(values: &Values, args: &[usize]) -> Result<UtcDate, Failure> {
 
 impl OpaqueJSContext {
     pub(in crate::embedding) fn make_date(&self, args: &[usize]) -> Result<usize, Failure> {
+        // Copying a Date reads its internal time even if valueOf is shadowed.
+        let live = match args {
+            [id] => self.live_date_slot(*id).transpose()?.map(UtcDate::new),
+            _ => None,
+        };
         let mut values = self.values.lock().map_err(|_| Failure::Execution)?;
-        let date = construct(&values, args)?;
+        let date = match live {
+            Some(date) => date,
+            None => construct(&values, args)?,
+        };
         let id = fresh_id().ok_or(Failure::Execution)?;
         self.register_objects([id]).ok_or(Failure::Execution)?;
         let properties = Properties {
@@ -288,11 +296,17 @@ impl OpaqueJSContext {
     }
 
     pub(in crate::embedding) fn numeric_input(&self, id: usize) -> Result<Value, Failure> {
+        if let Some(result) = self.live_conversion(id, true) {
+            return result;
+        }
         let values = self.values.lock().map_err(|_| Failure::Execution)?;
         numeric_input(&values, id)
     }
 
     pub(in crate::embedding) fn string_input(&self, id: usize) -> Result<Value, Failure> {
+        if let Some(result) = self.live_conversion(id, false) {
+            return result;
+        }
         let values = self.values.lock().map_err(|_| Failure::Execution)?;
         string_input(&values, id)
     }

@@ -32,8 +32,8 @@ const FLAG_KEYS: [(&str, Flags); 8] = [
 
 #[derive(Debug)]
 pub(super) struct Pattern {
-    raw: Arc<[u16]>,
-    flags: Flags,
+    pub(super) raw: Arc<[u16]>,
+    pub(super) flags: Flags,
     source_id: usize,
     flags_id: usize,
 }
