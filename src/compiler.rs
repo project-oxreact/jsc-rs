@@ -2264,7 +2264,7 @@ impl<'a> Compiler<'a> {
         let offset = e.span.start.offset;
         match &e.kind {
             ExprKind::String(units) => self.constant(RuntimeValue::String(units.as_slice().into())),
-            ExprKind::RegExp { pattern, flags } => self.regex_literal(pattern, *flags, offset),
+            ExprKind::RegExp { pattern, flags } => self.regex_literal(pattern, *flags, e.span),
             ExprKind::Template {
                 chunks,
                 substitutions,
