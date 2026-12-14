@@ -381,6 +381,10 @@ impl ObjectRef {
             };
             let target = current.prepare(kind, vec![key_value.clone()], reflect)?;
             if !target.is_proxy() {
+                if !delete && let Some(next) = target.has_proxy(&key)? {
+                    current = next;
+                    continue;
+                }
                 let ok = if delete {
                     target.delete(key)?
                 } else {

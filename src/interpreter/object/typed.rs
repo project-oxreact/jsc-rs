@@ -178,7 +178,6 @@ const VIEW_METHODS: [&str; 30] = [
     "with",
     "at",
 ];
-const UINT8_METHODS: [&str; 4] = ["setFromHex", "toHex", "setFromBase64", "toBase64"];
 const BUFFER_METHODS: [&str; 4] = ["slice", "resize", "transfer", "transferToFixedLength"];
 /// Virtual read-only properties for views without the shell prototypes.
 const VIEW_READ_ONLY: [&str; 5] = [
@@ -562,6 +561,25 @@ impl Realm {
                     Value::int32(element.size() as i32),
                     false,
                 )?;
+            }
+            if element == ElementType::Uint8 {
+                use super::Uint8Function as F;
+                for (holder, functions) in [
+                    (constructor, &[F::FromBase64, F::FromHex][..]),
+                    (
+                        prototype,
+                        &[F::SetFromBase64, F::SetFromHex, F::ToBase64, F::ToHex][..],
+                    ),
+                ] {
+                    for &kind in functions {
+                        let value = self.dynamic_intrinsic(
+                            function,
+                            kind.name(),
+                            HostConstructor::Builtin(BuiltinFrame::Uint8(kind)),
+                        )?;
+                        define(holder, kind.name(), value, true)?;
+                    }
+                }
             }
             constructors[element as usize] = constructor;
             views[element as usize] = prototype;
@@ -1178,10 +1196,6 @@ impl ObjectRef {
         matches!(self.typed_slot(), Some(Slot::View(_)))
     }
 
-    pub(crate) fn is_uint8_constructor(&self) -> bool {
-        self.host_constructor() == Some(HostConstructor::TypedArray(Some(ElementType::Uint8)))
-    }
-
     /// Whether this is exactly a `Uint8Array` view, as `dynamicDowncast<JSUint8Array>`
     /// asks of the hex methods' receiver.
     pub(crate) fn is_uint8_array(&self) -> bool {
@@ -1374,16 +1388,6 @@ impl ObjectRef {
     pub(super) fn check_buffer_prototype(&self, key: &[u16]) -> Result<(), Error> {
         let realm = &self.0.realm;
         let id = self.identity();
-        if self.is_uint8_constructor()
-            && let Some(name) = name_of(key)
-            && matches!(name.as_str(), "fromHex" | "fromBase64")
-            && !realm
-                .space
-                .has_property(id, &PropertyKey::string(key))
-                .map_err(|_| Error::Heap)?
-        {
-            return Err(unsupported());
-        }
         for roots in realm.globals.roots.borrow().iter() {
             let Some(p) = &roots.buffers else { continue };
             if id != roots.typed_iterator_prototype
@@ -1399,10 +1403,8 @@ impl ObjectRef {
             let name = name.as_str();
             let reserved = if id == p.buffer {
                 BUFFER_METHODS.contains(&name) || BUFFER_READ_ONLY.contains(&name)
-            } else if id == p.data_view {
-                false
             } else {
-                id == p.views[ElementType::Uint8 as usize] && UINT8_METHODS.contains(&name)
+                false
             };
             if reserved
                 && id != p.buffer
@@ -1506,6 +1508,16 @@ impl ObjectRef {
                 .and_then(name_of)
                 .is_some_and(|name| is_data_view_method(&name));
         }
+        // Every realm has the base64 and hex methods as functions.
+        if self.is_uint8_array()
+            && let Some(name) = key.as_utf16().and_then(name_of)
+            && matches!(
+                name.as_str(),
+                "setFromHex" | "toHex" | "setFromBase64" | "toBase64"
+            )
+        {
+            return true;
+        }
         self.has_view_intrinsics()
             && key.as_utf16().is_some_and(|units| {
                 units.len() <= 16
@@ -1543,9 +1555,7 @@ impl ObjectRef {
         methods: &[&str],
     ) -> Result<Option<R>, Error> {
         let reserved = name.is_some_and(|n| {
-            SHARED_NAMES.contains(&n)
-                || methods.contains(&n)
-                || (UINT8_METHODS.contains(&n) && self.is_uint8_array())
+            SHARED_NAMES.contains(&n) || methods.contains(&n)
             // The DataView accessor names are prototype accessors, not own
             // properties: defining or reading one falls through to the
             // ordinary property space, as natively.
@@ -1660,7 +1670,6 @@ impl ObjectRef {
                     VIEW_READ_ONLY.contains(n)
                         || VIEW_METHODS.contains(n)
                         || SHARED_NAMES.contains(n)
-                        || (view.element_type() == ElementType::Uint8 && UINT8_METHODS.contains(n))
                 })
                 .map(|_| true)
             }
@@ -1721,29 +1730,6 @@ impl ObjectRef {
 }
 
 impl Runtime<'_> {
-    // A dynamic global may resolve to a constructor from another realm.
-    // Decode with that constructor's prototypes and restore the caller on
-    // both success and failure. Neither codec reenters the interpreter.
-    pub(crate) fn uint8_decode_member(
-        &self,
-        constructor: &ObjectRef,
-        base64: bool,
-        args: &[R],
-        site: Site<'_>,
-    ) -> Result<R, Error> {
-        let realm = self.realm();
-        let owner = realm.intrinsic_global(constructor).ok_or(Error::Heap)?;
-        let caller = realm.current_global();
-        realm.enter_global(owner);
-        let result = if base64 {
-            self.uint8_from_base64(args, site)
-        } else {
-            self.uint8_from_hex(args, site)
-        };
-        realm.enter_global(caller);
-        result
-    }
-
     fn buffer_error(&self, error: buffers::Error, site: Site<'_>) -> Error {
         match error {
             buffers::Error::Type(error) => self.throw_type_error(&error.to_string(), site),

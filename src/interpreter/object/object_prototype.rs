@@ -483,6 +483,29 @@ impl Runtime<'_> {
         Ok(true)
     }
 
+    /// Whether `regexp.test` still reads this realm's own function from its
+    /// `RegExp.prototype`, so the call can run inline. Nothing is invoked.
+    pub(crate) fn pristine_regexp_test(&self, regexp: &ObjectRef) -> Result<bool, Error> {
+        let home = self.realm.prototypes()?.regexp;
+        let key = PropertyKey::from("test");
+        let mut cursor = Some(regexp.identity());
+        while let Some(id) = cursor {
+            if id == home {
+                return Ok(self.realm.root(id)?.pristine_regexp_method(&key));
+            }
+            // A proxy or an override on the way takes the ordinary call.
+            if !matches!(self.realm.space.get_own_property(id, &key), Ok(None)) {
+                break;
+            }
+            cursor = self
+                .realm
+                .space
+                .get_prototype_of(id)
+                .map_err(|_| Error::Heap)?;
+        }
+        Ok(false)
+    }
+
     fn has_own_property(&self, receiver: &R, args: &[R], site: Site<'_>) -> Result<R, Error> {
         let key = self.property_key(argument(args, 1), site)?;
         let found = match receiver {

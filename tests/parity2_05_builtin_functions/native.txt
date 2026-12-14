@@ -1,0 +1,83 @@
+test generic throws TypeError undefined is not an object (evaluating 'test.call')
+test generic obj throws TypeError undefined is not an object (evaluating 'test.call')
+test bad result throws TypeError undefined is not an object (evaluating 'test.call')
+test no exec throws TypeError undefined is not an object (evaluating 'test.call')
+test proto throws TypeError undefined is not an object (evaluating 'test.call')
+test this 1 throws TypeError undefined is not an object (evaluating 'test.call')
+test this a throws TypeError undefined is not an object (evaluating 'test.call')
+test this undefined throws TypeError undefined is not an object (evaluating 'test.call')
+test this null throws TypeError undefined is not an object (evaluating 'test.call')
+test this true throws TypeError undefined is not an object (evaluating 'test.call')
+test order throws TypeError undefined is not an object (evaluating 'test.call')
+test no arg boolean true
+meta object test,1,function,true,false,0
+inline object true,false,true
+sticky object true,1,true,2,false,0
+own override string own
+own exec boolean false
+subclass object sub true,true
+bound object true,false
+optional object true,a
+spread boolean true
+other realm object true,true,false
+get exec
+proxy boolean true
+replaced string mine q
+deleted exec throws TypeError /a/.exec is not a function. (In '/a/.exec('a')', '/a/.exec' is undefined)
+deleted throws TypeError /a/.test is not a function. (In '/a/.test('a')', '/a/.test' is undefined)
+toHex 01ff
+toBase64 AQIDBA
+fromHex 1,255
+fromBase64 1,2,3
+setFromHex {"read":4,"written":2}
+setFromBase64 {"read":4,"written":3}
+this throws TypeError Uint8Array.prototype.toHex requires that |this| be a Uint8Array
+fromHex meta true,false,true,fromHex,1,true
+fromBase64 meta true,false,true,fromBase64,1,true
+toHex meta true,false,true,toHex,0,true
+toBase64 meta true,false,true,toBase64,0,true
+setFromHex meta true,false,true,setFromHex,1,true
+setFromBase64 meta true,false,true,setFromBase64,1,true
+toHex on undefined throws TypeError Uint8Array.prototype.toHex requires that |this| be a Uint8Array
+toHex on 1 throws TypeError Uint8Array.prototype.toHex requires that |this| be a Uint8Array
+toHex on [object Object] throws TypeError Uint8Array.prototype.toHex requires that |this| be a Uint8Array
+toHex on 0 throws TypeError Uint8Array.prototype.toHex requires that |this| be a Uint8Array
+toBase64 on undefined throws TypeError Uint8Array.prototype.toBase64 requires that |this| be a Uint8Array
+toBase64 on 1 throws TypeError Uint8Array.prototype.toBase64 requires that |this| be a Uint8Array
+toBase64 on [object Object] throws TypeError Uint8Array.prototype.toBase64 requires that |this| be a Uint8Array
+toBase64 on 0 throws TypeError Uint8Array.prototype.toBase64 requires that |this| be a Uint8Array
+setFromHex on undefined throws TypeError Uint8Array.prototype.setFromHex requires that |this| be a Uint8Array
+setFromHex on 1 throws TypeError Uint8Array.prototype.setFromHex requires that |this| be a Uint8Array
+setFromHex on [object Object] throws TypeError Uint8Array.prototype.setFromHex requires that |this| be a Uint8Array
+setFromHex on 0 throws TypeError Uint8Array.prototype.setFromHex requires that |this| be a Uint8Array
+setFromBase64 on undefined throws TypeError Uint8Array.prototype.setFromBase64 requires that |this| be a Uint8Array
+setFromBase64 on 1 throws TypeError Uint8Array.prototype.setFromBase64 requires that |this| be a Uint8Array
+setFromBase64 on [object Object] throws TypeError Uint8Array.prototype.setFromBase64 requires that |this| be a Uint8Array
+setFromBase64 on 0 throws TypeError Uint8Array.prototype.setFromBase64 requires that |this| be a Uint8Array
+borrowed 09
+static no this 10,1
+arg types throws TypeError Uint8Array.fromHex requires a string
+arg types64 throws TypeError Uint8Array.fromBase64 requires a string
+set arg throws TypeError Uint8Array.prototype.setFromHex requires a string
+odd throws SyntaxError Uint8Array.fromHex requires a string of even length
+bad throws SyntaxError Uint8Array.fromBase64 requires a valid base64 string
+data options 1,2,3
+new throws TypeError function is not a constructor (evaluating 'new (Uint8Array.fromHex)('00')')
+override own
+other realm 07,07,true
+deleted throws TypeError new Uint8Array(1).toHex is not a function. (In 'new Uint8Array(1).toHex()', 'new Uint8Array(1).toHex' is undefined)
+input get input,0,set input,1
+$_ get $_,0,set $_,1
+lastMatch get lastMatch,0,,
+$& get $&,0,,
+$1 get $1,0,,
+$9 get $9,0,,
+$' get $',0,,
+leftContext get leftContext,0,,
+Symbol toString toString,0,true,function,length,name
+Symbol valueOf valueOf,0,true,function,length,name
+plain test throws TypeError
+string test throws TypeError
+buffer toHex throws TypeError
+literal toBase64 throws TypeError
+int8 setFromHex throws TypeError

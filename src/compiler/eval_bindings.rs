@@ -570,7 +570,8 @@ impl Compiler<'_> {
             // JSC reports the missing slot on Get. A proxy gets a single
             // [[Get]] trap even if that trap returns undefined.
             let found = self.out.new_label();
-            let proxy = self.emit_call(Callee::Host(Host::IsProxy), &[object], (0, 0), false)?;
+            let proxy =
+                self.emit_call(Callee::Host(Host::IsProxy), &[object, key], (0, 0), false)?;
             self.out
                 .branch(opcode("op_jtrue"), &[Register(proxy)], found)?;
             let present = self.local()?;

@@ -1207,11 +1207,10 @@ impl Realm {
             } else {
                 None
             };
-            // JSC uses the legacy property name for both accessors.
-            self.name_intrinsic(getter, function_prototype, name, 0.)?;
+            self.name_intrinsic(getter, function_prototype, &format!("get {name}"), 0.)?;
             register_legacy(getter, false);
             if let Some(setter) = setter {
-                self.name_intrinsic(setter, function_prototype, name, 1.)?;
+                self.name_intrinsic(setter, function_prototype, &format!("set {name}"), 1.)?;
                 register_legacy(setter, true);
             }
             space.define_own_property(
@@ -1945,6 +1944,8 @@ impl ObjectRef {
             HostConstructor::Builtin(BuiltinFrame::RegExpExec)
         } else if key == &PropertyKey::from("compile") {
             HostConstructor::Builtin(BuiltinFrame::RegExpCompile)
+        } else if key == &PropertyKey::from("test") {
+            HostConstructor::Builtin(BuiltinFrame::RegExpTest)
         } else if self
             .0
             .realm

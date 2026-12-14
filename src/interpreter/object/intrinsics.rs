@@ -7,6 +7,32 @@ use crate::property::Descriptor;
 use primitive_objects::NumberStatic;
 use prototypes::Prototypes;
 
+/// The `Uint8Array` base64 and hex functions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Uint8Function {
+    FromBase64,
+    FromHex,
+    SetFromBase64,
+    SetFromHex,
+    ToBase64,
+    ToHex,
+}
+impl Uint8Function {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::FromBase64 => "fromBase64",
+            Self::FromHex => "fromHex",
+            Self::SetFromBase64 => "setFromBase64",
+            Self::SetFromHex => "setFromHex",
+            Self::ToBase64 => "toBase64",
+            Self::ToHex => "toHex",
+        }
+    }
+    fn length(self) -> u32 {
+        u32::from(!matches!(self, Self::ToBase64 | Self::ToHex))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum BuiltinFrame {
     JsonParse,
@@ -217,6 +243,8 @@ pub(crate) enum BuiltinFrame {
     RegExpReplace,
     RegExpExec,
     RegExpCompile,
+    RegExpTest,
+    Uint8(Uint8Function),
     RegExpFlagsGetter,
     DerivedRegExp,
     RegExp {
@@ -412,6 +440,7 @@ impl BuiltinFrame {
             Self::ParseInt | Self::Math("atan2" | "hypot" | "imul" | "min" | "max" | "pow") => 2,
             Self::WasmCustomSections => 2,
             Self::RegExpCompile => 2,
+            Self::Uint8(function) => function.length(),
             _ => 1,
         }
     }
@@ -863,6 +892,7 @@ impl Realm {
         )?;
         method(roots.regexp, "compile", BuiltinFrame::RegExpCompile)?;
         method(roots.regexp, "exec", BuiltinFrame::RegExpExec)?;
+        method(roots.regexp, "test", BuiltinFrame::RegExpTest)?;
         method(roots.string, "split", BuiltinFrame::StringSplit)?;
         method(roots.string, "matchAll", BuiltinFrame::StringMatchAll)?;
         method(roots.string, "match", BuiltinFrame::StringMatch)?;

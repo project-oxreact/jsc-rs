@@ -1008,6 +1008,14 @@ impl Compiler<'_> {
     }
 
     fn unsupported_member_call(&self, p: &Program, object: ExprId, property: &Property) -> bool {
+        // The base64 and hex methods are real functions in every realm, so any
+        // receiver reads the property.
+        if matches!(
+            Self::spelled_key(p, property).as_deref(),
+            Some("fromHex" | "fromBase64" | "toHex" | "toBase64" | "setFromHex" | "setFromBase64")
+        ) {
+            return false;
+        }
         match &p.expr(object).kind {
             ExprKind::Identifier(name)
                 if self.shell && builtins::typed_array_element(name).is_some() =>

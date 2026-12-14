@@ -450,18 +450,8 @@ pub(super) enum Host {
     /// `subarray`, which only the typed arrays have. The other typed array methods
     /// share the names of `Map.set`, `Array.fill`, `Array.copyWithin` and `slice`.
     TypedSubarray,
-    /// `toHex`, `setFromHex` and `toBase64`, which only a `Uint8Array` has; on
-    /// every other receiver they are not functions, like `subarray` on a non-view.
-    TypedToHex,
-    TypedSetFromHex,
-    TypedToBase64,
-    TypedSetFromBase64,
-    /// `Uint8Array.fromHex(string)` and `Uint8Array.fromBase64(string)`,
-    /// resolved either statically or on a live constructor reference.
-    Uint8Decode {
-        base64: bool,
-        member: bool,
-    },
+    /// The body of a `Uint8Array` base64 or hex function, receiver first.
+    Uint8Call(crate::interpreter::Uint8Function),
     /// A step of the loop `forEach`, `map` and `filter` run on a typed array.
     TypedIteration(TypedStep),
     Typed(crate::interpreter::TypedOp),
@@ -526,12 +516,7 @@ impl Host {
             Self::BufferResize
             | Self::BufferTransfer { .. }
             | Self::DataViewAccess { .. }
-            | Self::TypedSubarray
-            | Self::Uint8Decode { member: true, .. }
-            | Self::TypedToHex
-            | Self::TypedSetFromHex
-            | Self::TypedToBase64
-            | Self::TypedSetFromBase64 => true,
+            | Self::TypedSubarray => true,
             Self::Date(date) => date.takes_receiver(),
             _ => false,
         }
@@ -777,12 +762,6 @@ impl Compiler<'_> {
         {
             match name.as_str() {
                 "ArrayBuffer" if key == "isView" => return Some(Host::IsView),
-                "Uint8Array" if !self.shell && matches!(key, "fromHex" | "fromBase64") => {
-                    return Some(Host::Uint8Decode {
-                        base64: key == "fromBase64",
-                        member: false,
-                    });
-                }
                 "Object" | "Reflect" => return None,
                 "JSON" => return None,
                 // A shell lets a script replace any property of Number, so the
@@ -859,24 +838,6 @@ impl Compiler<'_> {
         }
         if key == "subarray" {
             return Some(Host::TypedSubarray);
-        }
-        if matches!(key, "fromHex" | "fromBase64") {
-            return Some(Host::Uint8Decode {
-                base64: key == "fromBase64",
-                member: true,
-            });
-        }
-        if key == "toHex" {
-            return Some(Host::TypedToHex);
-        }
-        if key == "setFromHex" {
-            return Some(Host::TypedSetFromHex);
-        }
-        if key == "toBase64" {
-            return Some(Host::TypedToBase64);
-        }
-        if key == "setFromBase64" {
-            return Some(Host::TypedSetFromBase64);
         }
         if let Some(method) = CollectionMethod::from_name(key) {
             return Some(Host::CollectionMethod(method));
@@ -999,12 +960,6 @@ fn virtual_method(receiver: &RuntimeValue, key: &RuntimeValue) -> Option<Host> {
             object.is_some_and(|o| o.is_array_buffer())
         }
         Host::TypedSubarray => typed,
-        Host::Uint8Decode { .. } => object.is_some_and(|o| o.is_uint8_constructor()),
-        // Only a Uint8Array has the hex and base64 methods; elsewhere they are undefined.
-        Host::TypedToHex
-        | Host::TypedSetFromHex
-        | Host::TypedToBase64
-        | Host::TypedSetFromBase64 => object.is_some_and(|o| o.is_uint8_array()),
         // The shell's DataView.prototype holds the real methods; only a realm without
         // them has these as virtual ones.
         Host::DataViewAccess { .. } => {
@@ -1025,12 +980,33 @@ fn missing_intrinsic(receiver: &RuntimeValue, key: &RuntimeValue) -> bool {
     if receiver.date_value().is_some() && date::is_method_key(key) {
         return false;
     }
+    // These are functions of `Uint8Array.prototype`; elsewhere they are absent.
+    if ["setFromHex", "toHex", "setFromBase64", "toBase64"]
+        .iter()
+        .any(|name| is_key(key, name))
+    {
+        return false;
+    }
     if matches!(receiver, RuntimeValue::Object(o) if o.is_typed()
         && !o.has_real_data_view_members())
     {
         return true;
     }
+    if matches!(receiver, RuntimeValue::Object(o) if o.is_regexp()) && is_regexp_function_key(key) {
+        return false;
+    }
     virtual_method(receiver, key).is_some()
+}
+
+fn is_key(key: &RuntimeValue, name: &str) -> bool {
+    key.as_utf16()
+        .is_some_and(|units| units.iter().copied().eq(name.encode_utf16()))
+}
+
+/// The `RegExp.prototype` methods that are functions despite also having a
+/// call-site lowering.
+fn is_regexp_function_key(key: &RuntimeValue) -> bool {
+    is_key(key, "test") || is_key(key, "exec")
 }
 
 /// The typed array constructors. BigInt elements need BigInt values.
@@ -1316,6 +1292,15 @@ impl Builtin {
                 && runtime.array_search_stays_host(array, first)?
             {
                 false
+            } else if is_regexp_function_key(first)
+                && !receiver.as_scalar().is_some_and(Word::is_undefined_or_null)
+            {
+                // These are real functions, so the property is read. Only an
+                // untouched `test` of a RegExp runs inline.
+                !matches!(receiver, RuntimeValue::Object(o)
+                    if o.is_regexp()
+                        && is_key(first, "test")
+                        && runtime.pristine_regexp_test(o)?)
             } else {
                 runtime.has_method(receiver, first, home, site)?
             };
@@ -1951,22 +1936,6 @@ impl Builtin {
             }
             return runtime.typed_array_method(method, view, &args[1..], site);
         }
-        // The Uint8Array-only hex methods refuse a receiver they do not have,
-        // exactly as `subarray` below does. A property the script gave the
-        // view is the callee instead, which the compiler's dispatch above has
-        // already settled.
-        if let Some(method) = match self.host {
-            Host::TypedToHex => Some(HexMethod::ToHex),
-            Host::TypedSetFromHex => Some(HexMethod::SetFromHex),
-            _ => None,
-        } && let RuntimeValue::Object(view) = first
-            && view.is_uint8_array()
-        {
-            return runtime.uint8_hex_method(method, view, &args[1..], site);
-        }
-        if matches!(self.host, Host::TypedToHex | Host::TypedSetFromHex) {
-            return Err(number_receiver_error(first, &runtime, site));
-        }
         // A string method of a String object works on the string it holds.
         let boxed_receiver;
         let args = match first {
@@ -1982,16 +1951,29 @@ impl Builtin {
             }
             _ => args,
         };
-        if matches!(self.host, Host::TypedToBase64 | Host::TypedSetFromBase64) {
-            if let RuntimeValue::Object(view) = first
-                && view.is_uint8_array()
-            {
-                if matches!(self.host, Host::TypedToBase64) {
-                    return runtime.uint8_to_base64(view, &args[1..], site);
-                }
-                return runtime.uint8_set_from_base64(view, &args[1..], site);
-            }
-            return Err(number_receiver_error(first, &runtime, site));
+        if let Host::Uint8Call(function) = self.host {
+            use crate::interpreter::Uint8Function as F;
+            let rest = &args[1..];
+            let view = match function {
+                F::FromBase64 => return runtime.uint8_from_base64(rest, site),
+                F::FromHex => return runtime.uint8_from_hex(rest, site),
+                _ => match first {
+                    RuntimeValue::Object(view) if view.is_uint8_array() => view,
+                    _ => {
+                        let message = format!(
+                            "Uint8Array.prototype.{} requires that |this| be a Uint8Array",
+                            function.name()
+                        );
+                        return Err(runtime.throw_type_error(&message, site));
+                    }
+                },
+            };
+            return match function {
+                F::ToHex => runtime.uint8_hex_method(HexMethod::ToHex, view, rest, site),
+                F::SetFromHex => runtime.uint8_hex_method(HexMethod::SetFromHex, view, rest, site),
+                F::ToBase64 => runtime.uint8_to_base64(view, rest, site),
+                _ => runtime.uint8_set_from_base64(view, rest, site),
+            };
         }
         if let Some(error) = symbol_conversion_error(self.host, args) {
             return Err(error);
@@ -2908,7 +2890,17 @@ impl Builtin {
             })
             .map_or(Word::UNDEFINED, |n| Word::from_number_purified(n as f64)),
             Host::IsProxy => {
-                Word::from_bool(matches!(first,RuntimeValue::Object(o) if o.is_proxy()))
+                // With a name, a proxy on the prototype chain counts too.
+                Word::from_bool(match first {
+                    RuntimeValue::Object(o) => {
+                        o.is_proxy()
+                            || match args.get(1) {
+                                Some(name) => o.name_reaches_proxy(name)?,
+                                None => false,
+                            }
+                    }
+                    _ => false,
+                })
             }
             Host::NumberReceiver => {
                 return runtime.primitive_method(PrimitiveMethod::NumberValueOf, first, &[], site);
@@ -2937,14 +2929,11 @@ impl Builtin {
                 return Ok(first.clone());
             }
             Host::RegExpTestReceiver => {
-                let RuntimeValue::Object(object) = first else {
+                if !matches!(first, RuntimeValue::Object(_)) {
                     return Err(runtime.throw_type_error(
                         "RegExp.prototype.test requires that |this| be an Object",
                         site,
                     ));
-                };
-                if !object.is_regexp() && !object.inherits_regexp_prototype()? {
-                    return Err(regex_receiver_error(&runtime, site));
                 }
                 Word::UNDEFINED
             }
@@ -3161,32 +3150,6 @@ impl Builtin {
             Host::ArrayBuffer => {
                 return runtime.construct_array_buffer(args, self.construct, site);
             }
-            Host::Uint8Decode { base64, member } => {
-                // A static, not a constructor: `new` on it is the pinned refusal.
-                if self.construct {
-                    return Err(runtime.throw_type_error(
-                        &format!(
-                            "function is not a constructor (evaluating '{}')",
-                            call_text(site)
-                        ),
-                        site,
-                    ));
-                }
-                if member {
-                    let RuntimeValue::Object(constructor) = first else {
-                        return Err(number_receiver_error(first, &runtime, site));
-                    };
-                    if !constructor.is_uint8_constructor() {
-                        return Err(number_receiver_error(first, &runtime, site));
-                    }
-                    return runtime.uint8_decode_member(constructor, base64, &args[1..], site);
-                }
-                return if base64 {
-                    runtime.uint8_from_base64(args, site)
-                } else {
-                    runtime.uint8_from_hex(args, site)
-                };
-            }
             Host::TypedArray(element) => {
                 return runtime.construct_typed_array(element, args, self.construct, site);
             }
@@ -3224,14 +3187,7 @@ impl Builtin {
                 }
                 return Err(number_receiver_error(first, &runtime, site));
             }
-            Host::TypedToHex
-            | Host::TypedSetFromHex
-            | Host::TypedToBase64
-            | Host::TypedSetFromBase64 => {
-                // Handled with the other typed array methods above; a receiver
-                // that is not a Uint8Array is not a function here.
-                return Err(number_receiver_error(first, &runtime, site));
-            }
+            Host::Uint8Call(_) => unreachable!("handled before the argument checks"),
             Host::BufferResize => {
                 // Only an ArrayBuffer has the method; elsewhere it is not a function.
                 let RuntimeValue::Object(buffer) = first else {

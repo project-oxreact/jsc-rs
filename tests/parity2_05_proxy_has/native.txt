@@ -1,0 +1,25 @@
+a true
+b true
+c true
+d true
+e true
+f true
+g true
+h true
+has x
+trap true
+has x
+trap deep true
+own shadows true
+has z
+reflect trap chain true
+throwing throws RangeError boom
+invariant throws TypeError Proxy 'has' must return 'true' for a non-extensible 'target' object with a configurable property
+revoked throws TypeError Proxy has already been revoked. No more operations are allowed to be performed on it
+get length
+has 0
+get 0
+forEach a
+has x
+with inner
+symbol true

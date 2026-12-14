@@ -285,6 +285,9 @@ impl Runtime<'_> {
         if object.is_proxy() {
             return object.proxy_query(key, false, false, true);
         }
+        if let Some(proxy) = object.has_proxy(&key)? {
+            return proxy.proxy_query(key, false, false, true);
+        }
         let found = self
             .realm()
             .space
