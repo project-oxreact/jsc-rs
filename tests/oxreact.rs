@@ -21,27 +21,7 @@ if (events.join("|") !== "mounted 0|updated 1|unmounted 0") throw Error(events.j
 process.stdout.write(code);
 "#;
 
-const APP: &str = r#"
-import { installDOM } from "./packages/@oxreact/dom/src/index.ts";
-const doc = installDOM(globalThis);
-const root = doc.createElement("div");
-doc.body.appendChild(root);
-const {createRoot} = require("react-dom/client");
-const {flushSync} = require("react-dom");
-const {createElement} = require("react");
-const {App} = require("./apps/counter/src/App.tsx");
-const ui = createRoot(root);
-flushSync(() => ui.render(createElement(App)));
-const card = root.firstChild.firstChild;
-const readout = card.childNodes[1];
-const increment = card.childNodes[2].childNodes[1];
-if (increment.getAttribute("data-testid") !== "inc") throw Error("unexpected counter markup");
-print("mounted", readout.textContent);
-flushSync(() => increment.dispatchEvent(new MouseEvent("click", {bubbles:true})));
-print("updated", readout.textContent);
-ui.unmount();
-print("unmounted", root.childNodes.length);
-"#;
+const APP: &str = include_str!("oxreact/counter.js");
 
 fn counter() -> jsc_rs::compiler::Script {
     let output = Command::new("timeout")
