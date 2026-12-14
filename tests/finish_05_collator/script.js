@@ -2,7 +2,7 @@ var log = [];
 function str(v) { if (Array.isArray(v)) return "[" + v.map(str).join(",") + "]"; if (v !== null && typeof v === "object") return "{" + Object.keys(v).map(k => k + ":" + str(v[k])).join(",") + "}"; return String(v); }
 // The message for ToObject(null) differs from the shell's source appendix.
 function kind(f) { try { return str(f()); } catch (e) { return e.constructor.name; } }
-function show(label, f) { log = []; var r; try { r = str(f()); } catch (e) { r = "THROW " + e.constructor.name + ": " + e.message; } print(label, "=>", r, log.length ? "| " + log.join(" ") : ""); }
+function show(label, f) { log = []; var r; try { r = str(f()); } catch (e) { r = "THROW " + e.constructor.name + ": " + e.message; } if (log.length) print(label, "=>", r, "| " + log.join(" ")); else print(label, "=>", r); }
 var C = Intl.Collator;
 var words = ["a", "A", "á", "á", "b", "ae", "ä", "z", "ö", "o", "a-b", "a b", "ab", "a10", "a9", "a2", "", "ch", "h", "ก", "\ud800", "😀", "中", "文"];
 var locales = [undefined, "en", "en-US", "de", "de-u-co-phonebk", "sv", "es-u-co-trad", "th", "da", "zh", "zh-TW", "zh-u-co-stroke", "ja", "en-u-kn", "en-u-kn-false", "en-u-kf-upper", "en-u-kf-lower-kn-true", "de-u-co-standard", "de-u-co-search", "xx", "tlh", ["fr-CA", "en"], "en-u-nu-arab"];
