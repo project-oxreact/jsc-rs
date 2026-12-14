@@ -1,0 +1,27 @@
+{
+  "webkit": "6468bf53e0a3a1fb364fc0bd894b35dbc50af01b",
+  "icu": "78.3",
+  "unicode": "17.0",
+  "cldr": "48.0",
+  "tzdb": "2026a",
+  "license": "src/interpreter/object/intl/LICENSE-UNICODE",
+  "libraries": {
+    "libicudata.so.78.3": "d72003b08760852bee4c80cff32c1e6248ae6b1fda5bd313482733a4d5e70dc9",
+    "libicui18n.so.78.3": "60d7ad7b3f8e6e1c42895c03379954ee46008948dcdb2e556fa8e4c875742c60",
+    "libicuuc.so.78.3": "c99f0dd0c797c07f9ab64413d36c595393cdded6fa04cc4edd6f6a521fd155ca"
+  },
+  "sha256": {
+    "src/intl/services/aliases.tsv": "35b8378fa758357271eb4c45652c638b685fa3fe8a8def2c4d6bc91e1c00ef74",
+    "src/intl/services/clocks.tsv": "c3a0cb365a74e9e157a6b829c69721f100664409335a3b6edc5bf0528191281d",
+    "src/intl/services/cycles.tsv": "efbc9e7cdda69a8a6c28d745610e0e864cf60b79ae86515489ed81185f17dda8",
+    "src/intl/services/likely.tsv": "ca4653938ae39fe649b5caf6f94a39f98ed0464ed403bbace03d82e08ca186f4",
+    "src/intl/services/locales.tsv": "7cc82322e2c90b3a20e9d735af44ac2191be00c26681812619a29859cf98b77a",
+    "src/intl/services/regions.tsv": "41f792b34b133a0d6c9cf1a6dc714e126a937f7b4d27a77d0449af4de465e259",
+    "src/intl/services/transitions.tsv": "f6a1d3693a41ecf75c0e559359d3477c91083f317d4a60c34149dfc72059e275",
+    "src/intl/services/values.tsv": "d2e28df1052086498d7781675b5e242b8aa3092dd384d433083784c89455b70f",
+    "src/intl/services/zones.tsv": "44dded832e557d6e3de46015a40f7308432f88522a70cb8b867894da43eb989f",
+    "src/intl_date_time_format/names.tsv": "27894a8497f8b6a1520565ff84065df7742cc62ae8d4adb2f9c44150f457e1a7",
+    "src/intl_date_time_format/numbers.tsv": "7d031c815686daac22f6253e580a3148cf180445aa6e2693c79dd63deeb5295d",
+    "src/intl_date_time_format/patterns.tsv": "7127e5843aa8b4864df4906396ffedc1603b716dc3e92b8c334edec6f204aec7"
+  }
+}

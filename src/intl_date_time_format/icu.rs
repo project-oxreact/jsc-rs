@@ -303,7 +303,8 @@ impl Format {
         }
         let f = api()?;
         let locale = match hc {
-            Some(hc) => format!("{}-hc-{hc}", self.locale),
+            Some(hc) if self.locale.contains("-u-") => format!("{}-hc-{hc}", self.locale),
+            Some(hc) => format!("{}-u-hc-{hc}", self.locale),
             None => self.locale.clone(),
         };
         let id = CString::new(locale).ok()?;

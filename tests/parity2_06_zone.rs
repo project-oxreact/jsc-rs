@@ -44,3 +44,125 @@ fn transitions_and_inverse_offsets() {
         None
     );
 }
+
+#[test]
+fn calendar_lookup_respects_aliases_extensions_and_unsupported_types() {
+    use jsc_rs::intl::services::calendar_for_locale;
+    let ids = supported_values("calendar").unwrap();
+    assert_eq!(ids.len(), 16);
+    for id in ids {
+        assert_eq!(calendar_id(&id.to_ascii_uppercase()), Some(id));
+        assert_eq!(calendar_for_locale(&format!("fr-FR-u-ca-{id}")), Some(id));
+    }
+    for (request, expected) in [
+        ("de-DE", "gregory"),
+        ("th-TH", "buddhist"),
+        ("fa-IR-u-nu-latn", "persian"),
+        ("fa-IR-u-ca-foobar", "persian"),
+        ("ja-JP-u-ca-japanese", "japanese"),
+        ("ar-EG-u-ca-islamic", "islamic-tbla"),
+        ("en-u-ca-islamicc", "islamic-civil"),
+        ("fr-u-ca-ethiopic-amete-alem", "ethioaa"),
+        ("de-XX-u-ca-iso8601", "iso8601"),
+    ] {
+        assert_eq!(calendar_for_locale(request), Some(expected), "{request}");
+    }
+    assert_eq!(calendar_for_locale("zz-ZZ-u-ca-iso8601"), None);
+    assert_eq!(calendar_for_locale("bad_locale"), None);
+    assert_eq!(calendar_id("islamic-rgsa"), None);
+}
+
+#[test]
+fn pinned_rules_cover_all_links_and_primary_names() {
+    let mut links = 0;
+    for row in include_str!("../src/intl/services/zones.tsv").lines() {
+        let (id, primary) = row.split_once('\t').unwrap();
+        let zone = named_zone(&id.to_ascii_lowercase()).unwrap();
+        assert_eq!(zone.identifier, id);
+        assert_eq!(zone.primary, primary);
+        let root = named_zone(primary).unwrap();
+        assert_eq!(root.identifier, root.primary);
+        let rules = zone.rules().unwrap();
+        assert_eq!(rules.offset_at(0), root.rules().unwrap().offset_at(0));
+        links += usize::from(id != primary);
+    }
+    assert_eq!(links, 154);
+}
+
+#[test]
+fn portable_offsets_gaps_folds_and_cycle_edges() {
+    let ny = named_zone("US/Eastern").unwrap().rules().unwrap();
+    let spring = 1_615_705_200_000;
+    let fall = 1_636_264_800_000;
+    assert_eq!(ny.transition(spring - 1, true), Some(spring));
+    assert_eq!(ny.transition(spring, true), Some(fall));
+    assert_eq!(ny.transition(fall, false), Some(spring));
+    assert_eq!(ny.transition(fall + 1, false), Some(fall));
+    assert_eq!(ny.offset_at(spring - 1), -18_000_000);
+    assert_eq!(ny.offset_at(spring), -14_400_000);
+    assert!(ny.possible_instants(1_615_689_000_000).unwrap().is_empty());
+    assert_eq!(
+        ny.possible_instants(1_636_248_600_000).unwrap(),
+        [1_636_263_000_000, 1_636_266_600_000]
+    );
+    let lord_howe = named_zone("Australia/Lord_Howe").unwrap().rules().unwrap();
+    let fold = lord_howe.possible_instants(1_617_500_700_000).unwrap();
+    assert_eq!(fold.len(), 2);
+    assert_eq!(fold[1] - fold[0], 1_800_000);
+    assert!(
+        lord_howe
+            .possible_instants(1_601_777_700_000)
+            .unwrap()
+            .is_empty()
+    );
+    let apia = named_zone("Pacific/Apia").unwrap().rules().unwrap();
+    assert!(
+        apia.possible_instants(1_325_246_400_000)
+            .unwrap()
+            .is_empty()
+    );
+    let utc = named_zone("Etc/GMT").unwrap().rules().unwrap();
+    assert_eq!(utc.offset_at(-8_640_000_000_000_000), 0);
+    assert_eq!(utc.transition(0, true), None);
+    assert_eq!(utc.transition(0, false), None);
+    let cycle = 146_097 * 86_400_000_i64;
+    let edge = 4_102_444_800_000;
+    for forward in [false, true] {
+        let transition = ny.transition(edge, forward).unwrap();
+        assert_eq!(
+            ny.transition(edge + cycle, forward),
+            Some(transition + cycle)
+        );
+    }
+}
+
+#[cfg(feature = "system-icu")]
+#[test]
+fn all_primary_zones_agree_with_the_pinned_live_provider() {
+    use jsc_rs::date_zone::DateCache;
+    for primary in supported_values("timeZone").unwrap() {
+        let rules = named_zone(primary).unwrap().rules().unwrap();
+        let mut live = DateCache::new(primary).unwrap();
+        for ms in [
+            -2_208_988_800_000,
+            0,
+            1_609_459_200_000,
+            1_625_097_600_000,
+            4_102_444_800_000,
+            16_725_225_600_000,
+        ] {
+            assert_eq!(
+                live.offset_at(ms),
+                Some(rules.offset_at(ms)),
+                "{primary} {ms}"
+            );
+            for next in [false, true] {
+                assert_eq!(
+                    live.transition(ms, next).unwrap(),
+                    rules.transition(ms, next),
+                    "{primary} {ms} {next}"
+                );
+            }
+        }
+    }
+}

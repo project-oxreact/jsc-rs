@@ -2,14 +2,16 @@
 //! Portable Gregorian formatter. The snapshot factors date and time
 //! skeletons separately to avoid a Cartesian product of all fields.
 use super::{FormatError, Options, Part, is_twelve};
+use crate::intl::services::{ZoneRules, named_zone};
 use std::{collections::HashMap, sync::OnceLock};
 
 #[derive(Debug)]
 pub(super) struct Format {
     pattern: String,
     id: &'static str,
-    zero: u32,
+    glyphs: [char; 10],
     offset: i32,
+    rules: Option<ZoneRules>,
     gmt: bool,
 }
 
@@ -34,7 +36,7 @@ impl Format {
         base: &str,
         calendar: &str,
         system: &str,
-        offset: i32,
+        offset: Option<i32>,
         o: Options,
         cycle: Option<&str>,
     ) -> Result<(Self, String), FormatError> {
@@ -83,6 +85,27 @@ impl Format {
                 clock = clock.replace('h', "K");
             }
         }
+        let mut numbers = include_str!("numbers.tsv")
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .find_map(|(id, data)| (id == system).then_some(data))
+            .ok_or(FormatError::Unsupported("date numbering system"))?
+            .split('\t');
+        let glyphs = numbers
+            .next()
+            .and_then(|s| s.chars().collect::<Vec<_>>().try_into().ok())
+            .ok_or(FormatError::Unsupported("date digits"))?;
+        // Only the literal between seconds and fractional seconds changes.
+        // Month punctuation and any quoted text in the pattern stay intact.
+        if let Some(index) = clock.find('S')
+            && let Some((point, _)) = clock[..index].char_indices().next_back()
+            && clock[..point].ends_with('s')
+        {
+            let separator = numbers
+                .nth(col)
+                .ok_or(FormatError::Unsupported("date decimal"))?;
+            clock.replace_range(point..index, separator);
+        }
         let mut result = date.to_owned();
         if !clock.is_empty() || !zone.is_empty() {
             if !date.is_empty() {
@@ -105,13 +128,15 @@ impl Format {
             result.push_str(&clock);
             result.push_str(&zone);
         }
-        let zero = match system {
-            "arab" => 0x660,
-            "arabext" => 0x6f0,
-            "deva" => 0x966,
-            "beng" => 0x9e6,
-            "fullwide" => 0xff10,
-            _ => 0x30,
+        let rules = if offset.is_none() {
+            Some(
+                o.time_zone
+                    .and_then(named_zone)
+                    .and_then(|z| z.rules())
+                    .ok_or(FormatError::Unsupported("zone rules"))?,
+            )
+        } else {
+            None
         };
         let gmt = o
             .time_zone
@@ -120,8 +145,9 @@ impl Format {
             Self {
                 pattern: result.clone(),
                 id,
-                offset,
-                zero,
+                offset: offset.unwrap_or_default(),
+                rules,
+                glyphs,
                 gmt,
             },
             result,
@@ -129,15 +155,11 @@ impl Format {
     }
 
     fn digits(&self, text: String) -> String {
-        if self.zero == 48 {
+        if self.glyphs[0] == '0' {
             return text;
         }
         text.chars()
-            .map(|c| {
-                c.to_digit(10)
-                    .and_then(|n| char::from_u32(self.zero + n))
-                    .unwrap_or(c)
-            })
+            .map(|c| c.to_digit(10).map(|n| self.glyphs[n as usize]).unwrap_or(c))
             .collect()
     }
 
@@ -150,7 +172,11 @@ impl Format {
         row.nth(index).map(str::to_owned)
     }
 
-    fn zone(&self, c: char, long: bool) -> Option<String> {
+    fn offset_at(&self, ms: i64) -> i32 {
+        self.rules.map_or(self.offset, |rules| rules.offset_at(ms))
+    }
+
+    fn zone(&self, c: char, long: bool, offset: i32) -> Option<String> {
         let width = match (c, long) {
             ('O', true) => "longOffset",
             ('O', false) => "shortOffset",
@@ -159,18 +185,30 @@ impl Format {
             (_, true) => "long",
             (_, false) => "short",
         };
-        if self.offset == 0 {
+        if offset == 0 && c != 'O' && self.rules.is_none() {
             return self.name(if self.gmt { "gmt" } else { "timeZoneName" }, width, 0);
         }
-        let sign = if self.offset < 0 { '-' } else { '+' };
-        let minutes = self.offset.abs() / 60000;
+        let sign = match (offset < 0, self.id) {
+            (true, "fr-FR") => '−',
+            (true, _) => '-',
+            _ => '+',
+        };
+        let seconds = offset.abs() / 1000;
+        let minutes = seconds / 60;
         let (h, m) = (minutes / 60, minutes % 60);
         let prefix = match self.id {
             "fr-FR" => "UTC",
             "ar-EG" => "غرينتش",
             _ => "GMT",
         };
-        let value = if long {
+        let value = if seconds % 60 != 0 {
+            let hour = if long {
+                format!("{h:02}")
+            } else {
+                h.to_string()
+            };
+            format!("{hour}:{m:02}:{:02}", seconds % 60)
+        } else if long {
             format!("{h:02}:{m:02}")
         } else if m == 0 {
             h.to_string()
@@ -181,7 +219,8 @@ impl Format {
     }
 
     pub(super) fn parts(&self, ms: f64) -> Option<Vec<Part>> {
-        let local = ms as i64 + i64::from(self.offset);
+        let offset = self.offset_at(ms as i64);
+        let local = ms as i64 + i64::from(offset);
         let days = local.div_euclid(86400000);
         let (year, month, day) = crate::calendar::year_month_day_from_days(days as i32);
         let hour = local.div_euclid(3600000).rem_euclid(24);
@@ -265,7 +304,7 @@ impl Format {
                     self.name("dayPeriod", "am", (hour / 12) as usize)?,
                 ),
                 'B' | 'b' => ("dayPeriod", self.name("dayPeriod", width, hour as usize)?),
-                'z' | 'v' | 'O' => ("timeZoneName", self.zone(c, n == 4)?),
+                'z' | 'v' | 'O' => ("timeZoneName", self.zone(c, n == 4, offset)?),
                 _ => return None,
             };
             push(kind, value);
@@ -281,7 +320,7 @@ impl Format {
     pub(super) fn range(&self, start: f64, end: f64, _hc: Option<&str>) -> Option<Vec<Part>> {
         let mut left = self.parts(start)?;
         let mut right = self.parts(end)?;
-        let day = |t: f64| (t as i64 + i64::from(self.offset)).div_euclid(86_400_000);
+        let day = |t: f64| (t as i64 + i64::from(self.offset_at(t as i64))).div_euclid(86_400_000);
         let same_day = day(start) == day(end);
         let has = |kind| left.iter().any(|p| p.kind == kind);
         let has_date = has("day") || has("month") || has("year") || has("weekday");
@@ -350,7 +389,7 @@ impl Format {
                 for parts in [&mut left, &mut right] {
                     for index in [day_index, month_index] {
                         if parts[index].value.chars().count() == 1 {
-                            parts[index].value.insert(0, '0');
+                            parts[index].value.insert(0, self.glyphs[0]);
                         }
                     }
                 }

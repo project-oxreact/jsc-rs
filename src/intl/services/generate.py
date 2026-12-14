@@ -8,14 +8,9 @@ import json
 import os
 from pathlib import Path
 import subprocess
-import re
+from pinned import load_icu
 
-versions = dict(re.findall(r'<param name="([^"]+)">([^<]+)</param>', subprocess.check_output(["icuinfo"], text=True)))
-for key, expected in [("version","78.3"),("version.unicode","17.0"),
-                      ("cldr.version","48.0"),("tz.version","2026a")]:
-    if versions[key] != expected:
-        raise ValueError(key)
-icu = c.CDLL("libicui18n.so.78")
+icu = load_icu()
 icu.ucal_openTimeZones_78.restype = c.c_void_p
 icu.uenum_next_78.restype = c.c_char_p
 status = c.c_int()

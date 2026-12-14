@@ -3,7 +3,9 @@
 //! the pinned shell and ICU 78.3 / CLDR 48.0 / Unicode 17.0 / tzdb 2026a.
 //! The tables are immutable. JS arrays and objects are allocated per call.
 
+mod transitions;
 use std::sync::OnceLock;
+pub use transitions::ZoneRules;
 
 /// The spelling retained by DateTimeFormat and the corresponding primary
 /// identifier used for time zone equality.
@@ -73,6 +75,22 @@ pub fn calendar_id(name: &str) -> Option<&'static str> {
     supported_values("calendar")?
         .into_iter()
         .find(|id| *id == name)
+}
+
+/// Resolve the calendar for a locale without constructing an ICU formatter.
+/// An unsupported ca keyword falls back to the negotiated locale's default.
+/// Unknown base languages and malformed tags have no calendar here.
+pub fn calendar_for_locale(tag: &str) -> Option<&'static str> {
+    let mut tag = super::LanguageTag::parse(tag)?;
+    tag.canonicalize();
+    let base = super::best_available_locale(&tag.base_name(), |id| locale(id).is_some())?;
+    let default = locale(&base)?[1];
+    Some(
+        tag.keyword_value("ca")
+            .as_deref()
+            .and_then(calendar_id)
+            .unwrap_or(default),
+    )
 }
 
 /// Locale, calendar, digits, maximized, minimized, collations, direction.
