@@ -2,6 +2,8 @@
 //! Calendar fields for dates stored as proleptic ISO dates. The projection
 //! is shared by all date-like Temporal types.
 mod arithmetic;
+#[cfg(feature = "system-icu")]
+mod astronomical;
 mod japanese;
 mod reference;
 mod year;
@@ -173,6 +175,34 @@ impl CalendarId {
                 return Err(TemporalError::range(
                     "Date is not within representable range",
                 ));
+            }
+            // The extra year of lunar data at -10001 is only for reading
+            // dates early in ISO -10000. Date construction outside the
+            // astronomical range uses Gregorian month lengths.
+            if matches!(self, Self::Chinese | Self::Dangi) && year.abs() > 10000 {
+                let mut month = fields.month;
+                if let Some(code) = fields.month_code {
+                    if !self.valid_code(code) {
+                        return Err(TemporalError::range(
+                            "monthCode is not valid for this calendar",
+                        ));
+                    }
+                    #[cfg(feature = "system-icu")]
+                    let ordinal = astronomical::ordinal(self, year, code).ok_or_else(|| {
+                        TemporalError::range("Failed to read calendar fields from ICU")
+                    })?;
+                    #[cfg(not(feature = "system-icu"))]
+                    let ordinal =
+                        self.resolve_month(self.year(year), fields, Overflow::Constrain)?;
+                    if month.is_some_and(|m| m != i64::from(ordinal)) {
+                        return Err(TemporalError::range("month does not match monthCode"));
+                    }
+                    month = Some(ordinal.into());
+                }
+                let m = month.ok_or_else(|| {
+                    TemporalError::type_error("month or monthCode property must be present")
+                })?;
+                return iso::regulate_iso_date(year, m, day, overflow, self);
             }
             let info = self.year(year);
             let month = self.resolve_month(info, fields, overflow)?;

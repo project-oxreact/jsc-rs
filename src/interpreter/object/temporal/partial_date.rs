@@ -323,6 +323,9 @@ impl Runtime<'_> {
                 }
                 Ok(first.clone())
             }
+            #[cfg(feature = "system-icu")]
+            PartialOp::LocaleFormat => self.temporal_format_locale(args, site),
+            #[cfg(not(feature = "system-icu"))]
             PartialOp::LocaleFormat => {
                 if !self
                     .partial_slot(first)

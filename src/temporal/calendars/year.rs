@@ -30,6 +30,12 @@ pub(super) fn hebrew_months(year: i32) -> i64 {
 }
 
 fn hebrew_start(year: i32) -> i32 {
+    // ICU computes the elapsed whole parts with signed division. Before
+    // the epoch the weekday is non-positive and no postponement applies.
+    if year <= 0 {
+        let m = hebrew_months(year);
+        return epoch(-3760, 9, 7) + (29 * m + (12084 + 13753 * m) / 25920) as i32;
+    }
     // Count molad parts, postponing Rosh Hashanah for the forbidden
     // weekdays and the two exceptional adjacent-year lengths.
     let first = |y| {
@@ -45,9 +51,7 @@ fn hebrew_start(year: i32) -> i32 {
     } else {
         0
     };
-    // ICU 78 starts Hebrew year zero one day later than the
-    // proleptic rule. The bridge treats the first day of Tevet as 30 Kislev.
-    epoch(-3760, 9, 7) + n as i32 + delay + i32::from(year == 0)
+    epoch(-3760, 9, 7) + n as i32 + delay
 }
 
 fn persian_start(y: i32) -> i32 {
@@ -138,7 +142,9 @@ impl CalendarId {
                     lengths[2 * i] = 30;
                     lengths[2 * i + 1] = 29;
                 }
-                lengths[11] += u8::from((11 * number + 14).rem_euclid(30) < 11);
+                // Signed remainder here matches ICU's pre-epoch month limit,
+                // independently of its proleptic year-start calculation.
+                lengths[11] += u8::from((11 * number + 14) % 30 < 11);
                 epoch(622, 7, 19) - i32::from(self == IslamicTbla)
                     + 354 * (number - 1)
                     + (3 + 11 * number).div_euclid(30)
@@ -147,7 +153,11 @@ impl CalendarId {
                 let start = persian_start(number);
                 lengths[..6].fill(31);
                 lengths[6..11].fill(30);
-                lengths[11] = (persian_start(number + 1) - start - 336) as u8;
+                lengths[11] = if number < 0 {
+                    30
+                } else {
+                    (persian_start(number + 1) - start - 336) as u8
+                };
                 start
             }
             Indian => {

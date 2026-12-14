@@ -27,6 +27,7 @@
  * THE POSSIBILITY OF SUCH DAMAGE.
  */
 //! Locale option checks and formatting for the partial date VM adapters.
+#[cfg(not(feature = "system-icu"))]
 use super::{CalendarId, PartialDate, PartialKind, TemporalError};
 
 // DateTimeFormat step order after localeMatcher. The VM performs conversion
@@ -78,6 +79,7 @@ pub(crate) fn valid_locale_option(key: &str, value: &str) -> bool {
     }
 }
 
+#[cfg(not(feature = "system-icu"))]
 impl PartialDate {
     /// ISO partial fields have no time zone conversion and the reference
     /// component must not leak into the formatted result.

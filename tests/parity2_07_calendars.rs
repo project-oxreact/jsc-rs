@@ -55,3 +55,9 @@ fn temporal_locale_projection_and_conflicts() {
 fn zoned_calendar_arithmetic_and_offset_preference() {
     paired(include_str!("../evidence/07/calendars/zones.js"));
 }
+
+#[cfg(feature = "system-icu")]
+#[test]
+fn pre_epoch_and_extreme_calendar_projections() {
+    paired(include_str!("../evidence/07/calendars/cross.js"));
+}

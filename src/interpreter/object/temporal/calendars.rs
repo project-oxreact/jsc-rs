@@ -129,16 +129,9 @@ pub(super) fn calendar_field(date: PlainDate, name: &str) -> Option<R> {
     let f = date.fields();
     let year = f.year;
     // The pinned ICU bridge exposes the corrected Hebrew year-zero
-    // Kislev length and uses signed remainder for pre-epoch Persian leaps.
+    // Kislev length even though the underlying ICU year is deficient.
     let kislev = date.calendar == CalendarId::Hebrew && year.number == 0;
-    let early_persian = date.calendar == CalendarId::Persian && year.number < 0;
-    let days = if kislev {
-        384
-    } else if early_persian {
-        366
-    } else {
-        year.days()
-    };
+    let days = if kislev { 384 } else { year.days() };
     Some(match name {
         "calendarId" => R::text(date.calendar.as_str()),
         "year" => Word::from_i32(year.number).into(),
@@ -153,9 +146,7 @@ pub(super) fn calendar_field(date: PlainDate, name: &str) -> Option<R> {
         "weekOfYear" => Word::from_i32(week_of_year(date).into()).into(),
         "yearOfWeek" => Word::from_i32(year_of_week(date)).into(),
         "daysInWeek" => Word::from_i32(7).into(),
-        "daysInMonth" if (kislev && f.month == 3) || (early_persian && f.month == 12) => {
-            Word::from_i32(30).into()
-        }
+        "daysInMonth" if kislev && f.month == 3 => Word::from_i32(30).into(),
         "daysInMonth" => Word::from_i32(year.length(f.month).into()).into(),
         "daysInYear" => Word::from_i32(days.into()).into(),
         "monthsInYear" => Word::from_i32(year.months().into()).into(),
