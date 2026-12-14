@@ -434,6 +434,23 @@ impl<T: Trace> State<T> {
             .and_then(Option::as_ref)
             .filter(|entry| entry.generation == handle.generation())
     }
+
+    // Amortize sparse high-index table reclamation at GC boundaries instead of
+    // trimming on every `unprotect`, avoiding O(gap) resize thrashing during
+    // repeated protect/unprotect churn on a high-index cell.
+    fn compact_protected(&mut self) {
+        while self.protected.last().is_some_and(Option::is_none) {
+            self.protected.pop();
+        }
+        if self.protected.is_empty() {
+            self.protected.shrink_to_fit();
+        } else if self.protected.capacity() > 1024
+            && self.protected.len().saturating_mul(4) < self.protected.capacity()
+        {
+            let target = self.protected.len().saturating_mul(2);
+            self.protected.shrink_to(target);
+        }
+    }
 }
 
 const fn reg(value: Option<Value>, root: Option<RootId>) -> Reg {
@@ -610,19 +627,6 @@ impl<T: Trace> Vm<T> {
         *slot = None;
         state.protected_cells -= 1;
         state.protected_refs -= 1;
-        if index + 1 == state.protected.len() {
-            while state.protected.last().is_some_and(Option::is_none) {
-                state.protected.pop();
-            }
-            if state.protected.is_empty() {
-                state.protected.shrink_to_fit();
-            } else if state.protected.capacity() > 1024
-                && state.protected.len().saturating_mul(4) < state.protected.capacity()
-            {
-                let target = state.protected.len().saturating_mul(2);
-                state.protected.shrink_to(target);
-            }
-        }
         state.heap.remove_root(root)?;
         Ok(true)
     }
@@ -967,11 +971,17 @@ impl<T: Trace> Vm<T> {
         &self,
         scope: crate::heap::CollectionScope,
     ) -> Result<Collection, VmError> {
-        Ok(self.st()?.heap.collect_scope(scope))
+        let mut state = self.st()?;
+        let report = state.heap.collect_scope(scope);
+        state.compact_protected();
+        Ok(report)
     }
 
     pub(crate) fn eden_deaths(&self) -> Result<(Collection, Option<Vec<Handle>>), VmError> {
-        Ok(self.st()?.heap.eden_deaths())
+        let mut state = self.st()?;
+        let report = state.heap.eden_deaths();
+        state.compact_protected();
+        Ok(report)
     }
 
     /// Live bytes from the most recent collection, or zero before the first.
@@ -985,7 +995,10 @@ impl<T: Trace> Vm<T> {
         &self,
         scope: crate::heap::CollectionScope,
     ) -> Result<Collection, VmError> {
-        Ok(self.st()?.heap.begin_collection(scope))
+        let mut state = self.st()?;
+        let report = state.heap.begin_collection(scope);
+        state.compact_protected();
+        Ok(report)
     }
 
     /// Destroy at most limit payloads under the ordinary VM borrow.
@@ -1006,7 +1019,12 @@ impl<T: Trace> Vm<T> {
 
     /// Collects only if the allocation budget is spent.
     pub fn collect_if_needed(&self) -> Result<Option<Collection>, VmError> {
-        Ok(self.st()?.heap.collect_if_needed())
+        let mut state = self.st()?;
+        let report = state.heap.collect_if_needed();
+        if report.is_some() {
+            state.compact_protected();
+        }
+        Ok(report)
     }
 
     /// A new rooting scope.
