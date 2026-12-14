@@ -14,6 +14,7 @@ pub(crate) enum HostConstructor {
     IntlLocale,
     IntlNumberFormat,
     IntlCollator,
+    TemporalPlainDate,
     Iterator,
     WeakReference(WeakClass),
     Disposable(bool),
@@ -229,6 +230,7 @@ impl Runtime<'_> {
                                 | HostConstructor::IntlLocale
                                 | HostConstructor::IntlNumberFormat
                                 | HostConstructor::IntlCollator
+                                | HostConstructor::TemporalPlainDate
                                 | HostConstructor::SharedArrayBuffer
                                 | HostConstructor::ArrayBuffer
                                 | HostConstructor::TypedArray(_)

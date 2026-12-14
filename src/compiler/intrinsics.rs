@@ -924,6 +924,17 @@ impl Compiler<'_> {
             IntlLocaleMethod(name) => {
                 return self.intl_locale_method(name, FIRST_ARGUMENT as i32);
             }
+            TemporalPlainDateConstruct(n) => return self.temporal_plain_date_construct(n),
+            TemporalPlainDateCall => return self.temporal_plain_date_call(),
+            TemporalPlainDateFrom => {
+                return self.temporal_plain_date_from(FIRST_ARGUMENT as i32);
+            }
+            TemporalPlainDateCompare => {
+                return self.temporal_plain_date_compare(FIRST_ARGUMENT as i32);
+            }
+            TemporalPlainDateMethod(name) => {
+                return self.temporal_plain_date_method(name, FIRST_ARGUMENT as i32);
+            }
             TypedConstruct => return Ok((self.typed_construct()?, 3)),
             DataViewConstruct(count) => return Ok((self.data_view_construct(count)?, 3)),
             MapGroupBy => {

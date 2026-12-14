@@ -161,6 +161,7 @@ impl Runtime<'_> {
                                 | super::HostConstructor::IntlLocale
                                 | super::HostConstructor::IntlNumberFormat
                                 | super::HostConstructor::IntlCollator
+                                | super::HostConstructor::TemporalPlainDate
                                 | super::HostConstructor::TypedArray(_)
                                 | super::HostConstructor::DataView
                                 | super::HostConstructor::Wasm(_)

@@ -1089,6 +1089,7 @@ impl<'a, B: Copy> Stack<'a, B> {
                             | HostConstructor::IntlLocale
                             | HostConstructor::IntlNumberFormat
                             | HostConstructor::IntlCollator
+                            | HostConstructor::TemporalPlainDate
                             | HostConstructor::Wasm(_),
                         )
                         | None => BuiltinFrame::for_call(

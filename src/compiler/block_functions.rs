@@ -104,6 +104,7 @@ impl Compiler<'_> {
                     | "Reflect"
                     | "Symbol"
                     | "Intl"
+                    | "Temporal"
                     | "eval"
                     | "globalThis"
                     | "Function"

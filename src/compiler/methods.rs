@@ -1106,6 +1106,7 @@ impl Compiler<'_> {
                     | "Proxy"
                     | "JSON"
                     | "Intl"
+                    | "Temporal"
                     | "Number"
                     | "Boolean"
                     | "String"
