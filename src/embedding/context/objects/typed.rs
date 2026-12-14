@@ -9,13 +9,13 @@ use super::{
 };
 use crate::buffers::{self, ElementType};
 use crate::embedding::{Construction, ExternalBytes, bigint};
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicU64, Ordering},
-};
+use buffers::host::{External, HostBuffer as Storage};
+use std::sync::Arc;
+#[cfg(test)]
+use std::sync::atomic::Ordering;
 
-// Match the interpreter's per-buffer and total live storage limits. A group
-// cannot collect individual cells, so also bound empty buffers and views.
+// Match the interpreter's per-buffer and total live storage limits.
+// Bound empty buffers and views as well as their backing allocations.
 const MAX_BUFFER_BYTES: usize = 1 << 24;
 const MAX_GROUP_BYTES: usize = 1 << 27;
 
@@ -31,59 +31,45 @@ pub(in crate::embedding) struct View {
     pub kind: ElementType,
     pub offset: usize,
     pub length: usize,
+    pub tracking: bool,
 }
 
 const DETACHED: Construction = Construction::ThrowTypeError(
     "Underlying ArrayBuffer has been detached from the view or out-of-bounds",
 );
 
-#[derive(Debug)]
-enum Backing {
-    // Aligned, padded allocation with interior mutability for raw C access.
-    Owned(Vec<AtomicU64>),
-    // Never assume client alignment or padding. The outer group lock
-    // serializes all views. This inner lock grants exclusive access to the
-    // record only, never a Rust borrow of the caller's memory.
-    External(Mutex<ExternalBytes>),
-}
+// Registrations in one group may overlap without sharing a HostBuffer.
+// VM workers do not hold the group lock when they access backing bytes.
+// Serialize the actual pointer copies only, never a callback or a VM call.
+static EXTERNAL_ACCESS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-#[derive(Debug)]
-pub(in crate::embedding) struct Storage {
-    pub length: usize,
-    backing: Backing,
-}
-
-impl Storage {
-    fn new(length: usize, initial: Option<&[u8]>) -> Result<Arc<Self>, Failure> {
-        if length > MAX_BUFFER_BYTES {
-            return Err(Failure::Execution);
-        }
-        let count = length.div_ceil(8).max(1);
-        let mut words = Vec::new();
-        words
-            .try_reserve_exact(count)
-            .map_err(|_| Failure::Execution)?;
-        if let Some(bytes) = initial {
-            for chunk in bytes.chunks(8) {
-                let mut word = [0; 8];
-                word[..chunk.len()].copy_from_slice(chunk);
-                words.push(AtomicU64::new(u64::from_ne_bytes(word)));
-            }
-        }
-        words.resize_with(count, || AtomicU64::new(0));
-        Ok(Arc::new(Self {
-            length,
-            backing: Backing::Owned(words),
-        }))
+impl External for ExternalBytes {
+    fn base(&self) -> *mut std::ffi::c_void {
+        self.base()
     }
 
-    pub(in crate::embedding) fn base(&self) -> *mut std::ffi::c_void {
-        match &self.backing {
-            // Derive provenance from the entire allocation, not just word zero.
-            Backing::Owned(words) => words.as_ptr().cast_mut().cast(),
-            Backing::External(bytes) => bytes.lock().unwrap_or_else(|e| e.into_inner()).base(),
-        }
+    fn read(&mut self, offset: usize, out: &mut [u8]) {
+        let _guard = EXTERNAL_ACCESS.lock().unwrap_or_else(|e| e.into_inner());
+        self.read(offset, out).expect("checked host backing range");
     }
+
+    fn write(&mut self, offset: usize, input: &[u8]) {
+        let _guard = EXTERNAL_ACCESS.lock().unwrap_or_else(|e| e.into_inner());
+        self.write(offset, input)
+            .expect("checked host backing range");
+    }
+}
+
+fn owned(length: usize, initial: Option<Vec<u8>>) -> Result<Arc<Storage>, Failure> {
+    if length > MAX_BUFFER_BYTES {
+        return Err(Failure::Execution);
+    }
+    let mut bytes = initial.unwrap_or_default();
+    bytes
+        .try_reserve_exact(length - bytes.len())
+        .map_err(|_| Failure::Execution)?;
+    bytes.resize(length, 0);
+    Storage::owned(&mut bytes, None, false).ok_or(Failure::Execution)
 }
 
 #[derive(Default)]
@@ -98,7 +84,7 @@ impl Budget {
         if let Typed::Buffer(storage) = typed {
             // Apply the same budget to external allocations, without
             // ever accessing the padding charged for accounting.
-            self.bytes += storage.length.div_ceil(8).max(1) * 8;
+            self.bytes += storage.capacity.div_ceil(8).max(1) * 8;
         }
         self.check(0, 0)
     }
@@ -152,6 +138,7 @@ impl View {
             kind,
             offset,
             length,
+            tracking: false,
         })
     }
 }
@@ -165,12 +152,26 @@ impl Snapshot<'_> {
         if !object.is_typed() {
             return Ok(None);
         }
+        if self.live.is_some() {
+            if object.is_array_buffer() {
+                return object
+                    .embedding_buffer()
+                    .map(Typed::Buffer)
+                    .map(Some)
+                    .ok_or(Failure::Unsupported);
+            }
+            let (view, parent) = object.embedding_view().ok_or(Failure::Unsupported)?;
+            return Ok(Some(Typed::View(View {
+                buffer: self.object(parent)?,
+                kind: view.element_type(),
+                offset: view.byte_offset_raw(),
+                length: view.length_raw(),
+                tracking: view.is_auto_length(),
+            })));
+        }
         if object.is_array_buffer() {
             let bytes = object.fixed_buffer_bytes().ok_or(Failure::Unsupported)?;
-            return Ok(Some(Typed::Buffer(Storage::new(
-                bytes.len(),
-                Some(&bytes),
-            )?)));
+            return Ok(Some(Typed::Buffer(owned(bytes.len(), Some(bytes))?)));
         }
         let (kind, offset, length, edge) =
             object.fixed_view_layout().ok_or(Failure::Unsupported)?;
@@ -193,6 +194,7 @@ impl Snapshot<'_> {
             kind,
             offset,
             length,
+            tracking: false,
         })))
     }
 
@@ -215,7 +217,11 @@ impl Snapshot<'_> {
 
 impl OpaqueJSContext {
     pub(in crate::embedding) fn typed(&self, id: usize) -> Option<Typed> {
-        typed(self.values.lock().ok()?.get(&id)).cloned()
+        let values = self.values.lock().ok()?;
+        match typed(values.get(&id))? {
+            Typed::View(v) => Some(Typed::View(v.current(buffer(&values, v.buffer).ok()?))),
+            b => Some(b.clone()),
+        }
     }
 
     pub(in crate::embedding) fn make_typed(
@@ -224,7 +230,7 @@ impl OpaqueJSContext {
         length: usize,
     ) -> Result<usize, Failure> {
         let size = length.checked_mul(kind.size()).ok_or(Failure::Execution)?;
-        self.publish_buffer(Storage::new(size, None)?, Some(kind))
+        self.publish_buffer(owned(size, None)?, Some(kind))
     }
 
     pub(in crate::embedding) fn make_external(
@@ -239,10 +245,7 @@ impl OpaqueJSContext {
         if bytes.base().is_null() && kind.is_some() {
             return Ok(DETACHED);
         }
-        let storage = Arc::new(Storage {
-            length,
-            backing: Backing::External(Mutex::new(bytes)),
-        });
+        let storage = Storage::external(Box::new(bytes), length);
         self.publish_buffer(storage, kind).map(Construction::Object)
     }
 
@@ -258,7 +261,7 @@ impl OpaqueJSContext {
         let id = graph.insert_typed(Typed::Buffer(storage.clone()))?;
         let root = match kind {
             Some(kind) => {
-                graph.insert_typed(Typed::View(View::new(id, storage.length, kind, None)?))?
+                graph.insert_typed(Typed::View(View::new(id, storage.length(), kind, None)?))?
             }
             None => id,
         };
@@ -274,11 +277,12 @@ impl OpaqueJSContext {
         let Some(Typed::Buffer(storage)) = self.typed(id) else {
             return Err(Failure::Unsupported);
         };
-        if storage.base().is_null() {
+        if storage.detached() {
             return Ok(DETACHED);
         }
         let mut graph = Snapshot::new(self.prototypes);
-        let view = View::new(id, storage.length, kind, range)?;
+        let mut view = View::new(id, storage.length(), kind, range)?;
+        view.tracking = range.is_none() && storage.maximum.is_some();
         let root = graph.insert_typed(Typed::View(view))?;
         self.publish(graph, root).map(Construction::Object)
     }
@@ -290,14 +294,21 @@ pub(super) enum Key {
 }
 
 impl Typed {
+    pub(super) fn key_in(&self, values: &Values, key: &[u16]) -> Option<Key> {
+        match self {
+            Self::View(v) => Self::View(v.resolve(values)?).key(key),
+            _ => self.key(key),
+        }
+    }
+
     pub(super) fn key(&self, key: &[u16]) -> Option<Key> {
         let named = |s: &str| key.iter().copied().eq(s.encode_utf16());
         let property = match self {
             Self::Buffer(storage) => {
                 if named("byteLength") || named("maxByteLength") {
-                    Property::Length(storage.length)
+                    Property::Length(storage.length())
                 } else if named("detached") {
-                    Property::Boolean(storage.base().is_null())
+                    Property::Boolean(storage.detached())
                 } else if named("resizable") {
                     Property::Boolean(false)
                 } else {
@@ -339,29 +350,36 @@ impl Typed {
 }
 
 impl View {
-    fn address(self, index: usize) -> Result<(usize, std::ops::Range<usize>), Failure> {
+    pub(super) fn resolve(self, values: &Values) -> Option<Self> {
+        Some(self.current(buffer(values, self.buffer).ok()?))
+    }
+
+    fn current(mut self, backing: &Storage) -> Self {
+        let size = backing.length();
+        let available = size.saturating_sub(self.offset) / self.kind.size();
+        if backing.detached() || self.offset > size || (!self.tracking && self.length > available) {
+            self.offset = 0;
+            self.length = 0;
+        } else if self.tracking {
+            self.length = available;
+        }
+        self
+    }
+
+    fn range(self, index: usize) -> Result<std::ops::Range<usize>, Failure> {
         if index >= self.length {
             return Err(Failure::Execution);
         }
         let start = self.offset + index * self.kind.size();
-        let within = start % 8;
-        Ok((start, within..within + self.kind.size()))
+        Ok(start..start + self.kind.size())
     }
 
     pub(super) fn read(self, values: &Values, index: usize) -> Result<buffers::Value, Failure> {
-        let (address, range) = self.address(index)?;
+        let storage = buffer(values, self.buffer)?;
         let mut bytes = [0; 8];
-        let out = &mut bytes[..self.kind.size()];
-        match &buffer(values, self.buffer)?.backing {
-            Backing::Owned(words) => {
-                let word = words.get(address / 8).ok_or(Failure::Execution)?;
-                out.copy_from_slice(&word.load(Ordering::Relaxed).to_ne_bytes()[range]);
-            }
-            Backing::External(bytes) => bytes
-                .lock()
-                .map_err(|_| Failure::Execution)?
-                .read(address, out)?,
-        }
+        let range = self.current(storage).range(index)?;
+        bytes[..self.kind.size()]
+            .copy_from_slice(&storage.access(range, false).ok_or(Failure::Execution)?);
         Ok(buffers::Value::from_native_bytes(self.kind, bytes))
     }
 
@@ -388,23 +406,18 @@ impl View {
             buffers::Value::Number(date::number(values, input)?)
         };
         let Some(index) = index else { return Ok(()) };
-        let (address, range) = self.address(index)?;
+        let storage = buffer(values, self.buffer)?;
+        let Ok(range) = self.current(storage).range(index) else {
+            return Ok(());
+        };
         let encoded = element
             .to_native_bytes(self.kind)
             .map_err(|_| Failure::Unsupported)?;
         let input = &encoded[..self.kind.size()];
-        match &buffer(values, self.buffer)?.backing {
-            Backing::Owned(words) => {
-                let word = words.get(address / 8).ok_or(Failure::Execution)?;
-                let mut bytes = word.load(Ordering::Relaxed).to_ne_bytes();
-                bytes[range].copy_from_slice(input);
-                word.store(u64::from_ne_bytes(bytes), Ordering::Relaxed);
-            }
-            Backing::External(bytes) => bytes
-                .lock()
-                .map_err(|_| Failure::Execution)?
-                .write(address, input)?,
-        }
+        storage
+            .access(range, true)
+            .ok_or(Failure::Execution)?
+            .copy_from_slice(input);
         Ok(())
     }
 }
@@ -444,6 +457,7 @@ pub(super) fn primitive(values: &Values, id: usize) -> Result<Option<Value>, Fai
             if super::Chain::new(values, Some(id)).lookup(&join)?.is_some() {
                 return Err(Failure::Unsupported);
             }
+            let v = v.current(buffer(values, v.buffer)?);
             if v.length > 1 << 16 {
                 return Err(Failure::Execution);
             }

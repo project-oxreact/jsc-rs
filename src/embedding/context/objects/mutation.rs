@@ -387,7 +387,7 @@ impl OpaqueJSContext {
         let value = validated(values, input)?;
         let (array, props) = data(values.get(&owner)).ok_or(Failure::Unsupported)?;
         if let Key::Name(name) = key
-            && let Some(field) = props.typed.as_ref().and_then(|t| t.key(name))
+            && let Some(field) = props.typed.as_ref().and_then(|t| t.key_in(values, name))
         {
             return match field {
                 super::typed::Key::Metadata(_) => Ok(()),
@@ -492,7 +492,7 @@ impl OpaqueJSContext {
     pub(super) fn delete(values: &mut Values, owner: usize, key: Key<'_>) -> Result<bool, Failure> {
         let (array, props) = data(values.get(&owner)).ok_or(Failure::Unsupported)?;
         if let Key::Name(name) = key
-            && let Some(field) = props.typed.as_ref().and_then(|t| t.key(name))
+            && let Some(field) = props.typed.as_ref().and_then(|t| t.key_in(values, name))
         {
             return Ok(!matches!(field, super::typed::Key::Index(_, Some(_))));
         }

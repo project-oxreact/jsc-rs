@@ -130,6 +130,16 @@ impl OpaqueJSContext {
             };
             let result =
                 match object.embedding_put(prop, value, (flags != 0).then(|| slot.attributes())) {
+                    // Integer-indexed writes have already coerced and stored
+                    // the value in the shared backing. Never convert twice.
+                    Ok(())
+                        if object.is_typed()
+                            && key.borrowed().name().is_some_and(|n| {
+                                ctx.typed(id).is_some_and(|t| t.key(n).is_some())
+                            }) =>
+                    {
+                        Ok(())
+                    }
                     Ok(()) => {
                         // Keep the view used by C prototypes coherent with writes.
                         let mut values = ctx.values.lock().map_err(|_| Failure::Execution)?;

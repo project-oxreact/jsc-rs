@@ -745,12 +745,15 @@ impl SharedBacking {
     }
 }
 
+pub(crate) mod host;
+
 /// Where the bytes of a buffer are.
 #[derive(Debug)]
 enum Storage {
     /// Bytes the buffer owns.
     Owned(Vec<u8>),
     Shared(SharedBacking),
+    Host(Arc<host::HostBuffer>),
     /// The bytes of a WebAssembly memory, shared with whoever else holds the
     /// memory (its instances, and the host). The buffer is good only for as
     /// long as the memory has not grown since it was made: `generation` is
@@ -769,6 +772,7 @@ enum Bytes<'a> {
     Plain(&'a [u8]),
     Memory(Ref<'a, [u8]>),
     Locked(MutexGuard<'a, Vec<u8>>, Range<usize>),
+    Host(host::Access<'a>),
 }
 
 impl Deref for Bytes<'_> {
@@ -778,6 +782,7 @@ impl Deref for Bytes<'_> {
         match self {
             Bytes::Plain(bytes) => bytes,
             Bytes::Memory(bytes) => bytes,
+            Bytes::Host(bytes) => bytes,
             Bytes::Locked(bytes, range) => &bytes[range.clone()],
         }
     }
@@ -788,6 +793,7 @@ enum BytesMut<'a> {
     Plain(&'a mut [u8]),
     Memory(RefMut<'a, [u8]>),
     Locked(MutexGuard<'a, Vec<u8>>, Range<usize>),
+    Host(host::Access<'a>),
 }
 
 impl Deref for BytesMut<'_> {
@@ -797,6 +803,7 @@ impl Deref for BytesMut<'_> {
         match self {
             BytesMut::Plain(bytes) => bytes,
             BytesMut::Memory(bytes) => bytes,
+            BytesMut::Host(bytes) => bytes,
             BytesMut::Locked(bytes, range) => &bytes[range.clone()],
         }
     }
@@ -807,6 +814,7 @@ impl DerefMut for BytesMut<'_> {
         match self {
             BytesMut::Plain(bytes) => bytes,
             BytesMut::Memory(bytes) => bytes,
+            BytesMut::Host(bytes) => bytes,
             BytesMut::Locked(bytes, range) => &mut bytes[range.clone()],
         }
     }
@@ -816,6 +824,7 @@ impl Storage {
     fn len(&self) -> usize {
         match self {
             Storage::Owned(data) => data.len(),
+            Storage::Host(data) => data.length(),
             Storage::Shared(data) => data.lock().len(),
             Storage::Memory {
                 memory,
@@ -830,6 +839,7 @@ impl Storage {
     fn get(&self, range: Range<usize>) -> Option<Bytes<'_>> {
         match self {
             Storage::Owned(data) => data.get(range).map(Bytes::Plain),
+            Storage::Host(data) => data.access(range, false).map(Bytes::Host),
             Storage::Shared(data) => {
                 let bytes = data.lock();
                 bytes.get(range.clone())?;
@@ -851,6 +861,7 @@ impl Storage {
     fn get_mut(&mut self, range: Range<usize>) -> Option<BytesMut<'_>> {
         match self {
             Storage::Owned(data) => data.get_mut(range).map(BytesMut::Plain),
+            Storage::Host(data) => data.access(range, true).map(BytesMut::Host),
             Storage::Shared(data) => {
                 let bytes = data.lock();
                 bytes.get(range.clone())?;
@@ -984,12 +995,18 @@ impl BufferInner {
         }
         match &self.data {
             Storage::Owned(bytes) => Some(bytes),
-            Storage::Shared(_) | Storage::Memory { .. } => None,
+            Storage::Host(_) | Storage::Shared(_) | Storage::Memory { .. } => None,
         }
     }
 
     /// Detaches the buffer if it is the view of a memory that has grown.
     fn refresh(&mut self) {
+        if let Storage::Host(host) = &self.data
+            && host.detached()
+        {
+            self.detached = true;
+            self.max_byte_length = self.max_byte_length.map(|_| 0);
+        }
         if let Storage::Memory {
             memory, generation, ..
         } = &self.data
@@ -1187,6 +1204,17 @@ impl ArrayBuffer {
             bytes.copy_within(start..end, 0);
             return true;
         }
+        // Never hold two host backing locks across a cross-realm copy.
+        if matches!(source.data, Storage::Host(_)) && matches!(target.data, Storage::Host(_)) {
+            let Some(bytes) = source.data.get(start..end).map(|b| b.to_vec()) else {
+                return false;
+            };
+            let Some(mut to) = target.data.get_mut(0..count) else {
+                return false;
+            };
+            to.copy_from_slice(&bytes);
+            return true;
+        }
         let (Some(from), Some(mut to)) =
             (source.data.get(start..end), target.data.get_mut(0..count))
         else {
@@ -1366,6 +1394,11 @@ impl ArrayBuffer {
         }
         match &mut inner.data {
             Storage::Owned(data) => data.resize(new_byte_length, 0),
+            Storage::Host(data) => {
+                if !data.resize(new_byte_length) {
+                    return Err(TypeError::ReceiverDetached.into());
+                }
+            }
             // A memory's buffer is never resizable, so the check above refused.
             Storage::Memory { .. } | Storage::Shared(_) => {
                 return Err(TypeError::NotResizable.into());
@@ -1378,6 +1411,11 @@ impl ArrayBuffer {
     pub fn detach(&self) {
         let mut inner = self.inner.borrow_mut();
         if inner.is_shared() {
+            return;
+        }
+        if let Storage::Host(host) = &inner.data
+            && !host.detach()
+        {
             return;
         }
         inner.detached = true;

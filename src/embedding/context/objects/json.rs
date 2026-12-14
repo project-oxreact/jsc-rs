@@ -244,12 +244,12 @@ impl Writer<'_> {
                         start: self.output.len(),
                     });
                     if let Some(super::typed::Typed::View(view)) = properties.typed {
+                        let values = self.context.values.lock().map_err(|_| Failure::Execution)?;
+                        let view = view.resolve(&values).ok_or(Failure::Execution)?;
                         self.remaining = self
                             .remaining
                             .checked_sub(view.length)
                             .ok_or(Failure::Execution)?;
-                        // The group lock also serializes backing storage reads.
-                        let values = self.context.values.lock().map_err(|_| Failure::Execution)?;
                         for i in 0..view.length {
                             let crate::buffers::Value::Number(n) = view.read(&values, i)? else {
                                 return Err(Failure::Unsupported);

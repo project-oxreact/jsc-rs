@@ -109,7 +109,7 @@ impl TypedArray {
         let list = match &inner.data {
             Storage::Shared(data) => data.waiters.clone(),
             Storage::Memory { memory, .. } => memory.waiters.clone()?,
-            Storage::Owned(_) => return None,
+            Storage::Owned(_) | Storage::Host(_) => return None,
         };
         let offset = self
             .byte_offset

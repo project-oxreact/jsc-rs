@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Live arrays through the exported C ABI, including pointer lifetime.
+#![allow(unsafe_code)]
+use jsc_rs::{api_string::*, embedding::*};
+use std::ptr::{null, null_mut};
+
+fn eval(c: JSContextRef, source: &str) -> JSObjectRef {
+    let text: Vec<_> = source.encode_utf16().collect();
+    let mut ex = null();
+    // SAFETY: The string copies the live UTF-16 input. The context stays
+    // live throughout each test and ex is a separate writable slot.
+    unsafe {
+        let script = JSStringCreateWithCharacters(text.as_ptr(), text.len());
+        let result = JSEvaluateScript(c, script, null_mut(), null_mut(), 1, &mut ex);
+        JSStringRelease(script);
+        assert!(!result.is_null() && ex.is_null(), "{source}");
+        result.cast_mut()
+    }
+}
+
+fn number(c: JSContextRef, value: JSValueRef) -> f64 {
+    // SAFETY: All operands are immediate numbers or live group tokens.
+    unsafe { JSValueToNumber(c, value, null_mut()) }
+}
+
+fn install(c: JSContextRef, name: &str, value: JSValueRef) {
+    let text: Vec<_> = name.encode_utf16().collect();
+    let mut ex = null();
+    // SAFETY: The name and group handles are live, ex is disjoint.
+    unsafe {
+        let key = JSStringCreateWithCharacters(text.as_ptr(), text.len());
+        JSObjectSetProperty(c, JSContextGetGlobalObject(c), key, value, 0, &mut ex);
+        JSStringRelease(key);
+    }
+    assert!(ex.is_null(), "{name}");
+}
+
+#[test]
+fn overlapping_views_and_c_pointer_share_the_vm_allocation() {
+    let c = JSGlobalContextCreate(null_mut());
+    let a = eval(c, "var a=new Uint8Array([3,4,5,6,7,8]); a");
+    let b = eval(c, "var b=new Uint16Array(a.buffer,2,2); b");
+    let parent = JSObjectGetTypedArrayBuffer(c, a, null_mut());
+    assert_eq!(parent, JSObjectGetTypedArrayBuffer(c, b, null_mut()));
+    assert_eq!(parent, eval(c, "b.buffer"));
+    assert_eq!(a, eval(c, "a"));
+    assert_eq!(JSObjectGetTypedArrayByteOffset(c, b, null_mut()), 2);
+    assert_eq!(JSObjectGetTypedArrayByteLength(c, b, null_mut()), 4);
+    assert_eq!(JSObjectGetArrayBufferByteLength(c, parent, null_mut()), 6);
+    let mut ex = null();
+    // SAFETY: Global bindings root both views. Each pointer is used only
+    // before the next API call, within the six initialized bytes.
+    unsafe {
+        JSObjectSetPropertyAtIndex(c, a, 0, JSValueMakeNumber(c, 77.), &mut ex);
+        assert!(ex.is_null());
+        assert_eq!(number(c, eval(c, "a[0]")), 77.);
+        eval(c, "a[1]=88");
+        assert_eq!(number(c, JSObjectGetPropertyAtIndex(c, a, 1, &mut ex)), 88.);
+        let bytes = JSObjectGetTypedArrayBytesPtr(c, b, &mut ex).cast::<u8>();
+        assert!(!bytes.is_null());
+        assert_eq!(*bytes, 77);
+        *bytes.add(2) = 19;
+        assert_eq!(
+            number(c, eval(c, "b[0]")),
+            u16::from_ne_bytes([19, 6]) as f64
+        );
+        eval(c, "new DataView(a.buffer).setUint8(3,91)");
+        assert_eq!(
+            *JSObjectGetArrayBufferBytesPtr(c, parent, &mut ex)
+                .cast::<u8>()
+                .add(3),
+            91
+        );
+        let alias = JSObjectMakeTypedArrayWithArrayBufferAndOffset(
+            c,
+            JSTypedArrayType(3),
+            parent,
+            2,
+            3,
+            &mut ex,
+        );
+        assert!(!alias.is_null() && ex.is_null());
+        install(c, "alias", alias);
+        assert_eq!(eval(c, "alias"), alias);
+        eval(c, "alias[0]=49");
+        assert_eq!(number(c, JSObjectGetPropertyAtIndex(c, a, 2, &mut ex)), 49.);
+        assert!(
+            JSObjectMakeTypedArrayWithArrayBufferAndOffset(
+                c,
+                JSTypedArrayType(5),
+                parent,
+                1,
+                1,
+                &mut ex
+            )
+            .is_null()
+        );
+        assert!(!ex.is_null());
+        JSGarbageCollect(c);
+        assert_eq!(eval(c, "alias.buffer"), parent);
+        assert_eq!(number(c, eval(c, "a.buffer.transfer(); a.length")), 6.);
+        JSGlobalContextRelease(c);
+    }
+}
+
+#[test]
+fn fixed_and_tracking_ranges_recover_then_detach() {
+    let c = JSGlobalContextCreate(null_mut());
+    let b = eval(c, "var b=new ArrayBuffer(8,{maxByteLength:16}); b");
+    let v = eval(c, "var v=new Uint16Array(b,2,2); v");
+    let t = eval(c, "var t=new Uint8Array(b,2); t");
+    // SAFETY: All handles are live until release. No byte pointer is
+    // requested before transfer, so the backing remains detachable.
+    unsafe {
+        let a = JSObjectMakeTypedArrayWithArrayBuffer(c, JSTypedArrayType(3), b, null_mut());
+        assert!(!a.is_null());
+        JSValueProtect(c, a);
+        eval(c, "v[0]=255; b.resize(3)");
+        assert_eq!(JSObjectGetTypedArrayLength(c, v, null_mut()), 0);
+        assert_eq!(JSObjectGetTypedArrayByteOffset(c, v, null_mut()), 0);
+        assert_eq!(JSObjectGetTypedArrayLength(c, t, null_mut()), 1);
+        assert_eq!(JSObjectGetTypedArrayLength(c, a, null_mut()), 3);
+        eval(c, "b.resize(12)");
+        assert_eq!(JSObjectGetTypedArrayLength(c, v, null_mut()), 2);
+        assert_eq!(JSObjectGetTypedArrayByteOffset(c, v, null_mut()), 2);
+        assert_eq!(JSObjectGetTypedArrayLength(c, t, null_mut()), 10);
+        assert_eq!(JSObjectGetTypedArrayLength(c, a, null_mut()), 12);
+        assert_eq!(
+            number(c, JSObjectGetPropertyAtIndex(c, a, 11, null_mut())),
+            0.
+        );
+        eval(c, "var moved=b.transfer(); moved");
+        assert_eq!(JSObjectGetArrayBufferByteLength(c, b, null_mut()), 0);
+        for view in [a, t, v] {
+            assert_eq!(JSObjectGetTypedArrayLength(c, view, null_mut()), 0);
+            assert_eq!(JSObjectGetTypedArrayBuffer(c, view, null_mut()), b);
+            assert!(JSObjectGetTypedArrayBytesPtr(c, view, null_mut()).is_null());
+        }
+        let mut ex = null();
+        assert!(
+            JSObjectMakeTypedArrayWithArrayBuffer(c, JSTypedArrayType(3), b, &mut ex).is_null()
+        );
+        assert!(!ex.is_null());
+        JSValueUnprotect(c, a);
+        JSGlobalContextRelease(c);
+    }
+}

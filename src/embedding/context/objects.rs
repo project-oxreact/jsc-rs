@@ -318,7 +318,6 @@ impl Snapshot<'_> {
             // strings and other payloads. The detached array writer still
             // needs length metadata for its index accounting.
             let live = self.live.is_some()
-                && !object.is_typed()
                 && object.date_value().is_none()
                 && object.regex_parts().is_none()
                 && !object.is_error();
@@ -429,6 +428,7 @@ impl OpaqueJSContext {
                 let mut seen = HashSet::new();
                 let mut units = 0;
                 if let Some(typed::Typed::View(view)) = properties.typed {
+                    let view = view.resolve(&values)?;
                     if view.length > MAX_PROPERTIES {
                         return None;
                     }
@@ -625,7 +625,10 @@ impl OpaqueJSContext {
         };
         if let Object::Data { properties, .. } = object.as_ref()
             && let Key::Name(name) = key
-            && let Some(field) = properties.typed.as_ref().and_then(|t| t.key(name))
+            && let Some(field) = properties
+                .typed
+                .as_ref()
+                .and_then(|t| t.key_in(values, name))
         {
             return Ok(match field {
                 typed::Key::Metadata(p) => Some(p),
