@@ -161,7 +161,8 @@ fn instant_subsecond_boundaries_arithmetic_rounding_and_parsing() {
     use super::instant::{
         ExactTime, MAX_EPOCH_NS, MIN_EPOCH_NS, Precision, RoundingMode, TimeUnit, format_instant,
     };
-    use super::parse::{parse_instant_string, parse_time_zone_offset_or_utc};
+    use super::parse::{parse_instant_string, parse_time_zone_identifier};
+    use super::zoned_date_time::TimeZoneId;
 
     assert!(ExactTime::from_epoch_nanoseconds(MIN_EPOCH_NS).is_ok());
     assert!(ExactTime::from_epoch_nanoseconds(MAX_EPOCH_NS).is_ok());
@@ -280,14 +281,38 @@ fn instant_subsecond_boundaries_arithmetic_rounding_and_parsing() {
     assert!(parse_instant_string("+275760-09-13T00:00:00.000000001Z").is_err());
     assert!(parse_instant_string("1970-01-01T00:00:00").is_err());
 
-    assert_eq!(parse_time_zone_offset_or_utc("UTC").unwrap(), 0);
     assert_eq!(
-        parse_time_zone_offset_or_utc("+02:30").unwrap(),
-        9_000_000_000_000
+        parse_time_zone_identifier("UTC").unwrap().id_string(),
+        "UTC"
     );
     assert_eq!(
-        parse_time_zone_offset_or_utc("0000-01-01T00:00:00Z").unwrap(),
-        0
+        parse_time_zone_identifier("+02:30").unwrap(),
+        TimeZoneId::from_offset_ns(9_000_000_000_000)
     );
-    assert!(parse_time_zone_offset_or_utc("-000000-01-01T00:00:00Z").is_err());
+    assert_eq!(
+        parse_time_zone_identifier("0000-01-01T00:00:00Z")
+            .unwrap()
+            .id_string(),
+        "UTC"
+    );
+    assert!(parse_time_zone_identifier("-000000-01-01T00:00:00Z").is_err());
+}
+
+#[cfg(feature = "system-icu")]
+#[test]
+fn duration_named_zone_relative_to_preserves_dst_transitions() {
+    use super::TemporalUnit;
+    use super::parse::parse_relative_to_string;
+
+    let p1d = Duration {
+        days: 1,
+        ..Duration::default()
+    };
+    let spring = parse_relative_to_string("2024-03-10T00:00[America/New_York]").unwrap();
+    let fall = parse_relative_to_string("2024-11-03T00:00[America/New_York]").unwrap();
+    let utc = parse_relative_to_string("2024-03-10T00:00[UTC]").unwrap();
+
+    assert_eq!(p1d.total(TemporalUnit::Hour, Some(spring)).unwrap(), 23.0);
+    assert_eq!(p1d.total(TemporalUnit::Hour, Some(fall)).unwrap(), 25.0);
+    assert_eq!(p1d.total(TemporalUnit::Hour, Some(utc)).unwrap(), 24.0);
 }

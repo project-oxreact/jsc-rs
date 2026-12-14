@@ -1447,20 +1447,11 @@ impl Compiler<'_> {
             .branch(opcode("op_jfalse"), &[Register(is_obj)], not_object)?;
 
         // Calendar check first.
-        {
-            let cal_key = self.constant(RuntimeValue::text("calendar"))?;
-            let cal_raw = self.get_member((value, cal_key))?;
-            let cal_undef =
-                self.emit_call(Callee::Host(Host::IsUndefined), &[cal_raw], (0, 0), false)?;
-            let cal_done = self.out.new_label();
-            self.out
-                .branch(opcode("op_jtrue"), &[Register(cal_undef)], cal_done)?;
-            self.temporal_host(TemporalOp::ValidateCalendarIdentifier, &[cal_raw])?;
-            self.out.bind(cal_done)?;
-        }
+        let calendar = self.calendar_for_bag(value)?;
 
         // Alphabetical fields:
-        // day, hour, microsecond, millisecond, minute, month, monthCode, nanosecond, offset, second, timeZone, year.
+        // day, (era, eraYear if calendar uses eras), hour, microsecond, millisecond, minute,
+        // month, monthCode, nanosecond, offset, second, timeZone, year.
         let day = self.local()?;
         let hour = self.local()?;
         let microsecond = self.local()?;
@@ -1473,6 +1464,7 @@ impl Compiler<'_> {
         let second = self.local()?;
         let time_zone = self.local()?;
         let year = self.local()?;
+        let any_era = self.local()?;
         for reg in [
             day,
             hour,
@@ -1486,6 +1478,7 @@ impl Compiler<'_> {
             second,
             time_zone,
             year,
+            any_era,
         ] {
             self.mov(reg, undefined)?;
         }
@@ -1516,6 +1509,7 @@ impl Compiler<'_> {
         };
 
         read_pos_int(self, "day", day, "day must be positive and finite")?;
+        let [era, era_year] = self.read_date_era(value, calendar, any_era)?;
         read_int(
             self,
             "hour",
@@ -1590,7 +1584,10 @@ impl Compiler<'_> {
         let resolved = self.temporal_host(
             TemporalOp::ResolveRelativeToFields,
             &[
+                calendar,
                 day,
+                era,
+                era_year,
                 hour,
                 microsecond,
                 millisecond,

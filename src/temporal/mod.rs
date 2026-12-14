@@ -507,11 +507,7 @@ impl InternalDuration {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RelativeTo {
     Plain(PlainDate),
-    ZonedFixed {
-        exact: instant::ExactTime,
-        offset_ns: i64,
-        calendar: CalendarId,
-    },
+    Zoned(zoned_date_time::ZonedDateTime),
 }
 
 /// Parsed `MonthCode` record (`[[MonthNumber]]`, `[[IsLeapMonth]]`).

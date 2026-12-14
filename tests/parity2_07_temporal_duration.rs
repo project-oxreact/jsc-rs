@@ -335,3 +335,149 @@ fn replay_duration_test262_cases() {
         }
     }
 }
+
+#[cfg(feature = "system-icu")]
+const NAMED_ZONE_DURATION_SCRIPT: &str = r#"
+function check(label, fn) {
+  try {
+    print(label, "OK", String(fn()));
+  } catch (e) {
+    print(label, "ERR", e.name);
+  }
+}
+
+const p1d = Temporal.Duration.from("P1D");
+const m1d = Temporal.Duration.from("-P1D");
+
+// Core zone.js contract: named-zone strings, branded ZonedDateTime, and property bags
+for (const [tag, rel] of [
+  ["ny-spring-str", "2024-03-10T00:00[America/New_York]"],
+  ["ny-spring-zdt", Temporal.ZonedDateTime.from("2024-03-10T00:00[America/New_York]")],
+  ["ny-spring-bag", { year: 2024, month: 3, day: 10, timeZone: "America/New_York" }],
+  ["ny-fall-str", "2024-11-03T00:00[America/New_York]"],
+  ["ny-fall-zdt", Temporal.ZonedDateTime.from("2024-11-03T00:00[America/New_York]")],
+  ["ny-fall-bag", { year: 2024, month: 11, day: 3, timeZone: "America/New_York" }],
+  ["utc-str", "2024-03-10T00:00[UTC]"],
+  ["utc-zdt", Temporal.ZonedDateTime.from("2024-03-10T00:00[UTC]")],
+]) {
+  check(tag + " total P1D->h", () => p1d.total({ unit: "hour", relativeTo: rel }));
+  check(tag + " total PT24H->d", () => Temporal.Duration.from("PT24H").total({ unit: "day", relativeTo: rel }));
+  check(tag + " cmp P1D vs PT24H", () => Temporal.Duration.compare(p1d, "PT24H", { relativeTo: rel }));
+  check(tag + " round PT24H day", () => Temporal.Duration.from("PT24H").round({ largestUnit: "day", relativeTo: rel }));
+  check(tag + " round PT13H ceil 12h", () => Temporal.Duration.from("PT13H").round({
+    largestUnit: "day",
+    smallestUnit: "hour",
+    roundingIncrement: 12,
+    roundingMode: "ceil",
+    relativeTo: rel,
+  }));
+}
+
+// Negative durations across DST transitions
+check("neg spring total", () => m1d.total({ unit: "hour", relativeTo: "2024-03-11T00:00[America/New_York]" }));
+check("neg fall total", () => m1d.total({ unit: "hour", relativeTo: "2024-11-04T00:00[America/New_York]" }));
+check("neg spring round", () => Temporal.Duration.from("-PT24H").round({ largestUnit: "day", relativeTo: "2024-03-11T00:00[America/New_York]" }));
+check("neg fall round", () => Temporal.Duration.from("-PT24H").round({ largestUnit: "day", relativeTo: "2024-11-04T00:00[America/New_York]" }));
+
+// Fall-back fold: 1st (-07:00) vs 2nd (-08:00) occurrence in America/Vancouver
+const fold1 = Temporal.ZonedDateTime.from("2020-11-01T01:30-07:00[America/Vancouver]");
+const fold2 = Temporal.ZonedDateTime.from("2020-11-01T01:30-08:00[America/Vancouver]");
+check("fold1 P1D->h", () => p1d.total({ unit: "hour", relativeTo: fold1 }));
+check("fold2 P1D->h", () => p1d.total({ unit: "hour", relativeTo: fold2 }));
+check("fold1 -P1D->h", () => m1d.total({ unit: "hour", relativeTo: fold1 }));
+check("fold2 -P1D->h", () => m1d.total({ unit: "hour", relativeTo: fold2 }));
+check("fold1 PT24H round d", () => Temporal.Duration.from("PT24H").round({ largestUnit: "day", relativeTo: fold1 }));
+check("fold2 PT24H round d", () => Temporal.Duration.from("PT24H").round({ largestUnit: "day", relativeTo: fold2 }));
+
+// Midnight gap start-of-day (America/Sao_Paulo 2018-11-04) and IDL skipped day (Pacific/Apia 2011-12-30)
+check("saopaulo str P1D->h", () => p1d.total({ unit: "hour", relativeTo: "2018-11-04[America/Sao_Paulo]" }));
+check("saopaulo bag P1D->h", () => p1d.total({ unit: "hour", relativeTo: { year: 2018, month: 11, day: 4, timeZone: "America/Sao_Paulo" } }));
+check("apia P1D->h", () => p1d.total({ unit: "hour", relativeTo: "2011-12-29T12:00[Pacific/Apia]" }));
+check("apia P2D->h", () => Temporal.Duration.from("P2D").total({ unit: "hour", relativeTo: "2011-12-29T12:00[Pacific/Apia]" }));
+check("apia PT24H->d", () => Temporal.Duration.from("PT24H").total({ unit: "day", relativeTo: "2011-12-29T12:00[Pacific/Apia]" }));
+check("apia PT12H round d", () => Temporal.Duration.from("PT12H").round({ largestUnit: "day", smallestUnit: "day", relativeTo: "2011-12-29T12:00[Pacific/Apia]" }));
+
+// Sub-minute offset (Africa/Monrovia) and eraYear/calendar property bag validation
+check("monrovia cmp", () => Temporal.Duration.compare("P1D", "PT24H", { relativeTo: "1970-01-01T00:00-00:44[Africa/Monrovia]" }));
+check("monrovia exact err", () => Temporal.Duration.compare("P1D", "PT24H", { relativeTo: "1970-01-01T00:00-00:44:00[Africa/Monrovia]" }));
+check("gregory eraYear Infinity", () => p1d.total({ unit: "day", relativeTo: { era: "ad", eraYear: Infinity, month: 5, day: 2, calendar: "gregory" } }));
+
+// Negative controls: invalid zone and mismatched offset
+check("bad zone str", () => p1d.total({ unit: "hour", relativeTo: "2024-03-10T00:00[Mars/Olympus]" }));
+check("bad zone bag", () => p1d.total({ unit: "hour", relativeTo: { year: 2024, month: 3, day: 10, timeZone: "Mars/Olympus" } }));
+check("wrong offset str", () => p1d.total({ unit: "hour", relativeTo: "2024-03-10T00:00-04:00[America/New_York]" }));
+check("wrong offset bag", () => p1d.total({ unit: "hour", relativeTo: { year: 2024, month: 3, day: 10, hour: 0, offset: "-04:00", timeZone: "America/New_York" } }));
+"#;
+
+#[cfg(feature = "system-icu")]
+#[test]
+fn temporal_duration_named_zones_and_dst_match_native() {
+    let rust_out = run_rust(NAMED_ZONE_DURATION_SCRIPT);
+    assert!(rust_out.contains(&"ny-spring-str total P1D->h OK 23".to_owned()));
+    assert!(rust_out.contains(&"ny-spring-zdt total P1D->h OK 23".to_owned()));
+    assert!(rust_out.contains(&"ny-spring-bag total P1D->h OK 23".to_owned()));
+    assert!(rust_out.contains(&"ny-fall-str total P1D->h OK 25".to_owned()));
+    assert!(rust_out.contains(&"ny-fall-zdt total P1D->h OK 25".to_owned()));
+    assert!(rust_out.contains(&"ny-fall-bag total P1D->h OK 25".to_owned()));
+    assert!(rust_out.contains(&"utc-str total P1D->h OK 24".to_owned()));
+    assert!(rust_out.contains(&"utc-zdt total P1D->h OK 24".to_owned()));
+    assert!(rust_out.contains(&"bad zone str ERR RangeError".to_owned()));
+    assert!(rust_out.contains(&"wrong offset str ERR RangeError".to_owned()));
+    assert!(rust_out.contains(&"gregory eraYear Infinity ERR RangeError".to_owned()));
+    if let Some(jsc) = native_jsc_path() {
+        let native_out = run_native(&jsc, NAMED_ZONE_DURATION_SCRIPT);
+        assert_eq!(
+            rust_out, native_out,
+            "Rust named-zone Temporal.Duration output diverged from live pinned NATIVE_JSC"
+        );
+    }
+}
+
+#[cfg(feature = "system-icu")]
+const INTL402_DURATION_TEST262_CASES: &[&str] = &[
+    "test/intl402/Temporal/Duration/compare/relativeto-hour.js",
+    "test/intl402/Temporal/Duration/compare/relativeto-sub-minute-offset.js",
+    "test/intl402/Temporal/Duration/compare/twenty-five-hour-day.js",
+    "test/intl402/Temporal/Duration/prototype/round/adjust-rounded-duration-days.js",
+    "test/intl402/Temporal/Duration/prototype/round/dst-balancing-result.js",
+    "test/intl402/Temporal/Duration/prototype/round/dst-rounding-result.js",
+    "test/intl402/Temporal/Duration/prototype/round/relativeto-dst-back-transition.js",
+    "test/intl402/Temporal/Duration/prototype/round/relativeto-infinity-throws-rangeerror.js",
+    "test/intl402/Temporal/Duration/prototype/round/relativeto-string-datetime.js",
+    "test/intl402/Temporal/Duration/prototype/round/relativeto-sub-minute-offset.js",
+    "test/intl402/Temporal/Duration/prototype/round/rounding-increment-relativeto.js",
+    "test/intl402/Temporal/Duration/prototype/round/rounding-with-largestunit.js",
+    "test/intl402/Temporal/Duration/prototype/total/dst-balancing-result.js",
+    "test/intl402/Temporal/Duration/prototype/total/dst-day-length.js",
+    "test/intl402/Temporal/Duration/prototype/total/dst-rounding-result.js",
+    "test/intl402/Temporal/Duration/prototype/total/relativeto-dst-back-transition.js",
+    "test/intl402/Temporal/Duration/prototype/total/relativeto-infinity-throws-rangeerror.js",
+    "test/intl402/Temporal/Duration/prototype/total/relativeto-string-datetime.js",
+    "test/intl402/Temporal/Duration/prototype/total/relativeto-sub-minute-offset.js",
+];
+
+#[cfg(feature = "system-icu")]
+#[test]
+fn replay_intl402_duration_test262_cases() {
+    let Some(webkit) = std::env::var_os("WEBKIT_SOURCE")
+        .map(PathBuf::from)
+        .filter(|p| p.exists())
+    else {
+        return;
+    };
+    let sta = git_show_test262(&webkit, "harness/sta.js");
+    let assert_js = git_show_test262(&webkit, "harness/assert.js");
+    let compare_array = git_show_test262(&webkit, "harness/compareArray.js");
+    let helpers = git_show_test262(&webkit, "harness/temporalHelpers.js");
+    let native = native_jsc_path();
+
+    for &path in INTL402_DURATION_TEST262_CASES {
+        let body = git_show_test262(&webkit, path);
+        let combined = format!("{sta}\n{assert_js}\n{compare_array}\n{helpers}\n{body}");
+        let rust_out = run_rust(&combined);
+        if let Some(jsc) = &native {
+            let native_out = run_native(jsc, &combined);
+            assert_eq!(rust_out, native_out, "Test262 parity mismatch on {path}");
+        }
+    }
+}

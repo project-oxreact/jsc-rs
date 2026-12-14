@@ -52,6 +52,9 @@ use super::iso::{
     NS_PER_MINUTE, NS_PER_SECOND, add_days_to_iso_date, diff_iso_date, diff_iso_date_time,
     get_utc_epoch_nanoseconds, is_iso_date_time_within_limits, is_valid_duration, iso_date_add,
 };
+use super::zoned_date_time::{
+    Disambiguation, TimeZoneId, ZonedDateTime, get_epoch_nanoseconds_for, get_iso_date_time_for,
+};
 use super::{
     CalendarId, Duration, InternalDuration, Overflow, PlainDate, PlainTime, RelativeTo,
     TemporalError, TemporalUnit, double_to_i64_saturating, double_to_i128_saturating,
@@ -461,39 +464,26 @@ fn adjust_date_duration_record(
 fn epoch_ns_for_date_time(
     date: PlainDate,
     time: PlainTime,
-    fixed_offset_ns: Option<i64>,
+    time_zone: Option<TimeZoneId>,
 ) -> Result<i128, TemporalError> {
-    let utc_ns = get_utc_epoch_nanoseconds(date, time);
-    if let Some(offset_ns) = fixed_offset_ns {
-        let exact = ExactTime::from_epoch_nanoseconds(utc_ns - i128::from(offset_ns))?;
-        Ok(exact.0)
+    if let Some(tz) = time_zone {
+        Ok(get_epoch_nanoseconds_for(tz, date, time, Disambiguation::Compatible)?.0)
     } else {
-        Ok(utc_ns)
+        Ok(get_utc_epoch_nanoseconds(date, time))
     }
 }
 
-fn fixed_zoned_to_local(
-    exact: ExactTime,
-    offset_ns: i64,
-    calendar: CalendarId,
-) -> (PlainDate, PlainTime) {
-    let wall_ns = exact.0 + i128::from(offset_ns);
-    let epoch_days = wall_ns.div_euclid(NS_PER_DAY) as i32;
-    let subday_ns = wall_ns.rem_euclid(NS_PER_DAY);
-    let (year, month0, day) = calendar::year_month_day_from_days(epoch_days);
-    (
-        PlainDate::new_unchecked(year, (month0 + 1) as u8, day as u8, calendar),
-        PlainTime::from_subday_ns(subday_ns),
-    )
-}
-
-fn add_zoned_fixed(
-    exact: ExactTime,
-    offset_ns: i64,
-    calendar: CalendarId,
-    duration: Duration,
-) -> Result<ExactTime, TemporalError> {
-    let (local_date, local_time) = fixed_zoned_to_local(exact, offset_ns, calendar);
+fn add_zoned_date_time(zdt: ZonedDateTime, duration: Duration) -> Result<ExactTime, TemporalError> {
+    let time_ns = duration.time_components_ns();
+    if duration.years == 0 && duration.months == 0 && duration.weeks == 0 && duration.days == 0 {
+        let final_ns = zdt
+            .exact
+            .0
+            .checked_add(time_ns)
+            .ok_or_else(|| TemporalError::range("ZonedDateTime arithmetic out of range"))?;
+        return ExactTime::from_epoch_nanoseconds(final_ns);
+    }
+    let local = zdt.local_date_time()?;
     let date_only = Duration {
         years: duration.years,
         months: duration.months,
@@ -501,16 +491,98 @@ fn add_zoned_fixed(
         days: duration.days,
         ..Duration::default()
     };
-    let end_date = iso_date_add(local_date, date_only, Overflow::Constrain)?;
-    let intermediate_utc = get_utc_epoch_nanoseconds(end_date, local_time);
-    let intermediate_exact =
-        ExactTime::from_epoch_nanoseconds(intermediate_utc - i128::from(offset_ns))?;
-    let time_ns = duration.time_components_ns();
+    let end_date = iso_date_add(local.date, date_only, Overflow::Constrain)?;
+    let intermediate_exact = get_epoch_nanoseconds_for(
+        zdt.time_zone,
+        end_date,
+        local.time,
+        Disambiguation::Compatible,
+    )?;
     let final_ns = intermediate_exact
         .0
         .checked_add(time_ns)
         .ok_or_else(|| TemporalError::range("ZonedDateTime arithmetic out of range"))?;
     ExactTime::from_epoch_nanoseconds(final_ns)
+}
+
+/// `DifferenceZonedDateTime` (`ZonedDateTimeCore.cpp:158-238`).
+fn difference_zoned_date_time(
+    ns1: ExactTime,
+    ns2: ExactTime,
+    time_zone: TimeZoneId,
+    calendar: CalendarId,
+    largest_unit: TemporalUnit,
+) -> Result<InternalDuration, TemporalError> {
+    if ns1.0 == ns2.0 {
+        return Ok(InternalDuration::default());
+    }
+    let start = get_iso_date_time_for(time_zone, ns1, calendar)?;
+    let end = get_iso_date_time_for(time_zone, ns2, calendar)?;
+    if start.date == end.date {
+        return Ok(InternalDuration::from_time(ns2.0 - ns1.0));
+    }
+
+    // TC39 sign convention: sign = +1 when ns2 < ns1, -1 when ns2 > ns1,
+    // so `day_correction * sign` steps backwards from `end.date` toward `start.date`.
+    let sign = if ns2.0 < ns1.0 { 1_i32 } else { -1_i32 };
+    let max_day_correction = if sign == -1 { 2_i32 } else { 1_i32 };
+    let mut day_correction = 0_i32;
+
+    let time_diff = end.time.total_nanoseconds() - start.time.total_nanoseconds();
+    let time_sign = if time_diff < 0 {
+        -1
+    } else if time_diff > 0 {
+        1
+    } else {
+        0
+    };
+    if time_sign == sign {
+        day_correction += 1;
+    }
+
+    let mut intermediate_date = end.date;
+    let mut adjusted_time_diff = time_diff;
+    let mut success = false;
+    while day_correction <= max_day_correction && !success {
+        intermediate_date =
+            add_days_to_iso_date(end.date, i64::from(day_correction) * i64::from(sign))
+                .ok_or_else(|| TemporalError::range("date is outside the representable range"))?;
+        let intermediate_ns = if intermediate_date == start.date {
+            ns1
+        } else {
+            get_epoch_nanoseconds_for(
+                time_zone,
+                intermediate_date,
+                start.time,
+                Disambiguation::Compatible,
+            )?
+        };
+        adjusted_time_diff = ns2.0 - intermediate_ns.0;
+        let adj_time_sign = if adjusted_time_diff < 0 {
+            -1
+        } else if adjusted_time_diff > 0 {
+            1
+        } else {
+            0
+        };
+        if sign != adj_time_sign {
+            success = true;
+        }
+        day_correction += 1;
+    }
+    if !success {
+        return Err(TemporalError::range(
+            "Unable to compute zoned date-time difference across time zone transition",
+        ));
+    }
+
+    let date_largest = if largest_unit > TemporalUnit::Day {
+        TemporalUnit::Day
+    } else {
+        largest_unit
+    };
+    let date_diff = diff_iso_date(start.date, intermediate_date, date_largest);
+    Ok(InternalDuration::combine(date_diff, adjusted_time_diff))
 }
 
 struct NudgeWindow {
@@ -543,7 +615,7 @@ fn compute_nudge_window(
     increment: u64,
     unit: TemporalUnit,
     additional_shift: bool,
-    fixed_offset_ns: Option<i64>,
+    time_zone: Option<TimeZoneId>,
 ) -> Result<NudgeWindow, TemporalError> {
     let sign64 = i64::from(sign);
     let inc64 = increment as i64;
@@ -632,7 +704,7 @@ fn compute_nudge_window(
                 "date is outside the representable range",
             ));
         }
-        epoch_ns_for_date_time(start, iso_time, fixed_offset_ns)?
+        epoch_ns_for_date_time(start, iso_time, time_zone)?
     };
 
     let end = iso_date_add(iso_date, end_duration, Overflow::Constrain)?;
@@ -644,7 +716,7 @@ fn compute_nudge_window(
             "date is outside the representable range",
         ));
     }
-    let end_epoch_ns = epoch_ns_for_date_time(end, iso_time, fixed_offset_ns)?;
+    let end_epoch_ns = epoch_ns_for_date_time(end, iso_time, time_zone)?;
 
     Ok(NudgeWindow {
         r1,
@@ -668,7 +740,7 @@ fn nudge_to_calendar_unit(
     increment: u64,
     unit: TemporalUnit,
     rounding_mode: RoundingMode,
-    fixed_offset_ns: Option<i64>,
+    time_zone: Option<TimeZoneId>,
 ) -> Result<Nudged, TemporalError> {
     let mut nudge_window = compute_nudge_window(
         sign,
@@ -679,7 +751,7 @@ fn nudge_to_calendar_unit(
         increment,
         unit,
         false,
-        fixed_offset_ns,
+        time_zone,
     )?;
 
     let mut did_expand = false;
@@ -698,7 +770,7 @@ fn nudge_to_calendar_unit(
             increment,
             unit,
             true,
-            fixed_offset_ns,
+            time_zone,
         )?;
         did_expand = true;
     }
@@ -823,7 +895,7 @@ fn bubble_relative_duration(
     iso_time: PlainTime,
     largest_unit: TemporalUnit,
     smallest_unit: TemporalUnit,
-    fixed_offset_ns: Option<i64>,
+    time_zone: Option<TimeZoneId>,
 ) -> Result<InternalDuration, TemporalError> {
     if smallest_unit == largest_unit {
         return Ok(duration);
@@ -856,7 +928,7 @@ fn bubble_relative_duration(
                 )?,
             };
             let end = iso_date_add(iso_date, end_duration, Overflow::Constrain)?;
-            let end_epoch_ns = epoch_ns_for_date_time(end, iso_time, fixed_offset_ns)?;
+            let end_epoch_ns = epoch_ns_for_date_time(end, iso_time, time_zone)?;
             let beyond_end = nudged_epoch_ns - end_epoch_ns;
             let beyond_sign = if beyond_end < 0 {
                 -1
@@ -879,7 +951,7 @@ fn bubble_relative_duration(
     Ok(duration)
 }
 
-/// `NudgeToZonedTime` for fixed-offset zoned `relativeTo`.
+/// `NudgeToZonedTime` (`DurationArithmetic.cpp:659-720`).
 #[allow(
     clippy::too_many_arguments,
     reason = "Direct port of TC39 NudgeToZonedTime"
@@ -887,39 +959,55 @@ fn bubble_relative_duration(
 fn nudge_to_zoned_time(
     sign: i32,
     duration: InternalDuration,
+    origin_epoch_ns: i128,
     iso_date: PlainDate,
     iso_time: PlainTime,
     increment: u64,
     unit: TemporalUnit,
     rounding_mode: RoundingMode,
-    offset_ns: i64,
+    time_zone: TimeZoneId,
 ) -> Result<NudgeResult, TemporalError> {
     let start = iso_date_add(iso_date, duration.date, Overflow::Constrain)?;
-    let start_epoch_ns = epoch_ns_for_date_time(start, iso_time, Some(offset_ns))?;
+    let start_epoch_ns = if duration.date.years == 0
+        && duration.date.months == 0
+        && duration.date.weeks == 0
+        && duration.date.days == 0
+    {
+        origin_epoch_ns
+    } else {
+        epoch_ns_for_date_time(start, iso_time, Some(time_zone))?
+    };
     let end_date = add_days_to_iso_date(start, i64::from(sign))
         .ok_or_else(|| TemporalError::range("date is outside the representable range"))?;
-    let end_epoch_ns = epoch_ns_for_date_time(end_date, iso_time, Some(offset_ns))?;
-    let day_span = (end_epoch_ns - start_epoch_ns).abs();
-    let rounded_time = round_time_duration(duration.time, increment, unit, rounding_mode)?;
-    let (result_duration, did_expand) = if rounded_time.abs() >= day_span {
-        let new_date = adjust_date_duration_record(
-            duration.date,
-            duration.date.days + i64::from(sign),
-            None,
-            None,
-        )?;
-        let rem_time = rounded_time - i128::from(sign) * day_span;
-        (InternalDuration::combine(new_date, rem_time), true)
+    let end_epoch_ns = epoch_ns_for_date_time(end_date, iso_time, Some(time_zone))?;
+    let day_span = end_epoch_ns - start_epoch_ns;
+    let mut rounded_time = round_time_duration(duration.time, increment, unit, rounding_mode)?;
+    let beyond_day_span = rounded_time - day_span;
+    let beyond_sign = if beyond_day_span < 0 {
+        -1
+    } else if beyond_day_span > 0 {
+        1
     } else {
-        (
-            InternalDuration::combine(duration.date, rounded_time),
-            false,
-        )
+        0
     };
+    let did_round_beyond_day = beyond_sign != -sign;
+    let (day_delta, nudged_epoch_ns) = if did_round_beyond_day {
+        rounded_time = round_time_duration(beyond_day_span, increment, unit, rounding_mode)?;
+        (sign, end_epoch_ns + rounded_time)
+    } else {
+        (0, start_epoch_ns + rounded_time)
+    };
+    let date_duration = adjust_date_duration_record(
+        duration.date,
+        duration.date.days + i64::from(day_delta),
+        None,
+        None,
+    )?;
+    let result_duration = InternalDuration::combine(date_duration, rounded_time);
     Ok(NudgeResult {
         duration: result_duration,
-        nudged_epoch_ns: start_epoch_ns + rounded_time,
-        did_expand_calendar_unit: did_expand,
+        nudged_epoch_ns,
+        did_expand_calendar_unit: did_round_beyond_day,
     })
 }
 
@@ -935,10 +1023,10 @@ pub(crate) fn round_relative_duration(
     increment: u64,
     smallest_unit: TemporalUnit,
     rounding_mode: RoundingMode,
-    fixed_offset_ns: Option<i64>,
+    time_zone: Option<TimeZoneId>,
 ) -> Result<InternalDuration, TemporalError> {
     let irregular = smallest_unit.is_calendar_unit()
-        || (fixed_offset_ns.is_some() && smallest_unit == TemporalUnit::Day);
+        || (time_zone.is_some() && smallest_unit == TemporalUnit::Day);
     let sign = if duration.sign() < 0 { -1 } else { 1 };
 
     let nudge_result = if irregular {
@@ -952,19 +1040,20 @@ pub(crate) fn round_relative_duration(
             increment,
             smallest_unit,
             rounding_mode,
-            fixed_offset_ns,
+            time_zone,
         )?
         .nudge_result
-    } else if let Some(offset_ns) = fixed_offset_ns {
+    } else if let Some(tz) = time_zone {
         nudge_to_zoned_time(
             sign,
             duration,
+            origin_epoch_ns,
             iso_date,
             iso_time,
             increment,
             smallest_unit,
             rounding_mode,
-            offset_ns,
+            tz,
         )?
     } else {
         nudge_to_day_or_time(
@@ -988,7 +1077,7 @@ pub(crate) fn round_relative_duration(
             iso_time,
             largest_unit,
             start_unit,
-            fixed_offset_ns,
+            time_zone,
         )?;
     }
     Ok(result)
@@ -1281,15 +1370,11 @@ impl Duration {
         }
         let has_date1 = one.years != 0 || one.months != 0 || one.weeks != 0 || one.days != 0;
         let has_date2 = two.years != 0 || two.months != 0 || two.weeks != 0 || two.days != 0;
-        if let Some(RelativeTo::ZonedFixed {
-            exact,
-            offset_ns,
-            calendar,
-        }) = relative_to
+        if let Some(RelativeTo::Zoned(zdt)) = relative_to
             && (has_date1 || has_date2)
         {
-            let end1 = add_zoned_fixed(exact, offset_ns, calendar, one)?;
-            let end2 = add_zoned_fixed(exact, offset_ns, calendar, two)?;
+            let end1 = add_zoned_date_time(zdt, one)?;
+            let end2 = add_zoned_date_time(zdt, two)?;
             return Ok(end1.compare(end2));
         }
 
@@ -1381,15 +1466,10 @@ impl Duration {
             ));
         }
 
-        if let Some(RelativeTo::ZonedFixed {
-            exact,
-            offset_ns,
-            calendar,
-        }) = opts.relative_to
-        {
-            let end_exact = add_zoned_fixed(exact, offset_ns, calendar, self)?;
+        if let Some(RelativeTo::Zoned(zdt)) = opts.relative_to {
+            let end_exact = add_zoned_date_time(zdt, self)?;
             if largest_unit > TemporalUnit::Day {
-                let diff_ns = end_exact.0 - exact.0;
+                let diff_ns = end_exact.0 - zdt.exact.0;
                 let rounded_ns = round_time_duration(
                     diff_ns,
                     opts.rounding_increment,
@@ -1401,24 +1481,29 @@ impl Duration {
                     largest_unit,
                 );
             }
-            let (start_date, start_time) = fixed_zoned_to_local(exact, offset_ns, calendar);
-            let (end_date, end_time) = fixed_zoned_to_local(end_exact, offset_ns, calendar);
-            let diff = diff_iso_date_time(start_date, start_time, end_date, end_time, largest_unit);
+            let diff = difference_zoned_date_time(
+                zdt.exact,
+                end_exact,
+                zdt.time_zone,
+                zdt.calendar,
+                largest_unit,
+            )?;
             let rounded =
                 if smallest_unit == TemporalUnit::Nanosecond && opts.rounding_increment == 1 {
                     diff
                 } else {
+                    let start = get_iso_date_time_for(zdt.time_zone, zdt.exact, zdt.calendar)?;
                     round_relative_duration(
                         diff,
-                        exact.0,
+                        zdt.exact.0,
                         end_exact.0,
-                        start_date,
-                        start_time,
+                        start.date,
+                        start.time,
                         largest_unit,
                         opts.rounding_increment,
                         smallest_unit,
                         opts.rounding_mode,
-                        Some(offset_ns),
+                        Some(zdt.time_zone),
                     )?
                 };
             let effective_largest = if largest_unit <= TemporalUnit::Day {
@@ -1505,21 +1590,22 @@ impl Duration {
                     compute_plain_relative_target(plain_date, internal)?;
                 difference_plain_date_time_with_total(plain_date, target_date, target_time, unit)
             }
-            RelativeTo::ZonedFixed {
-                exact,
-                offset_ns,
-                calendar,
-            } => {
-                let end_exact = add_zoned_fixed(exact, offset_ns, calendar, self)?;
+            RelativeTo::Zoned(zdt) => {
+                let end_exact = add_zoned_date_time(zdt, self)?;
                 if unit > TemporalUnit::Day {
-                    return Ok(total_time_duration(end_exact.0 - exact.0, unit));
+                    return Ok(total_time_duration(end_exact.0 - zdt.exact.0, unit));
                 }
-                let (start_date, start_time) = fixed_zoned_to_local(exact, offset_ns, calendar);
-                let (end_date, end_time) = fixed_zoned_to_local(end_exact, offset_ns, calendar);
-                let diff = diff_iso_date_time(start_date, start_time, end_date, end_time, unit);
-                let sign = if end_exact.0 > exact.0 {
+                let diff = difference_zoned_date_time(
+                    zdt.exact,
+                    end_exact,
+                    zdt.time_zone,
+                    zdt.calendar,
+                    unit,
+                )?;
+                let start = get_iso_date_time_for(zdt.time_zone, zdt.exact, zdt.calendar)?;
+                let sign = if end_exact.0 > zdt.exact.0 {
                     1
-                } else if end_exact.0 < exact.0 {
+                } else if end_exact.0 < zdt.exact.0 {
                     -1
                 } else {
                     1
@@ -1527,14 +1613,14 @@ impl Duration {
                 let nudged = nudge_to_calendar_unit(
                     sign,
                     diff,
-                    exact.0,
+                    zdt.exact.0,
                     end_exact.0,
-                    start_date,
-                    start_time,
+                    start.date,
+                    start.time,
                     1,
                     unit,
                     RoundingMode::Trunc,
-                    Some(offset_ns),
+                    Some(zdt.time_zone),
                 )?;
                 Ok(nudged.total)
             }
