@@ -125,6 +125,7 @@ def fingerprint(
     paths: list[str],
     timeout: int,
     workers: int,
+    shard_size: int,
     excluded_features: list[str],
 ) -> dict:
     return {
@@ -138,6 +139,7 @@ def fingerprint(
         "path_count": len(paths),
         "timeout": timeout,
         "workers": workers,
+        "shard_size": shard_size,
         "excluded_features": sorted(set(excluded_features)),
     }
 
@@ -233,6 +235,10 @@ def run_shard(
             stderr=process.stderr[-2000:],
             complete=True,
         )
+        atomic_json(out_dir / f"{name}.json", metadata)
+        return metadata
+    if not tsv.is_file():
+        metadata.update(status="driver-error", detail="runner wrote no TSV", complete=True)
         atomic_json(out_dir / f"{name}.json", metadata)
         return metadata
     report = read_json(json_path)
@@ -367,6 +373,7 @@ def main() -> int:
         paths=paths,
         timeout=args.timeout,
         workers=args.workers,
+        shard_size=args.shard_size,
         excluded_features=args.exclude_feature + (
             ["builtin-triage-list"] if args.exclude_known else []
         ),
