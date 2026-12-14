@@ -56,7 +56,11 @@ fn styles_time_zones_and_localized_literals() {
         let y=new Temporal.PlainYearMonth(1976,2,"gregory"),m=new Temporal.PlainMonthDay(2,3,"gregory");
         for(let [locale,zone] of [["en-US","America/New_York"],["de-AT","Europe/Vienna"]]){
             let f=new Intl.DateTimeFormat(locale,{timeZone:zone});
-            for(let v of [y,m])print(f.format(v),f.formatToParts(v).map(p=>p.value).join(""));
+            for(let v of [y,m]){
+                let local=v.toLocaleString(locale,{timeZone:zone,calendar:"gregory"});
+                if(local!==f.format(v))throw "calendar projection mismatch";
+                print(local,f.formatToParts(v).map(p=>p.value).join(""));
+            }
         }
         for(let style of ["short","medium","long"]){
             let f=new Intl.DateTimeFormat("en-US",{dateStyle:style});
@@ -64,5 +68,42 @@ fn styles_time_zones_and_localized_literals() {
         }
     "#,
         "2/1976 2/1976\n2/3 2/3\n2/1976 2/1976\n3.2. 3.2.\n2/76 2/3\nFeb 1976 Feb 3\nFebruary 1976 February 3",
+    );
+}
+
+#[test]
+fn locale_styles_and_coercion_order() {
+    paired(
+        r#"
+        let ym=new Temporal.PlainYearMonth(1976,11,"gregory",27);
+        let md=new Temporal.PlainMonthDay(2,3,"gregory",1996);
+        for(let v of [ym,md]){
+            let reads=[];
+            let opts={
+                get timeZone(){reads.push("zone");return "UTC"},
+                get month(){reads.push("month");return "long"},
+                get dateStyle(){reads.push("style")}
+            };
+            print(v.toLocaleString("en-US",opts),reads.join(","));
+            for(let o of [{dateStyle:"full",timeStyle:"full"},
+                          {timeStyle:"short",calendar:"iso8601"},
+                          {dateStyle:"long",month:"numeric"}])
+                try{print(v.toLocaleString("en-US",o))}catch(e){print(e.name,e.message)}
+            try{v.toLocaleString("en-US",{get timeStyle(){throw "abrupt"}})}catch(e){print(e)}
+            print(v.toLocaleString("en-US",{calendar:"gregory",timeStyle:undefined}));
+        }
+    "#,
+        "November zone,month,style
+TypeError timeStyle is specified while formatting date is requested
+TypeError timeStyle is specified while formatting date is requested
+TypeError dateStyle and timeStyle may not be used with other DateTimeFormat options
+abrupt
+11/1976
+February zone,month,style
+TypeError timeStyle is specified while formatting date is requested
+TypeError timeStyle is specified while formatting date is requested
+TypeError dateStyle and timeStyle may not be used with other DateTimeFormat options
+abrupt
+2/3",
     );
 }
