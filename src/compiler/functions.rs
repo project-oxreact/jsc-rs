@@ -367,9 +367,9 @@ fn reject_arrow_arguments_without_enclosing_function() {
 fn bound_nesting_across_literal_bodies() {
     let source = format!("{}42{}", "(()=>".repeat(12), ")()".repeat(12));
     assert_eq!(eval(&source), Word::from_i32(42));
-    // Long left-associated chains have shallow parser nesting. They must
-    // still respect the compiler depth bound inside function bodies.
-    let source = format!("const f=()=>1{}; f()", "+1".repeat(200));
+    // Operator chains compile in a loop. A long member chain also has shallow
+    // parser nesting, and must still respect the compiler depth bound.
+    let source = format!("const f=()=>f{}; f()", ".a".repeat(200));
     assert!(matches!(
         compile(&source.encode_utf16().collect::<Vec<_>>()),
         Err(Error::Limit)

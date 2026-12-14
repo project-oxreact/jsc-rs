@@ -1,0 +1,25 @@
+add97 97
+num97 -4656
+or97 7
+and97 7
+nullish97 3
+comma97 96
+eq97 true
+mixed97 9312
+logic97 hit48
+add500 500
+num500 -124750
+or500 7
+and500 7
+nullish500 3
+comma500 499
+eq500 true
+mixed500 249500
+logic500 hit250
+order 7140
+throws-right TypeError undefined is not an object (evaluating 'x.y.z') 20 303
+throws-add TypeError Cannot convert a symbol to a number 21 46
+throws-call TypeError f.g is not a function. (In 'f.g()', 'f.g' is undefined) 22 502
+in true
+instanceof false
+in-chain-error TypeError 1 + 2 is not an Object. (evaluating '"a" + "b" in 1 + 2') 25 63

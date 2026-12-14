@@ -2237,6 +2237,12 @@ impl<'a> Compiler<'a> {
         let previous = self.mark_location(divot);
         let result = self.expression_body(p, id, depth, inferred_name)?;
         self.mark_location(previous);
+        self.expression_range(p, id, start)?;
+        Ok(result)
+    }
+
+    /// Record the source range of the code `id` emitted from `start`.
+    fn expression_range(&mut self, p: &Program, id: ExprId, start: usize) -> Result<()> {
         let end = self.out.position();
         if start < end {
             let (left, right) = p.operation_span(id);
@@ -2244,10 +2250,140 @@ impl<'a> Compiler<'a> {
             self.ranges.push(ExpressionRange {
                 bytecode: unit(start)?..unit(end)?,
                 source: unit(left)?..unit(right)?,
-                divot: unit(divot)?,
+                divot: unit(p.expr(id).divot)?,
             });
         }
-        Ok(result)
+        Ok(())
+    }
+
+    /// A left-associative chain is as deep as it is long, so walk its left
+    /// spine in a loop rather than counting each operator against the depth.
+    fn binary_chain(&mut self, p: &Program, id: ExprId, left: ExprId, next: u16) -> Result<i32> {
+        let mut inner = Vec::new();
+        let mut leaf = left;
+        while let ExprKind::Binary { left, .. } = &p.expr(leaf).kind {
+            inner.push(leaf);
+            leaf = *left;
+        }
+        let start = self.out.position();
+        // Each inner operator locates its code as if it were compiled alone.
+        let previous: Vec<_> = inner
+            .iter()
+            .map(|&node| self.mark_location(p.expr(node).divot))
+            .collect();
+        let mut value = self.expr(p, leaf, next)?;
+        for (&node, previous) in inner.iter().zip(previous).rev() {
+            value = self.binary_operator(p, node, value, next)?;
+            self.mark_location(previous);
+            self.expression_range(p, node, start)?;
+        }
+        self.binary_operator(p, id, value, next)
+    }
+
+    /// The operator of one binary node, whose left operand is in `left`.
+    fn binary_operator(&mut self, p: &Program, id: ExprId, left: i32, next: u16) -> Result<i32> {
+        let e = p.expr(id);
+        let offset = e.span.start.offset;
+        let ExprKind::Binary {
+            op,
+            left: left_expr,
+            right,
+        } = &e.kind
+        else {
+            return Err(Error::Limit);
+        };
+        let left_expr = *left_expr;
+        if *op == BinaryOp::Instanceof {
+            let constructor = self.constructor_operand(p, *right, next)?;
+            let dst = self.local()?;
+            let scratch = self.local()?;
+            self.expression_spans
+                .insert(self.out.position(), (offset, e.span.end.offset));
+            self.emit(
+                "op_instanceof",
+                &[
+                    Register(dst),
+                    Register(left),
+                    Register(constructor),
+                    Register(scratch),
+                    Unsigned(0),
+                    Unsigned(0),
+                ],
+            )?;
+            return Ok(dst);
+        }
+        if *op == BinaryOp::In {
+            let base = self.expr(p, *right, next)?;
+            let dst = self.local()?;
+            let primitive_key = matches!(
+                p.expr(left_expr).kind,
+                ExprKind::Number(_)
+                    | ExprKind::BigInt { .. }
+                    | ExprKind::String(_)
+                    | ExprKind::Template { .. }
+                    | ExprKind::Bool(_)
+                    | ExprKind::Null
+            );
+            if primitive_key {
+                self.expression_spans.insert(
+                    self.out.position(),
+                    (e.span.start.offset, e.span.end.offset),
+                );
+                self.emit(
+                    "op_in_by_val",
+                    &[Register(dst), Register(base), Register(left)],
+                )?;
+                return Ok(dst);
+            }
+            // JSC checks the right-hand object before converting the
+            // left key. Keep the original opcode on the non-object
+            // branch so its expression-specific error survives.
+            let object = self.conversion_test("op_is_object", base)?;
+            let convert = self.out.new_label();
+            let done = self.out.new_label();
+            self.out
+                .branch(opcode("op_jtrue"), &[Register(object)], convert)?;
+            self.expression_spans.insert(
+                self.out.position(),
+                (e.span.start.offset, e.span.end.offset),
+            );
+            self.emit(
+                "op_in_by_val",
+                &[Register(dst), Register(base), Register(left)],
+            )?;
+            self.out.branch(opcode("op_jmp"), &[], done)?;
+            self.out.bind(convert)?;
+            let key = self.property_key_with_hooks(left, (offset, e.span.end.offset))?;
+            self.expression_spans.insert(
+                self.out.position(),
+                (e.span.start.offset, e.span.end.offset),
+            );
+            self.emit(
+                "op_in_by_val",
+                &[Register(dst), Register(base), Register(key)],
+            )?;
+            self.out.bind(done)?;
+            return Ok(dst);
+        }
+        if *op == BinaryOp::Comma {
+            return self.expr(p, *right, next);
+        }
+        let branch = match op {
+            BinaryOp::And => "op_jfalse",
+            BinaryOp::Or => "op_jtrue",
+            BinaryOp::Nullish => "op_jnundefined_or_null",
+            _ => {
+                let r = self.expr(p, *right, next)?;
+                return self.binary(*op, left, r, offset);
+            }
+        };
+        let dst = self.snapshot(left)?;
+        let end = self.out.new_label();
+        self.out.branch(opcode(branch), &[Register(left)], end)?;
+        let rhs = self.expr(p, *right, next)?;
+        self.mov(dst, rhs)?;
+        self.out.bind(end)?;
+        Ok(dst)
     }
 
     fn expression_body(
@@ -2447,101 +2583,7 @@ impl<'a> Compiler<'a> {
                 }
                 Ok(dst)
             }
-            ExprKind::Binary { op, left, right } => {
-                let left_expr = *left;
-                let left = self.expr(p, left_expr, next)?;
-                if *op == BinaryOp::Instanceof {
-                    let constructor = self.constructor_operand(p, *right, next)?;
-                    let dst = self.local()?;
-                    let scratch = self.local()?;
-                    self.expression_spans
-                        .insert(self.out.position(), (offset, e.span.end.offset));
-                    self.emit(
-                        "op_instanceof",
-                        &[
-                            Register(dst),
-                            Register(left),
-                            Register(constructor),
-                            Register(scratch),
-                            Unsigned(0),
-                            Unsigned(0),
-                        ],
-                    )?;
-                    return Ok(dst);
-                }
-                if *op == BinaryOp::In {
-                    let base = self.expr(p, *right, next)?;
-                    let dst = self.local()?;
-                    let primitive_key = matches!(
-                        p.expr(left_expr).kind,
-                        ExprKind::Number(_)
-                            | ExprKind::BigInt { .. }
-                            | ExprKind::String(_)
-                            | ExprKind::Template { .. }
-                            | ExprKind::Bool(_)
-                            | ExprKind::Null
-                    );
-                    if primitive_key {
-                        self.expression_spans.insert(
-                            self.out.position(),
-                            (e.span.start.offset, e.span.end.offset),
-                        );
-                        self.emit(
-                            "op_in_by_val",
-                            &[Register(dst), Register(base), Register(left)],
-                        )?;
-                        return Ok(dst);
-                    }
-                    // JSC checks the right-hand object before converting the
-                    // left key. Keep the original opcode on the non-object
-                    // branch so its expression-specific error survives.
-                    let object = self.conversion_test("op_is_object", base)?;
-                    let convert = self.out.new_label();
-                    let done = self.out.new_label();
-                    self.out
-                        .branch(opcode("op_jtrue"), &[Register(object)], convert)?;
-                    self.expression_spans.insert(
-                        self.out.position(),
-                        (e.span.start.offset, e.span.end.offset),
-                    );
-                    self.emit(
-                        "op_in_by_val",
-                        &[Register(dst), Register(base), Register(left)],
-                    )?;
-                    self.out.branch(opcode("op_jmp"), &[], done)?;
-                    self.out.bind(convert)?;
-                    let key = self.property_key_with_hooks(left, (offset, e.span.end.offset))?;
-                    self.expression_spans.insert(
-                        self.out.position(),
-                        (e.span.start.offset, e.span.end.offset),
-                    );
-                    self.emit(
-                        "op_in_by_val",
-                        &[Register(dst), Register(base), Register(key)],
-                    )?;
-                    self.out.bind(done)?;
-                    return Ok(dst);
-                }
-                if *op == BinaryOp::Comma {
-                    return self.expr(p, *right, next);
-                }
-                let branch = match op {
-                    BinaryOp::And => "op_jfalse",
-                    BinaryOp::Or => "op_jtrue",
-                    BinaryOp::Nullish => "op_jnundefined_or_null",
-                    _ => {
-                        let r = self.expr(p, *right, next)?;
-                        return self.binary(*op, left, r, offset);
-                    }
-                };
-                let dst = self.snapshot(left)?;
-                let end = self.out.new_label();
-                self.out.branch(opcode(branch), &[Register(left)], end)?;
-                let rhs = self.expr(p, *right, next)?;
-                self.mov(dst, rhs)?;
-                self.out.bind(end)?;
-                Ok(dst)
-            }
+            ExprKind::Binary { left, .. } => self.binary_chain(p, id, *left, next),
             ExprKind::Conditional {
                 test,
                 consequent,
