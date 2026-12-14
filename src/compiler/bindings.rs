@@ -832,19 +832,24 @@ impl Compiler<'_> {
         self.write_target(target, item)
     }
 
-    fn read_target(&mut self, target: Target<'_>) -> Result<i32> {
-        match target {
+    // Read-modify-write captures the converted key before GetValue. Preserve
+    // that reference even if a getter or the RHS mutates the key object.
+    fn read_target<'p>(&mut self, mut target: Target<'p>) -> Result<(Target<'p>, i32)> {
+        let value = match target {
             Target::Dynamic(name, offset, object) => {
                 self.read_object_name(name, offset, object, false)
             }
             Target::Name(name, offset) => self.identifier(name, offset),
-            Target::Member(pair, span) => {
+            Target::Member((base, key), span) => {
+                let pair = (base, self.computed_member_key(base, key, span)?);
+                target = Target::Member(pair, span);
                 self.expression_spans.insert(self.out.position(), span);
                 self.get_member(pair)
             }
             Target::Private(name, pair, span) => self.get_private(name, pair, span),
             Target::Super(reference) => self.read_super(reference),
-        }
+        }?;
+        Ok((target, value))
     }
 
     pub(super) fn assignment_key(&mut self, base: i32, key: i32) -> Result<i32> {
@@ -867,9 +872,18 @@ impl Compiler<'_> {
     }
 
     fn write_target(&mut self, target: Target<'_>, value: i32) -> Result<()> {
+        let target = match target {
+            Target::Member((base, key), span) => {
+                Target::Member((base, self.assignment_key(base, key)?), span)
+            }
+            other => other,
+        };
+        self.write_captured_target(target, value)
+    }
+
+    fn write_captured_target(&mut self, target: Target<'_>, value: i32) -> Result<()> {
         match target {
             Target::Member((base, key), span) => {
-                let key = self.assignment_key(base, key)?;
                 self.expression_spans.insert(self.out.position(), span);
                 self.set_member((base, key), value, false)
             }
@@ -998,7 +1012,7 @@ impl Compiler<'_> {
             self.write_target(target, rhs)?;
             return Ok(rhs);
         }
-        let left = self.read_target(target)?;
+        let (target, left) = self.read_target(target)?;
         let binary = match op {
             AssignOp::Add => BinaryOp::Add,
             AssignOp::Sub => BinaryOp::Sub,
@@ -1021,7 +1035,7 @@ impl Compiler<'_> {
                 let done = self.out.new_label();
                 self.out.branch(opcode(skip), &[Register(left)], done)?;
                 let rhs = self.expr_with_name(p, value, depth, Self::assignment_name(p, id))?;
-                self.write_target(target, rhs)?;
+                self.write_captured_target(target, rhs)?;
                 self.mov(left, rhs)?;
                 self.out.bind(done)?;
                 return Ok(left);
@@ -1030,7 +1044,7 @@ impl Compiler<'_> {
         };
         let rhs = self.expr(p, value, depth)?;
         let result = self.binary(binary, left, rhs, p.expr(id).span.start.offset)?;
-        self.write_target(target, result)?;
+        self.write_captured_target(target, result)?;
         Ok(result)
     }
 
@@ -1043,7 +1057,7 @@ impl Compiler<'_> {
         depth: u16,
     ) -> Result<i32> {
         let target = self.target(p, id, depth)?;
-        let dst = self.read_target(target)?;
+        let (target, dst) = self.read_target(target)?;
         let old = self.local()?;
         self.emit(
             "op_to_numeric",
@@ -1057,7 +1071,7 @@ impl Compiler<'_> {
             },
             &[Register(dst), Unsigned(0)],
         )?;
-        self.write_target(target, dst)?;
+        self.write_captured_target(target, dst)?;
         Ok(if prefix { dst } else { old })
     }
 }
