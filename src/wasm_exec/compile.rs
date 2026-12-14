@@ -20,6 +20,7 @@
 //! than panicking.
 
 use crate::wasm::Reader;
+use crate::wasm::simd::{self, Shape};
 use crate::wasm_module::{Module, ValueType};
 
 use super::{InstantiateError, numeric};
@@ -78,6 +79,28 @@ pub(crate) enum Op {
     VectorHalf(u64),
     /// `select` between two `v128` operands.
     VectorSelect,
+    /// A lane instruction without immediates, by its `0xfd` sub-opcode. A
+    /// shuffle's lane indices arrive as a third vector.
+    Simd(u16),
+    /// `extract_lane` or `replace_lane`.
+    SimdLane {
+        op: u16,
+        lane: u8,
+    },
+    SimdLoad {
+        op: u16,
+        offset: u32,
+    },
+    SimdStore {
+        offset: u32,
+    },
+    /// `load_lane` or `store_lane` of `1 << log2` bytes.
+    SimdAccessLane {
+        store: bool,
+        log2: u8,
+        lane: u8,
+        offset: u32,
+    },
     LocalGet(u32),
     LocalSet(u32),
     LocalTee(u32),
@@ -397,21 +420,97 @@ impl Compiler<'_> {
         }
     }
 
-    fn vector_constant(&mut self) -> Res<()> {
-        if self.var_u32()? != 0x0c {
-            return Err(unsupported("SIMD instruction"));
-        }
-        let bytes = self
-            .reader
-            .parse_imm_byte_array16()
-            .ok_or_else(|| inconsistent("v128 constant"))?;
+    /// Appends an instruction whose one result is a `v128`.
+    fn emit_vector(&mut self, op: Op, pops: u32) -> Res<()> {
+        self.emit(op, pops, 2)?;
         if self.live {
-            let bits = u128::from_le_bytes(bytes);
-            self.emit(Op::VectorHalf(bits as u64), 0, 1)?;
-            self.emit(Op::VectorHalf((bits >> 64) as u64), 0, 1)?;
             self.vectors.push(self.height);
         }
         Ok(())
+    }
+
+    fn vector_bytes(&mut self) -> Res<u128> {
+        let bytes = self
+            .reader
+            .parse_imm_byte_array16()
+            .ok_or_else(|| inconsistent("v128 immediate"))?;
+        Ok(u128::from_le_bytes(bytes))
+    }
+
+    fn constant_vector(&mut self, bits: u128) -> Res<()> {
+        self.emit(Op::VectorHalf(bits as u64), 0, 1)?;
+        self.emit_vector_half((bits >> 64) as u64)
+    }
+
+    fn emit_vector_half(&mut self, high: u64) -> Res<()> {
+        self.emit(Op::VectorHalf(high), 0, 1)?;
+        if self.live {
+            self.vectors.push(self.height);
+        }
+        Ok(())
+    }
+
+    fn lane(&mut self) -> Res<u8> {
+        self.reader
+            .parse_uint8()
+            .ok_or_else(|| inconsistent("lane index"))
+    }
+
+    /// Translates the instruction behind the `0xfd` prefix. A `v128` operand
+    /// is two slots.
+    fn simd(&mut self) -> Res<()> {
+        let sub = self.var_u32()?;
+        let shape = simd::shape(sub).ok_or_else(|| unsupported("SIMD instruction"))?;
+        let op = u16::try_from(sub).map_err(|_| inconsistent("SIMD opcode"))?;
+        match shape {
+            Shape::Const => {
+                let bits = self.vector_bytes()?;
+                self.constant_vector(bits)
+            }
+            Shape::Shuffle => {
+                let lanes = self.vector_bytes()?;
+                self.constant_vector(lanes)?;
+                self.emit_vector(Op::Simd(op), 6)
+            }
+            Shape::Load { .. } => {
+                let offset = self.memory_arg()?;
+                self.emit_vector(Op::SimdLoad { op, offset }, 1)
+            }
+            Shape::Store => {
+                let offset = self.memory_arg()?;
+                self.emit(Op::SimdStore { offset }, 3, 0)
+            }
+            Shape::LoadLane { log2 } | Shape::StoreLane { log2 } => {
+                let store = matches!(shape, Shape::StoreLane { .. });
+                let offset = self.memory_arg()?;
+                let lane = self.lane()?;
+                let access = Op::SimdAccessLane {
+                    store,
+                    log2,
+                    lane,
+                    offset,
+                };
+                if store {
+                    self.emit(access, 3, 0)
+                } else {
+                    self.emit_vector(access, 3)
+                }
+            }
+            Shape::Extract { .. } => {
+                let lane = self.lane()?;
+                self.emit(Op::SimdLane { op, lane }, 2, 1)
+            }
+            Shape::Replace { .. } => {
+                let lane = self.lane()?;
+                self.emit_vector(Op::SimdLane { op, lane }, 3)
+            }
+            Shape::Splat(_) => self.emit_vector(Op::Simd(op), 1),
+            Shape::Unary => self.emit_vector(Op::Simd(op), 2),
+            Shape::Binary => self.emit_vector(Op::Simd(op), 4),
+            Shape::Ternary => self.emit_vector(Op::Simd(op), 6),
+            Shape::Shift => self.emit_vector(Op::Simd(op), 3),
+            Shape::Test => self.emit(Op::Simd(op), 2, 1),
+        }
     }
 
     fn drop_operand(&mut self) -> Res<()> {
@@ -514,7 +613,11 @@ impl Compiler<'_> {
     }
 
     fn memory_arg(&mut self) -> Res<u32> {
-        let _alignment = self.var_u32()?;
+        // Bit 6 of the alignment says a memory index follows it. There is one
+        // memory, so the index is zero, but it must still be consumed.
+        if self.var_u32()? & (1 << 6) != 0 {
+            self.var_u32()?;
+        }
         self.var_u32()
     }
 
@@ -931,7 +1034,7 @@ impl Compiler<'_> {
                 )?;
             }
             0xfc => self.extended()?,
-            0xfd => self.vector_constant()?,
+            0xfd => self.simd()?,
             _ => match numeric::operands(op) {
                 Some(operands) => self.emit(Op::Numeric(op), operands, 1)?,
                 None => {

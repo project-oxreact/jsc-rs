@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! `v128.const`, `drop` and `select` of vectors: validation, the interpreter, the JavaScript
-//! interface and the compiled tiers. The other SIMD instructions and every place a `v128` could
-//! leave a function body stay refused.
+//! interface and the compiled tiers. Every place a `v128` could leave a function body stays
+//! refused.
 //!
 //! ```text
 //! NATIVE_JSC=<path to jsc> WEBKIT_RELEASE=<release dir> \
@@ -251,21 +251,6 @@ fn body(locals: &[u8], code: &[u8]) -> Vec<u8> {
 fn what_is_not_implemented_is_refused_without_a_verdict() {
     let vector = constant(0);
     let cases = [
-        (
-            "i32x4.splat",
-            body(&[0], &[0x41, 1, 0xfd, 0x11, 0x1a, 0x0b]),
-        ),
-        (
-            "v128.not",
-            body(
-                &[0],
-                &[vector.clone(), vec![0xfd, 0x4d, 0x1a, 0x0b]].concat(),
-            ),
-        ),
-        (
-            "a relaxed instruction",
-            body(&[0], &[0xfd, 0x80, 0x02, 0x0b]),
-        ),
         ("v128 local", body(&[1, 1, 0x7b], &[0x0b])),
         (
             "v128 block",
