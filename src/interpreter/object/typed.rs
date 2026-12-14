@@ -1559,8 +1559,7 @@ impl ObjectRef {
         methods: &[&str],
     ) -> Result<Option<R>, Error> {
         let reserved = name.is_some_and(|n| {
-            SHARED_NAMES.contains(&n)
-                || methods.contains(&n)
+            SHARED_NAMES.contains(&n) || methods.contains(&n)
             // The DataView accessor names are prototype accessors, not own
             // properties: defining or reading one falls through to the
             // ordinary property space, as natively.

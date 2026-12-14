@@ -850,11 +850,7 @@ impl ObjectRef {
         &self,
         key: &PropertyKey,
     ) -> Result<Option<ObjectRef>, Error> {
-        if self
-            .typed_has(key)
-            .or_else(|| self.wasm_has(key))
-            .is_some()
-        {
+        if self.typed_has(key).or_else(|| self.wasm_has(key)).is_some() {
             return Ok(None);
         }
         self.prototype_proxy_before(key)

@@ -1392,14 +1392,11 @@ pub(crate) fn parse_plain_time_string(input: &str) -> Result<PlainTime, Temporal
         cur.advance();
     }
     if let Some(t) = parse_time_spec(&mut cur, true, true) {
-        let mut ok = true;
-        if let Some(b) = cur.peek() {
-            if matches!(b, b'Z' | b'z') {
-                ok = false;
-            } else if matches!(b, b'+' | b'-') && parse_utc_offset(&mut cur, true).is_none() {
-                ok = false;
-            }
-        }
+        let ok = match cur.peek() {
+            Some(b'Z' | b'z') => false,
+            Some(b'+' | b'-') => parse_utc_offset(&mut cur, true).is_some(),
+            _ => true,
+        };
         let prefix_end = cur.pos;
         if ok && parse_trailing_tokens(&mut cur, false).is_some() && cur.at_end() {
             // Without a leading T/t, reject strings also matching DateSpecMonthDay or DateSpecYearMonth.
@@ -1432,14 +1429,11 @@ pub(crate) fn parse_plain_time_string(input: &str) -> Result<PlainTime, Temporal
     if parse_date(&mut cur).is_some() && matches!(cur.peek(), Some(b'T' | b't' | b' ')) {
         cur.advance();
         if let Some(t) = parse_time_spec(&mut cur, true, true) {
-            let mut ok = true;
-            if let Some(b) = cur.peek() {
-                if matches!(b, b'Z' | b'z') {
-                    ok = false;
-                } else if matches!(b, b'+' | b'-') && parse_utc_offset(&mut cur, true).is_none() {
-                    ok = false;
-                }
-            }
+            let ok = match cur.peek() {
+                Some(b'Z' | b'z') => false,
+                Some(b'+' | b'-') => parse_utc_offset(&mut cur, true).is_some(),
+                _ => true,
+            };
             if ok && parse_trailing_tokens(&mut cur, false).is_some() && cur.at_end() {
                 return Ok(PlainTime::new_unchecked(
                     t.hour,

@@ -172,6 +172,7 @@ def main() -> int:
             delimiter="\t",
             lineterminator="\n",
             extrasaction="ignore",
+            restval="-",
         )
         writer.writeheader()
         writer.writerows(rows)

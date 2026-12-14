@@ -1,45 +1,45 @@
 case	mode	exit	stdout_matches	stats_parsed	entries	compiled	refused	graph_entries	fallback	slow_exits	baseline_entries	ftl_entries	baseline_compiled	ftl_compiled	promotions
-computed	baseline	0	True	True	0	0	0								
-computed	dfg	0	True	True		0	0	0	0						
-computed	ftl	0	True	True	0	0	0			0					
-computed	auto	0	True	True							0	0	0	0	0
-key_reads	baseline	0	True	True	0	0	0								
-key_reads	dfg	0	True	True		0	0	0	0						
-key_reads	ftl	0	True	True	0	0	0			0					
-key_reads	auto	0	True	True							0	0	0	0	0
-key_order	baseline	0	True	True	0	0	0								
-key_order	dfg	0	True	True		0	0	0	0						
-key_order	ftl	0	True	True	0	0	0			0					
-key_order	auto	0	True	True							0	0	0	0	0
-caller	baseline	0	True	True	0	0	0								
-caller	dfg	0	True	True		0	0	0	0						
-caller	ftl	0	True	True	0	0	0			0					
-caller	auto	0	True	True							0	0	0	0	0
-let	baseline	0	True	True	0	0	0								
-let	dfg	0	True	True		0	0	0	0						
-let	ftl	0	True	True	0	0	0			0					
-let	auto	0	True	True							0	0	0	0	0
-names	baseline	0	True	True	0	0	0								
-names	dfg	0	True	True		0	0	0	0						
-names	ftl	0	True	True	0	0	0			0					
-names	auto	0	True	True							0	0	0	0	0
-zip	baseline	0	True	True	0	0	0								
-zip	dfg	0	True	True		0	0	0	0						
-zip	ftl	0	True	True	0	0	0			0					
-zip	auto	0	True	True							0	0	0	0	0
-wasm_empty	baseline	0	True	True	0	0	0								
-wasm_empty	dfg	0	True	True		0	0	0	0						
-wasm_empty	ftl	0	True	True	0	0	0			0					
-wasm_empty	auto	0	True	True							0	0	0	0	0
-wasm_simd	baseline	0	True	True	0	0	0								
-wasm_simd	dfg	0	True	True		0	0	0	0						
-wasm_simd	ftl	0	True	True	0	0	0			0					
-wasm_simd	auto	0	True	True							0	0	0	0	0
-hot	baseline	0	True	True	460	2	0								
-hot	dfg	0	True	True		1	1	933	0						
-hot	ftl	0	True	True	966	1	0			0					
-hot	auto	0	True	True							6	455	1	1	1
-proxy	baseline	0	True	True	0	0	0								
-proxy	dfg	0	True	True		0	0	0	0						
-proxy	ftl	0	True	True	0	0	0			0					
-proxy	auto	0	True	True							0	0	0	0	0
+computed	baseline	0	True	True	0	0	0	-	-	-	-	-	-	-	-
+computed	dfg	0	True	True	-	0	0	0	0	-	-	-	-	-	-
+computed	ftl	0	True	True	0	0	0	-	-	0	-	-	-	-	-
+computed	auto	0	True	True	-	-	-	-	-	-	0	0	0	0	0
+key_reads	baseline	0	True	True	0	0	0	-	-	-	-	-	-	-	-
+key_reads	dfg	0	True	True	-	0	0	0	0	-	-	-	-	-	-
+key_reads	ftl	0	True	True	0	0	0	-	-	0	-	-	-	-	-
+key_reads	auto	0	True	True	-	-	-	-	-	-	0	0	0	0	0
+key_order	baseline	0	True	True	0	0	0	-	-	-	-	-	-	-	-
+key_order	dfg	0	True	True	-	0	0	0	0	-	-	-	-	-	-
+key_order	ftl	0	True	True	0	0	0	-	-	0	-	-	-	-	-
+key_order	auto	0	True	True	-	-	-	-	-	-	0	0	0	0	0
+caller	baseline	0	True	True	0	0	0	-	-	-	-	-	-	-	-
+caller	dfg	0	True	True	-	0	0	0	0	-	-	-	-	-	-
+caller	ftl	0	True	True	0	0	0	-	-	0	-	-	-	-	-
+caller	auto	0	True	True	-	-	-	-	-	-	0	0	0	0	0
+let	baseline	0	True	True	0	0	0	-	-	-	-	-	-	-	-
+let	dfg	0	True	True	-	0	0	0	0	-	-	-	-	-	-
+let	ftl	0	True	True	0	0	0	-	-	0	-	-	-	-	-
+let	auto	0	True	True	-	-	-	-	-	-	0	0	0	0	0
+names	baseline	0	True	True	0	0	0	-	-	-	-	-	-	-	-
+names	dfg	0	True	True	-	0	0	0	0	-	-	-	-	-	-
+names	ftl	0	True	True	0	0	0	-	-	0	-	-	-	-	-
+names	auto	0	True	True	-	-	-	-	-	-	0	0	0	0	0
+zip	baseline	0	True	True	0	0	0	-	-	-	-	-	-	-	-
+zip	dfg	0	True	True	-	0	0	0	0	-	-	-	-	-	-
+zip	ftl	0	True	True	0	0	0	-	-	0	-	-	-	-	-
+zip	auto	0	True	True	-	-	-	-	-	-	0	0	0	0	0
+wasm_empty	baseline	0	True	True	0	0	0	-	-	-	-	-	-	-	-
+wasm_empty	dfg	0	True	True	-	0	0	0	0	-	-	-	-	-	-
+wasm_empty	ftl	0	True	True	0	0	0	-	-	0	-	-	-	-	-
+wasm_empty	auto	0	True	True	-	-	-	-	-	-	0	0	0	0	0
+wasm_simd	baseline	0	True	True	0	0	0	-	-	-	-	-	-	-	-
+wasm_simd	dfg	0	True	True	-	0	0	0	0	-	-	-	-	-	-
+wasm_simd	ftl	0	True	True	0	0	0	-	-	0	-	-	-	-	-
+wasm_simd	auto	0	True	True	-	-	-	-	-	-	0	0	0	0	0
+hot	baseline	0	True	True	460	2	0	-	-	-	-	-	-	-	-
+hot	dfg	0	True	True	-	1	1	933	0	-	-	-	-	-	-
+hot	ftl	0	True	True	966	1	0	-	-	0	-	-	-	-	-
+hot	auto	0	True	True	-	-	-	-	-	-	6	455	1	1	1
+proxy	baseline	0	True	True	0	0	0	-	-	-	-	-	-	-	-
+proxy	dfg	0	True	True	-	0	0	0	0	-	-	-	-	-	-
+proxy	ftl	0	True	True	0	0	0	-	-	0	-	-	-	-	-
+proxy	auto	0	True	True	-	-	-	-	-	-	0	0	0	0	0

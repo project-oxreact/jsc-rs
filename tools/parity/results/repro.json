@@ -1,7 +1,7 @@
 {
   "kind": "reproducible",
   "repro_version": "1.0",
-  "root": "/home/ofekb/JSC-work.xK2KCkbX/parity/01",
+  "root": ".",
   "profile": "release",
   "lock_packages": [
     "jsc-rs"

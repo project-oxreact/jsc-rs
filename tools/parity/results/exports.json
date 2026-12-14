@@ -1,7 +1,7 @@
 {
   "kind": "exports",
   "exports_version": "1.0",
-  "headers": "/home/ofekb/JSC-work.xK2KCkbX/finish/../release/JavaScriptCore/Headers",
+  "headers": "$WEBKIT_RELEASE/JavaScriptCore/Headers",
   "library": "/tmp/parity2-01/release/libjsc_rs.so",
   "public": 118,
   "dynamic": 130,
