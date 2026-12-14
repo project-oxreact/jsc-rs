@@ -523,10 +523,9 @@ impl PauseHistogram {
     /// Arithmetic mean pause in nanoseconds, or 0 if no pauses were recorded.
     #[must_use]
     pub const fn mean_ns(&self) -> u64 {
-        if self.count == 0 {
-            0
-        } else {
-            self.total_ns / self.count
+        match self.total_ns.checked_div(self.count) {
+            Some(mean) => mean,
+            None => 0,
         }
     }
 

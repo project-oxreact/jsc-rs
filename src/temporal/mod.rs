@@ -123,6 +123,7 @@ impl TemporalCtor {
 
 /// Bytecode-compiled intrinsic frames routed via the isolated `BuiltinFrame::Temporal` hook.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[allow(clippy::enum_variant_names)] // Type prefix distinguishes each Temporal intrinsic family.
 pub(crate) enum TemporalFrame {
     DurationConstruct(u8),
     DurationCall,

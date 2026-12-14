@@ -1504,7 +1504,7 @@ impl Compiler<'_> {
         let target = first - 1;
         let zero = self.constant(Word::from_i32(0))?;
         let mut regs = [zero; 10];
-        for i in 0..usize::from(count).min(10) {
+        for (i, reg) in regs.iter_mut().enumerate().take(usize::from(count)) {
             let arg = first + i as i32;
             let slot = self.local()?;
             self.mov(slot, zero)?;
@@ -1517,7 +1517,7 @@ impl Compiler<'_> {
             let integral = self.temporal_host(TemporalOp::ToIntegerIfIntegral, &[num])?;
             self.mov(slot, integral)?;
             self.out.bind(skip)?;
-            regs[i] = slot;
+            *reg = slot;
         }
         self.temporal_host(TemporalOp::ValidateDurationComponents, &regs)?;
         let prototype = self.iterator_member(target, "prototype")?;
