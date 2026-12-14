@@ -42,6 +42,26 @@ pub(crate) enum TemporalOp {
     CheckDurationFieldsBeforeOptions,
     PlainDateAddString { subtract: bool },
     PlainDateAddFields { subtract: bool },
+    IsInstant,
+    IsNumber,
+    RequireInstant(&'static str),
+    ValidateBigIntExactTime,
+    InstantCreate,
+    InstantClone,
+    InstantFromString,
+    InstantFromEpochMilliseconds,
+    InstantFromEpochNanoseconds,
+    InstantCompare,
+    InstantEquals,
+    InstantGet(&'static str),
+    InstantAddString { subtract: bool },
+    InstantAddFields { subtract: bool },
+    ValidateRoundingIncrement,
+    ValidateRoundingMode,
+    ValidateUnitSyntax,
+    ValidateFractionalSecondDigits,
+    InstantRound,
+    InstantToString,
 }
 
 const DURATION_KEYS: [&str; 10] = [
@@ -572,6 +592,395 @@ impl Compiler<'_> {
             }
             _ => {
                 let value = self.temporal_host(TemporalOp::PlainDateGet(name), &[receiver])?;
+                Ok((value, 0))
+            }
+        }
+    }
+
+    /// `ToTemporalInstant(item)`.
+    fn temporal_to_instant(&mut self, item: i32) -> Result<i32> {
+        let result = self.local()?;
+        let done = self.out.new_label();
+        let not_instant = self.out.new_label();
+        let not_object = self.out.new_label();
+
+        let is_inst = self.temporal_host(TemporalOp::IsInstant, &[item])?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(is_inst)], not_instant)?;
+        let cloned = self.temporal_host(TemporalOp::InstantClone, &[item])?;
+        self.mov(result, cloned)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+
+        self.out.bind(not_instant)?;
+        let is_obj = self.temporal_host(TemporalOp::IsObject, &[item])?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(is_obj)], not_object)?;
+        let prim = self.primitive(item, (0, 0), Hint::String)?;
+        let from_prim = self.temporal_host(TemporalOp::InstantFromString, &[prim])?;
+        self.mov(result, from_prim)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+
+        self.out.bind(not_object)?;
+        let from_str = self.temporal_host(TemporalOp::InstantFromString, &[item])?;
+        self.mov(result, from_str)?;
+
+        self.out.bind(done)?;
+        Ok(result)
+    }
+
+    /// `ToBigInt(value)` in a VM frame.
+    fn temporal_to_bigint(&mut self, value: i32) -> Result<i32> {
+        let prim = self.primitive(value, (0, 0), Hint::Number)?;
+        self.emit_call(Callee::Host(Host::ToBigInt), &[prim], (0, 0), false)
+    }
+
+    /// `new Temporal.Instant(epochNanoseconds)`.
+    pub(in crate::compiler) fn temporal_instant_construct(&mut self) -> Result<(i32, usize)> {
+        let first = FIRST_ARGUMENT as i32;
+        let target = first - 1;
+        let bi = self.temporal_to_bigint(first)?;
+        self.temporal_host(TemporalOp::ValidateBigIntExactTime, &[bi])?;
+        let prototype = self.iterator_member(target, "prototype")?;
+        let object = self.temporal_host(TemporalOp::InstantCreate, &[target, prototype, bi])?;
+        Ok((object, 1))
+    }
+
+    /// `Temporal.Instant(...)` without `new`.
+    pub(in crate::compiler) fn temporal_instant_call(&mut self) -> Result<(i32, usize)> {
+        self.throw_error(
+            "TypeError",
+            "calling Instant constructor without new is invalid",
+        )?;
+        Ok((self.constant(Word::UNDEFINED)?, 0))
+    }
+
+    /// `Temporal.Instant.from(item)`.
+    pub(in crate::compiler) fn temporal_instant_from(
+        &mut self,
+        first: i32,
+    ) -> Result<(i32, usize)> {
+        let result = self.temporal_to_instant(first)?;
+        Ok((result, 1))
+    }
+
+    /// `Temporal.Instant.fromEpochMilliseconds(epochMilliseconds)`.
+    pub(in crate::compiler) fn temporal_instant_from_epoch_ms(
+        &mut self,
+        first: i32,
+    ) -> Result<(i32, usize)> {
+        let num = self.numeric_input(first)?;
+        let result = self.temporal_host(TemporalOp::InstantFromEpochMilliseconds, &[num])?;
+        Ok((result, 1))
+    }
+
+    /// `Temporal.Instant.fromEpochNanoseconds(epochNanoseconds)`.
+    pub(in crate::compiler) fn temporal_instant_from_epoch_ns(
+        &mut self,
+        first: i32,
+    ) -> Result<(i32, usize)> {
+        let bi = self.temporal_to_bigint(first)?;
+        let result = self.temporal_host(TemporalOp::InstantFromEpochNanoseconds, &[bi])?;
+        Ok((result, 1))
+    }
+
+    /// `Temporal.Instant.compare(one, two)`.
+    pub(in crate::compiler) fn temporal_instant_compare(
+        &mut self,
+        first: i32,
+    ) -> Result<(i32, usize)> {
+        let one = self.temporal_to_instant(first)?;
+        let two = self.temporal_to_instant(first + 1)?;
+        let cmp = self.temporal_host(TemporalOp::InstantCompare, &[one, two])?;
+        Ok((cmp, 2))
+    }
+
+    /// `Temporal.Instant.prototype.add` and `subtract`.
+    fn temporal_instant_add_or_subtract(
+        &mut self,
+        name: &'static str,
+        subtract: bool,
+        first: i32,
+    ) -> Result<(i32, usize)> {
+        let receiver = first - 1;
+        let dur_arg = first;
+
+        self.temporal_host(TemporalOp::RequireInstant(name), &[receiver])?;
+
+        let result = self.local()?;
+        let done = self.out.new_label();
+        let not_object = self.out.new_label();
+        let not_string = self.out.new_label();
+
+        let is_obj = self.temporal_host(TemporalOp::IsObject, &[dur_arg])?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(is_obj)], not_object)?;
+
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let flag_false = self.constant(Word::from_bool(false))?;
+        let flag_true = self.constant(Word::from_bool(true))?;
+        let any_present = self.local()?;
+        self.mov(any_present, flag_false)?;
+
+        let mut field_regs = [0_i32; 10];
+        for (idx, key_name) in DURATION_KEYS.iter().enumerate() {
+            let slot = self.local()?;
+            self.mov(slot, undefined)?;
+            let key = self.constant(RuntimeValue::text(key_name))?;
+            let raw = self.get_member((dur_arg, key))?;
+            let is_undef =
+                self.emit_call(Callee::Host(Host::IsUndefined), &[raw], (0, 0), false)?;
+            let skip = self.out.new_label();
+            self.out
+                .branch(opcode("op_jtrue"), &[Register(is_undef)], skip)?;
+            let num = self.numeric_input(raw)?;
+            let integral = self.temporal_host(TemporalOp::ToIntegerIfIntegral, &[num])?;
+            self.mov(slot, integral)?;
+            self.mov(any_present, flag_true)?;
+            self.out.bind(skip)?;
+            field_regs[idx] = slot;
+        }
+
+        let has_any = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(any_present)], has_any)?;
+        self.throw_error(
+            "TypeError",
+            "Object must contain at least one Temporal.Duration property",
+        )?;
+        self.out.bind(has_any)?;
+
+        let call_args = [
+            receiver,
+            field_regs[0],
+            field_regs[1],
+            field_regs[2],
+            field_regs[3],
+            field_regs[4],
+            field_regs[5],
+            field_regs[6],
+            field_regs[7],
+            field_regs[8],
+            field_regs[9],
+        ];
+        let added = self.temporal_host(TemporalOp::InstantAddFields { subtract }, &call_args)?;
+        self.mov(result, added)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+
+        self.out.bind(not_object)?;
+        let is_str = self.temporal_host(TemporalOp::IsString, &[dur_arg])?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(is_str)], not_string)?;
+        let added = self.temporal_host(
+            TemporalOp::InstantAddString { subtract },
+            &[receiver, dur_arg],
+        )?;
+        self.mov(result, added)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+
+        self.out.bind(not_string)?;
+        self.throw_error(
+            "TypeError",
+            "can only convert to Duration from object or string values",
+        )?;
+
+        self.out.bind(done)?;
+        Ok((result, 1))
+    }
+
+    /// `Temporal.Instant.prototype.round(roundTo)`.
+    fn temporal_instant_round(&mut self, first: i32) -> Result<(i32, usize)> {
+        let receiver = first - 1;
+        let round_to = first;
+
+        self.temporal_host(TemporalOp::RequireInstant("round"), &[receiver])?;
+
+        let is_undef =
+            self.emit_call(Callee::Host(Host::IsUndefined), &[round_to], (0, 0), false)?;
+        let not_undef = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(is_undef)], not_undef)?;
+        self.throw_error(
+            "TypeError",
+            "Temporal.Instant.prototype.round requires a roundTo option",
+        )?;
+        self.out.bind(not_undef)?;
+
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let inc_reg = self.local()?;
+        let mode_reg = self.local()?;
+        let unit_reg = self.local()?;
+        self.mov(inc_reg, undefined)?;
+        self.mov(mode_reg, undefined)?;
+        self.mov(unit_reg, undefined)?;
+
+        let is_str = self.temporal_host(TemporalOp::IsString, &[round_to])?;
+        let obj_path = self.out.new_label();
+        let do_round = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(is_str)], obj_path)?;
+        self.mov(unit_reg, round_to)?;
+        self.out.branch(opcode("op_jmp"), &[], do_round)?;
+
+        self.out.bind(obj_path)?;
+        self.temporal_host(
+            TemporalOp::ValidateOptionsObject("options argument is not an object or undefined"),
+            &[round_to],
+        )?;
+
+        // Alphabetical order: roundingIncrement, roundingMode, smallestUnit.
+        {
+            let key = self.constant(RuntimeValue::text("roundingIncrement"))?;
+            let raw = self.get_member((round_to, key))?;
+            let skip = self.out.new_label();
+            let u = self.emit_call(Callee::Host(Host::IsUndefined), &[raw], (0, 0), false)?;
+            self.out.branch(opcode("op_jtrue"), &[Register(u)], skip)?;
+            let num = self.numeric_input(raw)?;
+            let validated = self.temporal_host(TemporalOp::ValidateRoundingIncrement, &[num])?;
+            self.mov(inc_reg, validated)?;
+            self.out.bind(skip)?;
+        }
+        {
+            let key = self.constant(RuntimeValue::text("roundingMode"))?;
+            let raw = self.get_member((round_to, key))?;
+            let skip = self.out.new_label();
+            let u = self.emit_call(Callee::Host(Host::IsUndefined), &[raw], (0, 0), false)?;
+            self.out.branch(opcode("op_jtrue"), &[Register(u)], skip)?;
+            let prim = self.primitive(raw, (0, 0), Hint::String)?;
+            let text = self.emit_call(Callee::Host(Host::ToStringValue), &[prim], (0, 0), false)?;
+            let validated = self.temporal_host(TemporalOp::ValidateRoundingMode, &[text])?;
+            self.mov(mode_reg, validated)?;
+            self.out.bind(skip)?;
+        }
+        {
+            let key = self.constant(RuntimeValue::text("smallestUnit"))?;
+            let raw = self.get_member((round_to, key))?;
+            let skip = self.out.new_label();
+            let u = self.emit_call(Callee::Host(Host::IsUndefined), &[raw], (0, 0), false)?;
+            self.out.branch(opcode("op_jtrue"), &[Register(u)], skip)?;
+            let prim = self.primitive(raw, (0, 0), Hint::String)?;
+            let text = self.emit_call(Callee::Host(Host::ToStringValue), &[prim], (0, 0), false)?;
+            self.mov(unit_reg, text)?;
+            self.out.bind(skip)?;
+        }
+
+        self.out.bind(do_round)?;
+        let rounded = self.temporal_host(
+            TemporalOp::InstantRound,
+            &[receiver, inc_reg, mode_reg, unit_reg],
+        )?;
+        Ok((rounded, 1))
+    }
+
+    /// `Temporal.Instant.prototype.toString(options?)`.
+    fn temporal_instant_to_string(&mut self, first: i32) -> Result<(i32, usize)> {
+        let receiver = first - 1;
+        let opts_arg = first;
+
+        self.temporal_host(TemporalOp::RequireInstant("toString"), &[receiver])?;
+        self.temporal_host(
+            TemporalOp::ValidateOptionsObject("options argument is not an object or undefined"),
+            &[opts_arg],
+        )?;
+
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let digits_reg = self.local()?;
+        let mode_reg = self.local()?;
+        let unit_reg = self.local()?;
+        let tz_reg = self.local()?;
+        self.mov(digits_reg, undefined)?;
+        self.mov(mode_reg, undefined)?;
+        self.mov(unit_reg, undefined)?;
+        self.mov(tz_reg, undefined)?;
+
+        let opts_undef =
+            self.emit_call(Callee::Host(Host::IsUndefined), &[opts_arg], (0, 0), false)?;
+        let format_label = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(opts_undef)], format_label)?;
+
+        // Alphabetical order: fractionalSecondDigits, roundingMode, smallestUnit, timeZone.
+        {
+            let key = self.constant(RuntimeValue::text("fractionalSecondDigits"))?;
+            let raw = self.get_member((opts_arg, key))?;
+            let skip = self.out.new_label();
+            let u = self.emit_call(Callee::Host(Host::IsUndefined), &[raw], (0, 0), false)?;
+            self.out.branch(opcode("op_jtrue"), &[Register(u)], skip)?;
+            let is_num = self.temporal_host(TemporalOp::IsNumber, &[raw])?;
+            let val_reg = self.local()?;
+            let str_path = self.out.new_label();
+            let check_digits = self.out.new_label();
+            self.out
+                .branch(opcode("op_jfalse"), &[Register(is_num)], str_path)?;
+            self.mov(val_reg, raw)?;
+            self.out.branch(opcode("op_jmp"), &[], check_digits)?;
+            self.out.bind(str_path)?;
+            let prim = self.primitive(raw, (0, 0), Hint::String)?;
+            let text = self.emit_call(Callee::Host(Host::ToStringValue), &[prim], (0, 0), false)?;
+            self.mov(val_reg, text)?;
+            self.out.bind(check_digits)?;
+            let validated =
+                self.temporal_host(TemporalOp::ValidateFractionalSecondDigits, &[val_reg])?;
+            self.mov(digits_reg, validated)?;
+            self.out.bind(skip)?;
+        }
+        {
+            let key = self.constant(RuntimeValue::text("roundingMode"))?;
+            let raw = self.get_member((opts_arg, key))?;
+            let skip = self.out.new_label();
+            let u = self.emit_call(Callee::Host(Host::IsUndefined), &[raw], (0, 0), false)?;
+            self.out.branch(opcode("op_jtrue"), &[Register(u)], skip)?;
+            let prim = self.primitive(raw, (0, 0), Hint::String)?;
+            let text = self.emit_call(Callee::Host(Host::ToStringValue), &[prim], (0, 0), false)?;
+            let validated = self.temporal_host(TemporalOp::ValidateRoundingMode, &[text])?;
+            self.mov(mode_reg, validated)?;
+            self.out.bind(skip)?;
+        }
+        {
+            let key = self.constant(RuntimeValue::text("smallestUnit"))?;
+            let raw = self.get_member((opts_arg, key))?;
+            let skip = self.out.new_label();
+            let u = self.emit_call(Callee::Host(Host::IsUndefined), &[raw], (0, 0), false)?;
+            self.out.branch(opcode("op_jtrue"), &[Register(u)], skip)?;
+            let prim = self.primitive(raw, (0, 0), Hint::String)?;
+            let text = self.emit_call(Callee::Host(Host::ToStringValue), &[prim], (0, 0), false)?;
+            let validated = self.temporal_host(TemporalOp::ValidateUnitSyntax, &[text])?;
+            self.mov(unit_reg, validated)?;
+            self.out.bind(skip)?;
+        }
+        {
+            let key = self.constant(RuntimeValue::text("timeZone"))?;
+            let raw = self.get_member((opts_arg, key))?;
+            self.mov(tz_reg, raw)?;
+        }
+
+        self.out.bind(format_label)?;
+        let formatted = self.temporal_host(
+            TemporalOp::InstantToString,
+            &[receiver, digits_reg, mode_reg, unit_reg, tz_reg],
+        )?;
+        Ok((formatted, 1))
+    }
+
+    /// One `Temporal.Instant.prototype` method or getter.
+    pub(in crate::compiler) fn temporal_instant_method(
+        &mut self,
+        name: &'static str,
+        first: i32,
+    ) -> Result<(i32, usize)> {
+        let receiver = first - 1;
+        match name {
+            "add" => self.temporal_instant_add_or_subtract("add", false, first),
+            "subtract" => self.temporal_instant_add_or_subtract("subtract", true, first),
+            "round" => self.temporal_instant_round(first),
+            "toString" => self.temporal_instant_to_string(first),
+            "equals" => {
+                self.temporal_host(TemporalOp::RequireInstant("equals"), &[receiver])?;
+                let other = self.temporal_to_instant(first)?;
+                let eq = self.temporal_host(TemporalOp::InstantEquals, &[receiver, other])?;
+                Ok((eq, 1))
+            }
+            _ => {
+                let value = self.temporal_host(TemporalOp::InstantGet(name), &[receiver])?;
                 Ok((value, 0))
             }
         }

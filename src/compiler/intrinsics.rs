@@ -931,6 +931,23 @@ impl Compiler<'_> {
             TemporalPlainDateMethod(name) => {
                 return self.temporal_plain_date_method(name, FIRST_ARGUMENT as i32);
             }
+            TemporalInstantConstruct => return self.temporal_instant_construct(),
+            TemporalInstantCall => return self.temporal_instant_call(),
+            TemporalInstantFrom => {
+                return self.temporal_instant_from(FIRST_ARGUMENT as i32);
+            }
+            TemporalInstantFromEpochMilliseconds => {
+                return self.temporal_instant_from_epoch_ms(FIRST_ARGUMENT as i32);
+            }
+            TemporalInstantFromEpochNanoseconds => {
+                return self.temporal_instant_from_epoch_ns(FIRST_ARGUMENT as i32);
+            }
+            TemporalInstantCompare => {
+                return self.temporal_instant_compare(FIRST_ARGUMENT as i32);
+            }
+            TemporalInstantMethod(name) => {
+                return self.temporal_instant_method(name, FIRST_ARGUMENT as i32);
+            }
             TypedConstruct => return Ok((self.typed_construct()?, 3)),
             DataViewConstruct(count) => return Ok((self.data_view_construct(count)?, 3)),
             MapGroupBy => {

@@ -1088,6 +1088,7 @@ impl<'a, B: Copy> Stack<'a, B> {
                             | HostConstructor::Disposable(_)
                             | HostConstructor::IntlLocale
                             | HostConstructor::TemporalPlainDate
+                            | HostConstructor::TemporalInstant
                             | HostConstructor::Wasm(_),
                         )
                         | None => BuiltinFrame::for_call(

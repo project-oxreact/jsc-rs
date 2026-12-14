@@ -160,6 +160,7 @@ impl Runtime<'_> {
                                 | super::HostConstructor::RegExp
                                 | super::HostConstructor::IntlLocale
                                 | super::HostConstructor::TemporalPlainDate
+                                | super::HostConstructor::TemporalInstant
                                 | super::HostConstructor::TypedArray(_)
                                 | super::HostConstructor::DataView
                                 | super::HostConstructor::Wasm(_)

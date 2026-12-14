@@ -5,11 +5,13 @@
 //! Adapted from WebKit `Source/JavaScriptCore/runtime/ISO8601.cpp` at revision
 //! `6468bf53e0a3a1fb364fc0bd894b35dbc50af01b`.
 
+use super::instant::ExactTime;
 use super::iso::{
-    NS_PER_MICROSECOND, NS_PER_MILLISECOND, days_in_month, is_iso_date_within_limits,
-    is_year_within_limits,
+    NS_PER_DAY, NS_PER_HOUR, NS_PER_MICROSECOND, NS_PER_MILLISECOND, NS_PER_MINUTE, NS_PER_SECOND,
+    days_in_month, is_iso_date_within_limits, is_year_within_limits,
 };
 use super::{CalendarId, Duration, ParsedMonthCode, PlainDate, TemporalError};
+use crate::calendar;
 
 struct Cursor<'a> {
     bytes: &'a [u8],
@@ -407,11 +409,22 @@ fn parse_date_spec_month_day(cur: &mut Cursor<'_>) -> Option<(u8, u8)> {
     Some((month, day))
 }
 
+#[derive(Clone, Copy)]
+struct ParsedTime {
+    hour: u8,
+    minute: u8,
+    second: u8,
+    millisecond: u16,
+    microsecond: u16,
+    nanosecond: u16,
+    has_seconds: bool,
+}
+
 fn parse_time_spec(
     cur: &mut Cursor<'_>,
     accept_second_60: bool,
     allow_sub_minute: bool,
-) -> Option<()> {
+) -> Option<ParsedTime> {
     if cur.remaining() < 2 {
         return None;
     }
@@ -427,7 +440,15 @@ fn parse_time_spec(
     cur.advance_by(2);
 
     let Some(next) = cur.peek() else {
-        return Some(());
+        return Some(ParsedTime {
+            hour,
+            minute: 0,
+            second: 0,
+            millisecond: 0,
+            microsecond: 0,
+            nanosecond: 0,
+            has_seconds: false,
+        });
     };
     let split_by_colon = if next == b':' {
         cur.advance();
@@ -435,7 +456,15 @@ fn parse_time_spec(
     } else if (b'0'..=b'5').contains(&next) {
         false
     } else {
-        return Some(());
+        return Some(ParsedTime {
+            hour,
+            minute: 0,
+            second: 0,
+            millisecond: 0,
+            microsecond: 0,
+            nanosecond: 0,
+            has_seconds: false,
+        });
     };
 
     if cur.remaining() < 2 {
@@ -446,21 +475,46 @@ fn parse_time_spec(
     if !(b'0'..=b'5').contains(&m1) || !m2.is_ascii_digit() {
         return None;
     }
+    let minute = (m1 - b'0') * 10 + (m2 - b'0');
     cur.advance_by(2);
 
     let Some(next) = cur.peek() else {
-        return Some(());
+        return Some(ParsedTime {
+            hour,
+            minute,
+            second: 0,
+            millisecond: 0,
+            microsecond: 0,
+            nanosecond: 0,
+            has_seconds: false,
+        });
     };
     if split_by_colon {
         if next == b':' {
             cur.advance();
         } else {
-            return Some(());
+            return Some(ParsedTime {
+                hour,
+                minute,
+                second: 0,
+                millisecond: 0,
+                microsecond: 0,
+                nanosecond: 0,
+                has_seconds: false,
+            });
         }
     } else {
         let max_s1 = if accept_second_60 { b'6' } else { b'5' };
         if !(b'0'..=max_s1).contains(&next) {
-            return Some(());
+            return Some(ParsedTime {
+                hour,
+                minute,
+                second: 0,
+                millisecond: 0,
+                microsecond: 0,
+                nanosecond: 0,
+                has_seconds: false,
+            });
         }
     }
 
@@ -472,17 +526,20 @@ fn parse_time_spec(
     }
     let s1 = cur.peek()?;
     let s2 = cur.peek_at(1)?;
-    if (b'0'..=b'5').contains(&s1) {
+    let second = if (b'0'..=b'5').contains(&s1) {
         if !s2.is_ascii_digit() {
             return None;
         }
         cur.advance_by(2);
+        (s1 - b'0') * 10 + (s2 - b'0')
     } else if accept_second_60 && s1 == b'6' && s2 == b'0' {
         cur.advance_by(2);
+        59
     } else {
         return None;
-    }
+    };
 
+    let (mut millisecond, mut microsecond, mut nanosecond) = (0_u16, 0_u16, 0_u16);
     if matches!(cur.peek(), Some(b'.' | b',')) {
         cur.advance();
         let mut digits = 0;
@@ -493,21 +550,49 @@ fn parse_time_spec(
         if digits == 0 {
             return None;
         }
+        let mut padded = [b'0'; 9];
+        padded[..digits].copy_from_slice(&cur.rest()[..digits]);
         cur.advance_by(digits);
+        millisecond = parse_decimal_i32(&padded[0..3]) as u16;
+        microsecond = parse_decimal_i32(&padded[3..6]) as u16;
+        nanosecond = parse_decimal_i32(&padded[6..9]) as u16;
     }
 
-    Some(())
+    Some(ParsedTime {
+        hour,
+        minute,
+        second,
+        millisecond,
+        microsecond,
+        nanosecond,
+        has_seconds: true,
+    })
 }
 
-fn parse_utc_offset(cur: &mut Cursor<'_>, allow_sub_minute: bool) -> Option<()> {
+fn parse_utc_offset(cur: &mut Cursor<'_>, allow_sub_minute: bool) -> Option<(i64, bool)> {
     if cur.remaining() < 3 {
         return None;
     }
-    if !matches!(cur.peek()?, b'+' | b'-') {
-        return None;
-    }
-    cur.advance();
-    parse_time_spec(cur, false, allow_sub_minute)
+    let factor: i64 = match cur.peek()? {
+        b'+' => {
+            cur.advance();
+            1
+        }
+        b'-' => {
+            cur.advance();
+            -1
+        }
+        _ => return None,
+    };
+    let t = parse_time_spec(cur, false, allow_sub_minute)?;
+    let ns = (i64::from(t.hour) * (NS_PER_HOUR as i64)
+        + i64::from(t.minute) * (NS_PER_MINUTE as i64)
+        + i64::from(t.second) * (NS_PER_SECOND as i64)
+        + i64::from(t.millisecond) * (NS_PER_MILLISECOND as i64)
+        + i64::from(t.microsecond) * (NS_PER_MICROSECOND as i64)
+        + i64::from(t.nanosecond))
+        * factor;
+    Some((ns, t.has_seconds))
 }
 
 fn can_be_rfc9557_annotation(cur: &Cursor<'_>) -> bool {
@@ -570,7 +655,12 @@ fn parse_time_zone_iana_name(cur: &mut Cursor<'_>) -> bool {
     true
 }
 
-fn parse_time_zone_annotation(cur: &mut Cursor<'_>) -> Option<()> {
+enum ParsedTzAnnotation<'a> {
+    Name(&'a str),
+    OffsetNs(i64),
+}
+
+fn parse_time_zone_annotation<'a>(cur: &mut Cursor<'a>) -> Option<ParsedTzAnnotation<'a>> {
     if cur.remaining() < 3 || cur.peek() != Some(b'[') {
         return None;
     }
@@ -578,14 +668,18 @@ fn parse_time_zone_annotation(cur: &mut Cursor<'_>) -> Option<()> {
     if cur.peek() == Some(b'!') {
         cur.advance();
     }
-    if !parse_time_zone_iana_name(cur) {
-        parse_utc_offset(cur, false)?;
-    }
+    let start = cur.pos;
+    let parsed = if parse_time_zone_iana_name(cur) {
+        ParsedTzAnnotation::Name(std::str::from_utf8(&cur.bytes[start..cur.pos]).ok()?)
+    } else {
+        let (off_ns, _) = parse_utc_offset(cur, false)?;
+        ParsedTzAnnotation::OffsetNs(off_ns)
+    };
     if cur.peek() != Some(b']') {
         return None;
     }
     cur.advance();
-    Some(())
+    Some(parsed)
 }
 
 fn parse_annotations<'a>(cur: &mut Cursor<'a>) -> Option<Option<&'a str>> {
@@ -665,17 +759,27 @@ fn parse_annotations<'a>(cur: &mut Cursor<'a>) -> Option<Option<&'a str>> {
     Some(first_calendar)
 }
 
-fn parse_trailing_tokens<'a>(cur: &mut Cursor<'a>, tz_required: bool) -> Option<Option<&'a str>> {
-    if cur.peek() == Some(b'[') && !can_be_rfc9557_annotation(cur) {
-        parse_time_zone_annotation(cur)?;
+fn parse_trailing_tokens_with_tz<'a>(
+    cur: &mut Cursor<'a>,
+    tz_required: bool,
+) -> Option<(Option<ParsedTzAnnotation<'a>>, Option<&'a str>)> {
+    let tz = if cur.peek() == Some(b'[') && !can_be_rfc9557_annotation(cur) {
+        Some(parse_time_zone_annotation(cur)?)
     } else if tz_required {
         return None;
-    }
-    if !cur.at_end() && can_be_rfc9557_annotation(cur) {
-        parse_annotations(cur)
     } else {
-        Some(None)
-    }
+        None
+    };
+    let cal = if !cur.at_end() && can_be_rfc9557_annotation(cur) {
+        parse_annotations(cur)?
+    } else {
+        None
+    };
+    Some((tz, cal))
+}
+
+fn parse_trailing_tokens<'a>(cur: &mut Cursor<'a>, tz_required: bool) -> Option<Option<&'a str>> {
+    parse_trailing_tokens_with_tz(cur, tz_required).map(|(_, cal)| cal)
 }
 
 /// Parsed unzoned ISO date-time string for `Temporal.PlainDate.from(string)`.
@@ -864,4 +968,228 @@ pub(crate) fn parse_calendar_identifier(input: &str) -> Result<CalendarId, Tempo
     Err(TemporalError::range(format!(
         "'{input}' is not a valid calendar identifier"
     )))
+}
+
+/// `ParseISODateTime(string, « TemporalInstantString »)` + `ExactTime::fromISOPartsAndOffset`.
+pub(crate) fn parse_instant_string(input: &str) -> Result<ExactTime, TemporalError> {
+    let invalid =
+        || TemporalError::range(format!("'{input}' is not a valid Temporal.Instant string"));
+    let mut cur = Cursor::new(input).ok_or_else(invalid)?;
+    let date = parse_date(&mut cur).ok_or_else(invalid)?;
+    if !matches!(cur.peek(), Some(b'T' | b't' | b' ')) {
+        return Err(invalid());
+    }
+    cur.advance();
+    let time = parse_time_spec(&mut cur, true, true).ok_or_else(invalid)?;
+    let offset_ns: i64 = match cur.peek().ok_or_else(invalid)? {
+        b'Z' | b'z' => {
+            cur.advance();
+            0
+        }
+        b'+' | b'-' => parse_utc_offset(&mut cur, true).ok_or_else(invalid)?.0,
+        _ => return Err(invalid()),
+    };
+    parse_trailing_tokens(&mut cur, false).ok_or_else(invalid)?;
+    if !cur.at_end() {
+        return Err(invalid());
+    }
+
+    // Reject years far outside Temporal bounds before epoch-day math.
+    if !date.in_year_limits {
+        return Err(invalid());
+    }
+    let date_days =
+        calendar::date_to_days_from_1970(date.year, i32::from(date.month) - 1, i32::from(date.day))
+            as i128;
+    let utc_ns = date_days * NS_PER_DAY
+        + i128::from(time.hour) * NS_PER_HOUR
+        + i128::from(time.minute) * NS_PER_MINUTE
+        + i128::from(time.second) * NS_PER_SECOND
+        + i128::from(time.millisecond) * NS_PER_MILLISECOND
+        + i128::from(time.microsecond) * NS_PER_MICROSECOND
+        + i128::from(time.nanosecond)
+        - i128::from(offset_ns);
+    let exact = ExactTime(utc_ns);
+    if !exact.is_valid() {
+        return Err(invalid());
+    }
+    Ok(exact)
+}
+
+fn is_utc_iana_alias(name: &str) -> bool {
+    const UTC_ALIASES: &[&str] = &[
+        "UTC",
+        "Etc/UTC",
+        "Etc/UCT",
+        "Etc/GMT",
+        "Etc/GMT0",
+        "Etc/GMT+0",
+        "Etc/GMT-0",
+        "Etc/Greenwich",
+        "Etc/Universal",
+        "Etc/Zulu",
+        "GMT",
+        "GMT+0",
+        "GMT-0",
+        "GMT0",
+        "Greenwich",
+        "UCT",
+        "Universal",
+        "Zulu",
+    ];
+    UTC_ALIASES
+        .iter()
+        .any(|&alias| name.eq_ignore_ascii_case(alias))
+}
+
+/// `ToTemporalTimeZoneIdentifier` for string inputs: resolves UTC aliases and
+/// fixed UTC offsets (`±HH:MM` / `±HHMM` / `±HH`) without duplicating ICU zone data.
+pub(crate) fn parse_time_zone_offset_or_utc(input: &str) -> Result<i64, TemporalError> {
+    let invalid = || TemporalError::range(format!("'{input}' is not a valid time zone identifier"));
+    let mut cur = Cursor::new(input).ok_or_else(invalid)?;
+    let start = cur.checkpoint();
+
+    // 1. Direct TimeZoneIdentifier: IANA name or UTCOffset[~SubMinutePrecision].
+    if parse_time_zone_iana_name(&mut cur) && cur.at_end() {
+        return if is_utc_iana_alias(input) {
+            Ok(0)
+        } else {
+            Err(invalid())
+        };
+    }
+    cur.restore(start);
+    if let Some((off_ns, _)) = parse_utc_offset(&mut cur, false)
+        && cur.at_end()
+    {
+        return Ok(off_ns);
+    }
+
+    // 2. ParseISODateTime across Instant / DateTimeZoned / YearMonth / MonthDay / Time / DateTimeUnzoned.
+    let resolve_tz = |tz: Option<ParsedTzAnnotation<'_>>,
+                      has_z: bool,
+                      offset: Option<(i64, bool)>|
+     -> Option<Result<i64, TemporalError>> {
+        if let Some(ann) = tz {
+            return Some(match ann {
+                ParsedTzAnnotation::OffsetNs(ns) => Ok(ns),
+                ParsedTzAnnotation::Name(name) => {
+                    if is_utc_iana_alias(name) {
+                        Ok(0)
+                    } else {
+                        Err(invalid())
+                    }
+                }
+            });
+        }
+        if has_z {
+            return Some(Ok(0));
+        }
+        if let Some((off_ns, sub_min)) = offset {
+            return Some(if sub_min { Err(invalid()) } else { Ok(off_ns) });
+        }
+        None
+    };
+
+    for (zoned, require_z_or_offset) in [(false, true), (true, false), (false, false)] {
+        cur.restore(start);
+        if parse_date(&mut cur).is_some() {
+            let mut ok = true;
+            let mut has_z = false;
+            let mut offset = None;
+            if matches!(cur.peek(), Some(b'T' | b't' | b' ')) {
+                cur.advance();
+                if parse_time_spec(&mut cur, true, true).is_none() {
+                    ok = false;
+                } else {
+                    match cur.peek() {
+                        Some(b'Z' | b'z') if zoned || require_z_or_offset => {
+                            cur.advance();
+                            has_z = true;
+                        }
+                        Some(b'Z' | b'z') => ok = false,
+                        Some(b'+' | b'-') => {
+                            if let Some(off) = parse_utc_offset(&mut cur, true) {
+                                offset = Some(off);
+                            } else {
+                                ok = false;
+                            }
+                        }
+                        _ => {
+                            if require_z_or_offset {
+                                ok = false;
+                            }
+                        }
+                    }
+                }
+            } else if require_z_or_offset {
+                ok = false;
+            }
+            if ok
+                && let Some((tz, _)) = parse_trailing_tokens_with_tz(&mut cur, zoned)
+                && cur.at_end()
+            {
+                return resolve_tz(tz, has_z, offset).unwrap_or_else(|| Err(invalid()));
+            }
+        }
+    }
+
+    // Short YearMonth / MonthDay / AnnotatedTime.
+    cur.restore(start);
+    if parse_date_spec_year_month(&mut cur).is_some()
+        && let Some((tz, cal)) = parse_trailing_tokens_with_tz(&mut cur, false)
+        && cur.at_end()
+        && cal.is_none_or(|c| c.eq_ignore_ascii_case("iso8601"))
+    {
+        return resolve_tz(tz, false, None).unwrap_or_else(|| Err(invalid()));
+    }
+    cur.restore(start);
+    if parse_date_spec_month_day(&mut cur).is_some()
+        && let Some((tz, cal)) = parse_trailing_tokens_with_tz(&mut cur, false)
+        && cur.at_end()
+        && cal.is_none_or(|c| c.eq_ignore_ascii_case("iso8601"))
+    {
+        return resolve_tz(tz, false, None).unwrap_or_else(|| Err(invalid()));
+    }
+    cur.restore(start);
+    let had_t = matches!(cur.peek(), Some(b'T' | b't'));
+    if had_t {
+        cur.advance();
+    }
+    if parse_time_spec(&mut cur, true, true).is_some() {
+        let mut ok = true;
+        let mut offset = None;
+        if let Some(b) = cur.peek() {
+            if matches!(b, b'Z' | b'z') {
+                ok = false;
+            } else if matches!(b, b'+' | b'-') {
+                if let Some(off) = parse_utc_offset(&mut cur, true) {
+                    offset = Some(off);
+                } else {
+                    ok = false;
+                }
+            }
+        }
+        let prefix_end = cur.pos;
+        if ok
+            && let Some((tz, _)) = parse_trailing_tokens_with_tz(&mut cur, false)
+            && cur.at_end()
+        {
+            let ambiguous = if !had_t {
+                let prefix = &input[..prefix_end];
+                let md = Cursor::new(prefix)
+                    .is_some_and(|mut c| parse_date_spec_month_day(&mut c).is_some() && c.at_end());
+                let ym = Cursor::new(prefix).is_some_and(|mut c| {
+                    parse_date_spec_year_month(&mut c).is_some() && c.at_end()
+                });
+                md || ym
+            } else {
+                false
+            };
+            if !ambiguous {
+                return resolve_tz(tz, false, offset).unwrap_or_else(|| Err(invalid()));
+            }
+        }
+    }
+
+    Err(invalid())
 }

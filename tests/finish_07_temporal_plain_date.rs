@@ -440,7 +440,6 @@ fn temporal_exposes_no_placeholder_constructors_and_survives_gc() {
     let out = run_rust(
         r#"
         print("absent constructors:",
-          typeof Temporal.Instant,
           typeof Temporal.Duration,
           typeof Temporal.PlainTime,
           typeof Temporal.PlainDateTime,
@@ -468,7 +467,7 @@ fn temporal_exposes_no_placeholder_constructors_and_survives_gc() {
     assert_eq!(
         out,
         [
-            "absent constructors: undefined undefined undefined undefined undefined undefined undefined undefined",
+            "absent constructors: undefined undefined undefined undefined undefined undefined undefined",
             "absent cross-type methods: undefined undefined undefined undefined undefined undefined undefined",
             "gc survivor: 2024-02-29 2024 2 29 true",
         ]
