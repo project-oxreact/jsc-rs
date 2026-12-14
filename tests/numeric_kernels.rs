@@ -63,3 +63,39 @@ fn repeated_numeric_calls_use_the_scalar_path() {
         assert_eq!(tier.stats().host_calls.direct, 256);
     }
 }
+
+#[test]
+fn predicates_preserve_js_reads_and_require_booleans() {
+    use jsc_rs::domjit::ScalarKernel;
+    let source = r#"
+    const pred = globalThis.invert, test = globalThis.compare;
+    let count = 0, errors = 0;
+    const obj = {get done(){++count;return false}};
+    for(const bad of [1,0,"",{},null]) {
+        try { pred(bad) } catch(e) { if(e instanceof TypeError) errors++ }
+    }
+    if(errors!==5 || pred.length!==1 || test.length!==2) throw Error("guard");
+    let total=0;
+    for(let i=0;i<48;i++) if(test(pred(obj.done),true)===true) total++;
+    total+count
+    "#;
+    let script = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
+    let kernels = [
+        ScalarKernel::predicate("invert", |done| !done),
+        ScalarKernel::boolean_pair("compare", |a, b| a == b),
+    ];
+    let run = script
+        .execute_with_kernels(100_000, &[], &kernels, |_| Ok(()))
+        .unwrap();
+    assert_eq!(run.value.to_number(), 96.);
+    assert_eq!(run.stats.direct, 96);
+    #[cfg(all(feature = "baseline-jit", target_arch = "x86_64", target_os = "linux"))]
+    {
+        let mut tier = jsc_rs::baseline::BaselineTier::new(&script);
+        for k in kernels {
+            tier.install_numeric_kernel(k);
+        }
+        assert_eq!(tier.execute_value(100_000).unwrap().to_number(), 96.);
+        assert_eq!(tier.stats().host_calls.direct, 96);
+    }
+}

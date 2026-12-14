@@ -63,7 +63,7 @@ mod scratch;
 mod signature;
 
 pub use cache::{DispatchCache, DispatchStats, WAYS};
-pub use dispatch::{HostEntry, NumericKernel, ResolvedHost, Revocation, SlowPath};
+pub use dispatch::{HostEntry, NumericKernel, ResolvedHost, Revocation, ScalarKernel, SlowPath};
 pub use effect::Effect;
 pub use heap::{AbstractHeapTree, HeapId, HeapRange, HeapTreeError, RangeError};
 pub use host::{Call, DirectFunction, DirectStats, HostFunction, ScalarFunction};

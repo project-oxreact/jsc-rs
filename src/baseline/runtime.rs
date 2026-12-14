@@ -504,7 +504,7 @@ impl<'a> BaselineTier<'a> {
         self.host_calls.functions.push(function);
     }
 
-    /// Install a bounded numeric entry with an owner local to this tier.
+    /// Install a bounded scalar entry with an owner local to this tier.
     pub fn install_numeric_kernel(&mut self, kernel: crate::domjit::NumericKernel) {
         self.host_calls.kernels.push(kernel);
     }

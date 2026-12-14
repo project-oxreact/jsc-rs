@@ -13,61 +13,88 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// A trusted, bounded numeric operation with its executable owner. The
+/// A trusted, bounded scalar operation with its executable owner. The
 /// callback must be pure, must not enter the VM, and must not hold JS cells.
 /// Register only compiled leaves with bounded work, never arbitrary loops.
 #[derive(Clone, Debug)]
-pub struct NumericKernel {
+pub struct ScalarKernel {
     pub(crate) name: String,
-    entry: NumericEntry,
+    entry: KernelEntry,
 }
 
+/// The original number-only API remains available to numeric hosts.
+pub type NumericKernel = ScalarKernel;
+
 #[derive(Clone)]
-enum NumericEntry {
+enum KernelEntry {
+    Predicate(Rc<dyn Fn(bool) -> bool>),
+    BooleanPair(Rc<dyn Fn(bool, bool) -> bool>),
     Unary(Rc<dyn Fn(f64) -> f64>),
     Binary(Rc<dyn Fn(f64, f64) -> f64>),
 }
 
-impl std::fmt::Debug for NumericEntry {
+impl std::fmt::Debug for KernelEntry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Self::Predicate(_) => "Predicate",
+            Self::BooleanPair(_) => "BooleanPair",
             Self::Unary(_) => "Unary",
             Self::Binary(_) => "Binary",
         })
     }
 }
 
-impl NumericKernel {
+impl ScalarKernel {
     pub fn unary(name: impl Into<String>, call: impl Fn(f64) -> f64 + 'static) -> Self {
         Self {
             name: name.into(),
-            entry: NumericEntry::Unary(Rc::new(call)),
+            entry: KernelEntry::Unary(Rc::new(call)),
         }
     }
 
     pub fn binary(name: impl Into<String>, call: impl Fn(f64, f64) -> f64 + 'static) -> Self {
         Self {
             name: name.into(),
-            entry: NumericEntry::Binary(Rc::new(call)),
+            entry: KernelEntry::Binary(Rc::new(call)),
+        }
+    }
+
+    pub fn predicate(name: impl Into<String>, call: impl Fn(bool) -> bool + 'static) -> Self {
+        Self {
+            name: name.into(),
+            entry: KernelEntry::Predicate(Rc::new(call)),
+        }
+    }
+
+    pub fn boolean_pair(
+        name: impl Into<String>,
+        call: impl Fn(bool, bool) -> bool + 'static,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            entry: KernelEntry::BooleanPair(Rc::new(call)),
         }
     }
 
     pub(crate) fn resolve(&self) -> ResolvedHost {
-        let arity = match self.entry {
-            NumericEntry::Unary(_) => 1,
-            NumericEntry::Binary(_) => 2,
+        use crate::dfg::SpeculatedType as Type;
+        let (arity, ty) = match self.entry {
+            KernelEntry::Unary(_) => (1, Type::BYTECODE_NUMBER),
+            KernelEntry::Binary(_) => (2, Type::BYTECODE_NUMBER),
+            KernelEntry::Predicate(_) => (1, Type::BOOLEAN),
+            KernelEntry::BooleanPair(_) => (2, Type::BOOLEAN),
         };
-        let number = super::spec::of(crate::dfg::SpeculatedType::BYTECODE_NUMBER);
+        let kind = super::spec::of(ty);
         let signature = Signature::new(
             super::Receiver::Any,
-            &[number; 2][..arity],
-            number,
+            &[kind; 2][..arity],
+            kind,
             super::Effect::for_pure(),
         )
-        .expect("fixed numeric signature");
+        .expect("fixed scalar signature");
         ResolvedHost {
             signature,
-            entry: HostEntry::Numeric(self.clone()),
+            entry: HostEntry::Kernel(self.clone()),
             slow: SlowPath::Reject,
             revocation: None,
         }
@@ -79,7 +106,7 @@ impl NumericKernel {
 pub enum HostEntry {
     Direct(DirectFunction),
     Scalar(ScalarFunction),
-    Numeric(NumericKernel),
+    Kernel(ScalarKernel),
 }
 
 impl HostEntry {
@@ -91,13 +118,17 @@ impl HostEntry {
         match self {
             Self::Direct(_) => unreachable!("non-scalar host"),
             Self::Scalar(call) => call(args),
-            Self::Numeric(kernel) => {
+            Self::Kernel(kernel) => {
                 let number = |i: usize| args[i].as_number().expect("checked numeric signature");
-                let result = match &kernel.entry {
-                    NumericEntry::Unary(f) => f(number(0)),
-                    NumericEntry::Binary(f) => f(number(0), number(1)),
-                };
-                Ok(ValueBits::from_number_purified(result))
+                let boolean = |i: usize| args[i].as_bool().expect("checked boolean signature");
+                Ok(match &kernel.entry {
+                    KernelEntry::Unary(f) => ValueBits::from_number_purified(f(number(0))),
+                    KernelEntry::Binary(f) => {
+                        ValueBits::from_number_purified(f(number(0), number(1)))
+                    }
+                    KernelEntry::Predicate(f) => ValueBits::from_bool(f(boolean(0))),
+                    KernelEntry::BooleanPair(f) => ValueBits::from_bool(f(boolean(0), boolean(1))),
+                })
             }
         }
     }
