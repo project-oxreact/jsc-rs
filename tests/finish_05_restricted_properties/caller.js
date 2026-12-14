@@ -39,3 +39,12 @@ gc();
 print("escaped", first !== second, first(true), second(true));
 function throws() { throw leaf(); }
 try { throws(); } catch (e) { print("unwind", e === throws, leaf.caller === null); }
+function listLength() { seen = listLength.caller; return 0; }
+var seen;
+function applyList() {
+    var list = Object.defineProperty({}, "length", { get: listLength });
+    var direct = leaf.apply(null, list) === applyList && seen === applyList;
+    var borrowed = Function.prototype.apply.call(leaf, null, list) === applyList && seen === null;
+    return direct && borrowed && Reflect.apply(leaf, null, list) === applyList && seen === null;
+}
+print("apply list", applyList());

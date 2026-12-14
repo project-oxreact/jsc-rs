@@ -4,6 +4,31 @@
 
 use super::*;
 
+impl<B> Activation<'_, B> {
+    fn forwards_caller(&self) -> Result<bool, Error> {
+        let Code::Eval(unit) = &self.block else {
+            return Ok(false);
+        };
+        if self.request {
+            return Ok(false);
+        }
+        Ok(match unit.2.builtin {
+            Some(BuiltinFrame::FunctionCall | BuiltinFrame::ForwardBound { .. }) => true,
+            Some(BuiltinFrame::ReflectConstruct { .. }) => self.direct_forwarder,
+            Some(BuiltinFrame::FunctionApply) if self.direct_forwarder => true,
+            // The apply builtin also invokes getters and coercion hooks while
+            // reading its arguments list. Only the final call is transparent.
+            Some(BuiltinFrame::ReflectApply | BuiltinFrame::FunctionApply) => {
+                crate::bytecode::decode_at(&self.block.code.bytes, self.call_site)?
+                    .opcode()
+                    .name
+                    == "op_call_varargs"
+            }
+            _ => false,
+        })
+    }
+}
+
 impl<B: Copy> Stack<'_, B> {
     pub(super) fn reflected_caller(
         &mut self,
@@ -34,7 +59,7 @@ impl<B: Copy> Stack<'_, B> {
             }
             // Forwarders introduce no observable caller. A request entered
             // by a host, however, must never expose the suspended caller.
-            if !frame.request && matches!(&frame.block, Code::Eval(unit) if unit.2.forwarding) {
+            if frame.forwards_caller()? {
                 continue;
             }
             if frame.block.strict
