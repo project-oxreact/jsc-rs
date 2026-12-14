@@ -89,6 +89,47 @@ impl Compiler<'_> {
         }
         let grouped = *callee != member;
         let spread = spread::contains(p, arguments);
+        // `String.fromCharCode(number)` through the realm's own function has no
+        // observable step between reading the function and making the string.
+        if let [argument] = arguments[..]
+            && !spread
+            && !grouped
+            && !*optional
+            && !*optional_base
+            && matches!(&p.expr(*object).kind, ExprKind::Identifier(name) if name == "String")
+            && matches!(property, Property::Named(name) if name == "fromCharCode")
+        {
+            let value = self.expr(p, *object, depth)?;
+            let receiver = self.snapshot(value)?;
+            let key = self.constant(RuntimeValue::text("fromCharCode"))?;
+            let method = self.get_member((receiver, key))?;
+            let value = self.expr(p, argument, depth)?;
+            let value = self.snapshot(value)?;
+            let direct = self.emit_call(
+                Callee::Host(Host::FromCharCodeIsDirect),
+                &[method, value],
+                call,
+                false,
+            )?;
+            let result = self.local()?;
+            let slow = self.out.new_label();
+            let done = self.out.new_label();
+            self.out
+                .branch(opcode("op_jfalse"), &[Register(direct)], slow)?;
+            let made = self.emit_call(
+                Callee::Host(Host::StringFromCharCode),
+                &[value],
+                call,
+                false,
+            )?;
+            self.mov(result, made)?;
+            self.out.branch(opcode("op_jmp"), &[], done)?;
+            self.out.bind(slow)?;
+            let made = self.script_method(method, &[receiver, value], None, call)?;
+            self.mov(result, made)?;
+            self.out.bind(done)?;
+            return Ok(result);
+        }
         let virtual_push_spread = spread
             && matches!(
                 host,

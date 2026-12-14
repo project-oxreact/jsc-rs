@@ -537,6 +537,25 @@ impl ObjectRef {
         )
     }
 
+    pub(crate) fn is_own_from_char_code(&self) -> bool {
+        self.host_constructor() == Some(HostConstructor::Builtin(BuiltinFrame::FromCharCode))
+            && self.0.realm.intrinsic_global(self) == Some(self.0.realm.current_global())
+    }
+
+    /// Whether calling `exec` on this object could only be observed through its
+    /// boolean result, so `test` can match without building the result array.
+    pub(crate) fn exec_is_unobservable(&self, exec: &ObjectRef) -> Result<bool, Error> {
+        Ok(self.is_regexp()
+            && exec.host_constructor()
+                == Some(HostConstructor::Builtin(BuiltinFrame::RegExpExec))
+            && self.0.realm.intrinsic_global(exec) == Some(self.0.realm.current_global())
+            // An object here converts through script.
+            && !matches!(
+                self.get(&LAST_INDEX.encode_utf16().collect::<Vec<_>>())?,
+                R::Object(_)
+            ))
+    }
+
     fn regex_test(&self, input: &[u16], offset: usize) -> Result<bool, Error> {
         let Some(regex) = self.0.realm.regexes.get(self.0.id) else {
             return Err(unsupported(offset));

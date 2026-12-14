@@ -1,0 +1,18 @@
+global true,1,true,2,false,0
+sticky miss false,0
+string lastIndex true,2
+valueOf
+object lastIndex true,object
+frozen global throws TypeError Attempted to assign to readonly property.
+frozen plain true
+legacy b,c,bc,a,d
+legacy miss b
+subclass true,a
+own exec false,1
+mine a
+replaced exec true
+getter once true,1
+borrowed exec throws TypeError Builtin RegExp exec can only be called on a RegExp object
+other realm exec true,,q
+toString
+order true

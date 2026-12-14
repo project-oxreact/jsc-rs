@@ -325,6 +325,9 @@ pub(super) enum Host {
     /// Steps used by the bytecode lowering of `RegExp.prototype.test`.
     RegExpTestResult,
     RegExpTestBuiltin,
+    RegExpTestSkipsExec,
+    /// Whether a one-argument `fromCharCode` call needs no frame.
+    FromCharCodeIsDirect,
     /// Steps used by the bytecode lowering of `RegExp.prototype.compile`.
     RegExpCompileReceiver,
     RegExpCompileFrom,
@@ -2988,6 +2991,17 @@ impl Builtin {
                     ));
                 }
             }
+            Host::FromCharCodeIsDirect => Word::from_bool(
+                argument(args, 1).as_scalar().is_some_and(Word::is_number)
+                    && matches!(first, RuntimeValue::Object(method)
+                        if method.is_own_from_char_code()),
+            ),
+            Host::RegExpTestSkipsExec => Word::from_bool(match (first, argument(args, 1)) {
+                (RuntimeValue::Object(exec), RuntimeValue::Object(regexp)) => {
+                    regexp.exec_is_unobservable(exec)?
+                }
+                _ => false,
+            }),
             Host::RegExpTestBuiltin => {
                 let RuntimeValue::Object(object) = first else {
                     return Err(runtime.throw_type_error(
