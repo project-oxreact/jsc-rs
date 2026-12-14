@@ -141,6 +141,43 @@ fn deep_repeated_captures_work_in_the_shell() {
     assert_eq!(actual.lines().collect::<Vec<_>>(), REPEATED_EXPECTED);
 }
 
+/// The deepest chain the matcher accepts, on inputs where iterations past the
+/// last consumed unit cannot progress, plus small lazy, bounded, backward and
+/// case-insensitive chains that take the same shortcut.
+const STALLED_ITERATIONS: &str = r#"
+function pattern(depth, q) { let p = "a"; for (let i = 0; i < depth; i++) p = "(" + p + ")" + q; return p; }
+function show(source, flags, input) {
+    let matched = new RegExp(source, flags).exec(input);
+    if (!matched) { print(source.length + ":" + flags + ":" + input + ":null"); return; }
+    let caps = [];
+    for (let i = 1; i < matched.length; i += 64) caps.push(String(matched[i]));
+    print(source.length + ":" + flags + ":" + input + ":" + matched.index + ":" + matched[0] + ":" + caps.join() + ":" + matched[matched.length - 1]);
+}
+for (const input of ["", "a", "aa", "aaaa", "b", "ab", "aab", "ba"]) {
+    show(pattern(513, "*"), "", input);
+    show(pattern(200, "+"), "", input);
+    for (const q of ["*", "+?", "{0,3}", "{2,}"]) {
+        show(pattern(3, q), "i", input.toUpperCase());
+        show("(?<=" + pattern(3, q) + ")$", "", input);
+        show("^" + pattern(3, q) + "$", "", input);
+    }
+}
+"#;
+
+#[test]
+#[ignore = "needs NATIVE_JSC and WEBKIT_RELEASE"]
+fn stalled_nested_iterations_match_native() {
+    let (native, lib) = native_shell();
+    let expected = run_script(&native, Some(&lib), STALLED_ITERATIONS);
+    let actual = run_script(env!("CARGO_BIN_EXE_jsc").as_ref(), None, STALLED_ITERATIONS);
+    assert_success("native stalled iterations", &expected);
+    assert_success("rust stalled iterations", &actual);
+    assert_eq!(
+        String::from_utf8_lossy(&actual.stdout),
+        String::from_utf8_lossy(&expected.stdout)
+    );
+}
+
 #[test]
 #[ignore = "needs NATIVE_JSC and WEBKIT_RELEASE"]
 fn bounded_nested_repeat_cases_match_native() {
