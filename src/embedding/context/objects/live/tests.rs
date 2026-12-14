@@ -353,3 +353,65 @@ fn persistent_repeated_c_writes_retire_replaced_handles() {
     assert_eq!(eval(&ctx, "current"), last);
     OpaqueJSContext::release(id);
 }
+
+#[test]
+fn persistent_caller_identity_survives_reentry_and_collection() {
+    let id = OpaqueJSContext::create().unwrap();
+    let ctx = OpaqueJSContext::lookup(id).unwrap();
+    let host = ctx.make_function(Some(&units("host")), None).unwrap();
+    ctx.set_property(ctx.global_object().unwrap(), &units("host"), host, 0)
+        .unwrap();
+    let outer = eval(
+        &ctx,
+        "function inner(){return inner.caller}
+         function nested(){return inner()}
+         function leaf(){var before=host(leaf.caller);return before===leaf.caller}
+         function outer(){return leaf()} outer",
+    );
+    let worker = ctx.evaluator.get().unwrap().as_ref().unwrap();
+    let owner = ctx.clone();
+    let caller = worker
+        .call(move |session| {
+            let session = session.as_mut().unwrap();
+            let PersistentStep::Host(call) = session.begin(&units("outer()"), 10000).unwrap()
+            else {
+                panic!("missing callback")
+            };
+            owner.export(session, call.args[0].clone()).unwrap()
+        })
+        .unwrap();
+    assert_eq!(caller, outer);
+    collect(&ctx);
+    assert_eq!(eval(&ctx, "leaf.caller"), outer);
+    assert_eq!(eval(&ctx, "nested()"), eval(&ctx, "nested"));
+    let inner = eval(&ctx, "inner");
+    let owner = ctx.clone();
+    worker
+        .call(move |session| {
+            let session = session.as_mut().unwrap();
+            let function = owner.import(session, inner).unwrap();
+            // The host enters through a forwarding frame. It must hide the
+            // suspended JS activation from this fresh call.
+            let result = session
+                .call(function, ValueBits::UNDEFINED.into(), &[], 10000)
+                .unwrap();
+            assert!(matches!(
+                result,
+                PersistentStep::Done(PersistentOutcome::Value(RuntimeValue::Scalar(
+                    ValueBits::NULL
+                )))
+            ));
+            owner.collect_live(session).unwrap();
+            let answer = owner.import(session, caller).unwrap();
+            assert!(matches!(
+                session.resume(Ok(answer)).unwrap(),
+                PersistentStep::Done(PersistentOutcome::Value(RuntimeValue::Scalar(
+                    ValueBits::TRUE
+                )))
+            ));
+        })
+        .unwrap();
+    collect(&ctx);
+    assert_eq!(eval(&ctx, "leaf.caller"), eval(&ctx, "null"));
+    OpaqueJSContext::release(id);
+}
