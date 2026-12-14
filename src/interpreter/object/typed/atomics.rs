@@ -376,10 +376,14 @@ impl Runtime<'_> {
             Xor => Action::Xor(bits(2)?),
             _ => return Err(Error::Heap),
         };
-        let old = a
+        let access = a
             .atomic_access(index, action)
             .ok_or_else(|| self.throw_type_error(OUT_OF_BOUNDS_VIEW, site))?;
-        if method == Load && a.buffer().is_shared() {
+        let old = access.previous;
+        // A failed compare-exchange can poll a lock while another agent sleeps.
+        // Back off only after the storage guard has been released. Never delay
+        // the successful exchange that acquired the lock.
+        if !access.wrote && a.buffer().is_shared() {
             self.realm
                 .agent
                 .shared_load(args[0].object()?.identity(), index, old);

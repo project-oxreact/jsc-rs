@@ -126,11 +126,13 @@ impl TypedArray {
     ) -> Option<Registration> {
         let (list, address) = self.wait_location(index)?;
         list.register(address, expected, zero, signal, || {
-            Some(match self.atomic_access(index, AtomicAction::Load)? {
-                Value::BigInt64(n) => n as u64,
-                Value::Number(n) => n as i32 as u32 as u64,
-                _ => return None,
-            })
+            Some(
+                match self.atomic_access(index, AtomicAction::Load)?.previous {
+                    Value::BigInt64(n) => n as u64,
+                    Value::Number(n) => n as i32 as u32 as u64,
+                    _ => return None,
+                },
+            )
         })
     }
 }

@@ -3003,6 +3003,26 @@ mod tests {
     }
 
     #[test]
+    fn atomic_polling_distinguishes_failed_comparisons_from_writes() {
+        use AtomicAction::*;
+        let buffer = ArrayBuffer::new_shared(8, None).unwrap();
+        let view = TypedArray::new(&buffer, ElementType::Int8, 0, None).unwrap();
+        let access = |op| view.atomic_access(0, op).unwrap();
+        assert!(!access(Load).wrote);
+        assert!(!access(CompareExchange(1, 7)).wrote);
+        assert!(access(CompareExchange(256, 255)).wrote);
+        assert!(access(CompareExchange(u64::MAX, 255)).wrote);
+        assert_eq!(access(Load).previous, Value::Number(-1.0));
+        assert!(access(Add(0)).wrote);
+        let wide = TypedArray::new(&buffer, ElementType::BigInt64, 0, None).unwrap();
+        assert!(wide.atomic_access(0, Exchange(1)).unwrap().wrote);
+        let failed = wide.atomic_access(0, CompareExchange(0, 1)).unwrap();
+        assert!(!failed.wrote);
+        assert_eq!(failed.previous, Value::BigInt64(1));
+        assert!(wide.atomic_access(0, CompareExchange(1, 0)).unwrap().wrote);
+    }
+
+    #[test]
     fn shared_backing_crosses_threads_without_wrappers() {
         let buffer = ArrayBuffer::new_shared(8, Some(16)).unwrap();
         let view = TypedArray::new(&buffer, ElementType::BigInt64, 0, None).unwrap();

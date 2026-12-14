@@ -17,8 +17,14 @@ pub(crate) enum AtomicAction {
     Xor(u64),
 }
 
+pub(crate) struct AtomicAccess {
+    pub(crate) previous: Value,
+    /// A load or a failed compare-exchange only observed the location.
+    pub(crate) wrote: bool,
+}
+
 impl TypedArray {
-    pub(crate) fn atomic_access(&self, index: usize, action: AtomicAction) -> Option<Value> {
+    pub(crate) fn atomic_access(&self, index: usize, action: AtomicAction) -> Option<AtomicAccess> {
         use AtomicAction::*;
         if self.element.is_float() || self.element == ElementType::Uint8Clamped {
             return None;
@@ -39,10 +45,14 @@ impl TypedArray {
             Value::BigUint64(v) => v,
             Value::Number(n) => n as i64 as u64,
         } & mask;
+        let observed = AtomicAccess {
+            previous: old,
+            wrote: false,
+        };
         let next = match action {
-            Load => return Some(old),
+            Load => return Some(observed),
             Exchange(v) => v,
-            CompareExchange(expected, _) if expected & mask != bits => return Some(old),
+            CompareExchange(expected, _) if expected & mask != bits => return Some(observed),
             CompareExchange(_, v) => v,
             Add(v) => bits.wrapping_add(v),
             Sub(v) => bits.wrapping_sub(v),
@@ -56,6 +66,9 @@ impl TypedArray {
             Value::Number(next as f64)
         };
         bytes.copy_from_slice(&word.to_native_bytes(self.element).ok()?[..width]);
-        Some(old)
+        Some(AtomicAccess {
+            wrote: true,
+            ..observed
+        })
     }
 }

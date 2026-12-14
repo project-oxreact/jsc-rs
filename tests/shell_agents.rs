@@ -3,6 +3,45 @@ use jsc_rs::compiler;
 use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
+    // A worker polling a lock must survive the producer's sleep without
+    // changing the worker budget or delaying the successful exchange.
+    (
+        r#"
+const a = $262.agent;
+const b = new SharedArrayBuffer(4);
+const v = new Int32Array(b);
+Atomics.store(v, 0, 1);
+a.start(`
+    $262.agent.receiveBroadcast(function (b) {
+        const lock = new Int32Array(b);
+        $262.agent.report("ready");
+        const end = $262.agent.monotonicNow() + 2000;
+        for (let i = 0; ; ++i) {
+            if ((i & 4095) === 0 && $262.agent.monotonicNow() > end) break;
+            if (Atomics.compareExchange(lock, 0, 0, 2) === 0) {
+                $262.agent.report("acquired");
+                break;
+            }
+        }
+        $262.agent.leaving();
+    });
+`);
+a.broadcast(b);
+function report() {
+    for (let i = 0; i < 1000; ++i) {
+        const r = a.getReport();
+        if (r !== null) return r;
+        a.sleep(1);
+    }
+    throw new Error("agent report timed out");
+}
+print(report());
+a.sleep(200);
+Atomics.store(v, 0, 0);
+print(report(), Atomics.load(v, 0));
+"#,
+        "ready\nacquired 2",
+    ),
     (
         "let a=$.agent;print($===$262,a===$262.agent,typeof a.start,a.start.name,a.start.length,a.sleep.length,a.getReport.length,a.leaving.length);print(a.getReport()===null,a.report(13),a.report(\"x\"));let s=a.getReport();print(typeof s,s,a.getReport(),a.getReport());let t=a.monotonicNow();print(a.sleep(1),a.monotonicNow()>=t,a.leaving())",
         "true true function start 1 1 0 0\ntrue undefined undefined\nstring 13 x null\nundefined true undefined",
