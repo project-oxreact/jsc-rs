@@ -402,6 +402,57 @@ fn dense_put_by_val_direct_and_typed_buffer_invalidation_match_interpreter() {
 }
 
 #[test]
+fn vm_helper_thrash_retires_outer_loop_while_keeping_polymorphic_array_callee_native_and_auto_backoff_bounded()
+ {
+    let source = r#"
+        let effects = 0;
+        function foo(a) {
+            var result = a[0];
+            if (result) result += a[1];
+            if (result) result += a[2];
+            if (result) result += a[3];
+            if (result) result += a[4];
+            return result;
+        }
+        var total = 0;
+        for (var i = 0; i < 2000; ++i) {
+            effects += 1;
+            var array = [1, 2, 3, 4, 5];
+            if (i & 1) array.f = 42;
+            total += foo(array);
+        }
+        print(total, effects);
+    "#;
+    let (out, stats, _, _) = assert_modes_match(source, 20_000_000);
+    assert_eq!(out, "30000 2000\n");
+    assert!(
+        stats.jettisons >= 1 && stats.native_property_handoffs < 4000,
+        "expected thrashing outer loop to jettison/retire early: {stats:?}"
+    );
+    assert!(
+        stats.array_native.gets >= 5000,
+        "expected polymorphic dense-array callee foo() to stay native: {stats:?}"
+    );
+
+    // Verify AutoTier falls back immediately to Baseline on non-scalar FTL refusal
+    // and keeps promotion attempts bounded via exponential/permanent backoff.
+    let script = compile(source);
+    let mut auto = AutoTier::new(&script);
+    let mut auto_out = String::new();
+    auto.execute_value_with_output_result(20_000_000, |args| {
+        append_print(&mut auto_out, args);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(auto_out, "30000 2000\n");
+    let astats = auto.stats();
+    assert!(
+        astats.baseline_entries >= 1000 && astats.promotion_attempts <= 16,
+        "expected bounded FTL retries and continuous Baseline execution: {astats:?}"
+    );
+}
+
+#[test]
 #[ignore = "requires bounded NATIVE_JSC"]
 fn paired_native_jsc_polymorphic_and_mutable_property_matrix() {
     let native_jsc = std::env::var_os("NATIVE_JSC").expect("NATIVE_JSC");

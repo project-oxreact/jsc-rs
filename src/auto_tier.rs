@@ -48,7 +48,7 @@ impl Default for AutoPolicy {
             min_returns: 2,
             stable_entries: 2,
             backoff_entries: 8,
-            max_backoff_entries: 64,
+            max_backoff_entries: 4096,
             max_deopts: 2,
         }
     }
@@ -123,6 +123,12 @@ struct SiteState {
     backoff_failures: u32,
     promotion_attempted: bool,
     ftl_deopts: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BackoffKind {
+    Transient,
+    Permanent,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -254,20 +260,23 @@ impl<'a> AutoTier<'a> {
     }
 
     fn backoff_after(&self, failures: u32) -> usize {
-        let shift = failures.saturating_sub(1).min(8);
+        let shift = failures.saturating_sub(1).min(12);
         self.policy
             .backoff_entries
             .saturating_mul(1usize << shift)
             .min(self.policy.max_backoff_entries)
     }
 
-    fn open_backoff(&mut self, id: Option<usize>, entries: usize) {
+    fn open_backoff(&mut self, id: Option<usize>, entries: usize, permanent: BackoffKind) {
         let failures = self.sites.get(&id).map_or(0, |site| site.backoff_failures);
         let failures = failures.saturating_add(1);
         let wait = self.backoff_after(failures);
         let site = self.sites.entry(id).or_default();
         site.backoff_failures = failures;
-        site.backoff_until = entries.saturating_add(wait);
+        site.backoff_until = match permanent {
+            BackoffKind::Permanent => usize::MAX,
+            BackoffKind::Transient => entries.saturating_add(wait),
+        };
         site.promoted = false;
         site.promotion_attempted = false;
         site.ftl_deopts = 0;
@@ -311,7 +320,7 @@ impl<'a> AutoTier<'a> {
             if self.policy.max_deopts != 0 && site.ftl_deopts >= self.policy.max_deopts {
                 self.owners.remove(&id);
                 self.stats.demotions = self.stats.demotions.saturating_add(1);
-                self.open_backoff(id, entries);
+                self.open_backoff(id, entries, BackoffKind::Transient);
                 self.reject(PromotionRejection::Backoff);
                 return false;
             }
@@ -379,18 +388,15 @@ impl<'a> AutoTier<'a> {
         } else {
             self.stats.demotions = self.stats.demotions.saturating_add(1);
         }
-        let refused = self
-            .ftl
-            .refusal(id.expect("FTL only admits a function index"))
-            .is_some();
-        let reason = if refused {
-            PromotionRejection::Unsupported
+        let refused = id.and_then(|idx| self.ftl.refusal(idx)).is_some();
+        let (reason, kind) = if refused {
+            (PromotionRejection::Unsupported, BackoffKind::Permanent)
         } else {
-            PromotionRejection::Refused
+            (PromotionRejection::Refused, BackoffKind::Transient)
         };
         self.reject(reason);
         self.owners.remove(&id);
-        self.open_backoff(id, entries);
+        self.open_backoff(id, entries, kind);
     }
 
     fn note_baseline(&mut self, id: Option<usize>, entry: EntryKind, result: &ChainExecution) {
@@ -522,7 +528,7 @@ impl BaselineHook for AutoTier<'_> {
                 .map_or(0, |(entries, ..)| entries);
             self.owners.remove(&id);
             self.stats.demotions = self.stats.demotions.saturating_add(1);
-            self.open_backoff(id, entries);
+            self.open_backoff(id, entries, BackoffKind::Transient);
             self.reject(PromotionRejection::Backoff);
             return self.baseline.try_inline(input);
         }
@@ -630,10 +636,16 @@ impl BaselineHook for AutoTier<'_> {
         let entries = self
             .baseline_counters(block_id)
             .map_or(0, |(entries, ..)| entries);
+        let ftl_frame = NativeFrame {
+            locals: frame.locals,
+            arguments: frame.arguments,
+            captured: frame.captured,
+            pending: frame.pending,
+        };
         match self.ftl.try_execute_chained(
             block_id,
             entry,
-            frame,
+            ftl_frame,
             budget,
             limits,
             realm,
@@ -649,7 +661,15 @@ impl BaselineHook for AutoTier<'_> {
             }
             None => {
                 self.note_ftl_failure(block_id, entries);
-                None
+                self.run_baseline(
+                    block_id,
+                    entry,
+                    frame,
+                    budget,
+                    limits,
+                    realm,
+                    global_scope_mask,
+                )
             }
         }
     }

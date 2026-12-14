@@ -322,6 +322,7 @@ const SMALL_INDEX_KEY_CACHE_LEN: usize = 1024;
 const MAX_BLOCK_RECOMPILATIONS: usize = 2;
 const JETTISON_COOLDOWN_ENTRIES: usize = 8;
 const AUTO_JETTISON_SLOW_EXITS: usize = 32;
+const AUTO_JETTISON_VM_HELPER_THRASH: usize = 128;
 const AUTO_JETTISON_CALL_INVALIDATIONS: usize = 16;
 const AUTO_JETTISON_PROPERTY_INVALIDATIONS: usize = 32;
 const AUTO_JETTISON_ARRAY_INVALIDATIONS: usize = 16;
@@ -334,6 +335,9 @@ enum BlockSlot {
         admission: active::Admission,
         recompilations: usize,
         slow_exits_since_compile: usize,
+        vm_helper_exits_since_compile: usize,
+        property_handoffs_since_compile: usize,
+        native_fast_work_since_compile: usize,
         call_invalidations_since_compile: usize,
         property_invalidations_since_compile: usize,
         array_invalidations_since_compile: usize,
@@ -1423,13 +1427,40 @@ impl BaselineTier<'_> {
         self.roots.stats.output_clones = self.scratch.output_clones;
         self.roots.stats.scratch_bytes =
             self.scratch.retained() + self.recursion.retained() + self.graph.bytes();
-        self.stats.typed_native.absorb(compiled.take_typed_stats());
+        let typed_stats = compiled.take_typed_stats();
+        let array_stats = compiled.take_array_stats();
+        let entry_fast_work = (self.scratch.native_hits as usize)
+            .saturating_add(self.scratch.store_replays as usize)
+            .saturating_add(self.scratch.property_cell_gets as usize)
+            .saturating_add(self.scratch.property_cell_stores as usize)
+            .saturating_add(self.scratch.inlined)
+            .saturating_add(usize::try_from(self.scratch.math_intrinsic_hits).unwrap_or(usize::MAX))
+            .saturating_add(typed_stats.loads)
+            .saturating_add(typed_stats.stores)
+            .saturating_add(typed_stats.members)
+            .saturating_add(array_stats.gets)
+            .saturating_add(array_stats.lengths)
+            .saturating_add(array_stats.stores)
+            .saturating_add(array_stats.appends)
+            .saturating_add(array_stats.shrinks)
+            .saturating_add(array_stats.pushes)
+            .saturating_add(array_stats.pops);
+        if entry_fast_work > 0
+            && let Some(BlockSlot::Compiled {
+                native_fast_work_since_compile,
+                ..
+            }) = self.cache.get_mut(&block_id)
+        {
+            *native_fast_work_since_compile =
+                native_fast_work_since_compile.saturating_add(entry_fast_work);
+        }
+        self.stats.typed_native.absorb(typed_stats);
         if self.scratch.inlined != 0 {
             let n = self.scratch.inlined;
             self.stats.inlined_call_hits += n;
             self.counters_mut(block_id).inlined_call_hits += n;
         }
-        self.stats.array_native.absorb(compiled.take_array_stats());
+        self.stats.array_native.absorb(array_stats);
         if let Ok(exit) = &result {
             self.roots.exit(
                 block_id,
@@ -1490,6 +1521,14 @@ impl BaselineTier<'_> {
                 let fb = self.property_feedback.entry((block_id, *pc)).or_default();
                 fb.kind = Some(*kind);
                 fb.handoffs += 1;
+                if let Some(BlockSlot::Compiled {
+                    property_handoffs_since_compile,
+                    ..
+                }) = self.cache.get_mut(&block_id)
+                {
+                    *property_handoffs_since_compile =
+                        property_handoffs_since_compile.saturating_add(1);
+                }
             }
             Ok(NativeExecution::ScopeHandoff { pc, .. }) => {
                 self.stats.native_scope_handoffs += 1;
@@ -1503,11 +1542,33 @@ impl BaselineTier<'_> {
                 self.session.profile().record_exit(block_id, *pc, *reason);
                 self.stats.last_slow_exit = Some((block_id, *pc, *reason));
                 self.counters_mut(block_id).slow_exits += 1;
-                if !matches!(
+                if *reason == SlowExitReason::VmHelper {
+                    if !self.session.is_requested(block_id)
+                        && let Some(BlockSlot::Compiled {
+                            vm_helper_exits_since_compile,
+                            property_handoffs_since_compile,
+                            native_fast_work_since_compile,
+                            ..
+                        }) = self.cache.get_mut(&block_id)
+                    {
+                        *vm_helper_exits_since_compile =
+                            vm_helper_exits_since_compile.saturating_add(1);
+                        if *native_fast_work_since_compile == 0
+                            && *vm_helper_exits_since_compile >= AUTO_JETTISON_VM_HELPER_THRASH
+                            && *property_handoffs_since_compile
+                                >= vm_helper_exits_since_compile.saturating_mul(2)
+                        {
+                            self.jettison_internal(
+                                block_id,
+                                JettisonReason::ExcessiveSlowExits,
+                                JETTISON_COOLDOWN_ENTRIES,
+                            );
+                        }
+                    }
+                } else if !matches!(
                     reason,
                     SlowExitReason::Throw
                         | SlowExitReason::ThrowStaticError
-                        | SlowExitReason::VmHelper
                         | SlowExitReason::NonScalarPredicate
                 ) && let Some(BlockSlot::Compiled {
                     slow_exits_since_compile,
