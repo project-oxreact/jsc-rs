@@ -156,6 +156,7 @@ engine now drops unreachable closure scopes when the buffer budget runs short
 | `../parity2_09_features/features.js` / `.golden` | the other rows, and which are refused |
 | `../parity2_09_features/disabled.js` / `.golden` | each option switched off |
 | `../parity2_09_gc/*.js` / `.golden` | atomics, GC, exceptions, `v128`, growth, detachment, re-entry, suspended roots, memory pressure |
+| `tests/parity2_09_streaming.rs`, `../parity2_09_gc/modules.hex` | the chunked decoder against the one-shot validator at every split of those programs' modules |
 | `tests/parity2_09_{simd,features,gc}.rs` | run all of the above; `--ignored` checks the goldens against `NATIVE_JSC`, which must be uncapped for `parity2_09_gc` |
 | `src/interpreter/object/wasm/tier_tests.rs` | the compiled entry column |
 
