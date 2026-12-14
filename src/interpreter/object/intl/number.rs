@@ -175,7 +175,31 @@ pub(super) struct Formatter {
     bound: Value,
 }
 
+pub(super) fn supported(locales: &[String]) -> Vec<String> {
+    intl::lookup_supported_locales(&DATA.locales, locales)
+}
+
 impl Formatter {
+    pub(super) fn decimal(
+        locales: &[String],
+        system: Option<String>,
+    ) -> Result<Self, NumberFormatError> {
+        Self::new(
+            locales,
+            system,
+            NumberFormatOptions::default(),
+            Value::UNDEFINED,
+        )
+    }
+
+    pub(super) fn locale(&self) -> &str {
+        &self.locale
+    }
+
+    pub(super) fn system(&self) -> &str {
+        self.data.system
+    }
+
     fn new(
         locales: &[String],
         system: Option<String>,
@@ -269,7 +293,7 @@ fn undefined(value: &R) -> bool {
     value.as_scalar().is_some_and(Word::is_undefined)
 }
 
-fn text(value: &R) -> Result<Option<String>, Error> {
+pub(super) fn text(value: &R) -> Result<Option<String>, Error> {
     if undefined(value) {
         Ok(None)
     } else {
@@ -277,7 +301,7 @@ fn text(value: &R) -> Result<Option<String>, Error> {
     }
 }
 
-fn list(array: &R) -> Result<Vec<String>, Error> {
+pub(super) fn list(array: &R) -> Result<Vec<String>, Error> {
     let array = array.object()?;
     (0..array.array_length()?)
         .map(|i| array.array_get(i)?.try_display(HOST_STRING_LIMIT))
@@ -648,7 +672,7 @@ impl Runtime<'_> {
         self.array(items)
     }
 
-    fn number_field(&self, object: &R, name: &str, value: R) -> Result<(), Error> {
+    pub(super) fn number_field(&self, object: &R, name: &str, value: R) -> Result<(), Error> {
         self.realm().define_data(
             object,
             R::text(name),
@@ -788,7 +812,7 @@ impl Runtime<'_> {
     }
 }
 
-fn part_name(kind: PartType) -> &'static str {
+pub(super) fn part_name(kind: PartType) -> &'static str {
     match kind {
         PartType::Integer => "integer",
         PartType::Group => "group",

@@ -270,6 +270,26 @@ fn literal(out: &mut Vec<Part>, text: &str) {
 }
 
 impl Formatter {
+    // Use the same rounded coefficient for plural selection and rendering.
+    pub(in crate::interpreter::object::intl) fn relative_parts(
+        &self,
+        magnitude: f64,
+    ) -> Result<(u8, Vec<Part>), Error> {
+        let numeric = self
+            .resolved
+            .numeric_parts(
+                NumberInput::Number(magnitude),
+                &self.data.symbols,
+                self.data.decimal_grouping,
+                |_| 0,
+            )
+            .map_err(|_| Error::StringLimit)?;
+        Ok((
+            self.patterns.category(numeric.coefficient.as_deref()),
+            numeric.parts,
+        ))
+    }
+
     pub(super) fn partition(&self, input: NumberInput<'_>) -> Result<Vec<Part>, Error> {
         let r = &self.resolved;
         let symbols = &self.data.symbols;

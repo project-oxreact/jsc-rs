@@ -1,0 +1,4141 @@
+en	long	year	-1	last year
+en	long	year	0	this year
+en	long	year	1	next year
+en	long	year	-x	@ years ago
+en	long	year	+x	in @ years
+en	long	year	-o	@ year ago
+en	long	year	+o	in @ year
+en	long	quarter	-1	last quarter
+en	long	quarter	0	this quarter
+en	long	quarter	1	next quarter
+en	long	quarter	-x	@ quarters ago
+en	long	quarter	+x	in @ quarters
+en	long	quarter	-o	@ quarter ago
+en	long	quarter	+o	in @ quarter
+en	long	month	-1	last month
+en	long	month	0	this month
+en	long	month	1	next month
+en	long	month	-x	@ months ago
+en	long	month	+x	in @ months
+en	long	month	-o	@ month ago
+en	long	month	+o	in @ month
+en	long	week	-1	last week
+en	long	week	0	this week
+en	long	week	1	next week
+en	long	week	-x	@ weeks ago
+en	long	week	+x	in @ weeks
+en	long	week	-o	@ week ago
+en	long	week	+o	in @ week
+en	long	day	-1	yesterday
+en	long	day	0	today
+en	long	day	1	tomorrow
+en	long	day	-x	@ days ago
+en	long	day	+x	in @ days
+en	long	day	-o	@ day ago
+en	long	day	+o	in @ day
+en	long	hour	0	this hour
+en	long	hour	-x	@ hours ago
+en	long	hour	+x	in @ hours
+en	long	hour	-o	@ hour ago
+en	long	hour	+o	in @ hour
+en	long	minute	0	this minute
+en	long	minute	-x	@ minutes ago
+en	long	minute	+x	in @ minutes
+en	long	minute	-o	@ minute ago
+en	long	minute	+o	in @ minute
+en	long	second	0	now
+en	long	second	-x	@ seconds ago
+en	long	second	+x	in @ seconds
+en	long	second	-o	@ second ago
+en	long	second	+o	in @ second
+en	short	year	-1	last yr.
+en	short	year	0	this yr.
+en	short	year	1	next yr.
+en	short	year	-x	@ yr. ago
+en	short	year	+x	in @ yr.
+en	short	year	-o	@ yr. ago
+en	short	year	+o	in @ yr.
+en	short	quarter	-1	last qtr.
+en	short	quarter	0	this qtr.
+en	short	quarter	1	next qtr.
+en	short	quarter	-x	@ qtrs. ago
+en	short	quarter	+x	in @ qtrs.
+en	short	quarter	-o	@ qtr. ago
+en	short	quarter	+o	in @ qtr.
+en	short	month	-1	last mo.
+en	short	month	0	this mo.
+en	short	month	1	next mo.
+en	short	month	-x	@ mo. ago
+en	short	month	+x	in @ mo.
+en	short	month	-o	@ mo. ago
+en	short	month	+o	in @ mo.
+en	short	week	-1	last wk.
+en	short	week	0	this wk.
+en	short	week	1	next wk.
+en	short	week	-x	@ wk. ago
+en	short	week	+x	in @ wk.
+en	short	week	-o	@ wk. ago
+en	short	week	+o	in @ wk.
+en	short	day	-1	yesterday
+en	short	day	0	today
+en	short	day	1	tomorrow
+en	short	day	-x	@ days ago
+en	short	day	+x	in @ days
+en	short	day	-o	@ day ago
+en	short	day	+o	in @ day
+en	short	hour	0	this hour
+en	short	hour	-x	@ hr. ago
+en	short	hour	+x	in @ hr.
+en	short	hour	-o	@ hr. ago
+en	short	hour	+o	in @ hr.
+en	short	minute	0	this minute
+en	short	minute	-x	@ min. ago
+en	short	minute	+x	in @ min.
+en	short	minute	-o	@ min. ago
+en	short	minute	+o	in @ min.
+en	short	second	0	now
+en	short	second	-x	@ sec. ago
+en	short	second	+x	in @ sec.
+en	short	second	-o	@ sec. ago
+en	short	second	+o	in @ sec.
+en	narrow	year	-1	last yr.
+en	narrow	year	0	this yr.
+en	narrow	year	1	next yr.
+en	narrow	year	-x	@y ago
+en	narrow	year	+x	in @y
+en	narrow	year	-o	@y ago
+en	narrow	year	+o	in @y
+en	narrow	quarter	-1	last qtr.
+en	narrow	quarter	0	this qtr.
+en	narrow	quarter	1	next qtr.
+en	narrow	quarter	-x	@q ago
+en	narrow	quarter	+x	in @q
+en	narrow	quarter	-o	@q ago
+en	narrow	quarter	+o	in @q
+en	narrow	month	-1	last mo.
+en	narrow	month	0	this mo.
+en	narrow	month	1	next mo.
+en	narrow	month	-x	@mo ago
+en	narrow	month	+x	in @mo
+en	narrow	month	-o	@mo ago
+en	narrow	month	+o	in @mo
+en	narrow	week	-1	last wk.
+en	narrow	week	0	this wk.
+en	narrow	week	1	next wk.
+en	narrow	week	-x	@w ago
+en	narrow	week	+x	in @w
+en	narrow	week	-o	@w ago
+en	narrow	week	+o	in @w
+en	narrow	day	-1	yesterday
+en	narrow	day	0	today
+en	narrow	day	1	tomorrow
+en	narrow	day	-x	@d ago
+en	narrow	day	+x	in @d
+en	narrow	day	-o	@d ago
+en	narrow	day	+o	in @d
+en	narrow	hour	0	this hour
+en	narrow	hour	-x	@h ago
+en	narrow	hour	+x	in @h
+en	narrow	hour	-o	@h ago
+en	narrow	hour	+o	in @h
+en	narrow	minute	0	this minute
+en	narrow	minute	-x	@m ago
+en	narrow	minute	+x	in @m
+en	narrow	minute	-o	@m ago
+en	narrow	minute	+o	in @m
+en	narrow	second	0	now
+en	narrow	second	-x	@s ago
+en	narrow	second	+x	in @s
+en	narrow	second	-o	@s ago
+en	narrow	second	+o	in @s
+en-GB	short	year	-1	last yr
+en-GB	short	year	0	this yr
+en-GB	short	year	1	next yr
+en-GB	short	year	-x	@ yr ago
+en-GB	short	year	+x	in @ yr
+en-GB	short	year	-o	@ yr ago
+en-GB	short	year	+o	in @ yr
+en-GB	short	quarter	-x	@ qtr ago
+en-GB	short	quarter	+x	in @ qtr
+en-GB	short	quarter	-o	@ qtr ago
+en-GB	short	quarter	+o	in @ qtr
+en-GB	short	month	-1	last mo
+en-GB	short	month	0	this mo
+en-GB	short	month	1	next mo
+en-GB	short	month	-x	@ mo ago
+en-GB	short	month	+x	in @ mo
+en-GB	short	month	-o	@ mo ago
+en-GB	short	month	+o	in @ mo
+en-GB	short	week	-1	last wk
+en-GB	short	week	0	this wk
+en-GB	short	week	1	next wk
+en-GB	short	week	-x	@ wk ago
+en-GB	short	week	+x	in @ wk
+en-GB	short	week	-o	@ wk ago
+en-GB	short	week	+o	in @ wk
+en-GB	short	hour	-x	@ hr ago
+en-GB	short	hour	+x	in @ hr
+en-GB	short	hour	-o	@ hr ago
+en-GB	short	hour	+o	in @ hr
+en-GB	short	minute	-x	@ min ago
+en-GB	short	minute	+x	in @ min
+en-GB	short	minute	-o	@ min ago
+en-GB	short	minute	+o	in @ min
+en-GB	short	second	-x	@ sec ago
+en-GB	short	second	+x	in @ sec
+en-GB	short	second	-o	@ sec ago
+en-GB	short	second	+o	in @ sec
+en-GB	narrow	year	-1	last yr
+en-GB	narrow	year	0	this yr
+en-GB	narrow	year	1	next yr
+en-GB	narrow	year	-x	@ yr ago
+en-GB	narrow	year	+x	in @ yr
+en-GB	narrow	year	-o	@ yr ago
+en-GB	narrow	year	+o	in @ yr
+en-GB	narrow	quarter	-x	@ qtr ago
+en-GB	narrow	quarter	+x	in @ qtr
+en-GB	narrow	quarter	-o	@ qtr ago
+en-GB	narrow	quarter	+o	in @ qtr
+en-GB	narrow	month	-1	last mo
+en-GB	narrow	month	0	this mo
+en-GB	narrow	month	1	next mo
+en-GB	narrow	month	-x	@ mo ago
+en-GB	narrow	month	+x	in @ mo
+en-GB	narrow	month	-o	@ mo ago
+en-GB	narrow	month	+o	in @ mo
+en-GB	narrow	week	-1	last wk
+en-GB	narrow	week	0	this wk
+en-GB	narrow	week	1	next wk
+en-GB	narrow	week	-x	@ wk ago
+en-GB	narrow	week	+x	in @ wk
+en-GB	narrow	week	-o	@ wk ago
+en-GB	narrow	week	+o	in @ wk
+en-GB	narrow	day	-x	@ days ago
+en-GB	narrow	day	+x	in @ days
+en-GB	narrow	day	-o	@ day ago
+en-GB	narrow	day	+o	in @ day
+en-GB	narrow	hour	-x	@ hr ago
+en-GB	narrow	hour	+x	in @ hr
+en-GB	narrow	hour	-o	@ hr ago
+en-GB	narrow	hour	+o	in @ hr
+en-GB	narrow	minute	-x	@ min ago
+en-GB	narrow	minute	+x	in @ min
+en-GB	narrow	minute	-o	@ min ago
+en-GB	narrow	minute	+o	in @ min
+en-GB	narrow	second	-x	@ sec ago
+en-GB	narrow	second	+x	in @ sec
+en-GB	narrow	second	-o	@ sec ago
+en-GB	narrow	second	+o	in @ sec
+en-CA	short	year	-1	last yr
+en-CA	short	year	0	this yr
+en-CA	short	year	1	next yr
+en-CA	short	year	-x	@ yrs ago
+en-CA	short	year	+x	in @ yrs
+en-CA	short	year	-o	@ yr ago
+en-CA	short	year	+o	in @ yr
+en-CA	short	quarter	-x	@ qtrs ago
+en-CA	short	quarter	+x	in @ qtrs
+en-CA	short	quarter	-o	@ qtr ago
+en-CA	short	quarter	+o	in @ qtr
+en-CA	short	month	-1	last mo
+en-CA	short	month	0	this mo
+en-CA	short	month	1	next mo
+en-CA	short	month	-x	@ mos ago
+en-CA	short	month	+x	in @ mos
+en-CA	short	month	-o	@ mo ago
+en-CA	short	month	+o	in @ mo
+en-CA	short	week	-1	last wk
+en-CA	short	week	0	this wk
+en-CA	short	week	1	next wk
+en-CA	short	week	-x	@ wks ago
+en-CA	short	week	+x	in @ wks
+en-CA	short	week	-o	@ wk ago
+en-CA	short	week	+o	in @ wk
+en-CA	short	hour	-x	@ hrs ago
+en-CA	short	hour	+x	in @ hrs
+en-CA	short	hour	-o	@ hr ago
+en-CA	short	hour	+o	in @ hr
+en-CA	short	minute	-x	@ mins ago
+en-CA	short	minute	+x	in @ mins
+en-CA	short	minute	-o	@ min ago
+en-CA	short	minute	+o	in @ min
+en-CA	short	second	-x	@ secs ago
+en-CA	short	second	+x	in @ secs
+en-CA	short	second	-o	@ sec ago
+en-CA	short	second	+o	in @ sec
+en-CA	narrow	year	-1	last yr
+en-CA	narrow	year	0	this yr
+en-CA	narrow	year	1	next yr
+en-CA	narrow	year	-x	@ yrs ago
+en-CA	narrow	year	+x	in @ yrs
+en-CA	narrow	year	-o	@ yr ago
+en-CA	narrow	year	+o	in @ yr
+en-CA	narrow	quarter	-x	@ qtrs ago
+en-CA	narrow	quarter	+x	in @ qtrs
+en-CA	narrow	quarter	-o	@ qtr ago
+en-CA	narrow	quarter	+o	in @ qtr
+en-CA	narrow	month	-1	last mo
+en-CA	narrow	month	0	this mo
+en-CA	narrow	month	1	next mo
+en-CA	narrow	month	-x	@ mos ago
+en-CA	narrow	month	+x	in @ mos
+en-CA	narrow	month	-o	@ mo ago
+en-CA	narrow	month	+o	in @ mo
+en-CA	narrow	week	-1	last wk
+en-CA	narrow	week	0	this wk
+en-CA	narrow	week	1	next wk
+en-CA	narrow	week	-x	@ wks ago
+en-CA	narrow	week	+x	in @ wks
+en-CA	narrow	week	-o	@ wk ago
+en-CA	narrow	week	+o	in @ wk
+en-CA	narrow	hour	-x	@ hrs ago
+en-CA	narrow	hour	+x	in @ hrs
+en-CA	narrow	hour	-o	@ hr ago
+en-CA	narrow	hour	+o	in @ hr
+en-CA	narrow	minute	-x	@ mins ago
+en-CA	narrow	minute	+x	in @ mins
+en-CA	narrow	minute	-o	@ min ago
+en-CA	narrow	minute	+o	in @ min
+en-CA	narrow	second	-x	@ secs ago
+en-CA	narrow	second	+x	in @ secs
+en-CA	narrow	second	-o	@ sec ago
+en-CA	narrow	second	+o	in @ sec
+en-AU	short	year	-1	last yr
+en-AU	short	year	0	this yr
+en-AU	short	year	1	next yr
+en-AU	short	year	-x	@ yrs ago
+en-AU	short	year	+x	in @ yrs
+en-AU	short	year	-o	@ yr ago
+en-AU	short	year	+o	in @ yr
+en-AU	short	quarter	-x	@ qtrs ago
+en-AU	short	quarter	+x	in @ qtrs
+en-AU	short	quarter	-o	@ qtr ago
+en-AU	short	quarter	+o	in @ qtr
+en-AU	short	month	-1	last mo
+en-AU	short	month	0	this mo
+en-AU	short	month	1	next mo
+en-AU	short	month	-x	@ mo ago
+en-AU	short	month	+x	in @ mo
+en-AU	short	month	-o	@ mo ago
+en-AU	short	month	+o	in @ mo
+en-AU	short	week	-1	last wk
+en-AU	short	week	0	this wk
+en-AU	short	week	1	next wk
+en-AU	short	week	-x	@ wks ago
+en-AU	short	week	+x	in @ wks
+en-AU	short	week	-o	@ wk ago
+en-AU	short	week	+o	in @ wk
+en-AU	short	hour	-x	@ hrs ago
+en-AU	short	hour	+x	in @ hrs
+en-AU	short	hour	-o	@ hr ago
+en-AU	short	hour	+o	in @ hr
+en-AU	short	minute	-x	@ mins ago
+en-AU	short	minute	+x	in @ mins
+en-AU	short	minute	-o	@ min ago
+en-AU	short	minute	+o	in @ min
+en-AU	short	second	-x	@ secs ago
+en-AU	short	second	+x	in @ secs
+en-AU	short	second	-o	@ sec ago
+en-AU	short	second	+o	in @ sec
+en-AU	narrow	year	-1	last yr
+en-AU	narrow	year	0	this yr
+en-AU	narrow	year	1	next yr
+en-AU	narrow	year	-x	@ yrs ago
+en-AU	narrow	year	+x	in @ yrs
+en-AU	narrow	year	-o	@ yr ago
+en-AU	narrow	year	+o	in @ yr
+en-AU	narrow	quarter	-x	@ qtrs ago
+en-AU	narrow	quarter	+x	in @ qtrs
+en-AU	narrow	quarter	-o	@ qtr ago
+en-AU	narrow	quarter	+o	in @ qtr
+en-AU	narrow	month	-1	last mo
+en-AU	narrow	month	0	this mo
+en-AU	narrow	month	1	next mo
+en-AU	narrow	month	-x	@ mo ago
+en-AU	narrow	month	+x	in @ mo
+en-AU	narrow	month	-o	@ mo ago
+en-AU	narrow	month	+o	in @ mo
+en-AU	narrow	week	-1	last wk
+en-AU	narrow	week	0	this wk
+en-AU	narrow	week	1	next wk
+en-AU	narrow	week	-x	@ wks ago
+en-AU	narrow	week	+x	in @ wks
+en-AU	narrow	week	-o	@ wk ago
+en-AU	narrow	week	+o	in @ wk
+en-AU	narrow	day	-x	@ days ago
+en-AU	narrow	day	+x	in @ days
+en-AU	narrow	day	-o	@ day ago
+en-AU	narrow	day	+o	in @ day
+en-AU	narrow	hour	-x	@ hrs ago
+en-AU	narrow	hour	+x	in @ hrs
+en-AU	narrow	hour	-o	@ hr ago
+en-AU	narrow	hour	+o	in @ hr
+en-AU	narrow	minute	-x	@ mins ago
+en-AU	narrow	minute	+x	in @ mins
+en-AU	narrow	minute	-o	@ min ago
+en-AU	narrow	minute	+o	in @ min
+en-AU	narrow	second	-x	@ secs ago
+en-AU	narrow	second	+x	in @ secs
+en-AU	narrow	second	-o	@ sec ago
+en-AU	narrow	second	+o	in @ sec
+en-IN	short	year	-1	last yr
+en-IN	short	year	0	this yr
+en-IN	short	year	1	next yr
+en-IN	short	year	-x	@ yr ago
+en-IN	short	year	+x	in @ yr
+en-IN	short	year	-o	@ yr ago
+en-IN	short	year	+o	in @ yr
+en-IN	short	quarter	-x	@ qtr ago
+en-IN	short	quarter	+x	in @ qtr
+en-IN	short	quarter	-o	@ qtr ago
+en-IN	short	quarter	+o	in @ qtr
+en-IN	short	month	-1	last mo
+en-IN	short	month	0	this mo
+en-IN	short	month	1	next mo
+en-IN	short	month	-x	@ mo ago
+en-IN	short	month	+x	in @ mo
+en-IN	short	month	-o	@ mo ago
+en-IN	short	month	+o	in @ mo
+en-IN	short	week	-1	last wk
+en-IN	short	week	0	this wk
+en-IN	short	week	1	next wk
+en-IN	short	week	-x	@ wk ago
+en-IN	short	week	+x	in @ wk
+en-IN	short	week	-o	@ wk ago
+en-IN	short	week	+o	in @ wk
+en-IN	short	hour	-x	@ hr ago
+en-IN	short	hour	+x	in @ hr
+en-IN	short	hour	-o	@ hr ago
+en-IN	short	hour	+o	in @ hr
+en-IN	short	minute	-x	@ min ago
+en-IN	short	minute	+x	in @ min
+en-IN	short	minute	-o	@ min ago
+en-IN	short	minute	+o	in @ min
+en-IN	short	second	-x	@ sec ago
+en-IN	short	second	+x	in @ sec
+en-IN	short	second	-o	@ sec ago
+en-IN	short	second	+o	in @ sec
+en-IN	narrow	year	-1	last yr
+en-IN	narrow	year	0	this yr
+en-IN	narrow	year	1	next yr
+en-IN	narrow	year	-x	@ yr ago
+en-IN	narrow	year	+x	in @ yr
+en-IN	narrow	year	-o	@ yr ago
+en-IN	narrow	year	+o	in @ yr
+en-IN	narrow	quarter	-x	@ qtr ago
+en-IN	narrow	quarter	+x	in @ qtr
+en-IN	narrow	quarter	-o	@ qtr ago
+en-IN	narrow	quarter	+o	in @ qtr
+en-IN	narrow	month	-1	last mo
+en-IN	narrow	month	0	this mo
+en-IN	narrow	month	1	next mo
+en-IN	narrow	month	-x	@ mo ago
+en-IN	narrow	month	+x	in @ mo
+en-IN	narrow	month	-o	@ mo ago
+en-IN	narrow	month	+o	in @ mo
+en-IN	narrow	week	-1	last wk
+en-IN	narrow	week	0	this wk
+en-IN	narrow	week	1	next wk
+en-IN	narrow	week	-x	@ wk ago
+en-IN	narrow	week	+x	in @ wk
+en-IN	narrow	week	-o	@ wk ago
+en-IN	narrow	week	+o	in @ wk
+en-IN	narrow	day	-x	@ days ago
+en-IN	narrow	day	+x	in @ days
+en-IN	narrow	day	-o	@ day ago
+en-IN	narrow	day	+o	in @ day
+en-IN	narrow	hour	-x	@ hr ago
+en-IN	narrow	hour	+x	in @ hr
+en-IN	narrow	hour	-o	@ hr ago
+en-IN	narrow	hour	+o	in @ hr
+en-IN	narrow	minute	-x	@ min ago
+en-IN	narrow	minute	+x	in @ min
+en-IN	narrow	minute	-o	@ min ago
+en-IN	narrow	minute	+o	in @ min
+en-IN	narrow	second	-x	@ sec ago
+en-IN	narrow	second	+x	in @ sec
+en-IN	narrow	second	-o	@ sec ago
+en-IN	narrow	second	+o	in @ sec
+de	long	year	-1	letztes Jahr
+de	long	year	0	dieses Jahr
+de	long	year	1	nächstes Jahr
+de	long	year	-x	vor @ Jahren
+de	long	year	+x	in @ Jahren
+de	long	year	-o	vor @ Jahr
+de	long	year	+o	in @ Jahr
+de	long	quarter	-1	letztes Quartal
+de	long	quarter	0	dieses Quartal
+de	long	quarter	1	nächstes Quartal
+de	long	quarter	-x	vor @ Quartalen
+de	long	quarter	+x	in @ Quartalen
+de	long	quarter	-o	vor @ Quartal
+de	long	quarter	+o	in @ Quartal
+de	long	month	-1	letzten Monat
+de	long	month	0	diesen Monat
+de	long	month	1	nächsten Monat
+de	long	month	-x	vor @ Monaten
+de	long	month	+x	in @ Monaten
+de	long	month	-o	vor @ Monat
+de	long	month	+o	in @ Monat
+de	long	week	-1	letzte Woche
+de	long	week	0	diese Woche
+de	long	week	1	nächste Woche
+de	long	week	-x	vor @ Wochen
+de	long	week	+x	in @ Wochen
+de	long	week	-o	vor @ Woche
+de	long	week	+o	in @ Woche
+de	long	day	-2	vorgestern
+de	long	day	-1	gestern
+de	long	day	0	heute
+de	long	day	1	morgen
+de	long	day	2	übermorgen
+de	long	day	-x	vor @ Tagen
+de	long	day	+x	in @ Tagen
+de	long	day	-o	vor @ Tag
+de	long	day	+o	in @ Tag
+de	long	hour	0	in dieser Stunde
+de	long	hour	-x	vor @ Stunden
+de	long	hour	+x	in @ Stunden
+de	long	hour	-o	vor @ Stunde
+de	long	hour	+o	in @ Stunde
+de	long	minute	0	in dieser Minute
+de	long	minute	-x	vor @ Minuten
+de	long	minute	+x	in @ Minuten
+de	long	minute	-o	vor @ Minute
+de	long	minute	+o	in @ Minute
+de	long	second	0	jetzt
+de	long	second	-x	vor @ Sekunden
+de	long	second	+x	in @ Sekunden
+de	long	second	-o	vor @ Sekunde
+de	long	second	+o	in @ Sekunde
+de	short	year	-1	letztes Jahr
+de	short	year	0	dieses Jahr
+de	short	year	1	nächstes Jahr
+de	short	year	-x	vor @ Jahren
+de	short	year	+x	in @ Jahren
+de	short	year	-o	vor @ Jahr
+de	short	year	+o	in @ Jahr
+de	short	quarter	-1	letztes Quartal
+de	short	quarter	0	dieses Quartal
+de	short	quarter	1	nächstes Quartal
+de	short	quarter	-x	vor @ Quart.
+de	short	quarter	+x	in @ Quart.
+de	short	quarter	-o	vor @ Quart.
+de	short	quarter	+o	in @ Quart.
+de	short	month	-1	letzten Monat
+de	short	month	0	diesen Monat
+de	short	month	1	nächsten Monat
+de	short	month	-x	vor @ Monaten
+de	short	month	+x	in @ Monaten
+de	short	month	-o	vor @ Monat
+de	short	month	+o	in @ Monat
+de	short	week	-1	letzte Woche
+de	short	week	0	diese Woche
+de	short	week	1	nächste Woche
+de	short	week	-x	vor @ Wochen
+de	short	week	+x	in @ Wochen
+de	short	week	-o	vor @ Woche
+de	short	week	+o	in @ Woche
+de	short	day	-2	vorgestern
+de	short	day	-1	gestern
+de	short	day	0	heute
+de	short	day	1	morgen
+de	short	day	2	übermorgen
+de	short	day	-x	vor @ Tagen
+de	short	day	+x	in @ Tagen
+de	short	day	-o	vor @ Tag
+de	short	day	+o	in @ Tag
+de	short	hour	0	in dieser Stunde
+de	short	hour	-x	vor @ Std.
+de	short	hour	+x	in @ Std.
+de	short	hour	-o	vor @ Std.
+de	short	hour	+o	in @ Std.
+de	short	minute	0	in dieser Minute
+de	short	minute	-x	vor @ Min.
+de	short	minute	+x	in @ Min.
+de	short	minute	-o	vor @ Min.
+de	short	minute	+o	in @ Min.
+de	short	second	0	jetzt
+de	short	second	-x	vor @ Sek.
+de	short	second	+x	in @ Sek.
+de	short	second	-o	vor @ Sek.
+de	short	second	+o	in @ Sek.
+de	narrow	year	-1	letztes Jahr
+de	narrow	year	0	dieses Jahr
+de	narrow	year	1	nächstes Jahr
+de	narrow	year	-x	vor @ Jahren
+de	narrow	year	+x	in @ Jahren
+de	narrow	year	-o	vor @ Jahr
+de	narrow	year	+o	in @ Jahr
+de	narrow	quarter	-1	letztes Quartal
+de	narrow	quarter	0	dieses Quartal
+de	narrow	quarter	1	nächstes Quartal
+de	narrow	quarter	-x	vor @ Q
+de	narrow	quarter	+x	in @ Q
+de	narrow	quarter	-o	vor @ Q
+de	narrow	quarter	+o	in @ Q
+de	narrow	month	-1	letzten Monat
+de	narrow	month	0	diesen Monat
+de	narrow	month	1	nächsten Monat
+de	narrow	month	-x	vor @ Monaten
+de	narrow	month	+x	in @ Monaten
+de	narrow	month	-o	vor @ Monat
+de	narrow	month	+o	in @ Monat
+de	narrow	week	-1	letzte Woche
+de	narrow	week	0	diese Woche
+de	narrow	week	1	nächste Woche
+de	narrow	week	-x	vor @ Wo.
+de	narrow	week	+x	in @ Wo.
+de	narrow	week	-o	vor @ Wo.
+de	narrow	week	+o	in @ Wo.
+de	narrow	day	-2	vorgestern
+de	narrow	day	-1	gestern
+de	narrow	day	0	heute
+de	narrow	day	1	morgen
+de	narrow	day	2	übermorgen
+de	narrow	day	-x	vor @ Tagen
+de	narrow	day	+x	in @ Tagen
+de	narrow	day	-o	vor @ Tag
+de	narrow	day	+o	in @ Tag
+de	narrow	hour	0	in dieser Stunde
+de	narrow	hour	-x	vor @ Std.
+de	narrow	hour	+x	in @ Std.
+de	narrow	hour	-o	vor @ Std.
+de	narrow	hour	+o	in @ Std.
+de	narrow	minute	0	in dieser Minute
+de	narrow	minute	-x	vor @ m
+de	narrow	minute	+x	in @ m
+de	narrow	minute	-o	vor @ m
+de	narrow	minute	+o	in @ m
+de	narrow	second	0	jetzt
+de	narrow	second	-x	vor @ s
+de	narrow	second	+x	in @ s
+de	narrow	second	-o	vor @ s
+de	narrow	second	+o	in @ s
+fr	long	year	-1	l’année dernière
+fr	long	year	0	cette année
+fr	long	year	1	l’année prochaine
+fr	long	year	-o	il y a @ an
+fr	long	year	+o	dans @ an
+fr	long	year	-x	il y a @ ans
+fr	long	year	+x	dans @ ans
+fr	long	year	-m	il y a @ ans
+fr	long	year	+m	dans @ ans
+fr	long	quarter	-1	le trimestre dernier
+fr	long	quarter	0	ce trimestre
+fr	long	quarter	1	le trimestre prochain
+fr	long	quarter	-o	il y a @ trimestre
+fr	long	quarter	+o	dans @ trimestre
+fr	long	quarter	-x	il y a @ trimestres
+fr	long	quarter	+x	dans @ trimestres
+fr	long	quarter	-m	il y a @ trimestres
+fr	long	quarter	+m	dans @ trimestres
+fr	long	month	-1	le mois dernier
+fr	long	month	0	ce mois-ci
+fr	long	month	1	le mois prochain
+fr	long	month	-o	il y a @ mois
+fr	long	month	+o	dans @ mois
+fr	long	month	-x	il y a @ mois
+fr	long	month	+x	dans @ mois
+fr	long	month	-m	il y a @ mois
+fr	long	month	+m	dans @ mois
+fr	long	week	-1	la semaine dernière
+fr	long	week	0	cette semaine
+fr	long	week	1	la semaine prochaine
+fr	long	week	-o	il y a @ semaine
+fr	long	week	+o	dans @ semaine
+fr	long	week	-x	il y a @ semaines
+fr	long	week	+x	dans @ semaines
+fr	long	week	-m	il y a @ semaines
+fr	long	week	+m	dans @ semaines
+fr	long	day	-2	avant-hier
+fr	long	day	-1	hier
+fr	long	day	0	aujourd’hui
+fr	long	day	1	demain
+fr	long	day	2	après-demain
+fr	long	day	-o	il y a @ jour
+fr	long	day	+o	dans @ jour
+fr	long	day	-x	il y a @ jours
+fr	long	day	+x	dans @ jours
+fr	long	day	-m	il y a @ jours
+fr	long	day	+m	dans @ jours
+fr	long	hour	0	cette heure-ci
+fr	long	hour	-o	il y a @ heure
+fr	long	hour	+o	dans @ heure
+fr	long	hour	-x	il y a @ heures
+fr	long	hour	+x	dans @ heures
+fr	long	hour	-m	il y a @ heures
+fr	long	hour	+m	dans @ heures
+fr	long	minute	0	cette minute-ci
+fr	long	minute	-o	il y a @ minute
+fr	long	minute	+o	dans @ minute
+fr	long	minute	-x	il y a @ minutes
+fr	long	minute	+x	dans @ minutes
+fr	long	minute	-m	il y a @ minutes
+fr	long	minute	+m	dans @ minutes
+fr	long	second	0	maintenant
+fr	long	second	-o	il y a @ seconde
+fr	long	second	+o	dans @ seconde
+fr	long	second	-x	il y a @ secondes
+fr	long	second	+x	dans @ secondes
+fr	long	second	-m	il y a @ secondes
+fr	long	second	+m	dans @ secondes
+fr	short	year	-1	l’an dernier
+fr	short	year	0	cette année
+fr	short	year	1	l’an prochain
+fr	short	year	-o	il y a @ a
+fr	short	year	+o	dans @ a
+fr	short	year	-x	il y a @ a
+fr	short	year	+x	dans @ a
+fr	short	year	-m	il y a @ a
+fr	short	year	+m	dans @ a
+fr	short	quarter	-1	le trimestre dernier
+fr	short	quarter	0	ce trimestre
+fr	short	quarter	1	le trimestre prochain
+fr	short	quarter	-o	il y a @ trim.
+fr	short	quarter	+o	dans @ trim.
+fr	short	quarter	-x	il y a @ trim.
+fr	short	quarter	+x	dans @ trim.
+fr	short	quarter	-m	il y a @ trim.
+fr	short	quarter	+m	dans @ trim.
+fr	short	month	-1	le mois dernier
+fr	short	month	0	ce mois-ci
+fr	short	month	1	le mois prochain
+fr	short	month	-o	il y a @ m.
+fr	short	month	+o	dans @ m.
+fr	short	month	-x	il y a @ m.
+fr	short	month	+x	dans @ m.
+fr	short	month	-m	il y a @ m.
+fr	short	month	+m	dans @ m.
+fr	short	week	-1	la semaine dernière
+fr	short	week	0	cette semaine
+fr	short	week	1	la semaine prochaine
+fr	short	week	-o	il y a @ sem.
+fr	short	week	+o	dans @ sem.
+fr	short	week	-x	il y a @ sem.
+fr	short	week	+x	dans @ sem.
+fr	short	week	-m	il y a @ sem.
+fr	short	week	+m	dans @ sem.
+fr	short	day	-2	avant-hier
+fr	short	day	-1	hier
+fr	short	day	0	aujourd’hui
+fr	short	day	1	demain
+fr	short	day	2	après-demain
+fr	short	day	-o	il y a @ j
+fr	short	day	+o	dans @ j
+fr	short	day	-x	il y a @ j
+fr	short	day	+x	dans @ j
+fr	short	day	-m	il y a @ j
+fr	short	day	+m	dans @ j
+fr	short	hour	0	cette heure-ci
+fr	short	hour	-o	il y a @ h
+fr	short	hour	+o	dans @ h
+fr	short	hour	-x	il y a @ h
+fr	short	hour	+x	dans @ h
+fr	short	hour	-m	il y a @ h
+fr	short	hour	+m	dans @ h
+fr	short	minute	0	cette minute-ci
+fr	short	minute	-o	il y a @ min
+fr	short	minute	+o	dans @ min
+fr	short	minute	-x	il y a @ min
+fr	short	minute	+x	dans @ min
+fr	short	minute	-m	il y a @ min
+fr	short	minute	+m	dans @ min
+fr	short	second	0	maintenant
+fr	short	second	-o	il y a @ s
+fr	short	second	+o	dans @ s
+fr	short	second	-x	il y a @ s
+fr	short	second	+x	dans @ s
+fr	short	second	-m	il y a @ s
+fr	short	second	+m	dans @ s
+fr	narrow	year	-1	l’an dernier
+fr	narrow	year	0	cette année
+fr	narrow	year	1	l’an prochain
+fr	narrow	year	-o	-@ a
+fr	narrow	year	+o	+@ a
+fr	narrow	year	-x	-@ a
+fr	narrow	year	+x	+@ a
+fr	narrow	year	-m	-@ a
+fr	narrow	year	+m	+@ a
+fr	narrow	quarter	-1	le trimestre dernier
+fr	narrow	quarter	0	ce trimestre
+fr	narrow	quarter	1	le trimestre prochain
+fr	narrow	quarter	-o	-@ trim.
+fr	narrow	quarter	+o	+@ trim.
+fr	narrow	quarter	-x	-@ trim.
+fr	narrow	quarter	+x	+@ trim.
+fr	narrow	quarter	-m	-@ trim.
+fr	narrow	quarter	+m	+@ trim.
+fr	narrow	month	-1	le mois dernier
+fr	narrow	month	0	ce mois-ci
+fr	narrow	month	1	le mois prochain
+fr	narrow	month	-o	-@ m.
+fr	narrow	month	+o	+@ m.
+fr	narrow	month	-x	-@ m.
+fr	narrow	month	+x	+@ m.
+fr	narrow	month	-m	-@ m.
+fr	narrow	month	+m	+@ m.
+fr	narrow	week	-1	la semaine dernière
+fr	narrow	week	0	cette semaine
+fr	narrow	week	1	la semaine prochaine
+fr	narrow	week	-o	-@ sem.
+fr	narrow	week	+o	+@ sem.
+fr	narrow	week	-x	-@ sem.
+fr	narrow	week	+x	+@ sem.
+fr	narrow	week	-m	-@ sem.
+fr	narrow	week	+m	+@ sem.
+fr	narrow	day	-2	avant-hier
+fr	narrow	day	-1	hier
+fr	narrow	day	0	aujourd’hui
+fr	narrow	day	1	demain
+fr	narrow	day	2	après-demain
+fr	narrow	day	-o	-@ j
+fr	narrow	day	+o	+@ j
+fr	narrow	day	-x	-@ j
+fr	narrow	day	+x	+@ j
+fr	narrow	day	-m	-@ j
+fr	narrow	day	+m	+@ j
+fr	narrow	hour	0	cette heure-ci
+fr	narrow	hour	-o	-@ h
+fr	narrow	hour	+o	+@ h
+fr	narrow	hour	-x	-@ h
+fr	narrow	hour	+x	+@ h
+fr	narrow	hour	-m	-@ h
+fr	narrow	hour	+m	+@ h
+fr	narrow	minute	0	cette minute-ci
+fr	narrow	minute	-o	-@ min
+fr	narrow	minute	+o	+@ min
+fr	narrow	minute	-x	-@ min
+fr	narrow	minute	+x	+@ min
+fr	narrow	minute	-m	-@ min
+fr	narrow	minute	+m	+@ min
+fr	narrow	second	0	maintenant
+fr	narrow	second	-o	-@ s
+fr	narrow	second	+o	+@ s
+fr	narrow	second	-x	-@ s
+fr	narrow	second	+x	+@ s
+fr	narrow	second	-m	-@ s
+fr	narrow	second	+m	+@ s
+fr-CA	long	quarter	0	ce trimestre-ci
+fr-CA	short	quarter	-1	trim. dernier
+fr-CA	short	quarter	0	ce trim.
+fr-CA	short	quarter	1	trim. prochain
+fr-CA	narrow	quarter	-1	trim. dernier
+fr-CA	narrow	quarter	0	ce trim.
+fr-CA	narrow	quarter	1	trim.prochain
+fr-CA	narrow	second	+o	+ @ s
+es	long	year	-1	el año pasado
+es	long	year	0	este año
+es	long	year	1	el próximo año
+es	long	year	-x	hace @ años
+es	long	year	+x	dentro de @ años
+es	long	year	-o	hace @ año
+es	long	year	+o	dentro de @ año
+es	long	year	-m	hace @ años
+es	long	year	+m	dentro de @ años
+es	long	quarter	-1	el trimestre pasado
+es	long	quarter	0	este trimestre
+es	long	quarter	1	el próximo trimestre
+es	long	quarter	-x	hace @ trimestres
+es	long	quarter	+x	dentro de @ trimestres
+es	long	quarter	-o	hace @ trimestre
+es	long	quarter	+o	dentro de @ trimestre
+es	long	quarter	-m	hace @ trimestres
+es	long	quarter	+m	dentro de @ trimestres
+es	long	month	-1	el mes pasado
+es	long	month	0	este mes
+es	long	month	1	el próximo mes
+es	long	month	-x	hace @ meses
+es	long	month	+x	dentro de @ meses
+es	long	month	-o	hace @ mes
+es	long	month	+o	dentro de @ mes
+es	long	month	-m	hace @ meses
+es	long	month	+m	dentro de @ meses
+es	long	week	-1	la semana pasada
+es	long	week	0	esta semana
+es	long	week	1	la próxima semana
+es	long	week	-x	hace @ semanas
+es	long	week	+x	dentro de @ semanas
+es	long	week	-o	hace @ semana
+es	long	week	+o	dentro de @ semana
+es	long	week	-m	hace @ semanas
+es	long	week	+m	dentro de @ semanas
+es	long	day	-2	anteayer
+es	long	day	-1	ayer
+es	long	day	0	hoy
+es	long	day	1	mañana
+es	long	day	2	pasado mañana
+es	long	day	-x	hace @ días
+es	long	day	+x	dentro de @ días
+es	long	day	-o	hace @ día
+es	long	day	+o	dentro de @ día
+es	long	day	-m	hace @ días
+es	long	day	+m	dentro de @ días
+es	long	hour	0	esta hora
+es	long	hour	-x	hace @ horas
+es	long	hour	+x	dentro de @ horas
+es	long	hour	-o	hace @ hora
+es	long	hour	+o	dentro de @ hora
+es	long	hour	-m	hace @ horas
+es	long	hour	+m	dentro de @ horas
+es	long	minute	0	este minuto
+es	long	minute	-x	hace @ minutos
+es	long	minute	+x	dentro de @ minutos
+es	long	minute	-o	hace @ minuto
+es	long	minute	+o	dentro de @ minuto
+es	long	minute	-m	hace @ minutos
+es	long	minute	+m	dentro de @ minutos
+es	long	second	0	ahora
+es	long	second	-x	hace @ segundos
+es	long	second	+x	dentro de @ segundos
+es	long	second	-o	hace @ segundo
+es	long	second	+o	dentro de @ segundo
+es	long	second	-m	hace @ segundos
+es	long	second	+m	dentro de @ segundos
+es	short	year	-1	el año pasado
+es	short	year	0	este año
+es	short	year	1	el próximo año
+es	short	year	-x	hace @ a
+es	short	year	+x	dentro de @ a
+es	short	year	-o	hace @ a
+es	short	year	+o	dentro de @ a
+es	short	year	-m	hace @ a
+es	short	year	+m	dentro de @ a
+es	short	quarter	-1	el trimestre pasado
+es	short	quarter	0	este trimestre
+es	short	quarter	1	el próximo trimestre
+es	short	quarter	-x	hace @ trim.
+es	short	quarter	+x	dentro de @ trim.
+es	short	quarter	-o	hace @ trim.
+es	short	quarter	+o	dentro de @ trim.
+es	short	quarter	-m	hace @ trim.
+es	short	quarter	+m	dentro de @ trim.
+es	short	month	-1	el mes pasado
+es	short	month	0	este mes
+es	short	month	1	el próximo mes
+es	short	month	-x	hace @ m
+es	short	month	+x	dentro de @ m
+es	short	month	-o	hace @ m
+es	short	month	+o	dentro de @ m
+es	short	month	-m	hace @ m
+es	short	month	+m	dentro de @ m
+es	short	week	-1	sem. ant.
+es	short	week	0	esta sem.
+es	short	week	1	próx. sem.
+es	short	week	-x	hace @ sem.
+es	short	week	+x	dentro de @ sem.
+es	short	week	-o	hace @ sem.
+es	short	week	+o	dentro de @ sem.
+es	short	week	-m	hace @ sem.
+es	short	week	+m	dentro de @ sem.
+es	short	day	-2	anteayer
+es	short	day	-1	ayer
+es	short	day	0	hoy
+es	short	day	1	mañana
+es	short	day	2	pasado mañana
+es	short	day	-x	hace @ d
+es	short	day	+x	dentro de @ d
+es	short	day	-o	hace @ d
+es	short	day	+o	dentro de @ d
+es	short	day	-m	hace @ d
+es	short	day	+m	dentro de @ d
+es	short	hour	0	esta hora
+es	short	hour	-x	hace @ h
+es	short	hour	+x	dentro de @ h
+es	short	hour	-o	hace @ h
+es	short	hour	+o	dentro de @ h
+es	short	hour	-m	hace @ h
+es	short	hour	+m	dentro de @ h
+es	short	minute	0	este minuto
+es	short	minute	-x	hace @ min
+es	short	minute	+x	dentro de @ min
+es	short	minute	-o	hace @ min
+es	short	minute	+o	dentro de @ min
+es	short	minute	-m	hace @ min
+es	short	minute	+m	dentro de @ min
+es	short	second	0	ahora
+es	short	second	-x	hace @ s
+es	short	second	+x	dentro de @ s
+es	short	second	-o	hace @ s
+es	short	second	+o	dentro de @ s
+es	short	second	-m	hace @ s
+es	short	second	+m	dentro de @ s
+es	narrow	year	-1	el año pasado
+es	narrow	year	0	este año
+es	narrow	year	1	el próximo año
+es	narrow	year	-x	hace @ a
+es	narrow	year	+x	dentro de @ a
+es	narrow	year	-o	hace @ a
+es	narrow	year	+o	dentro de @ a
+es	narrow	year	-m	hace @ a
+es	narrow	year	+m	dentro de @ a
+es	narrow	quarter	-1	el trimestre pasado
+es	narrow	quarter	0	este trimestre
+es	narrow	quarter	1	el próximo trimestre
+es	narrow	quarter	-x	hace @ trim.
+es	narrow	quarter	+x	dentro de @ trim.
+es	narrow	quarter	-o	hace @ trim.
+es	narrow	quarter	+o	dentro de @ trim.
+es	narrow	quarter	-m	hace @ trim.
+es	narrow	quarter	+m	dentro de @ trim.
+es	narrow	month	-1	el mes pasado
+es	narrow	month	0	este mes
+es	narrow	month	1	el próximo mes
+es	narrow	month	-x	hace @ m
+es	narrow	month	+x	dentro de @ m
+es	narrow	month	-o	hace @ m
+es	narrow	month	+o	dentro de @ m
+es	narrow	month	-m	hace @ m
+es	narrow	month	+m	dentro de @ m
+es	narrow	week	-1	sem. ant.
+es	narrow	week	0	esta sem.
+es	narrow	week	1	próx. sem.
+es	narrow	week	-x	hace @ sem.
+es	narrow	week	+x	dentro de @ sem.
+es	narrow	week	-o	hace @ sem.
+es	narrow	week	+o	dentro de @ sem.
+es	narrow	week	-m	hace @ sem.
+es	narrow	week	+m	dentro de @ sem.
+es	narrow	day	-2	anteayer
+es	narrow	day	-1	ayer
+es	narrow	day	0	hoy
+es	narrow	day	1	mañana
+es	narrow	day	2	pasado mañana
+es	narrow	day	-x	hace @ d
+es	narrow	day	+x	dentro de @ d
+es	narrow	day	-o	hace @ d
+es	narrow	day	+o	dentro de @ d
+es	narrow	day	-m	hace @ d
+es	narrow	day	+m	dentro de @ d
+es	narrow	hour	0	esta hora
+es	narrow	hour	-x	hace @ h
+es	narrow	hour	+x	dentro de @ h
+es	narrow	hour	-o	hace @ h
+es	narrow	hour	+o	dentro de @ h
+es	narrow	hour	-m	hace @ h
+es	narrow	hour	+m	dentro de @ h
+es	narrow	minute	0	este minuto
+es	narrow	minute	-x	hace @ min
+es	narrow	minute	+x	dentro de @ min
+es	narrow	minute	-o	hace @ min
+es	narrow	minute	+o	dentro de @ min
+es	narrow	minute	-m	hace @ min
+es	narrow	minute	+m	dentro de @ min
+es	narrow	second	0	ahora
+es	narrow	second	-x	hace @ s
+es	narrow	second	+x	dentro de @ s
+es	narrow	second	-o	hace @ s
+es	narrow	second	+o	dentro de @ s
+es	narrow	second	-m	hace @ s
+es	narrow	second	+m	dentro de @ s
+es-MX	long	year	1	el año próximo
+es-MX	long	quarter	+x	dentro de @ trimetres
+es-MX	long	quarter	+o	en @ trimestre
+es-MX	long	quarter	+m	dentro de @ trimetres
+es-MX	long	month	1	el mes próximo
+es-MX	long	month	+x	en @ meses
+es-MX	long	month	+o	en @ mes
+es-MX	long	month	+m	en @ meses
+es-MX	long	week	1	la semana próxima
+es-MX	short	year	1	el año próximo
+es-MX	short	year	+x	en @ a
+es-MX	short	year	+o	en @ a
+es-MX	short	year	+m	en @ a
+es-MX	short	quarter	+x	en @ trim
+es-MX	short	quarter	+o	en @ trim.
+es-MX	short	quarter	+m	en @ trim
+es-MX	short	month	1	el mes próximo
+es-MX	short	month	+x	en @ m
+es-MX	short	month	+o	en @ m
+es-MX	short	month	+m	en @ m
+es-MX	short	week	-1	sem. pas.
+es-MX	short	week	+x	en @ sem.
+es-MX	short	week	+o	en @ sem.
+es-MX	short	week	+m	en @ sem.
+es-MX	short	day	-x	hace @ días
+es-MX	short	day	+x	en @ días
+es-MX	short	day	-o	hace @ día
+es-MX	short	day	+o	en @ día
+es-MX	short	day	-m	hace @ días
+es-MX	short	day	+m	en @ días
+es-MX	short	hour	+x	en @ h
+es-MX	short	hour	+o	en @ h
+es-MX	short	hour	+m	en @ h
+es-MX	short	second	+x	en @ s
+es-MX	short	second	+o	en @ s
+es-MX	short	second	+m	en @ s
+es-MX	narrow	year	1	el año próximo
+es-MX	narrow	year	+x	en @ a
+es-MX	narrow	year	+o	en @ a
+es-MX	narrow	year	+m	en @ a
+es-MX	narrow	quarter	+x	en @ trim.
+es-MX	narrow	quarter	+o	en @ trim.
+es-MX	narrow	quarter	+m	en @ trim.
+es-MX	narrow	month	1	el mes próximo
+es-MX	narrow	month	+x	en @ m
+es-MX	narrow	month	+o	en @ m
+es-MX	narrow	month	+m	en @ m
+es-MX	narrow	week	-1	sem. pas.
+es-MX	narrow	week	+x	en @ sem.
+es-MX	narrow	week	+o	en @ sem.
+es-MX	narrow	week	+m	en @ sem.
+es-MX	narrow	day	-x	hace @ días
+es-MX	narrow	day	+x	en @ días
+es-MX	narrow	day	-o	hace @ día
+es-MX	narrow	day	+o	en @ día
+es-MX	narrow	day	-m	hace @ días
+es-MX	narrow	day	+m	en @ días
+es-MX	narrow	hour	+x	en @ h
+es-MX	narrow	hour	+o	en @ h
+es-MX	narrow	hour	+m	en @ h
+es-MX	narrow	second	+x	en @ s
+es-MX	narrow	second	+o	en @ s
+es-MX	narrow	second	+m	en @ s
+it	long	year	-1	anno scorso
+it	long	year	0	quest’anno
+it	long	year	1	anno prossimo
+it	long	year	-x	@ anni fa
+it	long	year	+x	tra @ anni
+it	long	year	-o	@ anno fa
+it	long	year	+o	tra @ anno
+it	long	year	-m	@ anni fa
+it	long	year	+m	tra @ anni
+it	long	quarter	-1	trimestre scorso
+it	long	quarter	0	questo trimestre
+it	long	quarter	1	trimestre prossimo
+it	long	quarter	-x	@ trimestri fa
+it	long	quarter	+x	tra @ trimestri
+it	long	quarter	-o	@ trimestre fa
+it	long	quarter	+o	tra @ trimestre
+it	long	quarter	-m	@ trimestri fa
+it	long	quarter	+m	tra @ trimestri
+it	long	month	-1	mese scorso
+it	long	month	0	questo mese
+it	long	month	1	mese prossimo
+it	long	month	-x	@ mesi fa
+it	long	month	+x	tra @ mesi
+it	long	month	-o	@ mese fa
+it	long	month	+o	tra @ mese
+it	long	month	-m	@ mesi fa
+it	long	month	+m	tra @ mesi
+it	long	week	-1	settimana scorsa
+it	long	week	0	questa settimana
+it	long	week	1	settimana prossima
+it	long	week	-x	@ settimane fa
+it	long	week	+x	tra @ settimane
+it	long	week	-o	@ settimana fa
+it	long	week	+o	tra @ settimana
+it	long	week	-m	@ settimane fa
+it	long	week	+m	tra @ settimane
+it	long	day	-2	l’altro ieri
+it	long	day	-1	ieri
+it	long	day	0	oggi
+it	long	day	1	domani
+it	long	day	2	dopodomani
+it	long	day	-x	@ giorni fa
+it	long	day	+x	tra @ giorni
+it	long	day	-o	@ giorno fa
+it	long	day	+o	tra @ giorno
+it	long	day	-m	@ giorni fa
+it	long	day	+m	tra @ giorni
+it	long	hour	0	quest’ora
+it	long	hour	-x	@ ore fa
+it	long	hour	+x	tra @ ore
+it	long	hour	-o	@ ora fa
+it	long	hour	+o	tra @ ora
+it	long	hour	-m	@ ore fa
+it	long	hour	+m	tra @ ore
+it	long	minute	0	questo minuto
+it	long	minute	-x	@ minuti fa
+it	long	minute	+x	tra @ minuti
+it	long	minute	-o	@ minuto fa
+it	long	minute	+o	tra @ minuto
+it	long	minute	-m	@ minuti fa
+it	long	minute	+m	tra @ minuti
+it	long	second	0	ora
+it	long	second	-x	@ secondi fa
+it	long	second	+x	tra @ secondi
+it	long	second	-o	@ secondo fa
+it	long	second	+o	tra @ secondo
+it	long	second	-m	@ secondi fa
+it	long	second	+m	tra @ secondi
+it	short	year	-1	anno scorso
+it	short	year	0	quest’anno
+it	short	year	1	anno prossimo
+it	short	year	-x	@ anni fa
+it	short	year	+x	tra @ anni
+it	short	year	-o	@ anno fa
+it	short	year	+o	tra @ anno
+it	short	year	-m	@ anni fa
+it	short	year	+m	tra @ anni
+it	short	quarter	-1	trim. scorso
+it	short	quarter	0	questo trim.
+it	short	quarter	1	trim. prossimo
+it	short	quarter	-x	@ trim. fa
+it	short	quarter	+x	tra @ trim.
+it	short	quarter	-o	@ trim. fa
+it	short	quarter	+o	tra @ trim.
+it	short	quarter	-m	@ trim. fa
+it	short	quarter	+m	tra @ trim.
+it	short	month	-1	mese scorso
+it	short	month	0	questo mese
+it	short	month	1	mese prossimo
+it	short	month	-x	@ mesi fa
+it	short	month	+x	tra @ mesi
+it	short	month	-o	@ mese fa
+it	short	month	+o	tra @ mese
+it	short	month	-m	@ mesi fa
+it	short	month	+m	tra @ mesi
+it	short	week	-1	sett. scorsa
+it	short	week	0	questa sett.
+it	short	week	1	sett. prossima
+it	short	week	-x	@ sett. fa
+it	short	week	+x	tra @ sett.
+it	short	week	-o	@ sett. fa
+it	short	week	+o	tra @ sett.
+it	short	week	-m	@ sett. fa
+it	short	week	+m	tra @ sett.
+it	short	day	-2	l’altro ieri
+it	short	day	-1	ieri
+it	short	day	0	oggi
+it	short	day	1	domani
+it	short	day	2	dopodomani
+it	short	day	-x	@ gg fa
+it	short	day	+x	tra @ gg
+it	short	day	-o	@ g fa
+it	short	day	+o	tra @ g
+it	short	day	-m	@ gg fa
+it	short	day	+m	tra @ gg
+it	short	hour	0	quest’ora
+it	short	hour	-x	@ h fa
+it	short	hour	+x	tra @ h
+it	short	hour	-o	@ h fa
+it	short	hour	+o	tra @ h
+it	short	hour	-m	@ h fa
+it	short	hour	+m	tra @ h
+it	short	minute	0	questo minuto
+it	short	minute	-x	@ min fa
+it	short	minute	+x	tra @ min
+it	short	minute	-o	@ min fa
+it	short	minute	+o	tra @ min
+it	short	minute	-m	@ min fa
+it	short	minute	+m	tra @ min
+it	short	second	0	ora
+it	short	second	-x	@ sec. fa
+it	short	second	+x	tra @ sec.
+it	short	second	-o	@ sec. fa
+it	short	second	+o	tra @ sec.
+it	short	second	-m	@ sec. fa
+it	short	second	+m	tra @ sec.
+it	narrow	year	-1	anno scorso
+it	narrow	year	0	quest’anno
+it	narrow	year	1	anno prossimo
+it	narrow	year	-x	@ anni fa
+it	narrow	year	+x	tra @ anni
+it	narrow	year	-o	@ anno fa
+it	narrow	year	+o	tra @ anno
+it	narrow	year	-m	@ anni fa
+it	narrow	year	+m	tra @ anni
+it	narrow	quarter	-1	trim. scorso
+it	narrow	quarter	0	questo trim.
+it	narrow	quarter	1	trim. prossimo
+it	narrow	quarter	-x	@ trim. fa
+it	narrow	quarter	+x	tra @ trim.
+it	narrow	quarter	-o	@ trim. fa
+it	narrow	quarter	+o	tra @ trim.
+it	narrow	quarter	-m	@ trim. fa
+it	narrow	quarter	+m	tra @ trim.
+it	narrow	month	-1	mese scorso
+it	narrow	month	0	questo mese
+it	narrow	month	1	mese prossimo
+it	narrow	month	-x	@ mesi fa
+it	narrow	month	+x	tra @ mesi
+it	narrow	month	-o	@ mese fa
+it	narrow	month	+o	tra @ mese
+it	narrow	month	-m	@ mesi fa
+it	narrow	month	+m	tra @ mesi
+it	narrow	week	-1	sett. scorsa
+it	narrow	week	0	questa sett.
+it	narrow	week	1	sett. prossima
+it	narrow	week	-x	@ sett. fa
+it	narrow	week	+x	tra @ sett.
+it	narrow	week	-o	@ sett. fa
+it	narrow	week	+o	tra @ sett.
+it	narrow	week	-m	@ sett. fa
+it	narrow	week	+m	tra @ sett.
+it	narrow	day	-2	l’altro ieri
+it	narrow	day	-1	ieri
+it	narrow	day	0	oggi
+it	narrow	day	1	domani
+it	narrow	day	2	dopodomani
+it	narrow	day	-x	@ gg fa
+it	narrow	day	+x	tra @ gg
+it	narrow	day	-o	@ g fa
+it	narrow	day	+o	tra @ g
+it	narrow	day	-m	@ gg fa
+it	narrow	day	+m	tra @ gg
+it	narrow	hour	0	quest’ora
+it	narrow	hour	-x	@ h fa
+it	narrow	hour	+x	tra @ h
+it	narrow	hour	-o	@ h fa
+it	narrow	hour	+o	tra @ h
+it	narrow	hour	-m	@ h fa
+it	narrow	hour	+m	tra @ h
+it	narrow	minute	0	questo minuto
+it	narrow	minute	-x	@ min fa
+it	narrow	minute	+x	tra @ min
+it	narrow	minute	-o	@ min fa
+it	narrow	minute	+o	tra @ min
+it	narrow	minute	-m	@ min fa
+it	narrow	minute	+m	tra @ min
+it	narrow	second	0	ora
+it	narrow	second	-x	@ s fa
+it	narrow	second	+x	tra @ s
+it	narrow	second	-o	@ s fa
+it	narrow	second	+o	tra @ s
+it	narrow	second	-m	@ s fa
+it	narrow	second	+m	tra @ s
+pt	long	year	-1	ano passado
+pt	long	year	0	este ano
+pt	long	year	1	próximo ano
+pt	long	year	-o	há @ ano
+pt	long	year	+o	em @ ano
+pt	long	year	-x	há @ anos
+pt	long	year	+x	em @ anos
+pt	long	year	-m	há @ anos
+pt	long	year	+m	em @ anos
+pt	long	quarter	-1	último trimestre
+pt	long	quarter	0	este trimestre
+pt	long	quarter	1	próximo trimestre
+pt	long	quarter	-o	há @ trimestre
+pt	long	quarter	+o	em @ trimestre
+pt	long	quarter	-x	há @ trimestres
+pt	long	quarter	+x	em @ trimestres
+pt	long	quarter	-m	há @ trimestres
+pt	long	quarter	+m	em @ trimestres
+pt	long	month	-1	mês passado
+pt	long	month	0	este mês
+pt	long	month	1	próximo mês
+pt	long	month	-o	há @ mês
+pt	long	month	+o	em @ mês
+pt	long	month	-x	há @ meses
+pt	long	month	+x	em @ meses
+pt	long	month	-m	há @ meses
+pt	long	month	+m	em @ meses
+pt	long	week	-1	semana passada
+pt	long	week	0	esta semana
+pt	long	week	1	próxima semana
+pt	long	week	-o	há @ semana
+pt	long	week	+o	em @ semana
+pt	long	week	-x	há @ semanas
+pt	long	week	+x	em @ semanas
+pt	long	week	-m	há @ semanas
+pt	long	week	+m	em @ semanas
+pt	long	day	-2	anteontem
+pt	long	day	-1	ontem
+pt	long	day	0	hoje
+pt	long	day	1	amanhã
+pt	long	day	2	depois de amanhã
+pt	long	day	-o	há @ dia
+pt	long	day	+o	em @ dia
+pt	long	day	-x	há @ dias
+pt	long	day	+x	em @ dias
+pt	long	day	-m	há @ dias
+pt	long	day	+m	em @ dias
+pt	long	hour	0	esta hora
+pt	long	hour	-o	há @ hora
+pt	long	hour	+o	em @ hora
+pt	long	hour	-x	há @ horas
+pt	long	hour	+x	em @ horas
+pt	long	hour	-m	há @ horas
+pt	long	hour	+m	em @ horas
+pt	long	minute	0	este minuto
+pt	long	minute	-o	há @ minuto
+pt	long	minute	+o	em @ minuto
+pt	long	minute	-x	há @ minutos
+pt	long	minute	+x	em @ minutos
+pt	long	minute	-m	há @ minutos
+pt	long	minute	+m	em @ minutos
+pt	long	second	0	agora
+pt	long	second	-o	há @ segundo
+pt	long	second	+o	em @ segundo
+pt	long	second	-x	há @ segundos
+pt	long	second	+x	em @ segundos
+pt	long	second	-m	há @ segundos
+pt	long	second	+m	em @ segundos
+pt	short	year	-1	ano passado
+pt	short	year	0	este ano
+pt	short	year	1	próximo ano
+pt	short	year	-o	há @ ano
+pt	short	year	+o	em @ ano
+pt	short	year	-x	há @ anos
+pt	short	year	+x	em @ anos
+pt	short	year	-m	há @ anos
+pt	short	year	+m	em @ anos
+pt	short	quarter	-1	último trimestre
+pt	short	quarter	0	este trimestre
+pt	short	quarter	1	próximo trimestre
+pt	short	quarter	-o	há @ trim.
+pt	short	quarter	+o	em @ trim.
+pt	short	quarter	-x	há @ trim.
+pt	short	quarter	+x	em @ trim.
+pt	short	quarter	-m	há @ trim.
+pt	short	quarter	+m	em @ trim.
+pt	short	month	-1	mês passado
+pt	short	month	0	este mês
+pt	short	month	1	próximo mês
+pt	short	month	-o	há @ mês
+pt	short	month	+o	em @ mês
+pt	short	month	-x	há @ meses
+pt	short	month	+x	em @ meses
+pt	short	month	-m	há @ meses
+pt	short	month	+m	em @ meses
+pt	short	week	-1	semana passada
+pt	short	week	0	esta semana
+pt	short	week	1	próxima semana
+pt	short	week	-o	há @ sem.
+pt	short	week	+o	em @ sem.
+pt	short	week	-x	há @ sem.
+pt	short	week	+x	em @ sem.
+pt	short	week	-m	há @ sem.
+pt	short	week	+m	em @ sem.
+pt	short	day	-2	anteontem
+pt	short	day	-1	ontem
+pt	short	day	0	hoje
+pt	short	day	1	amanhã
+pt	short	day	2	depois de amanhã
+pt	short	day	-o	há @ dia
+pt	short	day	+o	em @ dia
+pt	short	day	-x	há @ dias
+pt	short	day	+x	em @ dias
+pt	short	day	-m	há @ dias
+pt	short	day	+m	em @ dias
+pt	short	hour	0	esta hora
+pt	short	hour	-o	há @ h
+pt	short	hour	+o	em @ h
+pt	short	hour	-x	há @ h
+pt	short	hour	+x	em @ h
+pt	short	hour	-m	há @ h
+pt	short	hour	+m	em @ h
+pt	short	minute	0	este minuto
+pt	short	minute	-o	há @ min.
+pt	short	minute	+o	em @ min.
+pt	short	minute	-x	há @ min.
+pt	short	minute	+x	em @ min.
+pt	short	minute	-m	há @ min.
+pt	short	minute	+m	em @ min.
+pt	short	second	0	agora
+pt	short	second	-o	há @ seg.
+pt	short	second	+o	em @ seg.
+pt	short	second	-x	há @ seg.
+pt	short	second	+x	em @ seg.
+pt	short	second	-m	há @ seg.
+pt	short	second	+m	em @ seg.
+pt	narrow	year	-1	ano passado
+pt	narrow	year	0	este ano
+pt	narrow	year	1	próximo ano
+pt	narrow	year	-o	há @ ano
+pt	narrow	year	+o	em @ ano
+pt	narrow	year	-x	há @ anos
+pt	narrow	year	+x	em @ anos
+pt	narrow	year	-m	há @ anos
+pt	narrow	year	+m	em @ anos
+pt	narrow	quarter	-1	último trimestre
+pt	narrow	quarter	0	este trimestre
+pt	narrow	quarter	1	próximo trimestre
+pt	narrow	quarter	-o	há @ trim.
+pt	narrow	quarter	+o	em @ trim.
+pt	narrow	quarter	-x	há @ trim.
+pt	narrow	quarter	+x	em @ trim.
+pt	narrow	quarter	-m	há @ trim.
+pt	narrow	quarter	+m	em @ trim.
+pt	narrow	month	-1	mês passado
+pt	narrow	month	0	este mês
+pt	narrow	month	1	próximo mês
+pt	narrow	month	-o	há @ mês
+pt	narrow	month	+o	em @ mês
+pt	narrow	month	-x	há @ meses
+pt	narrow	month	+x	em @ meses
+pt	narrow	month	-m	há @ meses
+pt	narrow	month	+m	em @ meses
+pt	narrow	week	-1	semana passada
+pt	narrow	week	0	esta semana
+pt	narrow	week	1	próxima semana
+pt	narrow	week	-o	há @ sem.
+pt	narrow	week	+o	em @ sem.
+pt	narrow	week	-x	há @ sem.
+pt	narrow	week	+x	em @ sem.
+pt	narrow	week	-m	há @ sem.
+pt	narrow	week	+m	em @ sem.
+pt	narrow	day	-2	anteontem
+pt	narrow	day	-1	ontem
+pt	narrow	day	0	hoje
+pt	narrow	day	1	amanhã
+pt	narrow	day	2	depois de amanhã
+pt	narrow	day	-o	há @ dia
+pt	narrow	day	+o	em @ dia
+pt	narrow	day	-x	há @ dias
+pt	narrow	day	+x	em @ dias
+pt	narrow	day	-m	há @ dias
+pt	narrow	day	+m	em @ dias
+pt	narrow	hour	0	esta hora
+pt	narrow	hour	-o	há @ h
+pt	narrow	hour	+o	em @ h
+pt	narrow	hour	-x	há @ h
+pt	narrow	hour	+x	em @ h
+pt	narrow	hour	-m	há @ h
+pt	narrow	hour	+m	em @ h
+pt	narrow	minute	0	este minuto
+pt	narrow	minute	-o	há @ min.
+pt	narrow	minute	+o	em @ min.
+pt	narrow	minute	-x	há @ min.
+pt	narrow	minute	+x	em @ min.
+pt	narrow	minute	-m	há @ min.
+pt	narrow	minute	+m	em @ min.
+pt	narrow	second	0	agora
+pt	narrow	second	-o	há @ seg.
+pt	narrow	second	+o	em @ seg.
+pt	narrow	second	-x	há @ seg.
+pt	narrow	second	+x	em @ seg.
+pt	narrow	second	-m	há @ seg.
+pt	narrow	second	+m	em @ seg.
+pt-PT	long	year	-x	há @ anos
+pt-PT	long	year	+x	dentro de @ anos
+pt-PT	long	year	-o	há @ ano
+pt-PT	long	year	+o	dentro de @ ano
+pt-PT	long	year	+m	dentro de @ anos
+pt-PT	long	quarter	-1	trimestre passado
+pt-PT	long	quarter	-x	há @ trimestres
+pt-PT	long	quarter	+x	dentro de @ trimestres
+pt-PT	long	quarter	-o	há @ trimestre
+pt-PT	long	quarter	+o	dentro de @ trimestre
+pt-PT	long	quarter	+m	dentro de @ trimestres
+pt-PT	long	month	-x	há @ meses
+pt-PT	long	month	+x	dentro de @ meses
+pt-PT	long	month	-o	há @ mês
+pt-PT	long	month	+o	dentro de @ mês
+pt-PT	long	month	+m	dentro de @ meses
+pt-PT	long	week	-x	há @ semanas
+pt-PT	long	week	+x	dentro de @ semanas
+pt-PT	long	week	-o	há @ semana
+pt-PT	long	week	+o	dentro de @ semana
+pt-PT	long	week	+m	dentro de @ semanas
+pt-PT	long	day	-x	há @ dias
+pt-PT	long	day	+x	dentro de @ dias
+pt-PT	long	day	-o	há @ dia
+pt-PT	long	day	+o	dentro de @ dia
+pt-PT	long	day	+m	dentro de @ dias
+pt-PT	long	hour	-x	há @ horas
+pt-PT	long	hour	+x	dentro de @ horas
+pt-PT	long	hour	-o	há @ hora
+pt-PT	long	hour	+o	dentro de @ hora
+pt-PT	long	hour	+m	dentro de @ horas
+pt-PT	long	minute	-x	há @ minutos
+pt-PT	long	minute	+x	dentro de @ minutos
+pt-PT	long	minute	-o	há @ minuto
+pt-PT	long	minute	+o	dentro de @ minuto
+pt-PT	long	minute	+m	dentro de @ minutos
+pt-PT	long	second	-x	há @ segundos
+pt-PT	long	second	+x	dentro de @ segundos
+pt-PT	long	second	-o	há @ segundo
+pt-PT	long	second	+o	dentro de @ segundo
+pt-PT	long	second	+m	dentro de @ segundos
+pt-PT	short	year	-x	há @ anos
+pt-PT	short	year	+x	dentro de @ anos
+pt-PT	short	year	-o	há @ ano
+pt-PT	short	year	+o	dentro de @ ano
+pt-PT	short	year	+m	dentro de @ anos
+pt-PT	short	quarter	-1	trim. passado
+pt-PT	short	quarter	0	este trim.
+pt-PT	short	quarter	1	próximo trim.
+pt-PT	short	quarter	-x	há @ trim.
+pt-PT	short	quarter	+x	dentro de @ trim.
+pt-PT	short	quarter	-o	há @ trim.
+pt-PT	short	quarter	+o	dentro de @ trim.
+pt-PT	short	quarter	+m	dentro de @ trim.
+pt-PT	short	month	-x	há @ meses
+pt-PT	short	month	+x	dentro de @ meses
+pt-PT	short	month	-o	há @ mês
+pt-PT	short	month	+o	dentro de @ mês
+pt-PT	short	month	+m	dentro de @ meses
+pt-PT	short	week	-x	há @ sem.
+pt-PT	short	week	+x	dentro de @ sem.
+pt-PT	short	week	-o	há @ sem.
+pt-PT	short	week	+o	dentro de @ sem.
+pt-PT	short	week	+m	dentro de @ sem.
+pt-PT	short	day	-x	há @ dias
+pt-PT	short	day	+x	dentro de @ dias
+pt-PT	short	day	-o	há @ dia
+pt-PT	short	day	+o	dentro de @ dia
+pt-PT	short	day	+m	dentro de @ dias
+pt-PT	short	hour	-x	há @ h
+pt-PT	short	hour	+x	dentro de @ h
+pt-PT	short	hour	-o	há @ h
+pt-PT	short	hour	+o	dentro de @ h
+pt-PT	short	hour	+m	dentro de @ h
+pt-PT	short	minute	-x	há @ min
+pt-PT	short	minute	+x	dentro de @ min
+pt-PT	short	minute	-o	há @ min
+pt-PT	short	minute	+o	dentro de @ min
+pt-PT	short	minute	-m	há @ min
+pt-PT	short	minute	+m	dentro de @ min
+pt-PT	short	second	-x	há @ s
+pt-PT	short	second	+x	dentro de @ s
+pt-PT	short	second	-o	há @ s
+pt-PT	short	second	+o	dentro de @ s
+pt-PT	short	second	-m	há @ s
+pt-PT	short	second	+m	dentro de @ s
+pt-PT	narrow	year	-x	-@ anos
+pt-PT	narrow	year	+x	+@ anos
+pt-PT	narrow	year	-o	-@ ano
+pt-PT	narrow	year	+o	+@ ano
+pt-PT	narrow	year	-m	-@ anos
+pt-PT	narrow	year	+m	+@ anos
+pt-PT	narrow	quarter	-1	trim. passado
+pt-PT	narrow	quarter	0	este trim.
+pt-PT	narrow	quarter	1	próximo trim.
+pt-PT	narrow	quarter	-x	-@ trim.
+pt-PT	narrow	quarter	+x	+@ trim.
+pt-PT	narrow	quarter	-o	-@ trim.
+pt-PT	narrow	quarter	+o	+@ trim.
+pt-PT	narrow	quarter	-m	-@ trim.
+pt-PT	narrow	quarter	+m	+@ trim.
+pt-PT	narrow	month	-x	-@ meses
+pt-PT	narrow	month	+x	+@ meses
+pt-PT	narrow	month	-o	-@ mês
+pt-PT	narrow	month	+o	+@ mês
+pt-PT	narrow	month	-m	-@ meses
+pt-PT	narrow	month	+m	+@ meses
+pt-PT	narrow	week	-x	-@ sem.
+pt-PT	narrow	week	+x	+@ sem.
+pt-PT	narrow	week	-o	-@ sem.
+pt-PT	narrow	week	+o	+@ sem.
+pt-PT	narrow	week	-m	-@ sem.
+pt-PT	narrow	week	+m	+@ sem.
+pt-PT	narrow	day	-x	-@ dias
+pt-PT	narrow	day	+x	+@ dias
+pt-PT	narrow	day	-o	-@ dia
+pt-PT	narrow	day	+o	+@ dia
+pt-PT	narrow	day	-m	-@ dias
+pt-PT	narrow	day	+m	+@ dias
+pt-PT	narrow	hour	-x	-@ h
+pt-PT	narrow	hour	+x	+@ h
+pt-PT	narrow	hour	-o	-@ h
+pt-PT	narrow	hour	+o	+@ h
+pt-PT	narrow	hour	-m	-@ h
+pt-PT	narrow	hour	+m	+@ h
+pt-PT	narrow	minute	-x	-@ min
+pt-PT	narrow	minute	+x	+@ min
+pt-PT	narrow	minute	-o	-@ min
+pt-PT	narrow	minute	+o	+@ min
+pt-PT	narrow	minute	-m	-@ min
+pt-PT	narrow	minute	+m	+@ min
+pt-PT	narrow	second	-x	-@ s
+pt-PT	narrow	second	+x	+@ s
+pt-PT	narrow	second	-o	-@ s
+pt-PT	narrow	second	+o	+@ s
+pt-PT	narrow	second	-m	-@ s
+pt-PT	narrow	second	+m	+@ s
+nl	long	year	-1	vorig jaar
+nl	long	year	0	dit jaar
+nl	long	year	1	volgend jaar
+nl	long	year	-x	@ jaar geleden
+nl	long	year	+x	over @ jaar
+nl	long	year	-o	@ jaar geleden
+nl	long	year	+o	over @ jaar
+nl	long	quarter	-1	vorig kwartaal
+nl	long	quarter	0	dit kwartaal
+nl	long	quarter	1	volgend kwartaal
+nl	long	quarter	-x	@ kwartalen geleden
+nl	long	quarter	+x	over @ kwartalen
+nl	long	quarter	-o	@ kwartaal geleden
+nl	long	quarter	+o	over @ kwartaal
+nl	long	month	-1	vorige maand
+nl	long	month	0	deze maand
+nl	long	month	1	volgende maand
+nl	long	month	-x	@ maanden geleden
+nl	long	month	+x	over @ maanden
+nl	long	month	-o	@ maand geleden
+nl	long	month	+o	over @ maand
+nl	long	week	-1	vorige week
+nl	long	week	0	deze week
+nl	long	week	1	volgende week
+nl	long	week	-x	@ weken geleden
+nl	long	week	+x	over @ weken
+nl	long	week	-o	@ week geleden
+nl	long	week	+o	over @ week
+nl	long	day	-2	eergisteren
+nl	long	day	-1	gisteren
+nl	long	day	0	vandaag
+nl	long	day	1	morgen
+nl	long	day	2	overmorgen
+nl	long	day	-x	@ dagen geleden
+nl	long	day	+x	over @ dagen
+nl	long	day	-o	@ dag geleden
+nl	long	day	+o	over @ dag
+nl	long	hour	0	binnen een uur
+nl	long	hour	-x	@ uur geleden
+nl	long	hour	+x	over @ uur
+nl	long	hour	-o	@ uur geleden
+nl	long	hour	+o	over @ uur
+nl	long	minute	0	binnen een minuut
+nl	long	minute	-x	@ minuten geleden
+nl	long	minute	+x	over @ minuten
+nl	long	minute	-o	@ minuut geleden
+nl	long	minute	+o	over @ minuut
+nl	long	second	0	nu
+nl	long	second	-x	@ seconden geleden
+nl	long	second	+x	over @ seconden
+nl	long	second	-o	@ seconde geleden
+nl	long	second	+o	over @ seconde
+nl	short	year	-1	vorig jaar
+nl	short	year	0	dit jaar
+nl	short	year	1	volgend jaar
+nl	short	year	-x	@ jaar geleden
+nl	short	year	+x	over @ jaar
+nl	short	year	-o	@ jaar geleden
+nl	short	year	+o	over @ jaar
+nl	short	quarter	-1	vorig kwartaal
+nl	short	quarter	0	dit kwartaal
+nl	short	quarter	1	volgend kwartaal
+nl	short	quarter	-x	@ kwart. geleden
+nl	short	quarter	+x	over @ kwart.
+nl	short	quarter	-o	@ kwart. geleden
+nl	short	quarter	+o	over @ kwart.
+nl	short	month	-1	vorige maand
+nl	short	month	0	deze maand
+nl	short	month	1	volgende maand
+nl	short	month	-x	@ maanden geleden
+nl	short	month	+x	over @ maanden
+nl	short	month	-o	@ maand geleden
+nl	short	month	+o	over @ maand
+nl	short	week	-1	vorige week
+nl	short	week	0	deze week
+nl	short	week	1	volgende week
+nl	short	week	-x	@ weken geleden
+nl	short	week	+x	over @ weken
+nl	short	week	-o	@ week geleden
+nl	short	week	+o	over @ week
+nl	short	day	-2	eergisteren
+nl	short	day	-1	gisteren
+nl	short	day	0	vandaag
+nl	short	day	1	morgen
+nl	short	day	2	overmorgen
+nl	short	day	-x	@ dgn geleden
+nl	short	day	+x	over @ dgn
+nl	short	day	-o	@ dag geleden
+nl	short	day	+o	over @ dag
+nl	short	hour	0	binnen een uur
+nl	short	hour	-x	@ uur geleden
+nl	short	hour	+x	over @ uur
+nl	short	hour	-o	@ uur geleden
+nl	short	hour	+o	over @ uur
+nl	short	minute	0	binnen een minuut
+nl	short	minute	-x	@ min. geleden
+nl	short	minute	+x	over @ min.
+nl	short	minute	-o	@ min. geleden
+nl	short	minute	+o	over @ min.
+nl	short	second	0	nu
+nl	short	second	-x	@ sec. geleden
+nl	short	second	+x	over @ sec.
+nl	short	second	-o	@ sec. geleden
+nl	short	second	+o	over @ sec.
+nl	narrow	year	-1	vorig jaar
+nl	narrow	year	0	dit jaar
+nl	narrow	year	1	volgend jaar
+nl	narrow	year	-x	@ jaar geleden
+nl	narrow	year	+x	over @ jaar
+nl	narrow	year	-o	@ jaar geleden
+nl	narrow	year	+o	over @ jaar
+nl	narrow	quarter	-1	vorig kwartaal
+nl	narrow	quarter	0	dit kwartaal
+nl	narrow	quarter	1	volgend kwartaal
+nl	narrow	quarter	-x	@ kw. geleden
+nl	narrow	quarter	+x	over @ kw.
+nl	narrow	quarter	-o	@ kw. geleden
+nl	narrow	quarter	+o	over @ kw.
+nl	narrow	month	-1	vorige maand
+nl	narrow	month	0	deze maand
+nl	narrow	month	1	volgende maand
+nl	narrow	month	-x	@ maanden geleden
+nl	narrow	month	+x	over @ maanden
+nl	narrow	month	-o	@ maand geleden
+nl	narrow	month	+o	over @ maand
+nl	narrow	week	-1	vorige week
+nl	narrow	week	0	deze week
+nl	narrow	week	1	volgende week
+nl	narrow	week	-x	@ weken geleden
+nl	narrow	week	+x	over @ weken
+nl	narrow	week	-o	@ week geleden
+nl	narrow	week	+o	over @ week
+nl	narrow	day	-2	eergisteren
+nl	narrow	day	-1	gisteren
+nl	narrow	day	0	vandaag
+nl	narrow	day	1	morgen
+nl	narrow	day	2	overmorgen
+nl	narrow	day	-x	@ dgn geleden
+nl	narrow	day	+x	over @ dgn
+nl	narrow	day	-o	@ dag geleden
+nl	narrow	day	+o	over @ dag
+nl	narrow	hour	0	binnen een uur
+nl	narrow	hour	-x	@ uur geleden
+nl	narrow	hour	+x	over @ uur
+nl	narrow	hour	-o	@ uur geleden
+nl	narrow	hour	+o	over @ uur
+nl	narrow	minute	0	binnen een minuut
+nl	narrow	minute	-x	@ min. geleden
+nl	narrow	minute	+x	over @ min.
+nl	narrow	minute	-o	@ min. geleden
+nl	narrow	minute	+o	over @ min.
+nl	narrow	second	0	nu
+nl	narrow	second	-x	@ sec. geleden
+nl	narrow	second	+x	over @ sec.
+nl	narrow	second	-o	@ sec. geleden
+nl	narrow	second	+o	over @ sec.
+ru	long	year	-1	в прошлом году
+ru	long	year	0	в этом году
+ru	long	year	1	в следующем году
+ru	long	year	-x	@ года назад
+ru	long	year	+x	через @ года
+ru	long	year	-m	@ лет назад
+ru	long	year	+m	через @ лет
+ru	long	year	-f	@ года назад
+ru	long	year	+f	через @ года
+ru	long	year	-o	@ год назад
+ru	long	year	+o	через @ год
+ru	long	quarter	-1	в прошлом квартале
+ru	long	quarter	0	в текущем квартале
+ru	long	quarter	1	в следующем квартале
+ru	long	quarter	-x	@ квартала назад
+ru	long	quarter	+x	через @ квартала
+ru	long	quarter	-m	@ кварталов назад
+ru	long	quarter	+m	через @ кварталов
+ru	long	quarter	-f	@ квартала назад
+ru	long	quarter	+f	через @ квартала
+ru	long	quarter	-o	@ квартал назад
+ru	long	quarter	+o	через @ квартал
+ru	long	month	-1	в прошлом месяце
+ru	long	month	0	в этом месяце
+ru	long	month	1	в следующем месяце
+ru	long	month	-x	@ месяца назад
+ru	long	month	+x	через @ месяца
+ru	long	month	-m	@ месяцев назад
+ru	long	month	+m	через @ месяцев
+ru	long	month	-f	@ месяца назад
+ru	long	month	+f	через @ месяца
+ru	long	month	-o	@ месяц назад
+ru	long	month	+o	через @ месяц
+ru	long	week	-1	на прошлой неделе
+ru	long	week	0	на этой неделе
+ru	long	week	1	на следующей неделе
+ru	long	week	-x	@ недели назад
+ru	long	week	+x	через @ недели
+ru	long	week	-m	@ недель назад
+ru	long	week	+m	через @ недель
+ru	long	week	-f	@ недели назад
+ru	long	week	+f	через @ недели
+ru	long	week	-o	@ неделю назад
+ru	long	week	+o	через @ неделю
+ru	long	day	-2	позавчера
+ru	long	day	-1	вчера
+ru	long	day	0	сегодня
+ru	long	day	1	завтра
+ru	long	day	2	послезавтра
+ru	long	day	-x	@ дня назад
+ru	long	day	+x	через @ дня
+ru	long	day	-m	@ дней назад
+ru	long	day	+m	через @ дней
+ru	long	day	-f	@ дня назад
+ru	long	day	+f	через @ дня
+ru	long	day	-o	@ день назад
+ru	long	day	+o	через @ день
+ru	long	hour	0	в этот час
+ru	long	hour	-x	@ часа назад
+ru	long	hour	+x	через @ часа
+ru	long	hour	-m	@ часов назад
+ru	long	hour	+m	через @ часов
+ru	long	hour	-f	@ часа назад
+ru	long	hour	+f	через @ часа
+ru	long	hour	-o	@ час назад
+ru	long	hour	+o	через @ час
+ru	long	minute	0	в эту минуту
+ru	long	minute	-x	@ минуты назад
+ru	long	minute	+x	через @ минуты
+ru	long	minute	-m	@ минут назад
+ru	long	minute	+m	через @ минут
+ru	long	minute	-f	@ минуты назад
+ru	long	minute	+f	через @ минуты
+ru	long	minute	-o	@ минуту назад
+ru	long	minute	+o	через @ минуту
+ru	long	second	0	сейчас
+ru	long	second	-x	@ секунды назад
+ru	long	second	+x	через @ секунды
+ru	long	second	-m	@ секунд назад
+ru	long	second	+m	через @ секунд
+ru	long	second	-f	@ секунды назад
+ru	long	second	+f	через @ секунды
+ru	long	second	-o	@ секунду назад
+ru	long	second	+o	через @ секунду
+ru	short	year	-1	в прошлом г.
+ru	short	year	0	в этом г.
+ru	short	year	1	в след. г.
+ru	short	year	-x	@ г. назад
+ru	short	year	+x	через @ г.
+ru	short	year	-m	@ л. назад
+ru	short	year	+m	через @ л.
+ru	short	year	-f	@ г. назад
+ru	short	year	+f	через @ г.
+ru	short	year	-o	@ г. назад
+ru	short	year	+o	через @ г.
+ru	short	quarter	-1	последний кв.
+ru	short	quarter	0	текущий кв.
+ru	short	quarter	1	следующий кв.
+ru	short	quarter	-x	@ кв. назад
+ru	short	quarter	+x	через @ кв.
+ru	short	quarter	-m	@ кв. назад
+ru	short	quarter	+m	через @ кв.
+ru	short	quarter	-f	@ кв. назад
+ru	short	quarter	+f	через @ кв.
+ru	short	quarter	-o	@ кв. назад
+ru	short	quarter	+o	через @ кв.
+ru	short	month	-1	в прошлом мес.
+ru	short	month	0	в этом мес.
+ru	short	month	1	в следующем мес.
+ru	short	month	-x	@ мес. назад
+ru	short	month	+x	через @ мес.
+ru	short	month	-m	@ мес. назад
+ru	short	month	+m	через @ мес.
+ru	short	month	-f	@ мес. назад
+ru	short	month	+f	через @ мес.
+ru	short	month	-o	@ мес. назад
+ru	short	month	+o	через @ мес.
+ru	short	week	-1	на прошлой нед.
+ru	short	week	0	на этой нед.
+ru	short	week	1	на следующей нед.
+ru	short	week	-x	@ нед. назад
+ru	short	week	+x	через @ нед.
+ru	short	week	-m	@ нед. назад
+ru	short	week	+m	через @ нед.
+ru	short	week	-f	@ нед. назад
+ru	short	week	+f	через @ нед.
+ru	short	week	-o	@ нед. назад
+ru	short	week	+o	через @ нед.
+ru	short	day	-2	позавчера
+ru	short	day	-1	вчера
+ru	short	day	0	сегодня
+ru	short	day	1	завтра
+ru	short	day	2	послезавтра
+ru	short	day	-x	@ дн. назад
+ru	short	day	+x	через @ дн.
+ru	short	day	-m	@ дн. назад
+ru	short	day	+m	через @ дн.
+ru	short	day	-f	@ дн. назад
+ru	short	day	+f	через @ дн.
+ru	short	day	-o	@ дн. назад
+ru	short	day	+o	через @ дн.
+ru	short	hour	0	в этот час
+ru	short	hour	-x	@ ч назад
+ru	short	hour	+x	через @ ч
+ru	short	hour	-m	@ ч назад
+ru	short	hour	+m	через @ ч
+ru	short	hour	-f	@ ч назад
+ru	short	hour	+f	через @ ч
+ru	short	hour	-o	@ ч назад
+ru	short	hour	+o	через @ ч
+ru	short	minute	0	в эту минуту
+ru	short	minute	-x	@ мин. назад
+ru	short	minute	+x	через @ мин.
+ru	short	minute	-m	@ мин. назад
+ru	short	minute	+m	через @ мин.
+ru	short	minute	-f	@ мин. назад
+ru	short	minute	+f	через @ мин.
+ru	short	minute	-o	@ мин. назад
+ru	short	minute	+o	через @ мин.
+ru	short	second	0	сейчас
+ru	short	second	-x	@ сек. назад
+ru	short	second	+x	через @ сек.
+ru	short	second	-m	@ сек. назад
+ru	short	second	+m	через @ сек.
+ru	short	second	-f	@ сек. назад
+ru	short	second	+f	через @ сек.
+ru	short	second	-o	@ сек. назад
+ru	short	second	+o	через @ сек.
+ru	narrow	year	-1	в пр. г.
+ru	narrow	year	0	в эт. г.
+ru	narrow	year	1	в сл. г.
+ru	narrow	year	-x	-@ г.
+ru	narrow	year	+x	+@ г.
+ru	narrow	year	-m	-@ л.
+ru	narrow	year	+m	+@ л.
+ru	narrow	year	-f	-@ г.
+ru	narrow	year	+f	+@ г.
+ru	narrow	year	-o	-@ г.
+ru	narrow	year	+o	+@ г.
+ru	narrow	quarter	-1	посл. кв.
+ru	narrow	quarter	0	тек. кв.
+ru	narrow	quarter	1	след. кв.
+ru	narrow	quarter	-x	-@ кв.
+ru	narrow	quarter	+x	+@ кв.
+ru	narrow	quarter	-m	-@ кв.
+ru	narrow	quarter	+m	+@ кв.
+ru	narrow	quarter	-f	-@ кв.
+ru	narrow	quarter	+f	+@ кв.
+ru	narrow	quarter	-o	-@ кв.
+ru	narrow	quarter	+o	+@ кв.
+ru	narrow	month	-1	в пр. мес.
+ru	narrow	month	0	в эт. мес.
+ru	narrow	month	1	в след. мес.
+ru	narrow	month	-x	-@ мес.
+ru	narrow	month	+x	+@ мес.
+ru	narrow	month	-m	-@ мес.
+ru	narrow	month	+m	+@ мес.
+ru	narrow	month	-f	-@ мес.
+ru	narrow	month	+f	+@ мес.
+ru	narrow	month	-o	-@ мес.
+ru	narrow	month	+o	+@ мес.
+ru	narrow	week	-1	на пр. нед.
+ru	narrow	week	0	на эт. нед.
+ru	narrow	week	1	на след. нед.
+ru	narrow	week	-x	-@ нед.
+ru	narrow	week	+x	+@ нед.
+ru	narrow	week	-m	-@ нед.
+ru	narrow	week	+m	+@ нед.
+ru	narrow	week	-f	-@ нед.
+ru	narrow	week	+f	+@ нед.
+ru	narrow	week	-o	-@ нед.
+ru	narrow	week	+o	+@ нед.
+ru	narrow	day	-2	позавчера
+ru	narrow	day	-1	вчера
+ru	narrow	day	0	сегодня
+ru	narrow	day	1	завтра
+ru	narrow	day	2	послезавтра
+ru	narrow	day	-x	-@ дн.
+ru	narrow	day	+x	+@ дн.
+ru	narrow	day	-m	-@ дн.
+ru	narrow	day	+m	+@ дн.
+ru	narrow	day	-f	-@ дн.
+ru	narrow	day	+f	+@ дн.
+ru	narrow	day	-o	-@ дн.
+ru	narrow	day	+o	+@ дн.
+ru	narrow	hour	0	в этот час
+ru	narrow	hour	-x	-@ ч
+ru	narrow	hour	+x	+@ ч
+ru	narrow	hour	-m	-@ ч
+ru	narrow	hour	+m	+@ ч
+ru	narrow	hour	-f	-@ ч
+ru	narrow	hour	+f	+@ ч
+ru	narrow	hour	-o	-@ ч
+ru	narrow	hour	+o	+@ ч
+ru	narrow	minute	0	в эту минуту
+ru	narrow	minute	-x	-@ мин
+ru	narrow	minute	+x	+@ мин
+ru	narrow	minute	-m	-@ мин
+ru	narrow	minute	+m	+@ мин
+ru	narrow	minute	-f	-@ мин
+ru	narrow	minute	+f	+@ мин
+ru	narrow	minute	-o	-@ мин
+ru	narrow	minute	+o	+@ мин
+ru	narrow	second	0	сейчас
+ru	narrow	second	-x	-@ с
+ru	narrow	second	+x	+@ с
+ru	narrow	second	-m	-@ с
+ru	narrow	second	+m	+@ с
+ru	narrow	second	-f	-@ с
+ru	narrow	second	+f	+@ с
+ru	narrow	second	-o	-@ с
+ru	narrow	second	+o	+@ с
+pl	long	year	-1	w zeszłym roku
+pl	long	year	0	w tym roku
+pl	long	year	1	w przyszłym roku
+pl	long	year	-x	@ roku temu
+pl	long	year	+x	za @ roku
+pl	long	year	-m	@ lat temu
+pl	long	year	+m	za @ lat
+pl	long	year	-f	@ lata temu
+pl	long	year	+f	za @ lata
+pl	long	year	-o	@ rok temu
+pl	long	year	+o	za @ rok
+pl	long	quarter	-1	w zeszłym kwartale
+pl	long	quarter	0	w tym kwartale
+pl	long	quarter	1	w przyszłym kwartale
+pl	long	quarter	-x	@ kwartału temu
+pl	long	quarter	+x	za @ kwartału
+pl	long	quarter	-m	@ kwartałów temu
+pl	long	quarter	+m	za @ kwartałów
+pl	long	quarter	-f	@ kwartały temu
+pl	long	quarter	+f	za @ kwartały
+pl	long	quarter	-o	@ kwartał temu
+pl	long	quarter	+o	za @ kwartał
+pl	long	month	-1	w zeszłym miesiącu
+pl	long	month	0	w tym miesiącu
+pl	long	month	1	w przyszłym miesiącu
+pl	long	month	-x	@ miesiąca temu
+pl	long	month	+x	za @ miesiąca
+pl	long	month	-m	@ miesięcy temu
+pl	long	month	+m	za @ miesięcy
+pl	long	month	-f	@ miesiące temu
+pl	long	month	+f	za @ miesiące
+pl	long	month	-o	@ miesiąc temu
+pl	long	month	+o	za @ miesiąc
+pl	long	week	-1	w zeszłym tygodniu
+pl	long	week	0	w tym tygodniu
+pl	long	week	1	w przyszłym tygodniu
+pl	long	week	-x	@ tygodnia temu
+pl	long	week	+x	za @ tygodnia
+pl	long	week	-m	@ tygodni temu
+pl	long	week	+m	za @ tygodni
+pl	long	week	-f	@ tygodnie temu
+pl	long	week	+f	za @ tygodnie
+pl	long	week	-o	@ tydzień temu
+pl	long	week	+o	za @ tydzień
+pl	long	day	-2	przedwczoraj
+pl	long	day	-1	wczoraj
+pl	long	day	0	dzisiaj
+pl	long	day	1	jutro
+pl	long	day	2	pojutrze
+pl	long	day	-x	@ dnia temu
+pl	long	day	+x	za @ dnia
+pl	long	day	-m	@ dni temu
+pl	long	day	+m	za @ dni
+pl	long	day	-f	@ dni temu
+pl	long	day	+f	za @ dni
+pl	long	day	-o	@ dzień temu
+pl	long	day	+o	za @ dzień
+pl	long	hour	0	ta godzina
+pl	long	hour	-x	@ godziny temu
+pl	long	hour	+x	za @ godziny
+pl	long	hour	-m	@ godzin temu
+pl	long	hour	+m	za @ godzin
+pl	long	hour	-f	@ godziny temu
+pl	long	hour	+f	za @ godziny
+pl	long	hour	-o	@ godzinę temu
+pl	long	hour	+o	za @ godzinę
+pl	long	minute	0	ta minuta
+pl	long	minute	-x	@ minuty temu
+pl	long	minute	+x	za @ minuty
+pl	long	minute	-m	@ minut temu
+pl	long	minute	+m	za @ minut
+pl	long	minute	-f	@ minuty temu
+pl	long	minute	+f	za @ minuty
+pl	long	minute	-o	@ minutę temu
+pl	long	minute	+o	za @ minutę
+pl	long	second	0	teraz
+pl	long	second	-x	@ sekundy temu
+pl	long	second	+x	za @ sekundy
+pl	long	second	-m	@ sekund temu
+pl	long	second	+m	za @ sekund
+pl	long	second	-f	@ sekundy temu
+pl	long	second	+f	za @ sekundy
+pl	long	second	-o	@ sekundę temu
+pl	long	second	+o	za @ sekundę
+pl	short	year	-1	w zeszłym roku
+pl	short	year	0	w tym roku
+pl	short	year	1	w przyszłym roku
+pl	short	year	-x	@ roku temu
+pl	short	year	+x	za @ roku
+pl	short	year	-m	@ lat temu
+pl	short	year	+m	za @ lat
+pl	short	year	-f	@ lata temu
+pl	short	year	+f	za @ lata
+pl	short	year	-o	@ rok temu
+pl	short	year	+o	za @ rok
+pl	short	quarter	-1	w zeszłym kwartale
+pl	short	quarter	0	w tym kwartale
+pl	short	quarter	1	w przyszłym kwartale
+pl	short	quarter	-x	@ kw. temu
+pl	short	quarter	+x	za @ kw.
+pl	short	quarter	-m	@ kw. temu
+pl	short	quarter	+m	za @ kw.
+pl	short	quarter	-f	@ kw. temu
+pl	short	quarter	+f	za @ kw.
+pl	short	quarter	-o	@ kw. temu
+pl	short	quarter	+o	za @ kw.
+pl	short	month	-1	w zeszłym mies.
+pl	short	month	0	w tym mies.
+pl	short	month	1	w przyszłym mies.
+pl	short	month	-x	@ mies. temu
+pl	short	month	+x	za @ mies.
+pl	short	month	-m	@ mies. temu
+pl	short	month	+m	za @ mies.
+pl	short	month	-f	@ mies. temu
+pl	short	month	+f	za @ mies.
+pl	short	month	-o	@ mies. temu
+pl	short	month	+o	za @ mies.
+pl	short	week	-1	w zeszłym tyg.
+pl	short	week	0	w tym tyg.
+pl	short	week	1	w przyszłym tyg.
+pl	short	week	-x	@ tyg. temu
+pl	short	week	+x	za @ tyg.
+pl	short	week	-m	@ tyg. temu
+pl	short	week	+m	za @ tyg.
+pl	short	week	-f	@ tyg. temu
+pl	short	week	+f	za @ tyg.
+pl	short	week	-o	@ tydz. temu
+pl	short	week	+o	za @ tydz.
+pl	short	day	-2	przedwczoraj
+pl	short	day	-1	wczoraj
+pl	short	day	0	dzisiaj
+pl	short	day	1	jutro
+pl	short	day	2	pojutrze
+pl	short	day	-x	@ dnia temu
+pl	short	day	+x	za @ dnia
+pl	short	day	-m	@ dni temu
+pl	short	day	+m	za @ dni
+pl	short	day	-f	@ dni temu
+pl	short	day	+f	za @ dni
+pl	short	day	-o	@ dzień temu
+pl	short	day	+o	za @ dzień
+pl	short	hour	0	ta godzina
+pl	short	hour	-x	@ godz. temu
+pl	short	hour	+x	za @ godz.
+pl	short	hour	-m	@ godz. temu
+pl	short	hour	+m	za @ godz.
+pl	short	hour	-f	@ godz. temu
+pl	short	hour	+f	za @ godz.
+pl	short	hour	-o	@ godz. temu
+pl	short	hour	+o	za @ godz.
+pl	short	minute	0	ta minuta
+pl	short	minute	-x	@ min temu
+pl	short	minute	+x	za @ min
+pl	short	minute	-m	@ min temu
+pl	short	minute	+m	za @ min
+pl	short	minute	-f	@ min temu
+pl	short	minute	+f	za @ min
+pl	short	minute	-o	@ min temu
+pl	short	minute	+o	za @ min
+pl	short	second	0	teraz
+pl	short	second	-x	@ sek. temu
+pl	short	second	+x	za @ sek.
+pl	short	second	-m	@ sek. temu
+pl	short	second	+m	za @ sek.
+pl	short	second	-f	@ sek. temu
+pl	short	second	+f	za @ sek.
+pl	short	second	-o	@ sek. temu
+pl	short	second	+o	za @ sek.
+pl	narrow	year	-1	w zeszłym roku
+pl	narrow	year	0	w tym roku
+pl	narrow	year	1	w przyszłym roku
+pl	narrow	year	-x	@ roku temu
+pl	narrow	year	+x	za @ roku
+pl	narrow	year	-m	@ lat temu
+pl	narrow	year	+m	za @ lat
+pl	narrow	year	-f	@ lata temu
+pl	narrow	year	+f	za @ lata
+pl	narrow	year	-o	@ rok temu
+pl	narrow	year	+o	za @ rok
+pl	narrow	quarter	-1	w zeszłym kwartale
+pl	narrow	quarter	0	w tym kwartale
+pl	narrow	quarter	1	w przyszłym kwartale
+pl	narrow	quarter	-x	@ kw. temu
+pl	narrow	quarter	+x	za @ kw.
+pl	narrow	quarter	-m	@ kw. temu
+pl	narrow	quarter	+m	za @ kw.
+pl	narrow	quarter	-f	@ kw. temu
+pl	narrow	quarter	+f	za @ kw.
+pl	narrow	quarter	-o	@ kw. temu
+pl	narrow	quarter	+o	za @ kw.
+pl	narrow	month	-1	w zeszłym mies.
+pl	narrow	month	0	w tym mies.
+pl	narrow	month	1	w przyszłym mies.
+pl	narrow	month	-x	@ mies. temu
+pl	narrow	month	+x	za @ mies.
+pl	narrow	month	-m	@ mies. temu
+pl	narrow	month	+m	za @ mies.
+pl	narrow	month	-f	@ mies. temu
+pl	narrow	month	+f	za @ mies.
+pl	narrow	month	-o	@ mies. temu
+pl	narrow	month	+o	za @ mies.
+pl	narrow	week	-1	w zeszłym tyg.
+pl	narrow	week	0	w tym tyg.
+pl	narrow	week	1	w przyszłym tyg.
+pl	narrow	week	-x	@ tyg. temu
+pl	narrow	week	+x	za @ tyg.
+pl	narrow	week	-m	@ tyg. temu
+pl	narrow	week	+m	za @ tyg.
+pl	narrow	week	-f	@ tyg. temu
+pl	narrow	week	+f	za @ tyg.
+pl	narrow	week	-o	@ tydz. temu
+pl	narrow	week	+o	za @ tydz.
+pl	narrow	day	-2	przedwczoraj
+pl	narrow	day	-1	wcz.
+pl	narrow	day	0	dziś
+pl	narrow	day	1	jutro
+pl	narrow	day	2	pojutrze
+pl	narrow	day	-x	@ dnia temu
+pl	narrow	day	+x	za @ dnia
+pl	narrow	day	-m	@ dni temu
+pl	narrow	day	+m	za @ dni
+pl	narrow	day	-f	@ dni temu
+pl	narrow	day	+f	za @ dni
+pl	narrow	day	-o	@ dzień temu
+pl	narrow	day	+o	za @ dzień
+pl	narrow	hour	0	ta godzina
+pl	narrow	hour	-x	@ g. temu
+pl	narrow	hour	+x	za @ g.
+pl	narrow	hour	-m	@ g. temu
+pl	narrow	hour	+m	za @ g.
+pl	narrow	hour	-f	@ g. temu
+pl	narrow	hour	+f	za @ g.
+pl	narrow	hour	-o	@ g. temu
+pl	narrow	hour	+o	za @ g.
+pl	narrow	minute	0	ta minuta
+pl	narrow	minute	-x	@ min temu
+pl	narrow	minute	+x	za @ min
+pl	narrow	minute	-m	@ min temu
+pl	narrow	minute	+m	za @ min
+pl	narrow	minute	-f	@ min temu
+pl	narrow	minute	+f	za @ min
+pl	narrow	minute	-o	@ min temu
+pl	narrow	minute	+o	za @ min
+pl	narrow	second	0	teraz
+pl	narrow	second	-x	@ s temu
+pl	narrow	second	+x	za @ s
+pl	narrow	second	-m	@ s temu
+pl	narrow	second	+m	za @ s
+pl	narrow	second	-f	@ s temu
+pl	narrow	second	+f	za @ s
+pl	narrow	second	-o	@ s temu
+pl	narrow	second	+o	za @ s
+sv	long	year	-1	förra året
+sv	long	year	0	i år
+sv	long	year	1	nästa år
+sv	long	year	-x	för @ år sedan
+sv	long	year	+x	om @ år
+sv	long	year	-o	för @ år sedan
+sv	long	year	+o	om @ år
+sv	long	quarter	-1	förra kvartalet
+sv	long	quarter	0	detta kvartal
+sv	long	quarter	1	nästa kvartal
+sv	long	quarter	-x	för @ kvartal sedan
+sv	long	quarter	+x	om @ kvartal
+sv	long	quarter	-o	för @ kvartal sedan
+sv	long	quarter	+o	om @ kvartal
+sv	long	month	-1	förra månaden
+sv	long	month	0	den här månaden
+sv	long	month	1	nästa månad
+sv	long	month	-x	för @ månader sedan
+sv	long	month	+x	om @ månader
+sv	long	month	-o	för @ månad sedan
+sv	long	month	+o	om @ månad
+sv	long	week	-1	förra veckan
+sv	long	week	0	denna vecka
+sv	long	week	1	nästa vecka
+sv	long	week	-x	för @ veckor sedan
+sv	long	week	+x	om @ veckor
+sv	long	week	-o	för @ vecka sedan
+sv	long	week	+o	om @ vecka
+sv	long	day	-2	i förrgår
+sv	long	day	-1	i går
+sv	long	day	0	i dag
+sv	long	day	1	i morgon
+sv	long	day	2	i övermorgon
+sv	long	day	-x	för @ dagar sedan
+sv	long	day	+x	om @ dagar
+sv	long	day	-o	för @ dag sedan
+sv	long	day	+o	om @ dag
+sv	long	hour	0	denna timme
+sv	long	hour	-x	för @ timmar sedan
+sv	long	hour	+x	om @ timmar
+sv	long	hour	-o	för @ timme sedan
+sv	long	hour	+o	om @ timme
+sv	long	minute	0	denna minut
+sv	long	minute	-x	för @ minuter sedan
+sv	long	minute	+x	om @ minuter
+sv	long	minute	-o	för @ minut sedan
+sv	long	minute	+o	om @ minut
+sv	long	second	0	nu
+sv	long	second	-x	för @ sekunder sedan
+sv	long	second	+x	om @ sekunder
+sv	long	second	-o	för @ sekund sedan
+sv	long	second	+o	om @ sekund
+sv	short	year	-1	förra året
+sv	short	year	0	i år
+sv	short	year	1	nästa år
+sv	short	year	-x	för @ år sen
+sv	short	year	+x	om @ år
+sv	short	year	-o	för @ år sen
+sv	short	year	+o	om @ år
+sv	short	quarter	-1	förra kv.
+sv	short	quarter	0	detta kv.
+sv	short	quarter	1	nästa kv.
+sv	short	quarter	-x	för @ kv. sen
+sv	short	quarter	+x	om @ kv.
+sv	short	quarter	-o	för @ kv. sen
+sv	short	quarter	+o	om @ kv.
+sv	short	month	-1	förra mån.
+sv	short	month	0	denna mån.
+sv	short	month	1	nästa mån.
+sv	short	month	-x	för @ mån. sen
+sv	short	month	+x	om @ mån.
+sv	short	month	-o	för @ mån. sen
+sv	short	month	+o	om @ mån.
+sv	short	week	-1	förra v.
+sv	short	week	0	denna v.
+sv	short	week	1	nästa v.
+sv	short	week	-x	för @ v. sedan
+sv	short	week	+x	om @ v.
+sv	short	week	-o	för @ v. sedan
+sv	short	week	+o	om @ v.
+sv	short	day	-2	i förrgår
+sv	short	day	-1	i går
+sv	short	day	0	i dag
+sv	short	day	1	i morgon
+sv	short	day	2	i övermorgon
+sv	short	day	-x	för @ d sedan
+sv	short	day	+x	om @ d
+sv	short	day	-o	för @ d sedan
+sv	short	day	+o	om @ d
+sv	short	hour	0	denna timme
+sv	short	hour	-x	för @ tim sedan
+sv	short	hour	+x	om @ tim
+sv	short	hour	-o	för @ tim sedan
+sv	short	hour	+o	om @ tim
+sv	short	minute	0	denna minut
+sv	short	minute	-x	för @ min sen
+sv	short	minute	+x	om @ min
+sv	short	minute	-o	för @ min sen
+sv	short	minute	+o	om @ min
+sv	short	second	0	nu
+sv	short	second	-x	för @ s sen
+sv	short	second	+x	om @ sek
+sv	short	second	-o	för @ s sen
+sv	short	second	+o	om @ sek
+sv	narrow	year	-1	förra året
+sv	narrow	year	0	i år
+sv	narrow	year	1	nästa år
+sv	narrow	year	-x	−@ år
+sv	narrow	year	+x	+@ år
+sv	narrow	year	-o	−@ år
+sv	narrow	year	+o	+@ år
+sv	narrow	quarter	-1	förra kv.
+sv	narrow	quarter	0	detta kv.
+sv	narrow	quarter	1	nästa kv.
+sv	narrow	quarter	-x	−@ kv
+sv	narrow	quarter	+x	+@ kv.
+sv	narrow	quarter	-o	−@ kv
+sv	narrow	quarter	+o	+@ kv.
+sv	narrow	month	-1	förra mån.
+sv	narrow	month	0	denna mån.
+sv	narrow	month	1	nästa mån.
+sv	narrow	month	-x	−@ mån
+sv	narrow	month	+x	+@ mån.
+sv	narrow	month	-o	−@ mån
+sv	narrow	month	+o	+@ mån.
+sv	narrow	week	-1	förra v.
+sv	narrow	week	0	denna v.
+sv	narrow	week	1	nästa v.
+sv	narrow	week	-x	−@ v
+sv	narrow	week	+x	+@ v.
+sv	narrow	week	-o	−@ v
+sv	narrow	week	+o	+@ v.
+sv	narrow	day	-2	i förrgår
+sv	narrow	day	-1	igår
+sv	narrow	day	0	idag
+sv	narrow	day	1	imorgon
+sv	narrow	day	2	i övermorgon
+sv	narrow	day	-x	−@ d
+sv	narrow	day	+x	+@ d
+sv	narrow	day	-o	−@ d
+sv	narrow	day	+o	+@ d
+sv	narrow	hour	0	denna timme
+sv	narrow	hour	-x	−@ h
+sv	narrow	hour	+x	+@ h
+sv	narrow	hour	-o	−@ h
+sv	narrow	hour	+o	+@ h
+sv	narrow	minute	0	denna minut
+sv	narrow	minute	-x	−@ min
+sv	narrow	minute	+x	+@ min
+sv	narrow	minute	-o	−@ min
+sv	narrow	minute	+o	+@ min
+sv	narrow	second	0	nu
+sv	narrow	second	-x	−@ s
+sv	narrow	second	+x	+@ s
+sv	narrow	second	-o	−@ s
+sv	narrow	second	+o	+@ s
+hi	long	year	-1	पिछला वर्ष
+hi	long	year	0	इस वर्ष
+hi	long	year	1	अगला वर्ष
+hi	long	year	-x	@ वर्ष पहले
+hi	long	year	+x	@ वर्ष में
+hi	long	year	-o	@ वर्ष पहले
+hi	long	year	+o	@ वर्ष में
+hi	long	quarter	-1	अंतिम तिमाही
+hi	long	quarter	0	इस तिमाही
+hi	long	quarter	1	अगली तिमाही
+hi	long	quarter	-x	@ तिमाही पहले
+hi	long	quarter	+x	@ तिमाहियों में
+hi	long	quarter	-o	@ तिमाही पहले
+hi	long	quarter	+o	@ तिमाही में
+hi	long	month	-1	पिछला माह
+hi	long	month	0	इस माह
+hi	long	month	1	अगला माह
+hi	long	month	-x	@ माह पहले
+hi	long	month	+x	@ माह में
+hi	long	month	-o	@ माह पहले
+hi	long	month	+o	@ माह में
+hi	long	week	-1	पिछला सप्ताह
+hi	long	week	0	इस सप्ताह
+hi	long	week	1	अगला सप्ताह
+hi	long	week	-x	@ सप्ताह पहले
+hi	long	week	+x	@ सप्ताह में
+hi	long	week	-o	@ सप्ताह पहले
+hi	long	week	+o	@ सप्ताह में
+hi	long	day	-2	परसों
+hi	long	day	-1	कल
+hi	long	day	0	आज
+hi	long	day	1	कल
+hi	long	day	2	परसों
+hi	long	day	-x	@ दिन पहले
+hi	long	day	+x	@ दिन में
+hi	long	day	-o	@ दिन पहले
+hi	long	day	+o	@ दिन में
+hi	long	hour	0	यह घंटा
+hi	long	hour	-x	@ घंटे पहले
+hi	long	hour	+x	@ घंटे में
+hi	long	hour	-o	@ घंटे पहले
+hi	long	hour	+o	@ घंटे में
+hi	long	minute	0	यह मिनट
+hi	long	minute	-x	@ मिनट पहले
+hi	long	minute	+x	@ मिनट में
+hi	long	minute	-o	@ मिनट पहले
+hi	long	minute	+o	@ मिनट में
+hi	long	second	0	अब
+hi	long	second	-x	@ सेकंड पहले
+hi	long	second	+x	@ सेकंड में
+hi	long	second	-o	@ सेकंड पहले
+hi	long	second	+o	@ सेकंड में
+hi	short	year	-1	पिछला वर्ष
+hi	short	year	0	इस वर्ष
+hi	short	year	1	अगला वर्ष
+hi	short	year	-x	@ वर्ष पहले
+hi	short	year	+x	@ वर्ष में
+hi	short	year	-o	@ वर्ष पहले
+hi	short	year	+o	@ वर्ष में
+hi	short	quarter	-1	अंतिम तिमाही
+hi	short	quarter	0	इस तिमाही
+hi	short	quarter	1	अगली तिमाही
+hi	short	quarter	-x	@ तिमाहियों पहले
+hi	short	quarter	+x	@ तिमाहियों में
+hi	short	quarter	-o	@ तिमाही पहले
+hi	short	quarter	+o	@ तिमाही में
+hi	short	month	-1	पिछला माह
+hi	short	month	0	इस माह
+hi	short	month	1	अगला माह
+hi	short	month	-x	@ माह पहले
+hi	short	month	+x	@ माह में
+hi	short	month	-o	@ माह पहले
+hi	short	month	+o	@ माह में
+hi	short	week	-1	पिछला सप्ताह
+hi	short	week	0	इस सप्ताह
+hi	short	week	1	अगला सप्ताह
+hi	short	week	-x	@ सप्ताह पहले
+hi	short	week	+x	@ सप्ताह में
+hi	short	week	-o	@ सप्ताह पहले
+hi	short	week	+o	@ सप्ताह में
+hi	short	day	-2	परसों
+hi	short	day	-1	बीता कल
+hi	short	day	0	आज
+hi	short	day	1	आने वाला कल
+hi	short	day	2	परसों
+hi	short	day	-x	@ दिन पहले
+hi	short	day	+x	@ दिन में
+hi	short	day	-o	@ दिन पहले
+hi	short	day	+o	@ दिन में
+hi	short	hour	0	यह घंटा
+hi	short	hour	-x	@ घं॰ पहले
+hi	short	hour	+x	@ घं॰ में
+hi	short	hour	-o	@ घं॰ पहले
+hi	short	hour	+o	@ घं॰ में
+hi	short	minute	0	यह मिनट
+hi	short	minute	-x	@ मि॰ पहले
+hi	short	minute	+x	@ मि॰ में
+hi	short	minute	-o	@ मि॰ पहले
+hi	short	minute	+o	@ मि॰ में
+hi	short	second	0	अब
+hi	short	second	-x	@ से॰ पहले
+hi	short	second	+x	@ से॰ में
+hi	short	second	-o	@ से॰ पहले
+hi	short	second	+o	@ से॰ में
+hi	narrow	year	-1	पिछले साल
+hi	narrow	year	0	इस साल
+hi	narrow	year	1	अगले साल
+hi	narrow	year	-x	@ वर्ष पहले
+hi	narrow	year	+x	@ वर्ष में
+hi	narrow	year	-o	@ वर्ष पहले
+hi	narrow	year	+o	@ वर्ष में
+hi	narrow	quarter	-1	अंतिम तिमाही
+hi	narrow	quarter	0	इस तिमाही
+hi	narrow	quarter	1	अगली तिमाही
+hi	narrow	quarter	-x	@ ति॰ पहले
+hi	narrow	quarter	+x	@ ति॰ में
+hi	narrow	quarter	-o	@ ति॰ पहले
+hi	narrow	quarter	+o	@ ति॰ में
+hi	narrow	month	-1	पिछला माह
+hi	narrow	month	0	इस माह
+hi	narrow	month	1	अगला माह
+hi	narrow	month	-x	@ माह पहले
+hi	narrow	month	+x	@ माह में
+hi	narrow	month	-o	@ माह पहले
+hi	narrow	month	+o	@ माह में
+hi	narrow	week	-1	पिछला सप्ताह
+hi	narrow	week	0	इस सप्ताह
+hi	narrow	week	1	अगला सप्ताह
+hi	narrow	week	-x	@ सप्ताह पहले
+hi	narrow	week	+x	@ सप्ताह में
+hi	narrow	week	-o	@ सप्ताह पहले
+hi	narrow	week	+o	@ सप्ताह में
+hi	narrow	day	-2	परसों
+hi	narrow	day	-1	बीता कल
+hi	narrow	day	0	आज
+hi	narrow	day	1	आने वाला कल
+hi	narrow	day	2	परसों
+hi	narrow	day	-x	@ दिन पहले
+hi	narrow	day	+x	@ दिन में
+hi	narrow	day	-o	@ दिन पहले
+hi	narrow	day	+o	@ दिन में
+hi	narrow	hour	0	यह घंटा
+hi	narrow	hour	-x	@ घं॰ पहले
+hi	narrow	hour	+x	@ घं॰ में
+hi	narrow	hour	-o	@ घं॰ पहले
+hi	narrow	hour	+o	@ घं॰ में
+hi	narrow	minute	0	यह मिनट
+hi	narrow	minute	-x	@ मि॰ पहले
+hi	narrow	minute	+x	@ मि॰ में
+hi	narrow	minute	-o	@ मि॰ पहले
+hi	narrow	minute	+o	@ मि॰ में
+hi	narrow	second	0	अब
+hi	narrow	second	-x	@ से॰ पहले
+hi	narrow	second	+x	@ से॰ में
+hi	narrow	second	-o	@ से॰ पहले
+hi	narrow	second	+o	@ से॰ में
+bn	long	year	-1	গত বছর
+bn	long	year	0	এই বছর
+bn	long	year	1	পরের বছর
+bn	long	year	-x	@ বছর পূর্বে
+bn	long	year	+x	@ বছরে
+bn	long	year	-o	@ বছর পূর্বে
+bn	long	year	+o	@ বছরে
+bn	long	quarter	-1	গত ত্রৈমাসিক
+bn	long	quarter	0	এই ত্রৈমাসিক
+bn	long	quarter	1	পরের ত্রৈমাসিক
+bn	long	quarter	-x	@ ত্রৈমাসিক আগে
+bn	long	quarter	+x	@ ত্রৈমাসিকে
+bn	long	quarter	-o	@ ত্রৈমাসিক আগে
+bn	long	quarter	+o	@ ত্রৈমাসিকে
+bn	long	month	-1	গত মাস
+bn	long	month	0	এই মাস
+bn	long	month	1	পরের মাস
+bn	long	month	-x	@ মাস আগে
+bn	long	month	+x	@ মাসে
+bn	long	month	-o	@ মাস আগে
+bn	long	month	+o	@ মাসে
+bn	long	week	-1	গত সপ্তাহ
+bn	long	week	0	এই সপ্তাহ
+bn	long	week	1	পরের সপ্তাহ
+bn	long	week	-x	@ সপ্তাহ আগে
+bn	long	week	+x	@ সপ্তাহে
+bn	long	week	-o	@ সপ্তাহ আগে
+bn	long	week	+o	@ সপ্তাহে
+bn	long	day	-2	গত পরশু
+bn	long	day	-1	গতকাল
+bn	long	day	0	আজ
+bn	long	day	1	আগামীকাল
+bn	long	day	2	আগামী পরশু
+bn	long	day	-x	@ দিন আগে
+bn	long	day	+x	@ দিনের মধ্যে
+bn	long	day	-o	@ দিন আগে
+bn	long	day	+o	@ দিনের মধ্যে
+bn	long	hour	0	এই ঘণ্টায়
+bn	long	hour	-x	@ ঘণ্টা আগে
+bn	long	hour	+x	@ ঘণ্টায়
+bn	long	hour	-o	@ ঘণ্টা আগে
+bn	long	hour	+o	@ ঘণ্টায়
+bn	long	minute	0	এই মিনিট
+bn	long	minute	-x	@ মিনিট আগে
+bn	long	minute	+x	@ মিনিটে
+bn	long	minute	-o	@ মিনিট আগে
+bn	long	minute	+o	@ মিনিটে
+bn	long	second	0	এখন
+bn	long	second	-x	@ সেকেন্ড পূর্বে
+bn	long	second	+x	@ সেকেন্ডে
+bn	long	second	-o	@ সেকেন্ড আগে
+bn	long	second	+o	@ সেকেন্ডে
+bn	short	year	-1	গত বছর
+bn	short	year	0	এই বছর
+bn	short	year	1	পরের বছর
+bn	short	year	-x	@ বছর পূর্বে
+bn	short	year	+x	@ বছরে
+bn	short	year	-o	@ বছর পূর্বে
+bn	short	year	+o	@ বছরে
+bn	short	quarter	-1	গত ত্রৈমাসিক
+bn	short	quarter	0	এই ত্রৈমাসিক
+bn	short	quarter	1	পরের ত্রৈমাসিক
+bn	short	quarter	-x	@ ত্রৈমাসিক আগে
+bn	short	quarter	+x	@ ত্রৈমাসিকে
+bn	short	quarter	-o	@ ত্রৈমাসিক আগে
+bn	short	quarter	+o	@ ত্রৈমাসিকে
+bn	short	month	-1	গত মাস
+bn	short	month	0	এই মাস
+bn	short	month	1	পরের মাস
+bn	short	month	-x	@ মাস আগে
+bn	short	month	+x	@ মাসে
+bn	short	month	-o	@ মাস আগে
+bn	short	month	+o	@ মাসে
+bn	short	week	-1	গত সপ্তাহ
+bn	short	week	0	এই সপ্তাহ
+bn	short	week	1	পরের সপ্তাহ
+bn	short	week	-x	@ সপ্তাহ আগে
+bn	short	week	+x	@ সপ্তাহে
+bn	short	week	-o	@ সপ্তাহ আগে
+bn	short	week	+o	@ সপ্তাহে
+bn	short	day	-2	গত পরশু
+bn	short	day	-1	গতকাল
+bn	short	day	0	আজ
+bn	short	day	1	আগামীকাল
+bn	short	day	2	আগামী পরশু
+bn	short	day	-x	@ দিন আগে
+bn	short	day	+x	@ দিনের মধ্যে
+bn	short	day	-o	@ দিন আগে
+bn	short	day	+o	@ দিনের মধ্যে
+bn	short	hour	0	এই ঘণ্টায়
+bn	short	hour	-x	@ ঘণ্টা আগে
+bn	short	hour	+x	@ ঘণ্টায়
+bn	short	hour	-o	@ ঘণ্টা আগে
+bn	short	hour	+o	@ ঘণ্টায়
+bn	short	minute	0	এই মিনিট
+bn	short	minute	-x	@ মিনিট আগে
+bn	short	minute	+x	@ মিনিটে
+bn	short	minute	-o	@ মিনিট আগে
+bn	short	minute	+o	@ মিনিটে
+bn	short	second	0	এখন
+bn	short	second	-x	@ সেকেন্ড আগে
+bn	short	second	+x	@ সেকেন্ডে
+bn	short	second	-o	@ সেকেন্ড আগে
+bn	short	second	+o	@ সেকেন্ডে
+bn	narrow	year	-1	গত বছর
+bn	narrow	year	0	এই বছর
+bn	narrow	year	1	পরের বছর
+bn	narrow	year	-x	@ বছর পূর্বে
+bn	narrow	year	+x	@ বছরে
+bn	narrow	year	-o	@ বছর পূর্বে
+bn	narrow	year	+o	@ বছরে
+bn	narrow	quarter	-1	গত ত্রৈমাসিক
+bn	narrow	quarter	0	এই ত্রৈমাসিক
+bn	narrow	quarter	1	পরের ত্রৈমাসিক
+bn	narrow	quarter	-x	@ ত্রৈমাসিক আগে
+bn	narrow	quarter	+x	@ ত্রৈমাসিকে
+bn	narrow	quarter	-o	@ ত্রৈমাসিক আগে
+bn	narrow	quarter	+o	@ ত্রৈমাসিকে
+bn	narrow	month	-1	গত মাস
+bn	narrow	month	0	এই মাস
+bn	narrow	month	1	পরের মাস
+bn	narrow	month	-x	@ মাস আগে
+bn	narrow	month	+x	@ মাসে
+bn	narrow	month	-o	@ মাস আগে
+bn	narrow	month	+o	@ মাসে
+bn	narrow	week	-1	গত সপ্তাহ
+bn	narrow	week	0	এই সপ্তাহ
+bn	narrow	week	1	পরের সপ্তাহ
+bn	narrow	week	-x	@ সপ্তাহ আগে
+bn	narrow	week	+x	@ সপ্তাহে
+bn	narrow	week	-o	@ সপ্তাহ আগে
+bn	narrow	week	+o	@ সপ্তাহে
+bn	narrow	day	-2	গত পরশু
+bn	narrow	day	-1	গতকাল
+bn	narrow	day	0	আজ
+bn	narrow	day	1	আগামীকাল
+bn	narrow	day	2	আগামী পরশু
+bn	narrow	day	-x	@ দিন আগে
+bn	narrow	day	+x	@ দিনের মধ্যে
+bn	narrow	day	-o	@ দিন আগে
+bn	narrow	day	+o	@ দিনের মধ্যে
+bn	narrow	hour	0	এই ঘণ্টায়
+bn	narrow	hour	-x	@ ঘণ্টা আগে
+bn	narrow	hour	+x	@ ঘণ্টায়
+bn	narrow	hour	-o	@ ঘণ্টা আগে
+bn	narrow	hour	+o	@ ঘণ্টায়
+bn	narrow	minute	0	এই মিনিট
+bn	narrow	minute	-x	@ মিনিট আগে
+bn	narrow	minute	+x	@ মিনিটে
+bn	narrow	minute	-o	@ মিনিট আগে
+bn	narrow	minute	+o	@ মিনিটে
+bn	narrow	second	0	এখন
+bn	narrow	second	-x	@ সেকেন্ড আগে
+bn	narrow	second	+x	@ সেকেন্ডে
+bn	narrow	second	-o	@ সেকেন্ড আগে
+bn	narrow	second	+o	@ সেকেন্ডে
+ar	long	year	-2	قبل سنتين
+ar	long	year	-1	السنة الماضية
+ar	long	year	0	السنة الحالية
+ar	long	year	1	السنة القادمة
+ar	long	year	2	خلال سنتين
+ar	long	year	-x	قبل @ سنة
+ar	long	year	+x	خلال @ سنة
+ar	long	year	-f	قبل @ سنوات
+ar	long	year	+f	خلال @ سنوات
+ar	long	year	-t	قبل سنتين
+ar	long	year	+t	خلال سنتين
+ar	long	year	-o	قبل سنة واحدة
+ar	long	year	+o	خلال سنة واحدة
+ar	long	year	-z	قبل @ سنة
+ar	long	year	+z	خلال @ سنة
+ar	long	year	-m	قبل @ سنة
+ar	long	year	+m	خلال @ سنة
+ar	long	quarter	-2	قبل ربعي سنة
+ar	long	quarter	-1	الربع الأخير
+ar	long	quarter	0	هذا الربع
+ar	long	quarter	1	الربع القادم
+ar	long	quarter	2	خلال ربعي سنة
+ar	long	quarter	-x	قبل @ ربع سنة
+ar	long	quarter	+x	خلال @ ربع سنة
+ar	long	quarter	-f	قبل @ أرباع سنة
+ar	long	quarter	+f	خلال @ أرباع سنة
+ar	long	quarter	-t	قبل ربعي سنة
+ar	long	quarter	+t	خلال ربعي سنة
+ar	long	quarter	-o	قبل ربع سنة واحد
+ar	long	quarter	+o	خلال ربع سنة واحد
+ar	long	quarter	-z	قبل @ ربع سنة
+ar	long	quarter	+z	خلال @ ربع سنة
+ar	long	quarter	-m	قبل @ ربع سنة
+ar	long	quarter	+m	خلال @ ربع سنة
+ar	long	month	-2	قبل شهرين
+ar	long	month	-1	الشهر الماضي
+ar	long	month	0	هذا الشهر
+ar	long	month	1	الشهر القادم
+ar	long	month	2	خلال شهرين
+ar	long	month	-x	قبل @ شهر
+ar	long	month	+x	خلال @ شهر
+ar	long	month	-f	قبل @ أشهر
+ar	long	month	+f	خلال @ أشهر
+ar	long	month	-t	قبل شهرين
+ar	long	month	+t	خلال شهرين
+ar	long	month	-o	قبل شهر واحد
+ar	long	month	+o	خلال شهر واحد
+ar	long	month	-z	قبل @ شهر
+ar	long	month	+z	خلال @ شهر
+ar	long	month	-m	قبل @ شهرًا
+ar	long	month	+m	خلال @ شهرًا
+ar	long	week	-2	قبل أسبوعين
+ar	long	week	-1	الأسبوع الماضي
+ar	long	week	0	هذا الأسبوع
+ar	long	week	1	الأسبوع القادم
+ar	long	week	2	خلال أسبوعين
+ar	long	week	-x	قبل @ أسبوع
+ar	long	week	+x	خلال @ أسبوع
+ar	long	week	-f	قبل @ أسابيع
+ar	long	week	+f	خلال @ أسابيع
+ar	long	week	-t	قبل أسبوعين
+ar	long	week	+t	خلال أسبوعين
+ar	long	week	-o	قبل أسبوع واحد
+ar	long	week	+o	خلال أسبوع واحد
+ar	long	week	-z	قبل @ أسبوع
+ar	long	week	+z	خلال @ أسبوع
+ar	long	week	-m	قبل @ أسبوعًا
+ar	long	week	+m	خلال @ أسبوعًا
+ar	long	day	-2	أول أمس
+ar	long	day	-1	أمس
+ar	long	day	0	اليوم
+ar	long	day	1	غدًا
+ar	long	day	2	بعد الغد
+ar	long	day	-x	قبل @ يوم
+ar	long	day	+x	خلال @ يوم
+ar	long	day	-f	قبل @ أيام
+ar	long	day	+f	خلال @ أيام
+ar	long	day	-t	قبل يومين
+ar	long	day	+t	خلال يومين
+ar	long	day	-o	قبل يوم واحد
+ar	long	day	+o	خلال يوم واحد
+ar	long	day	-z	قبل @ يوم
+ar	long	day	+z	خلال @ يوم
+ar	long	day	-m	قبل @ يومًا
+ar	long	day	+m	خلال @ يومًا
+ar	long	hour	-2	قبل ساعتين
+ar	long	hour	-1	قبل ساعة واحدة
+ar	long	hour	0	الساعة الحالية
+ar	long	hour	1	خلال ساعة واحدة
+ar	long	hour	2	خلال ساعتين
+ar	long	hour	-x	قبل @ ساعة
+ar	long	hour	+x	خلال @ ساعة
+ar	long	hour	-f	قبل @ ساعات
+ar	long	hour	+f	خلال @ ساعات
+ar	long	hour	-t	قبل ساعتين
+ar	long	hour	+t	خلال ساعتين
+ar	long	hour	-o	قبل ساعة واحدة
+ar	long	hour	+o	خلال ساعة واحدة
+ar	long	hour	-z	قبل @ ساعة
+ar	long	hour	+z	خلال @ ساعة
+ar	long	hour	-m	قبل @ ساعة
+ar	long	hour	+m	خلال @ ساعة
+ar	long	minute	-2	قبل دقيقتين
+ar	long	minute	-1	قبل دقيقة واحدة
+ar	long	minute	0	هذه الدقيقة
+ar	long	minute	1	خلال دقيقة واحدة
+ar	long	minute	2	خلال دقيقتين
+ar	long	minute	-x	قبل @ دقيقة
+ar	long	minute	+x	خلال @ دقيقة
+ar	long	minute	-f	قبل @ دقائق
+ar	long	minute	+f	خلال @ دقائق
+ar	long	minute	-t	قبل دقيقتين
+ar	long	minute	+t	خلال دقيقتين
+ar	long	minute	-o	قبل دقيقة واحدة
+ar	long	minute	+o	خلال دقيقة واحدة
+ar	long	minute	-z	قبل @ دقيقة
+ar	long	minute	+z	خلال @ دقيقة
+ar	long	minute	-m	قبل @ دقيقة
+ar	long	minute	+m	خلال @ دقيقة
+ar	long	second	-2	قبل ثانيتين
+ar	long	second	-1	قبل ثانية واحدة
+ar	long	second	0	الآن
+ar	long	second	1	خلال ثانية واحدة
+ar	long	second	2	خلال ثانيتين
+ar	long	second	-x	قبل @ ثانية
+ar	long	second	+x	خلال @ ثانية
+ar	long	second	-f	قبل @ ثوانِ
+ar	long	second	+f	خلال @ ثوانٍ
+ar	long	second	-t	قبل ثانيتين
+ar	long	second	+t	خلال ثانيتين
+ar	long	second	-o	قبل ثانية واحدة
+ar	long	second	+o	خلال ثانية واحدة
+ar	long	second	-z	قبل @ ثانية
+ar	long	second	+z	خلال @ ثانية
+ar	long	second	-m	قبل @ ثانية
+ar	long	second	+m	خلال @ ثانية
+ar	short	year	-2	قبل سنتين
+ar	short	year	-1	السنة الماضية
+ar	short	year	0	السنة الحالية
+ar	short	year	1	السنة القادمة
+ar	short	year	2	خلال سنتين
+ar	short	year	-x	قبل @ سنة
+ar	short	year	+x	خلال @ سنة
+ar	short	year	-f	قبل @ سنوات
+ar	short	year	+f	خلال @ سنوات
+ar	short	year	-t	قبل سنتين
+ar	short	year	+t	خلال سنتين
+ar	short	year	-o	قبل سنة واحدة
+ar	short	year	+o	خلال سنة واحدة
+ar	short	year	-z	قبل @ سنة
+ar	short	year	+z	خلال @ سنة
+ar	short	year	-m	قبل @ سنة
+ar	short	year	+m	خلال @ سنة
+ar	short	quarter	-2	قبل ربعي سنة
+ar	short	quarter	-1	الربع الأخير
+ar	short	quarter	0	هذا الربع
+ar	short	quarter	1	الربع القادم
+ar	short	quarter	2	خلال ربعي سنة
+ar	short	quarter	-x	قبل @ ربع سنة
+ar	short	quarter	+x	خلال @ ربع سنة
+ar	short	quarter	-f	قبل @ أرباع سنة
+ar	short	quarter	+f	خلال @ أرباع سنة
+ar	short	quarter	-t	قبل ربعي سنة
+ar	short	quarter	+t	خلال ربعي سنة
+ar	short	quarter	-o	قبل ربع سنة واحد
+ar	short	quarter	+o	خلال ربع سنة واحد
+ar	short	quarter	-z	قبل @ ربع سنة
+ar	short	quarter	+z	خلال @ ربع سنة
+ar	short	quarter	-m	قبل @ ربع سنة
+ar	short	quarter	+m	خلال @ ربع سنة
+ar	short	month	-2	قبل شهرين
+ar	short	month	-1	الشهر الماضي
+ar	short	month	0	هذا الشهر
+ar	short	month	1	الشهر القادم
+ar	short	month	2	خلال شهرين
+ar	short	month	-x	قبل @ شهر
+ar	short	month	+x	خلال @ شهر
+ar	short	month	-f	خلال @ أشهر
+ar	short	month	+f	خلال @ أشهر
+ar	short	month	-t	قبل شهرين
+ar	short	month	+t	خلال شهرين
+ar	short	month	-o	قبل شهر واحد
+ar	short	month	+o	خلال شهر واحد
+ar	short	month	-z	قبل @ شهر
+ar	short	month	+z	خلال @ شهر
+ar	short	month	-m	قبل @ شهرًا
+ar	short	month	+m	خلال @ شهرًا
+ar	short	week	-2	قبل أسبوعين
+ar	short	week	-1	الأسبوع الماضي
+ar	short	week	0	هذا الأسبوع
+ar	short	week	1	الأسبوع القادم
+ar	short	week	-x	قبل @ أسبوع
+ar	short	week	+x	خلال @ أسبوع
+ar	short	week	-f	قبل @ أسابيع
+ar	short	week	+f	خلال @ أسابيع
+ar	short	week	-t	قبل أسبوعين
+ar	short	week	+t	خلال @ أسبوعين
+ar	short	week	-o	قبل أسبوع واحد
+ar	short	week	+o	خلال أسبوع واحد
+ar	short	week	-z	قبل @ أسبوع
+ar	short	week	+z	خلال @ أسبوع
+ar	short	week	-m	قبل @ أسبوعًا
+ar	short	week	+m	خلال @ أسبوعًا
+ar	short	day	-2	أول أمس
+ar	short	day	-1	أمس
+ar	short	day	0	اليوم
+ar	short	day	1	غدًا
+ar	short	day	2	بعد الغد
+ar	short	day	-x	قبل @ يوم
+ar	short	day	+x	خلال @ يوم
+ar	short	day	-f	قبل @ أيام
+ar	short	day	+f	خلال @ أيام
+ar	short	day	-t	قبل يومين
+ar	short	day	+t	خلال يومين
+ar	short	day	-o	قبل يوم واحد
+ar	short	day	+o	خلال يوم واحد
+ar	short	day	-z	قبل @ يوم
+ar	short	day	+z	خلال @ يوم
+ar	short	day	-m	قبل @ يومًا
+ar	short	day	+m	خلال @ يومًا
+ar	short	hour	-2	قبل ساعتين
+ar	short	hour	-1	قبل ساعة واحدة
+ar	short	hour	0	الساعة الحالية
+ar	short	hour	1	خلال ساعة واحدة
+ar	short	hour	2	خلال ساعتين
+ar	short	hour	-x	قبل @ ساعة
+ar	short	hour	+x	خلال @ ساعة
+ar	short	hour	-f	قبل @ ساعات
+ar	short	hour	+f	خلال @ ساعات
+ar	short	hour	-t	قبل ساعتين
+ar	short	hour	+t	خلال ساعتين
+ar	short	hour	-o	قبل ساعة واحدة
+ar	short	hour	+o	خلال ساعة واحدة
+ar	short	hour	-z	قبل @ ساعة
+ar	short	hour	+z	خلال @ ساعة
+ar	short	hour	-m	قبل @ ساعة
+ar	short	hour	+m	خلال @ ساعة
+ar	short	minute	-2	قبل دقيقتين
+ar	short	minute	-1	قبل دقيقة واحدة
+ar	short	minute	0	هذه الدقيقة
+ar	short	minute	1	خلال دقيقة واحدة
+ar	short	minute	2	خلال دقيقتين
+ar	short	minute	-x	قبل @ دقيقة
+ar	short	minute	+x	خلال @ دقيقة
+ar	short	minute	-f	قبل @ دقائق
+ar	short	minute	+f	خلال @ دقائق
+ar	short	minute	-t	قبل دقيقتين
+ar	short	minute	+t	خلال دقيقتين
+ar	short	minute	-o	قبل دقيقة واحدة
+ar	short	minute	+o	خلال دقيقة واحدة
+ar	short	minute	-z	قبل @ دقيقة
+ar	short	minute	+z	خلال @ دقيقة
+ar	short	minute	-m	قبل @ دقيقة
+ar	short	minute	+m	خلال @ دقيقة
+ar	short	second	-2	قبل ثانيتين
+ar	short	second	-1	قبل ثانية واحدة
+ar	short	second	0	الآن
+ar	short	second	1	خلال ثانية واحدة
+ar	short	second	2	خلال ثانيتين
+ar	short	second	-x	قبل @ ثانية
+ar	short	second	+x	خلال @ ثانية
+ar	short	second	-f	قبل @ ثوانٍ
+ar	short	second	+f	خلال @ ثوانٍ
+ar	short	second	-t	قبل ثانيتين
+ar	short	second	+t	خلال ثانيتين
+ar	short	second	-o	قبل ثانية واحدة
+ar	short	second	+o	خلال ثانية واحدة
+ar	short	second	-z	قبل @ ثانية
+ar	short	second	+z	خلال @ ثانية
+ar	short	second	-m	قبل @ ثانية
+ar	short	second	+m	خلال @ ثانية
+ar	narrow	year	-2	قبل سنتين
+ar	narrow	year	-1	السنة الماضية
+ar	narrow	year	0	السنة الحالية
+ar	narrow	year	1	السنة القادمة
+ar	narrow	year	2	خلال سنتين
+ar	narrow	year	-x	قبل @ سنة
+ar	narrow	year	+x	خلال @ سنة
+ar	narrow	year	-f	قبل @ سنوات
+ar	narrow	year	+f	خلال @ سنوات
+ar	narrow	year	-t	قبل سنتين
+ar	narrow	year	+t	خلال سنتين
+ar	narrow	year	-o	قبل سنة واحدة
+ar	narrow	year	+o	خلال سنة واحدة
+ar	narrow	year	-z	قبل @ سنة
+ar	narrow	year	+z	خلال @ سنة
+ar	narrow	year	-m	قبل @ سنة
+ar	narrow	year	+m	خلال @ سنة
+ar	narrow	quarter	-2	قبل ربعي سنة
+ar	narrow	quarter	-1	الربع الأخير
+ar	narrow	quarter	0	هذا الربع
+ar	narrow	quarter	1	الربع القادم
+ar	narrow	quarter	2	خلال ربعي سنة
+ar	narrow	quarter	-x	قبل @ ربع سنة
+ar	narrow	quarter	+x	خلال @ ربع سنة
+ar	narrow	quarter	-f	قبل @ أرباع سنة
+ar	narrow	quarter	+f	خلال @ أرباع سنة
+ar	narrow	quarter	-t	قبل ربعي سنة
+ar	narrow	quarter	+t	خلال ربعي سنة
+ar	narrow	quarter	-o	قبل ربع سنة واحد
+ar	narrow	quarter	+o	خلال ربع سنة واحد
+ar	narrow	quarter	-z	قبل @ ربع سنة
+ar	narrow	quarter	+z	خلال @ ربع سنة
+ar	narrow	quarter	-m	قبل @ ربع سنة
+ar	narrow	quarter	+m	خلال @ ربع سنة
+ar	narrow	month	-2	قبل شهرين
+ar	narrow	month	-1	الشهر الماضي
+ar	narrow	month	0	هذا الشهر
+ar	narrow	month	1	الشهر القادم
+ar	narrow	month	2	خلال شهرين
+ar	narrow	month	-x	قبل @ شهر
+ar	narrow	month	+x	خلال @ شهر
+ar	narrow	month	-f	قبل @ أشهر
+ar	narrow	month	+f	خلال @ أشهر
+ar	narrow	month	-t	قبل شهرين
+ar	narrow	month	+t	خلال شهرين
+ar	narrow	month	-o	قبل شهر واحد
+ar	narrow	month	+o	خلال شهر واحد
+ar	narrow	month	-z	قبل @ شهر
+ar	narrow	month	+z	خلال @ شهر
+ar	narrow	month	-m	قبل @ شهرًا
+ar	narrow	month	+m	خلال @ شهرًا
+ar	narrow	week	-2	قبل أسبوعين
+ar	narrow	week	-1	الأسبوع الماضي
+ar	narrow	week	0	هذا الأسبوع
+ar	narrow	week	1	الأسبوع القادم
+ar	narrow	week	2	خلال أسبوعين
+ar	narrow	week	-x	قبل @ أسبوع
+ar	narrow	week	+x	خلال @ أسبوع
+ar	narrow	week	-f	قبل @ أسابيع
+ar	narrow	week	+f	خلال @ أسابيع
+ar	narrow	week	-t	قبل أسبوعين
+ar	narrow	week	+t	خلال أسبوعين
+ar	narrow	week	-o	قبل أسبوع واحد
+ar	narrow	week	+o	خلال أسبوع واحد
+ar	narrow	week	-z	قبل @ أسبوع
+ar	narrow	week	+z	خلال @ أسبوع
+ar	narrow	week	-m	قبل @ أسبوعًا
+ar	narrow	week	+m	خلال @ أسبوعًا
+ar	narrow	day	-2	أول أمس
+ar	narrow	day	-1	أمس
+ar	narrow	day	0	اليوم
+ar	narrow	day	1	غدًا
+ar	narrow	day	2	بعد الغد
+ar	narrow	day	-x	قبل @ يوم
+ar	narrow	day	+x	خلال @ يوم
+ar	narrow	day	-f	قبل @ أيام
+ar	narrow	day	+f	خلال @ أيام
+ar	narrow	day	-t	قبل يومين
+ar	narrow	day	+t	خلال يومين
+ar	narrow	day	-o	قبل يوم واحد
+ar	narrow	day	+o	خلال يوم واحد
+ar	narrow	day	-z	قبل @ يوم
+ar	narrow	day	+z	خلال @ يوم
+ar	narrow	day	-m	قبل @ يومًا
+ar	narrow	day	+m	خلال @ يومًا
+ar	narrow	hour	-2	قبل ساعتين
+ar	narrow	hour	-1	قبل ساعة واحدة
+ar	narrow	hour	0	الساعة الحالية
+ar	narrow	hour	1	خلال ساعة واحدة
+ar	narrow	hour	2	خلال ساعتين
+ar	narrow	hour	-x	قبل @ ساعة
+ar	narrow	hour	+x	خلال @ ساعة
+ar	narrow	hour	-f	قبل @ ساعات
+ar	narrow	hour	+f	خلال @ ساعات
+ar	narrow	hour	-t	قبل ساعتين
+ar	narrow	hour	+t	خلال ساعتين
+ar	narrow	hour	-o	قبل ساعة واحدة
+ar	narrow	hour	+o	خلال ساعة واحدة
+ar	narrow	hour	-z	قبل @ ساعة
+ar	narrow	hour	+z	خلال @ ساعة
+ar	narrow	hour	-m	قبل @ ساعة
+ar	narrow	hour	+m	خلال @ ساعة
+ar	narrow	minute	-2	قبل دقيقتين
+ar	narrow	minute	-1	قبل دقيقة واحدة
+ar	narrow	minute	0	هذه الدقيقة
+ar	narrow	minute	1	خلال دقيقة واحدة
+ar	narrow	minute	2	خلال دقيقتين
+ar	narrow	minute	-x	قبل @ دقيقة
+ar	narrow	minute	+x	خلال @ دقيقة
+ar	narrow	minute	-f	قبل @ دقائق
+ar	narrow	minute	+f	خلال @ دقائق
+ar	narrow	minute	-t	قبل دقيقتين
+ar	narrow	minute	+t	خلال دقيقتين
+ar	narrow	minute	-o	قبل دقيقة واحدة
+ar	narrow	minute	+o	خلال دقيقة واحدة
+ar	narrow	minute	-z	قبل @ دقيقة
+ar	narrow	minute	+z	خلال @ دقيقة
+ar	narrow	minute	-m	قبل @ دقيقة
+ar	narrow	minute	+m	خلال @ دقيقة
+ar	narrow	second	-2	قبل ثانيتين
+ar	narrow	second	-1	قبل ثانية واحدة
+ar	narrow	second	0	الآن
+ar	narrow	second	1	خلال ثانية واحدة
+ar	narrow	second	2	خلال ثانيتين
+ar	narrow	second	-x	قبل @ ثانية
+ar	narrow	second	+x	خلال @ ثانية
+ar	narrow	second	-f	قبل @ ثوانٍ
+ar	narrow	second	+f	خلال @ ثوانٍ
+ar	narrow	second	-t	قبل ثانيتين
+ar	narrow	second	+t	خلال ثانيتين
+ar	narrow	second	-o	قبل ثانية واحدة
+ar	narrow	second	+o	خلال ثانية واحدة
+ar	narrow	second	-z	قبل @ ثانية
+ar	narrow	second	+z	خلال @ ثانية
+ar	narrow	second	-m	قبل @ ثانية
+ar	narrow	second	+m	خلال @ ثانية
+fa	long	year	-1	سال گذشته
+fa	long	year	0	امسال
+fa	long	year	1	سال آینده
+fa	long	year	-x	@ سال پیش
+fa	long	year	+x	@ سال بعد
+fa	long	year	-o	@ سال پیش
+fa	long	year	+o	@ سال بعد
+fa	long	quarter	-1	سه‌ماههٔ گذشته
+fa	long	quarter	0	سه‌ماههٔ کنونی
+fa	long	quarter	1	سه‌ماههٔ آینده
+fa	long	quarter	-x	@ سه‌ماههٔ پیش
+fa	long	quarter	+x	@ سه‌ماههٔ بعد
+fa	long	quarter	-o	@ سه‌ماههٔ پیش
+fa	long	quarter	+o	@ سه‌ماههٔ بعد
+fa	long	month	-1	ماه گذشته
+fa	long	month	0	این ماه
+fa	long	month	1	ماه آینده
+fa	long	month	-x	@ ماه پیش
+fa	long	month	+x	@ ماه بعد
+fa	long	month	-o	@ ماه پیش
+fa	long	month	+o	@ ماه بعد
+fa	long	week	-1	هفتهٔ گذشته
+fa	long	week	0	این هفته
+fa	long	week	1	هفتهٔ آینده
+fa	long	week	-x	@ هفته پیش
+fa	long	week	+x	@ هفته بعد
+fa	long	week	-o	@ هفته پیش
+fa	long	week	+o	@ هفته بعد
+fa	long	day	-2	پریروز
+fa	long	day	-1	دیروز
+fa	long	day	0	امروز
+fa	long	day	1	فردا
+fa	long	day	2	پس‌فردا
+fa	long	day	-x	@ روز پیش
+fa	long	day	+x	@ روز دیگر
+fa	long	day	-o	@ روز پیش
+fa	long	day	+o	@ روز دیگر
+fa	long	hour	0	همین ساعت
+fa	long	hour	-x	@ ساعت پیش
+fa	long	hour	+x	@ ساعت بعد
+fa	long	hour	-o	@ ساعت پیش
+fa	long	hour	+o	@ ساعت بعد
+fa	long	minute	0	همین دقیقه
+fa	long	minute	-x	@ دقیقه پیش
+fa	long	minute	+x	@ دقیقه بعد
+fa	long	minute	-o	@ دقیقه پیش
+fa	long	minute	+o	@ دقیقه بعد
+fa	long	second	0	اکنون
+fa	long	second	-x	@ ثانیه پیش
+fa	long	second	+x	@ ثانیه بعد
+fa	long	second	-o	@ ثانیه پیش
+fa	long	second	+o	@ ثانیه بعد
+fa	short	year	-1	سال گذشته
+fa	short	year	0	امسال
+fa	short	year	1	سال آینده
+fa	short	year	-x	@ سال پیش
+fa	short	year	+x	@ سال بعد
+fa	short	year	-o	@ سال پیش
+fa	short	year	+o	@ سال بعد
+fa	short	quarter	-1	سه‌ماههٔ گذشته
+fa	short	quarter	0	سه‌ماههٔ کنونی
+fa	short	quarter	1	سه‌ماههٔ آینده
+fa	short	quarter	-x	@ سه‌ماههٔ پیش
+fa	short	quarter	+x	@ سه‌ماههٔ بعد
+fa	short	quarter	-o	@ سه‌ماههٔ پیش
+fa	short	quarter	+o	@ سه‌ماههٔ بعد
+fa	short	month	-1	ماه گذشته
+fa	short	month	0	این ماه
+fa	short	month	1	ماه آینده
+fa	short	month	-x	@ ماه پیش
+fa	short	month	+x	@ ماه بعد
+fa	short	month	-o	@ ماه پیش
+fa	short	month	+o	@ ماه بعد
+fa	short	week	-1	هفتهٔ گذشته
+fa	short	week	0	این هفته
+fa	short	week	1	هفتهٔ آینده
+fa	short	week	-x	@ هفته پیش
+fa	short	week	+x	@ هفته بعد
+fa	short	week	-o	@ هفته پیش
+fa	short	week	+o	@ هفته بعد
+fa	short	day	-2	پریروز
+fa	short	day	-1	دیروز
+fa	short	day	0	امروز
+fa	short	day	1	فردا
+fa	short	day	2	پس‌فردا
+fa	short	day	-x	@ روز پیش
+fa	short	day	+x	@ روز دیگر
+fa	short	day	-o	@ روز پیش
+fa	short	day	+o	@ روز دیگر
+fa	short	hour	0	همین ساعت
+fa	short	hour	-x	@ ساعت پیش
+fa	short	hour	+x	@ ساعت بعد
+fa	short	hour	-o	@ ساعت پیش
+fa	short	hour	+o	@ ساعت بعد
+fa	short	minute	0	همین دقیقه
+fa	short	minute	-x	@ دقیقه پیش
+fa	short	minute	+x	@ دقیقه بعد
+fa	short	minute	-o	@ دقیقه پیش
+fa	short	minute	+o	@ دقیقه بعد
+fa	short	second	0	اکنون
+fa	short	second	-x	@ ثانیه پیش
+fa	short	second	+x	@ ثانیه بعد
+fa	short	second	-o	@ ثانیه پیش
+fa	short	second	+o	@ ثانیه بعد
+fa	narrow	year	-1	سال گذشته
+fa	narrow	year	0	امسال
+fa	narrow	year	1	سال آینده
+fa	narrow	year	-x	@ سال پیش
+fa	narrow	year	+x	@ سال بعد
+fa	narrow	year	-o	@ سال پیش
+fa	narrow	year	+o	@ سال بعد
+fa	narrow	quarter	-1	سه‌ماههٔ گذشته
+fa	narrow	quarter	0	سه‌ماههٔ کنونی
+fa	narrow	quarter	1	سه‌ماههٔ آینده
+fa	narrow	quarter	-x	@ سه‌ماههٔ پیش
+fa	narrow	quarter	+x	@ سه‌ماههٔ بعد
+fa	narrow	quarter	-o	@ سه‌ماههٔ پیش
+fa	narrow	quarter	+o	@ سه‌ماههٔ بعد
+fa	narrow	month	-1	ماه گذشته
+fa	narrow	month	0	این ماه
+fa	narrow	month	1	ماه آینده
+fa	narrow	month	-x	@ ماه پیش
+fa	narrow	month	+x	@ ماه بعد
+fa	narrow	month	-o	@ ماه پیش
+fa	narrow	month	+o	@ ماه بعد
+fa	narrow	week	-1	هفتهٔ گذشته
+fa	narrow	week	0	این هفته
+fa	narrow	week	1	هفتهٔ آینده
+fa	narrow	week	-x	@ هفته پیش
+fa	narrow	week	+x	@ هفته بعد
+fa	narrow	week	-o	@ هفته پیش
+fa	narrow	week	+o	@ هفته بعد
+fa	narrow	day	-2	پریروز
+fa	narrow	day	-1	دیروز
+fa	narrow	day	0	امروز
+fa	narrow	day	1	فردا
+fa	narrow	day	2	پس‌فردا
+fa	narrow	day	-x	@ روز پیش
+fa	narrow	day	+x	@ روز بعد
+fa	narrow	day	-o	@ روز پیش
+fa	narrow	day	+o	@ روز بعد
+fa	narrow	hour	0	همین ساعت
+fa	narrow	hour	-x	@ ساعت پیش
+fa	narrow	hour	+x	@ ساعت بعد
+fa	narrow	hour	-o	@ ساعت پیش
+fa	narrow	hour	+o	@ ساعت بعد
+fa	narrow	minute	0	همین دقیقه
+fa	narrow	minute	-x	@ دقیقه پیش
+fa	narrow	minute	+x	@ دقیقه بعد
+fa	narrow	minute	-o	@ دقیقه پیش
+fa	narrow	minute	+o	@ دقیقه بعد
+fa	narrow	second	0	اکنون
+fa	narrow	second	-x	@ ثانیه پیش
+fa	narrow	second	+x	@ ثانیه بعد
+fa	narrow	second	-o	@ ثانیه پیش
+fa	narrow	second	+o	@ ثانیه بعد
+he	long	year	-2	לפני שנתיים
+he	long	year	-1	השנה שעברה
+he	long	year	0	השנה
+he	long	year	1	השנה הבאה
+he	long	year	2	בעוד שנתיים
+he	long	year	-x	לפני @ שנים
+he	long	year	+x	בעוד @ שנים
+he	long	year	-t	לפני שנתיים
+he	long	year	+t	בעוד שנתיים
+he	long	year	-o	לפני שנה
+he	long	year	+o	בעוד שנה
+he	long	quarter	-1	הרבעון הקודם
+he	long	quarter	0	הרבעון הזה
+he	long	quarter	1	הרבעון הבא
+he	long	quarter	2	בעוד שני רבעונים
+he	long	quarter	-x	לפני @ רבעונים
+he	long	quarter	+x	בעוד @ רבעונים
+he	long	quarter	-t	לפני @ רבעונים
+he	long	quarter	+t	בעוד שני רבעונים
+he	long	quarter	-o	לפני רבעון אחד (@)
+he	long	quarter	+o	בעוד רבעון אחד (@)
+he	long	month	-1	החודש שעבר
+he	long	month	0	החודש
+he	long	month	1	החודש הבא
+he	long	month	-x	לפני @ חודשים
+he	long	month	+x	בעוד @ חודשים
+he	long	month	-t	לפני חודשיים (@)
+he	long	month	+t	בעוד חודשיים (@)
+he	long	month	-o	לפני חודש (@)
+he	long	month	+o	בעוד חודש (@)
+he	long	week	-1	השבוע שעבר
+he	long	week	0	השבוע
+he	long	week	1	השבוע הבא
+he	long	week	-x	לפני @ שבועות
+he	long	week	+x	בעוד @ שבועות
+he	long	week	-t	לפני שבועיים (@)
+he	long	week	+t	בעוד שבועיים (@)
+he	long	week	-o	לפני שבוע (@)
+he	long	week	+o	בעוד שבוע (@)
+he	long	day	-2	שלשום
+he	long	day	-1	אתמול
+he	long	day	0	היום
+he	long	day	1	מחר
+he	long	day	2	מחרתיים
+he	long	day	-x	לפני @ ימים
+he	long	day	+x	בעוד @ ימים
+he	long	day	-t	לפני יומיים (@)
+he	long	day	+t	בעוד יומיים (@)
+he	long	day	-o	לפני יום אחד (@)
+he	long	day	+o	בעוד יום (@)
+he	long	hour	0	בשעה זו
+he	long	hour	-x	לפני @ שעות
+he	long	hour	+x	בעוד @ שעות
+he	long	hour	-t	לפני שעתיים (@)
+he	long	hour	+t	בעוד שעתיים (@)
+he	long	hour	-o	לפני שעה (@)
+he	long	hour	+o	בעוד שעה (@)
+he	long	minute	0	בדקה זו
+he	long	minute	-x	לפני @ דקות
+he	long	minute	+x	בעוד @ דקות
+he	long	minute	-t	לפני @ דקות
+he	long	minute	+t	בעוד @ דקות
+he	long	minute	-o	לפני דקה (@)
+he	long	minute	+o	בעוד דקה (@)
+he	long	second	-2	לפני שתי שניות
+he	long	second	-1	לפני שנייה
+he	long	second	0	עכשיו
+he	long	second	2	בעוד שתי שניות
+he	long	second	-x	לפני @ שניות
+he	long	second	+x	בעוד @ שניות
+he	long	second	-t	לפני שתי שניות
+he	long	second	+t	בעוד שתי שניות
+he	long	second	-o	לפני שנייה
+he	long	second	+o	בעוד שנייה (@)
+he	short	year	-1	השנה שעברה
+he	short	year	0	השנה
+he	short	year	1	השנה הבאה
+he	short	year	-x	לפני @ שנים
+he	short	year	+x	בעוד @ שנים
+he	short	year	-t	לפני שנתיים (@)
+he	short	year	+t	בעוד שנתיים (@)
+he	short	year	-o	לפני שנה (@)
+he	short	year	+o	בעוד שנה
+he	short	quarter	-1	הרבעון הקודם
+he	short	quarter	0	הרבעון הזה
+he	short	quarter	1	הרבעון הבא
+he	short	quarter	-x	לפני @ רבע׳
+he	short	quarter	+x	בעוד @ רבע׳
+he	short	quarter	-t	לפני @ רבע׳
+he	short	quarter	+t	בעוד @ רבע׳
+he	short	quarter	-o	לפני רבע׳ אחד (@)
+he	short	quarter	+o	בעוד רבע׳ אחד (@)
+he	short	month	-1	החודש שעבר
+he	short	month	0	החודש
+he	short	month	1	החודש הבא
+he	short	month	-x	לפני @ חודשים
+he	short	month	+x	בעוד @ חודשים
+he	short	month	-t	לפני חודשיים (@)
+he	short	month	+t	בעוד חודשיים (@)
+he	short	month	-o	לפני חודש (@)
+he	short	month	+o	בעוד חודש (@)
+he	short	week	-1	השבוע שעבר
+he	short	week	0	השבוע
+he	short	week	1	השבוע הבא
+he	short	week	-x	לפני @ שב׳
+he	short	week	+x	בעוד @ שב׳
+he	short	week	-t	לפני שבועיים (@)
+he	short	week	+t	בעוד שבועיים (@)
+he	short	week	-o	לפני שב׳ (@)
+he	short	week	+o	בעוד שב׳ (@)
+he	short	day	-2	שלשום
+he	short	day	-1	אתמול
+he	short	day	0	היום
+he	short	day	1	מחר
+he	short	day	2	מחרתיים
+he	short	day	-x	לפני @ ימים
+he	short	day	+x	בעוד @ ימים
+he	short	day	-t	לפני יומיים (@)
+he	short	day	+t	בעוד יומיים (@)
+he	short	day	-o	לפני יום אחד (@)
+he	short	day	+o	בעוד יום אחד (@)
+he	short	hour	0	בשעה זו
+he	short	hour	-x	לפני @ שע׳
+he	short	hour	+x	בעוד @ שע׳
+he	short	hour	-t	לפני שעתיים (@)
+he	short	hour	+t	בעוד שעתיים (@)
+he	short	hour	-o	לפני שע׳ (@)
+he	short	hour	+o	בעוד שעה (@)
+he	short	minute	0	דקה זו
+he	short	minute	-x	לפני @ דק׳
+he	short	minute	+x	בעוד @ דק׳
+he	short	minute	-t	לפני @ דק׳
+he	short	minute	+t	בעוד @ דק׳
+he	short	minute	-o	לפני דק׳ (@)
+he	short	minute	+o	בעוד דק׳ (@)
+he	short	second	-2	לפני שתי שנ׳
+he	short	second	0	עכשיו
+he	short	second	-x	לפני @ שנ׳
+he	short	second	+x	בעוד @ שנ׳
+he	short	second	-t	לפני שתי שנ׳
+he	short	second	+t	בעוד @ שנ׳
+he	short	second	-o	לפני שנ׳ (@)
+he	short	second	+o	בעוד שנ׳ (@)
+he	narrow	year	-1	השנה שעברה
+he	narrow	year	0	השנה
+he	narrow	year	1	השנה הבאה
+he	narrow	year	-x	לפני @ שנים
+he	narrow	year	+x	בעוד @ שנים
+he	narrow	year	-t	לפני שנתיים (@)
+he	narrow	year	+t	בעוד שנתיים (@)
+he	narrow	year	-o	לפני שנה (@)
+he	narrow	year	+o	בעוד שנה (@)
+he	narrow	quarter	-1	הרבעון הקודם
+he	narrow	quarter	0	הרבעון הזה
+he	narrow	quarter	1	הרבעון הבא
+he	narrow	quarter	-x	לפני @ רבע׳
+he	narrow	quarter	+x	בעוד @ רבע׳
+he	narrow	quarter	-t	לפני @ רבע׳
+he	narrow	quarter	+t	בעוד @ רבע׳
+he	narrow	quarter	-o	לפני רבע׳ אחד (@)
+he	narrow	quarter	+o	בעוד רבע׳ אחד (@)
+he	narrow	month	-1	החודש שעבר
+he	narrow	month	0	החודש
+he	narrow	month	1	החודש הבא
+he	narrow	month	-x	לפני @ חו׳
+he	narrow	month	+x	בעוד @ חו׳
+he	narrow	month	-t	לפני חודשיים (@)
+he	narrow	month	+t	בעוד חודשיים (@)
+he	narrow	month	-o	לפני חו׳ (@)
+he	narrow	month	+o	בעוד חו׳
+he	narrow	week	-1	השבוע שעבר
+he	narrow	week	0	השבוע
+he	narrow	week	1	השבוע הבא
+he	narrow	week	-x	לפני @ שב׳
+he	narrow	week	+x	בעוד @ שב׳
+he	narrow	week	-t	לפני שבועיים (@)
+he	narrow	week	+t	בעוד שבועיים (@)
+he	narrow	week	-o	לפני שב׳ (@)
+he	narrow	week	+o	בעוד שב׳ (@)
+he	narrow	day	-2	שלשום
+he	narrow	day	-1	אתמול
+he	narrow	day	0	היום
+he	narrow	day	1	מחר
+he	narrow	day	2	מחרתיים
+he	narrow	day	-x	לפני @ ימים
+he	narrow	day	+x	בעוד @ ימים
+he	narrow	day	-t	לפני יומיים (@)
+he	narrow	day	+t	בעוד יומיים (@)
+he	narrow	day	-o	לפני יום אחד (@)
+he	narrow	day	+o	בעוד יום אחד (@)
+he	narrow	hour	0	בשעה זו
+he	narrow	hour	-x	לפני @ שע׳
+he	narrow	hour	+x	בעוד @ שע׳
+he	narrow	hour	-t	לפני שעתיים (@)
+he	narrow	hour	+t	בעוד שעתיים (@)
+he	narrow	hour	-o	לפני שע׳ (@)
+he	narrow	hour	+o	בעוד שעה (@)
+he	narrow	minute	0	דקה זו
+he	narrow	minute	-x	לפני @ דק׳
+he	narrow	minute	+x	בעוד @ דק׳
+he	narrow	minute	-t	לפני @ דק׳
+he	narrow	minute	+t	בעוד @ דק׳
+he	narrow	minute	-o	לפני דק׳ (@)
+he	narrow	minute	+o	בעוד דק׳ (@)
+he	narrow	second	-2	לפני שתי שנ׳
+he	narrow	second	0	עכשיו
+he	narrow	second	-x	לפני @ שנ׳
+he	narrow	second	+x	בעוד @ שנ׳
+he	narrow	second	-t	לפני שתי שנ׳
+he	narrow	second	+t	בעוד @ שנ׳
+he	narrow	second	-o	לפני שנ׳ (@)
+he	narrow	second	+o	בעוד שנ׳ (@)
+zh	long	year	-1	去年
+zh	long	year	0	今年
+zh	long	year	1	明年
+zh	long	year	-x	@年前
+zh	long	year	+x	@年后
+zh	long	quarter	-1	上季度
+zh	long	quarter	0	本季度
+zh	long	quarter	1	下季度
+zh	long	quarter	-x	@个季度前
+zh	long	quarter	+x	@个季度后
+zh	long	month	-1	上个月
+zh	long	month	0	本月
+zh	long	month	1	下个月
+zh	long	month	-x	@个月前
+zh	long	month	+x	@个月后
+zh	long	week	-1	上周
+zh	long	week	0	本周
+zh	long	week	1	下周
+zh	long	week	-x	@周前
+zh	long	week	+x	@周后
+zh	long	day	-2	前天
+zh	long	day	-1	昨天
+zh	long	day	0	今天
+zh	long	day	1	明天
+zh	long	day	2	后天
+zh	long	day	-x	@天前
+zh	long	day	+x	@天后
+zh	long	hour	0	这一时间 / 此时
+zh	long	hour	-x	@小时前
+zh	long	hour	+x	@小时后
+zh	long	minute	0	此刻
+zh	long	minute	-x	@分钟前
+zh	long	minute	+x	@分钟后
+zh	long	second	0	现在
+zh	long	second	-x	@秒钟前
+zh	long	second	+x	@秒钟后
+zh	short	year	-1	去年
+zh	short	year	0	今年
+zh	short	year	1	明年
+zh	short	year	-x	@年前
+zh	short	year	+x	@年后
+zh	short	quarter	-1	上季度
+zh	short	quarter	0	本季度
+zh	short	quarter	1	下季度
+zh	short	quarter	-x	@个季度前
+zh	short	quarter	+x	@个季度后
+zh	short	month	-1	上个月
+zh	short	month	0	本月
+zh	short	month	1	下个月
+zh	short	month	-x	@个月前
+zh	short	month	+x	@个月后
+zh	short	week	-1	上周
+zh	short	week	0	本周
+zh	short	week	1	下周
+zh	short	week	-x	@周前
+zh	short	week	+x	@周后
+zh	short	day	-2	前天
+zh	short	day	-1	昨天
+zh	short	day	0	今天
+zh	short	day	1	明天
+zh	short	day	2	后天
+zh	short	day	-x	@天前
+zh	short	day	+x	@天后
+zh	short	hour	0	这一时间 / 此时
+zh	short	hour	-x	@小时前
+zh	short	hour	+x	@小时后
+zh	short	minute	0	此刻
+zh	short	minute	-x	@分钟前
+zh	short	minute	+x	@分钟后
+zh	short	second	0	现在
+zh	short	second	-x	@秒前
+zh	short	second	+x	@秒后
+zh	narrow	year	-1	去年
+zh	narrow	year	0	今年
+zh	narrow	year	1	明年
+zh	narrow	year	-x	@年前
+zh	narrow	year	+x	@年后
+zh	narrow	quarter	-1	上季度
+zh	narrow	quarter	0	本季度
+zh	narrow	quarter	1	下季度
+zh	narrow	quarter	-x	@个季度前
+zh	narrow	quarter	+x	@个季度后
+zh	narrow	month	-1	上个月
+zh	narrow	month	0	本月
+zh	narrow	month	1	下个月
+zh	narrow	month	-x	@个月前
+zh	narrow	month	+x	@个月后
+zh	narrow	week	-1	上周
+zh	narrow	week	0	本周
+zh	narrow	week	1	下周
+zh	narrow	week	-x	@周前
+zh	narrow	week	+x	@周后
+zh	narrow	day	-2	前天
+zh	narrow	day	-1	昨天
+zh	narrow	day	0	今天
+zh	narrow	day	1	明天
+zh	narrow	day	2	后天
+zh	narrow	day	-x	@天前
+zh	narrow	day	+x	@天后
+zh	narrow	hour	0	这一时间 / 此时
+zh	narrow	hour	-x	@小时前
+zh	narrow	hour	+x	@小时后
+zh	narrow	minute	0	此刻
+zh	narrow	minute	-x	@分钟前
+zh	narrow	minute	+x	@分钟后
+zh	narrow	second	0	现在
+zh	narrow	second	-x	@秒前
+zh	narrow	second	+x	@秒后
+zh-TW	long	year	-x	@ 年前
+zh-TW	long	year	+x	@ 年後
+zh-TW	long	quarter	-1	上一季
+zh-TW	long	quarter	0	這一季
+zh-TW	long	quarter	1	下一季
+zh-TW	long	quarter	-x	@ 季前
+zh-TW	long	quarter	+x	@ 季後
+zh-TW	long	month	-1	上個月
+zh-TW	long	month	1	下個月
+zh-TW	long	month	-x	@ 個月前
+zh-TW	long	month	+x	@ 個月後
+zh-TW	long	week	-1	上週
+zh-TW	long	week	0	本週
+zh-TW	long	week	1	下週
+zh-TW	long	week	-x	@ 週前
+zh-TW	long	week	+x	@ 週後
+zh-TW	long	day	2	後天
+zh-TW	long	day	-x	@ 天前
+zh-TW	long	day	+x	@ 天後
+zh-TW	long	hour	0	這一小時
+zh-TW	long	hour	-x	@ 小時前
+zh-TW	long	hour	+x	@ 小時後
+zh-TW	long	minute	0	這一分鐘
+zh-TW	long	minute	-x	@ 分鐘前
+zh-TW	long	minute	+x	@ 分鐘後
+zh-TW	long	second	0	現在
+zh-TW	long	second	-x	@ 秒前
+zh-TW	long	second	+x	@ 秒後
+zh-TW	short	year	-x	@ 年前
+zh-TW	short	year	+x	@ 年後
+zh-TW	short	quarter	-1	上一季
+zh-TW	short	quarter	0	這一季
+zh-TW	short	quarter	1	下一季
+zh-TW	short	quarter	-x	@ 季前
+zh-TW	short	quarter	+x	@ 季後
+zh-TW	short	month	-1	上個月
+zh-TW	short	month	1	下個月
+zh-TW	short	month	-x	@ 個月前
+zh-TW	short	month	+x	@ 個月後
+zh-TW	short	week	-1	上週
+zh-TW	short	week	0	本週
+zh-TW	short	week	1	下週
+zh-TW	short	week	-x	@ 週前
+zh-TW	short	week	+x	@ 週後
+zh-TW	short	day	2	後天
+zh-TW	short	day	-x	@ 天前
+zh-TW	short	day	+x	@ 天後
+zh-TW	short	hour	0	這一小時
+zh-TW	short	hour	-x	@ 小時前
+zh-TW	short	hour	+x	@ 小時後
+zh-TW	short	minute	0	這一分鐘
+zh-TW	short	minute	-x	@ 分鐘前
+zh-TW	short	minute	+x	@ 分鐘後
+zh-TW	short	second	0	現在
+zh-TW	short	second	-x	@ 秒前
+zh-TW	short	second	+x	@ 秒後
+zh-TW	narrow	year	-x	@ 年前
+zh-TW	narrow	year	+x	@ 年後
+zh-TW	narrow	quarter	-1	上一季
+zh-TW	narrow	quarter	0	這一季
+zh-TW	narrow	quarter	1	下一季
+zh-TW	narrow	quarter	-x	@ 季前
+zh-TW	narrow	quarter	+x	@ 季後
+zh-TW	narrow	month	-1	上個月
+zh-TW	narrow	month	1	下個月
+zh-TW	narrow	month	-x	@ 個月前
+zh-TW	narrow	month	+x	@ 個月後
+zh-TW	narrow	week	-1	上週
+zh-TW	narrow	week	0	本週
+zh-TW	narrow	week	1	下週
+zh-TW	narrow	week	-x	@ 週前
+zh-TW	narrow	week	+x	@ 週後
+zh-TW	narrow	day	2	後天
+zh-TW	narrow	day	-x	@ 天前
+zh-TW	narrow	day	+x	@ 天後
+zh-TW	narrow	hour	0	這一小時
+zh-TW	narrow	hour	-x	@ 小時前
+zh-TW	narrow	hour	+x	@ 小時後
+zh-TW	narrow	minute	0	這一分鐘
+zh-TW	narrow	minute	-x	@ 分鐘前
+zh-TW	narrow	minute	+x	@ 分鐘後
+zh-TW	narrow	second	0	現在
+zh-TW	narrow	second	-x	@ 秒前
+zh-TW	narrow	second	+x	@ 秒後
+zh-Hant	long	year	-x	@ 年前
+zh-Hant	long	year	+x	@ 年後
+zh-Hant	long	quarter	-1	上一季
+zh-Hant	long	quarter	0	這一季
+zh-Hant	long	quarter	1	下一季
+zh-Hant	long	quarter	-x	@ 季前
+zh-Hant	long	quarter	+x	@ 季後
+zh-Hant	long	month	-1	上個月
+zh-Hant	long	month	1	下個月
+zh-Hant	long	month	-x	@ 個月前
+zh-Hant	long	month	+x	@ 個月後
+zh-Hant	long	week	-1	上週
+zh-Hant	long	week	0	本週
+zh-Hant	long	week	1	下週
+zh-Hant	long	week	-x	@ 週前
+zh-Hant	long	week	+x	@ 週後
+zh-Hant	long	day	2	後天
+zh-Hant	long	day	-x	@ 天前
+zh-Hant	long	day	+x	@ 天後
+zh-Hant	long	hour	0	這一小時
+zh-Hant	long	hour	-x	@ 小時前
+zh-Hant	long	hour	+x	@ 小時後
+zh-Hant	long	minute	0	這一分鐘
+zh-Hant	long	minute	-x	@ 分鐘前
+zh-Hant	long	minute	+x	@ 分鐘後
+zh-Hant	long	second	0	現在
+zh-Hant	long	second	-x	@ 秒前
+zh-Hant	long	second	+x	@ 秒後
+zh-Hant	short	year	-x	@ 年前
+zh-Hant	short	year	+x	@ 年後
+zh-Hant	short	quarter	-1	上一季
+zh-Hant	short	quarter	0	這一季
+zh-Hant	short	quarter	1	下一季
+zh-Hant	short	quarter	-x	@ 季前
+zh-Hant	short	quarter	+x	@ 季後
+zh-Hant	short	month	-1	上個月
+zh-Hant	short	month	1	下個月
+zh-Hant	short	month	-x	@ 個月前
+zh-Hant	short	month	+x	@ 個月後
+zh-Hant	short	week	-1	上週
+zh-Hant	short	week	0	本週
+zh-Hant	short	week	1	下週
+zh-Hant	short	week	-x	@ 週前
+zh-Hant	short	week	+x	@ 週後
+zh-Hant	short	day	2	後天
+zh-Hant	short	day	-x	@ 天前
+zh-Hant	short	day	+x	@ 天後
+zh-Hant	short	hour	0	這一小時
+zh-Hant	short	hour	-x	@ 小時前
+zh-Hant	short	hour	+x	@ 小時後
+zh-Hant	short	minute	0	這一分鐘
+zh-Hant	short	minute	-x	@ 分鐘前
+zh-Hant	short	minute	+x	@ 分鐘後
+zh-Hant	short	second	0	現在
+zh-Hant	short	second	-x	@ 秒前
+zh-Hant	short	second	+x	@ 秒後
+zh-Hant	narrow	year	-x	@ 年前
+zh-Hant	narrow	year	+x	@ 年後
+zh-Hant	narrow	quarter	-1	上一季
+zh-Hant	narrow	quarter	0	這一季
+zh-Hant	narrow	quarter	1	下一季
+zh-Hant	narrow	quarter	-x	@ 季前
+zh-Hant	narrow	quarter	+x	@ 季後
+zh-Hant	narrow	month	-1	上個月
+zh-Hant	narrow	month	1	下個月
+zh-Hant	narrow	month	-x	@ 個月前
+zh-Hant	narrow	month	+x	@ 個月後
+zh-Hant	narrow	week	-1	上週
+zh-Hant	narrow	week	0	本週
+zh-Hant	narrow	week	1	下週
+zh-Hant	narrow	week	-x	@ 週前
+zh-Hant	narrow	week	+x	@ 週後
+zh-Hant	narrow	day	2	後天
+zh-Hant	narrow	day	-x	@ 天前
+zh-Hant	narrow	day	+x	@ 天後
+zh-Hant	narrow	hour	0	這一小時
+zh-Hant	narrow	hour	-x	@ 小時前
+zh-Hant	narrow	hour	+x	@ 小時後
+zh-Hant	narrow	minute	0	這一分鐘
+zh-Hant	narrow	minute	-x	@ 分鐘前
+zh-Hant	narrow	minute	+x	@ 分鐘後
+zh-Hant	narrow	second	0	現在
+zh-Hant	narrow	second	-x	@ 秒前
+zh-Hant	narrow	second	+x	@ 秒後
+ja	long	year	-1	昨年
+ja	long	year	0	今年
+ja	long	year	1	来年
+ja	long	year	-x	@ 年前
+ja	long	year	+x	@ 年後
+ja	long	quarter	-1	前四半期
+ja	long	quarter	0	今四半期
+ja	long	quarter	1	翌四半期
+ja	long	quarter	-x	@ 四半期前
+ja	long	quarter	+x	@ 四半期後
+ja	long	month	-1	先月
+ja	long	month	0	今月
+ja	long	month	1	来月
+ja	long	month	-x	@ か月前
+ja	long	month	+x	@ か月後
+ja	long	week	-1	先週
+ja	long	week	0	今週
+ja	long	week	1	来週
+ja	long	week	-x	@ 週間前
+ja	long	week	+x	@ 週間後
+ja	long	day	-2	一昨日
+ja	long	day	-1	昨日
+ja	long	day	0	今日
+ja	long	day	1	明日
+ja	long	day	2	明後日
+ja	long	day	-x	@ 日前
+ja	long	day	+x	@ 日後
+ja	long	hour	0	1 時間以内
+ja	long	hour	-x	@ 時間前
+ja	long	hour	+x	@ 時間後
+ja	long	minute	0	1 分以内
+ja	long	minute	-x	@ 分前
+ja	long	minute	+x	@ 分後
+ja	long	second	0	今
+ja	long	second	-x	@ 秒前
+ja	long	second	+x	@ 秒後
+ja	short	year	-1	昨年
+ja	short	year	0	今年
+ja	short	year	1	来年
+ja	short	year	-x	@ 年前
+ja	short	year	+x	@ 年後
+ja	short	quarter	-1	前四半期
+ja	short	quarter	0	今四半期
+ja	short	quarter	1	翌四半期
+ja	short	quarter	-x	@ 四半期前
+ja	short	quarter	+x	@ 四半期後
+ja	short	month	-1	先月
+ja	short	month	0	今月
+ja	short	month	1	来月
+ja	short	month	-x	@ か月前
+ja	short	month	+x	@ か月後
+ja	short	week	-1	先週
+ja	short	week	0	今週
+ja	short	week	1	来週
+ja	short	week	-x	@ 週間前
+ja	short	week	+x	@ 週間後
+ja	short	day	-2	一昨日
+ja	short	day	-1	昨日
+ja	short	day	0	今日
+ja	short	day	1	明日
+ja	short	day	2	明後日
+ja	short	day	-x	@ 日前
+ja	short	day	+x	@ 日後
+ja	short	hour	0	1 時間以内
+ja	short	hour	-x	@ 時間前
+ja	short	hour	+x	@ 時間後
+ja	short	minute	0	1 分以内
+ja	short	minute	-x	@ 分前
+ja	short	minute	+x	@ 分後
+ja	short	second	0	今
+ja	short	second	-x	@ 秒前
+ja	short	second	+x	@ 秒後
+ja	narrow	year	-1	昨年
+ja	narrow	year	0	今年
+ja	narrow	year	1	来年
+ja	narrow	year	-x	@年前
+ja	narrow	year	+x	@年後
+ja	narrow	quarter	-1	前四半期
+ja	narrow	quarter	0	今四半期
+ja	narrow	quarter	1	翌四半期
+ja	narrow	quarter	-x	@四半期前
+ja	narrow	quarter	+x	@四半期後
+ja	narrow	month	-1	先月
+ja	narrow	month	0	今月
+ja	narrow	month	1	来月
+ja	narrow	month	-x	@か月前
+ja	narrow	month	+x	@か月後
+ja	narrow	week	-1	先週
+ja	narrow	week	0	今週
+ja	narrow	week	1	来週
+ja	narrow	week	-x	@週間前
+ja	narrow	week	+x	@週間後
+ja	narrow	day	-2	一昨日
+ja	narrow	day	-1	昨日
+ja	narrow	day	0	今日
+ja	narrow	day	1	明日
+ja	narrow	day	2	明後日
+ja	narrow	day	-x	@日前
+ja	narrow	day	+x	@日後
+ja	narrow	hour	0	1 時間以内
+ja	narrow	hour	-x	@時間前
+ja	narrow	hour	+x	@時間後
+ja	narrow	minute	0	1 分以内
+ja	narrow	minute	-x	@分前
+ja	narrow	minute	+x	@分後
+ja	narrow	second	0	今
+ja	narrow	second	-x	@秒前
+ja	narrow	second	+x	@秒後
+ko	long	year	-1	작년
+ko	long	year	0	올해
+ko	long	year	1	내년
+ko	long	year	-x	@년 전
+ko	long	year	+x	@년 후
+ko	long	quarter	-1	지난 분기
+ko	long	quarter	0	이번 분기
+ko	long	quarter	1	다음 분기
+ko	long	quarter	-x	@분기 전
+ko	long	quarter	+x	@분기 후
+ko	long	month	-1	지난달
+ko	long	month	0	이번 달
+ko	long	month	1	다음 달
+ko	long	month	-x	@개월 전
+ko	long	month	+x	@개월 후
+ko	long	week	-1	지난주
+ko	long	week	0	이번 주
+ko	long	week	1	다음 주
+ko	long	week	-x	@주 전
+ko	long	week	+x	@주 후
+ko	long	day	-2	그저께
+ko	long	day	-1	어제
+ko	long	day	0	오늘
+ko	long	day	1	내일
+ko	long	day	2	모레
+ko	long	day	-x	@일 전
+ko	long	day	+x	@일 후
+ko	long	hour	0	현재 시간
+ko	long	hour	-x	@시간 전
+ko	long	hour	+x	@시간 후
+ko	long	minute	0	현재 분
+ko	long	minute	-x	@분 전
+ko	long	minute	+x	@분 후
+ko	long	second	0	지금
+ko	long	second	-x	@초 전
+ko	long	second	+x	@초 후
+ko	short	year	-1	작년
+ko	short	year	0	올해
+ko	short	year	1	내년
+ko	short	year	-x	@년 전
+ko	short	year	+x	@년 후
+ko	short	quarter	-1	지난 분기
+ko	short	quarter	0	이번 분기
+ko	short	quarter	1	다음 분기
+ko	short	quarter	-x	@분기 전
+ko	short	quarter	+x	@분기 후
+ko	short	month	-1	지난달
+ko	short	month	0	이번 달
+ko	short	month	1	다음 달
+ko	short	month	-x	@개월 전
+ko	short	month	+x	@개월 후
+ko	short	week	-1	지난주
+ko	short	week	0	이번 주
+ko	short	week	1	다음 주
+ko	short	week	-x	@주 전
+ko	short	week	+x	@주 후
+ko	short	day	-2	그저께
+ko	short	day	-1	어제
+ko	short	day	0	오늘
+ko	short	day	1	내일
+ko	short	day	2	모레
+ko	short	day	-x	@일 전
+ko	short	day	+x	@일 후
+ko	short	hour	0	현재 시간
+ko	short	hour	-x	@시간 전
+ko	short	hour	+x	@시간 후
+ko	short	minute	0	현재 분
+ko	short	minute	-x	@분 전
+ko	short	minute	+x	@분 후
+ko	short	second	0	지금
+ko	short	second	-x	@초 전
+ko	short	second	+x	@초 후
+ko	narrow	year	-1	작년
+ko	narrow	year	0	올해
+ko	narrow	year	1	내년
+ko	narrow	year	-x	@년 전
+ko	narrow	year	+x	@년 후
+ko	narrow	quarter	-1	지난 분기
+ko	narrow	quarter	0	이번 분기
+ko	narrow	quarter	1	다음 분기
+ko	narrow	quarter	-x	@분기 전
+ko	narrow	quarter	+x	@분기 후
+ko	narrow	month	-1	지난달
+ko	narrow	month	0	이번 달
+ko	narrow	month	1	다음 달
+ko	narrow	month	-x	@개월 전
+ko	narrow	month	+x	@개월 후
+ko	narrow	week	-1	지난주
+ko	narrow	week	0	이번 주
+ko	narrow	week	1	다음 주
+ko	narrow	week	-x	@주 전
+ko	narrow	week	+x	@주 후
+ko	narrow	day	-2	그저께
+ko	narrow	day	-1	어제
+ko	narrow	day	0	오늘
+ko	narrow	day	1	내일
+ko	narrow	day	2	모레
+ko	narrow	day	-x	@일 전
+ko	narrow	day	+x	@일 후
+ko	narrow	hour	0	현재 시간
+ko	narrow	hour	-x	@시간 전
+ko	narrow	hour	+x	@시간 후
+ko	narrow	minute	0	현재 분
+ko	narrow	minute	-x	@분 전
+ko	narrow	minute	+x	@분 후
+ko	narrow	second	0	지금
+ko	narrow	second	-x	@초 전
+ko	narrow	second	+x	@초 후
+th	long	year	-1	ปีที่แล้ว
+th	long	year	0	ปีนี้
+th	long	year	1	ปีหน้า
+th	long	year	-x	@ ปีที่แล้ว
+th	long	year	+x	ในอีก @ ปี
+th	long	quarter	-1	ไตรมาสที่แล้ว
+th	long	quarter	0	ไตรมาสนี้
+th	long	quarter	1	ไตรมาสหน้า
+th	long	quarter	-x	@ ไตรมาสที่แล้ว
+th	long	quarter	+x	ในอีก @ ไตรมาส
+th	long	month	-1	เดือนที่แล้ว
+th	long	month	0	เดือนนี้
+th	long	month	1	เดือนหน้า
+th	long	month	-x	@ เดือนที่ผ่านมา
+th	long	month	+x	ในอีก @ เดือน
+th	long	week	-1	สัปดาห์ที่แล้ว
+th	long	week	0	สัปดาห์นี้
+th	long	week	1	สัปดาห์หน้า
+th	long	week	-x	@ สัปดาห์ที่ผ่านมา
+th	long	week	+x	ในอีก @ สัปดาห์
+th	long	day	-2	เมื่อวานซืน
+th	long	day	-1	เมื่อวาน
+th	long	day	0	วันนี้
+th	long	day	1	พรุ่งนี้
+th	long	day	2	มะรืนนี้
+th	long	day	-x	@ วันที่ผ่านมา
+th	long	day	+x	ในอีก @ วัน
+th	long	hour	0	ชั่วโมงนี้
+th	long	hour	-x	@ ชั่วโมงที่ผ่านมา
+th	long	hour	+x	ในอีก @ ชั่วโมง
+th	long	minute	0	นาทีนี้
+th	long	minute	-x	@ นาทีที่ผ่านมา
+th	long	minute	+x	ในอีก @ นาที
+th	long	second	0	ขณะนี้
+th	long	second	-x	@ วินาทีที่ผ่านมา
+th	long	second	+x	ในอีก @ วินาที
+th	short	year	-1	ปีที่แล้ว
+th	short	year	0	ปีนี้
+th	short	year	1	ปีหน้า
+th	short	year	-x	@ ปีที่แล้ว
+th	short	year	+x	ใน @ ปี
+th	short	quarter	-1	ไตรมาสที่แล้ว
+th	short	quarter	0	ไตรมาสนี้
+th	short	quarter	1	ไตรมาสหน้า
+th	short	quarter	-x	@ ไตรมาสที่แล้ว
+th	short	quarter	+x	ใน @ ไตรมาส
+th	short	month	-1	เดือนที่แล้ว
+th	short	month	0	เดือนนี้
+th	short	month	1	เดือนหน้า
+th	short	month	-x	@ เดือนที่แล้ว
+th	short	month	+x	ใน @ เดือน
+th	short	week	-1	สัปดาห์ที่แล้ว
+th	short	week	0	สัปดาห์นี้
+th	short	week	1	สัปดาห์หน้า
+th	short	week	-x	@ สัปดาห์ที่แล้ว
+th	short	week	+x	ใน @ สัปดาห์
+th	short	day	-2	เมื่อวานซืน
+th	short	day	-1	เมื่อวาน
+th	short	day	0	วันนี้
+th	short	day	1	พรุ่งนี้
+th	short	day	2	มะรืนนี้
+th	short	day	-x	@ วันที่แล้ว
+th	short	day	+x	ใน @ วัน
+th	short	hour	0	ชั่วโมงนี้
+th	short	hour	-x	@ ชม. ที่แล้ว
+th	short	hour	+x	ใน @ ชม.
+th	short	minute	0	นาทีนี้
+th	short	minute	-x	@ นาทีที่แล้ว
+th	short	minute	+x	ใน @ นาที
+th	short	second	0	ขณะนี้
+th	short	second	-x	@ วินาทีที่แล้ว
+th	short	second	+x	ใน @ วินาที
+th	narrow	year	-1	ปีที่แล้ว
+th	narrow	year	0	ปีนี้
+th	narrow	year	1	ปีหน้า
+th	narrow	year	-x	@ ปีที่แล้ว
+th	narrow	year	+x	ใน @ ปี
+th	narrow	quarter	-1	ไตรมาสที่แล้ว
+th	narrow	quarter	0	ไตรมาสนี้
+th	narrow	quarter	1	ไตรมาสหน้า
+th	narrow	quarter	-x	@ ไตรมาสที่แล้ว
+th	narrow	quarter	+x	ใน @ ไตรมาส
+th	narrow	month	-1	เดือนที่แล้ว
+th	narrow	month	0	เดือนนี้
+th	narrow	month	1	เดือนหน้า
+th	narrow	month	-x	@ เดือนที่แล้ว
+th	narrow	month	+x	ใน @ เดือน
+th	narrow	week	-1	สัปดาห์ที่แล้ว
+th	narrow	week	0	สัปดาห์นี้
+th	narrow	week	1	สัปดาห์หน้า
+th	narrow	week	-x	@ สัปดาห์ที่แล้ว
+th	narrow	week	+x	ใน @ สัปดาห์
+th	narrow	day	-2	เมื่อวานซืน
+th	narrow	day	-1	เมื่อวาน
+th	narrow	day	0	วันนี้
+th	narrow	day	1	พรุ่งนี้
+th	narrow	day	2	มะรืนนี้
+th	narrow	day	-x	@ วันที่แล้ว
+th	narrow	day	+x	ใน @ วัน
+th	narrow	hour	0	ชั่วโมงนี้
+th	narrow	hour	-x	@ ชม. ที่แล้ว
+th	narrow	hour	+x	ใน @ ชม.
+th	narrow	minute	0	นาทีนี้
+th	narrow	minute	-x	@ นาทีที่แล้ว
+th	narrow	minute	+x	ใน @ นาที
+th	narrow	second	0	ขณะนี้
+th	narrow	second	-x	@ วินาทีที่แล้ว
+th	narrow	second	+x	ใน @ วินาที

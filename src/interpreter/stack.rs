@@ -1100,6 +1100,7 @@ impl<'a, B: Copy> Stack<'a, B> {
                             | HostConstructor::Disposable(_)
                             | HostConstructor::IntlLocale
                             | HostConstructor::IntlListFormat
+                            | HostConstructor::IntlRelativeTimeFormat
                             | HostConstructor::IntlNumberFormat
                             | HostConstructor::IntlDateTimeFormat
                             | HostConstructor::IntlCollator

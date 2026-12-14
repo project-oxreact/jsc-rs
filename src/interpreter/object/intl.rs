@@ -12,6 +12,7 @@ mod collator;
 mod date;
 mod list;
 mod number;
+mod relative;
 use super::*;
 use crate::intl::{Locale, LocaleOptions};
 use crate::property::Descriptor;
@@ -21,6 +22,7 @@ use std::rc::Rc;
 #[derive(Default)]
 pub(super) struct LocaleSlots {
     locales: RefCell<HashMap<Value, Rc<Locale>>>,
+    relatives: RefCell<HashMap<Value, Rc<relative::Formatter>>>,
     lists: RefCell<HashMap<Value, list::Formatter>>,
     numbers: RefCell<HashMap<Value, Rc<number::Formatter>>>,
     collators: RefCell<HashMap<Value, Rc<collator::Instance>>>,
@@ -38,6 +40,7 @@ impl LocaleSlots {
 
     pub(super) fn retain(&self, mut live: impl FnMut(Value) -> bool) {
         self.collators.borrow_mut().retain(|id, _| live(*id));
+        self.relatives.borrow_mut().retain(|id, _| live(*id));
         self.lists.borrow_mut().retain(|id, _| live(*id));
         self.dates.borrow_mut().retain(|id, _| live(*id));
         self.numbers.borrow_mut().retain(|id, _| live(*id));
@@ -51,6 +54,7 @@ pub(super) struct IntlRoots {
     pub(super) collator: Value,
     pub(super) collator_compare: Value,
     pub(super) list_format: Value,
+    pub(super) relative_time_format: Value,
     pub(super) number_format: Value,
     pub(super) number_format_target: Value,
     pub(super) date_time_format: Value,
@@ -171,6 +175,8 @@ impl Realm {
         }
         define(number_format, "constructor", ctor, true)?;
         let list_format = self.install_list_format(namespace, object, function)?;
+        let relative_time_format =
+            self.install_relative_time_format(namespace, object, function)?;
         // Without ICU there is no constructor, and these roots are unused.
         let collator = self.space.new_object(Some(object))?;
         let ctor = self.vm_function(function)?;
@@ -273,6 +279,7 @@ impl Realm {
             collator,
             collator_compare,
             list_format,
+            relative_time_format,
             number_format,
             number_format_target: method("")?,
             date_time_format,

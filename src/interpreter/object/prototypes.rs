@@ -67,6 +67,7 @@ pub(super) struct Prototypes {
     pub(super) collator: Value,
     pub(super) collator_compare: Value,
     pub(super) list_format: Value,
+    pub(super) relative_time_format: Value,
     pub(super) number_format: Value,
     pub(super) number_format_target: Value,
     pub(super) temporal_partial: [Value; 4],
@@ -208,6 +209,7 @@ impl Prototypes {
             self.collator,
             self.collator_compare,
             self.list_format,
+            self.relative_time_format,
             self.number_format,
             self.number_format_target,
             self.temporal,
@@ -378,6 +380,7 @@ impl Realm {
             | HostConstructor::TemporalPlainDate => 3.0,
             HostConstructor::Date => 7.0,
             HostConstructor::IntlListFormat
+            | HostConstructor::IntlRelativeTimeFormat
             | HostConstructor::IntlNumberFormat
             | HostConstructor::IntlDateTimeFormat
             | HostConstructor::IntlCollator
@@ -1648,6 +1651,7 @@ impl Realm {
             collator: intl.collator,
             collator_compare: intl.collator_compare,
             list_format: intl.list_format,
+            relative_time_format: intl.relative_time_format,
             number_format: intl.number_format,
             number_format_target: intl.number_format_target,
             temporal_partial: temporal.partial,

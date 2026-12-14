@@ -361,6 +361,7 @@ pub(super) enum Host {
     IntlIsStringOrObject,
     IntlCollator(&'static str),
     IntlListFormat(&'static str),
+    IntlRelativeTimeFormat(&'static str),
     IntlNumberCreate,
     IntlNumberMethod(&'static str),
     IntlDateTimeCreate,
@@ -1915,6 +1916,7 @@ impl Builtin {
                     | Host::IntlIsStringOrObject
                     | Host::IntlCollator(_)
                     | Host::IntlListFormat(_)
+                    | Host::IntlRelativeTimeFormat(_)
                     | Host::IntlNumberCreate
                     | Host::IntlNumberMethod(_)
                     | Host::IntlDateTimeCreate
@@ -2329,6 +2331,9 @@ impl Builtin {
             Host::IntlIsStringOrObject => Word::from_bool(runtime.intl_is_string_or_object(first)),
             Host::IntlCollator(name) => return runtime.intl_collator_method(name, args, site),
             Host::IntlListFormat(name) => return runtime.intl_list_format(name, args, site),
+            Host::IntlRelativeTimeFormat(name) => {
+                return runtime.intl_relative_time_format(name, args, site);
+            }
             Host::IntlNumberCreate => return runtime.intl_number_create(args, site),
             Host::IntlNumberOption(name) => return runtime.intl_number_option(name, args, site),
             Host::IntlNumberMethod(name) => return runtime.intl_number_method(name, args, site),

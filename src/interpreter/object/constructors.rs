@@ -13,6 +13,7 @@ pub(crate) enum HostConstructor {
     Date,
     IntlLocale,
     IntlListFormat,
+    IntlRelativeTimeFormat,
     IntlNumberFormat,
     IntlCollator,
     TemporalPartial(crate::temporal::partial_date::PartialKind),
@@ -236,6 +237,7 @@ impl Runtime<'_> {
                                 | HostConstructor::RegExp
                                 | HostConstructor::IntlLocale
                                 | HostConstructor::IntlListFormat
+                                | HostConstructor::IntlRelativeTimeFormat
                                 | HostConstructor::IntlNumberFormat
                                 | HostConstructor::IntlCollator
                                 | HostConstructor::TemporalPartial(_)

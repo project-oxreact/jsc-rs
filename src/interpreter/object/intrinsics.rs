@@ -126,7 +126,9 @@ pub(crate) enum BuiltinFrame {
     IntlCollatorConstruct(bool),
     IntlCollatorMethod(&'static str),
     IntlListConstruct(bool),
+    IntlRelativeConstruct(bool),
     IntlListMethod(&'static str),
+    IntlRelativeMethod(&'static str),
     IntlNumberConstruct(bool),
     IntlNumberMethod(&'static str),
     IntlDateTimeConstruct,
@@ -331,6 +333,8 @@ impl BuiltinFrame {
             Self::IntlCollatorConstruct(_)
             | Self::IntlCollatorMethod("get compare" | "resolvedOptions") => 0,
             Self::IntlListConstruct(_) | Self::IntlListMethod("resolvedOptions") => 0,
+            Self::IntlRelativeMethod("format" | "formatToParts") => 2,
+            Self::IntlRelativeConstruct(_) | Self::IntlRelativeMethod("resolvedOptions") => 0,
             Self::IntlNumberConstruct(_)
             | Self::IntlNumberMethod("get format" | "resolvedOptions")
             | Self::IntlDateTimeConstruct
@@ -460,6 +464,9 @@ impl BuiltinFrame {
             }
             Some(HostConstructor::IntlCollator) => {
                 return Some(Self::IntlCollatorConstruct(construct));
+            }
+            Some(HostConstructor::IntlRelativeTimeFormat) => {
+                return Some(Self::IntlRelativeConstruct(construct));
             }
             Some(HostConstructor::IntlListFormat) => {
                 return Some(Self::IntlListConstruct(construct));
@@ -1100,6 +1107,7 @@ impl HostConstructor {
             self,
             Self::Date
                 | Self::IntlListFormat
+                | Self::IntlRelativeTimeFormat
                 | Self::IntlNumberFormat
                 | Self::IntlDateTimeFormat
                 | Self::IntlCollator
@@ -1140,6 +1148,7 @@ impl HostConstructor {
                 | Self::Disposable(_)
                 | Self::IntlLocale
                 | Self::IntlListFormat
+                | Self::IntlRelativeTimeFormat
                 | Self::IntlNumberFormat
                 | Self::IntlDateTimeFormat
                 | Self::IntlCollator
@@ -1200,7 +1209,9 @@ impl HostConstructor {
                         | IntlCollatorConstruct(_)
                         | IntlCollatorMethod(_)
                         | IntlListConstruct(_)
+                        | IntlRelativeConstruct(_)
                         | IntlListMethod(_)
+                        | IntlRelativeMethod(_)
                         | IntlNumberConstruct(_)
                         | IntlNumberMethod(_)
                         | IntlDateTimeConstruct
@@ -1297,6 +1308,7 @@ impl HostConstructor {
             Self::Date
             | Self::IntlLocale
             | Self::IntlListFormat
+            | Self::IntlRelativeTimeFormat
             | Self::IntlNumberFormat
             | Self::IntlCollator
             | Self::TemporalPartial(_)
