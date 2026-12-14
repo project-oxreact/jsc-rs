@@ -1,0 +1,19 @@
+fa arabext ‎−۰:۰۰:۰۱٫۱۲۵ [["literal",8206],["minusSign",8722]]
+fa-IR arabext ‎−۰:۰۰:۰۱٫۱۲۵ [["literal",8206],["minusSign",8722]]
+fa-u-nu-latn latn ‎−0:00:01.125 [["literal",8206],["minusSign",8722]]
+fa-u-nu-arab arab ؜-٠:٠٠:٠١٫١٢٥ [["literal",1564],["minusSign",45]]
+fa arabext ‎−۰:۰۰:۰۱٫۱۲۵ [["literal",8206],["minusSign",8722]]
+en-u-nu-arabext arabext ‎-‎۰:۰۰:۰۱٫۱۲۵ [["literal",8206],["minusSign",45],["literal",8206]]
+ar-EG arab ؜-٠:٠٠:٠١٫١٢٥ [["literal",1564],["minusSign",45]]
+ga,fr ga -1,234,567 lá, 2 u agus 1 soic
+sr-Latn sr-Latn -1.234.567 dana, 2 sata i 1 sekunda
+sw-KE sw-KE siku -1,234,567, saa 2 na sekunde 1
+is-IS is-IS -1.234.567 dagar, 2 klukkustundir og 1 sekúnda
+pt-AO pt-AO -1 234 567 dias, 2 horas e 1 segundo
+cy-GB cy-GB -1,234,567 diwrnod, 2 awr, 1 eiliad
+zh-Hant-TW zh-Hant-TW -1,234,567 天 2 小時 1 秒
+yue-HK yue-HK -1,234,567 天 2 小時 1 秒
+en-IN en-IN -12,34,567 days, 2 hours, 1 second
+tok tok -1 23 45 67 d, 2 h, 1 s
+fa-AF fa-AF ‎−۱٬۲۳۴٬۵۶۷ روز،‏ ۲ ساعت، و ۱ ثانیه
+ en-US -1,234,567 days, 2 hours, 1 second

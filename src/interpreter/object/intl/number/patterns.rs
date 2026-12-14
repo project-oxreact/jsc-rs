@@ -8,11 +8,6 @@ type Key = (&'static str, &'static str);
 static RECORDS: LazyLock<HashMap<Key, &'static str>> = LazyLock::new(|| {
     include_str!("../number_patterns.tsv")
         .lines()
-        .chain(
-            include_str!("../duration/data.tsv")
-                .lines()
-                .filter(|row| !row.starts_with("locale\t") && !row.starts_with("digits\t")),
-        )
         .map(|line| {
             let (locale, record) = line.split_once('\t').unwrap();
             let (key, value) = record.split_once('\t').unwrap();
@@ -162,6 +157,10 @@ impl Patterns {
     // of 100 after the small integers. Separate tables cover visible zeros
     // and nonzero fractions. Never convert a large coefficient to f64.
     fn category(&self, coefficient: Option<&str>) -> Result<u8, Error> {
+        Self::category_for(self.plural, coefficient)
+    }
+
+    fn category_for(plural: &str, coefficient: Option<&str>) -> Result<u8, Error> {
         let Some(text) = coefficient else {
             return Ok(b'x');
         };
@@ -186,7 +185,7 @@ impl Patterns {
         } else {
             2
         };
-        self.plural
+        plural
             .as_bytes()
             .get(table * 201 + index)
             .copied()
@@ -276,6 +275,23 @@ fn apply(
         }
     }
     result
+}
+
+/// Apply a DurationFormat CLDR unit pattern without adding any duration-only
+/// locale records to the global NumberFormat inventory.
+pub(in crate::interpreter::object::intl) fn duration_unit(
+    plural: &'static str,
+    pattern: &str,
+    coefficient: Option<&str>,
+    parts: Vec<Part>,
+) -> Result<Vec<Part>, Error> {
+    Ok(apply(
+        pattern,
+        Patterns::category_for(plural, coefficient)?,
+        false,
+        None,
+        parts,
+    ))
 }
 
 fn literal(out: &mut Vec<Part>, text: &str) {
