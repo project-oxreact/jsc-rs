@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Regenerate display_names_data.tsv with the pinned C++ JSC shell:
 //   $NATIVE_JSC display_names_data.js > display_names_data.tsv
-// Records are locale, type, style, code and name. A short or narrow record,
+// Records are locale, type, style, code and name. `pattern` records hold the
+// text that composes a language with its subtags. A short or narrow record,
 // or a standard-language record, is omitted when it repeats the long or
 // dialect name.
 const locales = ["en", "en-US", "en-GB", "de", "de-DE", "es", "es-ES", "fr", "fr-FR", "he", "ja", "ja-JP", "zh", "zh-CN"];
@@ -14,7 +15,19 @@ const codes = {
     calendar: words("buddhist chinese coptic dangi ethioaa ethiopic gregory hebrew indian islamic islamic-civil islamic-rgsa islamic-tbla islamic-umalqura iso8601 japanese persian roc"),
     dateTimeField: words("era year quarter month weekOfYear weekday day dayPeriod hour minute second timeZoneName"),
 };
+function composition(locale) {
+    const of = (type, style, code) => new Intl.DisplayNames(locale, { type, style, fallback: "none" }).of(code);
+    const french = of("language", "long", "fr");
+    const belgium = of("region", "long", "BE");
+    const latin = of("script", "long", "Latn");
+    const pattern = of("language", "long", "fr-BE").replace(french, "{0}").replace(belgium, "{1}");
+    const both = of("language", "long", "fr-Latn-BE");
+    const separator = both.slice(both.indexOf(latin) + latin.length, both.lastIndexOf(belgium));
+    print([locale, "pattern", "long", "name", pattern].join("\t"));
+    print([locale, "pattern", "long", "separator", separator].join("\t"));
+}
 for (const locale of locales) {
+    composition(locale);
     for (const type in codes) {
         const names = (style, languageDisplay) => {
             const display = new Intl.DisplayNames(locale, { type, style, languageDisplay, fallback: "none" });
