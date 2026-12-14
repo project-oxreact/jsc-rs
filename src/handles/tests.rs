@@ -848,3 +848,221 @@ fn sweeping_rejects_reentry_and_commits_each_drop_before_unwind() {
     }
     assert_eq!(count.get(), 6);
 }
+
+#[test]
+fn dense_protect_rejects_stale_handles_before_and_after_slot_reuse() {
+    let vm = TestVm::new();
+    let old = obj(&vm, 1);
+    let old_handle = old.handle().unwrap();
+    vm.protect(old).unwrap();
+    assert_eq!(vm.protect_count(old), Ok(1));
+    assert_eq!(vm.unprotect(old), Ok(true));
+    assert_eq!(collect(&vm).freed_cells, 1);
+
+    // Stale handle before slot reuse.
+    assert_eq!(vm.protect(old), Err(VmError::Stale));
+    assert_eq!(vm.unprotect(old), Err(VmError::Stale));
+    assert_eq!(vm.protect_count(old), Err(VmError::Stale));
+
+    // Reuse the exact same slot index with a bumped generation.
+    let reused = obj(&vm, 2);
+    let reused_handle = reused.handle().unwrap();
+    assert_eq!(reused_handle.index(), old_handle.index());
+    assert_ne!(reused_handle.generation(), old_handle.generation());
+
+    // Stale handle when reused slot is unprotected.
+    assert_eq!(vm.protect(old), Err(VmError::Stale));
+    assert_eq!(vm.unprotect(old), Err(VmError::Stale));
+    assert_eq!(vm.protect_count(old), Err(VmError::Stale));
+    assert_eq!(vm.protect_count(reused), Ok(0));
+
+    // Stale handle when reused slot IS protected must never touch the live occupant.
+    vm.protect(reused).unwrap();
+    vm.protect(reused).unwrap();
+    assert_eq!(vm.protect(old), Err(VmError::Stale));
+    assert_eq!(vm.unprotect(old), Err(VmError::Stale));
+    assert_eq!(vm.protect_count(old), Err(VmError::Stale));
+    assert_eq!(vm.protect_count(reused), Ok(2));
+
+    assert_eq!(vm.unprotect(reused), Ok(false));
+    assert_eq!(vm.unprotect(reused), Ok(true));
+    assert_eq!(collect(&vm).freed_cells, 1);
+    assert_eq!(vm.stats().unwrap().heap_roots, 0);
+    vm.verify().unwrap();
+}
+
+#[test]
+fn dense_protect_rejects_identical_slot_and_generation_across_vms() {
+    let vm1 = TestVm::new();
+    let vm2 = TestVm::new();
+    let a = obj(&vm1, 10);
+    let b = obj(&vm2, 20);
+    assert_eq!(a.handle().unwrap().index(), b.handle().unwrap().index());
+    assert_eq!(
+        a.handle().unwrap().generation(),
+        b.handle().unwrap().generation()
+    );
+
+    vm1.protect(a).unwrap();
+    vm1.protect(a).unwrap();
+    assert_eq!(vm1.protect(b), Err(VmError::WrongVm));
+    assert_eq!(vm1.unprotect(b), Err(VmError::WrongVm));
+    assert_eq!(vm1.protect_count(b), Err(VmError::WrongVm));
+    assert_eq!(vm1.write(b, |o| o.label = 99), Err(VmError::WrongVm));
+    assert_eq!(vm2.protect(a), Err(VmError::WrongVm));
+    assert_eq!(vm2.unprotect(a), Err(VmError::WrongVm));
+    assert_eq!(vm2.protect_count(a), Err(VmError::WrongVm));
+
+    // vm1's slot 0 entry and payload remain untouched.
+    assert_eq!(vm1.protect_count(a), Ok(2));
+    assert_eq!(vm1.read(a, |o| o.label), Ok(10));
+    assert_eq!(vm2.protect_count(b), Ok(0));
+    assert_eq!(vm2.read(b, |o| o.label), Ok(20));
+
+    assert_eq!(vm1.unprotect(a), Ok(false));
+    assert_eq!(vm1.unprotect(a), Ok(true));
+    assert_eq!(collect(&vm1).freed_cells, 1);
+    assert_eq!(collect(&vm2).freed_cells, 1);
+    vm1.verify().unwrap();
+    vm2.verify().unwrap();
+}
+
+#[test]
+fn dense_protect_sparse_high_index_footprint_and_tail_reclamation() {
+    // Niche optimization via NonZeroUsize keeps Option<Protected> equal to Protected.
+    assert_eq!(size_of::<Option<Protected>>(), size_of::<Protected>());
+    #[cfg(target_pointer_width = "64")]
+    assert_eq!(size_of::<Option<Protected>>(), 24);
+
+    let vm = TestVm::new();
+    let low = obj(&vm, 1);
+    vm.protect(low).unwrap();
+    let mut high = low;
+    for i in 1..4096u32 {
+        high = obj(&vm, i);
+    }
+    assert_eq!(high.handle().unwrap().index(), 4095);
+    vm.protect(high).unwrap();
+    assert_eq!(collect(&vm).freed_cells, 4094);
+    assert_eq!(vm.stats().unwrap().protected_cells, 2);
+    assert_eq!(vm.state.borrow().protected.len(), 4096);
+    vm.verify().unwrap();
+
+    // Unprotecting the high-index sparse cell trims trailing Nones and shrinks capacity.
+    assert_eq!(vm.unprotect(high), Ok(true));
+    {
+        let st = vm.state.borrow();
+        assert_eq!(st.protected.len(), 1);
+        assert!(st.protected.capacity() <= 8);
+    }
+    assert_eq!(collect(&vm).freed_cells, 1);
+    assert!(alive(&vm, low));
+    assert!(!alive(&vm, high));
+    vm.verify().unwrap();
+
+    // Releasing the final protected cell reclaims the table to zero capacity.
+    assert_eq!(vm.unprotect(low), Ok(true));
+    {
+        let st = vm.state.borrow();
+        assert!(st.protected.is_empty());
+        assert_eq!(st.protected.capacity(), 0);
+    }
+    assert_eq!(collect(&vm).freed_cells, 1);
+    assert_eq!(vm.stats().unwrap().heap_roots, 0);
+    vm.verify().unwrap();
+}
+
+#[test]
+fn deferred_releases_and_cost_reconciliation_survive_drop_during_unwind() {
+    #[derive(Default)]
+    struct Tracked {
+        bytes: Vec<u8>,
+    }
+    impl Trace for Tracked {
+        const TRACKED_COST: bool = true;
+        fn trace(&self, _tracer: &mut Tracer<'_, Self>) {}
+        fn cost(&self) -> usize {
+            size_of::<Self>() + self.bytes.capacity()
+        }
+    }
+
+    // 1. Guards dropped during unwind after vm.write releases its borrow.
+    let vm = Vm::<Tracked>::new();
+    let owner = vm.alloc(Tracked::default()).unwrap();
+    let victim_strong = vm.alloc(Tracked::default()).unwrap();
+    let victim_scoped = vm.alloc(Tracked::default()).unwrap();
+    let victim_weak = vm.alloc(Tracked::default()).unwrap();
+    vm.protect(owner).unwrap();
+    let strong = Strong::new(&vm, Some(victim_strong)).unwrap();
+    let scope = vm.scope().unwrap();
+    scope.root(victim_scoped).unwrap();
+    let weak = Weak::new(&vm, victim_weak).unwrap();
+    assert_eq!(vm.stats().unwrap().heap_roots, 3);
+
+    let panicked = catch_unwind(AssertUnwindSafe(|| {
+        let _outer_strong = strong;
+        let _outer_scope = scope;
+        let _outer_weak = weak;
+        let _ = vm.write(owner, |o| {
+            o.bytes.reserve_exact(256);
+            assert_eq!(vm.stats(), Err(VmError::Busy));
+            panic!("simulated unwind during vm.write");
+        });
+    }));
+    assert!(panicked.is_err());
+    assert_eq!(vm.collect().unwrap().freed_cells, 3);
+    vm.verify().unwrap();
+    assert_eq!(vm.unprotect(owner), Ok(true));
+    assert_eq!(vm.collect().unwrap().live_cells, 0);
+    vm.verify().unwrap();
+
+    // 2. Guards dropped *inside* a panicking vm.write closure (queued in deferred).
+    let vm2 = Vm::<Tracked>::new();
+    let owner2 = vm2.alloc(Tracked::default()).unwrap();
+    let inner_strong_cell = vm2.alloc(Tracked::default()).unwrap();
+    let inner_scope_cell = vm2.alloc(Tracked::default()).unwrap();
+    let inner_weak_cell = vm2.alloc(Tracked::default()).unwrap();
+    vm2.protect(owner2).unwrap();
+    let inner_strong = Strong::new(&vm2, Some(inner_strong_cell)).unwrap();
+    let inner_scope = vm2.scope().unwrap();
+    inner_scope.root(inner_scope_cell).unwrap();
+    let inner_weak = Weak::new(&vm2, inner_weak_cell).unwrap();
+    let initial_bytes = vm2.telemetry().unwrap().live_bytes;
+
+    let panicked2 = catch_unwind(AssertUnwindSafe(|| {
+        let _ = vm2.write(owner2, |o| {
+            // Mutate tracked payload capacity so pending_cost must reconcile after unwind.
+            o.bytes.reserve_exact(512);
+            // Dropping these inside vm.write defers all releases while state is borrowed.
+            drop(inner_strong);
+            drop(inner_scope);
+            drop(inner_weak);
+            panic!("unwind with queued deferred releases");
+        });
+    }));
+    assert!(panicked2.is_err());
+    assert!(vm2.has_deferred.get());
+
+    // Next VM operation drains deferred releases and reconciles pending_cost cleanly.
+    let stats = vm2.stats().unwrap();
+    assert!(!vm2.has_deferred.get());
+    assert_eq!(stats.scopes, 0);
+    assert_eq!(stats.strong_slots, 0);
+    assert_eq!(stats.weaks, 0);
+    assert_eq!(stats.heap_roots, 1);
+    assert!(vm2.telemetry().unwrap().live_bytes >= initial_bytes + 512);
+
+    let report = vm2.collect().unwrap();
+    assert_eq!(report.freed_cells, 3);
+    assert_eq!(report.live_cells, 1);
+    assert!(!vm2.is_live(inner_strong_cell).unwrap());
+    assert!(!vm2.is_live(inner_scope_cell).unwrap());
+    assert!(!vm2.is_live(inner_weak_cell).unwrap());
+    assert!(vm2.is_live(owner2).unwrap());
+    vm2.verify().unwrap();
+
+    assert_eq!(vm2.unprotect(owner2), Ok(true));
+    assert_eq!(vm2.collect().unwrap().live_cells, 0);
+    assert_eq!(vm2.stats().unwrap().heap_roots, 0);
+    vm2.verify().unwrap();
+}
