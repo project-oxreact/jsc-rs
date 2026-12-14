@@ -211,3 +211,19 @@ impl OpaqueJSContext {
         Some(())
     }
 }
+
+impl OpaqueJSContext {
+    pub(super) fn unregister_objects(&self, dead: &std::collections::HashSet<usize>) {
+        if dead.is_empty() {
+            return;
+        }
+        if let Ok(mut registry) = REGISTRY.lock()
+            && let Some(realm) = registry.realms.get_mut(&self.id)
+        {
+            realm.objects.retain(|id| !dead.contains(id));
+            for id in dead {
+                registry.owners.remove(id);
+            }
+        }
+    }
+}

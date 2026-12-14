@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: BSD-3-Clause
+use super::*;
+use crate::compiler::{PersistentOutcome, PersistentStep};
+use crate::embedding::context::Evaluated;
+
+fn units(text: &str) -> Vec<u16> {
+    text.encode_utf16().collect()
+}
+
+fn eval(ctx: &Arc<OpaqueJSContext>, text: &str) -> usize {
+    let Evaluated::Normal(id) = ctx.evaluate(&units(text), true).unwrap() else {
+        panic!("script threw: {text}");
+    };
+    id
+}
+
+fn collect(ctx: &Arc<OpaqueJSContext>) {
+    let worker = ctx.evaluator.get().unwrap().as_ref().unwrap();
+    let ctx = ctx.clone();
+    worker
+        .call(move |session| ctx.collect_live(session.as_mut().unwrap()))
+        .unwrap()
+        .unwrap();
+}
+
+#[test]
+fn persistent_global_and_cyclic_aliases_across_group_members() {
+    let id = OpaqueJSContext::create().unwrap();
+    let a = OpaqueJSContext::lookup(id).unwrap();
+    let peer = OpaqueJSContext::create_in_group(a.group_id).unwrap();
+    let b = OpaqueJSContext::lookup(peer).unwrap();
+    let global = a.global_object().unwrap();
+    let x = units("x");
+    let n = b.immediate(ValueBits::from_i32(33)).unwrap();
+    b.set_property(global, &x, n, 0).unwrap();
+    assert_eq!(eval(&a, "globalThis.x"), n);
+    assert_eq!(eval(&a, "globalThis"), global);
+    assert_ne!(eval(&b, "globalThis"), global);
+    assert_eq!(
+        eval(&b, "globalThis.x"),
+        b.immediate(ValueBits::UNDEFINED).unwrap()
+    );
+    let obj = eval(&a, "var c={n:1}, o={a:c,b:c}; c.parent=o; o");
+    let child = b.get_property(obj, &units("a")).unwrap();
+    assert_eq!(a.get_property(obj, &units("b")).unwrap(), child);
+    assert_eq!(eval(&a, "o"), obj);
+    assert_eq!(eval(&a, "c"), child);
+    assert_eq!(b.get_property(child, &units("parent")).unwrap(), obj);
+    b.set_property(child, &units("n"), n, 0).unwrap();
+    assert_eq!(eval(&a, "o.b.n"), n);
+    eval(&a, "o.a.n=77");
+    assert_eq!(b.get_property(child, &units("n")).unwrap(), eval(&a, "77"));
+    assert_eq!(b.protect(obj, true), Some(1));
+    collect(&a);
+    assert_eq!(eval(&a, "o.a"), child);
+    OpaqueJSContext::release(id);
+    drop(a);
+    assert_eq!(b.get_property(obj, &units("b")).unwrap(), child);
+    assert!(OpaqueJSContext::lookup(id).is_none());
+    assert_eq!(b.protect(obj, false), Some(0));
+    OpaqueJSContext::release(peer);
+}
+
+#[test]
+fn persistent_roots_reclaim_stale_tokens_and_keep_protected_closures() {
+    let id = OpaqueJSContext::create().unwrap();
+    let ctx = OpaqueJSContext::lookup(id).unwrap();
+    let obj = eval(&ctx, "({x:42})");
+    let f = eval(&ctx, "((n)=>()=>++n)(41)");
+    assert!(ctx.is_live_function(f));
+    assert_eq!(ctx.protect(obj, true), Some(1));
+    assert_eq!(ctx.protect(obj, true), Some(2));
+    ctx.protect(f, true).unwrap();
+    assert_eq!(ctx.protect(obj, false), Some(1));
+    collect(&ctx);
+    assert_eq!(
+        ctx.get_property(obj, &units("x")).unwrap(),
+        eval(&ctx, "42")
+    );
+    let owner = ctx.clone();
+    ctx.evaluator
+        .get()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .call(move |session| {
+            let session = session.as_mut().unwrap();
+            let function = owner.import(session, f).unwrap();
+            let PersistentStep::Done(PersistentOutcome::Value(RuntimeValue::Scalar(result))) =
+                session
+                    .call(function, ValueBits::UNDEFINED.into(), &[], 10000)
+                    .unwrap()
+            else {
+                panic!("closure did not return")
+            };
+            assert_eq!(result.as_number(), Some(42.));
+        })
+        .unwrap();
+    ctx.protect(obj, false).unwrap();
+    ctx.protect(f, false).unwrap();
+    collect(&ctx);
+    assert!(ctx.decode(obj).is_none());
+    assert!(OpaqueJSContextGroup::owner(obj).is_none());
+    assert!(!ctx.is_live_function(f));
+    for _ in 0..20 {
+        assert_ne!(eval(&ctx, "({x:1})"), obj);
+        collect(&ctx);
+    }
+    assert!(ctx.get_property(obj, &units("x")).is_err());
+    assert!(ctx.protect(obj, true).is_none());
+    assert_eq!(
+        ctx.evaluator
+            .get()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .call(|s| s.as_ref().unwrap().handles.roots.len())
+            .unwrap(),
+        1
+    );
+    OpaqueJSContext::release(id);
+}
+
+#[test]
+fn persistent_host_mapping_and_collection_during_suspension() {
+    let id = OpaqueJSContext::create().unwrap();
+    let ctx = OpaqueJSContext::lookup(id).unwrap();
+    let host = ctx.make_function(Some(&units("host")), None).unwrap();
+    ctx.set_property(ctx.global_object().unwrap(), &units("host"), host, 0)
+        .unwrap();
+    let temp = eval(&ctx, "({x:1})");
+    let worker = ctx.evaluator.get().unwrap().as_ref().unwrap();
+    let owner = ctx.clone();
+    let arg = worker
+        .call(move |s| {
+            let s = s.as_mut().unwrap();
+            let PersistentStep::Host(call) = s.begin(&units("host({n:1}).n"), 10000).unwrap()
+            else {
+                panic!("missing callback")
+            };
+            assert_eq!(owner.host_id(s, call.id), Some(host));
+            assert_eq!(owner.export(s, call.function).unwrap(), host);
+            owner.export(s, call.args[0].clone()).unwrap()
+        })
+        .unwrap();
+    collect(&ctx);
+    assert!(ctx.decode(temp).is_some());
+    ctx.set_property(
+        arg,
+        &units("n"),
+        ctx.immediate(ValueBits::from_i32(42)).unwrap(),
+        0,
+    )
+    .unwrap();
+    let owner = ctx.clone();
+    worker
+        .call(move |s| {
+            let s = s.as_mut().unwrap();
+            let answer = owner.import(s, arg).unwrap();
+            let PersistentStep::Done(PersistentOutcome::Value(RuntimeValue::Scalar(result))) =
+                s.resume(Ok(answer)).unwrap()
+            else {
+                panic!("resume failed")
+            };
+            assert_eq!(result.as_number(), Some(42.));
+        })
+        .unwrap();
+    collect(&ctx);
+    assert!(ctx.decode(temp).is_none());
+    OpaqueJSContext::release(id);
+}

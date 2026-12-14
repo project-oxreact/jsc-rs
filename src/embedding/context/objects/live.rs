@@ -185,3 +185,90 @@ impl OpaqueJSContext {
         })
     }
 }
+
+impl OpaqueJSContext {
+    /// Drop only the embedding's temporary roots. The VM traces script
+    /// reachability, including captured lexical environments and queued jobs.
+    /// A suspended caller can still be using any of the handles it received.
+    pub(in crate::embedding) fn collect_live(
+        &self,
+        session: &mut Persistent,
+    ) -> Result<usize, Failure> {
+        if session.is_suspended() || session.handles.roots.is_empty() {
+            return session.collect(&[]).map_err(|_| Failure::Execution);
+        }
+        let global = self.bind_global(session)?;
+        let RuntimeValue::Object(realm) = session.global_this().map_err(|_| Failure::Execution)?
+        else {
+            return Err(Failure::Execution);
+        };
+        // Serialize with protect/unprotect. No script or host call runs in
+        // this section. Detached C containers are not traced by the VM.
+        let mut values = self.values.lock().map_err(|_| Failure::Execution)?;
+        let mut keep = HashSet::from([global]);
+        for (&id, entry) in values.iter() {
+            if entry.protections != 0 {
+                keep.insert(id);
+            }
+            if let Some((_, props)) = mutation::data(Some(entry)) {
+                if props.live_owner == Some(self.id) {
+                    continue;
+                }
+                keep.extend(props.prototype);
+                keep.extend(
+                    props
+                        .lookup
+                        .values()
+                        .chain(props.symbols.values())
+                        .map(|s| s.id),
+                );
+                if let Some(private) = &props.private {
+                    keep.extend(private.entries.values().copied());
+                }
+            }
+        }
+        session.handles.roots.retain(|id, _| keep.contains(id));
+        let result = session.collect(&[]);
+        // A cell can survive through JS even when it has no C protections.
+        // Reacquire by full heap/slot/generation, never by slot alone.
+        let mut dead = HashSet::new();
+        let mut retained = Vec::new();
+        for (&cell, &id) in &session.handles.ids {
+            if !session.handles.roots.contains_key(&id) {
+                match realm.live_cell(cell).map_err(|_| Failure::Execution)? {
+                    Some(value) => retained.push((id, value)),
+                    None => {
+                        dead.insert(id);
+                    }
+                }
+            }
+        }
+        for (id, value) in retained {
+            session.root_handle(id, value);
+        }
+        session.handles.ids.retain(|_, id| !dead.contains(id));
+        session.handles.hosts.retain(|_, id| !dead.contains(id));
+        // A callback can also be registered in a sibling VM, and detached
+        // objects have an independent lifetime in the existing C store.
+        dead.retain(|id| {
+            mutation::data(values.get(id)).is_some_and(|(_, p)| p.live_owner == Some(self.id))
+                || matches!(values.get(id).map(|e| &e.value), Some(Value::Symbol(_)))
+        });
+        for id in &dead {
+            if let Some(entry) = values.remove(id)
+                && let Some((_, props)) = mutation::data(Some(&entry))
+            {
+                for other in props.links.keys() {
+                    if let Some(peer) = mutation::edit(&mut values, *other) {
+                        peer.links.remove(id);
+                    }
+                }
+            }
+        }
+        self.unregister_objects(&dead);
+        result.map_err(|_| Failure::Execution)
+    }
+}
+
+#[cfg(test)]
+mod tests;
