@@ -821,6 +821,13 @@ fn define_one(
     reflect: bool,
 ) -> Result<bool, Error> {
     let space = &runtime.realm().space;
+    let mut severed = None;
+    if runtime.realm().arguments.borrow().contains_key(&target) {
+        let object = runtime.realm().root(target)?;
+        severed = object
+            .argument_severed_by(property, descriptor)?
+            .map(|(index, value)| (object, index, value));
+    }
     // A canonical numeric key of a typed array names an element, not a property of the object.
     if let Some(outcome) = runtime.realm().typed_define(target, property, descriptor)? {
         return match outcome {
@@ -860,7 +867,12 @@ fn define_one(
         space.define_own_property(target, property, &descriptor)
     };
     match result {
-        Ok(()) => Ok(true),
+        Ok(()) => {
+            if let Some((object, index, value)) = severed {
+                object.sever_argument(index, value);
+            }
+            Ok(true)
+        }
         Err(error) if reflect && error.is_rejection() => Ok(false),
         Err(error) => Err(fail(runtime, error, site)),
     }
