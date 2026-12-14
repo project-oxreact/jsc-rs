@@ -128,17 +128,24 @@ impl OpaqueJSContext {
             } else {
                 ctx.import(session, input)?
             };
-            match object.embedding_put(prop, value, (flags != 0).then(|| slot.attributes())) {
-                Ok(()) => (),
-                Err(crate::interpreter::Error::Accessor(call)) => {
-                    return accessor(session, *call).map(drop);
-                }
-                Err(_) => return Err(Failure::Execution),
-            }
-            // Keep the view used by detached JSON graphs and C prototypes
-            // coherent with writes through the embedding API.
-            let mut values = ctx.values.lock().map_err(|_| Failure::Execution)?;
-            ctx.assign(&mut values, id, key.borrowed(), input, flags)
+            let result =
+                match object.embedding_put(prop, value, (flags != 0).then(|| slot.attributes())) {
+                    Ok(()) => {
+                        // Keep the view used by C prototypes coherent with writes.
+                        let mut values = ctx.values.lock().map_err(|_| Failure::Execution)?;
+                        ctx.assign(&mut values, id, key.borrowed(), input, flags)
+                    }
+                    Err(crate::interpreter::Error::Accessor(call)) => {
+                        accessor(session, *call).map(drop)
+                    }
+                    Err(_) => Err(Failure::Execution),
+                };
+            let symbol = match key {
+                OwnedKey::Symbol(token) => token,
+                OwnedKey::Name(_) => 0,
+            };
+            ctx.sweep_if_needed(session, [id, input, symbol])?;
+            result
         })
     }
 
@@ -240,8 +247,11 @@ impl OpaqueJSContext {
             {
                 return Err(Failure::Unsupported);
             }
-            let mut values = ctx.values.lock().map_err(|_| Failure::Execution)?;
-            ctx.change_prototype(&mut values, id, input, prototypes::Setter::Direct)
+            {
+                let mut values = ctx.values.lock().map_err(|_| Failure::Execution)?;
+                ctx.change_prototype(&mut values, id, input, prototypes::Setter::Direct)?;
+            }
+            ctx.sweep_if_needed(session, [id, input])
         })
     }
 }

@@ -3,7 +3,7 @@
 // See src/embedding/NOTICE for paths and original terms.
 
 use super::{OpaqueJSContext, Values, fresh_id};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::sync::atomic::AtomicPtr;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -27,7 +27,7 @@ struct Registry {
 struct Realm {
     context: Arc<OpaqueJSContext>,
     borrowed: bool,
-    objects: Vec<usize>,
+    objects: HashSet<usize>,
     survivors: usize,
 }
 
@@ -195,7 +195,7 @@ impl OpaqueJSContext {
         let group = groups.get_mut(&self.group_id)?;
         let realm = realms.entry(self.id).or_insert_with(|| {
             group.realms.push(self.id);
-            let objects: Vec<_> = self.prototypes.ids().chain(self.failures).collect();
+            let objects: HashSet<_> = self.prototypes.ids().chain(self.failures).collect();
             for &token in &objects {
                 owners.insert(token, self.id);
             }
@@ -208,7 +208,7 @@ impl OpaqueJSContext {
         });
         for object in objects {
             owners.insert(object, self.id);
-            realm.objects.push(object);
+            realm.objects.insert(object);
         }
         for &(object, data) in slots {
             registry.private.insert(object, AtomicPtr::new(data));
@@ -230,11 +230,7 @@ impl OpaqueJSContext {
         Some(REGISTRY.lock().ok()?.realms.get(&self.id)?.survivors)
     }
 
-    pub(super) fn retire_objects(
-        &self,
-        dead: &mut std::collections::HashSet<usize>,
-        survivors: usize,
-    ) {
+    pub(super) fn retire_objects(&self, dead: &mut HashSet<usize>, survivors: usize) {
         let Ok(mut registry) = REGISTRY.lock() else {
             return;
         };
@@ -253,12 +249,14 @@ impl OpaqueJSContext {
         }
         if let Some(realm) = registry.realms.get_mut(&self.id) {
             realm.survivors = survivors;
-            if dead.is_empty() {
-                return;
-            }
-            realm.objects.retain(|id| !dead.contains(id));
-            for id in dead.iter() {
-                registry.owners.remove(id);
+        }
+        // The context that created a C object may differ from the one
+        // that first promoted it into a VM.
+        for id in dead.iter() {
+            if let Some(creator) = registry.owners.remove(id)
+                && let Some(realm) = registry.realms.get_mut(&creator)
+            {
+                realm.objects.remove(id);
             }
         }
     }
