@@ -1092,6 +1092,7 @@ impl<'a, B: Copy> Stack<'a, B> {
                             | HostConstructor::WeakReference(_)
                             | HostConstructor::Disposable(_)
                             | HostConstructor::IntlLocale
+                            | HostConstructor::IntlListFormat
                             | HostConstructor::IntlNumberFormat
                             | HostConstructor::IntlCollator
                             | HostConstructor::TemporalPlainDate

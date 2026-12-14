@@ -66,6 +66,7 @@ pub(super) struct Prototypes {
     intl_locale_constructor: Value,
     pub(super) collator: Value,
     pub(super) collator_compare: Value,
+    pub(super) list_format: Value,
     pub(super) number_format: Value,
     pub(super) number_format_target: Value,
     pub(super) temporal: Value,
@@ -201,6 +202,7 @@ impl Prototypes {
             self.intl_locale_constructor,
             self.collator,
             self.collator_compare,
+            self.list_format,
             self.number_format,
             self.number_format_target,
             self.temporal,
@@ -362,7 +364,8 @@ impl Realm {
             | HostConstructor::TypedArray(Some(_))
             | HostConstructor::TemporalPlainDate => 3.0,
             HostConstructor::Date => 7.0,
-            HostConstructor::IntlNumberFormat
+            HostConstructor::IntlListFormat
+            | HostConstructor::IntlNumberFormat
             | HostConstructor::IntlCollator
             | HostConstructor::TypedArray(None)
             | HostConstructor::FunctionPrototype
@@ -1578,6 +1581,7 @@ impl Realm {
             intl_locale_constructor: intl.locale_constructor,
             collator: intl.collator,
             collator_compare: intl.collator_compare,
+            list_format: intl.list_format,
             number_format: intl.number_format,
             number_format_target: intl.number_format_target,
             temporal: temporal.namespace,

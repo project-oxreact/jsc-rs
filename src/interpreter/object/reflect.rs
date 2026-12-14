@@ -159,6 +159,7 @@ impl Runtime<'_> {
                                 | super::HostConstructor::Date
                                 | super::HostConstructor::RegExp
                                 | super::HostConstructor::IntlLocale
+                                | super::HostConstructor::IntlListFormat
                                 | super::HostConstructor::IntlNumberFormat
                                 | super::HostConstructor::IntlCollator
                                 | super::HostConstructor::TemporalPlainDate

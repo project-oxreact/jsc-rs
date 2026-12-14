@@ -120,6 +120,8 @@ pub(crate) enum BuiltinFrame {
     IntlGetCanonicalLocales,
     IntlCollatorConstruct(bool),
     IntlCollatorMethod(&'static str),
+    IntlListConstruct(bool),
+    IntlListMethod(&'static str),
     IntlNumberConstruct(bool),
     IntlNumberMethod(&'static str),
     IntlLocaleConstruct,
@@ -310,6 +312,7 @@ impl BuiltinFrame {
             Self::IntlCollatorMethod("compare") => 2,
             Self::IntlCollatorConstruct(_)
             | Self::IntlCollatorMethod("get compare" | "resolvedOptions") => 0,
+            Self::IntlListConstruct(_) | Self::IntlListMethod("resolvedOptions") => 0,
             Self::IntlNumberConstruct(_)
             | Self::IntlNumberMethod("get format" | "resolvedOptions") => 0,
             Self::IntlLocaleMethod(_) => 0,
@@ -423,6 +426,9 @@ impl BuiltinFrame {
             }
             Some(HostConstructor::IntlCollator) => {
                 return Some(Self::IntlCollatorConstruct(construct));
+            }
+            Some(HostConstructor::IntlListFormat) => {
+                return Some(Self::IntlListConstruct(construct));
             }
             Some(HostConstructor::IntlNumberFormat) => {
                 return Some(Self::IntlNumberConstruct(construct));
@@ -1036,6 +1042,7 @@ impl HostConstructor {
         matches!(
             self,
             Self::Date
+                | Self::IntlListFormat
                 | Self::IntlNumberFormat
                 | Self::IntlCollator
                 | Self::Array
@@ -1074,6 +1081,7 @@ impl HostConstructor {
                 | Self::WeakReference(_)
                 | Self::Disposable(_)
                 | Self::IntlLocale
+                | Self::IntlListFormat
                 | Self::IntlNumberFormat
                 | Self::IntlCollator
                 | Self::TemporalPlainDate
@@ -1126,6 +1134,8 @@ impl HostConstructor {
                         | IntlGetCanonicalLocales
                         | IntlCollatorConstruct(_)
                         | IntlCollatorMethod(_)
+                        | IntlListConstruct(_)
+                        | IntlListMethod(_)
                         | IntlNumberConstruct(_)
                         | IntlNumberMethod(_)
                         | IntlLocaleConstruct
@@ -1209,6 +1219,7 @@ impl HostConstructor {
                 .throw_type_error("calling PlainDate constructor without new is invalid", site)),
             Self::Date
             | Self::IntlLocale
+            | Self::IntlListFormat
             | Self::IntlNumberFormat
             | Self::IntlCollator
             | Self::TemporalPlainDate

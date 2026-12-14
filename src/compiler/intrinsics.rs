@@ -917,6 +917,8 @@ impl Compiler<'_> {
             }
             IntlCollatorConstruct(construct) => return self.intl_collator_construct(construct),
             IntlCollatorMethod(name) => return self.intl_collator_method(name),
+            IntlListConstruct(construct) => return self.intl_list_construct(construct),
+            IntlListMethod(name) => return self.intl_list_method(name),
             IntlNumberConstruct(construct) => return self.intl_number_construct(construct),
             IntlNumberMethod(name) => return self.intl_number_method(name),
             IntlLocaleConstruct => return self.intl_locale_construct(),
