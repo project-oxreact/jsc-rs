@@ -17,6 +17,22 @@ pub struct ExitSiteProfile {
     pub count: u64,
 }
 
+/// Which native-to-VM handoff boundary returned control to the interpreter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HandoffKind {
+    Call,
+    Property,
+    Scope,
+}
+
+/// One native handoff site and the number of times it transitioned to the VM.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HandoffSiteProfile {
+    pub pc: usize,
+    pub kind: HandoffKind,
+    pub count: u64,
+}
+
 /// Optional counters for one function in one Baseline session.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FunctionProfile {
@@ -38,8 +54,14 @@ pub struct FunctionProfile {
     pub exits: Vec<ExitSiteProfile>,
     /// Exit events at other sites after the per-function record limit.
     pub omitted_exit_events: u64,
+    /// Native call/property/scope helper handoffs, by site.
+    pub handoffs: Vec<HandoffSiteProfile>,
+    /// Handoff events at other sites after the per-function record limit.
+    pub omitted_handoff_events: u64,
     /// Successful Baseline compilations for this function.
     pub compilations: u64,
+    /// Generated machine-code bytes for compilations of this function.
+    pub code_bytes: usize,
     /// Wall-clock nanoseconds spent compiling this function.
     pub compile_nanos: u64,
 }
@@ -62,6 +84,20 @@ impl FunctionProfile {
                 reason,
                 count: 1,
             });
+        }
+    }
+
+    fn handoff_count(&mut self, pc: usize, kind: HandoffKind) {
+        if let Some(site) = self
+            .handoffs
+            .iter_mut()
+            .find(|site| site.pc == pc && site.kind == kind)
+        {
+            site.count += 1;
+        } else if self.handoffs.len() == MAX_EXIT_SITES {
+            self.omitted_handoff_events += 1;
+        } else {
+            self.handoffs.push(HandoffSiteProfile { pc, kind, count: 1 });
         }
     }
 }
@@ -135,9 +171,14 @@ impl TierProfile {
         self.with(index, |profile| profile.exit_count(pc, reason));
     }
 
-    pub(crate) fn record_compile(&self, index: Option<usize>, nanos: u64) {
+    pub(crate) fn record_handoff(&self, index: Option<usize>, pc: usize, kind: HandoffKind) {
+        self.with(index, |profile| profile.handoff_count(pc, kind));
+    }
+
+    pub(crate) fn record_compile(&self, index: Option<usize>, nanos: u64, code_bytes: usize) {
         self.with(index, |profile| {
             profile.compilations += 1;
+            profile.code_bytes = profile.code_bytes.saturating_add(code_bytes);
             profile.compile_nanos = profile.compile_nanos.saturating_add(nanos);
         });
     }
@@ -255,8 +296,11 @@ mod tests {
         session
             .profile()
             .record_exit(Some(0), 12, SlowExitReason::LhsNotInt32);
+        session
+            .profile()
+            .record_handoff(Some(0), 16, HandoffKind::Property);
         session.profile().record_budget_exit(Some(0));
-        session.profile().record_compile(Some(0), 7);
+        session.profile().record_compile(Some(0), 7, 128);
         let snapshot = session.profile().snapshot();
         let profile = &snapshot.functions[&Some(0)];
         assert_eq!(profile.interpreted_bytecodes, 1);
@@ -265,9 +309,13 @@ mod tests {
         assert_eq!(profile.native_returns, 1);
         assert_eq!(profile.budget_exits, 1);
         assert_eq!(profile.compilations, 1);
+        assert_eq!(profile.code_bytes, 128);
         assert_eq!(profile.compile_nanos, 7);
         assert_eq!(profile.exits.len(), 1);
         assert_eq!(profile.exits[0].count, 1);
+        assert_eq!(profile.handoffs.len(), 1);
+        assert_eq!(profile.handoffs[0].kind, HandoffKind::Property);
+        assert_eq!(profile.handoffs[0].count, 1);
     }
 
     #[test]
