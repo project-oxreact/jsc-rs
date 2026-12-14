@@ -1473,7 +1473,20 @@ impl<'a, B: Copy> Stack<'a, B> {
         realm: &Rc<Realm>,
         available: &mut usize,
     ) -> Result<(), Error> {
-        let result = match answer {
+        let value = match &answer {
+            Ok(value) | Err(value) => value,
+        };
+        if matches!(
+            value,
+            RuntimeValue::Object(object) | RuntimeValue::Symbol(object) if !object.belongs_to(realm)
+        ) {
+            return Err(Error::Unsupported {
+                offset: 0,
+                opcode: "foreign resume value",
+            });
+        }
+        let _suspended = self.tasks.suspended_hosts.pop();
+        match answer {
             Ok(value) => {
                 let caller = self.last_mut().ok_or(Error::Heap)?;
                 realm.enter_global(caller.global);
@@ -1485,11 +1498,7 @@ impl<'a, B: Copy> Stack<'a, B> {
                 realm.enter_global(caller.global);
                 self.raise(available, offset, value)
             }
-        };
-        if result.is_ok() {
-            self.tasks.suspended_hosts.pop();
         }
-        result
     }
 
     fn enter_builtin(
@@ -5348,5 +5357,40 @@ mod suspended_host_root_tests {
             after <= baseline + 4096,
             "expected reclaimed bytes ({after}) near baseline ({baseline})"
         );
+    }
+
+    #[test]
+    fn resume_host_rejects_foreign_realm_values_and_throws_without_leaking_roots() {
+        let mut session = Persistent::new().unwrap();
+        let mut foreign = Persistent::new().unwrap();
+        install_host(&session, 1, "hostFn");
+
+        let Step::Done(Outcome::Value(foreign_obj)) =
+            foreign.begin(&units("({ x: 1 })"), BUDGET).unwrap()
+        else {
+            panic!("expected foreign object");
+        };
+
+        let Step::Host(_call) = session.begin(&units("hostFn()"), BUDGET).unwrap() else {
+            panic!("expected suspended host call");
+        };
+        assert!(matches!(
+            session.resume(Ok(foreign_obj.clone())),
+            Err(Error::Unsupported {
+                opcode: "foreign resume value",
+                ..
+            })
+        ));
+
+        let Step::Host(_call2) = session.begin(&units("hostFn()"), BUDGET).unwrap() else {
+            panic!("expected second suspended host call");
+        };
+        assert!(matches!(
+            session.resume(Err(foreign_obj)),
+            Err(Error::Unsupported {
+                opcode: "foreign resume value",
+                ..
+            })
+        ));
     }
 }
