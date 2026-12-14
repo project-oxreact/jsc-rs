@@ -59,7 +59,7 @@ exact input in the recorded environment.
 | candidate | `ae139cdd5b88f957075e896bed36fba1afcc44d3111a73357eb8ea765a0bb06f` |
 | candidate_library | `6848b2b7e984c01fe4364e2f2056dfad8ed482d54161c018fcf69a165d8fd708` |
 
-- Source revision: `b4894a6f7dae88d7717768a1263953160c86c45d`
+- Source revision: `a50fdd5a6ef4ec738ef238be3b0d8f0eb696a8d0`
 - Source dirty: False
 - ICU: 78.3
 - Unicode: 17.0

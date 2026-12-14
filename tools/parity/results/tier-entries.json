@@ -2,6 +2,7 @@
   "kind": "tier-entries",
   "tier_version": "1.0",
   "candidate": "/tmp/parity2-01/release/jsc",
+  "repository_revision": "a50fdd5a6ef4ec738ef238be3b0d8f0eb696a8d0",
   "records": [
     {
       "case": "computed",

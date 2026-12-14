@@ -1,7 +1,7 @@
 revision	features	mode	exit	seconds
-1449e188c63d5de1cbe190670810c15a1c0f6a34	default	--test	0	21.364
-1449e188c63d5de1cbe190670810c15a1c0f6a34	baseline-jit	--test	0	25.179
-1449e188c63d5de1cbe190670810c15a1c0f6a34	dfg-tier	--test	0	21.186
-1449e188c63d5de1cbe190670810c15a1c0f6a34	wasm-b3	--test	0	20.842
-1449e188c63d5de1cbe190670810c15a1c0f6a34	system-icu	--test	0	19.792
-1449e188c63d5de1cbe190670810c15a1c0f6a34	all-features	--test	0	22.135
+a50fdd5a6ef4ec738ef238be3b0d8f0eb696a8d0	default	--test	0	21.42
+a50fdd5a6ef4ec738ef238be3b0d8f0eb696a8d0	baseline-jit	--test	0	25.374
+a50fdd5a6ef4ec738ef238be3b0d8f0eb696a8d0	dfg-tier	--test	0	22.014
+a50fdd5a6ef4ec738ef238be3b0d8f0eb696a8d0	wasm-b3	--test	0	22.082
+a50fdd5a6ef4ec738ef238be3b0d8f0eb696a8d0	system-icu	--test	0	20.301
+a50fdd5a6ef4ec738ef238be3b0d8f0eb696a8d0	all-features	--test	0	23.521
