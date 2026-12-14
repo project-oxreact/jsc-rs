@@ -1,0 +1,17 @@
+proxy values [[1,false],[2,false],["u",true],true] Symbol(Symbol.iterator),length,0,length,1,length
+proxy keys [[0,false],[1,false],["u",true],true] length,length,length
+proxy entries [[[0,"a"],false],[[1,"b"],false],["u",true],true] length,0,length,1,length
+getter element [[7,false],[2,false],["u",true],true] get0
+getter entries [[[0,7],false],["u",true],true] get0
+getter keys [[0,false],["u",true],true] 
+array-like getters [["x",false],["y",false],["u",true],true] length,0,length,length
+object length [["v",false],["u",true],true] Symbol(Symbol.toPrimitive),valueOf,Symbol(Symbol.toPrimitive),valueOf
+length hooks [["v",false],["u",true],true] length,valueOf,0,length,valueOf
+negative length [["u",true],true] length
+nan length [["u",true],true] length
+throwing element ["zero","after"] length,0,length,1
+throwing length ["len","z"] 
+reentrant [20,3] 
+next.call [5,true,true] length,0,length
+shape [["value","done"],true] length,0
+for-of [1,2] Symbol(Symbol.iterator),length,0,length,1,length

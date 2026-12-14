@@ -45,6 +45,17 @@ pub(super) struct Builtin {
     pub(super) construct: bool,
 }
 
+/// What the frame of an observable array iterator asks of the runtime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum ArrayNextStep {
+    /// `[target, index, kind]`, or `undefined` once the iterator is exhausted.
+    State,
+    Advance,
+    Close,
+    Entry,
+    Result,
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Host {
     WebAssembly(super::wasm_builtins::WasmHost),
@@ -468,6 +479,8 @@ pub(super) enum Host {
         crate::interpreter::Uint8Function,
         crate::interpreter::Uint8Step,
     ),
+    /// A step of `%ArrayIteratorPrototype%.next` on a target that runs script.
+    ArrayNext(ArrayNextStep),
     /// A step of the loop `forEach`, `map` and `filter` run on a typed array.
     TypedIteration(TypedStep),
     Typed(crate::interpreter::TypedOp),
@@ -1972,6 +1985,9 @@ impl Builtin {
             }
             _ => args,
         };
+        if let Host::ArrayNext(step) = self.host {
+            return runtime.array_next_step(step, args);
+        }
         if let Host::Uint8Option(function, step) = self.host {
             return runtime.uint8_option_step(function, step, args, site);
         }
@@ -3241,7 +3257,7 @@ impl Builtin {
                 }
                 return Err(number_receiver_error(first, &runtime, site));
             }
-            Host::Uint8Call(_) | Host::Uint8Option(..) => {
+            Host::ArrayNext(_) | Host::Uint8Call(_) | Host::Uint8Option(..) => {
                 unreachable!("handled before the argument checks")
             }
             Host::BufferResize => {

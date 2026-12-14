@@ -182,6 +182,7 @@ mod templates;
 mod uri;
 mod wasm_builtins;
 use bindings::{Binding, Entry, Scope};
+pub(crate) use builtins::ArrayNextStep;
 use builtins::{Builtin, Host};
 use classes::InferredName;
 

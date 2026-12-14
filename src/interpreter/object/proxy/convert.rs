@@ -48,7 +48,7 @@ fn inherits_proxy(object: &ObjectRef) -> bool {
 }
 
 /// Whether `Get(object, name)` needs a script frame.
-fn runs_script(object: &ObjectRef, name: &str) -> bool {
+pub(in crate::interpreter::object) fn runs_script(object: &ObjectRef, name: &str) -> bool {
     let space = &object.0.realm.space;
     let (id, key) = (object.identity(), name.into());
     let needs = |error: &ObjError| {

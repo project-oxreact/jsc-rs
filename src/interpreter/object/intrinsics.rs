@@ -205,6 +205,7 @@ pub(crate) enum BuiltinFrame {
     /// `TypedArray.prototype.at` with an observable index: the index is
     /// relative to the length captured before its conversion.
     TypedAtObservable,
+    ArrayNextObservable,
     /// `TypedArray.prototype.includes` with an object fromIndex, converted
     /// against the length captured before the conversion.
     TypedIncludesObservable,
@@ -408,6 +409,7 @@ impl BuiltinFrame {
             Self::DataViewAccess(_, set) => 1 + u32::from(set),
             Self::TypedFillObservable | Self::TypedCopyWithinObservable => 3,
             Self::TypedAtObservable => 1,
+            Self::ArrayNextObservable => 0,
             Self::TypedIncludesObservable
             | Self::TypedIndexOfObservable
             | Self::TypedLastIndexOfObservable

@@ -447,6 +447,58 @@ impl Compiler<'_> {
         Ok((target, 3))
     }
 
+    /// `%ArrayIteratorPrototype%.next` on a proxy or a target with getters.
+    /// The index is read before the length, and advances before the element.
+    fn array_next_frame(&mut self) -> Result<(i32, usize)> {
+        use super::builtins::ArrayNextStep as Step;
+        let iterator = FIRST_ARGUMENT as i32 - 1;
+        let step = |step| Callee::Host(Host::ArrayNext(step));
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let zero = self.constant(Word::from_i32(0))?;
+        let one = self.constant(Word::from_i32(1))?;
+        let two = self.constant(Word::from_i32(2))?;
+        let value = self.snapshot(undefined)?;
+        let done = self.constant(Word::TRUE)?;
+        let finished = self.snapshot(done)?;
+        let end = self.out.new_label();
+        let close = self.out.new_label();
+        let state = self.emit_call(step(Step::State), &[iterator], (0, 0), false)?;
+        self.out
+            .branch(opcode("op_jundefined_or_null"), &[Register(state)], end)?;
+        let target = self.get_member((state, zero))?;
+        let index = self.get_member((state, one))?;
+        let kind = self.get_member((state, two))?;
+        let name = self.constant(RuntimeValue::text("length"))?;
+        let length = self.get_member((target, name))?;
+        let primitive = self.primitive(length, (0, 0), Hint::Number)?;
+        let number = self.emit_call(Callee::Host(Host::ToNumber), &[primitive], (0, 0), false)?;
+        // `index < ToLength(number)`, which is false for NaN.
+        let following = self.binary(BinaryOp::Add, index, one, 0)?;
+        let inside = self.binary(BinaryOp::Ge, number, following, 0)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(inside)], close)?;
+        self.emit_call(step(Step::Advance), &[iterator], (0, 0), false)?;
+        let no = self.constant(Word::FALSE)?;
+        self.mov(finished, no)?;
+        self.mov(value, index)?;
+        let keys = self.binary(BinaryOp::StrictEq, kind, zero, 0)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(keys)], end)?;
+        let element = self.get_member((target, index))?;
+        self.mov(value, element)?;
+        let values = self.binary(BinaryOp::StrictEq, kind, one, 0)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(values)], end)?;
+        let entry = self.emit_call(step(Step::Entry), &[index, element], (0, 0), false)?;
+        self.mov(value, entry)?;
+        self.out.branch(opcode("op_jmp"), &[], end)?;
+        self.out.bind(close)?;
+        self.emit_call(step(Step::Close), &[iterator], (0, 0), false)?;
+        self.out.bind(end)?;
+        let result = self.emit_call(step(Step::Result), &[value, finished], (0, 0), false)?;
+        Ok((result, 0))
+    }
+
     /// `TypedArray.prototype.at` with an observable index. The view length is
     /// captured before conversion; a negative index is offset from that
     /// length, then the element is read through the live view bounds.
@@ -1074,6 +1126,7 @@ impl Compiler<'_> {
             TypedFillObservable => return self.typed_fill_observable_frame(),
             TypedCopyWithinObservable => return self.typed_copy_within_observable_frame(),
             TypedAtObservable => return self.typed_at_observable_frame(),
+            ArrayNextObservable => return self.array_next_frame(),
             TypedIncludesObservable => return self.typed_includes_observable_frame(),
             TypedIndexOfObservable => return self.typed_index_of_observable_frame(),
             TypedLastIndexOfObservable => {

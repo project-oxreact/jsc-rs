@@ -11,6 +11,7 @@
 mod call;
 mod constructor;
 mod convert;
+pub(super) use convert::runs_script;
 mod descriptor;
 mod invariants;
 mod keys;

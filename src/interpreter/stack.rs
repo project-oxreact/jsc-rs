@@ -142,6 +142,20 @@ fn data_view_observable(
     .then_some(BuiltinFrame::DataViewAccess(element, set))
 }
 
+/// Whether this call is the default array iterator `next` on a target whose
+/// reads run script.
+fn array_next_observable(
+    method: (
+        crate::objects::CollectionKind,
+        super::object::CollectionFunction,
+    ),
+    receiver: &RuntimeValue,
+) -> bool {
+    matches!(method, (_, super::object::CollectionFunction::ArrayNext))
+        && matches!(receiver, RuntimeValue::Object(target)
+            if target.is_array_iterator() && target.array_next_runs_script())
+}
+
 /// Whether this call is the default typed `at` with an object index, whose
 /// conversion must run in the VM. Primitive indices keep the native fast path.
 fn typed_at_observable(
@@ -1063,6 +1077,12 @@ impl<'a, B: Copy> Stack<'a, B> {
                     .is_some_and(|method| typed_at_observable(method, &call.receiver, args))
                 {
                     Some(BuiltinFrame::TypedAtObservable)
+                } else if call
+                    .function
+                    .collection_function()
+                    .is_some_and(|method| array_next_observable(method, &call.receiver))
+                {
+                    Some(BuiltinFrame::ArrayNextObservable)
                 } else if call
                     .function
                     .collection_function()
@@ -4934,6 +4954,8 @@ fn drive_in_place<B: ScriptHost>(
                                             data_view_observable(method, &receiver, &args)
                                         {
                                             Some(frame)
+                                        } else if array_next_observable(method, &receiver) {
+                                            Some(BuiltinFrame::ArrayNextObservable)
                                         } else if typed_at_observable(method, &receiver, &args) {
                                             Some(BuiltinFrame::TypedAtObservable)
                                         } else if typed_includes_observable(
