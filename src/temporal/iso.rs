@@ -247,29 +247,34 @@ pub(crate) fn iso_date_add(
     duration: Duration,
     overflow: Overflow,
 ) -> Result<PlainDate, TemporalError> {
-    let years = i64::from(date.year)
-        .checked_add(duration.years)
-        .ok_or_else(|| {
-            TemporalError::range("date time is out of range of ECMAScript representation")
-        })?;
-    let months = i64::from(date.month)
-        .checked_add(duration.months)
-        .ok_or_else(|| {
-            TemporalError::range("date time is out of range of ECMAScript representation")
-        })?;
-    let (bal_year, bal_month) = balance_iso_year_month(years, months);
-    if !is_year_within_limits_i64(bal_year) {
-        return Err(TemporalError::range(
-            "date time is out of range of ECMAScript representation",
-        ));
-    }
-    let intermediate = regulate_iso_date(
-        bal_year as i32,
-        i64::from(bal_month),
-        i64::from(date.day),
-        overflow,
-        date.calendar,
-    )?;
+    let intermediate =
+        if date.calendar_arithmetic() && (duration.years != 0 || duration.months != 0) {
+            date.add_year_month(duration, overflow)?
+        } else {
+            let years = i64::from(date.year)
+                .checked_add(duration.years)
+                .ok_or_else(|| {
+                    TemporalError::range("date time is out of range of ECMAScript representation")
+                })?;
+            let months = i64::from(date.month)
+                .checked_add(duration.months)
+                .ok_or_else(|| {
+                    TemporalError::range("date time is out of range of ECMAScript representation")
+                })?;
+            let (bal_year, bal_month) = balance_iso_year_month(years, months);
+            if !is_year_within_limits_i64(bal_year) {
+                return Err(TemporalError::range(
+                    "date time is out of range of ECMAScript representation",
+                ));
+            }
+            regulate_iso_date(
+                bal_year as i32,
+                i64::from(bal_month),
+                i64::from(date.day),
+                overflow,
+                date.calendar,
+            )?
+        };
     let days = duration
         .weeks
         .checked_mul(7)
@@ -331,6 +336,9 @@ pub(crate) fn diff_iso_date(
     let mut months: i64 = 0;
 
     if matches!(largest_unit, TemporalUnit::Year | TemporalUnit::Month) {
+        if one.calendar_arithmetic() && two.calendar_arithmetic() {
+            return one.calendar_until(two, largest_unit, sign);
+        }
         let mut candidate_years = i64::from(two.year) - i64::from(one.year);
         if candidate_years != 0 {
             candidate_years -= sign64;

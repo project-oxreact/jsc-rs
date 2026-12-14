@@ -38,3 +38,8 @@ fn now_uses_host_clock_and_genuine_zone_slots() {
 fn calendar_year_starts_and_aliases() {
     paired(include_str!("../evidence/07/calendars/years.js"));
 }
+
+#[test]
+fn calendar_month_arithmetic_and_reference_dates() {
+    paired(include_str!("../evidence/07/calendars/months.js"));
+}

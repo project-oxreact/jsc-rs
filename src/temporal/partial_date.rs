@@ -26,7 +26,7 @@
  * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
  * THE POSSIBILITY OF SUCH DAMAGE.
  */
-//! ISO partial dates. Adapted from WebKit 6468bf53 runtime/TemporalPlainYearMonth,
+//! Temporal partial dates. Adapted from WebKit 6468bf53 runtime/TemporalPlainYearMonth,
 //! TemporalPlainMonthDay, their constructors/prototypes and temporal/core/CalendarFields.cpp.
 
 mod locale;
@@ -88,6 +88,24 @@ impl PartialKind {
         day: u8,
         id: CalendarId,
     ) -> Result<PartialDate, TemporalError> {
+        if id.variable() {
+            if !iso::is_iso_date_within_limits(year, month, day) {
+                return Err(TemporalError::range(
+                    "Date is not within ISO date time limits",
+                ));
+            }
+            let f = PlainDate::new_unchecked(year, month, day, id).fields();
+            return self.resolve_fields(
+                CalendarFields {
+                    year: (self == Self::YearMonth).then_some(f.year.number.into()),
+                    month_code: Some(f.code()),
+                    day: Some(f.day.into()),
+                    month: None,
+                },
+                Overflow::Constrain,
+                id,
+            );
+        }
         match self {
             Self::MonthDay => {
                 if id != CalendarId::Iso8601 && !iso::is_iso_date_within_limits(year, month, day) {
@@ -172,6 +190,12 @@ impl PartialKind {
                 let day = fields
                     .day
                     .ok_or_else(|| TemporalError::type_error("day property must be present"))?;
+                if id.variable() {
+                    return Ok(PartialDate {
+                        kind: self,
+                        iso: id.reference_date(fields, day, overflow)?,
+                    });
+                }
                 // JSC regulates February against the converted int32 year
                 // before storing the fixed leap-year reference.
                 let year = fields
@@ -241,31 +265,39 @@ impl PartialDate {
         overflow: Overflow,
     ) -> Result<Self, TemporalError> {
         if fields.month.is_none() && fields.month_code.is_none() {
-            fields.month = Some(self.iso.month.into());
+            fields.month_code = Some(self.iso.fields().code());
         }
         match self.kind {
             PartialKind::YearMonth => {
-                fields.year.get_or_insert(self.iso.year.into());
+                fields.year.get_or_insert(self.field_year());
             }
             PartialKind::MonthDay => {
-                fields.day.get_or_insert(self.iso.day.into());
+                fields.day.get_or_insert(self.iso.fields().day.into());
             }
         }
         self.kind
             .resolve_fields(fields, overflow, self.iso.calendar)
     }
 
+    fn field_year(self) -> i64 {
+        if self.iso.calendar.variable() {
+            self.iso.fields().year.number.into()
+        } else {
+            self.iso.year.into()
+        }
+    }
+
     pub(crate) fn to_plain_date(self, component: i64) -> Result<PlainDate, TemporalError> {
         let (year, day) = match self.kind {
-            PartialKind::YearMonth => (self.iso.year.into(), component),
-            PartialKind::MonthDay => (component, self.iso.day.into()),
+            PartialKind::YearMonth => (self.field_year(), component),
+            PartialKind::MonthDay => (component, self.iso.fields().day.into()),
         };
         iso::date_from_fields(
             CalendarFields {
                 year: Some(year),
                 day: Some(day),
-                month: Some(self.iso.month.into()),
-                month_code: None,
+                month: None,
+                month_code: Some(self.iso.fields().code()),
             },
             Overflow::Constrain,
             self.iso.calendar,
@@ -286,8 +318,7 @@ impl PartialDate {
         }
         let date = iso::iso_date_add(self.to_plain_date(1)?, duration, overflow)?;
         self.kind
-            .new_date(date.year.into(), date.month.into(), 1)
-            .map(|v| v.with_calendar(self.iso.calendar))
+            .project(date.year, date.month, date.day, date.calendar)
     }
 }
 
@@ -341,6 +372,24 @@ impl PartialDate {
                 ));
             }
             value.to_plain_date(1)?;
+        }
+        if self.iso.calendar.variable() {
+            use super::{
+                TemporalUnit::{Month, Year},
+                duration::{DifferenceSettings, difference_plain_date},
+            };
+            let settings = DifferenceSettings {
+                largest_unit: if largest_year { Year } else { Month },
+                smallest_unit: if smallest_year { Year } else { Month },
+                rounding_increment: increment as u64,
+                rounding_mode: if since { mode.negate() } else { mode },
+            };
+            return difference_plain_date(
+                self.to_plain_date(1)?,
+                other.to_plain_date(1)?,
+                settings,
+                since,
+            );
         }
         let total = i64::from(other.iso.year - self.iso.year) * 12 + i64::from(other.iso.month)
             - i64::from(self.iso.month);

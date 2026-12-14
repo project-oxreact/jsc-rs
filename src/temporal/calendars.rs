@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Calendar fields for dates stored as proleptic ISO dates. The projection
 //! is shared by all date-like Temporal types.
+mod arithmetic;
 mod japanese;
+mod reference;
 mod year;
 
 use super::{CalendarFields, Overflow, PlainDate, TemporalError, iso};
