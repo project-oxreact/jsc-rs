@@ -85,7 +85,26 @@ pub(super) use walk::Walk;
 const UNDEFINED: R = R::Scalar(Word::UNDEFINED);
 
 fn index_key(index: u32) -> PropertyKey {
-    PropertyKey::from(index.to_string())
+    let mut key = PropertyKey::String(Vec::new());
+    set_index(&mut key, index);
+    key
+}
+
+/// Rewrites a string `key` as the name of `index`, reusing its buffer.
+fn set_index(key: &mut PropertyKey, mut index: u32) {
+    let PropertyKey::String(units) = key else {
+        return;
+    };
+    units.clear();
+    units.reserve(10);
+    loop {
+        units.push(u16::from(b'0') + (index % 10) as u16);
+        index /= 10;
+        if index == 0 {
+            break;
+        }
+    }
+    units.reverse();
 }
 
 impl super::Runtime<'_> {
@@ -234,6 +253,7 @@ impl super::Runtime<'_> {
             keys: Vec::new(),
             strings: Vec::new(),
             cells: Vec::new(),
+            index: PropertyKey::String(Vec::new()),
         };
         match parse_with(&text, &mut builder) {
             Ok(()) => {
@@ -266,6 +286,8 @@ struct Builder<'a> {
     /// The cell already stored for a shared string. Each is rooted until the
     /// parse ends, since a repeated member can drop its last other reference.
     cells: Vec<(Arc<[u16]>, ObjectRef)>,
+    /// The name of the array element being defined, rewritten for each one.
+    index: PropertyKey,
 }
 
 const SHARED_ENTRIES: usize = 16;
@@ -302,10 +324,9 @@ impl Builder<'_> {
                 &own
             }
             None => {
-                let index = parent.length;
+                set_index(&mut self.index, parent.length);
                 parent.length += 1;
-                own = index_key(index);
-                &own
+                &self.index
             }
         };
         let id = parent.object.0.id;

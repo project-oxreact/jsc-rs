@@ -9,8 +9,7 @@
 //!     cargo test --test wasm_function_vm -- --include-ignored
 //! ```
 
-use jsc_rs::compiler::{Error as CompileError, compile};
-use jsc_rs::interpreter::Error;
+use jsc_rs::compiler::compile;
 use std::process::Command;
 
 /// The programs both shells run: the modules, then one independent statement per line, and what
@@ -32,17 +31,6 @@ fn lines(source: &str) -> Vec<String> {
         })
         .unwrap();
     out
-}
-
-fn refused(source: &str) -> bool {
-    match compile(&source.encode_utf16().collect::<Vec<_>>()) {
-        Err(CompileError::Unsupported { .. } | CompileError::Binding { .. }) => true,
-        Err(other) => panic!("{source}: {other:?}"),
-        Ok(script) => matches!(
-            script.execute_value(100_000_000),
-            Err(Error::Unsupported { .. })
-        ),
-    }
 }
 
 /// The corpus up to its first test, which defines the modules and helpers.
@@ -218,14 +206,6 @@ var h = FT(1, g).get(0); print(h === g, h instanceof Function, h.name);",
     }
 }
 
-/// Programs that run natively and need what this engine does not model of `Function.prototype` and
-/// `Object`: the refusal is explicit, never a wrong answer.
-const REFUSED: &[&str] = &[
-    "var f=E().seven; print(f.caller)",
-    "var f=E().seven; print(f.arguments)",
-    "var e=E(); print(e.seven.valueOf()===e.seven)",
-];
-
 /// The text of an exported function, which the engine gives its index.
 #[test]
 fn an_exported_function_converts_to_the_text_the_engine_gives_it() {
@@ -235,10 +215,26 @@ fn an_exported_function_converts_to_the_text_the_engine_gives_it() {
     );
 }
 
+/// What `Function.prototype` and `Object` give an exported function, as the
+/// native shell prints it.
+const PROTOTYPE: &[(&str, &str)] = &[
+    (
+        "var f=E().seven; try { print(f.caller) } catch (e) { print(String(e)) }",
+        DENIED,
+    ),
+    (
+        "var f=E().seven; try { print(f.arguments) } catch (e) { print(String(e)) }",
+        DENIED,
+    ),
+    ("var e=E(); print(e.seven.valueOf()===e.seven)", "true"),
+];
+const DENIED: &str =
+    "TypeError: 'arguments', 'callee', and 'caller' cannot be accessed in this context.";
+
 #[test]
-fn what_the_prototype_does_not_model_is_refused() {
-    for &body in REFUSED {
-        assert!(refused(&program(body)), "{body}");
+fn an_exported_function_behaves_as_a_built_in_on_its_prototype() {
+    for &(body, want) in PROTOTYPE {
+        assert_eq!(lines(&program(body)), [want], "{body}");
     }
 }
 
@@ -321,18 +317,14 @@ fn native_corpus() {
     assert_eq!(expected, GOLDEN, "the recorded output is stale");
 }
 
-/// What this engine refuses is what the native shell runs, so each refusal marks a real gap.
 #[test]
 #[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
-fn native_runs_what_this_engine_refuses() {
+fn native_prints_the_prototype_results() {
     let (native, library) = live_binaries();
-    for &body in REFUSED {
-        // The native shell runs the program to its end, whatever it throws.
-        let wrapped =
-            format!("try {{ {body} }} catch (e) {{ print('threw', e.name) }}\nprint('done')");
-        let file = program_file(&program(&wrapped));
+    for &(body, want) in PROTOTYPE {
+        let file = program_file(&program(body));
         let output = run_program(&native, Some(&library), &file, &[]);
         std::fs::remove_file(&file).expect("remove the program");
-        assert!(output.ends_with("done\n"), "{body}: {output}");
+        assert_eq!(output, format!("{want}\n"), "{body}");
     }
 }

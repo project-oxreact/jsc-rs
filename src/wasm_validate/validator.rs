@@ -534,7 +534,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
         if count != 1 {
             return Err(self.malformed("select invalid result arity for"));
         }
-        if self.reader.peek_int7() == Some(-5) {
+        if self.reader.peek_int7() == Some(-5) && crate::wasm::simd_enabled() {
             let _ = self.reader.parse_int7();
             return Ok(Ty::V128);
         }
@@ -558,6 +558,8 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             -2 => Ok(Ty::I64),
             -3 => Ok(Ty::F32),
             -4 => Ok(Ty::F64),
+            // Not a type at all with SIMD disabled.
+            -5 if !crate::wasm::simd_enabled() => Err(TypeFailure::Malformed),
             -23 => Ok(Ty::ExnRef),
             -12 => Ok(Ty::NoExnRef),
             -16 => Ok(Ty::FuncRef),
@@ -608,9 +610,16 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                 -1 | -2 | -3 | -4 | -16 | -17 | -28 | -29 | -23 | -12 => {
                     return self.value_type().map(Sig::Value);
                 }
+                // Disabled, the byte is not consumed: the engine reports the
+                // offset before it.
+                -5 if !crate::wasm::simd_enabled() => return Err(TypeFailure::Malformed),
+                -5 => {
+                    let _ = self.reader.parse_int7();
+                    return Ok(Sig::Value(Ty::V128));
+                }
                 kind if is_other_valid_kind(kind) => {
                     return Err(TypeFailure::Unsupported(
-                        "v128 and garbage collected references are not supported in block types",
+                        "garbage collected references are not supported in block types",
                     ));
                 }
                 _ => {}
@@ -778,14 +787,20 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                     "Function's number of locals is too big {total} maximum {MAX_FUNCTION_LOCALS}"
                 )));
             }
-            let ty = match self.value_type() {
-                Ok(ty) => ty,
-                Err(TypeFailure::Malformed) => {
-                    return Err(
-                        self.malformed(format!("can't get Function local's type in group {group}"))
-                    );
+            // `v128` is a local type, though not yet a signature or global one.
+            let ty = if self.reader.peek_int7() == Some(-5) && crate::wasm::simd_enabled() {
+                let _ = self.reader.parse_int7();
+                Ty::V128
+            } else {
+                match self.value_type() {
+                    Ok(ty) => ty,
+                    Err(TypeFailure::Malformed) => {
+                        return Err(self.malformed(format!(
+                            "can't get Function local's type in group {group}"
+                        )));
+                    }
+                    Err(TypeFailure::Unsupported(what)) => return Err(self.unsupported(what)),
                 }
-                Err(TypeFailure::Unsupported(what)) => return Err(self.unsupported(what)),
             };
             self.initialized.resize(total as usize, ty.is_defaultable());
             self.locals.extend(std::iter::repeat_n(ty, count as usize));
@@ -810,7 +825,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                 self.delegate()?;
                 return self.end();
             }
-            0x1f => self.try_table(false)?,
+            0x1f => self.try_table()?,
             0x06 => {
                 let sig = self.block_type("can't get try's signature")?;
                 self.check_arguments_and_widen(sig)?;
@@ -835,13 +850,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                 return Ok(Flow::Unreachable);
             }
             0x09 => {
-                let depth = self.branch_target(0)? as usize;
-                if !matches!(
-                    self.controls[self.controls.len() - 1 - depth].kind,
-                    Kind::Catch | Kind::CatchAll
-                ) {
-                    return Err(self.invalid("rethrow doesn't refer to a catch block"));
-                }
+                self.rethrow()?;
                 return Ok(Flow::Unreachable);
             }
             0x0a => {
@@ -972,11 +981,49 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
 
     /// Catch labels are relative to the enclosing control, before the
     /// try_table block is opened. No target vector is needed to validate.
-    fn try_table(&mut self, dead: bool) -> Res<()> {
-        let sig = self.block_type("can't get try_table's signature")?;
-        if !dead {
-            self.check_arguments_and_widen(sig)?;
+    /// `rethrow`, in reachable code or not: the engine resolves the depth
+    /// against the blocks it holds and requires a catch there.
+    fn rethrow(&mut self) -> Res<()> {
+        let depth = self.branch_target(0)? as usize;
+        if !matches!(
+            self.controls[self.controls.len() - 1 - depth].kind,
+            Kind::Catch | Kind::CatchAll
+        ) {
+            return Err(self.invalid("rethrow doesn't refer to a catch block"));
         }
+        Ok(())
+    }
+
+    /// `try_table` in unreachable code: the immediates are read, the targets
+    /// are not checked, and the engine words each failure differently.
+    fn dead_try_table(&mut self) -> Res<()> {
+        self.block_type("can't get try_table's signature in unreachable context")?;
+        let count = self.var_u32(
+            "can't get the number of catch statements for try_table in unreachable context",
+        )?;
+        for _ in 0..count {
+            let op = self.reader.parse_uint8().ok_or_else(|| {
+                self.malformed("can't get catch opcode for try_table in unreachable context")
+            })?;
+            if op > 3 {
+                return Err(
+                    self.malformed("invalid catch opcode for try_table in unreachable context")
+                );
+            }
+            if op < 2 && self.tag_signature().is_err() {
+                return Err(
+                    self.malformed("invalid exception tag for try_table in unreachable context")
+                );
+            }
+            self.var_u32("invalid destination label for try_table in unreachable context")?;
+        }
+        self.unreachable_blocks += 1;
+        Ok(())
+    }
+
+    fn try_table(&mut self) -> Res<()> {
+        let sig = self.block_type("can't get try_table's signature")?;
+        self.check_arguments_and_widen(sig)?;
         let count = self.var_u32("can't get the number of catch statements for try_table")?;
         if count == u32::MAX {
             return Err(self.malformed(format!(
@@ -989,7 +1036,9 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             })?;
             let tag =
                 match op {
-                    0 | 1 => Some(self.tag_signature()?),
+                    0 | 1 => Some(self.tag_signature().map_err(|_| {
+                        self.malformed(format!("can't read tag of try_table catch at index {i}"))
+                    })?),
                     2 | 3 => None,
                     _ => return Err(self.malformed(format!(
                         "invalid opcode of try_table catch at index {i},  opcode {op} is invalid"
@@ -997,12 +1046,12 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                 };
             let label = self.var_u32("can't read label of try_table catch")? as usize;
             let size = self.controls.len() + self.unreachable_blocks.saturating_sub(1) as usize;
-            if !dead && label >= size {
+            if label >= size {
                 return Err(self.malformed(format!(
                     "try_table's catch target {label} exceeds control stack size {size}"
                 )));
             }
-            if !dead {
+            {
                 let dest = size - 1 - label;
                 let by_ref = matches!(op, 1 | 3);
                 let payload = tag.map_or(0, |s| self.param_count(s));
@@ -1021,11 +1070,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                 }
             }
         }
-        if dead {
-            self.unreachable_blocks += 1;
-        } else {
-            self.enter(Kind::Block, sig);
-        }
+        self.enter(Kind::Block, sig);
         Ok(())
     }
 
@@ -1068,7 +1113,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
     }
 
     fn catch(&mut self, typed: bool, dead: bool) -> Res<()> {
-        if self.controls.len() == 1 && self.unreachable_blocks <= 1 {
+        if !dead && self.controls.len() == 1 {
             return Err(self.malformed("can't use catch block at the top-level of a function"));
         }
         let tag = typed.then(|| self.tag_signature()).transpose()?;
@@ -1501,7 +1546,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
         let caller_returns = self.result_count(caller);
         if callee_returns != caller_returns {
             return Err(self.malformed(format!(
-                "tail call indirect function with return count {callee_returns}, but the caller's signature has {caller_returns} return values"
+                "tail call indirect function with return count {callee_returns}_s, but the caller's signature has {caller_returns} return values"
             )));
         }
         for i in 0..callee_returns {
@@ -1800,19 +1845,21 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
     }
 
     fn function_cast(&mut self, dead: bool) -> Res<()> {
-        let sub = self.var_u32("can't parse GC opcode")?;
+        let sub = self.var_u32("can't parse extended GC opcode")?;
         if !(20..=23).contains(&sub) {
             return Err(self.unsupported("garbage collection instructions are not supported"));
         }
+        let operation = if sub < 22 { "ref.test" } else { "ref.cast" };
+        let unreadable = format!("can't get heap type for {operation}");
         let heap = self
             .reader
             .parse_var_int32()
-            .ok_or_else(|| self.malformed("can't parse cast heap type"))?;
+            .ok_or_else(|| self.malformed(unreadable.clone()))?;
         let Ok(index) = usize::try_from(heap) else {
             return Err(self.unsupported("abstract heap casts"));
         };
         if index >= self.module.types.len() {
-            return Err(self.malformed("cast type out of bounds"));
+            return Err(self.malformed(unreadable));
         }
         if dead {
             return Ok(());
@@ -2066,14 +2113,12 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                 self.delegate()?;
                 self.end_unreachable()?;
             }
-            0x1f => self.try_table(true)?,
+            0x1f => self.dead_try_table()?,
             0x07 | 0x19 => self.catch(op == 7, true)?,
             0x08 => {
                 self.tag_signature()?;
             }
-            0x09 => {
-                self.branch_target(self.unreachable_blocks)?;
-            }
+            0x09 => self.rethrow()?,
             0x0b => self.end_unreachable()?,
             0x02..=0x04 | 0x06 => {
                 self.unreachable_blocks += 1;

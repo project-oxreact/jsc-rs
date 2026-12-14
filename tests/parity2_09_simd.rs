@@ -12,6 +12,7 @@
 
 use jsc_rs::compiler::{Script, compile};
 use jsc_rs::wasm_exec::{CallError, Instance, Trap, Value};
+use std::process::Command;
 
 const CORPUS: &str = include_str!("parity2_09_simd/corpus.js");
 const GOLDEN: &str = include_str!("parity2_09_simd/corpus.golden");
@@ -35,20 +36,157 @@ fn every_instruction_trap_and_rejection_prints_what_the_native_shell_printed() {
     assert_eq!(out.len(), GOLDEN.lines().count());
 }
 
+/// Each stage of one SIMD module per row, from `validate` to the call.
+#[test]
+fn each_stage_prints_what_the_native_shell_printed() {
+    let mut out = Vec::new();
+    script(include_str!("parity2_09_simd/stages.js"))
+        .execute_value_with_output(100_000_000, |args| {
+            let words: Vec<_> = args.iter().map(ToString::to_string).collect();
+            out.push(words.join(" "));
+        })
+        .unwrap();
+    let golden = include_str!("parity2_09_simd/stages.golden");
+    assert_eq!(out, golden.lines().collect::<Vec<_>>());
+}
+
+/// What only disabled SIMD rejects, beside bytes that are malformed either way.
+/// The switch is process-wide, so each mode is a shell of its own. With SIMD
+/// enabled the last seven rows need types or constant expressions this engine
+/// refuses, which ends the script.
+#[test]
+fn disabled_simd_is_told_apart_from_malformed_bytes() {
+    let file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/parity2_09_simd/disabled.js"
+    );
+    for (flag, golden, refused) in [
+        (
+            "--useWasmSIMD=false",
+            include_str!("parity2_09_simd/disabled.golden"),
+            0,
+        ),
+        (
+            "--useWasmSIMD=true",
+            include_str!("parity2_09_simd/malformed.golden"),
+            7,
+        ),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_jsc"))
+            .args([flag, "--max-instructions", "100000000", file])
+            .output()
+            .expect("run the shell");
+        let printed = String::from_utf8(output.stdout).unwrap();
+        let golden: Vec<_> = golden.lines().collect();
+        assert_eq!(
+            printed.lines().collect::<Vec<_>>(),
+            golden[..golden.len() - refused],
+            "{flag}"
+        );
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.success(), refused == 0, "{flag}: {errors}");
+        if refused > 0 {
+            assert!(errors.contains("Unsupported"), "{errors}");
+        }
+    }
+}
+
+/// `v128` locals: two frame slots each, numbered among scalar locals.
+#[test]
+fn vector_locals_print_what_the_native_shell_printed() {
+    let mut out = Vec::new();
+    script(include_str!("parity2_09_simd/locals.js"))
+        .execute_value_with_output(400_000_000, |args| {
+            let words: Vec<_> = args.iter().map(ToString::to_string).collect();
+            out.push(words.join(" "));
+        })
+        .unwrap();
+    let golden = include_str!("parity2_09_simd/locals.golden");
+    assert_eq!(out, golden.lines().collect::<Vec<_>>());
+}
+
+/// Compiled entry is read from the tier's counters, not from its being enabled:
+/// a scalar loop is the control that shows the counter moving.
+#[test]
+fn a_vector_local_keeps_a_function_out_of_compiled_code() {
+    // `(i32) -> i32`: count the argument down to zero, with one local of the
+    // given type that is never read.
+    fn module(local: u8) -> Vec<u8> {
+        let body = [
+            1, 1, local, 0x03, 0x40, 0x20, 0, 0x41, 1, 0x6b, 0x22, 0, 0x0d, 0, 0x0b, 0x20, 0, 0x0b,
+        ];
+        let mut out = b"\0asm\x01\0\0\0\x01\x06\x01\x60\x01\x7f\x01\x7f\x03\x02\x01\0".to_vec();
+        out.extend([0x07, 5, 1, 1, b'f', 0, 0]);
+        out.extend([0x0a, body.len() as u8 + 2, 1, body.len() as u8]);
+        out.extend(body);
+        out
+    }
+    for (local, compiled) in [(0x7f, true), (0x7b, false)] {
+        let mut instance = Instance::new(&module(local)).unwrap();
+        instance.enable_hot_b3(2);
+        for _ in 0..16 {
+            assert_eq!(
+                instance.call("f", &[Value::I32(1000)]),
+                Ok(vec![Value::I32(0)])
+            );
+        }
+        let profile = instance.b3_profile(0).unwrap();
+        // `entries` counts calls in any tier; these two only move in native code.
+        let native = profile.osr_entries > 0 || profile.native_backedges > 0;
+        assert_eq!(native, compiled, "{local:#x}: {profile:?}");
+
+        #[cfg(feature = "baseline-jit")]
+        {
+            let mut blocks = Instance::new(&module(local)).unwrap();
+            blocks.enable_native_b3();
+            assert_eq!(
+                blocks.call("f", &[Value::I32(1000)]),
+                Ok(vec![Value::I32(0)])
+            );
+            let report = blocks.b3_report();
+            let entered = report.native_entries + report.region_entries > 0;
+            assert_eq!(entered, compiled, "{local:#x}: {report:?}");
+        }
+    }
+}
+
 #[test]
 #[ignore = "requires NATIVE_JSC"]
 fn native_corpus() {
     let native = std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC");
-    let corpus = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/parity2_09_simd/corpus.js"
-    );
-    let output = std::process::Command::new(native)
-        .args(["--useJIT=0", corpus])
-        .output()
-        .expect("run the native shell");
-    assert!(output.status.success(), "{output:?}");
-    assert_eq!(String::from_utf8_lossy(&output.stdout), GOLDEN);
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/parity2_09_simd/");
+    for (simd, file, golden) in [
+        ("true", "corpus.js", GOLDEN),
+        (
+            "true",
+            "locals.js",
+            include_str!("parity2_09_simd/locals.golden"),
+        ),
+        (
+            "true",
+            "stages.js",
+            include_str!("parity2_09_simd/stages.golden"),
+        ),
+        (
+            "true",
+            "disabled.js",
+            include_str!("parity2_09_simd/malformed.golden"),
+        ),
+        (
+            "false",
+            "disabled.js",
+            include_str!("parity2_09_simd/disabled.golden"),
+        ),
+    ] {
+        let output = Command::new(&native)
+            .arg("--useJIT=0")
+            .arg(format!("--useWasmSIMD={simd}"))
+            .arg(format!("{root}{file}"))
+            .output()
+            .expect("run the native shell");
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), golden, "{file}");
+    }
 }
 
 /// `(i32) -> i32` over one page. `run` adds a splat of its argument to the
@@ -126,4 +264,10 @@ fn native_blocks_leave_lane_instructions_to_the_interpreter() {
     let mut native = Instance::new(&module()).unwrap();
     native.enable_native_b3();
     sum(&mut native);
+    let report = native.b3_report();
+    assert_eq!(
+        (report.native_entries, report.region_entries),
+        (0, 0),
+        "{report:?}"
+    );
 }

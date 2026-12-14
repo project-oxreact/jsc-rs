@@ -20,6 +20,9 @@ impl Validator<'_, '_, '_> {
     /// Decodes one `0xfd` instruction. Unreachable code gets its immediates
     /// checked and leaves the operand stack alone.
     pub(super) fn simd(&mut self, reachable: bool) -> Res<()> {
+        if !crate::wasm::simd_enabled() {
+            return Err(self.malformed("wasm-simd is not enabled"));
+        }
         let op = self.var_u32("can't parse wasm extended opcode")?;
         let Some(shape) = shape(op) else {
             return Err(self.malformed(format!("invalid extended simd op {op}")));

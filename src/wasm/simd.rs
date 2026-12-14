@@ -4,6 +4,19 @@
 //! WebKit revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b; the validator,
 //! the translator and the interpreter all classify through this one table.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static ENABLED: AtomicBool = AtomicBool::new(true);
+
+/// Whether `v128` and the `0xfd` instructions decode.
+pub(crate) fn enabled() -> bool {
+    ENABLED.load(Ordering::Relaxed)
+}
+
+pub(super) fn set_enabled(enabled: bool) {
+    ENABLED.store(enabled, Ordering::Relaxed);
+}
+
 /// The scalar type a lane takes or gives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Scalar {

@@ -294,6 +294,8 @@ mod namespace;
 mod table;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tier_tests;
 
 pub(in crate::interpreter) use deferred::DeferredWasm;
 use namespace::CellKind;
@@ -384,6 +386,9 @@ pub(super) struct InstanceData {
 impl Drop for InstanceData {
     fn drop(&mut self) {
         tests::LIVE_INSTANCES.with(|live| live.set(live.get() - 1));
+        if let Ok(instance) = self.instance.try_borrow() {
+            tier_tests::record(&instance);
+        }
     }
 }
 

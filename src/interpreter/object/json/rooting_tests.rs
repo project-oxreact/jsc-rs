@@ -19,6 +19,7 @@ fn builder(realm: &Rc<Realm>) -> Builder<'_> {
         keys: Vec::new(),
         strings: Vec::new(),
         cells: Vec::new(),
+        index: PropertyKey::String(Vec::new()),
     }
 }
 

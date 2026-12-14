@@ -22,3 +22,15 @@ pub(crate) mod simd;
 pub use leb_decoder::{LebInteger, SignedLeb, UnsignedLeb};
 pub use leb_encoder::Append;
 pub use reader::Reader;
+
+/// Whether SIMD decodes: see [`set_simd_enabled`].
+pub(crate) fn simd_enabled() -> bool {
+    simd::enabled()
+}
+
+/// The engine's `useWasmSIMD` option. Disabled, `v128` and the `0xfd`
+/// instructions fail to decode. It is process-wide, as the engine's options
+/// are: set it before any module is decoded.
+pub fn set_simd_enabled(enabled: bool) {
+    simd::set_enabled(enabled);
+}

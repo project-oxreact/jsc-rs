@@ -1,0 +1,15 @@
+extract_lane | validate=true | compile=ok | instantiate=ok | call=4
+extract_lane index 4 | validate=false | compile=CompileError: WebAssembly.Module doesn't parse at byte 22: Lane index immediate is too large, saw 4, expected an ImmLaneIdx4, in function at index 0
+replace_lane | validate=true | compile=ok | instantiate=ok | call=77
+i8x16 lane index 16 | validate=false | compile=CompileError: WebAssembly.Module doesn't parse at byte 22: Lane index immediate is too large, saw 16, expected an ImmLaneIdx16, in function at index 0
+i32x4.add | validate=true | compile=ok | instantiate=ok | call=6
+i32x4.add one operand | validate=false | compile=CompileError: WebAssembly.Module doesn't parse at byte 22: can't pop empty stack in vector argument, in function at index 0
+shuffle index 32 | validate=false | compile=CompileError: WebAssembly.Module doesn't parse at byte 55: , in function at index 0
+store then load | validate=true | compile=ok | instantiate=ok | call=2
+load alignment 32 | validate=false | compile=CompileError: WebAssembly.Module doesn't validate: alignment: 5 can't be larger than max alignment for simd operation: 4, in function at index 0
+load past the end | validate=true | compile=ok | instantiate=ok | call=RuntimeError: Out of bounds memory access
+store past the end | validate=true | compile=ok | instantiate=ok | call=RuntimeError: Out of bounds memory access
+load_lane index 4 | validate=false | compile=CompileError: WebAssembly.Module doesn't parse at byte 26: Lane index immediate is too large, saw 4, expected an ImmLaneIdx4, in function at index 0
+v128.const cut short | validate=false | compile=CompileError: WebAssembly.Module doesn't parse at byte 3: can't parse 128-bit vector constant, in function at index 0
+undefined opcode | validate=false | compile=CompileError: WebAssembly.Module doesn't parse at byte 4: invalid extended simd op 154, in function at index 0
+v128 local | validate=true | compile=ok | instantiate=ok | call=4

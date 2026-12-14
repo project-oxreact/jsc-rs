@@ -228,6 +228,7 @@ pub(super) fn corpus() -> Vec<Case> {
     cases.extend(basic_cases());
     cases.extend(stack_cases());
     cases.extend(control_cases());
+    cases.extend(unreachable_exception_cases());
     cases.extend(unreachable_cases());
     cases.extend(variable_cases());
     cases.extend(call_cases());
@@ -543,7 +544,7 @@ fn control_cases() -> Vec<Case> {
         void(
             "block negative type",
             &[0x02, 0x7b, 0x0b],
-            Expect::Unsupported,
+            invalid(" block with type: () -> [V128] returns: 1 but stack has: 0 values"),
         ),
         void(
             "block bad kind",
@@ -1494,7 +1495,7 @@ fn return_call_indirect_cases() -> Vec<Case> {
             &[0x41, 0, 0x41, 0, 0x13, T_I32_I32, 0],
             parse_error(
                 8,
-                "tail call indirect function with return count 1, but the caller's signature has 0 return values",
+                "tail call indirect function with return count 1_s, but the caller's signature has 0 return values",
             ),
         ),
         case(
@@ -1511,7 +1512,7 @@ fn return_call_indirect_cases() -> Vec<Case> {
             &[0x02, I32, 0x41, 0, 0x41, 0, 0x13, T_I32_I32, 0, 0x0b, 0x0b],
             parse_error(
                 10,
-                "tail call indirect function with return count 1, but the caller's signature has 0 return values",
+                "tail call indirect function with return count 1_s, but the caller's signature has 0 return values",
             ),
         ),
         open(
@@ -1620,7 +1621,7 @@ fn return_call_ref_cases() -> Vec<Case> {
             &[0x41, 0, 0xd2, 1, 0x15, T_I32_I32],
             parse_error(
                 7,
-                "tail call indirect function with return count 1, but the caller's signature has 0 return values",
+                "tail call indirect function with return count 1_s, but the caller's signature has 0 return values",
             ),
         ),
         case(
@@ -1637,7 +1638,7 @@ fn return_call_ref_cases() -> Vec<Case> {
             &[0x02, I32, 0x41, 0, 0xd2, 1, 0x15, T_I32_I32, 0x0b, 0x0b],
             parse_error(
                 9,
-                "tail call indirect function with return count 1, but the caller's signature has 0 return values",
+                "tail call indirect function with return count 1_s, but the caller's signature has 0 return values",
             ),
         ),
     ]
@@ -2214,6 +2215,27 @@ fn bulk_cases() -> Vec<Case> {
     ]
 }
 
+/// Exception instructions after `unreachable`, which the engine still checks.
+fn unreachable_exception_cases() -> Vec<Case> {
+    vec![
+        void(
+            "unreachable rethrow outside a catch",
+            &[0x00, 0x09, 0],
+            invalid("rethrow doesn't refer to a catch block"),
+        ),
+        void(
+            "unreachable catch at the top level reads its tag first",
+            &[0x00, 0x07, 0],
+            invalid("exception index 0 is invalid, limit is 0"),
+        ),
+        void(
+            "unreachable catch_all at the top level",
+            &[0x00, 0x19],
+            invalid("catch block isn't associated to a try"),
+        ),
+    ]
+}
+
 fn unsupported_cases() -> Vec<Case> {
     let mut cases = vec![
         void("try", &[0x06, 0x40, 0x0b], Expect::Ok),
@@ -2237,13 +2259,7 @@ fn unsupported_cases() -> Vec<Case> {
         ),
         void("atomic prefix", &[0xfe, 0], Expect::Unsupported),
         void("wide arithmetic", &[0xfc, 19], Expect::Unsupported),
-        case(
-            "v128 local",
-            T_VOID,
-            &[1, 1, 0x7b],
-            &[],
-            Expect::Unsupported,
-        ),
+        case("v128 local", T_VOID, &[1, 1, 0x7b], &[], Expect::Ok),
         case(
             "typed reference local",
             T_VOID,
@@ -2251,7 +2267,11 @@ fn unsupported_cases() -> Vec<Case> {
             &[],
             Expect::Ok,
         ),
-        void("v128 block type", &[0x02, 0x7b, 0x0b], Expect::Unsupported),
+        void(
+            "v128 block type",
+            &[0x02, 0x7b, 0x0b],
+            invalid(" block with type: () -> [V128] returns: 1 but stack has: 0 values"),
+        ),
         void("unreachable try", &[0x00, 0x06, 0x40, 0x0b], Expect::Ok),
         void("unreachable gc prefix", &[0x00, 0xfb], Expect::Unsupported),
     ];

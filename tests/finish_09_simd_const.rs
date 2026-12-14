@@ -249,16 +249,9 @@ fn body(locals: &[u8], code: &[u8]) -> Vec<u8> {
 
 #[test]
 fn what_is_not_implemented_is_refused_without_a_verdict() {
-    let vector = constant(0);
     let cases = [
-        ("v128 local", body(&[1, 1, 0x7b], &[0x0b])),
-        (
-            "v128 block",
-            body(
-                &[0],
-                &[vec![0x02, 0x7b], vector, vec![0x0b, 0x1a, 0x0b]].concat(),
-            ),
-        ),
+        ("atomic fence", body(&[0], &[0xfe, 0x03, 0x00, 0x0b])),
+        ("ref.i31", body(&[0], &[0x41, 0x00, 0xfb, 0x1c, 0x1a, 0x0b])),
     ];
     for (name, bytes) in cases {
         match validate(&bytes) {
@@ -280,5 +273,115 @@ fn what_is_not_implemented_is_refused_without_a_verdict() {
                 "{name}, {call}"
             );
         }
+    }
+}
+
+/// Invalid uses of `v128` locals and block results: the locals, the code, the
+/// kind of failure and the native shell's message.
+const INVALID: [(&[u8], &[u8], ErrorKind, &str); 5] = [
+    // `local.get 0; i32.eqz; drop`
+    (
+        &[1, 1, 0x7b],
+        &[0x20, 0, 0x45, 0x1a, 0x0b],
+        ErrorKind::Validation,
+        "doesn't validate: I32Eqz value type mismatch",
+    ),
+    // `i32.const 0; local.set 0`
+    (
+        &[1, 1, 0x7b],
+        &[0x41, 0, 0x21, 0, 0x0b],
+        ErrorKind::Validation,
+        "doesn't validate: set_local to type I32 expected V128",
+    ),
+    // `block (result v128) end; drop`
+    (
+        &[0],
+        &[0x02, 0x7b, 0x0b, 0x1a, 0x0b],
+        ErrorKind::Validation,
+        "doesn't validate:  block with type: () -> [V128] returns: 1 but stack has: 0 values",
+    ),
+    // `block (result v128) i32.const 0 end; drop`
+    (
+        &[0],
+        &[0x02, 0x7b, 0x41, 0, 0x0b, 0x1a, 0x0b],
+        ErrorKind::Validation,
+        "doesn't validate: control flow returns with unexpected type. I32 is not a V128",
+    ),
+    // `block (result v128)` and a `v128.const` cut after three bytes.
+    (
+        &[0],
+        &[0x02, 0x7b, 0xfd, 0x0c, 1, 2, 3],
+        ErrorKind::Parse,
+        "doesn't parse at byte 5: can't parse 128-bit vector constant",
+    ),
+];
+
+/// A program printing what script sees of `bytes`.
+fn verdict_program(bytes: &[u8]) -> String {
+    let list = bytes
+        .iter()
+        .map(u8::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        "var b = new Uint8Array([{list}]); print(WebAssembly.validate(b)); \
+         try {{ new WebAssembly.Module(b); print('compiled') }} \
+         catch (e) {{ print(e.constructor.name + ': ' + e.message.replace(/ \\(evaluating.*/, '')) }}"
+    )
+}
+
+fn verdict(native: &str) -> [String; 2] {
+    [
+        "false".to_owned(),
+        format!("CompileError: WebAssembly.Module {native}, in function at index 0"),
+    ]
+}
+
+#[test]
+fn invalid_vector_bytes_are_rejected_as_the_native_shell_rejects_them() {
+    // The valid forms are accepted, so each rejection below is of its fault.
+    let block = [vec![0x02, 0x7b], constant(0), vec![0x0b, 0x1a, 0x0b]].concat();
+    for bytes in [body(&[1, 1, 0x7b], &[0x0b]), body(&[0], &block)] {
+        assert_eq!(validate(&bytes).err(), None);
+    }
+    for (locals, code, kind, native) in INVALID {
+        let bytes = body(locals, code);
+        match validate(&bytes) {
+            Err(ValidateError::Function(error)) => {
+                assert_eq!(error.kind, kind, "{native}: {error}")
+            }
+            other => panic!("{native}: {other:?}"),
+        }
+        let mut out = Vec::new();
+        script(&verdict_program(&bytes))
+            .execute_value_with_output(1_000_000, |args| out.push(args[0].to_string()))
+            .unwrap();
+        assert_eq!(out, verdict(native));
+    }
+}
+
+#[test]
+#[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_rejects_the_invalid_vector_bytes_with_these_messages() {
+    let native = std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC");
+    let release = std::env::var_os("WEBKIT_RELEASE").expect("set WEBKIT_RELEASE");
+    for (index, (locals, code, _, message)) in INVALID.into_iter().enumerate() {
+        let file = std::env::temp_dir().join(format!(
+            "jsc_rs_finish_09_simd_const_{}_{index}.js",
+            std::process::id()
+        ));
+        std::fs::write(&file, verdict_program(&body(locals, code))).expect("write the program");
+        let output = std::process::Command::new(&native)
+            .arg(&file)
+            .env(
+                "LD_LIBRARY_PATH",
+                std::path::Path::new(&release).join("lib"),
+            )
+            .output()
+            .expect("run the native shell");
+        std::fs::remove_file(&file).expect("remove the program");
+        assert!(output.status.success(), "{output:?}");
+        let printed = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(printed.lines().collect::<Vec<_>>(), verdict(message));
     }
 }

@@ -224,6 +224,16 @@ struct Tally {
     same_validation_failure: usize,
     unsupported: usize,
     unsupported_native_valid: usize,
+    native_out_of_memory: usize,
+}
+
+/// The bounded native wrapper caps data at 2 GiB, so the engine can fail to
+/// reserve a huge `br_table` before it reads a target. Unbounded, it reports the
+/// target error this crate does. Counted apart, never as agreement.
+fn reservation_failed(native: &str, ours: &str) -> bool {
+    native.starts_with("can't allocate memory for ")
+        && native.ends_with(" br_table targets")
+        && ours.contains("br_table")
 }
 
 /// Whether this crate's message is the engine's.
@@ -273,6 +283,17 @@ fn compare(rust: &Result<(), Error>, native: &Native, tally: &mut Tally) -> Opti
                 && error.function == *function =>
         {
             tally.same_validation_failure += 1;
+        }
+        (
+            Err(error),
+            Native::Parse {
+                message, function, ..
+            },
+        ) if error.kind == ErrorKind::Parse
+            && error.function == *function
+            && reservation_failed(message, &error.message) =>
+        {
+            tally.native_out_of_memory += 1;
         }
         _ => return Some(format!("rust {rust:?}; native {native:?}")),
     }
@@ -364,7 +385,10 @@ fn corpus_matches_the_native_engine() {
                     message: native_message,
                     ..
                 },
-            ) => offset == native_offset && message == native_message,
+            ) => {
+                offset == native_offset && message == native_message
+                    || reservation_failed(native_message, message)
+            }
             (
                 Expect::Invalid(message),
                 Native::Validate {
