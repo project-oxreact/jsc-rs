@@ -41,3 +41,11 @@ fn duration_options_slots_and_abrupt_completion() -> std::io::Result<()> {
         include_str!("port3_06_duration/effects.txt"),
     )
 }
+
+#[test]
+fn temporal_duration_intrinsic_and_brand_order() -> std::io::Result<()> {
+    compare(
+        include_str!("port3_06_duration/to_locale_string.js"),
+        include_str!("port3_06_duration/to_locale_string.txt"),
+    )
+}

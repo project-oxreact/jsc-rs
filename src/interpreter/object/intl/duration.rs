@@ -124,7 +124,7 @@ impl Runtime<'_> {
         Ok(R::text(display))
     }
 
-    fn create_duration_format(&self, args: &[R], site: Site<'_>) -> Result<R, Error> {
+    fn duration_formatter(&self, args: &[R], site: Site<'_>) -> Result<Formatter, Error> {
         let digits = match args.last().ok_or(Error::Heap)? {
             v if v.as_scalar().is_some_and(Word::is_undefined) => None,
             v => {
@@ -138,36 +138,42 @@ impl Runtime<'_> {
             }
         };
         let (locale, system, data) =
-            data::resolve(&number::list(&args[2])?, number::text(&args[3])?)?;
-        let base = args[4].try_display(HOST_STRING_LIMIT)?;
+            data::resolve(&number::list(&args[0])?, number::text(&args[1])?)?;
+        let base = args[2].try_display(HOST_STRING_LIMIT)?;
         let list = list::Formatter::units(&locale, if base == "digital" { "short" } else { &base })
             .ok_or(Error::Heap)?;
         let mut units = Vec::with_capacity(DURATION_UNITS.len());
-        for pair in args[5..args.len() - 1].as_chunks::<2>().0 {
+        for pair in args[3..args.len() - 1].as_chunks::<2>().0 {
             units.push(Unit {
                 style: pair[0].try_display(HOST_STRING_LIMIT)?,
                 display: pair[1].try_display(HOST_STRING_LIMIT)?,
                 number: OnceCell::new(),
             });
         }
+        Ok(Formatter {
+            locale,
+            data,
+            system,
+            base,
+            units,
+            digits,
+            list,
+        })
+    }
+
+    fn create_duration_format(&self, args: &[R], site: Site<'_>) -> Result<R, Error> {
+        let formatter = self.duration_formatter(&args[2..], site)?;
         let realm = self.realm();
         let parent = match &args[1] {
             R::Object(o) => o.identity(),
             _ => realm.constructor_roots(&args[0])?.services.duration,
         };
         let object = realm.create_with_prototype(parent)?;
-        realm.locales.durations.borrow_mut().insert(
-            object.object()?.identity(),
-            Rc::new(Formatter {
-                locale,
-                data,
-                system,
-                base,
-                units,
-                digits,
-                list,
-            }),
-        );
+        realm
+            .locales
+            .durations
+            .borrow_mut()
+            .insert(object.object()?.identity(), Rc::new(formatter));
         Ok(object)
     }
 
@@ -181,6 +187,10 @@ impl Runtime<'_> {
                 return self.array(locales.iter().map(|s| R::text(s)).collect());
             }
             "create" => return self.create_duration_format(args, site),
+            "toLocaleString" => {
+                let formatter = self.duration_formatter(&args[1..], site)?;
+                return self.render_duration(&formatter, first, "format");
+            }
             "style" | "unit" | "display" => return self.duration_option(name, args, site),
             _ => {}
         }
@@ -216,10 +226,15 @@ impl Runtime<'_> {
         if args.len() == 1 {
             return Ok(Word::UNDEFINED.into());
         }
+        self.render_duration(&f, &args[1], name)
+    }
+
+    fn render_duration(&self, f: &Formatter, duration: &R, name: &str) -> Result<R, Error> {
+        let realm = self.realm();
         let d = realm
             .temporal_slots
             .durations
-            .get(args[1].object()?.identity())
+            .get(duration.object()?.identity())
             .ok_or(Error::Heap)?;
         let parts = f.partition(d)?;
         if name == "format" {

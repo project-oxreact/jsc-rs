@@ -7,6 +7,25 @@ impl Compiler<'_> {
         let first = FIRST_ARGUMENT as i32;
         let target = first - 1;
         let prototype = self.iterator_member(target, "prototype")?;
+        let mut args = vec![target, prototype];
+        self.duration_options(first, &mut args)?;
+        let create = Host::IntlService(Service::Duration, "create");
+        Ok((self.intl_host(create, &args)?, 2))
+    }
+
+    /// The caller has already checked the Temporal.Duration receiver. Use
+    /// the intrinsic formatter directly without reading Intl or its prototype.
+    pub(in crate::compiler) fn intl_duration_to_locale_string(
+        &mut self,
+        first: i32,
+    ) -> Result<(i32, usize)> {
+        let mut args = vec![first - 1];
+        self.duration_options(first, &mut args)?;
+        let format = Host::IntlService(Service::Duration, "toLocaleString");
+        Ok((self.intl_host(format, &args)?, 2))
+    }
+
+    fn duration_options(&mut self, first: i32, args: &mut Vec<i32>) -> Result<()> {
         let (locales, _) = self.intl_get_canonical_locales(first)?;
         let options = self.intl_host(Host::IntlService(Service::List, "options"), &[first + 1])?;
         let matcher = self.intl_option_text(options, "localeMatcher")?;
@@ -16,7 +35,7 @@ impl Compiler<'_> {
         let op = |name| Host::IntlService(Service::Duration, name);
         let style = self.intl_option_text(options, "style")?;
         let base = self.intl_host(op("style"), &[style])?;
-        let mut args = vec![target, prototype, locales, system, base];
+        args.extend([locales, system, base]);
         let mut prev = self.constant(Word::UNDEFINED)?;
         for (i, unit) in DURATION_UNITS.iter().enumerate() {
             let index = self.constant(Word::from_u32(i as u32))?;
@@ -30,7 +49,7 @@ impl Compiler<'_> {
         }
         let raw = self.iterator_member(options, "fractionalDigits")?;
         args.push(self.primitive(raw, (0, 0), Hint::Number)?);
-        Ok((self.intl_host(op("create"), &args)?, 2))
+        Ok(())
     }
 
     pub(super) fn intl_duration_method(&mut self, name: &'static str) -> Result<(i32, usize)> {
