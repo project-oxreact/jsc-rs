@@ -213,3 +213,44 @@ fn persistent_imports_c_graphs_and_symbol_keys_without_copying_aliases() {
     assert_eq!(eval(&ctx, "local"), local);
     OpaqueJSContext::release(id);
 }
+
+#[test]
+fn persistent_json_and_accessors_follow_current_properties() {
+    let id = OpaqueJSContext::create().unwrap();
+    let ctx = OpaqueJSContext::lookup(id).unwrap();
+    let obj = eval(
+        &ctx,
+        "var reads=0, base={get x(){++reads; return this.child},set x(v){this.child=v}}, obj=Object.create(base); obj.child={n:1}; obj",
+    );
+    let x = units("x");
+    assert!(ctx.has_property(obj, &x));
+    assert_eq!(ctx.property_names(obj).unwrap().len(), 2);
+    assert_eq!(eval(&ctx, "reads"), eval(&ctx, "0"));
+    let old = ctx.get_property(obj, &x).unwrap();
+    assert_eq!(eval(&ctx, "reads"), eval(&ctx, "1"));
+    let new = eval(&ctx, "({n:2})");
+    ctx.set_property(obj, &x, new, 0).unwrap();
+    assert_eq!(eval(&ctx, "obj.child"), new);
+    assert_ne!(old, new);
+    let pair = ctx.make_object(Some(&[obj, obj])).unwrap();
+    eval(&ctx, "obj.child.n=3; obj.f=()=>1; JSON.stringify=()=>42");
+    assert_eq!(
+        ctx.stringify_json(obj, 0).unwrap().unwrap(),
+        r#"{"child":{"n":3}}"#
+    );
+    assert_eq!(
+        ctx.stringify_json(pair, 0).unwrap().unwrap(),
+        r#"[{"child":{"n":3}},{"child":{"n":3}}]"#
+    );
+    eval(&ctx, "obj.child.loop=obj");
+    assert!(ctx.stringify_json(pair, 0).is_err());
+    let getter = eval(&ctx, "({get n(){return ++reads},get bad(){throw 1}})");
+    assert!(ctx.get_property(getter, &units("bad")).is_err());
+    assert!(ctx.delete_property(getter, &units("bad")).unwrap());
+    assert_eq!(
+        ctx.stringify_json(getter, 0).unwrap().unwrap(),
+        r#"{"n":2}"#
+    );
+    assert_eq!(eval(&ctx, "reads"), eval(&ctx, "2"));
+    OpaqueJSContext::release(id);
+}

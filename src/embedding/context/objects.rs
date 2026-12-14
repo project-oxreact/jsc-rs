@@ -353,9 +353,14 @@ impl Snapshot<'_> {
                 if properties.live_owner.is_some() && matches!(key, PropertyKey::Symbol(_)) {
                     continue;
                 }
-                let property = object
-                    .own_data_property(&key)
-                    .map_err(|_| Failure::Unsupported)?;
+                let property = match object.own_data_property(&key) {
+                    Ok(property) => property,
+                    // VM accessors are read on demand, never during export.
+                    Err(crate::interpreter::Error::Property) if properties.live_owner.is_some() => {
+                        continue;
+                    }
+                    Err(_) => return Err(Failure::Unsupported),
+                };
                 let PropertyKey::String(units) = key else {
                     return Err(Failure::Unsupported);
                 };
