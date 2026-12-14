@@ -1010,6 +1010,9 @@ impl CompiledBaselineBlock {
         window: Option<&mut active::Window<'_>>,
         pristine_methods: Option<&[Option<RuntimeValue>; PRISTINE_STRING_METHOD_COUNT]>,
     ) -> Result<NativeExecution, ExecError> {
+        let setup_start = scratch.profile_timings.then(std::time::Instant::now);
+        scratch.entry_setup_nanos = 0;
+        scratch.native_call_nanos = 0;
         let arguments = incoming.values();
         self.verify_frame_layout(locals.len(), arguments.len())?;
         let native_entry =
@@ -1326,6 +1329,11 @@ impl CompiledBaselineBlock {
             ctx.typed_ptr = windows.table();
         }
 
+        if let Some(start) = setup_start {
+            scratch.entry_setup_nanos =
+                u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        }
+        let call_start = scratch.profile_timings.then(std::time::Instant::now);
         // A resumed caller can still use its array descriptors and typed
         // windows. Keep both alive until the final return from the chain.
         let called = self
@@ -1336,6 +1344,10 @@ impl CompiledBaselineBlock {
                 Some(active) => active.run(self, &mut ctx, local_words, arg_words, raw),
                 None => Ok(raw),
             });
+        if let Some(start) = call_start {
+            scratch.native_call_nanos =
+                u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        }
         if let Some(windows) = windows {
             windows.leave(&self.typed)?;
         }

@@ -4,10 +4,16 @@
 //! This module only reads the public Baseline session and its stats. It does
 //! not lower bytecode, enter native code, or change interpreter behavior.
 
-use crate::baseline::{BaselineStats, BaselineTier, JettisonReason, SlowExitReason};
+use crate::baseline::{
+    BaselineStats, BaselineTier, JettisonReason, PropertyAccessKind, PropertySiteFeedback,
+    PropertySiteState, SlowExitReason,
+};
 use crate::compiler::Script;
-use crate::tier_profile::{FunctionProfile, HandoffKind};
+use crate::tier_profile::{FunctionProfile, GuardMissKind, HandoffKind};
 use std::fmt::Write;
+
+/// Maximum number of per-site property/array feedback rows rendered per function.
+const MAX_REPORT_SITES: usize = 32;
 
 /// Maximum number of function rows in one rendered report.
 pub const MAX_REPORT_FUNCTIONS: usize = 64;
@@ -119,6 +125,13 @@ impl JitTier {
     }
 }
 
+/// Untimed per-site property / dense-index sample for one bytecode PC of a function.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PropertySiteReport {
+    pub pc: usize,
+    pub feedback: PropertySiteFeedback,
+}
+
 /// What one function did in the opt-in Baseline session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FunctionTierReport {
@@ -135,6 +148,8 @@ pub struct FunctionTierReport {
     pub jettisons: usize,
     /// Most recent jettison reason for this block.
     pub last_jettison: Option<JettisonReason>,
+    /// Untimed per-site property and dense-index feedback samples for this function.
+    pub property_sites: Vec<PropertySiteReport>,
     pub profile: Option<FunctionProfile>,
 }
 
@@ -177,6 +192,17 @@ impl TierReport {
                 TierStatus::Interpreter
             };
             let counters = tier.block_stats(index);
+            let mut property_sites: Vec<PropertySiteReport> = tier
+                .all_property_site_feedback()
+                .iter()
+                .filter(|&(&(block, _), _)| block == index)
+                .map(|(&(_, pc), feedback)| PropertySiteReport {
+                    pc,
+                    feedback: feedback.clone(),
+                })
+                .collect();
+            property_sites.sort_by_key(|site| site.pc);
+            property_sites.truncate(MAX_REPORT_SITES);
             functions.push(FunctionTierReport {
                 id: FunctionId::new(script, index),
                 name: script
@@ -189,6 +215,7 @@ impl TierReport {
                 refusal,
                 jettisons: counters.map_or(0, |c| c.jettisons),
                 last_jettison: counters.and_then(|c| c.last_jettison),
+                property_sites,
                 profile: snapshot.functions.get(&index).cloned(),
             });
         }
@@ -259,7 +286,7 @@ impl TierReport {
             {
                 let _ = writeln!(
                     out,
-                    "tier-profile {} interpreted={} entries={} returns={} osr={} budget_exits={} exits={} compiles={} compile_nanos={} code_bytes={} handoffs={}",
+                    "tier-profile {} interpreted={} entries={} returns={} osr={} budget_exits={} exits={} compiles={} compile_nanos={} code_bytes={} handoffs={} guard_misses={} fallbacks={} osr_entry_nanos={} native_exec_nanos={} helper_nanos={}",
                     function.id.label(),
                     profile.interpreted_bytecodes,
                     profile.native_entries,
@@ -271,6 +298,30 @@ impl TierReport {
                     profile.compile_nanos,
                     profile.code_bytes,
                     render_handoffs(profile),
+                    render_guard_misses(profile),
+                    profile.fallbacks,
+                    profile.osr_entry_nanos,
+                    profile.native_exec_nanos,
+                    profile.helper_nanos,
+                );
+            }
+            for site in function.property_sites.iter().take(8) {
+                let fb = &site.feedback;
+                let _ = writeln!(
+                    out,
+                    "tier-site {} pc={} kind={} state={} handoffs={} hits={} fast_hits={} misses={} inv={} arr_hits={} arr_misses={} arr_inv={}",
+                    function.id.label(),
+                    site.pc,
+                    property_kind_name(fb.kind),
+                    property_state_name(fb.state),
+                    fb.handoffs,
+                    fb.hits,
+                    fb.fast_hits,
+                    fb.misses,
+                    fb.invalidations,
+                    fb.array_hits,
+                    fb.array_misses,
+                    fb.array_invalidations,
                 );
             }
         }
@@ -360,6 +411,57 @@ fn render_handoffs(profile: &FunctionProfile) -> String {
         out.push('-');
     }
     out
+}
+
+fn render_guard_misses(profile: &FunctionProfile) -> String {
+    let mut out = String::new();
+    for (index, site) in profile.guard_misses.iter().take(4).enumerate() {
+        if index != 0 {
+            out.push(',');
+        }
+        let kind = match site.kind {
+            GuardMissKind::Property => "property",
+            GuardMissKind::Array => "array",
+            GuardMissKind::Typed => "typed",
+            GuardMissKind::Call => "call",
+            GuardMissKind::Scope => "scope",
+        };
+        let _ = write!(out, "{kind}@{}({})", site.pc, site.count);
+    }
+    if profile.guard_misses.len() > 4 {
+        let _ = write!(out, ",+{}", profile.guard_misses.len() - 4);
+    }
+    if profile.omitted_guard_miss_events > 0 {
+        let _ = write!(out, ",omitted-events={}", profile.omitted_guard_miss_events);
+    }
+    if out.is_empty() {
+        out.push('-');
+    }
+    out
+}
+
+fn property_kind_name(kind: Option<PropertyAccessKind>) -> &'static str {
+    match kind {
+        Some(PropertyAccessKind::GetById) => "get-by-id",
+        Some(PropertyAccessKind::PutById) => "put-by-id",
+        Some(PropertyAccessKind::GetByVal) => "get-by-val",
+        Some(PropertyAccessKind::PutByVal) => "put-by-val",
+        Some(PropertyAccessKind::PutByValDirect) => "put-by-val-direct",
+        Some(PropertyAccessKind::InByVal) => "in-by-val",
+        Some(PropertyAccessKind::ToPropertyKey) => "to-property-key",
+        Some(PropertyAccessKind::StringMaterialization) => "string-mat",
+        None => "unknown",
+    }
+}
+
+fn property_state_name(state: PropertySiteState) -> &'static str {
+    match state {
+        PropertySiteState::Unlinked => "unlinked",
+        PropertySiteState::Monomorphic => "monomorphic",
+        PropertySiteState::Polymorphic => "polymorphic",
+        PropertySiteState::Megamorphic => "megamorphic",
+        PropertySiteState::Invalidated => "invalidated",
+    }
 }
 
 fn slow_exit_name(reason: SlowExitReason) -> &'static str {
