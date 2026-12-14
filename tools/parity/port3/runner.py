@@ -50,7 +50,8 @@ MODULE_PARSE_RE = re.compile(
 )
 MODULE_RESOLUTION_RE = re.compile(
     r"Module error:\s*(?:ambiguous export|cannot resolve|circular\b|unresolved|failed to resolve)"
-    r"|Indirectly exported binding.*(?:cannot be resolved|ambiguous)"
+    r"|Indirectly exported binding.*(?:cannot be resolved|ambiguous|not found)"
+    r"|Module error:.*has no export"
     r"|Cannot find module|module not found",
     re.I,
 )

@@ -197,6 +197,32 @@ def test_classification() -> None:
         == "parse",
         "module path word does not change parse phase",
     )
+    exponent = runner.observed_phase(
+        duplicate,
+        result(
+            3,
+            stdout="Exception: SyntaxError: Unexpected token '**'. Ambiguous unary expression in the left hand side of the exponentiation expression; parentheses must be used to disambiguate the expression.",
+        ),
+    )
+    check(exponent == "parse", "exponentiation SyntaxError stays parse")
+    missing_export = runner.parse_metadata(
+        source("flags: [module]\nnegative:\n  phase: resolution\n  type: SyntaxError\n")
+    )
+    missing_export_native = result(
+        3, stdout="Exception: SyntaxError: Indirectly exported binding name 'x' is not found."
+    )
+    missing_export_rust = result(
+        1, stderr='Module error: module "main.js" has no export "x"'
+    )
+    missing_export_result = runner.classify(
+        missing_export, "module", missing_export_native, missing_export_rust
+    )
+    check(missing_export_result["status"] == "pass", "missing export resolution passes")
+    check(
+        missing_export_result["native_phase"] == "resolution"
+        and missing_export_result["rust_phase"] == "resolution",
+        "missing export is resolution",
+    )
     missing_link = runner.classify(
         duplicate, "module", missing_link_native, missing_link_rust
     )
