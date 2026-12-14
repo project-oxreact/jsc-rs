@@ -97,7 +97,9 @@ static int stress(JSGlobalContextRef c, unsigned count)
             printf("string failed at %u\n", i);
             return 4;
         }
-        assert(JSStringGetLength(s) > 10);
+        assert(JSStringIsEqualToUTF8CString(s, i % 2
+            ? "function A(x){hits++;this.x=x}"
+            : "function B(x){hits++;this.x=x}"));
         JSStringRelease(s);
         if (!(i % 128))
             JSGarbageCollect(c);
