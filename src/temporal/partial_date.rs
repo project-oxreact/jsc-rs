@@ -40,6 +40,10 @@ pub(crate) enum PartialKind {
     MonthDay,
 }
 
+fn year_month_within_limits(date: PlainDate) -> bool {
+    ((iso::MIN_YEAR, 4)..=(iso::MAX_YEAR, 9)).contains(&(date.year, date.month))
+}
+
 impl PartialKind {
     pub(crate) fn name(self) -> &'static str {
         match self {
@@ -51,17 +55,61 @@ impl PartialKind {
     // String syntax is checked before the observable options read. The
     // year-month limit is checked afterwards by CreateTemporalYearMonth.
     pub(crate) fn parse(self, text: &str) -> Result<(i32, u8, u8, CalendarId), TemporalError> {
-        parse::parse_partial_date(text, self == Self::YearMonth).ok_or_else(|| {
-            let what = if self == Self::YearMonth {
-                "year-month"
-            } else {
-                "date"
-            };
-            TemporalError::range(format!(
-                "Temporal.{}.from: invalid {what} string {text}",
-                self.name()
-            ))
-        })
+        let (year, month, day, calendar) = parse::parse_partial_date(text, self == Self::YearMonth)
+            .ok_or_else(|| {
+                let what = if self == Self::YearMonth {
+                    "year-month"
+                } else {
+                    "date"
+                };
+                TemporalError::range(format!(
+                    "Temporal.{}.from: invalid {what} string {text}",
+                    self.name()
+                ))
+            })?;
+        let name = calendar.unwrap_or("iso8601");
+        let id = CalendarId::from_builtin_str(name).ok_or_else(|| {
+            TemporalError::range(format!("'{name}' is not a valid calendar identifier"))
+        })?;
+        Ok((year, month, day, id))
+    }
+
+    /// Project an ISO date from a string or a branded PlainDate. A full
+    /// non-ISO month-day must be representable before its year is discarded.
+    pub(crate) fn project(
+        self,
+        year: i32,
+        month: u8,
+        day: u8,
+        id: CalendarId,
+    ) -> Result<PartialDate, TemporalError> {
+        match self {
+            Self::MonthDay => {
+                if id != CalendarId::Iso8601 && !iso::is_iso_date_within_limits(year, month, day) {
+                    return Err(TemporalError::range(
+                        "Date is not within ISO date time limits",
+                    ));
+                }
+                self.new_date(1972, month.into(), day.into())
+                    .map(|v| v.with_calendar(id))
+            }
+            Self::YearMonth if id == CalendarId::Iso8601 => {
+                self.new_date(year.into(), month.into(), 1).map_err(|_| {
+                    TemporalError::range(
+                        "PlainYearMonth is out of range of ECMAScript representation",
+                    )
+                })
+            }
+            Self::YearMonth => self.resolve_fields(
+                CalendarFields {
+                    year: Some(year.into()),
+                    month: Some(month.into()),
+                    ..Default::default()
+                },
+                Overflow::Reject,
+                id,
+            ),
+        }
     }
 
     pub(crate) fn new_date(
@@ -85,9 +133,7 @@ impl PartialKind {
                 .map_err(|_| {
                     TemporalError::range("Temporal.PlainYearMonth: not a valid ISO date")
                 })?;
-                if (date.year, date.month) < (iso::MIN_YEAR, 4)
-                    || (date.year, date.month) > (iso::MAX_YEAR, 9)
-                {
+                if !year_month_within_limits(date) {
                     return Err(TemporalError::range(
                         "PlainYearMonth is out of range of ECMAScript representation",
                     ));
@@ -113,44 +159,58 @@ impl PartialKind {
         self,
         fields: CalendarFields,
         overflow: Overflow,
+        id: CalendarId,
     ) -> Result<PartialDate, TemporalError> {
         let (year, day) = match self {
             Self::YearMonth => {
                 let year = fields
                     .year
                     .ok_or_else(|| TemporalError::type_error("year property must be present"))?;
-                if !iso::is_year_within_limits_i64(year) {
+                // Non-ISO bag years were checked before conversion. A valid
+                // Buddhist input can shift outside that arithmetic guard.
+                if id == CalendarId::Iso8601 && !iso::SAFE_YEARS.contains(&year) {
                     return Err(TemporalError::range(
-                        "YearMonth is not within representable range",
+                        "Date is not within representable range",
                     ));
                 }
-                (year as i32, 1)
+                let year = i32::try_from(year).map_err(|_| {
+                    TemporalError::range("YearMonth is not within representable range")
+                })?;
+                (year, 1)
             }
             Self::MonthDay => {
                 let day = fields
                     .day
                     .ok_or_else(|| TemporalError::type_error("day property must be present"))?;
-                // A supplied year controls leap-day regulation only.
-                (
-                    fields
-                        .year
-                        .unwrap_or(1972)
-                        .clamp(i32::MIN.into(), i32::MAX.into()) as i32,
-                    day,
-                )
+                let year = fields
+                    .year
+                    .unwrap_or(1972)
+                    .clamp(i32::MIN.into(), i32::MAX.into());
+                (year as i32, day)
             }
         };
-        let month = iso::resolve_iso_month(fields)?;
-        let date = iso::regulate_iso_date(year, month, day, overflow, CalendarId::Iso8601)?;
-        self.new_date(
-            if self == Self::MonthDay {
-                1972
-            } else {
-                year.into()
-            },
-            date.month.into(),
-            date.day.into(),
-        )
+        let mut date = id.regulate_fields(fields, year, day, overflow)?;
+        match self {
+            Self::YearMonth => {
+                if !year_month_within_limits(date) {
+                    return Err(TemporalError::range(
+                        "YearMonth is not within representable range",
+                    ));
+                }
+            }
+            Self::MonthDay => {
+                if id != CalendarId::Iso8601 && !iso::is_year_within_limits(year) {
+                    return Err(TemporalError::range(
+                        "Date is not within representable range",
+                    ));
+                }
+                date.year = 1972;
+            }
+        }
+        Ok(PartialDate {
+            kind: self,
+            iso: date,
+        })
     }
 }
 
@@ -200,8 +260,7 @@ impl PartialDate {
             }
         }
         self.kind
-            .resolve_fields(fields, overflow)
-            .map(|v| v.with_calendar(self.iso.calendar))
+            .resolve_fields(fields, overflow, self.iso.calendar)
     }
 
     pub(crate) fn to_plain_date(self, component: i64) -> Result<PlainDate, TemporalError> {
@@ -561,9 +620,10 @@ mod tests {
             "2024-02-29T02:00+01:00",
             "--02-29[!u-ca=iso8601]",
         ] {
+            let (y, m, d, id) = MonthDay.parse(input).unwrap();
             assert_eq!(
-                MonthDay.parse(input).unwrap(),
-                (1972, 2, 29, CalendarId::Iso8601)
+                MonthDay.project(y, m, d, id).unwrap(),
+                MonthDay.new_date(1972, 2, 29).unwrap()
             );
         }
         for input in [

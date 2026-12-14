@@ -204,12 +204,7 @@ impl Runtime<'_> {
                 if matches!(op, PartialOp::CheckString(_)) {
                     return Ok(undefined);
                 }
-                self.create_partial(
-                    kind.new_date(y.into(), m.into(), d.into())
-                        .map_err(error)?
-                        .with_calendar(id),
-                    None,
-                )
+                self.create_partial(kind.project(y, m, d, id).map_err(error)?, None)
             }
             PartialOp::Difference(since) => {
                 use crate::temporal::partial_date::Difference;
@@ -284,24 +279,12 @@ impl Runtime<'_> {
                 {
                     return Err(self.throw_type_error("year property must be present", site));
                 }
-                // Calendar month lookup needs a representable year, including
-                // when it was derived from the era and eraYear fields.
-                if kind == MonthDay
-                    && id != CalendarId::Iso8601
-                    && bag
-                        .year
-                        .is_some_and(|year| !crate::temporal::iso::is_year_within_limits_i64(year))
-                {
-                    return Err(
-                        self.throw_range_error("Date is not within representable range", site)
-                    );
-                }
                 let value = if let PartialOp::Fields(kind) = op {
-                    kind.resolve_fields(bag, overflow)
+                    kind.resolve_fields(bag, overflow, id)
                 } else {
                     slot(0)?.with(bag, overflow)
                 };
-                self.create_partial(value.map_err(error)?.with_calendar(id), None)
+                self.create_partial(value.map_err(error)?, None)
             }
             PartialOp::Equals => Ok(Word::from_bool(slot(0)? == slot(1)?).into()),
             PartialOp::Compare => {
@@ -429,20 +412,10 @@ impl Runtime<'_> {
                     },
                     site,
                 )?;
-                let value = kind.new_date(
-                    if kind == MonthDay {
-                        1972
-                    } else {
-                        date.year.into()
-                    },
-                    date.month.into(),
-                    if kind == YearMonth {
-                        1
-                    } else {
-                        date.day.into()
-                    },
-                );
-                self.create_partial(value.map_err(error)?.with_calendar(date.calendar), None)
+                let value = kind
+                    .project(date.year, date.month, date.day, date.calendar)
+                    .map_err(error)?;
+                self.create_partial(value, None)
             }
         }
     }

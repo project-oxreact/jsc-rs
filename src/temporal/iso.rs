@@ -583,8 +583,7 @@ pub(crate) fn date_from_fields(
     let day = fields
         .day
         .ok_or_else(|| TemporalError::type_error("day property must be present"))?;
-    let resolved_month = resolve_iso_month(fields)?;
-    let regulated = regulate_iso_date(year as i32, resolved_month, day, overflow, calendar_id)?;
+    let regulated = calendar_id.regulate_fields(fields, year as i32, day, overflow)?;
     if !is_iso_date_within_limits(regulated.year, regulated.month, regulated.day) {
         return Err(TemporalError::range(
             "Date is not within representable range",
