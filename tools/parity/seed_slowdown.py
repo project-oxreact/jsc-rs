@@ -116,6 +116,15 @@ def main() -> int:
     )
     tsv.write_text(gate.stdout, encoding="utf-8")
     record = json.loads(summary.read_text()) if summary.is_file() else {}
+    record["gate_exit"] = gate.returncode
+    record["control"] = {
+        "case": options.case,
+        "factor": options.factor,
+        "seed": options.seed,
+        "repetitions": options.repetitions,
+    }
+    if summary.is_file():
+        summary.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     slow = [
         row
         for row in record.get("records", [])
