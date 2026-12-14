@@ -235,6 +235,40 @@ const PROMISE_PROXY_CASES: &[(&str, &str)] = &[
         "#,
         "gc function:function constructor,then\n",
     ),
+    (
+        // Promise.resolve / Promise.reject fast path identity and negative controls
+        r#"
+        let p = Promise.resolve(42);
+        print("same", Promise.resolve(p) === p);
+
+        // Overridden own constructor must bypass fast path and invoke getter
+        let getterRan = false;
+        let q = Promise.resolve(1);
+        Object.defineProperty(q, "constructor", {
+            get() { getterRan = true; return Promise; }
+        });
+        print("override", Promise.resolve(q) === q, getterRan);
+
+        // RegExp is an object and must check RegExp.prototype.then (not treated as primitive)
+        let reThenRan = false;
+        RegExp.prototype.then = function(res) { reThenRan = true; res("from-re"); };
+        Promise.resolve(/abc/).then(v => {
+            delete RegExp.prototype.then;
+            print("re", reThenRan, v);
+        });
+
+        // Promise.reject fast path preserves reason and rejection chain
+        Promise.reject("boom-fast").catch(e => print("rej", e));
+
+        // Documented load of repeated Promise.resolve(42) calls
+        let last;
+        for (let i = 0; i < 2000; ++i) {
+            last = Promise.resolve(i);
+        }
+        last.then(v => print("load", v));
+        "#,
+        "same true\noverride true true\nrej boom-fast\nload 1999\nre true from-re\n",
+    ),
 ];
 
 #[test]

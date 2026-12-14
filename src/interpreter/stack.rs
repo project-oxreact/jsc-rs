@@ -4362,6 +4362,34 @@ fn drive_in_place<B: ScriptHost>(
                     }
                     if let Some(method) = function.object().ok().and_then(|o| o.promise_function())
                     {
+                        if !construct {
+                            match method {
+                                crate::objects::promise::Function::Resolve => {
+                                    if let Some(result) =
+                                        realm.try_fast_promise_resolve(&receiver, &args)?
+                                    {
+                                        realm.enter_global(active.global);
+                                        active.dst = Destination::Register(dst);
+                                        active.receive(result, &realm)?;
+                                        continue;
+                                    }
+                                }
+                                crate::objects::promise::Function::Reject => {
+                                    if let Some(target) =
+                                        realm.try_fast_promise_reject(&receiver, &args)?
+                                    {
+                                        if let Some(tracker) = &mut stack.tasks.tracker {
+                                            tracker.reject(&target)?;
+                                        }
+                                        realm.enter_global(active.global);
+                                        active.dst = Destination::Register(dst);
+                                        active.receive(target, &realm)?;
+                                        continue;
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
                         if matches!(method, crate::objects::promise::Function::Drain) {
                             active.native_call = Some("drainMicrotasks");
                         }
