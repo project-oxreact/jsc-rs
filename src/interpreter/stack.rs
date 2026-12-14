@@ -262,7 +262,7 @@ struct Origin {
     label: bool,
     entry: bool,
     script: bool,
-    forwarding: bool,
+    builtin: Option<BuiltinFrame>,
 }
 type OwnedBlock<B> = Rc<(Block<B>, Rc<[u16]>, Origin)>;
 
@@ -287,6 +287,12 @@ impl<B> Code<'_, B> {
     }
     fn loaded_entry(&self) -> bool {
         matches!(self, Self::Eval(unit) if unit.2.entry)
+    }
+    fn expression_text<'s>(&'s self, pc: usize, script: &'s [u16]) -> &'s [u16] {
+        self.expression_spans
+            .get(&pc)
+            .and_then(|&(start, end)| self.source(script).get(start..end))
+            .unwrap_or_default()
     }
     fn source<'s>(&'s self, script: &'s [u16]) -> &'s [u16] {
         match self {
@@ -541,6 +547,7 @@ struct Activation<'a, B> {
     global: usize,
     // Direct calls can omit the callee object until reflection needs it.
     direct_callee: Option<usize>,
+    direct_forwarder: bool,
     // Stack index of the lexical parent, which can differ from the caller.
     parent: Option<Link>,
     last_capture: Option<usize>,
@@ -599,10 +606,7 @@ impl<'a, B> Activation<'a, B> {
             Some((code, pc)) => (code, *pc),
             None => (&self.block, offset),
         };
-        code.expression_spans
-            .get(&pc)
-            .and_then(|&(start, end)| code.source(script).get(start..end))
-            .unwrap_or_default()
+        code.expression_text(pc, script)
     }
 
     fn new(
@@ -639,6 +643,7 @@ impl<'a, B> Activation<'a, B> {
             global: 0,
             builtin_origin: None,
             direct_callee: None,
+            direct_forwarder: false,
             parent,
             last_capture: None,
             version: 0,
@@ -1485,6 +1490,17 @@ impl<'a, B: Copy> Stack<'a, B> {
         let parent = self.ancestor(0).ok_or(Error::Heap)?;
         if let Some(mut child) = self.activate(code, args, parent, None, realm, available)? {
             let caller = self.last_mut().ok_or(Error::Heap)?;
+            // Direct apply/construct calls expose their script caller while
+            // reading array-like arguments. A borrowed or bound invocation
+            // goes through a separate builtin or a different callee cell.
+            if matches!(
+                method,
+                BuiltinFrame::FunctionApply | BuiltinFrame::ReflectConstruct { .. }
+            ) && !matches!(&caller.block, Code::Eval(code) if code.2.builtin.is_some())
+                && let Some(&(_, Callee::Register(reg))) = caller.block.calls.get(&caller.call_site)
+            {
+                child.direct_forwarder = Some(caller.frame().0.read(reg)?) == function;
+            }
             child.builtin_origin = Some(caller.call_origin(caller.call_site));
             child.registers[child.block.locals + FIRST_ARGUMENT - 1] = receiver;
             if let Some(function) = function {
@@ -2018,14 +2034,7 @@ fn builtin_code<'a, B: ScriptHost>(
             B::compile_builtin(method)?,
             Rc::from([]),
             Origin {
-                forwarding: matches!(
-                    method,
-                    BuiltinFrame::FunctionCall
-                        | BuiltinFrame::FunctionApply
-                        | BuiltinFrame::ForwardBound { .. }
-                        | BuiltinFrame::ReflectApply
-                        | BuiltinFrame::ReflectConstruct { .. }
-                ),
+                builtin: Some(method),
                 ..Origin::default()
             },
         )))),
@@ -4873,13 +4882,7 @@ fn drive_in_place<B: ScriptHost>(
                                         continue;
                                     }
                                     let (origin, pc) = active.call_origin(offset);
-                                    let text = origin
-                                        .expression_spans
-                                        .get(&pc)
-                                        .and_then(|&(start, end)| {
-                                            origin.source(script_source).get(start..end)
-                                        })
-                                        .unwrap_or_default();
+                                    let text = origin.expression_text(pc, script_source);
                                     match Runtime::new(&realm).call_collection_function(
                                         method,
                                         &receiver,
