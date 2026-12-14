@@ -231,7 +231,10 @@
 //!   `WebAssembly.Global` of its type and mutability and shares it; an
 //!   immutable numeric global also takes a Number (a BigInt for `i64`), which
 //!   the instance copies. Anything else is the engine's `LinkError`.
-//! * `v128` remains unsupported. Function references cross instance
+//! * `v128` values are made by `v128.const` and leave the stack by `drop` and
+//!   `select`, in the interpreter only. Every other SIMD instruction, and a
+//!   `v128` in a signature, local, global or block type, is refused; so there is
+//!   no switch that turns SIMD off. Function references cross instance
 //!   boundaries using the destination instance's function indices. An
 //!   `i64` parameter given a number is the engine's `TypeError`.
 //! * Memories: `address: 'i64'` memories, memories of more than

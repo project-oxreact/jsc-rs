@@ -760,7 +760,9 @@ pub(crate) fn check_boundary(
                     exposed.contains(&(i as u32))
                 }
             } else {
-                !vm && ValType::from_value(v.coarse()) != v
+                !vm && v
+                    .coarse()
+                    .is_none_or(|coarse| ValType::from_value(coarse) != v)
             }
         })
     }) {

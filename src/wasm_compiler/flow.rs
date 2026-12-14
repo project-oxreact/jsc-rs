@@ -146,7 +146,7 @@ pub(super) fn graph(
                     return None;
                 }
                 for (i, &ty) in layout[slots..].iter().enumerate() {
-                    if ty != slot(sig.slot(true, i)?.coarse()) {
+                    if ty != slot(sig.slot(true, i)?.coarse()?) {
                         return None;
                     }
                 }

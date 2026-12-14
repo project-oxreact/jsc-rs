@@ -552,7 +552,7 @@ impl Table {
                 .get(i)
                 .is_some_and(|expected| expected.matches(actual)),
             (None, ty) => {
-                ty.coarse() == ValueType::Ref(self.element)
+                ty.coarse() == Some(ValueType::Ref(self.element))
                     && !matches!(ty, ValType::NullableFuncRef(_) | ValType::NonNullFuncRef(_))
                     && !ty.is_exception()
             }

@@ -209,7 +209,7 @@ impl Site {
             let sig = pool.types.get(top.type_id)?;
             for (result, count) in [(false, top.params), (true, top.results)] {
                 for n in 0..count {
-                    if matches!(sig.slot(result, n as usize)?.coarse(), ValueType::Ref(_)) {
+                    if matches!(sig.slot(result, n as usize)?.coarse()?, ValueType::Ref(_)) {
                         return None;
                     }
                 }
@@ -319,7 +319,7 @@ impl Site {
             let sig = pool.types.get(f.type_id)?;
             for (result, count) in [(false, f.params), (true, f.results)] {
                 for n in 0..count {
-                    if matches!(sig.slot(result, n as usize)?.coarse(), ValueType::Ref(_)) {
+                    if matches!(sig.slot(result, n as usize)?.coarse()?, ValueType::Ref(_)) {
                         return None;
                     }
                 }

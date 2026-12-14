@@ -72,6 +72,12 @@ pub(crate) enum Op {
     },
     Drop,
     Select,
+    /// Half of a `v128.const`, which fills two operand slots, low bits first.
+    /// The compiled tiers have no lowering for it, so they decline any code
+    /// that makes a vector.
+    VectorHalf(u64),
+    /// `select` between two `v128` operands.
+    VectorSelect,
     LocalGet(u32),
     LocalSet(u32),
     LocalTee(u32),
@@ -219,6 +225,10 @@ struct Compiler<'a> {
     controls: Vec<Control>,
     height: u32,
     max_height: u32,
+    /// The height just above each live `v128` operand, ascending. Every other
+    /// operand is one slot wide; `drop` and `select` are the only
+    /// instructions that must tell them apart.
+    vectors: Vec<u32>,
     /// Whether the current position can be reached.
     live: bool,
     /// While not live, how many blocks opened since then are still open.
@@ -272,6 +282,7 @@ pub(super) fn compile(env: &Env<'_>, bytes: &[u8], index: usize) -> Res<Func> {
         }],
         height: 0,
         max_height: 0,
+        vectors: Vec::new(),
         live: true,
         nested_dead: 0,
     };
@@ -368,6 +379,7 @@ impl Compiler<'_> {
             .height
             .checked_sub(pops)
             .ok_or_else(|| inconsistent("operand stack underflow"))?;
+        self.forget_vectors(self.height);
         self.height = self
             .height
             .checked_add(pushes)
@@ -376,6 +388,48 @@ impl Compiler<'_> {
         self.here()?;
         self.code.push(op);
         Ok(())
+    }
+
+    /// Forgets the vectors above `height`, whose slots are gone.
+    fn forget_vectors(&mut self, height: u32) {
+        while self.vectors.last().is_some_and(|&top| top > height) {
+            self.vectors.pop();
+        }
+    }
+
+    fn vector_constant(&mut self) -> Res<()> {
+        if self.var_u32()? != 0x0c {
+            return Err(unsupported("SIMD instruction"));
+        }
+        let bytes = self
+            .reader
+            .parse_imm_byte_array16()
+            .ok_or_else(|| inconsistent("v128 constant"))?;
+        if self.live {
+            let bits = u128::from_le_bytes(bytes);
+            self.emit(Op::VectorHalf(bits as u64), 0, 1)?;
+            self.emit(Op::VectorHalf((bits >> 64) as u64), 0, 1)?;
+            self.vectors.push(self.height);
+        }
+        Ok(())
+    }
+
+    fn drop_operand(&mut self) -> Res<()> {
+        if self.vectors.last() == Some(&self.height) {
+            self.emit(Op::Drop, 1, 0)?;
+        }
+        self.emit(Op::Drop, 1, 0)
+    }
+
+    fn select(&mut self) -> Res<()> {
+        // The condition is above both operands.
+        let second = self.height.checked_sub(1);
+        if self.live && second.is_some() && self.vectors.last().copied() == second {
+            self.emit(Op::VectorSelect, 5, 2)?;
+            self.vectors.push(self.height);
+            return Ok(());
+        }
+        self.emit(Op::Select, 3, 1)
     }
 
     fn become_dead(&mut self) {
@@ -718,8 +772,8 @@ impl Compiler<'_> {
                     self.become_dead();
                 }
             }
-            0x1a => self.emit(Op::Drop, 1, 0)?,
-            0x1b => self.emit(Op::Select, 3, 1)?,
+            0x1a => self.drop_operand()?,
+            0x1b => self.select()?,
             0x1c => {
                 let count = self.var_u32()?;
                 for _ in 0..count {
@@ -727,11 +781,11 @@ impl Compiler<'_> {
                         .reader
                         .parse_uint8()
                         .ok_or_else(|| inconsistent("select type"))?;
-                    if !scalar_slot(&mut self.reader, ty)? {
-                        return Err(unsupported("select with a vector type"));
+                    if ty != 0x7b && !scalar_slot(&mut self.reader, ty)? {
+                        return Err(unsupported("select type"));
                     }
                 }
-                self.emit(Op::Select, 3, 1)?;
+                self.select()?;
             }
             0x20 => {
                 let index = self.var_u32()?;
@@ -877,6 +931,7 @@ impl Compiler<'_> {
                 )?;
             }
             0xfc => self.extended()?,
+            0xfd => self.vector_constant()?,
             _ => match numeric::operands(op) {
                 Some(operands) => self.emit(Op::Numeric(op), operands, 1)?,
                 None => {
@@ -1023,6 +1078,7 @@ impl Compiler<'_> {
             self.code.push(Op::Jump(0));
         }
         let target = self.code.len();
+        let height = control.height;
         control.catch_entry = Some(self.handlers.len());
         self.handlers.push(Handler {
             range: control.start..end,
@@ -1031,11 +1087,11 @@ impl Compiler<'_> {
             rethrow: false,
             by_ref: false,
             tag,
-            height: control.height,
+            height,
             target,
         });
-        self.height = control
-            .height
+        self.forget_vectors(height);
+        self.height = height
             .checked_add(arity)
             .ok_or_else(|| inconsistent("catch height"))?;
         self.max_height = self.max_height.max(self.height);
@@ -1063,9 +1119,10 @@ impl Compiler<'_> {
         if live {
             control.fixups.push(Fixup::Op(jump_at));
         }
-        self.height = control
-            .height
-            .checked_add(control.params)
+        let (base, params) = (control.height, control.params);
+        self.forget_vectors(base);
+        self.height = base
+            .checked_add(params)
             .ok_or_else(|| inconsistent("height"))?;
         self.live = true;
         match self.code.get_mut(if_false) {
@@ -1110,6 +1167,7 @@ impl Compiler<'_> {
             self.code.push(Op::Return);
             return Ok(());
         }
+        self.forget_vectors(control.height);
         self.height = control
             .height
             .checked_add(control.results)

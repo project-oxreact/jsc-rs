@@ -1,0 +1,53 @@
+const drop | validate true | compile ok | instantiate ok | call undefined
+two constants | validate true | compile ok | instantiate ok | call undefined
+scalar below | validate true | compile ok | instantiate ok | call 42
+scalar above | validate true | compile ok | instantiate ok | call 42
+overlong sub-opcode | validate true | compile ok | instantiate ok | call undefined
+select | validate true | compile ok | instantiate ok | call 11
+select false | validate true | compile ok | instantiate ok | call 12
+typed select | validate true | compile ok | instantiate ok | call 13
+select of selects | validate true | compile ok | instantiate ok | call 14
+select of scalars above | validate true | compile ok | instantiate ok | call 6
+slot reused after a branch | validate true | compile ok | instantiate ok | call 30
+slot reused in else | validate true | compile ok | instantiate ok | call 32
+slot reused after a then branch | validate true | compile ok | instantiate ok | call 34
+conditional branch past a vector | validate true | compile ok | instantiate ok | call 36
+table branch past a vector | validate true | compile ok | instantiate ok | call 38
+select mixed | validate false | compile CompileError: WebAssembly.Module doesn't validate: select result types must match, got V128 and I32, in function at index 0
+branch in block | validate true | compile ok | instantiate ok | call undefined
+branch over vector | validate true | compile ok | instantiate ok | call 7
+branch below vector | validate true | compile ok | instantiate ok | call 8
+return over vector | validate true | compile ok | instantiate ok | call 9
+block with parameters | validate true | compile ok | instantiate ok | call 21
+if arms | validate true | compile ok | instantiate ok | call 3
+loop | validate true | compile ok | instantiate ok | call 1000
+dead code | validate true | compile ok | instantiate ok | call undefined
+unreachable | validate true | compile ok | instantiate ok | call RuntimeError: Unreachable code should not be executed
+trap after constant | validate true | compile ok | instantiate ok | call RuntimeError: Unreachable code should not be executed
+truncated immediate | validate false | compile CompileError: WebAssembly.Module doesn't parse at byte 3: can't parse 128-bit vector constant, in function at index 0
+truncated immediate in dead code | validate false | compile CompileError: WebAssembly.Module doesn't parse at byte 4: can't parse 128-bit vector constant, in function at index 0
+truncated prefix | validate false | compile CompileError: WebAssembly.Module doesn't parse at byte 2: can't parse wasm extended opcode, in function at index 0
+truncated sub-opcode | validate false | compile CompileError: WebAssembly.Module doesn't parse at byte 3: can't parse wasm extended opcode, in function at index 0
+unknown sub-opcode | validate false | compile CompileError: WebAssembly.Module doesn't parse at byte 4: invalid extended simd op 154, in function at index 0
+unknown sub-opcode in dead code | validate false | compile CompileError: WebAssembly.Module doesn't parse at byte 5: invalid extended simd op 154, in function at index 0
+huge sub-opcode | validate false | compile CompileError: WebAssembly.Module doesn't parse at byte 5: invalid extended simd op 65535, in function at index 0
+value left over | validate false | compile CompileError: WebAssembly.Module doesn't validate:  block with type: () -> [] returns: 0 but stack has: 1 values, in function at index 0
+vector added | validate false | compile CompileError: WebAssembly.Module doesn't validate: I32Add left value type mismatch, in function at index 0
+vector tested | validate false | compile CompileError: WebAssembly.Module doesn't validate: I32Eqz value type mismatch, in function at index 0
+vector to local | validate false | compile CompileError: WebAssembly.Module doesn't validate: set_local to type V128 expected I32, in function at index 0
+vector as result | validate false | compile CompileError: WebAssembly.Module doesn't validate: control flow returns with unexpected type. V128 is not a I32, in function at index 0
+vector as condition | validate false | compile CompileError: WebAssembly.Module doesn't validate: if condition must be i32, got V128, in function at index 0
+drop too many | validate false | compile CompileError: WebAssembly.Module doesn't parse at byte 21: can't pop empty stack in can't drop on empty stack, in function at index 0
+host returns 41
+host throws true
+wasm catches host 57
+wasm catches wasm 65
+slot reused in catch 46
+host reenters 241
+wraps -2147483609
+grow under vector 3
+hot calls 316000
+internal calls 20000 34
+async compile 21
+async instantiate 21
+async rejects CompileError: WebAssembly.Module doesn't parse at byte 2: can't parse wasm extended opcode, in function at index 0
