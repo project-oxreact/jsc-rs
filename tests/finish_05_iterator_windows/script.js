@@ -1,7 +1,7 @@
 var log = [];
 function note(x) { log.push(x); }
 function str(v) { if (Array.isArray(v)) return "[" + v.map(str).join(",") + "]"; if (v !== null && typeof v === "object") return "{" + Object.keys(v).map(k => k + ":" + str(v[k])).join(",") + "}"; return String(v); }
-function show(label, f) { log = []; var r; try { r = str(f()); } catch (e) { r = "THROW " + e.constructor.name + ": " + e.message; } print(label, "=>", r, log.length ? "| " + log.join(" ") : ""); }
+function show(label, f) { log = []; var r; try { r = str(f()); } catch (e) { r = "THROW " + e.constructor.name + ": " + e.message; } if (log.length) print(label, "=>", r, "| " + log.join(" ")); else print(label, "=>", r); }
 function it(n, o = {}) { var i = 0; return { __proto__: Iterator.prototype,
   get next() { note("get-next"); return function () { note("next"); if (o.throwAt === i) throw new EvalError("step"); if (o.badAt === i) return 1; var at = i++; return { get done() { note("done"); if (o.throwDone === at) throw new EvalError("done"); return at >= n; }, get value() { note("value"); if (o.throwValue === at) throw new EvalError("value"); return at; } }; }; },
   get return() { note("get-return"); if (o.noReturn) return undefined; return function () { note("return"); if (o.throwReturn) throw new SyntaxError("close"); if (o.badReturn) return 5; return {}; }; } }; }
