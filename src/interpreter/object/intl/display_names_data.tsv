@@ -1,3 +1,5 @@
+en	pattern	long	name	{0} ({1})
+en	pattern	long	separator	, 
 en	language	long	af	Afrikaans
 en	language	long	am	Amharic
 en	language	long	ar	Arabic
@@ -333,6 +335,8 @@ en	dateTimeField	narrow	hour	hr
 en	dateTimeField	narrow	minute	min
 en	dateTimeField	narrow	second	sec
 en	dateTimeField	narrow	timeZoneName	zone
+en-US	pattern	long	name	{0} ({1})
+en-US	pattern	long	separator	, 
 en-US	language	long	af	Afrikaans
 en-US	language	long	am	Amharic
 en-US	language	long	ar	Arabic
@@ -668,6 +672,8 @@ en-US	dateTimeField	narrow	hour	hr
 en-US	dateTimeField	narrow	minute	min
 en-US	dateTimeField	narrow	second	sec
 en-US	dateTimeField	narrow	timeZoneName	zone
+en-GB	pattern	long	name	{0} ({1})
+en-GB	pattern	long	separator	, 
 en-GB	language	long	af	Afrikaans
 en-GB	language	long	am	Amharic
 en-GB	language	long	ar	Arabic
@@ -1003,6 +1009,8 @@ en-GB	dateTimeField	narrow	hour	hr
 en-GB	dateTimeField	narrow	minute	min
 en-GB	dateTimeField	narrow	second	sec
 en-GB	dateTimeField	narrow	timeZoneName	zone
+de	pattern	long	name	{0} ({1})
+de	pattern	long	separator	, 
 de	language	long	af	Afrikaans
 de	language	long	am	Amharisch
 de	language	long	ar	Arabisch
@@ -1303,6 +1311,8 @@ de	dateTimeField	narrow	hour	Std.
 de	dateTimeField	narrow	minute	Min.
 de	dateTimeField	narrow	second	Sek.
 de	dateTimeField	narrow	timeZoneName	Zeitz.
+de-DE	pattern	long	name	{0} ({1})
+de-DE	pattern	long	separator	, 
 de-DE	language	long	af	Afrikaans
 de-DE	language	long	am	Amharisch
 de-DE	language	long	ar	Arabisch
@@ -1603,6 +1613,8 @@ de-DE	dateTimeField	narrow	hour	Std.
 de-DE	dateTimeField	narrow	minute	Min.
 de-DE	dateTimeField	narrow	second	Sek.
 de-DE	dateTimeField	narrow	timeZoneName	Zeitz.
+es	pattern	long	name	{0} ({1})
+es	pattern	long	separator	, 
 es	language	long	af	Afrikáans
 es	language	long	am	Amárico
 es	language	long	ar	Árabe
@@ -1934,6 +1946,8 @@ es	dateTimeField	narrow	hour	h
 es	dateTimeField	narrow	minute	min
 es	dateTimeField	narrow	second	s
 es	dateTimeField	narrow	timeZoneName	zona
+es-ES	pattern	long	name	{0} ({1})
+es-ES	pattern	long	separator	, 
 es-ES	language	long	af	Afrikáans
 es-ES	language	long	am	Amárico
 es-ES	language	long	ar	Árabe
@@ -2265,6 +2279,8 @@ es-ES	dateTimeField	narrow	hour	h
 es-ES	dateTimeField	narrow	minute	min
 es-ES	dateTimeField	narrow	second	s
 es-ES	dateTimeField	narrow	timeZoneName	zona
+fr	pattern	long	name	{0} ({1})
+fr	pattern	long	separator	, 
 fr	language	long	af	afrikaans
 fr	language	long	am	amharique
 fr	language	long	ar	arabe
@@ -2595,6 +2611,8 @@ fr	dateTimeField	narrow	day	j
 fr	dateTimeField	narrow	hour	h
 fr	dateTimeField	narrow	minute	min
 fr	dateTimeField	narrow	second	s
+fr-FR	pattern	long	name	{0} ({1})
+fr-FR	pattern	long	separator	, 
 fr-FR	language	long	af	afrikaans
 fr-FR	language	long	am	amharique
 fr-FR	language	long	ar	arabe
@@ -2925,6 +2943,8 @@ fr-FR	dateTimeField	narrow	day	j
 fr-FR	dateTimeField	narrow	hour	h
 fr-FR	dateTimeField	narrow	minute	min
 fr-FR	dateTimeField	narrow	second	s
+he	pattern	long	name	{0} ({1})
+he	pattern	long	separator	, 
 he	language	long	af	אפריקאנס
 he	language	long	am	אמהרית
 he	language	long	ar	ערבית
@@ -3216,6 +3236,8 @@ he	dateTimeField	narrow	hour	שע׳
 he	dateTimeField	narrow	minute	דק׳
 he	dateTimeField	narrow	second	שנ׳
 he	dateTimeField	narrow	timeZoneName	אזור
+ja	pattern	long	name	{0} ({1})
+ja	pattern	long	separator	、
 ja	language	long	af	アフリカーンス語
 ja	language	long	am	アムハラ語
 ja	language	long	ar	アラビア語
@@ -3513,6 +3535,8 @@ ja	dateTimeField	long	hour	時
 ja	dateTimeField	long	minute	分
 ja	dateTimeField	long	second	秒
 ja	dateTimeField	long	timeZoneName	タイムゾーン
+ja-JP	pattern	long	name	{0} ({1})
+ja-JP	pattern	long	separator	、
 ja-JP	language	long	af	アフリカーンス語
 ja-JP	language	long	am	アムハラ語
 ja-JP	language	long	ar	アラビア語
@@ -3810,6 +3834,8 @@ ja-JP	dateTimeField	long	hour	時
 ja-JP	dateTimeField	long	minute	分
 ja-JP	dateTimeField	long	second	秒
 ja-JP	dateTimeField	long	timeZoneName	タイムゾーン
+zh	pattern	long	name	{0}（{1}）
+zh	pattern	long	separator	，
 zh	language	long	af	南非荷兰语
 zh	language	long	am	阿姆哈拉语
 zh	language	long	ar	阿拉伯语
@@ -4126,6 +4152,8 @@ zh	dateTimeField	short	quarter	季
 zh	dateTimeField	short	minute	分
 zh	dateTimeField	narrow	quarter	季
 zh	dateTimeField	narrow	minute	分
+zh-CN	pattern	long	name	{0}（{1}）
+zh-CN	pattern	long	separator	，
 zh-CN	language	long	af	南非荷兰语
 zh-CN	language	long	am	阿姆哈拉语
 zh-CN	language	long	ar	阿拉伯语

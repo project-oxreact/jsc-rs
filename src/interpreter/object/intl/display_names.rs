@@ -46,17 +46,65 @@ static DATA: LazyLock<Data> = LazyLock::new(|| {
 });
 
 impl Names {
-    /// Short and narrow names repeat the long name unless recorded, and
-    /// standard language names repeat the dialect name.
-    fn find(&self, code: &str) -> Option<&'static str> {
-        let get = |table, style| DATA.names.get(&[self.locale, table, style, code]).copied();
+    fn entry(&self, table: &str, style: &str, code: &str) -> Option<&'static str> {
+        DATA.names.get(&[self.locale, table, style, code]).copied()
+    }
+
+    /// Short and narrow names repeat the long name unless recorded.
+    fn styled(&self, table: &str, code: &str) -> Option<&'static str> {
+        self.entry(table, self.style, code)
+            .or_else(|| self.entry(table, "long", code))
+    }
+
+    /// Standard language names repeat the dialect name unless recorded.
+    fn direct(&self, code: &str) -> Option<&'static str> {
         let standard = (self.kind == "language" && self.language_display == "standard")
             .then_some("language-standard");
+        let get = |table, style| self.entry(table, style, code);
         standard
             .and_then(|table| get(table, self.style))
             .or_else(|| get(self.kind, self.style))
             .or_else(|| standard.and_then(|table| get(table, "long")))
             .or_else(|| get(self.kind, "long"))
+    }
+
+    fn find(&self, code: &str) -> Option<String> {
+        match self.direct(code) {
+            Some(name) => Some(name.to_owned()),
+            None if self.kind == "language" => self.composed(code),
+            None => None,
+        }
+    }
+
+    /// ICU's `language (script, region)` for an identifier with no name of its
+    /// own. Variants have no recorded names and take the fallback path.
+    fn composed(&self, code: &str) -> Option<String> {
+        let mut subtags = code.split('-');
+        let language = self.direct(subtags.next()?)?;
+        let rest = subtags
+            .map(|subtag| {
+                let script =
+                    subtag.len() == 4 && subtag.starts_with(|c: char| c.is_ascii_alphabetic());
+                self.styled(if script { "script" } else { "region" }, subtag)
+            })
+            .collect::<Option<Vec<_>>>()?;
+        if rest.is_empty() {
+            return None;
+        }
+        let pattern = self.entry("pattern", "long", "name")?;
+        let separator = self.entry("pattern", "long", "separator")?;
+        // Parentheses inside a part become brackets of the pattern's width.
+        let rest = rest.join(separator);
+        let rest = if pattern.contains('（') {
+            rest.replace('（', "［").replace('）', "］")
+        } else {
+            rest.replace('(', "[").replace(')', "]")
+        };
+        Some(
+            pattern
+                .replacen("{0}", language, 1)
+                .replacen("{1}", &rest, 1),
+        )
     }
 }
 
@@ -82,7 +130,11 @@ fn canonical_code(kind: &str, code: &str) -> Result<String, &'static str> {
             .then(|| code.to_ascii_uppercase())
             .ok_or("argument is not a well-formed currency code"),
         "calendar" => intl::is_unicode_locale_identifier_type(code)
-            .then(|| code.to_ascii_lowercase())
+            .then(|| match code.to_ascii_lowercase() {
+                // ICU's name for the calendar that BCP 47 calls ethioaa.
+                long if long == "ethiopic-amete-alem" => "ethioaa".to_owned(),
+                lowered => lowered,
+            })
             .ok_or("argument is not a calendar code"),
         _ => matches!(
             code,
@@ -282,7 +334,7 @@ impl Runtime<'_> {
                         let code = canonical_code(names.kind, &code)
                             .map_err(|message| self.throw_range_error(message, site))?;
                         Ok(match names.find(&code) {
-                            Some(name) => R::text(name),
+                            Some(name) => R::text(&name),
                             None if names.fallback == "none" => Word::UNDEFINED.into(),
                             None => R::text(&code),
                         })
