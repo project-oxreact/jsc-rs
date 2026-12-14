@@ -12,6 +12,8 @@ use crate::compiler::{Compiler, Register, RuntimeValue, Word, opcode};
 use crate::interpreter::{Callee, FIRST_ARGUMENT};
 use crate::temporal::TemporalFrame;
 
+mod calendar;
+use calendar::DateFields;
 mod partial_date;
 pub(crate) use partial_date::{PartialFrame, PartialOp};
 
@@ -30,6 +32,8 @@ pub(crate) enum TemporalOp {
     ToPositiveIntegerWithTruncation(&'static str),
     ToIntegerIfIntegral,
     ParseMonthCode,
+    CalendarSlot,
+    HasEra,
     ValidateConstructorCalendar,
     ValidateCalendarIdentifier,
     ValidateOverflow,
@@ -170,13 +174,13 @@ impl Compiler<'_> {
         Ok(overflow)
     }
 
-    /// Reads ISO calendar fields in spec alphabetical order: `day`, `month`, `monthCode`, `year`.
-    /// Returns `(day, month, month_code, year, any_present)`.
-    fn temporal_read_iso_fields(
+    /// PrepareCalendarFields reads calendar-specific fields alphabetically.
+    fn temporal_read_date_fields(
         &mut self,
         obj: i32,
         read_day: bool,
-    ) -> Result<(i32, i32, i32, i32, i32)> {
+        calendar: i32,
+    ) -> Result<DateFields> {
         let undefined = self.constant(Word::UNDEFINED)?;
         let flag_false = self.constant(Word::from_bool(false))?;
         let flag_true = self.constant(Word::from_bool(true))?;
@@ -203,6 +207,8 @@ impl Compiler<'_> {
             self.mov(any_present, flag_true)?;
             self.out.bind(skip)?;
         }
+
+        let era = self.read_date_era(obj, calendar, any_present)?;
 
         // month (~to-positive-integer-with-truncation~)
         let month = self.local()?;
@@ -264,7 +270,11 @@ impl Compiler<'_> {
             self.out.bind(skip)?;
         }
 
-        Ok((day, month, month_code, year, any_present))
+        Ok(DateFields {
+            values: [day, month, month_code, year],
+            era,
+            any: any_present,
+        })
     }
 
     /// `ToTemporalDate(item, options)`.
@@ -292,21 +302,12 @@ impl Compiler<'_> {
         self.out
             .branch(opcode("op_jfalse"), &[Register(is_obj)], not_object)?;
 
-        // Step 2.d: GetTemporalCalendarIdentifierWithISODefault(item).
-        {
-            let cal_key = self.constant(RuntimeValue::text("calendar"))?;
-            let cal_raw = self.get_member((item, cal_key))?;
-            let cal_undef =
-                self.emit_call(Callee::Host(Host::IsUndefined), &[cal_raw], (0, 0), false)?;
-            let cal_done = self.out.new_label();
-            self.out
-                .branch(opcode("op_jtrue"), &[Register(cal_undef)], cal_done)?;
-            self.temporal_host(TemporalOp::ValidateCalendarIdentifier, &[cal_raw])?;
-            self.out.bind(cal_done)?;
-        }
-
-        // Step 2.e: PrepareCalendarFields (alphabetical order before options).
-        let (day, month, month_code, year, _) = self.temporal_read_iso_fields(item, true)?;
+        let calendar = self.calendar_for_bag(item)?;
+        let DateFields {
+            values: [day, month, month_code, year],
+            era: [era, era_year],
+            ..
+        } = self.temporal_read_date_fields(item, true, calendar)?;
 
         // Steps 2.f-2.g: GetOptionsObject + GetTemporalOverflowOption.
         let overflow = if let Some(opts) = options {
@@ -318,7 +319,9 @@ impl Compiler<'_> {
         // Steps 2.h-2.i: CalendarDateFromFields + CreateTemporalDate.
         let from_fields = self.temporal_host(
             TemporalOp::PlainDateFromFields,
-            &[day, month, month_code, year, overflow],
+            &[
+                day, month, month_code, year, overflow, calendar, era, era_year,
+            ],
         )?;
         self.mov(result, from_fields)?;
         self.out.branch(opcode("op_jmp"), &[], done)?;
@@ -389,13 +392,17 @@ impl Compiler<'_> {
         } else {
             zero
         };
-        if count > 3 {
-            self.temporal_host(TemporalOp::ValidateConstructorCalendar, &[first + 3])?;
-        }
+        let calendar = if count > 3 {
+            self.temporal_host(TemporalOp::ValidateConstructorCalendar, &[first + 3])?
+        } else {
+            self.constant(Word::UNDEFINED)?
+        };
         self.temporal_host(TemporalOp::ValidatePlainDateComponents, &[y, m, d])?;
         let prototype = self.iterator_member(target, "prototype")?;
-        let object =
-            self.temporal_host(TemporalOp::PlainDateCreate, &[target, prototype, y, m, d])?;
+        let object = self.temporal_host(
+            TemporalOp::PlainDateCreate,
+            &[target, prototype, y, m, d, calendar],
+        )?;
         Ok((object, usize::from(count)))
     }
 
@@ -595,8 +602,12 @@ impl Compiler<'_> {
         )?;
 
         self.out.bind(partial_ok)?;
-        let (day, month, month_code, year, any_present) =
-            self.temporal_read_iso_fields(bag, true)?;
+        let calendar = self.temporal_host(TemporalOp::CalendarSlot, &[receiver])?;
+        let DateFields {
+            values: [day, month, month_code, year],
+            era: [era, era_year],
+            any: any_present,
+        } = self.temporal_read_date_fields(bag, true, calendar)?;
         let has_any = self.out.new_label();
         self.out
             .branch(opcode("op_jtrue"), &[Register(any_present)], has_any)?;
@@ -610,7 +621,9 @@ impl Compiler<'_> {
             .temporal_read_overflow(opts_arg, "options argument is not an object or undefined")?;
         let result = self.temporal_host(
             TemporalOp::PlainDateWith,
-            &[receiver, day, month, month_code, year, overflow],
+            &[
+                receiver, day, month, month_code, year, overflow, calendar, era, era_year,
+            ],
         )?;
         Ok((result, 2))
     }

@@ -6,6 +6,8 @@
 //! `Temporal.PlainDate` stores its [`crate::temporal::PlainDate`] in a side table
 //! keyed by heap object identity and pruned alongside the other realm slot tables.
 
+mod calendars;
+use calendars::{era_field, validated_calendar};
 mod partial_date;
 use super::*;
 use crate::calendar;
@@ -1120,24 +1122,21 @@ impl Runtime<'_> {
                     return Err(self.throw_type_error("calendarId must be a string", site));
                 }
                 let text = value_to_string(&first)?;
-                if CalendarId::from_builtin_str(&text).is_none() {
-                    return Err(self.throw_range_error("invalid calendar ID", site));
-                }
-                Ok(Word::UNDEFINED.into())
+                let id = CalendarId::from_builtin_str(&text)
+                    .ok_or_else(|| self.throw_range_error("invalid calendar ID", site))?;
+                Ok(R::text(id.as_str()))
+            }
+            TemporalOp::CalendarSlot => Ok(self
+                .calendar_slot(&first)
+                .map_or_else(|| Word::UNDEFINED.into(), |id| R::text(id.as_str()))),
+            TemporalOp::HasEra => {
+                Ok(Word::from_bool(validated_calendar(&first)? == CalendarId::Gregory).into())
             }
             TemporalOp::ValidateCalendarIdentifier => {
-                if self.plain_date_slot(&first).is_some() || self.partial_slot(&first).is_some() {
-                    return Ok(Word::UNDEFINED.into());
+                if is_undefined(&first) {
+                    return Ok(first);
                 }
-                if !first.is_string_like() {
-                    return Err(
-                        self.throw_type_error("calendar must be a string or Temporal object", site)
-                    );
-                }
-                let text = value_to_string(&first)?;
-                parse_calendar_identifier(&text)
-                    .map_err(|err| self.throw_temporal_error(err, site))?;
-                Ok(Word::UNDEFINED.into())
+                Ok(R::text(self.calendar_identifier(&first, site)?.as_str()))
             }
             TemporalOp::ValidateOverflow => {
                 let _ = self.parse_overflow_arg(&first, site)?;
@@ -1157,7 +1156,7 @@ impl Runtime<'_> {
                 let y = argument(args, 2).try_to_number()?;
                 let m = argument(args, 3).try_to_number()?;
                 let d = argument(args, 4).try_to_number()?;
-                let date = validate_and_create_plain_date(y, m, d, CalendarId::Iso8601)
+                let date = validate_and_create_plain_date(y, m, d, validated_calendar(&args[5])?)
                     .map_err(|err| self.throw_temporal_error(err, site))?;
                 self.create_plain_date_derived(&target, &prototype, date)
             }
@@ -1186,17 +1185,9 @@ impl Runtime<'_> {
                 self.create_plain_date_intrinsic(date)
             }
             TemporalOp::PlainDateFromFields => {
-                let fields = self.extract_calendar_fields(
-                    &argument(args, 0),
-                    &argument(args, 1),
-                    &argument(args, 2),
-                    &argument(args, 3),
-                    site,
-                )?;
-                let overflow = self.parse_overflow_arg(&argument(args, 4), site)?;
-                let date =
-                    crate::temporal::iso::date_from_fields(fields, overflow, CalendarId::Iso8601)
-                        .map_err(|err| self.throw_temporal_error(err, site))?;
+                let (fields, overflow, id) = self.date_fields(args, None, site)?;
+                let date = crate::temporal::iso::date_from_fields(fields, overflow, id)
+                    .map_err(|err| self.throw_temporal_error(err, site))?;
                 self.create_plain_date_intrinsic(date)
             }
             TemporalOp::PlainDateCompare => {
@@ -1220,17 +1211,7 @@ impl Runtime<'_> {
             TemporalOp::PlainDateWithCalendar => {
                 let date = self.require_plain_date(&argument(args, 0), "withCalendar", site)?;
                 let cal_arg = argument(args, 1);
-                let cal_id = if let Some(other) = self.plain_date_slot(&cal_arg) {
-                    other.calendar
-                } else if cal_arg.is_string_like() {
-                    let text = value_to_string(&cal_arg)?;
-                    parse_calendar_identifier(&text)
-                        .map_err(|err| self.throw_temporal_error(err, site))?
-                } else {
-                    return Err(
-                        self.throw_type_error("calendar must be a string or Temporal object", site)
-                    );
-                };
+                let cal_id = self.calendar_identifier(&cal_arg, site)?;
                 self.create_plain_date_intrinsic(PlainDate::new_unchecked(
                     date.year, date.month, date.day, cal_id,
                 ))
@@ -1264,6 +1245,9 @@ impl Runtime<'_> {
                     "day" => Word::from_i32(i32::from(date.day)).into(),
                     "dayOfWeek" => Word::from_i32(i32::from(day_of_week(date))).into(),
                     "dayOfYear" => Word::from_i32(i32::from(day_of_year(date))).into(),
+                    "weekOfYear" | "yearOfWeek" if date.calendar != CalendarId::Iso8601 => {
+                        Word::UNDEFINED.into()
+                    }
                     "weekOfYear" => Word::from_i32(i32::from(week_of_year(date))).into(),
                     "yearOfWeek" => Word::from_i32(year_of_week(date)).into(),
                     "daysInWeek" => Word::from_i32(7).into(),
@@ -1273,7 +1257,7 @@ impl Runtime<'_> {
                     "daysInYear" => Word::from_i32(calendar::days_in_year(date.year)).into(),
                     "monthsInYear" => Word::from_i32(12).into(),
                     "inLeapYear" => Word::from_bool(calendar::is_leap_year(date.year)).into(),
-                    "era" | "eraYear" => Word::UNDEFINED.into(),
+                    "era" | "eraYear" => era_field(date, name),
                     _ => {
                         return Err(Error::Unsupported {
                             offset: site.offset,
@@ -1286,14 +1270,7 @@ impl Runtime<'_> {
                 let current = self
                     .plain_date_slot(&argument(args, 0))
                     .ok_or(Error::Heap)?;
-                let partial = self.extract_calendar_fields(
-                    &argument(args, 1),
-                    &argument(args, 2),
-                    &argument(args, 3),
-                    &argument(args, 4),
-                    site,
-                )?;
-                let overflow = self.parse_overflow_arg(&argument(args, 5), site)?;
+                let (partial, overflow, _) = self.date_fields(&args[1..], None, site)?;
                 let next = plain_date_with(current, partial, overflow)
                     .map_err(|err| self.throw_temporal_error(err, site))?;
                 self.create_plain_date_intrinsic(next)

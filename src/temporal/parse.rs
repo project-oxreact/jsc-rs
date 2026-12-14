@@ -824,7 +824,10 @@ pub(crate) fn parse_plain_date_string(input: &str) -> Option<ParsedPlainDateStri
 
 /// Short partial dates admit annotations but no time. Full forms validate
 /// the complete date before discarding the unrepresented component.
-pub(super) fn parse_partial_date(input: &str, year_month: bool) -> Option<(i32, u8, u8)> {
+pub(super) fn parse_partial_date(
+    input: &str,
+    year_month: bool,
+) -> Option<(i32, u8, u8, CalendarId)> {
     let (year, month, day, calendar) = if let Some(date) = parse_plain_date_string(input) {
         (date.year, date.month, date.day, date.calendar)
     } else {
@@ -837,18 +840,16 @@ pub(super) fn parse_partial_date(input: &str, year_month: bool) -> Option<(i32, 
             (1972, m, d)
         };
         let calendar = parse_trailing_tokens(&mut cur, false)?;
-        if !cur.at_end() {
+        if !cur.at_end() || calendar.is_some_and(|id| !id.eq_ignore_ascii_case("iso8601")) {
             return None;
         }
         (year, month, day, calendar)
     };
-    if let Some(id) = calendar {
-        CalendarId::from_builtin_str(id)?;
-    }
+    let id = CalendarId::from_builtin_str(calendar.unwrap_or("iso8601"))?;
     Some(if year_month {
-        (year, month, 1)
+        (year, month, 1, id)
     } else {
-        (1972, month, day)
+        (1972, month, day, id)
     })
 }
 
@@ -984,7 +985,7 @@ fn try_parse_calendar_from_iso_string(input: &str) -> Option<Option<&str>> {
     None
 }
 
-/// `ToTemporalCalendarIdentifier` for string inputs (ISO-only slice).
+/// `ToTemporalCalendarIdentifier` for string inputs.
 pub(crate) fn parse_calendar_identifier(input: &str) -> Result<CalendarId, TemporalError> {
     if let Some(id) = CalendarId::from_builtin_str(input) {
         return Ok(id);

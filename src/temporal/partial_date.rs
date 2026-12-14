@@ -50,7 +50,7 @@ impl PartialKind {
 
     // String syntax is checked before the observable options read. The
     // year-month limit is checked afterwards by CreateTemporalYearMonth.
-    pub(crate) fn parse(self, text: &str) -> Result<(i32, u8, u8), TemporalError> {
+    pub(crate) fn parse(self, text: &str) -> Result<(i32, u8, u8, CalendarId), TemporalError> {
         parse::parse_partial_date(text, self == Self::YearMonth).ok_or_else(|| {
             let what = if self == Self::YearMonth {
                 "year-month"
@@ -162,8 +162,15 @@ pub(crate) struct PartialDate {
 }
 
 impl PartialDate {
+    pub(crate) fn with_calendar(mut self, id: CalendarId) -> Self {
+        self.iso.calendar = id;
+        self
+    }
+
     pub(crate) fn format(self, show: ShowCalendarName) -> String {
-        if matches!(show, ShowCalendarName::Always | ShowCalendarName::Critical) {
+        if self.iso.calendar != CalendarId::Iso8601
+            || matches!(show, ShowCalendarName::Always | ShowCalendarName::Critical)
+        {
             return iso::format_plain_date(self.iso, show);
         }
         match self.kind {
@@ -192,7 +199,9 @@ impl PartialDate {
                 fields.day.get_or_insert(self.iso.day.into());
             }
         }
-        self.kind.resolve_fields(fields, overflow)
+        self.kind
+            .resolve_fields(fields, overflow)
+            .map(|v| v.with_calendar(self.iso.calendar))
     }
 
     pub(crate) fn to_plain_date(self, component: i64) -> Result<PlainDate, TemporalError> {
@@ -208,7 +217,7 @@ impl PartialDate {
                 month_code: None,
             },
             Overflow::Constrain,
-            CalendarId::Iso8601,
+            self.iso.calendar,
         )
     }
 
@@ -225,7 +234,9 @@ impl PartialDate {
             ));
         }
         let date = iso::iso_date_add(self.to_plain_date(1)?, duration, overflow)?;
-        self.kind.new_date(date.year.into(), date.month.into(), 1)
+        self.kind
+            .new_date(date.year.into(), date.month.into(), 1)
+            .map(|v| v.with_calendar(self.iso.calendar))
     }
 }
 
@@ -262,6 +273,11 @@ impl PartialDate {
         }
         if !(1..=1_000_000_000).contains(&increment) {
             return Err(TemporalError::range("Invalid rounding increment"));
+        }
+        if self.iso.calendar != other.iso.calendar {
+            return Err(TemporalError::range(
+                "cannot compute difference between year-months with different calendars",
+            ));
         }
         if self == other {
             return Ok(Duration::default());
@@ -424,7 +440,9 @@ impl PartialDate {
                 "incompatible DateTimeFormat style and components",
             ));
         }
-        if !calendar.is_some_and(|c| c.eq_ignore_ascii_case("iso8601")) {
+        if self.iso.calendar != CalendarId::Iso8601
+            || !calendar.is_some_and(|c| c.eq_ignore_ascii_case("iso8601"))
+        {
             return Err(TemporalError::range(
                 "Temporal object's calendar does not match DateTimeFormat calendar",
             ));
@@ -543,7 +561,10 @@ mod tests {
             "2024-02-29T02:00+01:00",
             "--02-29[!u-ca=iso8601]",
         ] {
-            assert_eq!(MonthDay.parse(input).unwrap(), (1972, 2, 29));
+            assert_eq!(
+                MonthDay.parse(input).unwrap(),
+                (1972, 2, 29, CalendarId::Iso8601)
+            );
         }
         for input in [
             "2023-02-29",
@@ -553,7 +574,10 @@ mod tests {
         ] {
             assert!(MonthDay.parse(input).is_err());
         }
-        assert_eq!(YearMonth.parse("-00000102").unwrap(), (-1, 2, 1));
+        assert_eq!(
+            YearMonth.parse("-00000102").unwrap(),
+            (-1, 2, 1, CalendarId::Iso8601)
+        );
         assert!(YearMonth.parse("-000000-12").is_err());
         assert!(YearMonth.parse("2024-04T12:00").is_err());
     }

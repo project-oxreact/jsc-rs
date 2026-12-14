@@ -159,7 +159,10 @@ impl Runtime<'_> {
                 if matches!(op, PartialOp::Validate(_)) {
                     return Ok(undefined);
                 }
-                self.create_partial(value, Some((&args[3], &args[4])))
+                self.create_partial(
+                    value.with_calendar(validated_calendar(&args[5])?),
+                    Some((&args[3], &args[4])),
+                )
             }
             PartialOp::Is(kind) => Ok(Word::from_bool(
                 self.partial_slot(first).is_some_and(|v| v.kind == kind),
@@ -197,12 +200,14 @@ impl Runtime<'_> {
                         site,
                     ));
                 }
-                let (y, m, d) = kind.parse(&value_to_string(first)?).map_err(error)?;
+                let (y, m, d, id) = kind.parse(&value_to_string(first)?).map_err(error)?;
                 if matches!(op, PartialOp::CheckString(_)) {
                     return Ok(undefined);
                 }
                 self.create_partial(
-                    kind.new_date(y.into(), m.into(), d.into()).map_err(error)?,
+                    kind.new_date(y.into(), m.into(), d.into())
+                        .map_err(error)?
+                        .with_calendar(id),
                     None,
                 )
             }
@@ -266,17 +271,24 @@ impl Runtime<'_> {
             }
             PartialOp::Clone => self.create_partial(slot(0)?, None),
             PartialOp::Fields(_) | PartialOp::With => {
-                let fields = &args[args.len() - 5..];
-                let bag = self.extract_calendar_fields(
-                    &fields[0], &fields[1], &fields[2], &fields[3], site,
-                )?;
-                let overflow = self.parse_overflow_arg(&fields[4], site)?;
+                let (kind, fields) = match op {
+                    PartialOp::Fields(kind) => (kind, args),
+                    _ => (slot(0)?.kind, &args[1..]),
+                };
+                let (bag, overflow, id) = self.date_fields(fields, Some(kind), site)?;
+                if kind == MonthDay
+                    && id != CalendarId::Iso8601
+                    && bag.month.is_some()
+                    && bag.year.is_none()
+                {
+                    return Err(self.throw_type_error("year property must be present", site));
+                }
                 let value = if let PartialOp::Fields(kind) = op {
                     kind.resolve_fields(bag, overflow)
                 } else {
                     slot(0)?.with(bag, overflow)
                 };
-                self.create_partial(value.map_err(error)?, None)
+                self.create_partial(value.map_err(error)?.with_calendar(id), None)
             }
             PartialOp::Equals => Ok(Word::from_bool(slot(0)? == slot(1)?).into()),
             PartialOp::Compare => {
@@ -298,7 +310,7 @@ impl Runtime<'_> {
                     "daysInYear" => Word::from_i32(calendar::days_in_year(date.year)).into(),
                     "monthsInYear" => Word::from_i32(12).into(),
                     "inLeapYear" => Word::from_bool(calendar::is_leap_year(date.year)).into(),
-                    "era" | "eraYear" => undefined,
+                    "era" | "eraYear" => era_field(date, name),
                     _ => return Err(Error::Heap),
                 })
             }
@@ -356,8 +368,24 @@ impl Runtime<'_> {
                 };
                 Ok(R::text(&slot(0)?.format(show)))
             }
-            PartialOp::ToDate => self
-                .create_plain_date_intrinsic(slot(0)?.to_plain_date(integer(1)?).map_err(error)?),
+            PartialOp::ToDate => {
+                let value = slot(0)?;
+                let component = if value.kind == YearMonth {
+                    integer(1)?
+                } else {
+                    let year = if is_undefined(&args[1]) {
+                        None
+                    } else {
+                        Some(integer(1)?)
+                    };
+                    if year.is_none() && (is_undefined(&args[2]) || is_undefined(&args[3])) {
+                        return Err(self.throw_type_error("Temporal.PlainMonthDay.prototype.toPlainDate: item does not have a year or era/eraYear field",site));
+                    }
+                    self.calendar_year(value.iso.calendar, year, &args[2], &args[3], site)?
+                        .ok_or(Error::Heap)?
+                };
+                self.create_plain_date_intrinsic(value.to_plain_date(component).map_err(error)?)
+            }
             PartialOp::FromDate(kind) => {
                 let date = self.require_plain_date(
                     first,
@@ -381,7 +409,7 @@ impl Runtime<'_> {
                         date.day.into()
                     },
                 );
-                self.create_partial(value.map_err(error)?, None)
+                self.create_partial(value.map_err(error)?.with_calendar(date.calendar), None)
             }
         }
     }

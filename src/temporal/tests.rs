@@ -144,7 +144,11 @@ fn parsing_and_duration_rollover() {
         parse_calendar_identifier("2024-01-01").unwrap(),
         CalendarId::Iso8601
     );
-    assert!(parse_calendar_identifier("gregory").is_err());
+    assert_eq!(
+        parse_calendar_identifier("GrEgOrY").unwrap(),
+        CalendarId::Gregory
+    );
+    assert!(parse_calendar_identifier("gregorian").is_err());
 
     let dur = parse_duration("-PT24.5H").unwrap();
     assert!(is_valid_duration(dur));

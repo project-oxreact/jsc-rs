@@ -75,7 +75,7 @@ impl Compiler<'_> {
         let left = self.temporal_host(TemporalOp::ToIntegerWithTruncation(a), &[number])?;
         let number = self.numeric_input(first + 1)?;
         let right = self.temporal_host(TemporalOp::ToIntegerWithTruncation(b), &[number])?;
-        self.temporal_host(TemporalOp::ValidateConstructorCalendar, &[first + 2])?;
+        let calendar = self.temporal_host(TemporalOp::ValidateConstructorCalendar, &[first + 2])?;
         let reference = self.local()?;
         let fallback = self.constant(Word::from_i32(default))?;
         self.mov(reference, fallback)?;
@@ -96,7 +96,10 @@ impl Compiler<'_> {
         let target = first - 1;
         let prototype = self.iterator_member(target, "prototype")?;
         Ok((
-            self.partial(PartialOp::Create(kind), &[y, m, d, target, prototype])?,
+            self.partial(
+                PartialOp::Create(kind),
+                &[y, m, d, target, prototype, calendar],
+            )?,
             4,
         ))
     }
@@ -127,20 +130,17 @@ impl Compiler<'_> {
         let obj = self.temporal_host(TemporalOp::IsObject, &[item])?;
         self.out
             .branch(opcode("op_jfalse"), &[Register(obj)], primitive)?;
-        let calendar_done = self.out.new_label();
-        let has_calendar = self.partial(PartialOp::IsCalendarObject, &[item])?;
-        self.out
-            .branch(opcode("op_jtrue"), &[Register(has_calendar)], calendar_done)?;
-        let calendar = self.iterator_member(item, "calendar")?;
-        let missing =
-            self.emit_call(Callee::Host(Host::IsUndefined), &[calendar], (0, 0), false)?;
-        self.out
-            .branch(opcode("op_jtrue"), &[Register(missing)], calendar_done)?;
-        self.temporal_host(TemporalOp::ValidateCalendarIdentifier, &[calendar])?;
-        self.out.bind(calendar_done)?;
-        let (d, m, code, y, _) = self.temporal_read_iso_fields(item, kind == MonthDay)?;
+        let calendar = self.calendar_for_bag(item)?;
+        let DateFields {
+            values: [d, m, code, y],
+            era: [era, era_year],
+            ..
+        } = self.temporal_read_date_fields(item, kind == MonthDay, calendar)?;
         let overflow = self.partial_options(opts)?;
-        let from = self.partial(PartialOp::Fields(kind), &[d, m, code, y, overflow])?;
+        let from = self.partial(
+            PartialOp::Fields(kind),
+            &[d, m, code, y, overflow, calendar, era, era_year],
+        )?;
         self.mov(result, from)?;
         self.out.branch(opcode("op_jmp"), &[], done)?;
 
@@ -175,7 +175,12 @@ impl Compiler<'_> {
             MonthDay=>"First argument to Temporal.PlainMonthDay.prototype.with must be a partial Temporal object",
         })?;
         self.out.bind(valid)?;
-        let (d, m, code, y, any) = self.temporal_read_iso_fields(first, kind == MonthDay)?;
+        let calendar = self.temporal_host(TemporalOp::CalendarSlot, &[first - 1])?;
+        let DateFields {
+            values: [d, m, code, y],
+            era: [era, era_year],
+            any,
+        } = self.temporal_read_date_fields(first, kind == MonthDay, calendar)?;
         let fields = self.out.new_label();
         self.out
             .branch(opcode("op_jtrue"), &[Register(any)], fields)?;
@@ -186,7 +191,10 @@ impl Compiler<'_> {
         self.out.bind(fields)?;
         let overflow = self.partial_options(Some(first + 1))?;
         Ok((
-            self.partial(PartialOp::With, &[first - 1, d, m, code, y, overflow])?,
+            self.partial(
+                PartialOp::With,
+                &[first - 1, d, m, code, y, overflow, calendar, era, era_year],
+            )?,
             2,
         ))
     }
@@ -204,24 +212,42 @@ impl Compiler<'_> {
             },
         )?;
         self.out.bind(valid)?;
-        let raw = self.iterator_member(first, if kind == YearMonth { "day" } else { "year" })?;
+        if kind == MonthDay {
+            let calendar = self.temporal_host(TemporalOp::CalendarSlot, &[first - 1])?;
+            let any = self.local()?;
+            let [era, era_year] = self.read_date_era(first, calendar, any)?;
+            let year = self.local()?;
+            let raw = self.iterator_member(first, "year")?;
+            self.mov(year, raw)?;
+            let missing = self.emit_call(Callee::Host(Host::IsUndefined), &[raw], (0, 0), false)?;
+            let done = self.out.new_label();
+            self.out
+                .branch(opcode("op_jtrue"), &[Register(missing)], done)?;
+            let number = self.numeric_input(raw)?;
+            let converted = self.temporal_host(
+                TemporalOp::ToIntegerWithTruncation("year must be finite"),
+                &[number],
+            )?;
+            self.mov(year, converted)?;
+            self.out.bind(done)?;
+            return Ok((
+                self.partial(PartialOp::ToDate, &[first - 1, year, era, era_year])?,
+                1,
+            ));
+        }
+        let raw = self.iterator_member(first, "day")?;
         let missing = self.emit_call(Callee::Host(Host::IsUndefined), &[raw], (0, 0), false)?;
         let present = self.out.new_label();
         self.out
             .branch(opcode("op_jfalse"), &[Register(missing)], present)?;
-        self.throw_error("TypeError",match kind{
-            YearMonth=>"Temporal.PlainYearMonth.prototype.toPlainDate: item does not have a day field",
-            MonthDay=>"Temporal.PlainMonthDay.prototype.toPlainDate: item does not have a year or era/eraYear field",
-        })?;
+        self.throw_error(
+            "TypeError",
+            "Temporal.PlainYearMonth.prototype.toPlainDate: item does not have a day field",
+        )?;
         self.out.bind(present)?;
         let number = self.numeric_input(raw)?;
         let val = self.temporal_host(
-            match kind {
-                YearMonth => TemporalOp::ToPositiveIntegerWithTruncation(
-                    "day property must be a positive integer",
-                ),
-                MonthDay => TemporalOp::ToIntegerWithTruncation("year must be finite"),
-            },
+            TemporalOp::ToPositiveIntegerWithTruncation("day property must be a positive integer"),
             &[number],
         )?;
         Ok((self.partial(PartialOp::ToDate, &[first - 1, val])?, 1))
