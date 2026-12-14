@@ -267,8 +267,14 @@ impl<'a> Lexer<'a> {
                 // Control characters cannot appear in a string unescaped.
                 0x00..=0x1f => return Token::Error("Unterminated string".into()),
                 _ => {
-                    self.string.push(unit);
-                    self.position += 1;
+                    // Copy the whole run up to the next quote, escape or control.
+                    let rest = &input[self.position..];
+                    let run = rest
+                        .iter()
+                        .position(|&unit| matches!(unit, QUOTE | BACKSLASH | 0x00..=0x1f))
+                        .unwrap_or(rest.len());
+                    self.string.extend_from_slice(&rest[..run]);
+                    self.position += run;
                 }
             }
         }
@@ -318,12 +324,31 @@ impl<'a> Lexer<'a> {
             }
         }
         self.position = end;
+        if let Some(number) = small_integer(&input[start..end]) {
+            return Token::Number(number);
+        }
         let text: String = input[start..end]
             .iter()
             .map(|&u| char::from(u as u8))
             .collect();
         Token::Number(text.parse().expect("a JSON number is a float literal"))
     }
+}
+
+/// An integer of at most 15 digits, which a double holds exactly. The sign is
+/// applied last, so that `-0` stays negative.
+fn small_integer(text: &[u16]) -> Option<f64> {
+    let (negative, digits) = match text.split_first() {
+        Some((&MINUS, digits)) => (true, digits),
+        _ => (false, text),
+    };
+    if digits.len() > 15 {
+        return None;
+    }
+    let value = digits.iter().try_fold(0_u64, |value, &unit| {
+        is_ascii_digit(unit).then(|| value * 10 + u64::from(unit - ZERO))
+    })? as f64;
+    Some(if negative { -value } else { value })
 }
 
 #[derive(Clone, Copy, PartialEq)]

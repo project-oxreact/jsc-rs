@@ -229,6 +229,8 @@ impl super::Runtime<'_> {
             result: None,
             sources: revive.then(|| Sources::new(text.clone())),
             range: None,
+            keys: Vec::new(),
+            strings: Vec::new(),
         };
         match parse_with(&text, &mut builder) {
             Ok(()) => {
@@ -253,6 +255,20 @@ struct Builder<'a> {
     result: Option<R>,
     sources: Option<Sources>,
     range: Option<std::ops::Range<usize>>,
+    /// Member names and string values already made by this parse, so that a
+    /// repeated one allocates nothing. Both are bounded, and only short text
+    /// is kept, so that a lookup stays cheap.
+    keys: Vec<PropertyKey>,
+    strings: Vec<Arc<[u16]>>,
+}
+
+const SHARED_ENTRIES: usize = 16;
+const SHARED_UNITS: usize = 32;
+
+/// The name of the member whose value is next.
+enum Name {
+    Shared(usize),
+    Own(PropertyKey),
 }
 
 /// A container being built: the next index of an array, or the name of the
@@ -260,7 +276,7 @@ struct Builder<'a> {
 struct Open {
     object: ObjectRef,
     length: u32,
-    key: Option<Vec<u16>>,
+    key: Option<Name>,
 }
 
 impl Builder<'_> {
@@ -272,12 +288,18 @@ impl Builder<'_> {
             self.result = Some(value);
             return Ok(());
         };
+        let own;
         let key = match parent.key.take() {
-            Some(name) => PropertyKey::string(name),
+            Some(Name::Shared(index)) => self.keys.get(index).ok_or(Error::Heap)?,
+            Some(Name::Own(name)) => {
+                own = name;
+                &own
+            }
             None => {
                 let index = parent.length;
                 parent.length += 1;
-                index_key(index)
+                own = index_key(index);
+                &own
             }
         };
         let id = parent.object.0.id;
@@ -287,11 +309,22 @@ impl Builder<'_> {
         let cell = self.realm.store(value)?;
         // CreateDataProperty: an own data property, replacing a duplicate key
         // in place and never running a setter.
-        match self.realm.space.create_data_property(id, &key, cell) {
+        match self.realm.space.create_data_property(id, key, cell) {
             Ok(true) => Ok(()),
             Ok(false) | Err(ObjError::TypeError(_)) => Err(Error::Property),
             Err(_) => Err(Error::Heap),
         }
+    }
+
+    fn shared_string(&mut self, units: &[u16]) -> Arc<[u16]> {
+        if let Some(known) = self.strings.iter().find(|known| ***known == *units) {
+            return known.clone();
+        }
+        let made: Arc<[u16]> = Arc::from(units);
+        if self.strings.len() < SHARED_ENTRIES && units.len() <= SHARED_UNITS {
+            self.strings.push(made.clone());
+        }
+        made
     }
 
     fn begin(&mut self, array: bool) -> Result<(), Error> {
@@ -327,7 +360,7 @@ impl Sink for Builder<'_> {
             Leaf::Null => Word::NULL.into(),
             Leaf::Bool(value) => Word::from_bool(value).into(),
             Leaf::Number(value) => Word::from_number_purified(value).into(),
-            Leaf::String(units) => R::String(Arc::from(units)),
+            Leaf::String(units) => R::String(self.shared_string(units)),
         };
         self.put(value)
     }
@@ -345,7 +378,19 @@ impl Sink for Builder<'_> {
     }
 
     fn key(&mut self, key: &[u16]) -> Result<(), Error> {
-        self.open.last_mut().ok_or(Error::Heap)?.key = Some(key.to_vec());
+        let found = self
+            .keys
+            .iter()
+            .position(|known| matches!(known, PropertyKey::String(units) if units == key));
+        let name = match found {
+            Some(index) => Name::Shared(index),
+            None if self.keys.len() < SHARED_ENTRIES && key.len() <= SHARED_UNITS => {
+                self.keys.push(PropertyKey::string(key));
+                Name::Shared(self.keys.len() - 1)
+            }
+            None => Name::Own(PropertyKey::string(key)),
+        };
+        self.open.last_mut().ok_or(Error::Heap)?.key = Some(name);
         Ok(())
     }
 
