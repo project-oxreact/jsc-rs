@@ -94,10 +94,17 @@ pub(in crate::baseline) struct FrameScratch {
         Vec<Option<crate::baseline::property_fast::FastPropertyPublication>>,
     pub(in crate::baseline) native_hits: u64,
     pub(in crate::baseline) store_replays: u64,
+    pub(in crate::baseline) property_cell_gets: u64,
+    pub(in crate::baseline) property_cell_stores: u64,
+    pub(in crate::baseline) property_cell_write_backs: u64,
     pub(in crate::baseline) property_bases: Vec<u64>,
     pub(in crate::baseline) property_values: Vec<u64>,
     pub(in crate::baseline) property_log: Vec<u64>,
     pub(in crate::baseline) property_store_plans:
+        Vec<Option<crate::baseline::property_fast::FastStoreProof>>,
+    pub(in crate::baseline) property_cells: Vec<u64>,
+    pub(in crate::baseline) property_cell_keys: Vec<(u64, u32)>,
+    pub(in crate::baseline) property_cell_plans:
         Vec<Option<crate::baseline::property_fast::FastStoreProof>>,
     pub(in crate::baseline) growths: usize,
     pub(in crate::baseline) borrowed_inputs: usize,
@@ -139,6 +146,10 @@ impl FrameScratch {
             + self.property_values.capacity() * size_of::<u64>()
             + self.property_log.capacity() * size_of::<u64>()
             + self.property_store_plans.capacity()
+                * size_of::<Option<crate::baseline::property_fast::FastStoreProof>>()
+            + self.property_cells.capacity() * size_of::<u64>()
+            + self.property_cell_keys.capacity() * size_of::<(u64, u32)>()
+            + self.property_cell_plans.capacity()
                 * size_of::<Option<crate::baseline::property_fast::FastStoreProof>>()
     }
 
@@ -185,6 +196,9 @@ impl FrameScratch {
         clear(&mut self.property_values);
         clear(&mut self.property_log);
         clear(&mut self.property_store_plans);
+        clear(&mut self.property_cells);
+        clear(&mut self.property_cell_keys);
+        clear(&mut self.property_cell_plans);
         clear(&mut self.publications);
     }
 
@@ -203,6 +217,9 @@ impl FrameScratch {
                 && self.property_values.is_empty()
                 && self.property_log.is_empty()
                 && self.property_store_plans.is_empty()
+                && self.property_cells.is_empty()
+                && self.property_cell_keys.is_empty()
+                && self.property_cell_plans.is_empty()
         );
         let n = locals.len() + args.len() + constants.len();
         self.growths += usize::from(n > self.words.capacity());

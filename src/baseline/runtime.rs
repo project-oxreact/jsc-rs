@@ -238,6 +238,10 @@ pub struct BaselineStats {
     pub property_store_hits: usize,
     pub property_store_misses: usize,
     pub property_store_replays: usize,
+    /// Coherent mutable property cell reads, stores, and dirty write-backs.
+    pub property_cell_gets: usize,
+    pub property_cell_stores: usize,
+    pub property_cell_write_backs: usize,
     pub array_index_hits: usize,
     pub array_index_misses: usize,
     pub array_index_invalidations: usize,
@@ -1110,6 +1114,62 @@ impl BaselineTier<'_> {
                 outcome.skips += 1;
                 continue;
             };
+            if let Some(key_id) = site.mutable_key_id {
+                let RuntimeValue::Object(obj) = base else {
+                    outcome.skips += 1;
+                    continue;
+                };
+                if obj.has_array_storage() {
+                    outcome.skips += 1;
+                    continue;
+                }
+                if site.store.is_some() {
+                    if cache.kind() != AccessKind::Put || cache.key() != &site.key {
+                        outcome.skips += 1;
+                        continue;
+                    }
+                    let plan = realm.own_receiver_store_plan(base, cache).ok().flatten();
+                    let value = if plan.is_some() {
+                        realm.own_receiver_snapshot(base, cache).ok().flatten()
+                    } else {
+                        None
+                    };
+                    if let (Some(hit), Some(value)) = (plan, value) {
+                        outcome.hits += 1;
+                        result[site.index] = Some(super::property_fast::FastPropertyPublication {
+                            index: site.index,
+                            base: base_vreg,
+                            value,
+                            store: Some(super::property_fast::FastStoreProof {
+                                base: base.clone(),
+                                hit,
+                            }),
+                            mutable_key_id: Some(key_id),
+                        });
+                    } else {
+                        outcome.misses += 1;
+                    }
+                } else {
+                    if cache.kind() != AccessKind::Get || cache.key() != &site.key {
+                        outcome.skips += 1;
+                        continue;
+                    }
+                    let value = realm.own_receiver_snapshot(base, cache).ok().flatten();
+                    if let Some(value) = value {
+                        outcome.hits += 1;
+                        result[site.index] = Some(super::property_fast::FastPropertyPublication {
+                            index: site.index,
+                            base: base_vreg,
+                            value,
+                            store: None,
+                            mutable_key_id: Some(key_id),
+                        });
+                    } else {
+                        outcome.misses += 1;
+                    }
+                }
+                continue;
+            }
             if site.store.is_some() {
                 outcome.store_sites += 1;
                 if cache.kind() != AccessKind::Put || cache.key() != &site.key {
@@ -1128,6 +1188,7 @@ impl BaselineTier<'_> {
                             base: base.clone(),
                             hit,
                         }),
+                        mutable_key_id: None,
                     });
                 } else {
                     outcome.misses += 1;
@@ -1147,6 +1208,7 @@ impl BaselineTier<'_> {
                     base: base_vreg,
                     value,
                     store: None,
+                    mutable_key_id: None,
                 });
             } else {
                 outcome.misses += 1;
@@ -1257,6 +1319,9 @@ impl BaselineTier<'_> {
             // this resume. Avoid rebuilding a batch just to return once.
             self.scratch.native_hits = 0;
             self.scratch.store_replays = 0;
+            self.scratch.property_cell_gets = 0;
+            self.scratch.property_cell_stores = 0;
+            self.scratch.property_cell_write_backs = 0;
             let (publications, outcome) = realm
                 .map(|r| {
                     self.fast_property_publications(
@@ -1311,8 +1376,17 @@ impl BaselineTier<'_> {
             self.stats.property_store_hits += outcome.store_hits;
             self.stats.property_store_misses += outcome.store_misses;
             let store_replays = self.scratch.store_replays as usize;
+            let cell_gets = self.scratch.property_cell_gets as usize;
+            let cell_stores = self.scratch.property_cell_stores as usize;
+            let cell_write_backs = self.scratch.property_cell_write_backs as usize;
             self.stats.property_store_replays += store_replays;
-            let native_hits = (self.scratch.native_hits as usize).saturating_add(store_replays);
+            self.stats.property_cell_gets += cell_gets;
+            self.stats.property_cell_stores += cell_stores;
+            self.stats.property_cell_write_backs += cell_write_backs;
+            let native_hits = (self.scratch.native_hits as usize)
+                .saturating_add(store_replays)
+                .saturating_add(cell_gets)
+                .saturating_add(cell_stores);
             if native_hits > 0 {
                 self.stats.property_cache_hits += native_hits;
                 self.stats.property_cache_fast_hits += native_hits;

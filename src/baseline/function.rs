@@ -32,7 +32,12 @@ use super::platform::{
     ExecutableBuffer, MAX_CODE_BYTES, NativeFrameContext, PlatformError, VerifiedCode,
 };
 use super::profile::BinaryArithProfile;
-use super::property_fast::{FastPropertySite, MAX_FAST_PROPERTY_SITES, MAX_FAST_STORE_LOG};
+use super::property_fast::{
+    FastPropertySite, MAX_FAST_PROPERTY_SITES, MAX_FAST_STORE_LOG, PROPERTY_CELL_FLAG_DIRTY,
+    PROPERTY_CELL_FLAG_WRITABLE, PROPERTY_CELL_FLAGS, PROPERTY_CELL_FLAGS_BYTE_OFFSET,
+    PROPERTY_CELL_GETS_BYTE_OFFSET, PROPERTY_CELL_HEADER_WORDS, PROPERTY_CELL_STORES_BYTE_OFFSET,
+    PROPERTY_CELL_VALUE, PROPERTY_CELL_VALUE_BYTE_OFFSET, PROPERTY_CELL_WORDS,
+};
 use super::runtime::{CELL_CALLABLE_BIT, CELL_OBJECT_BIT, FrameScratch, Incoming};
 use super::string_emit::{
     StringCompareKind, const_string_length_key, const_string_method_slot,
@@ -1136,6 +1141,9 @@ impl CompiledBaselineBlock {
         scratch.property_values.resize(slots, 0);
         scratch.property_store_plans.clear();
         scratch.property_store_plans.resize(slots, None);
+        scratch.property_cells.clear();
+        scratch.property_cell_keys.clear();
+        scratch.property_cell_plans.clear();
         // Callee-identity guards are appended after the constants so the inliner's
         // fixed slots stay out of every typed/string/array window.
         scratch.append_guarded_words(
@@ -1158,6 +1166,44 @@ impl CompiledBaselineBlock {
             let Some(word) = word else {
                 continue;
             };
+            if let Some(key_id) = publication.mutable_key_id {
+                let cell_idx = if let Some(existing) = scratch
+                    .property_cell_keys
+                    .iter()
+                    .position(|&(base_word, existing_key)| {
+                        base_word == word && existing_key == key_id
+                    }) {
+                    if let Some(store) = &publication.store {
+                        scratch.property_cells[existing * PROPERTY_CELL_WORDS + PROPERTY_CELL_FLAGS] |=
+                            PROPERTY_CELL_FLAG_WRITABLE;
+                        scratch.property_cell_plans[existing] = Some(store.clone());
+                    }
+                    existing
+                } else {
+                    let idx = scratch.property_cell_keys.len();
+                    let value_word = scratch.publish(publication.value.clone())?;
+                    let flags = if publication.store.is_some() {
+                        PROPERTY_CELL_FLAG_WRITABLE
+                    } else {
+                        0
+                    };
+                    scratch.property_cells.extend_from_slice(&[
+                        word,
+                        value_word,
+                        flags,
+                        0,
+                    ]);
+                    scratch.property_cell_keys.push((word, key_id));
+                    scratch.property_cell_plans.push(publication.store.clone());
+                    idx
+                };
+                scratch.property_bases[publication.index] = word;
+                scratch.property_values[publication.index] = ((PROPERTY_CELL_HEADER_WORDS
+                    + cell_idx * PROPERTY_CELL_WORDS)
+                    * std::mem::size_of::<u64>())
+                    as u64;
+                continue;
+            }
             scratch.property_bases[publication.index] = word;
             if let Some(store) = &publication.store {
                 scratch.property_store_plans[publication.index] = Some(store.clone());
@@ -1167,21 +1213,31 @@ impl CompiledBaselineBlock {
             }
         }
         scratch.property_log.clear();
-        let has_stores = publications
-            .iter()
-            .flatten()
-            .any(|publication| publication.store.is_some());
-        if has_stores {
+        let has_stores = publications.iter().flatten().any(|publication| {
+            publication.mutable_key_id.is_none() && publication.store.is_some()
+        });
+        let log_words = if has_stores {
+            MAX_FAST_STORE_LOG * 2
+        } else {
+            0
+        };
+        if !scratch.property_cells.is_empty() {
+            // Layout: `[store_log (log_words) | cell_gets | cell_stores | cells...]`.
+            // `property_log_end` stays fixed at `&property_log[log_words]`, so the
+            // bounded store log stops before it while mutable cells address it directly.
+            scratch
+                .property_log
+                .resize(log_words + PROPERTY_CELL_HEADER_WORDS, 0);
+            scratch
+                .property_log
+                .extend_from_slice(&scratch.property_cells);
+        } else if has_stores {
             // The native log writes into these initialized slots; the length
             // stays bounded and no raw-pointer slice is constructed in Rust.
-            scratch.property_log.resize(MAX_FAST_STORE_LOG * 2, 0);
+            scratch.property_log.resize(log_words, 0);
         }
         let log_start = scratch.property_log.as_mut_ptr();
-        let log_end = if has_stores {
-            log_start.wrapping_add(MAX_FAST_STORE_LOG * 2)
-        } else {
-            log_start
-        };
+        let log_end = log_start.wrapping_add(log_words);
         let mut window = window;
         if let Some(active) = window.as_mut() {
             active.bind(locals, arguments, &scratch.words);
@@ -1293,6 +1349,42 @@ impl CompiledBaselineBlock {
         scratch.math_scope_fallbacks = ctx.math_scope_fallbacks;
         let raw_return = called?;
         scratch.native_hits = ctx.property_hits;
+        if !scratch.property_cell_plans.is_empty() {
+            let cell_gets = scratch.property_log[log_words];
+            let cell_stores = scratch.property_log[log_words + 1];
+            scratch.property_cell_gets = cell_gets;
+            scratch.property_cell_stores = cell_stores;
+            if cell_stores > 0 {
+                let Some(realm) = realm else {
+                    return Err(ExecError::StorePlanStale);
+                };
+                let mut written_cells = 0u64;
+                let cells_base = log_words + PROPERTY_CELL_HEADER_WORDS;
+                for (cell_idx, plan) in scratch.property_cell_plans.iter().enumerate() {
+                    let base = cells_base + cell_idx * PROPERTY_CELL_WORDS;
+                    let flags = scratch.property_log[base + PROPERTY_CELL_FLAGS];
+                    if flags & PROPERTY_CELL_FLAG_DIRTY == 0 {
+                        continue;
+                    }
+                    let Some(plan) = plan else {
+                        return Err(ExecError::StorePlanStale);
+                    };
+                    let value_word = scratch.property_log[base + PROPERTY_CELL_VALUE];
+                    let bits = ValueBits::from_raw(value_word);
+                    if !is_valid_js_scalar(bits) {
+                        return Err(ExecError::InvalidScalarBits(value_word));
+                    }
+                    let wrote = realm
+                        .own_receiver_put(&plan.base, plan.hit, RuntimeValue::Scalar(bits))
+                        .map_err(|_| ExecError::StorePlanStale)?;
+                    if !wrote {
+                        return Err(ExecError::StorePlanStale);
+                    }
+                    written_cells += 1;
+                }
+                scratch.property_cell_write_backs = written_cells;
+            }
+        }
         let log_len = (ctx.property_log_cursor as usize).saturating_sub(log_start as usize)
             / (2 * std::mem::size_of::<u64>());
         if log_len > 0 {
@@ -1753,33 +1845,75 @@ fn compile_validated_block_with_feedback(
     check_disp_bound(arg_limit)?;
     check_disp_bound(block.constants().len())?;
 
-    // A native scalar store must not race a fast read of the same key in the
-    // same non-reentrant block. Collect every constant read key first.
+    // Collect constant read and write keys so read-only keys stay on immutable
+    // snapshots, write-only keys keep the bounded store log, and read+write
+    // keys share coherent mutable property cells with alias deduplication.
     let mut fast_read_keys: Vec<PropertyKey> = Vec::new();
+    let mut fast_write_keys: Vec<PropertyKey> = Vec::new();
     for item in instructions(bytes) {
         let Ok(inst) = item else { break };
-        let key_index = match inst.opcode().name {
+        let (is_write, key_index) = match inst.opcode().name {
             "op_get_by_id" => match inst.operands().nth(2).map(|op| op.value) {
-                Some(Value::Unsigned(index)) => Some(index),
-                _ => None,
+                Some(Value::Unsigned(index)) => (false, Some(index)),
+                _ => (false, None),
             },
-            "op_get_by_val" => expect_source(inst, 2, locals, arg_limit, block.constants().len())
-                .ok()
-                .and_then(VirtualRegister::constant_index),
-            _ => None,
+            "op_get_by_val" => (
+                false,
+                expect_source(inst, 2, locals, arg_limit, block.constants().len())
+                    .ok()
+                    .and_then(VirtualRegister::constant_index),
+            ),
+            "op_put_by_id" => {
+                let direct = matches!(
+                    inst.operands().nth(3).map(|op| op.value),
+                    Some(Value::PutByIdFlags { direct: true, .. })
+                );
+                let idx = if direct {
+                    None
+                } else {
+                    match inst.operands().nth(1).map(|op| op.value) {
+                        Some(Value::Unsigned(index)) => Some(index),
+                        _ => None,
+                    }
+                };
+                (true, idx)
+            }
+            "op_put_by_val" => (
+                true,
+                expect_source(inst, 1, locals, arg_limit, block.constants().len())
+                    .ok()
+                    .and_then(VirtualRegister::constant_index),
+            ),
+            _ => (false, None),
         };
         if let Some(index) = key_index
-            && let Some(key) = block
+            && let Some(units) = block
                 .constants()
                 .get(index as usize)
                 .and_then(RuntimeValue::as_utf16)
         {
-            let key = PropertyKey::string(key.to_vec());
-            if !fast_read_keys.contains(&key) {
-                fast_read_keys.push(key);
+            let key = PropertyKey::string(units.to_vec());
+            let target = if is_write {
+                &mut fast_write_keys
+            } else {
+                &mut fast_read_keys
+            };
+            if !target.contains(&key) {
+                target.push(key);
             }
         }
     }
+    let mutable_keys: Vec<PropertyKey> = fast_read_keys
+        .iter()
+        .filter(|key| {
+            key.array_index().is_none()
+                && !key
+                    .as_string()
+                    .is_some_and(|u| u.len() == 6 && u.iter().copied().eq("length".encode_utf16()))
+                && fast_write_keys.contains(*key)
+        })
+        .cloned()
+        .collect();
 
     // Build lowering context and snapshot arithmetic profiles (same cold/warm rules as add.rs).
     let base_ctx = LoweringContext::try_for_block(block)
@@ -4437,6 +4571,7 @@ fn compile_validated_block_with_feedback(
                 let resume_pc = pc + inst.size();
                 let fast_index = fast_get_site(
                     &mut fast_property_sites,
+                    &mutable_keys,
                     block.constants(),
                     pc,
                     base,
@@ -4517,6 +4652,7 @@ fn compile_validated_block_with_feedback(
                     fast_store_site(
                         &mut fast_property_sites,
                         &fast_read_keys,
+                        &mutable_keys,
                         block.constants(),
                         pc,
                         base,
@@ -4587,6 +4723,7 @@ fn compile_validated_block_with_feedback(
                     key.constant_index().and_then(|key_index| {
                         fast_get_site(
                             &mut fast_property_sites,
+                            &mutable_keys,
                             block.constants(),
                             pc,
                             base,
@@ -4811,6 +4948,7 @@ fn compile_validated_block_with_feedback(
                         fast_store_site(
                             &mut fast_property_sites,
                             &fast_read_keys,
+                            &mutable_keys,
                             block.constants(),
                             pc,
                             base,
@@ -6541,9 +6679,11 @@ fn emit_init_locals_undefined(enc: &mut X86_64Encoder, locals: usize) -> Result<
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn fast_store_site(
     fast_sites: &mut Vec<FastPropertySite>,
     read_keys: &[PropertyKey],
+    mutable_keys: &[PropertyKey],
     constants: &[RuntimeValue],
     pc: usize,
     base: VirtualRegister,
@@ -6560,7 +6700,14 @@ fn fast_store_site(
     }
     let key = constants.get(key_index as usize)?.as_utf16()?;
     let key = PropertyKey::string(key.to_vec());
-    if key.array_index().is_some() || read_keys.iter().any(|read| read == &key) {
+    if key.array_index().is_some() {
+        return None;
+    }
+    let mutable_key_id = mutable_keys
+        .iter()
+        .position(|candidate| candidate == &key)
+        .map(|id| id as u32);
+    if mutable_key_id.is_none() && read_keys.iter().any(|read| read == &key) {
         return None;
     }
     let index = fast_sites.len();
@@ -6572,6 +6719,7 @@ fn fast_store_site(
         dst_local: 0,
         key,
         store: Some(super::property_fast::FastStoreSite { value }),
+        mutable_key_id,
     });
     Some(index as u32)
 }
@@ -6589,25 +6737,46 @@ fn emit_fast_property_store(
     enc.movq_mr(disp, Gpr::Rax, Gpr::Rcx);
     enc.cmpq_rr(Gpr::Rcx, Gpr::Rsi);
     let base_fallback = enc.jne_rel32();
-    emit_load_vreg(enc, store.value, Gpr::Rax)?;
+    emit_load_vreg(enc, store.value, Gpr::R8)?;
     enc.movq_i64r(NOT_CELL_MASK, Gpr::Rdx);
-    enc.testq_rr(Gpr::Rdx, Gpr::Rax);
+    enc.testq_rr(Gpr::Rdx, Gpr::R8);
     let cell_fallback = enc.je_rel32();
+    if site.mutable_key_id.is_some() {
+        enc.movq_mr(CTX_PROPERTY_VALUES_PTR_OFFSET, Gpr::R15, Gpr::Rax);
+        enc.movq_mr(disp, Gpr::Rax, Gpr::Rcx);
+        enc.movq_mr(CTX_PROPERTY_LOG_END_OFFSET, Gpr::R15, Gpr::Rax);
+        enc.addq_rr(Gpr::Rcx, Gpr::Rax);
+        enc.movq_mr(PROPERTY_CELL_FLAGS_BYTE_OFFSET, Gpr::Rax, Gpr::Rdx);
+        enc.andl_ir(PROPERTY_CELL_FLAG_WRITABLE as i32, Gpr::Rdx);
+        let ro_fallback = enc.je_rel32();
+        enc.movq_rm(Gpr::R8, PROPERTY_CELL_VALUE_BYTE_OFFSET, Gpr::Rax);
+        enc.movl_i32r(
+            (PROPERTY_CELL_FLAG_WRITABLE | PROPERTY_CELL_FLAG_DIRTY) as i32,
+            Gpr::Rdx,
+        );
+        enc.movq_rm(Gpr::Rdx, PROPERTY_CELL_FLAGS_BYTE_OFFSET, Gpr::Rax);
+        enc.decq_r(Gpr::R13);
+        enc.movq_mr(CTX_PROPERTY_LOG_END_OFFSET, Gpr::R15, Gpr::Rdx);
+        enc.incq_m(PROPERTY_CELL_STORES_BYTE_OFFSET, Gpr::Rdx);
+        return Ok(vec![base_fallback, cell_fallback, ro_fallback]);
+    }
     enc.movq_mr(CTX_PROPERTY_LOG_CURSOR_OFFSET, Gpr::R15, Gpr::Rdx);
     enc.movq_mr(CTX_PROPERTY_LOG_END_OFFSET, Gpr::R15, Gpr::Rcx);
     enc.cmpq_rr(Gpr::Rcx, Gpr::Rdx);
     let full_fallback = enc.jae_rel32();
     enc.decq_r(Gpr::R13);
-    enc.movq_i64r(site.index as u64, Gpr::R8);
-    enc.movq_rm(Gpr::R8, 0, Gpr::Rdx);
-    enc.movq_rm(Gpr::Rax, 8, Gpr::Rdx);
+    enc.movq_i64r(site.index as u64, Gpr::Rax);
+    enc.movq_rm(Gpr::Rax, 0, Gpr::Rdx);
+    enc.movq_rm(Gpr::R8, 8, Gpr::Rdx);
     enc.addq_ir(16, Gpr::Rdx);
     enc.movq_rm(Gpr::Rdx, CTX_PROPERTY_LOG_CURSOR_OFFSET, Gpr::R15);
     Ok(vec![base_fallback, cell_fallback, full_fallback])
 }
 
+#[allow(clippy::too_many_arguments)]
 fn fast_get_site(
     fast_sites: &mut Vec<FastPropertySite>,
+    mutable_keys: &[PropertyKey],
     constants: &[RuntimeValue],
     pc: usize,
     base: VirtualRegister,
@@ -6627,9 +6796,14 @@ fn fast_get_site(
     if key.array_index().is_some() {
         return None;
     }
-    if let Some(existing) = fast_sites
+    let mutable_key_id = mutable_keys
         .iter()
-        .find(|site| site.base == base && site.key == key && site.store.is_none())
+        .position(|candidate| candidate == &key)
+        .map(|id| id as u32);
+    if mutable_key_id.is_none()
+        && let Some(existing) = fast_sites
+            .iter()
+            .find(|site| site.base == base && site.key == key && site.store.is_none())
     {
         let index = existing.index as u32;
         fast_sites.push(FastPropertySite {
@@ -6640,6 +6814,7 @@ fn fast_get_site(
             dst_local,
             key,
             store: None,
+            mutable_key_id: None,
         });
         return Some((fast_sites.len() - 1) as u32);
     }
@@ -6652,6 +6827,7 @@ fn fast_get_site(
         dst_local,
         key,
         store: None,
+        mutable_key_id,
     });
     Some(index as u32)
 }
@@ -6668,9 +6844,18 @@ fn emit_fast_property_get(
     let fallback = enc.jne_rel32();
     enc.decq_r(Gpr::R13);
     enc.movq_mr(CTX_PROPERTY_VALUES_PTR_OFFSET, Gpr::R15, Gpr::Rax);
-    enc.movq_mr(disp, Gpr::Rax, Gpr::Rax);
-    emit_store_local(enc, Gpr::Rax, site.dst_local)?;
-    enc.incq_m(CTX_PROPERTY_HITS_OFFSET, Gpr::R15);
+    if site.mutable_key_id.is_some() {
+        enc.movq_mr(disp, Gpr::Rax, Gpr::Rcx);
+        enc.movq_mr(CTX_PROPERTY_LOG_END_OFFSET, Gpr::R15, Gpr::Rdx);
+        enc.incq_m(PROPERTY_CELL_GETS_BYTE_OFFSET, Gpr::Rdx);
+        enc.addq_rr(Gpr::Rcx, Gpr::Rdx);
+        enc.movq_mr(PROPERTY_CELL_VALUE_BYTE_OFFSET, Gpr::Rdx, Gpr::Rax);
+        emit_store_local(enc, Gpr::Rax, site.dst_local)?;
+    } else {
+        enc.movq_mr(disp, Gpr::Rax, Gpr::Rax);
+        emit_store_local(enc, Gpr::Rax, site.dst_local)?;
+        enc.incq_m(CTX_PROPERTY_HITS_OFFSET, Gpr::R15);
+    }
     Ok(fallback)
 }
 
