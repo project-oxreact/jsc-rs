@@ -113,6 +113,15 @@ impl Parser<'_> {
             StmtKind::Function(self.function(true)?)
         } else if let Some(kind) = self
             .declaration_kind()
+            // In a single-statement context sloppy `let` can be an
+            // expression terminated by ASI. `let [` is still prohibited.
+            .filter(|kind| {
+                if list_item || *kind != DeclKind::Let || self.strict() {
+                    return true;
+                }
+                let next = self.lexer.clone().next_token();
+                !next.line_break_before || next.kind == TokenKind::Punctuator("[")
+            })
             .or_else(|| self.resource_kind(false))
         {
             if kind.is_resource() {
