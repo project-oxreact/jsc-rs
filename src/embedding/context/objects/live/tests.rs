@@ -516,3 +516,58 @@ fn peer_gc_returns_the_buffer_budget_after_the_last_lease() {
     OpaqueJSContext::release(id);
     OpaqueJSContext::release(peer);
 }
+
+#[test]
+fn constructors_read_live_messages_causes_and_regexp_slots() {
+    let id = OpaqueJSContext::create().unwrap();
+    let ctx = OpaqueJSContext::lookup(id).unwrap();
+    let reason = eval(&ctx, "var reason=new Uint8Array([4,5]); reason");
+    let message = eval(&ctx, "var msg=new Error('old'); msg");
+    let options = eval(&ctx, "var gets=0; ({get cause(){gets++;return reason}})");
+    eval(&ctx, "msg.message='changed'");
+    let crate::embedding::Construction::Object(err) = ctx.make_error(&[message, options]).unwrap()
+    else {
+        panic!("unexpected throw")
+    };
+    assert_eq!(ctx.get_property(err, &units("cause")), Ok(reason));
+    assert_eq!(eval(&ctx, "gets"), eval(&ctx, "1"));
+    let text = |token| {
+        ctx.string_input(token)
+            .unwrap()
+            .text()
+            .unwrap()
+            .into_owned()
+    };
+    assert_eq!(text(err), units("Error: Error: changed"));
+    assert_eq!(
+        text(ctx.make_regexp(&[message]).unwrap()),
+        units("/Error: changed/")
+    );
+    let regex = eval(&ctx, "var rx=/a/g; rx.lastIndex=3; rx");
+    let copy = ctx.make_regexp(&[regex]).unwrap();
+    assert_eq!(text(copy), units("/a/g"));
+    assert_eq!(
+        ctx.get_property(copy, &units("lastIndex")),
+        Ok(eval(&ctx, "0"))
+    );
+    let flags = eval(&ctx, "'i'");
+    assert_eq!(
+        text(ctx.make_regexp(&[regex, flags]).unwrap()),
+        units("/a/i")
+    );
+    let absent = eval(&ctx, "({})");
+    let supplied = eval(&ctx, "({cause:undefined})");
+    for (options, present) in [(absent, false), (supplied, true)] {
+        let crate::embedding::Construction::Object(err) =
+            ctx.make_error(&[message, options]).unwrap()
+        else {
+            panic!("unexpected throw")
+        };
+        assert_eq!(ctx.has_property(err, &units("cause")), present);
+    }
+    eval(&ctx, "reason=null");
+    collect(&ctx);
+    assert_eq!(ctx.get_property(err, &units("cause")), Ok(reason));
+    assert!(ctx.typed(reason).is_some());
+    OpaqueJSContext::release(id);
+}

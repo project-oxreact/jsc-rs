@@ -386,6 +386,17 @@ impl OpaqueJSContext {
         })
     }
 
+    pub(in crate::embedding::context::objects) fn live_regexp_slot(
+        &self,
+        owner: usize,
+        id: usize,
+    ) -> Result<(Arc<[u16]>, crate::regexp::Flags), Failure> {
+        self.on_object(owner, id, |_, _, object| {
+            let (raw, flags) = object.regex_parts().ok_or(Failure::Execution)?;
+            Ok((raw.into(), flags))
+        })
+    }
+
     pub(in crate::embedding::context::objects) fn live_date_slot(
         &self,
         id: usize,
