@@ -31,6 +31,7 @@
 use crate::intl::{self, services};
 #[cfg(feature = "system-icu")]
 mod icu;
+mod partial;
 #[cfg(not(feature = "system-icu"))]
 mod portable;
 
