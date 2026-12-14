@@ -102,7 +102,7 @@ impl Compiler<'_> {
                 self.iterator_error("Iterator cannot be constructed directly", (0, 0))?;
                 self.out.bind(derived)?;
                 let proto = self.iterator_member(this, "prototype")?;
-                self.helper_op(Instance, &[proto])?
+                self.helper_op(Instance, &[proto, this])?
             }
             Concat => self.iterator_concat_frame()?,
             Zip => self.zip_frame(first)?,
