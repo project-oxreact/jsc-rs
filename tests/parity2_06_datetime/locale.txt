@@ -27,3 +27,11 @@ currency 307 ADP ZWR
 collation 12 compat zhuyin
 unit 45 acre year
 numberingSystem 78 adlm wcho
+am h12
+am-ET h12
+am-001 h23
+en-001 h12
+und-001 h12
+fr-CA h23
+en-CA h12
+am-001-u-hc-h11 h11

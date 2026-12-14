@@ -1,5 +1,5 @@
 000	gregory	h23	1	6,7	-
-001	gregory	h12	1	6,7	Etc/GMT,Etc/GMT+1,Etc/GMT+10,Etc/GMT+11,Etc/GMT+12,Etc/GMT+2,Etc/GMT+3,Etc/GMT+4,Etc/GMT+5,Etc/GMT+6,Etc/GMT+7,Etc/GMT+8,Etc/GMT+9,Etc/GMT-1,Etc/GMT-10,Etc/GMT-11,Etc/GMT-12,Etc/GMT-13,Etc/GMT-14,Etc/GMT-2,Etc/GMT-3,Etc/GMT-4,Etc/GMT-5,Etc/GMT-6,Etc/GMT-7,Etc/GMT-8,Etc/GMT-9,Etc/UTC,SystemV/AST4,SystemV/AST4ADT,SystemV/CST6,SystemV/CST6CDT,SystemV/EST5,SystemV/EST5EDT,SystemV/HST10,SystemV/MST7,SystemV/MST7MDT,SystemV/PST8,SystemV/PST8PDT,SystemV/YST9,SystemV/YST9YDT
+001	gregory	h23	1	6,7	Etc/GMT,Etc/GMT+1,Etc/GMT+10,Etc/GMT+11,Etc/GMT+12,Etc/GMT+2,Etc/GMT+3,Etc/GMT+4,Etc/GMT+5,Etc/GMT+6,Etc/GMT+7,Etc/GMT+8,Etc/GMT+9,Etc/GMT-1,Etc/GMT-10,Etc/GMT-11,Etc/GMT-12,Etc/GMT-13,Etc/GMT-14,Etc/GMT-2,Etc/GMT-3,Etc/GMT-4,Etc/GMT-5,Etc/GMT-6,Etc/GMT-7,Etc/GMT-8,Etc/GMT-9,Etc/UTC,SystemV/AST4,SystemV/AST4ADT,SystemV/CST6,SystemV/CST6CDT,SystemV/EST5,SystemV/EST5EDT,SystemV/HST10,SystemV/MST7,SystemV/MST7MDT,SystemV/PST8,SystemV/PST8PDT,SystemV/YST9,SystemV/YST9YDT
 002	gregory	h23	1	6,7	-
 003	gregory	h23	1	6,7	-
 004	gregory	h23	1	6,7	-
@@ -580,7 +580,7 @@
 579	gregory	h23	1	6,7	-
 580	gregory	h12	1	6,7	-
 581	gregory	h12	1	6,7	-
-582	gregory	h12	1	6,7	-
+582	gregory	h23	1	6,7	-
 583	gregory	h12	1	6,7	-
 584	gregory	h12	1	6,7	-
 585	gregory	h12	1	6,7	-
@@ -1355,7 +1355,7 @@ NP	gregory	h23	7	6,7	Asia/Katmandu
 NQ	gregory	h23	1	6,7	-
 NR	gregory	h23	1	6,7	Pacific/Nauru
 NS	gregory	h23	1	6,7	-
-NT	gregory	h12	1	6,7	-
+NT	gregory	h23	1	6,7	-
 NU	gregory	h23	1	6,7	Pacific/Niue
 NV	gregory	h23	1	6,7	-
 NW	gregory	h23	1	6,7	-
@@ -1390,7 +1390,7 @@ OY	gregory	h23	1	6,7	-
 OZ	gregory	h23	1	6,7	-
 PA	gregory	h12	7	6,7	America/Panama
 PB	gregory	h23	1	6,7	-
-PC	gregory	h12	1	6,7	-
+PC	gregory	h23	1	6,7	-
 PD	gregory	h23	1	6,7	-
 PE	gregory	h12	7	6,7	America/Lima
 PF	gregory	h23	1	6,7	Pacific/Gambier,Pacific/Marquesas,Pacific/Tahiti
@@ -1673,4 +1673,4 @@ ZV	gregory	h23	1	6,7	-
 ZW	gregory	h23	7	6,7	Africa/Harare
 ZX	gregory	h23	1	6,7	-
 ZY	gregory	h23	1	6,7	-
-ZZ	gregory	h12	1	6,7	-
+ZZ	gregory	h23	1	6,7	-
