@@ -14,6 +14,7 @@ native = os.environ["NATIVE_JSC"]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("rust")
 parser.add_argument("--language-only", action="store_true")
+parser.add_argument("--round-trip", type=Path, help="compiled round_trip.rs probe for language scripts")
 args = parser.parse_args()
 rust = args.rust
 with (root / "backlog.tsv").open() as f:
@@ -78,5 +79,9 @@ with tempfile.TemporaryDirectory(dir=os.environ["CARGO_TARGET_DIR"]) as tmp, sp.
         gap = ("-", "-") if ref == actual == [0, "", ""] else dependency(path, actual)
         streams = [str(v).replace("\n", "\\n") for v in [*ref, *actual]]
         writer.writerow([row["set"], path, row["mode"], *streams, *gap])
+        if args.round_trip and row["agent"] == "04":
+            sp.run([args.round_trip, script, Path(path).name], check=True, stdout=sys.stderr)
+        if args.language_only and gap != ("-", "-"):
+            raise SystemExit(f"paired language failure: {path}")
     git.stdin.close()
     assert git.wait() == 0

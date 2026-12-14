@@ -8,8 +8,12 @@ use jsc_rs::{
     values::ValueBits as Word,
 };
 
-fn main() {
-    let ret = encode(opcode_id("op_ret").unwrap(), &[Register(-1)], Width::Narrow).unwrap();
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let ret = encode(
+        opcode_id("op_ret").ok_or("missing op_ret")?,
+        &[Register(-1)],
+        Width::Narrow,
+    )?;
     for op in OPCODES.iter().filter(|op| !op.is_prefix()) {
         print!("{}", op.id);
         for width in [Width::Narrow, Width::Wide16, Width::Wide32] {
@@ -38,11 +42,16 @@ fn main() {
                     _ => Unsigned(0),
                 })
                 .collect();
-            let mut stream = encode(op.id, &values, width).unwrap();
-            let decoded = decode_at(&stream, 0).unwrap();
+            let mut stream = encode(op.id, &values, width)?;
+            let decoded = decode_at(&stream, 0)?;
             assert_eq!(decoded.width(), width);
             assert_eq!(decoded.opcode(), op);
-            assert!(decoded.operands().map(|s| s.value).eq(values));
+            let operands: Vec<_> = decoded.operands().map(|s| s.value).collect();
+            assert_eq!(operands, values);
+            assert_eq!(
+                encode(decoded.opcode().id, &operands, decoded.width())?,
+                stream
+            );
             stream.extend_from_slice(&ret);
             let mut frame = Frame {
                 locals: &mut [Word::from_i32(1); 16],
@@ -59,10 +68,11 @@ fn main() {
                 Err(Error::Heap) => "heap",
                 Err(Error::Property) => "property",
                 Err(Error::BudgetExceeded(_)) => "budget",
-                Err(error) => panic!("{} {width:?}: {error:?}", op.name),
+                Err(error) => return Err(format!("{} {width:?}: {error:?}", op.name).into()),
             };
             print!("\t{result}");
         }
         println!();
     }
+    Ok(())
 }
