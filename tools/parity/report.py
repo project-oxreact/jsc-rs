@@ -180,6 +180,15 @@ def main() -> int:
         f"- Source revision: `{summary.get('repository_revision', 'unrecorded')}`",
         f"- Source dirty: {summary.get('repository_dirty', 'unrecorded')}",
     ]
+    data = summary.get("data") or {}
+    if data:
+        lines += [
+            f"- ICU: {data.get('icu', 'unrecorded')}",
+            f"- Unicode: {data.get('unicode', 'unrecorded')}",
+            f"- CLDR: {data.get('cldr', 'unrecorded')}",
+            f"- tz: {data.get('tz', 'unrecorded')}",
+            f"- tzdata sha256: `{data.get('tzdata_sha256', 'unrecorded')}`",
+        ]
 
     text = "\n".join(lines) + "\n"
     pathlib.Path(options.out).write_text(text, encoding="utf-8")

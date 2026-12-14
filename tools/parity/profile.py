@@ -124,11 +124,16 @@ def rustc_record() -> dict:
 
 
 def icu_record() -> dict:
-    record = {"icuinfo": None, "shared": []}
+    record = {"icuinfo": [], "params": {}, "shared": [], "tzdata": None}
     try:
         info = subprocess.run(["icuinfo"], capture_output=True, text=True, timeout=20)
         if info.returncode == 0:
-            record["icuinfo"] = info.stdout.strip().splitlines()[:6]
+            lines = info.stdout.strip().splitlines()
+            record["icuinfo"] = lines
+            for line in lines:
+                match = re.search(r'name="([^"]+)">([^<]*)<', line)
+                if match:
+                    record["params"][match.group(1)] = match.group(2).strip()
     except (OSError, subprocess.TimeoutExpired):
         pass
     try:
@@ -140,6 +145,15 @@ def icu_record() -> dict:
         )
     except (OSError, subprocess.TimeoutExpired):
         pass
+    tzdata = pathlib.Path("/usr/share/zoneinfo/tzdata.zi")
+    if tzdata.is_file():
+        record["tzdata"] = {
+            "path": str(tzdata),
+            "sha256": sha256(tzdata),
+            "size": tzdata.stat().st_size,
+            "header": tzdata.read_text(encoding="utf-8", errors="replace")
+            .splitlines()[:3],
+        }
     return record
 
 
