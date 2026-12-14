@@ -4,7 +4,7 @@
 
 use super::{
     Evaluated, Failure, JSContextRef, JSObjectRef, JSStringRef, JSValueRef, OpaqueJSContext,
-    OpaqueJSContextGroup, finish, value_ref,
+    OpaqueJSContextGroup, class_hook, finish, value_ref,
 };
 use crate::embedding::{
     ValueBits,
@@ -190,6 +190,17 @@ pub unsafe extern "C" fn JSObjectCallAsFunction(
                 }
             }
             Target::Callback(None) => return Err(Failure::Unsupported),
+            Target::Class(hook) => {
+                let _frame = CallFrame::enter(function)?;
+                class_hook(
+                    &ctx,
+                    hook,
+                    function.addr(),
+                    this_object.addr(),
+                    args,
+                    &mut thrown,
+                )
+            }
             Target::Callback(Some(callback)) => {
                 let frame = CallFrame::enter(function)?;
                 // SAFETY: The creator guarantees a live C function. The frame

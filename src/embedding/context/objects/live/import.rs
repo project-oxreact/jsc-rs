@@ -2,6 +2,8 @@
 //! Promote C-built data graphs on first use. Stage all nodes before
 //! publishing any binding, so cycles and failed imports are both safe.
 use super::*;
+use crate::embedding::ffi::{ClassHook, DONT_ENUM, READ_ONLY};
+use crate::interpreter::WellKnown;
 
 struct Import<'a> {
     session: &'a mut Persistent,
@@ -40,11 +42,13 @@ impl Import<'_> {
             self.global
                 .embedding_symbol(description.as_deref().map(Into::into))
                 .map_err(|_| Failure::Execution)?
+        } else if matches!(mutation::data(values.get(&id)), Some((_, p)) if p.private.is_some() || p.constructor.is_some())
+        {
+            self.class_object(values, id)?
         } else {
             let (array, p) = mutation::data(values.get(&id)).ok_or(Failure::Unsupported)?;
             if p.live_owner.is_some()
                 || p.intrinsic.is_some()
-                || p.private.is_some()
                 || p.typed.is_some()
                 || p.date.is_some()
                 || p.regexp.is_some()
@@ -53,18 +57,18 @@ impl Import<'_> {
                 return Err(Failure::Unsupported);
             }
             let result = if let Some(f) = &p.function {
-                if !matches!(f.target, function::Target::Callback(_)) {
+                if !matches!(
+                    f.target,
+                    function::Target::Callback(_) | function::Target::Class(_)
+                ) {
                     return Err(Failure::Unsupported);
                 }
-                let host = self.session.handles.next_host;
-                self.session.handles.next_host = host.checked_add(1).ok_or(Failure::Execution)?;
-                self.hosts.push((host, id));
-                self.session
-                    .embedded_function(host, &f.original_name, 0., false)
+                self.host_function(id, &f.original_name, false)?
             } else {
-                self.global.embedding_object(array)
-            }
-            .map_err(|_| Failure::Execution)?;
+                self.global
+                    .embedding_object(array)
+                    .map_err(|_| Failure::Execution)?
+            };
             let RuntimeValue::Object(object) = &result else {
                 return Err(Failure::Execution);
             };
@@ -73,6 +77,125 @@ impl Import<'_> {
         };
         self.cells.insert(id, v.clone());
         Ok(v)
+    }
+
+    fn host_function(
+        &mut self,
+        id: usize,
+        name: &[u16],
+        constructible: bool,
+    ) -> Result<RuntimeValue, Failure> {
+        let host = self.session.handles.next_host;
+        self.session.handles.next_host = host.checked_add(1).ok_or(Failure::Execution)?;
+        self.hosts.push((host, id));
+        self.session
+            .embedded_function(host, name, 0., constructible)
+            .map_err(|_| Failure::Execution)
+    }
+
+    /// Instances, automatic prototypes and constructors of C classes. An
+    /// instance that changes property operations is seen through a proxy.
+    fn class_object(&mut self, values: &Values, id: usize) -> Result<RuntimeValue, Failure> {
+        let (_, p) = mutation::data(values.get(&id)).ok_or(Failure::Unsupported)?;
+        if p.live_owner.is_some() || p.frozen {
+            return Err(Failure::Unsupported);
+        }
+        let private = p.private.as_deref();
+        let chain = private.and_then(|private| private.class());
+        let callable = chain.is_some_and(|chain| {
+            chain
+                .iter()
+                .any(|c| c.spec.call_as_function.is_some() || c.spec.call_as_constructor.is_some())
+        });
+        let constructible = p.constructor.is_some()
+            || chain
+                .is_some_and(|chain| chain.iter().any(|c| c.spec.call_as_constructor.is_some()));
+        let result = if callable || constructible {
+            self.host_function(id, &[], constructible)?
+        } else {
+            self.global
+                .embedding_object(false)
+                .map_err(|_| Failure::Execution)?
+        };
+        let RuntimeValue::Object(object) = result.clone() else {
+            return Err(Failure::Execution);
+        };
+        if callable || constructible {
+            for key in ["length", "name"] {
+                object
+                    .embedding_delete(key.into())
+                    .map_err(|_| Failure::Execution)?;
+            }
+        }
+        self.pending.push((id, object.clone()));
+        if private.is_none() {
+            return Ok(result);
+        }
+        // An instance names its class. An automatic prototype has none.
+        let name = chain
+            .and_then(|chain| chain.first())
+            .map(|class| Arc::from(&*class.spec.name))
+            .filter(|name: &Arc<[u16]>| !name.is_empty())
+            .unwrap_or_else(|| "CallbackObject".encode_utf16().collect());
+        self.define_hidden(
+            &object,
+            WellKnown::ToStringTag,
+            RuntimeValue::String(name),
+            READ_ONLY | DONT_ENUM,
+        )?;
+        if let Some(chain) = chain {
+            for (hook, symbol, wanted) in [
+                (
+                    ClassHook::HasInstance,
+                    WellKnown::HasInstance,
+                    chain.iter().any(|c| c.spec.has_instance.is_some()),
+                ),
+                (
+                    ClassHook::ToPrimitive,
+                    WellKnown::ToPrimitive,
+                    chain.iter().any(|c| c.spec.convert_to_type.is_some()),
+                ),
+            ] {
+                if wanted {
+                    let function = self.hook(values, hook)?;
+                    self.define_hidden(&object, symbol, function, DONT_ENUM)?;
+                }
+            }
+        }
+        let Some(target) = private.and_then(|private| private.target) else {
+            return Ok(result);
+        };
+        let RuntimeValue::Object(handler) = self.hook(values, ClassHook::Handler)? else {
+            return Err(Failure::Execution);
+        };
+        self.cells.insert(target, result);
+        object
+            .embedding_proxy(&handler)
+            .map_err(|_| Failure::Execution)
+    }
+
+    fn hook(&mut self, values: &Values, hook: ClassHook) -> Result<RuntimeValue, Failure> {
+        let token = values
+            .class_hooks
+            .get(&(self.prototypes.object, hook))
+            .copied()
+            .ok_or(Failure::Unsupported)?;
+        self.resolve(values, token)
+    }
+
+    fn define_hidden(
+        &self,
+        object: &ObjectRef,
+        symbol: WellKnown,
+        value: RuntimeValue,
+        flags: u32,
+    ) -> Result<(), Failure> {
+        let key = object
+            .embedding_well_known(symbol)
+            .map_err(|_| Failure::Execution)?;
+        object
+            .embedding_define(key, value, Slot::from_flags(0, flags)?.attributes())
+            .map_err(|_| Failure::Execution)
     }
 
     fn populate(&mut self, values: &Values) -> Result<(), Failure> {
@@ -85,7 +208,9 @@ impl Import<'_> {
             } else {
                 self.prototypes.object
             };
-            if p.prototype != Some(default) {
+            // A callable instance keeps its class's chain, not Function's.
+            let replaced = p.function.is_none() && object.embedded_id().is_some();
+            if replaced || p.prototype != Some(default) {
                 let parent = match p.prototype {
                     None => None,
                     Some(token) => {

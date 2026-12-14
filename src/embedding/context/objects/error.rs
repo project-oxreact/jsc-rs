@@ -77,6 +77,17 @@ impl OpaqueJSContext {
         self.publish_error("TypeError", Some(message.encode_utf16().collect()), None)
     }
 
+    pub(in crate::embedding) fn make_reference_error(
+        &self,
+        message: &str,
+    ) -> Result<usize, Failure> {
+        self.publish_error(
+            "ReferenceError",
+            Some(message.encode_utf16().collect()),
+            None,
+        )
+    }
+
     fn publish_error(
         &self,
         kind: &str,

@@ -128,6 +128,9 @@ impl OpaqueJSContext {
             .as_ref()
             .ok_or(Failure::Execution)?;
         let ctx = context.clone();
+        // Behind a proxy, operate on the plain object. The class part of an
+        // operation has already run on the caller's thread.
+        let id = self.proxy_target(id).unwrap_or(id);
         evaluator.call(move |session| {
             let session = session.as_mut().ok_or(Failure::Execution)?;
             let RuntimeValue::Object(object) = ctx.import(session, id)? else {
@@ -156,6 +159,9 @@ impl OpaqueJSContext {
         // this section. Detached C containers are not traced by the VM.
         let mut values = self.values.lock().map_err(|_| Failure::Execution)?;
         let mut keep = HashSet::from([global]);
+        // Instances reuse these for the life of their context.
+        keep.extend(values.class_prototypes.values().copied());
+        keep.extend(values.class_hooks.values().copied());
         for (&id, entry) in values.iter() {
             if entry.protections != 0
                 || matches!(&entry.value, Value::Symbol(s) if Arc::strong_count(s)>1)
@@ -163,6 +169,10 @@ impl OpaqueJSContext {
                 keep.insert(id);
             }
             if let Some((_, props)) = mutation::data(Some(entry)) {
+                // Private properties are C edges even on a realm object.
+                if let Some(private) = &props.private {
+                    keep.extend(private.entries.values().copied());
+                }
                 if let Some(owner) = props.live_owner {
                     // Only cross-realm C object edges are outside both
                     // heaps. Each VM traces its own symbol cells.
@@ -190,9 +200,6 @@ impl OpaqueJSContext {
                         .chain(props.symbols.values())
                         .map(|s| s.id),
                 );
-                if let Some(private) = &props.private {
-                    keep.extend(private.entries.values().copied());
-                }
             }
         }
         session

@@ -23,6 +23,8 @@ pub(in crate::embedding) struct Callback {
     pub(in crate::embedding) function: usize,
     pub(in crate::embedding) receiver: usize,
     pub(in crate::embedding) args: Vec<usize>,
+    /// Entered by `new`.
+    pub(in crate::embedding) construct: bool,
 }
 
 enum Reply {
@@ -148,6 +150,7 @@ impl OpaqueJSContext {
                             function,
                             receiver,
                             args,
+                            construct: call.construct,
                         })
                     };
                     match prepare() {

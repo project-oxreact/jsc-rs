@@ -55,6 +55,8 @@ struct Values {
     entries: HashMap<usize, Entry>,
     // (global's Object.prototype, class) -> automatic class prototype.
     class_prototypes: HashMap<(usize, usize), usize>,
+    // The per-global proxy handler and functions of class instances.
+    pub(super) class_hooks: HashMap<(usize, crate::embedding::ffi::ClassHook), usize>,
     buffer_bytes: usize,
     typed_objects: usize,
 }

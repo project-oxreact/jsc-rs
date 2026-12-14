@@ -3,8 +3,8 @@
 // JSValueRef.{h,cpp}. See src/embedding/NOTICE for paths and original terms.
 
 use super::{
-    Failure, JSContextRef, JSObjectRef, JSStringRef, JSValueRef, OpaqueJSContext, Value, decode,
-    finish, value_ref,
+    Failure, JSContextRef, JSObjectRef, JSStringRef, JSValueRef, OpaqueJSContext, Value,
+    class_object, decode, finish, value_ref,
 };
 use crate::embedding::{Construction, Object};
 use std::{ffi::c_uint, ptr};
@@ -76,11 +76,16 @@ pub unsafe extern "C" fn JSObjectHasProperty(
     object: JSObjectRef,
     name: JSStringRef,
 ) -> bool {
+    let context = ctx;
     let Some(ctx) = OpaqueJSContext::lookup(ctx.addr()) else {
         return false;
     };
     // SAFETY: The caller keeps the immutable name alive through lookup.
-    unsafe { name.as_ref() }.is_some_and(|s| ctx.has_property(object.addr(), s.units()))
+    let Some(name) = (unsafe { name.as_ref() }) else {
+        return false;
+    };
+    class_object::has_property(&ctx, context, object.addr(), name.units())
+        .unwrap_or_else(|| ctx.has_property(object.addr(), name.units()))
 }
 
 /// Read an own or inherited data property by its exact UTF-16 name. A missing key yields
@@ -98,11 +103,22 @@ pub unsafe extern "C" fn JSObjectGetProperty(
     name: JSStringRef,
     exception: *mut JSValueRef,
 ) -> JSValueRef {
+    let context = ctx;
     let Some(ctx) = OpaqueJSContext::lookup(ctx.addr()) else {
         return ptr::null();
     };
     // SAFETY: The caller keeps the immutable name alive through lookup.
-    let result = unsafe { name.as_ref() }
+    let name = unsafe { name.as_ref() };
+    if let Some(name) = name {
+        // SAFETY: The caller guarantees exclusive slot access or null.
+        let found = unsafe {
+            class_object::get_property(&ctx, context, object.addr(), name.units(), exception)
+        };
+        if let Some(value) = found {
+            return value_ref(Some(value));
+        }
+    }
+    let result = name
         .ok_or(Failure::Unsupported)
         .and_then(|s| ctx.get_property(object.addr(), s.units()));
     // SAFETY: The caller guarantees exclusive slot access or null.
@@ -122,10 +138,17 @@ pub unsafe extern "C" fn JSObjectGetPropertyAtIndex(
     index: c_uint,
     exception: *mut JSValueRef,
 ) -> JSValueRef {
+    let context = ctx;
     let Some(ctx) = OpaqueJSContext::lookup(ctx.addr()) else {
         return ptr::null();
     };
     let key: Vec<u16> = index.to_string().encode_utf16().collect();
+    // SAFETY: The caller guarantees exclusive slot access or null.
+    if let Some(value) =
+        unsafe { class_object::get_property(&ctx, context, object.addr(), &key, exception) }
+    {
+        return value_ref(Some(value));
+    }
     let result = ctx.get_property(object.addr(), &key);
     // SAFETY: The caller guarantees exclusive slot access or null.
     value_ref(unsafe { finish(&ctx, exception, result) })
@@ -147,15 +170,8 @@ pub extern "C" fn JSObjectMake(
     let object = if class.is_null() {
         context.make_object(None).ok()
     } else {
-        context.make_class_object(class.addr(), data)
+        super::class_object::instantiate(&context, class.addr(), data)
     };
-    if let Some(object) = object {
-        for initialize in context.initializers(object) {
-            // SAFETY: The class creator guarantees live C functions. The
-            // context and the new object are live, and no lock is held.
-            unsafe { initialize(ctx, ptr::without_provenance_mut(object)) };
-        }
-    }
     value_ref(object).cast_mut()
 }
 
@@ -325,11 +341,30 @@ pub unsafe extern "C" fn JSObjectSetProperty(
     attributes: c_uint,
     exception: *mut JSValueRef,
 ) {
+    let context = ctx;
     let Some(ctx) = OpaqueJSContext::lookup(ctx.addr()) else {
         return;
     };
     // SAFETY: The caller keeps the immutable name alive through the write.
-    let result = unsafe { name.as_ref() }
+    let name = unsafe { name.as_ref() };
+    // Attributes define a property without asking the class.
+    if let Some(name) = name
+        && attributes == 0
+        // SAFETY: The caller guarantees exclusive slot access or null.
+        && unsafe {
+            class_object::set_property(
+                &ctx,
+                context,
+                object.addr(),
+                name.units(),
+                value.addr(),
+                exception,
+            )
+        }
+    {
+        return;
+    }
+    let result = name
         .ok_or(Failure::Unsupported)
         .and_then(|s| ctx.set_property(object.addr(), s.units(), value.addr(), attributes));
     // SAFETY: The caller guarantees exclusive slot access or null.
@@ -350,10 +385,17 @@ pub unsafe extern "C" fn JSObjectSetPropertyAtIndex(
     value: JSValueRef,
     exception: *mut JSValueRef,
 ) {
+    let context = ctx;
     let Some(ctx) = OpaqueJSContext::lookup(ctx.addr()) else {
         return;
     };
     let key: Vec<u16> = index.to_string().encode_utf16().collect();
+    // SAFETY: The caller guarantees exclusive slot access or null.
+    if unsafe {
+        class_object::set_property(&ctx, context, object.addr(), &key, value.addr(), exception)
+    } {
+        return;
+    }
     let result = ctx.set_property(object.addr(), &key, value.addr(), 0);
     // SAFETY: The caller guarantees exclusive slot access or null.
     unsafe { finish(&ctx, exception, result) };
@@ -373,11 +415,22 @@ pub unsafe extern "C" fn JSObjectDeleteProperty(
     name: JSStringRef,
     exception: *mut JSValueRef,
 ) -> bool {
+    let context = ctx;
     let Some(ctx) = OpaqueJSContext::lookup(ctx.addr()) else {
         return false;
     };
     // SAFETY: The caller keeps the immutable name alive through deletion.
-    let result = unsafe { name.as_ref() }
+    let name = unsafe { name.as_ref() };
+    if let Some(name) = name {
+        // SAFETY: The caller guarantees exclusive slot access or null.
+        let deleted = unsafe {
+            class_object::delete_property(&ctx, context, object.addr(), name.units(), exception)
+        };
+        if let Some(deleted) = deleted {
+            return deleted;
+        }
+    }
+    let result = name
         .ok_or(Failure::Unsupported)
         .and_then(|s| ctx.delete_property(object.addr(), s.units()));
     // SAFETY: The caller guarantees exclusive slot access or null.
@@ -398,9 +451,15 @@ pub unsafe extern "C" fn JSObjectHasPropertyForKey(
     key: JSValueRef,
     exception: *mut JSValueRef,
 ) -> bool {
+    let context = ctx;
     let Some(ctx) = OpaqueJSContext::lookup(ctx.addr()) else {
         return false;
     };
+    if let Some(name) = string_key(&ctx, key)
+        && let Some(found) = class_object::has_property(&ctx, context, object.addr(), &name)
+    {
+        return found;
+    }
     let result = ctx.has_for_key(object.addr(), key.addr());
     // SAFETY: The caller guarantees exclusive slot access or null.
     unsafe { finish(&ctx, exception, result) }.unwrap_or(false)
@@ -420,9 +479,18 @@ pub unsafe extern "C" fn JSObjectGetPropertyForKey(
     key: JSValueRef,
     exception: *mut JSValueRef,
 ) -> JSValueRef {
+    let context = ctx;
     let Some(ctx) = OpaqueJSContext::lookup(ctx.addr()) else {
         return ptr::null();
     };
+    if let Some(name) = string_key(&ctx, key)
+        // SAFETY: The caller guarantees exclusive slot access or null.
+        && let Some(value) = unsafe {
+            class_object::get_property(&ctx, context, object.addr(), &name, exception)
+        }
+    {
+        return value_ref(Some(value));
+    }
     let result = ctx.get_for_key(object.addr(), key.addr());
     // SAFETY: The caller guarantees exclusive slot access or null.
     value_ref(unsafe { finish(&ctx, exception, result) })
@@ -444,9 +512,19 @@ pub unsafe extern "C" fn JSObjectSetPropertyForKey(
     attributes: c_uint,
     exception: *mut JSValueRef,
 ) {
+    let context = ctx;
     let Some(ctx) = OpaqueJSContext::lookup(ctx.addr()) else {
         return;
     };
+    if let Some(name) = string_key(&ctx, key)
+        && attributes == 0
+        // SAFETY: The caller guarantees exclusive slot access or null.
+        && unsafe {
+            class_object::set_property(&ctx, context, object.addr(), &name, value.addr(), exception)
+        }
+    {
+        return;
+    }
     let result = ctx.set_for_key(object.addr(), key.addr(), value.addr(), attributes);
     // SAFETY: The caller guarantees exclusive slot access or null.
     unsafe { finish(&ctx, exception, result) };
@@ -466,10 +544,27 @@ pub unsafe extern "C" fn JSObjectDeletePropertyForKey(
     key: JSValueRef,
     exception: *mut JSValueRef,
 ) -> bool {
+    let context = ctx;
     let Some(ctx) = OpaqueJSContext::lookup(ctx.addr()) else {
         return false;
     };
+    if let Some(name) = string_key(&ctx, key)
+        // SAFETY: The caller guarantees exclusive slot access or null.
+        && let Some(deleted) = unsafe {
+            class_object::delete_property(&ctx, context, object.addr(), &name, exception)
+        }
+    {
+        return deleted;
+    }
     let result = ctx.delete_for_key(object.addr(), key.addr());
     // SAFETY: The caller guarantees exclusive slot access or null.
     unsafe { finish(&ctx, exception, result) }.unwrap_or(false)
+}
+
+/// The units of a string property key.
+fn string_key(ctx: &OpaqueJSContext, key: JSValueRef) -> Option<Vec<u16>> {
+    match ctx.decode(key.addr())? {
+        Value::String(units) => Some(units.to_vec()),
+        _ => None,
+    }
 }

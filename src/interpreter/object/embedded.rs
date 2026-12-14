@@ -95,6 +95,28 @@ impl ObjectRef {
 }
 
 impl ObjectRef {
+    /// `new Proxy(self, handler)` without reading the global constructor.
+    pub(crate) fn embedding_proxy(&self, handler: &ObjectRef) -> Result<R, Error> {
+        let realm = &self.0.realm;
+        realm.collect()?;
+        let proxy = realm
+            .space
+            .new_proxy(self.identity(), handler.identity())
+            .map_err(|_| Error::Heap)?;
+        realm.load(proxy)
+    }
+
+    /// The key of `Symbol.hasInstance`, `Symbol.toPrimitive` or
+    /// `Symbol.toStringTag` in this object's realm.
+    pub(crate) fn embedding_well_known(
+        &self,
+        kind: super::symbols::WellKnown,
+    ) -> Result<PropertyKey, Error> {
+        self.0.realm.well_known_key(kind).map_err(|_| Error::Heap)
+    }
+}
+
+impl ObjectRef {
     /// A callback's lexical links index a particular VM's frame table.
     pub(in crate::interpreter) fn belongs_to(&self, realm: &Rc<Realm>) -> bool {
         Rc::ptr_eq(&self.0.realm, realm)

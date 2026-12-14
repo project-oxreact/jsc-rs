@@ -393,7 +393,18 @@ impl Snapshot<'_> {
 impl OpaqueJSContext {
     pub(in crate::embedding) fn property_names(&self, id: usize) -> Option<PropertyNames> {
         if let Some(owner) = self.live_owner(id) {
-            return self.live_names(owner, id).ok();
+            let names = self.live_names(owner, id).ok()?;
+            // An instance behind a proxy also lists what its class reports.
+            if self.proxy_target(id).is_none() {
+                return Some(names);
+            }
+            let PropertyNames::Keys(own) = names else {
+                return Some(names);
+            };
+            let mut keys = crate::embedding::ffi::class_names(self, id)?;
+            let seen: HashSet<_> = keys.iter().cloned().collect();
+            keys.extend(own.into_iter().filter(|key| !seen.contains(key)));
+            return Some(PropertyNames::Keys(keys));
         }
         // Get the class callbacks under the lock, then release it before
         // entering C. Callbacks can install ordinary keys and reenter us.
@@ -440,7 +451,13 @@ impl OpaqueJSContext {
                 }
                 for level in Chain::new(&values, Some(id)) {
                     let (receiver, array, props) = level.ok()?;
-                    for key in extra.remove(&receiver).unwrap_or_default() {
+                    let fixed = props.private.as_ref().map(|p| p.static_names());
+                    for key in extra
+                        .remove(&receiver)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .chain(fixed.unwrap_or_default())
+                    {
                         if seen.insert(key.clone()) {
                             units += key.len();
                             if keys.len() >= MAX_PROPERTIES || units > MAX_UNITS {
