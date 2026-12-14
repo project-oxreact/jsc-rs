@@ -53,7 +53,7 @@ pub extern "C" fn JSValueGetTypedArrayType(
         Some(Typed::Buffer(_)) => JSTypedArrayType::ARRAY_BUFFER,
         Some(Typed::View(v)) => KINDS
             .iter()
-            .position(|kind| *kind == Some(v.kind))
+            .position(|kind| kind.is_some() && *kind == v.kind)
             .map_or(JSTypedArrayType::NONE, |i| JSTypedArrayType(i as u32)),
         None => JSTypedArrayType::NONE,
     }

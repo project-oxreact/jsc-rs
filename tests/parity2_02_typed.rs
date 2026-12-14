@@ -234,3 +234,34 @@ fn external_storage_survives_gc_and_releases_once() {
     }
     assert_eq!(RELEASES.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn data_view_and_out_of_bounds_peer_restore_their_original_ranges() {
+    let c = JSGlobalContextCreate(null_mut());
+    let peer = JSGlobalContextCreateInGroup(JSContextGetGroup(c), null_mut());
+    let b = eval(c, "var b=new ArrayBuffer(8,{maxByteLength:12}); b");
+    let dv = eval(c, "var dv=new DataView(b,2,4); dv");
+    let v = eval(c, "var v=new Uint8Array(b,3,2); v");
+    assert_eq!(
+        JSValueGetTypedArrayType(c, dv, null_mut()),
+        JSTypedArrayType::NONE
+    );
+    assert_eq!(JSObjectGetTypedArrayBuffer(c, dv, null_mut()), b);
+    assert_eq!(JSObjectGetTypedArrayLength(c, dv, null_mut()), 4);
+    assert_eq!(JSObjectGetTypedArrayByteOffset(c, dv, null_mut()), 2);
+    eval(c, "b.resize(1)");
+    assert_eq!(JSObjectGetTypedArrayByteLength(c, dv, null_mut()), 0);
+    install(peer, "view", dv);
+    install(peer, "arr", v);
+    assert_eq!(number(peer, eval(peer, "arr.length")), 0.);
+    eval(c, "b.resize(10)");
+    eval(peer, "view.setUint8(1,72)");
+    assert_eq!(number(peer, eval(peer, "arr[0]")), 72.);
+    assert_eq!(number(c, eval(c, "v[0]")), 72.);
+    assert_eq!(eval(peer, "view.buffer"), b);
+    // SAFETY: Both handles are explicitly owned through these releases.
+    unsafe {
+        JSGlobalContextRelease(c);
+        JSGlobalContextRelease(peer);
+    }
+}

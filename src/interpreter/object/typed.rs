@@ -835,7 +835,7 @@ impl Realm {
     }
 
     /// A view object over `buffer_object`.
-    pub(super) fn new_view_object(
+    fn new_view_object(
         self: &Rc<Self>,
         buffer_object: &ObjectRef,
         view: TypedArray,
@@ -844,7 +844,11 @@ impl Realm {
     }
 
     /// A view cell holding `slot`, with the hidden edge to `buffer_object`.
-    fn new_view_cell(self: &Rc<Self>, buffer_object: &ObjectRef, slot: Slot) -> Result<R, Error> {
+    pub(super) fn new_view_cell(
+        self: &Rc<Self>,
+        buffer_object: &ObjectRef,
+        slot: Slot,
+    ) -> Result<R, Error> {
         let object = self.new_cell(slot)?;
         let hidden = Descriptor::data(
             Some(buffer_object.0.id),
