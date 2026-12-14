@@ -152,6 +152,10 @@ impl OpaqueJSContext {
         else {
             return Err(Failure::Execution);
         };
+        // Declare before the heap guard so the final storage releases
+        // (including reentrant external deallocators) happen after unlock,
+        // even on early returns or unwinding.
+        let mut retired = Vec::new();
         // Serialize with protect/unprotect. No script or host call runs in
         // this section. Detached C containers are not traced by the VM.
         let mut values = self.values.lock().map_err(|_| Failure::Execution)?;
@@ -230,25 +234,26 @@ impl OpaqueJSContext {
         }
         session.handles.ids.retain(|_, id| !dead.contains(id));
         session.handles.hosts.retain(|_, id| !dead.contains(id));
+        // A peer wrapper can die before the original object. Drop only
+        // that wrapper's lease. The owning VM retires the group token.
+        for id in &dead {
+            if mutation::data(values.get(id))
+                .is_some_and(|(_, p)| p.typed.is_some() && p.live_owner != Some(self.id))
+                && let Some(count) = values.typed_peers.get_mut(id)
+            {
+                *count -= 1;
+                if *count == 0 {
+                    values.typed_peers.remove(id);
+                }
+            }
+        }
         // Detached objects have an independent lifetime in the C store.
         // The group also tracks symbol bindings held by sibling VMs.
         dead.retain(|id| {
-            if let Some((_, p)) = mutation::data(values.get(id)) {
-                if p.typed.is_some() && p.live_owner != Some(self.id) {
-                    if let Some(count) = values.typed_peers.get_mut(id) {
-                        *count -= 1;
-                        if *count == 0 {
-                            values.typed_peers.remove(id);
-                        }
-                    }
-                    return false;
-                }
-                return p.live_owner == Some(self.id);
-            }
-            matches!(values.get(id).map(|e| &e.value), Some(Value::Symbol(_)))
+            mutation::data(values.get(id)).is_some_and(|(_, p)| p.live_owner == Some(self.id))
+                || matches!(values.get(id).map(|e| &e.value), Some(Value::Symbol(_)))
         });
         self.retire_objects(&mut dead, session.handles.roots.len());
-        let mut retired = Vec::new();
         for id in &dead {
             if let Some(entry) = values.remove(id)
                 && let Some((_, props)) = mutation::data(Some(&entry))
@@ -267,9 +272,6 @@ impl OpaqueJSContext {
                 }
             }
         }
-        // An external deallocator can reenter a group API.
-        drop(values);
-        drop(retired);
         result.map_err(|_| Failure::Execution)
     }
 }
