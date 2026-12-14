@@ -121,7 +121,20 @@ impl OpaqueJSContext {
         mutation::data(values.get(&id))?.1.live_owner
     }
 
-    // Constructor graphs are validated and charged before promotion. From
+    pub(super) fn new_live_builtin(
+        &self,
+        create: impl FnOnce(ObjectRef) -> Result<RuntimeValue, crate::interpreter::Error>
+        + Send
+        + 'static,
+    ) -> Result<usize, Failure> {
+        let id = self.global_object().ok_or(Failure::Execution)?;
+        self.on_object(self.id, id, move |ctx, session, global| {
+            let value = create(global).map_err(|_| Failure::Execution)?;
+            ctx.export(session, value)
+        })
+    }
+
+    // Error graphs are validated and charged before promotion. From
     // the first public operation onwards the VM owns the instance and slots.
     pub(super) fn promote_builtin(&self, id: usize) -> Result<usize, Failure> {
         self.on_object(self.id, id, move |_, _, _| Ok(id))

@@ -239,13 +239,10 @@ impl OpaqueJSContext {
             Failure::Binding,
             Failure::Execution,
         ];
-        let index = markers
-            .iter()
-            .position(|&kind| kind == failure)
-            .expect("known marker");
         // Opaque exception markers are also issued as C objects.
         self.register_objects(std::iter::empty())
-            .map_or(0, |()| self.failures[index])
+            .and_then(|()| markers.iter().position(|&kind| kind == failure))
+            .map_or(0, |index| self.failures[index])
     }
 
     /// Share immutable strings and BigInts and detach objects from the local realm.

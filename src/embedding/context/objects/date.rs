@@ -5,11 +5,10 @@
 
 use super::prototypes::Intrinsic;
 use super::{
-    Chain, Entry, Failure, Key, Object, OpaqueJSContext, Properties, Property, Value, Values,
-    fresh_id, regexp, value,
+    Chain, Failure, InternalSlot, Key, Object, OpaqueJSContext, Property, Value, Values, regexp,
+    value,
 };
 use crate::date_utc::UtcDate;
-use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 // An ICU calendar is local to the operation. It never enters the group heap.
@@ -61,7 +60,7 @@ pub(super) fn format_date(date: UtcDate) -> Result<String, Failure> {
 }
 
 impl Value {
-    pub(in crate::embedding) fn date(&self) -> Option<UtcDate> {
+    pub(in crate::embedding) fn date(&self) -> Option<InternalSlot<UtcDate>> {
         if let Self::Object(object) = self
             && let Object::Data { properties, .. } = object.as_ref()
         {
@@ -148,7 +147,7 @@ fn primitive(values: &Values, id: usize, hint: Hint) -> Result<Value, Failure> {
     {
         return Ok(text);
     }
-    let Some(date) = input.date() else {
+    let Some(InternalSlot::Detached(date)) = input.date() else {
         return Ok(input.clone());
     };
     let [numeric, string] = methods(values, id, ["valueOf", "toString"], None)?;
@@ -247,7 +246,9 @@ impl OpaqueJSContext {
                 if let Some(time) = self.live_date_slot(id) {
                     return time.map(UtcDate::new);
                 }
-                if let Some(date) = self.decode(id).and_then(|input| input.date()) {
+                if let Some(InternalSlot::Detached(date)) =
+                    self.decode(id).and_then(|input| input.date())
+                {
                     return Ok(date);
                 }
                 let input = self.primitive_input(id, Hint::Default)?;
@@ -273,28 +274,7 @@ impl OpaqueJSContext {
 
     pub(in crate::embedding) fn make_date(&self, args: &[usize]) -> Result<usize, Failure> {
         let date = self.construct_date(args)?;
-        let mut values = self.values.lock().map_err(|_| Failure::Execution)?;
-        let id = fresh_id().ok_or(Failure::Execution)?;
-        self.register_objects([id]).ok_or(Failure::Execution)?;
-        let properties = Properties {
-            prototype: Some(self.prototypes.date),
-            date: Some(date),
-            ..Properties::default()
-        };
-        let object = Object::Data {
-            id,
-            array: false,
-            properties: Box::new(properties),
-        };
-        values.insert(
-            id,
-            Entry {
-                value: Value::Object(Arc::new(object)),
-                protections: 0,
-            },
-        );
-        drop(values);
-        self.promote_builtin(id)
+        self.new_live_builtin(move |global| global.embedding_new_date(date.get_time()))
     }
 
     fn primitive_input(&self, id: usize, hint: Hint) -> Result<Value, Failure> {

@@ -3,14 +3,13 @@
 // Source/JavaScriptCore/runtime/{RegExpConstructor,RegExp,RegExpObject,RegExpPrototype}.cpp
 // retain their upstream terms. See src/embedding/NOTICE and COPYING.LIB.
 
-//! A group retains the original UTF-16 pattern for cloning, plus handles for
-//! its public source and flags. The compiled matcher stays on the producing
-//! thread. Only the interpreter executes matches in this API subset.
+//! Live patterns stay in their owner VM. A detached graph retains the
+//! raw pattern and handles for its public source and flags.
 
 use super::prototypes::Intrinsic;
 use super::{
-    Chain, Failure, Field, MAX_UNITS, Object, OpaqueJSContext, Properties, Property, RuntimeValue,
-    Slot, Snapshot, Value, ValueBits, Values, register_immediate, value,
+    Chain, Failure, Field, InternalSlot, MAX_UNITS, Object, OpaqueJSContext, Properties, Property,
+    RuntimeValue, Slot, Snapshot, Value, ValueBits, Values, register_immediate, value,
 };
 use crate::regex_exec::RegExp;
 use crate::regexp::{Flags, flags_string, parse_flags};
@@ -102,7 +101,7 @@ pub(super) fn read(
     if receiver.intrinsic == Some(Intrinsic::RegExp) {
         return Ok(Property::Handle(default));
     }
-    let Some(pattern) = &receiver.regexp else {
+    let Some(InternalSlot::Detached(pattern)) = &receiver.regexp else {
         return Ok(Property::UnsupportedGetter);
     };
     if named(key, "source") {
@@ -214,14 +213,23 @@ impl Snapshot<'_> {
         };
         self.charge(extra)?;
         props.units += extra + source.len() + flag_text.len();
+        if self.live.is_some() {
+            // Charge the same payload without publishing temporary strings
+            // or keeping a stale source and flags after RegExp.compile.
+            // The non-configurable lastIndex is read lazily. Include its
+            // name in the publication budget even before the first C write.
+            self.charge(source.len() + flag_text.len() + "lastIndex".len())?;
+            props.regexp = Some(InternalSlot::Live);
+            return Ok(());
+        }
         let source_id = self.value(RuntimeValue::String(source))?;
         let flags_id = self.value(RuntimeValue::String(flag_text))?;
-        props.regexp = Some(Arc::new(Pattern {
+        props.regexp = Some(InternalSlot::Detached(Arc::new(Pattern {
             raw,
             flags,
             source_id,
             flags_id,
-        }));
+        })));
         if props.prototype == Some(self.prototypes.object) {
             props.prototype = Some(self.prototypes.regexp);
         }
@@ -274,7 +282,7 @@ impl OpaqueJSContext {
 
     pub(in crate::embedding) fn make_regexp(&self, args: &[usize]) -> Result<usize, Failure> {
         // Validate even ignored arguments before observable conversions.
-        let (input, flags_id) = {
+        let (mut input, mut flags_id) = {
             let values = self.values.lock().map_err(|_| Failure::Execution)?;
             for &id in args {
                 value(&values, id)?;
@@ -286,8 +294,7 @@ impl OpaqueJSContext {
             };
             (supplied(0), supplied(1))
         };
-        let mut flags_id = flags_id;
-        let mut input = input;
+        let mut from_source = false;
         if let Some(id) = input
             && let Some(owner) = self.live_owner(id)
         {
@@ -310,6 +317,7 @@ impl OpaqueJSContext {
                 let supplied = |token| {
                     (!matches!(self.decode(token), Some(Value::Undefined))).then_some(token)
                 };
+                from_source = true;
                 input = supplied(read("source")?);
                 if flags_id.is_none() {
                     flags_id = supplied(read("flags")?);
@@ -320,15 +328,17 @@ impl OpaqueJSContext {
             None => (Arc::from([]), Flags::EMPTY),
             Some(id) => {
                 let object = self.decode(id).ok_or(Failure::Unsupported)?;
-                if let Some(props) = object.regexp_receiver()
+                if !from_source
+                    && let Some(props) = object.regexp_receiver()
                     && let Some(pattern) = &props.regexp
                 {
                     // Copy the private source and flags, never shadowable
                     // accessors or the current lastIndex.
-                    if let Some(owner) = props.live_owner {
-                        self.live_regexp_slot(owner, id)?
-                    } else {
-                        (pattern.raw.clone(), pattern.flags)
+                    match pattern {
+                        InternalSlot::Live => {
+                            self.live_regexp_slot(props.live_owner.ok_or(Failure::Execution)?, id)?
+                        }
+                        InternalSlot::Detached(pattern) => (pattern.raw.clone(), pattern.flags),
                     }
                 } else {
                     (self.regexp_argument(id)?, Flags::EMPTY)
@@ -340,23 +350,7 @@ impl OpaqueJSContext {
             Some(id) => parse_flags(&self.regexp_argument(id)?).ok_or(Failure::Syntax)?,
         };
         validate(&raw, flags)?;
-        let mut graph = Snapshot::new(self.prototypes);
-        let id = graph.object_id()?;
-        let mut properties = self.prototypes.properties(false);
-        graph.attach_regexp(&mut properties, raw, flags)?;
-        let zero = graph.value(ValueBits::from_i32(0).into())?;
-        graph.insert(
-            &mut properties,
-            "lastIndex".encode_utf16().collect(),
-            Slot::data(zero, true, false, false),
-        )?;
-        let object = Object::Data {
-            id,
-            array: false,
-            properties: Box::new(properties),
-        };
-        graph.entries.insert(id, Value::Object(Arc::new(object)));
-        self.promote_builtin(self.publish(graph, id)?)
+        self.new_live_builtin(move |global| global.embedding_new_regexp(&raw, flags))
     }
 }
 

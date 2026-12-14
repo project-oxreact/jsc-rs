@@ -134,14 +134,17 @@ impl OpaqueJSContext {
         {
             let values = self.values.lock().map_err(|_| Failure::Execution)?;
             if let Some((_, p)) = mutation::data(values.get(&id))
-                && let Some(old) = key.borrowed().slot(p)
-                && old.id != input
+                && (p.date.is_some() || p.error_kind.is_some() || p.regexp.is_some())
             {
+                let old = key.borrowed().slot(p);
+                let name = key.borrowed().name().map_or(0, <[u16]>::len);
                 mutation::Cost {
-                    units: mutation::payload_units(Some(value(&values, input)?)),
+                    units: mutation::payload_units(Some(value(&values, input)?))
+                        + if old.is_none() { name } else { 0 },
+                    properties: usize::from(old.is_none()),
                     ..Default::default()
                 }
-                .check(&values, vec![input, id], Some((id, old.id)))?;
+                .check(&values, vec![input, id], old.map(|s| (id, s.id)))?;
             }
         }
         let prop = key.resolve(self, session)?;

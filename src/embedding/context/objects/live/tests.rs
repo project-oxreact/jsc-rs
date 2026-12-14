@@ -694,3 +694,53 @@ fn live_builtin_default_hints_and_getter_failures_preserve_identity() {
     assert_eq!(eval(&ctx, "why"), reason);
     OpaqueJSContext::release(id);
 }
+
+#[test]
+fn c_builtins_keep_live_brands_without_caching_mutable_slots() {
+    let id = OpaqueJSContext::create().unwrap();
+    let ctx = OpaqueJSContext::lookup(id).unwrap();
+    let date = ctx.make_date(&[0]).unwrap();
+    let re = ctx.make_regexp(&[]).unwrap();
+    let crate::embedding::Construction::Object(error) = ctx.make_error(&[]).unwrap() else {
+        panic!("expected an Error")
+    };
+    for (obj, class) in [(date, "Date"), (re, "RegExp"), (error, "Error")] {
+        assert_eq!(ctx.live_owner(obj), Some(id));
+        assert_eq!(
+            ctx.prototype(obj),
+            Some(eval(&ctx, &format!("{class}.prototype")))
+        );
+    }
+    assert!(matches!(
+        ctx.decode(date).unwrap().date(),
+        Some(InternalSlot::Live)
+    ));
+    assert!(matches!(
+        ctx.decode(re).unwrap().regexp_receiver().unwrap().regexp,
+        Some(InternalSlot::Live)
+    ));
+    let global = ctx.global_object().unwrap();
+    ctx.set_property(global, &units("rx"), re, 0).unwrap();
+    eval(
+        &ctx,
+        "rx.compile('ab','i'); rx.lastIndex=2; Object.defineProperty(rx,'source',{value:'shadow'}); 0",
+    );
+    let copy = ctx.make_regexp(&[re]).unwrap();
+    assert_eq!(
+        ctx.string_input(copy).unwrap().text().unwrap().as_ref(),
+        units("/ab/i")
+    );
+    assert_eq!(
+        ctx.get_property(copy, &units("lastIndex")),
+        Ok(eval(&ctx, "0"))
+    );
+    let proto = ctx.prototype(re).unwrap();
+    eval(&ctx, "RegExp.prototype.extra=42; 0");
+    let second = eval(&ctx, "/t/");
+    assert_eq!(ctx.prototype(second), Some(proto));
+    assert_eq!(
+        ctx.get_property(second, &units("extra")),
+        Ok(eval(&ctx, "42"))
+    );
+    OpaqueJSContext::release(id);
+}

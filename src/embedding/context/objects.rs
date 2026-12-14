@@ -33,6 +33,14 @@ const MAX_OBJECTS: usize = 4096;
 pub(in crate::embedding) const MAX_PROPERTIES: usize = 16_384;
 pub(in crate::embedding) const MAX_UNITS: usize = 1 << 20;
 
+// A retained VM cell has a stable brand, but its payload can change.
+// Only graphs detached from their original VM carry a copy of the slot.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::embedding) enum InternalSlot<T> {
+    Live,
+    Detached(T),
+}
+
 /// Keep the order supplied by own_keys or the JSON parser. Hash iteration
 /// cannot reproduce the creation order of non-index keys.
 #[derive(Clone, Debug, Default)]
@@ -44,9 +52,9 @@ pub(in crate::embedding) struct Properties {
     function: Option<function::Function>,
     constructor: Option<constructor::Constructor>,
     intrinsic: Option<prototypes::Intrinsic>,
-    date: Option<crate::date_utc::UtcDate>,
+    date: Option<InternalSlot<crate::date_utc::UtcDate>>,
     error_kind: Option<usize>,
-    regexp: Option<Arc<regexp::Pattern>>,
+    regexp: Option<InternalSlot<Arc<regexp::Pattern>>>,
     typed: Option<typed::Typed>,
     frozen: bool,
     legacy_proto: bool,
@@ -357,6 +365,9 @@ impl Snapshot<'_> {
             properties.typed = typed;
             if let Some((owner, _)) = self.live {
                 properties.live_owner = Some(owner);
+                if properties.date.is_some() {
+                    properties.date = Some(InternalSlot::Live);
+                }
                 if object.is_error() {
                     properties.error_kind =
                         Some(self.prototypes.error_index(prototype).unwrap_or(0));

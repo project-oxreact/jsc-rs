@@ -68,9 +68,9 @@ impl Import<'_> {
                         )
                     }
                 }
-            } else if let Some(date) = p.date {
+            } else if let Some(InternalSlot::Detached(date)) = p.date {
                 self.global.embedding_new_date(date.get_time())
-            } else if let Some(pattern) = &p.regexp {
+            } else if let Some(InternalSlot::Detached(pattern)) = &p.regexp {
                 self.global
                     .embedding_new_regexp(&pattern.raw, pattern.flags)
             } else if let Some(kind) = p.error_kind {
@@ -330,6 +330,12 @@ impl OpaqueJSContext {
                     *values.typed_peers.entry(id).or_default() += 1;
                 } else {
                     props.live_owner = Some(self.id);
+                    if props.date.is_some() {
+                        props.date = Some(InternalSlot::Live);
+                    }
+                    if props.regexp.is_some() {
+                        props.regexp = Some(InternalSlot::Live);
+                    }
                 }
             }
             self.bind(graph.session, id, v);
