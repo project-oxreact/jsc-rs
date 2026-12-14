@@ -76,6 +76,8 @@ pub(crate) enum JsonMethod {
     Finish,
 }
 
+#[cfg(test)]
+mod rooting_tests;
 mod walk;
 use walk::Sources;
 pub(super) use walk::Walk;
