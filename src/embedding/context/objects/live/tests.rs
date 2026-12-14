@@ -331,3 +331,25 @@ fn persistent_shared_symbol_outlives_collection_in_one_vm() {
     OpaqueJSContext::release(first);
     OpaqueJSContext::release(second);
 }
+
+#[test]
+fn persistent_repeated_c_writes_retire_replaced_handles() {
+    let id = OpaqueJSContext::create().unwrap();
+    let ctx = OpaqueJSContext::lookup(id).unwrap();
+    let global = ctx.global_object().unwrap();
+    let key = units("current");
+    let baseline = ctx.values.lock().unwrap().len();
+    let first = ctx.make_object(None).unwrap();
+    ctx.set_property(global, &key, first, 0).unwrap();
+    let mut last = first;
+    for _ in 0..(2 * MAX_OBJECTS + 10) {
+        last = ctx.make_object(None).unwrap();
+        ctx.set_property(global, &key, last, 0).unwrap();
+    }
+    assert!(ctx.decode(first).is_none());
+    assert!(OpaqueJSContextGroup::owner(first).is_none());
+    assert!(ctx.values.lock().unwrap().len() < baseline + 32);
+    assert_eq!(ctx.get_property(global, &key).unwrap(), last);
+    assert_eq!(eval(&ctx, "current"), last);
+    OpaqueJSContext::release(id);
+}

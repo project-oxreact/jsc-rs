@@ -73,9 +73,18 @@ impl OpaqueJSContext {
         for (id, value) in bindings {
             self.bind(session, id, value);
         }
-        // Do not wait indefinitely for an explicit collection. Allow a
-        // full graph's worth of growth above the last live set. Pin the
-        // outgoing handle through this sweep, including its closure trace.
+        self.sweep_if_needed(session, [root])?;
+        Ok(root)
+    }
+
+    // Both exports and C writes can grow the table without an explicit GC.
+    // Sweep after a full graph's worth of growth above the last live set.
+    // Pin the current API operands or result, including their closure traces.
+    fn sweep_if_needed<const N: usize>(
+        &self,
+        session: &mut Persistent,
+        pins: [usize; N],
+    ) -> Result<(), Failure> {
         let count = session.handles.roots.len();
         if count >= MAX_OBJECTS
             && !session.is_suspended()
@@ -83,10 +92,10 @@ impl OpaqueJSContext {
                 .last_live_count()
                 .is_some_and(|n| count.saturating_sub(n) >= MAX_OBJECTS)
         {
-            let _outgoing = session.handles.roots.get(&root).cloned();
+            let _pins = pins.map(|id| session.handles.roots.get(&id).cloned());
             self.collect_live(session)?;
         }
-        Ok(root)
+        Ok(())
     }
 
     pub(in crate::embedding) fn host_id(&self, session: &Persistent, id: u32) -> Option<usize> {
