@@ -442,8 +442,33 @@ impl Compiler<'_> {
             ));
         }
         let receiver = first - 1;
+        if matches!(name, "formatRange" | "formatRangeToParts") {
+            let check = if name == "formatRange" {
+                "checkRange"
+            } else {
+                "checkRangeParts"
+            };
+            self.intl_host(
+                Host::IntlDateTimeMethod(check),
+                &[receiver, first, first + 1],
+            )?;
+            let start = self.primitive(first, (0, 0), Hint::Number)?;
+            let number = self.intl_host(Host::IntlDateTimeMethod("rangeStart"), &[start])?;
+            let end = self.primitive(first + 1, (0, 0), Hint::Number)?;
+            return Ok((
+                self.intl_host(Host::IntlDateTimeMethod(name), &[receiver, number, end])?,
+                2,
+            ));
+        }
         if matches!(name, "" | "formatToParts") {
-            self.intl_host(Host::IntlDateTimeMethod("brand"), &[receiver])?;
+            self.intl_host(
+                Host::IntlDateTimeMethod(if name.is_empty() {
+                    "brand"
+                } else {
+                    "brandParts"
+                }),
+                &[receiver],
+            )?;
             let value = self.primitive(first, (0, 0), Hint::Number)?;
             return Ok((
                 self.intl_host(Host::IntlDateTimeMethod(name), &[receiver, value])?,

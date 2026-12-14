@@ -605,7 +605,41 @@ impl DateTimeFormat {
 
     /// Field partitions of a finite clipped time.
     pub fn parts(&self, time: f64) -> Option<Vec<Part>> {
-        self.backend.parts(time)
+        #[cfg(not(feature = "system-icu"))]
+        return self.backend.parts(time);
+        #[cfg(feature = "system-icu")]
+        {
+            let mut parts = self.backend.parts(time)?;
+            // WebKit's proposalEraOverrideString: ICU has no pre-Hijra
+            // era and exposes a different Coptic era before its epoch.
+            let era = match self.calendar {
+                "islamic-civil" | "islamic-umalqura" if time < -42_521_558_822_000. => {
+                    "Before Hijra"
+                }
+                "islamic-tbla" if time < -42_521_645_222_000. => "Before Hijra",
+                "coptic" if time < -53_184_182_822_000. => "Anno Martyrum",
+                _ => return Some(parts),
+            };
+            if let Some(part) = parts.iter_mut().find(|p| p.kind == "era") {
+                part.value = era.to_owned();
+                if era == "Before Hijra"
+                    && let Some(year) = parts.iter_mut().find(|p| p.kind == "year")
+                {
+                    let y = 1 - self.backend.year_at(time)?;
+                    year.value = if self.year == Some(Numeric::TwoDigit) {
+                        format!("{:02}", y.rem_euclid(100))
+                    } else {
+                        y.to_string()
+                    };
+                }
+            }
+            Some(parts)
+        }
+    }
+
+    /// Field partitions for a pair of clipped finite dates.
+    pub fn range(&self, start: f64, end: f64) -> Option<Vec<Part>> {
+        self.backend.range(start, end, self.hour_cycle)
     }
 
     /// Render an epoch millisecond value.
