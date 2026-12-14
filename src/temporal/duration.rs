@@ -63,7 +63,6 @@ use crate::calendar;
 pub(crate) enum UnitGroup {
     Date,
     Time,
-    #[allow(dead_code)]
     DateTime,
 }
 

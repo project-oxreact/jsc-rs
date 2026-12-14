@@ -9,6 +9,7 @@
 mod calendars;
 use calendars::{era_field, validated_calendar};
 mod partial_date;
+mod plain_date_time;
 use super::*;
 use crate::calendar;
 use crate::property::Descriptor;
@@ -156,6 +157,7 @@ pub(super) struct TemporalSlots {
     pub(super) instants: InstantSlots,
     pub(super) durations: DurationSlots,
     pub(super) plain_times: PlainTimeSlots,
+    plain_date_times: plain_date_time::PlainDateTimeSlots,
     pub(super) relative_to: RelativeToSlots,
 }
 
@@ -165,6 +167,7 @@ impl TemporalSlots {
         self.instants.retain(&mut live);
         self.durations.retain(&mut live);
         self.plain_times.retain(&mut live);
+        self.plain_date_times.retain(&mut live);
         self.relative_to.retain(&mut live);
     }
 }
@@ -182,6 +185,8 @@ pub(super) struct TemporalRoots {
     pub(super) duration_constructor: Value,
     pub(super) plain_time_prototype: Value,
     pub(super) plain_time_constructor: Value,
+    pub(super) plain_date_time_prototype: Value,
+    pub(super) plain_date_time_constructor: Value,
 }
 
 impl TemporalRoots {
@@ -200,6 +205,8 @@ impl TemporalRoots {
             self.duration_constructor,
             self.plain_time_prototype,
             self.plain_time_constructor,
+            self.plain_date_time_prototype,
+            self.plain_date_time_constructor,
         ]
         .into_iter()
     }
@@ -238,6 +245,7 @@ const DURATION_GETTERS: &[&str] = &[
 ];
 
 const PLAIN_DATE_METHODS: &[&str] = &[
+    "toPlainDateTime",
     "toPlainYearMonth",
     "toPlainMonthDay",
     "withCalendar",
@@ -520,6 +528,9 @@ impl Realm {
         )?;
         self.define_tag(plain_time_prototype, "Temporal.PlainTime")?;
 
+        let (plain_date_time_prototype, plain_date_time_constructor) =
+            self.install_plain_date_time(namespace, object, function)?;
+
         Ok(TemporalRoots {
             partial: self.install_partial_dates(namespace, object, function)?,
             namespace,
@@ -531,6 +542,8 @@ impl Realm {
             duration_constructor,
             plain_time_prototype,
             plain_time_constructor,
+            plain_date_time_prototype,
+            plain_date_time_constructor,
         })
     }
 }
@@ -646,6 +659,7 @@ impl Runtime<'_> {
             || self.partial_slot(value).is_some()
             || self.duration_slot(value).is_some()
             || self.plain_time_slot(value).is_some()
+            || self.plain_date_time_slot(value).is_some()
     }
 
     fn create_plain_time_intrinsic(&self, time: PlainTime) -> Result<R, Error> {
@@ -737,6 +751,9 @@ impl Runtime<'_> {
         }
         if let Some(pd) = self.plain_date_slot(value) {
             return Some(RelativeTo::Plain(pd));
+        }
+        if let Some(pdt) = self.plain_date_time_slot(value) {
+            return Some(RelativeTo::Plain(pdt.date));
         }
         match value {
             R::Object(object) => self.realm.temporal_slots.relative_to.get(object.identity()),
@@ -1055,6 +1072,7 @@ impl Runtime<'_> {
         let first = argument(args, 0);
         match op {
             TemporalOp::Partial(op) => self.partial_op(op, args, site),
+            TemporalOp::PlainDateTime(op) => self.pdt_op(op, args, site),
             TemporalOp::IsPlainDate => {
                 Ok(Word::from_bool(self.plain_date_slot(&first).is_some()).into())
             }

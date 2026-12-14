@@ -8,6 +8,7 @@ impl Runtime<'_> {
         self.plain_date_slot(value)
             .map(|date| date.calendar)
             .or_else(|| self.partial_slot(value).map(|p| p.iso.calendar))
+            .or_else(|| self.plain_date_time_slot(value).map(|p| p.date.calendar))
     }
 
     pub(super) fn calendar_identifier(

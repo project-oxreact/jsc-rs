@@ -86,6 +86,7 @@ pub(crate) mod instant;
 pub(crate) mod iso;
 pub(crate) mod parse;
 pub(crate) mod partial_date;
+pub(crate) mod plain_date_time;
 pub(crate) mod plain_time;
 #[cfg(test)]
 mod tests;
@@ -95,12 +96,14 @@ mod tests;
 pub(crate) enum TemporalCtor {
     Duration,
     PlainTime,
+    PlainDateTime,
 }
 
 impl TemporalCtor {
     pub(crate) const fn length(self) -> f64 {
         match self {
             Self::Duration | Self::PlainTime => 0.0,
+            Self::PlainDateTime => 3.0,
         }
     }
 
@@ -108,6 +111,7 @@ impl TemporalCtor {
         match self {
             Self::Duration => "calling Duration constructor without new is invalid",
             Self::PlainTime => "calling PlainTime constructor without new is invalid",
+            Self::PlainDateTime => "calling PlainDateTime constructor without new is invalid",
         }
     }
 
@@ -127,6 +131,13 @@ impl TemporalCtor {
                     TemporalFrame::PlainTimeCall
                 }
             }
+            Self::PlainDateTime => {
+                if construct {
+                    TemporalFrame::PlainDateTimeConstruct(arg_count.min(10) as u8)
+                } else {
+                    TemporalFrame::PlainDateTimeCall
+                }
+            }
         }
     }
 }
@@ -144,6 +155,11 @@ pub(crate) enum TemporalFrame {
     PlainTimeFrom,
     PlainTimeCompare,
     PlainTimeMethod(&'static str),
+    PlainDateTimeConstruct(u8),
+    PlainDateTimeCall,
+    PlainDateTimeFrom,
+    PlainDateTimeCompare,
+    PlainDateTimeMethod(&'static str),
 }
 
 impl TemporalFrame {
@@ -153,14 +169,20 @@ impl TemporalFrame {
             | Self::DurationCall
             | Self::PlainTimeConstruct(_)
             | Self::PlainTimeCall => 0,
-            Self::DurationFrom | Self::PlainTimeFrom => 1,
-            Self::DurationCompare | Self::PlainTimeCompare => 2,
+            Self::PlainDateTimeConstruct(_) | Self::PlainDateTimeCall => 3,
+            Self::DurationFrom | Self::PlainTimeFrom | Self::PlainDateTimeFrom => 1,
+            Self::DurationCompare | Self::PlainTimeCompare | Self::PlainDateTimeCompare => 2,
             Self::DurationMethod(name) => match name {
                 "with" | "add" | "subtract" | "round" | "total" => 1,
                 _ => 0,
             },
             Self::PlainTimeMethod(name) => match name {
                 "add" | "subtract" | "with" | "until" | "since" | "round" | "equals" => 1,
+                _ => 0,
+            },
+            Self::PlainDateTimeMethod(name) => match name {
+                "with" | "withCalendar" | "add" | "subtract" | "until" | "since" | "round"
+                | "equals" => 1,
                 _ => 0,
             },
         }
