@@ -42,6 +42,17 @@ fn library() -> PathBuf {
         .join("deps/libjsc_rs.so")
 }
 
+fn stage_profile(dir: &Path) -> (PathBuf, PathBuf) {
+    let exe = dir.join("jsc");
+    let lib = dir.join("libjsc_rs.so");
+    for (source, dest) in [(PathBuf::from(shell()), &exe), (library(), &lib)] {
+        if fs::hard_link(&source, dest).is_err() {
+            fs::copy(source, dest).unwrap();
+        }
+    }
+    (exe, lib)
+}
+
 fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
@@ -141,6 +152,136 @@ fn profile_audit_rejects_missing_library() {
     );
     assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
     assert!(stderr(&output).contains("missing"), "{}", stderr(&output));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn profile_audit_rejects_wrong_source() {
+    let dir = scratch("profile-source");
+    let (exe, lib) = stage_profile(&dir);
+    let source = dir.join("source");
+    fs::create_dir_all(&source).unwrap();
+    Command::new("git")
+        .args(["init", "-q"])
+        .arg(&source)
+        .status()
+        .unwrap();
+    Command::new("git")
+        .args([
+            "-C",
+            source.to_str().unwrap(),
+            "config",
+            "user.email",
+            "a@b.c",
+        ])
+        .status()
+        .unwrap();
+    fs::write(source.join("f"), "x").unwrap();
+    Command::new("git")
+        .args(["add", "."])
+        .current_dir(&source)
+        .status()
+        .unwrap();
+    Command::new("git")
+        .args(["commit", "-qm", "one"])
+        .current_dir(&source)
+        .status()
+        .unwrap();
+    let pin = dir.join("pin.json");
+    fs::write(
+        &pin,
+        "{\"webkit_revision\":\"0000000000000000000000000000000000000000\"}\n",
+    )
+    .unwrap();
+    let output = run_tool(
+        "profile.py",
+        &[
+            "--shell",
+            exe.to_str().unwrap(),
+            "--library",
+            lib.to_str().unwrap(),
+            "--source",
+            source.to_str().unwrap(),
+            "--pin",
+            pin.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("WebKit source is at"),
+        "{}",
+        stderr(&output)
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn profile_audit_rejects_wrong_native_binary() {
+    let dir = scratch("profile-native");
+    let (exe, lib) = stage_profile(&dir);
+    let pin = dir.join("pin.json");
+    fs::write(
+        &pin,
+        format!("{{\"native_binary_sha256\":\"{}\"}}\n", "0".repeat(64)),
+    )
+    .unwrap();
+    let output = run_tool(
+        "profile.py",
+        &[
+            "--shell",
+            exe.to_str().unwrap(),
+            "--library",
+            lib.to_str().unwrap(),
+            "--native",
+            shell(),
+            "--pin",
+            pin.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("native shell does not match"),
+        "{}",
+        stderr(&output)
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn profile_audit_records_source_compiler_cpu_libraries() {
+    let dir = scratch("profile-meta");
+    let (exe, lib) = stage_profile(&dir);
+    let pin = dir.join("pin.json");
+    fs::write(&pin, "{}\n").unwrap();
+    let audit = dir.join("profile.json");
+    let output = run_tool(
+        "profile.py",
+        &[
+            "--shell",
+            exe.to_str().unwrap(),
+            "--library",
+            lib.to_str().unwrap(),
+            "--native",
+            shell(),
+            "--pin",
+            pin.to_str().unwrap(),
+            "--root",
+            root().to_str().unwrap(),
+            "--json",
+            audit.to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+    let record = fs::read_to_string(&audit).unwrap();
+    for key in [
+        "\"source\"",
+        "\"compiler\"",
+        "\"cpu\"",
+        "\"linked_libraries\"",
+        "\"rustc\"",
+    ] {
+        assert!(record.contains(key), "missing {key}");
+    }
     fs::remove_dir_all(dir).unwrap();
 }
 

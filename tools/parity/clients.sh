@@ -22,10 +22,15 @@ trap 'rm -rf "$work"' EXIT
 export TZ=UTC LC_ALL=C.UTF-8
 ulimit -c 0
 
+audit_args=(--root "$root" --native-release "$release")
+if [[ -n ${WEBKIT_SOURCE:-} ]]; then
+    audit_args+=(--source "$WEBKIT_SOURCE")
+fi
 python3 tools/parity/profile.py \
     --profile "$profile" \
     --shell "$candidate_shell" \
     --library "$candidate_lib" \
+    "${audit_args[@]}" \
     --json "$out/profile.json" \
     --print library >"$work/library"
 candidate_lib=$(cat "$work/library")
@@ -80,6 +85,11 @@ record = {
     "library_sha256": audit["candidate_library"]["sha256"],
     "library_size": audit["candidate_library"]["size"],
     "shell_sha256": audit["candidate_shell"]["sha256"],
+    "source_revision": ((audit.get("source") or {}).get("repository") or {}).get("revision"),
+    "source_tree": ((audit.get("source") or {}).get("repository") or {}).get("tree"),
+    "cpu_model": audit.get("cpu", {}).get("model"),
+    "compiler": audit.get("compiler", {}),
+    "linked_libraries": audit.get("linked_libraries", []),
 }
 (out / "summary.json").write_text(json.dumps(record, indent=2) + "\n")
 PY
