@@ -366,25 +366,42 @@ fn gate_matrix_runs_fifty_five_pairs() {
 fn harness_partition_names_every_prerequisite() {
     let dir = scratch("partition");
     let report = dir.join("ignored.json");
+    // Use a controlled tree. Adding a live differential test must not
+    // invalidate a hard-coded count of every ignored test in the project.
+    fs::create_dir(dir.join("nested")).unwrap();
+    fs::write(
+        dir.join("one.rs"),
+        "#[ignore = \"WEBKIT_RELEASE and NATIVE_JSC\"]\n#[ignore]\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("nested/two.rs"),
+        "#[ignore]\n#[ignore = \"needs NATIVE_JSC\"]\n",
+    )
+    .unwrap();
     let output = run_tool(
         "harness.py",
         &[
             "--partition",
-            root().join("tests").to_str().unwrap(),
+            dir.to_str().unwrap(),
             "--json",
             report.to_str().unwrap(),
         ],
     );
     assert!(output.status.success(), "{}", stderr(&output));
     let text = fs::read_to_string(&report).unwrap();
-    assert!(text.contains("\"ignored\": 889"), "{text}");
-    // WEBKIT_RELEASE contains the substring KIT; the classifier must not
-    // count every WebKit prerequisite as a finish-map kit prerequisite.
-    assert!(text.contains("\"KIT\": {\n      \"count\": 0"), "{text}");
-    assert!(
-        text.contains("\"unstated\": {\n      \"count\": 2"),
-        "{text}"
-    );
+    assert!(text.contains("\"ignored\": 4"), "{text}");
+    for (reason, count) in [
+        ("KIT", 0),
+        ("WEBKIT_RELEASE", 1),
+        ("unstated", 2),
+        ("NATIVE_JSC", 2),
+    ] {
+        assert!(
+            text.contains(&format!("\"{reason}\": {{\n      \"count\": {count},")),
+            "{text}"
+        );
+    }
     fs::remove_dir_all(dir).unwrap();
 }
 
