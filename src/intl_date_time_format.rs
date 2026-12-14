@@ -467,7 +467,7 @@ fn offset_minutes(zone: &str) -> Option<i32> {
     (h < 24 && m < 60).then_some((h * 60 + m) * if *sign == b'-' { -1 } else { 1 })
 }
 
-fn resolve_time_zone(zone: Option<&str>) -> Result<(String, Option<i32>), FormatError> {
+pub(crate) fn resolve_time_zone(zone: Option<&str>) -> Result<(String, Option<i32>), FormatError> {
     let Some(zone) = zone else {
         return Ok((host_time_zone(), None));
     };
@@ -476,27 +476,12 @@ fn resolve_time_zone(zone: Option<&str>) -> Result<(String, Option<i32>), Format
         let id = format!("{sign}{:02}:{:02}", minutes.abs() / 60, minutes.abs() % 60);
         return Ok((id, Some(minutes * 60_000)));
     }
-    for id in [
-        "UTC",
-        "GMT",
-        "GMT0",
-        "Etc/UTC",
-        "Etc/GMT",
-        "Etc/GMT0",
-        "Zulu",
-        "UCT",
-        "Universal",
-        "Greenwich",
-        "Etc/UCT",
-        "Etc/Universal",
-        "Etc/Zulu",
-        "Etc/Greenwich",
-    ] {
-        if zone.eq_ignore_ascii_case(id) {
-            return Ok((id.to_owned(), Some(0)));
-        }
+    let invalid = || FormatError::Range(format!("invalid time zone: {zone}"));
+    let named = crate::intl::services::named_zone(zone).ok_or_else(invalid)?;
+    let zone = named.identifier;
+    if named.primary == "UTC" {
+        return Ok((zone.to_owned(), Some(0)));
     }
-    let invalid = || FormatError::Range(format!("Invalid time zone specified: {zone}"));
     if zone
         .get(..7)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("Etc/GMT"))
@@ -521,9 +506,7 @@ fn resolve_time_zone(zone: Option<&str>) -> Result<(String, Option<i32>), Format
         return Ok((format!("Etc/GMT{suffix}"), Some(offset * 3_600_000)));
     }
     #[cfg(feature = "system-icu")]
-    if (!zone.contains(['+', ':']) && !zone.starts_with('-') && !zone.starts_with("GMT-"))
-        && crate::date_zone::DateCache::new(zone).is_ok()
-    {
+    if crate::date_zone::DateCache::new(zone).is_ok() {
         return Ok((zone.to_owned(), None));
     }
     Err(invalid())
@@ -534,8 +517,8 @@ fn host_time_zone() -> String {
     {
         if let Ok(cache) = crate::date_zone::DateCache::host() {
             let id = cache.time_zone_id();
-            if !id.is_empty() {
-                return id.to_owned();
+            if let Some(zone) = crate::intl::services::named_zone(id) {
+                return zone.primary.to_owned();
             }
         }
     }

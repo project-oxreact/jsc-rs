@@ -241,6 +241,7 @@
 // THE POSSIBILITY OF SUCH DAMAGE.
 
 mod data;
+pub mod services;
 #[cfg(test)]
 mod tests;
 
