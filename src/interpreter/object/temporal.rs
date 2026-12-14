@@ -788,6 +788,15 @@ impl Runtime<'_> {
         if let Some(pdt) = self.plain_date_time_slot(value) {
             return Some(RelativeTo::Plain(pdt.date));
         }
+        if let Some(zdt) = self.zoned_date_time_slot(value)
+            && let Ok(offset_ns) = zdt.offset_nanoseconds()
+        {
+            return Some(RelativeTo::ZonedFixed {
+                exact: zdt.exact,
+                offset_ns,
+                calendar: zdt.calendar,
+            });
+        }
         match value {
             R::Object(object) => self.realm.temporal_slots.relative_to.get(object.identity()),
             _ => None,
@@ -1266,7 +1275,11 @@ impl Runtime<'_> {
             TemporalOp::PlainDateWithCalendar => {
                 let date = self.require_plain_date(&argument(args, 0), "withCalendar", site)?;
                 let cal_arg = argument(args, 1);
-                let cal_id = self.calendar_identifier(&cal_arg, site)?;
+                let cal_id = if let Some(zdt) = self.zoned_date_time_slot(&cal_arg) {
+                    zdt.calendar
+                } else {
+                    self.calendar_identifier(&cal_arg, site)?
+                };
                 self.create_plain_date_intrinsic(PlainDate::new_unchecked(
                     date.year, date.month, date.day, cal_id,
                 ))

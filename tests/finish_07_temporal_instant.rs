@@ -391,6 +391,12 @@ const EARLY_TSV_TEST262_CASES: &[&str] = &[
     "test/built-ins/Temporal/PlainDate/prototype/toString/year-format.js",
     "test/built-ins/Temporal/PlainDate/prototype/year/prop-desc.js",
     "test/built-ins/Temporal/PlainDate/prototype/yearOfWeek/prop-desc.js",
+    "test/built-ins/Temporal/Instant/from/argument-zoneddatetime.js",
+    "test/built-ins/Temporal/Instant/compare/argument-zoneddatetime.js",
+    "test/built-ins/Temporal/Instant/prototype/equals/argument-zoneddatetime.js",
+    "test/built-ins/Temporal/Instant/prototype/until/argument-zoneddatetime.js",
+    "test/built-ins/Temporal/Instant/prototype/since/argument-zoneddatetime.js",
+    "test/built-ins/Temporal/PlainDate/prototype/withCalendar/calendar-temporal-object.js",
 ];
 
 fn git_show_test262(webkit: &PathBuf, rel: &str) -> String {
@@ -419,11 +425,12 @@ fn replay_early_tsv_temporal_test262_cases() {
     }
     let sta = git_show_test262(&webkit, "harness/sta.js");
     let assert_js = git_show_test262(&webkit, "harness/assert.js");
+    let helpers = git_show_test262(&webkit, "harness/temporalHelpers.js");
     let native = native_jsc_path();
 
     for &path in EARLY_TSV_TEST262_CASES {
         let body = git_show_test262(&webkit, path);
-        let combined = format!("{sta}\n{assert_js}\n{body}");
+        let combined = format!("{sta}\n{assert_js}\n{helpers}\n{body}");
         let rust_out = run_rust(&combined);
         if let Some(jsc) = &native {
             let native_out = run_native(jsc, &combined);

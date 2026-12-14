@@ -510,6 +510,18 @@ let nyFall0 = Temporal.ZonedDateTime.from("2020-11-01T00:00:00[America/New_York]
 let nyFall1 = Temporal.ZonedDateTime.from("2020-11-02T00:00:00[America/New_York]");
 print("ny dst elapsed:", nySpring0.until(nySpring1).toString(), nyFall0.until(nyFall1).toString());
 print("alias date zero:", calcutta.until(kolkata, { largestUnit: "day" }).toString());
+
+// Rule change without UTC offset change (Europe/London 1968-10-27 skipped)
+let londonPrev = new Temporal.ZonedDateTime(0n, "Europe/London").getTimeZoneTransition("previous");
+let londonNext = new Temporal.ZonedDateTime(-39488400000000000n, "Europe/London").getTimeZoneTransition("next");
+print("london real transitions:", londonPrev.epochNanoseconds, londonPrev.toString(), londonNext.epochNanoseconds, londonNext.toString());
+
+// International Date Line skipped day (Pacific/Apia 2011-12-30: -10:00 -> +14:00)
+let apiaSkipped = new Temporal.PlainDate(2011, 12, 30);
+print("apia skipped startOfDay:", apiaSkipped.toZonedDateTime("Pacific/Apia").toString(), Temporal.ZonedDateTime.from("2011-12-30[Pacific/Apia]").toString());
+for (let dis of ["compatible", "earlier", "later", "reject"]) {
+  check("apia 12:30 " + dis, () => new Temporal.PlainDateTime(2011, 12, 30, 12, 30).toZonedDateTime("Pacific/Apia", { disambiguation: dis }));
+}
 "#;
 
 #[test]

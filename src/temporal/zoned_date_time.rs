@@ -603,9 +603,27 @@ pub(crate) fn get_time_zone_transition(
                     if rem > 0 { floor_ms + 1 } else { floor_ms }
                 };
                 let trans_ms = with_zone_cache(zone.primary, |cache| {
-                    cache.transition(epoch_ms, next).map_err(|err| {
-                        TemporalError::range(format!("time zone transition lookup failed: {err}"))
-                    })
+                    let mut cursor = epoch_ms;
+                    for _ in 0..64 {
+                        let Some(candidate) = cache.transition(cursor, next).map_err(|err| {
+                            TemporalError::range(format!(
+                                "time zone transition lookup failed: {err}"
+                            ))
+                        })?
+                        else {
+                            return Ok(None);
+                        };
+                        let before = candidate.checked_sub(1).and_then(|t| cache.offset_at(t));
+                        let after = cache.offset_at(candidate);
+                        if before != after {
+                            return Ok(Some(candidate));
+                        }
+                        if candidate == cursor {
+                            return Ok(None);
+                        }
+                        cursor = candidate;
+                    }
+                    Ok(None)
                 })?;
                 let Some(ms) = trans_ms else {
                     return Ok(None);

@@ -25,7 +25,8 @@ fn run_rust(source: &str) -> Vec<String> {
 }
 
 fn native_jsc_path() -> Option<PathBuf> {
-    std::env::var_os("NATIVE_JSC")
+    std::env::var_os("NATIVE_JSC_BIN")
+        .or_else(|| std::env::var_os("NATIVE_JSC"))
         .map(PathBuf::from)
         .filter(|p| p.exists())
 }
@@ -286,6 +287,13 @@ const DURATION_TEST262_CASES: &[&str] = &[
     "test/built-ins/Temporal/Duration/prototype/total/relativeto-argument-string-calendar-invalid-iso-string.js",
     "test/built-ins/Temporal/Duration/prototype/total/relativeto-plaindate-large-time-component-out-of-range.js",
     "test/built-ins/Temporal/Duration/prototype/total/relativeto-propertybag-timezone-string-year-zero.js",
+    "test/built-ins/Temporal/Duration/compare/relativeto-string-limits.js",
+    "test/built-ins/Temporal/Duration/compare/throws-when-target-zoned-date-time-outside-valid-limits.js",
+    "test/built-ins/Temporal/Duration/prototype/round/case-where-relativeto-affects-rounding-mode-half-even.js",
+    "test/built-ins/Temporal/Duration/prototype/round/next-day-out-of-range.js",
+    "test/built-ins/Temporal/Duration/prototype/round/relativeto-string-limits.js",
+    "test/built-ins/Temporal/Duration/prototype/total/relativeto-string-limits.js",
+    "test/built-ins/Temporal/Duration/prototype/total/throws-if-target-nanoseconds-outside-valid-limits.js",
 ];
 
 fn git_show_test262(webkit: &PathBuf, rel: &str) -> String {
@@ -314,11 +322,12 @@ fn replay_duration_test262_cases() {
     };
     let sta = git_show_test262(&webkit, "harness/sta.js");
     let assert_js = git_show_test262(&webkit, "harness/assert.js");
+    let helpers = git_show_test262(&webkit, "harness/temporalHelpers.js");
     let native = native_jsc_path();
 
     for &path in DURATION_TEST262_CASES {
         let body = git_show_test262(&webkit, path);
-        let combined = format!("{sta}\n{assert_js}\n{body}");
+        let combined = format!("{sta}\n{assert_js}\n{helpers}\n{body}");
         let rust_out = run_rust(&combined);
         if let Some(jsc) = &native {
             let native_out = run_native(jsc, &combined);
