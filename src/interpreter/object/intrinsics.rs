@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::property::Descriptor;
+use crate::{compiler::temporal::PartialFrame, temporal::partial_date::PartialKind};
 use primitive_objects::NumberStatic;
 use prototypes::Prototypes;
 
@@ -132,6 +133,7 @@ pub(crate) enum BuiltinFrame {
     IntlLocaleConstruct,
     IntlLocaleCall,
     IntlLocaleMethod(&'static str),
+    TemporalPartial(PartialKind, PartialFrame),
     TemporalPlainDateConstruct(u8),
     TemporalPlainDateCall,
     TemporalPlainDateFrom,
@@ -332,6 +334,7 @@ impl BuiltinFrame {
             | Self::IntlDateTimeConstruct
             | Self::IntlDateTimeMethod("get format" | "resolvedOptions") => 0,
             Self::IntlLocaleMethod(_) => 0,
+            Self::TemporalPartial(_, frame) => frame.length(),
             Self::TemporalPlainDateConstruct(_) | Self::TemporalPlainDateCall => 3,
             Self::TemporalPlainDateFrom => 1,
             Self::TemporalPlainDateCompare => 2,
@@ -469,6 +472,9 @@ impl BuiltinFrame {
                 } else {
                     Self::IntlLocaleCall
                 });
+            }
+            Some(HostConstructor::TemporalPartial(kind)) => {
+                return Some(Self::TemporalPartial(kind, if construct { PartialFrame::Construct } else {PartialFrame::Call}));
             }
             Some(HostConstructor::TemporalPlainDate) => {
                 return Some(if construct {
@@ -1127,6 +1133,7 @@ impl HostConstructor {
                 | Self::IntlNumberFormat
                 | Self::IntlDateTimeFormat
                 | Self::IntlCollator
+                | Self::TemporalPartial(_)
                 | Self::TemporalPlainDate
                 | Self::TemporalInstant
                 | Self::Builtin(
@@ -1190,6 +1197,7 @@ impl HostConstructor {
                         | IntlLocaleConstruct
                         | IntlLocaleCall
                         | IntlLocaleMethod(_)
+                        | TemporalPartial(..)
                         | TemporalPlainDateConstruct(_)
                         | TemporalPlainDateCall
                         | TemporalPlainDateFrom
@@ -1280,6 +1288,7 @@ impl HostConstructor {
             | Self::IntlListFormat
             | Self::IntlNumberFormat
             | Self::IntlCollator
+            | Self::TemporalPartial(_)
             | Self::TemporalPlainDate
             | Self::IntlDateTimeFormat
             | Self::TemporalInstant

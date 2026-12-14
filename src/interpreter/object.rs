@@ -236,6 +236,7 @@ pub(crate) struct Realm {
     // The parsed locale behind each branded Intl.Locale object.
     locales: intl::LocaleSlots,
     // Branded Temporal.PlainDate and Temporal.Instant slots.
+    partial_dates: RefCell<HashMap<Value, crate::temporal::partial_date::PartialDate>>,
     plain_dates: temporal::PlainDateSlots,
     instants: temporal::InstantSlots,
     // The last successful match's legacy RegExp static values.
@@ -533,6 +534,9 @@ impl Realm {
         self.regex_match_all.retain_live(&self.space);
         self.dates.retain(|id| vm.is_live(id).unwrap_or(true));
         self.locales.retain(|id| vm.is_live(id).unwrap_or(true));
+        self.partial_dates
+            .borrow_mut()
+            .retain(|id, _| vm.is_live(*id).unwrap_or(true));
         self.plain_dates.retain(|id| vm.is_live(id).unwrap_or(true));
         self.instants.retain(|id| vm.is_live(id).unwrap_or(true));
         self.typed.retain_live(&self.space);

@@ -1,0 +1,273 @@
+// SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
+//! Per-realm partial date constructors and non-observable slot operations.
+use super::*;
+use crate::compiler::temporal::{PartialFrame, PartialOp};
+use crate::temporal::partial_date::{
+    PartialDate,
+    PartialKind::{self, *},
+};
+
+impl Realm {
+    pub(super) fn install_partial_dates(
+        self: &Rc<Self>,
+        namespace: Value,
+        object: Value,
+        function: Value,
+    ) -> Result<[Value; 4], ObjError> {
+        let define = |owner: Value, name: &str, value: Value, mutable: bool| {
+            self.space.define_own_property(
+                owner,
+                &name.into(),
+                &Descriptor::data(Some(value), Some(mutable), Some(false), Some(mutable)),
+            )
+        };
+        let install = |kind: PartialKind| -> Result<_, ObjError> {
+            let prototype = self.space.new_object(Some(object))?;
+            let constructor = self.dynamic_intrinsic(
+                function,
+                kind.name(),
+                HostConstructor::TemporalPartial(kind),
+            )?;
+            define(namespace, kind.name(), constructor, true)?;
+            define(constructor, "prototype", prototype, false)?;
+            let builtin = |name: &str, frame| {
+                self.dynamic_intrinsic(
+                    function,
+                    name,
+                    HostConstructor::Builtin(BuiltinFrame::TemporalPartial(kind, frame)),
+                )
+            };
+            define(
+                constructor,
+                "from",
+                builtin("from", PartialFrame::From)?,
+                true,
+            )?;
+            if kind == YearMonth {
+                define(
+                    constructor,
+                    "compare",
+                    builtin("compare", PartialFrame::Compare)?,
+                    true,
+                )?;
+            }
+            for name in [
+                "toPlainDate",
+                "toString",
+                "toJSON",
+                "with",
+                "equals",
+                "valueOf",
+            ] {
+                define(
+                    prototype,
+                    name,
+                    builtin(name, PartialFrame::Method(name))?,
+                    true,
+                )?;
+            }
+            let getters: &[&str] = match kind {
+                YearMonth => &[
+                    "calendarId",
+                    "year",
+                    "month",
+                    "monthCode",
+                    "daysInMonth",
+                    "daysInYear",
+                    "monthsInYear",
+                    "inLeapYear",
+                    "era",
+                    "eraYear",
+                ],
+                MonthDay => &["calendarId", "day", "monthCode"],
+            };
+            for &name in getters {
+                let get = builtin(&format!("get {name}"), PartialFrame::Method(name))?;
+                self.space.define_own_property(
+                    prototype,
+                    &name.into(),
+                    &Descriptor::accessor(Some(get), None, Some(false), Some(true)),
+                )?;
+            }
+            define(prototype, "constructor", constructor, true)?;
+            self.define_tag(prototype, &format!("Temporal.{}", kind.name()))?;
+            Ok((prototype, constructor))
+        };
+        let (ym, yc) = install(YearMonth)?;
+        let (md, mc) = install(MonthDay)?;
+        Ok([ym, yc, md, mc])
+    }
+}
+
+impl Runtime<'_> {
+    pub(super) fn partial_slot(&self, value: &R) -> Option<PartialDate> {
+        let R::Object(object) = value else {
+            return None;
+        };
+        object
+            .0
+            .realm
+            .partial_dates
+            .borrow()
+            .get(&object.identity())
+            .copied()
+    }
+
+    fn create_partial(&self, value: PartialDate, derived: Option<(&R, &R)>) -> Result<R, Error> {
+        let index = match value.kind {
+            YearMonth => 0,
+            MonthDay => 2,
+        };
+        let parent = match derived {
+            Some((_, R::Object(o))) if o.is_proxy() => return Err(proxy::unsupported()),
+            Some((_, R::Object(o))) => o.identity(),
+            Some((target, _)) => self.realm.constructor_roots(target)?.temporal_partial[index],
+            None => self.realm.prototypes()?.temporal_partial[index],
+        };
+        self.realm.collect()?;
+        let id = self
+            .realm
+            .space
+            .new_object(Some(parent))
+            .map_err(|_| Error::Heap)?;
+        self.realm.partial_dates.borrow_mut().insert(id, value);
+        Ok(R::Object(self.realm.root(id)?))
+    }
+
+    pub(super) fn partial_op(&self, op: PartialOp, args: &[R], site: Site<'_>) -> Result<R, Error> {
+        let first = &args[0];
+        let error = |e| self.throw_temporal_error(e, site);
+        let integer = |i: usize| args[i].try_to_number().map(double_to_i64_saturating);
+        let slot = |i: usize| self.partial_slot(&args[i]).ok_or(Error::Heap);
+        let undefined = R::Scalar(Word::UNDEFINED);
+        match op {
+            PartialOp::Validate(kind) | PartialOp::Create(kind) => {
+                let value = kind
+                    .new_date(integer(0)?, integer(1)?, integer(2)?)
+                    .map_err(error)?;
+                if matches!(op, PartialOp::Validate(_)) {
+                    return Ok(undefined);
+                }
+                self.create_partial(value, Some((&args[3], &args[4])))
+            }
+            PartialOp::Is(kind) => Ok(Word::from_bool(
+                self.partial_slot(first).is_some_and(|v| v.kind == kind),
+            )
+            .into()),
+            PartialOp::IsCalendarObject => Ok(Word::from_bool(
+                self.partial_slot(first).is_some() || self.plain_date_slot(first).is_some(),
+            )
+            .into()),
+            PartialOp::Require(kind, name) => {
+                if name == "valueOf" {
+                    return Err(self.throw_type_error(match kind{
+                        YearMonth=>"Temporal.PlainYearMonth.prototype.valueOf must not be called. To compare PlainYearMonth values, use Temporal.PlainYearMonth.compare",
+                        MonthDay=>"Temporal.PlainMonthDay.prototype.valueOf must not be called. To compare PlainMonthDay values, use Temporal.PlainDate.compare on the corresponding PlainDate objects.",
+                    },site));
+                }
+                if !self.partial_slot(first).is_some_and(|v| v.kind == kind) {
+                    return Err(self.throw_type_error(
+                        &format!(
+                            "Temporal.{0}.prototype.{name} called on value that's not a {0}",
+                            kind.name()
+                        ),
+                        site,
+                    ));
+                }
+                Ok(undefined)
+            }
+            PartialOp::CheckString(kind) | PartialOp::Parse(kind) => {
+                if !first.is_string_like() {
+                    return Err(self.throw_type_error(
+                        &format!(
+                            "can only convert to {} from object or string values",
+                            kind.name()
+                        ),
+                        site,
+                    ));
+                }
+                let (y, m, d) = kind.parse(&value_to_string(first)?).map_err(error)?;
+                if matches!(op, PartialOp::CheckString(_)) {
+                    return Ok(undefined);
+                }
+                self.create_partial(
+                    kind.new_date(y.into(), m.into(), d.into()).map_err(error)?,
+                    None,
+                )
+            }
+            PartialOp::Clone => self.create_partial(slot(0)?, None),
+            PartialOp::Fields(_) | PartialOp::With => {
+                let fields = &args[args.len() - 5..];
+                let bag = self.extract_calendar_fields(
+                    &fields[0], &fields[1], &fields[2], &fields[3], site,
+                )?;
+                let overflow = self.parse_overflow_arg(&fields[4], site)?;
+                let value = if let PartialOp::Fields(kind) = op {
+                    kind.from_fields(bag, overflow)
+                } else {
+                    slot(0)?.with(bag, overflow)
+                };
+                self.create_partial(value.map_err(error)?, None)
+            }
+            PartialOp::Equals => Ok(Word::from_bool(slot(0)? == slot(1)?).into()),
+            PartialOp::Compare => {
+                Ok(Word::from_i32(iso_date_compare(slot(0)?.iso, slot(1)?.iso)).into())
+            }
+            PartialOp::Get(name) => {
+                let value = slot(0)?;
+                let date = value.iso;
+                Ok(match name {
+                    "toJSON" => R::text(&value.format(ShowCalendarName::Auto)),
+                    "calendarId" => R::text(date.calendar.as_str()),
+                    "year" => Word::from_i32(date.year).into(),
+                    "month" => Word::from_i32(date.month.into()).into(),
+                    "monthCode" => R::text(&month_code(date.month)),
+                    "day" => Word::from_i32(date.day.into()).into(),
+                    "daysInMonth" => {
+                        Word::from_i32(days_in_month(date.year, date.month).into()).into()
+                    }
+                    "daysInYear" => Word::from_i32(calendar::days_in_year(date.year)).into(),
+                    "monthsInYear" => Word::from_i32(12).into(),
+                    "inLeapYear" => Word::from_bool(calendar::is_leap_year(date.year)).into(),
+                    "era" | "eraYear" => undefined,
+                    _ => return Err(Error::Heap),
+                })
+            }
+            PartialOp::Format => {
+                let show = if is_undefined(&args[1]) {
+                    ShowCalendarName::Auto
+                } else {
+                    ShowCalendarName::parse(&value_to_string(&args[1])?).map_err(error)?
+                };
+                Ok(R::text(&slot(0)?.format(show)))
+            }
+            PartialOp::ToDate => self
+                .create_plain_date_intrinsic(slot(0)?.to_plain_date(integer(1)?).map_err(error)?),
+            PartialOp::FromDate(kind) => {
+                let date = self.require_plain_date(
+                    first,
+                    if kind == YearMonth {
+                        "toPlainYearMonth"
+                    } else {
+                        "toPlainMonthDay"
+                    },
+                    site,
+                )?;
+                let value = kind.new_date(
+                    if kind == MonthDay {
+                        1972
+                    } else {
+                        date.year.into()
+                    },
+                    date.month.into(),
+                    if kind == YearMonth {
+                        1
+                    } else {
+                        date.day.into()
+                    },
+                );
+                self.create_partial(value.map_err(error)?, None)
+            }
+        }
+    }
+}

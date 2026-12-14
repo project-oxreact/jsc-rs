@@ -314,26 +314,7 @@ pub(crate) fn format_plain_date(date: PlainDate, show: ShowCalendarName) -> Stri
     }
 }
 
-/// `CalendarDateFromFields` for ISO 8601 (`TemporalCore::dateFromFields`).
-pub(crate) fn date_from_fields(
-    fields: CalendarFields,
-    overflow: Overflow,
-    calendar_id: CalendarId,
-) -> Result<PlainDate, TemporalError> {
-    if let Some(y) = fields.year
-        && !(SAFE_YEAR_MIN..=SAFE_YEAR_MAX).contains(&y)
-    {
-        return Err(TemporalError::range(
-            "Date is not within representable range",
-        ));
-    }
-
-    let year = fields
-        .year
-        .ok_or_else(|| TemporalError::type_error("year property must be present"))?;
-    let day = fields
-        .day
-        .ok_or_else(|| TemporalError::type_error("day property must be present"))?;
+pub(super) fn resolve_iso_month(fields: CalendarFields) -> Result<i64, TemporalError> {
     if fields.month.is_none() && fields.month_code.is_none() {
         return Err(TemporalError::type_error(
             "month or monthCode property must be present",
@@ -362,6 +343,30 @@ pub(crate) fn date_from_fields(
         fields.month.expect("checked above")
     };
 
+    Ok(resolved_month)
+}
+
+/// `CalendarDateFromFields` for ISO 8601 (`TemporalCore::dateFromFields`).
+pub(crate) fn date_from_fields(
+    fields: CalendarFields,
+    overflow: Overflow,
+    calendar_id: CalendarId,
+) -> Result<PlainDate, TemporalError> {
+    if let Some(y) = fields.year
+        && !(SAFE_YEAR_MIN..=SAFE_YEAR_MAX).contains(&y)
+    {
+        return Err(TemporalError::range(
+            "Date is not within representable range",
+        ));
+    }
+
+    let year = fields
+        .year
+        .ok_or_else(|| TemporalError::type_error("year property must be present"))?;
+    let day = fields
+        .day
+        .ok_or_else(|| TemporalError::type_error("day property must be present"))?;
+    let resolved_month = resolve_iso_month(fields)?;
     let regulated = regulate_iso_date(year as i32, resolved_month, day, overflow, calendar_id)?;
     if !is_iso_date_within_limits(regulated.year, regulated.month, regulated.day) {
         return Err(TemporalError::range(

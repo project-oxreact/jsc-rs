@@ -11,9 +11,13 @@ use crate::compiler::*;
 use crate::compiler::{Compiler, Register, RuntimeValue, Word, opcode};
 use crate::interpreter::{Callee, FIRST_ARGUMENT};
 
+mod partial_date;
+pub(crate) use partial_date::{PartialFrame, PartialOp};
+
 /// Host operations invoked by `Temporal.PlainDate` intrinsic frames.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TemporalOp {
+    Partial(PartialOp),
     IsPlainDate,
     IsObject,
     IsString,
@@ -119,7 +123,11 @@ impl Compiler<'_> {
 
     /// Reads ISO calendar fields in spec alphabetical order: `day`, `month`, `monthCode`, `year`.
     /// Returns `(day, month, month_code, year, any_present)`.
-    fn temporal_read_iso_fields(&mut self, obj: i32) -> Result<(i32, i32, i32, i32, i32)> {
+    fn temporal_read_iso_fields(
+        &mut self,
+        obj: i32,
+        read_day: bool,
+    ) -> Result<(i32, i32, i32, i32, i32)> {
         let undefined = self.constant(Word::UNDEFINED)?;
         let flag_false = self.constant(Word::from_bool(false))?;
         let flag_true = self.constant(Word::from_bool(true))?;
@@ -129,7 +137,7 @@ impl Compiler<'_> {
         // day (~to-positive-integer-with-truncation~)
         let day = self.local()?;
         self.mov(day, undefined)?;
-        {
+        if read_day {
             let key = self.constant(RuntimeValue::text("day"))?;
             let raw = self.get_member((obj, key))?;
             let is_undef =
@@ -249,7 +257,7 @@ impl Compiler<'_> {
         }
 
         // Step 2.e: PrepareCalendarFields (alphabetical order before options).
-        let (day, month, month_code, year, _) = self.temporal_read_iso_fields(item)?;
+        let (day, month, month_code, year, _) = self.temporal_read_iso_fields(item, true)?;
 
         // Steps 2.f-2.g: GetOptionsObject + GetTemporalOverflowOption.
         let overflow = if let Some(opts) = options {
@@ -513,7 +521,8 @@ impl Compiler<'_> {
         )?;
 
         self.out.bind(partial_ok)?;
-        let (day, month, month_code, year, any_present) = self.temporal_read_iso_fields(bag)?;
+        let (day, month, month_code, year, any_present) =
+            self.temporal_read_iso_fields(bag, true)?;
         let has_any = self.out.new_label();
         self.out
             .branch(opcode("op_jtrue"), &[Register(any_present)], has_any)?;
@@ -543,6 +552,12 @@ impl Compiler<'_> {
             &[opts_arg],
         )?;
 
+        let cal_name = self.temporal_calendar_name(opts_arg)?;
+        let formatted = self.temporal_host(TemporalOp::PlainDateToString, &[receiver, cal_name])?;
+        Ok((formatted, 1))
+    }
+
+    fn temporal_calendar_name(&mut self, opts_arg: i32) -> Result<i32> {
         let cal_name = self.local()?;
         let undefined = self.constant(Word::UNDEFINED)?;
         self.mov(cal_name, undefined)?;
@@ -563,8 +578,7 @@ impl Compiler<'_> {
         self.mov(cal_name, text)?;
 
         self.out.bind(done)?;
-        let formatted = self.temporal_host(TemporalOp::PlainDateToString, &[receiver, cal_name])?;
-        Ok((formatted, 1))
+        Ok(cal_name)
     }
 
     /// One `Temporal.PlainDate.prototype` method or getter.
@@ -584,6 +598,21 @@ impl Compiler<'_> {
                 let other = self.temporal_to_plain_date(first, None)?;
                 let eq = self.temporal_host(TemporalOp::PlainDateEquals, &[receiver, other])?;
                 Ok((eq, 1))
+            }
+            "toPlainYearMonth" | "toPlainMonthDay" => {
+                use crate::temporal::partial_date::PartialKind::*;
+                let kind = if name == "toPlainYearMonth" {
+                    YearMonth
+                } else {
+                    MonthDay
+                };
+                Ok((
+                    self.temporal_host(
+                        TemporalOp::Partial(PartialOp::FromDate(kind)),
+                        &[receiver],
+                    )?,
+                    0,
+                ))
             }
             "withCalendar" => {
                 let res =

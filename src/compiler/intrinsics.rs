@@ -971,6 +971,7 @@ impl Compiler<'_> {
             IntlLocaleMethod(name) => {
                 return self.intl_locale_method(name, FIRST_ARGUMENT as i32);
             }
+            TemporalPartial(kind, frame) => return self.temporal_partial(kind, frame),
             TemporalPlainDateConstruct(n) => return self.temporal_plain_date_construct(n),
             TemporalPlainDateCall => return self.temporal_plain_date_call(),
             TemporalPlainDateFrom => {

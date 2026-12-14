@@ -84,6 +84,7 @@
 pub(crate) mod instant;
 pub(crate) mod iso;
 pub(crate) mod parse;
+pub(crate) mod partial_date;
 #[cfg(test)]
 mod tests;
 
