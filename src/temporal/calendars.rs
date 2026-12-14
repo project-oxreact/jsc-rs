@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Calendar fields for dates stored as proleptic ISO dates. Arithmetic,
 //! string parsing and constructors always use the underlying ISO year.
+mod japanese;
+
 use super::{CalendarFields, Overflow, PlainDate, TemporalError, iso};
 
 // Add these offsets to the ISO year. Both calendars use Gregorian leap rules.
@@ -15,6 +17,7 @@ pub(crate) enum CalendarId {
     Gregory,
     Buddhist,
     Roc,
+    Japanese,
 }
 
 impl CalendarId {
@@ -24,17 +27,27 @@ impl CalendarId {
             Self::Gregory => "gregory",
             Self::Buddhist => "buddhist",
             Self::Roc => "roc",
+            Self::Japanese => "japanese",
         }
     }
 
     pub(crate) fn from_builtin_str(s: &str) -> Option<Self> {
-        [Self::Iso8601, Self::Gregory, Self::Buddhist, Self::Roc]
-            .into_iter()
-            .find(|id| s.eq_ignore_ascii_case(id.as_str()))
+        [
+            Self::Iso8601,
+            Self::Gregory,
+            Self::Buddhist,
+            Self::Roc,
+            Self::Japanese,
+        ]
+        .into_iter()
+        .find(|id| s.eq_ignore_ascii_case(id.as_str()))
     }
 
     pub(crate) fn has_era(self) -> bool {
-        matches!(self, Self::Gregory | Self::Buddhist | Self::Roc)
+        matches!(
+            self,
+            Self::Gregory | Self::Buddhist | Self::Roc | Self::Japanese
+        )
     }
 
     /// Resolve both forms of the calendar year before converting to ISO.
@@ -65,10 +78,14 @@ impl CalendarId {
         }
         let resolved = if let Some((name, n)) = era.zip(era_year) {
             let y = match (self, name.to_ascii_lowercase().as_str()) {
-                (Self::Gregory, "ce" | "ad") | (Self::Buddhist, "be") | (Self::Roc, "roc") => n,
-                (Self::Gregory, "bce" | "bc") | (Self::Roc, "broc") => 1 - n,
-                _ => return Err(TemporalError::range("era is not valid for this calendar")),
-            };
+                (Self::Gregory | Self::Japanese, "ce" | "ad")
+                | (Self::Buddhist, "be")
+                | (Self::Roc, "roc") => Some(n),
+                (Self::Gregory | Self::Japanese, "bce" | "bc") | (Self::Roc, "broc") => Some(1 - n),
+                (Self::Japanese, name) => japanese::arithmetic_year(name, n),
+                _ => None,
+            }
+            .ok_or_else(|| TemporalError::range("era is not valid for this calendar"))?;
             if year.is_some_and(|year| year != y) {
                 return Err(TemporalError::range(
                     "year is inconsistent with era and eraYear",
@@ -125,10 +142,10 @@ impl CalendarId {
                 (Self::Gregory, true) => {
                     TemporalError::range("Day is out of range for the given month in this calendar")
                 }
-                (Self::Buddhist | Self::Roc, false) => {
+                (Self::Buddhist | Self::Roc | Self::Japanese, false) => {
                     TemporalError::range("month is out of range for this calendar")
                 }
-                (Self::Buddhist | Self::Roc, true) => {
+                (Self::Buddhist | Self::Roc | Self::Japanese, true) => {
                     TemporalError::range("Day is out of range for the given month")
                 }
             }
@@ -145,7 +162,7 @@ impl CalendarId {
         match self {
             Self::Buddhist => BUDDHIST_YEAR_OFFSET,
             Self::Roc => ROC_YEAR_OFFSET,
-            Self::Iso8601 | Self::Gregory => 0,
+            Self::Iso8601 | Self::Gregory | Self::Japanese => 0,
         }
     }
 }
@@ -160,6 +177,12 @@ impl PlainDate {
         let (forward, reverse) = match self.calendar {
             CalendarId::Iso8601 => return None,
             CalendarId::Buddhist => return Some(("be", year)),
+            CalendarId::Japanese => {
+                if let Some(era) = japanese::modern_era(self) {
+                    return Some(era);
+                }
+                ("ce", "bce")
+            }
             CalendarId::Gregory => ("ce", "bce"),
             CalendarId::Roc => ("roc", "broc"),
         };
