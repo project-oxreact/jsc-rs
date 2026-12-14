@@ -174,6 +174,7 @@ impl Snapshot<'_> {
         }
         if let Some((owner, _)) = self.live
             && (object.is_callable().map_err(|_| Failure::Execution)?
+                || object.is_promise()
                 || object.embedding_buffer_intrinsic())
         {
             let callable = object.is_callable().map_err(|_| Failure::Execution)?;

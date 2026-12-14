@@ -367,3 +367,38 @@ pub(super) fn invoke_host(
         Err(thrown.addr())
     }
 }
+
+/// Create a pending intrinsic promise and the two functions that share its
+/// single settlement decision. Each output may be omitted independently.
+///
+/// # Safety
+/// Keep the context live. Non-null outputs must be aligned and writable for
+/// one handle. On success the exception slot is untouched.
+// SAFETY: Unique JSObjectRef.h export with the pinned C signature.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn JSObjectMakeDeferredPromise(
+    ctx: JSContextRef,
+    resolve: *mut JSObjectRef,
+    reject: *mut JSObjectRef,
+    exception: *mut JSValueRef,
+) -> JSObjectRef {
+    let Some(ctx) = OpaqueJSContext::lookup(ctx.addr()) else {
+        return ptr::null_mut();
+    };
+    // SAFETY: The caller supplies an optional writable exception slot.
+    let Some([promise, yes, no]) = (unsafe { finish(&ctx, exception, ctx.deferred_promise()) })
+    else {
+        return ptr::null_mut();
+    };
+    // SAFETY: No caller memory is read. Both slots are optional and the
+    // three handles have been published before writing either output.
+    unsafe {
+        if !resolve.is_null() {
+            resolve.write(ptr::without_provenance_mut(yes));
+        }
+        if !reject.is_null() {
+            reject.write(ptr::without_provenance_mut(no));
+        }
+    }
+    ptr::without_provenance_mut(promise)
+}

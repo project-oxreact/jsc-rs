@@ -38,7 +38,7 @@ impl ObjectRef {
         matches!(self.promise_function(), Some(Function::Constructor))
     }
 
-    pub(in crate::interpreter) fn is_promise(&self) -> bool {
+    pub(crate) fn is_promise(&self) -> bool {
         self.0
             .realm
             .space
@@ -500,5 +500,16 @@ mod tests {
             drop(tick);
             assert!(realm.upgrade().is_none());
         }
+    }
+}
+
+impl ObjectRef {
+    /// Create the intrinsic promise capability without reading a replaceable
+    /// global Promise binding or evaluating an embedder-provided script.
+    pub(crate) fn deferred_promise(&self) -> Result<[R; 3], Error> {
+        let realm = &self.0.realm;
+        let promise = realm.new_promise()?;
+        let [resolve, reject] = realm.resolvers(&promise, &Rc::new(Cell::new(false)))?;
+        Ok([promise, resolve, reject])
     }
 }

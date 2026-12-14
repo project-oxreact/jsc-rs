@@ -174,3 +174,29 @@ impl OpaqueJSContext {
         }
     }
 }
+
+impl OpaqueJSContext {
+    pub(in crate::embedding) fn deferred_promise(self: &Arc<Self>) -> Result<[usize; 3], Failure> {
+        let evaluator = self
+            .evaluator
+            .get_or_init(Evaluator::spawn)
+            .as_ref()
+            .ok_or(Failure::Execution)?;
+        let context = self.clone();
+        evaluator.call(move |slot| {
+            let session = slot.as_mut().ok_or(Failure::Execution)?;
+            let RuntimeValue::Object(global) =
+                session.global_this().map_err(|_| Failure::Execution)?
+            else {
+                return Err(Failure::Execution);
+            };
+            let [promise, resolve, reject] =
+                global.deferred_promise().map_err(|_| Failure::Execution)?;
+            Ok([
+                context.export(session, promise)?,
+                context.export(session, resolve)?,
+                context.export(session, reject)?,
+            ])
+        })?
+    }
+}
