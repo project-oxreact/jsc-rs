@@ -17,6 +17,7 @@
 pub mod leb_decoder;
 pub mod leb_encoder;
 pub mod reader;
+pub(crate) mod simd;
 
 pub use leb_decoder::{LebInteger, SignedLeb, UnsignedLeb};
 pub use leb_encoder::Append;

@@ -1,0 +1,503 @@
+unary 0x4d 49153d73
+unary 0x5e fab644dd
+unary 0x5f 5d45e001
+unary 0x60 fa2b66e3
+unary 0x61 e9a2d193
+unary 0x62 c85db1a5
+unary 0x67 8252a2d8
+unary 0x68 c3948360
+unary 0x69 829a2e92
+unary 0x6a 1a038715
+unary 0x74 833ef4ce
+unary 0x75 97d826a
+unary 0x7a adb34406
+unary 0x7c 8c6c151
+unary 0x7d a60fea61
+unary 0x7e d9b143e
+unary 0x7f 32bf33ad
+unary 0x80 24316ad3
+unary 0x81 95de872d
+unary 0x87 8ccd30b7
+unary 0x88 c3e8de43
+unary 0x89 e93af0b3
+unary 0x8a cc385d87
+unary 0x94 48f4b69e
+unary 0xa0 8de64f9d
+unary 0xa1 d208ad2b
+unary 0xa7 345ac1fd
+unary 0xa8 5734308b
+unary 0xa9 ab49e7b1
+unary 0xaa 1149059b
+unary 0xc0 5b1a9069
+unary 0xc1 b413cda
+unary 0xc7 1c26d221
+unary 0xc8 c32b4f5b
+unary 0xc9 6946259
+unary 0xca d32ff6b3
+unary 0xe0 a599ee78
+unary 0xe1 4b22be78
+unary 0xe3 7f4f4106
+unary 0xec b3cc96f8
+unary 0xed 2f3d3878
+unary 0xef 18389f64
+unary 0xf8 2f612e00
+unary 0xf9 74d1452b
+unary 0xfa 7675ea78
+unary 0xfb 19223896
+unary 0xfc 34e45834
+unary 0xfd ae0d0231
+unary 0xfe 6b1c049e
+unary 0xff 39bc5464
+unary 0x101 f271ca9c
+unary 0x102 b8661e6c
+unary 0x103 9b46c818
+unary 0x104 dabd184c
+binary 0xe 2a8a6b18
+binary 0x23 1740a32e
+binary 0x24 736239e
+binary 0x25 24b24a9a
+binary 0x26 edfa0d8a
+binary 0x27 35495835
+binary 0x28 b89bdf65
+binary 0x29 9afe079d
+binary 0x2a b63e9295
+binary 0x2b 1c2942ea
+binary 0x2c 90693e92
+binary 0x2d 1eddc77b
+binary 0x2e d42ba42f
+binary 0x2f 3769af4f
+binary 0x30 3dd79b4f
+binary 0x31 508d7425
+binary 0x32 637e225
+binary 0x33 8f6c3785
+binary 0x34 c8e04985
+binary 0x35 2bb24e5b
+binary 0x36 687b2c5b
+binary 0x37 245e8439
+binary 0x38 2d386f71
+binary 0x39 d8065411
+binary 0x3a e9ef6611
+binary 0x3b 129a58a5
+binary 0x3c 152336a5
+binary 0x3d 44202f05
+binary 0x3e d3725105
+binary 0x3f 35608f99
+binary 0x40 3daf6199
+binary 0x41 421da471
+binary 0x42 f5e712a9
+binary 0x43 1596c475
+binary 0x44 6f56c331
+binary 0x45 bf5d4061
+binary 0x46 6595911d
+binary 0x47 deb0f445
+binary 0x48 fd62e8d5
+binary 0x49 cd3a71fd
+binary 0x4a 2387220d
+binary 0x4b 6effafbd
+binary 0x4c a51e5dcd
+binary 0x4e 5d8e1de8
+binary 0x4f 4600e466
+binary 0x50 cdd3da88
+binary 0x51 d0cc0785
+binary 0x65 78730d31
+binary 0x66 fe299259
+binary 0x6e 402f70cb
+binary 0x6f c3deb2ab
+binary 0x70 cd219804
+binary 0x71 35a1e853
+binary 0x72 551273cf
+binary 0x73 c79b8258
+binary 0x76 c5277f4b
+binary 0x77 2f412a98
+binary 0x78 b6d6ddc7
+binary 0x79 f1524524
+binary 0x7b 9e6b587c
+binary 0x82 716a9c7e
+binary 0x85 5d54d999
+binary 0x86 7b727c9d
+binary 0x8e cc9f9cc
+binary 0x8f 291f15fc
+binary 0x90 754ad61b
+binary 0x91 f33683da
+binary 0x92 1cdd8774
+binary 0x93 f6b58cec
+binary 0x95 26a91541
+binary 0x96 168ea997
+binary 0x97 ee7611ed
+binary 0x98 3b85662f
+binary 0x99 5519605
+binary 0x9b a995037
+binary 0x9c 66f20a85
+binary 0x9d fbfcbbc7
+binary 0x9e 6ad3d9f8
+binary 0x9f 9c5b96ed
+binary 0xae 7a9dd978
+binary 0xb1 372ab58e
+binary 0xb5 7ee9c500
+binary 0xb6 776aa41b
+binary 0xb7 5e9c7d4d
+binary 0xb8 13d90a33
+binary 0xb9 67ed6d39
+binary 0xba c250cf5b
+binary 0xbc fb09ddfb
+binary 0xbd b6911b9c
+binary 0xbe 611a46db
+binary 0xbf 9ff423d5
+binary 0xce 5b0e4aad
+binary 0xd1 dfaf5911
+binary 0xd5 314e14ac
+binary 0xd6 b40f21a5
+binary 0xd7 76f95a05
+binary 0xd8 677e28ad
+binary 0xd9 f6e4cc9d
+binary 0xda a8d79d0d
+binary 0xdb 2c59ccfd
+binary 0xdc 951b78ef
+binary 0xdd 633e0d58
+binary 0xde 274ba167
+binary 0xdf 47366b7d
+binary 0xe4 6d7bb6fa
+binary 0xe5 f69db30d
+binary 0xe6 87f433bd
+binary 0xe7 b434991b
+binary 0xe8 813f44ce
+binary 0xe9 ef215f2e
+binary 0xea 9179b2dd
+binary 0xeb 435701f1
+binary 0xf0 cc0179c9
+binary 0xf1 1b80e805
+binary 0xf2 2324faa6
+binary 0xf3 c1b4e696
+binary 0xf4 e66d2305
+binary 0xf5 3e131cdf
+binary 0xf6 670a720a
+binary 0xf7 a17a32b0
+binary 0x100 a646718a
+binary 0x10d d397e9f5
+binary 0x10e 91b21631
+binary 0x10f 1d49bfc4
+binary 0x110 d496569e
+binary 0x111 beab161a
+binary 0x112 11014beb
+ternary 0x52 b689845
+ternary 0x105 23a0523f
+ternary 0x106 6992e4f2
+ternary 0x107 cf0674d0
+ternary 0x108 61cca6ef
+ternary 0x109 109147cb
+ternary 0x10a 109147cb
+ternary 0x10b 109147cb
+ternary 0x10c 109147cb
+ternary 0x113 49cb2c47
+test 0x53 bbbc65c4
+test 0x63 b4b6b904
+test 0x64 e27dd168
+test 0x83 78e92fc4
+test 0x84 6b299c0
+test 0xa3 12ce9605
+test 0xa4 83b8f585
+test 0xc3 bbbc65c4
+test 0xc4 36737145
+shift 0x6b 59d996b5
+shift 0x6c bf1a3535
+shift 0x6d 7c45b839
+shift 0x8b fe78bb2b
+shift 0x8c d1bf9a2b
+shift 0x8d 5bda1ccf
+shift 0xab b5308d71
+shift 0xac cc074bab
+shift 0xad 8839bfe7
+shift 0xcb c63c1e0c
+shift 0xcc 6303636f
+shift 0xcd dff40b8b
+splat 0xf f77b69a5
+splat 0x10 87c9cff5
+splat 0x11 37b04a6d
+splat 0x12 16a1b91d
+splat 0x13 37b04a6d
+splat 0x14 16a1b91d
+extract 0x15 0 d6f5a8f5
+extract 0x15 8 3ef002df
+extract 0x15 15 49b693cf
+extract 0x16 0 6a5fa215
+extract 0x16 8 d1c04fe4
+extract 0x16 15 d11a0787
+extract 0x18 0 34f752ad
+extract 0x18 4 a3afaad7
+extract 0x18 7 73373ef6
+extract 0x19 0 6d05623f
+extract 0x19 4 e9235d9b
+extract 0x19 7 4612df62
+extract 0x1b 0 c1034bcb
+extract 0x1b 2 17570d2d
+extract 0x1b 3 f567e403
+extract 0x1d 0 116ebbd9
+extract 0x1d 1 6a26253
+extract 0x1f 0 c1034bcb
+extract 0x1f 2 17570d2d
+extract 0x1f 3 f567e403
+extract 0x21 0 116ebbd9
+extract 0x21 1 6a26253
+replace 0x17 0 8869076b
+replace 0x17 8 c06dd6e2
+replace 0x17 15 cead2a59
+replace 0x1a 0 bac949b3
+replace 0x1a 4 996e5f93
+replace 0x1a 7 d94d142e
+replace 0x1c 0 2ddfc5f
+replace 0x1c 2 92ddf4c9
+replace 0x1c 3 156eabb3
+replace 0x1e 0 2cea827b
+replace 0x1e 1 d293aa99
+replace 0x20 0 2ddfc5f
+replace 0x20 2 92ddf4c9
+replace 0x20 3 156eabb3
+replace 0x22 0 2cea827b
+replace 0x22 1 d293aa99
+shuffle 0 56bb56ab
+shuffle 1 472339e9
+shuffle 2 a37d62d0
+shuffle 3 a7f258f9
+shuffle 4 a3129bf6
+shuffle 5 76e77f9e
+shuffle 6 deb8b60f
+shuffle 7 209c445b
+const a8f6a72d
+select 5bd8d2ad
+typed select 1e063d73
+drop a4b6855b
+blocks 6dbb8a3f
+loop c9e1f253
+load 0x0 offset 0 e047e761
+load 0x0 offset 5 e21dbc1d
+load 0x0 offset 65520 e6422d81
+load 0x1 offset 0 2eda19
+load 0x1 offset 5 d691e9f9
+load 0x1 offset 65528 3375e1d5
+load 0x2 offset 0 e8b12a19
+load 0x2 offset 5 24aa0e51
+load 0x2 offset 65528 3375e1d5
+load 0x3 offset 0 fa88ae3d
+load 0x3 offset 5 41abe8b5
+load 0x3 offset 65528 9c4d90f1
+load 0x4 offset 0 fc3d2ca1
+load 0x4 offset 5 948d09d9
+load 0x4 offset 65528 9c4d90f1
+load 0x5 offset 0 9a8f3719
+load 0x5 offset 5 766be41
+load 0x5 offset 65528 fc604799
+load 0x6 offset 0 d51e6179
+load 0x6 offset 5 53a22f09
+load 0x6 offset 65528 fc604799
+load 0x7 offset 0 695aa319
+load 0x7 offset 5 f6f01fe5
+load 0x7 offset 65535 9d78b09
+load 0x8 offset 0 ce37e651
+load 0x8 offset 5 c160ba75
+load 0x8 offset 65534 c9616519
+load 0x9 offset 0 331b39d1
+load 0x9 offset 5 530a5175
+load 0x9 offset 65532 112ad691
+load 0xa offset 0 ffd00441
+load 0xa offset 5 e21dbc1d
+load 0xa offset 65528 a7ea59e1
+load 0x5c offset 0 f7f07429
+load 0x5c offset 5 53a22f09
+load 0x5c offset 65532 69009749
+load 0x5d offset 0 ffd00441
+load 0x5d offset 5 e21dbc1d
+load 0x5d offset 65528 a7ea59e1
+store 0xb offset 0 2ebe75a5
+store 0xb offset 5 6e337019
+store 0xb offset 65520 770ddc99
+load_lane 1 0 offset 0 e9aa57c9
+load_lane 1 0 offset 5 f5761a76
+load_lane 1 0 offset 65535 ab731d30
+store_lane 1 0 offset 0 8e7d8053
+store_lane 1 0 offset 5 6bb5f200
+store_lane 1 0 offset 65535 75484ff8
+load_lane 1 15 offset 0 ea5c0375
+load_lane 1 15 offset 5 87fc5255
+load_lane 1 15 offset 65535 4c177b5
+store_lane 1 15 offset 0 4660ee22
+store_lane 1 15 offset 5 70b29244
+store_lane 1 15 offset 65535 58cf9789
+load_lane 2 0 offset 0 4f596c73
+load_lane 2 0 offset 5 7a9e8c8d
+load_lane 2 0 offset 65534 f9e9badb
+store_lane 2 0 offset 0 646a1045
+store_lane 2 0 offset 5 6be00e81
+store_lane 2 0 offset 65534 b82fa4d5
+load_lane 2 7 offset 0 ea5c0375
+load_lane 2 7 offset 5 87fc5255
+load_lane 2 7 offset 65534 4c177b5
+store_lane 2 7 offset 0 81eb25d3
+store_lane 2 7 offset 5 b98468f5
+store_lane 2 7 offset 65534 d66be6ff
+load_lane 4 0 offset 0 f584094d
+load_lane 4 0 offset 5 89152581
+load_lane 4 0 offset 65532 91fcfcad
+store_lane 4 0 offset 0 78360e13
+store_lane 4 0 offset 5 96ab29d9
+store_lane 4 0 offset 65532 1df36a17
+load_lane 4 3 offset 0 ea5c0375
+load_lane 4 3 offset 5 87fc5255
+load_lane 4 3 offset 65532 4c177b5
+store_lane 4 3 offset 0 c02577a6
+store_lane 4 3 offset 5 c480ff51
+store_lane 4 3 offset 65532 ad8262be
+load_lane 8 0 offset 0 ffd00441
+load_lane 8 0 offset 5 e21dbc1d
+load_lane 8 0 offset 65528 a7ea59e1
+store_lane 8 0 offset 0 72439f97
+store_lane 8 0 offset 5 3dad4db5
+store_lane 8 0 offset 65528 b931c36b
+load_lane 8 1 offset 0 ea5c0375
+load_lane 8 1 offset 5 87fc5255
+load_lane 8 1 offset 65528 4c177b5
+store_lane 8 1 offset 0 4385b7d
+store_lane 8 1 offset 5 c445afdd
+store_lane 8 1 offset 65528 d163449
+memory index scalar 88c2e9da
+memory index vector 54bc28b7
+reject opcode 0x9a | CompileError: WebAssembly.Module doesn't parse at byte 4: invalid extended simd op 154, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject opcode 0xa2 | CompileError: WebAssembly.Module doesn't parse at byte 4: invalid extended simd op 162, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject opcode 0xaf | CompileError: WebAssembly.Module doesn't parse at byte 4: invalid extended simd op 175, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject opcode 0xbb | CompileError: WebAssembly.Module doesn't parse at byte 4: invalid extended simd op 187, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject opcode 0xc2 | CompileError: WebAssembly.Module doesn't parse at byte 4: invalid extended simd op 194, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject opcode 0xcf | CompileError: WebAssembly.Module doesn't parse at byte 4: invalid extended simd op 207, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject opcode 0xd2 | CompileError: WebAssembly.Module doesn't parse at byte 4: invalid extended simd op 210, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject opcode 0xe2 | CompileError: WebAssembly.Module doesn't parse at byte 4: invalid extended simd op 226, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject opcode 0xee | CompileError: WebAssembly.Module doesn't parse at byte 4: invalid extended simd op 238, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject opcode 0x114 | CompileError: WebAssembly.Module doesn't parse at byte 4: invalid extended simd op 276, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject opcode 0x1ff | CompileError: WebAssembly.Module doesn't parse at byte 4: invalid extended simd op 511, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject opcode 0x200 | CompileError: WebAssembly.Module doesn't parse at byte 4: invalid extended simd op 512, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject opcode 0x10000 | CompileError: WebAssembly.Module doesn't parse at byte 5: invalid extended simd op 65536, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject truncated prefix | CompileError: WebAssembly.Module doesn't parse at byte 3: can't pop empty stack in val, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject truncated const | CompileError: WebAssembly.Module doesn't parse at byte 3: can't parse 128-bit vector constant, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject truncated shuffle | CompileError: WebAssembly.Module doesn't parse at byte 39: can't parse 128-bit shuffle immediate, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject shuffle lane 32 | CompileError: WebAssembly.Module doesn't parse at byte 55: , in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject shuffle lane unreachable 32 | CompileError: WebAssembly.Module doesn't parse at byte 20: , in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject shuffle lane 33 | CompileError: WebAssembly.Module doesn't parse at byte 55: , in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject shuffle lane unreachable 33 | CompileError: WebAssembly.Module doesn't parse at byte 20: , in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject shuffle lane 255 | CompileError: WebAssembly.Module doesn't parse at byte 55: , in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject shuffle lane unreachable 255 | CompileError: WebAssembly.Module doesn't parse at byte 20: , in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject lane 0x15 | CompileError: WebAssembly.Module doesn't parse at byte 22: Lane index immediate is too large, saw 16, expected an ImmLaneIdx16, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject lane unreachable 0x15 | CompileError: WebAssembly.Module doesn't parse at byte 5: Lane index immediate is too large, saw 16, expected an ImmLaneIdx16, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject lane 0x16 | CompileError: WebAssembly.Module doesn't parse at byte 22: Lane index immediate is too large, saw 16, expected an ImmLaneIdx16, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject lane unreachable 0x16 | CompileError: WebAssembly.Module doesn't parse at byte 5: Lane index immediate is too large, saw 16, expected an ImmLaneIdx16, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject lane 0x18 | CompileError: WebAssembly.Module doesn't parse at byte 22: Lane index immediate is too large, saw 8, expected an ImmLaneIdx8, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject lane unreachable 0x18 | CompileError: WebAssembly.Module doesn't parse at byte 5: Lane index immediate is too large, saw 8, expected an ImmLaneIdx8, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject lane 0x19 | CompileError: WebAssembly.Module doesn't parse at byte 22: Lane index immediate is too large, saw 8, expected an ImmLaneIdx8, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject lane unreachable 0x19 | CompileError: WebAssembly.Module doesn't parse at byte 5: Lane index immediate is too large, saw 8, expected an ImmLaneIdx8, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject lane 0x1b | CompileError: WebAssembly.Module doesn't parse at byte 22: Lane index immediate is too large, saw 4, expected an ImmLaneIdx4, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject lane unreachable 0x1b | CompileError: WebAssembly.Module doesn't parse at byte 5: Lane index immediate is too large, saw 4, expected an ImmLaneIdx4, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject lane 0x1d | CompileError: WebAssembly.Module doesn't parse at byte 22: Lane index immediate is too large, saw 2, expected an ImmLaneIdx2, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject lane unreachable 0x1d | CompileError: WebAssembly.Module doesn't parse at byte 5: Lane index immediate is too large, saw 2, expected an ImmLaneIdx2, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject lane 0x1f | CompileError: WebAssembly.Module doesn't parse at byte 22: Lane index immediate is too large, saw 4, expected an ImmLaneIdx4, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject lane unreachable 0x1f | CompileError: WebAssembly.Module doesn't parse at byte 5: Lane index immediate is too large, saw 4, expected an ImmLaneIdx4, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject lane 0x21 | CompileError: WebAssembly.Module doesn't parse at byte 22: Lane index immediate is too large, saw 2, expected an ImmLaneIdx2, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject lane unreachable 0x21 | CompileError: WebAssembly.Module doesn't parse at byte 5: Lane index immediate is too large, saw 2, expected an ImmLaneIdx2, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject lane 0x17 | CompileError: WebAssembly.Module doesn't parse at byte 22: Lane index immediate is too large, saw 16, expected an ImmLaneIdx16, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject lane unreachable 0x17 | CompileError: WebAssembly.Module doesn't parse at byte 5: Lane index immediate is too large, saw 16, expected an ImmLaneIdx16, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject lane 0x1a | CompileError: WebAssembly.Module doesn't parse at byte 22: Lane index immediate is too large, saw 8, expected an ImmLaneIdx8, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject lane unreachable 0x1a | CompileError: WebAssembly.Module doesn't parse at byte 5: Lane index immediate is too large, saw 8, expected an ImmLaneIdx8, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject lane 0x1c | CompileError: WebAssembly.Module doesn't parse at byte 22: Lane index immediate is too large, saw 4, expected an ImmLaneIdx4, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject lane unreachable 0x1c | CompileError: WebAssembly.Module doesn't parse at byte 5: Lane index immediate is too large, saw 4, expected an ImmLaneIdx4, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject lane 0x1e | CompileError: WebAssembly.Module doesn't parse at byte 22: Lane index immediate is too large, saw 2, expected an ImmLaneIdx2, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject lane unreachable 0x1e | CompileError: WebAssembly.Module doesn't parse at byte 5: Lane index immediate is too large, saw 2, expected an ImmLaneIdx2, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject lane 0x20 | CompileError: WebAssembly.Module doesn't parse at byte 22: Lane index immediate is too large, saw 4, expected an ImmLaneIdx4, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject lane unreachable 0x20 | CompileError: WebAssembly.Module doesn't parse at byte 5: Lane index immediate is too large, saw 4, expected an ImmLaneIdx4, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject lane 0x22 | CompileError: WebAssembly.Module doesn't parse at byte 22: Lane index immediate is too large, saw 2, expected an ImmLaneIdx2, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject lane unreachable 0x22 | CompileError: WebAssembly.Module doesn't parse at byte 5: Lane index immediate is too large, saw 2, expected an ImmLaneIdx2, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject load lane index 0 | CompileError: WebAssembly.Module doesn't parse at byte 26: Lane index immediate is too large, saw 16, expected an ImmLaneIdx16, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject store lane index 0 | CompileError: WebAssembly.Module doesn't parse at byte 26: Lane index immediate is too large, saw 16, expected an ImmLaneIdx16, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject lane index missing 0 | CompileError: WebAssembly.Module doesn't parse at byte 26: can't decode opcode, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject load lane index 1 | CompileError: WebAssembly.Module doesn't parse at byte 26: Lane index immediate is too large, saw 8, expected an ImmLaneIdx8, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject store lane index 1 | CompileError: WebAssembly.Module doesn't parse at byte 26: Lane index immediate is too large, saw 8, expected an ImmLaneIdx8, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject lane index missing 1 | CompileError: WebAssembly.Module doesn't parse at byte 26: Lane index immediate is too large, saw 8, expected an ImmLaneIdx8, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject load lane index 2 | CompileError: WebAssembly.Module doesn't parse at byte 26: Lane index immediate is too large, saw 4, expected an ImmLaneIdx4, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject store lane index 2 | CompileError: WebAssembly.Module doesn't parse at byte 26: Lane index immediate is too large, saw 4, expected an ImmLaneIdx4, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject lane index missing 2 | CompileError: WebAssembly.Module doesn't parse at byte 26: Lane index immediate is too large, saw 4, expected an ImmLaneIdx4, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject load lane index 3 | CompileError: WebAssembly.Module doesn't parse at byte 26: Lane index immediate is too large, saw 2, expected an ImmLaneIdx2, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject store lane index 3 | CompileError: WebAssembly.Module doesn't parse at byte 26: Lane index immediate is too large, saw 2, expected an ImmLaneIdx2, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject lane index missing 3 | CompileError: WebAssembly.Module doesn't parse at byte 26: Lane index immediate is too large, saw 2, expected an ImmLaneIdx2, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject alignment 0x0 | CompileError: WebAssembly.Module doesn't validate: alignment: 5 can't be larger than max alignment for simd operation: 4, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject no memory 0x0 | CompileError: WebAssembly.Module doesn't validate: simd memory instructions need a memory defined in the module, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject alignment 0x1 | CompileError: WebAssembly.Module doesn't validate: alignment: 4 can't be larger than max alignment for simd operation: 3, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject no memory 0x1 | CompileError: WebAssembly.Module doesn't validate: simd memory instructions need a memory defined in the module, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject alignment 0x2 | CompileError: WebAssembly.Module doesn't validate: alignment: 4 can't be larger than max alignment for simd operation: 3, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject no memory 0x2 | CompileError: WebAssembly.Module doesn't validate: simd memory instructions need a memory defined in the module, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject alignment 0x3 | CompileError: WebAssembly.Module doesn't validate: alignment: 4 can't be larger than max alignment for simd operation: 3, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject no memory 0x3 | CompileError: WebAssembly.Module doesn't validate: simd memory instructions need a memory defined in the module, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject alignment 0x4 | CompileError: WebAssembly.Module doesn't validate: alignment: 4 can't be larger than max alignment for simd operation: 3, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject no memory 0x4 | CompileError: WebAssembly.Module doesn't validate: simd memory instructions need a memory defined in the module, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject alignment 0x5 | CompileError: WebAssembly.Module doesn't validate: alignment: 4 can't be larger than max alignment for simd operation: 3, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject no memory 0x5 | CompileError: WebAssembly.Module doesn't validate: simd memory instructions need a memory defined in the module, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject alignment 0x6 | CompileError: WebAssembly.Module doesn't validate: alignment: 4 can't be larger than max alignment for simd operation: 3, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject no memory 0x6 | CompileError: WebAssembly.Module doesn't validate: simd memory instructions need a memory defined in the module, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject alignment 0x7 | CompileError: WebAssembly.Module doesn't validate: alignment: 1 can't be larger than max alignment for simd operation: 0, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject no memory 0x7 | CompileError: WebAssembly.Module doesn't validate: simd memory instructions need a memory defined in the module, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject alignment 0x8 | CompileError: WebAssembly.Module doesn't validate: alignment: 2 can't be larger than max alignment for simd operation: 1, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject no memory 0x8 | CompileError: WebAssembly.Module doesn't validate: simd memory instructions need a memory defined in the module, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject alignment 0x9 | CompileError: WebAssembly.Module doesn't validate: alignment: 3 can't be larger than max alignment for simd operation: 2, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject no memory 0x9 | CompileError: WebAssembly.Module doesn't validate: simd memory instructions need a memory defined in the module, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject alignment 0xa | CompileError: WebAssembly.Module doesn't validate: alignment: 4 can't be larger than max alignment for simd operation: 3, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject no memory 0xa | CompileError: WebAssembly.Module doesn't validate: simd memory instructions need a memory defined in the module, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject alignment 0x5c | CompileError: WebAssembly.Module doesn't validate: alignment: 3 can't be larger than max alignment for simd operation: 2, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject no memory 0x5c | CompileError: WebAssembly.Module doesn't validate: simd memory instructions need a memory defined in the module, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject alignment 0x5d | CompileError: WebAssembly.Module doesn't validate: alignment: 4 can't be larger than max alignment for simd operation: 3, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject no memory 0x5d | CompileError: WebAssembly.Module doesn't validate: simd memory instructions need a memory defined in the module, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject alignment store | CompileError: WebAssembly.Module doesn't validate: alignment: 5 can't be larger than max alignment for simd operation: 4, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject alignment unreachable | CompileError: WebAssembly.Module doesn't validate: alignment: 5 can't be larger than max alignment for simd operation: 4, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject alignment load lane | CompileError: WebAssembly.Module doesn't validate: alignment: 2 can't be larger than max alignment for simd operation: 1, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject alignment immediate | CompileError: WebAssembly.Module doesn't parse at byte 7: byte alignment immediate 128 is too large, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject alignment truncated | CompileError: WebAssembly.Module doesn't parse at byte 6: can't get memory offset, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject memory index | CompileError: WebAssembly.Module doesn't validate: memory index 1 is out of range, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject offset too large | CompileError: WebAssembly.Module doesn't validate: memory offset 4294967296 is out of range for an i32 memory, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject offset truncated | CompileError: WebAssembly.Module doesn't parse at byte 8: can't decode opcode, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject no memory store | CompileError: WebAssembly.Module doesn't validate: simd memory instructions need a memory defined in the module, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject no memory unreachable | CompileError: WebAssembly.Module doesn't validate: simd memory instructions need a memory defined in the module, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject unreachable is accepted | accepted | true
+reject unreachable typed | accepted | true
+reject load pointer | CompileError: WebAssembly.Module doesn't validate: pointer type mismatch, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject load empty | CompileError: WebAssembly.Module doesn't parse at byte 5: can't pop empty stack in simd memory op pointer, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject store value | CompileError: WebAssembly.Module doesn't validate: store vector must be v128, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject store pointer | CompileError: WebAssembly.Module doesn't validate: pointer type mismatch, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject store empty | CompileError: WebAssembly.Module doesn't parse at byte 3: can't pop empty stack in val, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject load lane value | CompileError: WebAssembly.Module doesn't validate: load_lane input must be a vector, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject store lane value | CompileError: WebAssembly.Module doesn't validate: store_lane input must be a vector, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject splat i32 | CompileError: WebAssembly.Module doesn't validate: Wrong type to SIMD splat, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject splat i64 | CompileError: WebAssembly.Module doesn't validate: Wrong type to SIMD splat, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject splat f32 | CompileError: WebAssembly.Module doesn't validate: Wrong type to SIMD splat, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject splat f64 | CompileError: WebAssembly.Module doesn't validate: Wrong type to SIMD splat, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject splat empty | CompileError: WebAssembly.Module doesn't parse at byte 3: can't pop empty stack in select condition, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject shift vector | CompileError: WebAssembly.Module doesn't validate: Shift vector must be v128, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject shift count | CompileError: WebAssembly.Module doesn't validate: Shift amount must be i32, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject shift empty | CompileError: WebAssembly.Module doesn't parse at byte 21: can't pop empty stack in shift vector, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject unary | CompileError: WebAssembly.Module doesn't validate: type mismatch for argument 0, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject unary empty | CompileError: WebAssembly.Module doesn't parse at byte 3: can't pop empty stack in vector argument, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject test | CompileError: WebAssembly.Module doesn't validate: type mismatch for argument 0, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject binary left | CompileError: WebAssembly.Module doesn't validate: type mismatch for argument 1, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject binary right | CompileError: WebAssembly.Module doesn't validate: type mismatch for argument 0, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject binary empty | CompileError: WebAssembly.Module doesn't parse at byte 21: can't pop empty stack in vector argument, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject extmul left | CompileError: WebAssembly.Module doesn't validate: extmul lhs vector must be v128, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject extmul right | CompileError: WebAssembly.Module doesn't validate: extmul rhs vector must be v128, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject ternary 0 0x52 | CompileError: WebAssembly.Module doesn't validate: type mismatch for argument 2, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject ternary 1 0x52 | CompileError: WebAssembly.Module doesn't validate: type mismatch for argument 1, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject ternary 2 0x52 | CompileError: WebAssembly.Module doesn't validate: type mismatch for argument 0, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject ternary 0 0x105 | CompileError: WebAssembly.Module doesn't validate: type mismatch for argument 0, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject ternary 1 0x105 | CompileError: WebAssembly.Module doesn't validate: type mismatch for argument 1, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject ternary 2 0x105 | CompileError: WebAssembly.Module doesn't validate: type mismatch for argument 2, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject ternary 0 0x109 | CompileError: WebAssembly.Module doesn't validate: type mismatch for argument 2, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject ternary 1 0x109 | CompileError: WebAssembly.Module doesn't validate: type mismatch for argument 1, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject ternary 2 0x109 | CompileError: WebAssembly.Module doesn't validate: type mismatch for argument 0, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject ternary 0 0x113 | CompileError: WebAssembly.Module doesn't validate: type mismatch for argument 0, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject ternary 1 0x113 | CompileError: WebAssembly.Module doesn't validate: type mismatch for argument 1, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject ternary 2 0x113 | CompileError: WebAssembly.Module doesn't validate: type mismatch for argument 2, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject shuffle operand | CompileError: WebAssembly.Module doesn't validate: shuffle input must be a vector, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject extract operand | CompileError: WebAssembly.Module doesn't validate: type mismatch for argument 0, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject replace vector | CompileError: WebAssembly.Module doesn't validate: type mismatch for argument 1, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject replace scalar | CompileError: WebAssembly.Module doesn't validate: type mismatch for argument 0, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject extract result | CompileError: WebAssembly.Module doesn't validate: I32Add left value type mismatch, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false
+reject vector left on the stack | CompileError: WebAssembly.Module doesn't validate:  block with type: (I32) -> [] returns: 0 but stack has: 1 values, in function at index 0 (evaluating 'new WebAssembly.Module(module(body, options))') | false

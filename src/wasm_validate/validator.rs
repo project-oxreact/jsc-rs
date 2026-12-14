@@ -18,6 +18,8 @@ use super::{Error, ErrorKind};
 use crate::wasm::Reader;
 use crate::wasm_module::{ConstExpr, ExternalKind, Module, ValType as Ty};
 
+mod simd;
+
 /// The largest number of locals, parameters included, that the engine accepts
 /// in one function (`maxFunctionLocals`).
 pub const MAX_FUNCTION_LOCALS: usize = 50_000;
@@ -920,10 +922,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             0xd4..=0xd6 => self.refine_reference(op)?,
             0xfb => self.function_cast(false)?,
             0xfc => self.extended()?,
-            0xfd => {
-                self.simd()?;
-                self.push(Ty::V128);
-            }
+            0xfd => self.simd(true)?,
             _ => {
                 if let Some(numeric) = opcodes::numeric(op) {
                     self.numeric(numeric)?;
@@ -935,25 +934,6 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             }
         }
         Ok(Flow::Next)
-    }
-
-    /// Decodes a `0xfd` instruction. `v128.const` is the only one modelled, so
-    /// returning means that one was read. An opcode the engine does not have
-    /// is malformed; one it has and this port lacks gets no verdict.
-    fn simd(&mut self) -> Res<()> {
-        let op = self.var_u32("can't parse wasm extended opcode")?;
-        if op == opcodes::V128_CONST {
-            if self.reader.parse_imm_byte_array16().is_none() {
-                return Err(self.malformed("can't parse 128-bit vector constant"));
-            }
-            return Ok(());
-        }
-        if opcodes::is_simd(op) {
-            return Err(
-                self.unsupported("SIMD instructions other than v128.const are not supported")
-            );
-        }
-        Err(self.malformed(format!("invalid extended simd op {op}")))
     }
 
     fn numeric(&mut self, op: &opcodes::NumericOp) -> Res<()> {
@@ -2192,7 +2172,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             }
             0xfb => self.function_cast(true)?,
             0xfc => self.extended_unreachable()?,
-            0xfd => self.simd()?,
+            0xfd => self.simd(false)?,
             _ => {
                 if opcodes::numeric(op).is_some() {
                     // No immediates.

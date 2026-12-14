@@ -14,7 +14,7 @@ use std::rc::Rc;
 use super::compile::{Branch, Func, Op};
 use super::host::{Caller, HostError, HostFunction, Linked};
 use super::shared::{Memory, Table};
-use super::{Trap, Value, numeric};
+use super::{Trap, Value, numeric, simd};
 
 // Test-only counts of dispatcher visits and physical stack slides.
 // They exclude native scratch traffic, reported by the compiler separately.
@@ -486,6 +486,134 @@ impl State {
             return Err(Trap::StackOverflow.into());
         }
         self.stack.extend(results.iter().map(|value| value.bits()));
+        Ok(())
+    }
+
+    fn pop_vector(&mut self) -> Result<u128, Trap> {
+        let high = self.pop()?;
+        let low = self.pop()?;
+        Ok(u128::from(high) << 64 | u128::from(low))
+    }
+
+    fn push_vector(&mut self, value: u128) {
+        self.push(value as u64);
+        self.push((value >> 64) as u64);
+    }
+
+    /// A lane instruction without immediates.
+    fn simd_op(&mut self, op: u16) -> Result<(), Trap> {
+        use crate::wasm::simd::{Shape, shape};
+        let shape = shape(u32::from(op)).ok_or(Trap::Inconsistent)?;
+        let result = match shape {
+            Shape::Splat(_) => {
+                let value = self.pop()?;
+                simd::splat(op, value)
+            }
+            Shape::Shuffle => {
+                let lanes = self.pop_vector()?;
+                let b = self.pop_vector()?;
+                let a = self.pop_vector()?;
+                Some(simd::shuffle(a, b, lanes))
+            }
+            Shape::Unary => simd::unary(op, self.pop_vector()?),
+            Shape::Binary => {
+                let b = self.pop_vector()?;
+                simd::binary(op, self.pop_vector()?, b)
+            }
+            Shape::Ternary => {
+                let c = self.pop_vector()?;
+                let b = self.pop_vector()?;
+                simd::ternary(op, self.pop_vector()?, b, c)
+            }
+            Shape::Shift => {
+                let count = self.pop()? as u32;
+                simd::shift(op, self.pop_vector()?, count)
+            }
+            Shape::Test => {
+                let value = self.pop_vector()?;
+                let bits = simd::test(op, value).ok_or(Trap::Inconsistent)?;
+                self.push(u64::from(bits));
+                return Ok(());
+            }
+            _ => None,
+        };
+        self.push_vector(result.ok_or(Trap::Inconsistent)?);
+        Ok(())
+    }
+
+    fn simd_lane(&mut self, op: u16, lane: u8) -> Result<(), Trap> {
+        use crate::wasm::simd::{Shape, shape};
+        match shape(u32::from(op)).ok_or(Trap::Inconsistent)? {
+            Shape::Extract { .. } => {
+                let value = self.pop_vector()?;
+                let scalar = simd::extract(op, value, lane).ok_or(Trap::Inconsistent)?;
+                self.push(scalar);
+            }
+            Shape::Replace { lanes, .. } => {
+                let scalar = self.pop()?;
+                let vector = self.pop_vector()?;
+                let result = simd::replace(16 / usize::from(lanes), vector, scalar, lane)
+                    .ok_or(Trap::Inconsistent)?;
+                self.push_vector(result);
+            }
+            _ => return Err(Trap::Inconsistent),
+        }
+        Ok(())
+    }
+
+    /// The first `size` bytes at the address, zero-extended.
+    fn load_bytes(&self, base: u32, offset: u32, size: usize) -> Result<u128, Trap> {
+        Ok(match size {
+            1 => u128::from(self.load::<1>(base, offset)?[0]),
+            2 => u128::from(u16::from_le_bytes(self.load::<2>(base, offset)?)),
+            4 => u128::from(u32::from_le_bytes(self.load::<4>(base, offset)?)),
+            8 => u128::from(u64::from_le_bytes(self.load::<8>(base, offset)?)),
+            16 => u128::from_le_bytes(self.load::<16>(base, offset)?),
+            _ => return Err(Trap::Inconsistent),
+        })
+    }
+
+    fn simd_load(&mut self, op: u16, offset: u32) -> Result<(), Trap> {
+        let size = match op {
+            0x00 => 16,
+            0x07 => 1,
+            0x08 => 2,
+            0x09 | 0x5c => 4,
+            _ => 8,
+        };
+        let base = self.pop()? as u32;
+        let raw = self.load_bytes(base, offset, size)?;
+        self.push_vector(simd::load(op, raw)?);
+        Ok(())
+    }
+
+    fn simd_store(&mut self, offset: u32) -> Result<(), Trap> {
+        let value = self.pop_vector()?;
+        let base = self.pop()? as u32;
+        self.store(base, offset, value.to_le_bytes())
+    }
+
+    fn simd_access_lane(
+        &mut self,
+        store: bool,
+        log2: u8,
+        lane: u8,
+        offset: u32,
+    ) -> Result<(), Trap> {
+        let size = 1usize << log2;
+        let vector = self.pop_vector()?;
+        let base = self.pop()? as u32;
+        if store {
+            let shifted = vector >> (8 * size * usize::from(lane));
+            return match log2 {
+                0 => self.store(base, offset, (shifted as u8).to_le_bytes()),
+                1 => self.store(base, offset, (shifted as u16).to_le_bytes()),
+                2 => self.store(base, offset, (shifted as u32).to_le_bytes()),
+                _ => self.store(base, offset, (shifted as u64).to_le_bytes()),
+            };
+        }
+        let raw = self.load_bytes(base, offset, size)? as u64;
+        self.push_vector(simd::replace(size, vector, raw, lane).ok_or(Trap::Inconsistent)?);
         Ok(())
     }
 
@@ -1289,6 +1417,16 @@ fn dispatch(funcs: &[Func], linked: &Linked, state: &mut State) -> Result<Option
                 state.push(if condition != 0 { first } else { second });
             }
             Op::VectorHalf(bits) => state.push(bits),
+            Op::Simd(op) => state.simd_op(op)?,
+            Op::SimdLane { op, lane } => state.simd_lane(op, lane)?,
+            Op::SimdLoad { op, offset } => state.simd_load(op, offset)?,
+            Op::SimdStore { offset } => state.simd_store(offset)?,
+            Op::SimdAccessLane {
+                store,
+                log2,
+                lane,
+                offset,
+            } => state.simd_access_lane(store, log2, lane, offset)?,
             Op::VectorSelect => {
                 let condition = state.pop()? as u32;
                 let second = [state.pop()?, state.pop()?];

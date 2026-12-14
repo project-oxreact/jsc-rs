@@ -2225,7 +2225,16 @@ fn unsupported_cases() -> Vec<Case> {
         void("ref.eq", &[0xd3], Expect::Unsupported),
         void("br_on_null", &[0xd0, 0x70, 0xd5, 0, 0x1a], Expect::Ok),
         void("gc prefix", &[0xfb, 0], Expect::Unsupported),
-        void("simd prefix", &[0xfd, 0], Expect::Unsupported),
+        void(
+            "simd opcode the engine lacks",
+            &[0xfd, 0x9a, 0x01],
+            parse_error(4, "invalid extended simd op 154"),
+        ),
+        void(
+            "vector splat of nothing",
+            &[0xfd, 0x11],
+            parse_error(3, "can't pop empty stack in select condition"),
+        ),
         void("atomic prefix", &[0xfe, 0], Expect::Unsupported),
         void("wide arithmetic", &[0xfc, 19], Expect::Unsupported),
         case(

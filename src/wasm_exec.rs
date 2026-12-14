@@ -364,6 +364,7 @@ pub(crate) use signatures::{Signature, Signatures};
 mod interp;
 pub(crate) mod numeric;
 mod shared;
+mod simd;
 
 #[cfg(test)]
 mod builder;
