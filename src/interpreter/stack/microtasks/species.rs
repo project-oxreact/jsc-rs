@@ -219,7 +219,7 @@ impl Tasks {
                 self.next = Some(Step::Call {
                     function: value,
                     receiver,
-                    args,
+                    args: CallArgs::from_vec(args),
                     construct: false,
                 });
                 Ok(())

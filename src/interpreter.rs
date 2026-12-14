@@ -327,6 +327,11 @@ enum Exit {
     BaselineResume {
         resume: usize,
     },
+    Debug {
+        offset: usize,
+        resume: usize,
+        hook: u8,
+    },
 }
 
 pub(crate) fn number(value: Word) -> f64 {
@@ -638,6 +643,10 @@ impl Frame<'_> {
                 offset: resume,
                 opcode: "baseline_resume",
             }),
+            Exit::Debug { offset, .. } => Err(Error::Unsupported {
+                offset,
+                opcode: "op_debug",
+            }),
         }
     }
 }
@@ -747,6 +756,16 @@ where
             let read = |i| self.read(reg(i)?);
             pc = inst.next_offset();
             match op {
+                "debug" => {
+                    if crate::observability::is_debugger_enabled() {
+                        let hook = inst.operands().next().map_or(3, |o| o.raw as u8);
+                        return Ok(Exit::Debug {
+                            offset: inst.offset(),
+                            resume: pc,
+                            hook,
+                        });
+                    }
+                }
                 "throw_static_error" => {
                     let kind = inst
                         .operands()

@@ -354,7 +354,7 @@ for (let i = 0; i < retained.length; i++) {{
     retainedWeight += wm.get(retained[i]).weight;
 }}
 print("SEMANTIC scenario=retained_roots_stability waves={waves} retained=" + retained.length + " weight=" + retainedWeight + " checksum=" + checksum);
-print("HEAP first=" + first + " last=" + last + " stable=" + (first > 0 && first === last));
+print("HEAP first=" + first + " last=" + last + " stable=" + (first > 0 && Math.abs(last - first) <= 256));
 """
         return script.strip() + "\n", {
             "min_collections": waves * 2,

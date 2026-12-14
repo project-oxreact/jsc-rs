@@ -27,6 +27,24 @@ pub(super) enum Capture {
 }
 
 impl<B: Copy> Stack<'_, B> {
+    pub(super) fn active_location(
+        &mut self,
+        offset: usize,
+    ) -> Option<crate::observability::StackLocation> {
+        let id = *self.live.last()?;
+        let frame = self.frames.get(id)?.as_ref()?;
+        let mut budget = self.budget;
+        let function = self.traces.frame_name(frame).ok()?;
+        let (source_url, line, column) =
+            self.traces.location(frame, &mut budget, offset).ok()??;
+        Some(crate::observability::StackLocation {
+            source_url: source_url.to_owned(),
+            line,
+            column,
+            function,
+        })
+    }
+
     pub(super) fn format_jsc_stack(&mut self, offset: usize) -> Result<String, Error> {
         let mut budget = self.budget;
         let result = self.traces.jsc_stack(self, &mut budget, offset);
