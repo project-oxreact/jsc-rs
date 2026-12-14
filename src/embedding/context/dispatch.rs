@@ -9,9 +9,12 @@ use crate::compiler::{
 use crate::embedding::{INSTRUCTION_BUDGET, evaluator::Evaluator, ffi};
 use crate::interpreter::Error;
 use std::time::{Duration, Instant};
+mod stats;
+pub(in crate::embedding) use stats::ScriptStats;
 
 pub(super) enum Action {
     Begin(Vec<u16>, Option<usize>, SourceOrigin),
+    Operator(Vec<u16>),
     Call {
         function: usize,
         receiver: usize,
@@ -47,19 +50,7 @@ pub(in crate::embedding) struct Script {
     context: Arc<OpaqueJSContext>,
     action: Action,
     output: Output,
-    queued: Option<Instant>,
-}
-
-// Worker-local counters for retained script calls. Begin and Resume steps
-// are separate from calls, so startup and suspended host time are excluded.
-#[derive(Default)]
-pub(in crate::embedding) struct ScriptStats {
-    calls: usize,
-    arguments: usize,
-    queue: Duration,
-    imports: Duration,
-    execution: Duration,
-    completion: Duration,
+    queued: Option<(Instant, Duration)>,
 }
 
 struct CompletionTimer<'a>(Instant, &'a mut Duration);
@@ -70,34 +61,44 @@ impl Drop for CompletionTimer<'_> {
     }
 }
 
-impl ScriptStats {
-    pub(in crate::embedding) fn report(&self) {
-        eprintln!(
-            "jsc-rs calls={} arguments={} queue_ns={} import_ns={} execution_ns={} completion_ns={}",
-            self.calls,
-            self.arguments,
-            self.queue.as_nanos(),
-            self.imports.as_nanos(),
-            self.execution.as_nanos(),
-            self.completion.as_nanos()
-        );
-    }
-}
-
 impl Script {
     pub(in crate::embedding) fn run(
         self,
         session: &mut Persistent,
         stats: &mut ScriptStats,
     ) -> Result<Reply, Failure> {
-        let start = self.queued.map(|queued| {
+        let start = self.queued.map(|(queued, reserve)| {
             let now = Instant::now();
-            stats.queue += now - queued;
-            stats.calls += 1;
+            stats.reserve += reserve;
+            stats.steps += 1;
+            stats.queued += now - queued;
+            if matches!(self.action, Action::Call { .. }) {
+                stats.queue += now - queued;
+                stats.calls += 1;
+            }
             now
         });
-        self.context
-            .advance(session, self.action, self.output, stats, start)
+        let begin = matches!(self.action, Action::Begin(..) | Action::Operator(_));
+        let resume = matches!(self.action, Action::Resume(_));
+        let result = self
+            .context
+            .advance(session, self.action, self.output, stats, start);
+        if let Some(start) = start {
+            if begin {
+                stats.begins += 1;
+                stats.startup += start.elapsed();
+            } else if resume {
+                stats.resumes += 1;
+                stats.resume += start.elapsed();
+            }
+            match result {
+                Ok(Reply::Host(_)) => stats.yields += 1,
+                Ok(Reply::Done(Evaluated::Thrown(_) | Evaluated::Discarded)) => stats.throws += 1,
+                Err(_) => stats.failures += 1,
+                _ => {}
+            }
+        }
+        result
     }
 }
 
@@ -148,10 +149,13 @@ impl OpaqueJSContext {
             .get_or_init(Evaluator::spawn)
             .as_ref()
             .ok_or(Failure::Execution)?;
+        let waiting = evaluator.profile.then(Instant::now);
         let request = evaluator.request()?;
+        let mut reserve = waiting.map(|t| t.elapsed());
         loop {
-            let queued =
-                (evaluator.profile && matches!(action, Action::Call { .. })).then(Instant::now);
+            let queued = evaluator
+                .profile
+                .then(|| (Instant::now(), reserve.take().unwrap_or_default()));
             let reply = request.script(Script {
                 context: self.clone(),
                 action,
@@ -175,13 +179,17 @@ impl OpaqueJSContext {
         stats: &mut ScriptStats,
         start: Option<Instant>,
     ) -> Result<Reply, Failure> {
+        let profile = start.is_some();
+        let call = matches!(action, Action::Call { .. });
+        let handles = &mut stats.handles;
         let mut step = match action {
+            Action::Operator(source) => session.begin_operator(&source, INSTRUCTION_BUDGET),
             Action::Begin(source, None, origin) => {
                 session.set_request_origin(origin);
                 session.begin(&source, INSTRUCTION_BUDGET)
             }
             Action::Begin(source, Some(id), origin) => {
-                let receiver = self.import(session, id)?;
+                let receiver = handles.import(self, session, id, profile)?;
                 session.set_request_origin(origin);
                 session.begin_with_receiver(&source, receiver, INSTRUCTION_BUDGET)
             }
@@ -190,20 +198,31 @@ impl OpaqueJSContext {
                 receiver,
                 args,
             } => {
-                let function = self.import(session, function)?;
-                let receiver = self.import(session, receiver)?;
-                let many;
-                let args: &[RuntimeValue] = match args.as_slice() {
-                    [] => &[],
-                    [a] => &[self.import(session, *a)?],
-                    [a, b] => &[self.import(session, *a)?, self.import(session, *b)?],
-                    _ => {
-                        many = args
-                            .into_iter()
-                            .map(|id| self.import(session, id))
-                            .collect::<Result<Vec<_>, _>>()?;
-                        &many
+                // Both paths enter the same cached forwarding frame. Do not
+                // skip the persistent request, its FIFO drain or host yields.
+                let mut lookup_done = start;
+                let frame;
+                let mut many;
+                let (function, forwarded): (_, &[RuntimeValue]) = if let Some((callee, inline)) =
+                    self.retained_call(session, function, receiver, &args, lookup_done.as_mut())
+                {
+                    if let Some((start, split)) = start.zip(lookup_done) {
+                        stats.direct_lookup += split - start;
+                        stats.direct_convert += split.elapsed();
+                        stats.direct += 1;
+                        handles.rooted += 2;
+                        handles.primitives += args.len();
                     }
+                    frame = inline;
+                    (callee, &frame[..=args.len()])
+                } else {
+                    let callee = handles.import(self, session, function, profile)?;
+                    many = Vec::with_capacity(args.len() + 1);
+                    many.push(handles.import(self, session, receiver, profile)?);
+                    for &id in &args {
+                        many.push(handles.import(self, session, id, profile)?);
+                    }
+                    (callee, &many)
                 };
                 let entered = start.map(|start| {
                     let now = Instant::now();
@@ -211,7 +230,7 @@ impl OpaqueJSContext {
                     stats.imports += now - start;
                     now
                 });
-                let result = session.call(function, receiver, args, INSTRUCTION_BUDGET);
+                let result = session.call_forwarded(function, forwarded, INSTRUCTION_BUDGET);
                 if let Some(entered) = entered {
                     stats.execution += entered.elapsed();
                 }
@@ -226,8 +245,8 @@ impl OpaqueJSContext {
             }
             Action::Resume(answer) => {
                 let result = match answer {
-                    Ok(id) => self.import(session, id).map(Ok),
-                    Err(id) => self.import(session, id).map(Err),
+                    Ok(id) => handles.import(self, session, id, profile).map(Ok),
+                    Err(id) => handles.import(self, session, id, profile).map(Err),
                 };
                 // Even an invalid callback result must settle its waiting frame.
                 session.resume(
@@ -235,7 +254,9 @@ impl OpaqueJSContext {
                 )
             }
         };
-        let _completion = start.map(|_| CompletionTimer(Instant::now(), &mut stats.completion));
+        let _completion = start
+            .filter(|_| call)
+            .map(|_| CompletionTimer(Instant::now(), &mut stats.completion));
         loop {
             match step {
                 Ok(Step::Done(Outcome::Value(v))) => {
@@ -244,15 +265,15 @@ impl OpaqueJSContext {
                             .primitive_result(session, v, limit)
                             .map(Reply::Primitive);
                     }
-                    return self
-                        .export(session, v)
+                    return handles
+                        .export(self, session, v, profile)
                         .map(Evaluated::Normal)
                         .map(Reply::Done);
                 }
                 Ok(Step::Done(Outcome::Thrown(v))) => {
                     return Ok(Reply::Done(match output {
                         Output::Handle { keep_thrown: false } => Evaluated::Discarded,
-                        _ => Evaluated::Thrown(self.export(session, v)?),
+                        _ => Evaluated::Thrown(handles.export(self, session, v, profile)?),
                     }));
                 }
                 Ok(Step::Host(call)) => {
@@ -263,12 +284,12 @@ impl OpaqueJSContext {
                             RuntimeValue::Scalar(word) if word.is_undefined_or_null() => {
                                 self.global_object().ok_or(Failure::Execution)?
                             }
-                            value => self.export(session, value)?,
+                            value => handles.export(self, session, value, profile)?,
                         };
                         let args = call
                             .args
                             .into_iter()
-                            .map(|v| self.export(session, v))
+                            .map(|v| handles.export(self, session, v, profile))
                             .collect::<Result<Vec<_>, _>>()?;
                         Ok(Callback {
                             function,

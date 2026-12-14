@@ -110,7 +110,7 @@ def run_host(executable, case, options, env, pair, order, log):
 def benchmark(options, directory, webkit, artifacts):
     if options.cpu is not None:
         os.sched_setaffinity(0, {options.cpu})
-    env = {k: v for k, v in os.environ.items() if not k.startswith("JSC_")}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("JSC_", "JSCRS_"))}
     env.pop("LD_PRELOAD", None)
     env.update(TZ="UTC", LANG="C.UTF-8", LC_ALL="C.UTF-8")
     hosts = {"rust": env, "native": dict(env, LD_LIBRARY_PATH=str(webkit / "lib"))}

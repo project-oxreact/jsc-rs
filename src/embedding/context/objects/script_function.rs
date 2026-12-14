@@ -166,7 +166,7 @@ impl OpaqueJSContext {
             .ok_or(Failure::Execution)
     }
 
-    /// Compile `operator` in the realm of `function` and call it there with
+    /// Evaluate a private operator in the realm of `function` and call it with
     /// `operands`, so no user-visible lookup or iteration takes part.
     fn apply(
         &self,
@@ -178,7 +178,10 @@ impl OpaqueJSContext {
         // Nothing else may collect the unprotected operator before its call.
         let _request = context.worker()?.request()?;
         let source: Vec<_> = units(operator).collect();
-        let Evaluated::Normal(operator) = context.evaluate(&source, true)? else {
+        // Only these internal expressions may opt into compiled-code reuse.
+        // The expression runs anew before every call, including on reentry.
+        let action = crate::embedding::context::dispatch::Action::Operator(source);
+        let Evaluated::Normal(operator) = context.drive(action, true)? else {
             return Err(Failure::Execution);
         };
         let global = context.global_object().ok_or(Failure::Execution)?;

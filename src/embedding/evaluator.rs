@@ -16,6 +16,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, mpsc};
 use std::thread::{Builder, JoinHandle, ThreadId};
+use std::time::Instant;
 
 /// The most evaluator threads alive at once, across all contexts.
 pub(super) const MAX_EVALUATORS: usize = 256;
@@ -47,7 +48,7 @@ pub(super) static EVALUATORS: Pool = Pool::new(MAX_EVALUATORS);
 type Operation = Box<dyn FnOnce(&mut Option<Persistent>) + Send>;
 
 enum Job {
-    Operation(Operation),
+    Operation(Operation, Option<Instant>),
     Script(Script),
 }
 
@@ -118,6 +119,28 @@ impl Evaluator {
         Ok(Request(self, std::marker::PhantomData))
     }
 
+    // Build the realm on its owner thread. Keep the large VM state and
+    // its initialization temporaries out of the dispatch loop's stack
+    // frame. All operations borrow this one slot, including on reentry.
+    #[inline(never)]
+    fn new_session() -> Box<Option<Persistent>> {
+        Box::new(
+            catch_unwind(|| {
+                let session = Persistent::new()?;
+                #[cfg(not(feature = "system-icu"))]
+                let session = session
+                    .with_date_formatter(super::context::OpaqueJSContext::portable_date_text);
+                let super::RuntimeValue::Object(global) = session.global_this().ok()? else {
+                    return None;
+                };
+                global.install_embedding_conversions().ok()?;
+                Some(session)
+            })
+            .ok()
+            .flatten(),
+        )
+    }
+
     pub(super) fn spawn() -> Option<Self> {
         Self::spawn_in(&EVALUATORS)
     }
@@ -137,31 +160,26 @@ impl Evaluator {
             .stack_size(STACK_BYTES)
             .spawn(move || {
                 let _slot = slot;
-                // The realm is built here, on the thread that will own it.
-                let mut session = catch_unwind(|| {
-                    let session = Persistent::new()?;
-                    #[cfg(not(feature = "system-icu"))]
-                    let session = session
-                        .with_date_formatter(super::context::OpaqueJSContext::portable_date_text);
-                    let super::RuntimeValue::Object(global) = session.global_this().ok()? else {
-                        return None;
-                    };
-                    global.install_embedding_conversions().ok()?;
-                    Some(session)
-                })
-                .ok()
-                .flatten();
+                let mut session = Self::new_session();
                 // The loop ends when the context drops its sender.
                 let mut stats = ScriptStats::default();
                 for job in receiver {
                     match job {
-                        Job::Operation(run) => run(&mut session),
+                        Job::Operation(run, queued) => {
+                            if let Some(queued) = queued {
+                                stats.operation(queued);
+                            }
+                            run(&mut session);
+                        }
                         Job::Script(script) => {
                             let reply = catch_unwind(AssertUnwindSafe(|| {
-                                script.run(session.as_mut().ok_or(Failure::Execution)?, &mut stats)
+                                script.run(
+                                    session.as_mut().as_mut().ok_or(Failure::Execution)?,
+                                    &mut stats,
+                                )
                             }))
                             .unwrap_or_else(|_| {
-                                session = None;
+                                *session = None;
                                 Err(Failure::Execution)
                             });
                             if answer.send(reply).is_err() {
@@ -172,6 +190,10 @@ impl Evaluator {
                 }
                 if profile {
                     stats.report();
+                    if let Some(session) = session.as_ref() {
+                        let (entries, hits) = session.operator_stats();
+                        eprintln!("jsc-rs operator_entries={entries} operator_hits={hits}");
+                    }
                 }
             })
             .ok()?;
@@ -204,7 +226,7 @@ impl Evaluator {
         self.sender
             .as_ref()
             .ok_or(Failure::Execution)?
-            .send(Job::Operation(job))
+            .send(Job::Operation(job, self.profile.then(Instant::now)))
             .map_err(|_| Failure::Execution)?;
         answer
             .recv()

@@ -8,6 +8,7 @@
 #include <time.h>
 
 static size_t arity, effects;
+static uint64_t setup, host_ns, consume_ns;
 
 static void fail(const char *message)
 {
@@ -38,12 +39,16 @@ static JSValueRef host(JSContextRef ctx, JSObjectRef fn, JSObjectRef receiver,
     (void)exception;
     if (argc != arity)
         fail("callback arity mismatch");
+    uint64_t start = setup ? now_ns() : 0;
     ++effects;
     const double weights[] = { 1, 10, 100 };
     double result = 1;
     for (size_t i = 0; i < argc; ++i)
         result += weights[i] * number(ctx, args[i]);
-    return JSValueMakeNumber(ctx, result);
+    JSValueRef answer = JSValueMakeNumber(ctx, result);
+    if (setup)
+        host_ns += now_ns() - start;
+    return answer;
 }
 
 static JSObjectRef prepare(JSContextRef ctx, const char *source)
@@ -57,7 +62,11 @@ static JSObjectRef prepare(JSContextRef ctx, const char *source)
     if (ex)
         fail("installing host failed");
     JSStringRef script = JSStringCreateWithUTF8CString(source);
+    uint64_t before = setup ? now_ns() : 0;
     JSValueRef value = JSEvaluateScript(ctx, script, NULL, NULL, 1, &ex);
+    if (setup)
+        fprintf(stderr, "driver setup_ns=%" PRIu64 " evaluate_ns=%" PRIu64 "\n",
+            before - setup, now_ns() - before);
     JSStringRelease(script);
     if (ex || !value || !JSValueIsObject(ctx, value))
         fail("evaluating callback failed");
@@ -81,6 +90,7 @@ int main(int argc, char **argv)
     if (arity > 3 || !calls || !warmups || !rounds)
         fail("invalid workload");
 
+    setup = getenv("JSCRS_BENCH_SETUP") ? now_ns() : 0;
     JSGlobalContextRef ctx = JSGlobalContextCreate(NULL);
     JSObjectRef fn = prepare(ctx, argv[1]);
     JSValueRef inputs[8][3];
@@ -97,7 +107,10 @@ int main(int argc, char **argv)
             JSValueRef value = JSObjectCallAsFunction(ctx, fn, NULL, arity, inputs[i % 8], &ex);
             if (ex)
                 fail("retained call threw");
+            uint64_t consume = setup ? now_ns() : 0;
             sum += number(ctx, value);
+            if (setup)
+                consume_ns += now_ns() - consume;
         }
         uint64_t elapsed = batch >= warmups ? now_ns() - start : 0;
         if (sum != (double)expected || effects != callbacks) {
@@ -106,6 +119,8 @@ int main(int argc, char **argv)
         }
         printf("%zu\t%" PRIu64 "\t%.0f\t%zu\n", batch, elapsed, sum, effects);
     }
+    if (setup)
+        fprintf(stderr, "driver host_ns=%" PRIu64 " consume_ns=%" PRIu64 "\n", host_ns, consume_ns);
     JSValueUnprotect(ctx, fn);
     JSGlobalContextRelease(ctx);
     return 0;

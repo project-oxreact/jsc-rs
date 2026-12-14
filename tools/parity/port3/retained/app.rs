@@ -17,6 +17,7 @@ fn main() {
     let callbacks: usize = args[7].parse().unwrap();
     assert!(arity <= 3 && calls > 0 && warmups > 0 && rounds > 0);
 
+    let setup = std::env::var_os("JSCRS_BENCH_SETUP").map(|_| Instant::now());
     let effects = Cell::new(0);
     let mut app = Context::new(&[("host", 0)], &[], |_, values| {
         assert_eq!(values.len(), arity);
@@ -29,11 +30,20 @@ fn main() {
     })
     .unwrap();
     let source = args[1].encode_utf16().collect::<Vec<_>>();
+    let before = setup.map(|_| Instant::now());
     let function = app.evaluate(&source, BUDGET).unwrap();
+    if let (Some(start), Some(before)) = (setup, before) {
+        eprintln!(
+            "driver setup_ns={} evaluate_ns={}",
+            (before - start).as_nanos(),
+            before.elapsed().as_nanos()
+        );
+    }
     let inputs: [[Primitive; 3]; 8] = std::array::from_fn(|i| {
         std::array::from_fn(|j| Primitive::Number((1 + i + 10 * j) as f64))
     });
 
+    let mut consume = std::time::Duration::ZERO;
     for batch in 0..warmups + rounds {
         effects.set(0);
         let mut sum = 0.;
@@ -42,11 +52,18 @@ fn main() {
             let value = app
                 .call(&function, &inputs[i % 8][..arity], BUDGET)
                 .unwrap();
+            let read = setup.map(|_| Instant::now());
             sum += value.value().as_scalar().unwrap().as_number().unwrap();
+            if let Some(start) = read {
+                consume += start.elapsed();
+            }
         }
         let elapsed = start.map_or(0, |t| t.elapsed().as_nanos());
         assert_eq!(sum, expected as f64, "batch {batch}");
         assert_eq!(effects.get(), callbacks, "batch {batch}");
         println!("{batch}\t{elapsed}\t{sum}\t{}", effects.get());
+    }
+    if setup.is_some() {
+        eprintln!("driver consume_ns={}", consume.as_nanos());
     }
 }

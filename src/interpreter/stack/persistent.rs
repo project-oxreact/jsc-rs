@@ -46,7 +46,16 @@ pub(crate) enum Step {
     Host(HostCall),
 }
 
+// Only the embedding's closed operator expressions use this cache. Each
+// activation still creates a fresh function. No closure, JS result, user
+// source, lexical environment or explicit receiver is cached here.
+struct Operators<B> {
+    blocks: Vec<(OwnedBlock<B>, usize)>,
+    hits: usize,
+}
+
 pub(crate) struct Persistent<B: ScriptHost + 'static> {
+    operators: Operators<B>,
     realm: Rc<Realm>,
     root: Rc<Block<B>>,
     compiler: EvalCompiler<B>,
@@ -96,6 +105,10 @@ impl<B: ScriptHost + Copy + 'static> Persistent<B> {
             compiler,
             machine: Some(machine),
             forwarder: None,
+            operators: Operators {
+                blocks: Vec::new(),
+                hits: 0,
+            },
             origin: None,
             suspended: 0,
             aborted: None,
@@ -269,6 +282,34 @@ impl<B: ScriptHost + Copy + 'static> Persistent<B> {
         print: B,
         host: impl FnMut(B, &[RuntimeValue], Runtime<'_>, &[u16]) -> Result<RuntimeValue, Error>,
     ) -> Result<Step, Error> {
+        self.begin_script(source, receiver, false, budget, print, host)
+    }
+
+    /// For the bridge's generated operators only. They have no template
+    /// sites, source labels, global references or top-level declarations.
+    pub(crate) fn begin_operator(
+        &mut self,
+        source: &[u16],
+        budget: usize,
+        print: B,
+        host: impl FnMut(B, &[RuntimeValue], Runtime<'_>, &[u16]) -> Result<RuntimeValue, Error>,
+    ) -> Result<Step, Error> {
+        self.begin_script(source, None, true, budget, print, host)
+    }
+
+    pub(crate) fn operator_stats(&self) -> (usize, usize) {
+        (self.operators.blocks.len(), self.operators.hits)
+    }
+
+    fn begin_script(
+        &mut self,
+        source: &[u16],
+        receiver: Option<(EvalCompiler<B>, RuntimeValue)>,
+        operator: bool,
+        budget: usize,
+        print: B,
+        host: impl FnMut(B, &[RuntimeValue], Runtime<'_>, &[u16]) -> Result<RuntimeValue, Error>,
+    ) -> Result<Step, Error> {
         let origin = self.origin.take();
         if source.len() > MAX_REQUEST_SOURCE {
             return Err(Error::Unsupported {
@@ -280,10 +321,28 @@ impl<B: ScriptHost + Copy + 'static> Persistent<B> {
         let entered = (|| {
             let machine = self.machine.as_mut().ok_or(Error::Heap)?;
             match receiver {
-                None => Self::enter(machine, &self.realm, &self.compiler, source, origin, None),
-                Some((compiler, value)) => {
-                    Self::enter(machine, &self.realm, &compiler, source, origin, Some(value))
+                None => {
+                    let cache = (operator && origin.is_none() && source.len() <= 128)
+                        .then_some(&mut self.operators);
+                    Self::enter(
+                        machine,
+                        &self.realm,
+                        &self.compiler,
+                        source,
+                        origin,
+                        None,
+                        cache,
+                    )
                 }
+                Some((compiler, value)) => Self::enter(
+                    machine,
+                    &self.realm,
+                    &compiler,
+                    source,
+                    origin,
+                    Some(value),
+                    None,
+                ),
             }
         })();
         match entered {
@@ -548,6 +607,7 @@ impl<B: ScriptHost + Copy + 'static> Persistent<B> {
         source: &[u16],
         origin: Option<SourceOrigin>,
         receiver: Option<RuntimeValue>,
+        mut cache: Option<&mut Operators<B>>,
     ) -> Result<Option<RuntimeValue>, Error> {
         let Machine {
             functions,
@@ -556,21 +616,44 @@ impl<B: ScriptHost + Copy + 'static> Persistent<B> {
             stack,
             ..
         } = machine;
-        let code = match dynamic.compile(
-            Some(compiler),
-            (dynamic::Input::Session(source.to_vec(), origin), None),
-            functions,
-            Runtime::new(realm),
-            0,
-            &mut stack.budget,
-        ) {
-            Ok(code) => code,
-            Err(Error::Thrown { value, .. }) => {
-                // No frame will claim the errors made while compiling.
-                while realm.pending_trace().is_some() {}
-                return Ok(Some(value));
+        let budget = stack.budget;
+        let cached = cache.as_deref_mut().and_then(|ops| {
+            let (block, charge) = ops
+                .blocks
+                .iter()
+                .find(|(block, _)| block.1.as_ref() == source)?;
+            // A short nested request takes the original compiler path so
+            // exhaustion occurs at the same stage with the same remainder.
+            stack.budget = budget.checked_sub(*charge)?;
+            ops.hits += 1;
+            Some(Code::Eval(block.clone()))
+        });
+        let code = if let Some(code) = cached {
+            code
+        } else {
+            let code = match dynamic.compile(
+                Some(compiler),
+                (dynamic::Input::Session(source.to_vec(), origin), None),
+                functions,
+                Runtime::new(realm),
+                0,
+                &mut stack.budget,
+            ) {
+                Ok(code) => code,
+                Err(Error::Thrown { value, .. }) => {
+                    // No frame will claim the errors made while compiling.
+                    while realm.pending_trace().is_some() {}
+                    return Ok(Some(value));
+                }
+                Err(error) => return Err(error),
+            };
+            if let Some(ops) = cache
+                && ops.blocks.len() < 8
+                && let Code::Eval(block) = &code
+            {
+                ops.blocks.push((block.clone(), budget - stack.budget));
             }
-            Err(error) => return Err(error),
+            code
         };
         let parent = Link {
             frame: 0,

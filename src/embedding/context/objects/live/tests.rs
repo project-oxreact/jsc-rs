@@ -744,3 +744,73 @@ fn c_builtins_keep_live_brands_without_caching_mutable_slots() {
     );
     OpaqueJSContext::release(id);
 }
+
+#[test]
+fn retained_entry_reads_current_roots_and_declines_before_any_promotion() {
+    let id = OpaqueJSContext::create().unwrap();
+    let ctx = OpaqueJSContext::lookup(id).unwrap();
+    let f = eval(&ctx, "(function(x){ return x })");
+    let receiver = ctx.global_object().unwrap();
+    let a = eval(&ctx, "-0");
+    let b = eval(&ctx, "'λ'");
+    let plain = ctx.make_object(None).unwrap();
+    let owner = ctx.clone();
+    ctx.worker()
+        .unwrap()
+        .call(move |session| {
+            let session = session.as_mut().unwrap();
+            let fast = |args: &[usize]| owner.retained_call(session, f, receiver, args, None);
+            for args in [&[][..], &[a], &[a, b], &[a, b, 0]] {
+                let (function, frame) = fast(args).unwrap();
+                assert_eq!(&function, session.handles.roots[&f].as_ref());
+                assert_eq!(&frame[0], session.handles.roots[&receiver].as_ref());
+                if !args.is_empty() {
+                    assert_eq!(
+                        frame[1].as_scalar().unwrap().as_number().unwrap().to_bits(),
+                        (-0.0_f64).to_bits()
+                    );
+                }
+            }
+            assert!(fast(&[a, b, 0, a]).is_none());
+            assert!(fast(&[a, plain]).is_none());
+            assert!(fast(&[a, usize::MAX]).is_none());
+            assert!(!session.handles.roots.contains_key(&plain));
+            assert!(owner.retained_call(session, f, plain, &[], None).is_none());
+        })
+        .unwrap();
+    collect(&ctx);
+    assert!(ctx.decode(f).is_none());
+    assert!(ctx.call_script(f, receiver, vec![a], true).is_err());
+    OpaqueJSContext::release(id);
+}
+
+#[test]
+fn concurrent_retained_calls_preserve_request_and_job_order_across_fallback() {
+    let id = OpaqueJSContext::create().unwrap();
+    let ctx = OpaqueJSContext::lookup(id).unwrap();
+    let f = eval(
+        &ctx,
+        "var admitted=0,drained=0; (function(x){'use strict'; if(this!==globalThis || drained!==admitted) throw -1; const n=++admitted; Promise.resolve().then(()=>{drained=n}); return x;})",
+    );
+    let global = ctx.global_object().unwrap();
+    assert_eq!(ctx.protect(f, true), Some(1));
+    std::thread::scope(|threads| {
+        for caller in 0..4 {
+            let ctx = &ctx;
+            threads.spawn(move || {
+                for i in 0..64 {
+                    let arg = ctx.immediate(ValueBits::from_i32(caller * 64 + i)).unwrap();
+                    let args = vec![arg; 1 + i as usize % 4];
+                    let answer = ctx.call_script(f, global, args, true).unwrap();
+                    assert!(matches!(answer, Evaluated::Normal(id) if id == arg));
+                    if i % 8 == 0 {
+                        collect(ctx);
+                    }
+                }
+            });
+        }
+    });
+    assert_eq!(eval(&ctx, "drained"), eval(&ctx, "256"));
+    assert_eq!(ctx.protect(f, false), Some(0));
+    OpaqueJSContext::release(id);
+}
