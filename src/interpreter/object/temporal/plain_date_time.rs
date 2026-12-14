@@ -42,6 +42,7 @@ const PLAIN_DATE_TIME_METHODS: &[&str] = &[
     "round",
     "equals",
     "toString",
+    "toLocaleString",
     "toJSON",
     "valueOf",
     "toPlainDate",
@@ -213,6 +214,38 @@ impl Runtime<'_> {
         Ok(R::Object(self.realm.root(id)?))
     }
 
+    pub(super) fn date_time_round_options(
+        &self,
+        args: &[R],
+        site: Site<'_>,
+    ) -> Result<(u64, TemporalUnit, RoundingMode), Error> {
+        let inc_arg = argument(args, 1);
+        let mode_arg = argument(args, 2);
+        let unit_arg = argument(args, 3);
+
+        let increment = if is_undefined(&inc_arg) {
+            1_u64
+        } else {
+            inc_arg.try_to_number()? as u64
+        };
+        let mode = if is_undefined(&mode_arg) {
+            RoundingMode::HalfExpand
+        } else {
+            let text = value_to_string(&mode_arg)?;
+            RoundingMode::parse(&text).map_err(|err| self.throw_temporal_error(err, site))?
+        };
+        if is_undefined(&unit_arg) {
+            return Err(self.throw_range_error("'smallestUnit' option is required", site));
+        }
+        let unit_text = value_to_string(&unit_arg)?;
+        if unit_text == "auto" {
+            return Err(self.throw_range_error("smallestUnit cannot be \"auto\"", site));
+        }
+        let unit =
+            TemporalUnit::parse(&unit_text).map_err(|err| self.throw_temporal_error(err, site))?;
+        Ok((increment, unit, mode))
+    }
+
     pub(super) fn pdt_op(&self, op: PdtOp, args: &[R], site: Site<'_>) -> Result<R, Error> {
         let first = argument(args, 0);
         match op {
@@ -366,34 +399,17 @@ impl Runtime<'_> {
                 let dt = self.require_plain_date_time(&first, name, site)?;
                 let d = dt.date;
                 let t = dt.time;
+                if let Some(v) = calendar_field(d, name) {
+                    return Ok(v);
+                }
                 Ok(match name {
                     "toJSON" => R::text(&dt.format(Precision::Auto, ShowCalendarName::Auto)),
-                    "calendarId" => R::text(d.calendar.as_str()),
-                    "year" => Word::from_i32(d.calendar_year()).into(),
-                    "month" => Word::from_i32(i32::from(d.month)).into(),
-                    "monthCode" => R::text(&month_code(d.month)),
-                    "day" => Word::from_i32(i32::from(d.day)).into(),
                     "hour" => Word::from_i32(i32::from(t.hour)).into(),
                     "minute" => Word::from_i32(i32::from(t.minute)).into(),
                     "second" => Word::from_i32(i32::from(t.second)).into(),
                     "millisecond" => Word::from_i32(i32::from(t.millisecond)).into(),
                     "microsecond" => Word::from_i32(i32::from(t.microsecond)).into(),
                     "nanosecond" => Word::from_i32(i32::from(t.nanosecond)).into(),
-                    "dayOfWeek" => Word::from_i32(i32::from(day_of_week(d))).into(),
-                    "dayOfYear" => Word::from_i32(i32::from(day_of_year(d))).into(),
-                    "weekOfYear" | "yearOfWeek" if d.calendar != CalendarId::Iso8601 => {
-                        Word::UNDEFINED.into()
-                    }
-                    "weekOfYear" => Word::from_i32(i32::from(week_of_year(d))).into(),
-                    "yearOfWeek" => Word::from_i32(year_of_week(d)).into(),
-                    "daysInWeek" => Word::from_i32(7).into(),
-                    "daysInMonth" => {
-                        Word::from_i32(i32::from(days_in_month(d.year, d.month))).into()
-                    }
-                    "daysInYear" => Word::from_i32(calendar::days_in_year(d.year)).into(),
-                    "monthsInYear" => Word::from_i32(12).into(),
-                    "inLeapYear" => Word::from_bool(calendar::is_leap_year(d.year)).into(),
-                    "era" | "eraYear" => era_field(d, name),
                     _ => {
                         return Err(Error::Unsupported {
                             offset: site.offset,
@@ -455,31 +471,7 @@ impl Runtime<'_> {
             }
             PdtOp::Round => {
                 let dt = self.plain_date_time_slot(&first).ok_or(Error::Heap)?;
-                let inc_arg = argument(args, 1);
-                let mode_arg = argument(args, 2);
-                let unit_arg = argument(args, 3);
-
-                let increment = if is_undefined(&inc_arg) {
-                    1_u64
-                } else {
-                    inc_arg.try_to_number()? as u64
-                };
-                let mode = if is_undefined(&mode_arg) {
-                    RoundingMode::HalfExpand
-                } else {
-                    let text = value_to_string(&mode_arg)?;
-                    RoundingMode::parse(&text)
-                        .map_err(|err| self.throw_temporal_error(err, site))?
-                };
-                if is_undefined(&unit_arg) {
-                    return Err(self.throw_range_error("'smallestUnit' option is required", site));
-                }
-                let unit_text = value_to_string(&unit_arg)?;
-                if unit_text == "auto" {
-                    return Err(self.throw_range_error("smallestUnit cannot be \"auto\"", site));
-                }
-                let unit = TemporalUnit::parse(&unit_text)
-                    .map_err(|err| self.throw_temporal_error(err, site))?;
+                let (increment, unit, mode) = self.date_time_round_options(args, site)?;
                 let rounded = dt
                     .round(increment, unit, mode)
                     .map_err(|err| self.throw_temporal_error(err, site))?;

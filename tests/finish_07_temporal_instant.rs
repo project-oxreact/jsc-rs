@@ -339,7 +339,7 @@ fn temporal_instant_exposes_no_placeholders_and_survives_gc() {
         print("implemented diff methods:",
           typeof Temporal.Instant.prototype.until,
           typeof Temporal.Instant.prototype.since);
-        print("absent cross-type methods:",
+        print("cross-type methods:",
           typeof Temporal.Instant.prototype.toZonedDateTimeISO,
           Object.hasOwn(Temporal.Instant.prototype, "toLocaleString"),
           Temporal.Instant.prototype.toLocaleString === Object.prototype.toLocaleString);
@@ -356,7 +356,7 @@ fn temporal_instant_exposes_no_placeholders_and_survives_gc() {
         out,
         [
             "implemented diff methods: function function",
-            "absent cross-type methods: function false true",
+            "cross-type methods: function true false",
             "gc survivor: 1969-12-31T23:59:59.876543211Z -124 -123456789",
         ]
     );

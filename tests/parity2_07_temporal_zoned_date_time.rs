@@ -555,7 +555,7 @@ fn temporal_zoned_date_time_icu_matches_pinned_native_jsc() {
 fn temporal_zoned_date_time_survives_gc_and_has_no_placeholders() {
     let out = run_rust(
         r#"
-        print("unimplemented methods absent:",
+        print("calendar methods:",
           typeof Temporal.ZonedDateTime.prototype.with,
           typeof Temporal.ZonedDateTime.prototype.add,
           typeof Temporal.ZonedDateTime.prototype.subtract,
@@ -575,28 +575,25 @@ fn temporal_zoned_date_time_survives_gc_and_has_no_placeholders() {
     assert_eq!(
         out,
         [
-            "unimplemented methods absent: undefined undefined undefined function function undefined false",
+            "calendar methods: function function function function function function true",
             "gc survivor: 2024-02-29T18:04:56.789123456+05:30[+05:30][u-ca=gregory] 1709210096789123456 ce 2024 +05:30",
         ]
     );
 }
 
 #[test]
-fn zoned_date_time_calendar_difference_is_explicitly_unsupported() {
-    let err = script(
-        r#"
+fn zoned_date_time_calendar_difference() {
+    let source = r#"
         const a = new Temporal.ZonedDateTime(0n, "UTC");
         const b = new Temporal.ZonedDateTime(86400_000_000_000n, "UTC");
-        a.until(b, { largestUnit: "day" });
-        "#,
-    )
-    .execute_value_with_output(1_000_000, |_| {})
-    .expect_err("non-zero date-unit ZonedDateTime.until must remain explicitly unsupported");
-    let msg = format!("{err:?}");
-    assert!(
-        msg.contains("Unsupported") && msg.contains("Temporal.ZonedDateTime calendar difference"),
-        "expected explicit Unsupported error, got: {msg}"
-    );
+        print(a.until(b, { largestUnit: "day" }).toString());
+        print(a.since(b, { largestUnit: "month" }).toString());
+        "#;
+    let actual = run_rust(source);
+    assert_eq!(actual, ["P1D", "-P1D"]);
+    if let Some(jsc) = native_jsc_path() {
+        assert_eq!(actual, run_native(&jsc, source));
+    }
 }
 
 #[cfg(feature = "system-icu")]

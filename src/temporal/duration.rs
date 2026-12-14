@@ -474,6 +474,14 @@ fn epoch_ns_for_date_time(
 }
 
 fn add_zoned_date_time(zdt: ZonedDateTime, duration: Duration) -> Result<ExactTime, TemporalError> {
+    add_zoned_with_overflow(zdt, duration, Overflow::Constrain)
+}
+
+pub(crate) fn add_zoned_with_overflow(
+    zdt: ZonedDateTime,
+    duration: Duration,
+    overflow: Overflow,
+) -> Result<ExactTime, TemporalError> {
     let time_ns = duration.time_components_ns();
     if duration.years == 0 && duration.months == 0 && duration.weeks == 0 && duration.days == 0 {
         let final_ns = zdt
@@ -491,7 +499,7 @@ fn add_zoned_date_time(zdt: ZonedDateTime, duration: Duration) -> Result<ExactTi
         days: duration.days,
         ..Duration::default()
     };
-    let end_date = iso_date_add(local.date, date_only, Overflow::Constrain)?;
+    let end_date = iso_date_add(local.date, date_only, overflow)?;
     let intermediate_exact = get_epoch_nanoseconds_for(
         zdt.time_zone,
         end_date,
@@ -506,7 +514,7 @@ fn add_zoned_date_time(zdt: ZonedDateTime, duration: Duration) -> Result<ExactTi
 }
 
 /// `DifferenceZonedDateTime` (`ZonedDateTimeCore.cpp:158-238`).
-fn difference_zoned_date_time(
+pub(crate) fn difference_zoned_date_time(
     ns1: ExactTime,
     ns2: ExactTime,
     time_zone: TimeZoneId,

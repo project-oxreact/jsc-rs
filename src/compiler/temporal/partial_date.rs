@@ -52,6 +52,23 @@ pub(crate) enum PartialOp {
 }
 
 impl Compiler<'_> {
+    pub(super) fn temporal_locale(&mut self, this: i32) -> Result<(i32, usize)> {
+        let (locales, options) = self.intl_locales_and_options()?;
+        let mut args = vec![this, locales];
+        for key in crate::temporal::partial_date::LOCALE_OPTIONS {
+            let value = match key {
+                "hour12" => self.iterator_member(options, key)?,
+                "fractionalSecondDigits" => {
+                    let v = self.iterator_member(options, key)?;
+                    self.primitive(v, (0, 0), Hint::Number)?
+                }
+                _ => self.intl_option_text(options, key)?,
+            };
+            args.push(self.partial(PartialOp::LocaleOption(key), &[value])?);
+        }
+        Ok((self.partial(PartialOp::LocaleFormat, &args)?, 2))
+    }
+
     fn partial(&mut self, op: PartialOp, args: &[i32]) -> Result<i32> {
         self.temporal_host(TemporalOp::Partial(op), args)
     }
@@ -353,22 +370,7 @@ impl Compiler<'_> {
                     }
                     "with" => self.partial_with(kind, first),
                     "toPlainDate" => self.partial_to_date(kind, first),
-                    "toLocaleString" => {
-                        let (locales, options) = self.intl_locales_and_options()?;
-                        let mut args = vec![this, locales];
-                        for key in crate::temporal::partial_date::LOCALE_OPTIONS {
-                            let value = match key {
-                                "hour12" => self.iterator_member(options, key)?,
-                                "fractionalSecondDigits" => {
-                                    let v = self.iterator_member(options, key)?;
-                                    self.primitive(v, (0, 0), Hint::Number)?
-                                }
-                                _ => self.intl_option_text(options, key)?,
-                            };
-                            args.push(self.partial(PartialOp::LocaleOption(key), &[value])?);
-                        }
-                        Ok((self.partial(PartialOp::LocaleFormat, &args)?, 2))
-                    }
+                    "toLocaleString" => self.temporal_locale(this),
                     "toString" => {
                         self.temporal_host(
                             TemporalOp::ValidateOptionsObject(
