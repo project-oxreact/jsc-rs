@@ -427,6 +427,9 @@ pub(super) enum Host {
     /// `Object.defineProperty` and `Reflect.defineProperty`.
     DefinePropertyTarget(bool),
     DefineDataFields(bool),
+    IsDirectArray,
+    ArrayLengthDefinition,
+    CheckArrayLength,
     DescriptorPrepare,
     DescriptorHasField,
     DescriptorCheckGetter,
@@ -3446,10 +3449,21 @@ impl Builtin {
                 return runtime.define_property_target(
                     argument(args, 0),
                     argument(args, 1),
-                    argument(args, 2),
                     reflect,
                     site,
                 );
+            }
+            Host::IsDirectArray => Word::from_bool(first.is_array()),
+            Host::ArrayLengthDefinition => {
+                let length = first.is_array() && argument(args, 1) == &RuntimeValue::text("length");
+                Word::from_bool(length)
+            }
+            Host::CheckArrayLength => {
+                let n = crate::numeric::to_uint32(first.try_to_number()?);
+                if f64::from(n) != argument(args, 1).try_to_number()? {
+                    return Err(runtime.throw_range_error("Invalid array length", site));
+                }
+                Word::from_u32(n)
             }
             Host::DefineDataFields(reflect) => {
                 return runtime.define_data_fields(args, reflect, site);

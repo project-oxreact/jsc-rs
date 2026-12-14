@@ -299,7 +299,7 @@ fn locale_strings_share_the_budget() {
 /// What this engine cannot yet do is refused, never answered. The shell binary is the one that
 /// prints through a function object, so the programs run in it.
 #[test]
-fn unsupported_paths_fail_explicitly() {
+fn locale_compare_checks_the_icu_feature_and_detachment() {
     let programs = refused_programs();
     assert_eq!(
         programs.len(),
@@ -307,7 +307,8 @@ fn unsupported_paths_fail_explicitly() {
     );
     assert!(CORPUS.contains("toString deleted"));
     assert!(CORPUS.contains("toString non-callable"));
-    assert_eq!(programs.len(), 2);
+    assert_eq!(programs.len(), 1);
+    assert!(CORPUS.contains("Object.defineProperty key"));
     for source in &programs {
         let case = source.lines().last().unwrap_or_default();
         let file = temporary("refusal", source);

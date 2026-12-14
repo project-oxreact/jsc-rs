@@ -52,6 +52,18 @@ impl Compiler<'_> {
         Ok(result)
     }
 
+    // ArraySetLength calls ToUint32 and ToNumber separately on the original
+    // value. A hook can mutate the array or throw on either call. Keep both
+    // conversions in the VM and let the final definition see the updated array.
+    fn array_descriptor_length(&mut self, value: i32, call: (usize, usize)) -> Result<i32> {
+        let mut numbers = [0; 2];
+        for number in &mut numbers {
+            let primitive = self.primitive(value, call, Hint::Number)?;
+            *number = self.emit_call(Callee::Host(Host::ToNumber), &[primitive], call, false)?;
+        }
+        self.emit_call(Callee::Host(Host::CheckArrayLength), &numbers, call, false)
+    }
+
     pub(super) fn object_define_property(
         &mut self,
         inputs: &[i32],
@@ -66,7 +78,7 @@ impl Compiler<'_> {
         // ordinary descriptor semantics, independent of indexed storage.
         let target = self.emit_call(
             Callee::Host(Host::DefinePropertyTarget(reflect)),
-            &[target_input, property_input, descriptor_input],
+            &[target_input, descriptor_input],
             call,
             false,
         )?;
@@ -108,6 +120,26 @@ impl Compiler<'_> {
         self.mov(result, success)?;
         self.out.branch(opcode("op_jmp"), &[], done)?;
         self.out.bind(plain)?;
+        // A descriptor containing both a value and an accessor is invalid.
+        // Let the normal validator reject it before any value conversion.
+        let ready = self.out.new_label();
+        let length = self.emit_call(
+            Callee::Host(Host::ArrayLengthDefinition),
+            &[target, property],
+            call,
+            false,
+        )?;
+        for flag in [length, finish[7]] {
+            self.out
+                .branch(opcode("op_jfalse"), &[Register(flag)], ready)?;
+        }
+        for accessor in [finish[11], finish[13]] {
+            self.out
+                .branch(opcode("op_jtrue"), &[Register(accessor)], ready)?;
+        }
+        let converted = self.array_descriptor_length(finish[6], call)?;
+        self.mov(finish[6], converted)?;
+        self.out.bind(ready)?;
         let defined = self.emit_call(
             Callee::Host(Host::DefinePropertyFinish(reflect)),
             &finish,
@@ -207,6 +239,10 @@ impl Compiler<'_> {
         let commit_done = self.out.new_label();
         self.out
             .branch(opcode("op_jtrue"), &[Register(target_proxy)], per_key)?;
+        // Direct arrays also need resumable coercion of the length value.
+        let array = self.emit_call(Callee::Host(Host::IsDirectArray), &[target], call, false)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(array)], per_key)?;
         // A typed array converts each object value in script, between its definitions.
         let typed = self.typed_step(TypedOp::IsTypedArray, &[target])?;
         self.out
@@ -244,6 +280,25 @@ impl Compiler<'_> {
         self.typed_step(TypedOp::DefineStore, &[target, key, value])?;
         self.out.branch(opcode("op_jmp"), &[], commit_next)?;
         self.out.bind(plain)?;
+        let ready = self.out.new_label();
+        let length = self.emit_call(
+            Callee::Host(Host::ArrayLengthDefinition),
+            &[target, key],
+            call,
+            false,
+        )?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(length)], ready)?;
+        // Descriptor records are private arrays with a presence flag at 1
+        // and the value at 2. Finish the first pass before coercing anything.
+        let present = self.get_member((record, one_key))?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(present)], ready)?;
+        let value_slot = self.constant(Word::from_i32(2))?;
+        let original = self.get_member((record, value_slot))?;
+        let converted = self.array_descriptor_length(original, call)?;
+        self.set_member((record, value_slot), converted, false)?;
+        self.out.bind(ready)?;
         self.emit_call(
             Callee::Host(Host::DefinePropertiesCommitAt),
             &[target, key, record],

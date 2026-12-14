@@ -200,3 +200,4 @@ t('toString deleted', ()=>{ var T = Object.getPrototypeOf(Uint8Array.prototype);
 t('getOwnPropertyNames', ()=>Object.getOwnPropertyNames(det(Uint8Array)));
 t('hasOwnProperty arg', ()=>({}).hasOwnProperty(det(Uint8Array)));
 t('toString non-callable', ()=>{ var T = Object.getPrototypeOf(Uint8Array.prototype); var old = T.toString; T.toString = 5; var a = new Uint8Array([1, 2]); var r; try { r = [String(a), a + ''] } catch (e) { r = e.name + e.message } T.toString = old; return r });
+t('Object.defineProperty key', ()=>Object.defineProperty({}, det(Uint8Array), { value: 1 }));

@@ -1,2 +1,1 @@
-t('Object.defineProperty key', ()=>Object.defineProperty({}, det(Uint8Array), { value: 1 }));
 t('Intl-free localeCompare', ()=>'a'.localeCompare(det(Uint8Array)));

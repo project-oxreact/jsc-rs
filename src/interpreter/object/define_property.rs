@@ -191,6 +191,9 @@ impl Runtime<'_> {
         let [R::Object(target), _, R::Object(desc)] = args else {
             return Ok(UNDEFINED);
         };
+        if args[0].is_array() && key(&args[1], site)? == PropertyKey::from("length") {
+            return Ok(UNDEFINED);
+        }
         if !target.ordinary_for_proxy() || !desc.ordinary_for_proxy() {
             return Ok(UNDEFINED);
         }
@@ -235,7 +238,6 @@ impl Runtime<'_> {
     pub(crate) fn define_property_target(
         &self,
         target: &R,
-        property: &R,
         descriptor: &R,
         reflect: bool,
         site: Site<'_>,
@@ -249,7 +251,7 @@ impl Runtime<'_> {
         // applied by `define_one` after descriptor conversion.
         let target_refused = matches!(target,R::Object(o)
             if o.is_typed() && !o.is_typed_array() && !o.is_data_view() && !o.is_shared_buffer());
-        if !reflect && (typed(property) || typed(descriptor) || target_refused) {
+        if !reflect && (typed(descriptor) || target_refused) {
             return Err(self.unsupported(site));
         }
         if matches!(target, R::Object(_)) {
