@@ -10,7 +10,7 @@ pub(crate) struct Route<'a> {
     pub caller: &'a Procedure,
     pub nested: bool,
     pub memory: &'a crate::wasm_exec::Memory,
-    pub immutable: (u16, u16),
+    pub immutable: (Mask, Mask),
     pub pc: usize,
     pub prefix: &'a Block,
     pub suffix: &'a Block,
@@ -50,7 +50,7 @@ pub(super) fn body_forwarded(
 ) -> Option<(Body, Vec<usize>)> {
     let ids = proc.get_block_values(b.id)?;
     let first = ids.first()?.index();
-    let body = Leaf::body_forwarded(proc, ids, b.inputs, &b.outputs, handoff)?;
+    let body = Leaf::body_forwarded(proc, ids, b.inputs, &b.outputs, handoff, &mut None)?;
     let mut slots = Vec::new();
     for value in &b.outputs {
         let src = value.index().checked_sub(first)? as usize;
@@ -250,7 +250,7 @@ impl Bridge {
             inputs: prefix.inputs,
             admissions: 1 + u64::from(nested),
             repeat_limit,
-            words: scratch + 16 + span.map_or(0, Span::words),
+            words: scratch + SLOTS + span.map_or(0, Span::words),
             window: span.map(|s| Window::new(s, memory)),
             outputs: outputs.into_boxed_slice(),
             next: suffix.next,

@@ -372,6 +372,10 @@ impl State {
                 }
                 self.stack.truncate(top);
                 frame.pc = handler.target;
+                // No block starts at a handler, so the frame goes on in the
+                // interpreter until a loop enters compiled code again.
+                frame.tier = None;
+                frame.roots = None;
                 self.frames.truncate(depth + 1);
                 return Ok(Some(Caught {
                     by_ref: handler.by_ref,

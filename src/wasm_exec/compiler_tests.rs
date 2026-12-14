@@ -69,8 +69,8 @@ fn dropped_traps_still_execute_and_fallback_is_whole_function() {
         "wide",
         &[],
         &[I32],
-        &[(17, I32)],
-        Code::new().i32(6).tee(16),
+        &[(65, I32)],
+        Code::new().i32(6).tee(64),
     );
     m.export_func("oops", &[], &[], &[], Code::new().op(0));
     let mut i = Instance::new(&m.build()).unwrap();
@@ -488,6 +488,19 @@ fn native_reference_calls_recover_after_suspension_and_drop_tail_frames() {
     assert_eq!(i.b3_report().ir_entries, 0);
 }
 
+/// Holds one operand more than a block passes on while ending the block.
+fn too_tall(global: u32) -> Code {
+    let mut code = Code::new();
+    for _ in 0..65 {
+        code = code.i32(0);
+    }
+    code = code.global_get(global);
+    for _ in 0..66 {
+        code = code.op(0x1a);
+    }
+    code
+}
+
 #[test]
 fn unsupported_suffix_declines_before_any_store_and_mixed_calls_resume() {
     let mut m = Module::new();
@@ -505,10 +518,10 @@ fn unsupported_suffix_declines_before_any_store_and_mixed_calls_resume() {
             .i32(1)
             .op(0x6a)
             .mem(0x36, 0, 0)
-            // Keep an unsupported reachable arm after the store. The
-            // untaken null assertion still disqualifies the entire body.
+            // An untaken arm the tier cannot lower still disqualifies the
+            // whole body: it carries 65 operands across a block boundary.
             .i32(0)
-            .if_(&[0x40], Code::new().ref_null().op(0xd4).op(0x1a), None)
+            .if_(&[0x40], too_tall(g), None)
             .global_get(g),
     );
     m.export_func(
@@ -718,8 +731,8 @@ fn unsupported_hot_body_stays_cold_after_one_failed_compilation() {
         "wide",
         &[],
         &[I32],
-        &[(17, I32)],
-        Code::new().i32(4).tee(16),
+        &[(65, I32)],
+        Code::new().i32(4).tee(64),
     );
     let mut i = Instance::new(&m.build()).unwrap();
     i.enable_hot_b3(1);
@@ -1974,7 +1987,7 @@ fn typed_loop_handoff_keeps_roots_and_resume_slots_across_invalidation() {
 }
 
 #[test]
-fn typed_join_hands_off_to_portable_trapping_arithmetic_once() {
+fn typed_join_reaches_trapping_arithmetic_once() {
     let mut m = Module::new();
     let choice = Code::new().i64(42).get(0).br_table(&[0, 1], 1);
     let inner = Code::new().block(&[I64], choice).i64(6).op(0x7c);
@@ -2006,13 +2019,16 @@ fn typed_join_hands_off_to_portable_trapping_arithmetic_once() {
         assert_eq!(hot.fuel_left(), cold.fuel_left());
     }
     let r = hot.b3_report();
-    assert!(r.ir_entries >= 4);
     if cfg!(all(
         feature = "baseline-jit",
         target_os = "linux",
         target_arch = "x86_64"
     )) {
-        assert_eq!((r.region_handoffs, r.ir_entries), (4, 4));
+        // The division has machine code too, so nothing is handed to the
+        // portable evaluator; its trap origin is compared above.
+        assert_eq!((r.region_handoffs, r.ir_entries), (0, 0));
+    } else {
+        assert!(r.ir_entries >= 4);
     }
 }
 

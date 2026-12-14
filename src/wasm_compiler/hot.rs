@@ -146,19 +146,38 @@ impl Hot {
         self.profile.set(p);
     }
 
+    // Runs once per function: keep it out of the dispatch loop.
+    #[cold]
+    #[inline(never)]
     fn compile(&self, f: &Func) -> Option<Box<Plan>> {
         let pool = &self.pool;
-        pool.work
-            .set(pool.work.get().checked_sub(f.code.len() + 1)?);
+        let Some(work) = pool.work.get().checked_sub(f.code.len() + 1) else {
+            f.declined.replace(Some(Decline::Budget));
+            return None;
+        };
+        pool.work.set(work);
         let ctx = Context {
             types: &pool.types,
             functions: &pool.functions,
             #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
             inline: None,
         };
-        let plan = lower(f, &ctx)?;
-        pool.nodes
-            .set(pool.nodes.get().checked_sub(plan.proc.len())?);
+        if !crate::wasm::tier::compiles_all() && step_bound(f) {
+            f.declined.replace(Some(Decline::Steps));
+            return None;
+        }
+        let plan = match lower(f, &ctx) {
+            Ok(plan) => plan,
+            Err(why) => {
+                f.declined.replace(Some(why));
+                return None;
+            }
+        };
+        let Some(left) = pool.nodes.get().checked_sub(plan.proc.len()) else {
+            f.declined.replace(Some(Decline::Budget));
+            return None;
+        };
+        pool.nodes.set(left);
         let mut result = Box::new(plan);
         self.emit(&mut result);
         Some(result)
@@ -181,6 +200,7 @@ impl Func {
 
     pub(crate) fn invalidate(&self) {
         self.plan.take();
+        self.declined.take();
         self.generation.set(self.generation.get().wrapping_add(1));
         if let Some(h) = &self.hot {
             h.rejected.set(false);

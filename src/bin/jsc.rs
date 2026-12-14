@@ -37,6 +37,11 @@ const HELP: &str =
                        Also: useWasmRelaxedSIMD, useWasmTailCalls, useWasmWideArithmetic,
                        useWasmMultiMemory, useWasmMemory64, useWasmMemoryToBufferAPIs,
                        useWasmJSStringBuiltins, useJSPI
+  --useBBQJIT=false --useOMGJIT=false
+                  Interpret WebAssembly only (either alone changes nothing)
+  --wasm-tier-report  Print what the compiled WebAssembly tier did with each
+                  function on stderr
+  --wasm-tier-all     Compile hot functions even where that is slower
   -               Read UTF-8 source from stdin";
 
 fn validate_tier_options(
@@ -561,6 +566,7 @@ fn run() -> Result<(), String> {
     let mut dfg_stats = false;
     let mut auto_jit = false;
     let mut auto_stats = false;
+    let mut wasm_report = false;
     let mut budget = 10_000_000usize;
     let mut args = std::env::args().skip(1);
     let source = loop {
@@ -579,6 +585,12 @@ fn run() -> Result<(), String> {
                     feature.set(enabled);
                 }
             }
+            Some("--wasm-tier-report") => {
+                jsc_rs::wasm::tier::collect_reports();
+                wasm_report = true;
+            }
+            Some("--wasm-tier-all") => jsc_rs::wasm::tier::compile_all(),
+            Some(option) if wasm_jit_option(option) => {}
             Some("--auto-jit") => auto_jit = true,
             Some("--auto-jit-stats") => auto_stats = true,
             Some("--baseline-profile") => baseline_profile = true,
@@ -746,6 +758,7 @@ fn run() -> Result<(), String> {
     if args.next().is_some() {
         return Err("only one input is supported".into());
     }
+    let _tier_report = TierReport(wasm_report);
     let mut out = io::stdout().lock();
     let mut status = Ok(());
     let print = |args: &[compiler::RuntimeValue]| {
@@ -874,6 +887,34 @@ fn run() -> Result<(), String> {
         }
     }
     status.map_err(|e| e.to_string())
+}
+
+/// Applies `--useBBQJIT=…` or `--useOMGJIT=…`, the reference's switches for
+/// its compiled WebAssembly tiers.
+fn wasm_jit_option(argument: &str) -> bool {
+    let Some((name, value)) = argument.strip_prefix("--").and_then(|a| a.split_once('=')) else {
+        return false;
+    };
+    let enabled = match value {
+        "true" | "1" => true,
+        "false" | "0" => false,
+        _ => return false,
+    };
+    jsc_rs::wasm::tier::set_option(name, enabled)
+}
+
+/// Prints the tier report of every instance when the run ends, however it
+/// ends. The run has dropped its heap by then, and so its instances.
+struct TierReport(bool);
+
+impl Drop for TierReport {
+    fn drop(&mut self) {
+        if self.0 {
+            for line in jsc_rs::wasm::tier::take_reports() {
+                eprintln!("{line}");
+            }
+        }
+    }
 }
 
 /// `--<name>=true|false` for one of the reference's WebAssembly options.

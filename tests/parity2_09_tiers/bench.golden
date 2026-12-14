@@ -1,0 +1,17 @@
+js_to_wasm/i32_add 49995000
+js_to_wasm/no_arguments 70000
+js_to_wasm/f64_mul 24997500
+js_to_wasm/i64_add 1999000
+wasm_to_js/i32_add 49995000
+wasm_to_js/no_arguments 10000
+wasm_to_js/math_sqrt 666616.4591971082
+kernel/i32_loop 395692224
+kernel/i64_xorshift -1407160503
+kernel/f64_series 445.7554770553989
+kernel/memory_sum 32505856
+kernel/calls_fib 370944
+kernel/call_indirect 20000
+kernel/many_locals 1122627225
+kernel/struct_field 199990000
+kernel/v128_add 199990000
+kernel/atomic_add 199990000

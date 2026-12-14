@@ -391,12 +391,14 @@ pub(super) struct InstanceData {
     reserved: usize,
 }
 
-#[cfg(test)]
 impl Drop for InstanceData {
     fn drop(&mut self) {
+        #[cfg(test)]
         tests::LIVE_INSTANCES.with(|live| live.set(live.get() - 1));
         if let Ok(instance) = self.instance.try_borrow() {
+            #[cfg(test)]
             tier_tests::record(&instance);
+            crate::wasm::tier::record(&instance);
         }
     }
 }
@@ -550,6 +552,10 @@ impl WasmStore {
     }
 
     fn fuel(&self) -> u64 {
+        #[cfg(test)]
+        if let Some(fuel) = tier_tests::FUEL_LIMIT.get() {
+            return self.fuel.get().unwrap_or(fuel);
+        }
         self.fuel.get().unwrap_or(FUEL)
     }
 }

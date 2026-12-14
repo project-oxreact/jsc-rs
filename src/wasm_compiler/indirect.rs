@@ -51,7 +51,7 @@ fn selector(plan: &Plan, pc: usize, caller: &Func) -> Option<Selector> {
         return None;
     }
     let slot = plan.proc.get_value(v.child(0))?.as_argument_reg()?.index() as usize;
-    (plan.immutable & 1u16.checked_shl(slot as u32)? != 0).then_some(Selector::Local(slot))
+    (plan.immutable & (1 as Mask).checked_shl(slot as u32)? != 0).then_some(Selector::Local(slot))
 }
 
 use crate::wasm_exec::{Table, Trap};

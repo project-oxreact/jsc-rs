@@ -207,6 +207,12 @@ pub(crate) struct Func {
     /// Canonical id of its type: equal for structurally equal types.
     pub type_id: u32,
     pub local_types: Vec<u8>,
+    /// The stack effect of each `0xfb` struct and array instruction, in
+    /// instruction order, for the compiled tier: its operand count and the
+    /// type of a whole number it reads cannot be told from the instruction.
+    pub gc_effects: Vec<GcEffect>,
+    /// Why the compiled tier last refused the function.
+    pub declined: std::cell::RefCell<Option<crate::wasm_compiler::Decline>>,
     pub plan: std::cell::RefCell<Option<Box<crate::wasm_compiler::Plan>>>,
     pub generation: std::cell::Cell<u64>,
     pub hot: Option<Box<crate::wasm_compiler::Hot>>,
@@ -219,6 +225,15 @@ pub(crate) struct Func {
     pub code: Vec<Op>,
     pub handlers: Vec<Handler>,
     pub targets: Vec<Branch>,
+}
+
+/// See [`Func::gc_effects`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct GcEffect {
+    pub pc: usize,
+    pub pops: u32,
+    /// What a `get` of an `i32`, `i64`, `f32` or `f64` field pushes.
+    pub word: Option<ValueType>,
 }
 
 /// What translation needs to know about the module.
@@ -307,6 +322,10 @@ struct Compiler<'a> {
     /// operand is one slot wide; `drop` and `select` are the only
     /// instructions that must tell them apart.
     vectors: Vec<u32>,
+    /// As [`Func::gc_effects`].
+    gc_effects: Vec<GcEffect>,
+    /// The number type read by the instruction about to be emitted.
+    word: Option<ValueType>,
     /// The indices of the `v128` locals, ascending. Each takes two frame slots,
     /// low half first; every other local takes one.
     wide: Vec<u32>,
@@ -370,6 +389,8 @@ pub(super) fn compile(env: &Env<'_>, bytes: &[u8], index: usize) -> Res<Func> {
         }],
         height: 0,
         max_height: 0,
+        gc_effects: Vec::new(),
+        word: None,
         vectors: Vec::new(),
         wide,
         block: Shape128::default(),
@@ -379,6 +400,8 @@ pub(super) fn compile(env: &Env<'_>, bytes: &[u8], index: usize) -> Res<Func> {
     compiler.run()?;
     Ok(Func {
         local_types,
+        gc_effects: compiler.gc_effects,
+        declined: Default::default(),
         plan: Default::default(),
         generation: Default::default(),
         hot: None,
@@ -450,7 +473,7 @@ fn read_locals(
         index = next;
         // Only retain the local prefix addressable by the B3 block ABI.
         types.resize(
-            (types.len().saturating_add(slots as usize)).min(crate::b3::GPR_COUNT as usize),
+            (types.len().saturating_add(slots as usize)).min(crate::wasm_compiler::SLOTS),
             ty,
         );
         total = total
@@ -499,6 +522,13 @@ impl Compiler<'_> {
             .ok_or_else(|| inconsistent("operand stack overflow"))?;
         self.max_height = self.max_height.max(self.height);
         self.here()?;
+        if matches!(op, Op::Gc(_)) {
+            self.gc_effects.push(GcEffect {
+                pc: self.code.len(),
+                pops,
+                word: self.word.take(),
+            });
+        }
         self.code.push(op);
         Ok(())
     }
@@ -1207,6 +1237,26 @@ impl Compiler<'_> {
         Ok((ty, layout))
     }
 
+    /// Notes the type read by the instruction about to be emitted: field
+    /// `field` of struct type `ty`, or an element of array type `ty`.
+    fn word_result(&mut self, ty: u32, field: Option<u32>) -> Res<()> {
+        if !self.live {
+            return Ok(());
+        }
+        let definition = self.env.module.type_defs.get(ty as usize);
+        let field = match field {
+            Some(index) => definition
+                .and_then(|d| d.fields())
+                .and_then(|fields| fields.get(index as usize).copied()),
+            None => definition.and_then(|d| d.element()),
+        };
+        let ty = field
+            .and_then(|f| f.storage.unpacked().coarse())
+            .ok_or_else(|| inconsistent("field type"))?;
+        self.word = Some(ty);
+        Ok(())
+    }
+
     /// Appends an instruction whose one result takes the slots of `access`.
     fn emit_value(&mut self, op: Op, pops: u32, access: Access) -> Res<()> {
         if access == Access::Vector {
@@ -1228,8 +1278,9 @@ impl Compiler<'_> {
                 self.emit(Op::Gc(gc::Op::StructNew { ty, default }), pops, 1)
             }
             2..=5 => {
-                let (_, layout) = self.layout()?;
-                let field = self.var_u32()?;
+                let (ty, layout) = self.layout()?;
+                let index = self.var_u32()?;
+                let field = index;
                 let &(field, access) = layout
                     .fields
                     .get(field as usize)
@@ -1243,6 +1294,9 @@ impl Compiler<'_> {
                         access,
                         signed: sub == 3,
                     };
+                    if access == Access::Word {
+                        self.word_result(ty, Some(index))?;
+                    }
                     self.emit_value(Op::Gc(op), 1, access)
                 }
             }
@@ -1271,7 +1325,7 @@ impl Compiler<'_> {
                 self.emit(Op::Gc(op), 2, 1)
             }
             11..=14 | 16 | 17 => {
-                let (_, layout) = self.layout()?;
+                let (ty, layout) = self.layout()?;
                 let (_, access) = layout.fields[0];
                 match sub {
                     14 => self.emit(Op::Gc(gc::Op::ArraySet { access }), 2 + slots(access), 0),
@@ -1283,6 +1337,9 @@ impl Compiler<'_> {
                     _ => {
                         let signed = sub == 12;
                         let op = gc::Op::ArrayGet { access, signed };
+                        if access == Access::Word {
+                            self.word_result(ty, None)?;
+                        }
                         self.emit_value(Op::Gc(op), 2, access)
                     }
                 }
