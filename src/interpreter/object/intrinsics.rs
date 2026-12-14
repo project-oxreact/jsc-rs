@@ -219,6 +219,7 @@ pub(crate) enum BuiltinFrame {
     StringSearch,
     RegExpReplace,
     RegExpExec,
+    RegExpCompile,
     RegExpFlagsGetter,
     DerivedRegExp,
     RegExp {
@@ -418,6 +419,7 @@ impl BuiltinFrame {
             | Self::StringSubstr => 2,
             Self::ParseInt | Self::Math("atan2" | "hypot" | "imul" | "min" | "max" | "pow") => 2,
             Self::WasmCustomSections => 2,
+            Self::RegExpCompile => 2,
             _ => 1,
         }
     }
@@ -875,6 +877,7 @@ impl Realm {
             "replaceAll",
             BuiltinFrame::StringReplace(true),
         )?;
+        method(roots.regexp, "compile", BuiltinFrame::RegExpCompile)?;
         method(roots.regexp, "exec", BuiltinFrame::RegExpExec)?;
         method(roots.string, "split", BuiltinFrame::StringSplit)?;
         method(roots.string, "matchAll", BuiltinFrame::StringMatchAll)?;

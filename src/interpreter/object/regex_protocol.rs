@@ -91,6 +91,9 @@ impl Runtime<'_> {
                 {
                     return Err(Error::Heap);
                 }
+                // Only a subclass construction reaches this step.
+                let home = realm.constructor_roots(target)?.regexp;
+                realm.regexes.set_origin(matcher.identity(), home, false);
                 Ok(R::Object(matcher.clone()))
             }
             (Construct, [pattern, flags]) => {

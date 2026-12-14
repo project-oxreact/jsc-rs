@@ -1119,6 +1119,10 @@ impl Compiler<'_> {
                 ));
             }
             RegExpReplace => return Ok((self.regexp_replace_frame(first)?, 2)),
+            RegExpCompile => {
+                let inputs = [first - 1, first, first + 1];
+                return Ok((self.regexp_compile(&inputs, call)?, 2));
+            }
             RegExpExec => {
                 let receiver = first - 1;
                 self.emit_call(

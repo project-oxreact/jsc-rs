@@ -357,7 +357,6 @@ impl Compiler<'_> {
             Host::ArrayIteration(method) => self.array_iteration(method, &inputs, call)?,
             Host::RegExpMethod(RegExpMethod::Test) => self.regexp_test(&inputs, call)?,
             Host::RegExpMethod(RegExpMethod::Exec) => self.regexp_exec(&inputs, call)?,
-            Host::RegExpMethod(RegExpMethod::Compile) => self.regexp_compile(&inputs, call)?,
             Host::StringMethod(StringMethod::ToString) => {
                 self.regexp_to_string_call(&inputs, call)?
             }
