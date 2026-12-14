@@ -101,23 +101,31 @@ impl<'a> Runtime<'a> {
         let option = |index: usize| text(&argument(args, index));
         let calendar = option(3)?;
         let numbering_system = option(4)?;
-        let time_zone = option(5)?;
-        let hour_cycle = option(7)?;
+        let hour_cycle = option(6)?;
+        let time_zone = option(7)?;
         let weekday = option(8)?;
-        let year = option(9)?;
-        let month_option = option(10)?;
-        let day = option(11)?;
-        let hour = option(12)?;
-        let minute = option(13)?;
-        let second = option(14)?;
+        let year = option(10)?;
+        let month_option = option(11)?;
+        let day = option(12)?;
+        let hour = option(14)?;
+        let minute = option(15)?;
+        let second = option(16)?;
+        if (!undefined(&args[20]) || !undefined(&args[21]))
+            && args[8..=18].iter().any(|v| !undefined(v))
+        {
+            return Err(self.throw_type_error(
+                "dateStyle and timeStyle may not be used with other DateTimeFormat options",
+                site,
+            ));
+        }
         let options = Options {
             calendar: calendar.as_deref(),
             numbering_system: numbering_system.as_deref(),
             time_zone: time_zone.as_deref(),
-            hour12: if undefined(&argument(args, 6)) {
+            hour12: if undefined(&argument(args, 5)) {
                 None
             } else {
-                Some(argument(args, 6).truthy())
+                Some(argument(args, 5).truthy())
             },
             hour_cycle: hour_cycle.as_deref(),
             weekday: text_style(weekday, "weekday")
@@ -134,17 +142,12 @@ impl<'a> Runtime<'a> {
                 .map_err(|message| self.throw_range_error(&message, site))?,
             unsupported: &[],
         };
-        for index in 15..=20 {
-            if !undefined(&argument(args, index)) {
-                let opcode = match index {
-                    15 => "Intl.DateTimeFormat era",
-                    16 => "Intl.DateTimeFormat dayPeriod",
-                    17 => "Intl.DateTimeFormat fractionalSecondDigits",
-                    18 => "Intl.DateTimeFormat timeZoneName",
-                    19 => "Intl.DateTimeFormat dateStyle",
-                    _ => "Intl.DateTimeFormat timeStyle",
-                };
-                return Err(self.datetime_error(FormatError::Unsupported(opcode), site));
+        for index in [9, 13, 17, 18, 20, 21] {
+            if !undefined(&args[index]) {
+                return Err(self.datetime_error(
+                    FormatError::Unsupported(crate::intl_date_time_format::OPTION_KEYS[index - 3]),
+                    site,
+                ));
             }
         }
         let datetime = DateTimeFormat::new(&list(&args[2])?, options)
@@ -194,19 +197,33 @@ impl<'a> Runtime<'a> {
     ) -> Result<R, Error> {
         let first = &args[0];
         match name {
-            "options" if undefined(first) => {
-                // An absent options argument must not consult Object.prototype.
-                let realm = self.realm();
-                realm.collect()?;
-                return realm.load(realm.space.new_object(None).map_err(|_| Error::Heap)?);
+            "target" => {
+                return Ok(match first {
+                    R::Object(o)
+                        if o.is_constructor()
+                            || matches!(
+                                o.host_constructor(),
+                                Some(HostConstructor::IntlDateTimeFormat)
+                            ) =>
+                    {
+                        first.clone()
+                    }
+                    _ => Word::UNDEFINED.into(),
+                });
             }
-            "options" => return self.intl_to_object(first, site),
-            "localeMatcher" => {
-                if !matches!(text(first)?.as_deref(), None | Some("lookup" | "best fit")) {
-                    return Err(self.throw_range_error(
-                        "localeMatcher must be either \"lookup\" or \"best fit\"",
-                        site,
-                    ));
+            "fractionalSecondDigits" if !undefined(first) => {
+                let n = first.try_to_number()?;
+                if !(1.0..=3.0).contains(&n) {
+                    return Err(
+                        self.throw_range_error("fractionalSecondDigits is out of range", site)
+                    );
+                }
+                return Ok(Word::from_i32(n as i32).into());
+            }
+            key if crate::intl_date_time_format::OPTION_KEYS.contains(&key) => {
+                if let Some(value) = text(first)? {
+                    crate::intl_date_time_format::validate_option(key, &value)
+                        .map_err(|e| self.datetime_error(e, site))?;
                 }
                 return Ok(first.clone());
             }
