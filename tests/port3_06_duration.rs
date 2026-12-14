@@ -73,3 +73,11 @@ fn duration_fractional_plurals_and_numbering_fallback() -> std::io::Result<()> {
         include_str!("port3_06_duration/fractions.txt"),
     )
 }
+
+#[test]
+fn duration_plural_precision_boundaries() -> std::io::Result<()> {
+    compare(
+        include_str!("port3_06_duration/precision.js"),
+        include_str!("port3_06_duration/precision.txt"),
+    )
+}

@@ -149,10 +149,12 @@ impl Formatter {
                 });
             }
             if !digital {
+                let coefficient = numeric.coefficient.as_deref().ok_or(Error::Heap)?;
+                let operand = self.data.plural_operand(coefficient)?;
                 parts = number::duration_unit(
-                    self.data.plural(numeric.coefficient.as_deref())?,
+                    self.data.plural(&operand)?,
                     self.data.unit(i, &self.units[i].style)?,
-                    numeric.coefficient.as_deref(),
+                    Some(&operand),
                     parts,
                 )?;
                 // A unit prefix may end in a space immediately before a

@@ -122,6 +122,16 @@ function fractionRules(locale, ints, integers, zeros, base) {
     return ":"+intern("fractions",[operand, +precision, ...ids].join(","));
 }
 
+// CLDR 48 cardinal rules with modulo tests on the absolute number (n).
+// ICU computes n in binary64 after formatting, but i, v and f come from
+// the exact displayed digits. Only these modulo tests can distinguish
+// rounding at large magnitudes from the usual integer/fraction tables.
+// Source: ICU 78.3 plurals resource, cardinal rules (LICENSE-UNICODE).
+const numberOperands = new Map([
+    ["ar","n"], ["be","n"], ["br","n"], ["kw","n"], ["mt","n"],
+    ["lt","n,f=0"], ["ro","n,v=0"], ["lv","n+f"], ["prg","n+f"]
+]);
+
 function unitForms(locale) {
     const rules = new Intl.PluralRules(locale);
     const visible = new Intl.PluralRules(locale,{minimumFractionDigits:1});
@@ -132,8 +142,21 @@ function unitForms(locale) {
     const zeros = ints.map(i=>categories[visible.select(i)]).join("");
     const plural = intern("plural",[integers,zeros,fractions.join("")].join("/"))
         + fractionRules(locale,ints,integers,zeros,fractions);
+    // A nonzero multiple of a million can take a distinct category.
+    // Generate both the integer and padded forms at the repeating index.
+    const million = select(1000000);
+    const padded = categories[visible.select(1000000)];
+    const operand = numberOperands.get(locale.split("-")[0]);
+    const extended = million!==integers[100] || padded!==zeros[100];
+    if (operand || extended) {
+        const replace = (row,c)=>row.slice(0,100)+c+row.slice(101);
+        const override = extended ? intern("million",[
+            replace(integers,million),replace(zeros,padded),fractions.join("")
+        ].join("/")) : "";
+        row("operand",locale,(operand || "i")+"|"+override);
+    }
     const sample = new Map();
-    for (const n of [1.5,5,3,2,1,0,11,100, ...ints])
+    for (const n of [1.5,5,3,2,1,0,11,100, ...ints,1000000])
         if(!sample.has(select(n))) sample.set(select(n),n);
     const forms = [];
     for (const unit of units) {

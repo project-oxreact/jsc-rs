@@ -4,6 +4,7 @@
 use super::*;
 use crate::intl::{self, LocaleData, LocaleMatcher, ResolveLocaleOptions};
 use crate::intl_number_format::NumberSymbols;
+use std::borrow::Cow;
 use std::sync::LazyLock;
 
 #[derive(Default)]
@@ -14,6 +15,8 @@ struct Data {
     symbols: Vec<&'static str>,
     lists: Vec<&'static str>,
     plurals: Vec<&'static str>,
+    operands: HashMap<&'static str, &'static str>,
+    millions: Vec<&'static str>,
     fractions: Vec<&'static str>,
     fraction_plurals: Vec<&'static str>,
     patterns: Vec<&'static str>,
@@ -40,6 +43,11 @@ static DATA: LazyLock<Data> = LazyLock::new(|| {
                 data.rows.insert(key, value);
                 continue;
             }
+            "operand" => {
+                data.operands.insert(key, value);
+                continue;
+            }
+            "million" => &mut data.millions,
             "symbols" => &mut data.symbols,
             "list" => &mut data.lists,
             "plural" => &mut data.plurals,
@@ -90,6 +98,15 @@ fn record(table: &[&'static str], key: &str) -> Result<&'static str, Error> {
     table.get(index).copied().ok_or(Error::Heap)
 }
 
+#[derive(Clone, Copy)]
+enum Operand {
+    Decimal,
+    Number,
+    ZeroFraction,
+    NoDecimals,
+    NumberAndFraction,
+}
+
 pub(super) struct Profile {
     pub symbols: NumberSymbols,
     pub primary: usize,
@@ -98,24 +115,66 @@ pub(super) struct Profile {
     pub unsigned_prefix: String,
     pub separator: String,
     plural: &'static str,
+    operand: Operand,
+    million: Option<&'static str>,
     fractions: Option<&'static str>,
     patterns: &'static str,
     list: [String; 4],
 }
 
 impl Profile {
+    // ICU computes the CLDR n operand from the formatted decimal. Only
+    // the category lookup sees this conversion. Displayed digits and the
+    // operands i, v, f and t retain the original decimal precision.
+    pub fn plural_operand<'a>(&self, coefficient: &'a str) -> Result<Cow<'a, str>, Error> {
+        let exact = Cow::Borrowed(coefficient);
+        let (integer, fraction) = coefficient.split_once('.').unwrap_or((coefficient, ""));
+        // Below 10^7 half a binary64 ULP is less than one nanosecond.
+        if integer.len() < 8 || matches!(self.operand, Operand::Decimal) {
+            return Ok(exact);
+        }
+        match self.operand {
+            Operand::NoDecimals if !fraction.is_empty() => return Ok(exact),
+            Operand::ZeroFraction if fraction.bytes().any(|b| b != b'0') => return Ok(exact),
+            _ => {}
+        }
+        let n = coefficient.parse::<f64>().map_err(|_| Error::Heap)?;
+        if n.fract() != 0.0 {
+            return Ok(exact);
+        }
+        // A duration's largest possible field is below 10^26.
+        let n = n as u128;
+        if matches!(self.operand, Operand::NumberAndFraction) && !fraction.is_empty() {
+            // In the combined CLDR rule, either n or f can select one.
+            // This takes precedence over zero from either operand.
+            let f = fraction.parse::<u32>().map_err(|_| Error::Heap)?;
+            let pair = fraction.len() == 2;
+            let n_one = n % 10 == 1 && n % 100 != 11;
+            let f_one = f % 10 == 1 && !(pair && f == 11);
+            let f_zero = pair && (11..=19).contains(&f);
+            if !n_one && (f_one || f_zero) {
+                return Ok(exact);
+            }
+        }
+        Ok(Cow::Owned(n.to_string()))
+    }
+
     // CLDR uses the displayed decimal digits, including padding, after
     // truncation. A duration has at most nine fraction digits.
-    pub fn plural(&self, coefficient: Option<&str>) -> Result<&'static str, Error> {
+    pub fn plural(&self, coefficient: &str) -> Result<&'static str, Error> {
+        let (integer, digits) = coefficient.split_once('.').unwrap_or((coefficient, ""));
+        if digits.bytes().all(|d| d == b'0') {
+            if let Some(million) = self.million
+                && integer.len() > 6
+                && integer.ends_with("000000")
+            {
+                return Ok(million);
+            }
+            return Ok(self.plural);
+        }
         let Some(rules) = self.fractions else {
             return Ok(self.plural);
         };
-        let Some((_, digits)) = coefficient.and_then(|s| s.split_once('.')) else {
-            return Ok(self.plural);
-        };
-        if digits.bytes().all(|d| d == b'0') {
-            return Ok(self.plural);
-        }
         let mut fields = rules.split(',');
         let operand = fields.next().ok_or(Error::Heap)?;
         let precision = fields.next() == Some("1");
@@ -205,6 +264,22 @@ pub(super) fn resolve(
         .into_iter()
         .next()
         .map_or_else(|| default.to_owned(), |pair| pair.1);
+    let (operand, million) = DATA
+        .operands
+        .get(result.data_locale.as_str())
+        .and_then(|s| s.split_once('|'))
+        .unwrap_or(("i", ""));
+    let operand = match operand {
+        "i" => Operand::Decimal,
+        "n" => Operand::Number,
+        "n,f=0" => Operand::ZeroFraction,
+        "n,v=0" => Operand::NoDecimals,
+        "n+f" => Operand::NumberAndFraction,
+        _ => return Err(Error::Heap),
+    };
+    let million = (!million.is_empty())
+        .then(|| record(&DATA.millions, million))
+        .transpose()?;
     let mut rules = fields.next().ok_or(Error::Heap)?.split(':');
     let plural = record(&DATA.plurals, rules.next().ok_or(Error::Heap)?)?;
     let fractions = rules
@@ -273,6 +348,8 @@ pub(super) fn resolve(
             unsigned_prefix,
             separator,
             plural,
+            operand,
+            million,
             fractions,
             patterns,
             list,
