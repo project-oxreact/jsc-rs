@@ -233,6 +233,10 @@ summary["binaries"] = {
 }
 summary["repository_revision"] = profile.get("repository_revision")
 summary["repository_dirty"] = profile.get("repository_dirty")
+summary["source"] = profile.get("source")
+summary["compiler"] = profile.get("compiler")
+summary["cpu"] = profile.get("cpu")
+summary["linked_libraries"] = profile.get("linked_libraries")
 params = (profile.get("icu") or {}).get("params") or {}
 tzdata = (profile.get("icu") or {}).get("tzdata") or {}
 summary["data"] = {
