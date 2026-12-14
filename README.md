@@ -183,7 +183,7 @@ DFG, FTL and automatic tier selectors (55 pairs), and compares it with the Rust
 candidate in separate processes. It audits one release-or-debug profile, hashes
 both shells and both engine libraries, and runs thirteen paired C clients. It
 refuses an empty or truncated case set, a split profile and a foreign library,
-and keeps known failures red. See [the recorded results](tools/parity/results/red-list.md).
+and keeps known failures red. See the [integrated results and remaining work](tools/parity/results/parity2/README.md).
 
 ## Licensing
 

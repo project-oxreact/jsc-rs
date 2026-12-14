@@ -1,0 +1,9 @@
+{
+  "kind": "clients",
+  "clients_version": "1.0",
+  "profile": "release",
+  "clients": 13,
+  "library_sha256": "b2da66786351fe6739ef773ba645a6ad26761e3a0ebbccd8d99d4c14ae060fb9",
+  "library_size": 13440248,
+  "shell_sha256": "dd69ad10dfd080ea34549cb4e4dcef953a831e0e191f48c524ea2ccf373d837f"
+}

@@ -1,0 +1,12 @@
+mode	case	pairs	paired_median	low95	high95	status
+auto	allocate	30	3.6055	3.4839	3.6659	slow
+auto	arithmetic	30	0.6402	0.6295	0.6755	within
+auto	array	30	0.7212	0.7017	0.7491	within
+auto	calls	30	0.6506	0.6368	0.6786	within
+auto	field	30	0.7242	0.6969	0.7504	within
+auto	json	30	1.2081	1.1901	1.2506	slow
+auto	launch	30	0.1197	0.1106	0.1297	within
+auto	promise	30	0.8951	0.8477	0.9062	within
+auto	regexp	30	1.6034	1.5244	1.6368	slow
+auto	typed	30	0.7918	0.7661	0.7984	within
+auto	wasm	30	0.1744	0.1692	0.1785	within

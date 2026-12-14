@@ -1,0 +1,5 @@
+case	calls_per_batch	cpp_ns	rust_ns	paired_ratio	low	high
+callback	500	259.3	1597.4	6.19	5.74	6.61
+arithmetic	8	807.2	3235.4	4.09	1.09	4.16
+field	8	806.1	67905.9	84.31	80.51	88.33
+array	8	1136.0	126802.6	111.38	107.62	114.51

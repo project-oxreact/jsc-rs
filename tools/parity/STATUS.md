@@ -1,4 +1,8 @@
-# Linux port checkpoint
+# Linux port checkpoints
+
+The [integrated parity results](results/parity2/README.md) cover the combined
+work of all ten workstreams. The tables below describe the earlier harness
+checkpoint at the revision in [its summary](results/summary.json).
 
 Rust source builds on Linux x86-64 with the pinned toolchain. The reference is
 JSCOnly at WebKit `6468bf53e0a3a1fb364fc0bd894b35dbc50af01b`. Tests used UTC and

@@ -1,0 +1,41 @@
+id	status	revision	evidence	next_check
+01-1	partial	81847182	tools/parity/profile.py	Record CPU and all compiler flags per runner
+01-2	partial	63525388	tests/parity2_01_capture.rs	Validate additional owner manifests and negative phases
+01-3	open	29421e2a	tools/parity/replay262.py	Run complete applicable suites and package checks
+01-4	partial	3d05717d	tools/parity/results/parity2/summary.json	Rebuild all feature combinations at the integrated revision
+02-1	partial	e776690c	tests/parity2_02_typed.rs	Exercise broader alias graphs and detached storage
+02-2	partial	b40e283a	tests/parity2_02_typed.rs	Extend lifetime checks with sanitizers
+02-3	partial	e5aef60a	tests/parity2_02_calls.rs	Measure evaluator queue contention under sustained workloads
+02-4	partial	3d05717d	tools/parity/results/parity2/bridge-candidate.txt	Meet persistent host latency and memory gates
+03-1	partial	a7eaa05c	tests/parity2_03_diagnostics.rs	Check all exceptional API paths and nested origins
+03-2	partial	a8cfc957	tests/parity2_03_classes.rs	Expand custom global and inheritance tests
+03-3	partial	3d05717d	tests/finish_03_linkage.rs	Test per-name behavior and platform clients
+03-4	open	3d05717d	tools/parity/results/parity2/exports.tsv	Complete positive, negative and lifetime matrix
+04-1	partial	07780bce	tests/parity2_04_language.rs	Broaden grammar and negative-phase coverage
+04-2	partial	5a36ca7e	tests/parity2_04_language.rs	Expand construction and derived receiver combinations
+04-3	partial	a9aee3b8	tests/parity2_04_link.rs	Check all linked metadata and cache invalidation
+04-4	partial	3d05717d	evidence/04/README.md	Verify beyond six selected language cases
+05-1	partial	3ab9b8c9	tests/parity2_05_iterator_proposals.rs	Complete iterator and collection corpus
+05-2	partial	e3480a26	tests/parity2_05_array_length.rs	Extend GC and descriptor observation tests
+05-3	partial	3733e5e7	tools/parity/results/parity2/perf/raw-repeat.jsonl	Profile allocation and RegExp hot paths
+05-4	open	3d05717d	tools/parity/results/parity2/budget.txt	Resolve six standard-budget failures
+06-1	partial	8cfa93f5	tests/parity2_06_datetime.rs	Check unsupported locales and data versions
+06-2	partial	6355ca90	tests/parity2_06_zone.rs	Expand transition and calendar cases
+06-3	partial	1f1c3f55	tests/parity2_06_relative_time.rs	Implement remaining Intl services
+06-4	open	3d05717d	tools/parity/results/parity2/backlog.tsv	Resolve 79 Intl cases and verify effect order across locales
+07-1	partial	1ffcb5d8	tests/parity2_07_temporal_plain_time.rs	Complete remaining Duration and Instant methods
+07-2	partial	055585ea	tests/parity2_04_partial_date.rs	Build PlainDateTime then ZonedDateTime
+07-3	open	3d05717d	tools/parity/results/parity2/backlog.tsv	Add controlled clock, calendars and cross-type locale calls
+07-4	open	3d05717d	tools/parity/results/parity2/backlog.tsv	Resolve 444 Temporal cases and run complete suites
+08-1	partial	70582428	tests/parity2_08_root_resume_stress.rs	Expand nested suspend and collection sequences
+08-2	partial	70582428	src/heap.rs	Measure pauses and retention under sustained traffic
+08-3	partial	125cdced	tests/parity2_08_promise_proxy.rs	Trace repeated frames, module jobs and inspector events
+08-4	open	3d05717d	tools/parity/results/parity2/perf/summary.tsv	Verify memory plateaus and pause percentiles
+09-1	partial	51a7ed5c	tests/parity2_09_simd.rs	Check feature stages outside SIMD
+09-2	partial	51a7ed5c	src/wasm_exec/simd.rs	Expand atomics, references, GC, exceptions and streaming
+09-3	open	51a7ed5c	tests/parity2_09_simd.rs	Lower native SIMD and time JS crossings independently
+09-4	open	51a7ed5c	tests/parity2_09_simd.rs	Verify all enabled compiled opcode families
+10-1	partial	8780ac15	tools/parity/results/parity2/perf/tiers.jsonl	Separate compiled execution time from entry counts
+10-2	partial	94bd8f85	tests/parity2_10_property_index_guards.rs	Extend mutation and invalidation guard coverage
+10-3	partial	5ce5f2b2	tests/parity2_10_retained.rs	Extend call and object lowering with precise exits
+10-4	failed	3d05717d	tools/parity/results/parity2/perf/auto.tsv	Meet fresh and warm speed gates

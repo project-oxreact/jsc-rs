@@ -1,0 +1,29 @@
+source	compiled	declined	returns	exits	budget_exits	mapped_bytes
+(function add(x){return x+1})	1	0	6997	0	0	1139
+(function add(x){return x+1})	1	0	6997	0	0	1139
+(function add(x){return x+1})	1	0	6997	0	0	1139
+(function add(x){return x+1})	1	0	6997	0	0	1139
+(function add(x){return x+1})	1	0	6997	0	0	1139
+(function add(x){return x+1})	1	0	6997	0	0	1139
+(function add(x){return x+1})	1	0	6997	0	0	1139
+(function f(x){let s=0;for(let i=0;i<500;i++)s=(s+x+i)|0;return s})	1	0	109	0	0	3331
+(function f(x){let s=0;for(let i=0;i<500;i++)s=(s+x+i)|0;return s})	1	0	109	0	0	3331
+(function f(x){let s=0;for(let i=0;i<500;i++)s=(s+x+i)|0;return s})	1	0	109	0	0	3331
+(function f(x){let s=0;for(let i=0;i<500;i++)s=(s+x+i)|0;return s})	1	0	109	0	0	3331
+(function f(x){let s=0;for(let i=0;i<500;i++)s=(s+x+i)|0;return s})	1	0	109	0	0	3331
+(function f(x){let s=0;for(let i=0;i<500;i++)s=(s+x+i)|0;return s})	1	0	109	0	0	3331
+(function f(x){let s=0;for(let i=0;i<500;i++)s=(s+x+i)|0;return s})	1	0	109	0	0	3331
+(function f(x){let o={a:x};for(let i=0;i<80;i++)o.a+=i;return o.a})	0	1	0	0	0	0
+(function f(x){let o={a:x};for(let i=0;i<80;i++)o.a+=i;return o.a})	0	1	0	0	0	0
+(function f(x){let o={a:x};for(let i=0;i<80;i++)o.a+=i;return o.a})	0	1	0	0	0	0
+(function f(x){let o={a:x};for(let i=0;i<80;i++)o.a+=i;return o.a})	0	1	0	0	0	0
+(function f(x){let o={a:x};for(let i=0;i<80;i++)o.a+=i;return o.a})	0	1	0	0	0	0
+(function f(x){let o={a:x};for(let i=0;i<80;i++)o.a+=i;return o.a})	0	1	0	0	0	0
+(function f(x){let o={a:x};for(let i=0;i<80;i++)o.a+=i;return o.a})	0	1	0	0	0	0
+(function f(x){let a=[x,2,3,4],s=0;for(let i=0;i<128;i++)s+=a[i&3];return s})	0	1	0	0	0	0
+(function f(x){let a=[x,2,3,4],s=0;for(let i=0;i<128;i++)s+=a[i&3];return s})	0	1	0	0	0	0
+(function f(x){let a=[x,2,3,4],s=0;for(let i=0;i<128;i++)s+=a[i&3];return s})	0	1	0	0	0	0
+(function f(x){let a=[x,2,3,4],s=0;for(let i=0;i<128;i++)s+=a[i&3];return s})	0	1	0	0	0	0
+(function f(x){let a=[x,2,3,4],s=0;for(let i=0;i<128;i++)s+=a[i&3];return s})	0	1	0	0	0	0
+(function f(x){let a=[x,2,3,4],s=0;for(let i=0;i<128;i++)s+=a[i&3];return s})	0	1	0	0	0	0
+(function f(x){let a=[x,2,3,4],s=0;for(let i=0;i<128;i++)s+=a[i&3];return s})	0	1	0	0	0	0

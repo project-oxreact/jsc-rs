@@ -1,6 +1,8 @@
 # Parity gate
 
-See the [Linux checkpoint](STATUS.md) for measured coverage and remaining gaps.
+See the [integrated Linux results](results/parity2/README.md) for the paired
+Test262 screens, C bridge, performance measurements and remaining gaps.
+The [earlier harness checkpoint](STATUS.md) covers the feature matrix.
 
 `tools/parity/` is the behaviour ledger for the port. It records the pinned
 native reference, replays the same eleven cases through the interpreter,

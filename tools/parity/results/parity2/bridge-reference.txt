@@ -1,0 +1,7 @@
+same=1
+writeException=0
+C-to-JS=77
+JS-to-C=88
+threw line=41
+sourceURL=case.js
+namedClass=1

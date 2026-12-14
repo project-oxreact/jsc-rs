@@ -2,7 +2,7 @@
   "kind": "exports",
   "exports_version": "1.0",
   "headers": "$WEBKIT_RELEASE/JavaScriptCore/Headers",
-  "library": "/tmp/parity2-01/release/libjsc_rs.so",
+  "library": "$CARGO_TARGET_DIR/release/libjsc_rs.so",
   "public": 118,
   "dynamic": 130,
   "missing": [],
