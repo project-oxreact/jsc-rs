@@ -24,6 +24,7 @@ pub(crate) use zoned_date_time::ZdtOp;
 /// Host operations invoked by Temporal intrinsic frames.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TemporalOp {
+    Now(&'static str),
     Partial(PartialOp),
     PlainDateTime(PdtOp),
     ZonedDateTime(ZdtOp),
@@ -1285,6 +1286,9 @@ impl Compiler<'_> {
         first: i32,
     ) -> Result<(i32, usize)> {
         match frame {
+            TemporalFrame::Now(name) => {
+                Ok((self.temporal_host(TemporalOp::Now(name), &[first])?, 1))
+            }
             TemporalFrame::DurationConstruct(count) => self.temporal_duration_construct(count),
             TemporalFrame::DurationCall => self.temporal_duration_call(),
             TemporalFrame::DurationFrom => self.temporal_duration_from(first),

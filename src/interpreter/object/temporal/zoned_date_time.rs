@@ -223,7 +223,7 @@ impl Runtime<'_> {
             .ok_or_else(|| self.throw_range_error(&format!("invalid calendar '{text}'"), site))
     }
 
-    fn create_zoned_date_time_intrinsic(&self, zdt: ZonedDateTime) -> Result<R, Error> {
+    pub(super) fn create_zoned_date_time_intrinsic(&self, zdt: ZonedDateTime) -> Result<R, Error> {
         let prototype = self
             .realm
             .prototypes()?

@@ -7,6 +7,7 @@
 //! keyed by heap object identity and pruned alongside the other realm slot tables.
 
 mod calendars;
+mod now;
 use calendars::{DateFieldMode, era_field, validated_calendar};
 mod partial_date;
 mod plain_date_time;
@@ -344,6 +345,24 @@ impl Realm {
         };
         define(global, "Temporal", namespace, true)?;
         self.define_tag(namespace, "Temporal")?;
+        let now = self.space.new_object(Some(object))?;
+        define(namespace, "Now", now, true)?;
+        self.define_tag(now, "Temporal.Now")?;
+        for name in [
+            "instant",
+            "timeZoneId",
+            "plainDateISO",
+            "plainDateTimeISO",
+            "plainTimeISO",
+            "zonedDateTimeISO",
+        ] {
+            let f = self.dynamic_intrinsic(
+                function,
+                name,
+                HostConstructor::Builtin(BuiltinFrame::Temporal(TemporalFrame::Now(name))),
+            )?;
+            define(now, name, f, true)?;
+        }
 
         let prototype = self.space.new_object(Some(object))?;
         let constructor =
@@ -1127,6 +1146,7 @@ impl Runtime<'_> {
         use crate::compiler::temporal::TemporalOp;
         let first = argument(args, 0);
         match op {
+            TemporalOp::Now(name) => self.temporal_now(name, &first, site),
             TemporalOp::Partial(op) => self.partial_op(op, args, site),
             TemporalOp::PlainDateTime(op) => self.pdt_op(op, args, site),
             TemporalOp::ZonedDateTime(op) => self.zdt_op(op, args, site),
