@@ -19,6 +19,22 @@ impl ScriptHost for Builtin {
         }
     }
 
+    fn read_global(self) -> Option<(bool, bool)> {
+        if let Host::ReadGlobal {
+            check_lexical,
+            typeof_,
+        } = self.host
+        {
+            Some((check_lexical, typeof_))
+        } else {
+            None
+        }
+    }
+
+    fn missing_intrinsic(receiver: &RuntimeValue, key: &RuntimeValue) -> bool {
+        builtins::missing_intrinsic(receiver, key)
+    }
+
     fn deferred_observation(
         self,
         table: &crate::modules::DeferredMap,
@@ -785,6 +801,40 @@ impl Compiler<'_> {
                     self.emit_call(Callee::Host(get), &[first - 1], call, false)?,
                     0,
                 ));
+            }
+            GlobalRead(typeof_) => {
+                let global = self.global_object()?;
+                let has = self.local()?;
+                self.emit(
+                    "op_in_by_val",
+                    &[Register(has), Register(global), Register(first)],
+                )?;
+                let found = self.out.new_label();
+                let done = self.out.new_label();
+                let result = self.local()?;
+                self.out
+                    .branch(opcode("op_jtrue"), &[Register(has)], found)?;
+                if typeof_ {
+                    let undef = self.constant(Word::UNDEFINED)?;
+                    self.mov(result, undef)?;
+                    self.out.branch(opcode("op_jmp"), &[], done)?;
+                } else {
+                    let prefix = self.constant(RuntimeValue::text("Can't find variable: "))?;
+                    let msg = self.binary(BinaryOp::Add, prefix, first, 0)?;
+                    let kind = interpreter::ERROR_NAMES
+                        .iter()
+                        .position(|n| *n == "ReferenceError")
+                        .ok_or(Error::Limit)?;
+                    self.emit(
+                        "op_throw_static_error",
+                        &[Register(msg), Unsigned(kind as u32)],
+                    )?;
+                }
+                self.out.bind(found)?;
+                let val = self.get_member((global, first))?;
+                self.mov(result, val)?;
+                self.out.bind(done)?;
+                return Ok((result, 1));
             }
             ObjectSetProto => {
                 // RequireObjectCoercible precedes the check for an invalid prototype.

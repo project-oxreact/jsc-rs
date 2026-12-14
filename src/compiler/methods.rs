@@ -213,6 +213,11 @@ impl Compiler<'_> {
         } else {
             None
         };
+        let host = if borrowed.is_none() && matches!(host, Some(Host::Forward(false))) {
+            None
+        } else {
+            host
+        };
         let (receiver, mut key) = if let Some((_, lookup, _)) = borrowed {
             let key = Self::spelled_key(p, property).expect("borrowed call or apply");
             (lookup.method, self.constant(RuntimeValue::text(&key))?)
@@ -371,9 +376,7 @@ impl Compiler<'_> {
         if let Some((_, _, args)) = borrowed {
             self.out.bind(args)?;
         }
-        for &argument in arguments {
-            inputs.push(self.expr(p, argument, depth)?);
-        }
+        self.eval_arguments(p, arguments, &mut inputs, depth)?;
         let Some((host, found, _)) = dispatch else {
             let public_key = !grouped && !matches!(property, Property::Private(_));
             return self.script_method(function, &inputs, public_key.then_some(key), call);
@@ -1038,20 +1041,20 @@ impl Compiler<'_> {
         key: Option<i32>,
         call: (usize, usize),
     ) -> Result<i32> {
-        // Non-callability is observed after argument effects, unlike a
-        // failed lookup. The check retains the call's source for TypeError.
-        let check: &[i32] = match key {
-            Some(key) => &[function, inputs[0], key],
-            None => &[function, inputs[0]],
-        };
-        self.emit_call(Callee::Host(Host::CheckMethod), check, call, false)?;
-        self.emit_call_with_receiver(
+        // Non-callability is checked by `op_call` after argument evaluation,
+        // using the recorded expression span and (on `undefined`) `method_keys`
+        // for unmaterialized intrinsic diagnostics.
+        let (dst, site) = self.emit_call_at(
             Callee::Register(function),
             &inputs[1..],
             call,
-            false,
+            CallKind::Call,
             Some(inputs[0]),
-        )
+        )?;
+        if let Some(key) = key {
+            self.method_keys.insert(site, key);
+        }
+        Ok(dst)
     }
 
     fn unsupported_member_call(&self, p: &Program, object: ExprId, property: &Property) -> bool {

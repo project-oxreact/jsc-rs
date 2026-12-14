@@ -135,8 +135,57 @@ impl Compiler<'_> {
         Ok((base, key))
     }
 
+    /// Read-only member evaluation (`obj.prop` / `obj[key]`) that avoids
+    /// snapshotting same-frame local variables when no later subexpression can
+    /// mutate them.
+    pub(super) fn member_read(
+        &mut self,
+        p: &Program,
+        id: ExprId,
+        depth: u16,
+    ) -> Result<(i32, i32)> {
+        match &p.expr(id).kind {
+            ExprKind::Member {
+                object,
+                property: Property::Named(key),
+                optional: false,
+            } => {
+                let base = match self.try_direct_local(p, *object)? {
+                    Some(reg) => reg,
+                    None => self.expr(p, *object, depth)?,
+                };
+                let key = self.constant(RuntimeValue::text(key))?;
+                Ok((base, key))
+            }
+            ExprKind::Member {
+                object,
+                property: Property::Computed(key_expr),
+                optional: false,
+            } => {
+                let primitive_literal = matches!(
+                    p.expr(*key_expr).kind,
+                    ExprKind::Number(_) | ExprKind::String(_) | ExprKind::Bool(_) | ExprKind::Null
+                );
+                let base =
+                    if primitive_literal && let Some(reg) = self.try_direct_local(p, *object)? {
+                        reg
+                    } else {
+                        self.expr(p, *object, depth)?
+                    };
+                let key = match self.try_direct_local(p, *key_expr)? {
+                    Some(reg) => reg,
+                    None => self.expr(p, *key_expr, depth)?,
+                };
+                Ok((base, key))
+            }
+            _ => self.member(p, id, depth),
+        }
+    }
+
     /// `ToPropertyKey` for a computed member reference. A nullish base
-    /// rejects the reference before the key conversion hooks run.
+    /// rejects the reference before the key conversion hooks run. Primitive
+    /// keys have no observable conversion hooks and bypass the slow path; the
+    /// downstream property opcode converts them directly.
     pub(super) fn computed_member_key(
         &mut self,
         base: i32,
@@ -148,6 +197,9 @@ impl Compiler<'_> {
         }
         let result = self.snapshot(key)?;
         let done = self.out.new_label();
+        let object = self.conversion_test("op_is_object", key)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(object)], done)?;
         self.out
             .branch(opcode("op_jundefined_or_null"), &[Register(base)], done)?;
         let primitive = self.primitive(key, call, conversion::Hint::KeyTag)?;

@@ -121,4 +121,74 @@ impl Runtime<'_> {
         }
         Ok(Word::UNDEFINED.into())
     }
+
+    /// Fast global identifier read (`ScriptLexicals` -> `globalThis` prototype
+    /// chain). Returns `Ok(None)` only when a `Proxy` is encountered in the
+    /// global prototype chain so the caller can fall back to the full VM
+    /// `HasProperty` + `Get` sequence.
+    pub(crate) fn try_read_global(
+        &self,
+        name: &R,
+        check_lexical: bool,
+        typeof_: bool,
+        site: Site<'_>,
+    ) -> Result<Option<R>, Error> {
+        let key = name.key()?;
+        let roots = self.realm.prototypes()?;
+        let space = &self.realm.space;
+        if check_lexical
+            && let Some(env) = roots.script_lexicals
+            && let Some(p) = space.get_own_property(env, &key).map_err(|_| Error::Heap)?
+        {
+            if p.value() == Some(&env) {
+                return Err(self.throw_error(
+                    "ReferenceError",
+                    &format!("Cannot access '{name}' before initialization."),
+                    site,
+                ));
+            }
+            if let Some(&value) = p.value() {
+                return self.realm.load(value).map(Some);
+            }
+        }
+        let global = roots.global;
+        let mut current = Some(global);
+        while let Some(obj) = current {
+            if space.proxy_slots(obj).map_err(|_| Error::Heap)?.is_some() {
+                return Ok(None);
+            }
+            if let Some(prop) = space.get_own_property(obj, &key).map_err(|_| Error::Heap)? {
+                return match prop {
+                    crate::property::Property::Data { value, .. } => {
+                        self.realm.load(value).map(Some)
+                    }
+                    crate::property::Property::Accessor { get, .. } => {
+                        if get == Value::UNDEFINED {
+                            Ok(Some(Word::UNDEFINED.into()))
+                        } else {
+                            Err(Error::Accessor(Box::new(
+                                crate::interpreter::AccessorCall {
+                                    function: self.realm.root(get)?,
+                                    receiver: R::Object(self.realm.root(global)?),
+                                    argument: None,
+                                    reflect: true,
+                                    proxy: None,
+                                },
+                            )))
+                        }
+                    }
+                };
+            }
+            current = space.get_prototype_of(obj).map_err(|_| Error::Heap)?;
+        }
+        if typeof_ {
+            Ok(Some(Word::UNDEFINED.into()))
+        } else {
+            Err(self.throw_error(
+                "ReferenceError",
+                &format!("Can't find variable: {name}"),
+                site,
+            ))
+        }
+    }
 }
