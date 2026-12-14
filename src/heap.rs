@@ -444,6 +444,113 @@ pub struct Collection {
     pub stale_edges: usize,
 }
 
+/// Power-of-two nanosecond pause histogram with zero heap allocation.
+///
+/// Bucket `0` covers `[0, 128)` ns, bucket `k` (`1..=30`) covers
+/// `[2^(k + 6), 2^(k + 7))` ns, and bucket `31` covers `>= 2^37` ns (~137 s).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PauseHistogram {
+    /// Total recorded pauses.
+    pub count: u64,
+    /// Cumulative pause duration in nanoseconds.
+    pub total_ns: u64,
+    /// Shortest recorded pause in nanoseconds (0 if `count == 0`).
+    pub min_ns: u64,
+    /// Longest recorded pause in nanoseconds (0 if `count == 0`).
+    pub max_ns: u64,
+    /// Log2 bucket counts.
+    pub buckets: [u64; Self::BUCKETS],
+}
+
+impl Default for PauseHistogram {
+    fn default() -> Self {
+        Self {
+            count: 0,
+            total_ns: 0,
+            min_ns: 0,
+            max_ns: 0,
+            buckets: [0; Self::BUCKETS],
+        }
+    }
+}
+
+impl PauseHistogram {
+    /// Number of logarithmic nanosecond buckets.
+    pub const BUCKETS: usize = 32;
+
+    /// Inclusive lower bound and exclusive upper bound (or `u64::MAX` for the
+    /// final overflow bucket) of bucket `index`, in nanoseconds.
+    #[must_use]
+    pub const fn bucket_bounds_ns(index: usize) -> (u64, u64) {
+        if index == 0 {
+            (0, 128)
+        } else if index + 1 >= Self::BUCKETS {
+            (1u64 << (Self::BUCKETS + 5), u64::MAX)
+        } else {
+            (1u64 << (index + 6), 1u64 << (index + 7))
+        }
+    }
+
+    #[must_use]
+    const fn bucket_index(duration_ns: u64) -> usize {
+        if duration_ns < 128 {
+            return 0;
+        }
+        let bit = 63 - duration_ns.leading_zeros() as usize;
+        let index = bit.saturating_sub(6);
+        if index >= Self::BUCKETS {
+            Self::BUCKETS - 1
+        } else {
+            index
+        }
+    }
+
+    /// Records one pause sample in nanoseconds.
+    pub fn record(&mut self, duration_ns: u64) {
+        if self.count == 0 {
+            self.min_ns = duration_ns;
+            self.max_ns = duration_ns;
+        } else {
+            self.min_ns = self.min_ns.min(duration_ns);
+            self.max_ns = self.max_ns.max(duration_ns);
+        }
+        self.count = self.count.saturating_add(1);
+        self.total_ns = self.total_ns.saturating_add(duration_ns);
+        let bucket = Self::bucket_index(duration_ns);
+        self.buckets[bucket] = self.buckets[bucket].saturating_add(1);
+    }
+
+    /// Arithmetic mean pause in nanoseconds, or 0 if no pauses were recorded.
+    #[must_use]
+    pub const fn mean_ns(&self) -> u64 {
+        if self.count == 0 {
+            0
+        } else {
+            self.total_ns / self.count
+        }
+    }
+
+    /// Conservative upper bound in nanoseconds for `percentile` in `[0.0, 100.0]`,
+    /// clamped to [`Self::max_ns`]. Returns `0` when empty.
+    #[must_use]
+    pub fn percentile_upper_ns(&self, percentile: f64) -> u64 {
+        if self.count == 0 {
+            return 0;
+        }
+        let p = percentile.clamp(0.0, 100.0);
+        let target = ((self.count as f64) * (p / 100.0)).ceil().max(1.0) as u64;
+        let mut seen = 0u64;
+        for (index, &bucket_count) in self.buckets.iter().enumerate() {
+            seen = seen.saturating_add(bucket_count);
+            if seen >= target {
+                let (_, upper) = Self::bucket_bounds_ns(index);
+                return upper.min(self.max_ns);
+            }
+        }
+        self.max_ns
+    }
+}
+
 /// Cumulative managed live-count and reclamation telemetry for a [`Heap`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Telemetry {
@@ -465,6 +572,8 @@ pub struct Telemetry {
     pub weak_count: usize,
     /// Total cells allocated over the heap's lifetime.
     pub total_allocated_cells: u64,
+    /// Cumulative bytes allocated (initial allocations plus positive cost growth).
+    pub total_allocated_bytes: u64,
     /// Completed Eden collections.
     pub eden_collections: u64,
     /// Completed full collections.
@@ -481,6 +590,14 @@ pub struct Telemetry {
     pub total_ephemeron_marks: u64,
     /// Total stale edges encountered during tracing.
     pub total_stale_edges: u64,
+    /// Duration of the most recent collection pause in nanoseconds.
+    pub last_pause_ns: u64,
+    /// Combined pause histogram across all collections.
+    pub pauses: PauseHistogram,
+    /// Pause histogram for Eden collections.
+    pub eden_pauses: PauseHistogram,
+    /// Pause histogram for full collections.
+    pub full_pauses: PauseHistogram,
     /// Summary of the most recent collection, if any.
     pub last_collection: Option<Collection>,
 }
@@ -490,6 +607,7 @@ struct HeapMetrics {
     peak_live_cells: usize,
     peak_live_bytes: usize,
     total_allocated_cells: u64,
+    total_allocated_bytes: u64,
     eden_collections: u64,
     full_collections: u64,
     total_freed_cells: u64,
@@ -498,6 +616,10 @@ struct HeapMetrics {
     total_weaks_cleared: u64,
     total_ephemeron_marks: u64,
     total_stale_edges: u64,
+    last_pause_ns: u64,
+    pauses: PauseHistogram,
+    eden_pauses: PauseHistogram,
+    full_pauses: PauseHistogram,
     last_collection: Option<Collection>,
 }
 
@@ -609,6 +731,10 @@ impl<T: Trace> Heap<T> {
             collections: 0,
             metrics: HeapMetrics::default(),
         }
+    }
+
+    pub(crate) const fn id(&self) -> u32 {
+        self.id
     }
 
     fn cell(&self, key: Key) -> Result<&Cell<T>, HeapError> {
@@ -833,6 +959,7 @@ impl<T: Trace> Heap<T> {
         deaths: &mut Option<Vec<Handle>>,
         defer: bool,
     ) -> Collection {
+        let started = std::time::Instant::now();
         let before = self.len();
         self.finish_write();
         if !T::TRACKED_COST {
@@ -1045,14 +1172,23 @@ impl<T: Trace> Heap<T> {
             stale_edges,
             ..report
         };
+        let pause_ns = started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
+        self.metrics.last_pause_ns = pause_ns;
+        self.metrics.pauses.record(pause_ns);
         match scope {
             CollectionScope::Eden => {
                 self.metrics.eden_collections = self.metrics.eden_collections.saturating_add(1);
+                self.metrics.eden_pauses.record(pause_ns);
             }
             CollectionScope::Full => {
                 self.metrics.full_collections = self.metrics.full_collections.saturating_add(1);
+                self.metrics.full_pauses.record(pause_ns);
             }
         }
+        self.metrics.total_allocated_bytes = self
+            .metrics
+            .total_allocated_bytes
+            .saturating_add(costs.allocated as u64);
         self.metrics.peak_live_cells = self.metrics.peak_live_cells.max(summary.live_cells);
         self.metrics.peak_live_bytes = self.metrics.peak_live_bytes.max(summary.live_bytes);
         self.metrics.total_freed_cells = self
@@ -1148,7 +1284,8 @@ impl<T: Trace> Heap<T> {
     #[must_use]
     pub fn telemetry(&self) -> Telemetry {
         let live_cells = self.len();
-        let live_bytes = self.live_bytes();
+        let (live_total, current_costs) = self.current_costs();
+        let live_bytes = bytes(live_total);
         let young_cells = self.young.len();
         Telemetry {
             live_cells,
@@ -1160,6 +1297,10 @@ impl<T: Trace> Heap<T> {
             root_count: self.roots.len,
             weak_count: self.weaks.len,
             total_allocated_cells: self.metrics.total_allocated_cells,
+            total_allocated_bytes: self
+                .metrics
+                .total_allocated_bytes
+                .saturating_add(current_costs.allocated as u64),
             eden_collections: self.metrics.eden_collections,
             full_collections: self.metrics.full_collections,
             total_freed_cells: self.metrics.total_freed_cells,
@@ -1168,6 +1309,10 @@ impl<T: Trace> Heap<T> {
             total_weaks_cleared: self.metrics.total_weaks_cleared,
             total_ephemeron_marks: self.metrics.total_ephemeron_marks,
             total_stale_edges: self.metrics.total_stale_edges,
+            last_pause_ns: self.metrics.last_pause_ns,
+            pauses: self.metrics.pauses,
+            eden_pauses: self.metrics.eden_pauses,
+            full_pauses: self.metrics.full_pauses,
             last_collection: self.metrics.last_collection,
         }
     }

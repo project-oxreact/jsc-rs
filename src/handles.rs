@@ -70,6 +70,8 @@ pub enum VmError {
     Busy,
     /// The heap ran out of slot indices.
     Exhausted,
+    /// A suspended [`ResumeLease`] was resumed out of LIFO nesting order.
+    OutOfOrder,
 }
 
 impl fmt::Display for VmError {
@@ -82,6 +84,7 @@ impl fmt::Display for VmError {
             Self::ExceptionPending => "an exception is already pending",
             Self::Busy => "the VM is in use by a caller further up the stack",
             Self::Exhausted => "the heap has no free slot indices",
+            Self::OutOfOrder => "resume lease must complete in LIFO nesting order",
         })
     }
 }
@@ -194,6 +197,89 @@ pub struct Thrown(());
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct RootLease(RootId);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LeaseSlot {
+    Scalar(ValueBits),
+    Cell(RootLease),
+}
+
+/// An owned, LIFO-checked frame root lease issued by [`Vm::begin_resume`].
+///
+/// Gives embedders (such as live typed-view hosts) and compiled tiers (such as
+/// safepoint / OSR exits) an atomic root-and-resume contract that does not
+/// borrow `&Vm`:
+/// - All cell values in the frame are rooted atomically; scalars are preserved
+///   verbatim without consuming heap root slots.
+/// - [`Vm::complete_resume`] enforces LIFO nesting order, roots a returned cell
+///   before releasing the frame's input leases (preventing any GC window), and
+///   releases all input leases cleanly when unwinding a [`Thrown`] exception.
+/// - [`Vm::abort_resume`] releases all held leases on cancellation or fatal
+///   error without leaking roots.
+#[derive(Debug, PartialEq, Eq)]
+#[must_use = "a resume lease must be passed to Vm::complete_resume or Vm::abort_resume"]
+pub struct ResumeLease {
+    vm_id: u32,
+    id: u64,
+    site: u64,
+    entry_depth: usize,
+    had_exception: bool,
+    consumed: bool,
+    slots: Vec<LeaseSlot>,
+}
+
+impl ResumeLease {
+    /// Monotonic identifier within the issuing VM.
+    #[must_use]
+    pub const fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// Caller-supplied safepoint, bytecode offset, or host call site tag.
+    #[must_use]
+    pub const fn site(&self) -> u64 {
+        self.site
+    }
+
+    /// [`Vm::depth`] observed when this resume lease was opened.
+    #[must_use]
+    pub const fn entry_depth(&self) -> usize {
+        self.entry_depth
+    }
+
+    /// Whether an exception was already pending when this lease was opened.
+    #[must_use]
+    pub const fn had_exception(&self) -> bool {
+        self.had_exception
+    }
+
+    /// Whether this lease has already been completed or aborted.
+    #[must_use]
+    pub const fn is_consumed(&self) -> bool {
+        self.consumed
+    }
+
+    /// Total number of slots (cells plus scalars) captured in this frame.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.slots.len()
+    }
+
+    /// Whether no slots were captured in this frame.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.slots.is_empty()
+    }
+
+    /// Number of heap cells rooted by this frame lease.
+    #[must_use]
+    pub fn cell_count(&self) -> usize {
+        self.slots
+            .iter()
+            .filter(|slot| matches!(slot, LeaseSlot::Cell(_)))
+            .count()
+    }
+}
+
 /// Counters for the VM's reference bookkeeping.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Stats {
@@ -219,8 +305,10 @@ pub struct Stats {
     pub protected_object_count: usize,
     /// Registered weak handles, live or dead.
     pub weaks: usize,
-    /// Active owned [`RootLease`] tokens.
+    /// Active owned [`RootLease`] tokens (including slots held by [`ResumeLease`]s).
     pub leased_cells: usize,
+    /// Active suspended [`ResumeLease`] frames.
+    pub active_resumes: usize,
     /// Whether an exception is pending.
     pub exception_pending: bool,
     /// Live cells in the heap.
@@ -262,6 +350,8 @@ struct State<T: Trace> {
     scoped_cells: usize,
     scoped_scalars: usize,
     leased_cells: usize,
+    next_resume_id: u64,
+    active_resumes: Vec<u64>,
     exception: Option<Reg>,
 }
 
@@ -374,6 +464,8 @@ impl<T: Trace> Vm<T> {
                 scoped_cells: 0,
                 scoped_scalars: 0,
                 leased_cells: 0,
+                next_resume_id: 1,
+                active_resumes: Vec::new(),
                 exception: None,
             }),
             deferred: RefCell::new(Vec::new()),
@@ -481,6 +573,13 @@ impl<T: Trace> Vm<T> {
         Ok(count)
     }
 
+    /// Records an old-to-young write barrier on `owner` so a subsequent Eden
+    /// collection rescans `owner` for newly stored young edges.
+    pub fn write_barrier(&self, owner: Value) -> Result<(), VmError> {
+        let handle = owner.handle().ok_or(VmError::NotACell)?;
+        self.st()?.heap.write_barrier(handle).map_err(VmError::from)
+    }
+
     /// Acquires an owned, generation-checked [`RootLease`] for a live cell.
     /// Each call produces an independent lease that must be released with
     /// [`Vm::release_lease`]. Scalars are refused with [`VmError::NotACell`].
@@ -490,6 +589,212 @@ impl<T: Trace> Vm<T> {
         let root = state.heap.add_root(handle)?;
         state.leased_cells += 1;
         Ok(RootLease(root))
+    }
+
+    /// Atomically acquires leases for every cell in `values`, returning `None`
+    /// in scalar positions. If any cell is stale or belongs to another VM, no
+    /// roots are retained.
+    pub fn acquire_leases(&self, values: &[Value]) -> Result<Vec<Option<RootLease>>, VmError> {
+        let mut state = self.st()?;
+        for &value in values {
+            state.check(value)?;
+        }
+        let mut acquired = Vec::with_capacity(values.len());
+        for &value in values {
+            match value {
+                Value::Scalar(_) => acquired.push(None),
+                Value::Cell(handle) => match state.heap.add_root(handle) {
+                    Ok(root) => {
+                        state.leased_cells += 1;
+                        acquired.push(Some(RootLease(root)));
+                    }
+                    Err(error) => {
+                        for lease in acquired.into_iter().flatten() {
+                            let released = state.heap.remove_root(lease.0);
+                            debug_assert!(released.is_ok());
+                            state.leased_cells -= 1;
+                        }
+                        return Err(error.into());
+                    }
+                },
+            }
+        }
+        Ok(acquired)
+    }
+
+    /// Atomically validates and releases every lease in `leases`, returning
+    /// how many cell leases were released. If any lease is stale or belongs to
+    /// another VM, no leases are released.
+    pub fn release_leases(&self, leases: &[Option<RootLease>]) -> Result<usize, VmError> {
+        let mut state = self.st()?;
+        let mut seen = std::collections::HashSet::new();
+        for lease in leases.iter().flatten() {
+            state.heap.root_target(lease.0)?;
+            if !seen.insert(*lease) {
+                return Err(VmError::Stale);
+            }
+        }
+        let mut released = 0;
+        for lease in leases.iter().flatten() {
+            state.heap.remove_root(lease.0)?;
+            state.leased_cells -= 1;
+            released += 1;
+        }
+        Ok(released)
+    }
+
+    /// Opens an owned, LIFO-checked [`ResumeLease`] rooting every cell in
+    /// `values` atomically while preserving scalar positions.
+    pub fn begin_resume(&self, site: u64, values: &[Value]) -> Result<ResumeLease, VmError> {
+        let mut state = self.st()?;
+        let next_id = state
+            .next_resume_id
+            .checked_add(1)
+            .ok_or(VmError::Exhausted)?;
+        for &value in values {
+            state.check(value)?;
+        }
+        let mut slots = Vec::with_capacity(values.len());
+        for &value in values {
+            match value {
+                Value::Scalar(bits) => slots.push(LeaseSlot::Scalar(bits)),
+                Value::Cell(handle) => match state.heap.add_root(handle) {
+                    Ok(root) => {
+                        state.leased_cells += 1;
+                        slots.push(LeaseSlot::Cell(RootLease(root)));
+                    }
+                    Err(error) => {
+                        for slot in slots {
+                            if let LeaseSlot::Cell(lease) = slot {
+                                let released = state.heap.remove_root(lease.0);
+                                debug_assert!(released.is_ok());
+                                state.leased_cells -= 1;
+                            }
+                        }
+                        return Err(error.into());
+                    }
+                },
+            }
+        }
+        let id = state.next_resume_id;
+        state.next_resume_id = next_id;
+        state.active_resumes.push(id);
+        Ok(ResumeLease {
+            vm_id: state.heap.id(),
+            id,
+            site,
+            entry_depth: self.depth.get(),
+            had_exception: state.exception.is_some(),
+            consumed: false,
+            slots,
+        })
+    }
+
+    /// Validates `lease` and returns the live values it protects in slot order.
+    pub fn inspect_resume(&self, lease: &ResumeLease) -> Result<Vec<Value>, VmError> {
+        let state = self.st()?;
+        if lease.vm_id != state.heap.id() {
+            return Err(VmError::WrongVm);
+        }
+        if lease.consumed || !state.active_resumes.contains(&lease.id) {
+            return Err(VmError::Stale);
+        }
+        let mut values = Vec::with_capacity(lease.slots.len());
+        for &slot in &lease.slots {
+            match slot {
+                LeaseSlot::Scalar(bits) => values.push(Value::Scalar(bits)),
+                LeaseSlot::Cell(root) => values.push(Value::Cell(state.heap.root_target(root.0)?)),
+            }
+        }
+        Ok(values)
+    }
+
+    /// Completes the innermost active [`ResumeLease`] in strict LIFO order.
+    ///
+    /// On `Ok(value)`, if `value` is a cell it is leased *before* the frame's
+    /// input roots are released so no collection can fall between release and
+    /// return, and the new [`RootLease`] is returned. On `Err(Thrown)`, all
+    /// input roots are released while the pending exception stays rooted.
+    ///
+    /// If validation fails (for example [`VmError::OutOfOrder`], [`VmError::WrongVm`],
+    /// or a stale return value), `lease` remains active and untouched.
+    pub fn complete_resume(
+        &self,
+        lease: &mut ResumeLease,
+        outcome: Result<Value, Thrown>,
+    ) -> Result<Option<RootLease>, VmError> {
+        let mut state = self.st()?;
+        if lease.vm_id != state.heap.id() {
+            return Err(VmError::WrongVm);
+        }
+        if lease.consumed {
+            return Err(VmError::Stale);
+        }
+        match state.active_resumes.last().copied() {
+            Some(top) if top == lease.id => {}
+            Some(_) if state.active_resumes.contains(&lease.id) => return Err(VmError::OutOfOrder),
+            _ => return Err(VmError::Stale),
+        }
+        for &slot in &lease.slots {
+            if let LeaseSlot::Cell(root) = slot {
+                state.heap.root_target(root.0)?;
+            }
+        }
+        let return_lease = match outcome {
+            Ok(value) => {
+                state.check(value)?;
+                match value {
+                    Value::Scalar(_) => None,
+                    Value::Cell(handle) => {
+                        let root = state.heap.add_root(handle)?;
+                        state.leased_cells += 1;
+                        Some(RootLease(root))
+                    }
+                }
+            }
+            Err(Thrown(())) => None,
+        };
+        state.active_resumes.pop();
+        for slot in lease.slots.drain(..) {
+            if let LeaseSlot::Cell(root) = slot {
+                state.heap.remove_root(root.0)?;
+                state.leased_cells -= 1;
+            }
+        }
+        lease.consumed = true;
+        Ok(return_lease)
+    }
+
+    /// Aborts a suspended [`ResumeLease`] (including out-of-order teardown on
+    /// cancellation or fatal error), releasing all its cell roots and returning
+    /// the count released.
+    pub fn abort_resume(&self, lease: &mut ResumeLease) -> Result<usize, VmError> {
+        let mut state = self.st()?;
+        if lease.vm_id != state.heap.id() {
+            return Err(VmError::WrongVm);
+        }
+        if lease.consumed {
+            return Err(VmError::Stale);
+        }
+        let Some(pos) = state.active_resumes.iter().rposition(|&id| id == lease.id) else {
+            return Err(VmError::Stale);
+        };
+        for &slot in &lease.slots {
+            if let LeaseSlot::Cell(root) = slot {
+                state.heap.root_target(root.0)?;
+            }
+        }
+        state.active_resumes.remove(pos);
+        let mut released = 0;
+        for slot in lease.slots.drain(..) {
+            if let LeaseSlot::Cell(root) = slot {
+                state.heap.remove_root(root.0)?;
+                state.leased_cells -= 1;
+                released += 1;
+            }
+        }
+        lease.consumed = true;
+        Ok(released)
     }
 
     /// Returns the cell protected by `lease`, or fails if `lease` is stale or
@@ -670,6 +975,7 @@ impl<T: Trace> Vm<T> {
             protected_object_count: state.protected.len() + strong_unprotected,
             weaks: state.heap.weak_count(),
             leased_cells: state.leased_cells,
+            active_resumes: state.active_resumes.len(),
             exception_pending: state.exception.is_some(),
             heap_cells: state.heap.len(),
             heap_roots: state.heap.root_count(),
