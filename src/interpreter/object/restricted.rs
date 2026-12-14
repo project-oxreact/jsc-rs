@@ -70,14 +70,15 @@ impl Runtime<'_> {
     }
 
     /// Only a sloppy ordinary script function has these legacy properties.
-    /// Reading one walks the live stack, which frames do not record yet, so
-    /// that read is refused and never answered with a guess. The native setter
-    /// accepts such a receiver and does nothing.
+    /// The setters accept this receiver and do nothing. Only the caller
+    /// getter needs the stack walk. Arguments materialization is separate.
     pub(super) fn function_reflection(
         &self,
         receiver: &R,
+        key: &str,
         setter: bool,
         site: Site<'_>,
+        caller: impl FnOnce() -> Result<R, Error>,
     ) -> Result<R, Error> {
         let legacy = matches!(receiver, R::Object(function)
             if function.callback_info().is_some_and(|info| info.legacy_reflection));
@@ -86,6 +87,9 @@ impl Runtime<'_> {
         }
         if setter {
             return Ok(Word::UNDEFINED.into());
+        }
+        if key == "caller" {
+            return caller();
         }
         Err(Error::Unsupported {
             offset: site.offset,

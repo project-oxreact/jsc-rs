@@ -62,7 +62,7 @@ impl<B: Copy> Stack<'_, B> {
 
 pub(super) struct Sources<'a> {
     realm: Rc<Realm>,
-    script: std::borrow::Cow<'a, [u16]>,
+    pub(super) script: std::borrow::Cow<'a, [u16]>,
     source_url: std::borrow::Cow<'a, str>,
     shell: bool,
     // Index the script only once, even for errors created in a loop.

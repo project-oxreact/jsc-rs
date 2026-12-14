@@ -411,8 +411,12 @@ impl Runtime<'_> {
         receiver: &R,
         args: &[R],
         site: Site<'_>,
+        caller: impl FnOnce() -> Result<R, Error>,
     ) -> Result<R, Error> {
         let offset = site.offset;
+        if let CollectionFunction::FunctionReflection { key, setter } = function.1 {
+            return self.function_reflection(receiver, key, setter, site, caller);
+        }
         if let CollectionFunction::TypedMethod(method) = function.1 {
             let R::Object(view) = receiver else {
                 return Err(self.throw_type_error("Receiver should be a typed array view", site));
@@ -444,11 +448,10 @@ impl Runtime<'_> {
         offset: usize,
     ) -> Result<R, Error> {
         match method {
-            CollectionFunction::TypedMethod(_) => unreachable!(),
-            CollectionFunction::Identity => return Ok(receiver.clone()),
-            CollectionFunction::FunctionReflection { setter, .. } => {
-                return self.function_reflection(receiver, setter, Site { offset, text: &[] });
+            CollectionFunction::TypedMethod(_) | CollectionFunction::FunctionReflection { .. } => {
+                unreachable!()
             }
+            CollectionFunction::Identity => return Ok(receiver.clone()),
             CollectionFunction::ThrowTypeError => {
                 return Err(self.throw_restricted(Site { offset, text: &[] }));
             }

@@ -10,6 +10,11 @@ use std::process::Command;
 
 const SCRIPTS: &[(&str, &str, &str)] = &[
     (
+        "caller",
+        include_str!("finish_05_restricted_properties/caller.js"),
+        include_str!("finish_05_restricted_properties/caller.txt"),
+    ),
+    (
         "accessors",
         include_str!("finish_05_restricted_properties/accessors.js"),
         include_str!("finish_05_restricted_properties/accessors.txt"),
@@ -56,14 +61,12 @@ fn scripts_match_native_jsc() {
     }
 }
 
-/// Frames do not record their function yet, so the live read has no answer.
-/// Native gives `null` or the live value. A wrong `null` would be silent.
+/// Sloppy arguments reads still require live arguments materialization.
 #[test]
-fn a_sloppy_function_read_is_refused_by_name() {
+fn a_sloppy_arguments_read_is_refused_by_name() {
     for source in [
-        "function f(){}; f.caller",
         "function f(){}; f.arguments",
-        "(function f(){ return f.caller })()",
+        "(function f(){ return f.arguments })()",
         "Function('return 1').arguments",
     ] {
         let out = Command::new(env!("CARGO_BIN_EXE_jsc"))
