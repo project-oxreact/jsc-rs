@@ -1111,6 +1111,7 @@ impl<'a, B: Copy> Stack<'a, B> {
                             | HostConstructor::TemporalPartial(_)
                             | HostConstructor::TemporalPlainDate
                             | HostConstructor::TemporalInstant
+                            | HostConstructor::Temporal(_)
                             | HostConstructor::Wasm(_),
                         )
                         | None => BuiltinFrame::for_call(

@@ -130,8 +130,8 @@ impl Runtime<'_> {
         let parent = match derived {
             Some((_, R::Object(o))) if o.is_proxy() => return Err(proxy::unsupported()),
             Some((_, R::Object(o))) => o.identity(),
-            Some((target, _)) => self.realm.constructor_roots(target)?.temporal_partial[index],
-            None => self.realm.prototypes()?.temporal_partial[index],
+            Some((target, _)) => self.realm.constructor_roots(target)?.temporal_roots.partial[index],
+            None => self.realm.prototypes()?.temporal_roots.partial[index],
         };
         self.realm.collect()?;
         let id = self
@@ -204,8 +204,10 @@ impl Runtime<'_> {
                     None,
                 )
             }
-            PartialOp::AddFields(subtract) | PartialOp::AddString(subtract) => {
-                let duration = if matches!(op, PartialOp::AddString(_)) {
+            PartialOp::AddDuration(subtract) | PartialOp::AddFields(subtract) | PartialOp::AddString(subtract) => {
+                let duration = if matches!(op, PartialOp::AddDuration(_)) {
+                    self.duration_slot(&args[1]).ok_or(Error::Heap)?
+                } else if matches!(op, PartialOp::AddString(_)) {
                     parse_duration(&value_to_string(&args[1])?).ok_or(Error::Heap)?
                 } else {
                     self.extract_duration_fields(&args[1..11])?

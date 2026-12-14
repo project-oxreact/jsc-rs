@@ -81,12 +81,69 @@
 // THE POSSIBILITY OF SUCH DAMAGE.
 // ===== end of retained notices =====
 
+pub(crate) mod duration;
 pub(crate) mod instant;
 pub(crate) mod iso;
 pub(crate) mod parse;
 pub(crate) mod partial_date;
 #[cfg(test)]
 mod tests;
+
+/// Constructible Temporal types registered via the isolated `HostConstructor::Temporal` hook.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum TemporalCtor {
+    Duration,
+}
+
+impl TemporalCtor {
+    pub(crate) const fn length(self) -> f64 {
+        match self {
+            Self::Duration => 0.0,
+        }
+    }
+
+    pub(crate) const fn call_error(self) -> &'static str {
+        match self {
+            Self::Duration => "calling Duration constructor without new is invalid",
+        }
+    }
+
+    pub(crate) fn frame(self, construct: bool, arg_count: usize) -> TemporalFrame {
+        match self {
+            Self::Duration => {
+                if construct {
+                    TemporalFrame::DurationConstruct(arg_count.min(10) as u8)
+                } else {
+                    TemporalFrame::DurationCall
+                }
+            }
+        }
+    }
+}
+
+/// Bytecode-compiled intrinsic frames routed via the isolated `BuiltinFrame::Temporal` hook.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum TemporalFrame {
+    DurationConstruct(u8),
+    DurationCall,
+    DurationFrom,
+    DurationCompare,
+    DurationMethod(&'static str),
+}
+
+impl TemporalFrame {
+    pub(crate) fn length(self) -> u32 {
+        match self {
+            Self::DurationConstruct(_) | Self::DurationCall => 0,
+            Self::DurationFrom => 1,
+            Self::DurationCompare => 2,
+            Self::DurationMethod(name) => match name {
+                "with" | "add" | "subtract" | "round" | "total" => 1,
+                _ => 0,
+            },
+        }
+    }
+}
 
 /// Error kind raised by Temporal operations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -204,6 +261,202 @@ impl PlainDate {
             calendar,
         }
     }
+}
+
+/// Validated ISO 8601 wall-clock time (`00:00:00.000000000` .. `23:59:59.999999999`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct PlainTime {
+    pub(crate) hour: u8,
+    pub(crate) minute: u8,
+    pub(crate) second: u8,
+    pub(crate) millisecond: u16,
+    pub(crate) microsecond: u16,
+    pub(crate) nanosecond: u16,
+}
+
+impl PlainTime {
+    pub(crate) const MIDNIGHT: Self = Self {
+        hour: 0,
+        minute: 0,
+        second: 0,
+        millisecond: 0,
+        microsecond: 0,
+        nanosecond: 0,
+    };
+
+    pub(crate) const fn new_unchecked(
+        hour: u8,
+        minute: u8,
+        second: u8,
+        millisecond: u16,
+        microsecond: u16,
+        nanosecond: u16,
+    ) -> Self {
+        Self {
+            hour,
+            minute,
+            second,
+            millisecond,
+            microsecond,
+            nanosecond,
+        }
+    }
+
+    pub(crate) const fn total_nanoseconds(self) -> i128 {
+        (self.hour as i128) * iso::NS_PER_HOUR
+            + (self.minute as i128) * iso::NS_PER_MINUTE
+            + (self.second as i128) * iso::NS_PER_SECOND
+            + (self.millisecond as i128) * iso::NS_PER_MILLISECOND
+            + (self.microsecond as i128) * iso::NS_PER_MICROSECOND
+            + (self.nanosecond as i128)
+    }
+
+    pub(crate) const fn from_subday_ns(ns: i128) -> Self {
+        let nanosecond = (ns % 1_000) as u16;
+        let rem = ns / 1_000;
+        let microsecond = (rem % 1_000) as u16;
+        let rem = rem / 1_000;
+        let millisecond = (rem % 1_000) as u16;
+        let rem = rem / 1_000;
+        let second = (rem % 60) as u8;
+        let rem = rem / 60;
+        let minute = (rem % 60) as u8;
+        let hour = (rem / 60) as u8;
+        Self {
+            hour,
+            minute,
+            second,
+            millisecond,
+            microsecond,
+            nanosecond,
+        }
+    }
+}
+
+/// All ten Temporal units ordered from largest (`Year`) to smallest (`Nanosecond`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum TemporalUnit {
+    Year = 0,
+    Month = 1,
+    Week = 2,
+    Day = 3,
+    Hour = 4,
+    Minute = 5,
+    Second = 6,
+    Millisecond = 7,
+    Microsecond = 8,
+    Nanosecond = 9,
+}
+
+impl TemporalUnit {
+    /// Parses a singular or plural Temporal unit string (rejects `"auto"` and unknown strings).
+    pub(crate) fn parse(s: &str) -> Result<Self, TemporalError> {
+        let singular = s.strip_suffix('s').unwrap_or(s);
+        match singular {
+            "year" => Ok(Self::Year),
+            "month" => Ok(Self::Month),
+            "week" => Ok(Self::Week),
+            "day" => Ok(Self::Day),
+            "hour" => Ok(Self::Hour),
+            "minute" => Ok(Self::Minute),
+            "second" => Ok(Self::Second),
+            "millisecond" => Ok(Self::Millisecond),
+            "microsecond" => Ok(Self::Microsecond),
+            "nanosecond" => Ok(Self::Nanosecond),
+            _ => Err(TemporalError::range("invalid Temporal unit")),
+        }
+    }
+
+    pub(crate) const fn from_index(idx: usize) -> Self {
+        match idx {
+            0 => Self::Year,
+            1 => Self::Month,
+            2 => Self::Week,
+            3 => Self::Day,
+            4 => Self::Hour,
+            5 => Self::Minute,
+            6 => Self::Second,
+            7 => Self::Millisecond,
+            8 => Self::Microsecond,
+            _ => Self::Nanosecond,
+        }
+    }
+
+    pub(crate) const fn is_calendar_unit(self) -> bool {
+        matches!(self, Self::Year | Self::Month | Self::Week)
+    }
+
+    pub(crate) const fn larger(a: Self, b: Self) -> Self {
+        if (a as u8) <= (b as u8) { a } else { b }
+    }
+
+    pub(crate) const fn length_in_nanoseconds(self) -> Option<i128> {
+        match self {
+            Self::Year | Self::Month | Self::Week => None,
+            Self::Day => Some(iso::NS_PER_DAY),
+            Self::Hour => Some(iso::NS_PER_HOUR),
+            Self::Minute => Some(iso::NS_PER_MINUTE),
+            Self::Second => Some(iso::NS_PER_SECOND),
+            Self::Millisecond => Some(iso::NS_PER_MILLISECOND),
+            Self::Microsecond => Some(iso::NS_PER_MICROSECOND),
+            Self::Nanosecond => Some(1),
+        }
+    }
+
+    pub(crate) const fn maximum_duration_rounding_increment(self) -> Option<u64> {
+        match self {
+            Self::Year | Self::Month | Self::Week | Self::Day => None,
+            Self::Hour => Some(24),
+            Self::Minute | Self::Second => Some(60),
+            Self::Millisecond | Self::Microsecond | Self::Nanosecond => Some(1_000),
+        }
+    }
+}
+
+/// Internal split duration (`[[Date]]` + `[[Time]]` in exact nanoseconds).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct InternalDuration {
+    pub(crate) date: Duration,
+    pub(crate) time: i128,
+}
+
+impl InternalDuration {
+    pub(crate) const fn combine(date: Duration, time: i128) -> Self {
+        Self { date, time }
+    }
+
+    pub(crate) fn from_time(time: i128) -> Self {
+        Self {
+            date: Duration::default(),
+            time,
+        }
+    }
+
+    pub(crate) const fn time_sign(self) -> i32 {
+        if self.time < 0 {
+            -1
+        } else if self.time > 0 {
+            1
+        } else {
+            0
+        }
+    }
+
+    pub(crate) fn sign(self) -> i32 {
+        let ds = self.date.sign();
+        if ds != 0 { ds } else { self.time_sign() }
+    }
+}
+
+/// Resolved `relativeTo` anchor for `Temporal.Duration` operations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RelativeTo {
+    Plain(PlainDate),
+    ZonedFixed {
+        exact: instant::ExactTime,
+        offset_ns: i64,
+        calendar: CalendarId,
+    },
 }
 
 /// Parsed `MonthCode` record (`[[MonthNumber]]`, `[[IsLeapMonth]]`).

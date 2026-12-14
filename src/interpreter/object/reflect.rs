@@ -167,6 +167,7 @@ impl Runtime<'_> {
                                 | super::HostConstructor::TemporalPartial(_)
                                 | super::HostConstructor::TemporalPlainDate
                                 | super::HostConstructor::TemporalInstant
+                                | super::HostConstructor::Temporal(_)
                                 | super::HostConstructor::TypedArray(_)
                                 | super::HostConstructor::DataView
                                 | super::HostConstructor::Wasm(_)

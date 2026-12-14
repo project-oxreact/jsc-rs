@@ -45,6 +45,7 @@ pub(crate) enum PartialOp {
     LocaleFormat,
     ToDate,
     AddFields(bool),
+    AddDuration(bool),
     AddString(bool),
     FromDate(PartialKind),
 }
@@ -259,6 +260,7 @@ impl Compiler<'_> {
                             first,
                             TemporalOp::Partial(PartialOp::AddFields(subtract)),
                             TemporalOp::Partial(PartialOp::AddString(subtract)),
+                            TemporalOp::Partial(PartialOp::AddDuration(subtract)),
                         )
                     }
                     "equals" => {

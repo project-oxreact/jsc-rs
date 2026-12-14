@@ -1017,6 +1017,7 @@ impl Compiler<'_> {
             TemporalInstantMethod(name) => {
                 return self.temporal_instant_method(name, FIRST_ARGUMENT as i32);
             }
+            Temporal(frame) => return self.temporal_frame(frame, FIRST_ARGUMENT as i32),
             TypedConstruct => return Ok((self.typed_construct()?, 3)),
             DataViewConstruct(count) => return Ok((self.data_view_construct(count)?, 3)),
             MapGroupBy => {

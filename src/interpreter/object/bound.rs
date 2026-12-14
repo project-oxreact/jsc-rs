@@ -164,6 +164,7 @@ impl ObjectRef {
                         | HostConstructor::TemporalPartial(_)
                         | HostConstructor::TemporalPlainDate
                         | HostConstructor::TemporalInstant
+                        | HostConstructor::Temporal(_)
                         | HostConstructor::SharedArrayBuffer
                         | HostConstructor::DataView
                         | HostConstructor::TypedArray(_)
