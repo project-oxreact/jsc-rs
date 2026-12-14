@@ -329,6 +329,21 @@ def test_blob_store() -> None:
         )
         self_links = runner.module_links(store, store.read("test/mod/self.js"), "test/mod/self.js")
         check(sorted(self_links) == ["self.js"], "self identity linked once")
+        rewritten = runner.rewrite_entry_refs(
+            b'import "./self.js";\n',
+            "test/mod/self.js",
+            "test/mod/self.js",
+            "self.js",
+        )
+        check(b'./main.js' in rewritten, "Rust entry self import rewritten")
+        nested_entry = b'import "../entry.js";\n'
+        nested_rewritten = runner.rewrite_entry_refs(
+            nested_entry,
+            "test/mod/nested/fixtures/leaf.js",
+            "test/mod/nested/entry.js",
+            "fixtures/leaf.js",
+        )
+        check(b'../main.js' in nested_rewritten, "Rust linked entry import rewritten")
         implicit = runner.module_links(
             store, store.read("test/mod/implicit-a.js"), "test/mod/implicit-a.js"
         )
@@ -368,13 +383,10 @@ def test_blob_store() -> None:
             check(False, "module depth bound enforced")
         except runner.ModuleLinkError as error:
             check(error.kind == "unsupported", "module depth host gap")
-        try:
-            runner.module_links(
-                store, store.read("test/mod/entry-collision.js"), "test/mod/entry-collision.js"
-            )
-            check(False, "entry name collision rejected")
-        except runner.ModuleLinkError as error:
-            check(error.kind == "unsupported", "entry name collision host gap")
+        collision = runner.module_links(
+            store, store.read("test/mod/entry-collision.js"), "test/mod/entry-collision.js"
+        )
+        check(sorted(collision) == ["__entry__.js"], "entry-like fixture is ordinary")
 
         rows = runner.run_case(
             store, "test/mod/missing.js", "/bin/true", "/bin/true", root, 2, set()
