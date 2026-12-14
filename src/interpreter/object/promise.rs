@@ -245,6 +245,130 @@ impl Realm {
         Ok(p)
     }
 
+    fn allocate_settled_promise(
+        self: &Rc<Self>,
+        prototype: Value,
+        owner: usize,
+        rejected: bool,
+        result: R,
+    ) -> Result<R, Error> {
+        let p = self.create_with_prototype(prototype)?;
+        let id = p.object()?.identity();
+        let stored = self.store(result)?;
+        let previous = self.current_global();
+        if previous != owner {
+            self.enter_global(owner);
+        }
+        self.register_owner(id);
+        if previous != owner {
+            self.enter_global(previous);
+        }
+        self.space
+            .vm()
+            .write(id, |o| {
+                o.promise = Some(Box::new(Slot::Promise(State {
+                    status: if rejected {
+                        PromiseStatus::Rejected
+                    } else {
+                        PromiseStatus::Fulfilled
+                    },
+                    result: stored,
+                    reactions: std::collections::VecDeque::new(),
+                    unhandled: rejected,
+                })));
+            })
+            .map_err(|_| Error::Heap)?;
+        Ok(p)
+    }
+
+    fn same_intrinsic_promise(
+        &self,
+        source: &ObjectRef,
+        constructor: &ObjectRef,
+    ) -> Result<bool, Error> {
+        if !source.is_promise() {
+            return Ok(false);
+        }
+        let Some(owner) = self.intrinsic_global(constructor) else {
+            return Ok(false);
+        };
+        let proto = self.globals.roots.borrow()[owner].promise_prototype;
+        let id = source.identity();
+        if self.space.get_prototype_of(id).map_err(|_| Error::Heap)? != Some(proto)
+            || self
+                .space
+                .get_own_property(id, &"constructor".into())
+                .map_err(|_| Error::Heap)?
+                .is_some()
+        {
+            return Ok(false);
+        }
+        Ok(self
+            .space
+            .get_own_property(proto, &"constructor".into())
+            .map_err(|_| Error::Heap)?
+            .and_then(|prop| prop.value().copied())
+            == Some(constructor.identity()))
+    }
+
+    /// Fast path for intrinsic `Promise.resolve(x)` when `this` is an intrinsic
+    /// `Promise` constructor and `x` is either a primitive (no observable `then`
+    /// lookup possible) or an unmodified intrinsic `Promise` of the same realm.
+    pub(in crate::interpreter) fn try_fast_promise_resolve(
+        self: &Rc<Self>,
+        receiver: &R,
+        args: &[R],
+    ) -> Result<Option<R>, Error> {
+        let Ok(constructor) = receiver.object() else {
+            return Ok(None);
+        };
+        if !constructor.is_promise_constructor() {
+            return Ok(None);
+        }
+        let first = args.first();
+        match first {
+            None => {
+                let owner = self.intrinsic_global(constructor).ok_or(Error::Heap)?;
+                let prototype = self.globals.roots.borrow()[owner].promise_prototype;
+                self.allocate_settled_promise(prototype, owner, false, Word::UNDEFINED.into())
+                    .map(Some)
+            }
+            Some(R::Scalar(_) | R::String(_) | R::Rope(_) | R::BigInt(_) | R::Symbol(_)) => {
+                let owner = self.intrinsic_global(constructor).ok_or(Error::Heap)?;
+                let prototype = self.globals.roots.borrow()[owner].promise_prototype;
+                self.allocate_settled_promise(prototype, owner, false, first.unwrap().clone())
+                    .map(Some)
+            }
+            Some(R::Object(source)) if self.same_intrinsic_promise(source, constructor)? => {
+                Ok(Some(first.unwrap().clone()))
+            }
+            Some(_) => Ok(None),
+        }
+    }
+
+    /// Fast path for intrinsic `Promise.reject(r)` when `this` is an intrinsic
+    /// `Promise` constructor. `Promise.reject` never inspects `r.then`.
+    pub(in crate::interpreter) fn try_fast_promise_reject(
+        self: &Rc<Self>,
+        receiver: &R,
+        args: &[R],
+    ) -> Result<Option<R>, Error> {
+        let Ok(constructor) = receiver.object() else {
+            return Ok(None);
+        };
+        if !constructor.is_promise_constructor() {
+            return Ok(None);
+        }
+        let owner = self.intrinsic_global(constructor).ok_or(Error::Heap)?;
+        let prototype = self.globals.roots.borrow()[owner].promise_prototype;
+        let reason = args
+            .first()
+            .cloned()
+            .unwrap_or_else(|| Word::UNDEFINED.into());
+        self.allocate_settled_promise(prototype, owner, true, reason)
+            .map(Some)
+    }
+
     pub(in crate::interpreter) fn promise_callback(
         self: &Rc<Self>,
         function: Function,

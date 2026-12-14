@@ -33,7 +33,7 @@ impl Tracker {
         Ok(())
     }
 
-    pub(super) fn reject(&mut self, promise: &R) -> Result<(), Error> {
+    pub(in crate::interpreter::stack) fn reject(&mut self, promise: &R) -> Result<(), Error> {
         self.candidates.push(promise.clone());
         self.record(promise, RejectionKind::Tracker(Reject))
     }

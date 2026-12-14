@@ -567,10 +567,7 @@ fn script_promises() {
 
 #[test]
 fn unsupported_promise_operations_are_explicit() {
-    for source in [
-        "Promise.resolve.call(new Proxy(function C(){},{}),1)",
-        "Promise.withResolvers.call(RegExp)",
-    ] {
+    for source in ["Promise.withResolvers.call(RegExp)"] {
         assert!(
             matches!(
                 script(source).execute_value(1000),
@@ -579,6 +576,12 @@ fn unsupported_promise_operations_are_explicit() {
             "{source}"
         );
     }
+    // Constructible proxy capability constructors now execute and enforce the
+    // capability executor TypeError just like native JSC.
+    assert!(matches!(
+        script("Promise.resolve.call(new Proxy(function C(){},{}),1)").execute_value(1000),
+        Err(Error::Thrown { .. })
+    ));
 }
 
 #[test]
