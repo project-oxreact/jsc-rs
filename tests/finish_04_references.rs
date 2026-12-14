@@ -124,6 +124,17 @@ const CASES: &[(&str, &str)] = &[
         "var f=function g(){print(g=(print('rhs'),7),g===f)};f()",
         "rhs\n7 true",
     ),
+    // Test262 compound-assignment-operator-calls-putvalue-lref--v--13.js
+    (
+        r#"Object.defineProperty(this,"x",{configurable:true,get(){print("get");delete this.x;return 2}});
+        (function(){"use strict";try{x-=(print("rhs"),1)}catch(e){print(e.name)}})();print("x" in this)"#,
+        "get\nrhs\nReferenceError\nfalse",
+    ),
+    (
+        r#"Object.defineProperty(this,"x",{configurable:true,get(){delete this.x;return 2}});
+        x-=1;print(x)"#,
+        "1",
+    ),
 ];
 
 fn replay(shell: impl AsRef<OsStr>) {

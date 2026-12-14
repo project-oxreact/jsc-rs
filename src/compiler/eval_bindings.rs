@@ -606,9 +606,10 @@ impl Compiler<'_> {
         let key = self.constant(RuntimeValue::text(name))?;
         self.out
             .branch(opcode("op_jfalse"), &[Register(object)], fallback)?;
-        if self.has_with(name) {
-            // SetMutableBinding checks existence again after RHS effects,
-            // without re-running Symbol.unscopables or changing the base.
+        if self.strict || self.has_with(name) {
+            // SetMutableBinding rechecks the captured object after RHS
+            // effects. A getter can delete a global just as it can delete
+            // a with binding. Do not resolve again or reread unscopables.
             let present = self.local()?;
             self.emit(
                 "op_in_by_val",
