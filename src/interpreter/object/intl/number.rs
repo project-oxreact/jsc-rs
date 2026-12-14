@@ -556,6 +556,11 @@ impl Runtime<'_> {
     ) -> Result<R, Error> {
         let first = &args[0];
         match name {
+            "prototype" => self.realm.load(self.realm.prototypes()?.number_format),
+            "isFormatter" => {
+                let branded = matches!(first, R::Object(o) if self.realm.locales.numbers.borrow().contains_key(&o.identity()));
+                Ok(Word::from_bool(branded).into())
+            }
             "rangeStart" => {
                 // ToNumber(Symbol) throws before ToPrimitive(end). NaN is
                 // checked only after both arguments have been converted.
