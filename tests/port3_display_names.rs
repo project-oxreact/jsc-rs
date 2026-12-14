@@ -57,3 +57,11 @@ fn compound_identifiers_match_the_pinned_snapshot() -> std::io::Result<()> {
         include_str!("port3_display_names/compound.expected"),
     )
 }
+
+#[test]
+fn codes_and_getter_order_match_the_pinned_snapshot() -> std::io::Result<()> {
+    paired(
+        "codes.js",
+        include_str!("port3_display_names/codes.expected"),
+    )
+}

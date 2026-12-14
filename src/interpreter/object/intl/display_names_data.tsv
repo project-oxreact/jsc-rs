@@ -519,25 +519,223 @@ en	region	narrow	PN	Pitcairn
 en	region	narrow	PS	Palestine
 en	region	narrow	UN	UN
 en	region	narrow	US	US
+en	script	long	Adlm	Adlam
+en	script	long	Afak	Afaka
+en	script	long	Aghb	Caucasian Albanian
+en	script	long	Ahom	Ahom
 en	script	long	Arab	Arabic
+en	script	long	Aran	Nastaliq
+en	script	long	Armi	Imperial Aramaic
 en	script	long	Armn	Armenian
+en	script	long	Avst	Avestan
+en	script	long	Bali	Balinese
+en	script	long	Bamu	Bamum
+en	script	long	Bass	Bassa Vah
+en	script	long	Batk	Batak
 en	script	long	Beng	Bangla
+en	script	long	Berf	Beria Erfe
+en	script	long	Bhks	Bhaiksuki
+en	script	long	Blis	Blissymbols
+en	script	long	Bopo	Bopomofo
+en	script	long	Brah	Brahmi
+en	script	long	Brai	Braille
+en	script	long	Bugi	Buginese
+en	script	long	Buhd	Buhid
+en	script	long	Cakm	Chakma
+en	script	long	Cans	Unified Canadian Aboriginal Syllabics
+en	script	long	Cari	Carian
+en	script	long	Cham	Cham
+en	script	long	Cher	Cherokee
+en	script	long	Chrs	Chorasmian
+en	script	long	Cirt	Cirth
+en	script	long	Copt	Coptic
+en	script	long	Cpmn	Cypro-Minoan
+en	script	long	Cprt	Cypriot
 en	script	long	Cyrl	Cyrillic
+en	script	long	Cyrs	Old Church Slavonic Cyrillic
 en	script	long	Deva	Devanagari
+en	script	long	Diak	Dives Akuru
+en	script	long	Dogr	Dogra
+en	script	long	Dsrt	Deseret
+en	script	long	Dupl	Duployan shorthand
+en	script	long	Egyd	Egyptian demotic
+en	script	long	Egyh	Egyptian hieratic
+en	script	long	Egyp	Egyptian hieroglyphs
+en	script	long	Elba	Elbasan
+en	script	long	Elym	Elymaic
+en	script	long	Ethi	Ethiopic
+en	script	long	Gara	Garay
+en	script	long	Geok	Georgian Khutsuri
+en	script	long	Geor	Georgian
+en	script	long	Glag	Glagolitic
+en	script	long	Gong	Gunjala Gondi
+en	script	long	Gonm	Masaram Gondi
+en	script	long	Goth	Gothic
+en	script	long	Gran	Grantha
 en	script	long	Grek	Greek
+en	script	long	Gujr	Gujarati
+en	script	long	Gukh	Gurung Khema
+en	script	long	Guru	Gurmukhi
+en	script	long	Hanb	Han with Bopomofo
 en	script	long	Hang	Hangul
+en	script	long	Hani	Han
+en	script	long	Hano	Hanunoo
 en	script	long	Hans	Simplified
 en	script	long	Hant	Traditional
+en	script	long	Hatr	Hatran
 en	script	long	Hebr	Hebrew
 en	script	long	Hira	Hiragana
+en	script	long	Hluw	Anatolian Hieroglyphs
+en	script	long	Hmng	Pahawh Hmong
+en	script	long	Hmnp	Nyiakeng Puachue Hmong
+en	script	long	Hrkt	Japanese syllabaries
+en	script	long	Hung	Old Hungarian
+en	script	long	Inds	Indus
+en	script	long	Ital	Old Italic
+en	script	long	Jamo	Jamo
+en	script	long	Java	Javanese
 en	script	long	Jpan	Japanese
+en	script	long	Jurc	Jurchen
+en	script	long	Kali	Kayah Li
 en	script	long	Kana	Katakana
+en	script	long	Kawi	Kawi
+en	script	long	Khar	Kharoshthi
+en	script	long	Khmr	Khmer
+en	script	long	Khoj	Khojki
+en	script	long	Kits	Khitan small script
+en	script	long	Knda	Kannada
 en	script	long	Kore	Korean
+en	script	long	Kpel	Kpelle
+en	script	long	Krai	Kirat Rai
+en	script	long	Kthi	Kaithi
+en	script	long	Lana	Lanna
+en	script	long	Laoo	Lao
+en	script	long	Latf	Fraktur Latin
+en	script	long	Latg	Gaelic Latin
 en	script	long	Latn	Latin
+en	script	long	Lepc	Lepcha
+en	script	long	Limb	Limbu
+en	script	long	Lina	Linear A
+en	script	long	Linb	Linear B
+en	script	long	Lisu	Fraser
+en	script	long	Loma	Loma
+en	script	long	Lyci	Lycian
+en	script	long	Lydi	Lydian
+en	script	long	Mahj	Mahajani
+en	script	long	Maka	Makasar
+en	script	long	Mand	Mandaean
+en	script	long	Mani	Manichaean
+en	script	long	Marc	Marchen
+en	script	long	Maya	Mayan hieroglyphs
+en	script	long	Medf	Medefaidrin
+en	script	long	Mend	Mende
+en	script	long	Merc	Meroitic Cursive
+en	script	long	Mero	Meroitic
+en	script	long	Mlym	Malayalam
+en	script	long	Modi	Modi
+en	script	long	Mong	Mongolian
+en	script	long	Moon	Moon
+en	script	long	Mroo	Mro
+en	script	long	Mtei	Meitei Mayek
+en	script	long	Mult	Multani
+en	script	long	Mymr	Myanmar
+en	script	long	Nagm	Nag Mundari
+en	script	long	Nand	Nandinagari
+en	script	long	Narb	Old North Arabian
+en	script	long	Nbat	Nabataean
+en	script	long	Newa	Newa
+en	script	long	Nkgb	Naxi Geba
+en	script	long	Nkoo	N’Ko
+en	script	long	Nshu	Nüshu
+en	script	long	Ogam	Ogham
+en	script	long	Olck	Ol Chiki
+en	script	long	Onao	Ol Onal
+en	script	long	Orkh	Orkhon
+en	script	long	Orya	Odia
+en	script	long	Osge	Osage
+en	script	long	Osma	Osmanya
+en	script	long	Ougr	Old Uyghur
+en	script	long	Palm	Palmyrene
+en	script	long	Pauc	Pau Cin Hau
+en	script	long	Perm	Old Permic
+en	script	long	Phag	Phags-pa
+en	script	long	Phli	Inscriptional Pahlavi
+en	script	long	Phlp	Psalter Pahlavi
+en	script	long	Phlv	Book Pahlavi
+en	script	long	Phnx	Phoenician
+en	script	long	Plrd	Pollard Phonetic
+en	script	long	Prti	Inscriptional Parthian
+en	script	long	Qaag	Zawgyi
+en	script	long	Rjng	Rejang
+en	script	long	Rohg	Hanifi
+en	script	long	Roro	Rongorongo
+en	script	long	Runr	Runic
+en	script	long	Samr	Samaritan
+en	script	long	Sara	Sarati
+en	script	long	Sarb	Old South Arabian
+en	script	long	Saur	Sourashtra
+en	script	long	Sgnw	SignWriting
+en	script	long	Shaw	Shavian
+en	script	long	Shrd	Sharada
+en	script	long	Sidd	Siddham
+en	script	long	Sidt	Sidetic
+en	script	long	Sind	Khudawadi
+en	script	long	Sinh	Sinhala
+en	script	long	Sogd	Sogdian
+en	script	long	Sogo	Old Sogdian
+en	script	long	Sora	Sora Sompeng
+en	script	long	Soyo	Soyombo
+en	script	long	Sund	Sundanese
+en	script	long	Sunu	Sunuwar
+en	script	long	Sylo	Syloti Nagri
+en	script	long	Syrc	Syriac
+en	script	long	Syre	Estrangelo Syriac
+en	script	long	Syrj	Western Syriac
+en	script	long	Syrn	Eastern Syriac
+en	script	long	Tagb	Tagbanwa
+en	script	long	Takr	Takri
+en	script	long	Tale	Tai Le
+en	script	long	Talu	New Tai Lue
 en	script	long	Taml	Tamil
+en	script	long	Tang	Tangut
+en	script	long	Tavt	Tai Viet
+en	script	long	Tayo	Tai Yo
+en	script	long	Telu	Telugu
+en	script	long	Teng	Tengwar
+en	script	long	Tfng	Tifinagh
+en	script	long	Tglg	Tagalog
+en	script	long	Thaa	Thaana
 en	script	long	Thai	Thai
+en	script	long	Tibt	Tibetan
+en	script	long	Tirh	Tirhuta
+en	script	long	Tnsa	Tangsa
+en	script	long	Todr	Todhri
+en	script	long	Tols	Tolong Siki
+en	script	long	Toto	Toto
+en	script	long	Tutg	Tulu-Tigalari
+en	script	long	Ugar	Ugaritic
+en	script	long	Vaii	Vai
+en	script	long	Visp	Visible Speech
+en	script	long	Vith	Vithkuqi
+en	script	long	Wara	Varang Kshiti
+en	script	long	Wcho	Wancho
+en	script	long	Wole	Woleai
+en	script	long	Xpeo	Old Persian
+en	script	long	Xsux	Sumero-Akkadian Cuneiform
+en	script	long	Yezi	Yezidi
+en	script	long	Yiii	Yi
+en	script	long	Zanb	Zanabazar Square
+en	script	long	Zinh	Inherited
+en	script	long	Zmth	Mathematical Notation
+en	script	long	Zsye	Emoji
+en	script	long	Zsym	Symbols
+en	script	long	Zxxx	Unwritten
 en	script	long	Zyyy	Common
 en	script	long	Zzzz	Unknown Script
+en	script	short	Cans	UCAS
+en	script	short	Xsux	S-A Cuneiform
+en	script	narrow	Cans	UCAS
+en	script	narrow	Xsux	S-A Cuneiform
 en	currency	long	AED	United Arab Emirates Dirham
 en	currency	long	ARS	Argentine Peso
 en	currency	long	AUD	Australian Dollar
@@ -1181,25 +1379,223 @@ en-GB	region	narrow	PN	Pitcairn
 en-GB	region	narrow	PS	Palestine
 en-GB	region	narrow	UN	UN
 en-GB	region	narrow	US	US
+en-GB	script	long	Adlm	Adlam
+en-GB	script	long	Afak	Afaka
+en-GB	script	long	Aghb	Caucasian Albanian
+en-GB	script	long	Ahom	Ahom
 en-GB	script	long	Arab	Arabic
+en-GB	script	long	Aran	Nastaliq
+en-GB	script	long	Armi	Imperial Aramaic
 en-GB	script	long	Armn	Armenian
+en-GB	script	long	Avst	Avestan
+en-GB	script	long	Bali	Balinese
+en-GB	script	long	Bamu	Bamum
+en-GB	script	long	Bass	Bassa Vah
+en-GB	script	long	Batk	Batak
 en-GB	script	long	Beng	Bangla
+en-GB	script	long	Berf	Beria Erfe
+en-GB	script	long	Bhks	Bhaiksuki
+en-GB	script	long	Blis	Blissymbols
+en-GB	script	long	Bopo	Bopomofo
+en-GB	script	long	Brah	Brahmi
+en-GB	script	long	Brai	Braille
+en-GB	script	long	Bugi	Buginese
+en-GB	script	long	Buhd	Buhid
+en-GB	script	long	Cakm	Chakma
+en-GB	script	long	Cans	Unified Canadian Aboriginal Syllabics
+en-GB	script	long	Cari	Carian
+en-GB	script	long	Cham	Cham
+en-GB	script	long	Cher	Cherokee
+en-GB	script	long	Chrs	Chorasmian
+en-GB	script	long	Cirt	Cirth
+en-GB	script	long	Copt	Coptic
+en-GB	script	long	Cpmn	Cypro-Minoan
+en-GB	script	long	Cprt	Cypriot
 en-GB	script	long	Cyrl	Cyrillic
+en-GB	script	long	Cyrs	Old Church Slavonic Cyrillic
 en-GB	script	long	Deva	Devanagari
+en-GB	script	long	Diak	Dives Akuru
+en-GB	script	long	Dogr	Dogra
+en-GB	script	long	Dsrt	Deseret
+en-GB	script	long	Dupl	Duployan shorthand
+en-GB	script	long	Egyd	Egyptian demotic
+en-GB	script	long	Egyh	Egyptian hieratic
+en-GB	script	long	Egyp	Egyptian hieroglyphs
+en-GB	script	long	Elba	Elbasan
+en-GB	script	long	Elym	Elymaic
+en-GB	script	long	Ethi	Ethiopic
+en-GB	script	long	Gara	Garay
+en-GB	script	long	Geok	Georgian Khutsuri
+en-GB	script	long	Geor	Georgian
+en-GB	script	long	Glag	Glagolitic
+en-GB	script	long	Gong	Gunjala Gondi
+en-GB	script	long	Gonm	Masaram Gondi
+en-GB	script	long	Goth	Gothic
+en-GB	script	long	Gran	Grantha
 en-GB	script	long	Grek	Greek
+en-GB	script	long	Gujr	Gujarati
+en-GB	script	long	Gukh	Gurung Khema
+en-GB	script	long	Guru	Gurmukhi
+en-GB	script	long	Hanb	Han with Bopomofo
 en-GB	script	long	Hang	Hangul
+en-GB	script	long	Hani	Han
+en-GB	script	long	Hano	Hanunoo
 en-GB	script	long	Hans	Simplified
 en-GB	script	long	Hant	Traditional
+en-GB	script	long	Hatr	Hatran
 en-GB	script	long	Hebr	Hebrew
 en-GB	script	long	Hira	Hiragana
+en-GB	script	long	Hluw	Anatolian Hieroglyphs
+en-GB	script	long	Hmng	Pahawh Hmong
+en-GB	script	long	Hmnp	Nyiakeng Puachue Hmong
+en-GB	script	long	Hrkt	Japanese Syllabaries
+en-GB	script	long	Hung	Old Hungarian
+en-GB	script	long	Inds	Indus
+en-GB	script	long	Ital	Old Italic
+en-GB	script	long	Jamo	Jamo
+en-GB	script	long	Java	Javanese
 en-GB	script	long	Jpan	Japanese
+en-GB	script	long	Jurc	Jurchen
+en-GB	script	long	Kali	Kayah Li
 en-GB	script	long	Kana	Katakana
+en-GB	script	long	Kawi	Kawi
+en-GB	script	long	Khar	Kharoshthi
+en-GB	script	long	Khmr	Khmer
+en-GB	script	long	Khoj	Khojki
+en-GB	script	long	Kits	Khitan small script
+en-GB	script	long	Knda	Kannada
 en-GB	script	long	Kore	Korean
+en-GB	script	long	Kpel	Kpelle
+en-GB	script	long	Krai	Kirat Rai
+en-GB	script	long	Kthi	Kaithi
+en-GB	script	long	Lana	Lanna
+en-GB	script	long	Laoo	Lao
+en-GB	script	long	Latf	Fraktur Latin
+en-GB	script	long	Latg	Gaelic Latin
 en-GB	script	long	Latn	Latin
+en-GB	script	long	Lepc	Lepcha
+en-GB	script	long	Limb	Limbu
+en-GB	script	long	Lina	Linear A
+en-GB	script	long	Linb	Linear B
+en-GB	script	long	Lisu	Fraser
+en-GB	script	long	Loma	Loma
+en-GB	script	long	Lyci	Lycian
+en-GB	script	long	Lydi	Lydian
+en-GB	script	long	Mahj	Mahajani
+en-GB	script	long	Maka	Makasar
+en-GB	script	long	Mand	Mandaean
+en-GB	script	long	Mani	Manichaean
+en-GB	script	long	Marc	Marchen
+en-GB	script	long	Maya	Mayan hieroglyphs
+en-GB	script	long	Medf	Medefaidrin
+en-GB	script	long	Mend	Mende
+en-GB	script	long	Merc	Meroitic Cursive
+en-GB	script	long	Mero	Meroitic
+en-GB	script	long	Mlym	Malayalam
+en-GB	script	long	Modi	Modi
+en-GB	script	long	Mong	Mongolian
+en-GB	script	long	Moon	Moon
+en-GB	script	long	Mroo	Mro
+en-GB	script	long	Mtei	Meitei Mayek
+en-GB	script	long	Mult	Multani
+en-GB	script	long	Mymr	Myanmar
+en-GB	script	long	Nagm	Nag Mundari
+en-GB	script	long	Nand	Nandinagari
+en-GB	script	long	Narb	Old North Arabian
+en-GB	script	long	Nbat	Nabataean
+en-GB	script	long	Newa	Newa
+en-GB	script	long	Nkgb	Naxi Geba
+en-GB	script	long	Nkoo	N’Ko
+en-GB	script	long	Nshu	Nüshu
+en-GB	script	long	Ogam	Ogham
+en-GB	script	long	Olck	Ol Chiki
+en-GB	script	long	Onao	Ol Onal
+en-GB	script	long	Orkh	Orkhon
+en-GB	script	long	Orya	Odia
+en-GB	script	long	Osge	Osage
+en-GB	script	long	Osma	Osmanya
+en-GB	script	long	Ougr	Old Uyghur
+en-GB	script	long	Palm	Palmyrene
+en-GB	script	long	Pauc	Pau Cin Hau
+en-GB	script	long	Perm	Old Permic
+en-GB	script	long	Phag	Phags-pa
+en-GB	script	long	Phli	Inscriptional Pahlavi
+en-GB	script	long	Phlp	Psalter Pahlavi
+en-GB	script	long	Phlv	Book Pahlavi
+en-GB	script	long	Phnx	Phoenician
+en-GB	script	long	Plrd	Pollard Phonetic
+en-GB	script	long	Prti	Inscriptional Parthian
+en-GB	script	long	Qaag	Zawgyi
+en-GB	script	long	Rjng	Rejang
+en-GB	script	long	Rohg	Hanifi
+en-GB	script	long	Roro	Rongorongo
+en-GB	script	long	Runr	Runic
+en-GB	script	long	Samr	Samaritan
+en-GB	script	long	Sara	Sarati
+en-GB	script	long	Sarb	Old South Arabian
+en-GB	script	long	Saur	Sourashtra
+en-GB	script	long	Sgnw	SignWriting
+en-GB	script	long	Shaw	Shavian
+en-GB	script	long	Shrd	Sharada
+en-GB	script	long	Sidd	Siddham
+en-GB	script	long	Sidt	Sidetic
+en-GB	script	long	Sind	Khudawadi
+en-GB	script	long	Sinh	Sinhala
+en-GB	script	long	Sogd	Sogdian
+en-GB	script	long	Sogo	Old Sogdian
+en-GB	script	long	Sora	Sora Sompeng
+en-GB	script	long	Soyo	Soyombo
+en-GB	script	long	Sund	Sundanese
+en-GB	script	long	Sunu	Sunuwar
+en-GB	script	long	Sylo	Syloti Nagri
+en-GB	script	long	Syrc	Syriac
+en-GB	script	long	Syre	Estrangelo Syriac
+en-GB	script	long	Syrj	Western Syriac
+en-GB	script	long	Syrn	Eastern Syriac
+en-GB	script	long	Tagb	Tagbanwa
+en-GB	script	long	Takr	Takri
+en-GB	script	long	Tale	Tai Le
+en-GB	script	long	Talu	New Tai Lue
 en-GB	script	long	Taml	Tamil
+en-GB	script	long	Tang	Tangut
+en-GB	script	long	Tavt	Tai Viet
+en-GB	script	long	Tayo	Tai Yo
+en-GB	script	long	Telu	Telugu
+en-GB	script	long	Teng	Tengwar
+en-GB	script	long	Tfng	Tifinagh
+en-GB	script	long	Tglg	Tagalog
+en-GB	script	long	Thaa	Thaana
 en-GB	script	long	Thai	Thai
+en-GB	script	long	Tibt	Tibetan
+en-GB	script	long	Tirh	Tirhuta
+en-GB	script	long	Tnsa	Tangsa
+en-GB	script	long	Todr	Todhri
+en-GB	script	long	Tols	Tolong Siki
+en-GB	script	long	Toto	Toto
+en-GB	script	long	Tutg	Tulu-Tigalari
+en-GB	script	long	Ugar	Ugaritic
+en-GB	script	long	Vaii	Vai
+en-GB	script	long	Visp	Visible Speech
+en-GB	script	long	Vith	Vithkuqi
+en-GB	script	long	Wara	Varang Kshiti
+en-GB	script	long	Wcho	Wancho
+en-GB	script	long	Wole	Woleai
+en-GB	script	long	Xpeo	Old Persian
+en-GB	script	long	Xsux	Sumero-Akkadian Cuneiform
+en-GB	script	long	Yezi	Yezidi
+en-GB	script	long	Yiii	Yi
+en-GB	script	long	Zanb	Zanabazar Square
+en-GB	script	long	Zinh	Inherited
+en-GB	script	long	Zmth	Mathematical Notation
+en-GB	script	long	Zsye	Emoji
+en-GB	script	long	Zsym	Symbols
+en-GB	script	long	Zxxx	Unwritten
 en-GB	script	long	Zyyy	Common
 en-GB	script	long	Zzzz	Unknown Script
+en-GB	script	short	Cans	UCAS
+en-GB	script	short	Xsux	S-A Cuneiform
+en-GB	script	narrow	Cans	UCAS
+en-GB	script	narrow	Xsux	S-A Cuneiform
 en-GB	currency	long	AED	United Arab Emirates Dirham
 en-GB	currency	long	ARS	Argentine Peso
 en-GB	currency	long	AUD	Australian Dollar
@@ -1792,22 +2188,170 @@ de	region	narrow	MO	Macau
 de	region	narrow	PS	Palästina
 de	region	narrow	UN	UN
 de	region	narrow	US	USA
+de	script	long	Adlm	Adlam
+de	script	long	Afak	Afaka
+de	script	long	Aghb	Kaukasisch-Albanisch
 de	script	long	Arab	Arabisch
+de	script	long	Aran	Nastaliq
 de	script	long	Armn	Armenisch
+de	script	long	Avst	Avestisch
+de	script	long	Bali	Balinesisch
+de	script	long	Bamu	Bamun
+de	script	long	Bass	Bassa
+de	script	long	Batk	Battakisch
 de	script	long	Beng	Bengalisch
+de	script	long	Blis	Bliss-Symbole
+de	script	long	Bopo	Bopomofo
+de	script	long	Brah	Brahmi
+de	script	long	Brai	Braille
+de	script	long	Bugi	Buginesisch
+de	script	long	Buhd	Buhid
+de	script	long	Cakm	Chakma
+de	script	long	Cans	Kanadische Aborigine-Silbenschrift
+de	script	long	Cari	Karisch
+de	script	long	Cher	Cherokee
+de	script	long	Cirt	Cirth
+de	script	long	Copt	Koptisch
+de	script	long	Cprt	Zypriotisch
 de	script	long	Cyrl	Kyrillisch
+de	script	long	Cyrs	Altkirchenslawisch
 de	script	long	Deva	Devanagari
+de	script	long	Dsrt	Deseret
+de	script	long	Dupl	Duployanisch
+de	script	long	Egyd	Ägyptisch - Demotisch
+de	script	long	Egyh	Ägyptisch - Hieratisch
+de	script	long	Egyp	Ägyptische Hieroglyphen
+de	script	long	Elba	Elbasanisch
+de	script	long	Ethi	Äthiopisch
+de	script	long	Geok	Khutsuri
+de	script	long	Geor	Georgisch
+de	script	long	Glag	Glagolitisch
+de	script	long	Goth	Gotisch
+de	script	long	Gran	Grantha
 de	script	long	Grek	Griechisch
+de	script	long	Gujr	Gujarati
+de	script	long	Guru	Gurmukhi
+de	script	long	Hanb	Han mit Bopomofo
 de	script	long	Hang	Hangul
+de	script	long	Hani	Chinesisch
+de	script	long	Hano	Hanunoo
 de	script	long	Hans	Vereinfacht
 de	script	long	Hant	Traditionell
 de	script	long	Hebr	Hebräisch
 de	script	long	Hira	Hiragana
+de	script	long	Hluw	Hieroglyphen-Luwisch
+de	script	long	Hmng	Pahawh Hmong
+de	script	long	Hrkt	Japanische Silbenschrift
+de	script	long	Hung	Altungarisch
+de	script	long	Inds	Indus-Schrift
+de	script	long	Ital	Altitalisch
+de	script	long	Java	Javanesisch
 de	script	long	Jpan	Japanisch
+de	script	long	Jurc	Jurchen
+de	script	long	Kali	Kayah Li
 de	script	long	Kana	Katakana
+de	script	long	Khar	Kharoshthi
+de	script	long	Khmr	Khmer
+de	script	long	Khoj	Khojki
+de	script	long	Knda	Kannada
 de	script	long	Kore	Koreanisch
+de	script	long	Kpel	Kpelle
+de	script	long	Kthi	Kaithi
+de	script	long	Lana	Lanna
+de	script	long	Laoo	Laotisch
+de	script	long	Latf	Lateinisch - Fraktur-Variante
+de	script	long	Latg	Lateinisch - Gälische Variante
 de	script	long	Latn	Lateinisch
+de	script	long	Lepc	Lepcha
+de	script	long	Limb	Limbu
+de	script	long	Lina	Linear A
+de	script	long	Linb	Linear B
+de	script	long	Lisu	Fraser
+de	script	long	Loma	Loma
+de	script	long	Lyci	Lykisch
+de	script	long	Lydi	Lydisch
+de	script	long	Mahj	Mahajani
+de	script	long	Mand	Mandäisch
+de	script	long	Mani	Manichäisch
+de	script	long	Maya	Maya-Hieroglyphen
+de	script	long	Mend	Mende
+de	script	long	Merc	Meroitisch kursiv
+de	script	long	Mero	Meroitisch
+de	script	long	Mlym	Malayalam
+de	script	long	Mong	Mongolisch
+de	script	long	Moon	Moon
+de	script	long	Mroo	Mro
+de	script	long	Mtei	Meitei-Mayek
+de	script	long	Mymr	Birmanisch
+de	script	long	Narb	Altnordarabisch
+de	script	long	Nbat	Nabatäisch
+de	script	long	Nkgb	Geba
+de	script	long	Nkoo	N’Ko
+de	script	long	Nshu	Frauenschrift
+de	script	long	Ogam	Ogham
+de	script	long	Olck	Ol Chiki
+de	script	long	Orkh	Orchon-Runen
+de	script	long	Orya	Oriya
+de	script	long	Osma	Osmanisch
+de	script	long	Palm	Palmyrenisch
+de	script	long	Pauc	Pau Cin Hau
+de	script	long	Perm	Altpermisch
+de	script	long	Phag	Phags-pa
+de	script	long	Phli	Buch-Pahlavi
+de	script	long	Phlp	Psalter-Pahlavi
+de	script	long	Phlv	Pahlavi
+de	script	long	Phnx	Phönizisch
+de	script	long	Plrd	Pollard Phonetisch
+de	script	long	Prti	Parthisch
+de	script	long	Qaag	Zawgyi
+de	script	long	Rjng	Rejang
+de	script	long	Rohg	Hanifi Rohingya
+de	script	long	Roro	Rongorongo
+de	script	long	Runr	Runenschrift
+de	script	long	Samr	Samaritanisch
+de	script	long	Sara	Sarati
+de	script	long	Sarb	Altsüdarabisch
+de	script	long	Saur	Saurashtra
+de	script	long	Sgnw	Gebärdensprache
+de	script	long	Shaw	Shaw-Alphabet
+de	script	long	Shrd	Sharada
+de	script	long	Sidd	Siddham
+de	script	long	Sind	Khudawadi
+de	script	long	Sinh	Singhalesisch
+de	script	long	Sora	Sora Sompeng
+de	script	long	Sund	Sundanesisch
+de	script	long	Sylo	Syloti Nagri
+de	script	long	Syrc	Syrisch
+de	script	long	Syre	Syrisch - Estrangelo-Variante
+de	script	long	Syrj	Westsyrisch
+de	script	long	Syrn	Ostsyrisch
+de	script	long	Tagb	Tagbanwa
+de	script	long	Takr	Takri
+de	script	long	Tale	Tai Le
+de	script	long	Talu	Tai Lue
 de	script	long	Taml	Tamilisch
+de	script	long	Tang	Xixia
+de	script	long	Tavt	Tai-Viet
+de	script	long	Telu	Telugu
+de	script	long	Teng	Tengwar
+de	script	long	Tfng	Tifinagh
+de	script	long	Tglg	Tagalog
+de	script	long	Thaa	Thaana
+de	script	long	Tibt	Tibetisch
+de	script	long	Tirh	Tirhuta
+de	script	long	Ugar	Ugaritisch
+de	script	long	Vaii	Vai
+de	script	long	Visp	Sichtbare Sprache
+de	script	long	Wara	Varang Kshiti
+de	script	long	Wole	Woleaianisch
+de	script	long	Xpeo	Altpersisch
+de	script	long	Xsux	Sumerisch-akkadische Keilschrift
+de	script	long	Yiii	Yi
+de	script	long	Zinh	Geerbter Schriftwert
+de	script	long	Zmth	Mathematische Notation
+de	script	long	Zsye	Emoji
+de	script	long	Zsym	Symbole
+de	script	long	Zxxx	Schriftlos
 de	script	long	Zyyy	Unbestimmt
 de	script	long	Zzzz	Unbekannte Schrift
 de	currency	long	AED	VAE-Dirham
@@ -2430,23 +2974,132 @@ es	region	narrow	HK	Hong Kong
 es	region	narrow	MO	Macao
 es	region	narrow	PS	Palestina
 es	region	narrow	US	EE. UU.
+es	script	long	Adlm	ádlam
 es	script	long	Arab	árabe
+es	script	long	Aran	nastaliq
 es	script	long	Armn	armenio
+es	script	long	Avst	avéstico
+es	script	long	Bali	balinés
+es	script	long	Batk	batak
 es	script	long	Beng	bengalí
+es	script	long	Blis	símbolos blis
+es	script	long	Bopo	bopomofo
+es	script	long	Brah	brahmi
+es	script	long	Brai	braille
+es	script	long	Bugi	buginés
+es	script	long	Buhd	buhid
+es	script	long	Cakm	chakma
+es	script	long	Cans	silabarios aborígenes canadienses unificados
+es	script	long	Cari	cario
+es	script	long	Cham	cham
+es	script	long	Cher	cheroqui
+es	script	long	Cirt	cirth
+es	script	long	Copt	copto
+es	script	long	Cprt	chipriota
 es	script	long	Cyrl	cirílico
+es	script	long	Cyrs	cirílico del antiguo eslavo eclesiástico
 es	script	long	Deva	devanagari
+es	script	long	Dsrt	deseret
+es	script	long	Egyd	egipcio demótico
+es	script	long	Egyh	egipcio hierático
+es	script	long	Egyp	jeroglíficos egipcios
+es	script	long	Ethi	etiópico
+es	script	long	Geok	georgiano eclesiástico
+es	script	long	Geor	georgiano
+es	script	long	Glag	glagolítico
+es	script	long	Goth	gótico
 es	script	long	Grek	griego
+es	script	long	Gujr	guyaratí
+es	script	long	Guru	gurmuji
+es	script	long	Hanb	han con bopomofo
 es	script	long	Hang	hangul
+es	script	long	Hani	han
+es	script	long	Hano	hanunoo
 es	script	long	Hans	simplificado
 es	script	long	Hant	tradicional
 es	script	long	Hebr	hebreo
 es	script	long	Hira	hiragana
+es	script	long	Hmng	pahawh hmong
+es	script	long	Hrkt	silabarios japoneses
+es	script	long	Hung	húngaro antiguo
+es	script	long	Inds	Indio (harappan)
+es	script	long	Ital	antigua bastardilla
+es	script	long	Jamo	jamo
+es	script	long	Java	javanés
 es	script	long	Jpan	japonés
+es	script	long	Kali	kayah li
 es	script	long	Kana	katakana
+es	script	long	Khar	kharosthi
+es	script	long	Khmr	jemer
+es	script	long	Knda	canarés
 es	script	long	Kore	coreano
+es	script	long	Lana	lanna
+es	script	long	Laoo	laosiano
+es	script	long	Latf	latino fraktur
+es	script	long	Latg	latino gaélico
 es	script	long	Latn	latino
+es	script	long	Lepc	lepcha
+es	script	long	Limb	limbu
+es	script	long	Lina	lineal A
+es	script	long	Linb	lineal B
+es	script	long	Lyci	licio
+es	script	long	Lydi	lidio
+es	script	long	Mand	mandeo
+es	script	long	Maya	jeroglíficos mayas
+es	script	long	Mero	meroítico
+es	script	long	Mlym	malayálam
+es	script	long	Mong	mongol
+es	script	long	Moon	moon
+es	script	long	Mtei	meitei
+es	script	long	Mymr	birmano
+es	script	long	Nkoo	n’ko
+es	script	long	Ogam	ogham
+es	script	long	Olck	ol chiki
+es	script	long	Orkh	orkhon
+es	script	long	Orya	oriya
+es	script	long	Osma	osmaniya
+es	script	long	Perm	permiano antiguo
+es	script	long	Phag	phags-pa
+es	script	long	Phnx	fenicio
+es	script	long	Plrd	Pollard Miao
+es	script	long	Qaag	zawgyi
+es	script	long	Rjng	rejang
+es	script	long	Rohg	hanifi
+es	script	long	Roro	rongo-rongo
+es	script	long	Runr	rúnico
+es	script	long	Sara	sarati
+es	script	long	Saur	saurashtra
+es	script	long	Sgnw	SignWriting
+es	script	long	Shaw	shaviano
+es	script	long	Sinh	cingalés
+es	script	long	Sund	sundanés
+es	script	long	Sylo	syloti nagri
+es	script	long	Syrc	siriaco
+es	script	long	Syre	siriaco estrangelo
+es	script	long	Syrj	siriaco occidental
+es	script	long	Syrn	siriaco oriental
+es	script	long	Tagb	tagbanúa
+es	script	long	Tale	tai le
+es	script	long	Talu	nuevo tai lue
 es	script	long	Taml	tamil
+es	script	long	Telu	telugu
+es	script	long	Teng	tengwar
+es	script	long	Tfng	tifinagh
+es	script	long	Tglg	tagalo
+es	script	long	Thaa	thaana
 es	script	long	Thai	tailandés
+es	script	long	Tibt	tibetano
+es	script	long	Ugar	ugarítico
+es	script	long	Vaii	vai
+es	script	long	Visp	lenguaje visible
+es	script	long	Xpeo	persa antiguo
+es	script	long	Xsux	cuneiforme sumerio-acadio
+es	script	long	Yiii	yi
+es	script	long	Zinh	heredado
+es	script	long	Zmth	notación matemática
+es	script	long	Zsye	emojis
+es	script	long	Zsym	símbolos
+es	script	long	Zxxx	no escrito
 es	script	long	Zyyy	común
 es	script	long	Zzzz	alfabeto desconocido
 es	currency	long	AED	dírham de los Emiratos Árabes Unidos
@@ -3074,23 +3727,145 @@ fr	region	narrow	MO	Macao
 fr	region	narrow	PS	Palestine
 fr	region	narrow	UN	ONU
 fr	region	narrow	US	É.-U.
+fr	script	long	Adlm	adlam
 fr	script	long	Arab	arabe
+fr	script	long	Aran	nastaliq
+fr	script	long	Armi	araméen impérial
 fr	script	long	Armn	arménien
+fr	script	long	Avst	avestique
+fr	script	long	Bali	balinais
+fr	script	long	Batk	batak
 fr	script	long	Beng	bengali
+fr	script	long	Blis	symboles Bliss
+fr	script	long	Bopo	bopomofo
+fr	script	long	Brah	brâhmî
+fr	script	long	Brai	braille
+fr	script	long	Bugi	bouguis
+fr	script	long	Buhd	bouhide
+fr	script	long	Cakm	chakma
+fr	script	long	Cans	syllabaire autochtone canadien unifié
+fr	script	long	Cari	carien
+fr	script	long	Cham	cham
+fr	script	long	Cher	cherokee
+fr	script	long	Cirt	cirth
+fr	script	long	Copt	copte
+fr	script	long	Cprt	syllabaire chypriote
 fr	script	long	Cyrl	cyrillique
+fr	script	long	Cyrs	cyrillique (variante slavonne)
 fr	script	long	Deva	dévanagari
+fr	script	long	Dsrt	déséret
+fr	script	long	Egyd	démotique égyptien
+fr	script	long	Egyh	hiératique égyptien
+fr	script	long	Egyp	hiéroglyphes égyptiens
+fr	script	long	Elym	élymaïque
+fr	script	long	Ethi	éthiopique
+fr	script	long	Geok	géorgien khoutsouri
+fr	script	long	Geor	géorgien
+fr	script	long	Glag	glagolitique
+fr	script	long	Goth	gotique
 fr	script	long	Grek	grec
+fr	script	long	Gujr	goudjarâtî
+fr	script	long	Guru	gourmoukhî
+fr	script	long	Hanb	han avec bopomofo
 fr	script	long	Hang	hangûl
+fr	script	long	Hani	sinogrammes
+fr	script	long	Hano	hanounóo
 fr	script	long	Hans	simplifié
 fr	script	long	Hant	traditionnel
 fr	script	long	Hebr	hébreu
 fr	script	long	Hira	hiragana
+fr	script	long	Hmng	pahawh hmong
+fr	script	long	Hmnp	nyiakeng puachue hmong
+fr	script	long	Hrkt	katakana ou hiragana
+fr	script	long	Hung	ancien hongrois
+fr	script	long	Inds	indus
+fr	script	long	Ital	ancien italique
+fr	script	long	Jamo	jamo
+fr	script	long	Java	javanais
 fr	script	long	Jpan	japonais
+fr	script	long	Kali	kayah li
 fr	script	long	Kana	katakana
+fr	script	long	Khar	kharochthî
+fr	script	long	Khmr	khmer
+fr	script	long	Knda	kannara
 fr	script	long	Kore	coréen
+fr	script	long	Kthi	kaithî
+fr	script	long	Lana	lanna
+fr	script	long	Laoo	lao
+fr	script	long	Latf	latin (variante brisée)
+fr	script	long	Latg	latin (variante gaélique)
 fr	script	long	Latn	latin
+fr	script	long	Lepc	lepcha
+fr	script	long	Limb	limbou
+fr	script	long	Lina	linéaire A
+fr	script	long	Linb	linéaire B
+fr	script	long	Lyci	lycien
+fr	script	long	Lydi	lydien
+fr	script	long	Mand	mandéen
+fr	script	long	Mani	manichéen
+fr	script	long	Maya	hiéroglyphes mayas
+fr	script	long	Mero	méroïtique
+fr	script	long	Mlym	malayalam
+fr	script	long	Mong	mongol
+fr	script	long	Moon	moon
+fr	script	long	Mtei	meitei mayek
+fr	script	long	Mymr	birman
+fr	script	long	Nand	nandinagari
+fr	script	long	Nkoo	n’ko
+fr	script	long	Ogam	ogam
+fr	script	long	Olck	ol-chiki
+fr	script	long	Orkh	orkhon
+fr	script	long	Orya	odia
+fr	script	long	Osma	osmanais
+fr	script	long	Perm	ancien permien
+fr	script	long	Phag	phags pa
+fr	script	long	Phli	pehlevi des inscriptions
+fr	script	long	Phlp	pehlevi des psautiers
+fr	script	long	Phlv	pehlevi des livres
+fr	script	long	Phnx	phénicien
+fr	script	long	Plrd	phonétique de Pollard
+fr	script	long	Prti	parthe des inscriptions
+fr	script	long	Qaag	zawgyi
+fr	script	long	Rjng	rejang
+fr	script	long	Rohg	hanifi
+fr	script	long	Roro	rongorongo
+fr	script	long	Runr	runique
+fr	script	long	Samr	samaritain
+fr	script	long	Sara	sarati
+fr	script	long	Saur	saurashtra
+fr	script	long	Sgnw	écriture des signes
+fr	script	long	Shaw	shavien
+fr	script	long	Sinh	cingalais
+fr	script	long	Sund	sundanais
+fr	script	long	Sylo	sylotî nâgrî
+fr	script	long	Syrc	syriaque
+fr	script	long	Syre	syriaque estranghélo
+fr	script	long	Syrj	syriaque occidental
+fr	script	long	Syrn	syriaque oriental
+fr	script	long	Tagb	tagbanoua
+fr	script	long	Tale	taï-le
+fr	script	long	Talu	nouveau taï-lue
 fr	script	long	Taml	tamoul
+fr	script	long	Tavt	taï viêt
+fr	script	long	Telu	télougou
+fr	script	long	Teng	tengwar
+fr	script	long	Tfng	tifinagh
+fr	script	long	Tglg	tagal
+fr	script	long	Thaa	thâna
 fr	script	long	Thai	thaï
+fr	script	long	Tibt	tibétain
+fr	script	long	Ugar	ougaritique
+fr	script	long	Vaii	vaï
+fr	script	long	Visp	parole visible
+fr	script	long	Wcho	wantcho
+fr	script	long	Xpeo	cunéiforme persépolitain
+fr	script	long	Xsux	cunéiforme suméro-akkadien
+fr	script	long	Yiii	yi
+fr	script	long	Zinh	hérité
+fr	script	long	Zmth	notation mathématique
+fr	script	long	Zsye	emoji
+fr	script	long	Zsym	symboles
+fr	script	long	Zxxx	non écrit
 fr	script	long	Zyyy	commun
 fr	script	long	Zzzz	écriture inconnue
 fr	currency	long	AED	dirham des Émirats arabes unis
@@ -3664,23 +4439,185 @@ he	region	narrow	HK	הונג קונג
 he	region	narrow	MO	מקאו
 he	region	narrow	PS	פלסטין
 he	region	narrow	US	ארה״ב
+he	script	long	Adlm	אדלם
+he	script	long	Aghb	אלבני קווקזי
+he	script	long	Ahom	אהום
 he	script	long	Arab	ערבי
+he	script	long	Aran	נסתעליק
+he	script	long	Armi	ארמית רשמית
 he	script	long	Armn	ארמני
+he	script	long	Avst	אווסטן
+he	script	long	Bali	באלינזי
+he	script	long	Bamu	במום
+he	script	long	Bass	באסה ואה
+he	script	long	Batk	בטק
 he	script	long	Beng	בנגלי
+he	script	long	Bhks	בהיקסוקי
+he	script	long	Bopo	בופומופו
+he	script	long	Brah	ברהמי
+he	script	long	Brai	ברייל
+he	script	long	Bugi	בוגינזי
+he	script	long	Buhd	בוהיד
+he	script	long	Cakm	צ׳אקמה
+he	script	long	Cans	כתב הברתי קנדי ילידי מאוחד
+he	script	long	Cari	קריאן
+he	script	long	Cham	צ׳אם
+he	script	long	Cher	צ׳רוקי
+he	script	long	Chrs	כורזמיאן
+he	script	long	Copt	קופטי
+he	script	long	Cpmn	ציפרו-מינואן
+he	script	long	Cprt	קפריסאי
 he	script	long	Cyrl	קירילי
+he	script	long	Cyrs	קירילי סלאבוני כנסייתי עתיק
 he	script	long	Deva	דוואנגרי
+he	script	long	Diak	אותיות אי
+he	script	long	Dogr	דוגרה
+he	script	long	Dsrt	דסרט
+he	script	long	Dupl	קיצור של דובילרן
+he	script	long	Egyp	כתב חרטומים
+he	script	long	Elba	אלבסאן
+he	script	long	Elym	אלימי
+he	script	long	Ethi	אתיופי
+he	script	long	Geor	גאורגי
+he	script	long	Glag	גלגוליטי
+he	script	long	Gong	ג’ונג’לה מבולבל
+he	script	long	Gonm	מסארם גונדי
+he	script	long	Goth	גותי
+he	script	long	Gran	גרנתה
 he	script	long	Grek	יווני
+he	script	long	Gujr	גוג׳רטי
+he	script	long	Guru	גורמוקי
+he	script	long	Hanb	האן עם בופומופו
 he	script	long	Hang	האנגול
+he	script	long	Hani	האן
+he	script	long	Hano	האנונו
 he	script	long	Hans	פשוט
 he	script	long	Hant	מסורתי
+he	script	long	Hatr	חטרן
 he	script	long	Hebr	עברי
 he	script	long	Hira	הירגאנה
+he	script	long	Hluw	הירוגליפים האנטוליים
+he	script	long	Hmng	פאהח המונג
+he	script	long	Hmnp	ניאקנג פואצ׳ה המונג
+he	script	long	Hrkt	הברתי יפני
+he	script	long	Hung	הונגרי עתיק
+he	script	long	Inds	אינדוס
+he	script	long	Ital	איטלקי עתיק
+he	script	long	Jamo	ג׳אמו
+he	script	long	Java	ג׳אוונזי
 he	script	long	Jpan	יפני
+he	script	long	Kali	קאי לי
 he	script	long	Kana	קטקאנה
+he	script	long	Khar	חרושתי
+he	script	long	Khmr	חמרי
+he	script	long	Khoj	חוג׳קי
+he	script	long	Kits	כתב קטן של חיטן
+he	script	long	Knda	קאנאדה
 he	script	long	Kore	קוריאני
+he	script	long	Kthi	קאיתי
+he	script	long	Lana	לאנה
+he	script	long	Laoo	לאי
+he	script	long	Latg	לטיני גאלי
 he	script	long	Latn	לטיני
+he	script	long	Lepc	לפחה
+he	script	long	Limb	לימבו
+he	script	long	Lina	ליניארי א
+he	script	long	Linb	ליניארי ב
+he	script	long	Lisu	פרייזר
+he	script	long	Lyci	ליקי
+he	script	long	Lydi	לידי
+he	script	long	Mahj	מהג׳אני
+he	script	long	Maka	מקאסאר
+he	script	long	Mand	מנדאית
+he	script	long	Mani	מניצ׳י
+he	script	long	Marc	מרצ׳ן
+he	script	long	Maya	מאיה
+he	script	long	Medf	מדפיידרין
+he	script	long	Mend	מנדה
+he	script	long	Merc	קורסית מרואיטית
+he	script	long	Mero	מרואיטית
+he	script	long	Mlym	מליאלאם
+he	script	long	Modi	מודי
+he	script	long	Mong	מונגולי
+he	script	long	Mroo	מרו
+he	script	long	Mtei	מאיטי מאייק
+he	script	long	Mult	מולטיני
+he	script	long	Mymr	מיאנמר
+he	script	long	Nand	ננדינאגרי
+he	script	long	Narb	ערב צפון עתיק
+he	script	long	Nbat	נבטי
+he	script	long	Newa	נווארית
+he	script	long	Nkoo	נ׳קו
+he	script	long	Nshu	נושו
+he	script	long	Ogam	אוהם
+he	script	long	Olck	אול צ׳יקי
+he	script	long	Orkh	אורחון
+he	script	long	Orya	אודייה
+he	script	long	Osge	אוסייג׳
+he	script	long	Osma	אוסמניה
+he	script	long	Ougr	אוגורית ישנה
+he	script	long	Palm	פלמירן
+he	script	long	Pauc	פאו צ׳ין האו
+he	script	long	Perm	פרמית ישנה
+he	script	long	Phag	פאגס
+he	script	long	Phli	פהלווי כתובתי
+he	script	long	Phlp	מזמור פהלווי
+he	script	long	Phnx	פיניקי
+he	script	long	Plrd	פולארד פונטי
+he	script	long	Prti	פרטית כתובה
+he	script	long	Qaag	זאוגיי
+he	script	long	Rjng	רג׳אנג
+he	script	long	Rohg	חניפי
+he	script	long	Runr	רוני
+he	script	long	Samr	שומרונית
+he	script	long	Sarb	דרום ערבית
+he	script	long	Saur	סאוראשטרה
+he	script	long	Sgnw	חתימה
+he	script	long	Shaw	שבית
+he	script	long	Shrd	שרדה
+he	script	long	Sidd	סידהם
+he	script	long	Sind	חודוואדי
+he	script	long	Sinh	סינהלה
+he	script	long	Sogd	סוגדית
+he	script	long	Sogo	סוגדית עתיקה
+he	script	long	Sora	סורה סומפנג
+he	script	long	Soyo	סויומבו
+he	script	long	Sund	סונדאני
+he	script	long	Sylo	סילוטי נגרי
+he	script	long	Syrc	סורי
+he	script	long	Syrj	סורי מערבי
+he	script	long	Syrn	סורי מזרחי
+he	script	long	Tagb	טגבנווה
+he	script	long	Takr	טאקרי
+he	script	long	Tale	טאי לה
+he	script	long	Talu	טאי ליו חדש
 he	script	long	Taml	טמיל
+he	script	long	Tang	טאנגוט
+he	script	long	Tavt	טאי וייט
+he	script	long	Telu	טלוגו
+he	script	long	Tfng	טיפינה
+he	script	long	Tglg	טגלוג
+he	script	long	Thaa	תאנה
 he	script	long	Thai	תאי
+he	script	long	Tibt	טיבטי
+he	script	long	Tirh	תרותא
+he	script	long	Tnsa	טנגסה
+he	script	long	Toto	טוטו
+he	script	long	Ugar	אוגריתי
+he	script	long	Vaii	ואי
+he	script	long	Vith	ויטוקוקי
+he	script	long	Wara	ווראנג סיטי
+he	script	long	Wcho	וונצ׳ו
+he	script	long	Xpeo	פרסי עתיק
+he	script	long	Xsux	כתב היתדות השומרי-אכדי
+he	script	long	Yezi	יעזי
+he	script	long	Yiii	יי
+he	script	long	Zanb	כיכר זנבזר
+he	script	long	Zinh	מורש
+he	script	long	Zmth	סימון מתמטי
+he	script	long	Zsye	אמוג׳י
+he	script	long	Zsym	סמלים
+he	script	long	Zxxx	לא כתוב
 he	script	long	Zyyy	רגיל
 he	script	long	Zzzz	כתב שאינו ידוע
 he	currency	long	AED	דירהם של איחוד הנסיכויות הערביות
@@ -4286,23 +5223,174 @@ ja	region	narrow	MO	マカオ
 ja	region	narrow	PS	パレスチナ
 ja	region	narrow	UN	国連
 ja	region	narrow	US	アメリカ
+ja	script	long	Adlm	アドラム文字
+ja	script	long	Afak	アファカ文字
+ja	script	long	Aghb	カフカス・アルバニア文字
 ja	script	long	Arab	アラビア文字
+ja	script	long	Aran	ナスタアリーク体
+ja	script	long	Armi	帝国アラム文字
 ja	script	long	Armn	アルメニア文字
+ja	script	long	Avst	アヴェスター文字
+ja	script	long	Bali	バリ文字
+ja	script	long	Bamu	バムン文字
+ja	script	long	Bass	バサ文字
+ja	script	long	Batk	バタク文字
 ja	script	long	Beng	ベンガル文字
+ja	script	long	Blis	ブリスシンボル
+ja	script	long	Bopo	注音字母
+ja	script	long	Brah	ブラーフミー文字
+ja	script	long	Brai	ブライユ点字
+ja	script	long	Bugi	ブギス文字
+ja	script	long	Buhd	ブヒッド文字
+ja	script	long	Cakm	チャクマ文字
+ja	script	long	Cans	統合カナダ先住民音節文字
+ja	script	long	Cari	カリア文字
+ja	script	long	Cham	チャム文字
+ja	script	long	Cher	チェロキー文字
+ja	script	long	Cirt	キアス文字
+ja	script	long	Copt	コプト文字
+ja	script	long	Cprt	キプロス文字
 ja	script	long	Cyrl	キリル文字
+ja	script	long	Cyrs	古代教会スラブ語キリル文字
 ja	script	long	Deva	デーバナーガリー文字
+ja	script	long	Dsrt	デセレット文字
+ja	script	long	Dupl	デュプロワエ式速記
+ja	script	long	Egyd	エジプト民衆文字
+ja	script	long	Egyh	エジプト神官文字
+ja	script	long	Egyp	エジプト聖刻文字
+ja	script	long	Elba	エルバサン文字
+ja	script	long	Ethi	エチオピア文字
+ja	script	long	Geok	ジョージア文字(フツリ)
+ja	script	long	Geor	ジョージア文字
+ja	script	long	Glag	グラゴル文字
+ja	script	long	Goth	ゴート文字
+ja	script	long	Gran	グランタ文字
 ja	script	long	Grek	ギリシャ文字
+ja	script	long	Gujr	グジャラート文字
+ja	script	long	Guru	グルムキー文字
+ja	script	long	Hanb	漢語注音字母
 ja	script	long	Hang	ハングル
+ja	script	long	Hani	漢字
+ja	script	long	Hano	ハヌノオ文字
 ja	script	long	Hans	簡体字
 ja	script	long	Hant	繁体字
 ja	script	long	Hebr	ヘブライ文字
 ja	script	long	Hira	ひらがな
+ja	script	long	Hluw	アナトリア象形文字
+ja	script	long	Hmng	パハウ・フモン文字
+ja	script	long	Hrkt	仮名
+ja	script	long	Hung	古代ハンガリー文字
+ja	script	long	Inds	インダス文字
+ja	script	long	Ital	古イタリア文字
+ja	script	long	Jamo	字母
+ja	script	long	Java	ジャワ文字
 ja	script	long	Jpan	日本語の文字
+ja	script	long	Jurc	女真文字
+ja	script	long	Kali	カヤー文字
 ja	script	long	Kana	カタカナ
+ja	script	long	Khar	カローシュティー文字
+ja	script	long	Khmr	クメール文字
+ja	script	long	Khoj	ホジャ文字
+ja	script	long	Knda	カンナダ文字
 ja	script	long	Kore	韓国語の文字
+ja	script	long	Kpel	クペレ文字
+ja	script	long	Kthi	カイティ文字
+ja	script	long	Lana	ラーンナー文字
+ja	script	long	Laoo	ラオ文字
+ja	script	long	Latf	ラテン文字(ドイツ文字)
+ja	script	long	Latg	ラテン文字 (ゲール文字)
 ja	script	long	Latn	ラテン文字
+ja	script	long	Lepc	レプチャ文字
+ja	script	long	Limb	リンブ文字
+ja	script	long	Lina	線文字A
+ja	script	long	Linb	線文字B
+ja	script	long	Lisu	フレイザー文字
+ja	script	long	Loma	ロマ文字
+ja	script	long	Lyci	リキア文字
+ja	script	long	Lydi	リディア文字
+ja	script	long	Mahj	マハージャニー文字
+ja	script	long	Mand	マンダ文字
+ja	script	long	Mani	マニ文字
+ja	script	long	Maya	マヤ象形文字
+ja	script	long	Mend	メンデ文字
+ja	script	long	Merc	メロエ文字草書体
+ja	script	long	Mero	メロエ文字
+ja	script	long	Mlym	マラヤーラム文字
+ja	script	long	Modi	モーディー文字
+ja	script	long	Mong	モンゴル文字
+ja	script	long	Moon	ムーン文字
+ja	script	long	Mroo	ムロ文字
+ja	script	long	Mtei	メイテイ文字
+ja	script	long	Mymr	ミャンマー文字
+ja	script	long	Narb	古代北アラビア文字
+ja	script	long	Nbat	ナバテア文字
+ja	script	long	Nkgb	ナシ族ゲバ文字
+ja	script	long	Nkoo	ンコ文字
+ja	script	long	Nshu	女書
+ja	script	long	Ogam	オガム文字
+ja	script	long	Olck	オルチキ文字
+ja	script	long	Orkh	オルホン文字
+ja	script	long	Orya	オディア文字
+ja	script	long	Osma	オスマニア文字
+ja	script	long	Palm	パルミラ文字
+ja	script	long	Pauc	パウ・チン・ハウ文字
+ja	script	long	Perm	古ぺルム文字
+ja	script	long	Phag	パスパ文字
+ja	script	long	Phli	碑文パフラヴィー文字
+ja	script	long	Phlp	詩編用パフラヴィー文字
+ja	script	long	Phlv	書物用パフラヴィー文字
+ja	script	long	Phnx	フェニキア文字
+ja	script	long	Plrd	ポラード音声記号
+ja	script	long	Prti	碑文パルティア文字
+ja	script	long	Rjng	ルジャン文字
+ja	script	long	Rohg	ロヒンギャ文字
+ja	script	long	Roro	ロンゴロンゴ文字
+ja	script	long	Runr	ルーン文字
+ja	script	long	Samr	サマリア文字
+ja	script	long	Sara	サラティ文字
+ja	script	long	Sarb	古代南アラビア文字
+ja	script	long	Saur	サウラーシュトラ文字
+ja	script	long	Sgnw	手話文字
+ja	script	long	Shaw	ショー文字
+ja	script	long	Shrd	シャーラダー文字
+ja	script	long	Sidd	梵字
+ja	script	long	Sind	クダワディ文字
+ja	script	long	Sinh	シンハラ文字
+ja	script	long	Sora	ソラング・ソンペング文字
+ja	script	long	Sund	スンダ文字
+ja	script	long	Sylo	シロティ・ナグリ文字
+ja	script	long	Syrc	シリア文字
+ja	script	long	Syre	シリア文字(エストランゲロ文字)
+ja	script	long	Syrj	シリア文字(西方シリア文字)
+ja	script	long	Syrn	シリア文字(東方シリア文字)
+ja	script	long	Tagb	タグバンワ文字
+ja	script	long	Takr	タークリー文字
+ja	script	long	Tale	タイ・レ文字
+ja	script	long	Talu	新タイ・ルー文字
 ja	script	long	Taml	タミル文字
+ja	script	long	Tang	西夏文字
+ja	script	long	Tavt	タイ・ヴェト文字
+ja	script	long	Telu	テルグ文字
+ja	script	long	Teng	テングワール文字
+ja	script	long	Tfng	ティフナグ文字
+ja	script	long	Tglg	タガログ文字
+ja	script	long	Thaa	ターナ文字
 ja	script	long	Thai	タイ文字
+ja	script	long	Tibt	チベット文字
+ja	script	long	Tirh	ティルフータ文字
+ja	script	long	Ugar	ウガリット文字
+ja	script	long	Vaii	ヴァイ文字
+ja	script	long	Visp	視話法
+ja	script	long	Wara	バラン・クシティ文字
+ja	script	long	Wole	ウォレアイ文字
+ja	script	long	Xpeo	古代ペルシア文字
+ja	script	long	Xsux	シュメール＝アッカド語楔形文字
+ja	script	long	Yiii	イ文字
+ja	script	long	Zinh	基底文字の種別を継承する結合文字
+ja	script	long	Zmth	数学記号
+ja	script	long	Zsye	絵文字
+ja	script	long	Zsym	記号文字
+ja	script	long	Zxxx	非表記
 ja	script	long	Zyyy	共通文字
 ja	script	long	Zzzz	不明な文字
 ja	currency	long	AED	アラブ首長国連邦ディルハム
@@ -4913,23 +6001,204 @@ zh	region	short	PS	巴勒斯坦
 zh	region	narrow	HK	香港
 zh	region	narrow	MO	澳门
 zh	region	narrow	PS	巴勒斯坦
+zh	script	long	Adlm	阿德拉姆文
+zh	script	long	Afak	阿法卡文
+zh	script	long	Aghb	高加索阿尔巴尼亚文
+zh	script	long	Ahom	阿豪姆文
 zh	script	long	Arab	阿拉伯文
+zh	script	long	Aran	波斯体
+zh	script	long	Armi	皇室亚拉姆文
 zh	script	long	Armn	亚美尼亚文
+zh	script	long	Avst	阿维斯陀文
+zh	script	long	Bali	巴厘文
+zh	script	long	Bamu	巴姆穆文
+zh	script	long	Bass	巴萨文
+zh	script	long	Batk	巴塔克文
 zh	script	long	Beng	孟加拉文
+zh	script	long	Bhks	拜克舒克文
+zh	script	long	Blis	布列斯符号
+zh	script	long	Bopo	注音符号
+zh	script	long	Brah	婆罗米文字
+zh	script	long	Brai	布莱叶盲文
+zh	script	long	Bugi	布吉文
+zh	script	long	Buhd	布希德文
+zh	script	long	Cakm	查克马文
+zh	script	long	Cans	加拿大土著统一音节
+zh	script	long	Cari	卡里亚文
+zh	script	long	Cham	占文
+zh	script	long	Cher	切罗基文
+zh	script	long	Chrs	花拉子模文
+zh	script	long	Cirt	色斯文
+zh	script	long	Copt	克普特文
+zh	script	long	Cpmn	塞浦路斯米诺斯文
+zh	script	long	Cprt	塞浦路斯文
 zh	script	long	Cyrl	西里尔文
+zh	script	long	Cyrs	西里尔文字（古教会斯拉夫文的变体）
 zh	script	long	Deva	天城文
+zh	script	long	Diak	迪维西阿库鲁文
+zh	script	long	Dogr	多格拉文
+zh	script	long	Dsrt	德塞莱特文
+zh	script	long	Dupl	杜普洛伊速记
+zh	script	long	Egyd	后期埃及文
+zh	script	long	Egyh	古埃及僧侣书写体
+zh	script	long	Egyp	古埃及象形文
+zh	script	long	Elba	爱尔巴桑文
+zh	script	long	Elym	埃利迈文
+zh	script	long	Ethi	埃塞俄比亚文
+zh	script	long	Geok	格鲁吉亚文（教堂体）
+zh	script	long	Geor	格鲁吉亚文
+zh	script	long	Glag	格拉哥里文
+zh	script	long	Gong	贡贾拉贡德文
+zh	script	long	Gonm	马萨拉姆冈德文
+zh	script	long	Goth	哥特文
+zh	script	long	Gran	格兰塔文
 zh	script	long	Grek	希腊文
+zh	script	long	Gujr	古吉拉特文
+zh	script	long	Guru	果鲁穆奇文
+zh	script	long	Hanb	注音汉字
 zh	script	long	Hang	谚文
+zh	script	long	Hani	汉字
+zh	script	long	Hano	汉奴罗文
 zh	script	long	Hans	简体
 zh	script	long	Hant	繁体
+zh	script	long	Hatr	哈特兰文
 zh	script	long	Hebr	希伯来文
 zh	script	long	Hira	平假名
+zh	script	long	Hluw	安那托利亚象形文字
+zh	script	long	Hmng	杨松录苗文
+zh	script	long	Hmnp	尼亚肯蒲丘苗文
+zh	script	long	Hrkt	假名
+zh	script	long	Hung	古匈牙利文
+zh	script	long	Inds	印度河文字
+zh	script	long	Ital	古意大利文
+zh	script	long	Jamo	韩文字母
+zh	script	long	Java	爪哇文
 zh	script	long	Jpan	日文
+zh	script	long	Jurc	女真文
+zh	script	long	Kali	克耶李文字
 zh	script	long	Kana	片假名
+zh	script	long	Kawi	卡维文
+zh	script	long	Khar	卡罗须提文
+zh	script	long	Khmr	高棉文
+zh	script	long	Khoj	克吉奇文字
+zh	script	long	Kits	契丹小字
+zh	script	long	Knda	卡纳达文
 zh	script	long	Kore	韩文
+zh	script	long	Kpel	克佩列文
+zh	script	long	Kthi	凯提文
+zh	script	long	Lana	兰拿文
+zh	script	long	Laoo	老挝文
+zh	script	long	Latf	拉丁文（哥特式字体变体）
+zh	script	long	Latg	拉丁文（盖尔文变体）
 zh	script	long	Latn	拉丁文
+zh	script	long	Lepc	雷布查文
+zh	script	long	Limb	林布文
+zh	script	long	Lina	线形文字（A）
+zh	script	long	Linb	线形文字（B）
+zh	script	long	Lisu	傈僳文
+zh	script	long	Loma	洛马文
+zh	script	long	Lyci	利西亚文
+zh	script	long	Lydi	吕底亚文
+zh	script	long	Mahj	默哈金文
+zh	script	long	Maka	望加锡文
+zh	script	long	Mand	阿拉米文
+zh	script	long	Mani	摩尼教文
+zh	script	long	Marc	大玛尔文
+zh	script	long	Maya	玛雅圣符文
+zh	script	long	Medf	梅德法伊德林文
+zh	script	long	Mend	门迪文
+zh	script	long	Merc	麦罗埃草书
+zh	script	long	Mero	麦若提克文
+zh	script	long	Mlym	马拉雅拉姆文
+zh	script	long	Modi	莫迪文
+zh	script	long	Mong	蒙古文
+zh	script	long	Moon	穆恩字母
+zh	script	long	Mroo	谬文
+zh	script	long	Mtei	曼尼普尔文
+zh	script	long	Mult	穆尔坦文
+zh	script	long	Mymr	缅甸文
+zh	script	long	Nand	楠迪梵文
+zh	script	long	Narb	古北方阿拉伯文
+zh	script	long	Nbat	纳巴泰文
+zh	script	long	Newa	尼瓦文
+zh	script	long	Nkgb	纳西格巴文
+zh	script	long	Nkoo	西非书面文字（N’Ko）
+zh	script	long	Nshu	女书
+zh	script	long	Ogam	欧甘文
+zh	script	long	Olck	桑塔利文
+zh	script	long	Orkh	鄂尔浑文
+zh	script	long	Orya	奥里亚文
+zh	script	long	Osge	欧塞奇文
+zh	script	long	Osma	奥斯曼亚文
+zh	script	long	Ougr	回鹘文
+zh	script	long	Palm	帕尔迈拉文
+zh	script	long	Pauc	包金豪文
+zh	script	long	Perm	古彼尔姆文
+zh	script	long	Phag	八思巴文
+zh	script	long	Phli	巴列维文碑铭体
+zh	script	long	Phlp	巴列维文（圣诗体）
+zh	script	long	Phlv	巴列维文（书体）
+zh	script	long	Phnx	腓尼基文
+zh	script	long	Plrd	波拉德音标文字
+zh	script	long	Prti	帕提亚文碑铭体
+zh	script	long	Qaag	照济文
+zh	script	long	Rjng	拉让文
+zh	script	long	Rohg	哈乃斐文
+zh	script	long	Roro	朗格朗格文
+zh	script	long	Runr	古代北欧文
+zh	script	long	Samr	撒马利亚文
+zh	script	long	Sara	沙拉堤文
+zh	script	long	Sarb	古南阿拉伯文
+zh	script	long	Saur	索拉什特拉文
+zh	script	long	Sgnw	书写符号
+zh	script	long	Shaw	萧伯纳式文
+zh	script	long	Shrd	夏拉达文
+zh	script	long	Sidd	悉昙文
+zh	script	long	Sind	信德文
+zh	script	long	Sinh	僧伽罗文
+zh	script	long	Sogd	粟特文
+zh	script	long	Sogo	古粟特文
+zh	script	long	Sora	索朗桑朋文
+zh	script	long	Soyo	索永布文
+zh	script	long	Sund	巽他文
+zh	script	long	Sylo	锡尔赫特文
+zh	script	long	Syrc	叙利亚文
+zh	script	long	Syre	福音体叙利亚文
+zh	script	long	Syrj	西叙利亚文
+zh	script	long	Syrn	东叙利亚文
+zh	script	long	Tagb	塔格班瓦文
+zh	script	long	Takr	泰克里文
+zh	script	long	Tale	泰乐文
+zh	script	long	Talu	新傣文
 zh	script	long	Taml	泰米尔文
+zh	script	long	Tang	唐古特文
+zh	script	long	Tavt	越南傣文
+zh	script	long	Telu	泰卢固文
+zh	script	long	Teng	腾格瓦文字
+zh	script	long	Tfng	提非纳文
+zh	script	long	Tglg	塔加路文
+zh	script	long	Thaa	塔安那文
 zh	script	long	Thai	泰文
+zh	script	long	Tibt	藏文
+zh	script	long	Tirh	迈蒂利文
+zh	script	long	Tnsa	坦萨文
+zh	script	long	Toto	投投文
+zh	script	long	Ugar	乌加里特文
+zh	script	long	Vaii	瓦依文
+zh	script	long	Visp	可见语言
+zh	script	long	Wara	瓦郎奇蒂文字
+zh	script	long	Wcho	万秋文
+zh	script	long	Wole	沃莱艾文
+zh	script	long	Xpeo	古波斯文
+zh	script	long	Xsux	苏美尔-阿卡德楔形文字
+zh	script	long	Yezi	雅兹迪文
+zh	script	long	Yiii	彝文
+zh	script	long	Zanb	札那巴札尔方块文字
+zh	script	long	Zinh	遗传学术语
+zh	script	long	Zmth	数学符号
+zh	script	long	Zsye	表情符号
+zh	script	long	Zsym	符号
+zh	script	long	Zxxx	非书面文字
 zh	script	long	Zyyy	通用
 zh	script	long	Zzzz	未知文字
 zh	currency	long	AED	阿联酋迪拉姆

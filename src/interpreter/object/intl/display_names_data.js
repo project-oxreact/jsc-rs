@@ -20,13 +20,27 @@ function namedRegions() {
     const numbers = Array.from({ length: 1000 }, (_, i) => String(i).padStart(3, "0"));
     return [...pairs, ...numbers].filter((code) => english.of(code) !== undefined);
 }
+// Every four-letter script code the shell names.
+function namedScripts() {
+    const english = new Intl.DisplayNames("en", { type: "script", fallback: "none" });
+    const upper = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"];
+    const lower = [..."abcdefghijklmnopqrstuvwxyz"];
+    const found = [];
+    for (const a of upper)
+        for (const b of lower)
+            for (const c of lower)
+                for (const d of lower)
+                    if (english.of(a + b + c + d) !== undefined)
+                        found.push(a + b + c + d);
+    return found;
+}
 // Records of each locale, printed at the end so that equal locales share one set.
 const blocks = new Map(locales.map((locale) => [locale, []]));
 const emit = (locale, ...fields) => blocks.get(locale).push(fields.join("\t"));
 const codes = {
     language: words("af am ar bg bn ca cs da de de-AT de-CH el en fil no sh tl uz yue en-AU en-CA en-GB en-US es es-419 es-ES es-MX et fa fi fr fr-CA fr-CH he hi hr hu id it ja ko lt lv ms nb nl nl-BE pl pt pt-BR pt-PT ro ru sk sl sr sv sw ta th tr uk und ur vi zh zh-Hans zh-Hant"),
     region: namedRegions(),
-    script: words("Arab Armn Beng Cyrl Deva Grek Hang Hans Hant Hebr Hira Jpan Kana Kore Latn Taml Thai Zyyy Zzzz"),
+    script: namedScripts(),
     currency: words("AED ARS AUD BRL CAD CHF CNY CZK DKK EUR GBP HKD HUF IDR ILS INR JPY KRW MXN NOK NZD PLN RUB SEK SGD THB TRY TWD USD XXX ZAR"),
     calendar: words("buddhist chinese coptic dangi ethioaa ethiopic gregory hebrew indian islamic islamic-civil islamic-rgsa islamic-tbla islamic-umalqura iso8601 japanese persian roc"),
     dateTimeField: words("era year quarter month weekOfYear weekday day dayPeriod hour minute second timeZoneName"),
