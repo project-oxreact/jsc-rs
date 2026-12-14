@@ -155,9 +155,14 @@ fn persistent_host_mapping_and_collection_during_suspension() {
             owner.export(s, call.args[0].clone()).unwrap()
         })
         .unwrap();
+    let peer_id = OpaqueJSContext::create_in_group(ctx.group_id).unwrap();
+    let peer = OpaqueJSContext::lookup(peer_id).unwrap();
+    let weak = Arc::downgrade(&ctx);
+    OpaqueJSContext::release(id);
+    assert!(OpaqueJSContext::lookup(id).is_none());
     collect(&ctx);
     assert!(ctx.decode(temp).is_some());
-    ctx.set_property(
+    peer.set_property(
         arg,
         &units("n"),
         ctx.immediate(ValueBits::from_i32(42)).unwrap(),
@@ -179,7 +184,9 @@ fn persistent_host_mapping_and_collection_during_suspension() {
         .unwrap();
     collect(&ctx);
     assert!(ctx.decode(temp).is_none());
-    OpaqueJSContext::release(id);
+    drop(ctx);
+    OpaqueJSContext::release(peer_id);
+    assert!(weak.upgrade().is_none());
 }
 
 #[test]
@@ -301,4 +308,26 @@ fn persistent_temporary_exports_are_bounded_without_an_explicit_gc() {
     assert!(ctx.decode(child).is_none());
     assert!(ctx.decode(saved).is_none());
     OpaqueJSContext::release(id);
+}
+
+#[test]
+fn persistent_shared_symbol_outlives_collection_in_one_vm() {
+    let first = OpaqueJSContext::create().unwrap();
+    let a = OpaqueJSContext::lookup(first).unwrap();
+    let second = OpaqueJSContext::create_in_group(a.group_id).unwrap();
+    let b = OpaqueJSContext::lookup(second).unwrap();
+    let symbol = eval(&a, "Symbol('shared')");
+    b.set_property(b.global_object().unwrap(), &units("shared"), symbol, 0)
+        .unwrap();
+    collect(&a);
+    assert!(matches!(b.decode(symbol), Some(Value::Symbol(_))));
+    assert_eq!(eval(&b, "shared"), symbol);
+    assert_eq!(b.protect(symbol, true), Some(1));
+    eval(&b, "delete globalThis.shared");
+    collect(&b);
+    assert_eq!(a.protect(symbol, false), Some(0));
+    collect(&b);
+    assert!(b.decode(symbol).is_none());
+    OpaqueJSContext::release(first);
+    OpaqueJSContext::release(second);
 }
