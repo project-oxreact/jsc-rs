@@ -180,7 +180,9 @@ impl<H: FnMut(usize, &[RuntimeValue]) -> Result<Primitive, Primitive>> Context<H
     pub fn checkpoint(&mut self, max_jobs: usize, budget: usize) -> Result<usize, Error> {
         self.check_ready()?;
         let step = self.session.microtask_checkpoint(max_jobs, budget)?;
-        self.finish(step)?;
+        // A successful checkpoint exposes only the job count. Keep throws
+        // rooted, but do not allocate a handle for the discarded result.
+        self.drive(step)?;
         Ok(self.session.checkpoint_jobs())
     }
 
@@ -205,15 +207,24 @@ impl<H: FnMut(usize, &[RuntimeValue]) -> Result<Primitive, Primitive>> Context<H
     /// Drain observations regularly when tracking is enabled. Only Unhandled
     /// means the rejection survived a complete microtask checkpoint.
     pub fn take_rejection_events(&mut self) -> Vec<Rejection> {
-        self.session
-            .take_rejection_events()
-            .into_iter()
-            .map(|e| Rejection {
-                kind: e.kind,
-                promise: self.root(e.promise),
-                reason: self.root(e.reason),
-            })
-            .collect()
+        let events = self.session.take_rejection_events();
+        let mut result: Vec<Rejection> = Vec::with_capacity(events.len());
+        for event in events {
+            // Reject often immediately precedes Handle or Unhandled. A settled
+            // promise has one immutable reason, so both roots can be shared.
+            let (promise, reason) = match result.last() {
+                Some(last) if last.promise.value() == &event.promise => {
+                    (last.promise.clone(), last.reason.clone())
+                }
+                _ => (self.root(event.promise), self.root(event.reason)),
+            };
+            result.push(Rejection {
+                kind: event.kind,
+                promise,
+                reason,
+            });
+        }
+        result
     }
 
     /// Opt into baseline compilation for repeated scalar callback bodies.
@@ -303,10 +314,15 @@ impl<H: FnMut(usize, &[RuntimeValue]) -> Result<Primitive, Primitive>> Context<H
         Handle { owner, value }
     }
 
-    fn finish(&mut self, mut step: Step) -> Result<Handle, Error> {
+    fn finish(&mut self, step: Step) -> Result<Handle, Error> {
+        let value = self.drive(step)?;
+        Ok(self.root(value))
+    }
+
+    fn drive(&mut self, mut step: Step) -> Result<RuntimeValue, Error> {
         loop {
             match step {
-                Step::Done(Outcome::Value(value)) => return Ok(self.root(value)),
+                Step::Done(Outcome::Value(value)) => return Ok(value),
                 Step::Done(Outcome::Thrown(value)) => return Err(Error::Thrown(self.root(value))),
                 Step::Host(call) if self.manual && call.id == u32::MAX => {
                     let undefined = RuntimeValue::from(ValueBits::UNDEFINED);
@@ -426,4 +442,29 @@ fn recursive_host_requests_preserve_thrown_closures_and_waiting_frames() {
         Some(40.)
     );
     assert_eq!(result.value().as_scalar().unwrap().as_number(), Some(56.));
+}
+
+#[cfg(test)]
+#[test]
+fn checkpoint_preserves_the_scalar_slot_and_shares_rejection_roots() {
+    let mut app = Context::with_checkpoints(&[], &[], |_, _| unreachable!()).unwrap();
+    app.set_rejection_tracking(true).unwrap();
+    let source = "Promise.reject(42); 7";
+    let live = app
+        .evaluate(&source.encode_utf16().collect::<Vec<_>>(), 5000)
+        .unwrap();
+    assert_eq!(app.checkpoint(0, 5000).unwrap(), 0);
+    assert!(Rc::ptr_eq(app.scalar_result.as_ref().unwrap(), &live.value));
+
+    let events = app.take_rejection_events();
+    let [reject, unhandled] = events.as_slice() else {
+        panic!("expected both notifications");
+    };
+    assert!(Rc::ptr_eq(&reject.promise.value, &unhandled.promise.value));
+    assert!(Rc::ptr_eq(&reject.reason.value, &unhandled.reason.value));
+    assert_eq!(live.value().as_scalar().unwrap().as_number(), Some(7.));
+    assert_eq!(
+        reject.reason.value().as_scalar().unwrap().as_number(),
+        Some(42.)
+    );
 }
