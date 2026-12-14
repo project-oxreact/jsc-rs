@@ -207,7 +207,7 @@ impl Snapshot<'_> {
         // A snapshot of data properties would lose these internal slots.
         if object.is_callback()
             || object.is_wasm()
-            || object.is_data_view()
+            || (self.live.is_none() && object.is_data_view())
             || object.collection_kind().is_some()
             || object.is_collection_iterator()
             || object.is_array_iterator()

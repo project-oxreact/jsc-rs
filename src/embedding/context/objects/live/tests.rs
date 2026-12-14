@@ -476,3 +476,43 @@ fn promote_c_created_date_regex_and_error_with_their_brands() {
     assert_eq!(ctx.get_property(error, &units("tag")), Ok(eval(&ctx, "15")));
     OpaqueJSContext::release(id);
 }
+
+#[test]
+fn peer_gc_returns_the_buffer_budget_after_the_last_lease() {
+    let id = OpaqueJSContext::create().unwrap();
+    let ctx = OpaqueJSContext::lookup(id).unwrap();
+    let peer = OpaqueJSContext::create_in_group(ctx.group_id).unwrap();
+    let other = OpaqueJSContext::lookup(peer).unwrap();
+    let view = eval(
+        &ctx,
+        "new Uint8Array(new ArrayBuffer(20,{maxByteLength:32}),2)",
+    );
+    let buffer = ctx.get_property(view, &units("buffer")).unwrap();
+    let weak = match ctx.typed(buffer) {
+        Some(typed::Typed::Buffer(b)) => Arc::downgrade(&b),
+        _ => panic!("expected backing"),
+    };
+    other
+        .set_property(other.global_object().unwrap(), &units("peerView"), view, 0)
+        .unwrap();
+    collect(&ctx);
+    collect(&other);
+    {
+        let values = ctx.values.lock().unwrap();
+        assert_eq!((values.buffer_bytes, values.typed_objects), (32, 2));
+        assert_eq!(values.typed_peers.len(), 2);
+    }
+    assert_eq!(eval(&other, "peerView.buffer"), buffer);
+    eval(&other, "peerView=null");
+    collect(&other);
+    collect(&ctx);
+    {
+        let values = ctx.values.lock().unwrap();
+        assert_eq!((values.buffer_bytes, values.typed_objects), (0, 0));
+        assert!(values.typed_peers.is_empty());
+        assert!(!values.contains_key(&view) && !values.contains_key(&buffer));
+    }
+    assert!(weak.upgrade().is_none());
+    OpaqueJSContext::release(id);
+    OpaqueJSContext::release(peer);
+}

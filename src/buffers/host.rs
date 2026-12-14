@@ -232,3 +232,49 @@ impl ArrayBuffer {
         }
     }
 }
+
+/// Layout of a previously validated view. The buffer may have shrunk
+/// since construction. A new wrapper must keep the original bounds so
+/// that growth can restore the view in every realm.
+pub(crate) struct ViewLayout {
+    pub(crate) kind: Option<ElementType>,
+    pub(crate) offset: usize,
+    pub(crate) length: Option<usize>,
+}
+
+impl ViewLayout {
+    fn validate(&self, buffer: &ArrayBuffer, width: usize) -> Option<()> {
+        let inner = buffer.inner.borrow();
+        if inner.detached {
+            return Some(());
+        }
+        let bound = inner.max_byte_length.unwrap_or_else(|| inner.data.len());
+        let available = bound.checked_sub(self.offset)? / width;
+        if !self.offset.is_multiple_of(width)
+            || self.length.is_some_and(|n| n > available)
+            || (self.length.is_none() && inner.max_byte_length.is_none())
+        {
+            return None;
+        }
+        Some(())
+    }
+
+    pub(crate) fn typed(&self, buffer: &ArrayBuffer, element: ElementType) -> Option<TypedArray> {
+        self.validate(buffer, element.size())?;
+        Some(TypedArray {
+            buffer: buffer.inner.clone(),
+            element,
+            byte_offset: self.offset,
+            length: self.length,
+        })
+    }
+
+    pub(crate) fn data_view(&self, buffer: &ArrayBuffer) -> Option<DataView> {
+        self.validate(buffer, 1)?;
+        Some(DataView {
+            buffer: buffer.inner.clone(),
+            byte_offset: self.offset,
+            byte_length: self.length,
+        })
+    }
+}

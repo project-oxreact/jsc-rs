@@ -28,7 +28,8 @@ pub(in crate::embedding) enum Typed {
 #[derive(Clone, Copy, Debug)]
 pub(in crate::embedding) struct View {
     pub buffer: usize,
-    pub kind: ElementType,
+    // DataViews have a byte range but no integer-indexed elements.
+    pub kind: Option<ElementType>,
     pub offset: usize,
     pub length: usize,
     pub tracking: bool,
@@ -117,8 +118,12 @@ fn buffer(values: &Values, id: usize) -> Result<&Storage, Failure> {
 }
 
 impl View {
+    fn width(self) -> usize {
+        self.kind.map_or(1, ElementType::size)
+    }
+
     pub(in crate::embedding) fn byte_length(self) -> usize {
-        self.length * self.kind.size()
+        self.length * self.width()
     }
 
     fn new(
@@ -135,7 +140,7 @@ impl View {
         }
         Ok(Self {
             buffer,
-            kind,
+            kind: Some(kind),
             offset,
             length,
             tracking: false,
@@ -163,10 +168,10 @@ impl Snapshot<'_> {
             let (view, parent) = object.embedding_view().ok_or(Failure::Unsupported)?;
             return Ok(Some(Typed::View(View {
                 buffer: self.object(parent)?,
-                kind: view.element_type(),
-                offset: view.byte_offset_raw(),
-                length: view.length_raw(),
-                tracking: view.is_auto_length(),
+                kind: view.kind,
+                offset: view.offset,
+                length: view.length.unwrap_or(0),
+                tracking: view.length.is_none(),
             })));
         }
         if object.is_array_buffer() {
@@ -191,7 +196,7 @@ impl Snapshot<'_> {
         // private edge through object() deduplicates all aliases and cycles.
         Ok(Some(Typed::View(View {
             buffer: self.object(parent)?,
-            kind,
+            kind: Some(kind),
             offset,
             length,
             tracking: false,
@@ -316,6 +321,7 @@ impl Typed {
                 }
             }
             Self::View(v) => {
+                v.kind?;
                 if let Some(i) = crate::property::parse_array_index(key) {
                     let i = i as usize;
                     return Some(Key::Index(*v, (i < v.length).then_some(i)));
@@ -329,7 +335,7 @@ impl Typed {
                 } else if named("byteOffset") {
                     Property::Length(v.offset)
                 } else if named("BYTES_PER_ELEMENT") {
-                    Property::Length(v.kind.size())
+                    Property::Length(v.width())
                 } else {
                     // Other canonical numeric names (-0, NaN, fractions,
                     // negative and oversized indices) never become expandos.
@@ -356,7 +362,7 @@ impl View {
 
     fn current(mut self, backing: &Storage) -> Self {
         let size = backing.length();
-        let available = size.saturating_sub(self.offset) / self.kind.size();
+        let available = size.saturating_sub(self.offset) / self.width();
         if backing.detached() || self.offset > size || (!self.tracking && self.length > available) {
             self.offset = 0;
             self.length = 0;
@@ -370,17 +376,20 @@ impl View {
         if index >= self.length {
             return Err(Failure::Execution);
         }
-        let start = self.offset + index * self.kind.size();
-        Ok(start..start + self.kind.size())
+        let start = self.offset + index * self.width();
+        Ok(start..start + self.width())
     }
 
     pub(super) fn read(self, values: &Values, index: usize) -> Result<buffers::Value, Failure> {
         let storage = buffer(values, self.buffer)?;
         let mut bytes = [0; 8];
         let range = self.current(storage).range(index)?;
-        bytes[..self.kind.size()]
+        bytes[..self.width()]
             .copy_from_slice(&storage.access(range, false).ok_or(Failure::Execution)?);
-        Ok(buffers::Value::from_native_bytes(self.kind, bytes))
+        Ok(buffers::Value::from_native_bytes(
+            self.kind.ok_or(Failure::Unsupported)?,
+            bytes,
+        ))
     }
 
     pub(super) fn write(
@@ -390,7 +399,8 @@ impl View {
         input: usize,
     ) -> Result<(), Failure> {
         // IntegerIndexedElementSet coerces even for an out-of-bounds index.
-        let element = if self.kind.is_bigint() {
+        let kind = self.kind.ok_or(Failure::Unsupported)?;
+        let element = if kind.is_bigint() {
             let input = match value(values, input)? {
                 Value::Object(object) => object.unbox()?,
                 v => v,
@@ -411,9 +421,9 @@ impl View {
             return Ok(());
         };
         let encoded = element
-            .to_native_bytes(self.kind)
+            .to_native_bytes(kind)
             .map_err(|_| Failure::Unsupported)?;
-        let input = &encoded[..self.kind.size()];
+        let input = &encoded[..self.width()];
         storage
             .access(range, true)
             .ok_or(Failure::Execution)?
@@ -450,6 +460,7 @@ pub(super) fn primitive(values: &Values, id: usize) -> Result<Option<Value>, Fai
     let mut text = String::new();
     match typed {
         Typed::Buffer(_) => text.push_str("[object ArrayBuffer]"),
+        Typed::View(v) if v.kind.is_none() => text.push_str("[object DataView]"),
         Typed::View(v) => {
             // The built-in toString dispatches through the receiver's join.
             // A shadowing property invalidates the element-joining fast path.

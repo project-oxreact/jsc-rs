@@ -5,6 +5,7 @@
 //! code, so no borrow of the realm is held while the embedder works.
 
 use super::*;
+use crate::buffers::host::ViewLayout;
 use crate::property::Descriptor;
 
 impl Realm {
@@ -254,9 +255,19 @@ impl ObjectRef {
         buffer.host_backing()
     }
 
-    pub(crate) fn embedding_view(&self) -> Option<(crate::buffers::TypedArray, ObjectRef)> {
-        let typed::Slot::View(view) = self.typed_slot()? else {
-            return None;
+    pub(crate) fn embedding_view(&self) -> Option<(ViewLayout, ObjectRef)> {
+        let view = match self.typed_slot()? {
+            typed::Slot::View(view) => ViewLayout {
+                kind: Some(view.element_type()),
+                offset: view.byte_offset_raw(),
+                length: (!view.is_auto_length()).then_some(view.length_raw()),
+            },
+            typed::Slot::DataView(view) => ViewLayout {
+                kind: None,
+                offset: view.byte_offset_raw(),
+                length: (!view.is_auto_length()).then_some(view.byte_length_raw()),
+            },
+            _ => return None,
         };
         let R::Object(parent) = self.0.realm.buffer_object_of(self.identity()).ok()? else {
             return None;
@@ -280,16 +291,25 @@ impl ObjectRef {
 
     pub(crate) fn embedding_new_view(
         &self,
-        kind: crate::buffers::ElementType,
+        kind: Option<crate::buffers::ElementType>,
         offset: usize,
         length: Option<usize>,
     ) -> Result<R, Error> {
         let Some(typed::Slot::Buffer { buffer, .. }) = self.typed_slot() else {
             return Err(Error::Property);
         };
-        let view = crate::buffers::TypedArray::new(&buffer, kind, offset, length)
-            .map_err(|_| Error::Property)?;
-        self.0.realm.new_view_object(self, view)
+        let layout = ViewLayout {
+            kind,
+            offset,
+            length,
+        };
+        let slot = match kind {
+            Some(element) => {
+                typed::Slot::View(layout.typed(&buffer, element).ok_or(Error::Property)?)
+            }
+            None => typed::Slot::DataView(layout.data_view(&buffer).ok_or(Error::Property)?),
+        };
+        self.0.realm.new_view_cell(self, slot)
     }
 }
 
