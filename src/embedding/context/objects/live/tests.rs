@@ -254,3 +254,51 @@ fn persistent_json_and_accessors_follow_current_properties() {
     assert_eq!(eval(&ctx, "reads"), eval(&ctx, "2"));
     OpaqueJSContext::release(id);
 }
+
+#[test]
+fn persistent_temporary_exports_are_bounded_without_an_explicit_gc() {
+    let id = OpaqueJSContext::create().unwrap();
+    let ctx = OpaqueJSContext::lookup(id).unwrap();
+    let saved = eval(&ctx, "({child:{n:42}})");
+    ctx.protect(saved, true).unwrap();
+    let child = ctx.get_property(saved, &units("child")).unwrap();
+    let baseline = ctx.values.lock().unwrap().len();
+    let owner = ctx.clone();
+    let (first, last, count) = ctx
+        .evaluator
+        .get()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .call(move |s| {
+            let s = s.as_mut().unwrap();
+            let RuntimeValue::Object(global) = s.global_this().unwrap() else {
+                panic!("missing global")
+            };
+            let mut first = None;
+            let mut last = 0;
+            for _ in 0..(2 * MAX_OBJECTS + 10) {
+                let RuntimeValue::Object(cell) = global.embedding_object(false).unwrap() else {
+                    panic!("missing object")
+                };
+                cell.embedding_put("tag".into(), RuntimeValue::text("temporary string"), None)
+                    .unwrap();
+                last = owner.export(s, RuntimeValue::Object(cell)).unwrap();
+                first.get_or_insert(last);
+                assert!(s.handles.roots.contains_key(&last));
+            }
+            (first.unwrap(), last, s.handles.roots.len())
+        })
+        .unwrap();
+    assert!(ctx.decode(first).is_none());
+    assert!(OpaqueJSContextGroup::owner(first).is_none());
+    assert!(ctx.decode(last).is_some());
+    assert!(count < 32, "{count} roots after repeated sweeps");
+    assert!(ctx.values.lock().unwrap().len() < baseline + 32);
+    assert_eq!(ctx.get_property(saved, &units("child")).unwrap(), child);
+    ctx.protect(saved, false).unwrap();
+    collect(&ctx);
+    assert!(ctx.decode(child).is_none());
+    assert!(ctx.decode(saved).is_none());
+    OpaqueJSContext::release(id);
+}

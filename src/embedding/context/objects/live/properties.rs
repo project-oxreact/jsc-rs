@@ -293,7 +293,15 @@ impl OpaqueJSContext {
         indent: u32,
         limit: usize,
     ) -> Result<Option<String>, Failure> {
+        let function = self.is_live_function(id);
         self.on_object(owner, id, move |_, session, object| {
+            if function
+                && !object
+                    .has("toJSON".into())
+                    .map_err(|_| Failure::Execution)?
+            {
+                return Ok(None);
+            }
             let intrinsic = object
                 .embedding_stringify()
                 .map_err(|_| Failure::Execution)?;

@@ -172,11 +172,11 @@ impl Snapshot<'_> {
         if let Some(id) = self.ids.get(&key).or_else(|| self.live?.1.get(&key)) {
             return Ok(*id);
         }
+        let callable =
+            self.live.is_some() && object.is_callable().map_err(|_| Failure::Execution)?;
         if let Some((owner, _)) = self.live
-            && (object.is_callable().map_err(|_| Failure::Execution)?
-                || object.embedding_buffer_intrinsic())
+            && (callable || object.embedding_buffer_intrinsic())
         {
-            let callable = object.is_callable().map_err(|_| Failure::Execution)?;
             let id = self.object_id()?;
             self.ids.insert(key, id);
             self.bindings.push((id, RuntimeValue::Object(object)));
@@ -310,8 +310,24 @@ impl Snapshot<'_> {
     fn visit(&mut self) -> Result<(), Failure> {
         while let Some((id, object, parent, frozen)) = self.pending.pop() {
             let array = object.is_array().map_err(|_| Failure::Execution)?;
-            // Enumerate present keys only. A sparse array may have length 2^32-1.
-            let mut keys = object.own_keys().map_err(|_| Failure::Execution)?;
+            // Plain objects have a single source of truth. Export children
+            // lazily so a temporary parent cannot permanently publish its
+            // strings and other payloads. The detached array writer still
+            // needs length metadata for its index accounting.
+            let live = self.live.is_some()
+                && !object.is_typed()
+                && object.date_value().is_none()
+                && object.regex_parts().is_none()
+                && !object.is_error();
+            let mut keys = if live {
+                if array {
+                    vec![PropertyKey::string(mutation::LENGTH)]
+                } else {
+                    Vec::new()
+                }
+            } else {
+                object.own_keys().map_err(|_| Failure::Execution)?
+            };
             let typed = self.snapshot_typed(&object, &mut keys)?;
             if keys.len() > MAX_PROPERTIES - self.properties {
                 return Err(Failure::Execution);
@@ -327,11 +343,7 @@ impl Snapshot<'_> {
             if let Some((owner, _)) = self.live {
                 // Slot-bearing exotic objects keep their snapshot operations,
                 // but still reuse the same token across property reads.
-                if properties.typed.is_none()
-                    && properties.date.is_none()
-                    && object.regex_parts().is_none()
-                    && !object.is_error()
-                {
+                if live {
                     properties.live_owner = Some(owner);
                 }
                 self.bindings
@@ -349,17 +361,9 @@ impl Snapshot<'_> {
                 {
                     continue;
                 }
-                if properties.live_owner.is_some() && matches!(key, PropertyKey::Symbol(_)) {
-                    continue;
-                }
-                let property = match object.own_data_property(&key) {
-                    Ok(property) => property,
-                    // VM accessors are read on demand, never during export.
-                    Err(crate::interpreter::Error::Property) if properties.live_owner.is_some() => {
-                        continue;
-                    }
-                    Err(_) => return Err(Failure::Unsupported),
-                };
+                let property = object
+                    .own_data_property(&key)
+                    .map_err(|_| Failure::Unsupported)?;
                 let PropertyKey::String(units) = key else {
                     return Err(Failure::Unsupported);
                 };

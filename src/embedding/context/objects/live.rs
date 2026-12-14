@@ -55,6 +55,9 @@ impl OpaqueJSContext {
             return self.store_result(value);
         };
         self.bind_global(session)?;
+        if let Some(host) = cell.embedded_id() {
+            return self.host_id(session, host).ok_or(Failure::Unsupported);
+        }
         if let Some(id) = session.handles.ids.get(&cell.identity()) {
             return Ok(*id);
         }
@@ -66,6 +69,19 @@ impl OpaqueJSContext {
         self.publish(graph, root)?;
         for (id, value) in bindings {
             bind(session, id, value);
+        }
+        // Do not wait indefinitely for an explicit collection. Allow a
+        // full graph's worth of growth above the last live set. Pin the
+        // outgoing handle through this sweep, including its closure trace.
+        let count = session.handles.roots.len();
+        if count >= MAX_OBJECTS
+            && !session.is_suspended()
+            && self
+                .last_live_count()
+                .is_some_and(|n| count.saturating_sub(n) >= MAX_OBJECTS)
+        {
+            let _outgoing = session.handles.roots.get(&root).cloned();
+            self.collect_live(session)?;
         }
         Ok(root)
     }
@@ -129,7 +145,9 @@ impl OpaqueJSContext {
         let mut values = self.values.lock().map_err(|_| Failure::Execution)?;
         let mut keep = HashSet::from([global]);
         for (&id, entry) in values.iter() {
-            if entry.protections != 0 {
+            if entry.protections != 0
+                || matches!(&entry.value, Value::Symbol(s) if Arc::strong_count(s)>1)
+            {
                 keep.insert(id);
             }
             if let Some((_, props)) = mutation::data(Some(entry)) {
@@ -150,7 +168,10 @@ impl OpaqueJSContext {
                 }
             }
         }
-        session.handles.roots.retain(|id, _| keep.contains(id));
+        session
+            .handles
+            .roots
+            .retain(|id, value| keep.contains(id) || std::rc::Rc::strong_count(value) > 1);
         let result = session.collect(&[]);
         // A cell can survive through JS even when it has no C protections.
         // Reacquire by full heap/slot/generation, never by slot alone.
@@ -188,7 +209,7 @@ impl OpaqueJSContext {
                 }
             }
         }
-        self.unregister_objects(&dead);
+        self.retire_objects(&dead, session.handles.roots.len());
         result.map_err(|_| Failure::Execution)
     }
 }

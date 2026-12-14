@@ -42,21 +42,6 @@ impl Import<'_> {
                 .map_err(|_| Failure::Execution)?
         } else {
             let (array, p) = mutation::data(values.get(&id)).ok_or(Failure::Unsupported)?;
-            if let Some(index) = [
-                self.prototypes.object,
-                self.prototypes.array,
-                self.prototypes.function,
-            ]
-            .iter()
-            .position(|&i| i == id)
-            {
-                return Ok(RuntimeValue::Object(
-                    self.global
-                        .embedding_defaults()
-                        .map_err(|_| Failure::Execution)?[index]
-                        .clone(),
-                ));
-            }
             if p.live_owner.is_some()
                 || p.intrinsic.is_some()
                 || p.private.is_some()
