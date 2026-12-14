@@ -88,6 +88,7 @@ use crate::property::PropertyKey;
 use crate::shapes::{
     Attributes, GraphId, LayoutToken, PropertyOffset, PrototypeId, ShapeGraph, ShapeId,
 };
+use std::rc::Rc;
 
 /// The number of polymorphic cases a cache records by default.
 pub const DEFAULT_POLYMORPHIC_CAPACITY: usize = 4;
@@ -363,7 +364,8 @@ enum Classified {
 #[derive(Clone, Debug)]
 pub struct PropertyInlineCache {
     kind: AccessKind,
-    key: PropertyKey,
+    /// Shared so that a caller can name the key while it updates the cache.
+    key: Rc<PropertyKey>,
     capacity: usize,
     cases: Vec<AccessCase>,
     megamorphic: bool,
@@ -383,7 +385,7 @@ impl PropertyInlineCache {
     pub fn with_capacity(kind: AccessKind, key: impl Into<PropertyKey>, capacity: usize) -> Self {
         Self {
             kind,
-            key: key.into(),
+            key: Rc::new(key.into()),
             capacity: capacity.max(1),
             cases: Vec::new(),
             megamorphic: false,
@@ -400,6 +402,12 @@ impl PropertyInlineCache {
     /// Returns the cached property key.
     pub fn key(&self) -> &PropertyKey {
         &self.key
+    }
+
+    /// The key without a borrow of the cache or a copy of its units.
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) fn shared_key(&self) -> Rc<PropertyKey> {
+        Rc::clone(&self.key)
     }
 
     /// Returns the maximum number of recorded cases.

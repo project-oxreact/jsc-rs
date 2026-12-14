@@ -2068,7 +2068,7 @@ impl Realm {
         cache: &mut crate::inline_cache::PropertyInlineCache,
         roots: &Rc<crate::baseline::weak::Dependencies>,
     ) -> Result<(Option<R>, bool), Error> {
-        let key = cache.key().clone();
+        let key = cache.shared_key();
         let (outcome, invalidated) =
             self.with_cache_scratch(roots, |scratch| self.cached_get(base, &key, cache, scratch))?;
         Ok((
@@ -2090,7 +2090,7 @@ impl Realm {
         cache: &mut crate::inline_cache::PropertyInlineCache,
         roots: &Rc<crate::baseline::weak::Dependencies>,
     ) -> Result<(bool, bool), Error> {
-        let key = cache.key().clone();
+        let key = cache.shared_key();
         let (outcome, invalidated) = self.with_cache_scratch(roots, |scratch| {
             self.cached_put(base, &key, value, cache, scratch)
         })?;
