@@ -1,0 +1,66 @@
+   Compiling jsc-rs v0.1.0 (.)
+    Finished `test` profile [unoptimized] target(s) in 29.21s
+     Running tests/compilation_layout.rs ($CARGO_TARGET_DIR/debug/deps/compilation_layout-c900f01fc90c2693)
+
+running 3 tests
+test repeated_graph_compilation_and_relink ... ok
+test repeat_async_graph_compilation_keeps_await_body_origins ... ok
+test repeat_compilation_keeps_handlers_scopes_and_ranges ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests/parity2_04_link.rs ($CARGO_TARGET_DIR/debug/deps/parity2_04_link-1e4fa1bff211e6ab)
+
+running 7 tests
+test stale_schema_and_invalid_targets_fail_even_with_a_valid_checksum ... ok
+test relocated_module_origin_is_relative_to_its_own_source ... ok
+test relink_is_atomic_and_requires_the_original_context ... ok
+test emitter_cache_validates_version_bounds_offsets_and_metadata ... ok
+test graph_images_are_bound_to_relocated_source_labels ... ok
+test lazy_catch_layout_and_branches ... ok
+test reencode_contextual_jumps_and_computed_catch_writes ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests/parity2_04_partial_date.rs ($CARGO_TARGET_DIR/debug/deps/parity2_04_partial_date-77ef31103f45f4a1)
+
+running 8 tests
+test slots_and_descriptors ... ok
+test calendar_arithmetic ... ok
+test references_and_conversions ... ok
+test locale_calendar_and_brand ... ok
+test partial_object_brand_check_precedes_property_access ... ok
+test relative_rounding_and_duration_slots ... ok
+test iso_locale_patterns ... ok
+test observes_fields_before_options ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
+     Running tests/parity2_04_tier.rs ($CARGO_TARGET_DIR/debug/deps/parity2_04_tier-10107dd7610a583f)
+
+running 12 tests
+test decodable_but_unsupported_vm_effects_do_not_publish_a_frame ... ok
+test debugger_hook_keeps_resume_values_without_reading_the_scope_placeholder ... ok
+test numeric_backedge_matches_independent_analysis_and_baseline ... ok
+test widened_instructions_have_one_entry_and_no_phantom_edges ... ok
+test rejects_bad_edges_and_exhausted_work_without_publishing_partial_maps ... ok
+test receiver_argument_window_and_successful_resume ... ok
+test relocated_module_sources_survive_cache_and_relink ... ok
+test direct_eval_keeps_the_whole_frame_and_captures_stay_rooted ... ok
+test aliased_formals_stay_rooted_after_direct_arguments_creation ... ok
+test unicode_exceptions_and_cold_reparse_keep_the_original_source ... ok
+test async_and_generator_resume_and_checkpoint_origins ... ok
+test baseline_save_and_restore_use_the_linked_register_ranges ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/reparse.rs ($CARGO_TARGET_DIR/debug/deps/reparse-5cb9506e2db37c11)
+
+running 5 tests
+test replacement_rejects_stale_and_foreign_keys ... ok
+test budget_and_source_limits_before_and_after_relink ... ok
+test evicted_code_only_relinks_on_activation ... ok
+test queued_callbacks_and_nested_eval_retain_origin ... ok
+test published_functions_keep_their_cold_layout ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.29s

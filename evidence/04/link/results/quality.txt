@@ -1,0 +1,3 @@
+04-3 files 1354 global exit 2 touched path findings 36
+04-2 files 1339 global exit 2 touched path findings 36
+Increased findings in changed files by rule {}

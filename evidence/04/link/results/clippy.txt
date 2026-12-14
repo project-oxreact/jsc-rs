@@ -1,0 +1,2 @@
+    Checking jsc-rs v0.1.0 (.)
+    Finished `dev` profile [unoptimized] target(s) in 16.10s

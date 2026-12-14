@@ -1,0 +1,100 @@
+Dumping bytecode liveness for loop#Aepc2c:[<address>-><address>, BaselineFunctionCall, 37]:
+
+Bytecode basic block 0: <address> (offset: 0, length: 0)
+Predecessors:
+Successors: 1
+Entry block <address>
+
+Bytecode basic block 1: <address> (offset: 0, length: 14)
+Predecessors: 0
+Successors: 2 3
+Live variables:
+[   0] enter
+Live variables:
+[   1] mov                dst:loc5, src:arg2
+Live variables: 5
+[   4] mov                dst:loc6, src:Int32: 1(const0)
+Live variables: 5 6
+[   7] mov                dst:loc7, src:arg1
+Live variables: 5 6 7
+[  10] jngreater          lhs:loc7, rhs:Int32: 0(const1), targetLabel:25(->35)
+Live variables: 5 6 7
+
+Bytecode basic block 2: <address> (offset: 14, length: 21)
+Predecessors: 1 2
+Successors: 2 3
+Live variables: 5 6 7
+[  14] loop_hint
+Live variables: 5 6 7
+[  15] check_traps
+Live variables: 5 6 7
+[  16] add                dst:loc5, lhs:loc5, rhs:loc6, profileIndex:0, operandTypes:OperandTypes(126, 126)
+Live variables: 5 6 7
+[  22] add                dst:loc6, lhs:loc6, rhs:Int32: 1(const0), profileIndex:1, operandTypes:OperandTypes(126, 3)
+Live variables: 5 6 7
+[  28] dec                srcDst:loc7, profileIndex:0
+Live variables: 5 6 7
+[  31] jgreater           lhs:loc7, rhs:Int32: 0(const1), targetLabel:-17(->14)
+Live variables: 5 6 7
+
+Bytecode basic block 3: <address> (offset: 35, length: 2)
+Predecessors: 1 2
+Successors: 4
+Live variables: 5
+[  35] ret                value:loc5
+Live variables:
+
+Bytecode basic block 4: <address> (offset: 4294967295, length: 4294967295)
+Predecessors: 3
+Successors:
+Exit block: <address>
+
+Dumping bytecode liveness for choose#Bup5cB:[<address>-><address>, BaselineFunctionCall, 38]:
+
+Bytecode basic block 0: <address> (offset: 0, length: 0)
+Predecessors:
+Successors: 1
+Entry block <address>
+
+Bytecode basic block 1: <address> (offset: 0, length: 16)
+Predecessors: 0
+Successors: 2 3
+Live variables:
+[   0] enter
+Live variables:
+[   1] add                dst:loc5, lhs:arg1, rhs:arg2, profileIndex:0, operandTypes:OperandTypes(126, 126)
+Live variables: 5
+[   7] sub                dst:loc6, lhs:arg1, rhs:arg2, profileIndex:1, operandTypes:OperandTypes(126, 126)
+Live variables: 5 6
+[  13] jfalse             condition:arg3, targetLabel:11(->24)
+Live variables: 5 6
+
+Bytecode basic block 2: <address> (offset: 16, length: 8)
+Predecessors: 1
+Successors: 4
+Live variables: 5 6
+[  16] mul                dst:loc5, lhs:loc5, rhs:loc6, profileIndex:2, operandTypes:OperandTypes(126, 126)
+Live variables: 5 6
+[  22] jmp                targetLabel:8(->30)
+Live variables: 5 6
+
+Bytecode basic block 3: <address> (offset: 24, length: 6)
+Predecessors: 1
+Successors: 4
+Live variables: 5 6
+[  24] add                dst:loc6, lhs:loc5, rhs:loc6, profileIndex:3, operandTypes:OperandTypes(126, 126)
+Live variables: 5 6
+
+Bytecode basic block 4: <address> (offset: 30, length: 8)
+Predecessors: 2 3
+Successors: 5
+Live variables: 5 6
+[  30] sub                dst:loc7, lhs:loc5, rhs:loc6, profileIndex:4, operandTypes:OperandTypes(126, 126)
+Live variables: 7
+[  36] ret                value:loc7
+Live variables:
+
+Bytecode basic block 5: <address> (offset: 4294967295, length: 4294967295)
+Predecessors: 4
+Successors:
+Exit block: <address>

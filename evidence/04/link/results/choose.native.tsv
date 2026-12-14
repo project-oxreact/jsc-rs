@@ -1,0 +1,10 @@
+bytes	87a1fa06070000a4f9060701004a080ba2fafaf902004808a1f9faf90300a4f8faf904006bf8
+0	1	op_enter	-	1	[]
+1	7	op_add	-	7	[]
+7	13	op_sub	-	13	[5]
+13	16	op_jfalse	24	16	[5, 6]
+16	22	op_mul	-	22	[5, 6]
+22	24	op_jmp	30	-	[5, 6]
+24	30	op_add	-	30	[5, 6]
+30	36	op_sub	-	36	[5, 6]
+36	38	op_ret	-	-	[7]
