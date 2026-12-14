@@ -5,6 +5,12 @@ use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
     (
+        r#"print(typeof Function("try{}catch({a}){}"));
+print(Function("try{throw {a:42}}catch({a}){return a}")());
+try{Function("try{}catch([x,x]){}")}catch(e){print(e.name,e.message,e.line)}"#,
+        "function\n42\nSyntaxError Unexpected identifier 'x'. Cannot declare a lexical variable twice: 'x'. 3",
+    ),
+    (
         r#"for(let C of [Function,(async()=>{}).constructor,(function*(){}).constructor,(async function*(){}).constructor]){
 let f=C("x","return x"),g=new C("x","return x"), p=C.prototype, d=Object.getOwnPropertyDescriptor(p,"constructor");
 print(C.name,C.length,C===p.constructor,d.writable,d.configurable,Object.getPrototypeOf(C)===(C===Function?Function.prototype:Function),f!==g,f instanceof C,g instanceof Function,f.name,f.length,typeof f.prototype)
@@ -252,7 +258,8 @@ fn limits_follow_the_execution() {
         recursion.execute_value(500_000).unwrap().to_string(),
         "RangeError"
     );
-    let unsupported = script("try{Function('try{}catch({a}){}')}catch(e){0}");
+    // A real parser limit must escape the dynamic function's JS catch.
+    let unsupported = script("try{Function('('.repeat(70)+'1'+')'.repeat(70))}catch(e){0}");
     assert!(matches!(
         unsupported.execute_value(10_000),
         Err(Error::Unsupported {

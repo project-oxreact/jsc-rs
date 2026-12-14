@@ -100,6 +100,7 @@ pub(super) fn parse(source: &[u16], shell_diagnostic: bool) -> Parsed<Module> {
     lexer.mode = Mode::Module;
     let mut p = new_parser(lexer, Context::Script);
     p.await_mode = KeywordMode::Operator;
+    p.shell_diagnostic = shell_diagnostic;
     let record = module_items(&mut p).map_err(|mut error| {
         // Keep the offending token in the public parser. The shell uses
         // the lookahead line for checks made after the whole production.
@@ -108,9 +109,6 @@ pub(super) fn parse(source: &[u16], shell_diagnostic: bool) -> Parsed<Module> {
                 || error.message.starts_with("duplicate export ")
                 || error.message.starts_with("Cannot export a duplicate ")
                 || error.message.starts_with("Cannot use module export names ")
-                || error
-                    .message
-                    .contains("function that shadows a let/const/class/function variable")
                 || error.message == "invalid local export name")
         {
             error.span = p.token.span;

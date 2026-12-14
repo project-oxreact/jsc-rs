@@ -84,7 +84,13 @@ pub(crate) fn parse_script(
     context: Context,
     private_names: HashSet<&str>,
 ) -> Result<Program, ParseError> {
-    let mut parser = script_parser(source, inherited_strict, context);
+    parse_script_body(
+        script_parser(source, inherited_strict, context),
+        private_names,
+    )
+}
+
+fn parse_script_body(mut parser: Parser<'_>, private_names: HashSet<&str>) -> Parsed<Program> {
     if !private_names.is_empty() {
         // Collect references left unresolved by classes in the eval source.
         // This outer scope predates the caller's function boundary, so it
@@ -121,6 +127,7 @@ fn new_parser(mut lexer: Lexer<'_>, context: Context) -> Parser<'_> {
     Parser {
         lexer,
         before_token,
+        shell_diagnostic: false,
         token,
         end,
         program: Program {
@@ -264,6 +271,9 @@ struct Parser<'a> {
     lexer: Lexer<'a>,
     // Includes leading trivia, so changing lexical goals preserves ASI and spans.
     before_token: Lexer<'a>,
+    // Shell syntax checks report the lookahead for delayed validations.
+    // Public parser errors keep the original binding span.
+    shell_diagnostic: bool,
     token: Token,
     end: Position,
     program: Program,

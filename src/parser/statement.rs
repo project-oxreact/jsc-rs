@@ -44,13 +44,88 @@ impl Parser<'_> {
         Ok(())
     }
 
+    fn followed_by_punctuator(&self, punct: &str) -> bool {
+        matches!(self.lexer.clone().next_token().kind, TokenKind::Punctuator(next) if next == punct)
+    }
+
+    fn starts_label(&self) -> bool {
+        expression::possible_identifier(&self.token) && self.followed_by_punctuator(":")
+    }
+
+    // All consecutive labels share a target. In particular, continue may
+    // name any label immediately enclosing the same iteration statement.
+    fn labelled_statement(&mut self, list_item: bool) -> Parsed<StmtId> {
+        // At the beginning of a strict statement list item, unescaped
+        // let introduces a declaration before label parsing is considered.
+        if list_item && self.strict() && self.word("let") {
+            self.bump();
+            return Err(
+                self.syntax_expected("Expected a parameter pattern or a ')' in parameter list.")
+            );
+        }
+        let base = self.labels.len();
+        let depth = self.depth - 1;
+        loop {
+            self.check_label_name()?;
+            let name = self.identifier()?;
+            self.expect(":")?;
+            if let Some(index) = self
+                .labels
+                .iter()
+                .position(|(label, scope, _)| *scope == self.function_scope && *label == name)
+            {
+                let detail = if index >= base {
+                    format!("Attempted to redeclare the label '{name}'.")
+                } else {
+                    format!("Cannot find scope for the label '{name}'.")
+                };
+                return Err(self.syntax_expected(&detail));
+            }
+            self.labels
+                .push((name, self.function_scope, LabelTarget::Loop(self.loops)));
+            if !self.starts_label() {
+                break;
+            }
+            self.enter()?;
+        }
+        let iteration = self.word("for") || self.word("while") || self.word("do");
+        if !iteration {
+            let target = LabelTarget::Statement(self.token.span.start.offset);
+            for (_, _, label) in &mut self.labels[base..] {
+                *label = target;
+            }
+        }
+        // Annex B.3.1 permits an ordinary function after labels only
+        // where the outermost label itself is a statement list item.
+        let declaration = list_item && !self.strict() && self.word("function");
+        if self.async_function() {
+            self.bump();
+            return Err(self.syntax_expected(
+                "Cannot use async function declaration in single-statement context.",
+            ));
+        }
+        if self.word("function") {
+            if self.strict() {
+                return Err(self.error("Function declarations are only allowed inside blocks or switch statements in strict mode."));
+            }
+            self.check_statement_function()?;
+        }
+        let body = self.statement(declaration)?;
+        if !iteration {
+            self.program.labelled_statements.insert(body);
+        }
+        self.labels.truncate(base);
+        self.depth = depth;
+        Ok(body)
+    }
+
     pub(super) fn statement(&mut self, list_item: bool) -> Parsed<StmtId> {
         self.enter()?;
         if self.starts_label() {
             return self.labelled_statement(list_item);
         }
         if self.at("{") {
-            let block = self.required_block(None)?;
+            let block = self.required_block(Scope::default())?;
             self.depth -= 1;
             return Ok(block);
         }
@@ -104,7 +179,7 @@ impl Parser<'_> {
                 }
             }
             if !list_item && kind != DeclKind::Var {
-                if kind == DeclKind::Let && !self.strict() {
+                if kind == DeclKind::Let && (!self.strict() || self.followed_by_punctuator("[")) {
                     self.bump();
                     if self.at("[") {
                         return Err(self.syntax_expected(
@@ -164,24 +239,27 @@ impl Parser<'_> {
             StmtKind::Throw(value)
         } else if self.word("try") {
             self.bump();
-            let body = self.required_block(None)?;
+            let body = self.required_block(Scope::default())?;
             let handler = if self.word("catch") {
                 self.bump();
+                let mut scope = Scope::default();
                 let binding = if self.eat("(") {
-                    let parameter = self.catch_parameter()?;
-                    self.expect(")")?;
+                    let parameter = self.catch_parameter(&mut scope)?;
+                    if !self.eat(")") {
+                        return Err(self.syntax_expected("Expected ')' to end a 'catch' target."));
+                    }
                     Some(Box::new(parameter))
                 } else {
                     None
                 };
-                let block = self.required_block(binding.as_deref())?;
+                let block = self.required_block(scope)?;
                 Some((binding, block))
             } else {
                 None
             };
             let finalizer = if self.word("finally") {
                 self.bump();
-                Some(self.required_block(None)?)
+                Some(self.required_block(Scope::default())?)
             } else {
                 None
             };
@@ -240,7 +318,7 @@ impl Parser<'_> {
     }
 
     fn check_statement_function(&mut self) -> Parsed<()> {
-        if self.lexer.clone().next_token().kind == TokenKind::Punctuator("*") {
+        if self.followed_by_punctuator("*") {
             self.bump();
             return Err(self.syntax_expected(
                 "Cannot use generator function declaration in single-statement context.",
@@ -300,29 +378,9 @@ impl Parser<'_> {
 
     // A try statement and its mandatory braces share one nesting level.
     // Every statement within the block still enters its own level.
-    fn required_block(&mut self, catch: Option<&BindingElement>) -> Parsed<StmtId> {
+    fn required_block(&mut self, scope: Scope) -> Parsed<StmtId> {
         let start = self.token.span.start;
         self.expect("{")?;
-        let mut scope = Scope::default();
-        // The simple parameter alone permits var redeclaration (Annex B).
-        // Pattern names also block var declarations nested in this body.
-        if let Some(parameter) = catch {
-            let mut names = Vec::new();
-            parameter.names(&mut names);
-            for (name, span) in names {
-                if self.strict() {
-                    check_strict_binding(name, span)?;
-                }
-                if parameter.is_simple_parameter() {
-                    scope.vars.insert(name.into());
-                } else if !scope.lexical.insert(name.into()) {
-                    return Err(ParseError {
-                        span,
-                        message: format!("Cannot declare a lexical variable twice: '{name}'."),
-                    });
-                }
-            }
-        }
         self.scopes.push(scope);
         let body = self.statement_list()?;
         self.expect("}")?;
@@ -594,7 +652,7 @@ impl Parser<'_> {
             return Err(self.error("invalid async function name"));
         }
         let name_span = self.token.span;
-        let mut module_conflict = None;
+        let mut declaration_conflict = None;
         let block = declaration && self.scopes.len() > self.function_scope + 1;
         let name = if declaration || !self.at("(") {
             // A nested ordinary function expression parses its private
@@ -605,8 +663,8 @@ impl Parser<'_> {
             }
             let name = self.identifier()?;
             self.yield_mode = outer;
-            if block {
-                if is_generator
+            let lexical = if block {
+                is_generator
                     || is_async
                     || self.strict()
                     || self
@@ -615,25 +673,23 @@ impl Parser<'_> {
                         .unwrap()
                         .block_functions
                         .insert(name.clone())
-                {
-                    self.declare(DeclKind::Let, &name, name_span)?;
+            } else {
+                declaration && self.lexer.mode == Mode::Module && self.function_scope == 0
+            };
+            if lexical {
+                if let Err(mut conflict) = self.declare(DeclKind::Let, &name, name_span) {
+                    let label = if is_async {
+                        "an async function"
+                    } else {
+                        "a function"
+                    };
+                    conflict.message = format!(
+                        "Cannot declare {label} that shadows a let/const/class/function variable '{name}'."
+                    );
+                    declaration_conflict = Some(conflict);
                 }
-            } else if declaration {
-                if self.lexer.mode == Mode::Module && self.function_scope == 0 {
-                    if let Err(mut conflict) = self.declare(DeclKind::Let, &name, name_span) {
-                        let label = if is_async {
-                            "an async function"
-                        } else {
-                            "a function"
-                        };
-                        conflict.message = format!(
-                            "Cannot declare {label} that shadows a let/const/class/function variable '{name}'."
-                        );
-                        module_conflict = Some(conflict);
-                    }
-                } else {
-                    self.declare(DeclKind::Var, &name, name_span)?;
-                }
+            } else if declaration && !block {
+                self.declare(DeclKind::Var, &name, name_span)?;
             }
             Some(name)
         } else {
@@ -646,7 +702,10 @@ impl Parser<'_> {
             is_async,
             is_generator,
         )?;
-        if let Some(error) = module_conflict {
+        if let Some(mut error) = declaration_conflict {
+            if self.shell_diagnostic {
+                error.span = self.token.span;
+            }
             return Err(error);
         }
         if block && !self.strict() && !is_async && !is_generator {

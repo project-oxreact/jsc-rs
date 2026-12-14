@@ -256,7 +256,11 @@ impl<'a> Lexer<'a> {
     /// Preserve the spelling of an escaped keyword in a diagnostic.
     pub(crate) fn spelling(&self, span: Span) -> String {
         match self.source {
-            Source::Latin1(bytes) => bytes[span.range()].iter().copied().map(char::from).collect(),
+            Source::Latin1(bytes) => bytes[span.range()]
+                .iter()
+                .copied()
+                .map(char::from)
+                .collect(),
             Source::Utf16(units) => String::from_utf16_lossy(&units[span.range()]),
         }
     }
