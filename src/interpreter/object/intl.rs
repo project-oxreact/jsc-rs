@@ -11,6 +11,7 @@
 mod collator;
 mod date;
 mod display_names;
+mod duration;
 mod list;
 mod number;
 mod plural;
@@ -26,6 +27,7 @@ use std::rc::Rc;
 #[derive(Default)]
 pub(super) struct LocaleSlots {
     locales: RefCell<HashMap<Value, Rc<Locale>>>,
+    durations: RefCell<HashMap<Value, Rc<duration::Formatter>>>,
     plurals: RefCell<HashMap<Value, Rc<plural::Rules>>>,
     relatives: RefCell<HashMap<Value, Rc<relative::Formatter>>>,
     lists: RefCell<HashMap<Value, list::Formatter>>,
@@ -49,6 +51,7 @@ impl LocaleSlots {
 
     pub(super) fn retain(&self, mut live: impl FnMut(Value) -> bool) {
         self.collators.borrow_mut().retain(|id, _| live(*id));
+        self.durations.borrow_mut().retain(|id, _| live(*id));
         self.plurals.borrow_mut().retain(|id, _| live(*id));
         #[cfg(feature = "system-icu")]
         segmenter::retain_live(&mut self.segments.borrow_mut(), &mut live);
@@ -65,6 +68,7 @@ impl LocaleSlots {
 pub(super) struct ServiceRoots {
     list: Value,
     plural: Value,
+    duration: Value,
     relative: Value,
     display_names: Value,
     #[cfg(feature = "system-icu")]
@@ -72,7 +76,14 @@ pub(super) struct ServiceRoots {
 }
 impl ServiceRoots {
     pub(super) fn roots(self) -> impl Iterator<Item = Value> {
-        let roots = [self.list, self.relative, self.plural, self.display_names].into_iter();
+        let roots = [
+            self.list,
+            self.relative,
+            self.plural,
+            self.duration,
+            self.display_names,
+        ]
+        .into_iter();
         #[cfg(feature = "system-icu")]
         let roots = roots.chain(self.segmenter.values());
         roots
@@ -89,6 +100,7 @@ impl Runtime<'_> {
     ) -> Result<R, Error> {
         match service {
             crate::intl::Service::List => self.intl_list_format(name, args, site),
+            crate::intl::Service::Duration => self.intl_duration(name, args, site),
             crate::intl::Service::Plural => self.intl_plural(name, args, site),
             crate::intl::Service::Relative => self.intl_relative_time_format(name, args, site),
             crate::intl::Service::DisplayNames => self.intl_display_names(name, args, site),
@@ -358,6 +370,7 @@ impl Realm {
             collator_compare,
             services: ServiceRoots {
                 list: list_format,
+                duration: self.install_duration(namespace, object, function)?,
                 relative: relative_time_format,
                 plural,
                 display_names,

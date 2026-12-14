@@ -246,6 +246,7 @@ mod data;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Service {
     List,
+    Duration,
     Relative,
     #[cfg(feature = "system-icu")]
     Segmenter,
@@ -269,6 +270,19 @@ impl Service {
         }
     }
 }
+pub(crate) const DURATION_UNITS: [&str; 10] = [
+    "years",
+    "months",
+    "weeks",
+    "days",
+    "hours",
+    "minutes",
+    "seconds",
+    "milliseconds",
+    "microseconds",
+    "nanoseconds",
+];
+
 pub mod services;
 #[cfg(test)]
 mod tests;

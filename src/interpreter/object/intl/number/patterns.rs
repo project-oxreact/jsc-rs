@@ -8,6 +8,11 @@ type Key = (&'static str, &'static str);
 static RECORDS: LazyLock<HashMap<Key, &'static str>> = LazyLock::new(|| {
     include_str!("../number_patterns.tsv")
         .lines()
+        .chain(
+            include_str!("../duration/data.tsv")
+                .lines()
+                .filter(|row| !row.starts_with("locale\t") && !row.starts_with("digits\t")),
+        )
         .map(|line| {
             let (locale, record) = line.split_once('\t').unwrap();
             let (key, value) = record.split_once('\t').unwrap();

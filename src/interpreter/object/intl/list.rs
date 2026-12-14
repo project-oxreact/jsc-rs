@@ -118,7 +118,14 @@ impl Formatter {
         }
     }
 
-    fn separator(&self, i: u32, len: u32, item: &[u16]) -> &'static str {
+    pub(super) fn units(locale: &str, style: &str) -> Option<Self> {
+        let locale = intl::lookup_matcher(&DATA.locales, &[locale.to_owned()], "en-US").locale;
+        DATA.patterns
+            .get(&(locale.as_str(), "unit", style))
+            .copied()
+    }
+
+    pub(super) fn separator(&self, i: u32, len: u32, item: &[u16]) -> &'static str {
         if len == 2 {
             if self.alternate(item) {
                 self.alt_pair
