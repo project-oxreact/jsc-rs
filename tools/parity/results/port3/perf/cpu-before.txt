@@ -1,0 +1,48 @@
+json-parse-leaf-object 3198
+584 [external or JIT]
+294 jsc_rs::json::events::parse_with::<jsc_rs::interpreter::object::json::Builder>
+284 <core::hash::sip::Hasher<core::hash::sip::Sip13Rounds> as core::hash::Hasher>::write
+136 jsc_rs::property::validate_and_apply::<jsc_rs::handles::Value, jsc_rs::objects::same_value, <jsc_rs::objects::Object>::define_element::{closure#1}>
+109 <jsc_rs::objects::Object>::define_own
+105 <jsc_rs::objects::ObjectSpace>::define_own_property_validated
+101 <jsc_rs::interpreter::object::json::Builder>::put
+76 <jsc_rs::interpreter::Frame<jsc_rs::interpreter::value::RuntimeValue>>::resume_at
+65 <hashbrown::map::HashMap<(jsc_rs::shapes::ShapeId, jsc_rs::shapes::Change, core::option::Option<jsc_rs::property::PropertyKey>, jsc_rs::shapes::Attributes, core::option::Option<jsc_rs::shapes::PrototypeId>), (jsc_rs::shapes::ShapeId, i32), std::hash::random::RandomState>>::get::<(jsc_rs::shapes::ShapeId, jsc_rs::shapes::Change, core::option::Option<jsc_rs::property::PropertyKey>, jsc_rs::shapes::Attributes, core::option::Option<jsc_rs::shapes::PrototypeId>)>
+61 <std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&(jsc_rs::shapes::ShapeId, jsc_rs::shapes::Change, core::option::Option<jsc_rs::property::PropertyKey>, jsc_rs::shapes::Attributes, core::option::Option<jsc_rs::shapes::PrototypeId>)>
+60 <jsc_rs::handles::Vm<jsc_rs::objects::Object>>::st
+59 <jsc_rs::json::events::Lexer>::next
+56 <jsc_rs::objects::ObjectSpace>::alloc
+55 <jsc_rs::interpreter::object::Realm>::store_with
+51 <jsc_rs::objects::Object as jsc_rs::heap::Trace>::cost
+array-access-polymorphic-structure 12539
+985 <core::hash::sip::Hasher<core::hash::sip::Sip13Rounds> as core::hash::Hasher>::write
+935 <jsc_rs::baseline::function::CompiledBaselineBlock>::execute_incoming_with_methods
+927 <std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&jsc_rs::handles::Value>
+837 <jsc_rs::objects::ObjectSpace>::own
+727 <jsc_rs::baseline::runtime::gc::bridge::FrameScratch>::restore
+634 <jsc_rs::baseline::string_fast_path::ActivationStringTables>::build_from_scratch
+607 <jsc_rs::baseline::runtime::gc::bridge::FrameScratch>::push_synthetic
+577 core::ptr::drop_glue::<jsc_rs::interpreter::value::RuntimeValue>
+552 [external or JIT]
+541 <jsc_rs::objects::ObjectSpace>::own_step
+411 <jsc_rs::interpreter::object::ObjectRef>::host_constructor
+371 <jsc_rs::objects::ObjectSpace>::get_own_property
+209 <std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&jsc_rs::property::PropertyKey>
+190 <jsc_rs::interpreter::object::ObjectRef>::promise_function
+178 <jsc_rs::handles::Vm<jsc_rs::objects::Object>>::st
+direct-call-arity-mismatch 264
+246 [external or JIT]
+3 <core::hash::sip::Hasher<core::hash::sip::Sip13Rounds> as core::hash::Hasher>::write
+1 __rustc::__rdl_alloc
+1 <jsc_rs::interpreter::Frame<jsc_rs::interpreter::value::RuntimeValue>>::resume_at
+1 <jsc_rs::objects::storage::PropertyMap>::position
+1 <jsc_rs::objects::ObjectSpace>::alloc
+1 <jsc_rs::baseline::runtime::BaselineTier>::maybe_specialize_dynamic_inlines
+1 <jsc_rs::heap::Heap<jsc_rs::objects::Object>>::remove_root
+1 <jsc_rs::objects::ObjectSpace>::define_own_property_validated
+1 <jsc_rs::interpreter::value::RuntimeValue>::binary
+1 <alloc::vec::Vec<u16> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<u16, core::str::iter::EncodeUtf16>>::from_iter
+1 <jsc_rs::bytecode::Instruction>::register
+1 core::ptr::drop_glue::<jsc_rs::heap::Entry<jsc_rs::heap::Cell<jsc_rs::objects::Object>>>
+1 <jsc_rs::shapes::ShapeGraph>::derive::<<jsc_rs::shapes::ShapeGraph>::add_property::{closure#0}>
+1 <std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&jsc_rs::handles::Value>

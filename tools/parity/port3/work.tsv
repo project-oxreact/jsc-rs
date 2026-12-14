@@ -33,21 +33,26 @@ integration	plural-locales	plurals features	2b2e9692	Support Manx and Slovenian 
 06	duration-locale	duration	a1728200	Share formatter operations with Temporal.Duration.toLocaleString
 07	zoned	calendar-slot	36e33694	Wire ZonedDateTime slots and Instant conversion
 integration	zone-bound	zoned	17372dd8	Check the wall day in offset matching and replay edge dates
+integration	month-day-limits	partial-locale	edf5a44d	Validate Gregorian month-day input before dropping the year
+07	zone-parse	zone-bound	fc8d98b0	Validate strings near both limits before resolving local time
+integration	worker-poll	suite	5c0618c4	Bound backoff for repeated unchanged worker loads
+04	date-time-calendar	calendar-slot month-day-limits	1776ac88	Thread the Gregorian calendar through date-time construction and field bags
+08	amortize	reclaim gc-control call-control	b8b167cd	Move high-index table compaction from every release to collection
 01	modules	suite	-	Add module fixtures and resolution-phase controls to both hosts
-01	agents	modules	-	Qualify host helpers, agents, async completion and realm boundaries
-02	host-profile	call-control global-guard	-	Measure retained arguments and callback costs after tier entry
+01	agents	modules worker-poll	-	Qualify host helpers, agents, async completion and realm boundaries
+02	host-profile	amortize global-guard	-	Measure retained arguments and callback costs after tier entry
 03	locale-data	separators plural-locales	-	Differentially check remaining locale data and display-name substitutions
 03	api	locale-data	-	Extend per-symbol C behavior and platform client coverage
-04	calendars	partial-locale	-	Extend conversion beyond Gregorian and ISO using shared calendar data
+04	calendars	date-time-calendar	-	Extend conversion beyond Gregorian and ISO using shared calendar data
 04	date-formats	calendars zone-bound	-	Use calendar projections for date-time and range formatting
 05	regexp-limits	global-guard regexp	-	Separate loop budget and large UTF-16 operand failures, preserving default resource limits
 06	locale-ranges	duration-locale	-	Test unsupported locales, numbering systems and range rendering
-07	zoned-conversion	zone-bound	-	Complete PlainDate and PlainDateTime conversions with disambiguation tests
+07	zoned-conversion	zone-parse date-time-calendar	-	Complete PlainDate and PlainDateTime conversions with disambiguation tests
 07	zoned-arithmetic	zoned-conversion calendars	-	Verify offset transitions, rounding, differences and calendar arithmetic
 07	now	zoned-conversion	-	Implement Temporal.Now with a controllable clock and zone
-08	gc-telemetry	gc-control	-	Record collection latency and live bytes under root churn
+08	gc-telemetry	amortize	-	Record collection latency and live bytes under root churn
 08	sanitizers	gc-telemetry cursors	-	Exercise heap roots, C API and ICU cursor ownership under sanitizers
-09	json-objects	gc-control	-	Profile object construction and descriptor validation on repeated shapes
+09	json-objects	amortize	-	Profile object construction and descriptor validation on repeated shapes
 09	wasm	json-objects	-	Run proposal, SIMD and embedding suites with real tier counters
 10	indexed	guard-tests	-	Remove repeated indexed-access helper exits while checking mutation and deoptimization
 10	crossings	indexed wasm	-	Measure JS and Wasm crossings with entry counters and frame reconstruction

@@ -2,6 +2,8 @@
 
 Start at Rust 49ab9317, pinned WebKit 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b and its imported Test262 revision ebf6ae620a0f292b4845cd4099cb9096735e64ae. Keep the [40 work items](../results/parity2/queue.tsv) and [original diagnostic ledger](../results/parity2/backlog.tsv) as inputs. A passing example never closes its family.
 
+See the [measured checkpoint](../results/port3/README.md) for coverage, profiles, regressions and remaining gaps.
+
 ## One feedback loop
 
 1. Reproduce the failure or hotspot on the unmodified Rust release. Verify the pinned JSCOnly shell, shared library, headers, source and data hashes. Record both processes independently in UTC and C.UTF-8. Keep stdout, stderr, exit, exception class and phase, traces of observable effects and input hashes. Use a fresh output directory for every tested commit.

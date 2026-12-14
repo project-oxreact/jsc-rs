@@ -1,0 +1,5 @@
+callback calls 8000 ns/call [('before', 1577.21), ('after', 1460.17), ('native', 255.62)] paired median, low, high 0.9252 0.9118 0.9331 faster 11
+closure calls 4000 ns/call [('before', 1873.2), ('after', 1762.49), ('native', 256.25)] paired median, low, high 0.9391 0.923 0.9661 faster 11
+arithmetic calls 8 ns/call [('before', 295410.12), ('after', 295120.25), ('native', 2902.5)] paired median, low, high 0.9989 0.9851 1.0064 faster 7
+before allocation requests and bytes per call [17.00196875, 1086.5715]
+after allocation requests and bytes per call [16.0, 1022.0]

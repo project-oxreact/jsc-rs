@@ -1,0 +1,42 @@
+{
+  "49ab9317": {
+    "errors": 1262,
+    "files_scanned": 1286,
+    "production_lines_scanned": 414895,
+    "rules": {
+      "ALLOW_WITHOUT_REASON": 204,
+      "CLONE_DENSITY": 59,
+      "LARGE_FILE_LOC": 140,
+      "PROD_PANIC_MACRO": 322,
+      "PROD_UNWRAP": 829,
+      "RAW_BOOL_PARAM": 644,
+      "SILENT_ERROR_DROP": 2,
+      "TRANSMUTE_USAGE": 3,
+      "UNBOUNDED_CHANNEL": 1,
+      "UNDOCUMENTED_UNSAFE": 106,
+      "WEAK_SAFETY_COMMENT": 3
+    },
+    "waived_count": 0,
+    "warnings": 1051
+  },
+  "65c52396": {
+    "errors": 1257,
+    "files_scanned": 1323,
+    "production_lines_scanned": 421891,
+    "rules": {
+      "ALLOW_WITHOUT_REASON": 203,
+      "CLONE_DENSITY": 59,
+      "LARGE_FILE_LOC": 140,
+      "PROD_PANIC_MACRO": 322,
+      "PROD_UNWRAP": 824,
+      "RAW_BOOL_PARAM": 644,
+      "SILENT_ERROR_DROP": 2,
+      "TRANSMUTE_USAGE": 3,
+      "UNBOUNDED_CHANNEL": 1,
+      "UNDOCUMENTED_UNSAFE": 106,
+      "WEAK_SAFETY_COMMENT": 3
+    },
+    "waived_count": 0,
+    "warnings": 1050
+  }
+}

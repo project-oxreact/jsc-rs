@@ -1,0 +1,12 @@
+mode	case	pairs	paired_median	low95	high95	status
+rust	allocate	30	1.3326	1.3132	1.3565	slow
+rust	arithmetic	30	5.6602	5.5695	5.7889	slow
+rust	array	30	2.248	2.2174	2.3101	slow
+rust	calls	30	1.2534	1.203	1.2856	slow
+rust	field	30	2.1174	2.0891	2.1635	slow
+rust	json	30	1.1713	1.1522	1.1978	slow
+rust	launch	30	0.1271	0.1136	0.1318	within
+rust	promise	30	0.8126	0.7847	0.8366	within
+rust	regexp	30	1.0884	1.0493	1.1264	inconclusive
+rust	typed	30	2.2351	2.2003	2.2794	slow
+rust	wasm	30	0.1931	0.1834	0.2038	within

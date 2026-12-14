@@ -1,0 +1,8 @@
+rust_type	size	align
+JSClassDefinition	128	8
+JSValueRef	8	8
+ValueBits	8	8
+Handle	12	4
+ObjectRef	8	8
+RuntimeValue	32	8
+Option<RuntimeValue>	32	8

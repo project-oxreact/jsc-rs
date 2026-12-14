@@ -1,0 +1,29 @@
+{
+  "assumptions": {
+    "allow_attributes_count": 206,
+    "ffi_extern_count": 187,
+    "inline_asm_count": 0,
+    "project_waivers": [],
+    "unsafe_blocks_count": 376,
+    "unsafe_contract_tags_count": 0,
+    "unsafe_fn_count": 154,
+    "unsafe_impl_count": 3,
+    "unsafe_verification": "unverified",
+    "waived_count": 0
+  },
+  "cargo_lock_hash": "7930f563f16da4ab",
+  "degraded_steps": [],
+  "failed_steps": [
+    "static_audit"
+  ],
+  "generated_at": "2026-12-14T14:11:39Z",
+  "git_head": "65c52396217e",
+  "rustc_version": "rustc 1.98.1 (48a229cea 2026-09-01)",
+  "skipped_steps": [],
+  "taint_reasons": [
+    "unverified unsafe blocks: 376",
+    "FFI extern boundaries outside Rust AM: 187"
+  ],
+  "tainted": true,
+  "verified_steps": []
+}

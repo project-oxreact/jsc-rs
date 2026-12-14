@@ -1,0 +1,7 @@
+test	original_bounded	current_bounded	original_group_limit	current_group_limit
+strings::tests::differential_case_mapping_every_code_point	FAILED	FAILED	ok	ok
+wasm_module::differential::corpus_matches_the_native_engine	FAILED	FAILED	FAILED	FAILED
+wasm_module::differential::mutated_modules_match_the_native_engine	FAILED	FAILED	FAILED	FAILED
+wasm_validate::differential::corpus_matches_the_native_engine	FAILED	FAILED	FAILED	FAILED
+wasm_validate::differential::random_mutations_match_the_native_engine	FAILED	FAILED	FAILED	FAILED
+wasm_validate::differential::single_byte_substitutions_match_the_native_engine	FAILED	FAILED	FAILED	FAILED

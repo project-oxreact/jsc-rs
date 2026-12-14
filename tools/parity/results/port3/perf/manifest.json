@@ -1,0 +1,30 @@
+{
+  "cases": {
+    "launch": "print(42)",
+    "arithmetic": "function f(n){let x=0;for(let i=0;i<n;i++)x=(x+i)|0;return x} print(f(75000))",
+    "calls": "function add(x){return x+1} function run(n){let x=0;for(let i=0;i<n;i++)x=add(x);return x}print(run(10000))",
+    "field": "function f(o,n){let s=0;for(let i=0;i<n;i++){o.a=(o.a+1)|0;s=(s+o.a)|0}return s} print(f({a:3},7000))",
+    "array": "function f(a,n){let s=0;for(let i=0;i<n;i++)s=(s+a[i&7])|0;return s}print(f([1,2,3,4,5,6,7,8],10000))",
+    "typed": "function f(a,n){let s=0;for(let i=0;i<n;i++){a[i&7]=i;s=(s+a[i&7])|0}return s}print(f(new Uint8Array(8),7000))",
+    "allocate": "function f(n){let a=[];for(let i=0;i<n;i++)a.push({x:i,y:i+1});let s=0;for(let i=0;i<n;i++)s+=a[i].y;return s}print(f(1000))",
+    "json": "function f(n){let s=0;for(let i=0;i<n;i++)s+=JSON.stringify(JSON.parse('{\"a\":[1,2],\"b\":true}')).length;return s}print(f(300))",
+    "regexp": "function f(n){let r=/a+b/;let s=0;for(let i=0;i<n;i++)if(r.test(i%2?'aaaab':'xxx'))s++;return s}print(f(1000))",
+    "promise": "let s=0;for(let i=0;i<200;i++)Promise.resolve(i).then(x=>s+=x);Promise.resolve().then(()=>print(s))",
+    "wasm": "let b=new Uint8Array([0,97,115,109,1,0,0,0]);let s=0;for(let i=0;i<300;i++)if(WebAssembly.validate(b))s++;print(s)"
+  },
+  "executables": [
+    {
+      "sha256": "2e8f9bb94a1877455baf72005265005db237ac7d001d605c3684b9d29f0910b1",
+      "linked": "\tlinux-vdso.so.1 (0x00007fce08ff2000)\n\tlibJavaScriptCore.so.1 => $WEBKIT_RELEASE/lib/libJavaScriptCore.so.1 (0x00007fce06a00000)\n\tlibicudata.so.78 => /usr/lib/libicudata.so.78 (0x00007fce04a00000)\n\tlibicui18n.so.78 => /usr/lib/libicui18n.so.78 (0x00007fce04600000)\n\tlibicuuc.so.78 => /usr/lib/libicuuc.so.78 (0x00007fce04200000)\n\tlibatomic.so.1 => /usr/lib/libatomic.so.1 (0x00007fce08f1e000)\n\tlibstdc++.so.6 => /usr/lib/libstdc++.so.6 (0x00007fce03e00000)\n\tlibm.so.6 => /usr/lib/libm.so.6 (0x00007fce044c9000)\n\tlibgcc_s.so.1 => /usr/lib/libgcc_s.so.1 (0x00007fce08ef1000)\n\tlibc.so.6 => /usr/lib/libc.so.6 (0x00007fce03a00000)\n\t/lib64/ld-linux-x86-64.so.2 => /usr/lib64/ld-linux-x86-64.so.2 (0x00007fce08ff4000)"
+    },
+    {
+      "sha256": "da7f78b1dd05af8552fd068936db5b1d44f3bfff7d90a788639e1017afa405e4",
+      "linked": "\tlinux-vdso.so.1 (0x00007f2bcab8f000)\n\tlibgcc_s.so.1 => /usr/lib/libgcc_s.so.1 (0x00007f2bcab2f000)\n\tlibm.so.6 => /usr/lib/libm.so.6 (0x00007f2bc9cc9000)\n\tlibc.so.6 => /usr/lib/libc.so.6 (0x00007f2bc9a00000)\n\t/lib64/ld-linux-x86-64.so.2 => /usr/lib64/ld-linux-x86-64.so.2 (0x00007f2bcab91000)"
+    }
+  ],
+  "repetitions": 30,
+  "affinity": [
+    1,
+    2
+  ]
+}

@@ -1,0 +1,48 @@
+json-parse-leaf-object 2659
+477 [external or JIT]
+287 jsc_rs::json::events::parse_with::<jsc_rs::interpreter::object::json::Builder>
+186 <core::hash::sip::Hasher<core::hash::sip::Sip13Rounds> as core::hash::Hasher>::write
+98 <jsc_rs::objects::ObjectSpace>::define_own_property_validated
+97 <jsc_rs::objects::Object>::define_own
+87 <jsc_rs::objects::Object as jsc_rs::heap::Trace>::trace
+84 <jsc_rs::interpreter::object::json::Builder>::put
+82 <hashbrown::map::HashMap<(jsc_rs::shapes::ShapeId, jsc_rs::shapes::Change, core::option::Option<jsc_rs::property::PropertyKey>, jsc_rs::shapes::Attributes, core::option::Option<jsc_rs::shapes::PrototypeId>), (jsc_rs::shapes::ShapeId, i32), std::hash::random::RandomState>>::get::<(jsc_rs::shapes::ShapeId, jsc_rs::shapes::Change, core::option::Option<jsc_rs::property::PropertyKey>, jsc_rs::shapes::Attributes, core::option::Option<jsc_rs::shapes::PrototypeId>)>
+77 jsc_rs::property::validate_and_apply::<jsc_rs::handles::Value, jsc_rs::objects::same_value, <jsc_rs::objects::Object>::define_element::{closure#1}>
+73 <jsc_rs::json::events::Lexer>::next
+69 <jsc_rs::interpreter::Frame<jsc_rs::interpreter::value::RuntimeValue>>::resume_at
+65 <jsc_rs::objects::ObjectSpace>::define_own_property
+62 <std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&(jsc_rs::shapes::ShapeId, jsc_rs::shapes::Change, core::option::Option<jsc_rs::property::PropertyKey>, jsc_rs::shapes::Attributes, core::option::Option<jsc_rs::shapes::PrototypeId>)>
+60 core::ptr::drop_glue::<jsc_rs::interpreter::value::RuntimeValue>
+50 <jsc_rs::objects::ObjectSpace>::alloc
+array-access-polymorphic-structure 4965
+671 <jsc_rs::interpreter::Frame<jsc_rs::interpreter::value::RuntimeValue>>::resume_at
+581 <jsc_rs::baseline::runtime::gc::bridge::FrameScratch>::push_synthetic
+556 core::ptr::drop_glue::<jsc_rs::interpreter::value::RuntimeValue>
+546 <jsc_rs::baseline::string_fast_path::ActivationStringTables>::build_from_scratch
+412 [external or JIT]
+145 <jsc_rs::baseline::runtime::gc::bridge::FrameScratch>::restore
+137 <core::hash::sip::Hasher<core::hash::sip::Sip13Rounds> as core::hash::Hasher>::write
+112 jsc_rs::interpreter::stack::drive_in_place::<jsc_rs::compiler::builtins::Builtin, <jsc_rs::compiler::Script>::run_with_baseline<jsc::run::{closure#5}>::{closure#0}>
+105 <jsc_rs::objects::ObjectSpace>::own
+83 <jsc_rs::baseline::function::CompiledBaselineBlock>::run_marshaled
+70 <jsc_rs::interpreter::Frame<jsc_rs::interpreter::value::RuntimeValue>>::read
+62 <std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&jsc_rs::handles::Value>
+60 <jsc_rs::objects::Object as jsc_rs::heap::Trace>::trace
+54 <jsc_rs::objects::ObjectSpace>::own_step
+51 <jsc_rs::objects::ObjectSpace>::define_own_property_validated
+direct-call-arity-mismatch 243
+222 [external or JIT]
+3 <alloc::vec::Vec<jsc_rs::shapes::Node> as core::ops::drop::Drop>::drop
+2 <jsc_rs::interpreter::object::Realm>::build_global
+2 <jsc_rs::objects::ObjectSpace>::get_prototype_of
+2 jsc_rs::interpreter::stack::drive_in_place::<jsc_rs::compiler::builtins::Builtin, <jsc_rs::compiler::Script>::run_with_baseline<jsc::run::{closure#5}>::{closure#0}>
+1 <alloc::raw_vec::RawVec<(alloc::string::String, jsc_rs::lexer::Span)>>::grow_one
+1 <jsc_rs::baseline::runtime::BaselineTier>::dispatch_exit
+1 <hashbrown::map::HashMap<usize, u64, std::hash::random::RandomState>>::insert
+1 <hashbrown::map::HashMap<(jsc_rs::shapes::ShapeId, jsc_rs::shapes::Change, core::option::Option<jsc_rs::property::PropertyKey>, jsc_rs::shapes::Attributes, core::option::Option<jsc_rs::shapes::PrototypeId>), (jsc_rs::shapes::ShapeId, i32), std::hash::random::RandomState>>::get::<(jsc_rs::shapes::ShapeId, jsc_rs::shapes::Change, core::option::Option<jsc_rs::property::PropertyKey>, jsc_rs::shapes::Attributes, core::option::Option<jsc_rs::shapes::PrototypeId>)>
+1 <jsc_rs::objects::storage::PropertyMap>::position
+1 <std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&jsc_rs::handles::Value>
+1 <jsc_rs::objects::ObjectSpace>::own
+1 <core::hash::sip::Hasher<core::hash::sip::Sip13Rounds> as core::hash::Hasher>::write
+1 <jsc_rs::interpreter::Frame<jsc_rs::interpreter::value::RuntimeValue>>::resume_at
+1 <hashbrown::raw::RawTable<(jsc_rs::property::PropertyKey, usize)> as core::ops::drop::Drop>::drop
