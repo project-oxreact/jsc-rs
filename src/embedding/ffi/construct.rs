@@ -43,6 +43,8 @@ pub type JSObjectCallAsConstructorCallback = Option<
 ///
 /// # Safety
 /// As for [JSObjectCallAsConstructor].
+// SAFETY: The caller passes a live context, arguments valid for this call and
+// a writable exception slot.
 pub(super) unsafe fn construct_for_script(
     context: JSContextRef,
     constructor: usize,

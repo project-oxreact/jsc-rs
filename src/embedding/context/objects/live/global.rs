@@ -56,10 +56,7 @@ impl OpaqueJSContext {
         let converts = chain.iter().any(|c| c.spec.convert_to_type.is_some());
         let name = Some(&*derived.spec.name)
             .filter(|name| !name.is_empty())
-            .map_or_else(
-                || "CallbackObject".encode_utf16().collect(),
-                Arc::from,
-            );
+            .map_or_else(|| "CallbackObject".encode_utf16().collect(), Arc::from);
         let setup = Setup {
             global,
             instance: self
