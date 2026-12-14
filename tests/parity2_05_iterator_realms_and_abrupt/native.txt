@@ -7,10 +7,10 @@ ctor-realm num true false
 ctor-realm custom true
 ctor-realm bound true
 ctor-realm proxy true
-ctor-realm proto getter throws ERR RangeError 
-ctor-realm revoked proxy ERR TypeError 
-ctor direct new ERR TypeError 
-ctor direct call ERR TypeError 
+ctor-realm proto getter throws ERR RangeError
+ctor-realm revoked proxy ERR TypeError
+ctor direct new ERR TypeError
+ctor direct call ERR TypeError
 realm zip true true false true true 1,2
 realm zipKeyed true true true 1 2
 realm concat true true 10
@@ -30,29 +30,29 @@ realm err includes type other.TypeError
 realm err join this other.TypeError
 zk-b return
 zk-a return
-abrupt zk get ERR EvalError 
+abrupt zk get ERR EvalError
 zks-a next 0
 zks-a value 0
 zks-b next 0
 zks-c return
 zks-a return
-abrupt zk shortest close ERR URIError 
+abrupt zk shortest close ERR URIError
 zkn-a next 0
 zkn-a value 0
 zkn-b next 0
 zkn-c return
 zkn-a return
-abrupt zk next throws ERR RangeError 
+abrupt zk next throws ERR RangeError
 zkst-a next 0
 zkst-a value 0
 zkst-b next 0
 zkst-c return
 zkst-a return
-abrupt zk strict ERR TypeError 
+abrupt zk strict ERR TypeError
 zp-b return
 zp-a return
-abrupt zip padding ERR EvalError 
-abrupt concat open ERR EvalError 
+abrupt zip padding ERR EvalError
+abrupt concat open ERR EvalError
 concat ret before start true
 cc-active next 0
 cc-active value 0
@@ -61,19 +61,19 @@ cc-active return
 concat ret active true
 concat after ret true
 ch-bad return
-abrupt chunks bad size ERR RangeError 
+abrupt chunks bad size ERR RangeError
 wi-bad return
-abrupt windows bad mode ERR TypeError 
+abrupt windows bad mode ERR TypeError
 ch-nxt next 0
-abrupt chunks next throws ERR RangeError 
+abrupt chunks next throws ERR RangeError
 wi-nxt next 0
-abrupt windows next throws ERR RangeError 
+abrupt windows next throws ERR RangeError
 inc-bad return
-abrupt includes bad skip ERR RangeError 
+abrupt includes bad skip ERR RangeError
 inc-ret next 0
 inc-ret value 0
 inc-ret return
-abrupt includes match return throws ERR URIError 
+abrupt includes match return throws ERR URIError
 inc-skip next 0
 inc-skip next 1
 inc-skip value 1
@@ -89,13 +89,13 @@ inc-exh value 1
 inc-exh next 2
 includes exhausted no return false
 jn-sep return
-abrupt join sep throws ERR EvalError 
+abrupt join sep throws ERR EvalError
 jn-item next 0
 jn-item value 0
 jn-item next 1
 jn-item value 1
 jn-item return
-abrupt join item throws ERR EvalError 
+abrupt join item throws ERR EvalError
 jn-null next 0
 jn-null value 0
 jn-null next 1
@@ -107,4 +107,4 @@ jn-null value 3
 jn-null next 4
 join nullish |a||b
 jn-nxt next 0
-abrupt join next throws ERR RangeError 
+abrupt join next throws ERR RangeError

@@ -4,7 +4,9 @@ function attempt(label, fn) {
   try {
     log(label, 'OK', String(fn()));
   } catch (e) {
-    log(label, 'ERR', e && e.constructor ? e.constructor.name : typeof e, e && e.message !== undefined ? '' : String(e));
+    const kind = e && e.constructor ? e.constructor.name : typeof e;
+    if (e && e.message !== undefined) log(label, 'ERR', kind);
+    else log(label, 'ERR', kind, String(e));
   }
 }
 
