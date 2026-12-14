@@ -99,7 +99,7 @@ impl Tasks {
             return self.fail(realm, "|this|.constructor is not an Object or undefined");
         }
         let key = Runtime::new(realm).well_known_symbol(WellKnown::Species)?;
-        self.read_property(realm, constructor.get(&key), after)
+        self.read_property(realm, realm.read_property(&constructor, &key), after)
     }
 
     pub(super) fn attach_then(
@@ -141,7 +141,7 @@ impl Tasks {
         if !matches!(source, R::Object(_)) {
             return self.fail(realm, "|this| is not an object");
         }
-        let then = source.get(&R::text("then"));
+        let then = realm.read_property(&source, &R::text("then"));
         self.read_property(realm, then, After::Chaining(Chaining::Invoke(source, args)))
     }
 
