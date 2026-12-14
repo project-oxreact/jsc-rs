@@ -102,6 +102,17 @@ const CASES: &[(&str, &str)] = &[
         "class C {get\n*m(){yield 2} static set\n*n(){yield 3}}var c=new C();print(c.hasOwnProperty('get'),C.hasOwnProperty('set'),c.m().next().value,c.n().next().value)",
         "true true 2 3",
     ),
+    // Test262 language/expressions/delete/super-property-method.js
+    (
+        r#"class X {get x(){print("get")}}
+        class Y extends X {m(){
+            try{delete super.x}catch(e){print(e.name)}
+            try{delete super[(print("expr"),{toString(){print("key");return "x"}})]}catch(e){print(e.name)}
+            try{delete super[fail()]}catch(e){print(e)}
+        }}
+        function fail(){throw "inner"}new Y().m()"#,
+        "ReferenceError\nexpr\nReferenceError\ninner",
+    ),
 ];
 
 fn replay(shell: impl AsRef<OsStr>) {
