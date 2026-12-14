@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import subprocess
 import tempfile
 import uuid
@@ -23,6 +24,17 @@ import uuid
 
 def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+TIMING_RE = re.compile(rb"(?m)^(### TIME:)\s*\d+\s*ms\s*$")
+ERROR_RE = re.compile(
+    rb"Exception:|Execution error:|Unsupported|RUNTIME ERROR|Module loading should not have failed|\bFAIL:", re.I
+)
+
+
+def normalize(data: bytes) -> bytes:
+    """Normalize timing-only diagnostics (SunSpider ### TIME lines)."""
+    return TIMING_RE.sub(rb"\1 <ms> ms", data)
 
 
 def run(engine: str, path: pathlib.Path, cwd: pathlib.Path, timeout: int, prelude: bytes | None) -> dict:
@@ -46,6 +58,9 @@ def run(engine: str, path: pathlib.Path, cwd: pathlib.Path, timeout: int, prelud
             "timeout": False,
             "stdout_sha256": digest(process.stdout),
             "stderr_sha256": digest(process.stderr),
+            "normalized_stdout_sha256": digest(normalize(process.stdout)),
+            "normalized_stderr_sha256": digest(normalize(process.stderr)),
+            "observable_error": bool(ERROR_RE.search(process.stdout + process.stderr)),
             "stdout_tail": process.stdout.decode("utf-8", "replace")[-160:],
             "stderr_tail": process.stderr.decode("utf-8", "replace")[-240:],
         }
@@ -55,6 +70,9 @@ def run(engine: str, path: pathlib.Path, cwd: pathlib.Path, timeout: int, prelud
             "timeout": True,
             "stdout_sha256": digest(expired.stdout or b""),
             "stderr_sha256": digest(expired.stderr or b""),
+            "normalized_stdout_sha256": digest(normalize(expired.stdout or b"")),
+            "normalized_stderr_sha256": digest(normalize(expired.stderr or b"")),
+            "observable_error": bool(ERROR_RE.search((expired.stdout or b"") + (expired.stderr or b""))),
             "stdout_tail": (expired.stdout or b"").decode("utf-8", "replace")[-160:],
             "stderr_tail": (expired.stderr or b"").decode("utf-8", "replace")[-240:],
         }
@@ -67,8 +85,26 @@ def classify(native: dict, rust: dict) -> str:
     if native["timeout"] or rust["timeout"]:
         return "timeout"
     if native["exit"] == 0 and rust["exit"] == 0:
+        same_raw = (
+            native["stdout_sha256"] == rust["stdout_sha256"]
+            and native["stderr_sha256"] == rust["stderr_sha256"]
+        )
+        same_norm = (
+            native.get("normalized_stdout_sha256", native["stdout_sha256"])
+            == rust.get("normalized_stdout_sha256", rust["stdout_sha256"])
+            and native.get("normalized_stderr_sha256", native["stderr_sha256"])
+            == rust.get("normalized_stderr_sha256", rust["stderr_sha256"])
+        )
+        if not same_norm:
+            return "output-mismatch"
+        if not same_raw:
+            return "timing-only"
+        if not native.get("stdout_tail") and not native.get("stderr_tail"):
+            return "exit-only"
         return "pass"
     if native["exit"] == 0:
+        if "unsupported" in (rust.get("stderr_tail") or "").lower():
+            return "rust-unsupported"
         return "rust-fail"
     if rust["exit"] == 0:
         return "native-disagreement"
@@ -105,6 +141,16 @@ def main() -> int:
             "rust_stdout_sha256": rust["stdout_sha256"],
             "native_stderr_sha256": native["stderr_sha256"],
             "rust_stderr_sha256": rust["stderr_sha256"],
+            "native_normalized_stdout_sha256": native["normalized_stdout_sha256"],
+            "rust_normalized_stdout_sha256": rust["normalized_stdout_sha256"],
+            "native_normalized_stderr_sha256": native["normalized_stderr_sha256"],
+            "rust_normalized_stderr_sha256": rust["normalized_stderr_sha256"],
+            "native_observable_error": native["observable_error"],
+            "rust_observable_error": rust["observable_error"],
+            "output_equal": (
+                native["stdout_sha256"] == rust["stdout_sha256"]
+                and native["stderr_sha256"] == rust["stderr_sha256"]
+            ),
             "native_tail": native["stderr_tail"] or native["stdout_tail"],
             "rust_tail": rust["stderr_tail"] or rust["stdout_tail"],
         }
