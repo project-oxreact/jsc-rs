@@ -346,14 +346,69 @@ fn run_worker(worker: Agent, source: &[u16], path: &str, budget: usize) -> Resul
     }
 }
 
+// A polling worker can spend its entire instruction budget spinning while
+// a producer is descheduled. Back off only on an unchanged shared location.
+// The handle is an identity tag, never dereferenced or kept alive as a root.
+#[derive(Clone, Copy, PartialEq)]
+struct Observation {
+    view: super::Value,
+    index: usize,
+    value: crate::buffers::Value,
+}
+
+#[derive(Default)]
+struct Spin {
+    last: Cell<Option<Observation>>,
+    repeats: Cell<u16>,
+}
+
+impl Spin {
+    const INTERVAL: u16 = 32;
+    const MAX_STREAK: u16 = 2048;
+
+    fn observe(&self, next: Observation) -> Option<Duration> {
+        if self.last.replace(Some(next)) != Some(next) {
+            self.repeats.set(0);
+            return None;
+        }
+        let n = self.repeats.get().saturating_add(1);
+        // Short spins never park. After that, pause once per interval,
+        // from 32 microseconds up to 512, even after the counter saturates.
+        self.repeats.set(if n == Self::MAX_STREAK {
+            n - Self::INTERVAL
+        } else {
+            n
+        });
+        if n < 128 || !n.is_multiple_of(Self::INTERVAL) {
+            return None;
+        }
+        Some(Duration::from_micros(u64::from(n / 4)))
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Agent {
+    spin: Spin,
     group: OnceCell<Arc<Group>>,
     id: usize,
     ticks: Cell<u8>,
 }
 
 impl Agent {
+    pub(super) fn shared_load(
+        &self,
+        view: super::Value,
+        index: usize,
+        value: crate::buffers::Value,
+    ) {
+        if self.id != 0
+            && let Some(delay) = self.spin.observe(Observation { view, index, value })
+        {
+            // No backing-store access, group lock or wait queue is held.
+            thread::sleep(delay);
+        }
+    }
+
     fn group(&self) -> &Arc<Group> {
         self.group.get_or_init(|| {
             Arc::new(Group {
@@ -486,6 +541,34 @@ impl Runtime<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn polling_backoff_is_bounded_and_resets_on_progress() {
+        let spin = Spin::default();
+        let mut obs = Observation {
+            view: super::super::Value::UNDEFINED,
+            index: 3,
+            value: crate::buffers::Value::Number(42.),
+        };
+        for _ in 0..128 {
+            assert_eq!(spin.observe(obs), None);
+        }
+        assert_eq!(spin.observe(obs), Some(Duration::from_micros(32)));
+        for _ in 128..Spin::MAX_STREAK {
+            spin.observe(obs);
+        }
+        for _ in 1..Spin::INTERVAL {
+            assert_eq!(spin.observe(obs), None);
+        }
+        assert_eq!(spin.observe(obs), Some(Duration::from_micros(512)));
+        obs.value = crate::buffers::Value::Number(43.);
+        assert_eq!(spin.observe(obs), None);
+        assert_eq!(spin.repeats.get(), 0);
+        spin.observe(obs);
+        obs.index += 1;
+        assert_eq!(spin.observe(obs), None);
+        assert_eq!(spin.repeats.get(), 0);
+    }
 
     #[test]
     fn deadline_applies_to_blocked_calls_and_bytecode() {

@@ -347,6 +347,11 @@ impl Runtime<'_> {
         let old = a
             .atomic_access(index, action)
             .ok_or_else(|| self.throw_type_error(OUT_OF_BOUNDS_VIEW, site))?;
+        if method == Load && a.buffer().is_shared() {
+            self.realm
+                .agent
+                .shared_load(args[0].object()?.identity(), index, old);
+        }
         Ok(if method == Store {
             args[2].clone()
         } else {
