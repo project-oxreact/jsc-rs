@@ -458,9 +458,7 @@ fn replay_zoned_date_time_test262_cases() {
 
     for &path in FOCUSED_ZDT_TEST262_CASES {
         let body = git_show_test262(&webkit, path);
-        let combined = format!(
-            "{sta}\n{assert_js}\n{helpers}\ntry {{\n{body}\n}} catch (e) {{ print('ERR:' + e.name + ':' + e.message); }}"
-        );
+        let combined = format!("{sta}\n{assert_js}\n{helpers}\n{body}");
         let rust_out = run_rust(&combined);
         assert!(
             rust_out.is_empty(),

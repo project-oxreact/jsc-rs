@@ -88,9 +88,9 @@ pub(crate) mod parse;
 pub(crate) mod partial_date;
 pub(crate) mod plain_date_time;
 pub(crate) mod plain_time;
-pub(crate) mod zoned_date_time;
 #[cfg(test)]
 mod tests;
+pub(crate) mod zoned_date_time;
 
 /// Constructible Temporal types registered via the isolated `HostConstructor::Temporal` hook.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

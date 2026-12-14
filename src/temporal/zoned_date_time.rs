@@ -169,9 +169,7 @@ impl ShowOffset {
         match s {
             "auto" => Ok(Self::Auto),
             "never" => Ok(Self::Never),
-            _ => Err(TemporalError::range(
-                "offset must be \"auto\" or \"never\"",
-            )),
+            _ => Err(TemporalError::range("offset must be \"auto\" or \"never\"")),
         }
     }
 }
@@ -301,7 +299,10 @@ fn with_zone_cache<T>(
 }
 
 /// `GetOffsetNanosecondsFor(timeZone, epochNs)`.
-pub(crate) fn offset_nanoseconds_for(tz: TimeZoneId, exact: ExactTime) -> Result<i64, TemporalError> {
+pub(crate) fn offset_nanoseconds_for(
+    tz: TimeZoneId,
+    exact: ExactTime,
+) -> Result<i64, TemporalError> {
     match tz {
         TimeZoneId::Offset(ns) => Ok(ns),
         TimeZoneId::Named(zone) if zone.primary == "UTC" => Ok(0),
@@ -459,7 +460,10 @@ pub(crate) fn get_epoch_nanoseconds_for(
 }
 
 /// `GetStartOfDay(timeZone, isoDate)`.
-pub(crate) fn get_start_of_day(tz: TimeZoneId, date: PlainDate) -> Result<ExactTime, TemporalError> {
+pub(crate) fn get_start_of_day(
+    tz: TimeZoneId,
+    date: PlainDate,
+) -> Result<ExactTime, TemporalError> {
     let possible = possible_instants_for(tz, date, PlainTime::MIDNIGHT)?;
     if let Some(&first) = possible.first() {
         return Ok(first);
@@ -532,6 +536,14 @@ pub(crate) fn interpret_iso_date_time_offset(
         return ExactTime::from_epoch_nanoseconds(wall_ns - i128::from(offset_ns));
     }
     // OffsetBehaviour::Option + OffsetDisambiguation::{Prefer, Reject}.
+    // Matching an explicit offset requires a representable ISO day before
+    // applying that offset. Use floor division at the negative epoch edge.
+    let day = wall_ns.div_euclid(NS_PER_DAY);
+    if !(-100_000_000..=100_000_000).contains(&day) {
+        return Err(TemporalError::range(
+            "wall-clock date outside the supported range",
+        ));
+    }
     let possible = possible_instants_for(tz, date, time)?;
     for candidate in &possible {
         let candidate_offset = offset_nanoseconds_for(tz, *candidate)?;

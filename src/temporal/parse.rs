@@ -1667,7 +1667,9 @@ pub(crate) struct ParsedZonedDateTime {
 }
 
 /// `ParseISODateTime(string, « TemporalDateTimeString[+Zoned] »)` for `Temporal.ZonedDateTime.from`.
-pub(crate) fn parse_zoned_date_time_string(input: &str) -> Result<ParsedZonedDateTime, TemporalError> {
+pub(crate) fn parse_zoned_date_time_string(
+    input: &str,
+) -> Result<ParsedZonedDateTime, TemporalError> {
     let invalid = || TemporalError::range("invalid zoned date time string");
     let mut cur = Cursor::new(input).ok_or_else(invalid)?;
     let date = parse_date(&mut cur).ok_or_else(invalid)?;

@@ -79,11 +79,8 @@ impl Compiler<'_> {
         self.out
             .branch(opcode("op_jtrue"), &[Register(opts_undef)], done)?;
 
-        let d = self.zdt_read_string_option(
-            options,
-            "disambiguation",
-            ZdtOp::ValidateDisambiguation,
-        )?;
+        let d =
+            self.zdt_read_string_option(options, "disambiguation", ZdtOp::ValidateDisambiguation)?;
         self.mov(disamb, d)?;
 
         let o =
@@ -92,8 +89,7 @@ impl Compiler<'_> {
 
         let ov_k = self.constant(RuntimeValue::text("overflow"))?;
         let ov_raw = self.get_member((options, ov_k))?;
-        let ov_undef =
-            self.emit_call(Callee::Host(Host::IsUndefined), &[ov_raw], (0, 0), false)?;
+        let ov_undef = self.emit_call(Callee::Host(Host::IsUndefined), &[ov_raw], (0, 0), false)?;
         self.out
             .branch(opcode("op_jtrue"), &[Register(ov_undef)], done)?;
         let ov_prim = self.primitive(ov_raw, (0, 0), Hint::String)?;
@@ -383,11 +379,8 @@ impl Compiler<'_> {
 
         // Alphabetical order: calendarName, fractionalSecondDigits, offset,
         // roundingMode, smallestUnit, timeZoneName.
-        let cal = self.zdt_read_string_option(
-            opts_arg,
-            "calendarName",
-            ZdtOp::ValidateShowCalendarName,
-        )?;
+        let cal =
+            self.zdt_read_string_option(opts_arg, "calendarName", ZdtOp::ValidateShowCalendarName)?;
         self.mov(cal_reg, cal)?;
 
         {
@@ -443,11 +436,8 @@ impl Compiler<'_> {
             self.out.bind(skip)?;
         }
 
-        let tz = self.zdt_read_string_option(
-            opts_arg,
-            "timeZoneName",
-            ZdtOp::ValidateShowTimeZoneName,
-        )?;
+        let tz =
+            self.zdt_read_string_option(opts_arg, "timeZoneName", ZdtOp::ValidateShowTimeZoneName)?;
         self.mov(tz_reg, tz)?;
 
         self.out.bind(format_label)?;
@@ -496,10 +486,7 @@ impl Compiler<'_> {
         let has_dir = self.out.new_label();
         self.out
             .branch(opcode("op_jfalse"), &[Register(raw_undef)], has_dir)?;
-        self.throw_error(
-            "RangeError",
-            "direction must be \"next\" or \"previous\"",
-        )?;
+        self.throw_error("RangeError", "direction must be \"next\" or \"previous\"")?;
         self.out.bind(has_dir)?;
         let prim = self.primitive(raw, (0, 0), Hint::String)?;
         let text = self.emit_call(Callee::Host(Host::ToStringValue), &[prim], (0, 0), false)?;
