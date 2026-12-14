@@ -534,7 +534,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
         if count != 1 {
             return Err(self.malformed("select invalid result arity for"));
         }
-        if self.reader.peek_int7() == Some(-5) {
+        if self.reader.peek_int7() == Some(-5) && crate::wasm::simd_enabled() {
             let _ = self.reader.parse_int7();
             return Ok(Ty::V128);
         }
@@ -558,6 +558,8 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             -2 => Ok(Ty::I64),
             -3 => Ok(Ty::F32),
             -4 => Ok(Ty::F64),
+            // Not a type at all with SIMD disabled.
+            -5 if !crate::wasm::simd_enabled() => Err(TypeFailure::Malformed),
             -23 => Ok(Ty::ExnRef),
             -12 => Ok(Ty::NoExnRef),
             -16 => Ok(Ty::FuncRef),
@@ -608,9 +610,16 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                 -1 | -2 | -3 | -4 | -16 | -17 | -28 | -29 | -23 | -12 => {
                     return self.value_type().map(Sig::Value);
                 }
+                // Disabled, the byte is not consumed: the engine reports the
+                // offset before it.
+                -5 if !crate::wasm::simd_enabled() => return Err(TypeFailure::Malformed),
+                -5 => {
+                    let _ = self.reader.parse_int7();
+                    return Ok(Sig::Value(Ty::V128));
+                }
                 kind if is_other_valid_kind(kind) => {
                     return Err(TypeFailure::Unsupported(
-                        "v128 and garbage collected references are not supported in block types",
+                        "garbage collected references are not supported in block types",
                     ));
                 }
                 _ => {}
@@ -778,14 +787,20 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                     "Function's number of locals is too big {total} maximum {MAX_FUNCTION_LOCALS}"
                 )));
             }
-            let ty = match self.value_type() {
-                Ok(ty) => ty,
-                Err(TypeFailure::Malformed) => {
-                    return Err(
-                        self.malformed(format!("can't get Function local's type in group {group}"))
-                    );
+            // `v128` is a local type, though not yet a signature or global one.
+            let ty = if self.reader.peek_int7() == Some(-5) && crate::wasm::simd_enabled() {
+                let _ = self.reader.parse_int7();
+                Ty::V128
+            } else {
+                match self.value_type() {
+                    Ok(ty) => ty,
+                    Err(TypeFailure::Malformed) => {
+                        return Err(self.malformed(format!(
+                            "can't get Function local's type in group {group}"
+                        )));
+                    }
+                    Err(TypeFailure::Unsupported(what)) => return Err(self.unsupported(what)),
                 }
-                Err(TypeFailure::Unsupported(what)) => return Err(self.unsupported(what)),
             };
             self.initialized.resize(total as usize, ty.is_defaultable());
             self.locals.extend(std::iter::repeat_n(ty, count as usize));

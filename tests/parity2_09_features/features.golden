@@ -1,0 +1,183 @@
+== sign extension
+validate=true
+compile=ok
+instantiate=ok
+call=-1
+== saturating truncation
+validate=true
+compile=ok
+instantiate=ok
+call=2147483647
+== multi-value
+validate=true
+compile=ok
+instantiate=ok
+call=5
+== bulk memory
+validate=true
+compile=ok
+instantiate=ok
+call=117901063
+== reference types
+validate=true
+compile=ok
+instantiate=ok
+call=1
+== typed function references
+validate=true
+compile=ok
+instantiate=ok
+call=8
+== call_ref of the wrong type
+validate=false
+compile=CompileError: WebAssembly.Module doesn't validate: invalid type for call_ref value, expected (ref null <func:1>) got (ref <func:0>), in function at index 0
+== call_ref with a result
+validate=true
+compile=ok
+instantiate=ok
+call=9
+== tail call
+validate=true
+compile=ok
+instantiate=ok
+call=5
+== exceptions, try_table
+validate=true
+compile=ok
+instantiate=ok
+call=4
+== exceptions, legacy try
+validate=true
+compile=ok
+instantiate=ok
+call=6
+== relaxed simd
+validate=true
+compile=ok
+instantiate=ok
+call=16843009
+== atomic fence
+validate=true
+compile=ok
+instantiate=ok
+call=1
+== atomic load
+validate=true
+compile=ok
+instantiate=ok
+call=0
+== shared memory add
+validate=true
+compile=ok
+instantiate=ok
+call=5
+== gc i31
+validate=true
+compile=ok
+instantiate=ok
+call=7
+== gc ref.eq
+validate=true
+compile=ok
+instantiate=ok
+call=1
+== gc struct
+validate=true
+compile=ok
+instantiate=ok
+call=3
+== gc array
+validate=true
+compile=ok
+instantiate=ok
+call=2
+== memory64
+validate=true
+compile=ok
+instantiate=ok
+call=0
+== table64
+validate=true
+compile=ok
+instantiate=ok
+call=1
+== multi-memory
+validate=true
+compile=ok
+instantiate=ok
+call=0
+== wide arithmetic
+validate=true
+compile=ok
+instantiate=ok
+call=3
+== extended const
+validate=true
+compile=ok
+instantiate=ok
+call=5
+== custom page size
+validate=false
+compile=CompileError: WebAssembly.Module doesn't parse at byte 23: resizable limits flag are not valid 08
+== undefined 0xfc opcode
+validate=false
+compile=CompileError: WebAssembly.Module doesn't parse at byte 3: invalid 0xfc extended op 127, in function at index 0
+== undefined atomic opcode
+validate=false
+compile=CompileError: WebAssembly.Module doesn't parse at byte 3: invalid extended atomic op 127, in function at index 0
+== undefined gc opcode
+validate=false
+compile=CompileError: WebAssembly.Module doesn't parse at byte 3: invalid extended GC op 127, in function at index 0
+== i64 in and out
+validate=true
+compile=ok
+instantiate=ok
+call=-5
+== f32 and f64
+validate=true
+compile=ok
+instantiate=ok
+call=0.30000000149011613
+== externref in and out
+validate=true
+compile=ok
+instantiate=ok
+call=kept
+== funcref out
+validate=true
+compile=ok
+instantiate=ok
+call=function 0() {
+    [native code]
+}
+== v128 parameter
+validate=true
+compile=ok
+instantiate=ok
+call=TypeError: an exported wasm function cannot contain an invalid parameter or return value
+== v128 result
+validate=true
+compile=ok
+instantiate=ok
+call=TypeError: an exported wasm function cannot contain an invalid parameter or return value
+== v128 exported global
+instantiate=ok
+TypeError: Cannot get value of v128 global
+== Tag and Exception
+3
+== JSTag
+object
+== v128 Global constructor
+TypeError: WebAssembly.Global expects its 'value' field to be the string 'i32', 'i64', 'f32', 'f64', 'anyfunc', 'funcref', or 'externref'
+== shared Memory descriptor
+SharedArrayBuffer
+== Memory64 descriptor
+object
+== promise integration
+function function
+== streaming
+undefined undefined
+== twelve memories without a maximum
+twelve instances
+== a closure over each export, twelve times
+12

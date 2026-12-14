@@ -544,7 +544,7 @@ fn control_cases() -> Vec<Case> {
         void(
             "block negative type",
             &[0x02, 0x7b, 0x0b],
-            Expect::Unsupported,
+            invalid(" block with type: () -> [V128] returns: 1 but stack has: 0 values"),
         ),
         void(
             "block bad kind",
@@ -2259,13 +2259,7 @@ fn unsupported_cases() -> Vec<Case> {
         ),
         void("atomic prefix", &[0xfe, 0], Expect::Unsupported),
         void("wide arithmetic", &[0xfc, 19], Expect::Unsupported),
-        case(
-            "v128 local",
-            T_VOID,
-            &[1, 1, 0x7b],
-            &[],
-            Expect::Unsupported,
-        ),
+        case("v128 local", T_VOID, &[1, 1, 0x7b], &[], Expect::Ok),
         case(
             "typed reference local",
             T_VOID,
@@ -2273,7 +2267,11 @@ fn unsupported_cases() -> Vec<Case> {
             &[],
             Expect::Ok,
         ),
-        void("v128 block type", &[0x02, 0x7b, 0x0b], Expect::Unsupported),
+        void(
+            "v128 block type",
+            &[0x02, 0x7b, 0x0b],
+            invalid(" block with type: () -> [V128] returns: 1 but stack has: 0 values"),
+        ),
         void("unreachable try", &[0x00, 0x06, 0x40, 0x0b], Expect::Ok),
         void("unreachable gc prefix", &[0x00, 0xfb], Expect::Unsupported),
     ];

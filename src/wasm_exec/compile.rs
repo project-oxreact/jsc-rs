@@ -22,6 +22,7 @@
 use crate::wasm::Reader;
 use crate::wasm::simd::{self, Shape};
 use crate::wasm_module::{Module, ValueType};
+use crate::wasm_validate::MAX_FUNCTION_LOCALS;
 
 use super::{InstantiateError, numeric};
 
@@ -219,6 +220,8 @@ struct Control {
     height: u32,
     params: u32,
     results: u32,
+    /// Whether the one result is a `v128`, which `results` counts twice.
+    vector: bool,
     /// For a loop, the index of its first instruction.
     start: usize,
     fixups: Vec<Fixup>,
@@ -252,6 +255,11 @@ struct Compiler<'a> {
     /// operand is one slot wide; `drop` and `select` are the only
     /// instructions that must tell them apart.
     vectors: Vec<u32>,
+    /// The indices of the `v128` locals, ascending. Each takes two frame slots,
+    /// low half first; every other local takes one.
+    wide: Vec<u32>,
+    /// Whether the block type just read is `v128`, for [`Compiler::open`].
+    vector_block: bool,
     /// Whether the current position can be reached.
     live: bool,
     /// While not live, how many blocks opened since then are still open.
@@ -284,7 +292,7 @@ pub(super) fn compile(env: &Env<'_>, bytes: &[u8], index: usize) -> Res<Func> {
         .ok_or_else(|| inconsistent("type id out of range"))?;
 
     let mut reader = Reader::new(body);
-    let (locals, local_types) = read_locals(&mut reader)?;
+    let (locals, local_types, wide) = read_locals(&mut reader, params)?;
     let mut compiler = Compiler {
         env,
         reader,
@@ -296,6 +304,7 @@ pub(super) fn compile(env: &Env<'_>, bytes: &[u8], index: usize) -> Res<Func> {
             height: 0,
             params: 0,
             results,
+            vector: false,
             start: 0,
             fixups: Vec::new(),
             if_false: None,
@@ -306,6 +315,8 @@ pub(super) fn compile(env: &Env<'_>, bytes: &[u8], index: usize) -> Res<Func> {
         height: 0,
         max_height: 0,
         vectors: Vec::new(),
+        wide,
+        vector_block: false,
         live: true,
         nested_dead: 0,
     };
@@ -341,9 +352,13 @@ fn scalar_slot(reader: &mut Reader<'_>, ty: u8) -> Res<bool> {
     })
 }
 
-/// Reads the local declarations and returns the count of declared locals.
-fn read_locals(reader: &mut Reader<'_>) -> Res<(u32, Vec<u8>)> {
+/// Reads the local declarations: the frame slots of the declared locals, the
+/// types of the first of those slots, and the indices of the `v128` locals,
+/// which follow `params` scalar locals.
+fn read_locals(reader: &mut Reader<'_>, params: u32) -> Res<(u32, Vec<u8>, Vec<u32>)> {
     let mut types = Vec::new();
+    let mut wide = Vec::new();
+    let mut index = params;
     let groups = reader
         .parse_var_uint32()
         .ok_or_else(|| inconsistent("local declarations"))?;
@@ -355,19 +370,32 @@ fn read_locals(reader: &mut Reader<'_>) -> Res<(u32, Vec<u8>)> {
         let ty = reader
             .parse_uint8()
             .ok_or_else(|| inconsistent("local declarations"))?;
-        if !scalar_slot(reader, ty)? {
-            return Err(unsupported("vector locals"));
-        }
+        let next = index
+            .checked_add(count)
+            .ok_or_else(|| inconsistent("too many locals"))?;
+        let slots = if ty == 0x7b {
+            // Two slots of the vector type, which every compiled tier declines.
+            if next as usize > MAX_FUNCTION_LOCALS {
+                return Err(inconsistent("too many locals"));
+            }
+            wide.extend(index..next);
+            count.saturating_mul(2)
+        } else if scalar_slot(reader, ty)? {
+            count
+        } else {
+            return Err(unsupported("locals of this type"));
+        };
+        index = next;
         // Only retain the local prefix addressable by the B3 block ABI.
         types.resize(
-            (types.len().saturating_add(count as usize)).min(crate::b3::GPR_COUNT as usize),
+            (types.len().saturating_add(slots as usize)).min(crate::b3::GPR_COUNT as usize),
             ty,
         );
         total = total
-            .checked_add(count)
+            .checked_add(slots)
             .ok_or_else(|| inconsistent("too many locals"))?;
     }
-    Ok((total, types))
+    Ok((total, types, wide))
 }
 
 impl Compiler<'_> {
@@ -513,6 +541,44 @@ impl Compiler<'_> {
         }
     }
 
+    /// The frame slot of local `index`, and whether it is a `v128`.
+    fn local_slot(&self, index: u32) -> (u32, bool) {
+        let before = self.wide.partition_point(|&wide| wide < index);
+        let slot = index.saturating_add(before as u32);
+        (slot, self.wide.get(before) == Some(&index))
+    }
+
+    fn local_get(&mut self, index: u32) -> Res<()> {
+        let (slot, wide) = self.local_slot(index);
+        self.emit(Op::LocalGet(slot), 0, 1)?;
+        if wide {
+            self.emit(Op::LocalGet(slot + 1), 0, 1)?;
+            if self.live {
+                self.vectors.push(self.height);
+            }
+        }
+        Ok(())
+    }
+
+    fn local_set(&mut self, index: u32) -> Res<()> {
+        let (slot, wide) = self.local_slot(index);
+        if wide {
+            // The high half is on top.
+            self.emit(Op::LocalSet(slot + 1), 1, 0)?;
+        }
+        self.emit(Op::LocalSet(slot), 1, 0)
+    }
+
+    fn local_tee(&mut self, index: u32) -> Res<()> {
+        let (slot, wide) = self.local_slot(index);
+        if wide {
+            self.local_set(index)?;
+            self.local_get(index)
+        } else {
+            self.emit(Op::LocalTee(slot), 1, 1)
+        }
+    }
+
     fn drop_operand(&mut self) -> Res<()> {
         if self.vectors.last() == Some(&self.height) {
             self.emit(Op::Drop, 1, 0)?;
@@ -576,6 +642,14 @@ impl Compiler<'_> {
             }
             return Ok((0, 1));
         }
+        if self.reader.peek_int7() == Some(-5) {
+            let _ = self.reader.parse_int7();
+            if !self.live {
+                return Ok((0, 0));
+            }
+            self.vector_block = true;
+            return Ok((0, 2));
+        }
         if !self.live {
             if let Some(-64 | -4..=-1 | -17 | -16) = self.reader.peek_int7() {
                 let _ = self.reader.parse_int7();
@@ -632,6 +706,7 @@ impl Compiler<'_> {
             height,
             params,
             results,
+            vector: std::mem::take(&mut self.vector_block),
             start,
             fixups: Vec::new(),
             if_false: None,
@@ -892,15 +967,15 @@ impl Compiler<'_> {
             }
             0x20 => {
                 let index = self.var_u32()?;
-                self.emit(Op::LocalGet(index), 0, 1)?;
+                self.local_get(index)?;
             }
             0x21 => {
                 let index = self.var_u32()?;
-                self.emit(Op::LocalSet(index), 1, 0)?;
+                self.local_set(index)?;
             }
             0x22 => {
                 let index = self.var_u32()?;
-                self.emit(Op::LocalTee(index), 1, 1)?;
+                self.local_tee(index)?;
             }
             0x23 | 0x24 => {
                 let index = self.var_u32()?;
@@ -1275,6 +1350,9 @@ impl Compiler<'_> {
             .height
             .checked_add(control.results)
             .ok_or_else(|| inconsistent("height"))?;
+        if control.vector {
+            self.vectors.push(self.height);
+        }
         self.max_height = self.max_height.max(self.height);
         self.live = true;
         Ok(())

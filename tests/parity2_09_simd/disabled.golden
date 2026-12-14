@@ -1,0 +1,21 @@
+vector instruction | false | CompileError: WebAssembly.Module doesn't parse at byte 2: wasm-simd is not enabled, in function at index 0
+vector instruction after unreachable | false | CompileError: WebAssembly.Module doesn't parse at byte 3: wasm-simd is not enabled, in function at index 0
+lane index too large | false | CompileError: WebAssembly.Module doesn't parse at byte 2: wasm-simd is not enabled, in function at index 0
+unknown vector opcode | false | CompileError: WebAssembly.Module doesn't parse at byte 2: wasm-simd is not enabled, in function at index 0
+v128 local | false | CompileError: WebAssembly.Module doesn't parse at byte 3: can't get Function local's type in group 0, in function at index 0
+v128 block type | false | CompileError: WebAssembly.Module doesn't parse at byte 2: can't get block's signature, in function at index 0
+v128 select annotation | false | CompileError: WebAssembly.Module doesn't parse at byte 5: select can't parse annotations, in function at index 0
+bad magic | false | CompileError: WebAssembly.Module doesn't parse at byte 0: module doesn't start with '\0asm'
+truncated section | false | CompileError: WebAssembly.Module doesn't parse at byte 10: Type section of size 9 would overflow Module's size
+unknown value type | false | CompileError: WebAssembly.Module doesn't parse at byte 14: can't get 0th argument Type
+unknown local type | false | CompileError: WebAssembly.Module doesn't parse at byte 3: can't get Function local's type in group 0, in function at index 0
+unknown opcode | false | CompileError: WebAssembly.Module doesn't parse at byte 2: invalid opcode 39, in function at index 0
+type error | false | CompileError: WebAssembly.Module doesn't validate: I32Eqz value type mismatch, in function at index 0
+empty module | true | ok
+v128 parameter | false | CompileError: WebAssembly.Module doesn't parse at byte 14: can't get 0th argument Type
+v128 result | false | CompileError: WebAssembly.Module doesn't parse at byte 15: can't get 0th Type's return value
+v128 global | false | CompileError: WebAssembly.Module doesn't parse at byte 12: can't get Global's value type
+v128.const initializes i32 | false | CompileError: WebAssembly.Module doesn't parse at byte 14: SIMD must be enabled
+v128.const as a data offset | false | CompileError: WebAssembly.Module doesn't parse at byte 18: SIMD must be enabled
+v128.const initializes v128 | false | CompileError: WebAssembly.Module doesn't parse at byte 12: can't get Global's value type
+another vector opcode in an initializer | false | CompileError: WebAssembly.Module doesn't parse at byte 14: SIMD must be enabled

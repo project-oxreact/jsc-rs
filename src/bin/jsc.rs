@@ -31,6 +31,7 @@ const HELP: &str =
   --ftl-jit-stats  Print FTL execution stats on stderr (requires --ftl-jit)
   --auto-jit      Select Baseline or FTL automatically (Linux x86-64 Baseline JIT build)
   --auto-jit-stats  Print automatic tier selection stats on stderr (requires --auto-jit)
+  --useWasmSIMD=false  Reject v128 and the SIMD instructions while decoding WebAssembly
   -               Read UTF-8 source from stdin";
 
 fn validate_tier_options(
@@ -473,6 +474,8 @@ fn run() -> Result<(), String> {
             Some("--baseline-report") => baseline_report = true,
             Some("--dfg-tier") => dfg_tier = true,
             Some("--dfg-tier-stats") => dfg_stats = true,
+            Some("--useWasmSIMD=true") => jsc_rs::wasm::set_simd_enabled(true),
+            Some("--useWasmSIMD=false") => jsc_rs::wasm::set_simd_enabled(false),
             Some("--auto-jit") => auto_jit = true,
             Some("--auto-jit-stats") => auto_stats = true,
             Some("--baseline-profile") => baseline_profile = true,

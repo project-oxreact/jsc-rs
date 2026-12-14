@@ -1,0 +1,21 @@
+vector instruction | true | ok
+vector instruction after unreachable | true | ok
+lane index too large | false | CompileError: WebAssembly.Module doesn't parse at byte 22: Lane index immediate is too large, saw 4, expected an ImmLaneIdx4, in function at index 0
+unknown vector opcode | false | CompileError: WebAssembly.Module doesn't parse at byte 4: invalid extended simd op 154, in function at index 0
+v128 local | true | ok
+v128 block type | true | ok
+v128 select annotation | true | ok
+bad magic | false | CompileError: WebAssembly.Module doesn't parse at byte 0: module doesn't start with '\0asm'
+truncated section | false | CompileError: WebAssembly.Module doesn't parse at byte 10: Type section of size 9 would overflow Module's size
+unknown value type | false | CompileError: WebAssembly.Module doesn't parse at byte 14: can't get 0th argument Type
+unknown local type | false | CompileError: WebAssembly.Module doesn't parse at byte 3: can't get Function local's type in group 0, in function at index 0
+unknown opcode | false | CompileError: WebAssembly.Module doesn't parse at byte 2: invalid opcode 39, in function at index 0
+type error | false | CompileError: WebAssembly.Module doesn't validate: I32Eqz value type mismatch, in function at index 0
+empty module | true | ok
+v128 parameter | true | ok
+v128 result | true | ok
+v128 global | true | ok
+v128.const initializes i32 | false | CompileError: WebAssembly.Module doesn't parse at byte 32: Global init_expr opcode of type V128 doesn't match global's type I32
+v128.const as a data offset | false | CompileError: WebAssembly.Module doesn't parse at byte 36: Data init_expr must produce an i32
+v128.const initializes v128 | true | compiles
+another vector opcode in an initializer | false | CompileError: WebAssembly.Module doesn't parse at byte 15: unknown init_expr simd opcode 253

@@ -268,7 +268,7 @@ impl<'a> SectionParser<'_, 'a> {
             0x6f => TypeByte::Value(ValType::ExternRef),
             0x69 => TypeByte::Value(ValType::ExnRef),
             0x74 => TypeByte::Value(ValType::NoExnRef),
-            0x7b => TypeByte::Vector,
+            0x7b if crate::wasm::simd_enabled() => TypeByte::Vector,
             // `(ref null ...)` and `(ref ...)`, followed by a heap type.
             0x63 | 0x64 => {
                 let nullable = kind == -29;
@@ -755,6 +755,9 @@ impl<'a> SectionParser<'_, 'a> {
                     );
                 };
                 (ConstExpr::F64(constant), ExprType::Value(ValType::F64))
+            }
+            0xfd if !crate::wasm::simd_enabled() => {
+                return Err(self.malformed("SIMD must be enabled"));
             }
             // v128.const and GC constants.
             0xfd | 0xfb => {

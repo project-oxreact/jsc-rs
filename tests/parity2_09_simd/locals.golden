@@ -1,0 +1,39 @@
+default zero: 0
+set then get: 10
+tee keeps the operand: 5
+parameter into vector local: 20,-4,0
+slots beside scalars: 1126
+high half survives: 2147483647
+select of locals: 1,2
+drop of a local: 5
+loop accumulates: 55,0,500500
+vector local under a call: 3
+each call starts at zero: 0
+load and store: 4
+dead local code: 5
+last of the vector locals: 6
+too many vector locals: CompileError: WebAssembly.Module doesn't parse at byte 4: Function's number of locals is too big 50001 maximum 50000, in function at index 0
+block result: 4
+block result dropped: 5
+block result selected: 3,7
+if result: 1,5
+loop result: 2
+br_if keeps the vector: 1,5
+br out of nested blocks: 1
+br_table of vectors: 6,1,1
+dead block end: RuntimeError: Unreachable code should not be executed
+block opened in dead code: 5
+block result into a local: 26
+vector under a block: 3
+block result type error: CompileError: WebAssembly.Module doesn't validate: control flow returns with unexpected type. I32 is not a V128, in function at index 0
+else arm after a vector arm: 2,6
+else arm drops a scalar: 1,0
+try result: 3
+catch_all drops a scalar: 5
+try_table result: 8
+if without else: CompileError: WebAssembly.Module doesn't validate:  block with type: () -> [V128] returns: 1 but stack has: 0 values, in function at index 0
+i32 into vector local: CompileError: WebAssembly.Module doesn't validate: set_local to type I32 expected V128, in function at index 0
+vector into i32 local: CompileError: WebAssembly.Module doesn't validate: set_local to type V128 expected I32, in function at index 0
+vector local as i32 operand: CompileError: WebAssembly.Module doesn't validate: I32Add left value type mismatch, in function at index 0
+tee of wrong type: CompileError: WebAssembly.Module doesn't validate: set_local to type I32 expected V128, in function at index 0
+unknown local: CompileError: WebAssembly.Module doesn't validate: attempt to use unknown local 2, the number of locals is 2, in function at index 0

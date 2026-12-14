@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! The executable controls of the WebAssembly feature table
+//! (`parity2_09_simd/STAGES.md`): one program per feature, against the pinned
+//! native shell's output.
+
+use std::path::Path;
+use std::process::{Command, Output};
+
+const FEATURES: &str = include_str!("parity2_09_features/features.js");
+const GOLDEN: &str = include_str!("parity2_09_features/features.golden");
+
+/// Features the native shell runs and this engine refuses with an error that
+/// script cannot catch.
+const REFUSED: &[&str] = &[
+    "atomic fence",
+    "atomic load",
+    "shared memory add",
+    "gc i31",
+    "gc ref.eq",
+    "gc struct",
+    "gc array",
+    "memory64",
+    "table64",
+    "multi-memory",
+    "wide arithmetic",
+    "extended const",
+    // Malformed, but under a prefix that is refused whole.
+    "undefined atomic opcode",
+    "undefined gc opcode",
+    "v128 parameter",
+    "v128 result",
+    "v128 exported global",
+    "Memory64 descriptor",
+    "promise integration",
+    // Instances captured by a closure stay reserved after the closure is
+    // garbage.
+    "a closure over each export, twelve times",
+];
+
+/// The text above the first marker, and each feature's name and program.
+fn features() -> (&'static str, Vec<(&'static str, &'static str)>) {
+    let mut chunks = FEATURES.split("//== ");
+    let prelude = chunks.next().expect("a prelude");
+    let features = chunks
+        .map(|chunk| chunk.split_once('\n').expect("a name line"))
+        .collect();
+    (prelude, features)
+}
+
+/// What the golden records for `name`.
+fn recorded(name: &str) -> String {
+    let header = format!("== {name}\n");
+    let start = GOLDEN.find(&header).expect("a recorded feature") + header.len();
+    let rest = &GOLDEN[start..];
+    rest[..rest.find("\n== ").map_or(rest.len(), |end| end + 1)].to_owned()
+}
+
+/// Runs each feature's program with `shell`, and gives the output to `check`.
+fn run_each(shell: &Path, arguments: &[&str], check: impl Fn(&str, &Output)) {
+    let (prelude, features) = features();
+    for (index, (name, program)) in features.into_iter().enumerate() {
+        let file = std::env::temp_dir().join(format!(
+            "jsc_rs_wasm_features_{}_{index}_{}.js",
+            std::process::id(),
+            arguments.len()
+        ));
+        std::fs::write(&file, format!("{prelude}{program}")).expect("write the program");
+        let output = Command::new(shell)
+            .args(arguments)
+            .arg(&file)
+            .output()
+            .expect("run the shell");
+        std::fs::remove_file(&file).expect("remove the program");
+        check(name, &output);
+    }
+}
+
+#[test]
+fn each_feature_prints_what_native_printed_or_is_refused() {
+    let (_, features) = features();
+    for name in REFUSED {
+        assert!(
+            features.iter().any(|(feature, _)| feature == name),
+            "{name}"
+        );
+    }
+    run_each(
+        env!("CARGO_BIN_EXE_jsc").as_ref(),
+        &["--max-instructions", "100000000"],
+        |name, output| {
+            let printed = String::from_utf8_lossy(&output.stdout);
+            let errors = String::from_utf8_lossy(&output.stderr);
+            if REFUSED.contains(&name) {
+                assert!(!output.status.success(), "{name} now runs: {printed}");
+                assert!(errors.contains("Unsupported"), "{name}: {errors}");
+                assert!(recorded(name).starts_with(&*printed), "{name}: {printed}");
+            } else {
+                assert!(output.status.success(), "{name}: {errors}");
+                assert_eq!(printed, recorded(name), "{name}");
+            }
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires NATIVE_JSC"]
+fn native_features() {
+    let native = std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC");
+    run_each(native.as_ref(), &[], |name, output| {
+        assert!(output.status.success(), "{name}: {output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            recorded(name),
+            "{name}"
+        );
+    });
+}
