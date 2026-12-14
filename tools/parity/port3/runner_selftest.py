@@ -140,6 +140,44 @@ def test_classification() -> None:
     wrong = runner.classify(negative, "sloppy", native, result(0))
     check(wrong["status"] == "rust-fail", "negative not thrown")
 
+    resolution = runner.parse_metadata(
+        source("flags: [module]\nnegative:\n  phase: resolution\n  type: SyntaxError\n")
+    )
+    resolution_native = result(
+        3, stdout="Exception: SyntaxError: Indirectly exported binding cannot be resolved due to ambiguous bindings"
+    )
+    resolution_rust = result(
+        1, stderr='Module error: ambiguous export "x" in module "main.js"'
+    )
+    resolution_result = runner.classify(resolution, "module", resolution_native, resolution_rust)
+    check(resolution_result["status"] == "pass", "module resolution control passes")
+    check(
+        resolution_result["native_phase"] == "resolution"
+        and resolution_result["rust_phase"] == "resolution",
+        "resolution phase is not parse",
+    )
+    duplicate = runner.parse_metadata(
+        source("flags: [module]\nnegative:\n  phase: parse\n  type: SyntaxError\n")
+    )
+    duplicate_native = result(3, stdout="Exception: SyntaxError: Cannot export a duplicate name 'x'.")
+    duplicate_rust = result(1, stderr="Module error: cannot parse main.js (duplicate export 'x')")
+    duplicate_result = runner.classify(duplicate, "module", duplicate_native, duplicate_rust)
+    check(duplicate_result["status"] == "pass", "module parse control passes")
+    check(duplicate_result["rust_phase"] == "parse", "duplicate export remains parse")
+    missing_link_native = result(
+        3, stdout="Exception: SyntaxError: Cannot find module './missing.js'"
+    )
+    missing_link_rust = result(1, stderr="Module error: cannot resolve \"missing.js\"")
+    missing_link = runner.classify(
+        duplicate, "module", missing_link_native, missing_link_rust
+    )
+    check(missing_link["status"] != "pass", "missing dependency cannot satisfy parse")
+    check(
+        missing_link["native_phase"] == "resolution"
+        and missing_link["rust_phase"] == "resolution",
+        "missing dependency is resolution, not parse",
+    )
+
     runtime = runner.parse_metadata(
         source("negative:\n  phase: runtime\n  type: TypeError\n")
     )
@@ -171,11 +209,11 @@ def make_repo(root: pathlib.Path) -> str:
         ),
         "test/one.js": "/*---\n---*/\nvar one = 1;\n",
         "test/two.js": "/*---\n---*/\nvar two = 2;\n",
-        "test/mod/entry.js": 'import { value } from "./dep.js";\nexport const seen = value;\n',
+        "test/mod/entry.js": '/*---\nflags: [module]\n---*/\nimport { value } from "./dep.js";\nexport const seen = value;\n',
         "test/mod/dep.js": "export const value = 42;\n",
-        "test/mod/bare.js": 'import value from "pkg";\n',
-        "test/mod/outside.js": 'import value from "../dep.js";\n',
-        "test/mod/missing.js": 'import value from "./nope.js";\n',
+        "test/mod/bare.js": '/*---\nflags: [module]\n---*/\nimport value from "pkg";\n',
+        "test/mod/outside.js": '/*---\nflags: [module]\n---*/\nimport value from "../dep.js";\n',
+        "test/mod/missing.js": '/*---\nflags: [module]\n---*/\nimport value from "./nope.js";\n',
         "test/dep.js": "export const value = 1;\n",
     }
     for relative, text in files.items():
@@ -239,6 +277,23 @@ def test_blob_store() -> None:
             check(False, "missing module dependency rejected")
         except runner.ModuleLinkError as error:
             check(error.kind == "missing-blob", "missing module dependency")
+
+        rows = runner.run_case(
+            store, "test/mod/missing.js", "/bin/true", "/bin/true", root, 2, set()
+        )
+        check(rows[0]["status"] == "missing-blob", "missing dependency is not a pass")
+        rows = runner.run_case(
+            store, "test/mod/bare.js", "/bin/true", "/bin/true", root, 2, set()
+        )
+        check(rows[0]["status"] == "unsupported", "bare dependency is host gap")
+        check(
+            not runner.positive_ok(result(0), False, True),
+            "module success requires execution marker",
+        )
+        check(
+            runner.positive_ok(result(0, stdout=runner.STARTED), False, True),
+            "module execution marker accepted",
+        )
         source = store.read("test/missing-include.js")
         code, failure = runner.assemble(store, source, runner.parse_metadata(source), "sloppy")
         check(code == b"" and failure == "harness/not-there.js", "assemble reports missing include")

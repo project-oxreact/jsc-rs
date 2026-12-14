@@ -43,6 +43,11 @@ UNSUPPORTED_RE = re.compile(r"\bUnsupported\b|\bnot implemented\b", re.I)
 IMPORT_RE = re.compile(r"""(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]""")
 DYNAMIC_IMPORT_RE = re.compile(r"""import\s*\(\s*['"]([^'"]+)['"]\s*\)""")
 MODULE_PARSE_RE = re.compile(r"Module error: (?:cannot parse|.*duplicate export|.*lexical error)", re.I)
+MODULE_RESOLUTION_RE = re.compile(
+    r"ambiguous|cannot be resolved|cannot resolve|circular|unresolved|"
+    r"cannot find module|module not found|failed to resolve",
+    re.I,
+)
 FAILURE_MARKERS = ("Test262Error", "Test262:AsyncTestFailure", "Test262: This statement")
 STARTED = "Test262:Port3EnteredRuntime"
 ASYNC_OK = "Test262:AsyncTestComplete"
@@ -414,7 +419,13 @@ def assemble(store: BlobStore, source: bytes, meta: dict, mode: str) -> tuple[by
     if mode == "strict":
         parts.append(b'"use strict";\n')
     try:
-        parts.append(harness_prefix(store, meta, started=bool(meta["negative"])))
+        parts.append(
+            harness_prefix(
+                store,
+                meta,
+                started=bool(meta["negative"]) or (mode == "module" and not meta["raw"]),
+            )
+        )
     except BlobError as error:
         return b"", str(error)
     parts.append(source)
@@ -476,7 +487,7 @@ def module_links(store: BlobStore, source: bytes, entry_path: str, harness: byte
 
 
 def error_class(text: str) -> str | None:
-    if MODULE_PARSE_RE.search(text):
+    if MODULE_PARSE_RE.search(text) or MODULE_RESOLUTION_RE.search(text):
         return "SyntaxError"
     match = CLASS_RE.search(text)
     return match.group(1) if match else None
@@ -559,16 +570,22 @@ def observed_phase(meta: dict, result: dict) -> str:
         return "none"
     if STARTED in result["stdout"].splitlines():
         return "runtime"
+    if cls == "SyntaxError" and MODULE_RESOLUTION_RE.search(
+        result["stderr"] + "\n" + result["stdout"]
+    ):
+        return "resolution"
     if cls == "SyntaxError":
         return "parse"
     return "unknown" if meta.get("negative") else "runtime"
 
 
-def positive_ok(result: dict, async_case: bool) -> bool:
+def positive_ok(result: dict, async_case: bool, require_started: bool = False) -> bool:
     if result["timeout"] or result["exit"] != 0:
         return False
     combined = result["stdout"] + result["stderr"]
     if has_failure(combined):
+        return False
+    if require_started and STARTED not in result["stdout"].splitlines():
         return False
     if async_case:
         return ASYNC_OK in combined and ASYNC_FAIL not in combined
@@ -595,8 +612,9 @@ def classify(meta: dict, mode: str, native: dict, rust: dict) -> dict:
         r_ok = negative_ok(meta, rust)
         expected = f"{meta['negative'].get('phase')}:{meta['negative'].get('type')}"
     else:
-        n_ok = positive_ok(native, meta["async"])
-        r_ok = positive_ok(rust, meta["async"])
+        require_started = mode == "module" and not meta["raw"]
+        n_ok = positive_ok(native, meta["async"], require_started)
+        r_ok = positive_ok(rust, meta["async"], require_started)
         expected = "pass"
     rust_unsupported = bool(UNSUPPORTED_RE.search(rust["stderr"]))
     if native["timeout"] or rust["timeout"]:
@@ -706,9 +724,16 @@ def run_case(store: BlobStore, relative: str, native: str, rust: str, work: path
                     harness=harness_prefix(store, meta),
                 )
             except ModuleLinkError as error:
-                row.update(status=error.kind, detail=error.detail)
-                rows.append(row)
-                continue
+                phase = (meta.get("negative") or {}).get("phase")
+                if phase in ("parse", "early"):
+                    # Parse/early errors precede module resolution. Let the
+                    # engines prove the syntax failure; a missing link alone
+                    # is classified as resolution and will not pass.
+                    links = {}
+                else:
+                    row.update(status=error.kind, detail=error.detail)
+                    rows.append(row)
+                    continue
         native_result = run_engine(
             native,
             code,
