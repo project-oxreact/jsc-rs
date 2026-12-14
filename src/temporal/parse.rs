@@ -1730,7 +1730,15 @@ pub(crate) fn parse_zoned_date_time_string(
 
     if !date.in_year_limits {
         return Err(TemporalError::range(
-            "date time is out of range of ECMAScript representation",
+            "wall-clock date is outside the representable range for Temporal.ZonedDateTime",
+        ));
+    }
+    let plain_date = PlainDate::new_unchecked(date.year, date.month, date.day, calendar);
+    if has_time {
+        PlainDateTime::from_date_time(plain_date, time)?;
+    } else if !is_iso_date_within_limits(date.year, date.month, date.day) {
+        return Err(TemporalError::range(
+            "wall-clock date is outside the representable range for Temporal.ZonedDateTime",
         ));
     }
 
@@ -1754,7 +1762,7 @@ pub(crate) fn parse_zoned_date_time_string(
     };
 
     Ok(ParsedZonedDateTime {
-        date: PlainDate::new_unchecked(date.year, date.month, date.day, calendar),
+        date: plain_date,
         time,
         start_of_day_mode,
         offset_behaviour,
