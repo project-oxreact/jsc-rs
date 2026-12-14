@@ -23,6 +23,27 @@ fn check(source: &str, expected: &str) {
 }
 
 #[test]
+fn partial_object_brand_check_precedes_property_access() {
+    check(
+        include_str!("../evidence/04/link/brands.js"),
+        "read calendar
+[object Temporal.Duration] 2024-03
+read calendar
+[object Temporal.Duration] 03-31
+read calendar
+[object Temporal.Instant] 2024-03
+read calendar
+[object Temporal.Instant] 03-31
+[object Temporal.PlainTime] TypeError
+[object Temporal.PlainTime] TypeError
+[object Temporal.PlainDateTime] TypeError
+[object Temporal.PlainDateTime] TypeError
+[object Temporal.ZonedDateTime] TypeError
+[object Temporal.ZonedDateTime] TypeError",
+    );
+}
+
+#[test]
 fn references_and_conversions() {
     check(
         r"let Y=Temporal.PlainYearMonth,M=Temporal.PlainMonthDay;

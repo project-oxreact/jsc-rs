@@ -169,7 +169,13 @@ impl Runtime<'_> {
             )
             .into()),
             PartialOp::IsCalendarObject => Ok(Word::from_bool(
-                self.partial_slot(first).is_some() || self.plain_date_slot(first).is_some(),
+                // IsPartialTemporalObject excludes these brands before any
+                // observable field lookup. Duration and Instant are valid bags.
+                self.partial_slot(first).is_some()
+                    || self.plain_date_slot(first).is_some()
+                    || self.plain_time_slot(first).is_some()
+                    || self.plain_date_time_slot(first).is_some()
+                    || self.zoned_date_time_slot(first).is_some(),
             )
             .into()),
             PartialOp::Require(kind, name) => {
