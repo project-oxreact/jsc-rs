@@ -1167,14 +1167,16 @@ impl CompiledBaselineBlock {
                 continue;
             };
             if let Some(key_id) = publication.mutable_key_id {
-                let cell_idx = if let Some(existing) = scratch
-                    .property_cell_keys
-                    .iter()
-                    .position(|&(base_word, existing_key)| {
-                        base_word == word && existing_key == key_id
-                    }) {
+                let cell_idx = if let Some(existing) =
+                    scratch
+                        .property_cell_keys
+                        .iter()
+                        .position(|&(base_word, existing_key)| {
+                            base_word == word && existing_key == key_id
+                        }) {
                     if let Some(store) = &publication.store {
-                        scratch.property_cells[existing * PROPERTY_CELL_WORDS + PROPERTY_CELL_FLAGS] |=
+                        scratch.property_cells
+                            [existing * PROPERTY_CELL_WORDS + PROPERTY_CELL_FLAGS] |=
                             PROPERTY_CELL_FLAG_WRITABLE;
                         scratch.property_cell_plans[existing] = Some(store.clone());
                     }
@@ -1187,21 +1189,17 @@ impl CompiledBaselineBlock {
                     } else {
                         0
                     };
-                    scratch.property_cells.extend_from_slice(&[
-                        word,
-                        value_word,
-                        flags,
-                        0,
-                    ]);
+                    scratch
+                        .property_cells
+                        .extend_from_slice(&[word, value_word, flags, 0]);
                     scratch.property_cell_keys.push((word, key_id));
                     scratch.property_cell_plans.push(publication.store.clone());
                     idx
                 };
                 scratch.property_bases[publication.index] = word;
-                scratch.property_values[publication.index] = ((PROPERTY_CELL_HEADER_WORDS
-                    + cell_idx * PROPERTY_CELL_WORDS)
-                    * std::mem::size_of::<u64>())
-                    as u64;
+                scratch.property_values[publication.index] =
+                    ((PROPERTY_CELL_HEADER_WORDS + cell_idx * PROPERTY_CELL_WORDS)
+                        * std::mem::size_of::<u64>()) as u64;
                 continue;
             }
             scratch.property_bases[publication.index] = word;
@@ -1213,9 +1211,10 @@ impl CompiledBaselineBlock {
             }
         }
         scratch.property_log.clear();
-        let has_stores = publications.iter().flatten().any(|publication| {
-            publication.mutable_key_id.is_none() && publication.store.is_some()
-        });
+        let has_stores = publications
+            .iter()
+            .flatten()
+            .any(|publication| publication.mutable_key_id.is_none() && publication.store.is_some());
         let log_words = if has_stores {
             MAX_FAST_STORE_LOG * 2
         } else {
