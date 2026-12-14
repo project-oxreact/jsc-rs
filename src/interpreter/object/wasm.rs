@@ -196,7 +196,10 @@
 //!
 //! What cannot run is refused with `Error::Unsupported`, not run differently:
 //! * Modules over the size bound, and modules the executor does not model
-//!   (SIMD, atomics, exception references in tag payloads, a second memory, and the like).
+//!   (64-bit memories and tables, a second memory, and the like), and the
+//!   `Suspending` and `promising` members.
+//! * More struct and array references live at once, or a longer array, than
+//!   the realm's handle pool and the executor hold.
 //! * Tables: 64-bit tables, growth past the
 //!   room reserved for the table (the most a table
 //!   without a maximum has is [`MAX_TABLE_ENTRIES`] entries, though one may be

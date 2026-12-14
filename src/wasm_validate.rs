@@ -68,18 +68,14 @@
 //! * every numeric, comparison, conversion and sign extension instruction;
 //! * the `0xfc` prefix: the saturating truncations, `memory.init`,
 //!   `data.drop`, `memory.copy`, `memory.fill`, `table.init`, `elem.drop`,
-//!   `table.copy`, `table.grow`, `table.size` and `table.fill`.
+//!   `table.copy`, `table.grow`, `table.size`, `table.fill` and the wide
+//!   arithmetic instructions;
+//! * `ref.eq`, `ref.as_non_null`, the `0xfb` garbage collection instructions,
+//!   the `0xfd` vector instructions and the `0xfe` atomic instructions;
+//! * constant expressions that need a type stack.
 //!
-//! # What is explicitly unsupported
-//!
-//! The engine accepts these, so rejecting them would be wrong, but this port
-//! does not model them. A body that reaches one of them fails with
-//! [`ErrorKind::Unsupported`], which says nothing about whether the body is
-//! valid: `ref.eq`, GC instructions other than tests and casts to indexed
-//! function types, SIMD other than `v128.const` (with `drop` and `select` of its
-//! values; `v128` signatures, locals and block types are declined), threads (`0xfe`),
-//! and wide arithmetic (`0xfc 19` to `0xfc 22`).
-//! GC aggregate types remain unsupported.
+//! The switched-off behaviour of each feature option is the engine's (see
+//! [`crate::wasm::Feature`]).
 //!
 //! # Limits
 //!

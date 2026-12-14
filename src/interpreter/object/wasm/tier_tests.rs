@@ -133,6 +133,36 @@ fn cases() -> Vec<Case> {
                 Declines,
             ),
         ),
+        case("atomic fence", "0xfe,3,0,", Enters),
+        case(
+            "atomic read-modify-write",
+            "0x41,16, 0x41,1, 0xfe,0x1e,2,0, 0x1a,",
+            Declines,
+        ),
+        case("i31", "0x20,0, 0xfb,0x1c, 0xfb,0x1d, 0x1a,", Declines),
+        case("ref.eq", "0xd0,0x6d, 0xd0,0x6d, 0xd3, 0x1a,", Declines),
+        with(
+            "types: [[0x5f,1,0x7f,1]],",
+            case("struct", "0x20,0, 0xfb,0,1, 0xfb,2,1,0, 0x1a,", Declines),
+        ),
+        with(
+            "types: [[0x5e,0x7f,1]],",
+            case(
+                "array",
+                "0x20,0, 0x41,2, 0xfb,6,1, 0xfb,15, 0x1a,",
+                Declines,
+            ),
+        ),
+        with(
+            "global: [1,0x7b,1, 0xfd,0x0c,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0x0b],",
+            case("v128 global", "0x23,0, 0x24,0,", Declines),
+        ),
+        case(
+            "wide arithmetic",
+            "0x42,1, 0x42,0, 0x42,2, 0x42,0, 0xfc,0x13, 0x1a, 0x1a,",
+            Declines,
+        ),
+        case("memory.grow", "0x41,0, 0x40,0, 0x1a,", Enters),
     ]
 }
 
