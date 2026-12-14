@@ -50,6 +50,9 @@ pub(crate) struct Persistent<B: ScriptHost + 'static> {
     realm: Rc<Realm>,
     root: Rc<Block<B>>,
     compiler: EvalCompiler<B>,
+    // ForwardBound is immutable and shared by every call in this realm.
+    // Retain the code handle after the first lookup in the builtin table.
+    forwarder: Option<Code<'static, B>>,
     machine: Option<Machine<'static, B>>,
     // Consumed by the next `begin`.
     origin: Option<SourceOrigin>,
@@ -92,6 +95,7 @@ impl<B: ScriptHost + Copy + 'static> Persistent<B> {
             root,
             compiler,
             machine: Some(machine),
+            forwarder: None,
             origin: None,
             suspended: 0,
             aborted: None,
@@ -302,10 +306,34 @@ impl<B: ScriptHost + Copy + 'static> Persistent<B> {
         print: B,
         host: impl FnMut(B, &[RuntimeValue], Runtime<'_>, &[u16]) -> Result<RuntimeValue, Error>,
     ) -> Result<Step, Error> {
+        let mut forwarded = Vec::with_capacity(args.len() + 1);
+        forwarded.push(receiver);
+        forwarded.extend_from_slice(args);
+        self.call_forwarded(function, &forwarded, budget, print, host)
+    }
+
+    /// Enter the same forwarding frame with the receiver already at slot zero.
+    pub(crate) fn call_forwarded(
+        &mut self,
+        function: RuntimeValue,
+        forwarded: &[RuntimeValue],
+        budget: usize,
+        print: B,
+        host: impl FnMut(B, &[RuntimeValue], Runtime<'_>, &[u16]) -> Result<RuntimeValue, Error>,
+    ) -> Result<Step, Error> {
+        if forwarded.is_empty() {
+            return Err(Error::Heap);
+        }
         self.start(budget)?;
         let entered = (|| {
             let machine = self.machine.as_mut().ok_or(Error::Heap)?;
-            Self::enter_call(machine, &self.realm, function, receiver, args)
+            Self::enter_call(
+                machine,
+                &self.realm,
+                &mut self.forwarder,
+                function,
+                forwarded,
+            )
         })();
         match entered {
             Ok(()) => self.run(print, host),
@@ -566,25 +594,25 @@ impl<B: ScriptHost + Copy + 'static> Persistent<B> {
     fn enter_call(
         machine: &mut Machine<'static, B>,
         realm: &Rc<Realm>,
+        forwarder: &mut Option<Code<'static, B>>,
         function: RuntimeValue,
-        receiver: RuntimeValue,
-        args: &[RuntimeValue],
+        forwarded: &[RuntimeValue],
     ) -> Result<(), Error> {
         let Machine {
             stack, available, ..
         } = machine;
-        let code = builtin_code(
-            &mut stack.builtins,
-            BuiltinFrame::ForwardBound { construct: false },
-        )?;
-        let mut forwarded = Vec::with_capacity(args.len() + 1);
-        forwarded.push(receiver);
-        forwarded.extend_from_slice(args);
+        let code = match forwarder {
+            Some(code) => code,
+            None => forwarder.insert(builtin_code(
+                &mut stack.builtins,
+                BuiltinFrame::ForwardBound { construct: false },
+            )?),
+        };
         let parent = Link {
             frame: 0,
             version: stack.frame(0).version,
         };
-        match stack.activate(code, &forwarded, parent, None, realm, available)? {
+        match stack.activate(code.clone(), forwarded, parent, None, realm, available)? {
             Some(mut child) => {
                 child.request = true;
                 child.registers[child.block.locals + FIRST_ARGUMENT - 1] = function;
