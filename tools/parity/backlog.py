@@ -11,6 +11,41 @@ from pathlib import Path
 from replay262 import checked_rows
 
 
+def follow_up(state, family, path, message):
+    """Route open cases by API surface. These are investigation targets, not diagnoses."""
+    if state == "new-pass":
+        return "-"
+    if state == "reference-error":
+        return "Check pinned native feature support and harness"
+    if state == "lost":
+        return "Bisect the regressed path from c805558e"
+    if state == "timeout":
+        return "Compare bounded execution time and instruction counts"
+    if state == "budget":
+        return "Trace URI decoding loop cost" if "decodeURIComponent" in path else "Profile RegExp loops and character classification"
+    if "intl-legacy-constructed-symbol" in path:
+        return "Implement legacy Intl constructor wrapper and receiver unwrapping"
+    if "/Now/" in path:
+        return "Temporal.Now clock and system zone"
+    if "ZonedDateTime" in path or "ZonedDateTime" in message:
+        return "ZonedDateTime slots and offset disambiguation"
+    if "PlainDateTime" in path or "PlainDateTime" in message:
+        return "PlainDateTime slots and date/time conversion"
+    if family.endswith("/Duration"):
+        return "Relative duration balancing across zone transitions"
+    if "calendar" in message.lower() or "calendar" in path.lower():
+        return "Calendar negotiation and non-ISO field arithmetic"
+    if "/toLocaleString/" in path:
+        return "Temporal brand and locale-specific DateTimeFormat defaults"
+    if "timezone" in path.lower():
+        return "Time-zone identifier parsing and offset selection"
+    if family.startswith("intl402/Temporal/"):
+        return "Trace calendar-specific " + family.split("/")[-1] + " fields and options"
+    if family.startswith("intl402/"):
+        return "Trace Intl." + family.split("/")[1] + " receiver, options and output"
+    return "Trace " + family + " exception and side effects"
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("kit", type=Path)
@@ -55,9 +90,10 @@ def main():
         counts[name][state] += 1
         if state != "unchanged":
             report.append([name, row.get("agent", ""), row.get("family", ""), state, path,
-                           after["mode"], prior, after["native"], now, after["rust_message"]])
+                           after["mode"], prior, after["native"], now, after["rust_message"],
+                           follow_up(state, row.get("family", ""), path, after["rust_message"])])
     out = csv.writer(sys.stdout, delimiter="\t", lineterminator="\n")
-    out.writerow("set agent family status path mode prior native rust message".split())
+    out.writerow("set agent family status path mode prior native rust message follow_up".split())
     out.writerows(report)
     print(json.dumps(counts, sort_keys=True), file=sys.stderr)
     if any(v["lost"] or v["reference-error"] for v in counts.values()):
