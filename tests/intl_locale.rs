@@ -115,7 +115,7 @@ fn intl_locale_options_and_realm_behaviour() {
             "true false true 1 getCanonicalLocales",
             "false false false 1 Locale",
             "false true function true",
-            "undefined undefined",
+            "function function",
             "true true en",
             "he",
             "he",

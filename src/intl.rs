@@ -59,15 +59,14 @@
 //! * The parsing is bounded: a tag over [`MAX_LANGUAGE_TAG_BYTES`] and a locale list over
 //!   [`MAX_LOCALE_LIST_LENGTH`] entries are rejected rather than read without a limit. WebKit
 //!   has no such bounds; they only guard a hostile input.
-//! * `maximize`/`minimize` are not here: they need the CLDR likely-subtags data, which this
-//!   module deliberately does not fabricate.
+//! * Likely subtags use a pinned inventory of languages, scripts, regions and ICU date
+//!   locales. Some uncommon combinations lack a more specific regional mapping.
 //! * `-t-` and non-Unicode extensions are validated and case-normalised but not semantically
 //!   rewritten; ICU's transformed-extension canonicalization is data-driven and is not
 //!   reproduced.
 //! * The realm installs `Intl` and `Intl.Locale` in `src/interpreter/object/intl.rs`; the
 //!   compiled frames in `src/compiler/intl` run the observable conversions and call this
-//!   module. `maximize`, `minimize` and the locale-info getters are not implemented and stay
-//!   absent, and the `firstDayOfWeek` option is not read. [`LocaleListSource`] remains the
+//!   module. [`LocaleListSource`] remains the
 //!   standalone seam for the same operation without a VM.
 
 // ---------------------------------------------------------------------------
@@ -447,6 +446,10 @@ impl LanguageTag {
             .find(|(from, _)| *from == self.language)
         {
             self.apply_language_alias(alias);
+        } else if self.language.len() == 3
+            && let Some(alias) = services::language_alias(&self.language)
+        {
+            self.apply_language_alias(alias);
         }
 
         if let Some(script) = &mut self.script {
@@ -477,6 +480,14 @@ impl LanguageTag {
             }
         }
 
+        self.variants.sort_unstable();
+        if self.language == "hy" {
+            if self.variants.iter().any(|v| v == "arevmda") {
+                self.language = "hyw".into();
+            }
+            self.variants
+                .retain(|v| !matches!(v.as_str(), "arevmda" | "arevela"));
+        }
         if let Some(index) = self
             .variants
             .iter()
@@ -735,6 +746,8 @@ pub struct LocaleOptions {
     pub calendar: Option<String>,
     /// `collation`, a Unicode locale identifier type.
     pub collation: Option<String>,
+    /// Preferred first day, as a number string or Unicode type.
+    pub first_day_of_week: Option<String>,
     /// `hourCycle`, one of `h11`, `h12`, `h23` or `h24`.
     pub hour_cycle: Option<String>,
     /// `caseFirst`, one of `upper`, `lower` or `false`.
@@ -745,84 +758,17 @@ pub struct LocaleOptions {
     pub numbering_system: Option<String>,
 }
 
-/// Why an `Intl.Locale` option was rejected. Every variant is a RangeError in WebKit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LocaleOptionError {
-    /// The tag is not structurally valid.
-    InvalidTag,
-    /// `language` is not a Unicode language subtag.
-    InvalidLanguage,
-    /// `script` is not a Unicode script subtag.
-    InvalidScript,
-    /// `region` is not a Unicode region subtag.
-    InvalidRegion,
-    /// `variants` is empty, malformed, or repeats a variant.
-    InvalidVariants,
-    /// `calendar` is not a Unicode locale identifier type.
-    InvalidCalendar,
-    /// `collation` is not a Unicode locale identifier type.
-    InvalidCollation,
-    /// `hourCycle` is not one of `h11`, `h12`, `h23`, `h24`.
-    InvalidHourCycle,
-    /// `caseFirst` is not one of `upper`, `lower`, `false`.
-    InvalidCaseFirst,
-    /// `numberingSystem` is not a Unicode locale identifier type.
-    InvalidNumberingSystem,
-}
-
-impl LocaleOptionError {
-    /// The message WebKit gives for this error.
-    #[must_use]
-    pub const fn message(self) -> &'static str {
-        match self {
-            Self::InvalidTag => "invalid language tag",
-            Self::InvalidLanguage => "language is not a well-formed language value",
-            Self::InvalidScript => "script is not a well-formed script value",
-            Self::InvalidRegion => "region is not a well-formed region value",
-            Self::InvalidVariants => "variants is not a well-formed variants value",
-            Self::InvalidCalendar => "calendar is not a well-formed calendar value",
-            Self::InvalidCollation => "collation is not a well-formed collation value",
-            Self::InvalidHourCycle => "hourCycle must be \"h11\", \"h12\", \"h23\", or \"h24\"",
-            Self::InvalidCaseFirst => "caseFirst must be either \"upper\", \"lower\", or \"false\"",
-            Self::InvalidNumberingSystem => {
-                "numberingSystem is not a well-formed numbering system value"
-            }
-        }
+fn weekday(fw: &str) -> &str {
+    match fw.as_bytes() {
+        [b'0'] => "sun",
+        [n @ b'1'..=b'7'] => services::DAYS[(n - b'1') as usize],
+        _ => fw,
     }
 }
 
-impl fmt::Display for LocaleOptionError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.message())
-    }
-}
-
-impl std::error::Error for LocaleOptionError {}
-
-/// A canonical `Intl.Locale`: the base language tag with the options applied to its `u`
-/// extension. The getters read the resulting tag, so they need no locale-data defaults.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Locale {
-    tag: LanguageTag,
-}
-
-impl fmt::Display for Locale {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.tag.fmt(f)
-    }
-}
-
-impl Locale {
-    /// Builds a locale from a tag and validated options.
-    ///
-    /// # Errors
-    ///
-    /// [`LocaleOptionError::InvalidTag`] for a malformed tag, or the option's variant when a
-    /// value is not in the shape `Intl.Locale` requires.
-    pub fn new(tag: &str, options: LocaleOptions) -> Result<Self, LocaleOptionError> {
-        let mut tag = LanguageTag::parse(tag).ok_or(LocaleOptionError::InvalidTag)?;
-        tag.canonicalize();
-
+impl LocaleOptions {
+    pub(crate) fn validate(&self) -> Result<(), LocaleOptionError> {
+        let options = self;
         if let Some(language) = &options.language
             && !is_language_subtag(language)
         {
@@ -868,6 +814,11 @@ impl Locale {
         {
             return Err(LocaleOptionError::InvalidCollation);
         }
+        if let Some(fw) = options.first_day_of_week.as_deref()
+            && !is_unicode_locale_identifier_type(weekday(fw))
+        {
+            return Err(LocaleOptionError::InvalidFirstDay);
+        }
         if let Some(hour_cycle) = &options.hour_cycle
             && !matches!(hour_cycle.as_str(), "h11" | "h12" | "h23" | "h24")
         {
@@ -884,6 +835,92 @@ impl Locale {
             return Err(LocaleOptionError::InvalidNumberingSystem);
         }
 
+        Ok(())
+    }
+}
+
+/// Why an `Intl.Locale` option was rejected. Every variant is a RangeError in WebKit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocaleOptionError {
+    /// The tag is not structurally valid.
+    InvalidTag,
+    /// `language` is not a Unicode language subtag.
+    InvalidLanguage,
+    /// `script` is not a Unicode script subtag.
+    InvalidScript,
+    /// `region` is not a Unicode region subtag.
+    InvalidRegion,
+    /// `variants` is empty, malformed, or repeats a variant.
+    InvalidVariants,
+    /// `calendar` is not a Unicode locale identifier type.
+    InvalidCalendar,
+    /// `collation` is not a Unicode locale identifier type.
+    InvalidCollation,
+    /// Invalid fw keyword.
+    InvalidFirstDay,
+    /// `hourCycle` is not one of `h11`, `h12`, `h23`, `h24`.
+    InvalidHourCycle,
+    /// `caseFirst` is not one of `upper`, `lower`, `false`.
+    InvalidCaseFirst,
+    /// `numberingSystem` is not a Unicode locale identifier type.
+    InvalidNumberingSystem,
+}
+
+impl LocaleOptionError {
+    /// The message WebKit gives for this error.
+    #[must_use]
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::InvalidTag => "invalid language tag",
+            Self::InvalidLanguage => "language is not a well-formed language value",
+            Self::InvalidScript => "script is not a well-formed script value",
+            Self::InvalidRegion => "region is not a well-formed region value",
+            Self::InvalidVariants => "variants is not a well-formed variants value",
+            Self::InvalidCalendar => "calendar is not a well-formed calendar value",
+            Self::InvalidFirstDay => "firstDayOfWeek is not a well-formed firstDayOfWeek value",
+            Self::InvalidCollation => "collation is not a well-formed collation value",
+            Self::InvalidHourCycle => "hourCycle must be \"h11\", \"h12\", \"h23\", or \"h24\"",
+            Self::InvalidCaseFirst => "caseFirst must be either \"upper\", \"lower\", or \"false\"",
+            Self::InvalidNumberingSystem => {
+                "numberingSystem is not a well-formed numbering system value"
+            }
+        }
+    }
+}
+
+impl fmt::Display for LocaleOptionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
+impl std::error::Error for LocaleOptionError {}
+
+/// A canonical `Intl.Locale`: the base language tag with the options applied to its `u`
+/// extension. The getters read the resulting tag, so they need no locale-data defaults.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Locale {
+    tag: LanguageTag,
+}
+
+impl fmt::Display for Locale {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.tag.fmt(f)
+    }
+}
+
+impl Locale {
+    /// Builds a locale from a tag and validated options.
+    ///
+    /// # Errors
+    ///
+    /// [`LocaleOptionError::InvalidTag`] for a malformed tag, or the option's variant when a
+    /// value is not in the shape `Intl.Locale` requires.
+    pub fn new(tag: &str, options: LocaleOptions) -> Result<Self, LocaleOptionError> {
+        let mut tag = LanguageTag::parse(tag).ok_or(LocaleOptionError::InvalidTag)?;
+        tag.canonicalize();
+
+        options.validate()?;
         tag.override_base(
             options.language.as_deref(),
             options.script.as_deref(),
@@ -895,6 +932,9 @@ impl Locale {
         }
         if let Some(collation) = &options.collation {
             tag.set_keyword("co", Some(collation));
+        }
+        if let Some(day) = options.first_day_of_week.as_deref() {
+            tag.set_keyword("fw", Some(weekday(day)));
         }
         if let Some(hour_cycle) = &options.hour_cycle {
             tag.set_keyword("hc", Some(hour_cycle));

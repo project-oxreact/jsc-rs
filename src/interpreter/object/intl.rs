@@ -88,20 +88,45 @@ impl Realm {
             true,
         )?;
 
+        let supported = self.dynamic_intrinsic(
+            function,
+            "supportedValuesOf",
+            HostConstructor::Builtin(BuiltinFrame::IntlLocaleMethod("supportedValuesOf")),
+        )?;
+        self.space.define_own_property(
+            supported,
+            &"length".into(),
+            &Descriptor::data(Some(Value::number(1.)), None, None, None),
+        )?;
+        define(namespace, "supportedValuesOf", supported, true)?;
+        self.define_tag(namespace, "Intl")?;
         let prototype = self.space.new_object(Some(object))?;
+        self.define_tag(prototype, "Intl.Locale")?;
         let constructor =
             self.dynamic_intrinsic(function, "Locale", HostConstructor::IntlLocale)?;
         define(namespace, "Locale", constructor, true)?;
         define(constructor, "prototype", prototype, false)?;
         define(prototype, "constructor", constructor, true)?;
 
-        let name = "toString";
-        let method = self.dynamic_intrinsic(
-            function,
-            name,
-            HostConstructor::Builtin(BuiltinFrame::IntlLocaleMethod(name)),
-        )?;
-        define(prototype, name, method, true)?;
+        for name in [
+            "maximize",
+            "minimize",
+            "toString",
+            "getCalendars",
+            "getCollations",
+            "getHourCycles",
+            "getNumberingSystems",
+            "getTimeZones",
+            "getTextInfo",
+            "getWeekInfo",
+        ] {
+            let method = self.dynamic_intrinsic(
+                function,
+                name,
+                HostConstructor::Builtin(BuiltinFrame::IntlLocaleMethod(name)),
+            )?;
+            define(prototype, name, method, true)?;
+        }
         for name in [
             "baseName",
             "language",
@@ -110,6 +135,7 @@ impl Realm {
             "variants",
             "calendar",
             "collation",
+            "firstDayOfWeek",
             "hourCycle",
             "caseFirst",
             "numeric",
@@ -406,7 +432,7 @@ impl Runtime<'_> {
             let units = value.try_string_units(HOST_STRING_LIMIT)?;
             Ok(Some(String::from_utf16_lossy(&units)))
         };
-        let numeric_value = argument(args, 9);
+        let numeric_value = argument(args, 12);
         let numeric = if numeric_value.as_scalar().is_some_and(Word::is_undefined) {
             None
         } else {
@@ -419,10 +445,11 @@ impl Runtime<'_> {
             variants: text(6)?,
             calendar: text(7)?,
             collation: text(8)?,
+            first_day_of_week: text(9)?,
             hour_cycle: text(10)?,
             case_first: text(11)?,
             numeric,
-            numbering_system: text(12)?,
+            numbering_system: text(13)?,
         };
         let locale = Locale::new(&tag, options)
             .map_err(|error| self.throw_range_error(error.message(), site))?;
@@ -436,6 +463,41 @@ impl Runtime<'_> {
         receiver: &R,
         site: Site<'_>,
     ) -> Result<R, Error> {
+        use crate::intl::services;
+        if let Some(key) = name.strip_prefix("check ") {
+            if receiver.as_scalar().is_some_and(Word::is_undefined) {
+                return Ok(receiver.clone());
+            }
+            let value = receiver.try_display(HOST_STRING_LIMIT)?;
+            let mut o = LocaleOptions::default();
+            match key {
+                "tag" => {
+                    if !crate::intl::is_structurally_valid_language_tag(&value) {
+                        return Err(self.throw_range_error("invalid language tag", site));
+                    }
+                }
+                "language" => o.language = Some(value),
+                "script" => o.script = Some(value),
+                "region" => o.region = Some(value),
+                "variants" => o.variants = Some(value),
+                "calendar" => o.calendar = Some(value),
+                "collation" => o.collation = Some(value),
+                "firstDayOfWeek" => o.first_day_of_week = Some(value),
+                "hourCycle" => o.hour_cycle = Some(value),
+                "caseFirst" => o.case_first = Some(value),
+                "numberingSystem" => o.numbering_system = Some(value),
+                _ => unreachable!(),
+            }
+            o.validate()
+                .map_err(|e| self.throw_range_error(e.message(), site))?;
+            return Ok(receiver.clone());
+        }
+        if name == "supportedValuesOf" {
+            let key = receiver.try_display(HOST_STRING_LIMIT)?;
+            let values = services::supported_values(&key)
+                .ok_or_else(|| self.throw_range_error(&format!("invalid key: {key}"), site))?;
+            return self.array(values.into_iter().map(R::text).collect());
+        }
         let locale = match receiver {
             R::Object(object) => self.realm.locales.get(object.identity()),
             _ => None,
@@ -450,7 +512,70 @@ impl Runtime<'_> {
             Some(text) => R::text(&text),
             None => Word::UNDEFINED.into(),
         };
+        let list = |preferred: Option<String>, values: &str| {
+            if let Some(value) = preferred.filter(|v| !v.is_empty()) {
+                return self.array(vec![R::text(&value)]);
+            }
+            self.array(
+                values
+                    .split(',')
+                    .filter(|v| *v != "-")
+                    .map(R::text)
+                    .collect(),
+            )
+        };
+        let info = |fields: Vec<(&str, R)>| -> Result<R, Error> {
+            let object = self.realm.create(None)?;
+            for (key, value) in fields {
+                self.realm.define_data(
+                    &object,
+                    R::text(key),
+                    value,
+                    crate::interpreter::FIELD_ATTRIBUTES,
+                    0,
+                )?;
+            }
+            Ok(object)
+        };
         Ok(match name {
+            "maximize" | "minimize" => {
+                let object = self
+                    .realm
+                    .create_with_prototype(self.realm.prototypes()?.intl_locale)?;
+                self.realm.locales.set(
+                    object.object()?.identity(),
+                    Rc::new(locale.likely_subtags(name == "minimize")),
+                );
+                object
+            }
+            "getCalendars" => list(locale.calendar(), locale.defaults().calendars)?,
+            "getCollations" => list(locale.collation(), locale.profile()[5])?,
+            "getHourCycles" => list(locale.hour_cycle(), locale.defaults().clock)?,
+            "getNumberingSystems" => list(locale.numbering_system(), locale.profile()[2])?,
+            "getTimeZones" => match locale.region() {
+                Some(code) => list(None, services::region(code).zones)?,
+                None => Word::UNDEFINED.into(),
+            },
+            "getTextInfo" => info(vec![("direction", R::text(locale.profile()[6]))])?,
+            "getWeekInfo" => {
+                let defaults = locale.defaults();
+                let day = locale
+                    .first_day_of_week()
+                    .and_then(|fw| services::DAYS.iter().position(|&d| d == fw))
+                    .map_or(defaults.first, |n| n as i32 + 1);
+                let weekend = self.array(
+                    defaults
+                        .weekend
+                        .split(',')
+                        .map(|d| Word::from_i32(d.parse().unwrap()).into())
+                        .collect(),
+                )?;
+                info(vec![
+                    ("firstDay", Word::from_i32(day).into()),
+                    ("weekend", weekend),
+                ])?
+            }
+            "firstDayOfWeek" => option(locale.first_day_of_week()),
             "toString" => R::text(&locale.to_string()),
             "baseName" => R::text(&locale.base_name()),
             "language" => R::text(locale.language()),
