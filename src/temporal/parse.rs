@@ -1349,3 +1349,79 @@ pub(crate) fn parse_relative_to_string(input: &str) -> Result<RelativeTo, Tempor
 
     Err(invalid())
 }
+
+/// `ParseISODateTime(string, « TemporalTimeString »)`.
+pub(crate) fn parse_plain_time_string(input: &str) -> Result<PlainTime, TemporalError> {
+    let invalid = || TemporalError::range("invalid time string");
+    let mut cur = Cursor::new(input).ok_or_else(invalid)?;
+    let start = cur.checkpoint();
+
+    // 1. AnnotatedTime: [T|t] TimeSpec [UTCOffset] [Annotations] (no Z).
+    let had_t = matches!(cur.peek(), Some(b'T' | b't'));
+    if had_t {
+        cur.advance();
+    }
+    if let Some(t) = parse_time_spec(&mut cur, true, true) {
+        let mut ok = true;
+        if let Some(b) = cur.peek() {
+            if matches!(b, b'Z' | b'z') {
+                ok = false;
+            } else if matches!(b, b'+' | b'-') && parse_utc_offset(&mut cur, true).is_none() {
+                ok = false;
+            }
+        }
+        let prefix_end = cur.pos;
+        if ok && parse_trailing_tokens(&mut cur, false).is_some() && cur.at_end() {
+            // Without a leading T/t, reject strings also matching DateSpecMonthDay or DateSpecYearMonth.
+            let ambiguous = if !had_t {
+                let prefix = &input[..prefix_end];
+                let md = Cursor::new(prefix)
+                    .is_some_and(|mut c| parse_date_spec_month_day(&mut c).is_some() && c.at_end());
+                let ym = Cursor::new(prefix).is_some_and(|mut c| {
+                    parse_date_spec_year_month(&mut c).is_some() && c.at_end()
+                });
+                md || ym
+            } else {
+                false
+            };
+            if !ambiguous {
+                return Ok(PlainTime::new_unchecked(
+                    t.hour,
+                    t.minute,
+                    t.second,
+                    t.millisecond,
+                    t.microsecond,
+                    t.nanosecond,
+                ));
+            }
+        }
+    }
+
+    // 2. DateTime: DateSpec (T|t|' ') TimeSpec [UTCOffset] [Annotations] (no Z).
+    cur.restore(start);
+    if parse_date(&mut cur).is_some() && matches!(cur.peek(), Some(b'T' | b't' | b' ')) {
+        cur.advance();
+        if let Some(t) = parse_time_spec(&mut cur, true, true) {
+            let mut ok = true;
+            if let Some(b) = cur.peek() {
+                if matches!(b, b'Z' | b'z') {
+                    ok = false;
+                } else if matches!(b, b'+' | b'-') && parse_utc_offset(&mut cur, true).is_none() {
+                    ok = false;
+                }
+            }
+            if ok && parse_trailing_tokens(&mut cur, false).is_some() && cur.at_end() {
+                return Ok(PlainTime::new_unchecked(
+                    t.hour,
+                    t.minute,
+                    t.second,
+                    t.millisecond,
+                    t.microsecond,
+                    t.nanosecond,
+                ));
+            }
+        }
+    }
+
+    Err(invalid())
+}

@@ -25,11 +25,12 @@ use crate::temporal::iso::{
 };
 use crate::temporal::parse::{
     parse_calendar_identifier, parse_duration, parse_instant_string, parse_month_code,
-    parse_offset_string, parse_plain_date_string, parse_relative_to_string,
-    parse_time_zone_offset_or_utc, plain_date_from_string,
+    parse_offset_string, parse_plain_date_string, parse_plain_time_string,
+    parse_relative_to_string, parse_time_zone_offset_or_utc, plain_date_from_string,
 };
+use crate::temporal::plain_time::PartialTime;
 use crate::temporal::{
-    CalendarFields, CalendarId, Duration, ErrorKind, Overflow, PlainDate, RelativeTo,
+    CalendarFields, CalendarId, Duration, ErrorKind, Overflow, PlainDate, PlainTime, RelativeTo,
     ShowCalendarName, TemporalCtor, TemporalError, TemporalFrame, TemporalUnit,
     double_to_i64_saturating, double_to_i128_saturating,
 };
@@ -122,12 +123,36 @@ impl RelativeToSlots {
     }
 }
 
+/// Branded `Temporal.PlainTime` slots for one realm.
+#[derive(Default)]
+pub(super) struct PlainTimeSlots(std::cell::RefCell<std::collections::HashMap<Value, PlainTime>>);
+
+impl PlainTimeSlots {
+    pub(super) fn get(&self, id: Value) -> Option<PlainTime> {
+        self.0.borrow().get(&id).copied()
+    }
+
+    pub(super) fn set(&self, id: Value, time: PlainTime) {
+        self.0.borrow_mut().insert(id, time);
+    }
+
+    pub(super) fn retain(&self, mut live: impl FnMut(Value) -> bool) {
+        self.0.borrow_mut().retain(|id, _| live(*id));
+    }
+
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.0.borrow().len()
+    }
+}
+
 /// Unified per-realm slot tables for all branded Temporal types.
 #[derive(Default)]
 pub(super) struct TemporalSlots {
     pub(super) plain_dates: PlainDateSlots,
     pub(super) instants: InstantSlots,
     pub(super) durations: DurationSlots,
+    pub(super) plain_times: PlainTimeSlots,
     pub(super) relative_to: RelativeToSlots,
 }
 
@@ -136,6 +161,7 @@ impl TemporalSlots {
         self.plain_dates.retain(&mut live);
         self.instants.retain(&mut live);
         self.durations.retain(&mut live);
+        self.plain_times.retain(&mut live);
         self.relative_to.retain(&mut live);
     }
 }
@@ -150,6 +176,8 @@ pub(super) struct TemporalRoots {
     pub(super) instant_constructor: Value,
     pub(super) duration_prototype: Value,
     pub(super) duration_constructor: Value,
+    pub(super) plain_time_prototype: Value,
+    pub(super) plain_time_constructor: Value,
 }
 
 impl TemporalRoots {
@@ -162,10 +190,25 @@ impl TemporalRoots {
             self.instant_constructor,
             self.duration_prototype,
             self.duration_constructor,
+            self.plain_time_prototype,
+            self.plain_time_constructor,
         ]
         .into_iter()
     }
 }
+
+const PLAIN_TIME_METHODS: &[&str] = &[
+    "add", "subtract", "with", "until", "since", "round", "equals", "toString", "toJSON", "valueOf",
+];
+
+const PLAIN_TIME_GETTERS: &[&str] = &[
+    "hour",
+    "minute",
+    "second",
+    "millisecond",
+    "microsecond",
+    "nanosecond",
+];
 
 const DURATION_METHODS: &[&str] = &[
     "with", "negated", "abs", "add", "subtract", "round", "total", "toString", "toJSON", "valueOf",
@@ -406,6 +449,67 @@ impl Realm {
         )?;
         self.define_tag(duration_prototype, "Temporal.Duration")?;
 
+        let plain_time_prototype = self.space.new_object(Some(object))?;
+        let plain_time_constructor = self.dynamic_intrinsic(
+            function,
+            "PlainTime",
+            HostConstructor::Temporal(TemporalCtor::PlainTime),
+        )?;
+        define(namespace, "PlainTime", plain_time_constructor, true)?;
+        define(
+            plain_time_constructor,
+            "prototype",
+            plain_time_prototype,
+            false,
+        )?;
+
+        for (name, frame) in [
+            ("from", TemporalFrame::PlainTimeFrom),
+            ("compare", TemporalFrame::PlainTimeCompare),
+        ] {
+            let f = self.dynamic_intrinsic(
+                function,
+                name,
+                HostConstructor::Builtin(BuiltinFrame::Temporal(frame)),
+            )?;
+            define(plain_time_constructor, name, f, true)?;
+        }
+
+        for &name in PLAIN_TIME_METHODS {
+            let method = self.dynamic_intrinsic(
+                function,
+                name,
+                HostConstructor::Builtin(BuiltinFrame::Temporal(TemporalFrame::PlainTimeMethod(
+                    name,
+                ))),
+            )?;
+            define(plain_time_prototype, name, method, true)?;
+        }
+
+        for &name in PLAIN_TIME_GETTERS {
+            let label = format!("get {name}");
+            let getter = self.dynamic_intrinsic(
+                function,
+                &label,
+                HostConstructor::Builtin(BuiltinFrame::Temporal(TemporalFrame::PlainTimeMethod(
+                    name,
+                ))),
+            )?;
+            self.space.define_own_property(
+                plain_time_prototype,
+                &name.into(),
+                &Descriptor::accessor(Some(getter), None, Some(false), Some(true)),
+            )?;
+        }
+
+        define(
+            plain_time_prototype,
+            "constructor",
+            plain_time_constructor,
+            true,
+        )?;
+        self.define_tag(plain_time_prototype, "Temporal.PlainTime")?;
+
         Ok(TemporalRoots {
             namespace,
             plain_date_prototype: prototype,
@@ -414,6 +518,8 @@ impl Realm {
             instant_constructor,
             duration_prototype,
             duration_constructor,
+            plain_time_prototype,
+            plain_time_constructor,
         })
     }
 }
@@ -500,10 +606,72 @@ impl Runtime<'_> {
         })
     }
 
+    fn plain_time_slot(&self, value: &R) -> Option<PlainTime> {
+        match value {
+            R::Object(object) => self.realm.temporal_slots.plain_times.get(object.identity()),
+            _ => None,
+        }
+    }
+
+    fn require_plain_time(
+        &self,
+        value: &R,
+        member: &str,
+        site: Site<'_>,
+    ) -> Result<PlainTime, Error> {
+        self.plain_time_slot(value).ok_or_else(|| {
+            self.throw_type_error(
+                &format!(
+                    "Temporal.PlainTime.prototype.{member} called on value that's not a PlainTime"
+                ),
+                site,
+            )
+        })
+    }
+
     fn is_any_temporal_object(&self, value: &R) -> bool {
         self.plain_date_slot(value).is_some()
             || self.instant_slot(value).is_some()
             || self.duration_slot(value).is_some()
+            || self.plain_time_slot(value).is_some()
+    }
+
+    fn create_plain_time_intrinsic(&self, time: PlainTime) -> Result<R, Error> {
+        let prototype = self.realm.prototypes()?.temporal_roots.plain_time_prototype;
+        self.realm.collect()?;
+        let id = self
+            .realm
+            .space
+            .new_object(Some(prototype))
+            .map_err(|_| Error::Heap)?;
+        self.realm.temporal_slots.plain_times.set(id, time);
+        Ok(R::Object(self.realm.root(id)?))
+    }
+
+    fn create_plain_time_derived(
+        &self,
+        target: &R,
+        prototype: &R,
+        time: PlainTime,
+    ) -> Result<R, Error> {
+        let parent = match prototype {
+            R::Object(object) if object.is_proxy() => return Err(proxy::unsupported()),
+            R::Object(object) => object.identity(),
+            _ => {
+                self.realm
+                    .constructor_roots(target)?
+                    .temporal_roots
+                    .plain_time_prototype
+            }
+        };
+        self.realm.collect()?;
+        let id = self
+            .realm
+            .space
+            .new_object(Some(parent))
+            .map_err(|_| Error::Heap)?;
+        self.realm.temporal_slots.plain_times.set(id, time);
+        Ok(R::Object(self.realm.root(id)?))
     }
 
     fn create_duration_intrinsic(&self, duration: Duration) -> Result<R, Error> {
@@ -1833,16 +2001,284 @@ impl Runtime<'_> {
                     calendar: CalendarId::Iso8601,
                 })
             }
+            TemporalOp::IsPlainTime => {
+                Ok(Word::from_bool(self.plain_time_slot(&first).is_some()).into())
+            }
+            TemporalOp::RequirePlainTime(name) => {
+                self.require_plain_time(&first, name, site)?;
+                Ok(Word::UNDEFINED.into())
+            }
+            TemporalOp::ValidatePlainTimeComponents => {
+                PlainTime::from_components(
+                    argument(args, 0).try_to_number()?,
+                    argument(args, 1).try_to_number()?,
+                    argument(args, 2).try_to_number()?,
+                    argument(args, 3).try_to_number()?,
+                    argument(args, 4).try_to_number()?,
+                    argument(args, 5).try_to_number()?,
+                )
+                .map_err(|err| self.throw_temporal_error(err, site))?;
+                Ok(Word::UNDEFINED.into())
+            }
+            TemporalOp::PlainTimeCreate => {
+                let target = argument(args, 0);
+                let prototype = argument(args, 1);
+                let time = PlainTime::from_components(
+                    argument(args, 2).try_to_number()?,
+                    argument(args, 3).try_to_number()?,
+                    argument(args, 4).try_to_number()?,
+                    argument(args, 5).try_to_number()?,
+                    argument(args, 6).try_to_number()?,
+                    argument(args, 7).try_to_number()?,
+                )
+                .map_err(|err| self.throw_temporal_error(err, site))?;
+                self.create_plain_time_derived(&target, &prototype, time)
+            }
+            TemporalOp::PlainTimeClone => {
+                let time = self.plain_time_slot(&first).ok_or(Error::Heap)?;
+                self.create_plain_time_intrinsic(time)
+            }
+            TemporalOp::CheckPlainTimeStringBeforeOptions => {
+                let text = value_to_string(&first)?;
+                parse_plain_time_string(&text)
+                    .map_err(|err| self.throw_temporal_error(err, site))?;
+                Ok(Word::UNDEFINED.into())
+            }
+            TemporalOp::PlainTimeFromString => {
+                let text = value_to_string(&first)?;
+                let time = parse_plain_time_string(&text)
+                    .map_err(|err| self.throw_temporal_error(err, site))?;
+                self.create_plain_time_intrinsic(time)
+            }
+            TemporalOp::PlainTimeFromFields => {
+                let field_or_zero = |idx: usize| -> Result<i64, Error> {
+                    let v = argument(args, idx);
+                    if is_undefined(&v) {
+                        Ok(0)
+                    } else {
+                        Ok(double_to_i64_saturating(v.try_to_number()?))
+                    }
+                };
+                let overflow = self.parse_overflow_arg(&argument(args, 6), site)?;
+                let time = regulate_iso_time(
+                    field_or_zero(0)?,
+                    field_or_zero(3)?,
+                    field_or_zero(5)?,
+                    field_or_zero(2)?,
+                    field_or_zero(1)?,
+                    field_or_zero(4)?,
+                    overflow,
+                )
+                .map_err(|err| self.throw_temporal_error(err, site))?;
+                self.create_plain_time_intrinsic(time)
+            }
+            TemporalOp::PlainTimeCompare => {
+                let one = self
+                    .plain_time_slot(&argument(args, 0))
+                    .ok_or(Error::Heap)?;
+                let two = self
+                    .plain_time_slot(&argument(args, 1))
+                    .ok_or(Error::Heap)?;
+                Ok(Word::from_i32(one.compare(two)).into())
+            }
+            TemporalOp::PlainTimeEquals => {
+                let one = self
+                    .plain_time_slot(&argument(args, 0))
+                    .ok_or(Error::Heap)?;
+                let two = self
+                    .plain_time_slot(&argument(args, 1))
+                    .ok_or(Error::Heap)?;
+                Ok(Word::from_bool(one == two).into())
+            }
+            TemporalOp::PlainTimeGet(name) => {
+                if name == "valueOf" {
+                    return Err(self.throw_type_error(
+                        "Temporal.PlainTime.prototype.valueOf must not be called. To compare PlainTime values, use Temporal.PlainTime.compare",
+                        site,
+                    ));
+                }
+                let time = self.require_plain_time(&first, name, site)?;
+                Ok(match name {
+                    "hour" => Word::from_i32(i32::from(time.hour)).into(),
+                    "minute" => Word::from_i32(i32::from(time.minute)).into(),
+                    "second" => Word::from_i32(i32::from(time.second)).into(),
+                    "millisecond" => Word::from_i32(i32::from(time.millisecond)).into(),
+                    "microsecond" => Word::from_i32(i32::from(time.microsecond)).into(),
+                    "nanosecond" => Word::from_i32(i32::from(time.nanosecond)).into(),
+                    "toJSON" => R::text(&time.format_time(Precision::Auto)),
+                    _ => {
+                        return Err(Error::Unsupported {
+                            offset: site.offset,
+                            opcode: "Temporal.PlainTime method",
+                        });
+                    }
+                })
+            }
+            TemporalOp::PlainTimeWith => {
+                let time = self
+                    .plain_time_slot(&argument(args, 0))
+                    .ok_or(Error::Heap)?;
+                let opt_field = |idx: usize| -> Result<Option<i64>, Error> {
+                    let v = argument(args, idx);
+                    if is_undefined(&v) {
+                        Ok(None)
+                    } else {
+                        Ok(Some(double_to_i64_saturating(v.try_to_number()?)))
+                    }
+                };
+                let partial = PartialTime {
+                    hour: opt_field(1)?,
+                    microsecond: opt_field(2)?,
+                    millisecond: opt_field(3)?,
+                    minute: opt_field(4)?,
+                    nanosecond: opt_field(5)?,
+                    second: opt_field(6)?,
+                };
+                let overflow = self.parse_overflow_arg(&argument(args, 7), site)?;
+                let next = time
+                    .with_partial(partial, overflow)
+                    .map_err(|err| self.throw_temporal_error(err, site))?;
+                self.create_plain_time_intrinsic(next)
+            }
+            TemporalOp::PlainTimeAdd { subtract } => {
+                let time = self
+                    .plain_time_slot(&argument(args, 0))
+                    .ok_or(Error::Heap)?;
+                let dur = self.duration_slot(&argument(args, 1)).ok_or(Error::Heap)?;
+                let next = time.add_duration(dur, subtract);
+                self.create_plain_time_intrinsic(next)
+            }
+            TemporalOp::PlainTimeDifference { since } => {
+                let one = self
+                    .plain_time_slot(&argument(args, 0))
+                    .ok_or(Error::Heap)?;
+                let two = self
+                    .plain_time_slot(&argument(args, 1))
+                    .ok_or(Error::Heap)?;
+                let settings = self.extract_difference_settings(
+                    &args[2..6],
+                    UnitGroup::Time,
+                    TemporalUnit::Nanosecond,
+                    TemporalUnit::Hour,
+                    since,
+                    site,
+                )?;
+                let dur = one
+                    .difference(two, settings, since)
+                    .map_err(|err| self.throw_temporal_error(err, site))?;
+                self.create_duration_intrinsic(dur)
+            }
+            TemporalOp::PlainTimeRound => {
+                let time = self
+                    .plain_time_slot(&argument(args, 0))
+                    .ok_or(Error::Heap)?;
+                let inc_arg = argument(args, 1);
+                let mode_arg = argument(args, 2);
+                let unit_arg = argument(args, 3);
+
+                let increment = if is_undefined(&inc_arg) {
+                    1_u64
+                } else {
+                    inc_arg.try_to_number()? as u64
+                };
+                let mode = if is_undefined(&mode_arg) {
+                    RoundingMode::HalfExpand
+                } else {
+                    let text = value_to_string(&mode_arg)?;
+                    RoundingMode::parse(&text)
+                        .map_err(|err| self.throw_temporal_error(err, site))?
+                };
+                if is_undefined(&unit_arg) {
+                    return Err(self.throw_range_error("'smallestUnit' option is required", site));
+                }
+                let unit_text = value_to_string(&unit_arg)?;
+                if unit_text == "auto" {
+                    return Err(self.throw_range_error("smallestUnit cannot be \"auto\"", site));
+                }
+                let unit = TemporalUnit::parse(&unit_text)
+                    .map_err(|err| self.throw_temporal_error(err, site))?;
+                let rounded = time
+                    .round(increment, unit, mode)
+                    .map_err(|err| self.throw_temporal_error(err, site))?;
+                self.create_plain_time_intrinsic(rounded)
+            }
+            TemporalOp::PlainTimeToString => {
+                let time = self
+                    .plain_time_slot(&argument(args, 0))
+                    .ok_or(Error::Heap)?;
+                let digits_arg = argument(args, 1);
+                let mode_arg = argument(args, 2);
+                let unit_arg = argument(args, 3);
+
+                let digits = if is_undefined(&digits_arg) {
+                    None
+                } else {
+                    Some(digits_arg.try_to_number()? as u8)
+                };
+                let mode = if is_undefined(&mode_arg) {
+                    RoundingMode::Trunc
+                } else {
+                    let text = value_to_string(&mode_arg)?;
+                    RoundingMode::parse(&text)
+                        .map_err(|err| self.throw_temporal_error(err, site))?
+                };
+                let smallest_unit = if is_undefined(&unit_arg) {
+                    None
+                } else {
+                    let text = value_to_string(&unit_arg)?;
+                    let unit = TimeUnit::parse_time_unit(&text)
+                        .map_err(|err| self.throw_temporal_error(err, site))?;
+                    if unit == TimeUnit::Hour {
+                        return Err(self.throw_range_error(
+                            "smallestUnit cannot be \"hour\" for PlainTime.toString",
+                            site,
+                        ));
+                    }
+                    Some(unit)
+                };
+                let prec = to_seconds_string_precision(smallest_unit, digits);
+                let temporal_unit = match prec.unit {
+                    TimeUnit::Hour => TemporalUnit::Hour,
+                    TimeUnit::Minute => TemporalUnit::Minute,
+                    TimeUnit::Second => TemporalUnit::Second,
+                    TimeUnit::Millisecond => TemporalUnit::Millisecond,
+                    TimeUnit::Microsecond => TemporalUnit::Microsecond,
+                    TimeUnit::Nanosecond => TemporalUnit::Nanosecond,
+                };
+                Ok(R::text(&time.to_string_with_options(
+                    prec.precision,
+                    prec.increment,
+                    temporal_unit,
+                    mode,
+                )))
+            }
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{DurationSlots, InstantSlots, PlainDateSlots};
+    use super::{DurationSlots, InstantSlots, PlainDateSlots, PlainTimeSlots};
     use crate::objects::{ObjectSpace, Value};
     use crate::temporal::instant::ExactTime;
-    use crate::temporal::{CalendarId, Duration, PlainDate};
+    use crate::temporal::{CalendarId, Duration, PlainDate, PlainTime};
+
+    #[test]
+    fn plain_time_slots_release_dead_entries() {
+        let space = ObjectSpace::new();
+        let slots = PlainTimeSlots::default();
+        let keep = space.new_object(None).unwrap();
+        let drop_id = space.new_object(None).unwrap();
+        let time = PlainTime::new_unchecked(12, 34, 56, 789, 123, 456);
+        slots.set(keep, time);
+        slots.set(drop_id, time);
+        assert_eq!(slots.len(), 2);
+
+        slots.retain(|id: Value| id == keep);
+        assert_eq!(slots.len(), 1);
+        assert_eq!(slots.get(keep), Some(time));
+        assert_eq!(slots.get(drop_id), None);
+    }
 
     #[test]
     fn duration_slots_release_dead_entries() {

@@ -86,7 +86,32 @@ pub(crate) enum TemporalOp {
     ValidateTimeZoneIdentifier,
     ResolveRelativeToString,
     ResolveRelativeToFields,
+    IsPlainTime,
+    RequirePlainTime(&'static str),
+    ValidatePlainTimeComponents,
+    PlainTimeCreate,
+    PlainTimeClone,
+    CheckPlainTimeStringBeforeOptions,
+    PlainTimeFromString,
+    PlainTimeFromFields,
+    PlainTimeCompare,
+    PlainTimeEquals,
+    PlainTimeGet(&'static str),
+    PlainTimeWith,
+    PlainTimeAdd { subtract: bool },
+    PlainTimeDifference { since: bool },
+    PlainTimeRound,
+    PlainTimeToString,
 }
+
+const TIME_KEYS: [&str; 6] = [
+    "hour",
+    "microsecond",
+    "millisecond",
+    "minute",
+    "nanosecond",
+    "second",
+];
 
 const DURATION_KEYS: [&str; 10] = [
     "days",
@@ -1163,6 +1188,11 @@ impl Compiler<'_> {
             TemporalFrame::DurationFrom => self.temporal_duration_from(first),
             TemporalFrame::DurationCompare => self.temporal_duration_compare(first),
             TemporalFrame::DurationMethod(name) => self.temporal_duration_method(name, first),
+            TemporalFrame::PlainTimeConstruct(count) => self.temporal_plain_time_construct(count),
+            TemporalFrame::PlainTimeCall => self.temporal_plain_time_call(),
+            TemporalFrame::PlainTimeFrom => self.temporal_plain_time_from(first),
+            TemporalFrame::PlainTimeCompare => self.temporal_plain_time_compare(first),
+            TemporalFrame::PlainTimeMethod(name) => self.temporal_plain_time_method(name, first),
         }
     }
 
@@ -1826,6 +1856,445 @@ impl Compiler<'_> {
             "toString" => self.temporal_duration_to_string(first),
             _ => {
                 let value = self.temporal_host(TemporalOp::DurationGet(name), &[receiver])?;
+                Ok((value, 0))
+            }
+        }
+    }
+
+    /// Reads the 6 `Temporal.PlainTime` properties in alphabetical order (`TIME_KEYS`),
+    /// running `ToIntegerWithTruncation` on each defined property and throwing `TypeError`
+    /// if none are present.
+    fn temporal_read_time_fields(&mut self, obj: i32) -> Result<[i32; 6]> {
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let flag_false = self.constant(Word::from_bool(false))?;
+        let flag_true = self.constant(Word::from_bool(true))?;
+        let any_present = self.local()?;
+        self.mov(any_present, flag_false)?;
+
+        let mut field_regs = [0_i32; 6];
+        for (idx, key_name) in TIME_KEYS.iter().enumerate() {
+            let slot = self.local()?;
+            self.mov(slot, undefined)?;
+            let key = self.constant(RuntimeValue::text(key_name))?;
+            let raw = self.get_member((obj, key))?;
+            let is_undef =
+                self.emit_call(Callee::Host(Host::IsUndefined), &[raw], (0, 0), false)?;
+            let skip = self.out.new_label();
+            self.out
+                .branch(opcode("op_jtrue"), &[Register(is_undef)], skip)?;
+            let num = self.numeric_input(raw)?;
+            let val = self.temporal_host(
+                TemporalOp::ToIntegerWithTruncation("Temporal time properties must be finite"),
+                &[num],
+            )?;
+            self.mov(slot, val)?;
+            self.mov(any_present, flag_true)?;
+            self.out.bind(skip)?;
+            field_regs[idx] = slot;
+        }
+
+        let has_any = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(any_present)], has_any)?;
+        self.throw_error(
+            "TypeError",
+            "Object must contain at least one Temporal time property",
+        )?;
+        self.out.bind(has_any)?;
+        Ok(field_regs)
+    }
+
+    /// `ToTemporalTime(item, options?)`.
+    fn temporal_to_plain_time(&mut self, item: i32, options: Option<i32>) -> Result<i32> {
+        let result = self.local()?;
+        let done = self.out.new_label();
+        let not_plain_time = self.out.new_label();
+        let not_object = self.out.new_label();
+        let not_string = self.out.new_label();
+
+        // Fast path: item is already a Temporal.PlainTime.
+        let is_pt = self.temporal_host(TemporalOp::IsPlainTime, &[item])?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(is_pt)], not_plain_time)?;
+        if let Some(opts) = options {
+            self.temporal_read_overflow(opts, "options argument is not an object or undefined")?;
+        }
+        let cloned = self.temporal_host(TemporalOp::PlainTimeClone, &[item])?;
+        self.mov(result, cloned)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+
+        // Property bag object path.
+        self.out.bind(not_plain_time)?;
+        let is_obj = self.temporal_host(TemporalOp::IsObject, &[item])?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(is_obj)], not_object)?;
+        let fields = self.temporal_read_time_fields(item)?;
+        let overflow = if let Some(opts) = options {
+            self.temporal_read_overflow(opts, "options must be an object")?
+        } else {
+            self.constant(Word::UNDEFINED)?
+        };
+        let call_args = [
+            fields[0], fields[1], fields[2], fields[3], fields[4], fields[5], overflow,
+        ];
+        let from_fields = self.temporal_host(TemporalOp::PlainTimeFromFields, &call_args)?;
+        self.mov(result, from_fields)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+
+        // String path.
+        self.out.bind(not_object)?;
+        let is_str = self.temporal_host(TemporalOp::IsString, &[item])?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(is_str)], not_string)?;
+        self.temporal_host(TemporalOp::CheckPlainTimeStringBeforeOptions, &[item])?;
+        if let Some(opts) = options {
+            self.temporal_read_overflow(opts, "options argument is not an object or undefined")?;
+        }
+        let from_str = self.temporal_host(TemporalOp::PlainTimeFromString, &[item])?;
+        self.mov(result, from_str)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+
+        // Invalid primitive.
+        self.out.bind(not_string)?;
+        self.throw_error(
+            "TypeError",
+            "can only convert to PlainTime from object or string values",
+        )?;
+
+        self.out.bind(done)?;
+        Ok(result)
+    }
+
+    /// `new Temporal.PlainTime(hour?, minute?, second?, millisecond?, microsecond?, nanosecond?)`.
+    fn temporal_plain_time_construct(&mut self, count: u8) -> Result<(i32, usize)> {
+        let first = FIRST_ARGUMENT as i32;
+        let target = first - 1;
+        let zero = self.constant(Word::from_i32(0))?;
+        let mut regs = [zero; 6];
+        for i in 0..usize::from(count).min(6) {
+            let arg = first + i as i32;
+            let slot = self.local()?;
+            self.mov(slot, zero)?;
+            let is_undef =
+                self.emit_call(Callee::Host(Host::IsUndefined), &[arg], (0, 0), false)?;
+            let skip = self.out.new_label();
+            self.out
+                .branch(opcode("op_jtrue"), &[Register(is_undef)], skip)?;
+            let num = self.numeric_input(arg)?;
+            let val = self.temporal_host(
+                TemporalOp::ToIntegerWithTruncation("Temporal.PlainTime properties must be finite"),
+                &[num],
+            )?;
+            self.mov(slot, val)?;
+            self.out.bind(skip)?;
+            regs[i] = slot;
+        }
+        self.temporal_host(TemporalOp::ValidatePlainTimeComponents, &regs)?;
+        let prototype = self.iterator_member(target, "prototype")?;
+        let call_args = [
+            target, prototype, regs[0], regs[1], regs[2], regs[3], regs[4], regs[5],
+        ];
+        let object = self.temporal_host(TemporalOp::PlainTimeCreate, &call_args)?;
+        Ok((object, usize::from(count)))
+    }
+
+    /// `Temporal.PlainTime(...)` without `new`.
+    fn temporal_plain_time_call(&mut self) -> Result<(i32, usize)> {
+        self.throw_error(
+            "TypeError",
+            "calling PlainTime constructor without new is invalid",
+        )?;
+        Ok((self.constant(Word::UNDEFINED)?, 0))
+    }
+
+    /// `Temporal.PlainTime.from(item, options?)`.
+    fn temporal_plain_time_from(&mut self, first: i32) -> Result<(i32, usize)> {
+        let result = self.temporal_to_plain_time(first, Some(first + 1))?;
+        Ok((result, 2))
+    }
+
+    /// `Temporal.PlainTime.compare(one, two)`.
+    fn temporal_plain_time_compare(&mut self, first: i32) -> Result<(i32, usize)> {
+        let one = self.temporal_to_plain_time(first, None)?;
+        let two = self.temporal_to_plain_time(first + 1, None)?;
+        let cmp = self.temporal_host(TemporalOp::PlainTimeCompare, &[one, two])?;
+        Ok((cmp, 2))
+    }
+
+    /// `Temporal.PlainTime.prototype.with(temporalTimeLike, options?)`.
+    fn temporal_plain_time_with(&mut self, first: i32) -> Result<(i32, usize)> {
+        let receiver = first - 1;
+        let bag = first;
+        let opts_arg = first + 1;
+
+        self.temporal_host(TemporalOp::RequirePlainTime("with"), &[receiver])?;
+
+        // IsPartialTemporalObject(bag).
+        let bad_partial = self.out.new_label();
+        let is_obj = self.temporal_host(TemporalOp::IsObject, &[bag])?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(is_obj)], bad_partial)?;
+        let is_temp = self.temporal_host(TemporalOp::IsTemporalObject, &[bag])?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(is_temp)], bad_partial)?;
+
+        let cal_key = self.constant(RuntimeValue::text("calendar"))?;
+        let cal_val = self.get_member((bag, cal_key))?;
+        let cal_undef =
+            self.emit_call(Callee::Host(Host::IsUndefined), &[cal_val], (0, 0), false)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(cal_undef)], bad_partial)?;
+
+        let tz_key = self.constant(RuntimeValue::text("timeZone"))?;
+        let tz_val = self.get_member((bag, tz_key))?;
+        let tz_undef = self.emit_call(Callee::Host(Host::IsUndefined), &[tz_val], (0, 0), false)?;
+        let partial_ok = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(tz_undef)], partial_ok)?;
+
+        self.out.bind(bad_partial)?;
+        self.throw_error(
+            "TypeError",
+            "First argument to Temporal.PlainTime.prototype.with must be a partial Temporal object",
+        )?;
+
+        self.out.bind(partial_ok)?;
+        let fields = self.temporal_read_time_fields(bag)?;
+        let overflow = self
+            .temporal_read_overflow(opts_arg, "options argument is not an object or undefined")?;
+        let call_args = [
+            receiver, fields[0], fields[1], fields[2], fields[3], fields[4], fields[5], overflow,
+        ];
+        let result = self.temporal_host(TemporalOp::PlainTimeWith, &call_args)?;
+        Ok((result, 2))
+    }
+
+    /// `Temporal.PlainTime.prototype.round(roundTo)`.
+    fn temporal_plain_time_round(&mut self, first: i32) -> Result<(i32, usize)> {
+        let receiver = first - 1;
+        let round_to = first;
+
+        self.temporal_host(TemporalOp::RequirePlainTime("round"), &[receiver])?;
+
+        let is_undef =
+            self.emit_call(Callee::Host(Host::IsUndefined), &[round_to], (0, 0), false)?;
+        let not_undef = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(is_undef)], not_undef)?;
+        self.throw_error(
+            "TypeError",
+            "Temporal.PlainTime.prototype.round requires an options argument",
+        )?;
+        self.out.bind(not_undef)?;
+
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let inc_reg = self.local()?;
+        let mode_reg = self.local()?;
+        let unit_reg = self.local()?;
+        self.mov(inc_reg, undefined)?;
+        self.mov(mode_reg, undefined)?;
+        self.mov(unit_reg, undefined)?;
+
+        let is_str = self.temporal_host(TemporalOp::IsString, &[round_to])?;
+        let obj_path = self.out.new_label();
+        let do_round = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(is_str)], obj_path)?;
+        self.mov(unit_reg, round_to)?;
+        self.out.branch(opcode("op_jmp"), &[], do_round)?;
+
+        self.out.bind(obj_path)?;
+        self.temporal_host(
+            TemporalOp::ValidateOptionsObject("options argument is not an object or undefined"),
+            &[round_to],
+        )?;
+
+        // Alphabetical order: roundingIncrement, roundingMode, smallestUnit.
+        {
+            let key = self.constant(RuntimeValue::text("roundingIncrement"))?;
+            let raw = self.get_member((round_to, key))?;
+            let skip = self.out.new_label();
+            let u = self.emit_call(Callee::Host(Host::IsUndefined), &[raw], (0, 0), false)?;
+            self.out.branch(opcode("op_jtrue"), &[Register(u)], skip)?;
+            let num = self.numeric_input(raw)?;
+            let validated = self.temporal_host(TemporalOp::ValidateRoundingIncrement, &[num])?;
+            self.mov(inc_reg, validated)?;
+            self.out.bind(skip)?;
+        }
+        {
+            let key = self.constant(RuntimeValue::text("roundingMode"))?;
+            let raw = self.get_member((round_to, key))?;
+            let skip = self.out.new_label();
+            let u = self.emit_call(Callee::Host(Host::IsUndefined), &[raw], (0, 0), false)?;
+            self.out.branch(opcode("op_jtrue"), &[Register(u)], skip)?;
+            let prim = self.primitive(raw, (0, 0), Hint::String)?;
+            let text = self.emit_call(Callee::Host(Host::ToStringValue), &[prim], (0, 0), false)?;
+            let validated = self.temporal_host(TemporalOp::ValidateRoundingMode, &[text])?;
+            self.mov(mode_reg, validated)?;
+            self.out.bind(skip)?;
+        }
+        {
+            let key = self.constant(RuntimeValue::text("smallestUnit"))?;
+            let raw = self.get_member((round_to, key))?;
+            let skip = self.out.new_label();
+            let u = self.emit_call(Callee::Host(Host::IsUndefined), &[raw], (0, 0), false)?;
+            self.out.branch(opcode("op_jtrue"), &[Register(u)], skip)?;
+            let prim = self.primitive(raw, (0, 0), Hint::String)?;
+            let text = self.emit_call(Callee::Host(Host::ToStringValue), &[prim], (0, 0), false)?;
+            let validated = self.temporal_host(TemporalOp::ValidateUnitSyntax, &[text])?;
+            self.mov(unit_reg, validated)?;
+            self.out.bind(skip)?;
+        }
+
+        self.out.bind(do_round)?;
+        let rounded = self.temporal_host(
+            TemporalOp::PlainTimeRound,
+            &[receiver, inc_reg, mode_reg, unit_reg],
+        )?;
+        Ok((rounded, 1))
+    }
+
+    /// `Temporal.PlainTime.prototype.toString(options?)`.
+    fn temporal_plain_time_to_string(&mut self, first: i32) -> Result<(i32, usize)> {
+        let receiver = first - 1;
+        let opts_arg = first;
+        self.temporal_host(TemporalOp::RequirePlainTime("toString"), &[receiver])?;
+        self.temporal_host(
+            TemporalOp::ValidateOptionsObject("options argument is not an object or undefined"),
+            &[opts_arg],
+        )?;
+
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let digits_reg = self.local()?;
+        let mode_reg = self.local()?;
+        let unit_reg = self.local()?;
+        self.mov(digits_reg, undefined)?;
+        self.mov(mode_reg, undefined)?;
+        self.mov(unit_reg, undefined)?;
+
+        let opts_undef =
+            self.emit_call(Callee::Host(Host::IsUndefined), &[opts_arg], (0, 0), false)?;
+        let format_label = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(opts_undef)], format_label)?;
+
+        // Alphabetical order: fractionalSecondDigits, roundingMode, smallestUnit.
+        {
+            let key = self.constant(RuntimeValue::text("fractionalSecondDigits"))?;
+            let raw = self.get_member((opts_arg, key))?;
+            let skip = self.out.new_label();
+            let u = self.emit_call(Callee::Host(Host::IsUndefined), &[raw], (0, 0), false)?;
+            self.out.branch(opcode("op_jtrue"), &[Register(u)], skip)?;
+            let is_num = self.temporal_host(TemporalOp::IsNumber, &[raw])?;
+            let val_reg = self.local()?;
+            let str_path = self.out.new_label();
+            let check_digits = self.out.new_label();
+            self.out
+                .branch(opcode("op_jfalse"), &[Register(is_num)], str_path)?;
+            self.mov(val_reg, raw)?;
+            self.out.branch(opcode("op_jmp"), &[], check_digits)?;
+            self.out.bind(str_path)?;
+            let prim = self.primitive(raw, (0, 0), Hint::String)?;
+            let text = self.emit_call(Callee::Host(Host::ToStringValue), &[prim], (0, 0), false)?;
+            self.mov(val_reg, text)?;
+            self.out.bind(check_digits)?;
+            let validated =
+                self.temporal_host(TemporalOp::ValidateFractionalSecondDigits, &[val_reg])?;
+            self.mov(digits_reg, validated)?;
+            self.out.bind(skip)?;
+        }
+        {
+            let key = self.constant(RuntimeValue::text("roundingMode"))?;
+            let raw = self.get_member((opts_arg, key))?;
+            let skip = self.out.new_label();
+            let u = self.emit_call(Callee::Host(Host::IsUndefined), &[raw], (0, 0), false)?;
+            self.out.branch(opcode("op_jtrue"), &[Register(u)], skip)?;
+            let prim = self.primitive(raw, (0, 0), Hint::String)?;
+            let text = self.emit_call(Callee::Host(Host::ToStringValue), &[prim], (0, 0), false)?;
+            let validated = self.temporal_host(TemporalOp::ValidateRoundingMode, &[text])?;
+            self.mov(mode_reg, validated)?;
+            self.out.bind(skip)?;
+        }
+        {
+            let key = self.constant(RuntimeValue::text("smallestUnit"))?;
+            let raw = self.get_member((opts_arg, key))?;
+            let skip = self.out.new_label();
+            let u = self.emit_call(Callee::Host(Host::IsUndefined), &[raw], (0, 0), false)?;
+            self.out.branch(opcode("op_jtrue"), &[Register(u)], skip)?;
+            let prim = self.primitive(raw, (0, 0), Hint::String)?;
+            let text = self.emit_call(Callee::Host(Host::ToStringValue), &[prim], (0, 0), false)?;
+            let validated = self.temporal_host(TemporalOp::ValidateUnitSyntax, &[text])?;
+            self.mov(unit_reg, validated)?;
+            self.out.bind(skip)?;
+        }
+
+        self.out.bind(format_label)?;
+        let formatted = self.temporal_host(
+            TemporalOp::PlainTimeToString,
+            &[receiver, digits_reg, mode_reg, unit_reg],
+        )?;
+        Ok((formatted, 1))
+    }
+
+    /// One `Temporal.PlainTime.prototype` method or getter.
+    fn temporal_plain_time_method(
+        &mut self,
+        name: &'static str,
+        first: i32,
+    ) -> Result<(i32, usize)> {
+        let receiver = first - 1;
+        match name {
+            "add" => {
+                self.temporal_host(TemporalOp::RequirePlainTime("add"), &[receiver])?;
+                let dur = self.temporal_to_duration(first)?;
+                let res = self.temporal_host(
+                    TemporalOp::PlainTimeAdd { subtract: false },
+                    &[receiver, dur],
+                )?;
+                Ok((res, 1))
+            }
+            "subtract" => {
+                self.temporal_host(TemporalOp::RequirePlainTime("subtract"), &[receiver])?;
+                let dur = self.temporal_to_duration(first)?;
+                let res = self.temporal_host(
+                    TemporalOp::PlainTimeAdd { subtract: true },
+                    &[receiver, dur],
+                )?;
+                Ok((res, 1))
+            }
+            "with" => self.temporal_plain_time_with(first),
+            "until" => {
+                self.temporal_host(TemporalOp::RequirePlainTime("until"), &[receiver])?;
+                let other = self.temporal_to_plain_time(first, None)?;
+                let [largest, inc, mode, smallest] =
+                    self.temporal_read_difference_options(first + 1)?;
+                let dur = self.temporal_host(
+                    TemporalOp::PlainTimeDifference { since: false },
+                    &[receiver, other, largest, inc, mode, smallest],
+                )?;
+                Ok((dur, 2))
+            }
+            "since" => {
+                self.temporal_host(TemporalOp::RequirePlainTime("since"), &[receiver])?;
+                let other = self.temporal_to_plain_time(first, None)?;
+                let [largest, inc, mode, smallest] =
+                    self.temporal_read_difference_options(first + 1)?;
+                let dur = self.temporal_host(
+                    TemporalOp::PlainTimeDifference { since: true },
+                    &[receiver, other, largest, inc, mode, smallest],
+                )?;
+                Ok((dur, 2))
+            }
+            "round" => self.temporal_plain_time_round(first),
+            "equals" => {
+                self.temporal_host(TemporalOp::RequirePlainTime("equals"), &[receiver])?;
+                let other = self.temporal_to_plain_time(first, None)?;
+                let eq = self.temporal_host(TemporalOp::PlainTimeEquals, &[receiver, other])?;
+                Ok((eq, 1))
+            }
+            "toString" => self.temporal_plain_time_to_string(first),
+            _ => {
+                let value = self.temporal_host(TemporalOp::PlainTimeGet(name), &[receiver])?;
                 Ok((value, 0))
             }
         }
