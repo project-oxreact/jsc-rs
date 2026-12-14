@@ -526,7 +526,7 @@ impl Parser<'_> {
             let kind = if dot {
                 let property = if matches!(self.token.kind, TokenKind::PrivateName(_)) {
                     if matches!(self.program.expr(base).kind, ExprKind::Super) {
-                        return Err(self.error("cannot access a private name on super"));
+                        return Err(self.syntax_expected("Cannot access private names from super."));
                     }
                     Property::Private(self.private_reference()?)
                 } else {
@@ -657,8 +657,10 @@ impl Parser<'_> {
                 }
             } else if matches!(self.token.kind, TokenKind::Template { .. }) {
                 return Err(self.error("Cannot use super as tag for tagged templates."));
+            } else if self.at("?.") {
+                return Err(self.error("Cannot use super as the base of an optional chain."));
             } else if !self.at(".") && !self.at("[") {
-                return Err(self.error("expected a super property access"));
+                return Err(self.error("super is not valid in this context."));
             }
             ExprKind::Super
         } else if self.eat("[") {

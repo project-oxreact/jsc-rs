@@ -3,7 +3,7 @@
 //! Unsupported here is specific to this invocation of Frame::execute.
 use jsc_rs::{
     bytecode::{OPCODES, OperandKind as K, Value::*, Width, decode_at},
-    emitter::{encode, opcode_id},
+    emitter::{Emitter, encode, opcode_id},
     interpreter::{Error, Frame},
     values::ValueBits as Word,
 };
@@ -53,13 +53,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 stream
             );
             stream.extend_from_slice(&ret);
+            // The real emitter supplies its own metadata slot. Compare
+            // its validated stream with the independent literal encoding.
+            let mut emitter = Emitter::new();
+            let count = values.len() - usize::from(op.has_metadata());
+            emitter.emit_with_min_width(op.id, &values[..count], width)?;
+            emitter.emit(
+                opcode_id("op_ret").ok_or("missing op_ret")?,
+                &[Register(-1)],
+            )?;
+            let code = emitter.finish()?;
+            assert_eq!(stream, code.bytes);
             let mut frame = Frame {
                 locals: &mut [Word::from_i32(1); 16],
                 arguments: &[Word::from_i32(1); 16],
                 constants: &[Word::from_i32(1); 16],
                 jumps: &Default::default(),
             };
-            let result = match frame.execute(&stream, 10) {
+            let result = match frame.execute(&code.bytes, 10) {
                 Ok(_) => "returned",
                 Err(Error::Unsupported { .. }) => "unsupported",
                 Err(Error::Thrown { .. }) => "threw",

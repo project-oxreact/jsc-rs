@@ -1,0 +1,65 @@
+   Compiling jsc-rs v0.1.0 (.)
+    Finished `test` profile [unoptimized] target(s) in 57.63s
+     Running unittests src/lib.rs ($CARGO_TARGET_DIR/debug/deps/jsc_rs-567c91f251054df1)
+
+running 58 tests
+test bytecode::tests::all_label_slots_use_the_instruction_start ... ok
+test bytecode::tests::get_by_id_at_all_widths ... ok
+test bytecode::tests::malformed_headers_and_iteration_stop ... ok
+test bytecode::tests::mixed_widths_and_out_of_line_jumps ... ok
+test bytecode::tests::packed_fields_normalize_across_widths ... ok
+test bytecode::tests::every_instruction_at_every_width_and_truncation ... ok
+test bytecode::tests::reject_targets_before_start_at_end_or_in_an_operand ... ok
+test bytecode::tests::pinned_schema ... ok
+test bytecode::tests::register_boundaries_and_integer_conversion ... ok
+test emitter::tests::packed_values_and_signed_fits ... ok
+test emitter::tests::checked_writes_and_patches_are_atomic ... ok
+test emitter::tests::every_label_opcode_patches_the_generated_slot ... ok
+test parser::tests::anonymous_class_and_private_in_keep_relational_precedence ... ok
+test parser::tests::bindings::retains_declarator_order_keys_holes_defaults_and_rest ... ok
+test parser::tests::construction_precedes_following_calls ... ok
+test parser::tests::class_members_preserve_order_staticness_and_strict_method_scopes ... ok
+test parser::tests::grouped_operators_and_assignment_references ... ok
+test parser::tests::enumeration_heads_preserve_bindings_targets_and_rhs_precedence ... ok
+test parser::tests::mixed_object_preserves_entry_order_keys_and_methods ... ok
+test parser::tests::arrow_arenas_keep_scopes_body_forms_and_comma_precedence ... ok
+test emitter::tests::round_trip_every_schema_field_at_each_width ... ok
+test emitter::tests::differential_jsc_function_bodies ... ok
+test parser::tests::optional_chain_ends_at_grouping ... ok
+test emitter::tests::label_and_target_errors ... ok
+test parser::tests::directives_and_scope_boundaries ... ok
+test emitter::tests::automatic_register_widths_and_constants ... ok
+test parser::tests::precedence_and_associativity ... ok
+test parser::tests::bindings::parameter_lists_are_keyed_by_function_and_probes_leave_no_nodes ... ok
+test parser::tests::spread_has_an_operand_and_does_not_consume_list_separators ... ok
+test parser::tests::private_diagnostics_retain_utf16_spans_across_nested_classes ... ok
+test parser::tests::template_chunks_nest_and_preserve_delimiters_and_cooking ... ok
+test parser::tests::utf16_values_and_source_spans ... ok
+test parser::tests::switch_clause_spans_and_tests ... ok
+test yarr::bytecode::tests::bytecode_is_opt_in ... ok
+test yarr::bytecode::tests::exhaustion_kinds_match_the_reference_engine ... ok
+test yarr::bytecode::tests::bytecode_reports_stack_and_step_exhaustion ... ok
+test yarr::bytecode::tests::malformed_patterns_still_fail_compilation ... ok
+test parser::tests::regexp_rescan_keeps_pattern_flags_and_following_division ... ok
+test parser::tests::statement_lists_and_function_ids ... ok
+test yarr::bytecode::tests::bytecode_work_is_deterministic_and_bounded ... ok
+test parser::tests::native_collection_subclasses_compile_but_print_spread_is_unsupported ... ok
+test yarr::bytecode::tests::bytecode_and_unicode_sets_fallback_match_the_reference_engine ... ok
+test yarr::bytecode::tests::lone_surrogate_inputs_match_the_reference_engine ... ok
+test parser::tests::restricted_productions_and_continuations ... ok
+test parser::tests::bindings::binding_syntax ... ok
+test yarr::bytecode::tests::unsupported_patterns_fall_back_safely ... ok
+test yarr::bytecode::tests::randomized_bytecode_equivalence ... ok
+test parser::tests::script_syntax_corpus ... ok
+test emitter::tests::forward_fixups_share_a_label_and_keep_their_original_widths ... ok
+test yarr::bytecode::tests::assertion_subprograms_share_limits ... ok
+test yarr::bytecode::tests::oversized_bytecode_programs_fall_back ... ok
+test parser::tests::bindings::bounded_patterns_and_nested_arrow_probes ... ok
+test emitter::tests::backward_labels_widen_and_forward_labels_spill_at_signed_limits ... ok
+test parser::tests::recursion_is_bounded_and_flat_chains_do_not_recurse ... ok
+test parser::tests::bindings::compile_destructuring_parameters ... ok
+test emitter::tests::metadata_ids_are_per_opcode_and_participate_in_width_selection ... ok
+test parser::tests::native_syntax ... ok
+test parser::tests::stress_script_coverage ... ok
+
+test result: ok. 58 passed; 0 failed; 0 ignored; 0 measured; 2535 filtered out; finished in 3.92s

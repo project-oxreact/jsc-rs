@@ -68,6 +68,19 @@ impl Opcode {
         matches!(self.id, WIDE16 | WIDE32)
     }
 
+    /// Execution steps in the order used by JSC's BytecodeIndex.
+    /// A width prefix is framing only. Instructions without a Checkpoints
+    /// enum have a single unnamed step, represented here as "entry".
+    pub fn checkpoint_names(&self) -> &'static [&'static str] {
+        if self.is_prefix() {
+            return &[];
+        }
+        schema::CHECKPOINT_NAMES
+            .get(usize::from(self.id))
+            .copied()
+            .unwrap_or(&["entry"])
+    }
+
     pub fn has_metadata(&self) -> bool {
         usize::from(self.id) < METADATA_COUNT
     }

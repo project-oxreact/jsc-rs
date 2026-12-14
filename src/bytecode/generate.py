@@ -59,6 +59,14 @@ def generate(directory):
     for key in ("wide16", "wide32", "get_by_id"):
         yield f"pub const {key.upper()}: u8 = {indices['op_' + key]};"
     yield f"pub const METADATA_COUNT: usize = {metadata};\n"
+    yield "pub(super) static CHECKPOINT_NAMES: [&[&str]; " + str(len(checkpoints)) + "] = ["
+    for (_, _, body), count_ in zip(bodies, checkpoints):
+        enum = re.search(r"enum Checkpoints : uint8_t \{(.*?)numberOfCheckpoints,", body, re.S)
+        require(enum, "missing checkpoint names")
+        steps = re.findall(r"(\w+),", enum.group(1))
+        require(len(steps) == count_ and len(set(steps)) == count_, "bad checkpoint names")
+        yield '    &[' + ', '.join(f'"{step}"' for step in steps) + '],'
+    yield "];\n"
     yield "#[rustfmt::skip]"
     yield f"pub static OPCODES: [Opcode; {len(entries)}] = ["
     names = {"int": "Int", "unsigned": "Unsigned", "bool": "Bool"}

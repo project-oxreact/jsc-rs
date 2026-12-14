@@ -1,0 +1,134 @@
+   Compiling jsc-rs v0.1.0 (.)
+    Finished `release` profile [optimized] target(s) in 39.70s
+     Running tests/check_module_syntax.rs ($CARGO_TARGET_DIR/release/deps/check_module_syntax-71b51fac274b1be9)
+
+running 8 tests
+test attribute_analysis_and_duplicate_keys ... ok
+test separate_text_goals ... ok
+test syntax_and_errors ... ok
+test no_execution_or_loading ... ok
+test native_text_goals ... ok
+test native_syntax_and_errors ... ok
+test pinned_module_diagnostics ... ok
+test pinned_module_forms ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+
+     Running tests/class_eval.rs ($CARGO_TARGET_DIR/release/deps/class_eval-2fa894359a3ab142)
+
+running 4 tests
+test evaluated_closure_shares_the_instruction_budget ... ok
+test class_eval ... ok
+test native_class_eval_stress ... ok
+test native_class_eval ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.30s
+
+     Running tests/classes.rs ($CARGO_TARGET_DIR/release/deps/classes-7ddd73a413d8f059)
+
+running 17 tests
+test private_field_syntax ... ok
+test static_block_syntax ... ok
+test unsupported_class_features ... ok
+test computed_class_keys_are_observable ... ok
+test declarations_emit_definitions_and_preserve_completion ... ok
+test proxy_class_fields_use_define_property ... ok
+test class_expression_limits ... ok
+test class_accessor_frames_obey_vm_limits ... ok
+test static_blocks ... ok
+test derived_classes ... ok
+test private_methods_and_accessors ... ok
+test class_accessors ... ok
+test base_classes ... ok
+test class_expressions ... ok
+test private_fields ... ok
+test public_fields ... ok
+test native_classes ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.06s
+
+     Running tests/destructuring.rs ($CARGO_TARGET_DIR/release/deps/destructuring-41d46e4565b12e0b)
+
+running 6 tests
+test bounded_rest_and_sparse_sources ... ok
+test wide_slots_and_nested_rest ... ok
+test unsupported_protocols_do_not_fall_back_to_plain_data ... ok
+test patterns_on_vm ... ok
+test native_destructuring ... ok
+test upstream_object_rest ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.46s
+
+     Running tests/dynamic_constructors.rs ($CARGO_TARGET_DIR/release/deps/dynamic_constructors-9d2aaebd798bfe34)
+
+running 5 tests
+test source_units_and_wrapper_limit ... ok
+test limits_follow_the_execution ... ok
+test pinned_constructors ... ok
+test dynamic_constructors ... ok
+test native_constructors ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.56s
+
+     Running tests/finish_04_references.rs ($CARGO_TARGET_DIR/release/deps/finish_04_references-851326f22efd37bb)
+
+running 2 tests
+test references ... ok
+test native_references ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.26s
+
+     Running tests/finish_04_scalar_globals.rs ($CARGO_TARGET_DIR/release/deps/finish_04_scalar_globals-1bc08a2316a735b2)
+
+running 2 tests
+test local_writes_return_natively_without_slow_exits ... ok
+test local_writes_execute_as_scalar_entry_words ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/parity2_04_language.rs ($CARGO_TARGET_DIR/release/deps/parity2_04_language-8feaf2931eab5ccc)
+
+running 11 tests
+test runtime_error_origins ... ok
+test symbol_construct_diagnostics ... ok
+test abrupt_property_assignment_reaches_the_right_catch_binding ... ok
+test contextual_label_diagnostics ... ok
+test implicit_super_has_its_own_source_origin ... ok
+test symbol_heritage_defers_throw_to_super ... ok
+test catch_parameter_environment ... ok
+test label_errors_use_the_offending_utf16_token ... ok
+test catch_early_errors ... ok
+test contextual_labels ... ok
+test catch_errors_keep_name_spans_and_report_the_validation_line ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.32s
+
+     Running tests/parity2_04_link.rs ($CARGO_TARGET_DIR/release/deps/parity2_04_link-a997e6eeb9d4452d)
+
+running 3 tests
+test relocated_module_origin_is_relative_to_its_own_source ... ok
+test lazy_catch_layout_and_branches ... ok
+test reencode_contextual_jumps_and_computed_catch_writes ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/parity2_04_symbol.rs ($CARGO_TARGET_DIR/release/deps/parity2_04_symbol-8b48d282d8123844)
+
+running 4 tests
+test unused_bodies_still_fail_early_and_failed_replacement_is_atomic ... ok
+test invalid_heritage_points_at_the_module_expression ... ok
+test class_errors_report_the_validation_line_in_both_syntax_goals ... ok
+test symbol_construct_and_heritage_have_distinct_origins ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests/reparse.rs ($CARGO_TARGET_DIR/release/deps/reparse-73e8a04061ea92a6)
+
+running 5 tests
+test replacement_rejects_stale_and_foreign_keys ... ok
+test budget_and_source_limits_before_and_after_relink ... ok
+test evicted_code_only_relinks_on_activation ... ok
+test queued_callbacks_and_nested_eval_retain_origin ... ok
+test published_functions_keep_their_cold_layout ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s

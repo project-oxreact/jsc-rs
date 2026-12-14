@@ -1,0 +1,62 @@
+   Compiling jsc-rs v0.1.0 (.)
+    Finished `test` profile [unoptimized] target(s) in 0.65s
+     Running tests/check_module_syntax.rs ($CARGO_TARGET_DIR/debug/deps/check_module_syntax-1c75aa49ee885505)
+
+running 8 tests
+test attribute_analysis_and_duplicate_keys ... ok
+test syntax_and_errors ... ok
+test separate_text_goals ... ok
+test native_text_goals ... ok
+test native_syntax_and_errors ... ok
+test no_execution_or_loading ... ok
+test pinned_module_diagnostics ... ok
+test pinned_module_forms ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s
+
+     Running tests/parity2_04_language.rs ($CARGO_TARGET_DIR/debug/deps/parity2_04_language-d8a45970cd92d6f9)
+
+running 11 tests
+test runtime_error_origins ... ok
+test contextual_label_diagnostics ... ok
+test symbol_construct_diagnostics ... ok
+test implicit_super_has_its_own_source_origin ... ok
+test abrupt_property_assignment_reaches_the_right_catch_binding ... ok
+test symbol_heritage_defers_throw_to_super ... ok
+test catch_parameter_environment ... ok
+test label_errors_use_the_offending_utf16_token ... ok
+test contextual_labels ... ok
+test catch_early_errors ... ok
+test catch_errors_keep_name_spans_and_report_the_validation_line ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.71s
+
+     Running tests/parity2_04_link.rs ($CARGO_TARGET_DIR/debug/deps/parity2_04_link-1e4fa1bff211e6ab)
+
+running 3 tests
+test relocated_module_origin_is_relative_to_its_own_source ... ok
+test lazy_catch_layout_and_branches ... ok
+test reencode_contextual_jumps_and_computed_catch_writes ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests/parity2_04_symbol.rs ($CARGO_TARGET_DIR/debug/deps/parity2_04_symbol-8de7d1dcb0a4144c)
+
+running 4 tests
+test unused_bodies_still_fail_early_and_failed_replacement_is_atomic ... ok
+test invalid_heritage_points_at_the_module_expression ... ok
+test class_errors_report_the_validation_line_in_both_syntax_goals ... ok
+test symbol_construct_and_heritage_have_distinct_origins ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+
+     Running tests/reparse.rs ($CARGO_TARGET_DIR/debug/deps/reparse-5cb9506e2db37c11)
+
+running 5 tests
+test replacement_rejects_stale_and_foreign_keys ... ok
+test budget_and_source_limits_before_and_after_relink ... ok
+test evicted_code_only_relinks_on_activation ... ok
+test queued_callbacks_and_nested_eval_retain_origin ... ok
+test published_functions_keep_their_cold_layout ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.32s

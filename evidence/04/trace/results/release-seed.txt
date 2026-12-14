@@ -1,0 +1,52 @@
+   Compiling jsc-rs v0.1.0 (.)
+    Finished `release` profile [optimized] target(s) in 3m 25s
+     Running tests/classes.rs ($CARGO_TARGET_DIR/release/deps/classes-7ddd73a413d8f059)
+
+running 17 tests
+test native_classes ... ignored, requires NATIVE_JSC, WEBKIT_SOURCE and timeout
+test private_field_syntax ... ok
+test unsupported_class_features ... ok
+test static_block_syntax ... ok
+test proxy_class_fields_use_define_property ... ok
+test declarations_emit_definitions_and_preserve_completion ... ok
+test computed_class_keys_are_observable ... ok
+test class_accessor_frames_obey_vm_limits ... ok
+test class_expression_limits ... ok
+test class_accessors ... ok
+test class_expressions ... ok
+test derived_classes ... ok
+test private_methods_and_accessors ... ok
+test static_blocks ... ok
+test base_classes ... ok
+test private_fields ... ok
+test public_fields ... ok
+
+test result: ok. 16 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+     Running tests/destructuring.rs ($CARGO_TARGET_DIR/release/deps/destructuring-41d46e4565b12e0b)
+
+running 6 tests
+test native_destructuring ... ignored, requires NATIVE_JSC and timeout
+test upstream_object_rest ... ignored, requires WEBKIT_SOURCE, NATIVE_JSC and timeout
+test bounded_rest_and_sparse_sources ... ok
+test wide_slots_and_nested_rest ... ok
+test unsupported_protocols_do_not_fall_back_to_plain_data ... ok
+test patterns_on_vm ... ok
+
+test result: ok. 4 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.09s
+
+     Running tests/finish_04_references.rs ($CARGO_TARGET_DIR/release/deps/finish_04_references-851326f22efd37bb)
+
+running 2 tests
+test native_references ... ignored, requires pinned NATIVE_JSC
+test references ... ok
+
+test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.17s
+
+     Running tests/finish_04_scalar_globals.rs ($CARGO_TARGET_DIR/release/deps/finish_04_scalar_globals-1bc08a2316a735b2)
+
+running 2 tests
+test local_writes_return_natively_without_slow_exits ... ok
+test local_writes_execute_as_scalar_entry_words ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

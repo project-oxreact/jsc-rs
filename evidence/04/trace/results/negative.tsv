@@ -1,0 +1,6 @@
+labeled/value-await-module.js	module	parse	20:1	485..490	await	Cannot use 'await' as a label in a module.
+labeled/value-await-module-escaped.js	module	parse	21:1	561..571	aw\u0061it	Unexpected escaped characters in keyword token: 'aw\u0061it'
+labeled/value-yield-strict.js	strict	parse	18:1	372..377	yield	Cannot use 'yield' as a label in strict mode.
+labeled/value-yield-strict-escaped.js	strict	parse	23:1	673..683	yi\u0065ld	Unexpected escaped characters in keyword token: 'yi\u0065ld'
+try/catch-parameter-boundnames-restriction-arguments-negative-early.js	strict	parse	17:16	469..478	arguments	Cannot declare a catch variable named 'arguments' in strict mode.
+try/catch-parameter-boundnames-restriction-eval-negative-early.js	strict	parse	17:16	469..473	eval	Cannot declare a catch variable named 'eval' in strict mode.

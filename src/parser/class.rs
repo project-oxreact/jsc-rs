@@ -225,19 +225,34 @@ impl Parser<'_> {
         } else {
             ClassKey::Public(self.object_key()?)
         };
-        if is_static && key.named("prototype") {
-            return Err(self.error("static element cannot be named 'prototype'"));
-        }
+        let static_prototype = is_static && key.named("prototype");
         if is_generator || is_async || self.at("(") || kind != MethodKind::Ordinary {
             let constructor = !is_static && key.named("constructor");
-            if constructor {
-                if is_generator || is_async || kind != MethodKind::Ordinary || *has_constructor {
-                    return Err(self.error("invalid or duplicate class constructor"));
-                }
-                *has_constructor = true;
+            if constructor && (is_generator || is_async || kind != MethodKind::Ordinary) {
+                return Err(self.error(match (is_async, is_generator) {
+                    (true, true) => "Cannot declare an async generator method named 'constructor'.",
+                    (true, false) => "Cannot declare an async method named 'constructor'.",
+                    (false, true) => "Cannot declare a generator method named 'constructor'.",
+                    _ => "Cannot declare a getter or setter named 'constructor'.",
+                }));
             }
+            // JSC validates duplicates after parsing the method. Preserve the
+            // method name for parser clients and the lookahead for the shell.
+            let name_span = self.span_since(start);
             let function =
                 self.method(start, kind, derived && constructor, is_async, is_generator)?;
+            if static_prototype || (constructor && *has_constructor) {
+                let mut error = self.error(if static_prototype {
+                    "Cannot declare a static method named 'prototype'."
+                } else {
+                    "Cannot declare multiple constructors in a single class."
+                });
+                if !self.shell_diagnostic {
+                    error.span = name_span;
+                }
+                return Err(error);
+            }
+            *has_constructor |= constructor;
             return Ok(if constructor {
                 ClassElementKind::Constructor(function)
             } else {
@@ -248,8 +263,11 @@ impl Parser<'_> {
                 }
             });
         }
+        if static_prototype {
+            return Err(self.error("Cannot declare a static field named 'prototype'."));
+        }
         if key.named("constructor") {
-            return Err(self.error("class field cannot be named 'constructor'"));
+            return Err(self.error("Cannot declare class field named 'constructor'."));
         }
         let initializer = if self.eat("=") {
             let outer = (

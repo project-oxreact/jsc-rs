@@ -28,6 +28,15 @@ fn pinned_schema() {
     for (index, op) in OPCODES.iter().enumerate() {
         assert_eq!(usize::from(op.id), index);
         assert_eq!(op.checkpoints, *checkpoints.get(index).unwrap_or(&1));
+        if op.is_prefix() {
+            assert!(op.checkpoint_names().is_empty());
+        } else {
+            let names = op.checkpoint_names();
+            assert_eq!(names.len(), usize::from(op.checkpoints));
+            for (step, name) in names.iter().enumerate() {
+                assert!(!name.is_empty() && !names[..step].contains(name));
+            }
+        }
         assert_eq!(op.has_metadata(), index < 52);
         assert_eq!(
             op.operands.last().is_some_and(|s| s.name == "metadataID"),
@@ -37,6 +46,18 @@ fn pinned_schema() {
     assert_eq!(
         OPCODES.iter().map(|op| op.operands.len()).sum::<usize>(),
         677
+    );
+    assert_eq!(
+        OPCODES[3].checkpoint_names(),
+        ["computeNext", "getDone", "getValue"]
+    );
+    assert_eq!(
+        OPCODES[5].checkpoint_names(),
+        ["determiningArgCount", "makeCall"]
+    );
+    assert_eq!(
+        OPCODES[8].checkpoint_names(),
+        ["getHasInstance", "getPrototype", "instanceof"]
     );
     assert_eq!(OPCODES[3].size(Width::Wide32), 42);
 }
