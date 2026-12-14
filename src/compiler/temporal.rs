@@ -14,11 +14,14 @@ use crate::temporal::TemporalFrame;
 
 mod partial_date;
 pub(crate) use partial_date::{PartialFrame, PartialOp};
+mod plain_date_time;
+pub(crate) use plain_date_time::PdtOp;
 
 /// Host operations invoked by Temporal intrinsic frames.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TemporalOp {
     Partial(PartialOp),
+    PlainDateTime(PdtOp),
     IsPlainDate,
     IsDuration,
     IsTemporalObject,
@@ -286,8 +289,22 @@ impl Compiler<'_> {
         self.mov(result, cloned)?;
         self.out.branch(opcode("op_jmp"), &[], done)?;
 
-        // Property bag object path.
+        // Fast path: item is a Temporal.PlainDateTime.
         self.out.bind(not_plain_date)?;
+        let not_pdt = self.out.new_label();
+        let is_pdt = self.temporal_host(TemporalOp::PlainDateTime(PdtOp::Is), &[item])?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(is_pdt)], not_pdt)?;
+        if let Some(opts) = options {
+            self.temporal_read_overflow(opts, "options argument is not an object or undefined")?;
+        }
+        let from_pdt =
+            self.temporal_host(TemporalOp::PlainDateTime(PdtOp::ToPlainDate), &[item])?;
+        self.mov(result, from_pdt)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+
+        // Property bag object path.
+        self.out.bind(not_pdt)?;
         let is_obj = self.temporal_host(TemporalOp::IsObject, &[item])?;
         self.out
             .branch(opcode("op_jfalse"), &[Register(is_obj)], not_object)?;
@@ -767,6 +784,7 @@ impl Compiler<'_> {
                 let eq = self.temporal_host(TemporalOp::PlainDateEquals, &[receiver, other])?;
                 Ok((eq, 1))
             }
+            "toPlainDateTime" => self.temporal_plain_date_to_plain_date_time(first),
             "toPlainYearMonth" | "toPlainMonthDay" => {
                 use crate::temporal::partial_date::PartialKind::*;
                 let kind = if name == "toPlainYearMonth" {
@@ -1232,6 +1250,15 @@ impl Compiler<'_> {
             TemporalFrame::PlainTimeFrom => self.temporal_plain_time_from(first),
             TemporalFrame::PlainTimeCompare => self.temporal_plain_time_compare(first),
             TemporalFrame::PlainTimeMethod(name) => self.temporal_plain_time_method(name, first),
+            TemporalFrame::PlainDateTimeConstruct(count) => {
+                self.temporal_plain_date_time_construct(count)
+            }
+            TemporalFrame::PlainDateTimeCall => self.temporal_plain_date_time_call(),
+            TemporalFrame::PlainDateTimeFrom => self.temporal_plain_date_time_from(first),
+            TemporalFrame::PlainDateTimeCompare => self.temporal_plain_date_time_compare(first),
+            TemporalFrame::PlainDateTimeMethod(name) => {
+                self.temporal_plain_date_time_method(name, first)
+            }
         }
     }
 
@@ -1341,8 +1368,17 @@ impl Compiler<'_> {
         self.mov(result, value)?;
         self.out.branch(opcode("op_jmp"), &[], done)?;
 
-        // Property bag object path.
+        // Fast path: branded PlainDateTime.
         self.out.bind(not_plain_date)?;
+        let not_pdt = self.out.new_label();
+        let is_pdt = self.temporal_host(TemporalOp::PlainDateTime(PdtOp::Is), &[value])?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(is_pdt)], not_pdt)?;
+        self.mov(result, value)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+
+        // Property bag object path.
+        self.out.bind(not_pdt)?;
         let is_obj = self.temporal_host(TemporalOp::IsObject, &[value])?;
         self.out
             .branch(opcode("op_jfalse"), &[Register(is_obj)], not_object)?;
@@ -1962,8 +1998,22 @@ impl Compiler<'_> {
         self.mov(result, cloned)?;
         self.out.branch(opcode("op_jmp"), &[], done)?;
 
-        // Property bag object path.
+        // Fast path: item is a Temporal.PlainDateTime.
         self.out.bind(not_plain_time)?;
+        let not_pdt = self.out.new_label();
+        let is_pdt = self.temporal_host(TemporalOp::PlainDateTime(PdtOp::Is), &[item])?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(is_pdt)], not_pdt)?;
+        if let Some(opts) = options {
+            self.temporal_read_overflow(opts, "options argument is not an object or undefined")?;
+        }
+        let from_pdt =
+            self.temporal_host(TemporalOp::PlainDateTime(PdtOp::ToPlainTime), &[item])?;
+        self.mov(result, from_pdt)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+
+        // Property bag object path.
+        self.out.bind(not_pdt)?;
         let is_obj = self.temporal_host(TemporalOp::IsObject, &[item])?;
         self.out
             .branch(opcode("op_jfalse"), &[Register(is_obj)], not_object)?;

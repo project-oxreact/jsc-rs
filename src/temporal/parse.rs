@@ -10,6 +10,7 @@ use super::iso::{
     NS_PER_DAY, NS_PER_HOUR, NS_PER_MICROSECOND, NS_PER_MILLISECOND, NS_PER_MINUTE, NS_PER_SECOND,
     days_in_month, get_utc_epoch_nanoseconds, is_iso_date_within_limits, is_year_within_limits,
 };
+use super::plain_date_time::PlainDateTime;
 use super::{
     CalendarId, Duration, ParsedMonthCode, PlainDate, PlainTime, RelativeTo, TemporalError,
 };
@@ -1448,4 +1449,50 @@ pub(crate) fn parse_plain_time_string(input: &str) -> Result<PlainTime, Temporal
     }
 
     Err(invalid())
+}
+
+/// `ParseISODateTime(string, « TemporalDateTimeString[~Zoned] »)` for `Temporal.PlainDateTime`.
+pub(crate) fn parse_plain_date_time_string(input: &str) -> Result<PlainDateTime, TemporalError> {
+    let invalid = || TemporalError::range("invalid date time string");
+    let mut cur = Cursor::new(input).ok_or_else(invalid)?;
+    let date = parse_date(&mut cur).ok_or_else(invalid)?;
+    let mut time = PlainTime::MIDNIGHT;
+    if matches!(cur.peek(), Some(b'T' | b't' | b' ')) {
+        cur.advance();
+        let t = parse_time_spec(&mut cur, true, true).ok_or_else(invalid)?;
+        time = PlainTime::new_unchecked(
+            t.hour,
+            t.minute,
+            t.second,
+            t.millisecond,
+            t.microsecond,
+            t.nanosecond,
+        );
+        match cur.peek() {
+            Some(b'Z' | b'z') => return Err(invalid()),
+            Some(b'+' | b'-') => {
+                if parse_utc_offset(&mut cur, true).is_none() {
+                    return Err(invalid());
+                }
+            }
+            _ => {}
+        }
+    }
+    let cal_opt = parse_trailing_tokens(&mut cur, false).ok_or_else(invalid)?;
+    if !cur.at_end() {
+        return Err(invalid());
+    }
+    let calendar = match cal_opt {
+        None => CalendarId::Iso8601,
+        Some(c) => CalendarId::from_builtin_str(c).ok_or_else(|| {
+            TemporalError::range(format!("'{c}' is not a valid calendar identifier"))
+        })?,
+    };
+    if !date.in_year_limits {
+        return Err(TemporalError::range(
+            "date time is out of range of ECMAScript representation",
+        ));
+    }
+    let plain_date = PlainDate::new_unchecked(date.year, date.month, date.day, calendar);
+    PlainDateTime::from_date_time(plain_date, time)
 }
