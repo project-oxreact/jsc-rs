@@ -46,3 +46,11 @@ for(let options of [
         "localeMatcher,calendar,numberingSystem,hour12,hourCycle,timeZone,weekday,era,year,month,day,dayPeriod,hour,minute,second,fractionalSecondDigits,timeZoneName,formatMatcher,dateStyle,timeStyle\nvalueOf\n1/1/1970\nRangeError\nRangeError\nRangeError\nRangeError\nRangeError\nRangeError\ndigits\nRangeError\nRangeError\nRangeError\nTypeError\nsentinel\n",
     );
 }
+
+#[test]
+fn localized_patterns_parts_and_options() {
+    compare(
+        include_str!("parity2_06_datetime/common.js"),
+        include_str!("parity2_06_datetime/common.txt"),
+    );
+}

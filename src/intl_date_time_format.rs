@@ -1,24 +1,53 @@
 // SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
-//! First script-visible `Intl.DateTimeFormat` slice: Gregorian date fields,
-//! numeric and text month/weekday styles, 12- and 24-hour clocks and `UTC`.
-//!
-//! Rendering is real: epoch milliseconds are converted to Gregorian calendar
-//! fields and printed in the resolved locale's field order. Locale data is a
-//! bounded `en-US` snapshot, like the NumberFormat slice: an unsupported but
-//! well-formed locale falls back to `en-US` through `ResolveLocale`. A calendar
-//! other than `gregory`, a numbering system other than `latn`, or a field this
-//! slice does not render is reported as unsupported rather than ignored.
-//!
-//! Both configurations support UTC aliases and fixed offsets. With
-//! `system-icu`, named zones and the host zone use the system DateCache.
-//!
-//! Field boundaries follow WebKit `runtime/IntlDateTimeFormat*.cpp` and
-//! ECMA-402 at 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b.
+//! Intl.DateTimeFormat resolution, UTS 35 patterns and field partitions.
+//! Adapted from WebKit runtime/IntlDateTimeFormat.cpp at 6468bf53e0a3.
+/*
+ * Copyright (C) 2015 Andy VanWagoner (andy@vanwagoner.family)
+ * Copyright (C) 2016-2025 Apple Inc. All rights reserved.
+ * Copyright (C) 2026 Igalia S.L.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY APPLE INC. AND ITS CONTRIBUTORS ``AS IS''
+ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
+ * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+ * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL APPLE INC. OR ITS CONTRIBUTORS
+ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
+ * THE POSSIBILITY OF SUCH DAMAGE.
+ */
 
-use crate::calendar;
+use crate::intl::{self, services};
+#[cfg(feature = "system-icu")]
+mod icu;
+#[cfg(not(feature = "system-icu"))]
+mod portable;
 
-/// The only locale with a rendering snapshot in this slice.
-pub const SUPPORTED_LOCALES: &[&str] = &["en-US"];
+/// Locales with portable Gregorian data.
+pub const SUPPORTED_LOCALES: &[&str] = &[
+    "en", "en-US", "en-GB", "de", "de-DE", "fr", "fr-FR", "ar", "ar-EG",
+];
+
+pub(crate) fn available() -> &'static [String] {
+    static IDS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    #[cfg(feature = "system-icu")]
+    let ids = services::locales().iter().map(|row| row[0]);
+    #[cfg(not(feature = "system-icu"))]
+    let ids = SUPPORTED_LOCALES.iter().copied();
+    IDS.get_or_init(|| ids.map(str::to_owned).collect())
+}
+
 /// Locale used when the requested list matches nothing.
 pub const DEFAULT_LOCALE: &str = "en-US";
 
@@ -169,23 +198,39 @@ pub struct Options<'a> {
     pub minute: Option<Numeric>,
     /// `second`
     pub second: Option<Numeric>,
+    /// Era width.
+    pub era: Option<TextStyle>,
+    /// Flexible day period.
+    pub day_period: Option<TextStyle>,
+    /// Precision from 1 to 3.
+    pub fractional_digits: Option<u8>,
+    /// Zone label style.
+    pub zone_name: Option<&'a str>,
+    /// Date style.
+    pub date_style: Option<&'a str>,
+    /// Time style.
+    pub time_style: Option<&'a str>,
     /// Option names this slice does not render. A present entry fails
     /// construction instead of being ignored.
     pub unsupported: &'a [&'static str],
 }
 
-/// A resolved formatter. Every field is a concrete value; none is a stub.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A resolved formatter with a private pattern and one rendering backend.
+#[derive(Debug)]
 pub struct DateTimeFormat {
     /// BCP-47 locale reported by `resolvedOptions`.
     pub locale: String,
-    /// Calendar, always `gregory` in this slice.
+    /// Resolved calendar.
     pub calendar: &'static str,
-    /// Numbering system, always `latn` in this slice.
+    /// Resolved numbering system.
     pub numbering_system: &'static str,
     /// IANA time zone identifier.
     pub time_zone: String,
-    fixed_offset_ms: Option<i32>,
+    #[cfg(feature = "system-icu")]
+    backend: icu::Format,
+    #[cfg(not(feature = "system-icu"))]
+    backend: portable::Format,
+    fields: Vec<(&'static str, ResolvedValue)>,
     /// `weekday`
     pub weekday: Option<TextStyle>,
     /// `year`
@@ -204,189 +249,375 @@ pub struct DateTimeFormat {
     pub hour_cycle: Option<&'static str>,
 }
 
-fn lowercase(value: &str) -> String {
-    value.chars().flat_map(char::to_lowercase).collect()
+/// One output field or literal, with interval ownership.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Part {
+    /// ECMA-402 field name.
+    pub kind: &'static str,
+    /// Exact text.
+    pub value: String,
+    /// shared, startRange, or endRange.
+    pub source: &'static str,
+}
+
+/// A resolved option.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ResolvedValue {
+    /// Locale or option string.
+    Text(String),
+    /// 12-hour clock.
+    Bool(bool),
+    /// Fractional second precision.
+    Number(u8),
+}
+
+fn is_twelve(hc: &str) -> bool {
+    matches!(hc, "h11" | "h12")
+}
+fn cycle_of(c: char) -> Option<&'static str> {
+    Some(match c {
+        'h' => "h12",
+        'H' => "h23",
+        'K' => "h11",
+        'k' => "h24",
+        _ => return None,
+    })
+}
+
+impl Options<'_> {
+    fn skeleton(&self, cycle: Option<&str>) -> String {
+        let mut skel = String::new();
+        let mut add = |c: char, n: usize| skel.extend(std::iter::repeat_n(c, n));
+        let width = |n| match n {
+            None => 0,
+            Some(Numeric::Numeric) => 1,
+            Some(Numeric::TwoDigit) => 2,
+        };
+        let text = |style, short| match style {
+            None => 0,
+            Some(TextStyle::Short) => short,
+            Some(TextStyle::Long) => 4,
+            Some(TextStyle::Narrow) => 5,
+        };
+        add('E', text(self.weekday, 3));
+        add('G', text(self.era, 3));
+        add('y', width(self.year));
+        add(
+            'M',
+            match self.month {
+                None => 0,
+                Some(Month::Numeric) => 1,
+                Some(Month::TwoDigit) => 2,
+                Some(Month::Short) => 3,
+                Some(Month::Long) => 4,
+                Some(Month::Narrow) => 5,
+            },
+        );
+        add('d', width(self.day));
+        let h = match self.hour12.or_else(|| cycle.map(is_twelve)) {
+            None => 'j',
+            Some(true) => 'h',
+            Some(false) => 'H',
+        };
+        add(h, width(self.hour));
+        add('B', text(self.day_period, 1));
+        add('m', width(self.minute));
+        add('s', width(self.second));
+        add('S', self.fractional_digits.unwrap_or(0).into());
+        skel.push_str(match self.zone_name {
+            Some("short") => "z",
+            Some("long") => "zzzz",
+            Some("shortOffset") => "O",
+            Some("longOffset") => "OOOO",
+            Some("shortGeneric") => "v",
+            Some("longGeneric") => "vvvv",
+            _ => "",
+        });
+        skel
+    }
+}
+
+fn negotiate(
+    requested: &[String],
+    o: Options,
+) -> (
+    String,
+    String,
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+) {
+    let matched = intl::lookup_matcher(available(), requested, DEFAULT_LOCALE);
+    let row = services::locale(&matched.locale).unwrap();
+    let extension = matched
+        .extension
+        .as_ref()
+        .and_then(|ext| intl::LanguageTag::parse(&format!("und{ext}")));
+    let mut additions = String::new();
+    let mut select = |key: &str, option: Option<&str>, choices: &[&'static str]| {
+        let lookup = |value: &str| choices.iter().copied().find(|&v| v == value);
+        let requested = extension
+            .as_ref()
+            .and_then(|tag| tag.keyword_value(key))
+            .as_deref()
+            .and_then(lookup);
+        let value = option.and_then(lookup).or(requested);
+        if let Some(ext) = requested
+            && Some(ext) == value
+        {
+            additions.push_str(&format!("-{key}-{ext}"));
+        }
+        value
+    };
+    #[cfg(feature = "system-icu")]
+    let calendars = {
+        let mut ids = services::supported_values("calendar").unwrap();
+        ids.extend(["islamic", "islamicc", "ethiopic-amete-alem"]);
+        ids
+    };
+    #[cfg(not(feature = "system-icu"))]
+    let calendars = ["gregory", "iso8601"];
+    let calendar = select(
+        "ca",
+        o.calendar.map(str::to_ascii_lowercase).as_deref(),
+        &calendars,
+    )
+    .and_then(services::calendar_id)
+    .unwrap_or(row[1]);
+    let cycle = if o.hour12.is_some() {
+        None
+    } else {
+        select("hc", o.hour_cycle, &["h11", "h12", "h23", "h24"])
+    };
+    #[cfg(feature = "system-icu")]
+    let systems = services::supported_values("numberingSystem").unwrap();
+    #[cfg(not(feature = "system-icu"))]
+    let systems = ["latn", "arab", "arabext", "deva", "beng", "fullwide"];
+    let digits = select("nu", o.numbering_system, &systems).unwrap_or(row[2]);
+    let mut locale = matched.locale.clone();
+    if !additions.is_empty() {
+        locale.push_str("-u");
+        locale.push_str(&additions);
+    }
+    (locale, matched.locale, calendar, digits, cycle)
 }
 
 impl DateTimeFormat {
-    /// Resolves locale and every option. `locales` is already canonical.
-    pub fn new(locales: &[String], options: Options) -> Result<Self, FormatError> {
-        if let Some(name) = options.unsupported.first() {
+    /// Construct from canonical locale tags and converted options.
+    pub fn new(locales: &[String], mut o: Options) -> Result<Self, FormatError> {
+        if let Some(name) = o.unsupported.first() {
             return Err(FormatError::Unsupported(name));
         }
-        if let Some(calendar) = options.calendar {
-            let calendar = lowercase(calendar);
-            if calendar != "gregory" && calendar != "iso8601" {
-                return Err(FormatError::Unsupported("Intl.DateTimeFormat calendar"));
+        for (key, value) in [
+            ("calendar", o.calendar),
+            ("numberingSystem", o.numbering_system),
+            ("hourCycle", o.hour_cycle),
+            ("timeZoneName", o.zone_name),
+            ("dateStyle", o.date_style),
+            ("timeStyle", o.time_style),
+        ] {
+            if let Some(value) = value {
+                validate_option(key, value)?;
             }
         }
-        if let Some(system) = options.numbering_system {
-            let system = lowercase(system);
-            if system != "latn" {
-                return Err(FormatError::Unsupported(
-                    "Intl.DateTimeFormat numberingSystem",
-                ));
-            }
+        if o.fractional_digits.is_some_and(|n| !(1..=3).contains(&n)) {
+            return Err(FormatError::Range(
+                "fractionalSecondDigits is out of range".into(),
+            ));
         }
-        let (time_zone, fixed_offset_ms) = resolve_time_zone(options.time_zone)?;
-        let hour_cycle = resolve_hour_cycle(options.hour, options.hour12, options.hour_cycle)?;
-        let mut format = Self {
-            locale: resolve_locale(locales),
-            calendar: "gregory",
-            numbering_system: "latn",
-            time_zone,
-            fixed_offset_ms,
-            weekday: options.weekday,
-            year: options.year,
-            month: options.month,
-            day: options.day,
-            hour: options.hour,
-            minute: options.minute,
-            second: options.second,
-            hour_cycle,
-        };
-        // No component requested means the three numeric date fields.
-        if format.weekday.is_none()
-            && format.year.is_none()
-            && format.month.is_none()
-            && format.day.is_none()
-            && format.hour.is_none()
-            && format.minute.is_none()
-            && format.second.is_none()
+        let (locale, base, calendar, numbering_system, cycle) = negotiate(locales, o);
+        let (time_zone, _offset) = resolve_time_zone(o.time_zone)?;
+        let style = o.date_style.is_some() || o.time_style.is_some();
+        if !style
+            && o.weekday.is_none()
+            && o.year.is_none()
+            && o.month.is_none()
+            && o.day.is_none()
+            && o.day_period.is_none()
+            && o.hour.is_none()
+            && o.minute.is_none()
+            && o.second.is_none()
+            && o.fractional_digits.is_none()
         {
-            format.year = Some(Numeric::Numeric);
-            format.month = Some(Month::Numeric);
-            format.day = Some(Numeric::Numeric);
+            o.year = Some(Numeric::Numeric);
+            o.month = Some(Month::Numeric);
+            o.day = Some(Numeric::Numeric);
         }
-        // Minute and second are always two-digit when rendered.
-        if format.minute.is_some() {
-            format.minute = Some(Numeric::TwoDigit);
-        }
-        if format.second.is_some() {
-            format.second = Some(Numeric::TwoDigit);
-        }
-        Ok(format)
-    }
-
-    /// Milliseconds from the UTC epoch added to the resolved zone offset.
-    fn local_ms(&self, time: f64) -> f64 {
-        time + self
-            .fixed_offset_ms
-            .map_or_else(|| self.offset_ms(time), i64::from) as f64
-    }
-
-    #[cfg(feature = "system-icu")]
-    fn offset_ms(&self, time: f64) -> i64 {
-        if self.time_zone == "UTC" {
-            return 0;
-        }
-        let Ok(mut cache) = crate::date_zone::DateCache::new(&self.time_zone) else {
-            return 0;
-        };
-        let Ok(ms) = i64::try_from(time.trunc() as i128) else {
-            return 0;
-        };
-        i64::from(
-            cache
-                .local_time_offset(ms, crate::calendar::TimeType::UtcTime)
-                .offset,
+        #[cfg(feature = "system-icu")]
+        let (backend, pattern) = icu::Format::new(
+            format!("{base}-u-ca-{calendar}-nu-{numbering_system}"),
+            &time_zone,
+            o,
+            cycle,
         )
-    }
-
-    #[cfg(not(feature = "system-icu"))]
-    fn offset_ms(&self, _: f64) -> i64 {
-        0
-    }
-
-    /// `Intl.DateTimeFormat.prototype.format`: the epoch value in milliseconds.
-    pub fn format(&self, time: f64) -> String {
-        let local = self.local_ms(time);
-        let day = (local / 86_400_000.0).floor();
-        let within = local - day * 86_400_000.0;
-        let (year, month, month_day) = calendar::year_month_day_from_days(day as i32);
-        let weekday = (day as i64 + 4).rem_euclid(7) as usize;
-        let hour = (within / 3_600_000.0).floor() as u32;
-        let minute = ((within % 3_600_000.0) / 60_000.0).floor() as u32;
-        let second = ((within % 60_000.0) / 1_000.0).floor() as u32;
-        self.render(Civil {
-            year,
-            month: month as usize,
-            day: month_day as u32,
-            weekday,
-            hour,
-            minute,
-            second,
-        })
-    }
-
-    fn render(&self, civil: Civil) -> String {
-        let Civil {
-            year,
-            month,
-            day,
-            weekday,
-            hour,
-            minute,
-            second,
-        } = civil;
-        let mut out = String::new();
-        if let Some(style) = self.weekday {
-            out.push_str(weekday_name(style, weekday));
-            out.push_str(", ");
-        }
-        if let Some(style) = self.month {
-            match style {
-                Month::Numeric | Month::TwoDigit => {
-                    let month_text = if style == Month::TwoDigit {
-                        format!("{:02}", month + 1)
+        .ok_or(FormatError::Unsupported("ICU date pattern"))?;
+        #[cfg(not(feature = "system-icu"))]
+        let (backend, pattern) = portable::Format::new(
+            &base,
+            calendar,
+            numbering_system,
+            _offset.unwrap_or(0),
+            o,
+            cycle,
+        )?;
+        let mut fmt = Self {
+            locale,
+            calendar,
+            numbering_system,
+            time_zone,
+            backend,
+            fields: Vec::new(),
+            weekday: None,
+            year: None,
+            month: None,
+            day: None,
+            hour: None,
+            minute: None,
+            second: None,
+            hour_cycle: None,
+        };
+        let mut era = None;
+        let mut period = None;
+        let mut fraction = None;
+        let mut zone = None;
+        let mut quoted = false;
+        let mut chars = pattern.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '\'' {
+                quoted = !quoted;
+                continue;
+            }
+            if quoted || !c.is_ascii_alphabetic() {
+                continue;
+            }
+            let mut count = 1;
+            while chars.next_if_eq(&c).is_some() {
+                count += 1;
+            }
+            let numeric = Some(if count == 2 {
+                Numeric::TwoDigit
+            } else {
+                Numeric::Numeric
+            });
+            let text = Some(match count {
+                4 => TextStyle::Long,
+                5 => TextStyle::Narrow,
+                _ => TextStyle::Short,
+            });
+            match c {
+                'G' => era = text,
+                'y' => fmt.year = numeric,
+                'M' | 'L' => {
+                    fmt.month = Some(match count {
+                        2 => Month::TwoDigit,
+                        3 => Month::Short,
+                        4 => Month::Long,
+                        5 => Month::Narrow,
+                        _ => Month::Numeric,
+                    })
+                }
+                'd' => fmt.day = numeric,
+                'E' | 'c' | 'e' => fmt.weekday = text,
+                'B' | 'b' => period = text,
+                'h' | 'H' | 'k' | 'K' => {
+                    fmt.hour_cycle = cycle_of(c);
+                    fmt.hour = numeric;
+                }
+                'm' => fmt.minute = numeric,
+                's' => fmt.second = numeric,
+                'S' => fraction = Some(count),
+                'z' => zone = Some(if count == 4 { "long" } else { "short" }),
+                'O' => {
+                    zone = Some(if count == 4 {
+                        "longOffset"
                     } else {
-                        (month + 1).to_string()
-                    };
-                    let day_text = match self.day {
-                        Some(Numeric::TwoDigit) => format!("{day:02}"),
-                        _ => day.to_string(),
-                    };
-                    out.push_str(&month_text);
-                    out.push('/');
-                    out.push_str(&day_text);
-                    if let Some(year_style) = self.year {
-                        out.push('/');
-                        push_year(&mut out, year_style, year);
-                    }
+                        "shortOffset"
+                    })
                 }
-                Month::Long | Month::Short | Month::Narrow => {
-                    out.push_str(month_name(style, month));
-                    out.push(' ');
-                    match self.day {
-                        Some(Numeric::TwoDigit) => out.push_str(&format!("{day:02}")),
-                        _ => out.push_str(&day.to_string()),
-                    }
-                    if let Some(year_style) = self.year {
-                        out.push_str(", ");
-                        push_year(&mut out, year_style, year);
-                    }
+                'v' | 'V' => {
+                    zone = Some(if count == 4 {
+                        "longGeneric"
+                    } else {
+                        "shortGeneric"
+                    })
+                }
+                _ => {}
+            }
+        }
+        let fields = &mut fmt.fields;
+        let text = |s: &str| ResolvedValue::Text(s.into());
+        if let Some(hc) = fmt.hour_cycle {
+            fields.push(("hourCycle", text(hc)));
+            fields.push(("hour12", ResolvedValue::Bool(is_twelve(hc))));
+        }
+        let width = |v: TextStyle| match v {
+            TextStyle::Long => "long",
+            TextStyle::Short => "short",
+            TextStyle::Narrow => "narrow",
+        };
+        let numeric = |v: Numeric| {
+            if v == Numeric::Numeric {
+                "numeric"
+            } else {
+                "2-digit"
+            }
+        };
+        if style {
+            for (key, value) in [("dateStyle", o.date_style), ("timeStyle", o.time_style)] {
+                if let Some(v) = value {
+                    fields.push((key, text(v)));
                 }
             }
-        } else if let Some(year_style) = self.year {
-            push_year(&mut out, year_style, year);
-        }
-        if let Some(hour_style) = self.hour {
-            if !out.is_empty() {
-                // The pinned en-US data joins a long month with " at " and
-                // every shorter date form with a comma.
-                let joiner = if self.month == Some(Month::Long) {
-                    " at "
-                } else {
-                    ", "
-                };
-                out.push_str(joiner);
+        } else {
+            for (key, value) in [
+                ("weekday", fmt.weekday.map(width)),
+                ("era", era.map(width)),
+                ("year", fmt.year.map(numeric)),
+                (
+                    "month",
+                    fmt.month.map(|m| match m {
+                        Month::Numeric => "numeric",
+                        Month::TwoDigit => "2-digit",
+                        Month::Long => "long",
+                        Month::Short => "short",
+                        Month::Narrow => "narrow",
+                    }),
+                ),
+                ("day", fmt.day.map(numeric)),
+                ("dayPeriod", period.map(width)),
+                ("hour", fmt.hour.map(numeric)),
+                ("minute", fmt.minute.map(numeric)),
+                ("second", fmt.second.map(numeric)),
+            ] {
+                if let Some(v) = value {
+                    fields.push((key, text(v)));
+                }
             }
-            push_time(&mut out, self, hour_style, hour, minute, second);
+            if let Some(n) = fraction {
+                fields.push(("fractionalSecondDigits", ResolvedValue::Number(n)));
+            }
+            if let Some(v) = zone {
+                fields.push(("timeZoneName", text(v)));
+            }
         }
-        out
+        Ok(fmt)
     }
 
-    /// `resolvedOptions` fields in the order the native constructor reports.
+    /// Field partitions of a finite clipped time.
+    pub fn parts(&self, time: f64) -> Option<Vec<Part>> {
+        self.backend.parts(time)
+    }
+
+    /// Render an epoch millisecond value.
+    pub fn format(&self, time: f64) -> String {
+        self.parts(time)
+            .expect("valid clipped date")
+            .into_iter()
+            .map(|p| p.value)
+            .collect()
+    }
+
+    /// Options in the order required by resolvedOptions().
     pub fn resolved(&self) -> Vec<(&'static str, ResolvedValue)> {
         let mut fields = vec![
             ("locale", ResolvedValue::Text(self.locale.clone())),
@@ -397,132 +628,9 @@ impl DateTimeFormat {
             ),
             ("timeZone", ResolvedValue::Text(self.time_zone.clone())),
         ];
-        let text = |value: &str| ResolvedValue::Text(value.into());
-        if let Some(style) = self.weekday {
-            fields.push((
-                "weekday",
-                text(match style {
-                    TextStyle::Long => "long",
-                    TextStyle::Short => "short",
-                    TextStyle::Narrow => "narrow",
-                }),
-            ));
-        }
-        if let Some(style) = self.year {
-            fields.push(("year", text(numeric_name(style))));
-        }
-        if let Some(style) = self.month {
-            fields.push((
-                "month",
-                text(match style {
-                    Month::Numeric => "numeric",
-                    Month::TwoDigit => "2-digit",
-                    Month::Long => "long",
-                    Month::Short => "short",
-                    Month::Narrow => "narrow",
-                }),
-            ));
-        }
-        if let Some(style) = self.day {
-            fields.push(("day", text(numeric_name(style))));
-        }
-        if let Some(cycle) = self.hour_cycle {
-            fields.push(("hourCycle", text(cycle)));
-            fields.push((
-                "hour12",
-                ResolvedValue::Bool(matches!(cycle, "h11" | "h12")),
-            ));
-        }
-        if let Some(style) = self.hour {
-            fields.push(("hour", text(numeric_name(style))));
-        }
-        if self.minute.is_some() {
-            fields.push(("minute", text("2-digit")));
-        }
-        if self.second.is_some() {
-            fields.push(("second", text("2-digit")));
-        }
+        fields.extend_from_slice(&self.fields);
         fields
     }
-}
-
-/// Local civil fields for one instant.
-struct Civil {
-    year: i32,
-    month: usize,
-    day: u32,
-    weekday: usize,
-    hour: u32,
-    minute: u32,
-    second: u32,
-}
-
-/// A `resolvedOptions` value.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ResolvedValue {
-    /// A string field.
-    Text(String),
-    /// A boolean field.
-    Bool(bool),
-}
-
-fn numeric_name(style: Numeric) -> &'static str {
-    match style {
-        Numeric::Numeric => "numeric",
-        Numeric::TwoDigit => "2-digit",
-    }
-}
-
-fn resolve_locale(locales: &[String]) -> String {
-    struct NoData;
-    impl crate::intl::LocaleData for NoData {
-        fn supported_values(&mut self, _: &str, _: &str) -> Vec<String> {
-            Vec::new()
-        }
-    }
-    let available = SUPPORTED_LOCALES
-        .iter()
-        .map(|locale| (*locale).to_owned())
-        .collect::<Vec<_>>();
-    let resolved = crate::intl::resolve_locale(
-        &available,
-        locales,
-        DEFAULT_LOCALE,
-        crate::intl::LocaleMatcher::Lookup,
-        &crate::intl::ResolveLocaleOptions::new(),
-        &[],
-        &mut NoData,
-    );
-    resolved.data_locale
-}
-
-fn resolve_hour_cycle(
-    hour: Option<Numeric>,
-    hour12: Option<bool>,
-    hour_cycle: Option<&str>,
-) -> Result<Option<&'static str>, FormatError> {
-    let cycle = match hour_cycle {
-        None => None,
-        Some("h11") => Some("h11"),
-        Some("h12") => Some("h12"),
-        Some("h23") => Some("h23"),
-        Some("h24") => Some("h24"),
-        Some(_) => {
-            return Err(FormatError::Range(
-                "hourCycle must be \"h11\", \"h12\", \"h23\", or \"h24\"".into(),
-            ));
-        }
-    };
-    if hour.is_none() {
-        return Ok(cycle);
-    }
-    // The pinned en-US data resolves every explicit hour12 to h12/h23, even
-    // when an explicit hourCycle was present.
-    Ok(Some(match hour12 {
-        Some(true) => "h12",
-        Some(false) => "h23",
-        None => cycle.unwrap_or("h12"),
-    }))
 }
 
 // ECMA-402 accepts signed HH, HHMM and HH:MM offsets. A sign on zero
@@ -599,96 +707,4 @@ fn host_time_zone() -> String {
         }
     }
     "UTC".into()
-}
-
-const WEEKDAYS_LONG: [&str; 7] = [
-    "Sunday",
-    "Monday",
-    "Tuesday",
-    "Wednesday",
-    "Thursday",
-    "Friday",
-    "Saturday",
-];
-const WEEKDAYS_SHORT: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const MONTHS_LONG: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-];
-const MONTHS_SHORT: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-];
-
-fn weekday_name(style: TextStyle, weekday: usize) -> &'static str {
-    match style {
-        TextStyle::Long => WEEKDAYS_LONG[weekday],
-        TextStyle::Short => WEEKDAYS_SHORT[weekday],
-        TextStyle::Narrow => &WEEKDAYS_LONG[weekday][..1],
-    }
-}
-
-fn month_name(style: Month, month: usize) -> &'static str {
-    match style {
-        Month::Long => MONTHS_LONG[month],
-        Month::Short | Month::Narrow => MONTHS_SHORT[month],
-        Month::Numeric | Month::TwoDigit => unreachable!("numeric month has its own path"),
-    }
-}
-
-fn push_year(out: &mut String, style: Numeric, year: i32) {
-    match style {
-        Numeric::TwoDigit => out.push_str(&format!("{:02}", year.rem_euclid(100))),
-        Numeric::Numeric => out.push_str(&year.to_string()),
-    }
-}
-
-fn push_time(
-    out: &mut String,
-    format: &DateTimeFormat,
-    hour_style: Numeric,
-    hour: u32,
-    minute: u32,
-    second: u32,
-) {
-    let cycle = format.hour_cycle.unwrap_or("h12");
-    let (shown, period) = match cycle {
-        "h11" => (hour % 12, Some(if hour < 12 { "AM" } else { "PM" })),
-        "h12" => {
-            let shown = hour % 12;
-            (
-                if shown == 0 { 12 } else { shown },
-                Some(if hour < 12 { "AM" } else { "PM" }),
-            )
-        }
-        "h24" => (if hour == 0 { 24 } else { hour }, None),
-        _ => (hour, None),
-    };
-    // 24-hour cycles are zero-padded even when the hour field is "numeric".
-    if hour_style == Numeric::TwoDigit || matches!(cycle, "h23" | "h24") {
-        out.push_str(&format!("{shown:02}"));
-    } else {
-        out.push_str(&shown.to_string());
-    }
-    if format.minute.is_some() || format.second.is_some() {
-        out.push(':');
-        out.push_str(&format!("{minute:02}"));
-    }
-    if format.second.is_some() {
-        out.push(':');
-        out.push_str(&format!("{second:02}"));
-    }
-    if let Some(period) = period {
-        out.push(' ');
-        out.push_str(period);
-    }
 }

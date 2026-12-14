@@ -1,0 +1,1878 @@
+B	B	B	B	B	B	B
+BBBB	BBBB	BBBB	BBBB	BBBB	BBBB	BBBB
+BBBBB	BBBBB	BBBBB	BBBBB	BBBBB	BBBBB	BBBBB
+BBBBBS	S ├'AM/PM': BBBBB┤	S ├'am/pm': BBBBB┤	S ├'Tageshälfte': BBBBB┤	S ├'cadran': BBBBB┤	S ├'ص/م': BBBBB┤	S ├'AM/PM': BBBBB┤
+BBBBBSS	SS ├'AM/PM': BBBBB┤	SS ├'am/pm': BBBBB┤	SS ├'Tageshälfte': BBBBB┤	SS ├'cadran': BBBBB┤	SS ├'ص/م': BBBBB┤	SS ├'AM/PM': BBBBB┤
+BBBBBSSS	SSS ├'AM/PM': BBBBB┤	SSS ├'am/pm': BBBBB┤	SSS ├'Tageshälfte': BBBBB┤	SSS ├'cadran': BBBBB┤	SSS ├'ص/م': BBBBB┤	SSS ├'AM/PM': BBBBB┤
+BBBBBm	m ├'AM/PM': BBBBB┤	m ├'am/pm': BBBBB┤	m ├'Tageshälfte': BBBBB┤	m ├'cadran': BBBBB┤	m ├'ص/م': BBBBB┤	m ├'AM/PM': BBBBB┤
+BBBBBmS	mm:ss.S ├'AM/PM': BBBBB┤	mm:ss.S ├'am/pm': BBBBB┤	mm:ss,S ├'Tageshälfte': BBBBB┤	mm:ss,S ├'cadran': BBBBB┤	mm:ss٫S ├'ص/م': BBBBB┤	mm:ss.S ├'AM/PM': BBBBB┤
+BBBBBmSS	mm:ss.SS ├'AM/PM': BBBBB┤	mm:ss.SS ├'am/pm': BBBBB┤	mm:ss,SS ├'Tageshälfte': BBBBB┤	mm:ss,SS ├'cadran': BBBBB┤	mm:ss٫SS ├'ص/م': BBBBB┤	mm:ss.SS ├'AM/PM': BBBBB┤
+BBBBBmSSS	mm:ss.SSS ├'AM/PM': BBBBB┤	mm:ss.SSS ├'am/pm': BBBBB┤	mm:ss,SSS ├'Tageshälfte': BBBBB┤	mm:ss,SSS ├'cadran': BBBBB┤	mm:ss٫SSS ├'ص/م': BBBBB┤	mm:ss.SSS ├'AM/PM': BBBBB┤
+BBBBBmm	m ├'AM/PM': BBBBB┤	m ├'am/pm': BBBBB┤	m ├'Tageshälfte': BBBBB┤	m ├'cadran': BBBBB┤	m ├'ص/م': BBBBB┤	m ├'AM/PM': BBBBB┤
+BBBBBmmS	mm:ss.S ├'AM/PM': BBBBB┤	mm:ss.S ├'am/pm': BBBBB┤	mm:ss,S ├'Tageshälfte': BBBBB┤	mm:ss,S ├'cadran': BBBBB┤	mm:ss٫S ├'ص/م': BBBBB┤	mm:ss.S ├'AM/PM': BBBBB┤
+BBBBBmmSS	mm:ss.SS ├'AM/PM': BBBBB┤	mm:ss.SS ├'am/pm': BBBBB┤	mm:ss,SS ├'Tageshälfte': BBBBB┤	mm:ss,SS ├'cadran': BBBBB┤	mm:ss٫SS ├'ص/م': BBBBB┤	mm:ss.SS ├'AM/PM': BBBBB┤
+BBBBBmmSSS	mm:ss.SSS ├'AM/PM': BBBBB┤	mm:ss.SSS ├'am/pm': BBBBB┤	mm:ss,SSS ├'Tageshälfte': BBBBB┤	mm:ss,SSS ├'cadran': BBBBB┤	mm:ss٫SSS ├'ص/م': BBBBB┤	mm:ss.SSS ├'AM/PM': BBBBB┤
+BBBBBmms	mm:ss ├'AM/PM': BBBBB┤	mm:ss ├'am/pm': BBBBB┤	mm:ss ├'Tageshälfte': BBBBB┤	mm:ss ├'cadran': BBBBB┤	mm:ss ├'ص/م': BBBBB┤	mm:ss ├'AM/PM': BBBBB┤
+BBBBBmmsS	mm:ss.S ├'AM/PM': BBBBB┤	mm:ss.S ├'am/pm': BBBBB┤	mm:ss,S ├'Tageshälfte': BBBBB┤	mm:ss,S ├'cadran': BBBBB┤	mm:ss٫S ├'ص/م': BBBBB┤	mm:ss.S ├'AM/PM': BBBBB┤
+BBBBBmmsSS	mm:ss.SS ├'AM/PM': BBBBB┤	mm:ss.SS ├'am/pm': BBBBB┤	mm:ss,SS ├'Tageshälfte': BBBBB┤	mm:ss,SS ├'cadran': BBBBB┤	mm:ss٫SS ├'ص/م': BBBBB┤	mm:ss.SS ├'AM/PM': BBBBB┤
+BBBBBmmsSSS	mm:ss.SSS ├'AM/PM': BBBBB┤	mm:ss.SSS ├'am/pm': BBBBB┤	mm:ss,SSS ├'Tageshälfte': BBBBB┤	mm:ss,SSS ├'cadran': BBBBB┤	mm:ss٫SSS ├'ص/م': BBBBB┤	mm:ss.SSS ├'AM/PM': BBBBB┤
+BBBBBmmss	mm:ss ├'AM/PM': BBBBB┤	mm:ss ├'am/pm': BBBBB┤	mm:ss ├'Tageshälfte': BBBBB┤	mm:ss ├'cadran': BBBBB┤	mm:ss ├'ص/م': BBBBB┤	mm:ss ├'AM/PM': BBBBB┤
+BBBBBmmssS	mm:ss.S ├'AM/PM': BBBBB┤	mm:ss.S ├'am/pm': BBBBB┤	mm:ss,S ├'Tageshälfte': BBBBB┤	mm:ss,S ├'cadran': BBBBB┤	mm:ss٫S ├'ص/م': BBBBB┤	mm:ss.S ├'AM/PM': BBBBB┤
+BBBBBmmssSS	mm:ss.SS ├'AM/PM': BBBBB┤	mm:ss.SS ├'am/pm': BBBBB┤	mm:ss,SS ├'Tageshälfte': BBBBB┤	mm:ss,SS ├'cadran': BBBBB┤	mm:ss٫SS ├'ص/م': BBBBB┤	mm:ss.SS ├'AM/PM': BBBBB┤
+BBBBBmmssSSS	mm:ss.SSS ├'AM/PM': BBBBB┤	mm:ss.SSS ├'am/pm': BBBBB┤	mm:ss,SSS ├'Tageshälfte': BBBBB┤	mm:ss,SSS ├'cadran': BBBBB┤	mm:ss٫SSS ├'ص/م': BBBBB┤	mm:ss.SSS ├'AM/PM': BBBBB┤
+BBBBBms	mm:ss ├'AM/PM': BBBBB┤	mm:ss ├'am/pm': BBBBB┤	mm:ss ├'Tageshälfte': BBBBB┤	mm:ss ├'cadran': BBBBB┤	mm:ss ├'ص/م': BBBBB┤	mm:ss ├'AM/PM': BBBBB┤
+BBBBBmsS	mm:ss.S ├'AM/PM': BBBBB┤	mm:ss.S ├'am/pm': BBBBB┤	mm:ss,S ├'Tageshälfte': BBBBB┤	mm:ss,S ├'cadran': BBBBB┤	mm:ss٫S ├'ص/م': BBBBB┤	mm:ss.S ├'AM/PM': BBBBB┤
+BBBBBmsSS	mm:ss.SS ├'AM/PM': BBBBB┤	mm:ss.SS ├'am/pm': BBBBB┤	mm:ss,SS ├'Tageshälfte': BBBBB┤	mm:ss,SS ├'cadran': BBBBB┤	mm:ss٫SS ├'ص/م': BBBBB┤	mm:ss.SS ├'AM/PM': BBBBB┤
+BBBBBmsSSS	mm:ss.SSS ├'AM/PM': BBBBB┤	mm:ss.SSS ├'am/pm': BBBBB┤	mm:ss,SSS ├'Tageshälfte': BBBBB┤	mm:ss,SSS ├'cadran': BBBBB┤	mm:ss٫SSS ├'ص/م': BBBBB┤	mm:ss.SSS ├'AM/PM': BBBBB┤
+BBBBBmss	mm:ss ├'AM/PM': BBBBB┤	mm:ss ├'am/pm': BBBBB┤	mm:ss ├'Tageshälfte': BBBBB┤	mm:ss ├'cadran': BBBBB┤	mm:ss ├'ص/م': BBBBB┤	mm:ss ├'AM/PM': BBBBB┤
+BBBBBmssS	mm:ss.S ├'AM/PM': BBBBB┤	mm:ss.S ├'am/pm': BBBBB┤	mm:ss,S ├'Tageshälfte': BBBBB┤	mm:ss,S ├'cadran': BBBBB┤	mm:ss٫S ├'ص/م': BBBBB┤	mm:ss.S ├'AM/PM': BBBBB┤
+BBBBBmssSS	mm:ss.SS ├'AM/PM': BBBBB┤	mm:ss.SS ├'am/pm': BBBBB┤	mm:ss,SS ├'Tageshälfte': BBBBB┤	mm:ss,SS ├'cadran': BBBBB┤	mm:ss٫SS ├'ص/م': BBBBB┤	mm:ss.SS ├'AM/PM': BBBBB┤
+BBBBBmssSSS	mm:ss.SSS ├'AM/PM': BBBBB┤	mm:ss.SSS ├'am/pm': BBBBB┤	mm:ss,SSS ├'Tageshälfte': BBBBB┤	mm:ss,SSS ├'cadran': BBBBB┤	mm:ss٫SSS ├'ص/م': BBBBB┤	mm:ss.SSS ├'AM/PM': BBBBB┤
+BBBBBs	s ├'AM/PM': BBBBB┤	s ├'am/pm': BBBBB┤	s ├'Tageshälfte': BBBBB┤	s ├'cadran': BBBBB┤	s ├'ص/م': BBBBB┤	s ├'AM/PM': BBBBB┤
+BBBBBsS	s.S ├'AM/PM': BBBBB┤	s.S ├'am/pm': BBBBB┤	s,S ├'Tageshälfte': BBBBB┤	s,S ├'cadran': BBBBB┤	s٫S ├'ص/م': BBBBB┤	s.S ├'AM/PM': BBBBB┤
+BBBBBsSS	s.SS ├'AM/PM': BBBBB┤	s.SS ├'am/pm': BBBBB┤	s,SS ├'Tageshälfte': BBBBB┤	s,SS ├'cadran': BBBBB┤	s٫SS ├'ص/م': BBBBB┤	s.SS ├'AM/PM': BBBBB┤
+BBBBBsSSS	s.SSS ├'AM/PM': BBBBB┤	s.SSS ├'am/pm': BBBBB┤	s,SSS ├'Tageshälfte': BBBBB┤	s,SSS ├'cadran': BBBBB┤	s٫SSS ├'ص/م': BBBBB┤	s.SSS ├'AM/PM': BBBBB┤
+BBBBBss	s ├'AM/PM': BBBBB┤	s ├'am/pm': BBBBB┤	s ├'Tageshälfte': BBBBB┤	s ├'cadran': BBBBB┤	s ├'ص/م': BBBBB┤	s ├'AM/PM': BBBBB┤
+BBBBBssS	S ('second': s)	S ('second': s)	S ('Sekunde': s)	S ('seconde': s)	S ('الثواني': s)	S ('second': s)
+BBBBBssSS	s.SS ├'AM/PM': BBBBB┤	s.SS ├'am/pm': BBBBB┤	s,SS ├'Tageshälfte': BBBBB┤	s,SS ├'cadran': BBBBB┤	s٫SS ├'ص/م': BBBBB┤	s.SS ├'AM/PM': BBBBB┤
+BBBBBssSSS	s.SSS ├'AM/PM': BBBBB┤	s.SSS ├'am/pm': BBBBB┤	s,SSS ├'Tageshälfte': BBBBB┤	s,SSS ├'cadran': BBBBB┤	s٫SSS ├'ص/م': BBBBB┤	s.SSS ├'AM/PM': BBBBB┤
+BBBBS	S ├'AM/PM': BBBB┤	S ├'am/pm': BBBB┤	S ├'Tageshälfte': BBBB┤	S ├'cadran': BBBB┤	S ├'ص/م': BBBB┤	S ├'AM/PM': BBBB┤
+BBBBSS	SS ├'AM/PM': BBBB┤	SS ├'am/pm': BBBB┤	SS ├'Tageshälfte': BBBB┤	SS ├'cadran': BBBB┤	SS ├'ص/م': BBBB┤	SS ├'AM/PM': BBBB┤
+BBBBSSS	SSS ├'AM/PM': BBBB┤	SSS ├'am/pm': BBBB┤	SSS ├'Tageshälfte': BBBB┤	SSS ├'cadran': BBBB┤	SSS ├'ص/م': BBBB┤	SSS ├'AM/PM': BBBB┤
+BBBBm	m ├'AM/PM': BBBB┤	m ├'am/pm': BBBB┤	m ├'Tageshälfte': BBBB┤	m ├'cadran': BBBB┤	m ├'ص/م': BBBB┤	m ├'AM/PM': BBBB┤
+BBBBmS	mm:ss.S ├'AM/PM': BBBB┤	mm:ss.S ├'am/pm': BBBB┤	mm:ss,S ├'Tageshälfte': BBBB┤	mm:ss,S ├'cadran': BBBB┤	mm:ss٫S ├'ص/م': BBBB┤	mm:ss.S ├'AM/PM': BBBB┤
+BBBBmSS	mm:ss.SS ├'AM/PM': BBBB┤	mm:ss.SS ├'am/pm': BBBB┤	mm:ss,SS ├'Tageshälfte': BBBB┤	mm:ss,SS ├'cadran': BBBB┤	mm:ss٫SS ├'ص/م': BBBB┤	mm:ss.SS ├'AM/PM': BBBB┤
+BBBBmSSS	mm:ss.SSS ├'AM/PM': BBBB┤	mm:ss.SSS ├'am/pm': BBBB┤	mm:ss,SSS ├'Tageshälfte': BBBB┤	mm:ss,SSS ├'cadran': BBBB┤	mm:ss٫SSS ├'ص/م': BBBB┤	mm:ss.SSS ├'AM/PM': BBBB┤
+BBBBmm	m ├'AM/PM': BBBB┤	m ├'am/pm': BBBB┤	m ├'Tageshälfte': BBBB┤	m ├'cadran': BBBB┤	m ├'ص/م': BBBB┤	m ├'AM/PM': BBBB┤
+BBBBmmS	mm:ss.S ├'AM/PM': BBBB┤	mm:ss.S ├'am/pm': BBBB┤	mm:ss,S ├'Tageshälfte': BBBB┤	mm:ss,S ├'cadran': BBBB┤	mm:ss٫S ├'ص/م': BBBB┤	mm:ss.S ├'AM/PM': BBBB┤
+BBBBmmSS	mm:ss.SS ├'AM/PM': BBBB┤	mm:ss.SS ├'am/pm': BBBB┤	mm:ss,SS ├'Tageshälfte': BBBB┤	mm:ss,SS ├'cadran': BBBB┤	mm:ss٫SS ├'ص/م': BBBB┤	mm:ss.SS ├'AM/PM': BBBB┤
+BBBBmmSSS	mm:ss.SSS ├'AM/PM': BBBB┤	mm:ss.SSS ├'am/pm': BBBB┤	mm:ss,SSS ├'Tageshälfte': BBBB┤	mm:ss,SSS ├'cadran': BBBB┤	mm:ss٫SSS ├'ص/م': BBBB┤	mm:ss.SSS ├'AM/PM': BBBB┤
+BBBBmms	mm:ss ├'AM/PM': BBBB┤	mm:ss ├'am/pm': BBBB┤	mm:ss ├'Tageshälfte': BBBB┤	mm:ss ├'cadran': BBBB┤	mm:ss ├'ص/م': BBBB┤	mm:ss ├'AM/PM': BBBB┤
+BBBBmmsS	mm:ss.S ├'AM/PM': BBBB┤	mm:ss.S ├'am/pm': BBBB┤	mm:ss,S ├'Tageshälfte': BBBB┤	mm:ss,S ├'cadran': BBBB┤	mm:ss٫S ├'ص/م': BBBB┤	mm:ss.S ├'AM/PM': BBBB┤
+BBBBmmsSS	mm:ss.SS ├'AM/PM': BBBB┤	mm:ss.SS ├'am/pm': BBBB┤	mm:ss,SS ├'Tageshälfte': BBBB┤	mm:ss,SS ├'cadran': BBBB┤	mm:ss٫SS ├'ص/م': BBBB┤	mm:ss.SS ├'AM/PM': BBBB┤
+BBBBmmsSSS	mm:ss.SSS ├'AM/PM': BBBB┤	mm:ss.SSS ├'am/pm': BBBB┤	mm:ss,SSS ├'Tageshälfte': BBBB┤	mm:ss,SSS ├'cadran': BBBB┤	mm:ss٫SSS ├'ص/م': BBBB┤	mm:ss.SSS ├'AM/PM': BBBB┤
+BBBBmmss	mm:ss ├'AM/PM': BBBB┤	mm:ss ├'am/pm': BBBB┤	mm:ss ├'Tageshälfte': BBBB┤	mm:ss ├'cadran': BBBB┤	mm:ss ├'ص/م': BBBB┤	mm:ss ├'AM/PM': BBBB┤
+BBBBmmssS	mm:ss.S ├'AM/PM': BBBB┤	mm:ss.S ├'am/pm': BBBB┤	mm:ss,S ├'Tageshälfte': BBBB┤	mm:ss,S ├'cadran': BBBB┤	mm:ss٫S ├'ص/م': BBBB┤	mm:ss.S ├'AM/PM': BBBB┤
+BBBBmmssSS	mm:ss.SS ├'AM/PM': BBBB┤	mm:ss.SS ├'am/pm': BBBB┤	mm:ss,SS ├'Tageshälfte': BBBB┤	mm:ss,SS ├'cadran': BBBB┤	mm:ss٫SS ├'ص/م': BBBB┤	mm:ss.SS ├'AM/PM': BBBB┤
+BBBBmmssSSS	mm:ss.SSS ├'AM/PM': BBBB┤	mm:ss.SSS ├'am/pm': BBBB┤	mm:ss,SSS ├'Tageshälfte': BBBB┤	mm:ss,SSS ├'cadran': BBBB┤	mm:ss٫SSS ├'ص/م': BBBB┤	mm:ss.SSS ├'AM/PM': BBBB┤
+BBBBms	mm:ss ├'AM/PM': BBBB┤	mm:ss ├'am/pm': BBBB┤	mm:ss ├'Tageshälfte': BBBB┤	mm:ss ├'cadran': BBBB┤	mm:ss ├'ص/م': BBBB┤	mm:ss ├'AM/PM': BBBB┤
+BBBBmsS	mm:ss.S ├'AM/PM': BBBB┤	mm:ss.S ├'am/pm': BBBB┤	mm:ss,S ├'Tageshälfte': BBBB┤	mm:ss,S ├'cadran': BBBB┤	mm:ss٫S ├'ص/م': BBBB┤	mm:ss.S ├'AM/PM': BBBB┤
+BBBBmsSS	mm:ss.SS ├'AM/PM': BBBB┤	mm:ss.SS ├'am/pm': BBBB┤	mm:ss,SS ├'Tageshälfte': BBBB┤	mm:ss,SS ├'cadran': BBBB┤	mm:ss٫SS ├'ص/م': BBBB┤	mm:ss.SS ├'AM/PM': BBBB┤
+BBBBmsSSS	mm:ss.SSS ├'AM/PM': BBBB┤	mm:ss.SSS ├'am/pm': BBBB┤	mm:ss,SSS ├'Tageshälfte': BBBB┤	mm:ss,SSS ├'cadran': BBBB┤	mm:ss٫SSS ├'ص/م': BBBB┤	mm:ss.SSS ├'AM/PM': BBBB┤
+BBBBmss	mm:ss ├'AM/PM': BBBB┤	mm:ss ├'am/pm': BBBB┤	mm:ss ├'Tageshälfte': BBBB┤	mm:ss ├'cadran': BBBB┤	mm:ss ├'ص/م': BBBB┤	mm:ss ├'AM/PM': BBBB┤
+BBBBmssS	mm:ss.S ├'AM/PM': BBBB┤	mm:ss.S ├'am/pm': BBBB┤	mm:ss,S ├'Tageshälfte': BBBB┤	mm:ss,S ├'cadran': BBBB┤	mm:ss٫S ├'ص/م': BBBB┤	mm:ss.S ├'AM/PM': BBBB┤
+BBBBmssSS	mm:ss.SS ├'AM/PM': BBBB┤	mm:ss.SS ├'am/pm': BBBB┤	mm:ss,SS ├'Tageshälfte': BBBB┤	mm:ss,SS ├'cadran': BBBB┤	mm:ss٫SS ├'ص/م': BBBB┤	mm:ss.SS ├'AM/PM': BBBB┤
+BBBBmssSSS	mm:ss.SSS ├'AM/PM': BBBB┤	mm:ss.SSS ├'am/pm': BBBB┤	mm:ss,SSS ├'Tageshälfte': BBBB┤	mm:ss,SSS ├'cadran': BBBB┤	mm:ss٫SSS ├'ص/م': BBBB┤	mm:ss.SSS ├'AM/PM': BBBB┤
+BBBBs	s ├'AM/PM': BBBB┤	s ├'am/pm': BBBB┤	s ├'Tageshälfte': BBBB┤	s ├'cadran': BBBB┤	s ├'ص/م': BBBB┤	s ├'AM/PM': BBBB┤
+BBBBsS	s.S ├'AM/PM': BBBB┤	s.S ├'am/pm': BBBB┤	s,S ├'Tageshälfte': BBBB┤	s,S ├'cadran': BBBB┤	s٫S ├'ص/م': BBBB┤	s.S ├'AM/PM': BBBB┤
+BBBBsSS	s.SS ├'AM/PM': BBBB┤	s.SS ├'am/pm': BBBB┤	s,SS ├'Tageshälfte': BBBB┤	s,SS ├'cadran': BBBB┤	s٫SS ├'ص/م': BBBB┤	s.SS ├'AM/PM': BBBB┤
+BBBBsSSS	s.SSS ├'AM/PM': BBBB┤	s.SSS ├'am/pm': BBBB┤	s,SSS ├'Tageshälfte': BBBB┤	s,SSS ├'cadran': BBBB┤	s٫SSS ├'ص/م': BBBB┤	s.SSS ├'AM/PM': BBBB┤
+BBBBss	s ├'AM/PM': BBBB┤	s ├'am/pm': BBBB┤	s ├'Tageshälfte': BBBB┤	s ├'cadran': BBBB┤	s ├'ص/م': BBBB┤	s ├'AM/PM': BBBB┤
+BBBBssS	S ('second': s)	S ('second': s)	S ('Sekunde': s)	S ('seconde': s)	S ('الثواني': s)	S ('second': s)
+BBBBssSS	s.SS ├'AM/PM': BBBB┤	s.SS ├'am/pm': BBBB┤	s,SS ├'Tageshälfte': BBBB┤	s,SS ├'cadran': BBBB┤	s٫SS ├'ص/م': BBBB┤	s.SS ├'AM/PM': BBBB┤
+BBBBssSSS	s.SSS ├'AM/PM': BBBB┤	s.SSS ├'am/pm': BBBB┤	s,SSS ├'Tageshälfte': BBBB┤	s,SSS ├'cadran': BBBB┤	s٫SSS ├'ص/م': BBBB┤	s.SSS ├'AM/PM': BBBB┤
+BS	S ├'AM/PM': B┤	S ├'am/pm': B┤	S ├'Tageshälfte': B┤	S ├'cadran': B┤	S ├'ص/م': B┤	S ├'AM/PM': B┤
+BSS	SS ├'AM/PM': B┤	SS ├'am/pm': B┤	SS ├'Tageshälfte': B┤	SS ├'cadran': B┤	SS ├'ص/م': B┤	SS ├'AM/PM': B┤
+BSSS	SSS ├'AM/PM': B┤	SSS ├'am/pm': B┤	SSS ├'Tageshälfte': B┤	SSS ├'cadran': B┤	SSS ├'ص/م': B┤	SSS ├'AM/PM': B┤
+Bm	m ├'AM/PM': B┤	m ├'am/pm': B┤	m ├'Tageshälfte': B┤	m ├'cadran': B┤	m ├'ص/م': B┤	m ├'AM/PM': B┤
+BmS	mm:ss.S ├'AM/PM': B┤	mm:ss.S ├'am/pm': B┤	mm:ss,S ├'Tageshälfte': B┤	mm:ss,S ├'cadran': B┤	mm:ss٫S ├'ص/م': B┤	mm:ss.S ├'AM/PM': B┤
+BmSS	mm:ss.SS ├'AM/PM': B┤	mm:ss.SS ├'am/pm': B┤	mm:ss,SS ├'Tageshälfte': B┤	mm:ss,SS ├'cadran': B┤	mm:ss٫SS ├'ص/م': B┤	mm:ss.SS ├'AM/PM': B┤
+BmSSS	mm:ss.SSS ├'AM/PM': B┤	mm:ss.SSS ├'am/pm': B┤	mm:ss,SSS ├'Tageshälfte': B┤	mm:ss,SSS ├'cadran': B┤	mm:ss٫SSS ├'ص/م': B┤	mm:ss.SSS ├'AM/PM': B┤
+Bmm	m ├'AM/PM': B┤	m ├'am/pm': B┤	m ├'Tageshälfte': B┤	m ├'cadran': B┤	m ├'ص/م': B┤	m ├'AM/PM': B┤
+BmmS	mm:ss.S ├'AM/PM': B┤	mm:ss.S ├'am/pm': B┤	mm:ss,S ├'Tageshälfte': B┤	mm:ss,S ├'cadran': B┤	mm:ss٫S ├'ص/م': B┤	mm:ss.S ├'AM/PM': B┤
+BmmSS	mm:ss.SS ├'AM/PM': B┤	mm:ss.SS ├'am/pm': B┤	mm:ss,SS ├'Tageshälfte': B┤	mm:ss,SS ├'cadran': B┤	mm:ss٫SS ├'ص/م': B┤	mm:ss.SS ├'AM/PM': B┤
+BmmSSS	mm:ss.SSS ├'AM/PM': B┤	mm:ss.SSS ├'am/pm': B┤	mm:ss,SSS ├'Tageshälfte': B┤	mm:ss,SSS ├'cadran': B┤	mm:ss٫SSS ├'ص/م': B┤	mm:ss.SSS ├'AM/PM': B┤
+Bmms	mm:ss ├'AM/PM': B┤	mm:ss ├'am/pm': B┤	mm:ss ├'Tageshälfte': B┤	mm:ss ├'cadran': B┤	mm:ss ├'ص/م': B┤	mm:ss ├'AM/PM': B┤
+BmmsS	mm:ss.S ├'AM/PM': B┤	mm:ss.S ├'am/pm': B┤	mm:ss,S ├'Tageshälfte': B┤	mm:ss,S ├'cadran': B┤	mm:ss٫S ├'ص/م': B┤	mm:ss.S ├'AM/PM': B┤
+BmmsSS	mm:ss.SS ├'AM/PM': B┤	mm:ss.SS ├'am/pm': B┤	mm:ss,SS ├'Tageshälfte': B┤	mm:ss,SS ├'cadran': B┤	mm:ss٫SS ├'ص/م': B┤	mm:ss.SS ├'AM/PM': B┤
+BmmsSSS	mm:ss.SSS ├'AM/PM': B┤	mm:ss.SSS ├'am/pm': B┤	mm:ss,SSS ├'Tageshälfte': B┤	mm:ss,SSS ├'cadran': B┤	mm:ss٫SSS ├'ص/م': B┤	mm:ss.SSS ├'AM/PM': B┤
+Bmmss	mm:ss ├'AM/PM': B┤	mm:ss ├'am/pm': B┤	mm:ss ├'Tageshälfte': B┤	mm:ss ├'cadran': B┤	mm:ss ├'ص/م': B┤	mm:ss ├'AM/PM': B┤
+BmmssS	mm:ss.S ├'AM/PM': B┤	mm:ss.S ├'am/pm': B┤	mm:ss,S ├'Tageshälfte': B┤	mm:ss,S ├'cadran': B┤	mm:ss٫S ├'ص/م': B┤	mm:ss.S ├'AM/PM': B┤
+BmmssSS	mm:ss.SS ├'AM/PM': B┤	mm:ss.SS ├'am/pm': B┤	mm:ss,SS ├'Tageshälfte': B┤	mm:ss,SS ├'cadran': B┤	mm:ss٫SS ├'ص/م': B┤	mm:ss.SS ├'AM/PM': B┤
+BmmssSSS	mm:ss.SSS ├'AM/PM': B┤	mm:ss.SSS ├'am/pm': B┤	mm:ss,SSS ├'Tageshälfte': B┤	mm:ss,SSS ├'cadran': B┤	mm:ss٫SSS ├'ص/م': B┤	mm:ss.SSS ├'AM/PM': B┤
+Bms	mm:ss ├'AM/PM': B┤	mm:ss ├'am/pm': B┤	mm:ss ├'Tageshälfte': B┤	mm:ss ├'cadran': B┤	mm:ss ├'ص/م': B┤	mm:ss ├'AM/PM': B┤
+BmsS	mm:ss.S ├'AM/PM': B┤	mm:ss.S ├'am/pm': B┤	mm:ss,S ├'Tageshälfte': B┤	mm:ss,S ├'cadran': B┤	mm:ss٫S ├'ص/م': B┤	mm:ss.S ├'AM/PM': B┤
+BmsSS	mm:ss.SS ├'AM/PM': B┤	mm:ss.SS ├'am/pm': B┤	mm:ss,SS ├'Tageshälfte': B┤	mm:ss,SS ├'cadran': B┤	mm:ss٫SS ├'ص/م': B┤	mm:ss.SS ├'AM/PM': B┤
+BmsSSS	mm:ss.SSS ├'AM/PM': B┤	mm:ss.SSS ├'am/pm': B┤	mm:ss,SSS ├'Tageshälfte': B┤	mm:ss,SSS ├'cadran': B┤	mm:ss٫SSS ├'ص/م': B┤	mm:ss.SSS ├'AM/PM': B┤
+Bmss	mm:ss ├'AM/PM': B┤	mm:ss ├'am/pm': B┤	mm:ss ├'Tageshälfte': B┤	mm:ss ├'cadran': B┤	mm:ss ├'ص/م': B┤	mm:ss ├'AM/PM': B┤
+BmssS	mm:ss.S ├'AM/PM': B┤	mm:ss.S ├'am/pm': B┤	mm:ss,S ├'Tageshälfte': B┤	mm:ss,S ├'cadran': B┤	mm:ss٫S ├'ص/م': B┤	mm:ss.S ├'AM/PM': B┤
+BmssSS	mm:ss.SS ├'AM/PM': B┤	mm:ss.SS ├'am/pm': B┤	mm:ss,SS ├'Tageshälfte': B┤	mm:ss,SS ├'cadran': B┤	mm:ss٫SS ├'ص/م': B┤	mm:ss.SS ├'AM/PM': B┤
+BmssSSS	mm:ss.SSS ├'AM/PM': B┤	mm:ss.SSS ├'am/pm': B┤	mm:ss,SSS ├'Tageshälfte': B┤	mm:ss,SSS ├'cadran': B┤	mm:ss٫SSS ├'ص/م': B┤	mm:ss.SSS ├'AM/PM': B┤
+Bs	s ├'AM/PM': B┤	s ├'am/pm': B┤	s ├'Tageshälfte': B┤	s ├'cadran': B┤	s ├'ص/م': B┤	s ├'AM/PM': B┤
+BsS	s.S ├'AM/PM': B┤	s.S ├'am/pm': B┤	s,S ├'Tageshälfte': B┤	s,S ├'cadran': B┤	s٫S ├'ص/م': B┤	s.S ├'AM/PM': B┤
+BsSS	s.SS ├'AM/PM': B┤	s.SS ├'am/pm': B┤	s,SS ├'Tageshälfte': B┤	s,SS ├'cadran': B┤	s٫SS ├'ص/م': B┤	s.SS ├'AM/PM': B┤
+BsSSS	s.SSS ├'AM/PM': B┤	s.SSS ├'am/pm': B┤	s,SSS ├'Tageshälfte': B┤	s,SSS ├'cadran': B┤	s٫SSS ├'ص/م': B┤	s.SSS ├'AM/PM': B┤
+Bss	s ├'AM/PM': B┤	s ├'am/pm': B┤	s ├'Tageshälfte': B┤	s ├'cadran': B┤	s ├'ص/م': B┤	s ├'AM/PM': B┤
+BssS	S ('second': s)	S ('second': s)	S ('Sekunde': s)	S ('seconde': s)	S ('الثواني': s)	S ('second': s)
+BssSS	s.SS ├'AM/PM': B┤	s.SS ├'am/pm': B┤	s,SS ├'Tageshälfte': B┤	s,SS ├'cadran': B┤	s٫SS ├'ص/م': B┤	s.SS ├'AM/PM': B┤
+BssSSS	s.SSS ├'AM/PM': B┤	s.SSS ├'am/pm': B┤	s,SSS ├'Tageshälfte': B┤	s,SSS ├'cadran': B┤	s٫SSS ├'ص/م': B┤	s.SSS ├'AM/PM': B┤
+EEE	ccc	ccc	ccc	EEE	ccc	ccc
+EEEE	cccc	cccc	cccc	EEEE	cccc	cccc
+EEEEE	ccccc	ccccc	ccccc	EEEEE	ccccc	ccccc
+EEEEEGGG	GGG ccccc	GGG ccccc	GGG ccccc	GGG EEEEE	GGG ccccc	GGG ccccc
+EEEEEGGGG	GGGG ccccc	GGGG ccccc	GGGG ccccc	GGGG EEEEE	GGGG ccccc	GGGG ccccc
+EEEEEGGGGG	GGGGG ccccc	GGGGG ccccc	GGGGG ccccc	GGGGG EEEEE	GGGGG ccccc	GGGGG ccccc
+EEEEEGGGGGM	L GGGGG	L GGGGG	GGGGG L	GGGGG L	GGGGG L	GGGGG L
+EEEEEGGGGGMM	LL GGGGG	LL GGGGG	GGGGG LL	GGGGG LL	GGGGG LL	GGGGG LL
+EEEEEGGGGGMMM	LLL GGGGG	LLL GGGGG	GGGGG LLL	GGGGG LLL	GGGGG LLL	GGGGG LLL
+EEEEEGGGGGMMMM	LLLL GGGGG	LLLL GGGGG	GGGGG LLLL	GGGGG LLLL	GGGGG LLLL	GGGGG LLLL
+EEEEEGGGGGMMMMM	GGGGG ('month': LLLLL)	GGGGG ('month': LLLLL)	GGGGG ('Monat': LLLLL)	GGGGG ('mois': LLLLL)	GGGGG ('الشهر': LLLLL)	GGGGG ('month': LLLLL)
+EEEEEGGGGGMMMMMd	EEEEE, MMMMM d GGGGG	EEEEE d MMMMM GGGGG	GGGGG EEEEE, d. MMMMM	GGGGG EEEEE d MMMMM	GGGGG EEEEE، d MMMMM	GGGGG MMMMM d, EEEEE
+EEEEEGGGGGMMMMMdd	EEEEE, MMMMM dd GGGGG	EEEEE dd MMMMM GGGGG	GGGGG EEEEE, dd. MMMMM	GGGGG EEEEE dd MMMMM	GGGGG EEEEE، dd MMMMM	GGGGG MMMMM dd, EEEEE
+EEEEEGGGGGMMMMd	EEEEE, MMMM d GGGGG	EEEEE d MMMM GGGGG	GGGGG EEEEE, d. MMMM	GGGGG EEEEE d MMMM	GGGGG EEEEE، d MMMM	GGGGG MMMM d, EEEEE
+EEEEEGGGGGMMMMdd	EEEEE, MMMM dd GGGGG	EEEEE dd MMMM GGGGG	GGGGG EEEEE, dd. MMMM	GGGGG EEEEE dd MMMM	GGGGG EEEEE، dd MMMM	GGGGG MMMM dd, EEEEE
+EEEEEGGGGGMMMd	EEEEE, MMM d GGGGG	EEEEE d MMM GGGGG	GGGGG EEEEE, d. MMM	GGGGG EEEEE d MMM	GGGGG EEEEE، d MMM	GGGGG MMM d, EEEEE
+EEEEEGGGGGMMMdd	EEEEE, MMM dd GGGGG	EEEEE dd MMM GGGGG	GGGGG EEEEE, dd. MMM	GGGGG EEEEE dd MMM	GGGGG EEEEE، dd MMM	GGGGG MMM dd, EEEEE
+EEEEEGGGGGMMd	EEEEE, MM/d GGGGG	EEEEE dd/MM GGGGG	GGGGG EEEEE, d.MM.	GGGGG EEEEE dd/MM	GGGGG EEEEE، d‏/MM	GGGGG MM-dd, EEEEE
+EEEEEGGGGGMMdd	EEEEE, MM/dd GGGGG	EEEEE dd/MM GGGGG	GGGGG EEEEE, dd.MM.	GGGGG EEEEE dd/MM	GGGGG EEEEE، dd‏/MM	GGGGG MM-dd, EEEEE
+EEEEEGGGGGMd	EEEEE, M/d GGGGG	EEEEE dd/MM GGGGG	GGGGG EEEEE, d.M.	GGGGG EEEEE dd/MM	GGGGG EEEEE، d‏/M	GGGGG MM-dd, EEEEE
+EEEEEGGGGGMdd	EEEEE, M/dd GGGGG	EEEEE dd/MM GGGGG	GGGGG EEEEE, dd.M.	GGGGG EEEEE dd/MM	GGGGG EEEEE، dd‏/M	GGGGG MM-dd, EEEEE
+EEEEEGGGGGd	d EEEEE GGGGG	EEEEE d GGGGG	GGGGG EEEEE, d.	GGGGG EEEEE d	GGGGG EEEEE، d	GGGGG d, EEEEE
+EEEEEGGGGGdd	dd EEEEE GGGGG	EEEEE dd GGGGG	GGGGG EEEEE, dd.	GGGGG EEEEE dd	GGGGG EEEEE، dd	GGGGG dd, EEEEE
+EEEEEGGGGGy	y GGGGG ccccc	y GGGGG ccccc	y GGGGG ccccc	y GGGGG EEEEE	y GGGGG ccccc	GGGGG y ccccc
+EEEEEGGGGGyM	M/y GGGGG ccccc	M/y GGGGG ccccc	MM/y GGGGG ccccc	MM/y GGGGG EEEEE	MM، y GGGGG ccccc	GGGGG y MMM ccccc
+EEEEEGGGGGyMM	MM/y GGGGG ccccc	MM/y GGGGG ccccc	MM/y GGGGG ccccc	MM/y GGGGG EEEEE	MM، y GGGGG ccccc	GGGGG y MMM ccccc
+EEEEEGGGGGyMMM	MMM y GGGGG ccccc	MMM y GGGGG ccccc	MMM y GGGGG ccccc	MMM y GGGGG EEEEE	MMM y GGGGG ccccc	GGGGG y MMM ccccc
+EEEEEGGGGGyMMMM	MMMM y GGGGG ccccc	MMMM y GGGGG ccccc	MMMM y GGGGG ccccc	MMMM y GGGGG EEEEE	MMMM y GGGGG ccccc	GGGGG y MMMM ccccc
+EEEEEGGGGGyMMMMM	MMMMM y GGGGG ccccc	MMMMM y GGGGG ccccc	MMMMM y GGGGG ccccc	MMMMM y GGGGG EEEEE	MMMMM y GGGGG ccccc	GGGGG y MMMMM ccccc
+EEEEEGGGGGyMMMMMd	EEEEE, MMMMM d, y GGGGG	EEEEE, d MMMMM y GGGGG	EEEEE, d. MMMMM y GGGGG	EEEEE d MMMMM y GGGGG	EEEEE، d MMMMM y GGGGG	GGGGG y MMMMM d, EEEEE
+EEEEEGGGGGyMMMMMdd	EEEEE, MMMMM dd, y GGGGG	EEEEE, dd MMMMM y GGGGG	EEEEE, dd. MMMMM y GGGGG	EEEEE dd MMMMM y GGGGG	EEEEE، dd MMMMM y GGGGG	GGGGG y MMMMM dd, EEEEE
+EEEEEGGGGGyMMMMd	EEEEE, MMMM d, y GGGGG	EEEEE, d MMMM y GGGGG	EEEEE, d. MMMM y GGGGG	EEEEE d MMMM y GGGGG	EEEEE، d MMMM y GGGGG	GGGGG y MMMM d, EEEEE
+EEEEEGGGGGyMMMMdd	EEEEE, MMMM dd, y GGGGG	EEEEE, dd MMMM y GGGGG	EEEEE, dd. MMMM y GGGGG	EEEEE dd MMMM y GGGGG	EEEEE، dd MMMM y GGGGG	GGGGG y MMMM dd, EEEEE
+EEEEEGGGGGyMMMd	EEEEE, MMM d, y GGGGG	EEEEE, d MMM y GGGGG	EEEEE, d. MMM y GGGGG	EEEEE d MMM y GGGGG	EEEEE، d MMM y GGGGG	GGGGG y MMM d, EEEEE
+EEEEEGGGGGyMMMdd	EEEEE, MMM dd, y GGGGG	EEEEE, dd MMM y GGGGG	EEEEE, dd. MMM y GGGGG	EEEEE dd MMM y GGGGG	EEEEE، dd MMM y GGGGG	GGGGG y MMM dd, EEEEE
+EEEEEGGGGGyMMd	EEEEE, MM/d/y GGGGG	EEEEE, d/MM/y GGGGG	EEEEE, dd.MM.y GGGGG	EEEEE dd/MM/y GGGGG	EEEEE d/MM/y GGGGG	GGGGG y MMM d, EEEEE
+EEEEEGGGGGyMMdd	EEEEE, MM/dd/y GGGGG	EEEEE, dd/MM/y GGGGG	EEEEE, dd.MM.y GGGGG	EEEEE dd/MM/y GGGGG	EEEEE dd/MM/y GGGGG	GGGGG y MMM dd, EEEEE
+EEEEEGGGGGyMd	EEEEE, M/d/y GGGGG	EEEEE, d/M/y GGGGG	EEEEE, dd.MM.y GGGGG	EEEEE dd/MM/y GGGGG	EEEEE d/M/y GGGGG	GGGGG y MMM d, EEEEE
+EEEEEGGGGGyMdd	EEEEE, M/dd/y GGGGG	EEEEE, dd/M/y GGGGG	EEEEE, dd.MM.y GGGGG	EEEEE dd/MM/y GGGGG	EEEEE dd/M/y GGGGG	GGGGG y MMM dd, EEEEE
+EEEEEGGGGGyd	y GGGGG ('day': d EEEEE)	y GGGGG ('day': EEEEE d)	y GGGGG ('Tag': EEEEE, d.)	y GGGGG ('jour': EEEEE d)	y GGGGG ('يوم': EEEEE، d)	GGGGG y ('day': d, EEEEE)
+EEEEEGGGGGydd	y GGGGG ('day': dd EEEEE)	y GGGGG ('day': EEEEE dd)	y GGGGG ('Tag': EEEEE, dd.)	y GGGGG ('jour': EEEEE dd)	y GGGGG ('يوم': EEEEE، dd)	GGGGG y ('day': dd, EEEEE)
+EEEEEGGGGGyy	yy GGGGG ccccc	yy GGGGG ccccc	yy GGGGG ccccc	yy GGGGG EEEEE	yy GGGGG ccccc	GGGGG yy ccccc
+EEEEEGGGGGyyM	M/yy GGGGG ccccc	M/yy GGGGG ccccc	MM/yy GGGGG ccccc	MM/yy GGGGG EEEEE	MM، yy GGGGG ccccc	GGGGG yy MMM ccccc
+EEEEEGGGGGyyMM	MM/yy GGGGG ccccc	MM/yy GGGGG ccccc	MM/yy GGGGG ccccc	MM/yy GGGGG EEEEE	MM، yy GGGGG ccccc	GGGGG yy MMM ccccc
+EEEEEGGGGGyyMMM	MMM yy GGGGG ccccc	MMM yy GGGGG ccccc	MMM yy GGGGG ccccc	MMM yy GGGGG EEEEE	MMM yy GGGGG ccccc	GGGGG yy MMM ccccc
+EEEEEGGGGGyyMMMM	MMMM yy GGGGG ccccc	MMMM yy GGGGG ccccc	MMMM yy GGGGG ccccc	MMMM yy GGGGG EEEEE	MMMM yy GGGGG ccccc	GGGGG yy MMMM ccccc
+EEEEEGGGGGyyMMMMM	MMMMM yy GGGGG ccccc	MMMMM yy GGGGG ccccc	MMMMM yy GGGGG ccccc	MMMMM yy GGGGG EEEEE	MMMMM yy GGGGG ccccc	GGGGG yy MMMMM ccccc
+EEEEEGGGGGyyMMMMMd	EEEEE, MMMMM d, yy GGGGG	EEEEE, d MMMMM yy GGGGG	EEEEE, d. MMMMM yy GGGGG	EEEEE d MMMMM yy GGGGG	EEEEE، d MMMMM yy GGGGG	GGGGG yy MMMMM d, EEEEE
+EEEEEGGGGGyyMMMMMdd	EEEEE, MMMMM dd, yy GGGGG	EEEEE, dd MMMMM yy GGGGG	EEEEE, dd. MMMMM yy GGGGG	EEEEE dd MMMMM yy GGGGG	EEEEE، dd MMMMM yy GGGGG	GGGGG yy MMMMM dd, EEEEE
+EEEEEGGGGGyyMMMMd	EEEEE, MMMM d, yy GGGGG	EEEEE, d MMMM yy GGGGG	EEEEE, d. MMMM yy GGGGG	EEEEE d MMMM yy GGGGG	EEEEE، d MMMM yy GGGGG	GGGGG yy MMMM d, EEEEE
+EEEEEGGGGGyyMMMMdd	EEEEE, MMMM dd, yy GGGGG	EEEEE, dd MMMM yy GGGGG	EEEEE, dd. MMMM yy GGGGG	EEEEE dd MMMM yy GGGGG	EEEEE، dd MMMM yy GGGGG	GGGGG yy MMMM dd, EEEEE
+EEEEEGGGGGyyMMMd	EEEEE, MMM d, yy GGGGG	EEEEE, d MMM yy GGGGG	EEEEE, d. MMM yy GGGGG	EEEEE d MMM yy GGGGG	EEEEE، d MMM yy GGGGG	GGGGG yy MMM d, EEEEE
+EEEEEGGGGGyyMMMdd	EEEEE, MMM dd, yy GGGGG	EEEEE, dd MMM yy GGGGG	EEEEE, dd. MMM yy GGGGG	EEEEE dd MMM yy GGGGG	EEEEE، dd MMM yy GGGGG	GGGGG yy MMM dd, EEEEE
+EEEEEGGGGGyyMMd	EEEEE, MM/d/yy GGGGG	EEEEE, d/MM/yy GGGGG	EEEEE, dd.MM.yy GGGGG	EEEEE dd/MM/yy GGGGG	EEEEE d/MM/yy GGGGG	GGGGG yy MMM d, EEEEE
+EEEEEGGGGGyyMMdd	EEEEE, MM/dd/yy GGGGG	EEEEE, dd/MM/yy GGGGG	EEEEE, dd.MM.yy GGGGG	EEEEE dd/MM/yy GGGGG	EEEEE dd/MM/yy GGGGG	GGGGG yy MMM dd, EEEEE
+EEEEEGGGGGyyMd	EEEEE, M/d/yy GGGGG	EEEEE, d/M/yy GGGGG	EEEEE, dd.MM.yy GGGGG	EEEEE dd/MM/yy GGGGG	EEEEE d/M/yy GGGGG	GGGGG yy MMM d, EEEEE
+EEEEEGGGGGyyMdd	EEEEE, M/dd/yy GGGGG	EEEEE, dd/M/yy GGGGG	EEEEE, dd.MM.yy GGGGG	EEEEE dd/MM/yy GGGGG	EEEEE dd/M/yy GGGGG	GGGGG yy MMM dd, EEEEE
+EEEEEGGGGGyyd	d EEEEE yy GGGGG	EEEEE d yy GGGGG	yy GGGGG EEEEE, d.	yy GGGGG EEEEE d	yy GGGGG EEEEE، d	GGGGG yy d, EEEEE
+EEEEEGGGGGyydd	yy GGGGG ('day': dd EEEEE)	yy GGGGG ('day': EEEEE dd)	yy GGGGG ('Tag': EEEEE, dd.)	yy GGGGG ('jour': EEEEE dd)	yy GGGGG ('يوم': EEEEE، dd)	GGGGG yy ('day': dd, EEEEE)
+EEEEEGGGGM	L GGGG	L GGGG	GGGG L	GGGG L	GGGG L	GGGG L
+EEEEEGGGGMM	GGGG ('month': LL)	GGGG ('month': LL)	GGGG ('Monat': LL)	GGGG ('mois': LL)	GGGG ('الشهر': LL)	GGGG ('month': LL)
+EEEEEGGGGMMM	LLL GGGG	LLL GGGG	GGGG LLL	GGGG LLL	GGGG LLL	GGGG LLL
+EEEEEGGGGMMMM	GGGG ('month': LLLL)	GGGG ('month': LLLL)	GGGG ('Monat': LLLL)	GGGG ('mois': LLLL)	GGGG ('الشهر': LLLL)	GGGG ('month': LLLL)
+EEEEEGGGGMMMMM	GGGG ('month': LLLLL)	GGGG ('month': LLLLL)	GGGG ('Monat': LLLLL)	GGGG ('mois': LLLLL)	GGGG ('الشهر': LLLLL)	GGGG ('month': LLLLL)
+EEEEEGGGGMMMMMd	EEEEE, MMMMM d GGGG	EEEEE d MMMMM GGGG	GGGG EEEEE, d. MMMMM	GGGG EEEEE d MMMMM	GGGG EEEEE، d MMMMM	GGGG MMMMM d, EEEEE
+EEEEEGGGGMMMMMdd	EEEEE, MMMMM dd GGGG	EEEEE dd MMMMM GGGG	GGGG EEEEE, dd. MMMMM	GGGG EEEEE dd MMMMM	GGGG EEEEE، dd MMMMM	GGGG MMMMM dd, EEEEE
+EEEEEGGGGMMMMd	EEEEE, MMMM d GGGG	EEEEE d MMMM GGGG	GGGG EEEEE, d. MMMM	GGGG EEEEE d MMMM	GGGG EEEEE، d MMMM	GGGG MMMM d, EEEEE
+EEEEEGGGGMMMMdd	EEEEE, MMMM dd GGGG	EEEEE dd MMMM GGGG	GGGG EEEEE, dd. MMMM	GGGG EEEEE dd MMMM	GGGG EEEEE، dd MMMM	GGGG MMMM dd, EEEEE
+EEEEEGGGGMMMd	EEEEE, MMM d GGGG	EEEEE d MMM GGGG	GGGG EEEEE, d. MMM	GGGG EEEEE d MMM	GGGG EEEEE، d MMM	GGGG MMM d, EEEEE
+EEEEEGGGGMMMdd	EEEEE, MMM dd GGGG	EEEEE dd MMM GGGG	GGGG EEEEE, dd. MMM	GGGG EEEEE dd MMM	GGGG EEEEE، dd MMM	GGGG MMM dd, EEEEE
+EEEEEGGGGMMd	EEEEE, MM/d GGGG	EEEEE dd/MM GGGG	GGGG EEEEE, d.MM.	GGGG EEEEE dd/MM	GGGG EEEEE، d‏/MM	GGGG MM-dd, EEEEE
+EEEEEGGGGMMdd	EEEEE, MM/dd GGGG	EEEEE dd/MM GGGG	GGGG EEEEE, dd.MM.	GGGG EEEEE dd/MM	GGGG EEEEE، dd‏/MM	GGGG MM-dd, EEEEE
+EEEEEGGGGMd	EEEEE, M/d GGGG	EEEEE dd/MM GGGG	GGGG EEEEE, d.M.	GGGG EEEEE dd/MM	GGGG EEEEE، d‏/M	GGGG MM-dd, EEEEE
+EEEEEGGGGMdd	EEEEE, M/dd GGGG	EEEEE dd/MM GGGG	GGGG EEEEE, dd.M.	GGGG EEEEE dd/MM	GGGG EEEEE، dd‏/M	GGGG MM-dd, EEEEE
+EEEEEGGGGd	d EEEEE GGGG	EEEEE d GGGG	GGGG EEEEE, d.	GGGG EEEEE d	GGGG EEEEE، d	GGGG d, EEEEE
+EEEEEGGGGdd	dd EEEEE GGGG	EEEEE dd GGGG	GGGG EEEEE, dd.	GGGG EEEEE dd	GGGG EEEEE، dd	GGGG dd, EEEEE
+EEEEEGGGGy	y GGGG ccccc	y GGGG ccccc	y GGGG ccccc	y GGGG EEEEE	y GGGG ccccc	GGGG y ccccc
+EEEEEGGGGyM	M/y GGGG ccccc	M/y GGGG ccccc	MM/y GGGG ccccc	MM/y GGGG EEEEE	MM، y GGGG ccccc	GGGG y MMM ccccc
+EEEEEGGGGyMM	MM/y GGGG ccccc	MM/y GGGG ccccc	MM/y GGGG ccccc	MM/y GGGG EEEEE	MM، y GGGG ccccc	GGGG y MMM ccccc
+EEEEEGGGGyMMM	MMM y GGGG ccccc	MMM y GGGG ccccc	MMM y GGGG ccccc	MMM y GGGG EEEEE	MMM y GGGG ccccc	GGGG y MMM ccccc
+EEEEEGGGGyMMMM	MMMM y GGGG ccccc	MMMM y GGGG ccccc	MMMM y GGGG ccccc	MMMM y GGGG EEEEE	MMMM y GGGG ccccc	GGGG y MMMM ccccc
+EEEEEGGGGyMMMMM	MMMMM y GGGG ccccc	MMMMM y GGGG ccccc	MMMMM y GGGG ccccc	MMMMM y GGGG EEEEE	MMMMM y GGGG ccccc	GGGG y MMMMM ccccc
+EEEEEGGGGyMMMMMd	EEEEE, MMMMM d, y GGGG	EEEEE, d MMMMM y GGGG	EEEEE, d. MMMMM y GGGG	EEEEE d MMMMM y GGGG	EEEEE، d MMMMM y GGGG	GGGG y MMMMM d, EEEEE
+EEEEEGGGGyMMMMMdd	EEEEE, MMMMM dd, y GGGG	EEEEE, dd MMMMM y GGGG	EEEEE, dd. MMMMM y GGGG	EEEEE dd MMMMM y GGGG	EEEEE، dd MMMMM y GGGG	GGGG y MMMMM dd, EEEEE
+EEEEEGGGGyMMMMd	EEEEE, MMMM d, y GGGG	EEEEE, d MMMM y GGGG	EEEEE, d. MMMM y GGGG	EEEEE d MMMM y GGGG	EEEEE، d MMMM y GGGG	GGGG y MMMM d, EEEEE
+EEEEEGGGGyMMMMdd	EEEEE, MMMM dd, y GGGG	EEEEE, dd MMMM y GGGG	EEEEE, dd. MMMM y GGGG	EEEEE dd MMMM y GGGG	EEEEE، dd MMMM y GGGG	GGGG y MMMM dd, EEEEE
+EEEEEGGGGyMMMd	EEEEE, MMM d, y GGGG	EEEEE, d MMM y GGGG	EEEEE, d. MMM y GGGG	EEEEE d MMM y GGGG	EEEEE، d MMM y GGGG	GGGG y MMM d, EEEEE
+EEEEEGGGGyMMMdd	EEEEE, MMM dd, y GGGG	EEEEE, dd MMM y GGGG	EEEEE, dd. MMM y GGGG	EEEEE dd MMM y GGGG	EEEEE، dd MMM y GGGG	GGGG y MMM dd, EEEEE
+EEEEEGGGGyMMd	EEEEE, MM/d/y GGGG	EEEEE, d/MM/y GGGG	EEEEE, dd.MM.y GGGG	EEEEE dd/MM/y GGGG	EEEEE d/MM/y GGGG	GGGG y MMM d, EEEEE
+EEEEEGGGGyMMdd	EEEEE, MM/dd/y GGGG	EEEEE, dd/MM/y GGGG	EEEEE, dd.MM.y GGGG	EEEEE dd/MM/y GGGG	EEEEE dd/MM/y GGGG	GGGG y MMM dd, EEEEE
+EEEEEGGGGyMd	EEEEE, M/d/y GGGG	EEEEE, d/M/y GGGG	EEEEE, dd.MM.y GGGG	EEEEE dd/MM/y GGGG	EEEEE d/M/y GGGG	GGGG y MMM d, EEEEE
+EEEEEGGGGyMdd	EEEEE, M/dd/y GGGG	EEEEE, dd/M/y GGGG	EEEEE, dd.MM.y GGGG	EEEEE dd/MM/y GGGG	EEEEE dd/M/y GGGG	GGGG y MMM dd, EEEEE
+EEEEEGGGGyd	y GGGG ('day': d EEEEE)	y GGGG ('day': EEEEE d)	y GGGG ('Tag': EEEEE, d.)	y GGGG ('jour': EEEEE d)	y GGGG ('يوم': EEEEE، d)	GGGG y ('day': d, EEEEE)
+EEEEEGGGGydd	y GGGG ('day': dd EEEEE)	y GGGG ('day': EEEEE dd)	y GGGG ('Tag': EEEEE, dd.)	y GGGG ('jour': EEEEE dd)	y GGGG ('يوم': EEEEE، dd)	GGGG y ('day': dd, EEEEE)
+EEEEEGGGGyy	yy GGGG ccccc	yy GGGG ccccc	yy GGGG ccccc	yy GGGG EEEEE	yy GGGG ccccc	GGGG yy ccccc
+EEEEEGGGGyyM	M/yy GGGG ccccc	M/yy GGGG ccccc	MM/yy GGGG ccccc	MM/yy GGGG EEEEE	MM، yy GGGG ccccc	GGGG yy MMM ccccc
+EEEEEGGGGyyMM	MM/yy GGGG ccccc	MM/yy GGGG ccccc	MM/yy GGGG ccccc	MM/yy GGGG EEEEE	MM، yy GGGG ccccc	GGGG yy MMM ccccc
+EEEEEGGGGyyMMM	MMM yy GGGG ccccc	MMM yy GGGG ccccc	MMM yy GGGG ccccc	MMM yy GGGG EEEEE	MMM yy GGGG ccccc	GGGG yy MMM ccccc
+EEEEEGGGGyyMMMM	MMMM yy GGGG ccccc	MMMM yy GGGG ccccc	MMMM yy GGGG ccccc	MMMM yy GGGG EEEEE	MMMM yy GGGG ccccc	GGGG yy MMMM ccccc
+EEEEEGGGGyyMMMMM	MMMMM yy GGGG ccccc	MMMMM yy GGGG ccccc	MMMMM yy GGGG ccccc	MMMMM yy GGGG EEEEE	MMMMM yy GGGG ccccc	GGGG yy MMMMM ccccc
+EEEEEGGGGyyMMMMMd	EEEEE, MMMMM d, yy GGGG	EEEEE, d MMMMM yy GGGG	EEEEE, d. MMMMM yy GGGG	EEEEE d MMMMM yy GGGG	EEEEE، d MMMMM yy GGGG	GGGG yy MMMMM d, EEEEE
+EEEEEGGGGyyMMMMMdd	EEEEE, MMMMM dd, yy GGGG	EEEEE, dd MMMMM yy GGGG	EEEEE, dd. MMMMM yy GGGG	EEEEE dd MMMMM yy GGGG	EEEEE، dd MMMMM yy GGGG	GGGG yy MMMMM dd, EEEEE
+EEEEEGGGGyyMMMMd	EEEEE, MMMM d, yy GGGG	EEEEE, d MMMM yy GGGG	EEEEE, d. MMMM yy GGGG	EEEEE d MMMM yy GGGG	EEEEE، d MMMM yy GGGG	GGGG yy MMMM d, EEEEE
+EEEEEGGGGyyMMMMdd	EEEEE, MMMM dd, yy GGGG	EEEEE, dd MMMM yy GGGG	EEEEE, dd. MMMM yy GGGG	EEEEE dd MMMM yy GGGG	EEEEE، dd MMMM yy GGGG	GGGG yy MMMM dd, EEEEE
+EEEEEGGGGyyMMMd	EEEEE, MMM d, yy GGGG	EEEEE, d MMM yy GGGG	EEEEE, d. MMM yy GGGG	EEEEE d MMM yy GGGG	EEEEE، d MMM yy GGGG	GGGG yy MMM d, EEEEE
+EEEEEGGGGyyMMMdd	EEEEE, MMM dd, yy GGGG	EEEEE, dd MMM yy GGGG	EEEEE, dd. MMM yy GGGG	EEEEE dd MMM yy GGGG	EEEEE، dd MMM yy GGGG	GGGG yy MMM dd, EEEEE
+EEEEEGGGGyyMMd	EEEEE, MM/d/yy GGGG	EEEEE, d/MM/yy GGGG	EEEEE, dd.MM.yy GGGG	EEEEE dd/MM/yy GGGG	EEEEE d/MM/yy GGGG	GGGG yy MMM d, EEEEE
+EEEEEGGGGyyMMdd	EEEEE, MM/dd/yy GGGG	EEEEE, dd/MM/yy GGGG	EEEEE, dd.MM.yy GGGG	EEEEE dd/MM/yy GGGG	EEEEE dd/MM/yy GGGG	GGGG yy MMM dd, EEEEE
+EEEEEGGGGyyMd	EEEEE, M/d/yy GGGG	EEEEE, d/M/yy GGGG	EEEEE, dd.MM.yy GGGG	EEEEE dd/MM/yy GGGG	EEEEE d/M/yy GGGG	GGGG yy MMM d, EEEEE
+EEEEEGGGGyyMdd	EEEEE, M/dd/yy GGGG	EEEEE, dd/M/yy GGGG	EEEEE, dd.MM.yy GGGG	EEEEE dd/MM/yy GGGG	EEEEE dd/M/yy GGGG	GGGG yy MMM dd, EEEEE
+EEEEEGGGGyyd	yy GGGG ('day': d EEEEE)	yy GGGG ('day': EEEEE d)	yy GGGG ('Tag': EEEEE, d.)	yy GGGG ('jour': EEEEE d)	yy GGGG ('يوم': EEEEE، d)	GGGG yy ('day': d, EEEEE)
+EEEEEGGGGyydd	yy GGGG ('day': dd EEEEE)	yy GGGG ('day': EEEEE dd)	yy GGGG ('Tag': EEEEE, dd.)	yy GGGG ('jour': EEEEE dd)	yy GGGG ('يوم': EEEEE، dd)	GGGG yy ('day': dd, EEEEE)
+EEEEEGGGM	GGG ('month': L)	GGG ('month': L)	GGG ('Monat': L)	GGG ('mois': L)	GGG ('الشهر': L)	GGG ('month': L)
+EEEEEGGGMM	GGG ('month': LL)	GGG ('month': LL)	GGG ('Monat': LL)	GGG ('mois': LL)	GGG ('الشهر': LL)	GGG ('month': LL)
+EEEEEGGGMMM	GGG ('month': LLL)	GGG ('month': LLL)	GGG ('Monat': LLL)	GGG ('mois': LLL)	GGG ('الشهر': LLL)	GGG ('month': LLL)
+EEEEEGGGMMMM	GGG ('month': LLLL)	GGG ('month': LLLL)	GGG ('Monat': LLLL)	GGG ('mois': LLLL)	GGG ('الشهر': LLLL)	GGG ('month': LLLL)
+EEEEEGGGMMMMM	GGG ('month': LLLLL)	GGG ('month': LLLLL)	GGG ('Monat': LLLLL)	GGG ('mois': LLLLL)	GGG ('الشهر': LLLLL)	GGG ('month': LLLLL)
+EEEEEGGGMMMMMd	EEEEE, MMMMM d GGG	EEEEE d MMMMM GGG	GGG EEEEE, d. MMMMM	GGG EEEEE d MMMMM	GGG EEEEE، d MMMMM	GGG MMMMM d, EEEEE
+EEEEEGGGMMMMMdd	EEEEE, MMMMM dd GGG	EEEEE dd MMMMM GGG	GGG EEEEE, dd. MMMMM	GGG EEEEE dd MMMMM	GGG EEEEE، dd MMMMM	GGG MMMMM dd, EEEEE
+EEEEEGGGMMMMd	EEEEE, MMMM d GGG	EEEEE d MMMM GGG	GGG EEEEE, d. MMMM	GGG EEEEE d MMMM	GGG EEEEE، d MMMM	GGG MMMM d, EEEEE
+EEEEEGGGMMMMdd	EEEEE, MMMM dd GGG	EEEEE dd MMMM GGG	GGG EEEEE, dd. MMMM	GGG EEEEE dd MMMM	GGG EEEEE، dd MMMM	GGG MMMM dd, EEEEE
+EEEEEGGGMMMd	EEEEE, MMM d GGG	EEEEE d MMM GGG	GGG EEEEE, d. MMM	GGG EEEEE d MMM	GGG EEEEE، d MMM	GGG MMM d, EEEEE
+EEEEEGGGMMMdd	EEEEE, MMM dd GGG	EEEEE dd MMM GGG	GGG EEEEE, dd. MMM	GGG EEEEE dd MMM	GGG EEEEE، dd MMM	GGG MMM dd, EEEEE
+EEEEEGGGMMd	EEEEE, MM/d GGG	EEEEE dd/MM GGG	GGG EEEEE, d.MM.	GGG EEEEE dd/MM	GGG EEEEE، d‏/MM	GGG MM-dd, EEEEE
+EEEEEGGGMMdd	EEEEE, MM/dd GGG	EEEEE dd/MM GGG	GGG EEEEE, dd.MM.	GGG EEEEE dd/MM	GGG EEEEE، dd‏/MM	GGG MM-dd, EEEEE
+EEEEEGGGMd	EEEEE, M/d GGG	EEEEE dd/MM GGG	GGG EEEEE, d.M.	GGG EEEEE dd/MM	GGG EEEEE، d‏/M	GGG MM-dd, EEEEE
+EEEEEGGGMdd	EEEEE, M/dd GGG	EEEEE dd/MM GGG	GGG EEEEE, dd.M.	GGG EEEEE dd/MM	GGG EEEEE، dd‏/M	GGG MM-dd, EEEEE
+EEEEEGGGd	d EEEEE GGG	EEEEE d GGG	GGG EEEEE, d.	GGG EEEEE d	GGG EEEEE، d	GGG d, EEEEE
+EEEEEGGGdd	dd EEEEE GGG	EEEEE dd GGG	GGG EEEEE, dd.	GGG EEEEE dd	GGG EEEEE، dd	GGG dd, EEEEE
+EEEEEGGGy	y GGG ccccc	y GGG ccccc	y GGG ccccc	y GGG EEEEE	y GGG ccccc	GGG y ccccc
+EEEEEGGGyM	M/y GGG ccccc	M/y GGG ccccc	MM/y GGG ccccc	MM/y GGG EEEEE	MM، y GGG ccccc	GGG y MMM ccccc
+EEEEEGGGyMM	MM/y GGG ccccc	MM/y GGG ccccc	MM/y GGG ccccc	MM/y GGG EEEEE	MM، y GGG ccccc	GGG y MMM ccccc
+EEEEEGGGyMMM	MMM y GGG ccccc	MMM y GGG ccccc	MMM y GGG ccccc	MMM y GGG EEEEE	MMM y GGG ccccc	GGG y MMM ccccc
+EEEEEGGGyMMMM	MMMM y GGG ccccc	MMMM y GGG ccccc	MMMM y GGG ccccc	MMMM y GGG EEEEE	MMMM y GGG ccccc	GGG y MMMM ccccc
+EEEEEGGGyMMMMM	MMMMM y GGG ccccc	MMMMM y GGG ccccc	MMMMM y GGG ccccc	MMMMM y GGG EEEEE	MMMMM y GGG ccccc	GGG y MMMMM ccccc
+EEEEEGGGyMMMMMd	EEEEE, MMMMM d, y GGG	EEEEE, d MMMMM y GGG	EEEEE, d. MMMMM y GGG	EEEEE d MMMMM y GGG	EEEEE، d MMMMM y GGG	GGG y MMMMM d, EEEEE
+EEEEEGGGyMMMMMdd	EEEEE, MMMMM dd, y GGG	EEEEE, dd MMMMM y GGG	EEEEE, dd. MMMMM y GGG	EEEEE dd MMMMM y GGG	EEEEE، dd MMMMM y GGG	GGG y MMMMM dd, EEEEE
+EEEEEGGGyMMMMd	EEEEE, MMMM d, y GGG	EEEEE, d MMMM y GGG	EEEEE, d. MMMM y GGG	EEEEE d MMMM y GGG	EEEEE، d MMMM y GGG	GGG y MMMM d, EEEEE
+EEEEEGGGyMMMMdd	EEEEE, MMMM dd, y GGG	EEEEE, dd MMMM y GGG	EEEEE, dd. MMMM y GGG	EEEEE dd MMMM y GGG	EEEEE، dd MMMM y GGG	GGG y MMMM dd, EEEEE
+EEEEEGGGyMMMd	EEEEE, MMM d, y GGG	EEEEE, d MMM y GGG	EEEEE, d. MMM y GGG	EEEEE d MMM y GGG	EEEEE، d MMM y GGG	GGG y MMM d, EEEEE
+EEEEEGGGyMMMdd	EEEEE, MMM dd, y GGG	EEEEE, dd MMM y GGG	EEEEE, dd. MMM y GGG	EEEEE dd MMM y GGG	EEEEE، dd MMM y GGG	GGG y MMM dd, EEEEE
+EEEEEGGGyMMd	EEEEE, MM/d/y GGG	EEEEE, d/MM/y GGG	EEEEE, dd.MM.y GGG	EEEEE dd/MM/y GGG	EEEEE d/MM/y GGG	GGG y MMM d, EEEEE
+EEEEEGGGyMMdd	EEEEE, MM/dd/y GGG	EEEEE, dd/MM/y GGG	EEEEE, dd.MM.y GGG	EEEEE dd/MM/y GGG	EEEEE dd/MM/y GGG	GGG y MMM dd, EEEEE
+EEEEEGGGyMd	EEEEE, M/d/y GGG	EEEEE, d/M/y GGG	EEEEE, dd.MM.y GGG	EEEEE dd/MM/y GGG	EEEEE d/M/y GGG	GGG y MMM d, EEEEE
+EEEEEGGGyMdd	EEEEE, M/dd/y GGG	EEEEE, dd/M/y GGG	EEEEE, dd.MM.y GGG	EEEEE dd/MM/y GGG	EEEEE dd/M/y GGG	GGG y MMM dd, EEEEE
+EEEEEGGGyd	y GGG ('day': d EEEEE)	y GGG ('day': EEEEE d)	y GGG ('Tag': EEEEE, d.)	y GGG ('jour': EEEEE d)	y GGG ('يوم': EEEEE، d)	GGG y ('day': d, EEEEE)
+EEEEEGGGydd	y GGG ('day': dd EEEEE)	y GGG ('day': EEEEE dd)	y GGG ('Tag': EEEEE, dd.)	y GGG ('jour': EEEEE dd)	y GGG ('يوم': EEEEE، dd)	GGG y ('day': dd, EEEEE)
+EEEEEGGGyy	yy GGG ccccc	yy GGG ccccc	yy GGG ccccc	yy GGG EEEEE	yy GGG ccccc	GGG yy ccccc
+EEEEEGGGyyM	M/yy GGG ccccc	M/yy GGG ccccc	MM/yy GGG ccccc	MM/yy GGG EEEEE	MM، yy GGG ccccc	GGG yy MMM ccccc
+EEEEEGGGyyMM	MM/yy GGG ccccc	MM/yy GGG ccccc	MM/yy GGG ccccc	MM/yy GGG EEEEE	MM، yy GGG ccccc	GGG yy MMM ccccc
+EEEEEGGGyyMMM	MMM yy GGG ccccc	MMM yy GGG ccccc	MMM yy GGG ccccc	MMM yy GGG EEEEE	MMM yy GGG ccccc	GGG yy MMM ccccc
+EEEEEGGGyyMMMM	MMMM yy GGG ccccc	MMMM yy GGG ccccc	MMMM yy GGG ccccc	MMMM yy GGG EEEEE	MMMM yy GGG ccccc	GGG yy MMMM ccccc
+EEEEEGGGyyMMMMM	MMMMM yy GGG ccccc	MMMMM yy GGG ccccc	MMMMM yy GGG ccccc	MMMMM yy GGG EEEEE	MMMMM yy GGG ccccc	GGG yy MMMMM ccccc
+EEEEEGGGyyMMMMMd	EEEEE, MMMMM d, yy GGG	EEEEE, d MMMMM yy GGG	EEEEE, d. MMMMM yy GGG	EEEEE d MMMMM yy GGG	EEEEE، d MMMMM yy GGG	GGG yy MMMMM d, EEEEE
+EEEEEGGGyyMMMMMdd	EEEEE, MMMMM dd, yy GGG	EEEEE, dd MMMMM yy GGG	EEEEE, dd. MMMMM yy GGG	EEEEE dd MMMMM yy GGG	EEEEE، dd MMMMM yy GGG	GGG yy MMMMM dd, EEEEE
+EEEEEGGGyyMMMMd	EEEEE, MMMM d, yy GGG	EEEEE, d MMMM yy GGG	EEEEE, d. MMMM yy GGG	EEEEE d MMMM yy GGG	EEEEE، d MMMM yy GGG	GGG yy MMMM d, EEEEE
+EEEEEGGGyyMMMMdd	EEEEE, MMMM dd, yy GGG	EEEEE, dd MMMM yy GGG	EEEEE, dd. MMMM yy GGG	EEEEE dd MMMM yy GGG	EEEEE، dd MMMM yy GGG	GGG yy MMMM dd, EEEEE
+EEEEEGGGyyMMMd	EEEEE, MMM d, yy GGG	EEEEE, d MMM yy GGG	EEEEE, d. MMM yy GGG	EEEEE d MMM yy GGG	EEEEE، d MMM yy GGG	GGG yy MMM d, EEEEE
+EEEEEGGGyyMMMdd	EEEEE, MMM dd, yy GGG	EEEEE, dd MMM yy GGG	EEEEE, dd. MMM yy GGG	EEEEE dd MMM yy GGG	EEEEE، dd MMM yy GGG	GGG yy MMM dd, EEEEE
+EEEEEGGGyyMMd	EEEEE, MM/d/yy GGG	EEEEE, d/MM/yy GGG	EEEEE, dd.MM.yy GGG	EEEEE dd/MM/yy GGG	EEEEE d/MM/yy GGG	GGG yy MMM d, EEEEE
+EEEEEGGGyyMMdd	EEEEE, MM/dd/yy GGG	EEEEE, dd/MM/yy GGG	EEEEE, dd.MM.yy GGG	EEEEE dd/MM/yy GGG	EEEEE dd/MM/yy GGG	GGG yy MMM dd, EEEEE
+EEEEEGGGyyMd	EEEEE, M/d/yy GGG	EEEEE, d/M/yy GGG	EEEEE, dd.MM.yy GGG	EEEEE dd/MM/yy GGG	EEEEE d/M/yy GGG	GGG yy MMM d, EEEEE
+EEEEEGGGyyMdd	EEEEE, M/dd/yy GGG	EEEEE, dd/M/yy GGG	EEEEE, dd.MM.yy GGG	EEEEE dd/MM/yy GGG	EEEEE dd/M/yy GGG	GGG yy MMM dd, EEEEE
+EEEEEGGGyyd	yy GGG ('day': d EEEEE)	yy GGG ('day': EEEEE d)	yy GGG ('Tag': EEEEE, d.)	yy GGG ('jour': EEEEE d)	yy GGG ('يوم': EEEEE، d)	GGG yy ('day': d, EEEEE)
+EEEEEGGGyydd	yy GGG ('day': dd EEEEE)	yy GGG ('day': EEEEE dd)	yy GGG ('Tag': EEEEE, dd.)	yy GGG ('jour': EEEEE dd)	yy GGG ('يوم': EEEEE، dd)	GGG yy ('day': dd, EEEEE)
+EEEEEM	L ccccc	L ccccc	L ccccc	L EEEEE	L ccccc	L ccccc
+EEEEEMM	LL ccccc	LL ccccc	LL ccccc	LL EEEEE	LL ccccc	LL ccccc
+EEEEEMMM	LLL ccccc	LLL ccccc	LLL ccccc	LLL EEEEE	LLL ccccc	LLL ccccc
+EEEEEMMMM	LLLL ccccc	LLLL ccccc	LLLL ccccc	LLLL EEEEE	LLLL ccccc	LLLL ccccc
+EEEEEMMMMM	LLLLL ccccc	LLLLL ccccc	LLLLL ccccc	LLLLL EEEEE	LLLLL ccccc	LLLLL ccccc
+EEEEEMMMMMd	EEEEE, MMMMM d	EEEEE d MMMMM	EEEEE, d. MMMMM	EEEEE d MMMMM	EEEEE، d MMMMM	MMMMM d, EEEEE
+EEEEEMMMMMdd	EEEEE, MMMMM dd	EEEEE dd MMMMM	EEEEE, dd. MMMMM	EEEEE dd MMMMM	EEEEE، dd MMMMM	MMMMM dd, EEEEE
+EEEEEMMMMd	EEEEE, MMMM d	EEEEE d MMMM	EEEEE, d. MMMM	EEEEE d MMMM	EEEEE، d MMMM	MMMM d, EEEEE
+EEEEEMMMMdd	EEEEE, MMMM dd	EEEEE dd MMMM	EEEEE, dd. MMMM	EEEEE dd MMMM	EEEEE، dd MMMM	MMMM dd, EEEEE
+EEEEEMMMd	EEEEE, MMM d	EEEEE d MMM	EEEEE, d. MMM	EEEEE d MMM	EEEEE، d MMM	MMM d, EEEEE
+EEEEEMMMdd	EEEEE, MMM dd	EEEEE dd MMM	EEEEE, dd. MMM	EEEEE dd MMM	EEEEE، dd MMM	MMM dd, EEEEE
+EEEEEMMd	EEEEE, MM/d	EEEEE dd/MM	EEEEE, d.MM.	EEEEE dd/MM	EEEEE، d‏/MM	MM-dd, EEEEE
+EEEEEMMdd	EEEEE, MM/dd	EEEEE dd/MM	EEEEE, dd.MM.	EEEEE dd/MM	EEEEE، dd‏/MM	MM-dd, EEEEE
+EEEEEMd	EEEEE, M/d	EEEEE dd/MM	EEEEE, d.M.	EEEEE dd/MM	EEEEE، d‏/M	MM-dd, EEEEE
+EEEEEMdd	EEEEE, M/dd	EEEEE dd/MM	EEEEE, dd.M.	EEEEE dd/MM	EEEEE، dd‏/M	MM-dd, EEEEE
+EEEEEd	d EEEEE	EEEEE d	EEEEE, d.	EEEEE d	EEEEE، d	d, EEEEE
+EEEEEdd	dd EEEEE	EEEEE dd	EEEEE, dd.	EEEEE dd	EEEEE، dd	dd, EEEEE
+EEEEEy	y ccccc	y ccccc	y ccccc	y EEEEE	y ccccc	y ccccc
+EEEEEyM	M/y ccccc	MM/y ccccc	M/y ccccc	MM/y EEEEE	M‏/y ccccc	y-MM ccccc
+EEEEEyMM	MM/y ccccc	MM/y ccccc	MM/y ccccc	MM/y EEEEE	MM‏/y ccccc	y-MM ccccc
+EEEEEyMMM	MMM y ccccc	MMM y ccccc	MMM y ccccc	MMM y EEEEE	MMM y ccccc	y MMM ccccc
+EEEEEyMMMM	MMMM y ccccc	MMMM y ccccc	MMMM y ccccc	MMMM y EEEEE	MMMM y ccccc	y MMMM ccccc
+EEEEEyMMMMM	MMMMM y ccccc	MMMMM y ccccc	MMMMM y ccccc	MMMMM y EEEEE	MMMMM y ccccc	y MMMMM ccccc
+EEEEEyMMMMMd	EEEEE, MMMMM d, y	EEEEE, d MMMMM y	EEEEE, d. MMMMM y	EEEEE d MMMMM y	EEEEE، d MMMMM y	y MMMMM d, EEEEE
+EEEEEyMMMMMdd	EEEEE, MMMMM dd, y	EEEEE, dd MMMMM y	EEEEE, dd. MMMMM y	EEEEE dd MMMMM y	EEEEE، dd MMMMM y	y MMMMM dd, EEEEE
+EEEEEyMMMMd	EEEEE, MMMM d, y	EEEEE, d MMMM y	EEEEE, d. MMMM y	EEEEE d MMMM y	EEEEE، d MMMM y	y MMMM d, EEEEE
+EEEEEyMMMMdd	EEEEE, MMMM dd, y	EEEEE, dd MMMM y	EEEEE, dd. MMMM y	EEEEE dd MMMM y	EEEEE، dd MMMM y	y MMMM dd, EEEEE
+EEEEEyMMMd	EEEEE, MMM d, y	EEEEE, d MMM y	EEEEE, d. MMM y	EEEEE d MMM y	EEEEE، d MMM y	y MMM d, EEEEE
+EEEEEyMMMdd	EEEEE, MMM dd, y	EEEEE, dd MMM y	EEEEE, dd. MMM y	EEEEE dd MMM y	EEEEE، dd MMM y	y MMM dd, EEEEE
+EEEEEyMMd	EEEEE, MM/d/y	EEEEE, dd/MM/y	EEEEE, d.MM.y	EEEEE dd/MM/y	EEEEE، d‏/MM‏/y	y-MM-dd, EEEEE
+EEEEEyMMdd	EEEEE, MM/dd/y	EEEEE, dd/MM/y	EEEEE, dd.MM.y	EEEEE dd/MM/y	EEEEE، dd‏/MM‏/y	y-MM-dd, EEEEE
+EEEEEyMd	EEEEE, M/d/y	EEEEE, dd/MM/y	EEEEE, d.M.y	EEEEE dd/MM/y	EEEEE، d‏/M‏/y	y-MM-dd, EEEEE
+EEEEEyMdd	EEEEE, M/dd/y	EEEEE, dd/MM/y	EEEEE, dd.M.y	EEEEE dd/MM/y	EEEEE، dd‏/M‏/y	y-MM-dd, EEEEE
+EEEEEyd	d EEEEE y	EEEEE d y	y EEEEE, d.	y EEEEE d	y EEEEE، d	y d, EEEEE
+EEEEEydd	dd EEEEE y	EEEEE dd y	y EEEEE, dd.	y EEEEE dd	y EEEEE، dd	y dd, EEEEE
+EEEEEyy	yy ccccc	yy ccccc	yy ccccc	yy EEEEE	yy ccccc	yy ccccc
+EEEEEyyM	M/yy ccccc	MM/yy ccccc	M/yy ccccc	MM/yy EEEEE	M‏/yy ccccc	yy-MM ccccc
+EEEEEyyMM	MM/yy ccccc	MM/yy ccccc	MM/yy ccccc	MM/yy EEEEE	MM‏/yy ccccc	yy-MM ccccc
+EEEEEyyMMM	MMM yy ccccc	MMM yy ccccc	MMM yy ccccc	MMM yy EEEEE	MMM yy ccccc	yy MMM ccccc
+EEEEEyyMMMM	MMMM yy ccccc	MMMM yy ccccc	MMMM yy ccccc	MMMM yy EEEEE	MMMM yy ccccc	yy MMMM ccccc
+EEEEEyyMMMMM	MMMMM yy ccccc	MMMMM yy ccccc	MMMMM yy ccccc	MMMMM yy EEEEE	MMMMM yy ccccc	yy MMMMM ccccc
+EEEEEyyMMMMMd	EEEEE, MMMMM d, yy	EEEEE, d MMMMM yy	EEEEE, d. MMMMM yy	EEEEE d MMMMM yy	EEEEE، d MMMMM yy	yy MMMMM d, EEEEE
+EEEEEyyMMMMMdd	EEEEE, MMMMM dd, yy	EEEEE, dd MMMMM yy	EEEEE, dd. MMMMM yy	EEEEE dd MMMMM yy	EEEEE، dd MMMMM yy	yy MMMMM dd, EEEEE
+EEEEEyyMMMMd	EEEEE, MMMM d, yy	EEEEE, d MMMM yy	EEEEE, d. MMMM yy	EEEEE d MMMM yy	EEEEE، d MMMM yy	yy MMMM d, EEEEE
+EEEEEyyMMMMdd	EEEEE, MMMM dd, yy	EEEEE, dd MMMM yy	EEEEE, dd. MMMM yy	EEEEE dd MMMM yy	EEEEE، dd MMMM yy	yy MMMM dd, EEEEE
+EEEEEyyMMMd	EEEEE, MMM d, yy	EEEEE, d MMM yy	EEEEE, d. MMM yy	EEEEE d MMM yy	EEEEE، d MMM yy	yy MMM d, EEEEE
+EEEEEyyMMMdd	EEEEE, MMM dd, yy	EEEEE, dd MMM yy	EEEEE, dd. MMM yy	EEEEE dd MMM yy	EEEEE، dd MMM yy	yy MMM dd, EEEEE
+EEEEEyyMMd	EEEEE, MM/d/yy	EEEEE, dd/MM/yy	EEEEE, d.MM.yy	EEEEE dd/MM/yy	EEEEE، d‏/MM‏/yy	yy-MM-dd, EEEEE
+EEEEEyyMMdd	EEEEE, MM/dd/yy	EEEEE, dd/MM/yy	EEEEE, dd.MM.yy	EEEEE dd/MM/yy	EEEEE، dd‏/MM‏/yy	yy-MM-dd, EEEEE
+EEEEEyyMd	EEEEE, M/d/yy	EEEEE, dd/MM/yy	EEEEE, d.M.yy	EEEEE dd/MM/yy	EEEEE، d‏/M‏/yy	yy-MM-dd, EEEEE
+EEEEEyyMdd	EEEEE, M/dd/yy	EEEEE, dd/MM/yy	EEEEE, dd.M.yy	EEEEE dd/MM/yy	EEEEE، dd‏/M‏/yy	yy-MM-dd, EEEEE
+EEEEEyyd	d EEEEE yy	EEEEE d yy	yy EEEEE, d.	yy EEEEE d	yy EEEEE، d	yy d, EEEEE
+EEEEEyydd	dd EEEEE yy	EEEEE dd yy	yy EEEEE, dd.	yy EEEEE dd	yy EEEEE، dd	yy dd, EEEEE
+EEEEGGG	GGG cccc	GGG cccc	GGG cccc	GGG EEEE	GGG cccc	GGG cccc
+EEEEGGGG	GGGG cccc	GGGG cccc	GGGG cccc	GGGG EEEE	GGGG cccc	GGGG cccc
+EEEEGGGGG	cccc GGGGG	cccc GGGGG	GGGGG cccc	GGGGG EEEE	GGGGG cccc	GGGGG cccc
+EEEEGGGGGM	L cccc	L cccc	L cccc	L EEEE	L cccc	L cccc
+EEEEGGGGGMM	LL cccc	LL cccc	LL cccc	LL EEEE	LL cccc	LL cccc
+EEEEGGGGGMMM	LLL cccc	LLL cccc	LLL cccc	LLL EEEE	LLL cccc	LLL cccc
+EEEEGGGGGMMMM	LLLL cccc	LLLL cccc	LLLL cccc	LLLL EEEE	LLLL cccc	LLLL cccc
+EEEEGGGGGMMMMM	cccc GGGGG	cccc GGGGG	GGGGG cccc	GGGGG EEEE	GGGGG cccc	GGGGG cccc
+EEEEGGGGGMMMMMd	EEEE, MMMMM d GGGGG	EEEE d MMMMM GGGGG	GGGGG EEEE, d. MMMMM	GGGGG EEEE d MMMMM	GGGGG EEEE، d MMMMM	GGGGG MMMMM d, EEEE
+EEEEGGGGGMMMMMdd	EEEE, MMMMM dd GGGGG	EEEE dd MMMMM GGGGG	GGGGG EEEE, dd. MMMMM	GGGGG EEEE dd MMMMM	GGGGG EEEE، dd MMMMM	GGGGG MMMMM dd, EEEE
+EEEEGGGGGMMMMd	EEEE, MMMM d GGGGG	EEEE d MMMM GGGGG	GGGGG EEEE, d. MMMM	GGGGG EEEE d MMMM	GGGGG EEEE، d MMMM	GGGGG MMMM d, EEEE
+EEEEGGGGGMMMMdd	EEEE, MMMM dd GGGGG	EEEE dd MMMM GGGGG	GGGGG EEEE, dd. MMMM	GGGGG EEEE dd MMMM	GGGGG EEEE، dd MMMM	GGGGG MMMM dd, EEEE
+EEEEGGGGGMMMd	EEEE, MMM d GGGGG	EEEE d MMM GGGGG	GGGGG EEEE, d. MMM	GGGGG EEEE d MMM	GGGGG EEEE، d MMM	GGGGG MMM d, EEEE
+EEEEGGGGGMMMdd	EEEE, MMM dd GGGGG	EEEE dd MMM GGGGG	GGGGG EEEE, dd. MMM	GGGGG EEEE dd MMM	GGGGG EEEE، dd MMM	GGGGG MMM dd, EEEE
+EEEEGGGGGMMd	EEEE, MM/d GGGGG	EEEE dd/MM GGGGG	GGGGG EEEE, d.MM.	GGGGG EEEE dd/MM	GGGGG EEEE، d‏/MM	GGGGG MM-dd, EEEE
+EEEEGGGGGMMdd	EEEE, MM/dd GGGGG	EEEE dd/MM GGGGG	GGGGG EEEE, dd.MM.	GGGGG EEEE dd/MM	GGGGG EEEE، dd‏/MM	GGGGG MM-dd, EEEE
+EEEEGGGGGMd	EEEE, M/d GGGGG	EEEE dd/MM GGGGG	GGGGG EEEE, d.M.	GGGGG EEEE dd/MM	GGGGG EEEE، d‏/M	GGGGG MM-dd, EEEE
+EEEEGGGGGMdd	EEEE, M/dd GGGGG	EEEE dd/MM GGGGG	GGGGG EEEE, dd.M.	GGGGG EEEE dd/MM	GGGGG EEEE، dd‏/M	GGGGG MM-dd, EEEE
+EEEEGGGGGd	d EEEE GGGGG	EEEE d GGGGG	GGGGG EEEE, d.	GGGGG EEEE d	GGGGG EEEE، d	GGGGG d, EEEE
+EEEEGGGGGdd	dd EEEE GGGGG	EEEE dd GGGGG	GGGGG EEEE, dd.	GGGGG EEEE dd	GGGGG EEEE، dd	GGGGG dd, EEEE
+EEEEGGGGGy	y GGGGG cccc	y GGGGG cccc	y GGGGG cccc	y GGGGG EEEE	y GGGGG cccc	GGGGG y cccc
+EEEEGGGGGyM	M/y GGGGG cccc	M/y GGGGG cccc	MM/y GGGGG cccc	MM/y GGGGG EEEE	MM، y GGGGG cccc	GGGGG y MMM cccc
+EEEEGGGGGyMM	MM/y GGGGG cccc	MM/y GGGGG cccc	MM/y GGGGG cccc	MM/y GGGGG EEEE	MM، y GGGGG cccc	GGGGG y MMM cccc
+EEEEGGGGGyMMM	MMM y GGGGG cccc	MMM y GGGGG cccc	MMM y GGGGG cccc	MMM y GGGGG EEEE	MMM y GGGGG cccc	GGGGG y MMM cccc
+EEEEGGGGGyMMMM	MMMM y GGGGG cccc	MMMM y GGGGG cccc	MMMM y GGGGG cccc	MMMM y GGGGG EEEE	MMMM y GGGGG cccc	GGGGG y MMMM cccc
+EEEEGGGGGyMMMMM	MMMMM y GGGGG cccc	MMMMM y GGGGG cccc	MMMMM y GGGGG cccc	MMMMM y GGGGG EEEE	MMMMM y GGGGG cccc	GGGGG y MMMMM cccc
+EEEEGGGGGyMMMMMd	EEEE, MMMMM d, y GGGGG	EEEE, d MMMMM y GGGGG	EEEE, d. MMMMM y GGGGG	EEEE d MMMMM y GGGGG	EEEE، d MMMMM y GGGGG	GGGGG y MMMMM d, EEEE
+EEEEGGGGGyMMMMMdd	EEEE, MMMMM dd, y GGGGG	EEEE, dd MMMMM y GGGGG	EEEE, dd. MMMMM y GGGGG	EEEE dd MMMMM y GGGGG	EEEE، dd MMMMM y GGGGG	GGGGG y MMMMM dd, EEEE
+EEEEGGGGGyMMMMd	EEEE, MMMM d, y GGGGG	EEEE, d MMMM y GGGGG	EEEE, d. MMMM y GGGGG	EEEE d MMMM y GGGGG	EEEE، d MMMM y GGGGG	GGGGG y MMMM d, EEEE
+EEEEGGGGGyMMMMdd	EEEE, MMMM dd, y GGGGG	EEEE, dd MMMM y GGGGG	EEEE, dd. MMMM y GGGGG	EEEE dd MMMM y GGGGG	EEEE، dd MMMM y GGGGG	GGGGG y MMMM dd, EEEE
+EEEEGGGGGyMMMd	EEEE, MMM d, y GGGGG	EEEE, d MMM y GGGGG	EEEE, d. MMM y GGGGG	EEEE d MMM y GGGGG	EEEE، d MMM y GGGGG	GGGGG y MMM d, EEEE
+EEEEGGGGGyMMMdd	EEEE, MMM dd, y GGGGG	EEEE, dd MMM y GGGGG	EEEE, dd. MMM y GGGGG	EEEE dd MMM y GGGGG	EEEE، dd MMM y GGGGG	GGGGG y MMM dd, EEEE
+EEEEGGGGGyMMd	EEEE, MM/d/y GGGGG	EEEE, d/MM/y GGGGG	EEEE, dd.MM.y GGGGG	EEEE dd/MM/y GGGGG	EEEE d/MM/y GGGGG	GGGGG y MMM d, EEEE
+EEEEGGGGGyMMdd	EEEE, MM/dd/y GGGGG	EEEE, dd/MM/y GGGGG	EEEE, dd.MM.y GGGGG	EEEE dd/MM/y GGGGG	EEEE dd/MM/y GGGGG	GGGGG y MMM dd, EEEE
+EEEEGGGGGyMd	EEEE, M/d/y GGGGG	EEEE, d/M/y GGGGG	EEEE, dd.MM.y GGGGG	EEEE dd/MM/y GGGGG	EEEE d/M/y GGGGG	GGGGG y MMM d, EEEE
+EEEEGGGGGyMdd	EEEE, M/dd/y GGGGG	EEEE, dd/M/y GGGGG	EEEE, dd.MM.y GGGGG	EEEE dd/MM/y GGGGG	EEEE dd/M/y GGGGG	GGGGG y MMM dd, EEEE
+EEEEGGGGGyd	d EEEE y GGGGG	EEEE d y GGGGG	y GGGGG EEEE, d.	y GGGGG EEEE d	y GGGGG EEEE، d	GGGGG y d, EEEE
+EEEEGGGGGydd	y GGGGG ('day': dd EEEE)	y GGGGG ('day': EEEE dd)	y GGGGG ('Tag': EEEE, dd.)	y GGGGG ('jour': EEEE dd)	y GGGGG ('يوم': EEEE، dd)	GGGGG y ('day': dd, EEEE)
+EEEEGGGGGyy	yy GGGGG cccc	yy GGGGG cccc	yy GGGGG cccc	yy GGGGG EEEE	yy GGGGG cccc	GGGGG yy cccc
+EEEEGGGGGyyM	M/yy GGGGG cccc	M/yy GGGGG cccc	MM/yy GGGGG cccc	MM/yy GGGGG EEEE	MM، yy GGGGG cccc	GGGGG yy MMM cccc
+EEEEGGGGGyyMM	MM/yy GGGGG cccc	MM/yy GGGGG cccc	MM/yy GGGGG cccc	MM/yy GGGGG EEEE	MM، yy GGGGG cccc	GGGGG yy MMM cccc
+EEEEGGGGGyyMMM	MMM yy GGGGG cccc	MMM yy GGGGG cccc	MMM yy GGGGG cccc	MMM yy GGGGG EEEE	MMM yy GGGGG cccc	GGGGG yy MMM cccc
+EEEEGGGGGyyMMMM	MMMM yy GGGGG cccc	MMMM yy GGGGG cccc	MMMM yy GGGGG cccc	MMMM yy GGGGG EEEE	MMMM yy GGGGG cccc	GGGGG yy MMMM cccc
+EEEEGGGGGyyMMMMM	MMMMM yy GGGGG cccc	MMMMM yy GGGGG cccc	MMMMM yy GGGGG cccc	MMMMM yy GGGGG EEEE	MMMMM yy GGGGG cccc	GGGGG yy MMMMM cccc
+EEEEGGGGGyyMMMMMd	EEEE, MMMMM d, yy GGGGG	EEEE, d MMMMM yy GGGGG	EEEE, d. MMMMM yy GGGGG	EEEE d MMMMM yy GGGGG	EEEE، d MMMMM yy GGGGG	GGGGG yy MMMMM d, EEEE
+EEEEGGGGGyyMMMMMdd	EEEE, MMMMM dd, yy GGGGG	EEEE, dd MMMMM yy GGGGG	EEEE, dd. MMMMM yy GGGGG	EEEE dd MMMMM yy GGGGG	EEEE، dd MMMMM yy GGGGG	GGGGG yy MMMMM dd, EEEE
+EEEEGGGGGyyMMMMd	EEEE, MMMM d, yy GGGGG	EEEE, d MMMM yy GGGGG	EEEE, d. MMMM yy GGGGG	EEEE d MMMM yy GGGGG	EEEE، d MMMM yy GGGGG	GGGGG yy MMMM d, EEEE
+EEEEGGGGGyyMMMMdd	EEEE, MMMM dd, yy GGGGG	EEEE, dd MMMM yy GGGGG	EEEE, dd. MMMM yy GGGGG	EEEE dd MMMM yy GGGGG	EEEE، dd MMMM yy GGGGG	GGGGG yy MMMM dd, EEEE
+EEEEGGGGGyyMMMd	EEEE, MMM d, yy GGGGG	EEEE, d MMM yy GGGGG	EEEE, d. MMM yy GGGGG	EEEE d MMM yy GGGGG	EEEE، d MMM yy GGGGG	GGGGG yy MMM d, EEEE
+EEEEGGGGGyyMMMdd	EEEE, MMM dd, yy GGGGG	EEEE, dd MMM yy GGGGG	EEEE, dd. MMM yy GGGGG	EEEE dd MMM yy GGGGG	EEEE، dd MMM yy GGGGG	GGGGG yy MMM dd, EEEE
+EEEEGGGGGyyMMd	EEEE, MM/d/yy GGGGG	EEEE, d/MM/yy GGGGG	EEEE, dd.MM.yy GGGGG	EEEE dd/MM/yy GGGGG	EEEE d/MM/yy GGGGG	GGGGG yy MMM d, EEEE
+EEEEGGGGGyyMMdd	EEEE, MM/dd/yy GGGGG	EEEE, dd/MM/yy GGGGG	EEEE, dd.MM.yy GGGGG	EEEE dd/MM/yy GGGGG	EEEE dd/MM/yy GGGGG	GGGGG yy MMM dd, EEEE
+EEEEGGGGGyyMd	EEEE, M/d/yy GGGGG	EEEE, d/M/yy GGGGG	EEEE, dd.MM.yy GGGGG	EEEE dd/MM/yy GGGGG	EEEE d/M/yy GGGGG	GGGGG yy MMM d, EEEE
+EEEEGGGGGyyMdd	EEEE, M/dd/yy GGGGG	EEEE, dd/M/yy GGGGG	EEEE, dd.MM.yy GGGGG	EEEE dd/MM/yy GGGGG	EEEE dd/M/yy GGGGG	GGGGG yy MMM dd, EEEE
+EEEEGGGGGyyd	d EEEE yy GGGGG	EEEE d yy GGGGG	yy GGGGG EEEE, d.	yy GGGGG EEEE d	yy GGGGG EEEE، d	GGGGG yy d, EEEE
+EEEEGGGGGyydd	dd EEEE yy GGGGG	EEEE dd yy GGGGG	yy GGGGG EEEE, dd.	yy GGGGG EEEE dd	yy GGGGG EEEE، dd	GGGGG yy dd, EEEE
+EEEEGGGGM	L GGGG	L GGGG	GGGG L	GGGG L	GGGG L	GGGG L
+EEEEGGGGMM	GGGG ('month': LL)	GGGG ('month': LL)	GGGG ('Monat': LL)	GGGG ('mois': LL)	GGGG ('الشهر': LL)	GGGG ('month': LL)
+EEEEGGGGMMM	LLL GGGG	LLL GGGG	GGGG LLL	GGGG LLL	GGGG LLL	GGGG LLL
+EEEEGGGGMMMM	GGGG ('month': LLLL)	GGGG ('month': LLLL)	GGGG ('Monat': LLLL)	GGGG ('mois': LLLL)	GGGG ('الشهر': LLLL)	GGGG ('month': LLLL)
+EEEEGGGGMMMMM	GGGG cccc	GGGG cccc	GGGG cccc	GGGG EEEE	GGGG cccc	GGGG cccc
+EEEEGGGGMMMMMd	EEEE, MMMMM d GGGG	EEEE d MMMMM GGGG	GGGG EEEE, d. MMMMM	GGGG EEEE d MMMMM	GGGG EEEE، d MMMMM	GGGG MMMMM d, EEEE
+EEEEGGGGMMMMMdd	EEEE, MMMMM dd GGGG	EEEE dd MMMMM GGGG	GGGG EEEE, dd. MMMMM	GGGG EEEE dd MMMMM	GGGG EEEE، dd MMMMM	GGGG MMMMM dd, EEEE
+EEEEGGGGMMMMd	EEEE, MMMM d GGGG	EEEE d MMMM GGGG	GGGG EEEE, d. MMMM	GGGG EEEE d MMMM	GGGG EEEE، d MMMM	GGGG MMMM d, EEEE
+EEEEGGGGMMMMdd	EEEE, MMMM dd GGGG	EEEE dd MMMM GGGG	GGGG EEEE, dd. MMMM	GGGG EEEE dd MMMM	GGGG EEEE، dd MMMM	GGGG MMMM dd, EEEE
+EEEEGGGGMMMd	EEEE, MMM d GGGG	EEEE d MMM GGGG	GGGG EEEE, d. MMM	GGGG EEEE d MMM	GGGG EEEE، d MMM	GGGG MMM d, EEEE
+EEEEGGGGMMMdd	EEEE, MMM dd GGGG	EEEE dd MMM GGGG	GGGG EEEE, dd. MMM	GGGG EEEE dd MMM	GGGG EEEE، dd MMM	GGGG MMM dd, EEEE
+EEEEGGGGMMd	EEEE, MM/d GGGG	EEEE dd/MM GGGG	GGGG EEEE, d.MM.	GGGG EEEE dd/MM	GGGG EEEE، d‏/MM	GGGG MM-dd, EEEE
+EEEEGGGGMMdd	EEEE, MM/dd GGGG	EEEE dd/MM GGGG	GGGG EEEE, dd.MM.	GGGG EEEE dd/MM	GGGG EEEE، dd‏/MM	GGGG MM-dd, EEEE
+EEEEGGGGMd	EEEE, M/d GGGG	EEEE dd/MM GGGG	GGGG EEEE, d.M.	GGGG EEEE dd/MM	GGGG EEEE، d‏/M	GGGG MM-dd, EEEE
+EEEEGGGGMdd	EEEE, M/dd GGGG	EEEE dd/MM GGGG	GGGG EEEE, dd.M.	GGGG EEEE dd/MM	GGGG EEEE، dd‏/M	GGGG MM-dd, EEEE
+EEEEGGGGd	d EEEE GGGG	EEEE d GGGG	GGGG EEEE, d.	GGGG EEEE d	GGGG EEEE، d	GGGG d, EEEE
+EEEEGGGGdd	dd EEEE GGGG	EEEE dd GGGG	GGGG EEEE, dd.	GGGG EEEE dd	GGGG EEEE، dd	GGGG dd, EEEE
+EEEEGGGGy	y GGGG cccc	y GGGG cccc	y GGGG cccc	y GGGG EEEE	y GGGG cccc	GGGG y cccc
+EEEEGGGGyM	M/y GGGG cccc	M/y GGGG cccc	MM/y GGGG cccc	MM/y GGGG EEEE	MM، y GGGG cccc	GGGG y MMM cccc
+EEEEGGGGyMM	MM/y GGGG cccc	MM/y GGGG cccc	MM/y GGGG cccc	MM/y GGGG EEEE	MM، y GGGG cccc	GGGG y MMM cccc
+EEEEGGGGyMMM	MMM y GGGG cccc	MMM y GGGG cccc	MMM y GGGG cccc	MMM y GGGG EEEE	MMM y GGGG cccc	GGGG y MMM cccc
+EEEEGGGGyMMMM	MMMM y GGGG cccc	MMMM y GGGG cccc	MMMM y GGGG cccc	MMMM y GGGG EEEE	MMMM y GGGG cccc	GGGG y MMMM cccc
+EEEEGGGGyMMMMM	MMMMM y GGGG cccc	MMMMM y GGGG cccc	MMMMM y GGGG cccc	MMMMM y GGGG EEEE	MMMMM y GGGG cccc	GGGG y MMMMM cccc
+EEEEGGGGyMMMMMd	EEEE, MMMMM d, y GGGG	EEEE, d MMMMM y GGGG	EEEE, d. MMMMM y GGGG	EEEE d MMMMM y GGGG	EEEE، d MMMMM y GGGG	GGGG y MMMMM d, EEEE
+EEEEGGGGyMMMMMdd	EEEE, MMMMM dd, y GGGG	EEEE, dd MMMMM y GGGG	EEEE, dd. MMMMM y GGGG	EEEE dd MMMMM y GGGG	EEEE، dd MMMMM y GGGG	GGGG y MMMMM dd, EEEE
+EEEEGGGGyMMMMd	EEEE, MMMM d, y GGGG	EEEE, d MMMM y GGGG	EEEE, d. MMMM y GGGG	EEEE d MMMM y GGGG	EEEE، d MMMM y GGGG	GGGG y MMMM d, EEEE
+EEEEGGGGyMMMMdd	EEEE, MMMM dd, y GGGG	EEEE, dd MMMM y GGGG	EEEE, dd. MMMM y GGGG	EEEE dd MMMM y GGGG	EEEE، dd MMMM y GGGG	GGGG y MMMM dd, EEEE
+EEEEGGGGyMMMd	EEEE, MMM d, y GGGG	EEEE, d MMM y GGGG	EEEE, d. MMM y GGGG	EEEE d MMM y GGGG	EEEE، d MMM y GGGG	GGGG y MMM d, EEEE
+EEEEGGGGyMMMdd	EEEE, MMM dd, y GGGG	EEEE, dd MMM y GGGG	EEEE, dd. MMM y GGGG	EEEE dd MMM y GGGG	EEEE، dd MMM y GGGG	GGGG y MMM dd, EEEE
+EEEEGGGGyMMd	EEEE, MM/d/y GGGG	EEEE, d/MM/y GGGG	EEEE, dd.MM.y GGGG	EEEE dd/MM/y GGGG	EEEE d/MM/y GGGG	GGGG y MMM d, EEEE
+EEEEGGGGyMMdd	EEEE, MM/dd/y GGGG	EEEE, dd/MM/y GGGG	EEEE, dd.MM.y GGGG	EEEE dd/MM/y GGGG	EEEE dd/MM/y GGGG	GGGG y MMM dd, EEEE
+EEEEGGGGyMd	EEEE, M/d/y GGGG	EEEE, d/M/y GGGG	EEEE, dd.MM.y GGGG	EEEE dd/MM/y GGGG	EEEE d/M/y GGGG	GGGG y MMM d, EEEE
+EEEEGGGGyMdd	EEEE, M/dd/y GGGG	EEEE, dd/M/y GGGG	EEEE, dd.MM.y GGGG	EEEE dd/MM/y GGGG	EEEE dd/M/y GGGG	GGGG y MMM dd, EEEE
+EEEEGGGGyd	y GGGG ('day': d EEEE)	y GGGG ('day': EEEE d)	y GGGG ('Tag': EEEE, d.)	y GGGG ('jour': EEEE d)	y GGGG ('يوم': EEEE، d)	GGGG y ('day': d, EEEE)
+EEEEGGGGydd	y GGGG ('day': dd EEEE)	y GGGG ('day': EEEE dd)	y GGGG ('Tag': EEEE, dd.)	y GGGG ('jour': EEEE dd)	y GGGG ('يوم': EEEE، dd)	GGGG y ('day': dd, EEEE)
+EEEEGGGGyy	yy GGGG cccc	yy GGGG cccc	yy GGGG cccc	yy GGGG EEEE	yy GGGG cccc	GGGG yy cccc
+EEEEGGGGyyM	M/yy GGGG cccc	M/yy GGGG cccc	MM/yy GGGG cccc	MM/yy GGGG EEEE	MM، yy GGGG cccc	GGGG yy MMM cccc
+EEEEGGGGyyMM	MM/yy GGGG cccc	MM/yy GGGG cccc	MM/yy GGGG cccc	MM/yy GGGG EEEE	MM، yy GGGG cccc	GGGG yy MMM cccc
+EEEEGGGGyyMMM	MMM yy GGGG cccc	MMM yy GGGG cccc	MMM yy GGGG cccc	MMM yy GGGG EEEE	MMM yy GGGG cccc	GGGG yy MMM cccc
+EEEEGGGGyyMMMM	MMMM yy GGGG cccc	MMMM yy GGGG cccc	MMMM yy GGGG cccc	MMMM yy GGGG EEEE	MMMM yy GGGG cccc	GGGG yy MMMM cccc
+EEEEGGGGyyMMMMM	MMMMM yy GGGG cccc	MMMMM yy GGGG cccc	MMMMM yy GGGG cccc	MMMMM yy GGGG EEEE	MMMMM yy GGGG cccc	GGGG yy MMMMM cccc
+EEEEGGGGyyMMMMMd	EEEE, MMMMM d, yy GGGG	EEEE, d MMMMM yy GGGG	EEEE, d. MMMMM yy GGGG	EEEE d MMMMM yy GGGG	EEEE، d MMMMM yy GGGG	GGGG yy MMMMM d, EEEE
+EEEEGGGGyyMMMMMdd	EEEE, MMMMM dd, yy GGGG	EEEE, dd MMMMM yy GGGG	EEEE, dd. MMMMM yy GGGG	EEEE dd MMMMM yy GGGG	EEEE، dd MMMMM yy GGGG	GGGG yy MMMMM dd, EEEE
+EEEEGGGGyyMMMMd	EEEE, MMMM d, yy GGGG	EEEE, d MMMM yy GGGG	EEEE, d. MMMM yy GGGG	EEEE d MMMM yy GGGG	EEEE، d MMMM yy GGGG	GGGG yy MMMM d, EEEE
+EEEEGGGGyyMMMMdd	EEEE, MMMM dd, yy GGGG	EEEE, dd MMMM yy GGGG	EEEE, dd. MMMM yy GGGG	EEEE dd MMMM yy GGGG	EEEE، dd MMMM yy GGGG	GGGG yy MMMM dd, EEEE
+EEEEGGGGyyMMMd	EEEE, MMM d, yy GGGG	EEEE, d MMM yy GGGG	EEEE, d. MMM yy GGGG	EEEE d MMM yy GGGG	EEEE، d MMM yy GGGG	GGGG yy MMM d, EEEE
+EEEEGGGGyyMMMdd	EEEE, MMM dd, yy GGGG	EEEE, dd MMM yy GGGG	EEEE, dd. MMM yy GGGG	EEEE dd MMM yy GGGG	EEEE، dd MMM yy GGGG	GGGG yy MMM dd, EEEE
+EEEEGGGGyyMMd	EEEE, MM/d/yy GGGG	EEEE, d/MM/yy GGGG	EEEE, dd.MM.yy GGGG	EEEE dd/MM/yy GGGG	EEEE d/MM/yy GGGG	GGGG yy MMM d, EEEE
+EEEEGGGGyyMMdd	EEEE, MM/dd/yy GGGG	EEEE, dd/MM/yy GGGG	EEEE, dd.MM.yy GGGG	EEEE dd/MM/yy GGGG	EEEE dd/MM/yy GGGG	GGGG yy MMM dd, EEEE
+EEEEGGGGyyMd	EEEE, M/d/yy GGGG	EEEE, d/M/yy GGGG	EEEE, dd.MM.yy GGGG	EEEE dd/MM/yy GGGG	EEEE d/M/yy GGGG	GGGG yy MMM d, EEEE
+EEEEGGGGyyMdd	EEEE, M/dd/yy GGGG	EEEE, dd/M/yy GGGG	EEEE, dd.MM.yy GGGG	EEEE dd/MM/yy GGGG	EEEE dd/M/yy GGGG	GGGG yy MMM dd, EEEE
+EEEEGGGGyyd	d EEEE yy GGGG	EEEE d yy GGGG	yy GGGG EEEE, d.	yy GGGG EEEE d	yy GGGG EEEE، d	GGGG yy d, EEEE
+EEEEGGGGyydd	yy GGGG ('day': dd EEEE)	yy GGGG ('day': EEEE dd)	yy GGGG ('Tag': EEEE, dd.)	yy GGGG ('jour': EEEE dd)	yy GGGG ('يوم': EEEE، dd)	GGGG yy ('day': dd, EEEE)
+EEEEGGGM	GGG ('month': L)	GGG ('month': L)	GGG ('Monat': L)	GGG ('mois': L)	GGG ('الشهر': L)	GGG ('month': L)
+EEEEGGGMM	GGG ('month': LL)	GGG ('month': LL)	GGG ('Monat': LL)	GGG ('mois': LL)	GGG ('الشهر': LL)	GGG ('month': LL)
+EEEEGGGMMM	GGG ('month': LLL)	GGG ('month': LLL)	GGG ('Monat': LLL)	GGG ('mois': LLL)	GGG ('الشهر': LLL)	GGG ('month': LLL)
+EEEEGGGMMMM	GGG ('month': LLLL)	GGG ('month': LLLL)	GGG ('Monat': LLLL)	GGG ('mois': LLLL)	GGG ('الشهر': LLLL)	GGG ('month': LLLL)
+EEEEGGGMMMMM	GGG cccc	GGG cccc	GGG cccc	GGG EEEE	GGG cccc	GGG cccc
+EEEEGGGMMMMMd	EEEE, MMMMM d GGG	EEEE d MMMMM GGG	GGG EEEE, d. MMMMM	GGG EEEE d MMMMM	GGG EEEE، d MMMMM	GGG MMMMM d, EEEE
+EEEEGGGMMMMMdd	EEEE, MMMMM dd GGG	EEEE dd MMMMM GGG	GGG EEEE, dd. MMMMM	GGG EEEE dd MMMMM	GGG EEEE، dd MMMMM	GGG MMMMM dd, EEEE
+EEEEGGGMMMMd	EEEE, MMMM d GGG	EEEE d MMMM GGG	GGG EEEE, d. MMMM	GGG EEEE d MMMM	GGG EEEE، d MMMM	GGG MMMM d, EEEE
+EEEEGGGMMMMdd	EEEE, MMMM dd GGG	EEEE dd MMMM GGG	GGG EEEE, dd. MMMM	GGG EEEE dd MMMM	GGG EEEE، dd MMMM	GGG MMMM dd, EEEE
+EEEEGGGMMMd	EEEE, MMM d GGG	EEEE d MMM GGG	GGG EEEE, d. MMM	GGG EEEE d MMM	GGG EEEE، d MMM	GGG MMM d, EEEE
+EEEEGGGMMMdd	EEEE, MMM dd GGG	EEEE dd MMM GGG	GGG EEEE, dd. MMM	GGG EEEE dd MMM	GGG EEEE، dd MMM	GGG MMM dd, EEEE
+EEEEGGGMMd	EEEE, MM/d GGG	EEEE dd/MM GGG	GGG EEEE, d.MM.	GGG EEEE dd/MM	GGG EEEE، d‏/MM	GGG MM-dd, EEEE
+EEEEGGGMMdd	EEEE, MM/dd GGG	EEEE dd/MM GGG	GGG EEEE, dd.MM.	GGG EEEE dd/MM	GGG EEEE، dd‏/MM	GGG MM-dd, EEEE
+EEEEGGGMd	EEEE, M/d GGG	EEEE dd/MM GGG	GGG EEEE, d.M.	GGG EEEE dd/MM	GGG EEEE، d‏/M	GGG MM-dd, EEEE
+EEEEGGGMdd	EEEE, M/dd GGG	EEEE dd/MM GGG	GGG EEEE, dd.M.	GGG EEEE dd/MM	GGG EEEE، dd‏/M	GGG MM-dd, EEEE
+EEEEGGGd	d EEEE GGG	EEEE d GGG	GGG EEEE, d.	GGG EEEE d	GGG EEEE، d	GGG d, EEEE
+EEEEGGGdd	dd EEEE GGG	EEEE dd GGG	GGG EEEE, dd.	GGG EEEE dd	GGG EEEE، dd	GGG dd, EEEE
+EEEEGGGy	y GGG cccc	y GGG cccc	y GGG cccc	y GGG EEEE	y GGG cccc	GGG y cccc
+EEEEGGGyM	M/y GGG cccc	M/y GGG cccc	MM/y GGG cccc	MM/y GGG EEEE	MM، y GGG cccc	GGG y MMM cccc
+EEEEGGGyMM	MM/y GGG cccc	MM/y GGG cccc	MM/y GGG cccc	MM/y GGG EEEE	MM، y GGG cccc	GGG y MMM cccc
+EEEEGGGyMMM	MMM y GGG cccc	MMM y GGG cccc	MMM y GGG cccc	MMM y GGG EEEE	MMM y GGG cccc	GGG y MMM cccc
+EEEEGGGyMMMM	MMMM y GGG cccc	MMMM y GGG cccc	MMMM y GGG cccc	MMMM y GGG EEEE	MMMM y GGG cccc	GGG y MMMM cccc
+EEEEGGGyMMMMM	MMMMM y GGG cccc	MMMMM y GGG cccc	MMMMM y GGG cccc	MMMMM y GGG EEEE	MMMMM y GGG cccc	GGG y MMMMM cccc
+EEEEGGGyMMMMMd	EEEE, MMMMM d, y GGG	EEEE, d MMMMM y GGG	EEEE, d. MMMMM y GGG	EEEE d MMMMM y GGG	EEEE، d MMMMM y GGG	GGG y MMMMM d, EEEE
+EEEEGGGyMMMMMdd	EEEE, MMMMM dd, y GGG	EEEE, dd MMMMM y GGG	EEEE, dd. MMMMM y GGG	EEEE dd MMMMM y GGG	EEEE، dd MMMMM y GGG	GGG y MMMMM dd, EEEE
+EEEEGGGyMMMMd	EEEE, MMMM d, y GGG	EEEE, d MMMM y GGG	EEEE, d. MMMM y GGG	EEEE d MMMM y GGG	EEEE، d MMMM y GGG	GGG y MMMM d, EEEE
+EEEEGGGyMMMMdd	EEEE, MMMM dd, y GGG	EEEE, dd MMMM y GGG	EEEE, dd. MMMM y GGG	EEEE dd MMMM y GGG	EEEE، dd MMMM y GGG	GGG y MMMM dd, EEEE
+EEEEGGGyMMMd	EEEE, MMM d, y GGG	EEEE, d MMM y GGG	EEEE, d. MMM y GGG	EEEE d MMM y GGG	EEEE، d MMM y GGG	GGG y MMM d, EEEE
+EEEEGGGyMMMdd	EEEE, MMM dd, y GGG	EEEE, dd MMM y GGG	EEEE, dd. MMM y GGG	EEEE dd MMM y GGG	EEEE، dd MMM y GGG	GGG y MMM dd, EEEE
+EEEEGGGyMMd	EEEE, MM/d/y GGG	EEEE, d/MM/y GGG	EEEE, dd.MM.y GGG	EEEE dd/MM/y GGG	EEEE d/MM/y GGG	GGG y MMM d, EEEE
+EEEEGGGyMMdd	EEEE, MM/dd/y GGG	EEEE, dd/MM/y GGG	EEEE, dd.MM.y GGG	EEEE dd/MM/y GGG	EEEE dd/MM/y GGG	GGG y MMM dd, EEEE
+EEEEGGGyMd	EEEE, M/d/y GGG	EEEE, d/M/y GGG	EEEE, dd.MM.y GGG	EEEE dd/MM/y GGG	EEEE d/M/y GGG	GGG y MMM d, EEEE
+EEEEGGGyMdd	EEEE, M/dd/y GGG	EEEE, dd/M/y GGG	EEEE, dd.MM.y GGG	EEEE dd/MM/y GGG	EEEE dd/M/y GGG	GGG y MMM dd, EEEE
+EEEEGGGyd	y GGG ('day': d EEEE)	y GGG ('day': EEEE d)	y GGG ('Tag': EEEE, d.)	y GGG ('jour': EEEE d)	y GGG ('يوم': EEEE، d)	GGG y ('day': d, EEEE)
+EEEEGGGydd	y GGG ('day': dd EEEE)	y GGG ('day': EEEE dd)	y GGG ('Tag': EEEE, dd.)	y GGG ('jour': EEEE dd)	y GGG ('يوم': EEEE، dd)	GGG y ('day': dd, EEEE)
+EEEEGGGyy	yy GGG cccc	yy GGG cccc	yy GGG cccc	yy GGG EEEE	yy GGG cccc	GGG yy cccc
+EEEEGGGyyM	M/yy GGG cccc	M/yy GGG cccc	MM/yy GGG cccc	MM/yy GGG EEEE	MM، yy GGG cccc	GGG yy MMM cccc
+EEEEGGGyyMM	MM/yy GGG cccc	MM/yy GGG cccc	MM/yy GGG cccc	MM/yy GGG EEEE	MM، yy GGG cccc	GGG yy MMM cccc
+EEEEGGGyyMMM	MMM yy GGG cccc	MMM yy GGG cccc	MMM yy GGG cccc	MMM yy GGG EEEE	MMM yy GGG cccc	GGG yy MMM cccc
+EEEEGGGyyMMMM	MMMM yy GGG cccc	MMMM yy GGG cccc	MMMM yy GGG cccc	MMMM yy GGG EEEE	MMMM yy GGG cccc	GGG yy MMMM cccc
+EEEEGGGyyMMMMM	MMMMM yy GGG cccc	MMMMM yy GGG cccc	MMMMM yy GGG cccc	MMMMM yy GGG EEEE	MMMMM yy GGG cccc	GGG yy MMMMM cccc
+EEEEGGGyyMMMMMd	EEEE, MMMMM d, yy GGG	EEEE, d MMMMM yy GGG	EEEE, d. MMMMM yy GGG	EEEE d MMMMM yy GGG	EEEE، d MMMMM yy GGG	GGG yy MMMMM d, EEEE
+EEEEGGGyyMMMMMdd	EEEE, MMMMM dd, yy GGG	EEEE, dd MMMMM yy GGG	EEEE, dd. MMMMM yy GGG	EEEE dd MMMMM yy GGG	EEEE، dd MMMMM yy GGG	GGG yy MMMMM dd, EEEE
+EEEEGGGyyMMMMd	EEEE, MMMM d, yy GGG	EEEE, d MMMM yy GGG	EEEE, d. MMMM yy GGG	EEEE d MMMM yy GGG	EEEE، d MMMM yy GGG	GGG yy MMMM d, EEEE
+EEEEGGGyyMMMMdd	EEEE, MMMM dd, yy GGG	EEEE, dd MMMM yy GGG	EEEE, dd. MMMM yy GGG	EEEE dd MMMM yy GGG	EEEE، dd MMMM yy GGG	GGG yy MMMM dd, EEEE
+EEEEGGGyyMMMd	EEEE, MMM d, yy GGG	EEEE, d MMM yy GGG	EEEE, d. MMM yy GGG	EEEE d MMM yy GGG	EEEE، d MMM yy GGG	GGG yy MMM d, EEEE
+EEEEGGGyyMMMdd	EEEE, MMM dd, yy GGG	EEEE, dd MMM yy GGG	EEEE, dd. MMM yy GGG	EEEE dd MMM yy GGG	EEEE، dd MMM yy GGG	GGG yy MMM dd, EEEE
+EEEEGGGyyMMd	EEEE, MM/d/yy GGG	EEEE, d/MM/yy GGG	EEEE, dd.MM.yy GGG	EEEE dd/MM/yy GGG	EEEE d/MM/yy GGG	GGG yy MMM d, EEEE
+EEEEGGGyyMMdd	EEEE, MM/dd/yy GGG	EEEE, dd/MM/yy GGG	EEEE, dd.MM.yy GGG	EEEE dd/MM/yy GGG	EEEE dd/MM/yy GGG	GGG yy MMM dd, EEEE
+EEEEGGGyyMd	EEEE, M/d/yy GGG	EEEE, d/M/yy GGG	EEEE, dd.MM.yy GGG	EEEE dd/MM/yy GGG	EEEE d/M/yy GGG	GGG yy MMM d, EEEE
+EEEEGGGyyMdd	EEEE, M/dd/yy GGG	EEEE, dd/M/yy GGG	EEEE, dd.MM.yy GGG	EEEE dd/MM/yy GGG	EEEE dd/M/yy GGG	GGG yy MMM dd, EEEE
+EEEEGGGyyd	yy GGG ('day': d EEEE)	yy GGG ('day': EEEE d)	yy GGG ('Tag': EEEE, d.)	yy GGG ('jour': EEEE d)	yy GGG ('يوم': EEEE، d)	GGG yy ('day': d, EEEE)
+EEEEGGGyydd	yy GGG ('day': dd EEEE)	yy GGG ('day': EEEE dd)	yy GGG ('Tag': EEEE, dd.)	yy GGG ('jour': EEEE dd)	yy GGG ('يوم': EEEE، dd)	GGG yy ('day': dd, EEEE)
+EEEEM	L cccc	L cccc	L cccc	L EEEE	L cccc	L cccc
+EEEEMM	LL cccc	LL cccc	LL cccc	LL EEEE	LL cccc	LL cccc
+EEEEMMM	LLL cccc	LLL cccc	LLL cccc	LLL EEEE	LLL cccc	LLL cccc
+EEEEMMMM	LLLL cccc	LLLL cccc	LLLL cccc	LLLL EEEE	LLLL cccc	LLLL cccc
+EEEEMMMMM	cccc ('month': LLLLL)	cccc ('month': LLLLL)	cccc ('Monat': LLLLL)	EEEE ('mois': LLLLL)	cccc ('الشهر': LLLLL)	cccc ('month': LLLLL)
+EEEEMMMMMd	EEEE, MMMMM d	EEEE d MMMMM	EEEE, d. MMMMM	EEEE d MMMMM	EEEE، d MMMMM	MMMMM d, EEEE
+EEEEMMMMMdd	EEEE, MMMMM dd	EEEE dd MMMMM	EEEE, dd. MMMMM	EEEE dd MMMMM	EEEE، dd MMMMM	MMMMM dd, EEEE
+EEEEMMMMd	EEEE, MMMM d	EEEE d MMMM	EEEE, d. MMMM	EEEE d MMMM	EEEE، d MMMM	MMMM d, EEEE
+EEEEMMMMdd	EEEE, MMMM dd	EEEE dd MMMM	EEEE, dd. MMMM	EEEE dd MMMM	EEEE، dd MMMM	MMMM dd, EEEE
+EEEEMMMd	EEEE, MMM d	EEEE d MMM	EEEE, d. MMM	EEEE d MMM	EEEE، d MMM	MMM d, EEEE
+EEEEMMMdd	EEEE, MMM dd	EEEE dd MMM	EEEE, dd. MMM	EEEE dd MMM	EEEE، dd MMM	MMM dd, EEEE
+EEEEMMd	EEEE, MM/d	EEEE dd/MM	EEEE, d.MM.	EEEE dd/MM	EEEE، d‏/MM	MM-dd, EEEE
+EEEEMMdd	EEEE, MM/dd	EEEE dd/MM	EEEE, dd.MM.	EEEE dd/MM	EEEE، dd‏/MM	MM-dd, EEEE
+EEEEMd	EEEE, M/d	EEEE dd/MM	EEEE, d.M.	EEEE dd/MM	EEEE، d‏/M	MM-dd, EEEE
+EEEEMdd	EEEE, M/dd	EEEE dd/MM	EEEE, dd.M.	EEEE dd/MM	EEEE، dd‏/M	MM-dd, EEEE
+EEEEd	d EEEE	EEEE d	EEEE, d.	EEEE d	EEEE، d	d, EEEE
+EEEEdd	dd EEEE	EEEE dd	EEEE, dd.	EEEE dd	EEEE، dd	dd, EEEE
+EEEEy	y cccc	y cccc	y cccc	y EEEE	y cccc	y cccc
+EEEEyM	M/y cccc	MM/y cccc	M/y cccc	MM/y EEEE	M‏/y cccc	y-MM cccc
+EEEEyMM	MM/y cccc	MM/y cccc	MM/y cccc	MM/y EEEE	MM‏/y cccc	y-MM cccc
+EEEEyMMM	MMM y cccc	MMM y cccc	MMM y cccc	MMM y EEEE	MMM y cccc	y MMM cccc
+EEEEyMMMM	MMMM y cccc	MMMM y cccc	MMMM y cccc	MMMM y EEEE	MMMM y cccc	y MMMM cccc
+EEEEyMMMMM	MMMMM y cccc	MMMMM y cccc	MMMMM y cccc	MMMMM y EEEE	MMMMM y cccc	y MMMMM cccc
+EEEEyMMMMMd	EEEE, MMMMM d, y	EEEE, d MMMMM y	EEEE, d. MMMMM y	EEEE d MMMMM y	EEEE، d MMMMM y	y MMMMM d, EEEE
+EEEEyMMMMMdd	EEEE, MMMMM dd, y	EEEE, dd MMMMM y	EEEE, dd. MMMMM y	EEEE dd MMMMM y	EEEE، dd MMMMM y	y MMMMM dd, EEEE
+EEEEyMMMMd	EEEE, MMMM d, y	EEEE, d MMMM y	EEEE, d. MMMM y	EEEE d MMMM y	EEEE، d MMMM y	y MMMM d, EEEE
+EEEEyMMMMdd	EEEE, MMMM dd, y	EEEE, dd MMMM y	EEEE, dd. MMMM y	EEEE dd MMMM y	EEEE، dd MMMM y	y MMMM dd, EEEE
+EEEEyMMMd	EEEE, MMM d, y	EEEE, d MMM y	EEEE, d. MMM y	EEEE d MMM y	EEEE، d MMM y	y MMM d, EEEE
+EEEEyMMMdd	EEEE, MMM dd, y	EEEE, dd MMM y	EEEE, dd. MMM y	EEEE dd MMM y	EEEE، dd MMM y	y MMM dd, EEEE
+EEEEyMMd	EEEE, MM/d/y	EEEE, dd/MM/y	EEEE, d.MM.y	EEEE dd/MM/y	EEEE، d‏/MM‏/y	y-MM-dd, EEEE
+EEEEyMMdd	EEEE, MM/dd/y	EEEE, dd/MM/y	EEEE, dd.MM.y	EEEE dd/MM/y	EEEE، dd‏/MM‏/y	y-MM-dd, EEEE
+EEEEyMd	EEEE, M/d/y	EEEE, dd/MM/y	EEEE, d.M.y	EEEE dd/MM/y	EEEE، d‏/M‏/y	y-MM-dd, EEEE
+EEEEyMdd	EEEE, M/dd/y	EEEE, dd/MM/y	EEEE, dd.M.y	EEEE dd/MM/y	EEEE، dd‏/M‏/y	y-MM-dd, EEEE
+EEEEyd	d EEEE y	EEEE d y	y EEEE, d.	y EEEE d	y EEEE، d	y d, EEEE
+EEEEydd	dd EEEE y	EEEE dd y	y EEEE, dd.	y EEEE dd	y EEEE، dd	y dd, EEEE
+EEEEyy	yy cccc	yy cccc	yy cccc	yy EEEE	yy cccc	yy cccc
+EEEEyyM	M/yy cccc	MM/yy cccc	M/yy cccc	MM/yy EEEE	M‏/yy cccc	yy-MM cccc
+EEEEyyMM	MM/yy cccc	MM/yy cccc	MM/yy cccc	MM/yy EEEE	MM‏/yy cccc	yy-MM cccc
+EEEEyyMMM	MMM yy cccc	MMM yy cccc	MMM yy cccc	MMM yy EEEE	MMM yy cccc	yy MMM cccc
+EEEEyyMMMM	MMMM yy cccc	MMMM yy cccc	MMMM yy cccc	MMMM yy EEEE	MMMM yy cccc	yy MMMM cccc
+EEEEyyMMMMM	MMMMM yy cccc	MMMMM yy cccc	MMMMM yy cccc	MMMMM yy EEEE	MMMMM yy cccc	yy MMMMM cccc
+EEEEyyMMMMMd	EEEE, MMMMM d, yy	EEEE, d MMMMM yy	EEEE, d. MMMMM yy	EEEE d MMMMM yy	EEEE، d MMMMM yy	yy MMMMM d, EEEE
+EEEEyyMMMMMdd	EEEE, MMMMM dd, yy	EEEE, dd MMMMM yy	EEEE, dd. MMMMM yy	EEEE dd MMMMM yy	EEEE، dd MMMMM yy	yy MMMMM dd, EEEE
+EEEEyyMMMMd	EEEE, MMMM d, yy	EEEE, d MMMM yy	EEEE, d. MMMM yy	EEEE d MMMM yy	EEEE، d MMMM yy	yy MMMM d, EEEE
+EEEEyyMMMMdd	EEEE, MMMM dd, yy	EEEE, dd MMMM yy	EEEE, dd. MMMM yy	EEEE dd MMMM yy	EEEE، dd MMMM yy	yy MMMM dd, EEEE
+EEEEyyMMMd	EEEE, MMM d, yy	EEEE, d MMM yy	EEEE, d. MMM yy	EEEE d MMM yy	EEEE، d MMM yy	yy MMM d, EEEE
+EEEEyyMMMdd	EEEE, MMM dd, yy	EEEE, dd MMM yy	EEEE, dd. MMM yy	EEEE dd MMM yy	EEEE، dd MMM yy	yy MMM dd, EEEE
+EEEEyyMMd	EEEE, MM/d/yy	EEEE, dd/MM/yy	EEEE, d.MM.yy	EEEE dd/MM/yy	EEEE، d‏/MM‏/yy	yy-MM-dd, EEEE
+EEEEyyMMdd	EEEE, MM/dd/yy	EEEE, dd/MM/yy	EEEE, dd.MM.yy	EEEE dd/MM/yy	EEEE، dd‏/MM‏/yy	yy-MM-dd, EEEE
+EEEEyyMd	EEEE, M/d/yy	EEEE, dd/MM/yy	EEEE, d.M.yy	EEEE dd/MM/yy	EEEE، d‏/M‏/yy	yy-MM-dd, EEEE
+EEEEyyMdd	EEEE, M/dd/yy	EEEE, dd/MM/yy	EEEE, dd.M.yy	EEEE dd/MM/yy	EEEE، dd‏/M‏/yy	yy-MM-dd, EEEE
+EEEEyyd	d EEEE yy	EEEE d yy	yy EEEE, d.	yy EEEE d	yy EEEE، d	yy d, EEEE
+EEEEyydd	dd EEEE yy	EEEE dd yy	yy EEEE, dd.	yy EEEE dd	yy EEEE، dd	yy dd, EEEE
+EEEGGG	GGG ccc	GGG ccc	GGG ccc	GGG EEE	GGG ccc	GGG ccc
+EEEGGGG	ccc GGGG	ccc GGGG	GGGG ccc	GGGG EEE	GGGG ccc	GGGG ccc
+EEEGGGGG	ccc GGGGG	ccc GGGGG	GGGGG ccc	GGGGG EEE	GGGGG ccc	GGGGG ccc
+EEEGGGGGM	L ccc	L ccc	L ccc	L EEE	L ccc	L ccc
+EEEGGGGGMM	ccc ('month': LL)	ccc ('month': LL)	ccc ('Monat': LL)	EEE ('mois': LL)	ccc ('الشهر': LL)	ccc ('month': LL)
+EEEGGGGGMMM	LLL ccc	LLL ccc	LLL ccc	LLL EEE	LLL ccc	LLL ccc
+EEEGGGGGMMMM	ccc ('month': LLLL)	ccc ('month': LLLL)	ccc ('Monat': LLLL)	EEE ('mois': LLLL)	ccc ('الشهر': LLLL)	ccc ('month': LLLL)
+EEEGGGGGMMMMM	ccc GGGGG	ccc GGGGG	GGGGG ccc	GGGGG EEE	GGGGG ccc	GGGGG ccc
+EEEGGGGGMMMMMd	EEE, MMMMM d GGGGG	EEE d MMMMM GGGGG	GGGGG EEE, d. MMMMM	GGGGG EEE d MMMMM	GGGGG EEE، d MMMMM	GGGGG MMMMM d, EEE
+EEEGGGGGMMMMMdd	EEE, MMMMM dd GGGGG	EEE dd MMMMM GGGGG	GGGGG EEE, dd. MMMMM	GGGGG EEE dd MMMMM	GGGGG EEE، dd MMMMM	GGGGG MMMMM dd, EEE
+EEEGGGGGMMMMd	EEE, MMMM d GGGGG	EEE d MMMM GGGGG	GGGGG EEE, d. MMMM	GGGGG EEE d MMMM	GGGGG EEE، d MMMM	GGGGG MMMM d, EEE
+EEEGGGGGMMMMdd	EEE, MMMM dd GGGGG	EEE dd MMMM GGGGG	GGGGG EEE, dd. MMMM	GGGGG EEE dd MMMM	GGGGG EEE، dd MMMM	GGGGG MMMM dd, EEE
+EEEGGGGGMMMd	EEE, MMM d GGGGG	EEE d MMM GGGGG	GGGGG EEE, d. MMM	GGGGG EEE d MMM	GGGGG EEE، d MMM	GGGGG MMM d, EEE
+EEEGGGGGMMMdd	EEE, MMM dd GGGGG	EEE dd MMM GGGGG	GGGGG EEE, dd. MMM	GGGGG EEE dd MMM	GGGGG EEE، dd MMM	GGGGG MMM dd, EEE
+EEEGGGGGMMd	EEE, MM/d GGGGG	EEE dd/MM GGGGG	GGGGG EEE, d.MM.	GGGGG EEE dd/MM	GGGGG EEE، d‏/MM	GGGGG MM-dd, EEE
+EEEGGGGGMMdd	EEE, MM/dd GGGGG	EEE dd/MM GGGGG	GGGGG EEE, dd.MM.	GGGGG EEE dd/MM	GGGGG EEE، dd‏/MM	GGGGG MM-dd, EEE
+EEEGGGGGMd	EEE, M/d GGGGG	EEE dd/MM GGGGG	GGGGG EEE, d.M.	GGGGG EEE dd/MM	GGGGG EEE، d‏/M	GGGGG MM-dd, EEE
+EEEGGGGGMdd	EEE, M/dd GGGGG	EEE dd/MM GGGGG	GGGGG EEE, dd.M.	GGGGG EEE dd/MM	GGGGG EEE، dd‏/M	GGGGG MM-dd, EEE
+EEEGGGGGd	d EEE GGGGG	EEE d GGGGG	GGGGG EEE, d.	GGGGG EEE d	GGGGG EEE، d	GGGGG d, EEE
+EEEGGGGGdd	dd EEE GGGGG	EEE dd GGGGG	GGGGG EEE, dd.	GGGGG EEE dd	GGGGG EEE، dd	GGGGG dd, EEE
+EEEGGGGGy	y GGGGG ccc	y GGGGG ccc	y GGGGG ccc	y GGGGG EEE	y GGGGG ccc	GGGGG y ccc
+EEEGGGGGyM	M/y GGGGG ccc	M/y GGGGG ccc	MM/y GGGGG ccc	MM/y GGGGG EEE	MM، y GGGGG ccc	GGGGG y MMM ccc
+EEEGGGGGyMM	MM/y GGGGG ccc	MM/y GGGGG ccc	MM/y GGGGG ccc	MM/y GGGGG EEE	MM، y GGGGG ccc	GGGGG y MMM ccc
+EEEGGGGGyMMM	MMM y GGGGG ccc	MMM y GGGGG ccc	MMM y GGGGG ccc	MMM y GGGGG EEE	MMM y GGGGG ccc	GGGGG y MMM ccc
+EEEGGGGGyMMMM	MMMM y GGGGG ccc	MMMM y GGGGG ccc	MMMM y GGGGG ccc	MMMM y GGGGG EEE	MMMM y GGGGG ccc	GGGGG y MMMM ccc
+EEEGGGGGyMMMMM	MMMMM y GGGGG ccc	MMMMM y GGGGG ccc	MMMMM y GGGGG ccc	MMMMM y GGGGG EEE	MMMMM y GGGGG ccc	GGGGG y MMMMM ccc
+EEEGGGGGyMMMMMd	EEE, MMMMM d, y GGGGG	EEE, d MMMMM y GGGGG	EEE, d. MMMMM y GGGGG	EEE d MMMMM y GGGGG	EEE، d MMMMM y GGGGG	GGGGG y MMMMM d, EEE
+EEEGGGGGyMMMMMdd	EEE, MMMMM dd, y GGGGG	EEE, dd MMMMM y GGGGG	EEE, dd. MMMMM y GGGGG	EEE dd MMMMM y GGGGG	EEE، dd MMMMM y GGGGG	GGGGG y MMMMM dd, EEE
+EEEGGGGGyMMMMd	EEE, MMMM d, y GGGGG	EEE, d MMMM y GGGGG	EEE, d. MMMM y GGGGG	EEE d MMMM y GGGGG	EEE، d MMMM y GGGGG	GGGGG y MMMM d, EEE
+EEEGGGGGyMMMMdd	EEE, MMMM dd, y GGGGG	EEE, dd MMMM y GGGGG	EEE, dd. MMMM y GGGGG	EEE dd MMMM y GGGGG	EEE، dd MMMM y GGGGG	GGGGG y MMMM dd, EEE
+EEEGGGGGyMMMd	EEE, MMM d, y GGGGG	EEE, d MMM y GGGGG	EEE, d. MMM y GGGGG	EEE d MMM y GGGGG	EEE، d MMM y GGGGG	GGGGG y MMM d, EEE
+EEEGGGGGyMMMdd	EEE, MMM dd, y GGGGG	EEE, dd MMM y GGGGG	EEE, dd. MMM y GGGGG	EEE dd MMM y GGGGG	EEE، dd MMM y GGGGG	GGGGG y MMM dd, EEE
+EEEGGGGGyMMd	EEE, MM/d/y GGGGG	EEE, d/MM/y GGGGG	EEE, dd.MM.y GGGGG	EEE dd/MM/y GGGGG	EEE d/MM/y GGGGG	GGGGG y MMM d, EEE
+EEEGGGGGyMMdd	EEE, MM/dd/y GGGGG	EEE, dd/MM/y GGGGG	EEE, dd.MM.y GGGGG	EEE dd/MM/y GGGGG	EEE dd/MM/y GGGGG	GGGGG y MMM dd, EEE
+EEEGGGGGyMd	EEE, M/d/y GGGGG	EEE, d/M/y GGGGG	EEE, dd.MM.y GGGGG	EEE dd/MM/y GGGGG	EEE d/M/y GGGGG	GGGGG y MMM d, EEE
+EEEGGGGGyMdd	EEE, M/dd/y GGGGG	EEE, dd/M/y GGGGG	EEE, dd.MM.y GGGGG	EEE dd/MM/y GGGGG	EEE dd/M/y GGGGG	GGGGG y MMM dd, EEE
+EEEGGGGGyd	d EEE y GGGGG	EEE d y GGGGG	y GGGGG EEE, d.	y GGGGG EEE d	y GGGGG EEE، d	GGGGG y d, EEE
+EEEGGGGGydd	dd EEE y GGGGG	EEE dd y GGGGG	y GGGGG EEE, dd.	y GGGGG EEE dd	y GGGGG EEE، dd	GGGGG y dd, EEE
+EEEGGGGGyy	yy GGGGG ccc	yy GGGGG ccc	yy GGGGG ccc	yy GGGGG EEE	yy GGGGG ccc	GGGGG yy ccc
+EEEGGGGGyyM	M/yy GGGGG ccc	M/yy GGGGG ccc	MM/yy GGGGG ccc	MM/yy GGGGG EEE	MM، yy GGGGG ccc	GGGGG yy MMM ccc
+EEEGGGGGyyMM	MM/yy GGGGG ccc	MM/yy GGGGG ccc	MM/yy GGGGG ccc	MM/yy GGGGG EEE	MM، yy GGGGG ccc	GGGGG yy MMM ccc
+EEEGGGGGyyMMM	MMM yy GGGGG ccc	MMM yy GGGGG ccc	MMM yy GGGGG ccc	MMM yy GGGGG EEE	MMM yy GGGGG ccc	GGGGG yy MMM ccc
+EEEGGGGGyyMMMM	MMMM yy GGGGG ccc	MMMM yy GGGGG ccc	MMMM yy GGGGG ccc	MMMM yy GGGGG EEE	MMMM yy GGGGG ccc	GGGGG yy MMMM ccc
+EEEGGGGGyyMMMMM	MMMMM yy GGGGG ccc	MMMMM yy GGGGG ccc	MMMMM yy GGGGG ccc	MMMMM yy GGGGG EEE	MMMMM yy GGGGG ccc	GGGGG yy MMMMM ccc
+EEEGGGGGyyMMMMMd	EEE, MMMMM d, yy GGGGG	EEE, d MMMMM yy GGGGG	EEE, d. MMMMM yy GGGGG	EEE d MMMMM yy GGGGG	EEE، d MMMMM yy GGGGG	GGGGG yy MMMMM d, EEE
+EEEGGGGGyyMMMMMdd	EEE, MMMMM dd, yy GGGGG	EEE, dd MMMMM yy GGGGG	EEE, dd. MMMMM yy GGGGG	EEE dd MMMMM yy GGGGG	EEE، dd MMMMM yy GGGGG	GGGGG yy MMMMM dd, EEE
+EEEGGGGGyyMMMMd	EEE, MMMM d, yy GGGGG	EEE, d MMMM yy GGGGG	EEE, d. MMMM yy GGGGG	EEE d MMMM yy GGGGG	EEE، d MMMM yy GGGGG	GGGGG yy MMMM d, EEE
+EEEGGGGGyyMMMMdd	EEE, MMMM dd, yy GGGGG	EEE, dd MMMM yy GGGGG	EEE, dd. MMMM yy GGGGG	EEE dd MMMM yy GGGGG	EEE، dd MMMM yy GGGGG	GGGGG yy MMMM dd, EEE
+EEEGGGGGyyMMMd	EEE, MMM d, yy GGGGG	EEE, d MMM yy GGGGG	EEE, d. MMM yy GGGGG	EEE d MMM yy GGGGG	EEE، d MMM yy GGGGG	GGGGG yy MMM d, EEE
+EEEGGGGGyyMMMdd	EEE, MMM dd, yy GGGGG	EEE, dd MMM yy GGGGG	EEE, dd. MMM yy GGGGG	EEE dd MMM yy GGGGG	EEE، dd MMM yy GGGGG	GGGGG yy MMM dd, EEE
+EEEGGGGGyyMMd	EEE, MM/d/yy GGGGG	EEE, d/MM/yy GGGGG	EEE, dd.MM.yy GGGGG	EEE dd/MM/yy GGGGG	EEE d/MM/yy GGGGG	GGGGG yy MMM d, EEE
+EEEGGGGGyyMMdd	EEE, MM/dd/yy GGGGG	EEE, dd/MM/yy GGGGG	EEE, dd.MM.yy GGGGG	EEE dd/MM/yy GGGGG	EEE dd/MM/yy GGGGG	GGGGG yy MMM dd, EEE
+EEEGGGGGyyMd	EEE, M/d/yy GGGGG	EEE, d/M/yy GGGGG	EEE, dd.MM.yy GGGGG	EEE dd/MM/yy GGGGG	EEE d/M/yy GGGGG	GGGGG yy MMM d, EEE
+EEEGGGGGyyMdd	EEE, M/dd/yy GGGGG	EEE, dd/M/yy GGGGG	EEE, dd.MM.yy GGGGG	EEE dd/MM/yy GGGGG	EEE dd/M/yy GGGGG	GGGGG yy MMM dd, EEE
+EEEGGGGGyyd	d EEE yy GGGGG	EEE d yy GGGGG	yy GGGGG EEE, d.	yy GGGGG EEE d	yy GGGGG EEE، d	GGGGG yy d, EEE
+EEEGGGGGyydd	dd EEE yy GGGGG	EEE dd yy GGGGG	yy GGGGG EEE, dd.	yy GGGGG EEE dd	yy GGGGG EEE، dd	GGGGG yy dd, EEE
+EEEGGGGM	L ccc	L ccc	L ccc	L EEE	L ccc	L ccc
+EEEGGGGMM	ccc GGGG	ccc GGGG	GGGG ccc	GGGG EEE	GGGG ccc	GGGG ccc
+EEEGGGGMMM	LLL ccc	LLL ccc	LLL ccc	LLL EEE	LLL ccc	LLL ccc
+EEEGGGGMMMM	ccc GGGG	ccc GGGG	GGGG ccc	GGGG EEE	GGGG ccc	GGGG ccc
+EEEGGGGMMMMM	ccc GGGG	ccc GGGG	GGGG ccc	GGGG EEE	GGGG ccc	GGGG ccc
+EEEGGGGMMMMMd	EEE, MMMMM d GGGG	EEE d MMMMM GGGG	GGGG EEE, d. MMMMM	GGGG EEE d MMMMM	GGGG EEE، d MMMMM	GGGG MMMMM d, EEE
+EEEGGGGMMMMMdd	EEE, MMMMM dd GGGG	EEE dd MMMMM GGGG	GGGG EEE, dd. MMMMM	GGGG EEE dd MMMMM	GGGG EEE، dd MMMMM	GGGG MMMMM dd, EEE
+EEEGGGGMMMMd	EEE, MMMM d GGGG	EEE d MMMM GGGG	GGGG EEE, d. MMMM	GGGG EEE d MMMM	GGGG EEE، d MMMM	GGGG MMMM d, EEE
+EEEGGGGMMMMdd	EEE, MMMM dd GGGG	EEE dd MMMM GGGG	GGGG EEE, dd. MMMM	GGGG EEE dd MMMM	GGGG EEE، dd MMMM	GGGG MMMM dd, EEE
+EEEGGGGMMMd	EEE, MMM d GGGG	EEE d MMM GGGG	GGGG EEE, d. MMM	GGGG EEE d MMM	GGGG EEE، d MMM	GGGG MMM d, EEE
+EEEGGGGMMMdd	EEE, MMM dd GGGG	EEE dd MMM GGGG	GGGG EEE, dd. MMM	GGGG EEE dd MMM	GGGG EEE، dd MMM	GGGG MMM dd, EEE
+EEEGGGGMMd	EEE, MM/d GGGG	EEE dd/MM GGGG	GGGG EEE, d.MM.	GGGG EEE dd/MM	GGGG EEE، d‏/MM	GGGG MM-dd, EEE
+EEEGGGGMMdd	EEE, MM/dd GGGG	EEE dd/MM GGGG	GGGG EEE, dd.MM.	GGGG EEE dd/MM	GGGG EEE، dd‏/MM	GGGG MM-dd, EEE
+EEEGGGGMd	EEE, M/d GGGG	EEE dd/MM GGGG	GGGG EEE, d.M.	GGGG EEE dd/MM	GGGG EEE، d‏/M	GGGG MM-dd, EEE
+EEEGGGGMdd	EEE, M/dd GGGG	EEE dd/MM GGGG	GGGG EEE, dd.M.	GGGG EEE dd/MM	GGGG EEE، dd‏/M	GGGG MM-dd, EEE
+EEEGGGGd	d EEE GGGG	EEE d GGGG	GGGG EEE, d.	GGGG EEE d	GGGG EEE، d	GGGG d, EEE
+EEEGGGGdd	dd EEE GGGG	EEE dd GGGG	GGGG EEE, dd.	GGGG EEE dd	GGGG EEE، dd	GGGG dd, EEE
+EEEGGGGy	y GGGG ccc	y GGGG ccc	y GGGG ccc	y GGGG EEE	y GGGG ccc	GGGG y ccc
+EEEGGGGyM	M/y GGGG ccc	M/y GGGG ccc	MM/y GGGG ccc	MM/y GGGG EEE	MM، y GGGG ccc	GGGG y MMM ccc
+EEEGGGGyMM	MM/y GGGG ccc	MM/y GGGG ccc	MM/y GGGG ccc	MM/y GGGG EEE	MM، y GGGG ccc	GGGG y MMM ccc
+EEEGGGGyMMM	MMM y GGGG ccc	MMM y GGGG ccc	MMM y GGGG ccc	MMM y GGGG EEE	MMM y GGGG ccc	GGGG y MMM ccc
+EEEGGGGyMMMM	MMMM y GGGG ccc	MMMM y GGGG ccc	MMMM y GGGG ccc	MMMM y GGGG EEE	MMMM y GGGG ccc	GGGG y MMMM ccc
+EEEGGGGyMMMMM	MMMMM y GGGG ccc	MMMMM y GGGG ccc	MMMMM y GGGG ccc	MMMMM y GGGG EEE	MMMMM y GGGG ccc	GGGG y MMMMM ccc
+EEEGGGGyMMMMMd	EEE, MMMMM d, y GGGG	EEE, d MMMMM y GGGG	EEE, d. MMMMM y GGGG	EEE d MMMMM y GGGG	EEE، d MMMMM y GGGG	GGGG y MMMMM d, EEE
+EEEGGGGyMMMMMdd	EEE, MMMMM dd, y GGGG	EEE, dd MMMMM y GGGG	EEE, dd. MMMMM y GGGG	EEE dd MMMMM y GGGG	EEE، dd MMMMM y GGGG	GGGG y MMMMM dd, EEE
+EEEGGGGyMMMMd	EEE, MMMM d, y GGGG	EEE, d MMMM y GGGG	EEE, d. MMMM y GGGG	EEE d MMMM y GGGG	EEE، d MMMM y GGGG	GGGG y MMMM d, EEE
+EEEGGGGyMMMMdd	EEE, MMMM dd, y GGGG	EEE, dd MMMM y GGGG	EEE, dd. MMMM y GGGG	EEE dd MMMM y GGGG	EEE، dd MMMM y GGGG	GGGG y MMMM dd, EEE
+EEEGGGGyMMMd	EEE, MMM d, y GGGG	EEE, d MMM y GGGG	EEE, d. MMM y GGGG	EEE d MMM y GGGG	EEE، d MMM y GGGG	GGGG y MMM d, EEE
+EEEGGGGyMMMdd	EEE, MMM dd, y GGGG	EEE, dd MMM y GGGG	EEE, dd. MMM y GGGG	EEE dd MMM y GGGG	EEE، dd MMM y GGGG	GGGG y MMM dd, EEE
+EEEGGGGyMMd	EEE, MM/d/y GGGG	EEE, d/MM/y GGGG	EEE, dd.MM.y GGGG	EEE dd/MM/y GGGG	EEE d/MM/y GGGG	GGGG y MMM d, EEE
+EEEGGGGyMMdd	EEE, MM/dd/y GGGG	EEE, dd/MM/y GGGG	EEE, dd.MM.y GGGG	EEE dd/MM/y GGGG	EEE dd/MM/y GGGG	GGGG y MMM dd, EEE
+EEEGGGGyMd	EEE, M/d/y GGGG	EEE, d/M/y GGGG	EEE, dd.MM.y GGGG	EEE dd/MM/y GGGG	EEE d/M/y GGGG	GGGG y MMM d, EEE
+EEEGGGGyMdd	EEE, M/dd/y GGGG	EEE, dd/M/y GGGG	EEE, dd.MM.y GGGG	EEE dd/MM/y GGGG	EEE dd/M/y GGGG	GGGG y MMM dd, EEE
+EEEGGGGyd	d EEE y GGGG	EEE d y GGGG	y GGGG EEE, d.	y GGGG EEE d	y GGGG EEE، d	GGGG y d, EEE
+EEEGGGGydd	y GGGG ('day': dd EEE)	y GGGG ('day': EEE dd)	y GGGG ('Tag': EEE, dd.)	y GGGG ('jour': EEE dd)	y GGGG ('يوم': EEE، dd)	GGGG y ('day': dd, EEE)
+EEEGGGGyy	yy GGGG ccc	yy GGGG ccc	yy GGGG ccc	yy GGGG EEE	yy GGGG ccc	GGGG yy ccc
+EEEGGGGyyM	M/yy GGGG ccc	M/yy GGGG ccc	MM/yy GGGG ccc	MM/yy GGGG EEE	MM، yy GGGG ccc	GGGG yy MMM ccc
+EEEGGGGyyMM	MM/yy GGGG ccc	MM/yy GGGG ccc	MM/yy GGGG ccc	MM/yy GGGG EEE	MM، yy GGGG ccc	GGGG yy MMM ccc
+EEEGGGGyyMMM	MMM yy GGGG ccc	MMM yy GGGG ccc	MMM yy GGGG ccc	MMM yy GGGG EEE	MMM yy GGGG ccc	GGGG yy MMM ccc
+EEEGGGGyyMMMM	MMMM yy GGGG ccc	MMMM yy GGGG ccc	MMMM yy GGGG ccc	MMMM yy GGGG EEE	MMMM yy GGGG ccc	GGGG yy MMMM ccc
+EEEGGGGyyMMMMM	MMMMM yy GGGG ccc	MMMMM yy GGGG ccc	MMMMM yy GGGG ccc	MMMMM yy GGGG EEE	MMMMM yy GGGG ccc	GGGG yy MMMMM ccc
+EEEGGGGyyMMMMMd	EEE, MMMMM d, yy GGGG	EEE, d MMMMM yy GGGG	EEE, d. MMMMM yy GGGG	EEE d MMMMM yy GGGG	EEE، d MMMMM yy GGGG	GGGG yy MMMMM d, EEE
+EEEGGGGyyMMMMMdd	EEE, MMMMM dd, yy GGGG	EEE, dd MMMMM yy GGGG	EEE, dd. MMMMM yy GGGG	EEE dd MMMMM yy GGGG	EEE، dd MMMMM yy GGGG	GGGG yy MMMMM dd, EEE
+EEEGGGGyyMMMMd	EEE, MMMM d, yy GGGG	EEE, d MMMM yy GGGG	EEE, d. MMMM yy GGGG	EEE d MMMM yy GGGG	EEE، d MMMM yy GGGG	GGGG yy MMMM d, EEE
+EEEGGGGyyMMMMdd	EEE, MMMM dd, yy GGGG	EEE, dd MMMM yy GGGG	EEE, dd. MMMM yy GGGG	EEE dd MMMM yy GGGG	EEE، dd MMMM yy GGGG	GGGG yy MMMM dd, EEE
+EEEGGGGyyMMMd	EEE, MMM d, yy GGGG	EEE, d MMM yy GGGG	EEE, d. MMM yy GGGG	EEE d MMM yy GGGG	EEE، d MMM yy GGGG	GGGG yy MMM d, EEE
+EEEGGGGyyMMMdd	EEE, MMM dd, yy GGGG	EEE, dd MMM yy GGGG	EEE, dd. MMM yy GGGG	EEE dd MMM yy GGGG	EEE، dd MMM yy GGGG	GGGG yy MMM dd, EEE
+EEEGGGGyyMMd	EEE, MM/d/yy GGGG	EEE, d/MM/yy GGGG	EEE, dd.MM.yy GGGG	EEE dd/MM/yy GGGG	EEE d/MM/yy GGGG	GGGG yy MMM d, EEE
+EEEGGGGyyMMdd	EEE, MM/dd/yy GGGG	EEE, dd/MM/yy GGGG	EEE, dd.MM.yy GGGG	EEE dd/MM/yy GGGG	EEE dd/MM/yy GGGG	GGGG yy MMM dd, EEE
+EEEGGGGyyMd	EEE, M/d/yy GGGG	EEE, d/M/yy GGGG	EEE, dd.MM.yy GGGG	EEE dd/MM/yy GGGG	EEE d/M/yy GGGG	GGGG yy MMM d, EEE
+EEEGGGGyyMdd	EEE, M/dd/yy GGGG	EEE, dd/M/yy GGGG	EEE, dd.MM.yy GGGG	EEE dd/MM/yy GGGG	EEE dd/M/yy GGGG	GGGG yy MMM dd, EEE
+EEEGGGGyyd	d EEE yy GGGG	EEE d yy GGGG	yy GGGG EEE, d.	yy GGGG EEE d	yy GGGG EEE، d	GGGG yy d, EEE
+EEEGGGGyydd	dd EEE yy GGGG	EEE dd yy GGGG	yy GGGG EEE, dd.	yy GGGG EEE dd	yy GGGG EEE، dd	GGGG yy dd, EEE
+EEEGGGM	GGG ('month': L)	GGG ('month': L)	GGG ('Monat': L)	GGG ('mois': L)	GGG ('الشهر': L)	GGG ('month': L)
+EEEGGGMM	GGG ccc	GGG ccc	GGG ccc	GGG EEE	GGG ccc	GGG ccc
+EEEGGGMMM	GGG ('month': LLL)	GGG ('month': LLL)	GGG ('Monat': LLL)	GGG ('mois': LLL)	GGG ('الشهر': LLL)	GGG ('month': LLL)
+EEEGGGMMMM	GGG ccc	GGG ccc	GGG ccc	GGG EEE	GGG ccc	GGG ccc
+EEEGGGMMMMM	GGG ccc	GGG ccc	GGG ccc	GGG EEE	GGG ccc	GGG ccc
+EEEGGGMMMMMd	EEE, MMMMM d GGG	EEE d MMMMM GGG	GGG EEE, d. MMMMM	GGG EEE d MMMMM	GGG EEE، d MMMMM	GGG MMMMM d, EEE
+EEEGGGMMMMMdd	EEE, MMMMM dd GGG	EEE dd MMMMM GGG	GGG EEE, dd. MMMMM	GGG EEE dd MMMMM	GGG EEE، dd MMMMM	GGG MMMMM dd, EEE
+EEEGGGMMMMd	EEE, MMMM d GGG	EEE d MMMM GGG	GGG EEE, d. MMMM	GGG EEE d MMMM	GGG EEE، d MMMM	GGG MMMM d, EEE
+EEEGGGMMMMdd	EEE, MMMM dd GGG	EEE dd MMMM GGG	GGG EEE, dd. MMMM	GGG EEE dd MMMM	GGG EEE، dd MMMM	GGG MMMM dd, EEE
+EEEGGGMMMd	EEE, MMM d GGG	EEE d MMM GGG	GGG EEE, d. MMM	GGG EEE d MMM	GGG EEE، d MMM	GGG MMM d, EEE
+EEEGGGMMMdd	EEE, MMM dd GGG	EEE dd MMM GGG	GGG EEE, dd. MMM	GGG EEE dd MMM	GGG EEE، dd MMM	GGG MMM dd, EEE
+EEEGGGMMd	EEE, MM/d GGG	EEE dd/MM GGG	GGG EEE, d.MM.	GGG EEE dd/MM	GGG EEE، d‏/MM	GGG MM-dd, EEE
+EEEGGGMMdd	EEE, MM/dd GGG	EEE dd/MM GGG	GGG EEE, dd.MM.	GGG EEE dd/MM	GGG EEE، dd‏/MM	GGG MM-dd, EEE
+EEEGGGMd	EEE, M/d GGG	EEE dd/MM GGG	GGG EEE, d.M.	GGG EEE dd/MM	GGG EEE، d‏/M	GGG MM-dd, EEE
+EEEGGGMdd	EEE, M/dd GGG	EEE dd/MM GGG	GGG EEE, dd.M.	GGG EEE dd/MM	GGG EEE، dd‏/M	GGG MM-dd, EEE
+EEEGGGd	d EEE GGG	EEE d GGG	GGG EEE, d.	GGG EEE d	GGG EEE، d	GGG d, EEE
+EEEGGGdd	dd EEE GGG	EEE dd GGG	GGG EEE, dd.	GGG EEE dd	GGG EEE، dd	GGG dd, EEE
+EEEGGGy	y GGG ccc	y GGG ccc	y GGG ccc	y GGG EEE	y GGG ccc	GGG y ccc
+EEEGGGyM	M/y GGG ccc	M/y GGG ccc	MM/y GGG ccc	MM/y GGG EEE	MM، y GGG ccc	GGG y MMM ccc
+EEEGGGyMM	MM/y GGG ccc	MM/y GGG ccc	MM/y GGG ccc	MM/y GGG EEE	MM، y GGG ccc	GGG y MMM ccc
+EEEGGGyMMM	MMM y GGG ccc	MMM y GGG ccc	MMM y GGG ccc	MMM y GGG EEE	MMM y GGG ccc	GGG y MMM ccc
+EEEGGGyMMMM	MMMM y GGG ccc	MMMM y GGG ccc	MMMM y GGG ccc	MMMM y GGG EEE	MMMM y GGG ccc	GGG y MMMM ccc
+EEEGGGyMMMMM	MMMMM y GGG ccc	MMMMM y GGG ccc	MMMMM y GGG ccc	MMMMM y GGG EEE	MMMMM y GGG ccc	GGG y MMMMM ccc
+EEEGGGyMMMMMd	EEE, MMMMM d, y GGG	EEE, d MMMMM y GGG	EEE, d. MMMMM y GGG	EEE d MMMMM y GGG	EEE، d MMMMM y GGG	GGG y MMMMM d, EEE
+EEEGGGyMMMMMdd	EEE, MMMMM dd, y GGG	EEE, dd MMMMM y GGG	EEE, dd. MMMMM y GGG	EEE dd MMMMM y GGG	EEE، dd MMMMM y GGG	GGG y MMMMM dd, EEE
+EEEGGGyMMMMd	EEE, MMMM d, y GGG	EEE, d MMMM y GGG	EEE, d. MMMM y GGG	EEE d MMMM y GGG	EEE، d MMMM y GGG	GGG y MMMM d, EEE
+EEEGGGyMMMMdd	EEE, MMMM dd, y GGG	EEE, dd MMMM y GGG	EEE, dd. MMMM y GGG	EEE dd MMMM y GGG	EEE، dd MMMM y GGG	GGG y MMMM dd, EEE
+EEEGGGyMMMd	EEE, MMM d, y GGG	EEE, d MMM y GGG	EEE, d. MMM y GGG	EEE d MMM y GGG	EEE، d MMM y GGG	GGG y MMM d, EEE
+EEEGGGyMMMdd	EEE, MMM dd, y GGG	EEE, dd MMM y GGG	EEE, dd. MMM y GGG	EEE dd MMM y GGG	EEE، dd MMM y GGG	GGG y MMM dd, EEE
+EEEGGGyMMd	EEE, MM/d/y GGG	EEE, d/MM/y GGG	EEE, dd.MM.y GGG	EEE dd/MM/y GGG	EEE d/MM/y GGG	GGG y MMM d, EEE
+EEEGGGyMMdd	EEE, MM/dd/y GGG	EEE, dd/MM/y GGG	EEE, dd.MM.y GGG	EEE dd/MM/y GGG	EEE dd/MM/y GGG	GGG y MMM dd, EEE
+EEEGGGyMd	EEE, M/d/y GGG	EEE, d/M/y GGG	EEE, dd.MM.y GGG	EEE dd/MM/y GGG	EEE d/M/y GGG	GGG y MMM d, EEE
+EEEGGGyMdd	EEE, M/dd/y GGG	EEE, dd/M/y GGG	EEE, dd.MM.y GGG	EEE dd/MM/y GGG	EEE dd/M/y GGG	GGG y MMM dd, EEE
+EEEGGGyd	y GGG ('day': d EEE)	y GGG ('day': EEE d)	y GGG ('Tag': EEE, d.)	y GGG ('jour': EEE d)	y GGG ('يوم': EEE، d)	GGG y ('day': d, EEE)
+EEEGGGydd	y GGG ('day': dd EEE)	y GGG ('day': EEE dd)	y GGG ('Tag': EEE, dd.)	y GGG ('jour': EEE dd)	y GGG ('يوم': EEE، dd)	GGG y ('day': dd, EEE)
+EEEGGGyy	yy GGG ccc	yy GGG ccc	yy GGG ccc	yy GGG EEE	yy GGG ccc	GGG yy ccc
+EEEGGGyyM	M/yy GGG ccc	M/yy GGG ccc	MM/yy GGG ccc	MM/yy GGG EEE	MM، yy GGG ccc	GGG yy MMM ccc
+EEEGGGyyMM	MM/yy GGG ccc	MM/yy GGG ccc	MM/yy GGG ccc	MM/yy GGG EEE	MM، yy GGG ccc	GGG yy MMM ccc
+EEEGGGyyMMM	MMM yy GGG ccc	MMM yy GGG ccc	MMM yy GGG ccc	MMM yy GGG EEE	MMM yy GGG ccc	GGG yy MMM ccc
+EEEGGGyyMMMM	MMMM yy GGG ccc	MMMM yy GGG ccc	MMMM yy GGG ccc	MMMM yy GGG EEE	MMMM yy GGG ccc	GGG yy MMMM ccc
+EEEGGGyyMMMMM	MMMMM yy GGG ccc	MMMMM yy GGG ccc	MMMMM yy GGG ccc	MMMMM yy GGG EEE	MMMMM yy GGG ccc	GGG yy MMMMM ccc
+EEEGGGyyMMMMMd	EEE, MMMMM d, yy GGG	EEE, d MMMMM yy GGG	EEE, d. MMMMM yy GGG	EEE d MMMMM yy GGG	EEE، d MMMMM yy GGG	GGG yy MMMMM d, EEE
+EEEGGGyyMMMMMdd	EEE, MMMMM dd, yy GGG	EEE, dd MMMMM yy GGG	EEE, dd. MMMMM yy GGG	EEE dd MMMMM yy GGG	EEE، dd MMMMM yy GGG	GGG yy MMMMM dd, EEE
+EEEGGGyyMMMMd	EEE, MMMM d, yy GGG	EEE, d MMMM yy GGG	EEE, d. MMMM yy GGG	EEE d MMMM yy GGG	EEE، d MMMM yy GGG	GGG yy MMMM d, EEE
+EEEGGGyyMMMMdd	EEE, MMMM dd, yy GGG	EEE, dd MMMM yy GGG	EEE, dd. MMMM yy GGG	EEE dd MMMM yy GGG	EEE، dd MMMM yy GGG	GGG yy MMMM dd, EEE
+EEEGGGyyMMMd	EEE, MMM d, yy GGG	EEE, d MMM yy GGG	EEE, d. MMM yy GGG	EEE d MMM yy GGG	EEE، d MMM yy GGG	GGG yy MMM d, EEE
+EEEGGGyyMMMdd	EEE, MMM dd, yy GGG	EEE, dd MMM yy GGG	EEE, dd. MMM yy GGG	EEE dd MMM yy GGG	EEE، dd MMM yy GGG	GGG yy MMM dd, EEE
+EEEGGGyyMMd	EEE, MM/d/yy GGG	EEE, d/MM/yy GGG	EEE, dd.MM.yy GGG	EEE dd/MM/yy GGG	EEE d/MM/yy GGG	GGG yy MMM d, EEE
+EEEGGGyyMMdd	EEE, MM/dd/yy GGG	EEE, dd/MM/yy GGG	EEE, dd.MM.yy GGG	EEE dd/MM/yy GGG	EEE dd/MM/yy GGG	GGG yy MMM dd, EEE
+EEEGGGyyMd	EEE, M/d/yy GGG	EEE, d/M/yy GGG	EEE, dd.MM.yy GGG	EEE dd/MM/yy GGG	EEE d/M/yy GGG	GGG yy MMM d, EEE
+EEEGGGyyMdd	EEE, M/dd/yy GGG	EEE, dd/M/yy GGG	EEE, dd.MM.yy GGG	EEE dd/MM/yy GGG	EEE dd/M/yy GGG	GGG yy MMM dd, EEE
+EEEGGGyyd	d EEE yy GGG	EEE d yy GGG	yy GGG EEE, d.	yy GGG EEE d	yy GGG EEE، d	GGG yy d, EEE
+EEEGGGyydd	yy GGG ('day': dd EEE)	yy GGG ('day': EEE dd)	yy GGG ('Tag': EEE, dd.)	yy GGG ('jour': EEE dd)	yy GGG ('يوم': EEE، dd)	GGG yy ('day': dd, EEE)
+EEEM	L ccc	L ccc	L ccc	L EEE	L ccc	L ccc
+EEEMM	ccc ('month': LL)	ccc ('month': LL)	ccc ('Monat': LL)	EEE ('mois': LL)	ccc ('الشهر': LL)	ccc ('month': LL)
+EEEMMM	LLL ccc	LLL ccc	LLL ccc	LLL EEE	LLL ccc	LLL ccc
+EEEMMMM	ccc ('month': LLLL)	ccc ('month': LLLL)	ccc ('Monat': LLLL)	EEE ('mois': LLLL)	ccc ('الشهر': LLLL)	ccc ('month': LLLL)
+EEEMMMMM	ccc ('month': LLLLL)	ccc ('month': LLLLL)	ccc ('Monat': LLLLL)	EEE ('mois': LLLLL)	ccc ('الشهر': LLLLL)	ccc ('month': LLLLL)
+EEEMMMMMd	EEE, MMMMM d	EEE d MMMMM	EEE, d. MMMMM	EEE d MMMMM	EEE، d MMMMM	MMMMM d, EEE
+EEEMMMMMdd	EEE, MMMMM dd	EEE dd MMMMM	EEE, dd. MMMMM	EEE dd MMMMM	EEE، dd MMMMM	MMMMM dd, EEE
+EEEMMMMd	EEE, MMMM d	EEE d MMMM	EEE, d. MMMM	EEE d MMMM	EEE، d MMMM	MMMM d, EEE
+EEEMMMMdd	EEE, MMMM dd	EEE dd MMMM	EEE, dd. MMMM	EEE dd MMMM	EEE، dd MMMM	MMMM dd, EEE
+EEEMMMd	EEE, MMM d	EEE d MMM	EEE, d. MMM	EEE d MMM	EEE، d MMM	MMM d, EEE
+EEEMMMdd	EEE, MMM dd	EEE dd MMM	EEE, dd. MMM	EEE dd MMM	EEE، dd MMM	MMM dd, EEE
+EEEMMd	EEE, MM/d	EEE dd/MM	EEE, d.MM.	EEE dd/MM	EEE، d‏/MM	MM-dd, EEE
+EEEMMdd	EEE, MM/dd	EEE dd/MM	EEE, dd.MM.	EEE dd/MM	EEE، dd‏/MM	MM-dd, EEE
+EEEMd	EEE, M/d	EEE dd/MM	EEE, d.M.	EEE dd/MM	EEE، d‏/M	MM-dd, EEE
+EEEMdd	EEE, M/dd	EEE dd/MM	EEE, dd.M.	EEE dd/MM	EEE، dd‏/M	MM-dd, EEE
+EEEd	d EEE	EEE d	EEE, d.	EEE d	EEE، d	d, EEE
+EEEdd	dd EEE	EEE dd	EEE, dd.	EEE dd	EEE، dd	dd, EEE
+EEEy	y ccc	y ccc	y ccc	y EEE	y ccc	y ccc
+EEEyM	M/y ccc	MM/y ccc	M/y ccc	MM/y EEE	M‏/y ccc	y-MM ccc
+EEEyMM	MM/y ccc	MM/y ccc	MM/y ccc	MM/y EEE	MM‏/y ccc	y-MM ccc
+EEEyMMM	MMM y ccc	MMM y ccc	MMM y ccc	MMM y EEE	MMM y ccc	y MMM ccc
+EEEyMMMM	MMMM y ccc	MMMM y ccc	MMMM y ccc	MMMM y EEE	MMMM y ccc	y MMMM ccc
+EEEyMMMMM	MMMMM y ccc	MMMMM y ccc	MMMMM y ccc	MMMMM y EEE	MMMMM y ccc	y MMMMM ccc
+EEEyMMMMMd	EEE, MMMMM d, y	EEE, d MMMMM y	EEE, d. MMMMM y	EEE d MMMMM y	EEE، d MMMMM y	y MMMMM d, EEE
+EEEyMMMMMdd	EEE, MMMMM dd, y	EEE, dd MMMMM y	EEE, dd. MMMMM y	EEE dd MMMMM y	EEE، dd MMMMM y	y MMMMM dd, EEE
+EEEyMMMMd	EEE, MMMM d, y	EEE, d MMMM y	EEE, d. MMMM y	EEE d MMMM y	EEE، d MMMM y	y MMMM d, EEE
+EEEyMMMMdd	EEE, MMMM dd, y	EEE, dd MMMM y	EEE, dd. MMMM y	EEE dd MMMM y	EEE، dd MMMM y	y MMMM dd, EEE
+EEEyMMMd	EEE, MMM d, y	EEE, d MMM y	EEE, d. MMM y	EEE d MMM y	EEE، d MMM y	y MMM d, EEE
+EEEyMMMdd	EEE, MMM dd, y	EEE, dd MMM y	EEE, dd. MMM y	EEE dd MMM y	EEE، dd MMM y	y MMM dd, EEE
+EEEyMMd	EEE, MM/d/y	EEE, dd/MM/y	EEE, d.MM.y	EEE dd/MM/y	EEE، d‏/MM‏/y	y-MM-dd, EEE
+EEEyMMdd	EEE, MM/dd/y	EEE, dd/MM/y	EEE, dd.MM.y	EEE dd/MM/y	EEE، dd‏/MM‏/y	y-MM-dd, EEE
+EEEyMd	EEE, M/d/y	EEE, dd/MM/y	EEE, d.M.y	EEE dd/MM/y	EEE، d‏/M‏/y	y-MM-dd, EEE
+EEEyMdd	EEE, M/dd/y	EEE, dd/MM/y	EEE, dd.M.y	EEE dd/MM/y	EEE، dd‏/M‏/y	y-MM-dd, EEE
+EEEyd	d EEE y	EEE d y	y EEE, d.	y EEE d	y EEE، d	y d, EEE
+EEEydd	dd EEE y	EEE dd y	y EEE, dd.	y EEE dd	y EEE، dd	y dd, EEE
+EEEyy	ccc yy	ccc yy	yy ccc	yy EEE	yy ccc	yy ccc
+EEEyyM	M/yy ccc	MM/yy ccc	M/yy ccc	MM/yy EEE	M‏/yy ccc	yy-MM ccc
+EEEyyMM	MM/yy ccc	MM/yy ccc	MM/yy ccc	MM/yy EEE	MM‏/yy ccc	yy-MM ccc
+EEEyyMMM	MMM yy ccc	MMM yy ccc	MMM yy ccc	MMM yy EEE	MMM yy ccc	yy MMM ccc
+EEEyyMMMM	MMMM yy ccc	MMMM yy ccc	MMMM yy ccc	MMMM yy EEE	MMMM yy ccc	yy MMMM ccc
+EEEyyMMMMM	MMMMM yy ccc	MMMMM yy ccc	MMMMM yy ccc	MMMMM yy EEE	MMMMM yy ccc	yy MMMMM ccc
+EEEyyMMMMMd	EEE, MMMMM d, yy	EEE, d MMMMM yy	EEE, d. MMMMM yy	EEE d MMMMM yy	EEE، d MMMMM yy	yy MMMMM d, EEE
+EEEyyMMMMMdd	EEE, MMMMM dd, yy	EEE, dd MMMMM yy	EEE, dd. MMMMM yy	EEE dd MMMMM yy	EEE، dd MMMMM yy	yy MMMMM dd, EEE
+EEEyyMMMMd	EEE, MMMM d, yy	EEE, d MMMM yy	EEE, d. MMMM yy	EEE d MMMM yy	EEE، d MMMM yy	yy MMMM d, EEE
+EEEyyMMMMdd	EEE, MMMM dd, yy	EEE, dd MMMM yy	EEE, dd. MMMM yy	EEE dd MMMM yy	EEE، dd MMMM yy	yy MMMM dd, EEE
+EEEyyMMMd	EEE, MMM d, yy	EEE, d MMM yy	EEE, d. MMM yy	EEE d MMM yy	EEE، d MMM yy	yy MMM d, EEE
+EEEyyMMMdd	EEE, MMM dd, yy	EEE, dd MMM yy	EEE, dd. MMM yy	EEE dd MMM yy	EEE، dd MMM yy	yy MMM dd, EEE
+EEEyyMMd	EEE, MM/d/yy	EEE, dd/MM/yy	EEE, d.MM.yy	EEE dd/MM/yy	EEE، d‏/MM‏/yy	yy-MM-dd, EEE
+EEEyyMMdd	EEE, MM/dd/yy	EEE, dd/MM/yy	EEE, dd.MM.yy	EEE dd/MM/yy	EEE، dd‏/MM‏/yy	yy-MM-dd, EEE
+EEEyyMd	EEE, M/d/yy	EEE, dd/MM/yy	EEE, d.M.yy	EEE dd/MM/yy	EEE، d‏/M‏/yy	yy-MM-dd, EEE
+EEEyyMdd	EEE, M/dd/yy	EEE, dd/MM/yy	EEE, dd.M.yy	EEE dd/MM/yy	EEE، dd‏/M‏/yy	yy-MM-dd, EEE
+EEEyyd	d EEE yy	EEE d yy	yy EEE, d.	yy EEE d	yy EEE، d	yy d, EEE
+EEEyydd	dd EEE yy	EEE dd yy	yy EEE, dd.	yy EEE dd	yy EEE، dd	yy dd, EEE
+GGG	GGG	GGG	GGG	GGG	GGG	GGG
+GGGG	GGGG	GGGG	GGGG	GGGG	GGGG	GGGG
+GGGGG	GGGGG	GGGGG	GGGGG	GGGGG	GGGGG	GGGGG
+GGGGGM	L GGGGG	L GGGGG	GGGGG L	GGGGG L	GGGGG L	GGGGG L
+GGGGGMM	LL GGGGG	LL GGGGG	GGGGG LL	GGGGG LL	GGGGG LL	GGGGG LL
+GGGGGMMM	LLL GGGGG	LLL GGGGG	GGGGG LLL	GGGGG LLL	GGGGG LLL	GGGGG LLL
+GGGGGMMMM	LLLL GGGGG	LLLL GGGGG	GGGGG LLLL	GGGGG LLLL	GGGGG LLLL	GGGGG LLLL
+GGGGGMMMMM	GGGGG ('month': LLLLL)	GGGGG ('month': LLLLL)	GGGGG ('Monat': LLLLL)	GGGGG ('mois': LLLLL)	GGGGG ('الشهر': LLLLL)	GGGGG ('month': LLLLL)
+GGGGGMMMMMd	MMMMM d GGGGG	d MMMMM GGGGG	GGGGG d. MMMMM	GGGGG d MMMMM	GGGGG d MMMMM	GGGGG MMMMM d
+GGGGGMMMMMdd	MMMMM dd GGGGG	dd MMMMM GGGGG	GGGGG dd. MMMMM	GGGGG dd MMMMM	GGGGG dd MMMMM	GGGGG MMMMM dd
+GGGGGMMMMd	MMMM d GGGGG	d MMMM GGGGG	GGGGG d. MMMM	GGGGG d MMMM	GGGGG d MMMM	GGGGG MMMM d
+GGGGGMMMMdd	MMMM dd GGGGG	dd MMMM GGGGG	GGGGG dd. MMMM	GGGGG dd MMMM	GGGGG dd MMMM	GGGGG MMMM dd
+GGGGGMMMd	MMM d GGGGG	d MMM GGGGG	GGGGG d. MMM	GGGGG d MMM	GGGGG d MMM	GGGGG MMM d
+GGGGGMMMdd	MMM dd GGGGG	dd MMM GGGGG	GGGGG dd. MMM	GGGGG dd MMM	GGGGG dd MMM	GGGGG MMM dd
+GGGGGMMd	MM/d GGGGG	d/MM GGGGG	GGGGG dd.MM.	GGGGG dd/MM	GGGGG d‏/MM	GGGGG MM-dd
+GGGGGMMdd	MM/dd GGGGG	dd/MM GGGGG	GGGGG dd.MM.	GGGGG dd/MM	GGGGG dd‏/MM	GGGGG MM-dd
+GGGGGMd	M/d GGGGG	dd/MM GGGGG	GGGGG d.M.	GGGGG dd/MM	GGGGG d‏/M	GGGGG MM-dd
+GGGGGMdd	M/dd GGGGG	dd/M GGGGG	GGGGG dd.M.	GGGGG dd/MM	GGGGG dd‏/M	GGGGG MM-dd
+GGGGGd	d GGGGG	d GGGGG	GGGGG d	GGGGG d	GGGGG d	GGGGG d
+GGGGGdd	dd GGGGG	dd GGGGG	GGGGG dd	GGGGG dd	GGGGG dd	GGGGG dd
+GGGGGy	y GGGGG	y GGGGG	y GGGGG	y GGGGG	y GGGGG	GGGGG y
+GGGGGyM	M/y GGGGG	M/y GGGGG	MM/y GGGGG	MM/y GGGGG	MM، y GGGGG	GGGGG y MMM
+GGGGGyMM	MM/y GGGGG	MM/y GGGGG	MM/y GGGGG	MM/y GGGGG	MM، y GGGGG	GGGGG y MMM
+GGGGGyMMM	MMM y GGGGG	MMM y GGGGG	MMM y GGGGG	MMM y GGGGG	MMM y GGGGG	GGGGG y MMM
+GGGGGyMMMM	MMMM y GGGGG	MMMM y GGGGG	MMMM y GGGGG	MMMM y GGGGG	MMMM y GGGGG	GGGGG y MMMM
+GGGGGyMMMMM	MMMMM y GGGGG	MMMMM y GGGGG	MMMMM y GGGGG	MMMMM y GGGGG	MMMMM y GGGGG	GGGGG y MMMMM
+GGGGGyMMMMMd	MMMMM d, y GGGGG	d MMMMM y GGGGG	d. MMMMM y GGGGG	d MMMMM y GGGGG	d MMMMM y GGGGG	GGGGG y MMMMM d
+GGGGGyMMMMMdd	MMMMM dd, y GGGGG	dd MMMMM y GGGGG	dd. MMMMM y GGGGG	dd MMMMM y GGGGG	dd MMMMM y GGGGG	GGGGG y MMMMM dd
+GGGGGyMMMMd	MMMM d, y GGGGG	d MMMM y GGGGG	d. MMMM y GGGGG	d MMMM y GGGGG	d MMMM y GGGGG	GGGGG y MMMM d
+GGGGGyMMMMdd	MMMM dd, y GGGGG	dd MMMM y GGGGG	dd. MMMM y GGGGG	dd MMMM y GGGGG	dd MMMM y GGGGG	GGGGG y MMMM dd
+GGGGGyMMMd	MMM d, y GGGGG	d MMM y GGGGG	d. MMM y GGGGG	d MMM y GGGGG	d MMM y GGGGG	GGGGG y MMM d
+GGGGGyMMMdd	MMM dd, y GGGGG	dd MMM y GGGGG	dd. MMM y GGGGG	dd MMM y GGGGG	dd MMM y GGGGG	GGGGG y MMM dd
+GGGGGyMMd	MM/d/y GGGGG	dd/MM/y GGGGG	dd.MM.y GGGGG	dd/MM/y GGGGG	dd-MM-y GGGGG	GGGGG y-MM-dd
+GGGGGyMMdd	MM/dd/y GGGGG	dd/MM/y GGGGG	dd.MM.y GGGGG	dd/MM/y GGGGG	dd-MM-y GGGGG	GGGGG y-MM-dd
+GGGGGyMd	M/d/y GGGGG	dd/MM/y GGGGG	dd.MM.y GGGGG	dd/MM/y GGGGG	dd-MM-y GGGGG	GGGGG y-MM-dd
+GGGGGyMdd	M/dd/y GGGGG	dd/MM/y GGGGG	dd.MM.y GGGGG	dd/MM/y GGGGG	dd-MM-y GGGGG	GGGGG y-MM-dd
+GGGGGyd	y GGGGG ('day': d)	y GGGGG ('day': d)	y GGGGG ('Tag': d)	y GGGGG ('jour': d)	y GGGGG ('يوم': d)	GGGGG y ('day': d)
+GGGGGydd	y GGGGG ('day': dd)	y GGGGG ('day': dd)	y GGGGG ('Tag': dd)	y GGGGG ('jour': dd)	y GGGGG ('يوم': dd)	GGGGG y ('day': dd)
+GGGGGyy	yy GGGGG	yy GGGGG	yy GGGGG	yy GGGGG	yy GGGGG	GGGGG yy
+GGGGGyyM	M/yy GGGGG	M/yy GGGGG	MM/yy GGGGG	MM/yy GGGGG	MM، yy GGGGG	GGGGG yy MMM
+GGGGGyyMM	MM/yy GGGGG	MM/yy GGGGG	MM/yy GGGGG	MM/yy GGGGG	MM، yy GGGGG	GGGGG yy MMM
+GGGGGyyMMM	MMM yy GGGGG	MMM yy GGGGG	MMM yy GGGGG	MMM yy GGGGG	MMM yy GGGGG	GGGGG yy MMM
+GGGGGyyMMMM	MMMM yy GGGGG	MMMM yy GGGGG	MMMM yy GGGGG	MMMM yy GGGGG	MMMM yy GGGGG	GGGGG yy MMMM
+GGGGGyyMMMMM	MMMMM yy GGGGG	MMMMM yy GGGGG	MMMMM yy GGGGG	MMMMM yy GGGGG	MMMMM yy GGGGG	GGGGG yy MMMMM
+GGGGGyyMMMMMd	MMMMM d, yy GGGGG	d MMMMM yy GGGGG	d. MMMMM yy GGGGG	d MMMMM yy GGGGG	d MMMMM yy GGGGG	GGGGG yy MMMMM d
+GGGGGyyMMMMMdd	MMMMM dd, yy GGGGG	dd MMMMM yy GGGGG	dd. MMMMM yy GGGGG	dd MMMMM yy GGGGG	dd MMMMM yy GGGGG	GGGGG yy MMMMM dd
+GGGGGyyMMMMd	MMMM d, yy GGGGG	d MMMM yy GGGGG	d. MMMM yy GGGGG	d MMMM yy GGGGG	d MMMM yy GGGGG	GGGGG yy MMMM d
+GGGGGyyMMMMdd	MMMM dd, yy GGGGG	dd MMMM yy GGGGG	dd. MMMM yy GGGGG	dd MMMM yy GGGGG	dd MMMM yy GGGGG	GGGGG yy MMMM dd
+GGGGGyyMMMd	MMM d, yy GGGGG	d MMM yy GGGGG	d. MMM yy GGGGG	d MMM yy GGGGG	d MMM yy GGGGG	GGGGG yy MMM d
+GGGGGyyMMMdd	MMM dd, yy GGGGG	dd MMM yy GGGGG	dd. MMM yy GGGGG	dd MMM yy GGGGG	dd MMM yy GGGGG	GGGGG yy MMM dd
+GGGGGyyMMd	MM/d/yy GGGGG	dd/MM/yy GGGGG	dd.MM.yy GGGGG	dd/MM/yy GGGGG	dd-MM-yy GGGGG	GGGGG yy-MM-dd
+GGGGGyyMMdd	MM/dd/yy GGGGG	dd/MM/yy GGGGG	dd.MM.yy GGGGG	dd/MM/yy GGGGG	dd-MM-yy GGGGG	GGGGG yy-MM-dd
+GGGGGyyMd	M/d/yy GGGGG	dd/MM/yy GGGGG	dd.MM.yy GGGGG	dd/MM/yy GGGGG	dd-MM-yy GGGGG	GGGGG yy-MM-dd
+GGGGGyyMdd	M/dd/yy GGGGG	dd/MM/yy GGGGG	dd.MM.yy GGGGG	dd/MM/yy GGGGG	dd-MM-yy GGGGG	GGGGG yy-MM-dd
+GGGGGyyd	yy GGGGG ('day': d)	yy GGGGG ('day': d)	yy GGGGG ('Tag': d)	yy GGGGG ('jour': d)	yy GGGGG ('يوم': d)	GGGGG yy ('day': d)
+GGGGGyydd	yy GGGGG ('day': dd)	yy GGGGG ('day': dd)	yy GGGGG ('Tag': dd)	yy GGGGG ('jour': dd)	yy GGGGG ('يوم': dd)	GGGGG yy ('day': dd)
+GGGGM	L GGGG	L GGGG	GGGG L	GGGG L	GGGG L	GGGG L
+GGGGMM	GGGG ('month': LL)	GGGG ('month': LL)	GGGG ('Monat': LL)	GGGG ('mois': LL)	GGGG ('الشهر': LL)	GGGG ('month': LL)
+GGGGMMM	LLL GGGG	LLL GGGG	GGGG LLL	GGGG LLL	GGGG LLL	GGGG LLL
+GGGGMMMM	GGGG ('month': LLLL)	GGGG ('month': LLLL)	GGGG ('Monat': LLLL)	GGGG ('mois': LLLL)	GGGG ('الشهر': LLLL)	GGGG ('month': LLLL)
+GGGGMMMMM	GGGG ('month': LLLLL)	GGGG ('month': LLLLL)	GGGG ('Monat': LLLLL)	GGGG ('mois': LLLLL)	GGGG ('الشهر': LLLLL)	GGGG ('month': LLLLL)
+GGGGMMMMMd	MMMMM d GGGG	d MMMMM GGGG	GGGG d. MMMMM	GGGG d MMMMM	GGGG d MMMMM	GGGG MMMMM d
+GGGGMMMMMdd	MMMMM dd GGGG	dd MMMMM GGGG	GGGG dd. MMMMM	GGGG dd MMMMM	GGGG dd MMMMM	GGGG MMMMM dd
+GGGGMMMMd	MMMM d GGGG	d MMMM GGGG	GGGG d. MMMM	GGGG d MMMM	GGGG d MMMM	GGGG MMMM d
+GGGGMMMMdd	MMMM dd GGGG	dd MMMM GGGG	GGGG dd. MMMM	GGGG dd MMMM	GGGG dd MMMM	GGGG MMMM dd
+GGGGMMMd	MMM d GGGG	d MMM GGGG	GGGG d. MMM	GGGG d MMM	GGGG d MMM	GGGG MMM d
+GGGGMMMdd	MMM dd GGGG	dd MMM GGGG	GGGG dd. MMM	GGGG dd MMM	GGGG dd MMM	GGGG MMM dd
+GGGGMMd	MM/d GGGG	d/MM GGGG	GGGG dd.MM.	GGGG dd/MM	GGGG d‏/MM	GGGG MM-dd
+GGGGMMdd	MM/dd GGGG	dd/MM GGGG	GGGG dd.MM.	GGGG dd/MM	GGGG dd‏/MM	GGGG MM-dd
+GGGGMd	M/d GGGG	dd/MM GGGG	GGGG d.M.	GGGG dd/MM	GGGG d‏/M	GGGG MM-dd
+GGGGMdd	M/dd GGGG	dd/M GGGG	GGGG dd.M.	GGGG dd/MM	GGGG dd‏/M	GGGG MM-dd
+GGGGd	d GGGG	d GGGG	GGGG d	GGGG d	GGGG d	GGGG d
+GGGGdd	GGGG ('day': dd)	GGGG ('day': dd)	GGGG ('Tag': dd)	GGGG ('jour': dd)	GGGG ('يوم': dd)	GGGG ('day': dd)
+GGGGy	y GGGG	y GGGG	y GGGG	y GGGG	y GGGG	GGGG y
+GGGGyM	M/y GGGG	M/y GGGG	MM/y GGGG	MM/y GGGG	MM، y GGGG	GGGG y MMM
+GGGGyMM	MM/y GGGG	MM/y GGGG	MM/y GGGG	MM/y GGGG	MM، y GGGG	GGGG y MMM
+GGGGyMMM	MMM y GGGG	MMM y GGGG	MMM y GGGG	MMM y GGGG	MMM y GGGG	GGGG y MMM
+GGGGyMMMM	MMMM y GGGG	MMMM y GGGG	MMMM y GGGG	MMMM y GGGG	MMMM y GGGG	GGGG y MMMM
+GGGGyMMMMM	MMMMM y GGGG	MMMMM y GGGG	MMMMM y GGGG	MMMMM y GGGG	MMMMM y GGGG	GGGG y MMMMM
+GGGGyMMMMMd	MMMMM d, y GGGG	d MMMMM y GGGG	d. MMMMM y GGGG	d MMMMM y GGGG	d MMMMM y GGGG	GGGG y MMMMM d
+GGGGyMMMMMdd	MMMMM dd, y GGGG	dd MMMMM y GGGG	dd. MMMMM y GGGG	dd MMMMM y GGGG	dd MMMMM y GGGG	GGGG y MMMMM dd
+GGGGyMMMMd	MMMM d, y GGGG	d MMMM y GGGG	d. MMMM y GGGG	d MMMM y GGGG	d MMMM y GGGG	GGGG y MMMM d
+GGGGyMMMMdd	MMMM dd, y GGGG	dd MMMM y GGGG	dd. MMMM y GGGG	dd MMMM y GGGG	dd MMMM y GGGG	GGGG y MMMM dd
+GGGGyMMMd	MMM d, y GGGG	d MMM y GGGG	d. MMM y GGGG	d MMM y GGGG	d MMM y GGGG	GGGG y MMM d
+GGGGyMMMdd	MMM dd, y GGGG	dd MMM y GGGG	dd. MMM y GGGG	dd MMM y GGGG	dd MMM y GGGG	GGGG y MMM dd
+GGGGyMMd	MM/d/y GGGG	dd/MM/y GGGG	dd.MM.y GGGG	dd/MM/y GGGG	dd-MM-y GGGG	GGGG y-MM-dd
+GGGGyMMdd	MM/dd/y GGGG	dd/MM/y GGGG	dd.MM.y GGGG	dd/MM/y GGGG	dd-MM-y GGGG	GGGG y-MM-dd
+GGGGyMd	M/d/y GGGG	dd/MM/y GGGG	dd.MM.y GGGG	dd/MM/y GGGG	dd-MM-y GGGG	GGGG y-MM-dd
+GGGGyMdd	M/dd/y GGGG	dd/MM/y GGGG	dd.MM.y GGGG	dd/MM/y GGGG	dd-MM-y GGGG	GGGG y-MM-dd
+GGGGyd	y GGGG ('day': d)	y GGGG ('day': d)	y GGGG ('Tag': d)	y GGGG ('jour': d)	y GGGG ('يوم': d)	GGGG y ('day': d)
+GGGGydd	y GGGG ('day': dd)	y GGGG ('day': dd)	y GGGG ('Tag': dd)	y GGGG ('jour': dd)	y GGGG ('يوم': dd)	GGGG y ('day': dd)
+GGGGyy	yy GGGG	yy GGGG	yy GGGG	yy GGGG	yy GGGG	GGGG yy
+GGGGyyM	M/yy GGGG	M/yy GGGG	MM/yy GGGG	MM/yy GGGG	MM، yy GGGG	GGGG yy MMM
+GGGGyyMM	MM/yy GGGG	MM/yy GGGG	MM/yy GGGG	MM/yy GGGG	MM، yy GGGG	GGGG yy MMM
+GGGGyyMMM	MMM yy GGGG	MMM yy GGGG	MMM yy GGGG	MMM yy GGGG	MMM yy GGGG	GGGG yy MMM
+GGGGyyMMMM	MMMM yy GGGG	MMMM yy GGGG	MMMM yy GGGG	MMMM yy GGGG	MMMM yy GGGG	GGGG yy MMMM
+GGGGyyMMMMM	MMMMM yy GGGG	MMMMM yy GGGG	MMMMM yy GGGG	MMMMM yy GGGG	MMMMM yy GGGG	GGGG yy MMMMM
+GGGGyyMMMMMd	MMMMM d, yy GGGG	d MMMMM yy GGGG	d. MMMMM yy GGGG	d MMMMM yy GGGG	d MMMMM yy GGGG	GGGG yy MMMMM d
+GGGGyyMMMMMdd	MMMMM dd, yy GGGG	dd MMMMM yy GGGG	dd. MMMMM yy GGGG	dd MMMMM yy GGGG	dd MMMMM yy GGGG	GGGG yy MMMMM dd
+GGGGyyMMMMd	MMMM d, yy GGGG	d MMMM yy GGGG	d. MMMM yy GGGG	d MMMM yy GGGG	d MMMM yy GGGG	GGGG yy MMMM d
+GGGGyyMMMMdd	MMMM dd, yy GGGG	dd MMMM yy GGGG	dd. MMMM yy GGGG	dd MMMM yy GGGG	dd MMMM yy GGGG	GGGG yy MMMM dd
+GGGGyyMMMd	MMM d, yy GGGG	d MMM yy GGGG	d. MMM yy GGGG	d MMM yy GGGG	d MMM yy GGGG	GGGG yy MMM d
+GGGGyyMMMdd	MMM dd, yy GGGG	dd MMM yy GGGG	dd. MMM yy GGGG	dd MMM yy GGGG	dd MMM yy GGGG	GGGG yy MMM dd
+GGGGyyMMd	MM/d/yy GGGG	dd/MM/yy GGGG	dd.MM.yy GGGG	dd/MM/yy GGGG	dd-MM-yy GGGG	GGGG yy-MM-dd
+GGGGyyMMdd	MM/dd/yy GGGG	dd/MM/yy GGGG	dd.MM.yy GGGG	dd/MM/yy GGGG	dd-MM-yy GGGG	GGGG yy-MM-dd
+GGGGyyMd	M/d/yy GGGG	dd/MM/yy GGGG	dd.MM.yy GGGG	dd/MM/yy GGGG	dd-MM-yy GGGG	GGGG yy-MM-dd
+GGGGyyMdd	M/dd/yy GGGG	dd/MM/yy GGGG	dd.MM.yy GGGG	dd/MM/yy GGGG	dd-MM-yy GGGG	GGGG yy-MM-dd
+GGGGyyd	yy GGGG ('day': d)	yy GGGG ('day': d)	yy GGGG ('Tag': d)	yy GGGG ('jour': d)	yy GGGG ('يوم': d)	GGGG yy ('day': d)
+GGGGyydd	yy GGGG ('day': dd)	yy GGGG ('day': dd)	yy GGGG ('Tag': dd)	yy GGGG ('jour': dd)	yy GGGG ('يوم': dd)	GGGG yy ('day': dd)
+GGGM	GGG ('month': L)	GGG ('month': L)	GGG ('Monat': L)	GGG ('mois': L)	GGG ('الشهر': L)	GGG ('month': L)
+GGGMM	GGG ('month': LL)	GGG ('month': LL)	GGG ('Monat': LL)	GGG ('mois': LL)	GGG ('الشهر': LL)	GGG ('month': LL)
+GGGMMM	GGG ('month': LLL)	GGG ('month': LLL)	GGG ('Monat': LLL)	GGG ('mois': LLL)	GGG ('الشهر': LLL)	GGG ('month': LLL)
+GGGMMMM	GGG ('month': LLLL)	GGG ('month': LLLL)	GGG ('Monat': LLLL)	GGG ('mois': LLLL)	GGG ('الشهر': LLLL)	GGG ('month': LLLL)
+GGGMMMMM	GGG ('month': LLLLL)	GGG ('month': LLLLL)	GGG ('Monat': LLLLL)	GGG ('mois': LLLLL)	GGG ('الشهر': LLLLL)	GGG ('month': LLLLL)
+GGGMMMMMd	MMMMM d GGG	d MMMMM GGG	GGG d. MMMMM	GGG d MMMMM	GGG d MMMMM	GGG MMMMM d
+GGGMMMMMdd	MMMMM dd GGG	dd MMMMM GGG	GGG dd. MMMMM	GGG dd MMMMM	GGG dd MMMMM	GGG MMMMM dd
+GGGMMMMd	MMMM d GGG	d MMMM GGG	GGG d. MMMM	GGG d MMMM	GGG d MMMM	GGG MMMM d
+GGGMMMMdd	MMMM dd GGG	dd MMMM GGG	GGG dd. MMMM	GGG dd MMMM	GGG dd MMMM	GGG MMMM dd
+GGGMMMd	MMM d GGG	d MMM GGG	GGG d. MMM	GGG d MMM	GGG d MMM	GGG MMM d
+GGGMMMdd	MMM dd GGG	dd MMM GGG	GGG dd. MMM	GGG dd MMM	GGG dd MMM	GGG MMM dd
+GGGMMd	MM/d GGG	d/MM GGG	GGG dd.MM.	GGG dd/MM	GGG d‏/MM	GGG MM-dd
+GGGMMdd	MM/dd GGG	dd/MM GGG	GGG dd.MM.	GGG dd/MM	GGG dd‏/MM	GGG MM-dd
+GGGMd	M/d GGG	dd/MM GGG	GGG d.M.	GGG dd/MM	GGG d‏/M	GGG MM-dd
+GGGMdd	M/dd GGG	dd/M GGG	GGG dd.M.	GGG dd/MM	GGG dd‏/M	GGG MM-dd
+GGGd	GGG ('day': d)	GGG ('day': d)	GGG ('Tag': d)	GGG ('jour': d)	GGG ('يوم': d)	GGG ('day': d)
+GGGdd	GGG ('day': dd)	GGG ('day': dd)	GGG ('Tag': dd)	GGG ('jour': dd)	GGG ('يوم': dd)	GGG ('day': dd)
+GGGy	y GGG	y GGG	y GGG	y GGG	y GGG	GGG y
+GGGyM	M/y GGG	M/y GGG	MM/y GGG	MM/y GGG	MM، y GGG	GGG y MMM
+GGGyMM	MM/y GGG	MM/y GGG	MM/y GGG	MM/y GGG	MM، y GGG	GGG y MMM
+GGGyMMM	MMM y GGG	MMM y GGG	MMM y GGG	MMM y GGG	MMM y GGG	GGG y MMM
+GGGyMMMM	MMMM y GGG	MMMM y GGG	MMMM y GGG	MMMM y GGG	MMMM y GGG	GGG y MMMM
+GGGyMMMMM	MMMMM y GGG	MMMMM y GGG	MMMMM y GGG	MMMMM y GGG	MMMMM y GGG	GGG y MMMMM
+GGGyMMMMMd	MMMMM d, y GGG	d MMMMM y GGG	d. MMMMM y GGG	d MMMMM y GGG	d MMMMM y GGG	GGG y MMMMM d
+GGGyMMMMMdd	MMMMM dd, y GGG	dd MMMMM y GGG	dd. MMMMM y GGG	dd MMMMM y GGG	dd MMMMM y GGG	GGG y MMMMM dd
+GGGyMMMMd	MMMM d, y GGG	d MMMM y GGG	d. MMMM y GGG	d MMMM y GGG	d MMMM y GGG	GGG y MMMM d
+GGGyMMMMdd	MMMM dd, y GGG	dd MMMM y GGG	dd. MMMM y GGG	dd MMMM y GGG	dd MMMM y GGG	GGG y MMMM dd
+GGGyMMMd	MMM d, y GGG	d MMM y GGG	d. MMM y GGG	d MMM y GGG	d MMM y GGG	GGG y MMM d
+GGGyMMMdd	MMM dd, y GGG	dd MMM y GGG	dd. MMM y GGG	dd MMM y GGG	dd MMM y GGG	GGG y MMM dd
+GGGyMMd	MM/d/y GGG	dd/MM/y GGG	dd.MM.y GGG	dd/MM/y GGG	dd-MM-y GGG	GGG y-MM-dd
+GGGyMMdd	MM/dd/y GGG	dd/MM/y GGG	dd.MM.y GGG	dd/MM/y GGG	dd-MM-y GGG	GGG y-MM-dd
+GGGyMd	M/d/y GGG	dd/MM/y GGG	dd.MM.y GGG	dd/MM/y GGG	dd-MM-y GGG	GGG y-MM-dd
+GGGyMdd	M/dd/y GGG	dd/MM/y GGG	dd.MM.y GGG	dd/MM/y GGG	dd-MM-y GGG	GGG y-MM-dd
+GGGyd	y GGG ('day': d)	y GGG ('day': d)	y GGG ('Tag': d)	y GGG ('jour': d)	y GGG ('يوم': d)	GGG y ('day': d)
+GGGydd	y GGG ('day': dd)	y GGG ('day': dd)	y GGG ('Tag': dd)	y GGG ('jour': dd)	y GGG ('يوم': dd)	GGG y ('day': dd)
+GGGyy	yy GGG	yy GGG	yy GGG	yy GGG	yy GGG	GGG yy
+GGGyyM	M/yy GGG	M/yy GGG	MM/yy GGG	MM/yy GGG	MM، yy GGG	GGG yy MMM
+GGGyyMM	MM/yy GGG	MM/yy GGG	MM/yy GGG	MM/yy GGG	MM، yy GGG	GGG yy MMM
+GGGyyMMM	MMM yy GGG	MMM yy GGG	MMM yy GGG	MMM yy GGG	MMM yy GGG	GGG yy MMM
+GGGyyMMMM	MMMM yy GGG	MMMM yy GGG	MMMM yy GGG	MMMM yy GGG	MMMM yy GGG	GGG yy MMMM
+GGGyyMMMMM	MMMMM yy GGG	MMMMM yy GGG	MMMMM yy GGG	MMMMM yy GGG	MMMMM yy GGG	GGG yy MMMMM
+GGGyyMMMMMd	MMMMM d, yy GGG	d MMMMM yy GGG	d. MMMMM yy GGG	d MMMMM yy GGG	d MMMMM yy GGG	GGG yy MMMMM d
+GGGyyMMMMMdd	MMMMM dd, yy GGG	dd MMMMM yy GGG	dd. MMMMM yy GGG	dd MMMMM yy GGG	dd MMMMM yy GGG	GGG yy MMMMM dd
+GGGyyMMMMd	MMMM d, yy GGG	d MMMM yy GGG	d. MMMM yy GGG	d MMMM yy GGG	d MMMM yy GGG	GGG yy MMMM d
+GGGyyMMMMdd	MMMM dd, yy GGG	dd MMMM yy GGG	dd. MMMM yy GGG	dd MMMM yy GGG	dd MMMM yy GGG	GGG yy MMMM dd
+GGGyyMMMd	MMM d, yy GGG	d MMM yy GGG	d. MMM yy GGG	d MMM yy GGG	d MMM yy GGG	GGG yy MMM d
+GGGyyMMMdd	MMM dd, yy GGG	dd MMM yy GGG	dd. MMM yy GGG	dd MMM yy GGG	dd MMM yy GGG	GGG yy MMM dd
+GGGyyMMd	MM/d/yy GGG	dd/MM/yy GGG	dd.MM.yy GGG	dd/MM/yy GGG	dd-MM-yy GGG	GGG yy-MM-dd
+GGGyyMMdd	MM/dd/yy GGG	dd/MM/yy GGG	dd.MM.yy GGG	dd/MM/yy GGG	dd-MM-yy GGG	GGG yy-MM-dd
+GGGyyMd	M/d/yy GGG	dd/MM/yy GGG	dd.MM.yy GGG	dd/MM/yy GGG	dd-MM-yy GGG	GGG yy-MM-dd
+GGGyyMdd	M/dd/yy GGG	dd/MM/yy GGG	dd.MM.yy GGG	dd/MM/yy GGG	dd-MM-yy GGG	GGG yy-MM-dd
+GGGyyd	yy GGG ('day': d)	yy GGG ('day': d)	yy GGG ('Tag': d)	yy GGG ('jour': d)	yy GGG ('يوم': d)	GGG yy ('day': d)
+GGGyydd	yy GGG ('day': dd)	yy GGG ('day': dd)	yy GGG ('Tag': dd)	yy GGG ('jour': dd)	yy GGG ('يوم': dd)	GGG yy ('day': dd)
+H	HH	HH	HH 'Uhr'	HH 'h'	HH	HH
+HB	HH	HH	HH 'Uhr'	HH 'h'	HH	HH
+HBBBB	HH	HH	HH 'Uhr'	HH 'h'	HH	HH
+HBBBBB	HH	HH	HH 'Uhr'	HH 'h'	HH	HH
+HBBBBBS	HH ├'F14': S┤	HH ├'F14': S┤	HH 'Uhr' ├'F14': S┤	HH 'h' ├'F14': S┤	HH ├'F14': S┤	HH ├'F14': S┤
+HBBBBBSS	HH ├'F14': SS┤	HH ├'F14': SS┤	HH 'Uhr' ├'F14': SS┤	HH 'h' ├'F14': SS┤	HH ├'F14': SS┤	HH ├'F14': SS┤
+HBBBBBSSS	HH ├'F14': SSS┤	HH ├'F14': SSS┤	HH 'Uhr' ├'F14': SSS┤	HH 'h' ├'F14': SSS┤	HH ├'F14': SSS┤	HH ├'F14': SSS┤
+HBBBBBm	HH:mm	HH:mm	HH:mm	HH:mm	HH:mm	HH:mm
+HBBBBBmS	HH:mm:ss.S	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	HH:mm:ss٫S	HH:mm:ss.S
+HBBBBBmSS	HH:mm:ss.SS	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	HH:mm:ss٫SS	HH:mm:ss.SS
+HBBBBBmSSS	HH:mm:ss.SSS	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	HH:mm:ss٫SSS	HH:mm:ss.SSS
+HBBBBBmm	HH:mm	H:mm	H:mm	H:mm	HH:mm	H:mm
+HBBBBBmmS	HH:mm:ss.S	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	HH:mm:ss٫S	HH:mm:ss.S
+HBBBBBmmSS	HH:mm:ss.SS	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	HH:mm:ss٫SS	HH:mm:ss.SS
+HBBBBBmmSSS	HH:mm:ss.SSS	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	HH:mm:ss٫SSS	HH:mm:ss.SSS
+HBBBBBmms	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss
+HBBBBBmmsS	HH:mm:ss.S	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	HH:mm:ss٫S	HH:mm:ss.S
+HBBBBBmmsSS	HH:mm:ss.SS	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	HH:mm:ss٫SS	HH:mm:ss.SS
+HBBBBBmmsSSS	HH:mm:ss.SSS	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	HH:mm:ss٫SSS	HH:mm:ss.SSS
+HBBBBBmmss	HH:mm:ss	H:mm:ss	H:mm:ss	H:mm:ss	HH:mm:ss	H:mm:ss
+HBBBBBmmssS	HH:mm:ss.S	H:mm:ss.S	H:mm:ss,S	H:mm:ss,S	HH:mm:ss٫S	H:mm:ss.S
+HBBBBBmmssSS	HH:mm:ss.SS	H:mm:ss.SS	H:mm:ss,SS	H:mm:ss,SS	HH:mm:ss٫SS	H:mm:ss.SS
+HBBBBBmmssSSS	HH:mm:ss.SSS	H:mm:ss.SSS	H:mm:ss,SSS	H:mm:ss,SSS	HH:mm:ss٫SSS	H:mm:ss.SSS
+HBBBBBms	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss
+HBBBBBmsS	HH:mm:ss.S	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	HH:mm:ss٫S	HH:mm:ss.S
+HBBBBBmsSS	HH:mm:ss.SS	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	HH:mm:ss٫SS	HH:mm:ss.SS
+HBBBBBmsSSS	HH:mm:ss.SSS	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	HH:mm:ss٫SSS	HH:mm:ss.SSS
+HBBBBBmss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss
+HBBBBBmssS	HH:mm:ss.S	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	HH:mm:ss٫S	HH:mm:ss.S
+HBBBBBmssSS	HH:mm:ss.SS	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	HH:mm:ss٫SS	HH:mm:ss.SS
+HBBBBBmssSSS	HH:mm:ss.SSS	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	HH:mm:ss٫SSS	HH:mm:ss.SSS
+HBBBBBs	HH ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	HH ('الثواني': s)	HH ('second': s)
+HBBBBBsS	HH ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	HH ('الثواني': s)	HH ('second': s)
+HBBBBBsSS	HH ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	HH ('الثواني': s)	HH ('second': s)
+HBBBBBsSSS	HH ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	HH ('الثواني': s)	HH ('second': s)
+HBBBBBss	HH ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	HH ('الثواني': s)	HH ('second': s)
+HBBBBBssS	HH ├'F14': S┤	HH ├'F14': S┤	HH 'Uhr' ├'F14': S┤	HH 'h' ├'F14': S┤	HH ├'F14': S┤	HH ├'F14': S┤
+HBBBBBssSS	HH ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	HH ('الثواني': s)	HH ('second': s)
+HBBBBBssSSS	HH ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	HH ('الثواني': s)	HH ('second': s)
+HBBBBS	HH ├'F14': S┤	HH ├'F14': S┤	HH 'Uhr' ├'F14': S┤	HH 'h' ├'F14': S┤	HH ├'F14': S┤	HH ├'F14': S┤
+HBBBBSS	HH ├'F14': SS┤	HH ├'F14': SS┤	HH 'Uhr' ├'F14': SS┤	HH 'h' ├'F14': SS┤	HH ├'F14': SS┤	HH ├'F14': SS┤
+HBBBBSSS	HH ├'F14': SSS┤	HH ├'F14': SSS┤	HH 'Uhr' ├'F14': SSS┤	HH 'h' ├'F14': SSS┤	HH ├'F14': SSS┤	HH ├'F14': SSS┤
+HBBBBm	HH:mm	HH:mm	HH:mm	HH:mm	HH:mm	HH:mm
+HBBBBmS	HH:mm:ss.S	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	HH:mm:ss٫S	HH:mm:ss.S
+HBBBBmSS	HH:mm:ss.SS	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	HH:mm:ss٫SS	HH:mm:ss.SS
+HBBBBmSSS	HH:mm:ss.SSS	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	HH:mm:ss٫SSS	HH:mm:ss.SSS
+HBBBBmm	HH:mm	H:mm	H:mm	H:mm	HH:mm	H:mm
+HBBBBmmS	HH:mm:ss.S	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	HH:mm:ss٫S	HH:mm:ss.S
+HBBBBmmSS	HH:mm:ss.SS	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	HH:mm:ss٫SS	HH:mm:ss.SS
+HBBBBmmSSS	HH:mm:ss.SSS	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	HH:mm:ss٫SSS	HH:mm:ss.SSS
+HBBBBmms	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss
+HBBBBmmsS	HH:mm:ss.S	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	HH:mm:ss٫S	HH:mm:ss.S
+HBBBBmmsSS	HH:mm:ss.SS	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	HH:mm:ss٫SS	HH:mm:ss.SS
+HBBBBmmsSSS	HH:mm:ss.SSS	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	HH:mm:ss٫SSS	HH:mm:ss.SSS
+HBBBBmmss	HH:mm:ss	H:mm:ss	H:mm:ss	H:mm:ss	HH:mm:ss	H:mm:ss
+HBBBBmmssS	HH:mm:ss.S	H:mm:ss.S	H:mm:ss,S	H:mm:ss,S	HH:mm:ss٫S	H:mm:ss.S
+HBBBBmmssSS	HH:mm:ss.SS	H:mm:ss.SS	H:mm:ss,SS	H:mm:ss,SS	HH:mm:ss٫SS	H:mm:ss.SS
+HBBBBmmssSSS	HH:mm:ss.SSS	H:mm:ss.SSS	H:mm:ss,SSS	H:mm:ss,SSS	HH:mm:ss٫SSS	H:mm:ss.SSS
+HBBBBms	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss
+HBBBBmsS	HH:mm:ss.S	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	HH:mm:ss٫S	HH:mm:ss.S
+HBBBBmsSS	HH:mm:ss.SS	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	HH:mm:ss٫SS	HH:mm:ss.SS
+HBBBBmsSSS	HH:mm:ss.SSS	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	HH:mm:ss٫SSS	HH:mm:ss.SSS
+HBBBBmss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss
+HBBBBmssS	HH:mm:ss.S	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	HH:mm:ss٫S	HH:mm:ss.S
+HBBBBmssSS	HH:mm:ss.SS	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	HH:mm:ss٫SS	HH:mm:ss.SS
+HBBBBmssSSS	HH:mm:ss.SSS	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	HH:mm:ss٫SSS	HH:mm:ss.SSS
+HBBBBs	HH ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	HH ('الثواني': s)	HH ('second': s)
+HBBBBsS	HH ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	HH ('الثواني': s)	HH ('second': s)
+HBBBBsSS	HH ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	HH ('الثواني': s)	HH ('second': s)
+HBBBBsSSS	HH ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	HH ('الثواني': s)	HH ('second': s)
+HBBBBss	HH ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	HH ('الثواني': s)	HH ('second': s)
+HBBBBssS	HH ├'F14': S┤	HH ├'F14': S┤	HH 'Uhr' ├'F14': S┤	HH 'h' ├'F14': S┤	HH ├'F14': S┤	HH ├'F14': S┤
+HBBBBssSS	HH ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	HH ('الثواني': s)	HH ('second': s)
+HBBBBssSSS	HH ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	HH ('الثواني': s)	HH ('second': s)
+HBS	HH ├'F14': S┤	HH ├'F14': S┤	HH 'Uhr' ├'F14': S┤	HH 'h' ├'F14': S┤	HH ├'F14': S┤	HH ├'F14': S┤
+HBSS	HH ├'F14': SS┤	HH ├'F14': SS┤	HH 'Uhr' ├'F14': SS┤	HH 'h' ├'F14': SS┤	HH ├'F14': SS┤	HH ├'F14': SS┤
+HBSSS	HH ├'F14': SSS┤	HH ├'F14': SSS┤	HH 'Uhr' ├'F14': SSS┤	HH 'h' ├'F14': SSS┤	HH ├'F14': SSS┤	HH ├'F14': SSS┤
+HBm	HH:mm	HH:mm	HH:mm	HH:mm	HH:mm	HH:mm
+HBmS	HH:mm:ss.S	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	HH:mm:ss٫S	HH:mm:ss.S
+HBmSS	HH:mm:ss.SS	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	HH:mm:ss٫SS	HH:mm:ss.SS
+HBmSSS	HH:mm:ss.SSS	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	HH:mm:ss٫SSS	HH:mm:ss.SSS
+HBmm	HH:mm	H:mm	H:mm	H:mm	HH:mm	H:mm
+HBmmS	HH:mm:ss.S	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	HH:mm:ss٫S	HH:mm:ss.S
+HBmmSS	HH:mm:ss.SS	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	HH:mm:ss٫SS	HH:mm:ss.SS
+HBmmSSS	HH:mm:ss.SSS	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	HH:mm:ss٫SSS	HH:mm:ss.SSS
+HBmms	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss
+HBmmsS	HH:mm:ss.S	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	HH:mm:ss٫S	HH:mm:ss.S
+HBmmsSS	HH:mm:ss.SS	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	HH:mm:ss٫SS	HH:mm:ss.SS
+HBmmsSSS	HH:mm:ss.SSS	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	HH:mm:ss٫SSS	HH:mm:ss.SSS
+HBmmss	HH:mm:ss	H:mm:ss	H:mm:ss	H:mm:ss	HH:mm:ss	H:mm:ss
+HBmmssS	HH:mm:ss.S	H:mm:ss.S	H:mm:ss,S	H:mm:ss,S	HH:mm:ss٫S	H:mm:ss.S
+HBmmssSS	HH:mm:ss.SS	H:mm:ss.SS	H:mm:ss,SS	H:mm:ss,SS	HH:mm:ss٫SS	H:mm:ss.SS
+HBmmssSSS	HH:mm:ss.SSS	H:mm:ss.SSS	H:mm:ss,SSS	H:mm:ss,SSS	HH:mm:ss٫SSS	H:mm:ss.SSS
+HBms	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss
+HBmsS	HH:mm:ss.S	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	HH:mm:ss٫S	HH:mm:ss.S
+HBmsSS	HH:mm:ss.SS	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	HH:mm:ss٫SS	HH:mm:ss.SS
+HBmsSSS	HH:mm:ss.SSS	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	HH:mm:ss٫SSS	HH:mm:ss.SSS
+HBmss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss
+HBmssS	HH:mm:ss.S	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	HH:mm:ss٫S	HH:mm:ss.S
+HBmssSS	HH:mm:ss.SS	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	HH:mm:ss٫SS	HH:mm:ss.SS
+HBmssSSS	HH:mm:ss.SSS	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	HH:mm:ss٫SSS	HH:mm:ss.SSS
+HBs	HH ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	HH ('الثواني': s)	HH ('second': s)
+HBsS	HH ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	HH ('الثواني': s)	HH ('second': s)
+HBsSS	HH ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	HH ('الثواني': s)	HH ('second': s)
+HBsSSS	HH ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	HH ('الثواني': s)	HH ('second': s)
+HBss	HH ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	HH ('الثواني': s)	HH ('second': s)
+HBssS	HH ├'F14': S┤	HH ├'F14': S┤	HH 'Uhr' ├'F14': S┤	HH 'h' ├'F14': S┤	HH ├'F14': S┤	HH ├'F14': S┤
+HBssSS	HH ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	HH ('الثواني': s)	HH ('second': s)
+HBssSSS	HH ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	HH ('الثواني': s)	HH ('second': s)
+HH	HH	HH	HH 'Uhr'	HH 'h'	HH	HH
+HHB	HH	HH	HH 'Uhr'	HH 'h'	HH	HH
+HHBBBB	HH	HH	HH 'Uhr'	HH 'h'	HH	HH
+HHBBBBB	HH	HH	HH 'Uhr'	HH 'h'	HH	HH
+HHBBBBBS	S ('hour': HH)	S ('hour': HH)	S ('Stunde': HH 'Uhr')	S ('heure': HH 'h')	S ('الساعات': HH)	S ('hour': HH)
+HHBBBBBSS	HH ├'F14': SS┤	HH ├'F14': SS┤	HH 'Uhr' ├'F14': SS┤	HH 'h' ├'F14': SS┤	HH ├'F14': SS┤	HH ├'F14': SS┤
+HHBBBBBSSS	HH ├'F14': SSS┤	HH ├'F14': SSS┤	HH 'Uhr' ├'F14': SSS┤	HH 'h' ├'F14': SSS┤	HH ├'F14': SSS┤	HH ├'F14': SSS┤
+HHBBBBBm	HH:mm	HH:mm	HH:mm	HH:mm	HH:mm	HH:mm
+HHBBBBBmS	HH:mm:ss.S	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	HH:mm:ss٫S	HH:mm:ss.S
+HHBBBBBmSS	HH:mm:ss.SS	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	HH:mm:ss٫SS	HH:mm:ss.SS
+HHBBBBBmSSS	HH:mm:ss.SSS	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	HH:mm:ss٫SSS	HH:mm:ss.SSS
+HHBBBBBmm	HH:mm	HH:mm	HH:mm	HH:mm	HH:mm	HH:mm
+HHBBBBBmmS	HH:mm:ss.S	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	HH:mm:ss٫S	HH:mm:ss.S
+HHBBBBBmmSS	HH:mm:ss.SS	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	HH:mm:ss٫SS	HH:mm:ss.SS
+HHBBBBBmmSSS	HH:mm:ss.SSS	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	HH:mm:ss٫SSS	HH:mm:ss.SSS
+HHBBBBBmms	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss
+HHBBBBBmmsS	HH:mm:ss.S	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	HH:mm:ss٫S	HH:mm:ss.S
+HHBBBBBmmsSS	HH:mm:ss.SS	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	HH:mm:ss٫SS	HH:mm:ss.SS
+HHBBBBBmmsSSS	HH:mm:ss.SSS	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	HH:mm:ss٫SSS	HH:mm:ss.SSS
+HHBBBBBmmss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss
+HHBBBBBmmssS	HH:mm:ss.S	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	HH:mm:ss٫S	HH:mm:ss.S
+HHBBBBBmmssSS	HH:mm:ss.SS	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	HH:mm:ss٫SS	HH:mm:ss.SS
+HHBBBBBmmssSSS	HH:mm:ss.SSS	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	HH:mm:ss٫SSS	HH:mm:ss.SSS
+HHBBBBBms	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss
+HHBBBBBmsS	HH:mm:ss.S	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	HH:mm:ss٫S	HH:mm:ss.S
+HHBBBBBmsSS	HH:mm:ss.SS	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	HH:mm:ss٫SS	HH:mm:ss.SS
+HHBBBBBmsSSS	HH:mm:ss.SSS	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	HH:mm:ss٫SSS	HH:mm:ss.SSS
+HHBBBBBmss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss
+HHBBBBBmssS	HH:mm:ss.S	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	HH:mm:ss٫S	HH:mm:ss.S
+HHBBBBBmssSS	HH:mm:ss.SS	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	HH:mm:ss٫SS	HH:mm:ss.SS
+HHBBBBBmssSSS	HH:mm:ss.SSS	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	HH:mm:ss٫SSS	HH:mm:ss.SSS
+HHBBBBBs	s ('hour': HH)	s ('hour': HH)	s ('Stunde': HH 'Uhr')	s ('heure': HH 'h')	s ('الساعات': HH)	s ('hour': HH)
+HHBBBBBsS	s.S ('hour': HH)	s.S ('hour': HH)	s,S ('Stunde': HH 'Uhr')	s,S ('heure': HH 'h')	s٫S ('الساعات': HH)	s.S ('hour': HH)
+HHBBBBBsSS	s.SS ('hour': HH)	s.SS ('hour': HH)	s,SS ('Stunde': HH 'Uhr')	s,SS ('heure': HH 'h')	s٫SS ('الساعات': HH)	s.SS ('hour': HH)
+HHBBBBBsSSS	s.SSS ('hour': HH)	s.SSS ('hour': HH)	s,SSS ('Stunde': HH 'Uhr')	s,SSS ('heure': HH 'h')	s٫SSS ('الساعات': HH)	s.SSS ('hour': HH)
+HHBBBBBss	HH ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	HH ('الثواني': s)	HH ('second': s)
+HHBBBBBssS	S ('hour': HH)	S ('hour': HH)	S ('Stunde': HH 'Uhr')	S ('heure': HH 'h')	S ('الساعات': HH)	S ('hour': HH)
+HHBBBBBssSS	HH ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	HH ('الثواني': s)	HH ('second': s)
+HHBBBBBssSSS	HH ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	HH ('الثواني': s)	HH ('second': s)
+HHBBBBS	S ('hour': HH)	S ('hour': HH)	S ('Stunde': HH 'Uhr')	S ('heure': HH 'h')	S ('الساعات': HH)	S ('hour': HH)
+HHBBBBSS	HH ├'F14': SS┤	HH ├'F14': SS┤	HH 'Uhr' ├'F14': SS┤	HH 'h' ├'F14': SS┤	HH ├'F14': SS┤	HH ├'F14': SS┤
+HHBBBBSSS	HH ├'F14': SSS┤	HH ├'F14': SSS┤	HH 'Uhr' ├'F14': SSS┤	HH 'h' ├'F14': SSS┤	HH ├'F14': SSS┤	HH ├'F14': SSS┤
+HHBBBBm	HH:mm	HH:mm	HH:mm	HH:mm	HH:mm	HH:mm
+HHBBBBmS	HH:mm:ss.S	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	HH:mm:ss٫S	HH:mm:ss.S
+HHBBBBmSS	HH:mm:ss.SS	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	HH:mm:ss٫SS	HH:mm:ss.SS
+HHBBBBmSSS	HH:mm:ss.SSS	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	HH:mm:ss٫SSS	HH:mm:ss.SSS
+HHBBBBmm	HH:mm	HH:mm	HH:mm	HH:mm	HH:mm	HH:mm
+HHBBBBmmS	HH:mm:ss.S	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	HH:mm:ss٫S	HH:mm:ss.S
+HHBBBBmmSS	HH:mm:ss.SS	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	HH:mm:ss٫SS	HH:mm:ss.SS
+HHBBBBmmSSS	HH:mm:ss.SSS	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	HH:mm:ss٫SSS	HH:mm:ss.SSS
+HHBBBBmms	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss
+HHBBBBmmsS	HH:mm:ss.S	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	HH:mm:ss٫S	HH:mm:ss.S
+HHBBBBmmsSS	HH:mm:ss.SS	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	HH:mm:ss٫SS	HH:mm:ss.SS
+HHBBBBmmsSSS	HH:mm:ss.SSS	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	HH:mm:ss٫SSS	HH:mm:ss.SSS
+HHBBBBmmss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss
+HHBBBBmmssS	HH:mm:ss.S	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	HH:mm:ss٫S	HH:mm:ss.S
+HHBBBBmmssSS	HH:mm:ss.SS	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	HH:mm:ss٫SS	HH:mm:ss.SS
+HHBBBBmmssSSS	HH:mm:ss.SSS	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	HH:mm:ss٫SSS	HH:mm:ss.SSS
+HHBBBBms	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss
+HHBBBBmsS	HH:mm:ss.S	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	HH:mm:ss٫S	HH:mm:ss.S
+HHBBBBmsSS	HH:mm:ss.SS	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	HH:mm:ss٫SS	HH:mm:ss.SS
+HHBBBBmsSSS	HH:mm:ss.SSS	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	HH:mm:ss٫SSS	HH:mm:ss.SSS
+HHBBBBmss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss
+HHBBBBmssS	HH:mm:ss.S	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	HH:mm:ss٫S	HH:mm:ss.S
+HHBBBBmssSS	HH:mm:ss.SS	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	HH:mm:ss٫SS	HH:mm:ss.SS
+HHBBBBmssSSS	HH:mm:ss.SSS	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	HH:mm:ss٫SSS	HH:mm:ss.SSS
+HHBBBBs	s ('hour': HH)	s ('hour': HH)	s ('Stunde': HH 'Uhr')	s ('heure': HH 'h')	s ('الساعات': HH)	s ('hour': HH)
+HHBBBBsS	s.S ('hour': HH)	s.S ('hour': HH)	s,S ('Stunde': HH 'Uhr')	s,S ('heure': HH 'h')	s٫S ('الساعات': HH)	s.S ('hour': HH)
+HHBBBBsSS	s.SS ('hour': HH)	s.SS ('hour': HH)	s,SS ('Stunde': HH 'Uhr')	s,SS ('heure': HH 'h')	s٫SS ('الساعات': HH)	s.SS ('hour': HH)
+HHBBBBsSSS	s.SSS ('hour': HH)	s.SSS ('hour': HH)	s,SSS ('Stunde': HH 'Uhr')	s,SSS ('heure': HH 'h')	s٫SSS ('الساعات': HH)	s.SSS ('hour': HH)
+HHBBBBss	HH ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	HH ('الثواني': s)	HH ('second': s)
+HHBBBBssS	S ('hour': HH)	S ('hour': HH)	S ('Stunde': HH 'Uhr')	S ('heure': HH 'h')	S ('الساعات': HH)	S ('hour': HH)
+HHBBBBssSS	HH ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	HH ('الثواني': s)	HH ('second': s)
+HHBBBBssSSS	HH ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	HH ('الثواني': s)	HH ('second': s)
+HHBS	S ('hour': HH)	S ('hour': HH)	S ('Stunde': HH 'Uhr')	S ('heure': HH 'h')	S ('الساعات': HH)	S ('hour': HH)
+HHBSS	HH ├'F14': SS┤	HH ├'F14': SS┤	HH 'Uhr' ├'F14': SS┤	HH 'h' ├'F14': SS┤	HH ├'F14': SS┤	HH ├'F14': SS┤
+HHBSSS	HH ├'F14': SSS┤	HH ├'F14': SSS┤	HH 'Uhr' ├'F14': SSS┤	HH 'h' ├'F14': SSS┤	HH ├'F14': SSS┤	HH ├'F14': SSS┤
+HHBm	HH:mm	HH:mm	HH:mm	HH:mm	HH:mm	HH:mm
+HHBmS	HH:mm:ss.S	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	HH:mm:ss٫S	HH:mm:ss.S
+HHBmSS	HH:mm:ss.SS	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	HH:mm:ss٫SS	HH:mm:ss.SS
+HHBmSSS	HH:mm:ss.SSS	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	HH:mm:ss٫SSS	HH:mm:ss.SSS
+HHBmm	HH:mm	HH:mm	HH:mm	HH:mm	HH:mm	HH:mm
+HHBmmS	HH:mm:ss.S	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	HH:mm:ss٫S	HH:mm:ss.S
+HHBmmSS	HH:mm:ss.SS	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	HH:mm:ss٫SS	HH:mm:ss.SS
+HHBmmSSS	HH:mm:ss.SSS	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	HH:mm:ss٫SSS	HH:mm:ss.SSS
+HHBmms	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss
+HHBmmsS	HH:mm:ss.S	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	HH:mm:ss٫S	HH:mm:ss.S
+HHBmmsSS	HH:mm:ss.SS	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	HH:mm:ss٫SS	HH:mm:ss.SS
+HHBmmsSSS	HH:mm:ss.SSS	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	HH:mm:ss٫SSS	HH:mm:ss.SSS
+HHBmmss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss
+HHBmmssS	HH:mm:ss.S	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	HH:mm:ss٫S	HH:mm:ss.S
+HHBmmssSS	HH:mm:ss.SS	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	HH:mm:ss٫SS	HH:mm:ss.SS
+HHBmmssSSS	HH:mm:ss.SSS	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	HH:mm:ss٫SSS	HH:mm:ss.SSS
+HHBms	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss
+HHBmsS	HH:mm:ss.S	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	HH:mm:ss٫S	HH:mm:ss.S
+HHBmsSS	HH:mm:ss.SS	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	HH:mm:ss٫SS	HH:mm:ss.SS
+HHBmsSSS	HH:mm:ss.SSS	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	HH:mm:ss٫SSS	HH:mm:ss.SSS
+HHBmss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss
+HHBmssS	HH:mm:ss.S	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	HH:mm:ss٫S	HH:mm:ss.S
+HHBmssSS	HH:mm:ss.SS	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	HH:mm:ss٫SS	HH:mm:ss.SS
+HHBmssSSS	HH:mm:ss.SSS	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	HH:mm:ss٫SSS	HH:mm:ss.SSS
+HHBs	s ('hour': HH)	s ('hour': HH)	s ('Stunde': HH 'Uhr')	s ('heure': HH 'h')	s ('الساعات': HH)	s ('hour': HH)
+HHBsS	s.S ('hour': HH)	s.S ('hour': HH)	s,S ('Stunde': HH 'Uhr')	s,S ('heure': HH 'h')	s٫S ('الساعات': HH)	s.S ('hour': HH)
+HHBsSS	s.SS ('hour': HH)	s.SS ('hour': HH)	s,SS ('Stunde': HH 'Uhr')	s,SS ('heure': HH 'h')	s٫SS ('الساعات': HH)	s.SS ('hour': HH)
+HHBsSSS	s.SSS ('hour': HH)	s.SSS ('hour': HH)	s,SSS ('Stunde': HH 'Uhr')	s,SSS ('heure': HH 'h')	s٫SSS ('الساعات': HH)	s.SSS ('hour': HH)
+HHBss	HH ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	HH ('الثواني': s)	HH ('second': s)
+HHBssS	S ('hour': HH)	S ('hour': HH)	S ('Stunde': HH 'Uhr')	S ('heure': HH 'h')	S ('الساعات': HH)	S ('hour': HH)
+HHBssSS	HH ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	HH ('الثواني': s)	HH ('second': s)
+HHBssSSS	HH ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	HH ('الثواني': s)	HH ('second': s)
+HHS	S ('hour': HH)	S ('hour': HH)	S ('Stunde': HH 'Uhr')	S ('heure': HH 'h')	S ('الساعات': HH)	S ('hour': HH)
+HHSS	HH ├'F14': SS┤	HH ├'F14': SS┤	HH 'Uhr' ├'F14': SS┤	HH 'h' ├'F14': SS┤	HH ├'F14': SS┤	HH ├'F14': SS┤
+HHSSS	HH ├'F14': SSS┤	HH ├'F14': SSS┤	HH 'Uhr' ├'F14': SSS┤	HH 'h' ├'F14': SSS┤	HH ├'F14': SSS┤	HH ├'F14': SSS┤
+HHm	HH:mm	HH:mm	HH:mm	HH:mm	HH:mm	HH:mm
+HHmS	HH:mm:ss.S	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	HH:mm:ss٫S	HH:mm:ss.S
+HHmSS	HH:mm:ss.SS	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	HH:mm:ss٫SS	HH:mm:ss.SS
+HHmSSS	HH:mm:ss.SSS	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	HH:mm:ss٫SSS	HH:mm:ss.SSS
+HHmm	HH:mm	HH:mm	HH:mm	HH:mm	HH:mm	HH:mm
+HHmmS	HH:mm:ss.S	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	HH:mm:ss٫S	HH:mm:ss.S
+HHmmSS	HH:mm:ss.SS	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	HH:mm:ss٫SS	HH:mm:ss.SS
+HHmmSSS	HH:mm:ss.SSS	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	HH:mm:ss٫SSS	HH:mm:ss.SSS
+HHmms	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss
+HHmmsS	HH:mm:ss.S	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	HH:mm:ss٫S	HH:mm:ss.S
+HHmmsSS	HH:mm:ss.SS	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	HH:mm:ss٫SS	HH:mm:ss.SS
+HHmmsSSS	HH:mm:ss.SSS	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	HH:mm:ss٫SSS	HH:mm:ss.SSS
+HHmmss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss
+HHmmssS	HH:mm:ss.S	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	HH:mm:ss٫S	HH:mm:ss.S
+HHmmssSS	HH:mm:ss.SS	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	HH:mm:ss٫SS	HH:mm:ss.SS
+HHmmssSSS	HH:mm:ss.SSS	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	HH:mm:ss٫SSS	HH:mm:ss.SSS
+HHms	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss
+HHmsS	HH:mm:ss.S	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	HH:mm:ss٫S	HH:mm:ss.S
+HHmsSS	HH:mm:ss.SS	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	HH:mm:ss٫SS	HH:mm:ss.SS
+HHmsSSS	HH:mm:ss.SSS	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	HH:mm:ss٫SSS	HH:mm:ss.SSS
+HHmss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss
+HHmssS	HH:mm:ss.S	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	HH:mm:ss٫S	HH:mm:ss.S
+HHmssSS	HH:mm:ss.SS	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	HH:mm:ss٫SS	HH:mm:ss.SS
+HHmssSSS	HH:mm:ss.SSS	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	HH:mm:ss٫SSS	HH:mm:ss.SSS
+HHs	s ('hour': HH)	s ('hour': HH)	s ('Stunde': HH 'Uhr')	s ('heure': HH 'h')	s ('الساعات': HH)	s ('hour': HH)
+HHsS	s.S ('hour': HH)	s.S ('hour': HH)	s,S ('Stunde': HH 'Uhr')	s,S ('heure': HH 'h')	s٫S ('الساعات': HH)	s.S ('hour': HH)
+HHsSS	s.SS ('hour': HH)	s.SS ('hour': HH)	s,SS ('Stunde': HH 'Uhr')	s,SS ('heure': HH 'h')	s٫SS ('الساعات': HH)	s.SS ('hour': HH)
+HHsSSS	s.SSS ('hour': HH)	s.SSS ('hour': HH)	s,SSS ('Stunde': HH 'Uhr')	s,SSS ('heure': HH 'h')	s٫SSS ('الساعات': HH)	s.SSS ('hour': HH)
+HHss	HH ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	HH ('الثواني': s)	HH ('second': s)
+HHssS	S ('hour': HH)	S ('hour': HH)	S ('Stunde': HH 'Uhr')	S ('heure': HH 'h')	S ('الساعات': HH)	S ('hour': HH)
+HHssSS	HH ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	HH ('الثواني': s)	HH ('second': s)
+HHssSSS	HH ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	HH ('الثواني': s)	HH ('second': s)
+HS	HH ├'F14': S┤	HH ├'F14': S┤	HH 'Uhr' ├'F14': S┤	HH 'h' ├'F14': S┤	HH ├'F14': S┤	HH ├'F14': S┤
+HSS	HH ├'F14': SS┤	HH ├'F14': SS┤	HH 'Uhr' ├'F14': SS┤	HH 'h' ├'F14': SS┤	HH ├'F14': SS┤	HH ├'F14': SS┤
+HSSS	HH ├'F14': SSS┤	HH ├'F14': SSS┤	HH 'Uhr' ├'F14': SSS┤	HH 'h' ├'F14': SSS┤	HH ├'F14': SSS┤	HH ├'F14': SSS┤
+Hm	HH:mm	HH:mm	HH:mm	HH:mm	HH:mm	HH:mm
+HmS	HH:mm:ss.S	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	HH:mm:ss٫S	HH:mm:ss.S
+HmSS	HH:mm:ss.SS	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	HH:mm:ss٫SS	HH:mm:ss.SS
+HmSSS	HH:mm:ss.SSS	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	HH:mm:ss٫SSS	HH:mm:ss.SSS
+Hmm	HH:mm	H:mm	H:mm	H:mm	HH:mm	H:mm
+HmmS	HH:mm:ss.S	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	HH:mm:ss٫S	HH:mm:ss.S
+HmmSS	HH:mm:ss.SS	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	HH:mm:ss٫SS	HH:mm:ss.SS
+HmmSSS	HH:mm:ss.SSS	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	HH:mm:ss٫SSS	HH:mm:ss.SSS
+Hmms	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss
+HmmsS	HH:mm:ss.S	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	HH:mm:ss٫S	HH:mm:ss.S
+HmmsSS	HH:mm:ss.SS	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	HH:mm:ss٫SS	HH:mm:ss.SS
+HmmsSSS	HH:mm:ss.SSS	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	HH:mm:ss٫SSS	HH:mm:ss.SSS
+Hmmss	HH:mm:ss	H:mm:ss	H:mm:ss	H:mm:ss	HH:mm:ss	H:mm:ss
+HmmssS	HH:mm:ss.S	H:mm:ss.S	H:mm:ss,S	H:mm:ss,S	HH:mm:ss٫S	H:mm:ss.S
+HmmssSS	HH:mm:ss.SS	H:mm:ss.SS	H:mm:ss,SS	H:mm:ss,SS	HH:mm:ss٫SS	H:mm:ss.SS
+HmmssSSS	HH:mm:ss.SSS	H:mm:ss.SSS	H:mm:ss,SSS	H:mm:ss,SSS	HH:mm:ss٫SSS	H:mm:ss.SSS
+Hms	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss
+HmsS	HH:mm:ss.S	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	HH:mm:ss٫S	HH:mm:ss.S
+HmsSS	HH:mm:ss.SS	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	HH:mm:ss٫SS	HH:mm:ss.SS
+HmsSSS	HH:mm:ss.SSS	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	HH:mm:ss٫SSS	HH:mm:ss.SSS
+Hmss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss	HH:mm:ss
+HmssS	HH:mm:ss.S	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	HH:mm:ss٫S	HH:mm:ss.S
+HmssSS	HH:mm:ss.SS	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	HH:mm:ss٫SS	HH:mm:ss.SS
+HmssSSS	HH:mm:ss.SSS	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	HH:mm:ss٫SSS	HH:mm:ss.SSS
+Hs	HH ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	HH ('الثواني': s)	HH ('second': s)
+HsS	HH ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	HH ('الثواني': s)	HH ('second': s)
+HsSS	HH ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	HH ('الثواني': s)	HH ('second': s)
+HsSSS	HH ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	HH ('الثواني': s)	HH ('second': s)
+Hss	HH ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	HH ('الثواني': s)	HH ('second': s)
+HssS	HH ├'F14': S┤	HH ├'F14': S┤	HH 'Uhr' ├'F14': S┤	HH 'h' ├'F14': S┤	HH ├'F14': S┤	HH ├'F14': S┤
+HssSS	HH ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	HH ('الثواني': s)	HH ('second': s)
+HssSSS	HH ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	HH ('الثواني': s)	HH ('second': s)
+M	L	L	L	L	L	L
+MM	LL	LL	LL	LL	LL	LL
+MMM	LLL	LLL	LLL	LLL	LLL	LLL
+MMMM	LLLL	LLLL	LLLL	LLLL	LLLL	LLLL
+MMMMM	LLLLL	LLLLL	LLLLL	LLLLL	LLLLL	LLLLL
+MMMMMd	MMMMM d	d MMMMM	d. MMMMM	d MMMMM	d MMMMM	MMMMM d
+MMMMMdd	MMMMM dd	dd MMMMM	dd. MMMMM	dd MMMMM	dd MMMMM	MMMMM dd
+MMMMd	MMMM d	d MMMM	d. MMMM	d MMMM	d MMMM	MMMM d
+MMMMdd	MMMM dd	dd MMMM	dd. MMMM	dd MMMM	dd MMMM	MMMM dd
+MMMd	MMM d	d MMM	d. MMM	d MMM	d MMM	MMM d
+MMMdd	MMM dd	dd MMM	dd. MMM	dd MMM	dd MMM	MMM dd
+MMd	MM/d	d/MM	dd.MM.	dd/MM	d‏/MM	MM-dd
+MMdd	MM/dd	dd/MM	dd.MM.	dd/MM	dd‏/MM	MM-dd
+Md	M/d	dd/MM	d.M.	dd/MM	d‏/M	MM-dd
+Mdd	M/dd	dd/M	dd.M.	dd/MM	dd‏/M	MM-dd
+S	S	S	S	S	S	S
+SS	SS	SS	SS	SS	SS	SS
+SSS	SSS	SSS	SSS	SSS	SSS	SSS
+d	d	d	d	d	d	d
+date-full	EEEE, MMMM d, y	EEEE, d MMMM y	EEEE, d. MMMM y	EEEE d MMMM y	EEEE، d MMMM y	y MMMM d, EEEE
+date-long	MMMM d, y	d MMMM y	d. MMMM y	d MMMM y	d MMMM y	y MMMM d
+date-medium	MMM d, y	d MMM y	dd.MM.y	d MMM y	dd‏/MM‏/y	y MMM d
+date-short	M/d/yy	dd/MM/y	dd.MM.yy	dd/MM/y	d‏/M‏/y	y-MM-dd
+dd	dd	dd	dd	dd	dd	dd
+h	h a	h a	h a	h a	h a	h a
+hB	h B	h B	h 'Uhr' B	h B	h B	h B
+hBBBB	h BBBB	h BBBB	h 'Uhr' BBBB	h BBBB	h BBBB	h BBBB
+hBBBBB	h BBBBB	h BBBBB	h 'Uhr' BBBBB	h BBBBB	h BBBBB	h BBBBB
+hBBBBBS	h BBBBB ├'F14': S┤	h BBBBB ├'F14': S┤	h 'Uhr' BBBBB ├'F14': S┤	h BBBBB ├'F14': S┤	h BBBBB ├'F14': S┤	h BBBBB ├'F14': S┤
+hBBBBBSS	h BBBBB ├'F14': SS┤	h BBBBB ├'F14': SS┤	h 'Uhr' BBBBB ├'F14': SS┤	h BBBBB ├'F14': SS┤	h BBBBB ├'F14': SS┤	h BBBBB ├'F14': SS┤
+hBBBBBSSS	h BBBBB ├'F14': SSS┤	h BBBBB ├'F14': SSS┤	h 'Uhr' BBBBB ├'F14': SSS┤	h BBBBB ├'F14': SSS┤	h BBBBB ├'F14': SSS┤	h BBBBB ├'F14': SSS┤
+hBBBBBm	h:mm BBBBB	h:mm BBBBB	h:mm BBBBB	h:mm BBBBB	h:mm BBBBB	h:mm BBBBB
+hBBBBBmS	h:mm:ss.S BBBBB	h:mm:ss.S BBBBB	h:mm:ss,S BBBBB	h:mm:ss,S BBBBB	h:mm:ss٫S BBBBB	h:mm:ss.S BBBBB
+hBBBBBmSS	h:mm:ss.SS BBBBB	h:mm:ss.SS BBBBB	h:mm:ss,SS BBBBB	h:mm:ss,SS BBBBB	h:mm:ss٫SS BBBBB	h:mm:ss.SS BBBBB
+hBBBBBmSSS	h:mm:ss.SSS BBBBB	h:mm:ss.SSS BBBBB	h:mm:ss,SSS BBBBB	h:mm:ss,SSS BBBBB	h:mm:ss٫SSS BBBBB	h:mm:ss.SSS BBBBB
+hBBBBBmm	h:mm BBBBB	h:mm BBBBB	h:mm BBBBB	h:mm BBBBB	h:mm BBBBB	h:mm BBBBB
+hBBBBBmmS	h:mm:ss.S BBBBB	h:mm:ss.S BBBBB	h:mm:ss,S BBBBB	h:mm:ss,S BBBBB	h:mm:ss٫S BBBBB	h:mm:ss.S BBBBB
+hBBBBBmmSS	h:mm:ss.SS BBBBB	h:mm:ss.SS BBBBB	h:mm:ss,SS BBBBB	h:mm:ss,SS BBBBB	h:mm:ss٫SS BBBBB	h:mm:ss.SS BBBBB
+hBBBBBmmSSS	h:mm:ss.SSS BBBBB	h:mm:ss.SSS BBBBB	h:mm:ss,SSS BBBBB	h:mm:ss,SSS BBBBB	h:mm:ss٫SSS BBBBB	h:mm:ss.SSS BBBBB
+hBBBBBmms	h:mm:ss BBBBB	h:mm:ss BBBBB	h:mm:ss BBBBB	h:mm:ss BBBBB	h:mm:ss BBBBB	h:mm:ss BBBBB
+hBBBBBmmsS	h:mm:ss.S BBBBB	h:mm:ss.S BBBBB	h:mm:ss,S BBBBB	h:mm:ss,S BBBBB	h:mm:ss٫S BBBBB	h:mm:ss.S BBBBB
+hBBBBBmmsSS	h:mm:ss.SS BBBBB	h:mm:ss.SS BBBBB	h:mm:ss,SS BBBBB	h:mm:ss,SS BBBBB	h:mm:ss٫SS BBBBB	h:mm:ss.SS BBBBB
+hBBBBBmmsSSS	h:mm:ss.SSS BBBBB	h:mm:ss.SSS BBBBB	h:mm:ss,SSS BBBBB	h:mm:ss,SSS BBBBB	h:mm:ss٫SSS BBBBB	h:mm:ss.SSS BBBBB
+hBBBBBmmss	h:mm:ss BBBBB	h:mm:ss BBBBB	h:mm:ss BBBBB	h:mm:ss BBBBB	h:mm:ss BBBBB	h:mm:ss BBBBB
+hBBBBBmmssS	h:mm:ss.S BBBBB	h:mm:ss.S BBBBB	h:mm:ss,S BBBBB	h:mm:ss,S BBBBB	h:mm:ss٫S BBBBB	h:mm:ss.S BBBBB
+hBBBBBmmssSS	h:mm:ss.SS BBBBB	h:mm:ss.SS BBBBB	h:mm:ss,SS BBBBB	h:mm:ss,SS BBBBB	h:mm:ss٫SS BBBBB	h:mm:ss.SS BBBBB
+hBBBBBmmssSSS	h:mm:ss.SSS BBBBB	h:mm:ss.SSS BBBBB	h:mm:ss,SSS BBBBB	h:mm:ss,SSS BBBBB	h:mm:ss٫SSS BBBBB	h:mm:ss.SSS BBBBB
+hBBBBBms	h:mm:ss BBBBB	h:mm:ss BBBBB	h:mm:ss BBBBB	h:mm:ss BBBBB	h:mm:ss BBBBB	h:mm:ss BBBBB
+hBBBBBmsS	h:mm:ss.S BBBBB	h:mm:ss.S BBBBB	h:mm:ss,S BBBBB	h:mm:ss,S BBBBB	h:mm:ss٫S BBBBB	h:mm:ss.S BBBBB
+hBBBBBmsSS	h:mm:ss.SS BBBBB	h:mm:ss.SS BBBBB	h:mm:ss,SS BBBBB	h:mm:ss,SS BBBBB	h:mm:ss٫SS BBBBB	h:mm:ss.SS BBBBB
+hBBBBBmsSSS	h:mm:ss.SSS BBBBB	h:mm:ss.SSS BBBBB	h:mm:ss,SSS BBBBB	h:mm:ss,SSS BBBBB	h:mm:ss٫SSS BBBBB	h:mm:ss.SSS BBBBB
+hBBBBBmss	h:mm:ss BBBBB	h:mm:ss BBBBB	h:mm:ss BBBBB	h:mm:ss BBBBB	h:mm:ss BBBBB	h:mm:ss BBBBB
+hBBBBBmssS	h:mm:ss.S BBBBB	h:mm:ss.S BBBBB	h:mm:ss,S BBBBB	h:mm:ss,S BBBBB	h:mm:ss٫S BBBBB	h:mm:ss.S BBBBB
+hBBBBBmssSS	h:mm:ss.SS BBBBB	h:mm:ss.SS BBBBB	h:mm:ss,SS BBBBB	h:mm:ss,SS BBBBB	h:mm:ss٫SS BBBBB	h:mm:ss.SS BBBBB
+hBBBBBmssSSS	h:mm:ss.SSS BBBBB	h:mm:ss.SSS BBBBB	h:mm:ss,SSS BBBBB	h:mm:ss,SSS BBBBB	h:mm:ss٫SSS BBBBB	h:mm:ss.SSS BBBBB
+hBBBBBs	h BBBBB ('second': s)	h BBBBB ('second': s)	h 'Uhr' BBBBB ('Sekunde': s)	h BBBBB ('seconde': s)	h BBBBB ('الثواني': s)	h BBBBB ('second': s)
+hBBBBBsS	h BBBBB ('second': s)	h BBBBB ('second': s)	h 'Uhr' BBBBB ('Sekunde': s)	h BBBBB ('seconde': s)	h BBBBB ('الثواني': s)	h BBBBB ('second': s)
+hBBBBBsSS	h BBBBB ('second': s)	h BBBBB ('second': s)	h 'Uhr' BBBBB ('Sekunde': s)	h BBBBB ('seconde': s)	h BBBBB ('الثواني': s)	h BBBBB ('second': s)
+hBBBBBsSSS	h BBBBB ('second': s)	h BBBBB ('second': s)	h 'Uhr' BBBBB ('Sekunde': s)	h BBBBB ('seconde': s)	h BBBBB ('الثواني': s)	h BBBBB ('second': s)
+hBBBBBss	h BBBBB ('second': s)	h BBBBB ('second': s)	h 'Uhr' BBBBB ('Sekunde': s)	h BBBBB ('seconde': s)	h BBBBB ('الثواني': s)	h BBBBB ('second': s)
+hBBBBBssS	h BBBBB ├'F14': S┤	h BBBBB ├'F14': S┤	h 'Uhr' BBBBB ├'F14': S┤	h BBBBB ├'F14': S┤	h BBBBB ├'F14': S┤	h BBBBB ├'F14': S┤
+hBBBBBssSS	h BBBBB ('second': s)	h BBBBB ('second': s)	h 'Uhr' BBBBB ('Sekunde': s)	h BBBBB ('seconde': s)	h BBBBB ('الثواني': s)	h BBBBB ('second': s)
+hBBBBBssSSS	h BBBBB ('second': s)	h BBBBB ('second': s)	h 'Uhr' BBBBB ('Sekunde': s)	h BBBBB ('seconde': s)	h BBBBB ('الثواني': s)	h BBBBB ('second': s)
+hBBBBS	h BBBB ├'F14': S┤	h BBBB ├'F14': S┤	h 'Uhr' BBBB ├'F14': S┤	h BBBB ├'F14': S┤	h BBBB ├'F14': S┤	h BBBB ├'F14': S┤
+hBBBBSS	h BBBB ├'F14': SS┤	h BBBB ├'F14': SS┤	h 'Uhr' BBBB ├'F14': SS┤	h BBBB ├'F14': SS┤	h BBBB ├'F14': SS┤	h BBBB ├'F14': SS┤
+hBBBBSSS	h BBBB ├'F14': SSS┤	h BBBB ├'F14': SSS┤	h 'Uhr' BBBB ├'F14': SSS┤	h BBBB ├'F14': SSS┤	h BBBB ├'F14': SSS┤	h BBBB ├'F14': SSS┤
+hBBBBm	h:mm BBBB	h:mm BBBB	h:mm BBBB	h:mm BBBB	h:mm BBBB	h:mm BBBB
+hBBBBmS	h:mm:ss.S BBBB	h:mm:ss.S BBBB	h:mm:ss,S BBBB	h:mm:ss,S BBBB	h:mm:ss٫S BBBB	h:mm:ss.S BBBB
+hBBBBmSS	h:mm:ss.SS BBBB	h:mm:ss.SS BBBB	h:mm:ss,SS BBBB	h:mm:ss,SS BBBB	h:mm:ss٫SS BBBB	h:mm:ss.SS BBBB
+hBBBBmSSS	h:mm:ss.SSS BBBB	h:mm:ss.SSS BBBB	h:mm:ss,SSS BBBB	h:mm:ss,SSS BBBB	h:mm:ss٫SSS BBBB	h:mm:ss.SSS BBBB
+hBBBBmm	h:mm BBBB	h:mm BBBB	h:mm BBBB	h:mm BBBB	h:mm BBBB	h:mm BBBB
+hBBBBmmS	h:mm:ss.S BBBB	h:mm:ss.S BBBB	h:mm:ss,S BBBB	h:mm:ss,S BBBB	h:mm:ss٫S BBBB	h:mm:ss.S BBBB
+hBBBBmmSS	h:mm:ss.SS BBBB	h:mm:ss.SS BBBB	h:mm:ss,SS BBBB	h:mm:ss,SS BBBB	h:mm:ss٫SS BBBB	h:mm:ss.SS BBBB
+hBBBBmmSSS	h:mm:ss.SSS BBBB	h:mm:ss.SSS BBBB	h:mm:ss,SSS BBBB	h:mm:ss,SSS BBBB	h:mm:ss٫SSS BBBB	h:mm:ss.SSS BBBB
+hBBBBmms	h:mm:ss BBBB	h:mm:ss BBBB	h:mm:ss BBBB	h:mm:ss BBBB	h:mm:ss BBBB	h:mm:ss BBBB
+hBBBBmmsS	h:mm:ss.S BBBB	h:mm:ss.S BBBB	h:mm:ss,S BBBB	h:mm:ss,S BBBB	h:mm:ss٫S BBBB	h:mm:ss.S BBBB
+hBBBBmmsSS	h:mm:ss.SS BBBB	h:mm:ss.SS BBBB	h:mm:ss,SS BBBB	h:mm:ss,SS BBBB	h:mm:ss٫SS BBBB	h:mm:ss.SS BBBB
+hBBBBmmsSSS	h:mm:ss.SSS BBBB	h:mm:ss.SSS BBBB	h:mm:ss,SSS BBBB	h:mm:ss,SSS BBBB	h:mm:ss٫SSS BBBB	h:mm:ss.SSS BBBB
+hBBBBmmss	h:mm:ss BBBB	h:mm:ss BBBB	h:mm:ss BBBB	h:mm:ss BBBB	h:mm:ss BBBB	h:mm:ss BBBB
+hBBBBmmssS	h:mm:ss.S BBBB	h:mm:ss.S BBBB	h:mm:ss,S BBBB	h:mm:ss,S BBBB	h:mm:ss٫S BBBB	h:mm:ss.S BBBB
+hBBBBmmssSS	h:mm:ss.SS BBBB	h:mm:ss.SS BBBB	h:mm:ss,SS BBBB	h:mm:ss,SS BBBB	h:mm:ss٫SS BBBB	h:mm:ss.SS BBBB
+hBBBBmmssSSS	h:mm:ss.SSS BBBB	h:mm:ss.SSS BBBB	h:mm:ss,SSS BBBB	h:mm:ss,SSS BBBB	h:mm:ss٫SSS BBBB	h:mm:ss.SSS BBBB
+hBBBBms	h:mm:ss BBBB	h:mm:ss BBBB	h:mm:ss BBBB	h:mm:ss BBBB	h:mm:ss BBBB	h:mm:ss BBBB
+hBBBBmsS	h:mm:ss.S BBBB	h:mm:ss.S BBBB	h:mm:ss,S BBBB	h:mm:ss,S BBBB	h:mm:ss٫S BBBB	h:mm:ss.S BBBB
+hBBBBmsSS	h:mm:ss.SS BBBB	h:mm:ss.SS BBBB	h:mm:ss,SS BBBB	h:mm:ss,SS BBBB	h:mm:ss٫SS BBBB	h:mm:ss.SS BBBB
+hBBBBmsSSS	h:mm:ss.SSS BBBB	h:mm:ss.SSS BBBB	h:mm:ss,SSS BBBB	h:mm:ss,SSS BBBB	h:mm:ss٫SSS BBBB	h:mm:ss.SSS BBBB
+hBBBBmss	h:mm:ss BBBB	h:mm:ss BBBB	h:mm:ss BBBB	h:mm:ss BBBB	h:mm:ss BBBB	h:mm:ss BBBB
+hBBBBmssS	h:mm:ss.S BBBB	h:mm:ss.S BBBB	h:mm:ss,S BBBB	h:mm:ss,S BBBB	h:mm:ss٫S BBBB	h:mm:ss.S BBBB
+hBBBBmssSS	h:mm:ss.SS BBBB	h:mm:ss.SS BBBB	h:mm:ss,SS BBBB	h:mm:ss,SS BBBB	h:mm:ss٫SS BBBB	h:mm:ss.SS BBBB
+hBBBBmssSSS	h:mm:ss.SSS BBBB	h:mm:ss.SSS BBBB	h:mm:ss,SSS BBBB	h:mm:ss,SSS BBBB	h:mm:ss٫SSS BBBB	h:mm:ss.SSS BBBB
+hBBBBs	h BBBB ('second': s)	h BBBB ('second': s)	h 'Uhr' BBBB ('Sekunde': s)	h BBBB ('seconde': s)	h BBBB ('الثواني': s)	h BBBB ('second': s)
+hBBBBsS	h BBBB ('second': s)	h BBBB ('second': s)	h 'Uhr' BBBB ('Sekunde': s)	h BBBB ('seconde': s)	h BBBB ('الثواني': s)	h BBBB ('second': s)
+hBBBBsSS	h BBBB ('second': s)	h BBBB ('second': s)	h 'Uhr' BBBB ('Sekunde': s)	h BBBB ('seconde': s)	h BBBB ('الثواني': s)	h BBBB ('second': s)
+hBBBBsSSS	h BBBB ('second': s)	h BBBB ('second': s)	h 'Uhr' BBBB ('Sekunde': s)	h BBBB ('seconde': s)	h BBBB ('الثواني': s)	h BBBB ('second': s)
+hBBBBss	h BBBB ('second': s)	h BBBB ('second': s)	h 'Uhr' BBBB ('Sekunde': s)	h BBBB ('seconde': s)	h BBBB ('الثواني': s)	h BBBB ('second': s)
+hBBBBssS	h BBBB ├'F14': S┤	h BBBB ├'F14': S┤	h 'Uhr' BBBB ├'F14': S┤	h BBBB ├'F14': S┤	h BBBB ├'F14': S┤	h BBBB ├'F14': S┤
+hBBBBssSS	h BBBB ('second': s)	h BBBB ('second': s)	h 'Uhr' BBBB ('Sekunde': s)	h BBBB ('seconde': s)	h BBBB ('الثواني': s)	h BBBB ('second': s)
+hBBBBssSSS	h BBBB ('second': s)	h BBBB ('second': s)	h 'Uhr' BBBB ('Sekunde': s)	h BBBB ('seconde': s)	h BBBB ('الثواني': s)	h BBBB ('second': s)
+hBS	h B ├'F14': S┤	h B ├'F14': S┤	h 'Uhr' B ├'F14': S┤	h B ├'F14': S┤	h B ├'F14': S┤	h B ├'F14': S┤
+hBSS	h B ├'F14': SS┤	h B ├'F14': SS┤	h 'Uhr' B ├'F14': SS┤	h B ├'F14': SS┤	h B ├'F14': SS┤	h B ├'F14': SS┤
+hBSSS	h B ├'F14': SSS┤	h B ├'F14': SSS┤	h 'Uhr' B ├'F14': SSS┤	h B ├'F14': SSS┤	h B ├'F14': SSS┤	h B ├'F14': SSS┤
+hBm	h:mm B	h:mm B	h:mm B	h:mm B	h:mm B	h:mm B
+hBmS	h:mm:ss.S B	h:mm:ss.S B	h:mm:ss,S B	h:mm:ss,S B	h:mm:ss٫S B	h:mm:ss.S B
+hBmSS	h:mm:ss.SS B	h:mm:ss.SS B	h:mm:ss,SS B	h:mm:ss,SS B	h:mm:ss٫SS B	h:mm:ss.SS B
+hBmSSS	h:mm:ss.SSS B	h:mm:ss.SSS B	h:mm:ss,SSS B	h:mm:ss,SSS B	h:mm:ss٫SSS B	h:mm:ss.SSS B
+hBmm	h:mm B	h:mm B	h:mm B	h:mm B	h:mm B	h:mm B
+hBmmS	h:mm:ss.S B	h:mm:ss.S B	h:mm:ss,S B	h:mm:ss,S B	h:mm:ss٫S B	h:mm:ss.S B
+hBmmSS	h:mm:ss.SS B	h:mm:ss.SS B	h:mm:ss,SS B	h:mm:ss,SS B	h:mm:ss٫SS B	h:mm:ss.SS B
+hBmmSSS	h:mm:ss.SSS B	h:mm:ss.SSS B	h:mm:ss,SSS B	h:mm:ss,SSS B	h:mm:ss٫SSS B	h:mm:ss.SSS B
+hBmms	h:mm:ss B	h:mm:ss B	h:mm:ss B	h:mm:ss B	h:mm:ss B	h:mm:ss B
+hBmmsS	h:mm:ss.S B	h:mm:ss.S B	h:mm:ss,S B	h:mm:ss,S B	h:mm:ss٫S B	h:mm:ss.S B
+hBmmsSS	h:mm:ss.SS B	h:mm:ss.SS B	h:mm:ss,SS B	h:mm:ss,SS B	h:mm:ss٫SS B	h:mm:ss.SS B
+hBmmsSSS	h:mm:ss.SSS B	h:mm:ss.SSS B	h:mm:ss,SSS B	h:mm:ss,SSS B	h:mm:ss٫SSS B	h:mm:ss.SSS B
+hBmmss	h:mm:ss B	h:mm:ss B	h:mm:ss B	h:mm:ss B	h:mm:ss B	h:mm:ss B
+hBmmssS	h:mm:ss.S B	h:mm:ss.S B	h:mm:ss,S B	h:mm:ss,S B	h:mm:ss٫S B	h:mm:ss.S B
+hBmmssSS	h:mm:ss.SS B	h:mm:ss.SS B	h:mm:ss,SS B	h:mm:ss,SS B	h:mm:ss٫SS B	h:mm:ss.SS B
+hBmmssSSS	h:mm:ss.SSS B	h:mm:ss.SSS B	h:mm:ss,SSS B	h:mm:ss,SSS B	h:mm:ss٫SSS B	h:mm:ss.SSS B
+hBms	h:mm:ss B	h:mm:ss B	h:mm:ss B	h:mm:ss B	h:mm:ss B	h:mm:ss B
+hBmsS	h:mm:ss.S B	h:mm:ss.S B	h:mm:ss,S B	h:mm:ss,S B	h:mm:ss٫S B	h:mm:ss.S B
+hBmsSS	h:mm:ss.SS B	h:mm:ss.SS B	h:mm:ss,SS B	h:mm:ss,SS B	h:mm:ss٫SS B	h:mm:ss.SS B
+hBmsSSS	h:mm:ss.SSS B	h:mm:ss.SSS B	h:mm:ss,SSS B	h:mm:ss,SSS B	h:mm:ss٫SSS B	h:mm:ss.SSS B
+hBmss	h:mm:ss B	h:mm:ss B	h:mm:ss B	h:mm:ss B	h:mm:ss B	h:mm:ss B
+hBmssS	h:mm:ss.S B	h:mm:ss.S B	h:mm:ss,S B	h:mm:ss,S B	h:mm:ss٫S B	h:mm:ss.S B
+hBmssSS	h:mm:ss.SS B	h:mm:ss.SS B	h:mm:ss,SS B	h:mm:ss,SS B	h:mm:ss٫SS B	h:mm:ss.SS B
+hBmssSSS	h:mm:ss.SSS B	h:mm:ss.SSS B	h:mm:ss,SSS B	h:mm:ss,SSS B	h:mm:ss٫SSS B	h:mm:ss.SSS B
+hBs	h B ('second': s)	h B ('second': s)	h 'Uhr' B ('Sekunde': s)	h B ('seconde': s)	h B ('الثواني': s)	h B ('second': s)
+hBsS	h B ('second': s)	h B ('second': s)	h 'Uhr' B ('Sekunde': s)	h B ('seconde': s)	h B ('الثواني': s)	h B ('second': s)
+hBsSS	h B ('second': s)	h B ('second': s)	h 'Uhr' B ('Sekunde': s)	h B ('seconde': s)	h B ('الثواني': s)	h B ('second': s)
+hBsSSS	h B ('second': s)	h B ('second': s)	h 'Uhr' B ('Sekunde': s)	h B ('seconde': s)	h B ('الثواني': s)	h B ('second': s)
+hBss	h B ('second': s)	h B ('second': s)	h 'Uhr' B ('Sekunde': s)	h B ('seconde': s)	h B ('الثواني': s)	h B ('second': s)
+hBssS	h B ├'F14': S┤	h B ├'F14': S┤	h 'Uhr' B ├'F14': S┤	h B ├'F14': S┤	h B ├'F14': S┤	h B ├'F14': S┤
+hBssSS	h B ('second': s)	h B ('second': s)	h 'Uhr' B ('Sekunde': s)	h B ('seconde': s)	h B ('الثواني': s)	h B ('second': s)
+hBssSSS	h B ('second': s)	h B ('second': s)	h 'Uhr' B ('Sekunde': s)	h B ('seconde': s)	h B ('الثواني': s)	h B ('second': s)
+hS	h a ├'F14': S┤	h a ├'F14': S┤	h a ├'F14': S┤	h a ├'F14': S┤	h a ├'F14': S┤	h a ├'F14': S┤
+hSS	h a ├'F14': SS┤	h a ├'F14': SS┤	h a ├'F14': SS┤	h a ├'F14': SS┤	h a ├'F14': SS┤	h a ├'F14': SS┤
+hSSS	h a ├'F14': SSS┤	h a ├'F14': SSS┤	h a ├'F14': SSS┤	h a ├'F14': SSS┤	h a ├'F14': SSS┤	h a ├'F14': SSS┤
+hh	hh a	hh a	hh a	hh a	hh a	hh a
+hhB	hh B	hh B	hh 'Uhr' B	hh B	hh B	hh B
+hhBBBB	hh BBBB	hh BBBB	hh 'Uhr' BBBB	hh BBBB	hh BBBB	hh BBBB
+hhBBBBB	hh BBBBB	hh BBBBB	hh 'Uhr' BBBBB	hh BBBBB	hh BBBBB	hh BBBBB
+hhBBBBBS	hh BBBBB ├'F14': S┤	hh BBBBB ├'F14': S┤	hh 'Uhr' BBBBB ├'F14': S┤	hh BBBBB ├'F14': S┤	hh BBBBB ├'F14': S┤	hh BBBBB ├'F14': S┤
+hhBBBBBSS	hh BBBBB ├'F14': SS┤	hh BBBBB ├'F14': SS┤	hh 'Uhr' BBBBB ├'F14': SS┤	hh BBBBB ├'F14': SS┤	hh BBBBB ├'F14': SS┤	hh BBBBB ├'F14': SS┤
+hhBBBBBSSS	hh BBBBB ├'F14': SSS┤	hh BBBBB ├'F14': SSS┤	hh 'Uhr' BBBBB ├'F14': SSS┤	hh BBBBB ├'F14': SSS┤	hh BBBBB ├'F14': SSS┤	hh BBBBB ├'F14': SSS┤
+hhBBBBBm	hh:mm BBBBB	hh:mm BBBBB	hh:mm BBBBB	hh:mm BBBBB	hh:mm BBBBB	hh:mm BBBBB
+hhBBBBBmS	hh:mm:ss.S BBBBB	hh:mm:ss.S BBBBB	hh:mm:ss,S BBBBB	hh:mm:ss,S BBBBB	hh:mm:ss٫S BBBBB	hh:mm:ss.S BBBBB
+hhBBBBBmSS	hh:mm:ss.SS BBBBB	hh:mm:ss.SS BBBBB	hh:mm:ss,SS BBBBB	hh:mm:ss,SS BBBBB	hh:mm:ss٫SS BBBBB	hh:mm:ss.SS BBBBB
+hhBBBBBmSSS	hh:mm:ss.SSS BBBBB	hh:mm:ss.SSS BBBBB	hh:mm:ss,SSS BBBBB	hh:mm:ss,SSS BBBBB	hh:mm:ss٫SSS BBBBB	hh:mm:ss.SSS BBBBB
+hhBBBBBmm	hh:mm BBBBB	hh:mm BBBBB	hh:mm BBBBB	hh:mm BBBBB	hh:mm BBBBB	hh:mm BBBBB
+hhBBBBBmmS	hh:mm:ss.S BBBBB	hh:mm:ss.S BBBBB	hh:mm:ss,S BBBBB	hh:mm:ss,S BBBBB	hh:mm:ss٫S BBBBB	hh:mm:ss.S BBBBB
+hhBBBBBmmSS	hh:mm:ss.SS BBBBB	hh:mm:ss.SS BBBBB	hh:mm:ss,SS BBBBB	hh:mm:ss,SS BBBBB	hh:mm:ss٫SS BBBBB	hh:mm:ss.SS BBBBB
+hhBBBBBmmSSS	hh:mm:ss.SSS BBBBB	hh:mm:ss.SSS BBBBB	hh:mm:ss,SSS BBBBB	hh:mm:ss,SSS BBBBB	hh:mm:ss٫SSS BBBBB	hh:mm:ss.SSS BBBBB
+hhBBBBBmms	hh:mm:ss BBBBB	hh:mm:ss BBBBB	hh:mm:ss BBBBB	hh:mm:ss BBBBB	hh:mm:ss BBBBB	hh:mm:ss BBBBB
+hhBBBBBmmsS	hh:mm:ss.S BBBBB	hh:mm:ss.S BBBBB	hh:mm:ss,S BBBBB	hh:mm:ss,S BBBBB	hh:mm:ss٫S BBBBB	hh:mm:ss.S BBBBB
+hhBBBBBmmsSS	hh:mm:ss.SS BBBBB	hh:mm:ss.SS BBBBB	hh:mm:ss,SS BBBBB	hh:mm:ss,SS BBBBB	hh:mm:ss٫SS BBBBB	hh:mm:ss.SS BBBBB
+hhBBBBBmmsSSS	hh:mm:ss.SSS BBBBB	hh:mm:ss.SSS BBBBB	hh:mm:ss,SSS BBBBB	hh:mm:ss,SSS BBBBB	hh:mm:ss٫SSS BBBBB	hh:mm:ss.SSS BBBBB
+hhBBBBBmmss	hh:mm:ss BBBBB	hh:mm:ss BBBBB	hh:mm:ss BBBBB	hh:mm:ss BBBBB	hh:mm:ss BBBBB	hh:mm:ss BBBBB
+hhBBBBBmmssS	hh:mm:ss.S BBBBB	hh:mm:ss.S BBBBB	hh:mm:ss,S BBBBB	hh:mm:ss,S BBBBB	hh:mm:ss٫S BBBBB	hh:mm:ss.S BBBBB
+hhBBBBBmmssSS	hh:mm:ss.SS BBBBB	hh:mm:ss.SS BBBBB	hh:mm:ss,SS BBBBB	hh:mm:ss,SS BBBBB	hh:mm:ss٫SS BBBBB	hh:mm:ss.SS BBBBB
+hhBBBBBmmssSSS	hh:mm:ss.SSS BBBBB	hh:mm:ss.SSS BBBBB	hh:mm:ss,SSS BBBBB	hh:mm:ss,SSS BBBBB	hh:mm:ss٫SSS BBBBB	hh:mm:ss.SSS BBBBB
+hhBBBBBms	hh:mm:ss BBBBB	hh:mm:ss BBBBB	hh:mm:ss BBBBB	hh:mm:ss BBBBB	hh:mm:ss BBBBB	hh:mm:ss BBBBB
+hhBBBBBmsS	hh:mm:ss.S BBBBB	hh:mm:ss.S BBBBB	hh:mm:ss,S BBBBB	hh:mm:ss,S BBBBB	hh:mm:ss٫S BBBBB	hh:mm:ss.S BBBBB
+hhBBBBBmsSS	hh:mm:ss.SS BBBBB	hh:mm:ss.SS BBBBB	hh:mm:ss,SS BBBBB	hh:mm:ss,SS BBBBB	hh:mm:ss٫SS BBBBB	hh:mm:ss.SS BBBBB
+hhBBBBBmsSSS	hh:mm:ss.SSS BBBBB	hh:mm:ss.SSS BBBBB	hh:mm:ss,SSS BBBBB	hh:mm:ss,SSS BBBBB	hh:mm:ss٫SSS BBBBB	hh:mm:ss.SSS BBBBB
+hhBBBBBmss	hh:mm:ss BBBBB	hh:mm:ss BBBBB	hh:mm:ss BBBBB	hh:mm:ss BBBBB	hh:mm:ss BBBBB	hh:mm:ss BBBBB
+hhBBBBBmssS	hh:mm:ss.S BBBBB	hh:mm:ss.S BBBBB	hh:mm:ss,S BBBBB	hh:mm:ss,S BBBBB	hh:mm:ss٫S BBBBB	hh:mm:ss.S BBBBB
+hhBBBBBmssSS	hh:mm:ss.SS BBBBB	hh:mm:ss.SS BBBBB	hh:mm:ss,SS BBBBB	hh:mm:ss,SS BBBBB	hh:mm:ss٫SS BBBBB	hh:mm:ss.SS BBBBB
+hhBBBBBmssSSS	hh:mm:ss.SSS BBBBB	hh:mm:ss.SSS BBBBB	hh:mm:ss,SSS BBBBB	hh:mm:ss,SSS BBBBB	hh:mm:ss٫SSS BBBBB	hh:mm:ss.SSS BBBBB
+hhBBBBBs	hh BBBBB ('second': s)	hh BBBBB ('second': s)	hh 'Uhr' BBBBB ('Sekunde': s)	hh BBBBB ('seconde': s)	hh BBBBB ('الثواني': s)	hh BBBBB ('second': s)
+hhBBBBBsS	hh BBBBB ('second': s)	hh BBBBB ('second': s)	hh 'Uhr' BBBBB ('Sekunde': s)	hh BBBBB ('seconde': s)	hh BBBBB ('الثواني': s)	hh BBBBB ('second': s)
+hhBBBBBsSS	hh BBBBB ('second': s)	hh BBBBB ('second': s)	hh 'Uhr' BBBBB ('Sekunde': s)	hh BBBBB ('seconde': s)	hh BBBBB ('الثواني': s)	hh BBBBB ('second': s)
+hhBBBBBsSSS	hh BBBBB ('second': s)	hh BBBBB ('second': s)	hh 'Uhr' BBBBB ('Sekunde': s)	hh BBBBB ('seconde': s)	hh BBBBB ('الثواني': s)	hh BBBBB ('second': s)
+hhBBBBBss	hh BBBBB ('second': s)	hh BBBBB ('second': s)	hh 'Uhr' BBBBB ('Sekunde': s)	hh BBBBB ('seconde': s)	hh BBBBB ('الثواني': s)	hh BBBBB ('second': s)
+hhBBBBBssS	hh BBBBB ├'F14': S┤	hh BBBBB ├'F14': S┤	hh 'Uhr' BBBBB ├'F14': S┤	hh BBBBB ├'F14': S┤	hh BBBBB ├'F14': S┤	hh BBBBB ├'F14': S┤
+hhBBBBBssSS	hh BBBBB ('second': s)	hh BBBBB ('second': s)	hh 'Uhr' BBBBB ('Sekunde': s)	hh BBBBB ('seconde': s)	hh BBBBB ('الثواني': s)	hh BBBBB ('second': s)
+hhBBBBBssSSS	hh BBBBB ('second': s)	hh BBBBB ('second': s)	hh 'Uhr' BBBBB ('Sekunde': s)	hh BBBBB ('seconde': s)	hh BBBBB ('الثواني': s)	hh BBBBB ('second': s)
+hhBBBBS	hh BBBB ├'F14': S┤	hh BBBB ├'F14': S┤	hh 'Uhr' BBBB ├'F14': S┤	hh BBBB ├'F14': S┤	hh BBBB ├'F14': S┤	hh BBBB ├'F14': S┤
+hhBBBBSS	hh BBBB ├'F14': SS┤	hh BBBB ├'F14': SS┤	hh 'Uhr' BBBB ├'F14': SS┤	hh BBBB ├'F14': SS┤	hh BBBB ├'F14': SS┤	hh BBBB ├'F14': SS┤
+hhBBBBSSS	hh BBBB ├'F14': SSS┤	hh BBBB ├'F14': SSS┤	hh 'Uhr' BBBB ├'F14': SSS┤	hh BBBB ├'F14': SSS┤	hh BBBB ├'F14': SSS┤	hh BBBB ├'F14': SSS┤
+hhBBBBm	hh:mm BBBB	hh:mm BBBB	hh:mm BBBB	hh:mm BBBB	hh:mm BBBB	hh:mm BBBB
+hhBBBBmS	hh:mm:ss.S BBBB	hh:mm:ss.S BBBB	hh:mm:ss,S BBBB	hh:mm:ss,S BBBB	hh:mm:ss٫S BBBB	hh:mm:ss.S BBBB
+hhBBBBmSS	hh:mm:ss.SS BBBB	hh:mm:ss.SS BBBB	hh:mm:ss,SS BBBB	hh:mm:ss,SS BBBB	hh:mm:ss٫SS BBBB	hh:mm:ss.SS BBBB
+hhBBBBmSSS	hh:mm:ss.SSS BBBB	hh:mm:ss.SSS BBBB	hh:mm:ss,SSS BBBB	hh:mm:ss,SSS BBBB	hh:mm:ss٫SSS BBBB	hh:mm:ss.SSS BBBB
+hhBBBBmm	hh:mm BBBB	hh:mm BBBB	hh:mm BBBB	hh:mm BBBB	hh:mm BBBB	hh:mm BBBB
+hhBBBBmmS	hh:mm:ss.S BBBB	hh:mm:ss.S BBBB	hh:mm:ss,S BBBB	hh:mm:ss,S BBBB	hh:mm:ss٫S BBBB	hh:mm:ss.S BBBB
+hhBBBBmmSS	hh:mm:ss.SS BBBB	hh:mm:ss.SS BBBB	hh:mm:ss,SS BBBB	hh:mm:ss,SS BBBB	hh:mm:ss٫SS BBBB	hh:mm:ss.SS BBBB
+hhBBBBmmSSS	hh:mm:ss.SSS BBBB	hh:mm:ss.SSS BBBB	hh:mm:ss,SSS BBBB	hh:mm:ss,SSS BBBB	hh:mm:ss٫SSS BBBB	hh:mm:ss.SSS BBBB
+hhBBBBmms	hh:mm:ss BBBB	hh:mm:ss BBBB	hh:mm:ss BBBB	hh:mm:ss BBBB	hh:mm:ss BBBB	hh:mm:ss BBBB
+hhBBBBmmsS	hh:mm:ss.S BBBB	hh:mm:ss.S BBBB	hh:mm:ss,S BBBB	hh:mm:ss,S BBBB	hh:mm:ss٫S BBBB	hh:mm:ss.S BBBB
+hhBBBBmmsSS	hh:mm:ss.SS BBBB	hh:mm:ss.SS BBBB	hh:mm:ss,SS BBBB	hh:mm:ss,SS BBBB	hh:mm:ss٫SS BBBB	hh:mm:ss.SS BBBB
+hhBBBBmmsSSS	hh:mm:ss.SSS BBBB	hh:mm:ss.SSS BBBB	hh:mm:ss,SSS BBBB	hh:mm:ss,SSS BBBB	hh:mm:ss٫SSS BBBB	hh:mm:ss.SSS BBBB
+hhBBBBmmss	hh:mm:ss BBBB	hh:mm:ss BBBB	hh:mm:ss BBBB	hh:mm:ss BBBB	hh:mm:ss BBBB	hh:mm:ss BBBB
+hhBBBBmmssS	hh:mm:ss.S BBBB	hh:mm:ss.S BBBB	hh:mm:ss,S BBBB	hh:mm:ss,S BBBB	hh:mm:ss٫S BBBB	hh:mm:ss.S BBBB
+hhBBBBmmssSS	hh:mm:ss.SS BBBB	hh:mm:ss.SS BBBB	hh:mm:ss,SS BBBB	hh:mm:ss,SS BBBB	hh:mm:ss٫SS BBBB	hh:mm:ss.SS BBBB
+hhBBBBmmssSSS	hh:mm:ss.SSS BBBB	hh:mm:ss.SSS BBBB	hh:mm:ss,SSS BBBB	hh:mm:ss,SSS BBBB	hh:mm:ss٫SSS BBBB	hh:mm:ss.SSS BBBB
+hhBBBBms	hh:mm:ss BBBB	hh:mm:ss BBBB	hh:mm:ss BBBB	hh:mm:ss BBBB	hh:mm:ss BBBB	hh:mm:ss BBBB
+hhBBBBmsS	hh:mm:ss.S BBBB	hh:mm:ss.S BBBB	hh:mm:ss,S BBBB	hh:mm:ss,S BBBB	hh:mm:ss٫S BBBB	hh:mm:ss.S BBBB
+hhBBBBmsSS	hh:mm:ss.SS BBBB	hh:mm:ss.SS BBBB	hh:mm:ss,SS BBBB	hh:mm:ss,SS BBBB	hh:mm:ss٫SS BBBB	hh:mm:ss.SS BBBB
+hhBBBBmsSSS	hh:mm:ss.SSS BBBB	hh:mm:ss.SSS BBBB	hh:mm:ss,SSS BBBB	hh:mm:ss,SSS BBBB	hh:mm:ss٫SSS BBBB	hh:mm:ss.SSS BBBB
+hhBBBBmss	hh:mm:ss BBBB	hh:mm:ss BBBB	hh:mm:ss BBBB	hh:mm:ss BBBB	hh:mm:ss BBBB	hh:mm:ss BBBB
+hhBBBBmssS	hh:mm:ss.S BBBB	hh:mm:ss.S BBBB	hh:mm:ss,S BBBB	hh:mm:ss,S BBBB	hh:mm:ss٫S BBBB	hh:mm:ss.S BBBB
+hhBBBBmssSS	hh:mm:ss.SS BBBB	hh:mm:ss.SS BBBB	hh:mm:ss,SS BBBB	hh:mm:ss,SS BBBB	hh:mm:ss٫SS BBBB	hh:mm:ss.SS BBBB
+hhBBBBmssSSS	hh:mm:ss.SSS BBBB	hh:mm:ss.SSS BBBB	hh:mm:ss,SSS BBBB	hh:mm:ss,SSS BBBB	hh:mm:ss٫SSS BBBB	hh:mm:ss.SSS BBBB
+hhBBBBs	hh BBBB ('second': s)	hh BBBB ('second': s)	hh 'Uhr' BBBB ('Sekunde': s)	hh BBBB ('seconde': s)	hh BBBB ('الثواني': s)	hh BBBB ('second': s)
+hhBBBBsS	hh BBBB ('second': s)	hh BBBB ('second': s)	hh 'Uhr' BBBB ('Sekunde': s)	hh BBBB ('seconde': s)	hh BBBB ('الثواني': s)	hh BBBB ('second': s)
+hhBBBBsSS	hh BBBB ('second': s)	hh BBBB ('second': s)	hh 'Uhr' BBBB ('Sekunde': s)	hh BBBB ('seconde': s)	hh BBBB ('الثواني': s)	hh BBBB ('second': s)
+hhBBBBsSSS	hh BBBB ('second': s)	hh BBBB ('second': s)	hh 'Uhr' BBBB ('Sekunde': s)	hh BBBB ('seconde': s)	hh BBBB ('الثواني': s)	hh BBBB ('second': s)
+hhBBBBss	hh BBBB ('second': s)	hh BBBB ('second': s)	hh 'Uhr' BBBB ('Sekunde': s)	hh BBBB ('seconde': s)	hh BBBB ('الثواني': s)	hh BBBB ('second': s)
+hhBBBBssS	hh BBBB ├'F14': S┤	hh BBBB ├'F14': S┤	hh 'Uhr' BBBB ├'F14': S┤	hh BBBB ├'F14': S┤	hh BBBB ├'F14': S┤	hh BBBB ├'F14': S┤
+hhBBBBssSS	hh BBBB ('second': s)	hh BBBB ('second': s)	hh 'Uhr' BBBB ('Sekunde': s)	hh BBBB ('seconde': s)	hh BBBB ('الثواني': s)	hh BBBB ('second': s)
+hhBBBBssSSS	hh BBBB ('second': s)	hh BBBB ('second': s)	hh 'Uhr' BBBB ('Sekunde': s)	hh BBBB ('seconde': s)	hh BBBB ('الثواني': s)	hh BBBB ('second': s)
+hhBS	hh B ├'F14': S┤	hh B ├'F14': S┤	hh 'Uhr' B ├'F14': S┤	hh B ├'F14': S┤	hh B ├'F14': S┤	hh B ├'F14': S┤
+hhBSS	hh B ├'F14': SS┤	hh B ├'F14': SS┤	hh 'Uhr' B ├'F14': SS┤	hh B ├'F14': SS┤	hh B ├'F14': SS┤	hh B ├'F14': SS┤
+hhBSSS	hh B ├'F14': SSS┤	hh B ├'F14': SSS┤	hh 'Uhr' B ├'F14': SSS┤	hh B ├'F14': SSS┤	hh B ├'F14': SSS┤	hh B ├'F14': SSS┤
+hhBm	hh:mm B	hh:mm B	hh:mm B	hh:mm B	hh:mm B	hh:mm B
+hhBmS	hh:mm:ss.S B	hh:mm:ss.S B	hh:mm:ss,S B	hh:mm:ss,S B	hh:mm:ss٫S B	hh:mm:ss.S B
+hhBmSS	hh:mm:ss.SS B	hh:mm:ss.SS B	hh:mm:ss,SS B	hh:mm:ss,SS B	hh:mm:ss٫SS B	hh:mm:ss.SS B
+hhBmSSS	hh:mm:ss.SSS B	hh:mm:ss.SSS B	hh:mm:ss,SSS B	hh:mm:ss,SSS B	hh:mm:ss٫SSS B	hh:mm:ss.SSS B
+hhBmm	hh:mm B	hh:mm B	hh:mm B	hh:mm B	hh:mm B	hh:mm B
+hhBmmS	hh:mm:ss.S B	hh:mm:ss.S B	hh:mm:ss,S B	hh:mm:ss,S B	hh:mm:ss٫S B	hh:mm:ss.S B
+hhBmmSS	hh:mm:ss.SS B	hh:mm:ss.SS B	hh:mm:ss,SS B	hh:mm:ss,SS B	hh:mm:ss٫SS B	hh:mm:ss.SS B
+hhBmmSSS	hh:mm:ss.SSS B	hh:mm:ss.SSS B	hh:mm:ss,SSS B	hh:mm:ss,SSS B	hh:mm:ss٫SSS B	hh:mm:ss.SSS B
+hhBmms	hh:mm:ss B	hh:mm:ss B	hh:mm:ss B	hh:mm:ss B	hh:mm:ss B	hh:mm:ss B
+hhBmmsS	hh:mm:ss.S B	hh:mm:ss.S B	hh:mm:ss,S B	hh:mm:ss,S B	hh:mm:ss٫S B	hh:mm:ss.S B
+hhBmmsSS	hh:mm:ss.SS B	hh:mm:ss.SS B	hh:mm:ss,SS B	hh:mm:ss,SS B	hh:mm:ss٫SS B	hh:mm:ss.SS B
+hhBmmsSSS	hh:mm:ss.SSS B	hh:mm:ss.SSS B	hh:mm:ss,SSS B	hh:mm:ss,SSS B	hh:mm:ss٫SSS B	hh:mm:ss.SSS B
+hhBmmss	hh:mm:ss B	hh:mm:ss B	hh:mm:ss B	hh:mm:ss B	hh:mm:ss B	hh:mm:ss B
+hhBmmssS	hh:mm:ss.S B	hh:mm:ss.S B	hh:mm:ss,S B	hh:mm:ss,S B	hh:mm:ss٫S B	hh:mm:ss.S B
+hhBmmssSS	hh:mm:ss.SS B	hh:mm:ss.SS B	hh:mm:ss,SS B	hh:mm:ss,SS B	hh:mm:ss٫SS B	hh:mm:ss.SS B
+hhBmmssSSS	hh:mm:ss.SSS B	hh:mm:ss.SSS B	hh:mm:ss,SSS B	hh:mm:ss,SSS B	hh:mm:ss٫SSS B	hh:mm:ss.SSS B
+hhBms	hh:mm:ss B	hh:mm:ss B	hh:mm:ss B	hh:mm:ss B	hh:mm:ss B	hh:mm:ss B
+hhBmsS	hh:mm:ss.S B	hh:mm:ss.S B	hh:mm:ss,S B	hh:mm:ss,S B	hh:mm:ss٫S B	hh:mm:ss.S B
+hhBmsSS	hh:mm:ss.SS B	hh:mm:ss.SS B	hh:mm:ss,SS B	hh:mm:ss,SS B	hh:mm:ss٫SS B	hh:mm:ss.SS B
+hhBmsSSS	hh:mm:ss.SSS B	hh:mm:ss.SSS B	hh:mm:ss,SSS B	hh:mm:ss,SSS B	hh:mm:ss٫SSS B	hh:mm:ss.SSS B
+hhBmss	hh:mm:ss B	hh:mm:ss B	hh:mm:ss B	hh:mm:ss B	hh:mm:ss B	hh:mm:ss B
+hhBmssS	hh:mm:ss.S B	hh:mm:ss.S B	hh:mm:ss,S B	hh:mm:ss,S B	hh:mm:ss٫S B	hh:mm:ss.S B
+hhBmssSS	hh:mm:ss.SS B	hh:mm:ss.SS B	hh:mm:ss,SS B	hh:mm:ss,SS B	hh:mm:ss٫SS B	hh:mm:ss.SS B
+hhBmssSSS	hh:mm:ss.SSS B	hh:mm:ss.SSS B	hh:mm:ss,SSS B	hh:mm:ss,SSS B	hh:mm:ss٫SSS B	hh:mm:ss.SSS B
+hhBs	hh B ('second': s)	hh B ('second': s)	hh 'Uhr' B ('Sekunde': s)	hh B ('seconde': s)	hh B ('الثواني': s)	hh B ('second': s)
+hhBsS	hh B ('second': s)	hh B ('second': s)	hh 'Uhr' B ('Sekunde': s)	hh B ('seconde': s)	hh B ('الثواني': s)	hh B ('second': s)
+hhBsSS	hh B ('second': s)	hh B ('second': s)	hh 'Uhr' B ('Sekunde': s)	hh B ('seconde': s)	hh B ('الثواني': s)	hh B ('second': s)
+hhBsSSS	hh B ('second': s)	hh B ('second': s)	hh 'Uhr' B ('Sekunde': s)	hh B ('seconde': s)	hh B ('الثواني': s)	hh B ('second': s)
+hhBss	hh B ('second': s)	hh B ('second': s)	hh 'Uhr' B ('Sekunde': s)	hh B ('seconde': s)	hh B ('الثواني': s)	hh B ('second': s)
+hhBssS	hh B ├'F14': S┤	hh B ├'F14': S┤	hh 'Uhr' B ├'F14': S┤	hh B ├'F14': S┤	hh B ├'F14': S┤	hh B ├'F14': S┤
+hhBssSS	hh B ('second': s)	hh B ('second': s)	hh 'Uhr' B ('Sekunde': s)	hh B ('seconde': s)	hh B ('الثواني': s)	hh B ('second': s)
+hhBssSSS	hh B ('second': s)	hh B ('second': s)	hh 'Uhr' B ('Sekunde': s)	hh B ('seconde': s)	hh B ('الثواني': s)	hh B ('second': s)
+hhS	hh a ├'F14': S┤	hh a ├'F14': S┤	hh a ├'F14': S┤	hh a ├'F14': S┤	hh a ├'F14': S┤	hh a ├'F14': S┤
+hhSS	hh a ├'F14': SS┤	hh a ├'F14': SS┤	hh a ├'F14': SS┤	hh a ├'F14': SS┤	hh a ├'F14': SS┤	hh a ├'F14': SS┤
+hhSSS	hh a ├'F14': SSS┤	hh a ├'F14': SSS┤	hh a ├'F14': SSS┤	hh a ├'F14': SSS┤	hh a ├'F14': SSS┤	hh a ├'F14': SSS┤
+hhm	hh:mm a	hh:mm a	hh:mm a	hh:mm a	hh:mm a	hh:mm a
+hhmS	hh:mm:ss.S a	hh:mm:ss.S a	hh:mm:ss,S a	hh:mm:ss,S a	hh:mm:ss٫S a	hh:mm:ss.S a
+hhmSS	hh:mm:ss.SS a	hh:mm:ss.SS a	hh:mm:ss,SS a	hh:mm:ss,SS a	hh:mm:ss٫SS a	hh:mm:ss.SS a
+hhmSSS	hh:mm:ss.SSS a	hh:mm:ss.SSS a	hh:mm:ss,SSS a	hh:mm:ss,SSS a	hh:mm:ss٫SSS a	hh:mm:ss.SSS a
+hhmm	hh:mm a	hh:mm a	hh:mm a	hh:mm a	hh:mm a	hh:mm a
+hhmmS	hh:mm:ss.S a	hh:mm:ss.S a	hh:mm:ss,S a	hh:mm:ss,S a	hh:mm:ss٫S a	hh:mm:ss.S a
+hhmmSS	hh:mm:ss.SS a	hh:mm:ss.SS a	hh:mm:ss,SS a	hh:mm:ss,SS a	hh:mm:ss٫SS a	hh:mm:ss.SS a
+hhmmSSS	hh:mm:ss.SSS a	hh:mm:ss.SSS a	hh:mm:ss,SSS a	hh:mm:ss,SSS a	hh:mm:ss٫SSS a	hh:mm:ss.SSS a
+hhmms	hh:mm:ss a	hh:mm:ss a	hh:mm:ss a	hh:mm:ss a	hh:mm:ss a	hh:mm:ss a
+hhmmsS	hh:mm:ss.S a	hh:mm:ss.S a	hh:mm:ss,S a	hh:mm:ss,S a	hh:mm:ss٫S a	hh:mm:ss.S a
+hhmmsSS	hh:mm:ss.SS a	hh:mm:ss.SS a	hh:mm:ss,SS a	hh:mm:ss,SS a	hh:mm:ss٫SS a	hh:mm:ss.SS a
+hhmmsSSS	hh:mm:ss.SSS a	hh:mm:ss.SSS a	hh:mm:ss,SSS a	hh:mm:ss,SSS a	hh:mm:ss٫SSS a	hh:mm:ss.SSS a
+hhmmss	hh:mm:ss a	hh:mm:ss a	hh:mm:ss a	hh:mm:ss a	hh:mm:ss a	hh:mm:ss a
+hhmmssS	hh:mm:ss.S a	hh:mm:ss.S a	hh:mm:ss,S a	hh:mm:ss,S a	hh:mm:ss٫S a	hh:mm:ss.S a
+hhmmssSS	hh:mm:ss.SS a	hh:mm:ss.SS a	hh:mm:ss,SS a	hh:mm:ss,SS a	hh:mm:ss٫SS a	hh:mm:ss.SS a
+hhmmssSSS	hh:mm:ss.SSS a	hh:mm:ss.SSS a	hh:mm:ss,SSS a	hh:mm:ss,SSS a	hh:mm:ss٫SSS a	hh:mm:ss.SSS a
+hhms	hh:mm:ss a	hh:mm:ss a	hh:mm:ss a	hh:mm:ss a	hh:mm:ss a	hh:mm:ss a
+hhmsS	hh:mm:ss.S a	hh:mm:ss.S a	hh:mm:ss,S a	hh:mm:ss,S a	hh:mm:ss٫S a	hh:mm:ss.S a
+hhmsSS	hh:mm:ss.SS a	hh:mm:ss.SS a	hh:mm:ss,SS a	hh:mm:ss,SS a	hh:mm:ss٫SS a	hh:mm:ss.SS a
+hhmsSSS	hh:mm:ss.SSS a	hh:mm:ss.SSS a	hh:mm:ss,SSS a	hh:mm:ss,SSS a	hh:mm:ss٫SSS a	hh:mm:ss.SSS a
+hhmss	hh:mm:ss a	hh:mm:ss a	hh:mm:ss a	hh:mm:ss a	hh:mm:ss a	hh:mm:ss a
+hhmssS	hh:mm:ss.S a	hh:mm:ss.S a	hh:mm:ss,S a	hh:mm:ss,S a	hh:mm:ss٫S a	hh:mm:ss.S a
+hhmssSS	hh:mm:ss.SS a	hh:mm:ss.SS a	hh:mm:ss,SS a	hh:mm:ss,SS a	hh:mm:ss٫SS a	hh:mm:ss.SS a
+hhmssSSS	hh:mm:ss.SSS a	hh:mm:ss.SSS a	hh:mm:ss,SSS a	hh:mm:ss,SSS a	hh:mm:ss٫SSS a	hh:mm:ss.SSS a
+hhs	hh a ('second': s)	hh a ('second': s)	hh a ('Sekunde': s)	hh a ('seconde': s)	hh a ('الثواني': s)	hh a ('second': s)
+hhsS	hh a ('second': s)	hh a ('second': s)	hh a ('Sekunde': s)	hh a ('seconde': s)	hh a ('الثواني': s)	hh a ('second': s)
+hhsSS	hh a ('second': s)	hh a ('second': s)	hh a ('Sekunde': s)	hh a ('seconde': s)	hh a ('الثواني': s)	hh a ('second': s)
+hhsSSS	hh a ('second': s)	hh a ('second': s)	hh a ('Sekunde': s)	hh a ('seconde': s)	hh a ('الثواني': s)	hh a ('second': s)
+hhss	hh a ('second': s)	hh a ('second': s)	hh a ('Sekunde': s)	hh a ('seconde': s)	hh a ('الثواني': s)	hh a ('second': s)
+hhssS	hh a ├'F14': S┤	hh a ├'F14': S┤	hh a ├'F14': S┤	hh a ├'F14': S┤	hh a ├'F14': S┤	hh a ├'F14': S┤
+hhssSS	hh a ('second': s)	hh a ('second': s)	hh a ('Sekunde': s)	hh a ('seconde': s)	hh a ('الثواني': s)	hh a ('second': s)
+hhssSSS	hh a ('second': s)	hh a ('second': s)	hh a ('Sekunde': s)	hh a ('seconde': s)	hh a ('الثواني': s)	hh a ('second': s)
+hm	h:mm a	h:mm a	h:mm a	h:mm a	h:mm a	h:mm a
+hmS	h:mm:ss.S a	h:mm:ss.S a	h:mm:ss,S a	h:mm:ss,S a	h:mm:ss٫S a	h:mm:ss.S a
+hmSS	h:mm:ss.SS a	h:mm:ss.SS a	h:mm:ss,SS a	h:mm:ss,SS a	h:mm:ss٫SS a	h:mm:ss.SS a
+hmSSS	h:mm:ss.SSS a	h:mm:ss.SSS a	h:mm:ss,SSS a	h:mm:ss,SSS a	h:mm:ss٫SSS a	h:mm:ss.SSS a
+hmm	h:mm a	h:mm a	h:mm a	h:mm a	h:mm a	h:mm a
+hmmS	h:mm:ss.S a	h:mm:ss.S a	h:mm:ss,S a	h:mm:ss,S a	h:mm:ss٫S a	h:mm:ss.S a
+hmmSS	h:mm:ss.SS a	h:mm:ss.SS a	h:mm:ss,SS a	h:mm:ss,SS a	h:mm:ss٫SS a	h:mm:ss.SS a
+hmmSSS	h:mm:ss.SSS a	h:mm:ss.SSS a	h:mm:ss,SSS a	h:mm:ss,SSS a	h:mm:ss٫SSS a	h:mm:ss.SSS a
+hmms	h:mm:ss a	h:mm:ss a	h:mm:ss a	h:mm:ss a	h:mm:ss a	h:mm:ss a
+hmmsS	h:mm:ss.S a	h:mm:ss.S a	h:mm:ss,S a	h:mm:ss,S a	h:mm:ss٫S a	h:mm:ss.S a
+hmmsSS	h:mm:ss.SS a	h:mm:ss.SS a	h:mm:ss,SS a	h:mm:ss,SS a	h:mm:ss٫SS a	h:mm:ss.SS a
+hmmsSSS	h:mm:ss.SSS a	h:mm:ss.SSS a	h:mm:ss,SSS a	h:mm:ss,SSS a	h:mm:ss٫SSS a	h:mm:ss.SSS a
+hmmss	h:mm:ss a	h:mm:ss a	h:mm:ss a	h:mm:ss a	h:mm:ss a	h:mm:ss a
+hmmssS	h:mm:ss.S a	h:mm:ss.S a	h:mm:ss,S a	h:mm:ss,S a	h:mm:ss٫S a	h:mm:ss.S a
+hmmssSS	h:mm:ss.SS a	h:mm:ss.SS a	h:mm:ss,SS a	h:mm:ss,SS a	h:mm:ss٫SS a	h:mm:ss.SS a
+hmmssSSS	h:mm:ss.SSS a	h:mm:ss.SSS a	h:mm:ss,SSS a	h:mm:ss,SSS a	h:mm:ss٫SSS a	h:mm:ss.SSS a
+hms	h:mm:ss a	h:mm:ss a	h:mm:ss a	h:mm:ss a	h:mm:ss a	h:mm:ss a
+hmsS	h:mm:ss.S a	h:mm:ss.S a	h:mm:ss,S a	h:mm:ss,S a	h:mm:ss٫S a	h:mm:ss.S a
+hmsSS	h:mm:ss.SS a	h:mm:ss.SS a	h:mm:ss,SS a	h:mm:ss,SS a	h:mm:ss٫SS a	h:mm:ss.SS a
+hmsSSS	h:mm:ss.SSS a	h:mm:ss.SSS a	h:mm:ss,SSS a	h:mm:ss,SSS a	h:mm:ss٫SSS a	h:mm:ss.SSS a
+hmss	h:mm:ss a	h:mm:ss a	h:mm:ss a	h:mm:ss a	h:mm:ss a	h:mm:ss a
+hmssS	h:mm:ss.S a	h:mm:ss.S a	h:mm:ss,S a	h:mm:ss,S a	h:mm:ss٫S a	h:mm:ss.S a
+hmssSS	h:mm:ss.SS a	h:mm:ss.SS a	h:mm:ss,SS a	h:mm:ss,SS a	h:mm:ss٫SS a	h:mm:ss.SS a
+hmssSSS	h:mm:ss.SSS a	h:mm:ss.SSS a	h:mm:ss,SSS a	h:mm:ss,SSS a	h:mm:ss٫SSS a	h:mm:ss.SSS a
+hs	h a ('second': s)	h a ('second': s)	h a ('Sekunde': s)	h a ('seconde': s)	h a ('الثواني': s)	h a ('second': s)
+hsS	h a ('second': s)	h a ('second': s)	h a ('Sekunde': s)	h a ('seconde': s)	h a ('الثواني': s)	h a ('second': s)
+hsSS	h a ('second': s)	h a ('second': s)	h a ('Sekunde': s)	h a ('seconde': s)	h a ('الثواني': s)	h a ('second': s)
+hsSSS	h a ('second': s)	h a ('second': s)	h a ('Sekunde': s)	h a ('seconde': s)	h a ('الثواني': s)	h a ('second': s)
+hss	h a ('second': s)	h a ('second': s)	h a ('Sekunde': s)	h a ('seconde': s)	h a ('الثواني': s)	h a ('second': s)
+hssS	h a ├'F14': S┤	h a ├'F14': S┤	h a ├'F14': S┤	h a ├'F14': S┤	h a ├'F14': S┤	h a ├'F14': S┤
+hssSS	h a ('second': s)	h a ('second': s)	h a ('Sekunde': s)	h a ('seconde': s)	h a ('الثواني': s)	h a ('second': s)
+hssSSS	h a ('second': s)	h a ('second': s)	h a ('Sekunde': s)	h a ('seconde': s)	h a ('الثواني': s)	h a ('second': s)
+j	h a	HH	HH 'Uhr'	HH 'h'	h a	h a
+jB	h B	HH	HH 'Uhr'	HH 'h'	h B	h B
+jBBBB	h BBBB	HH	HH 'Uhr'	HH 'h'	h BBBB	h BBBB
+jBBBBB	h BBBBB	HH	HH 'Uhr'	HH 'h'	h BBBBB	h BBBBB
+jBBBBBS	h BBBBB ├'F14': S┤	HH ├'F14': S┤	HH 'Uhr' ├'F14': S┤	HH 'h' ├'F14': S┤	h BBBBB ├'F14': S┤	h BBBBB ├'F14': S┤
+jBBBBBSS	h BBBBB ├'F14': SS┤	HH ├'F14': SS┤	HH 'Uhr' ├'F14': SS┤	HH 'h' ├'F14': SS┤	h BBBBB ├'F14': SS┤	h BBBBB ├'F14': SS┤
+jBBBBBSSS	h BBBBB ├'F14': SSS┤	HH ├'F14': SSS┤	HH 'Uhr' ├'F14': SSS┤	HH 'h' ├'F14': SSS┤	h BBBBB ├'F14': SSS┤	h BBBBB ├'F14': SSS┤
+jBBBBBm	h:mm BBBBB	HH:mm	HH:mm	HH:mm	h:mm BBBBB	h:mm BBBBB
+jBBBBBmS	h:mm:ss.S BBBBB	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	h:mm:ss٫S BBBBB	h:mm:ss.S BBBBB
+jBBBBBmSS	h:mm:ss.SS BBBBB	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	h:mm:ss٫SS BBBBB	h:mm:ss.SS BBBBB
+jBBBBBmSSS	h:mm:ss.SSS BBBBB	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	h:mm:ss٫SSS BBBBB	h:mm:ss.SSS BBBBB
+jBBBBBmm	h:mm BBBBB	H:mm	H:mm	H:mm	h:mm BBBBB	h:mm BBBBB
+jBBBBBmmS	h:mm:ss.S BBBBB	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	h:mm:ss٫S BBBBB	h:mm:ss.S BBBBB
+jBBBBBmmSS	h:mm:ss.SS BBBBB	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	h:mm:ss٫SS BBBBB	h:mm:ss.SS BBBBB
+jBBBBBmmSSS	h:mm:ss.SSS BBBBB	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	h:mm:ss٫SSS BBBBB	h:mm:ss.SSS BBBBB
+jBBBBBmms	h:mm:ss BBBBB	HH:mm:ss	HH:mm:ss	HH:mm:ss	h:mm:ss BBBBB	h:mm:ss BBBBB
+jBBBBBmmsS	h:mm:ss.S BBBBB	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	h:mm:ss٫S BBBBB	h:mm:ss.S BBBBB
+jBBBBBmmsSS	h:mm:ss.SS BBBBB	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	h:mm:ss٫SS BBBBB	h:mm:ss.SS BBBBB
+jBBBBBmmsSSS	h:mm:ss.SSS BBBBB	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	h:mm:ss٫SSS BBBBB	h:mm:ss.SSS BBBBB
+jBBBBBmmss	h:mm:ss BBBBB	H:mm:ss	H:mm:ss	H:mm:ss	h:mm:ss BBBBB	h:mm:ss BBBBB
+jBBBBBmmssS	h:mm:ss.S BBBBB	H:mm:ss.S	H:mm:ss,S	H:mm:ss,S	h:mm:ss٫S BBBBB	h:mm:ss.S BBBBB
+jBBBBBmmssSS	h:mm:ss.SS BBBBB	H:mm:ss.SS	H:mm:ss,SS	H:mm:ss,SS	h:mm:ss٫SS BBBBB	h:mm:ss.SS BBBBB
+jBBBBBmmssSSS	h:mm:ss.SSS BBBBB	H:mm:ss.SSS	H:mm:ss,SSS	H:mm:ss,SSS	h:mm:ss٫SSS BBBBB	h:mm:ss.SSS BBBBB
+jBBBBBms	h:mm:ss BBBBB	HH:mm:ss	HH:mm:ss	HH:mm:ss	h:mm:ss BBBBB	h:mm:ss BBBBB
+jBBBBBmsS	h:mm:ss.S BBBBB	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	h:mm:ss٫S BBBBB	h:mm:ss.S BBBBB
+jBBBBBmsSS	h:mm:ss.SS BBBBB	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	h:mm:ss٫SS BBBBB	h:mm:ss.SS BBBBB
+jBBBBBmsSSS	h:mm:ss.SSS BBBBB	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	h:mm:ss٫SSS BBBBB	h:mm:ss.SSS BBBBB
+jBBBBBmss	h:mm:ss BBBBB	HH:mm:ss	HH:mm:ss	HH:mm:ss	h:mm:ss BBBBB	h:mm:ss BBBBB
+jBBBBBmssS	h:mm:ss.S BBBBB	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	h:mm:ss٫S BBBBB	h:mm:ss.S BBBBB
+jBBBBBmssSS	h:mm:ss.SS BBBBB	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	h:mm:ss٫SS BBBBB	h:mm:ss.SS BBBBB
+jBBBBBmssSSS	h:mm:ss.SSS BBBBB	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	h:mm:ss٫SSS BBBBB	h:mm:ss.SSS BBBBB
+jBBBBBs	h BBBBB ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	h BBBBB ('الثواني': s)	h BBBBB ('second': s)
+jBBBBBsS	h BBBBB ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	h BBBBB ('الثواني': s)	h BBBBB ('second': s)
+jBBBBBsSS	h BBBBB ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	h BBBBB ('الثواني': s)	h BBBBB ('second': s)
+jBBBBBsSSS	h BBBBB ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	h BBBBB ('الثواني': s)	h BBBBB ('second': s)
+jBBBBBss	h BBBBB ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	h BBBBB ('الثواني': s)	h BBBBB ('second': s)
+jBBBBBssS	h BBBBB ├'F14': S┤	HH ├'F14': S┤	HH 'Uhr' ├'F14': S┤	HH 'h' ├'F14': S┤	h BBBBB ├'F14': S┤	h BBBBB ├'F14': S┤
+jBBBBBssSS	h BBBBB ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	h BBBBB ('الثواني': s)	h BBBBB ('second': s)
+jBBBBBssSSS	h BBBBB ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	h BBBBB ('الثواني': s)	h BBBBB ('second': s)
+jBBBBS	h BBBB ├'F14': S┤	HH ├'F14': S┤	HH 'Uhr' ├'F14': S┤	HH 'h' ├'F14': S┤	h BBBB ├'F14': S┤	h BBBB ├'F14': S┤
+jBBBBSS	h BBBB ├'F14': SS┤	HH ├'F14': SS┤	HH 'Uhr' ├'F14': SS┤	HH 'h' ├'F14': SS┤	h BBBB ├'F14': SS┤	h BBBB ├'F14': SS┤
+jBBBBSSS	h BBBB ├'F14': SSS┤	HH ├'F14': SSS┤	HH 'Uhr' ├'F14': SSS┤	HH 'h' ├'F14': SSS┤	h BBBB ├'F14': SSS┤	h BBBB ├'F14': SSS┤
+jBBBBm	h:mm BBBB	HH:mm	HH:mm	HH:mm	h:mm BBBB	h:mm BBBB
+jBBBBmS	h:mm:ss.S BBBB	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	h:mm:ss٫S BBBB	h:mm:ss.S BBBB
+jBBBBmSS	h:mm:ss.SS BBBB	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	h:mm:ss٫SS BBBB	h:mm:ss.SS BBBB
+jBBBBmSSS	h:mm:ss.SSS BBBB	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	h:mm:ss٫SSS BBBB	h:mm:ss.SSS BBBB
+jBBBBmm	h:mm BBBB	H:mm	H:mm	H:mm	h:mm BBBB	h:mm BBBB
+jBBBBmmS	h:mm:ss.S BBBB	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	h:mm:ss٫S BBBB	h:mm:ss.S BBBB
+jBBBBmmSS	h:mm:ss.SS BBBB	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	h:mm:ss٫SS BBBB	h:mm:ss.SS BBBB
+jBBBBmmSSS	h:mm:ss.SSS BBBB	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	h:mm:ss٫SSS BBBB	h:mm:ss.SSS BBBB
+jBBBBmms	h:mm:ss BBBB	HH:mm:ss	HH:mm:ss	HH:mm:ss	h:mm:ss BBBB	h:mm:ss BBBB
+jBBBBmmsS	h:mm:ss.S BBBB	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	h:mm:ss٫S BBBB	h:mm:ss.S BBBB
+jBBBBmmsSS	h:mm:ss.SS BBBB	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	h:mm:ss٫SS BBBB	h:mm:ss.SS BBBB
+jBBBBmmsSSS	h:mm:ss.SSS BBBB	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	h:mm:ss٫SSS BBBB	h:mm:ss.SSS BBBB
+jBBBBmmss	h:mm:ss BBBB	H:mm:ss	H:mm:ss	H:mm:ss	h:mm:ss BBBB	h:mm:ss BBBB
+jBBBBmmssS	h:mm:ss.S BBBB	H:mm:ss.S	H:mm:ss,S	H:mm:ss,S	h:mm:ss٫S BBBB	h:mm:ss.S BBBB
+jBBBBmmssSS	h:mm:ss.SS BBBB	H:mm:ss.SS	H:mm:ss,SS	H:mm:ss,SS	h:mm:ss٫SS BBBB	h:mm:ss.SS BBBB
+jBBBBmmssSSS	h:mm:ss.SSS BBBB	H:mm:ss.SSS	H:mm:ss,SSS	H:mm:ss,SSS	h:mm:ss٫SSS BBBB	h:mm:ss.SSS BBBB
+jBBBBms	h:mm:ss BBBB	HH:mm:ss	HH:mm:ss	HH:mm:ss	h:mm:ss BBBB	h:mm:ss BBBB
+jBBBBmsS	h:mm:ss.S BBBB	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	h:mm:ss٫S BBBB	h:mm:ss.S BBBB
+jBBBBmsSS	h:mm:ss.SS BBBB	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	h:mm:ss٫SS BBBB	h:mm:ss.SS BBBB
+jBBBBmsSSS	h:mm:ss.SSS BBBB	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	h:mm:ss٫SSS BBBB	h:mm:ss.SSS BBBB
+jBBBBmss	h:mm:ss BBBB	HH:mm:ss	HH:mm:ss	HH:mm:ss	h:mm:ss BBBB	h:mm:ss BBBB
+jBBBBmssS	h:mm:ss.S BBBB	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	h:mm:ss٫S BBBB	h:mm:ss.S BBBB
+jBBBBmssSS	h:mm:ss.SS BBBB	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	h:mm:ss٫SS BBBB	h:mm:ss.SS BBBB
+jBBBBmssSSS	h:mm:ss.SSS BBBB	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	h:mm:ss٫SSS BBBB	h:mm:ss.SSS BBBB
+jBBBBs	h BBBB ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	h BBBB ('الثواني': s)	h BBBB ('second': s)
+jBBBBsS	h BBBB ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	h BBBB ('الثواني': s)	h BBBB ('second': s)
+jBBBBsSS	h BBBB ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	h BBBB ('الثواني': s)	h BBBB ('second': s)
+jBBBBsSSS	h BBBB ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	h BBBB ('الثواني': s)	h BBBB ('second': s)
+jBBBBss	h BBBB ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	h BBBB ('الثواني': s)	h BBBB ('second': s)
+jBBBBssS	h BBBB ├'F14': S┤	HH ├'F14': S┤	HH 'Uhr' ├'F14': S┤	HH 'h' ├'F14': S┤	h BBBB ├'F14': S┤	h BBBB ├'F14': S┤
+jBBBBssSS	h BBBB ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	h BBBB ('الثواني': s)	h BBBB ('second': s)
+jBBBBssSSS	h BBBB ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	h BBBB ('الثواني': s)	h BBBB ('second': s)
+jBS	h B ├'F14': S┤	HH ├'F14': S┤	HH 'Uhr' ├'F14': S┤	HH 'h' ├'F14': S┤	h B ├'F14': S┤	h B ├'F14': S┤
+jBSS	h B ├'F14': SS┤	HH ├'F14': SS┤	HH 'Uhr' ├'F14': SS┤	HH 'h' ├'F14': SS┤	h B ├'F14': SS┤	h B ├'F14': SS┤
+jBSSS	h B ├'F14': SSS┤	HH ├'F14': SSS┤	HH 'Uhr' ├'F14': SSS┤	HH 'h' ├'F14': SSS┤	h B ├'F14': SSS┤	h B ├'F14': SSS┤
+jBm	h:mm B	HH:mm	HH:mm	HH:mm	h:mm B	h:mm B
+jBmS	h:mm:ss.S B	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	h:mm:ss٫S B	h:mm:ss.S B
+jBmSS	h:mm:ss.SS B	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	h:mm:ss٫SS B	h:mm:ss.SS B
+jBmSSS	h:mm:ss.SSS B	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	h:mm:ss٫SSS B	h:mm:ss.SSS B
+jBmm	h:mm B	H:mm	H:mm	H:mm	h:mm B	h:mm B
+jBmmS	h:mm:ss.S B	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	h:mm:ss٫S B	h:mm:ss.S B
+jBmmSS	h:mm:ss.SS B	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	h:mm:ss٫SS B	h:mm:ss.SS B
+jBmmSSS	h:mm:ss.SSS B	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	h:mm:ss٫SSS B	h:mm:ss.SSS B
+jBmms	h:mm:ss B	HH:mm:ss	HH:mm:ss	HH:mm:ss	h:mm:ss B	h:mm:ss B
+jBmmsS	h:mm:ss.S B	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	h:mm:ss٫S B	h:mm:ss.S B
+jBmmsSS	h:mm:ss.SS B	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	h:mm:ss٫SS B	h:mm:ss.SS B
+jBmmsSSS	h:mm:ss.SSS B	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	h:mm:ss٫SSS B	h:mm:ss.SSS B
+jBmmss	h:mm:ss B	H:mm:ss	H:mm:ss	H:mm:ss	h:mm:ss B	h:mm:ss B
+jBmmssS	h:mm:ss.S B	H:mm:ss.S	H:mm:ss,S	H:mm:ss,S	h:mm:ss٫S B	h:mm:ss.S B
+jBmmssSS	h:mm:ss.SS B	H:mm:ss.SS	H:mm:ss,SS	H:mm:ss,SS	h:mm:ss٫SS B	h:mm:ss.SS B
+jBmmssSSS	h:mm:ss.SSS B	H:mm:ss.SSS	H:mm:ss,SSS	H:mm:ss,SSS	h:mm:ss٫SSS B	h:mm:ss.SSS B
+jBms	h:mm:ss B	HH:mm:ss	HH:mm:ss	HH:mm:ss	h:mm:ss B	h:mm:ss B
+jBmsS	h:mm:ss.S B	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	h:mm:ss٫S B	h:mm:ss.S B
+jBmsSS	h:mm:ss.SS B	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	h:mm:ss٫SS B	h:mm:ss.SS B
+jBmsSSS	h:mm:ss.SSS B	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	h:mm:ss٫SSS B	h:mm:ss.SSS B
+jBmss	h:mm:ss B	HH:mm:ss	HH:mm:ss	HH:mm:ss	h:mm:ss B	h:mm:ss B
+jBmssS	h:mm:ss.S B	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	h:mm:ss٫S B	h:mm:ss.S B
+jBmssSS	h:mm:ss.SS B	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	h:mm:ss٫SS B	h:mm:ss.SS B
+jBmssSSS	h:mm:ss.SSS B	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	h:mm:ss٫SSS B	h:mm:ss.SSS B
+jBs	h B ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	h B ('الثواني': s)	h B ('second': s)
+jBsS	h B ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	h B ('الثواني': s)	h B ('second': s)
+jBsSS	h B ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	h B ('الثواني': s)	h B ('second': s)
+jBsSSS	h B ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	h B ('الثواني': s)	h B ('second': s)
+jBss	h B ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	h B ('الثواني': s)	h B ('second': s)
+jBssS	h B ├'F14': S┤	HH ├'F14': S┤	HH 'Uhr' ├'F14': S┤	HH 'h' ├'F14': S┤	h B ├'F14': S┤	h B ├'F14': S┤
+jBssSS	h B ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	h B ('الثواني': s)	h B ('second': s)
+jBssSSS	h B ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	h B ('الثواني': s)	h B ('second': s)
+jS	h a ├'F14': S┤	HH ├'F14': S┤	HH 'Uhr' ├'F14': S┤	HH 'h' ├'F14': S┤	h a ├'F14': S┤	h a ├'F14': S┤
+jSS	h a ├'F14': SS┤	HH ├'F14': SS┤	HH 'Uhr' ├'F14': SS┤	HH 'h' ├'F14': SS┤	h a ├'F14': SS┤	h a ├'F14': SS┤
+jSSS	h a ├'F14': SSS┤	HH ├'F14': SSS┤	HH 'Uhr' ├'F14': SSS┤	HH 'h' ├'F14': SSS┤	h a ├'F14': SSS┤	h a ├'F14': SSS┤
+jj	hh a	HH	HH 'Uhr'	HH 'h'	hh a	hh a
+jjB	hh B	HH	HH 'Uhr'	HH 'h'	hh B	hh B
+jjBBBB	hh BBBB	HH	HH 'Uhr'	HH 'h'	hh BBBB	hh BBBB
+jjBBBBB	hh BBBBB	HH	HH 'Uhr'	HH 'h'	hh BBBBB	hh BBBBB
+jjBBBBBS	hh BBBBB ├'F14': S┤	S ('hour': HH)	S ('Stunde': HH 'Uhr')	S ('heure': HH 'h')	hh BBBBB ├'F14': S┤	hh BBBBB ├'F14': S┤
+jjBBBBBSS	hh BBBBB ├'F14': SS┤	HH ├'F14': SS┤	HH 'Uhr' ├'F14': SS┤	HH 'h' ├'F14': SS┤	hh BBBBB ├'F14': SS┤	hh BBBBB ├'F14': SS┤
+jjBBBBBSSS	hh BBBBB ├'F14': SSS┤	HH ├'F14': SSS┤	HH 'Uhr' ├'F14': SSS┤	HH 'h' ├'F14': SSS┤	hh BBBBB ├'F14': SSS┤	hh BBBBB ├'F14': SSS┤
+jjBBBBBm	hh:mm BBBBB	HH:mm	HH:mm	HH:mm	hh:mm BBBBB	hh:mm BBBBB
+jjBBBBBmS	hh:mm:ss.S BBBBB	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	hh:mm:ss٫S BBBBB	hh:mm:ss.S BBBBB
+jjBBBBBmSS	hh:mm:ss.SS BBBBB	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	hh:mm:ss٫SS BBBBB	hh:mm:ss.SS BBBBB
+jjBBBBBmSSS	hh:mm:ss.SSS BBBBB	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	hh:mm:ss٫SSS BBBBB	hh:mm:ss.SSS BBBBB
+jjBBBBBmm	hh:mm BBBBB	HH:mm	HH:mm	HH:mm	hh:mm BBBBB	hh:mm BBBBB
+jjBBBBBmmS	hh:mm:ss.S BBBBB	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	hh:mm:ss٫S BBBBB	hh:mm:ss.S BBBBB
+jjBBBBBmmSS	hh:mm:ss.SS BBBBB	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	hh:mm:ss٫SS BBBBB	hh:mm:ss.SS BBBBB
+jjBBBBBmmSSS	hh:mm:ss.SSS BBBBB	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	hh:mm:ss٫SSS BBBBB	hh:mm:ss.SSS BBBBB
+jjBBBBBmms	hh:mm:ss BBBBB	HH:mm:ss	HH:mm:ss	HH:mm:ss	hh:mm:ss BBBBB	hh:mm:ss BBBBB
+jjBBBBBmmsS	hh:mm:ss.S BBBBB	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	hh:mm:ss٫S BBBBB	hh:mm:ss.S BBBBB
+jjBBBBBmmsSS	hh:mm:ss.SS BBBBB	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	hh:mm:ss٫SS BBBBB	hh:mm:ss.SS BBBBB
+jjBBBBBmmsSSS	hh:mm:ss.SSS BBBBB	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	hh:mm:ss٫SSS BBBBB	hh:mm:ss.SSS BBBBB
+jjBBBBBmmss	hh:mm:ss BBBBB	HH:mm:ss	HH:mm:ss	HH:mm:ss	hh:mm:ss BBBBB	hh:mm:ss BBBBB
+jjBBBBBmmssS	hh:mm:ss.S BBBBB	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	hh:mm:ss٫S BBBBB	hh:mm:ss.S BBBBB
+jjBBBBBmmssSS	hh:mm:ss.SS BBBBB	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	hh:mm:ss٫SS BBBBB	hh:mm:ss.SS BBBBB
+jjBBBBBmmssSSS	hh:mm:ss.SSS BBBBB	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	hh:mm:ss٫SSS BBBBB	hh:mm:ss.SSS BBBBB
+jjBBBBBms	hh:mm:ss BBBBB	HH:mm:ss	HH:mm:ss	HH:mm:ss	hh:mm:ss BBBBB	hh:mm:ss BBBBB
+jjBBBBBmsS	hh:mm:ss.S BBBBB	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	hh:mm:ss٫S BBBBB	hh:mm:ss.S BBBBB
+jjBBBBBmsSS	hh:mm:ss.SS BBBBB	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	hh:mm:ss٫SS BBBBB	hh:mm:ss.SS BBBBB
+jjBBBBBmsSSS	hh:mm:ss.SSS BBBBB	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	hh:mm:ss٫SSS BBBBB	hh:mm:ss.SSS BBBBB
+jjBBBBBmss	hh:mm:ss BBBBB	HH:mm:ss	HH:mm:ss	HH:mm:ss	hh:mm:ss BBBBB	hh:mm:ss BBBBB
+jjBBBBBmssS	hh:mm:ss.S BBBBB	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	hh:mm:ss٫S BBBBB	hh:mm:ss.S BBBBB
+jjBBBBBmssSS	hh:mm:ss.SS BBBBB	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	hh:mm:ss٫SS BBBBB	hh:mm:ss.SS BBBBB
+jjBBBBBmssSSS	hh:mm:ss.SSS BBBBB	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	hh:mm:ss٫SSS BBBBB	hh:mm:ss.SSS BBBBB
+jjBBBBBs	hh BBBBB ('second': s)	s ('hour': HH)	s ('Stunde': HH 'Uhr')	s ('heure': HH 'h')	hh BBBBB ('الثواني': s)	hh BBBBB ('second': s)
+jjBBBBBsS	hh BBBBB ('second': s)	s.S ('hour': HH)	s,S ('Stunde': HH 'Uhr')	s,S ('heure': HH 'h')	hh BBBBB ('الثواني': s)	hh BBBBB ('second': s)
+jjBBBBBsSS	hh BBBBB ('second': s)	s.SS ('hour': HH)	s,SS ('Stunde': HH 'Uhr')	s,SS ('heure': HH 'h')	hh BBBBB ('الثواني': s)	hh BBBBB ('second': s)
+jjBBBBBsSSS	hh BBBBB ('second': s)	s.SSS ('hour': HH)	s,SSS ('Stunde': HH 'Uhr')	s,SSS ('heure': HH 'h')	hh BBBBB ('الثواني': s)	hh BBBBB ('second': s)
+jjBBBBBss	hh BBBBB ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	hh BBBBB ('الثواني': s)	hh BBBBB ('second': s)
+jjBBBBBssS	hh BBBBB ├'F14': S┤	S ('hour': HH)	S ('Stunde': HH 'Uhr')	S ('heure': HH 'h')	hh BBBBB ├'F14': S┤	hh BBBBB ├'F14': S┤
+jjBBBBBssSS	hh BBBBB ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	hh BBBBB ('الثواني': s)	hh BBBBB ('second': s)
+jjBBBBBssSSS	hh BBBBB ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	hh BBBBB ('الثواني': s)	hh BBBBB ('second': s)
+jjBBBBS	hh BBBB ├'F14': S┤	S ('hour': HH)	S ('Stunde': HH 'Uhr')	S ('heure': HH 'h')	hh BBBB ├'F14': S┤	hh BBBB ├'F14': S┤
+jjBBBBSS	hh BBBB ├'F14': SS┤	HH ├'F14': SS┤	HH 'Uhr' ├'F14': SS┤	HH 'h' ├'F14': SS┤	hh BBBB ├'F14': SS┤	hh BBBB ├'F14': SS┤
+jjBBBBSSS	hh BBBB ├'F14': SSS┤	HH ├'F14': SSS┤	HH 'Uhr' ├'F14': SSS┤	HH 'h' ├'F14': SSS┤	hh BBBB ├'F14': SSS┤	hh BBBB ├'F14': SSS┤
+jjBBBBm	hh:mm BBBB	HH:mm	HH:mm	HH:mm	hh:mm BBBB	hh:mm BBBB
+jjBBBBmS	hh:mm:ss.S BBBB	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	hh:mm:ss٫S BBBB	hh:mm:ss.S BBBB
+jjBBBBmSS	hh:mm:ss.SS BBBB	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	hh:mm:ss٫SS BBBB	hh:mm:ss.SS BBBB
+jjBBBBmSSS	hh:mm:ss.SSS BBBB	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	hh:mm:ss٫SSS BBBB	hh:mm:ss.SSS BBBB
+jjBBBBmm	hh:mm BBBB	HH:mm	HH:mm	HH:mm	hh:mm BBBB	hh:mm BBBB
+jjBBBBmmS	hh:mm:ss.S BBBB	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	hh:mm:ss٫S BBBB	hh:mm:ss.S BBBB
+jjBBBBmmSS	hh:mm:ss.SS BBBB	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	hh:mm:ss٫SS BBBB	hh:mm:ss.SS BBBB
+jjBBBBmmSSS	hh:mm:ss.SSS BBBB	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	hh:mm:ss٫SSS BBBB	hh:mm:ss.SSS BBBB
+jjBBBBmms	hh:mm:ss BBBB	HH:mm:ss	HH:mm:ss	HH:mm:ss	hh:mm:ss BBBB	hh:mm:ss BBBB
+jjBBBBmmsS	hh:mm:ss.S BBBB	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	hh:mm:ss٫S BBBB	hh:mm:ss.S BBBB
+jjBBBBmmsSS	hh:mm:ss.SS BBBB	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	hh:mm:ss٫SS BBBB	hh:mm:ss.SS BBBB
+jjBBBBmmsSSS	hh:mm:ss.SSS BBBB	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	hh:mm:ss٫SSS BBBB	hh:mm:ss.SSS BBBB
+jjBBBBmmss	hh:mm:ss BBBB	HH:mm:ss	HH:mm:ss	HH:mm:ss	hh:mm:ss BBBB	hh:mm:ss BBBB
+jjBBBBmmssS	hh:mm:ss.S BBBB	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	hh:mm:ss٫S BBBB	hh:mm:ss.S BBBB
+jjBBBBmmssSS	hh:mm:ss.SS BBBB	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	hh:mm:ss٫SS BBBB	hh:mm:ss.SS BBBB
+jjBBBBmmssSSS	hh:mm:ss.SSS BBBB	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	hh:mm:ss٫SSS BBBB	hh:mm:ss.SSS BBBB
+jjBBBBms	hh:mm:ss BBBB	HH:mm:ss	HH:mm:ss	HH:mm:ss	hh:mm:ss BBBB	hh:mm:ss BBBB
+jjBBBBmsS	hh:mm:ss.S BBBB	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	hh:mm:ss٫S BBBB	hh:mm:ss.S BBBB
+jjBBBBmsSS	hh:mm:ss.SS BBBB	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	hh:mm:ss٫SS BBBB	hh:mm:ss.SS BBBB
+jjBBBBmsSSS	hh:mm:ss.SSS BBBB	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	hh:mm:ss٫SSS BBBB	hh:mm:ss.SSS BBBB
+jjBBBBmss	hh:mm:ss BBBB	HH:mm:ss	HH:mm:ss	HH:mm:ss	hh:mm:ss BBBB	hh:mm:ss BBBB
+jjBBBBmssS	hh:mm:ss.S BBBB	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	hh:mm:ss٫S BBBB	hh:mm:ss.S BBBB
+jjBBBBmssSS	hh:mm:ss.SS BBBB	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	hh:mm:ss٫SS BBBB	hh:mm:ss.SS BBBB
+jjBBBBmssSSS	hh:mm:ss.SSS BBBB	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	hh:mm:ss٫SSS BBBB	hh:mm:ss.SSS BBBB
+jjBBBBs	hh BBBB ('second': s)	s ('hour': HH)	s ('Stunde': HH 'Uhr')	s ('heure': HH 'h')	hh BBBB ('الثواني': s)	hh BBBB ('second': s)
+jjBBBBsS	hh BBBB ('second': s)	s.S ('hour': HH)	s,S ('Stunde': HH 'Uhr')	s,S ('heure': HH 'h')	hh BBBB ('الثواني': s)	hh BBBB ('second': s)
+jjBBBBsSS	hh BBBB ('second': s)	s.SS ('hour': HH)	s,SS ('Stunde': HH 'Uhr')	s,SS ('heure': HH 'h')	hh BBBB ('الثواني': s)	hh BBBB ('second': s)
+jjBBBBsSSS	hh BBBB ('second': s)	s.SSS ('hour': HH)	s,SSS ('Stunde': HH 'Uhr')	s,SSS ('heure': HH 'h')	hh BBBB ('الثواني': s)	hh BBBB ('second': s)
+jjBBBBss	hh BBBB ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	hh BBBB ('الثواني': s)	hh BBBB ('second': s)
+jjBBBBssS	hh BBBB ├'F14': S┤	S ('hour': HH)	S ('Stunde': HH 'Uhr')	S ('heure': HH 'h')	hh BBBB ├'F14': S┤	hh BBBB ├'F14': S┤
+jjBBBBssSS	hh BBBB ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	hh BBBB ('الثواني': s)	hh BBBB ('second': s)
+jjBBBBssSSS	hh BBBB ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	hh BBBB ('الثواني': s)	hh BBBB ('second': s)
+jjBS	hh B ├'F14': S┤	S ('hour': HH)	S ('Stunde': HH 'Uhr')	S ('heure': HH 'h')	hh B ├'F14': S┤	hh B ├'F14': S┤
+jjBSS	hh B ├'F14': SS┤	HH ├'F14': SS┤	HH 'Uhr' ├'F14': SS┤	HH 'h' ├'F14': SS┤	hh B ├'F14': SS┤	hh B ├'F14': SS┤
+jjBSSS	hh B ├'F14': SSS┤	HH ├'F14': SSS┤	HH 'Uhr' ├'F14': SSS┤	HH 'h' ├'F14': SSS┤	hh B ├'F14': SSS┤	hh B ├'F14': SSS┤
+jjBm	hh:mm B	HH:mm	HH:mm	HH:mm	hh:mm B	hh:mm B
+jjBmS	hh:mm:ss.S B	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	hh:mm:ss٫S B	hh:mm:ss.S B
+jjBmSS	hh:mm:ss.SS B	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	hh:mm:ss٫SS B	hh:mm:ss.SS B
+jjBmSSS	hh:mm:ss.SSS B	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	hh:mm:ss٫SSS B	hh:mm:ss.SSS B
+jjBmm	hh:mm B	HH:mm	HH:mm	HH:mm	hh:mm B	hh:mm B
+jjBmmS	hh:mm:ss.S B	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	hh:mm:ss٫S B	hh:mm:ss.S B
+jjBmmSS	hh:mm:ss.SS B	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	hh:mm:ss٫SS B	hh:mm:ss.SS B
+jjBmmSSS	hh:mm:ss.SSS B	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	hh:mm:ss٫SSS B	hh:mm:ss.SSS B
+jjBmms	hh:mm:ss B	HH:mm:ss	HH:mm:ss	HH:mm:ss	hh:mm:ss B	hh:mm:ss B
+jjBmmsS	hh:mm:ss.S B	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	hh:mm:ss٫S B	hh:mm:ss.S B
+jjBmmsSS	hh:mm:ss.SS B	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	hh:mm:ss٫SS B	hh:mm:ss.SS B
+jjBmmsSSS	hh:mm:ss.SSS B	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	hh:mm:ss٫SSS B	hh:mm:ss.SSS B
+jjBmmss	hh:mm:ss B	HH:mm:ss	HH:mm:ss	HH:mm:ss	hh:mm:ss B	hh:mm:ss B
+jjBmmssS	hh:mm:ss.S B	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	hh:mm:ss٫S B	hh:mm:ss.S B
+jjBmmssSS	hh:mm:ss.SS B	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	hh:mm:ss٫SS B	hh:mm:ss.SS B
+jjBmmssSSS	hh:mm:ss.SSS B	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	hh:mm:ss٫SSS B	hh:mm:ss.SSS B
+jjBms	hh:mm:ss B	HH:mm:ss	HH:mm:ss	HH:mm:ss	hh:mm:ss B	hh:mm:ss B
+jjBmsS	hh:mm:ss.S B	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	hh:mm:ss٫S B	hh:mm:ss.S B
+jjBmsSS	hh:mm:ss.SS B	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	hh:mm:ss٫SS B	hh:mm:ss.SS B
+jjBmsSSS	hh:mm:ss.SSS B	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	hh:mm:ss٫SSS B	hh:mm:ss.SSS B
+jjBmss	hh:mm:ss B	HH:mm:ss	HH:mm:ss	HH:mm:ss	hh:mm:ss B	hh:mm:ss B
+jjBmssS	hh:mm:ss.S B	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	hh:mm:ss٫S B	hh:mm:ss.S B
+jjBmssSS	hh:mm:ss.SS B	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	hh:mm:ss٫SS B	hh:mm:ss.SS B
+jjBmssSSS	hh:mm:ss.SSS B	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	hh:mm:ss٫SSS B	hh:mm:ss.SSS B
+jjBs	hh B ('second': s)	s ('hour': HH)	s ('Stunde': HH 'Uhr')	s ('heure': HH 'h')	hh B ('الثواني': s)	hh B ('second': s)
+jjBsS	hh B ('second': s)	s.S ('hour': HH)	s,S ('Stunde': HH 'Uhr')	s,S ('heure': HH 'h')	hh B ('الثواني': s)	hh B ('second': s)
+jjBsSS	hh B ('second': s)	s.SS ('hour': HH)	s,SS ('Stunde': HH 'Uhr')	s,SS ('heure': HH 'h')	hh B ('الثواني': s)	hh B ('second': s)
+jjBsSSS	hh B ('second': s)	s.SSS ('hour': HH)	s,SSS ('Stunde': HH 'Uhr')	s,SSS ('heure': HH 'h')	hh B ('الثواني': s)	hh B ('second': s)
+jjBss	hh B ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	hh B ('الثواني': s)	hh B ('second': s)
+jjBssS	hh B ├'F14': S┤	S ('hour': HH)	S ('Stunde': HH 'Uhr')	S ('heure': HH 'h')	hh B ├'F14': S┤	hh B ├'F14': S┤
+jjBssSS	hh B ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	hh B ('الثواني': s)	hh B ('second': s)
+jjBssSSS	hh B ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	hh B ('الثواني': s)	hh B ('second': s)
+jjS	hh a ├'F14': S┤	S ('hour': HH)	S ('Stunde': HH 'Uhr')	S ('heure': HH 'h')	hh a ├'F14': S┤	hh a ├'F14': S┤
+jjSS	hh a ├'F14': SS┤	HH ├'F14': SS┤	HH 'Uhr' ├'F14': SS┤	HH 'h' ├'F14': SS┤	hh a ├'F14': SS┤	hh a ├'F14': SS┤
+jjSSS	hh a ├'F14': SSS┤	HH ├'F14': SSS┤	HH 'Uhr' ├'F14': SSS┤	HH 'h' ├'F14': SSS┤	hh a ├'F14': SSS┤	hh a ├'F14': SSS┤
+jjm	hh:mm a	HH:mm	HH:mm	HH:mm	hh:mm a	hh:mm a
+jjmS	hh:mm:ss.S a	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	hh:mm:ss٫S a	hh:mm:ss.S a
+jjmSS	hh:mm:ss.SS a	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	hh:mm:ss٫SS a	hh:mm:ss.SS a
+jjmSSS	hh:mm:ss.SSS a	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	hh:mm:ss٫SSS a	hh:mm:ss.SSS a
+jjmm	hh:mm a	HH:mm	HH:mm	HH:mm	hh:mm a	hh:mm a
+jjmmS	hh:mm:ss.S a	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	hh:mm:ss٫S a	hh:mm:ss.S a
+jjmmSS	hh:mm:ss.SS a	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	hh:mm:ss٫SS a	hh:mm:ss.SS a
+jjmmSSS	hh:mm:ss.SSS a	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	hh:mm:ss٫SSS a	hh:mm:ss.SSS a
+jjmms	hh:mm:ss a	HH:mm:ss	HH:mm:ss	HH:mm:ss	hh:mm:ss a	hh:mm:ss a
+jjmmsS	hh:mm:ss.S a	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	hh:mm:ss٫S a	hh:mm:ss.S a
+jjmmsSS	hh:mm:ss.SS a	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	hh:mm:ss٫SS a	hh:mm:ss.SS a
+jjmmsSSS	hh:mm:ss.SSS a	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	hh:mm:ss٫SSS a	hh:mm:ss.SSS a
+jjmmss	hh:mm:ss a	HH:mm:ss	HH:mm:ss	HH:mm:ss	hh:mm:ss a	hh:mm:ss a
+jjmmssS	hh:mm:ss.S a	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	hh:mm:ss٫S a	hh:mm:ss.S a
+jjmmssSS	hh:mm:ss.SS a	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	hh:mm:ss٫SS a	hh:mm:ss.SS a
+jjmmssSSS	hh:mm:ss.SSS a	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	hh:mm:ss٫SSS a	hh:mm:ss.SSS a
+jjms	hh:mm:ss a	HH:mm:ss	HH:mm:ss	HH:mm:ss	hh:mm:ss a	hh:mm:ss a
+jjmsS	hh:mm:ss.S a	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	hh:mm:ss٫S a	hh:mm:ss.S a
+jjmsSS	hh:mm:ss.SS a	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	hh:mm:ss٫SS a	hh:mm:ss.SS a
+jjmsSSS	hh:mm:ss.SSS a	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	hh:mm:ss٫SSS a	hh:mm:ss.SSS a
+jjmss	hh:mm:ss a	HH:mm:ss	HH:mm:ss	HH:mm:ss	hh:mm:ss a	hh:mm:ss a
+jjmssS	hh:mm:ss.S a	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	hh:mm:ss٫S a	hh:mm:ss.S a
+jjmssSS	hh:mm:ss.SS a	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	hh:mm:ss٫SS a	hh:mm:ss.SS a
+jjmssSSS	hh:mm:ss.SSS a	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	hh:mm:ss٫SSS a	hh:mm:ss.SSS a
+jjs	hh a ('second': s)	s ('hour': HH)	s ('Stunde': HH 'Uhr')	s ('heure': HH 'h')	hh a ('الثواني': s)	hh a ('second': s)
+jjsS	hh a ('second': s)	s.S ('hour': HH)	s,S ('Stunde': HH 'Uhr')	s,S ('heure': HH 'h')	hh a ('الثواني': s)	hh a ('second': s)
+jjsSS	hh a ('second': s)	s.SS ('hour': HH)	s,SS ('Stunde': HH 'Uhr')	s,SS ('heure': HH 'h')	hh a ('الثواني': s)	hh a ('second': s)
+jjsSSS	hh a ('second': s)	s.SSS ('hour': HH)	s,SSS ('Stunde': HH 'Uhr')	s,SSS ('heure': HH 'h')	hh a ('الثواني': s)	hh a ('second': s)
+jjss	hh a ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	hh a ('الثواني': s)	hh a ('second': s)
+jjssS	hh a ├'F14': S┤	S ('hour': HH)	S ('Stunde': HH 'Uhr')	S ('heure': HH 'h')	hh a ├'F14': S┤	hh a ├'F14': S┤
+jjssSS	hh a ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	hh a ('الثواني': s)	hh a ('second': s)
+jjssSSS	hh a ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	hh a ('الثواني': s)	hh a ('second': s)
+jm	h:mm a	HH:mm	HH:mm	HH:mm	h:mm a	h:mm a
+jmS	h:mm:ss.S a	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	h:mm:ss٫S a	h:mm:ss.S a
+jmSS	h:mm:ss.SS a	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	h:mm:ss٫SS a	h:mm:ss.SS a
+jmSSS	h:mm:ss.SSS a	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	h:mm:ss٫SSS a	h:mm:ss.SSS a
+jmm	h:mm a	H:mm	H:mm	H:mm	h:mm a	h:mm a
+jmmS	h:mm:ss.S a	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	h:mm:ss٫S a	h:mm:ss.S a
+jmmSS	h:mm:ss.SS a	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	h:mm:ss٫SS a	h:mm:ss.SS a
+jmmSSS	h:mm:ss.SSS a	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	h:mm:ss٫SSS a	h:mm:ss.SSS a
+jmms	h:mm:ss a	HH:mm:ss	HH:mm:ss	HH:mm:ss	h:mm:ss a	h:mm:ss a
+jmmsS	h:mm:ss.S a	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	h:mm:ss٫S a	h:mm:ss.S a
+jmmsSS	h:mm:ss.SS a	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	h:mm:ss٫SS a	h:mm:ss.SS a
+jmmsSSS	h:mm:ss.SSS a	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	h:mm:ss٫SSS a	h:mm:ss.SSS a
+jmmss	h:mm:ss a	H:mm:ss	H:mm:ss	H:mm:ss	h:mm:ss a	h:mm:ss a
+jmmssS	h:mm:ss.S a	H:mm:ss.S	H:mm:ss,S	H:mm:ss,S	h:mm:ss٫S a	h:mm:ss.S a
+jmmssSS	h:mm:ss.SS a	H:mm:ss.SS	H:mm:ss,SS	H:mm:ss,SS	h:mm:ss٫SS a	h:mm:ss.SS a
+jmmssSSS	h:mm:ss.SSS a	H:mm:ss.SSS	H:mm:ss,SSS	H:mm:ss,SSS	h:mm:ss٫SSS a	h:mm:ss.SSS a
+jms	h:mm:ss a	HH:mm:ss	HH:mm:ss	HH:mm:ss	h:mm:ss a	h:mm:ss a
+jmsS	h:mm:ss.S a	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	h:mm:ss٫S a	h:mm:ss.S a
+jmsSS	h:mm:ss.SS a	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	h:mm:ss٫SS a	h:mm:ss.SS a
+jmsSSS	h:mm:ss.SSS a	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	h:mm:ss٫SSS a	h:mm:ss.SSS a
+jmss	h:mm:ss a	HH:mm:ss	HH:mm:ss	HH:mm:ss	h:mm:ss a	h:mm:ss a
+jmssS	h:mm:ss.S a	HH:mm:ss.S	HH:mm:ss,S	HH:mm:ss,S	h:mm:ss٫S a	h:mm:ss.S a
+jmssSS	h:mm:ss.SS a	HH:mm:ss.SS	HH:mm:ss,SS	HH:mm:ss,SS	h:mm:ss٫SS a	h:mm:ss.SS a
+jmssSSS	h:mm:ss.SSS a	HH:mm:ss.SSS	HH:mm:ss,SSS	HH:mm:ss,SSS	h:mm:ss٫SSS a	h:mm:ss.SSS a
+js	h a ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	h a ('الثواني': s)	h a ('second': s)
+jsS	h a ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	h a ('الثواني': s)	h a ('second': s)
+jsSS	h a ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	h a ('الثواني': s)	h a ('second': s)
+jsSSS	h a ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	h a ('الثواني': s)	h a ('second': s)
+jss	h a ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	h a ('الثواني': s)	h a ('second': s)
+jssS	h a ├'F14': S┤	HH ├'F14': S┤	HH 'Uhr' ├'F14': S┤	HH 'h' ├'F14': S┤	h a ├'F14': S┤	h a ├'F14': S┤
+jssSS	h a ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	h a ('الثواني': s)	h a ('second': s)
+jssSSS	h a ('second': s)	HH ('second': s)	HH 'Uhr' ('Sekunde': s)	HH 'h' ('seconde': s)	h a ('الثواني': s)	h a ('second': s)
+m	m	m	m	m	m	m
+mS	mm:ss.S	mm:ss.S	mm:ss,S	mm:ss,S	mm:ss٫S	mm:ss.S
+mSS	mm:ss.SS	mm:ss.SS	mm:ss,SS	mm:ss,SS	mm:ss٫SS	mm:ss.SS
+mSSS	mm:ss.SSS	mm:ss.SSS	mm:ss,SSS	mm:ss,SSS	mm:ss٫SSS	mm:ss.SSS
+mm	m	m	m	m	m	m
+mmS	mm:ss.S	mm:ss.S	mm:ss,S	mm:ss,S	mm:ss٫S	mm:ss.S
+mmSS	mm:ss.SS	mm:ss.SS	mm:ss,SS	mm:ss,SS	mm:ss٫SS	mm:ss.SS
+mmSSS	mm:ss.SSS	mm:ss.SSS	mm:ss,SSS	mm:ss,SSS	mm:ss٫SSS	mm:ss.SSS
+mms	mm:ss	mm:ss	mm:ss	mm:ss	mm:ss	mm:ss
+mmsS	mm:ss.S	mm:ss.S	mm:ss,S	mm:ss,S	mm:ss٫S	mm:ss.S
+mmsSS	mm:ss.SS	mm:ss.SS	mm:ss,SS	mm:ss,SS	mm:ss٫SS	mm:ss.SS
+mmsSSS	mm:ss.SSS	mm:ss.SSS	mm:ss,SSS	mm:ss,SSS	mm:ss٫SSS	mm:ss.SSS
+mmss	mm:ss	mm:ss	mm:ss	mm:ss	mm:ss	mm:ss
+mmssS	mm:ss.S	mm:ss.S	mm:ss,S	mm:ss,S	mm:ss٫S	mm:ss.S
+mmssSS	mm:ss.SS	mm:ss.SS	mm:ss,SS	mm:ss,SS	mm:ss٫SS	mm:ss.SS
+mmssSSS	mm:ss.SSS	mm:ss.SSS	mm:ss,SSS	mm:ss,SSS	mm:ss٫SSS	mm:ss.SSS
+ms	mm:ss	mm:ss	mm:ss	mm:ss	mm:ss	mm:ss
+msS	mm:ss.S	mm:ss.S	mm:ss,S	mm:ss,S	mm:ss٫S	mm:ss.S
+msSS	mm:ss.SS	mm:ss.SS	mm:ss,SS	mm:ss,SS	mm:ss٫SS	mm:ss.SS
+msSSS	mm:ss.SSS	mm:ss.SSS	mm:ss,SSS	mm:ss,SSS	mm:ss٫SSS	mm:ss.SSS
+mss	mm:ss	mm:ss	mm:ss	mm:ss	mm:ss	mm:ss
+mssS	mm:ss.S	mm:ss.S	mm:ss,S	mm:ss,S	mm:ss٫S	mm:ss.S
+mssSS	mm:ss.SS	mm:ss.SS	mm:ss,SS	mm:ss,SS	mm:ss٫SS	mm:ss.SS
+mssSSS	mm:ss.SSS	mm:ss.SSS	mm:ss,SSS	mm:ss,SSS	mm:ss٫SSS	mm:ss.SSS
+s	s	s	s	s	s	s
+sS	s.S	s.S	s,S	s,S	s٫S	s.S
+sSS	s.SS	s.SS	s,SS	s,SS	s٫SS	s.SS
+sSSS	s.SSS	s.SSS	s,SSS	s,SSS	s٫SSS	s.SSS
+ss	s	s	s	s	s	s
+ssS	S ('second': s)	S ('second': s)	S ('Sekunde': s)	S ('seconde': s)	S ('الثواني': s)	S ('second': s)
+ssSS	s.SS	s.SS	s,SS	s,SS	s٫SS	s.SS
+ssSSS	s.SSS	s.SSS	s,SSS	s,SSS	s٫SSS	s.SSS
+time-full	h:mm:ss a zzzz	HH:mm:ss zzzz	HH:mm:ss zzzz	HH:mm:ss zzzz	h:mm:ss a zzzz	HH:mm:ss zzzz
+time-long	h:mm:ss a z	HH:mm:ss z	HH:mm:ss z	HH:mm:ss z	h:mm:ss a z	HH:mm:ss z
+time-medium	h:mm:ss a	HH:mm:ss	HH:mm:ss	HH:mm:ss	h:mm:ss a	HH:mm:ss
+time-short	h:mm a	HH:mm	HH:mm	HH:mm	h:mm a	HH:mm
+y	y	y	y	y	y	y
+yM	M/y	MM/y	M/y	MM/y	M‏/y	y-MM
+yMM	MM/y	MM/y	MM/y	MM/y	MM‏/y	y-MM
+yMMM	MMM y	MMM y	MMM y	MMM y	MMM y	y MMM
+yMMMM	MMMM y	MMMM y	MMMM y	MMMM y	MMMM y	y MMMM
+yMMMMM	MMMMM y	MMMMM y	MMMMM y	MMMMM y	MMMMM y	y MMMMM
+yMMMMMd	MMMMM d, y	d MMMMM y	d. MMMMM y	d MMMMM y	d MMMMM y	y MMMMM d
+yMMMMMdd	MMMMM dd, y	dd MMMMM y	dd. MMMMM y	dd MMMMM y	dd MMMMM y	y MMMMM dd
+yMMMMd	MMMM d, y	d MMMM y	d. MMMM y	d MMMM y	d MMMM y	y MMMM d
+yMMMMdd	MMMM dd, y	dd MMMM y	dd. MMMM y	dd MMMM y	dd MMMM y	y MMMM dd
+yMMMd	MMM d, y	d MMM y	d. MMM y	d MMM y	d MMM y	y MMM d
+yMMMdd	MMM dd, y	dd MMM y	dd. MMM y	dd MMM y	dd MMM y	y MMM dd
+yMMd	MM/d/y	d/MM/y	d.MM.y	d/MM/y	d‏/MM‏/y	y-MM-d
+yMMdd	MM/dd/y	dd/MM/y	dd.MM.y	dd/MM/y	dd‏/MM‏/y	y-MM-dd
+yMd	M/d/y	dd/MM/y	d.M.y	dd/MM/y	d‏/M‏/y	y-MM-dd
+yMdd	M/dd/y	dd/M/y	dd.M.y	dd/M/y	dd‏/M‏/y	y-M-dd
+yd	y ('day': d)	y ('day': d)	y ('Tag': d)	y ('jour': d)	y ('يوم': d)	y ('day': d)
+ydd	y ('day': dd)	y ('day': dd)	y ('Tag': dd)	y ('jour': dd)	y ('يوم': dd)	y ('day': dd)
+yy	yy	yy	yy	yy	yy	yy
+yyM	M/yy	MM/yy	M/yy	MM/yy	M‏/yy	yy-MM
+yyMM	MM/yy	MM/yy	MM/yy	MM/yy	MM‏/yy	yy-MM
+yyMMM	MMM yy	MMM yy	MMM yy	MMM yy	MMM yy	yy MMM
+yyMMMM	MMMM yy	MMMM yy	MMMM yy	MMMM yy	MMMM yy	yy MMMM
+yyMMMMM	MMMMM yy	MMMMM yy	MMMMM yy	MMMMM yy	MMMMM yy	yy MMMMM
+yyMMMMMd	MMMMM d, yy	d MMMMM yy	d. MMMMM yy	d MMMMM yy	d MMMMM yy	yy MMMMM d
+yyMMMMMdd	MMMMM dd, yy	dd MMMMM yy	dd. MMMMM yy	dd MMMMM yy	dd MMMMM yy	yy MMMMM dd
+yyMMMMd	MMMM d, yy	d MMMM yy	d. MMMM yy	d MMMM yy	d MMMM yy	yy MMMM d
+yyMMMMdd	MMMM dd, yy	dd MMMM yy	dd. MMMM yy	dd MMMM yy	dd MMMM yy	yy MMMM dd
+yyMMMd	MMM d, yy	d MMM yy	d. MMM yy	d MMM yy	d MMM yy	yy MMM d
+yyMMMdd	MMM dd, yy	dd MMM yy	dd. MMM yy	dd MMM yy	dd MMM yy	yy MMM dd
+yyMMd	MM/d/yy	d/MM/yy	d.MM.yy	d/MM/yy	d‏/MM‏/yy	yy-MM-d
+yyMMdd	MM/dd/yy	dd/MM/yy	dd.MM.yy	dd/MM/yy	dd‏/MM‏/yy	yy-MM-dd
+yyMd	M/d/yy	dd/MM/yy	d.M.yy	dd/MM/yy	d‏/M‏/yy	yy-MM-dd
+yyMdd	M/dd/yy	dd/M/yy	dd.M.yy	dd/M/yy	dd‏/M‏/yy	yy-M-dd
+yyd	d yy	d yy	yy d	yy d	yy d	yy d
+yydd	yy ('day': dd)	yy ('day': dd)	yy ('Tag': dd)	yy ('jour': dd)	yy ('يوم': dd)	yy ('day': dd)

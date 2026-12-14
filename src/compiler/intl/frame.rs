@@ -442,7 +442,7 @@ impl Compiler<'_> {
             ));
         }
         let receiver = first - 1;
-        if name.is_empty() {
+        if matches!(name, "" | "formatToParts") {
             self.intl_host(Host::IntlDateTimeMethod("brand"), &[receiver])?;
             let value = self.primitive(first, (0, 0), Hint::Number)?;
             return Ok((
