@@ -3,11 +3,14 @@
 //! (`Rc` objects), the context is shared between threads, so the context
 //! sends the evaluator closures and receives plain answers. Nothing from the
 //! realm crosses the channel: completions become context handles on the
-//! evaluator thread before they are returned. A caller holds no lock while it
-//! waits. A call made from the evaluator thread itself cannot wait for itself;
+//! evaluator thread before they are returned. No heap or registry lock spans
+//! the wait. A call made from the evaluator thread itself cannot wait for itself;
 //! it is refused instead of deadlocking.
 
-use super::Failure;
+use super::{
+    Failure,
+    context::dispatch::{Reply, Script, ScriptStats},
+};
 use crate::compiler::Persistent;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -41,11 +44,20 @@ impl Pool {
 
 pub(super) static EVALUATORS: Pool = Pool::new(MAX_EVALUATORS);
 
-type Job = Box<dyn FnOnce(&mut Option<Persistent>) + Send>;
+type Operation = Box<dyn FnOnce(&mut Option<Persistent>) + Send>;
+
+enum Job {
+    Operation(Operation),
+    Script(Script),
+}
 
 pub(super) struct Evaluator {
     sender: Option<mpsc::Sender<Job>>,
     worker: ThreadId,
+    // Exactly one script step can be outstanding. A host request has
+    // consumed its reply before any nested call can acquire the receiver.
+    answers: Mutex<mpsc::Receiver<Result<Reply, Failure>>>,
+    pub(super) profile: bool,
     // A suspended script may be resumed only after all its nested requests.
     // Callers on other threads wait here, never on the worker's channel.
     owner: Mutex<Option<(ThreadId, usize)>>,
@@ -61,7 +73,20 @@ impl Drop for Slot {
     }
 }
 
-pub(super) struct Request<'a>(&'a Evaluator);
+pub(super) struct Request<'a>(&'a Evaluator, std::marker::PhantomData<std::rc::Rc<()>>);
+
+impl Request<'_> {
+    pub(super) fn script(&self, script: Script) -> Result<Reply, Failure> {
+        let answers = self.0.answers.lock().map_err(|_| Failure::Execution)?;
+        self.0
+            .sender
+            .as_ref()
+            .ok_or(Failure::Execution)?
+            .send(Job::Script(script))
+            .map_err(|_| Failure::Execution)?;
+        answers.recv().map_err(|_| Failure::Execution)?
+    }
+}
 
 impl Drop for Request<'_> {
     fn drop(&mut self) {
@@ -90,7 +115,7 @@ impl Evaluator {
             .wait_while(owner, |slot| slot.is_some_and(|(id, _)| id != caller))
             .map_err(|_| Failure::Execution)?;
         owner.get_or_insert((caller, 0)).1 += 1;
-        Ok(Request(self))
+        Ok(Request(self, std::marker::PhantomData))
     }
 
     pub(super) fn spawn() -> Option<Self> {
@@ -105,6 +130,8 @@ impl Evaluator {
             .ok()?;
         let slot = Slot(pool);
         let (sender, receiver) = mpsc::channel::<Job>();
+        let (answer, answers) = mpsc::sync_channel(1);
+        let profile = std::env::var_os("JSCRS_HOST_STATS").is_some();
         let handle = Builder::new()
             .name("jsc-rs-context".into())
             .stack_size(STACK_BYTES)
@@ -113,14 +140,34 @@ impl Evaluator {
                 // The realm is built here, on the thread that will own it.
                 let mut session = catch_unwind(Persistent::new).ok().flatten();
                 // The loop ends when the context drops its sender.
+                let mut stats = ScriptStats::default();
                 for job in receiver {
-                    job(&mut session);
+                    match job {
+                        Job::Operation(run) => run(&mut session),
+                        Job::Script(script) => {
+                            let reply = catch_unwind(AssertUnwindSafe(|| {
+                                script.run(session.as_mut().ok_or(Failure::Execution)?, &mut stats)
+                            }))
+                            .unwrap_or_else(|_| {
+                                session = None;
+                                Err(Failure::Execution)
+                            });
+                            if answer.send(reply).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+                if profile {
+                    stats.report();
                 }
             })
             .ok()?;
         Some(Self {
             sender: Some(sender),
             worker: handle.thread().id(),
+            answers: Mutex::new(answers),
+            profile,
             owner: Mutex::default(),
             available: Condvar::new(),
             handle: Some(handle),
@@ -135,7 +182,7 @@ impl Evaluator {
     ) -> Result<R, Failure> {
         let _request = self.request()?;
         let (reply, answer) = mpsc::sync_channel(1);
-        let job: Job = Box::new(move |session| {
+        let job: Operation = Box::new(move |session| {
             let result = catch_unwind(AssertUnwindSafe(|| action(session)));
             if result.is_err() {
                 *session = None;
@@ -145,7 +192,7 @@ impl Evaluator {
         self.sender
             .as_ref()
             .ok_or(Failure::Execution)?
-            .send(job)
+            .send(Job::Operation(job))
             .map_err(|_| Failure::Execution)?;
         answer
             .recv()

@@ -202,11 +202,26 @@ impl<H: FnMut(usize, &[RuntimeValue]) -> Result<Primitive, Primitive>> Context<H
             return Err(Error::ForeignHandle);
         }
         self.check_ready()?;
-        let args: Vec<_> = args.iter().cloned().map(Primitive::into_value).collect();
+        // Keep the common event signatures on the stack. Both paths
+        // enter the same retained function and drain the same checkpoint.
+        let many;
+        let args: &[RuntimeValue] = match args {
+            [] => &[],
+            [a] => &[a.clone().into_value()],
+            [a, b] => &[a.clone().into_value(), b.clone().into_value()],
+            _ => {
+                many = args
+                    .iter()
+                    .cloned()
+                    .map(Primitive::into_value)
+                    .collect::<Vec<_>>();
+                &many
+            }
+        };
         let step = self.session.call(
             function.value().clone(),
             ValueBits::UNDEFINED.into(),
-            &args,
+            args,
             budget,
         )?;
         self.finish(step)
