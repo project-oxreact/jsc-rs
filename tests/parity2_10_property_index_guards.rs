@@ -42,6 +42,11 @@ fn run_interpreter(
     (res, out)
 }
 
+type SiteFeedbackList = Vec<(
+    (Option<usize>, usize),
+    jsc_rs::baseline::PropertySiteFeedback,
+)>;
+
 fn run_baseline(
     source: &str,
     budget: usize,
@@ -51,10 +56,7 @@ fn run_baseline(
     String,
     BaselineStats,
     TierReport,
-    Vec<(
-        (Option<usize>, usize),
-        jsc_rs::baseline::PropertySiteFeedback,
-    )>,
+    SiteFeedbackList,
 ) {
     let script = compile(source);
     let mut tier = BaselineTier::new(&script);
@@ -90,15 +92,7 @@ fn run_auto(source: &str, budget: usize) -> (Result<RuntimeValue, interpreter::E
 fn assert_modes_match(
     source: &str,
     budget: usize,
-) -> (
-    String,
-    BaselineStats,
-    TierReport,
-    Vec<(
-        (Option<usize>, usize),
-        jsc_rs::baseline::PropertySiteFeedback,
-    )>,
-) {
+) -> (String, BaselineStats, TierReport, SiteFeedbackList) {
     let (ir, io) = run_interpreter(source, budget);
     let (br, bo, stats, report, sites) = run_baseline(source, budget, true);
     let (ar, ao) = run_auto(source, budget);
@@ -471,20 +465,30 @@ fn mixed_array_and_typed_array_avoids_invalidation_storm_and_stays_native() {
     "#;
     let (out, stats, _, _) = assert_modes_match(source, 20_000_000);
     assert_eq!(out, "60000\n");
-    assert!(
-        stats.typed_invalidations <= 16,
-        "expected bounded/zero typed_invalidations instead of storm: {stats:?}"
+    assert_eq!(
+        stats.typed_invalidations, 0,
+        "expected zero typed_invalidations instead of 1801-invalidation storm: {stats:?}"
+    );
+    assert_eq!(
+        stats.typed_native.skips, 0,
+        "expected TypedPlan not to back off on mixed Array + TypedArray: {stats:?}"
+    );
+    assert_eq!(
+        stats.typed_native.unprofitable, 0,
+        "expected TypedPlan not to mark mixed Array + TypedArray unprofitable: {stats:?}"
     );
     assert!(
-        stats.array_native.gets >= 1500 && stats.typed_native.loads >= 3000,
+        stats.array_native.gets >= 1500
+            && stats.array_native.skipped <= 8
+            && stats.typed_native.loads >= 3000,
         "expected both dense array and typed windows to stay native: {stats:?}"
     );
     assert!(
-        stats.direct_call_chain_returns >= 900 && stats.direct_call_chain_deopts <= 16,
+        stats.direct_call_chain_returns >= 1000 && stats.direct_call_chain_deopts <= 2,
         "expected chained calls to return natively without property deopt storm: {stats:?}"
     );
     assert!(
-        stats.native_property_handoffs <= 40,
+        stats.native_property_handoffs <= 8,
         "expected minimal property handoffs on mixed Array + TypedArray: {stats:?}"
     );
 
@@ -512,6 +516,193 @@ fn mixed_array_and_typed_array_avoids_invalidation_storm_and_stays_native() {
     assert!(
         hstats.typed_invalidations <= 16,
         "expected host typed invalidations strictly bounded (was linear in loop count): {hstats:?}"
+    );
+
+    // Host-site alternating resizable shrink/grow (OutOfBounds guard thrash) must also cap at
+    // MAX_INVALIDATIONS and transition cleanly to megamorphic instead of invalidating unboundedly.
+    let resize_thrash = r#"
+        function load0(a) { return a[0]; }
+        let rab = new ArrayBuffer(8, { maxByteLength: 16 });
+        let r8 = new Uint8Array(rab);
+        let sum = 0;
+        for (let i = 0; i < 300; i++) {
+            if ((i & 1) === 0) {
+                rab.resize(8);
+                r8[0] = 7;
+            } else {
+                rab.resize(0);
+            }
+            let v = load0(r8);
+            if (v !== undefined) sum += v;
+        }
+        print(sum);
+    "#;
+    let (rout, rstats, _, _) = assert_modes_match(resize_thrash, 10_000_000);
+    assert_eq!(rout, "1050\n");
+    assert!(
+        rstats.typed_megamorphic_sites >= 1 && rstats.typed_invalidations <= 8,
+        "expected resize guard thrash to cap at megamorphic: {rstats:?}"
+    );
+}
+
+#[test]
+fn mid_loop_detach_and_prototype_mutation_back_off_and_preserve_semantics() {
+    // Mid-loop buffer detach and mid-loop hole + prototype getter mutation must both preserve
+    // exact semantics and still trigger bounded PropertyResume backoff instead of spinning.
+    let detach_source = r#"
+        function hotDetachLoop(u8) {
+            let s = 0;
+            for (let i = 0; i < 1600; i++) {
+                if (i === 600) u8.buffer.transfer();
+                let v = u8[i & 3];
+                if (v !== undefined) s += v;
+            }
+            return s;
+        }
+        print(hotDetachLoop(new Uint8Array([1, 2, 3, 4])));
+    "#;
+    let (dout, dstats, _, _) = assert_modes_match(detach_source, 10_000_000);
+    assert_eq!(dout, "1500\n");
+    assert!(
+        dstats.typed_native.loads > 0 && dstats.typed_native.skips >= 400,
+        "expected mid-loop detach to back off instead of scanning every PropertyResume: {dstats:?}"
+    );
+
+    let hole_source = r#"
+        let protoHits = 0;
+        function makeHoleyWithProto(arr) {
+            delete arr[1];
+            Object.defineProperty(Array.prototype, 1, {
+                get() { protoHits += 1; return 50; },
+                configurable: true
+            });
+        }
+        function hotHoleProtoLoop(arr) {
+            let s = 0;
+            for (let i = 0; i < 1600; i++) {
+                if (i === 600) makeHoleyWithProto(arr);
+                s += arr[i & 3];
+            }
+            return s;
+        }
+        let result = hotHoleProtoLoop([1, 2, 3, 4]);
+        delete Array.prototype[1];
+        print(result, protoHits);
+    "#;
+    let (hout, hstats, _, _) = assert_modes_match(hole_source, 10_000_000);
+    assert_eq!(hout, "16000 250\n");
+    assert!(
+        hstats.array_native.gets > 0 && hstats.array_native.skipped >= 400,
+        "expected mid-loop hole/prototype mutation to back off cleanly: {hstats:?}"
+    );
+}
+
+#[test]
+fn mixed_policy_prototype_mutation_throwing_getters_and_exact_side_effect_replay() {
+    // Tests:
+    // 1. Native dense-array write-back visibility before a throwing getter runs.
+    // 2. Native TypedPlan window write-back visibility before a mutating/detaching throwing getter.
+    // 3. Exact single-replay key toString (shrinking a resizable ArrayBuffer) + value valueOf order.
+    // 4. Array.prototype indexed setter invalidating native append + Uint8Array.prototype.length
+    //    throwing getter shadowing and post-delete recovery.
+    let source = r#"
+        let log = "";
+        function writeThenRead(a, b) {
+            a[0] = a[0] + 5;
+            let x = b[0];
+            return a[0] + a[1] + x;
+        }
+        let arr = [1, 2, 3, 4];
+        let u8 = new Uint8Array([10, 20, 30, 40]);
+        let ok = [100];
+        let warm = 0;
+        for (let i = 0; i < 90; i++) {
+            warm += writeThenRead((i & 1) === 0 ? arr : u8, ok);
+        }
+        let throwingArrProbe = {
+            get 0() {
+                log += "arr0:" + arr[0] + ",";
+                throw new TypeError("after-arr-write");
+            }
+        };
+        let c1 = "";
+        try { writeThenRead(arr, throwingArrProbe); } catch (e) { c1 = e.name + ":" + e.message; }
+
+        let mutateTypedProbe = {
+            get 0() {
+                log += "u8_0:" + u8[0] + ",";
+                u8[1] = 77;
+                return 3;
+            }
+        };
+        let afterMutate = writeThenRead(u8, mutateTypedProbe);
+
+        let detachTypedProbe = {
+            get 0() {
+                log += "detach:" + u8[0] + ",";
+                u8.buffer.transfer();
+                throw new RangeError("after-typed-detach");
+            }
+        };
+        let c2 = "";
+        try { writeThenRead(u8, detachTypedProbe); } catch (e) { c2 = e.name + ":" + e.message; }
+
+        function putKey(target, key, val) {
+            target[key] = val;
+            return target[0];
+        }
+        let rab = new ArrayBuffer(8, { maxByteLength: 16 });
+        let r8 = new Uint8Array(rab);
+        r8[0] = 1; r8[1] = 2; r8[2] = 3; r8[3] = 4;
+        let obj = { 0: 7, 1: 8 };
+        for (let i = 0; i < 60; i++) {
+            putKey((i & 1) === 0 ? r8 : obj, 1, i & 7);
+        }
+        let k = { toString() { log += "k,"; rab.resize(2); return "2"; } };
+        let v = { valueOf() { log += "v,"; return 99; } };
+        let putRes = putKey(r8, k, v);
+        let afterShrinkLen = r8.length;
+
+        function appendAndLen(a, val) {
+            a[4] = val;
+            return a.length;
+        }
+        let d = [1, 2, 3, 4];
+        let u2 = new Uint8Array([1, 2, 3, 4]);
+        for (let i = 0; i < 60; i++) {
+            d.length = 4;
+            appendAndLen((i & 1) === 0 ? d : u2, 55);
+        }
+        d.length = 4;
+        Object.defineProperty(Array.prototype, 4, {
+            set(x) { log += "pset:" + x + ","; },
+            configurable: true
+        });
+        let lenAfterProtoSet = appendAndLen(d, 88);
+        delete Array.prototype[4];
+
+        Object.defineProperty(Uint8Array.prototype, "length", {
+            get() { log += "len-throw,"; throw new TypeError("shadowed-len"); },
+            configurable: true
+        });
+        let c3 = "";
+        try { appendAndLen(u2, 11); } catch (e) { c3 = e.name + ":" + e.message; }
+        delete Uint8Array.prototype.length;
+        let restoredLen = appendAndLen(u2, 11);
+
+        print(warm, arr[0], c1, afterMutate, u8.length, c2, putRes, afterShrinkLen, lenAfterProtoSet, c3, restoredLen, log);
+    "#;
+    let (out, stats, _, _) = assert_modes_match(source, 5_000_000);
+    assert_eq!(
+        out,
+        "20835 231 TypeError:after-arr-write 320 0 RangeError:after-typed-detach 1 2 4 TypeError:shadowed-len 4 arr0:231,u8_0:240,detach:245,k,v,pset:88,len-throw,\n"
+    );
+    assert!(
+        stats.array_native.stores > 0
+            && stats.typed_native.stores > 0
+            && stats.array_native.appends > 0
+            && stats.abrupt_completions >= 3,
+        "expected native array/typed stores, array appends, and all 3 abrupt completions: {stats:?}"
     );
 }
 
@@ -706,6 +897,24 @@ fn paired_native_jsc_polymorphic_and_mutable_property_matrix() {
                 total += sum4(m === 0 ? arr : (m === 1 ? u8 : i16));
             }
             print(total);
+        "#,
+        r#"
+            let log = "";
+            function writeThenRead(a, b) { a[0] = a[0] + 5; let x = b[0]; return a[0] + a[1] + x; }
+            let arr = [1, 2, 3, 4];
+            let u8 = new Uint8Array([10, 20, 30, 40]);
+            let ok = [100];
+            for (let i = 0; i < 70; i++) writeThenRead((i & 1) === 0 ? arr : u8, ok);
+            let c1 = "", c2 = "";
+            try { writeThenRead(arr, { get 0() { log += "a:" + arr[0] + ","; throw new TypeError("t1"); } }); } catch (e) { c1 = e.name + ":" + e.message; }
+            try { writeThenRead(u8, { get 0() { log += "u:" + u8[0] + ","; u8.buffer.transfer(); throw new RangeError("t2"); } }); } catch (e) { c2 = e.name + ":" + e.message; }
+            let rab = new ArrayBuffer(8, { maxByteLength: 16 });
+            let r8 = new Uint8Array(rab);
+            r8[0] = 1; r8[1] = 2;
+            let k = { toString() { log += "k,"; rab.resize(2); return "2"; } };
+            let v = { valueOf() { log += "v,"; return 9; } };
+            r8[k] = v;
+            print(arr[0], u8.length, r8.length, c1, c2, log);
         "#,
     ];
     for source in cases {

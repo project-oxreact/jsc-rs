@@ -99,6 +99,10 @@ const MAX_REFUSED_BACKOFF: u32 = 32;
 /// Consecutive non-resume all-refused entries tolerated after a block has admitted a paying array,
 /// so interleaved typed arrays or non-arrays do not knock dense array admissions into backoff.
 const REFUSED_AFTER: u32 = 4;
+/// Consecutive `PropertyResume` all-refused entries tolerated after a block has admitted a paying
+/// array. Exceeds a single leaf call's property accesses while ensuring a hot loop whose array
+/// becomes holey or gains an accessor still backs off promptly.
+const RESUME_REFUSED_AFTER: u32 = 16;
 
 /// Why an array a register holds was not admitted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -193,6 +197,8 @@ struct Policy {
     backoff: u32,
     /// Consecutive non-resume entries whose candidate arrays were all refused.
     refused_streak: u32,
+    /// Consecutive `PropertyResume` entries whose candidate arrays were all refused.
+    resume_refused_streak: u32,
     /// Whether this block has admitted at least one paying array copy.
     seen_paid: bool,
 }
@@ -210,7 +216,8 @@ impl Policy {
     /// Learn from an entry that copied `copied` words and answered `hits` reads natively, or
     /// found every candidate refused. Once a block has admitted a paying array, a short run of
     /// refused entries (such as interleaved typed arrays) is tolerated before backing off, and
-    /// mid-call property resumes do not amplify one refused call into many.
+    /// mid-call property resumes use a separate bounded streak so one refused leaf call does not
+    /// trigger backoff while a hot loop that turns holey/accessor still backs off cleanly.
     fn learn_sample(&mut self, sample: PolicySample) {
         match sample {
             PolicySample::Active { copied, hits } => {
@@ -218,11 +225,13 @@ impl Policy {
                 if pays {
                     self.backoff = 0;
                     self.refused_streak = 0;
+                    self.resume_refused_streak = 0;
                     if copied > 0 {
                         self.seen_paid = true;
                     }
                 } else {
                     self.refused_streak = 0;
+                    self.resume_refused_streak = 0;
                     self.backoff = (self.backoff * 2 + 4).min(MAX_BACKOFF);
                     self.skip = self.backoff;
                 }
@@ -230,14 +239,20 @@ impl Policy {
             PolicySample::AllRefused(entry) => {
                 if self.seen_paid {
                     if matches!(entry, EntryKind::PropertyResume(_)) {
-                        return;
-                    }
-                    self.refused_streak = self.refused_streak.saturating_add(1);
-                    if self.refused_streak < REFUSED_AFTER {
-                        return;
+                        self.resume_refused_streak = self.resume_refused_streak.saturating_add(1);
+                        if self.resume_refused_streak < RESUME_REFUSED_AFTER {
+                            return;
+                        }
+                    } else {
+                        self.resume_refused_streak = 0;
+                        self.refused_streak = self.refused_streak.saturating_add(1);
+                        if self.refused_streak < REFUSED_AFTER {
+                            return;
+                        }
                     }
                 }
                 self.refused_streak = 0;
+                self.resume_refused_streak = 0;
                 // A scan that found nothing to copy costs little and the next array may be one
                 // that can be, so it never pauses for as long as copies that were made and wasted.
                 self.backoff = (self.backoff * 2 + 4).min(MAX_REFUSED_BACKOFF);
@@ -658,14 +673,20 @@ mod tests {
             policy.learn_sample(PolicySample::AllRefused(EntryKind::FunctionEntry));
             assert!(policy.admits());
         }
-        // Mid-call property resumes on a refused receiver do not amplify the streak.
-        for _ in 0..8 {
+        // Mid-call property resumes on a refused receiver do not amplify a short leaf call,
+        // but sustained PropertyResume refusals (e.g. a hot loop whose array became holey) still
+        // back off once RESUME_REFUSED_AFTER is reached.
+        for _ in 0..(RESUME_REFUSED_AFTER - 1) {
             policy.learn_sample(PolicySample::AllRefused(EntryKind::PropertyResume(7)));
             assert!(policy.admits());
         }
-        // A paying dense array resets the streak.
+        policy.learn_sample(PolicySample::AllRefused(EntryKind::PropertyResume(7)));
+        assert!(policy.skip > 0);
+        policy.skip = 0;
+        // A paying dense array resets both streaks.
         policy.learn_sample(PolicySample::Active { copied: 4, hits: 4 });
         assert_eq!(policy.refused_streak, 0);
+        assert_eq!(policy.resume_refused_streak, 0);
         // Sustained non-resume refusals (REFUSED_AFTER in a row) still back off cleanly.
         for _ in 0..REFUSED_AFTER {
             policy.learn_sample(PolicySample::AllRefused(EntryKind::FunctionEntry));
