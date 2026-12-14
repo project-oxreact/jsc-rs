@@ -1076,29 +1076,29 @@ struct PublicationOutcome {
 
 impl BaselineTier<'_> {
     /// Reads the already validated own-slot values for every inlinable site
-    /// against the current receiver and current site cache. Nothing is learned
-    /// or mutated, and a site that no longer matches simply does not publish.
-    fn fast_property_publications(
-        &self,
+    /// against the current receiver and current site cache into `out` (reusing
+    /// its allocation). Nothing is learned or mutated, and a site that no
+    /// longer matches simply does not publish.
+    fn fill_fast_property_publications(
+        property_caches: &HashMap<(Option<usize>, usize), PropertyInlineCache>,
         block_id: Option<usize>,
         locals: &[RuntimeValue],
         arguments: &[RuntimeValue],
         compiled: &CompiledBaselineBlock,
         realm: &std::rc::Rc<Realm>,
-    ) -> (
-        Vec<Option<super::property_fast::FastPropertyPublication>>,
-        PublicationOutcome,
-    ) {
+        out: &mut Vec<Option<super::property_fast::FastPropertyPublication>>,
+    ) -> PublicationOutcome {
+        out.clear();
         let sites = compiled.fast_property_sites();
         let slots = compiled.fast_property_slot_count();
         if sites.is_empty() || slots == 0 {
-            return (Vec::new(), PublicationOutcome::default());
+            return PublicationOutcome::default();
         }
-        let mut result = vec![None; slots];
-        let mut seen = vec![false; slots];
+        out.resize_with(slots, || None);
+        let mut seen = [false; super::property_fast::MAX_FAST_PROPERTY_SITES];
         let mut outcome = PublicationOutcome::default();
         for site in sites {
-            if seen[site.index] {
+            if site.index >= seen.len() || seen[site.index] {
                 continue;
             }
             seen[site.index] = true;
@@ -1110,7 +1110,7 @@ impl BaselineTier<'_> {
                 outcome.skips += 1;
                 continue;
             };
-            let Some(cache) = self.property_caches.get(&(block_id, site.pc)) else {
+            let Some(cache) = property_caches.get(&(block_id, site.pc)) else {
                 outcome.skips += 1;
                 continue;
             };
@@ -1128,6 +1128,10 @@ impl BaselineTier<'_> {
                         outcome.skips += 1;
                         continue;
                     }
+                    if cache.case_count() == 0 || cache.is_megamorphic() {
+                        outcome.misses += 1;
+                        continue;
+                    }
                     let plan = realm.own_receiver_store_plan(base, cache).ok().flatten();
                     let value = if plan.is_some() {
                         realm.own_receiver_snapshot(base, cache).ok().flatten()
@@ -1136,7 +1140,7 @@ impl BaselineTier<'_> {
                     };
                     if let (Some(hit), Some(value)) = (plan, value) {
                         outcome.hits += 1;
-                        result[site.index] = Some(super::property_fast::FastPropertyPublication {
+                        out[site.index] = Some(super::property_fast::FastPropertyPublication {
                             index: site.index,
                             base: base_vreg,
                             value,
@@ -1154,10 +1158,14 @@ impl BaselineTier<'_> {
                         outcome.skips += 1;
                         continue;
                     }
+                    if cache.case_count() == 0 || cache.is_megamorphic() {
+                        outcome.misses += 1;
+                        continue;
+                    }
                     let value = realm.own_receiver_snapshot(base, cache).ok().flatten();
                     if let Some(value) = value {
                         outcome.hits += 1;
-                        result[site.index] = Some(super::property_fast::FastPropertyPublication {
+                        out[site.index] = Some(super::property_fast::FastPropertyPublication {
                             index: site.index,
                             base: base_vreg,
                             value,
@@ -1176,11 +1184,16 @@ impl BaselineTier<'_> {
                     outcome.skips += 1;
                     continue;
                 }
+                if cache.case_count() == 0 || cache.is_megamorphic() {
+                    outcome.misses += 1;
+                    outcome.store_misses += 1;
+                    continue;
+                }
                 let plan = realm.own_receiver_store_plan(base, cache).ok().flatten();
                 if let Some(hit) = plan {
                     outcome.hits += 1;
                     outcome.store_hits += 1;
-                    result[site.index] = Some(super::property_fast::FastPropertyPublication {
+                    out[site.index] = Some(super::property_fast::FastPropertyPublication {
                         index: site.index,
                         base: base_vreg,
                         value: RuntimeValue::Scalar(crate::values::ValueBits::UNDEFINED),
@@ -1200,10 +1213,14 @@ impl BaselineTier<'_> {
                 outcome.skips += 1;
                 continue;
             }
+            if cache.case_count() == 0 || cache.is_megamorphic() {
+                outcome.misses += 1;
+                continue;
+            }
             let value = realm.own_receiver_snapshot(base, cache).ok().flatten();
             if let Some(value) = value {
                 outcome.hits += 1;
-                result[site.index] = Some(super::property_fast::FastPropertyPublication {
+                out[site.index] = Some(super::property_fast::FastPropertyPublication {
                     index: site.index,
                     base: base_vreg,
                     value,
@@ -1214,7 +1231,7 @@ impl BaselineTier<'_> {
                 outcome.misses += 1;
             }
         }
-        (result, outcome)
+        outcome
     }
 }
 
@@ -1322,18 +1339,20 @@ impl BaselineTier<'_> {
             self.scratch.property_cell_gets = 0;
             self.scratch.property_cell_stores = 0;
             self.scratch.property_cell_write_backs = 0;
-            let (publications, outcome) = realm
-                .map(|r| {
-                    self.fast_property_publications(
-                        block_id,
-                        frame.locals,
-                        frame.arguments,
-                        compiled,
-                        r,
-                    )
-                })
-                .unwrap_or_default();
-            self.scratch.publications = publications;
+            let outcome = if let Some(r) = realm {
+                Self::fill_fast_property_publications(
+                    &self.property_caches,
+                    block_id,
+                    frame.locals,
+                    frame.arguments,
+                    compiled,
+                    r,
+                    &mut self.scratch.publications,
+                )
+            } else {
+                self.scratch.publications.clear();
+                PublicationOutcome::default()
+            };
             let mut window = if matches!(entry, EntryKind::CallResume(_))
                 && compiled.osr_bytecode_offset().is_none()
                 && compiled.single_call().is_some()
@@ -2056,23 +2075,49 @@ impl BaselineHook for BaselineTier<'_> {
             return Ok(false);
         }
         if site.direct {
-            let fb = self.property_feedback.entry((block_id, pc)).or_default();
-            fb.kind = Some(site.kind);
             if site.kind == PropertyAccessKind::PutByValDirect
-                && site
+                && let Some(base) = read_vreg(site.base, locals, arguments, constants)
+                && let Some(index) = site
                     .key_vreg
                     .and_then(|vreg| read_vreg(vreg, locals, arguments, constants))
                     .and_then(extract_array_index)
-                    .is_some()
             {
+                let profile = self.array_profiles.entry((block_id, pc)).or_default();
+                if !profile.invalidated
+                    && matches!(
+                        realm.try_cached_array_get(base, index)?,
+                        ArrayReadOutcome::Hole
+                    )
+                    && let Some(value) = site
+                        .value_vreg
+                        .and_then(|v| read_vreg(v, locals, arguments, constants))
+                        .cloned()
+                    && matches!(
+                        realm.try_cached_array_put(base, index, value)?,
+                        ArrayWritePlan::AppendOrFill
+                    )
+                {
+                    profile.hits += 1;
+                    let fb = self.property_feedback.entry((block_id, pc)).or_default();
+                    fb.kind = Some(site.kind);
+                    fb.state = PropertySiteState::Monomorphic;
+                    fb.array_hits += 1;
+                    self.stats.array_index_hits += 1;
+                    self.counters_mut(block_id).array_index_hits += 1;
+                    return Ok(true);
+                }
+                let fb = self.property_feedback.entry((block_id, pc)).or_default();
+                fb.kind = Some(site.kind);
                 fb.array_misses += 1;
                 self.stats.array_index_misses += 1;
                 self.counters_mut(block_id).array_index_misses += 1;
-            } else {
-                fb.misses += 1;
-                self.stats.property_cache_misses += 1;
-                self.counters_mut(block_id).property_cache_misses += 1;
+                return Ok(false);
             }
+            let fb = self.property_feedback.entry((block_id, pc)).or_default();
+            fb.kind = Some(site.kind);
+            fb.misses += 1;
+            self.stats.property_cache_misses += 1;
+            self.counters_mut(block_id).property_cache_misses += 1;
             return Ok(false);
         }
 

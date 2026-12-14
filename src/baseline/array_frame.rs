@@ -229,6 +229,8 @@ pub(super) struct ArrayPlan {
     /// Which of `push` and `pop` the block calls natively, so that the copies of its arrays
     /// are checked for the original methods.
     methods: Cell<u8>,
+    /// Whether any site in the block writes, appends, shrinks, pushes or pops an array copy.
+    writes: bool,
 }
 
 /// An array an entry copied, and where its words are.
@@ -262,9 +264,15 @@ impl ArrayPlan {
     }
 
     /// Note that the block calls `push` or `pop` natively.
-    pub(super) fn use_method(&self, push: bool) {
+    pub(super) fn use_method(&mut self, push: bool) {
+        self.writes = true;
         self.methods
             .set(self.methods.get() | if push { 1 } else { 2 });
+    }
+
+    /// Note that the block mutates an array copy (store, append, or length shrink).
+    pub(super) fn mark_writes(&mut self) {
+        self.writes = true;
     }
 
     /// Note a register a site takes its array from.
@@ -360,7 +368,7 @@ impl ArrayPlan {
                             shrinkable,
                             appendable,
                         }) => {
-                            let spare = if appendable {
+                            let spare = if self.writes && appendable {
                                 APPEND_ROOM.max(length).min(
                                     MAX_ELEMENTS.saturating_sub(admission.copied as u32 + length),
                                 )
@@ -368,7 +376,9 @@ impl ArrayPlan {
                                 0
                             };
                             let capacity = length + spare;
-                            scratch.words.resize(start + capacity as usize, 0);
+                            if spare > 0 {
+                                scratch.words.resize(start + capacity as usize, 0);
+                            }
                             admission.copied += length as usize;
                             admission.reserved += capacity as usize;
                             let base = descriptor + RECORD_BASE + records * RECORD_WORDS;
