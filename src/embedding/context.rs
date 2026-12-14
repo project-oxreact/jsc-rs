@@ -10,7 +10,9 @@ pub(super) mod dispatch;
 mod group;
 mod objects;
 pub use group::OpaqueJSContextGroup;
-pub(super) use objects::{MAX_PROPERTIES, Object, PropertyNames, function, private, typed};
+pub(super) use objects::{
+    MAX_PROPERTIES, Object, PropertyNames, constructor, function, private, typed,
+};
 
 // Reserve cell-shaped words outside the immediate scalar encodings. Never
 // recycle an ID, even after the owning group has been released.

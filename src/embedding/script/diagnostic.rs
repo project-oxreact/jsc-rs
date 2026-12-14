@@ -12,7 +12,7 @@ pub(in crate::embedding) struct Diagnostic {
 }
 
 impl Diagnostic {
-    pub(super) fn new(source: &[u16], error: ParseError, first: i32) -> Self {
+    pub(in crate::embedding) fn new(source: &[u16], error: ParseError, first: i32) -> Self {
         let offset = error.span.start.line.saturating_sub(1);
         let line = first
             .max(1)

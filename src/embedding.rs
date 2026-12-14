@@ -69,6 +69,15 @@
 //! in their original context. JS can invoke an installed callback, including
 //! one that evaluates scripts or returns or throws a supported live value.
 //!
+//! JSObjectMakeFunction compiles a live function in the context's realm. Its
+//! text and name match native JSC for C callers. A script's toString omits
+//! the name when the body spells it or uses eval, to avoid binding it there.
+//! JSObjectMakeConstructor objects have construct behavior only and cannot
+//! yet be passed into scripts. JSObjectCallAsConstructor also constructs
+//! script functions and classes, and JSValueIsInstanceOfConstructor covers
+//! both kinds. JSValueToStringCopy of a script function runs in its realm.
+//! Detached C objects cannot be arguments of script functions.
+//!
 //! JSClassCreate accepts version-zero callback-free classes with an optional
 //! parent and kJSClassAttributeNoAutomaticPrototype. Class chains are limited
 //! to 4,096 entries. JSValueIsObjectOfClass checks the instance's retained

@@ -69,6 +69,10 @@ impl OpaqueJSContext {
             .map(Construction::Object)
     }
 
+    pub(in crate::embedding) fn make_syntax_error(&self, message: &str) -> Result<usize, Failure> {
+        self.publish_error("SyntaxError", Some(message.encode_utf16().collect()), None)
+    }
+
     pub(in crate::embedding) fn make_type_error(&self, message: &str) -> Result<usize, Failure> {
         self.publish_error("TypeError", Some(message.encode_utf16().collect()), None)
     }
