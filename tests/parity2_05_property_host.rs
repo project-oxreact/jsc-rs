@@ -114,3 +114,15 @@ fn retained_sites_follow_later_requests() {
         assert_eq!(value.value().to_string(), name);
     }
 }
+
+/// Interpreter property-cache counters for one script, for the 05-3 record.
+#[test]
+#[ignore = "measurement; set PARITY_JS to a script"]
+fn counters() {
+    let path = std::env::var("PARITY_JS").expect("PARITY_JS");
+    let source = units(&std::fs::read_to_string(path).unwrap());
+    let script = jsc_rs::compiler::compile(&source).unwrap();
+    let run = script.execute_value_with_property_cache(10_000_000, true, false);
+    let completed = run.result.is_ok();
+    println!("COUNTERS completed={completed} {:?}", run.stats);
+}

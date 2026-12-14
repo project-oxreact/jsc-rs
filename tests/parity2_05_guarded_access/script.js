@@ -121,4 +121,35 @@ function warm(f, o, v) { for (var i = 0; i < 4; i++) f(o, v); }
   log("observed", seen.join(","), child.hasOwnProperty("added"), list.hasOwnProperty(5));
 })();
 
+// Functions, arguments objects and wrappers answer every other name from their
+// own slots, so they use the cache; the same sites first see plain objects.
+(function specials() {
+  function read(o) { return [typeof o.prototype, "caller" in o, "prototype" in o]; }
+  function caller(o) { return attempt(function () { return typeof o.caller; }); }
+  function callee(o) { return attempt(function () { return typeof o.callee; }); }
+  function setPrototype(o, v) { o.prototype = v; return o.prototype === v; }
+  function strictPrototype(o, v) { "use strict"; o.prototype = v; return o.prototype === v; }
+  var like = { length: 0, name: "", prototype: 1, caller: 2, callee: 4 };
+  warm(read, like); warm(caller, like); warm(callee, like); warm(setPrototype, like, 1);
+  function sloppy() {}
+  function strict() { "use strict"; }
+  var arrow = () => 0;
+  class K {}
+  var computed = { ["c" + "d"]() {} }.cd;
+  var all = [sloppy, strict, arrow, K, computed, sloppy.bind(null), Math.max, Array, function () {}];
+  for (var i = 0; i < all.length; i++)
+    for (var r = 0; r < 2; r++) log("fn", i, read(all[i]).join(), caller(all[i]), callee(all[i]));
+  var made = {};
+  log("replaced prototype", setPrototype(sloppy, made), Object.getPrototypeOf(new sloppy()) === made, strictPrototype(strict, made));
+  log("class prototype", setPrototype(K, made), attempt(function () { return strictPrototype(K, made); }));
+  log("computed name", computed.name, Object.keys(computed).length, computed.name);
+  function args() { return arguments; }
+  function strictArgs() { "use strict"; return arguments; }
+  log("arguments callee", callee(args()), callee(strictArgs()), args(1, 2).length);
+  function kind(o) { return o.constructor.name; }
+  log("wrappers", kind(new Number(1)), kind(new Boolean(true)), kind(new String("s")), kind(Object(1n)), kind({}));
+  function statics() { return [Array.prototype.length, Number.MAX_SAFE_INTEGER, Object.prototype === Object.getPrototypeOf({})].join(); }
+  log("statics", statics(), statics());
+})();
+
 print(out.join("\n"));

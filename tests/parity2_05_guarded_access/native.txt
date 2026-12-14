@@ -29,3 +29,27 @@ proxy array 7 8 string 0,set string 0,string 0
 stored 40 t0 t39
 keys 0,4294967295,1e+21,-1,2.5
 observed added,5 true true
+fn 0 object,true,true object undefined
+fn 0 object,true,true object undefined
+fn 1 object,true,true TypeError undefined
+fn 1 object,true,true TypeError undefined
+fn 2 undefined,true,false TypeError undefined
+fn 2 undefined,true,false TypeError undefined
+fn 3 object,true,true TypeError undefined
+fn 3 object,true,true TypeError undefined
+fn 4 undefined,true,false TypeError undefined
+fn 4 undefined,true,false TypeError undefined
+fn 5 undefined,true,false TypeError undefined
+fn 5 undefined,true,false TypeError undefined
+fn 6 undefined,true,false TypeError undefined
+fn 6 undefined,true,false TypeError undefined
+fn 7 object,true,true TypeError undefined
+fn 7 object,true,true TypeError undefined
+fn 8 object,true,true object undefined
+fn 8 object,true,true object undefined
+replaced prototype true true true
+class prototype false TypeError
+computed name cd 0 cd
+arguments callee function TypeError 2
+wrappers Number Boolean String BigInt Object
+statics 4,9007199254740991,true 4,9007199254740991,true
