@@ -44,6 +44,7 @@ pub(crate) enum PartialOp {
     LocaleOption(&'static str),
     LocaleFormat,
     ToDate,
+    Difference(bool),
     AddFields(bool),
     AddDuration(bool),
     AddString(bool),
@@ -226,6 +227,62 @@ impl Compiler<'_> {
         Ok((self.partial(PartialOp::ToDate, &[first - 1, val])?, 1))
     }
 
+    fn partial_difference(&mut self, first: i32, since: bool) -> Result<(i32, usize)> {
+        let other = self.convert_partial(YearMonth, first, None)?;
+        let options = first + 1;
+        self.temporal_host(
+            TemporalOp::ValidateOptionsObject("options argument is not an object or undefined"),
+            &[options],
+        )?;
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let mut args = vec![first - 1, other];
+        for _ in 0..4 {
+            let field = self.local()?;
+            self.mov(field, undefined)?;
+            args.push(field);
+        }
+        let done = self.out.new_label();
+        let empty = self.emit_call(Callee::Host(Host::IsUndefined), &[options], (0, 0), false)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(empty)], done)?;
+        for (index, key) in [
+            "largestUnit",
+            "roundingIncrement",
+            "roundingMode",
+            "smallestUnit",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let reg = args[index + 2];
+            if *key == "roundingIncrement" {
+                let raw = self.iterator_member(options, key)?;
+                let missing =
+                    self.emit_call(Callee::Host(Host::IsUndefined), &[raw], (0, 0), false)?;
+                let skip = self.out.new_label();
+                self.out
+                    .branch(opcode("op_jtrue"), &[Register(missing)], skip)?;
+                let number = self.numeric_input(raw)?;
+                let valid = self.temporal_host(TemporalOp::ValidateRoundingIncrement, &[number])?;
+                self.mov(reg, valid)?;
+                self.out.bind(skip)?;
+            } else {
+                let text = self.intl_option_text(options, key)?;
+                let valid = self.temporal_host(
+                    if *key == "roundingMode" {
+                        TemporalOp::ValidateRoundingMode
+                    } else {
+                        TemporalOp::ValidateUnitSyntax
+                    },
+                    &[text],
+                )?;
+                self.mov(reg, valid)?;
+            }
+        }
+        self.out.bind(done)?;
+        Ok((self.partial(PartialOp::Difference(since), &args)?, 2))
+    }
+
     pub(in crate::compiler) fn temporal_partial(
         &mut self,
         kind: PartialKind,
@@ -254,6 +311,7 @@ impl Compiler<'_> {
             PartialFrame::Method(name) => {
                 self.partial(PartialOp::Require(kind, name), &[this])?;
                 match name {
+                    "since" | "until" => self.partial_difference(first, name == "since"),
                     "add" | "subtract" => {
                         let subtract = name == "subtract";
                         self.temporal_date_add(

@@ -98,3 +98,22 @@ fn locale_calendar_and_brand() {
         "2024-02 02-03\n٢٠٢٤-٠٢\nRangeError\nTypeError\ncalendar\nstop",
     );
 }
+
+#[test]
+fn relative_rounding_and_duration_slots() {
+    check(
+        r"let a=Temporal.PlainYearMonth.from('2024-01'),d=a.until('2025-07');
+        gc();
+        print(d.toString(),a.since('2025-07').toJSON(),d.sign,d.blank,d.days,Object.prototype.toString.call(d));
+        print(a.until('2024-07',{smallestUnit:'year',roundingMode:'halfExpand'}).toString());
+        print(a.until('2024-06',{roundingIncrement:3,roundingMode:'ceil'}).toString(),a.until('2025-07',{largestUnit:'month'}).months);
+        let b=new Temporal.PlainYearMonth(2024,2,'iso8601',29);
+        print(b.until('2024-03').toString(),b.until('2024-03',{roundingIncrement:2,roundingMode:'halfExpand'}).toString());
+        let order=[];
+        print(a.since('2024-06',new Proxy({roundingIncrement:3,roundingMode:'ceil'},{get(t,k){order.push(k);return t[k]}})).toString(),order.join(','));
+        Object.defineProperty(d,'years',{get(){throw 'visible'}});
+        print(a.add(d).toString());
+        for(let o of [{largestUnit:'month',smallestUnit:'year'},{roundingIncrement:0},{roundingMode:'down'}])try{a.until(a,o)}catch(e){print(e.name)}",
+        "P1Y6M -P1Y6M 1 false 0 [object Temporal.Duration]\nPT0S\nP6M 18\nP1M PT0S\n-P3M largestUnit,roundingIncrement,roundingMode,smallestUnit\n2025-07\nRangeError\nRangeError\nRangeError",
+    );
+}

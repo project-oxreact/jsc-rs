@@ -44,7 +44,7 @@ impl Realm {
                 true,
             )?;
             if kind == YearMonth {
-                for name in ["add", "subtract"] {
+                for name in ["add", "subtract", "until", "since"] {
                     define(
                         prototype,
                         name,
@@ -203,6 +203,41 @@ impl Runtime<'_> {
                     kind.new_date(y.into(), m.into(), d.into()).map_err(error)?,
                     None,
                 )
+            }
+            PartialOp::Difference(since) => {
+                use crate::temporal::partial_date::Difference;
+                let unit = |i: usize, largest| {
+                    let v = &args[i];
+                    if is_undefined(v) {
+                        return Ok(largest);
+                    }
+                    match value_to_string(v)?.as_str() {
+                        "year" | "years" => Ok(true),
+                        "month" | "months" => Ok(false),
+                        "auto" if largest => Ok(true),
+                        _ => Err(self.throw_range_error(
+                            "PlainYearMonth differences require year or month units",
+                            site,
+                        )),
+                    }
+                };
+                let options = Difference {
+                    largest_year: unit(2, true)?,
+                    smallest_year: unit(5, false)?,
+                    increment: if is_undefined(&args[3]) {
+                        1
+                    } else {
+                        integer(3)?
+                    },
+                    mode: if is_undefined(&args[4]) {
+                        RoundingMode::Trunc
+                    } else {
+                        RoundingMode::parse(&value_to_string(&args[4])?).map_err(error)?
+                    },
+                    since,
+                };
+                let duration = slot(0)?.difference(slot(1)?, options).map_err(error)?;
+                self.create_duration_intrinsic(duration)
             }
             PartialOp::AddDuration(subtract) | PartialOp::AddFields(subtract) | PartialOp::AddString(subtract) => {
                 let duration = if matches!(op, PartialOp::AddDuration(_)) {

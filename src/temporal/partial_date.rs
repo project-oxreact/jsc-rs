@@ -229,6 +229,128 @@ impl PartialDate {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Difference {
+    pub(crate) largest_year: bool,
+    pub(crate) smallest_year: bool,
+    pub(crate) increment: i64,
+    pub(crate) mode: super::instant::RoundingMode,
+    pub(crate) since: bool,
+}
+
+impl PartialDate {
+    /// DifferenceTemporalPlainYearMonth. Balance whole months first.
+    /// Relative rounding measures elapsed calendar days between adjacent
+    /// candidates, so January through July need not be half a year.
+    pub(crate) fn difference(
+        self,
+        other: Self,
+        options: Difference,
+    ) -> Result<Duration, TemporalError> {
+        use super::instant::RoundingMode::*;
+        let Difference {
+            largest_year,
+            smallest_year,
+            increment,
+            mode,
+            since,
+        } = options;
+        if !largest_year && smallest_year {
+            return Err(TemporalError::range(
+                "smallestUnit must be smaller than largestUnit",
+            ));
+        }
+        if !(1..=1_000_000_000).contains(&increment) {
+            return Err(TemporalError::range("Invalid rounding increment"));
+        }
+        if self == other {
+            return Ok(Duration::default());
+        }
+        for value in [self, other] {
+            let d = value.iso;
+            if !iso::is_iso_date_within_limits(d.year, d.month, d.day) {
+                return Err(TemporalError::range(
+                    "date/time value is outside of supported range",
+                ));
+            }
+            value.to_plain_date(1)?;
+        }
+        let total = i64::from(other.iso.year - self.iso.year) * 12 + i64::from(other.iso.month)
+            - i64::from(self.iso.month);
+        let mut result = Duration {
+            years: if largest_year { total / 12 } else { 0 },
+            months: if largest_year { total % 12 } else { total },
+            ..Duration::default()
+        };
+        if smallest_year || increment != 1 {
+            let sign = if total < 0 { -1 } else { 1 };
+            let step = sign * increment;
+            let units = if smallest_year {
+                result.years
+            } else {
+                result.months
+            };
+            let mut near = units / increment * increment;
+            let candidate = |n| {
+                if smallest_year {
+                    Duration {
+                        years: n,
+                        ..Duration::default()
+                    }
+                } else {
+                    Duration {
+                        months: n,
+                        ..result
+                    }
+                }
+            };
+            let epoch = |date: PlainDate| {
+                crate::calendar::date_to_days_from_1970(
+                    date.year,
+                    i32::from(date.month) - 1,
+                    date.day.into(),
+                ) as i64
+            };
+            let at = |n| iso::iso_date_add(self.iso, candidate(n), Overflow::Constrain).map(epoch);
+            let target = epoch(other.iso);
+            let mut start = at(near)?;
+            let mut end = at(near + step)?;
+            if !(start.min(end)..=start.max(end)).contains(&target) {
+                near += step;
+                start = end;
+                end = at(near + step)?;
+            }
+            let distance = (target - start) * sign;
+            let length = (end - start) * sign;
+            let positive = (sign > 0) != since;
+            let expand = if distance == 0 {
+                false
+            } else if distance == length {
+                true
+            } else {
+                match mode {
+                    Ceil => positive,
+                    Floor => !positive,
+                    Expand => true,
+                    Trunc => false,
+                    _ if 2 * distance != length => 2 * distance > length,
+                    HalfCeil => positive,
+                    HalfFloor => !positive,
+                    HalfExpand => true,
+                    HalfTrunc => false,
+                    HalfEven => (near / increment) % 2 != 0,
+                }
+            };
+            result = candidate(if expand { near + step } else { near });
+            if largest_year && result.months.abs() >= 12 {
+                result.years += sign;
+                result.months = 0;
+            }
+        }
+        Ok(if since { result.negated() } else { result })
+    }
+}
+
 // DateTimeFormat step order after localeMatcher. The VM performs conversion
 // and validation of each field before getting the next one.
 pub(crate) const LOCALE_OPTIONS: [&str; 19] = [
