@@ -15,7 +15,7 @@ const fixed = m.buffer, before = new Uint8Array(fixed);
 before[1] = 9;
 let r, tracking, ranged, data;
 t("switch", () => { r = m.toResizableBuffer(); return String([fixed.detached, before.length, r.resizable, r.byteLength, r.maxByteLength, m.buffer === r, m.toResizableBuffer() === r]); });
-t("views", () => { tracking = new Uint8Array(r); ranged = new Uint8Array(r, 65530, 6); return ""; });
+t("views", () => { tracking = new Uint8Array(r); ranged = new Uint8Array(r, 65530, 6); return "made"; });
 t("out of range view", () => ranged.length);
 t("data", () => { data = new DataView(r); return data.byteLength + " " + tracking[1]; });
 t("through", () => { e.store(2, 5); tracking[3] = 6; return tracking[2] + " " + e.load(3); });
