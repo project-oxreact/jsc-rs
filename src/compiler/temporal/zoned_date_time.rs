@@ -33,6 +33,8 @@ pub(crate) enum ZdtOp {
     ValidateTransitionDirection,
     ToString,
     InstantToZonedDateTimeISO,
+    FromPlainDateTime,
+    FromPlainDate,
 }
 
 impl Compiler<'_> {
@@ -345,6 +347,84 @@ impl Compiler<'_> {
             &[receiver],
         )?;
         let zdt = self.zdt_host(ZdtOp::InstantToZonedDateTimeISO, &[receiver, tz_arg])?;
+        Ok((zdt, 1))
+    }
+
+    /// `Temporal.PlainDateTime.prototype.toZonedDateTime(temporalTimeZoneLike, options?)`.
+    pub(super) fn temporal_pdt_to_zoned_date_time(&mut self, first: i32) -> Result<(i32, usize)> {
+        let receiver = first - 1;
+        let tz_arg = first;
+        let opts_arg = first + 1;
+        self.temporal_host(
+            TemporalOp::PlainDateTime(PdtOp::Require("toZonedDateTime")),
+            &[receiver],
+        )?;
+        let tz = self.temporal_host(TemporalOp::ValidateTimeZoneIdentifier, &[tz_arg])?;
+        self.temporal_host(
+            TemporalOp::ValidateOptionsObject("options argument is not an object or undefined"),
+            &[opts_arg],
+        )?;
+
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let disamb = self.local()?;
+        self.mov(disamb, undefined)?;
+        let opts_undef =
+            self.emit_call(Callee::Host(Host::IsUndefined), &[opts_arg], (0, 0), false)?;
+        let done = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(opts_undef)], done)?;
+        let d =
+            self.zdt_read_string_option(opts_arg, "disambiguation", ZdtOp::ValidateDisambiguation)?;
+        self.mov(disamb, d)?;
+        self.out.bind(done)?;
+
+        let zdt = self.zdt_host(ZdtOp::FromPlainDateTime, &[receiver, tz, disamb])?;
+        Ok((zdt, 2))
+    }
+
+    /// `Temporal.PlainDate.prototype.toZonedDateTime(item)`.
+    pub(super) fn temporal_pd_to_zoned_date_time(&mut self, first: i32) -> Result<(i32, usize)> {
+        let receiver = first - 1;
+        let item = first;
+        self.temporal_host(TemporalOp::RequirePlainDate("toZonedDateTime"), &[receiver])?;
+
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let tz_reg = self.local()?;
+        let time_reg = self.local()?;
+        self.mov(time_reg, undefined)?;
+
+        let is_obj = self.temporal_host(TemporalOp::IsObject, &[item])?;
+        let direct_path = self.out.new_label();
+        let build_label = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(is_obj)], direct_path)?;
+
+        // Object path: read item.timeZone first; if undefined treat item itself as timeZoneLike.
+        let tz_key = self.constant(RuntimeValue::text("timeZone"))?;
+        let raw_tz = self.get_member((item, tz_key))?;
+        let tz_undef = self.emit_call(Callee::Host(Host::IsUndefined), &[raw_tz], (0, 0), false)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(tz_undef)], direct_path)?;
+
+        let validated_tz = self.temporal_host(TemporalOp::ValidateTimeZoneIdentifier, &[raw_tz])?;
+        self.mov(tz_reg, validated_tz)?;
+
+        let pt_key = self.constant(RuntimeValue::text("plainTime"))?;
+        let raw_pt = self.get_member((item, pt_key))?;
+        let pt_undef = self.emit_call(Callee::Host(Host::IsUndefined), &[raw_pt], (0, 0), false)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(pt_undef)], build_label)?;
+        let plain_time = self.temporal_to_plain_time(raw_pt, None)?;
+        self.mov(time_reg, plain_time)?;
+        self.out.branch(opcode("op_jmp"), &[], build_label)?;
+
+        // Non-object or object without timeZone property: validate item itself as timeZoneLike.
+        self.out.bind(direct_path)?;
+        let direct_tz = self.temporal_host(TemporalOp::ValidateTimeZoneIdentifier, &[item])?;
+        self.mov(tz_reg, direct_tz)?;
+
+        self.out.bind(build_label)?;
+        let zdt = self.zdt_host(ZdtOp::FromPlainDate, &[receiver, tz_reg, time_reg])?;
         Ok((zdt, 1))
     }
 

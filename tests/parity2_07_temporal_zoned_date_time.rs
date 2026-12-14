@@ -26,7 +26,8 @@ fn run_rust(source: &str) -> Vec<String> {
 }
 
 fn native_jsc_path() -> Option<PathBuf> {
-    std::env::var_os("NATIVE_JSC")
+    std::env::var_os("NATIVE_JSC_BIN")
+        .or_else(|| std::env::var_os("NATIVE_JSC"))
         .map(PathBuf::from)
         .filter(|p| p.exists())
 }
@@ -257,6 +258,29 @@ print("toString opts:",
     Temporal.ZonedDateTime.prototype.toString.call(oz),
     Temporal.ZonedDateTime.from(oz) instanceof Temporal.ZonedDateTime);
 }
+
+// 6. PlainDateTime.prototype.toZonedDateTime & PlainDate.prototype.toZonedDateTime
+let pdtDesc = Object.getOwnPropertyDescriptor(Temporal.PlainDateTime.prototype, "toZonedDateTime");
+print("PDT.toZonedDateTime desc:", pdtDesc.writable, pdtDesc.enumerable, pdtDesc.configurable, pdtDesc.value.length, pdtDesc.value.name);
+let pdDesc = Object.getOwnPropertyDescriptor(Temporal.PlainDate.prototype, "toZonedDateTime");
+print("PD.toZonedDateTime desc:", pdDesc.writable, pdDesc.enumerable, pdDesc.configurable, pdDesc.value.length, pdDesc.value.name);
+
+let pdt = new Temporal.PlainDateTime(2024, 2, 29, 12, 34, 56, 789, 123, 456);
+print("pdt toZDT UTC:", pdt.toZonedDateTime("UTC").toString());
+print("pdt toZDT +05:30:", pdt.toZonedDateTime("+05:30").toString());
+print("pdt toZDT gregory:", new Temporal.PlainDateTime(2024, 2, 29, 12, 0).withCalendar("gregory").toZonedDateTime("+02:00").toString());
+check("pdt toZDT bad disamb", () => pdt.toZonedDateTime("UTC", { disambiguation: "bogus" }));
+check("pdt toZDT bad tz", () => pdt.toZonedDateTime(42));
+check("pdt toZDT bad receiver", () => Temporal.PlainDateTime.prototype.toZonedDateTime.call({}, "UTC"));
+
+let pd = new Temporal.PlainDate(2024, 2, 29);
+print("pd toZDT str:", pd.toZonedDateTime("UTC").toString());
+print("pd toZDT zdt:", pd.toZonedDateTime(new Temporal.ZonedDateTime(0n, "+03:00")).toString());
+print("pd toZDT bag time:", pd.toZonedDateTime({ timeZone: "+02:00", plainTime: new Temporal.PlainTime(9, 15, 30) }).toString());
+print("pd toZDT bag zdt time:", pd.toZonedDateTime({ timeZone: "UTC", plainTime: new Temporal.ZonedDateTime(-13849764999999999n, "UTC") }).epochNanoseconds);
+print("pd toZDT gregory:", new Temporal.PlainDate(2024, 2, 29, "gregory").toZonedDateTime("+01:00").toString());
+check("pd toZDT empty bag", () => pd.toZonedDateTime({}));
+check("pd toZDT bad receiver", () => Temporal.PlainDate.prototype.toZonedDateTime.call({}, "UTC"));
 "#;
 
 #[cfg(feature = "system-icu")]
@@ -325,6 +349,24 @@ print("alias:", calcutta.timeZoneId, kolkata.timeZoneId, calcutta.equals(kolkata
 // Instant.prototype.toString with IANA timeZone and ZDT object
 let i = Temporal.Instant.from("2020-07-15T12:00:00Z");
 print("instant toString IANA:", i.toString({ timeZone: "America/Vancouver" }), i.toString({ timeZone: summer }));
+
+// PlainDateTime.prototype.toZonedDateTime real DST gap & fold disambiguation
+let gapDt = new Temporal.PlainDateTime(2020, 3, 8, 2, 30);
+check("pdt gap compatible", () => gapDt.toZonedDateTime("America/New_York", { disambiguation: "compatible" }));
+check("pdt gap earlier", () => gapDt.toZonedDateTime("America/New_York", { disambiguation: "earlier" }));
+check("pdt gap later", () => gapDt.toZonedDateTime("America/New_York", { disambiguation: "later" }));
+check("pdt gap reject", () => gapDt.toZonedDateTime("America/New_York", { disambiguation: "reject" }));
+
+let foldDt = new Temporal.PlainDateTime(2020, 11, 1, 1, 30);
+check("pdt fold compatible", () => foldDt.toZonedDateTime("America/New_York", { disambiguation: "compatible" }));
+check("pdt fold earlier", () => foldDt.toZonedDateTime("America/New_York", { disambiguation: "earlier" }));
+check("pdt fold later", () => foldDt.toZonedDateTime("America/New_York", { disambiguation: "later" }));
+check("pdt fold reject", () => foldDt.toZonedDateTime("America/New_York", { disambiguation: "reject" }));
+
+// PlainDate.prototype.toZonedDateTime midnight-in-gap (America/Sao_Paulo 2018-11-04) & DST gap plainTime
+let spDate = new Temporal.PlainDate(2018, 11, 4);
+print("pd sao paulo startOfDay:", spDate.toZonedDateTime("America/Sao_Paulo").toString());
+print("pd ny gap time:", new Temporal.PlainDate(2020, 3, 8).toZonedDateTime({ timeZone: "America/New_York", plainTime: "02:30" }).toString());
 "#;
 
 #[test]
@@ -423,6 +465,20 @@ const FOCUSED_ZDT_TEST262_CASES: &[&str] = &[
     "test/built-ins/Temporal/ZonedDateTime/prototype/withTimeZone/branding.js",
     "test/built-ins/Temporal/ZonedDateTime/prototype/withCalendar/branding.js",
     "test/built-ins/Temporal/ZonedDateTime/prototype/getTimeZoneTransition/branding.js",
+    "test/built-ins/Temporal/PlainDateTime/prototype/toZonedDateTime/basic.js",
+    "test/built-ins/Temporal/PlainDateTime/prototype/toZonedDateTime/disambiguation.js",
+    "test/built-ins/Temporal/PlainDateTime/prototype/toZonedDateTime/fixed-offset-near-date-time-limits.js",
+    "test/built-ins/Temporal/PlainDateTime/prototype/toZonedDateTime/invalid-instant.js",
+    "test/built-ins/Temporal/PlainDateTime/prototype/toZonedDateTime/plain-date-time-near-limits.js",
+    "test/built-ins/Temporal/PlainDateTime/prototype/toZonedDateTime/timezone-string-multiple-offsets.js",
+    "test/built-ins/Temporal/PlainDateTime/prototype/toZonedDateTime/two-digit-year.js",
+    "test/built-ins/Temporal/PlainDateTime/prototype/toZonedDateTime/negative-year.js",
+    "test/built-ins/Temporal/PlainDate/prototype/toZonedDateTime/basic.js",
+    "test/built-ins/Temporal/PlainDate/prototype/toZonedDateTime/argument-zoneddatetime-negative-epochnanoseconds.js",
+    "test/built-ins/Temporal/PlainDate/prototype/toZonedDateTime/get-start-of-day-throws.js",
+    "test/built-ins/Temporal/PlainDate/prototype/toZonedDateTime/throws-if-combined-date-time-outside-valid-iso-range.js",
+    "test/intl402/Temporal/PlainDateTime/prototype/toZonedDateTime/dst-disambiguation.js",
+    "test/intl402/Temporal/PlainDateTime/prototype/toZonedDateTime/multiple-instants.js",
 ];
 
 #[cfg(feature = "system-icu")]

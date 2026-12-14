@@ -46,6 +46,7 @@ const PLAIN_DATE_TIME_METHODS: &[&str] = &[
     "valueOf",
     "toPlainDate",
     "toPlainTime",
+    "toZonedDateTime",
 ];
 
 const PLAIN_DATE_TIME_GETTERS: &[&str] = &[

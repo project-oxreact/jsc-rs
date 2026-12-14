@@ -660,6 +660,7 @@ impl Compiler<'_> {
                 let res = self.pdt_host(PdtOp::ToPlainTime, &[receiver])?;
                 Ok((res, 0))
             }
+            "toZonedDateTime" => self.temporal_pdt_to_zoned_date_time(first),
             _ => {
                 let value = self.pdt_host(PdtOp::Get(name), &[receiver])?;
                 Ok((value, 0))
