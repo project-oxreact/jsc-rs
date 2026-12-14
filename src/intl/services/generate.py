@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import subprocess
 from pinned import load_icu
+from supplement import generate
 
 icu = load_icu()
 icu.ucal_openTimeZones_78.restype = c.c_void_p
@@ -37,3 +38,5 @@ for file in ["zones", "values", "locales", "regions", "clocks", "likely", "alias
     if not rows or len(set(rows)) != len(rows):
         raise ValueError(file)
     Path(file+".tsv").write_text("\n".join(rows)+"\n")
+
+generate(icu)

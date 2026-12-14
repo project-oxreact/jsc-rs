@@ -484,6 +484,27 @@ impl LanguageTag {
     /// `true` removal, default-type elision, the `POSIX` variant move and extension ordering.
     pub fn canonicalize(&mut self) {
         self.language.make_ascii_lowercase();
+        // The regular grandfathered tags that also satisfy the Unicode
+        // locale grammar have whole-tag aliases (RFC 5646 registry).
+        if self.script.is_none()
+            && self.region.is_none()
+            && let Some(variant) = self.variants.first()
+        {
+            let replacement = match (
+                self.language.as_str(),
+                variant.to_ascii_lowercase().as_str(),
+            ) {
+                ("art", "lojban") => Some("jbo"),
+                ("zh", "guoyu") => Some("cmn"),
+                ("zh", "hakka") => Some("hak"),
+                ("zh", "xiang") => Some("hsn"),
+                _ => None,
+            };
+            if let Some(language) = replacement {
+                self.language = language.into();
+                self.variants.remove(0);
+            }
+        }
         if let Some((_, alias)) = data::LANGUAGE_ALIASES
             .iter()
             .find(|(from, _)| *from == self.language)
@@ -944,6 +965,10 @@ impl std::error::Error for LocaleOptionError {}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Locale {
     tag: LanguageTag,
+    // ICU preserves explicit "true" as an empty getter value. A bare
+    // keyword instead yields "yes". Both serialize without a type.
+    // ICU also preserves case in unrecognized option values.
+    getter_values: Vec<(&'static str, String)>,
 }
 
 impl fmt::Display for Locale {
@@ -961,6 +986,32 @@ impl Locale {
     /// value is not in the shape `Intl.Locale` requires.
     pub fn new(tag: &str, options: LocaleOptions) -> Result<Self, LocaleOptionError> {
         let mut tag = LanguageTag::parse(tag).ok_or(LocaleOptionError::InvalidTag)?;
+        let getter_values = [
+            ("ca", options.calendar.as_ref()),
+            ("co", options.collation.as_ref()),
+            ("fw", options.first_day_of_week.as_ref()),
+            ("hc", options.hour_cycle.as_ref()),
+            ("kf", options.case_first.as_ref()),
+            ("nu", options.numbering_system.as_ref()),
+        ]
+        .into_iter()
+        .filter_map(|(key, option)| {
+            if let Some(value) = option {
+                if value == "true" {
+                    return Some((key, String::new()));
+                }
+                if value.bytes().any(|c| c.is_ascii_uppercase())
+                    && !services::known_keyword(key, &value.to_ascii_lowercase())
+                {
+                    return Some((key, value.clone()));
+                }
+                return None;
+            }
+            tag.keyword_value(key)
+                .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+                .then(|| (key, String::new()))
+        })
+        .collect();
         tag.canonicalize();
 
         options.validate()?;
@@ -992,7 +1043,7 @@ impl Locale {
             tag.set_keyword("nu", Some(numbering_system));
         }
         tag.canonicalize();
-        Ok(Self { tag })
+        Ok(Self { tag, getter_values })
     }
 
     /// Builds a locale from a tag with no options.
@@ -1035,34 +1086,46 @@ impl Locale {
         (!variants.is_empty()).then(|| variants.join("-"))
     }
 
+    fn locale_keyword(&self, key: &str) -> Option<String> {
+        let value = self.tag.keyword_value(key)?;
+        if let Some((_, raw)) = self.getter_values.iter().find(|(id, _)| *id == key) {
+            return Some(raw.clone());
+        }
+        if value.is_empty() {
+            Some("yes".into())
+        } else {
+            Some(value)
+        }
+    }
+
     /// The `ca` keyword value, or `None`.
     #[must_use]
     pub fn calendar(&self) -> Option<String> {
-        self.tag.keyword_value("ca")
+        self.locale_keyword("ca")
     }
 
     /// The `co` keyword value, or `None`.
     #[must_use]
     pub fn collation(&self) -> Option<String> {
-        self.tag.keyword_value("co")
+        self.locale_keyword("co")
     }
 
     /// The `hc` keyword value, or `None`.
     #[must_use]
     pub fn hour_cycle(&self) -> Option<String> {
-        self.tag.keyword_value("hc")
+        self.locale_keyword("hc")
     }
 
     /// The `kf` keyword value, or `None`.
     #[must_use]
     pub fn case_first(&self) -> Option<String> {
-        self.tag.keyword_value("kf")
+        self.locale_keyword("kf")
     }
 
     /// The `nu` keyword value, or `None`.
     #[must_use]
     pub fn numbering_system(&self) -> Option<String> {
-        self.tag.keyword_value("nu")
+        self.locale_keyword("nu")
     }
 
     /// `numeric`: the `kn` keyword, where a key without a type means true.
@@ -1356,6 +1419,9 @@ fn canonicalize_unicode_extension(subtags: &[String]) -> Vec<String> {
             continue;
         }
         let mut values = subtags[value_start..index].to_vec();
+        if values == ["yes"] {
+            values.clear();
+        }
         values.retain(|value| value != data::UNICODE_TRUE);
         let joined = values.join("-");
         let mut canonical = match data::UNICODE_TYPE_ALIASES

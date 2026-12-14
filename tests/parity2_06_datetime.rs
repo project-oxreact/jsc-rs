@@ -140,3 +140,11 @@ fn legacy_unwrap_is_limited_to_format_and_resolved_options() {
         include_str!("parity2_06_datetime/legacy.txt"),
     );
 }
+
+#[test]
+fn locale_fields_script_region_and_keyword_fallbacks() {
+    compare(
+        include_str!("parity2_06_datetime/locale_fields.js"),
+        include_str!("parity2_06_datetime/locale_fields.txt"),
+    );
+}
