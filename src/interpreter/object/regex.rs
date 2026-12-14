@@ -96,6 +96,9 @@ fn literal_source(pattern: &[u16]) -> Arc<[u16]> {
 #[derive(Default)]
 pub(super) struct RegexStore {
     map: RefCell<HashMap<Value, Rc<RefCell<RegExp>>>>,
+    /// The creating realm's `RegExp.prototype`, and whether the object has
+    /// the legacy features that subclass construction turns off.
+    origins: RefCell<HashMap<Value, (Value, bool)>>,
 }
 
 impl RegexStore {
@@ -103,6 +106,17 @@ impl RegexStore {
         self.map
             .borrow_mut()
             .retain(|id, _| space.vm().is_live(*id).unwrap_or(true));
+        self.origins
+            .borrow_mut()
+            .retain(|id, _| space.vm().is_live(*id).unwrap_or(true));
+    }
+
+    pub(super) fn set_origin(&self, id: Value, home: Value, legacy: bool) {
+        self.origins.borrow_mut().insert(id, (home, legacy));
+    }
+
+    fn origin(&self, id: Value) -> Option<(Value, bool)> {
+        self.origins.borrow().get(&id).copied()
     }
 
     pub(super) fn get(&self, id: Value) -> Option<Rc<RefCell<RegExp>>> {
@@ -412,6 +426,8 @@ impl Realm {
         let object = self.root(id)?;
         self.set_regex_property(&object, LAST_INDEX, Word::from_i32(0).into(), true)?;
         self.regexes.insert(object.identity(), regex);
+        self.regexes
+            .set_origin(object.identity(), roots.regexp, true);
         Ok(R::Object(object))
     }
 
@@ -606,6 +622,24 @@ impl ObjectRef {
                 .record_shared_legacy_match(input.clone(), result);
         }
         Ok(matched)
+    }
+
+    /// Why `compile` rejects this receiver, in native order: it must be a
+    /// RegExp of the running realm with its legacy features.
+    pub(crate) fn regex_compile_refusal(&self) -> Result<Option<&'static str>, Error> {
+        let realm = &self.0.realm;
+        let Some((home, legacy)) = realm.regexes.origin(self.0.id) else {
+            return Ok(Some("Type error"));
+        };
+        Ok(if home != realm.prototypes()?.regexp {
+            Some(
+                "RegExp.prototype.compile function's Realm must be the same to |this| RegExp object",
+            )
+        } else if !legacy {
+            Some("|this| RegExp object's legacy features are not enabled")
+        } else {
+            None
+        })
     }
 
     /// Replace this RegExp's matcher with the compiled pattern of `pattern`.

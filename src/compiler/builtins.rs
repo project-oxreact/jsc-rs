@@ -541,7 +541,6 @@ impl Host {
 pub(super) enum RegExpMethod {
     Test,
     Exec,
-    Compile,
 }
 
 #[derive(Clone, Copy)]
@@ -894,9 +893,6 @@ impl Compiler<'_> {
         if key == "exec" {
             return Some(Host::RegExpMethod(RegExpMethod::Exec));
         }
-        if key == "compile" {
-            return Some(Host::RegExpMethod(RegExpMethod::Compile));
-        }
         if let Some(method) = ObjectPrototypeMethod::from_name(key) {
             return Some(Host::ObjectPrototype(method));
         }
@@ -1021,16 +1017,16 @@ fn virtual_method(receiver: &RuntimeValue, key: &RuntimeValue) -> Option<Host> {
 
 fn missing_intrinsic(receiver: &RuntimeValue, key: &RuntimeValue) -> bool {
     // A function object's missing methods are ordinary undefined properties.
-    // Unlike typed arrays and RegExp objects, it has no
-    // virtual members that need a script function value as a stand-in.
+    // Unlike typed arrays, it has no virtual members that need a script
+    // function value as a stand-in. RegExp objects have a few named ones.
     if matches!(receiver,RuntimeValue::Object(o) if o.concrete_view_method(key)) {
         return false;
     }
     if receiver.date_value().is_some() && date::is_method_key(key) {
         return false;
     }
-    if matches!(receiver, RuntimeValue::Object(o) if (o.is_typed()
-        && !o.has_real_data_view_members()) || o.is_regexp())
+    if matches!(receiver, RuntimeValue::Object(o) if o.is_typed()
+        && !o.has_real_data_view_members())
     {
         return true;
     }
@@ -2903,10 +2899,6 @@ impl Builtin {
                 return match method {
                     RegExpMethod::Test => first.regex_test(&input, self.offset),
                     RegExpMethod::Exec => first.regex_exec(&input, self.offset),
-                    RegExpMethod::Compile => Err(Error::Unsupported {
-                        offset: self.offset,
-                        opcode: "op_call",
-                    }),
                 };
             }
             Host::ProxyIntegrity(method) => return runtime.proxy_integrity(method, args, site),
@@ -3014,16 +3006,14 @@ impl Builtin {
                 return RuntimeValue::Object(object.clone()).regex_test(input, self.offset);
             }
             Host::RegExpCompileReceiver => {
-                let RuntimeValue::Object(object) = first else {
-                    return Err(regex_receiver_error(&runtime, site));
+                let refusal = match first {
+                    RuntimeValue::Object(object) => object.regex_compile_refusal()?,
+                    _ => Some("Type error"),
                 };
-                if object.is_regexp() {
-                    return Ok(Word::UNDEFINED.into());
-                }
-                if object.inherits_regexp_prototype()? {
-                    return Err(runtime.throw_type_error("Type error", site));
-                }
-                return Err(regex_receiver_error(&runtime, site));
+                return match refusal {
+                    Some(message) => Err(runtime.throw_type_error(message, site)),
+                    None => Ok(Word::UNDEFINED.into()),
+                };
             }
             Host::RegExpCompileFrom => {
                 let RuntimeValue::Object(object) = first else {

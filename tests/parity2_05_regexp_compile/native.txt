@@ -1,0 +1,52 @@
+function 2 compile
+null TypeError Cannot supply flags when constructing one RegExp from another.
+0 TypeError Cannot supply flags when constructing one RegExp from another.
+str TypeError Cannot supply flags when constructing one RegExp from another.
+false TypeError Cannot supply flags when constructing one RegExp from another.
+obj TypeError Cannot supply flags when constructing one RegExp from another.
+arr TypeError Cannot supply flags when constructing one RegExp from another.
+23 . 
+this {} TypeError Type error
+this [] TypeError Type error
+this args TypeError Type error
+this undef TypeError Type error
+this null TypeError Type error
+this 23 TypeError Type error
+this true TypeError Type error
+this string TypeError Type error
+this symbol TypeError Type error
+this proxy TypeError Type error
+this proto TypeError Type error
+subclass TypeError |this| RegExp object's legacy features are not enabled
+subclass call TypeError |this| RegExp object's legacy features are not enabled
+other realm TypeError RegExp.prototype.compile function's Realm must be the same to |this| RegExp object
+other realm fn TypeError RegExp.prototype.compile function's Realm must be the same to |this| RegExp object
+reflect construct TypeError |this| RegExp object's legacy features are not enabled
+reflect construct same ok /(?:)/
+Reflect.construct fnproxy TypeError |this| RegExp object's legacy features are not enabled
+call RegExp ok /b/
+returns ok true,b,i,0
+p
+f
+order ok /x/g
+bad flags SyntaxError Invalid flags supplied to RegExp constructor.
+a
+bad pattern SyntaxError Invalid regular expression: missing )
+b 5
+frozen lastIndex TypeError Attempted to assign to readonly property.
+copy ok bg
+literal in loop ok q,q
+2 compile true false true function compile() { [native code] } false
+construct TypeError function is not a constructor (evaluating 'new d.value()')
+user method ok mine 1
+missing TypeError ({}).compile is not a function. (In '({}).compile()', '({}).compile' is undefined)
+own shadow ok shadow
+apply ok /z/y
+bound ok w
+derived kept ok k TypeError
+survives gc ok 50
+matches after ok bbb,4,false,bbb
+deleted TypeError /a/.compile is not a function. (In '/a/.compile('b')', '/a/.compile' is undefined)
+deleted typeof ok undefined
+unknown TypeError /a/.zzz is not a function. (In '/a/.zzz()', '/a/.zzz' is undefined)
+unknown computed TypeError new RegExp('a')['y' + 'y'] is not a function. (In 'new RegExp('a')['y' + 'y'](1)', 'new RegExp('a')['y' + 'y']' is undefined)

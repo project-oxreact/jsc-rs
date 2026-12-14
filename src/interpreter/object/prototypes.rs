@@ -1943,6 +1943,8 @@ impl ObjectRef {
     pub(crate) fn pristine_regexp_method(&self, key: &PropertyKey) -> bool {
         let expected = if key == &PropertyKey::from("exec") {
             HostConstructor::Builtin(BuiltinFrame::RegExpExec)
+        } else if key == &PropertyKey::from("compile") {
+            HostConstructor::Builtin(BuiltinFrame::RegExpCompile)
         } else if self
             .0
             .realm
