@@ -31,6 +31,16 @@ impl Runtime<'_> {
         Ok(Word::UNDEFINED.into())
     }
 
+    /// Declarations are checked before the script starts, so an embedder
+    /// sees no source position on these errors.
+    fn throw_declaration_error(&self, message: &str, site: Site<'_>) -> Error {
+        let error = self.throw_error("SyntaxError", message, site);
+        if self.realm.globals.located.get() {
+            while self.realm.pending_trace().is_some() {}
+        }
+        error
+    }
+
     pub(crate) fn validate_lexical(
         &self,
         name: &R,
@@ -46,15 +56,13 @@ impl Runtime<'_> {
                 .map_err(|_| Error::Heap)
         };
         if conflict || existing(self.environment()?)?.is_some() {
-            return Err(self.throw_error(
-                "SyntaxError",
+            return Err(self.throw_declaration_error(
                 &format!("Can't create duplicate variable: '{name}'"),
                 site,
             ));
         }
         if existing(roots.global)?.is_some_and(|p| !p.configurable()) {
-            return Err(self.throw_error(
-                "SyntaxError",
+            return Err(self.throw_declaration_error(
                 &format!(
                     "Can't create duplicate variable that shadows a global property: '{name}'"
                 ),

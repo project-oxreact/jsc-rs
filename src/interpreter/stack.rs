@@ -252,7 +252,7 @@ pub(crate) use dynamic::MAX_SOURCE as MAX_DYNAMIC_SOURCE;
 pub(crate) use dynamic::{DynamicCode, DynamicGoal, DynamicSource, EvalCompiler};
 #[cfg(test)]
 pub(crate) use persistent::MAX_REQUEST_SOURCE;
-pub(crate) use persistent::{Outcome as PersistentOutcome, Persistent, Step};
+pub(crate) use persistent::{Outcome as PersistentOutcome, Persistent, SourceOrigin, Step};
 
 // Keep the defining file with the executable, not with an active caller.
 // Eval inherits the file for resolution without acquiring a file stack label.
@@ -263,6 +263,8 @@ struct Origin {
     entry: bool,
     script: bool,
     builtin: Option<BuiltinFrame>,
+    // Added to reported lines, for an embedder's starting line number.
+    line_offset: u32,
 }
 type OwnedBlock<B> = Rc<(Block<B>, Rc<[u16]>, Origin)>;
 

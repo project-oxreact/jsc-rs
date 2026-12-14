@@ -5,13 +5,17 @@
 
 use super::context::Evaluated;
 pub use super::context::{OpaqueJSContext, OpaqueJSContextGroup};
-use super::{Failure, JSType, Value, check_syntax};
+use super::script::Diagnostic;
+use super::{Failure, JSType, Value, ValueBits};
 use crate::api_string::JSStringRef;
+use crate::compiler::SourceOrigin;
+use crate::parser;
 use std::ffi::{c_int, c_void};
 use std::ptr;
 use std::sync::Arc;
 
 mod construct;
+mod diagnostics;
 mod functions;
 mod names;
 mod objects;
@@ -253,11 +257,22 @@ unsafe fn evaluate_source(
     ctx: &Arc<OpaqueJSContext>,
     source: &[u16],
     receiver: usize,
+    origin: SourceOrigin,
     exception: *mut JSValueRef,
 ) -> Result<Option<usize>, Failure> {
-    match ctx.evaluate_with_receiver(source, receiver, !exception.is_null())? {
+    let result =
+        ctx.evaluate_with_receiver(source, receiver, origin.clone(), !exception.is_null())?;
+    match result {
         Evaluated::Normal(id) => Ok(Some(id)),
         Evaluated::Thrown(id) => {
+            // A script that does not parse never ran, so what it threw is
+            // the parse error. Report it as the syntax check does.
+            let id = match parser::parse(source) {
+                Ok(_) => id,
+                Err(error) => {
+                    diagnostics::syntax_error(ctx, &Diagnostic::new(source, error, 1), &origin)?
+                }
+            };
             // SAFETY: The caller grants exclusive access to one aligned slot.
             unsafe { exception.write(ptr::without_provenance(id)) };
             Ok(None)
@@ -268,8 +283,9 @@ unsafe fn evaluate_source(
 
 /// Evaluate a script in the context's persistent global environment, so it
 /// sees the declarations and global writes of earlier evaluations. A non-null
-/// this object must be importable into the context. The URL and starting line have no effect
-/// without diagnostic metadata.
+/// this object must be importable into the context. Errors record `line`,
+/// `column`, `sourceURL` and `stack` from the URL and starting line, and so
+/// do later errors of the functions the script declares.
 /// On success leave the exception slot untouched. On a throw return a null
 /// pointer and write the thrown value to the optional slot. Other errors
 /// use an opaque exception marker instead.
@@ -285,13 +301,15 @@ pub unsafe extern "C" fn JSEvaluateScript(
     ctx: JSContextRef,
     script: JSStringRef,
     this_object: JSObjectRef,
-    _source_url: JSStringRef,
-    _starting_line_number: c_int,
+    source_url: JSStringRef,
+    starting_line_number: c_int,
     exception: *mut JSValueRef,
 ) -> JSValueRef {
+    // SAFETY: The caller keeps a non-null URL live for this call.
+    let origin = unsafe { diagnostics::origin(source_url, starting_line_number) };
     let evaluate_script = |ctx: &Arc<OpaqueJSContext>, source: &[u16]| {
         // SAFETY: The caller guarantees exclusive access to the optional slot.
-        unsafe { evaluate_source(ctx, source, this_object.addr(), exception) }
+        unsafe { evaluate_source(ctx, source, this_object.addr(), origin, exception) }
     };
     // SAFETY: The caller guarantees handle lifetimes and optional slot access.
     let result = unsafe { run(ctx, script, exception, evaluate_script) };
@@ -299,7 +317,8 @@ pub unsafe extern "C" fn JSEvaluateScript(
 }
 
 /// Parse without compiling or executing. Failure includes grammar outside
-/// the Rust parser's subset. The URL and starting line are diagnostic only.
+/// the Rust parser's subset, and supplies a SyntaxError with its `line` and
+/// `sourceURL` to the optional slot.
 ///
 /// # Safety
 /// Non-null context and string handles must be live and from this library.
@@ -310,12 +329,26 @@ pub unsafe extern "C" fn JSEvaluateScript(
 pub unsafe extern "C" fn JSCheckScriptSyntax(
     ctx: JSContextRef,
     script: JSStringRef,
-    _source_url: JSStringRef,
-    _starting_line_number: c_int,
+    source_url: JSStringRef,
+    starting_line_number: c_int,
     exception: *mut JSValueRef,
 ) -> bool {
+    // SAFETY: The caller keeps a non-null URL live for this call.
+    let origin = unsafe { diagnostics::origin(source_url, starting_line_number) };
+    let check = |ctx: &Arc<OpaqueJSContext>, source: &[u16]| {
+        let Err(error) = parser::parse(source) else {
+            return Ok(true);
+        };
+        if !exception.is_null() {
+            let diagnostic = Diagnostic::new(source, error, 1);
+            let thrown = diagnostics::syntax_error(ctx, &diagnostic, &origin)?;
+            // SAFETY: The caller supplies a writable exception slot.
+            unsafe { exception.write(ptr::without_provenance(thrown)) };
+        }
+        Ok(false)
+    };
     // SAFETY: The caller guarantees handle lifetimes and optional slot access.
-    unsafe { run(ctx, script, exception, |_, source| check_syntax(source)) }.is_some()
+    unsafe { run(ctx, script, exception, check) }.unwrap_or(false)
 }
 
 fn decode(ctx: JSContextRef, value: JSValueRef) -> Option<Value> {

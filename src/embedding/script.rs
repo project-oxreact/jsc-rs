@@ -5,6 +5,7 @@
 use super::context::fresh_id;
 #[cfg(test)]
 use super::{Completion, Failure, INSTRUCTION_BUDGET};
+use crate::compiler::SourceOrigin;
 use crate::parser;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -17,6 +18,7 @@ pub(super) use diagnostic::Diagnostic;
 pub struct OpaqueJSScript {
     group: usize,
     pub(super) source: Arc<[u16]>,
+    pub(super) origin: SourceOrigin,
 }
 
 struct Retained {
@@ -31,13 +33,19 @@ impl OpaqueJSScript {
     pub(super) fn create(
         group: usize,
         source: Arc<[u16]>,
-        line: i32,
+        origin: impl Into<SourceOrigin>,
     ) -> Result<Option<usize>, Diagnostic> {
-        parser::parse(&source).map_err(|error| Diagnostic::new(&source, error, line))?;
+        let origin = origin.into();
+        parser::parse(&source)
+            .map_err(|error| Diagnostic::new(&source, error, origin.first_line))?;
         let Some(id) = fresh_id() else {
             return Ok(None);
         };
-        let script = Arc::new(Self { group, source });
+        let script = Arc::new(Self {
+            group,
+            source,
+            origin,
+        });
         let Ok(mut scripts) = SCRIPTS.lock() else {
             return Ok(None);
         };

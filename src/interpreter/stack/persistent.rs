@@ -8,6 +8,23 @@
 //! stay with this value and run on the shared interpreter loop.
 use super::*;
 
+/// Where an embedder's source came from, for the positions its errors report.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SourceOrigin {
+    pub(crate) url: Option<std::sync::Arc<str>>,
+    /// Line number of the first source line. Values below one mean one.
+    pub(crate) first_line: i32,
+}
+
+impl From<i32> for SourceOrigin {
+    fn from(first_line: i32) -> Self {
+        Self {
+            url: None,
+            first_line,
+        }
+    }
+}
+
 /// Source accepted for one top-level request, in UTF-16 code units.
 pub(crate) const MAX_REQUEST_SOURCE: usize = 1 << 20;
 
@@ -34,6 +51,8 @@ pub(crate) struct Persistent<B: ScriptHost + 'static> {
     root: Rc<Block<B>>,
     compiler: EvalCompiler<B>,
     machine: Option<Machine<'static, B>>,
+    // Consumed by the next `begin`.
+    origin: Option<SourceOrigin>,
     // Host calls whose frames wait on the stack for an answer. Requests made
     // while any wait run on top of those frames and end before they resume.
     suspended: usize,
@@ -73,12 +92,20 @@ impl<B: ScriptHost + Copy + 'static> Persistent<B> {
             root,
             compiler,
             machine: Some(machine),
+            origin: None,
             suspended: 0,
             aborted: None,
             remaining_jobs: None,
             checkpoint_limit: 0,
             checkpoint_jobs: 0,
         })
+    }
+
+    /// Name the source of the next `begin`. From then on errors of this realm
+    /// record `line`, `column`, `sourceURL` and `stack`, as for a C host.
+    pub(crate) fn set_request_origin(&mut self, origin: SourceOrigin) {
+        self.realm.locate_errors();
+        self.origin = Some(origin);
     }
 
     pub(crate) fn install_kernels(
@@ -238,6 +265,7 @@ impl<B: ScriptHost + Copy + 'static> Persistent<B> {
         print: B,
         host: impl FnMut(B, &[RuntimeValue], Runtime<'_>, &[u16]) -> Result<RuntimeValue, Error>,
     ) -> Result<Step, Error> {
+        let origin = self.origin.take();
         if source.len() > MAX_REQUEST_SOURCE {
             return Err(Error::Unsupported {
                 offset: 0,
@@ -248,9 +276,9 @@ impl<B: ScriptHost + Copy + 'static> Persistent<B> {
         let entered = (|| {
             let machine = self.machine.as_mut().ok_or(Error::Heap)?;
             match receiver {
-                None => Self::enter(machine, &self.realm, &self.compiler, source, None),
+                None => Self::enter(machine, &self.realm, &self.compiler, source, origin, None),
                 Some((compiler, value)) => {
-                    Self::enter(machine, &self.realm, &compiler, source, Some(value))
+                    Self::enter(machine, &self.realm, &compiler, source, origin, Some(value))
                 }
             }
         })();
@@ -388,6 +416,7 @@ impl<B: ScriptHost + Copy + 'static> Persistent<B> {
             machine.stack.nested += 1;
             return Ok(());
         }
+        while self.realm.pending_trace().is_some() {}
         machine.stack.budget = budget;
         machine.stack.completion = None;
         if machine.stack.retired_words >= MAX_STACK_WORDS / 16 {
@@ -467,6 +496,7 @@ impl<B: ScriptHost + Copy + 'static> Persistent<B> {
         realm: &Rc<Realm>,
         compiler: &EvalCompiler<B>,
         source: &[u16],
+        origin: Option<SourceOrigin>,
         receiver: Option<RuntimeValue>,
     ) -> Result<Option<RuntimeValue>, Error> {
         let Machine {
@@ -478,14 +508,18 @@ impl<B: ScriptHost + Copy + 'static> Persistent<B> {
         } = machine;
         let code = match dynamic.compile(
             Some(compiler),
-            (dynamic::Input::Session(source.to_vec()), None),
+            (dynamic::Input::Session(source.to_vec(), origin), None),
             functions,
             Runtime::new(realm),
             0,
             &mut stack.budget,
         ) {
             Ok(code) => code,
-            Err(Error::Thrown { value, .. }) => return Ok(Some(value)),
+            Err(Error::Thrown { value, .. }) => {
+                // No frame will claim the errors made while compiling.
+                while realm.pending_trace().is_some() {}
+                return Ok(Some(value));
+            }
             Err(error) => return Err(error),
         };
         let parent = Link {

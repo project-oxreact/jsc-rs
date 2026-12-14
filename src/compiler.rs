@@ -1162,7 +1162,7 @@ pub(crate) struct Persistent {
 
 #[cfg(test)]
 pub(crate) use interpreter::HostCall;
-pub(crate) use interpreter::{PersistentOutcome, PersistentStep};
+pub(crate) use interpreter::{PersistentOutcome, PersistentStep, SourceOrigin};
 
 #[cfg(test)]
 mod checkpoint_tests;
@@ -1186,6 +1186,10 @@ pub(crate) struct PersistentHandles {
 impl Persistent {
     pub(crate) fn global_this(&self) -> std::result::Result<RuntimeValue, interpreter::Error> {
         self.inner.global_this()
+    }
+
+    pub(crate) fn set_request_origin(&mut self, origin: SourceOrigin) {
+        self.inner.set_request_origin(origin);
     }
 
     pub(crate) fn root_handle(&mut self, token: usize, value: RuntimeValue) {

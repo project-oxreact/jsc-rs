@@ -7,6 +7,7 @@
 //! persistent handle layer, so host callbacks may reenter.
 
 use super::{Failure, OpaqueJSContext, RuntimeValue, Value, constructor::InstanceOf};
+use crate::compiler::SourceOrigin;
 use crate::embedding::context::{Evaluated, OpaqueJSContextGroup, function::Target};
 use crate::embedding::evaluator::Evaluator;
 use crate::embedding::script::Diagnostic;
@@ -141,9 +142,12 @@ impl OpaqueJSContext {
         name: &[u16],
         parameters: &[&[u16]],
         body: &[u16],
+        origin: SourceOrigin,
     ) -> Result<Result<Evaluated, Diagnostic>, Failure> {
         match source(name, parameters, body) {
-            Ok(script) => self.evaluate(&script, true).map(Ok),
+            Ok(script) => self
+                .evaluate_with_receiver(&script, 0, origin, true)
+                .map(Ok),
             Err(CompileFailure::Syntax(failure)) => Ok(Err(failure)),
             Err(CompileFailure::Failure(failure)) => Err(failure),
         }

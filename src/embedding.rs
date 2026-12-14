@@ -260,6 +260,7 @@
 use crate::compiler::RuntimeValue;
 #[cfg(test)]
 use crate::interpreter;
+#[cfg(test)]
 use crate::parser;
 use crate::values::{Kind, ValueBits};
 use crate::{compiler, number, number_format};
@@ -459,6 +460,7 @@ where
     compiler::compile_script_modules(source, caller, sources, false)
 }
 
+#[cfg(test)]
 fn check_syntax(source: &[u16]) -> Result<(), Failure> {
     parser::parse(source)
         .map(|_| ())

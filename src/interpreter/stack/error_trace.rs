@@ -148,7 +148,11 @@ impl<'a> Sources<'a> {
             }
         };
         let line = lines.partition_point(|&n| n <= pos);
-        Ok(Some((label, line, 1 + pos - lines[line - 1])))
+        let offset = match frame.block {
+            Code::Eval(ref unit) => unit.2.line_offset as usize,
+            _ => 0,
+        };
+        Ok(Some((label, offset + line, 1 + pos - lines[line - 1])))
     }
 
     fn frame_name<B: Copy>(&self, frame: &Activation<'_, B>) -> Result<String, Error> {
@@ -265,7 +269,7 @@ impl<'a> Sources<'a> {
             });
         }
         // Data-only embedding exceptions have no shell source location.
-        if !self.shell && !explicit {
+        if !self.shell && !explicit && !realm.traces_errors() {
             return Ok(());
         }
         // A VM exception has no constructor activation to skip. The limit was

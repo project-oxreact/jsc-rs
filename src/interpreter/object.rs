@@ -1305,7 +1305,7 @@ impl Realm {
                 .define_own_property(object.0.id, &key.into(), &descriptor)
                 .map_err(|_| Error::Property)?;
         }
-        if self.globals.shell.get() {
+        if self.traces_errors() {
             let limit = self.trace_limit()?;
             if limit != 0 {
                 self.pending_traces

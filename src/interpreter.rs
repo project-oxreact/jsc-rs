@@ -79,7 +79,7 @@ pub(crate) use stack::{
 };
 #[cfg(feature = "dfg-tier")]
 pub(crate) use stack::{DfgHook, execute_script_with_dfg};
-pub(crate) use stack::{Persistent, PersistentOutcome, Step as PersistentStep};
+pub(crate) use stack::{Persistent, PersistentOutcome, SourceOrigin, Step as PersistentStep};
 mod value;
 pub use value::{HOST_STRING_LIMIT, MAX_FLAT_STRING_LENGTH, RuntimeValue};
 mod property_cache;

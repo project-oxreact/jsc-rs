@@ -4,8 +4,10 @@
 
 use super::{
     Failure, JSContextGroupRef, JSContextRef, JSStringRef, JSValueRef, OpaqueJSContext,
-    OpaqueJSContextGroup, Value, evaluate_source, finish, value_ref, values::copy_units,
+    OpaqueJSContextGroup, Value, diagnostics, evaluate_source, finish, value_ref,
+    values::copy_units,
 };
+use crate::compiler::SourceOrigin;
 use crate::embedding::script::Diagnostic;
 pub use crate::embedding::script::OpaqueJSScript;
 use std::ffi::{c_char, c_int};
@@ -19,7 +21,7 @@ pub type JSScriptRef = *mut OpaqueJSScript;
 /// respective types, disjoint from one another and from the source.
 unsafe fn create(
     group: JSContextGroupRef,
-    line: c_int,
+    origin: SourceOrigin,
     source: impl FnOnce() -> Option<Arc<[u16]>> + std::panic::UnwindSafe,
     error_message: *mut JSStringRef,
     error_line: *mut c_int,
@@ -31,7 +33,7 @@ unsafe fn create(
         let Some(source) = source() else {
             return Ok(None);
         };
-        OpaqueJSScript::create(group.addr(), source, line)
+        OpaqueJSScript::create(group.addr(), source, origin)
     });
     match result {
         Ok(Ok(Some(id))) => ptr::without_provenance_mut(id),
@@ -53,7 +55,8 @@ unsafe fn create(
 
 /// Parse a reusable classic script. The caller may release the input strings
 /// after creation. Only syntax errors write the optional outputs. Release a
-/// returned error message with JSStringRelease. URL metadata is unsupported.
+/// returned error message with JSStringRelease. Errors from evaluation report
+/// the URL and starting line.
 ///
 /// # Safety
 /// Keep the group and non-null input strings live for the call. Non-null
@@ -63,7 +66,7 @@ unsafe fn create(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn JSScriptCreateFromString(
     group: JSContextGroupRef,
-    _url: JSStringRef,
+    url: JSStringRef,
     starting_line: c_int,
     source: JSStringRef,
     error_message: *mut JSStringRef,
@@ -73,8 +76,10 @@ pub unsafe extern "C" fn JSScriptCreateFromString(
         // SAFETY: A non-null source is a live immutable JSStringRef during this call.
         unsafe { source.as_ref() }.map(|s| Arc::from(s.units()))
     };
+    // SAFETY: The caller keeps a non-null URL live for this call.
+    let origin = unsafe { diagnostics::origin(url, starting_line) };
     // SAFETY: The caller grants the optional output slots described above.
-    unsafe { create(group, starting_line, copy, error_message, error_line) }
+    unsafe { create(group, origin, copy, error_message, error_line) }
 }
 
 /// Parse exactly length bytes. Non-ASCII input returns null without writing
@@ -88,7 +93,7 @@ pub unsafe extern "C" fn JSScriptCreateFromString(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn JSScriptCreateReferencingImmortalASCIIText(
     group: JSContextGroupRef,
-    _url: JSStringRef,
+    url: JSStringRef,
     starting_line: c_int,
     source: *const c_char,
     length: usize,
@@ -106,8 +111,10 @@ pub unsafe extern "C" fn JSScriptCreateReferencingImmortalASCIIText(
             .is_ascii()
             .then(|| bytes.iter().copied().map(u16::from).collect())
     };
+    // SAFETY: The caller keeps a non-null URL live for this call.
+    let origin = unsafe { diagnostics::origin(url, starting_line) };
     // SAFETY: The caller grants the optional output slots described above.
-    unsafe { create(group, starting_line, copy, error_message, error_line) }
+    unsafe { create(group, origin, copy, error_message, error_line) }
 }
 
 /// Acquire one more reference to the same live script token.
@@ -155,7 +162,15 @@ pub unsafe extern "C" fn JSScriptEvaluate(
             _ => this_value.addr(),
         };
         // SAFETY: The caller provides an exclusive exception slot or null.
-        unsafe { evaluate_source(&context, &script.source, receiver, exception) }
+        unsafe {
+            evaluate_source(
+                &context,
+                &script.source,
+                receiver,
+                script.origin.clone(),
+                exception,
+            )
+        }
     }))
     .unwrap_or(Err(Failure::Execution));
     // SAFETY: The caller supplies the optional output slot described above.
