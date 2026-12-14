@@ -49,6 +49,32 @@ impl Compiler<'_> {
         let op = match name {
             "[Symbol.toPrimitive]" => return self.date_primitive(receiver, first, count),
             "toJSON" => return Ok((self.date_json(receiver)?, 0)),
+            "toLocaleString" | "toLocaleDateString" | "toLocaleTimeString" => {
+                use crate::intl_date_time_format::DateDefaults;
+                let time = self.date_step(Date::ReadTime, &[receiver])?;
+                // An invalid date returns before locale iteration or option reads.
+                let invalid = self.date_step(Date::NonFinite, &[time])?;
+                let valid = self.out.new_label();
+                self.out
+                    .branch(opcode("op_jfalse"), &[Register(invalid)], valid)?;
+                let text = self.constant(RuntimeValue::text("Invalid Date"))?;
+                self.emit("op_ret", &[Register(text)])?;
+                self.out.bind(valid)?;
+                let mode = match name {
+                    "toLocaleDateString" => DateDefaults::Date,
+                    "toLocaleTimeString" => DateDefaults::Time,
+                    _ => DateDefaults::Both,
+                };
+                let undefined = self.constant(Word::UNDEFINED)?;
+                let (formatter, arity) = self.datetime_options(undefined, undefined, Some(mode))?;
+                let result = self.emit_call(
+                    Callee::Host(Host::IntlDateTimeMethod("")),
+                    &[formatter, time],
+                    (0, 0),
+                    false,
+                )?;
+                return Ok((result, arity));
+            }
             "toTemporalInstant" => {
                 let time = self.date_step(Date::ReadTime, &[receiver])?;
                 let instant = self.emit_call(

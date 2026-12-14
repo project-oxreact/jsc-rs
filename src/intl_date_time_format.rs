@@ -416,6 +416,14 @@ pub(crate) struct DateKey {
     options: Options<'static>,
 }
 
+/// Component requirements of the three Date.prototype locale methods.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum DateDefaults {
+    Date,
+    Time,
+    Both,
+}
+
 impl DateKey {
     pub(crate) fn resolve(locales: &[String], o: Options) -> Result<Self, FormatError> {
         if let Some(name) = o.unsupported.first() {

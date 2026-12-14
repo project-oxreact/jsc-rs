@@ -15,8 +15,7 @@
 //! A call on a plain array stays in place at the call site, and ends under the instructions it
 //! always did for elements that are primitives. A call that is not that runs the function in a
 //! frame, so that an exception carries `toLocaleString@[native code]` in its stack; a plain
-//! array's call that stays in place does not, as before. A date in an array is not converted
-//! (the engine limits the bytecode of its `toLocaleString`), which is the same limit as before.
+//! array's call that stays in place does not.
 //!
 //! The corpus and the programs are compared with the pinned native shell. The live tests need
 //! it:

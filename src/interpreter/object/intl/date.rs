@@ -116,7 +116,12 @@ impl<'a> Runtime<'a> {
     /// `new Intl.DateTimeFormat(locales, options)` and a call without `new`.
     /// `args` is target, prototype, locale list, then each option in the
     /// constructor's read order.
-    pub(crate) fn intl_datetime_create(&self, args: &[R], site: Site<'_>) -> Result<R, Error> {
+    pub(crate) fn intl_datetime_create(
+        &self,
+        args: &[R],
+        defaults: Option<crate::intl_date_time_format::DateDefaults>,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
         let realm = self.realm();
         let roots = realm.prototypes()?;
         let parent = match &args[1] {
@@ -148,7 +153,7 @@ impl<'a> Runtime<'a> {
         let zone_name = option(18)?;
         let date_style = option(20)?;
         let time_style = option(21)?;
-        let options = Options {
+        let mut options = Options {
             era: text_style(option(9)?, "era").map_err(|msg| self.throw_range_error(&msg, site))?,
             day_period: text_style(option(13)?, "dayPeriod")
                 .map_err(|msg| self.throw_range_error(&msg, site))?,
@@ -183,6 +188,39 @@ impl<'a> Runtime<'a> {
                 .map_err(|message| self.throw_range_error(&message, site))?,
             unsupported: &[],
         };
+        if let Some(mode) = defaults {
+            use crate::intl_date_time_format::DateDefaults;
+            let date = mode != DateDefaults::Time;
+            let time = mode != DateDefaults::Date;
+            if (!time && time_style.is_some()) || (!date && date_style.is_some()) {
+                return Err(self.throw_type_error("incompatible date or time style", site));
+            }
+            let has_date = options.weekday.is_some()
+                || options.year.is_some()
+                || options.month.is_some()
+                || options.day.is_some();
+            let has_time = options.day_period.is_some()
+                || options.hour.is_some()
+                || options.minute.is_some()
+                || options.second.is_some()
+                || options.fractional_digits.is_some();
+            if !(date && has_date
+                || time && has_time
+                || date_style.is_some()
+                || time_style.is_some())
+            {
+                if date {
+                    options.year = Some(Numeric::Numeric);
+                    options.month = Some(Month::Numeric);
+                    options.day = Some(Numeric::Numeric);
+                }
+                if time {
+                    options.hour = Some(Numeric::Numeric);
+                    options.minute = Some(Numeric::Numeric);
+                    options.second = Some(Numeric::Numeric);
+                }
+            }
+        }
         let key = DateKey::resolve(&list(&args[2])?, options)
             .map_err(|e| self.datetime_error(e, site))?;
         let datetime = self.cached_datetime(&key, site)?;

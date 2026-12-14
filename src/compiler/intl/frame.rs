@@ -391,6 +391,15 @@ impl Compiler<'_> {
         let parent = self.iterator_member(target, "prototype")?;
         self.mov(prototype, parent)?;
         self.out.bind(ready)?;
+        self.datetime_options(target, prototype, None)
+    }
+
+    pub(in crate::compiler) fn datetime_options(
+        &mut self,
+        target: i32,
+        prototype: i32,
+        defaults: Option<crate::intl_date_time_format::DateDefaults>,
+    ) -> Result<(i32, usize)> {
         let (locales, options) = self.intl_locales_and_options()?;
         let mut args = vec![target, prototype, locales];
         for name in crate::intl_date_time_format::OPTION_KEYS {
@@ -408,7 +417,10 @@ impl Compiler<'_> {
             // Validation can throw and must precede the next Get.
             args.push(self.intl_host(Host::IntlDateTimeMethod(name), &[value])?);
         }
-        Ok((self.intl_host(Host::IntlDateTimeCreate, &args)?, 2))
+        Ok((
+            self.intl_host(Host::IntlDateTimeCreate(defaults), &args)?,
+            2,
+        ))
     }
 
     // Temporal slots must bypass ToPrimitive, including shadowed valueOf.

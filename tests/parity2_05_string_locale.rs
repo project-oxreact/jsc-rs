@@ -132,3 +132,37 @@ style getter
 "#,
     );
 }
+
+#[test]
+fn date_locale_methods_read_the_time_slot_before_locale_options() {
+    compare(
+        r#"
+let d=new Date(0);
+for(let method of ["toLocaleDateString","toLocaleTimeString","toLocaleString"]){
+ let f=Date.prototype[method];
+ print(f.name,f.length,f.call(d,"en-US",{timeZone:"UTC"}));
+ let options={get year(){throw "year"}};
+ print(f.call(new Date(NaN),"invalid!",options));
+ try{f.call({},[],options)}catch(e){print(e.name)}
+}
+try{d.toLocaleDateString("en-US",{timeStyle:"short"})}catch(e){print(e.name)}
+try{d.toLocaleTimeString("en-US",{dateStyle:"short"})}catch(e){print(e.name)}
+print(d.toLocaleString("en-US",{timeZone:"UTC",year:"numeric"}));
+print(d.toLocaleTimeString("en-GB",{timeZone:"UTC",hour12:false}));
+"#,
+        r#"toLocaleDateString 0 1/1/1970
+Invalid Date
+TypeError
+toLocaleTimeString 0 12:00:00 AM
+Invalid Date
+TypeError
+toLocaleString 0 1/1/1970, 12:00:00 AM
+Invalid Date
+TypeError
+TypeError
+TypeError
+1970
+00:00:00
+"#,
+    );
+}
