@@ -1047,6 +1047,8 @@ struct Compiler<'a> {
     calls: HashMap<usize, (i32, Callee<Builtin>)>,
     eval_sites: HashMap<usize, interpreter::EvalCompiler<Builtin>>,
     global_eval: Option<interpreter::EvalCompiler<Builtin>>,
+    // Entry-frame registers for the global object and declaration guard.
+    global_guards: HashMap<String, (i32, i32)>,
     eval: bool,
     loaded: bool,
     module_body: bool,
@@ -1627,6 +1629,7 @@ impl<'a> Compiler<'a> {
             calls: HashMap::new(),
             eval_sites: HashMap::new(),
             global_eval: None,
+            global_guards: HashMap::new(),
             eval: false,
             loaded: false,
             module_body: false,
