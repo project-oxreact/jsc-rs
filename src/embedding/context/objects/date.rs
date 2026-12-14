@@ -34,7 +34,7 @@ fn components(args: &[f64]) -> Result<UtcDate, Failure> {
     Ok(UtcDate::new(time))
 }
 
-fn format_date(date: UtcDate) -> Result<String, Failure> {
+pub(super) fn format_date(date: UtcDate) -> Result<String, Failure> {
     if !date.get_time().is_finite() {
         return Ok("Invalid Date".into());
     }

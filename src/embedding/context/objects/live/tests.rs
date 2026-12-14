@@ -571,3 +571,25 @@ fn constructors_read_live_messages_causes_and_regexp_slots() {
     assert!(ctx.typed(reason).is_some());
     OpaqueJSContext::release(id);
 }
+
+#[cfg(not(feature = "system-icu"))]
+#[test]
+fn portable_live_date_uses_current_time_and_respects_custom_conversion() {
+    let id = OpaqueJSContext::create().unwrap();
+    let ctx = OpaqueJSContext::lookup(id).unwrap();
+    let date = eval(&ctx, "var liveDate = new Date(0); liveDate");
+    let text = || ctx.string_input(date).unwrap().text().unwrap().to_vec();
+    eval(&ctx, "liveDate.setTime(86400000)");
+    assert_eq!(
+        text(),
+        units("Fri Jan 02 1970 00:00:00 GMT+0000 (Coordinated Universal Time)")
+    );
+    eval(&ctx, "liveDate.toString = () => 'custom'; 0");
+    assert_eq!(text(), units("custom"));
+    eval(
+        &ctx,
+        "Object.defineProperty(liveDate, Symbol.toPrimitive, {value: () => 'symbol'}); 0",
+    );
+    assert_eq!(text(), units("symbol"));
+    OpaqueJSContext::release(id);
+}
