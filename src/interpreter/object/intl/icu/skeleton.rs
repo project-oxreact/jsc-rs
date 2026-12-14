@@ -25,35 +25,40 @@ pub(super) fn digits(r: &ResolvedNumberFormat) -> String {
         s.push_str("precision-increment/");
         s.push_str(&increment);
     } else {
-        let mut precision = |c, min: u8, max: u8| {
+        let precision = |s: &mut String, c, min: u8, max: u8| {
             s.extend(std::iter::repeat_n(c, usize::from(min)));
             s.extend(std::iter::repeat_n('#', usize::from(max - min)));
         };
-        match r.rounding_type {
-            RoundingType::SignificantDigits => precision(
+        let combined = matches!(
+            r.rounding_type,
+            RoundingType::MorePrecision | RoundingType::LessPrecision
+        );
+        if r.rounding_type != RoundingType::SignificantDigits {
+            s.push('.');
+            precision(
+                &mut s,
+                '0',
+                r.minimum_fraction_digits,
+                r.maximum_fraction_digits,
+            );
+        }
+        if combined {
+            s.push('/')
+        }
+        if r.rounding_type != RoundingType::FractionDigits {
+            precision(
+                &mut s,
                 '@',
                 r.minimum_significant_digits,
                 r.maximum_significant_digits,
-            ),
-            rounding => {
-                s.push('.');
-                s.push_str(&"0".repeat(r.minimum_fraction_digits.into()));
-                s.push_str(
-                    &"#".repeat((r.maximum_fraction_digits - r.minimum_fraction_digits).into()),
-                );
-                if rounding != RoundingType::FractionDigits {
-                    s.push('/');
-                    s.push_str(&"@".repeat(r.minimum_significant_digits.into()));
-                    s.push_str(&"#".repeat(
-                        (r.maximum_significant_digits - r.minimum_significant_digits).into(),
-                    ));
-                    s.push(if rounding == RoundingType::MorePrecision {
-                        'r'
-                    } else {
-                        's'
-                    });
-                }
-            }
+            );
+        }
+        if combined {
+            s.push(if r.rounding_type == RoundingType::MorePrecision {
+                'r'
+            } else {
+                's'
+            })
         }
     }
     if r.trailing_zero_display == TrailingZeroDisplay::StripIfInteger {

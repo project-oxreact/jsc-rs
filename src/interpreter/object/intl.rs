@@ -54,6 +54,16 @@ pub(super) struct LocaleSlots {
     segments: RefCell<HashMap<Value, segmenter::Slot>>,
 }
 
+fn retain_live<T>(slots: &mut HashMap<Value, T>, live: &mut impl FnMut(Value) -> bool) {
+    slots.retain(|id, _| live(*id));
+    // HashMap::retain visits empty buckets too. Reclaim a large peak after a
+    // burst of temporary formatters or cursors, leaving room for normal allocation churn.
+    let len = slots.len();
+    if slots.capacity() > 64 && len < slots.capacity() / 4 {
+        slots.shrink_to(len.saturating_mul(2));
+    }
+}
+
 impl LocaleSlots {
     pub(super) fn get(&self, id: Value) -> Option<Rc<Locale>> {
         self.locales.borrow().get(&id).cloned()
@@ -64,17 +74,17 @@ impl LocaleSlots {
     }
 
     pub(super) fn retain(&self, mut live: impl FnMut(Value) -> bool) {
-        self.collators.borrow_mut().retain(|id, _| live(*id));
-        self.durations.borrow_mut().retain(|id, _| live(*id));
-        self.plurals.borrow_mut().retain(|id, _| live(*id));
+        retain_live(&mut self.collators.borrow_mut(), &mut live);
+        retain_live(&mut self.durations.borrow_mut(), &mut live);
+        retain_live(&mut self.plurals.borrow_mut(), &mut live);
         #[cfg(feature = "system-icu")]
-        segmenter::retain_live(&mut self.segments.borrow_mut(), &mut live);
-        self.relatives.borrow_mut().retain(|id, _| live(*id));
-        self.lists.borrow_mut().retain(|id, _| live(*id));
-        self.display_names.borrow_mut().retain(|id, _| live(*id));
-        self.dates.borrow_mut().retain(|id, _| live(*id));
-        self.numbers.borrow_mut().retain(|id, _| live(*id));
-        self.locales.borrow_mut().retain(|id, _| live(*id));
+        retain_live(&mut self.segments.borrow_mut(), &mut live);
+        retain_live(&mut self.relatives.borrow_mut(), &mut live);
+        retain_live(&mut self.lists.borrow_mut(), &mut live);
+        retain_live(&mut self.display_names.borrow_mut(), &mut live);
+        retain_live(&mut self.dates.borrow_mut(), &mut live);
+        retain_live(&mut self.numbers.borrow_mut(), &mut live);
+        retain_live(&mut self.locales.borrow_mut(), &mut live);
     }
 }
 

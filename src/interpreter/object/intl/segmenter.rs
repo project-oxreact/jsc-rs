@@ -129,16 +129,6 @@ impl SegmentIterator {
     }
 }
 
-pub(super) fn retain_live(slots: &mut HashMap<Value, Slot>, live: &mut impl FnMut(Value) -> bool) {
-    slots.retain(|id, _| live(*id));
-    // HashMap::retain visits empty buckets too. Reclaim a large peak after a
-    // burst of ephemeral cursors, leaving room for normal allocation churn.
-    let len = slots.len();
-    if slots.capacity() > 64 && len < slots.capacity() / 4 {
-        slots.shrink_to(len.saturating_mul(2));
-    }
-}
-
 impl Runtime<'_> {
     pub(super) fn intl_segmenter(
         &self,

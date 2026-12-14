@@ -123,4 +123,66 @@ mod tests {
         drop(a);
         assert!(witness.upgrade().is_none());
     }
+
+    #[test]
+    fn relative_slots_release_receivers_and_evict_icu_state() {
+        let realm = Rc::new(Realm::default());
+        let runtime = Runtime::new(&realm);
+        let site = Site {
+            offset: 0,
+            text: &[],
+        };
+        let parent = realm.create(None).unwrap();
+        let make = |locale: &str| {
+            let locales = runtime.array(vec![R::text(locale)]).unwrap();
+            let args = [
+                Word::UNDEFINED.into(),
+                parent.clone(),
+                locales,
+                Word::UNDEFINED.into(),
+                R::text("long"),
+                R::text("auto"),
+            ];
+            runtime
+                .intl_relative_time_format("create", &args, site)
+                .unwrap()
+        };
+        let collect = || {
+            realm.space.vm().collect().unwrap();
+            realm.prune();
+        };
+        let first = make("en");
+        let first_id = first.object().unwrap().identity();
+        let slots = &realm.locales.relatives;
+        let witness = Rc::downgrade(&slots.borrow()[&first_id]);
+        let mut burst = Vec::new();
+        for _ in 0..256 {
+            burst.push(make("en"))
+        }
+        assert_eq!(witness.strong_count(), 258); // 257 receivers plus cache
+        let peak = slots.borrow().capacity();
+        drop(burst);
+        collect();
+        assert_eq!(slots.borrow().len(), 1);
+        assert!(slots.borrow().capacity() < peak / 4);
+        println!(
+            "relative slots 257 -> 1, buckets {peak} -> {}",
+            slots.borrow().capacity()
+        );
+        for locale in ["fr", "de", "es", "ja", "ru", "ar", "it", "ko", "pl"] {
+            drop(make(locale))
+        }
+        collect();
+        assert_eq!(witness.strong_count(), 1);
+        assert_eq!(realm.locales.relative_cache.0.borrow().len(), CAPACITY);
+        drop(first);
+        collect();
+        assert!(witness.upgrade().is_none());
+        assert!(slots.borrow().is_empty());
+        let current = Rc::downgrade(&realm.locales.relative_cache.0.borrow()[0].value);
+        drop(parent);
+        drop(runtime);
+        drop(realm);
+        assert!(current.upgrade().is_none());
+    }
 }

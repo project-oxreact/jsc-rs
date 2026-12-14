@@ -97,7 +97,7 @@ pub(super) unsafe fn parts(
                 end += 1;
             }
             let source = sources[start];
-            let n = values[usize::from(source == RangeSource::EndRange)];
+            let n = values[usize::from(source != RangeSource::StartRange)];
             let part = Part {
                 kind: kind(fields[start], n, unit),
                 value: String::from_utf16(&text[start..end]).ok()?,
