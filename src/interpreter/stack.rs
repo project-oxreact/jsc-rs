@@ -4220,8 +4220,17 @@ fn drive_in_place<B: ScriptHost>(
                     stack.evaluate_deferred(offset, body, &functions, &realm, &mut available)?;
                     continue;
                 }
-                if let Callee::Host(host) = target
-                    && let Some(scope) = host.collection_scope()
+                let requested = match target {
+                    Callee::Host(host) => host.collection_scope(),
+                    _ => None,
+                };
+                // Buffer storage is running short: a collection cannot free
+                // what only an unreachable closure scope holds.
+                let due = requested.is_none()
+                    && realm.scopes_due()
+                    && stack.frames.len() > stack.live.len() + stack.free.len();
+                if let Some(scope) =
+                    requested.or(due.then_some(crate::heap::CollectionScope::Full))
                 {
                     // GC sees the heap's counted roots. Release expired
                     // scratch registers and unreachable lexical frames first.

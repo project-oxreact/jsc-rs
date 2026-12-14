@@ -143,3 +143,21 @@ function read() { const f = new WebAssembly.Instance(module).exports.f; return [
 var sum = 0;
 for (var i = 0; i < 12; ++i) sum += read();
 print(sum);
+//== two hundred closures, none kept
+var module = new WebAssembly.Module(build([0x41,1], { memory: [1,0,1] }));
+function read() { const f = new WebAssembly.Instance(module).exports.f; return [0].map(() => f())[0]; }
+function bytes() { const b = new ArrayBuffer(1 << 22); return [0].map(() => b.byteLength)[0]; }
+var sum = 0;
+for (var i = 0; i < 200; ++i) { sum += read(); sum += bytes(); }
+print(sum);
+//== kept closures survive the pressure of dropped ones
+var module = new WebAssembly.Module(build([0x20,0, 0x28,2,0], { memory: [1,0,1], sig: [0x60,1,I32,1,I32] }));
+var kept = [];
+function make(i) {
+    const e = new WebAssembly.Instance(module).exports;
+    const view = new Int32Array(1 << 16);
+    view[7] = i;
+    return () => view[7] + e.f(0);
+}
+for (var i = 0; i < 64; ++i) { const f = make(i); if (i % 16 == 3) kept.push(f); }
+print(kept.map(f => f()).join());

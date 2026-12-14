@@ -34,9 +34,6 @@ const REFUSED: &[&str] = &[
     "v128 exported global",
     "Memory64 descriptor",
     "promise integration",
-    // Instances captured by a closure stay reserved after the closure is
-    // garbage.
-    "a closure over each export, twelve times",
 ];
 
 /// The text above the first marker, and each feature's name and program.
@@ -101,6 +98,37 @@ fn each_feature_prints_what_native_printed_or_is_refused() {
                 assert_eq!(printed, recorded(name), "{name}");
             }
         },
+    );
+}
+
+/// Closures that stay reachable keep their memory, so the realm's buffer
+/// budget still refuses them: reclaiming only takes what nothing reaches.
+#[test]
+fn reachable_closures_keep_their_memory_until_the_budget_refuses() {
+    let (prelude, _) = features();
+    // Each instance reserves 16 MiB of the 128 MiB budget.
+    let program = r#"
+var module = new WebAssembly.Module(build([0x41,1], { memory: [1,0,1] }));
+var kept = [];
+function make() { const f = new WebAssembly.Instance(module).exports.f; return () => f(); }
+for (var i = 0; i < 40; ++i) { kept.push(make()); print(kept.length, kept[0]()); }
+"#;
+    let file = std::env::temp_dir().join(format!("jsc_rs_wasm_kept_{}.js", std::process::id()));
+    std::fs::write(&file, format!("{prelude}{program}")).expect("write the program");
+    let output = Command::new(env!("CARGO_BIN_EXE_jsc"))
+        .args(["--max-instructions", "100000000"])
+        .arg(&file)
+        .output()
+        .expect("run the shell");
+    std::fs::remove_file(&file).expect("remove the program");
+    assert!(!output.status.success(), "{output:?}");
+    let printed = String::from_utf8_lossy(&output.stdout);
+    let lines = printed.lines().count();
+    assert!((6..=8).contains(&lines), "{printed}");
+    assert_eq!(printed.lines().last(), Some(format!("{lines} 1").as_str()));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("Unsupported"),
+        "{output:?}"
     );
 }
 

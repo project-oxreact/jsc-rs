@@ -191,3 +191,7 @@ undefined undefined
 twelve instances
 == a closure over each export, twelve times
 12
+== two hundred closures, none kept
+838861000
+== kept closures survive the pressure of dropped ones
+3,19,35,51
