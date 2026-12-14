@@ -142,6 +142,7 @@ struct Functions {
         i32,
         *mut UErrorCode,
     ) -> i32,
+    transition: unsafe extern "C" fn(*const c_void, c_int, *mut UDate, *mut UErrorCode) -> i8,
     canonical_id:
         unsafe extern "C" fn(*const UChar, i32, *mut UChar, i32, *mut i8, *mut UErrorCode) -> i32,
 }
@@ -245,6 +246,7 @@ fn load() -> Result<Functions, String> {
         set_gregorian_change: symbol(library, "ucal_setGregorianChange", version)?,
         host_time_zone: symbol(library, "ucal_getHostTimeZone", version)?,
         display_name: symbol(library, "ucal_getTimeZoneDisplayName", version)?,
+        transition: symbol(library, "ucal_getTimeZoneTransitionDate", version)?,
         canonical_id: symbol(library, "ucal_getCanonicalTimeZoneID", version)?,
     })
 }
@@ -442,6 +444,21 @@ impl Calendar {
             )
         };
         (status <= U_ZERO_ERROR).then_some((raw, dst))
+    }
+
+    pub(super) fn transition(&mut self, ms: i64, next: bool) -> Result<Option<i64>, ZoneError> {
+        let mut status = U_ZERO_ERROR;
+        let mut result = 0.;
+        // UCAL_TZ_TRANSITION_NEXT and UCAL_TZ_TRANSITION_PREVIOUS are exclusive.
+        let kind = if next { 0 } else { 2 };
+        // SAFETY: raw is this calendar's live handle. Both output pointers
+        // refer to writable locals for the duration of the calls.
+        let found = unsafe {
+            (self.f.set_millis)(self.raw.as_ptr(), ms as f64, &mut status);
+            (self.f.transition)(self.raw.as_ptr(), kind, &mut result, &mut status)
+        };
+        check(status)?;
+        Ok((found != 0).then_some(result as i64))
     }
 
     /// The long display name of the zone, standard or daylight, in `locale` (a BCP 47 or ICU

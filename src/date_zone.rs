@@ -37,7 +37,7 @@
 //! # System ICU
 //!
 //! Nothing is linked at build time. The first use opens the system ICU with `dlopen` and
-//! resolves the nine `unicode/ucal.h` functions it needs, fail closed: if the library or any
+//! resolves the ten `unicode/ucal.h` functions it needs, fail closed: if the library or any
 //! one symbol is missing, every constructor returns [`ZoneError::IcuUnavailable`] and nothing
 //! else in the crate is affected. On Linux it opens the newest installed `libicui18n.so.<N>`
 //! for N from 99 down to 69 and resolves versioned names such as `ucal_open_78`. On macOS it
@@ -612,6 +612,35 @@ impl DateCache {
             Err(ZoneError::UnknownTimeZone(_)) => Self::new("UTC"),
             Err(error) => Err(error),
         }
+    }
+
+    /// First transition strictly after (next=true) or before a UTC epoch
+    /// millisecond. Returns None for zones without any such transition.
+    pub fn transition(&mut self, ms: i64, next: bool) -> Result<Option<i64>, ZoneError> {
+        self.calendar.transition(ms, next)
+    }
+
+    /// Raw historical UTC offset in milliseconds, without Date's equivalent-year
+    /// remapping. Use Euclidean division for negative sub-millisecond instants.
+    pub fn offset_at(&mut self, ms: i64) -> Option<i32> {
+        let (base, dst) = self.calendar.offsets_at_utc(ms as f64)?;
+        base.checked_add(dst)
+    }
+
+    /// All UTC instants mapping to a wall-clock millisecond, in ascending order.
+    /// Verify each candidate against the actual offset to detect gaps and folds,
+    /// including non-hour changes and skipped civil days.
+    pub fn possible_instants(&mut self, wall_ms: i64) -> Option<Vec<i64>> {
+        let mut result = Vec::with_capacity(2);
+        for delta in [-86_400_000, 86_400_000] {
+            let offset = self.offset_at(wall_ms.checked_add(delta)?)?;
+            let utc = wall_ms.checked_sub(i64::from(offset))?;
+            if self.offset_at(utc)? == offset && !result.contains(&utc) {
+                result.push(utc);
+            }
+        }
+        result.sort_unstable();
+        Some(result)
     }
 
     /// The identifier of the time zone in use.
