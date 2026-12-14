@@ -5,12 +5,10 @@
   "mode": "native",
   "webkit_revision": "6468bf53e0a3a1fb364fc0bd894b35dbc50af01b",
   "total": 11,
-  "green": 8,
-  "red": 3,
+  "green": 10,
+  "red": 1,
   "red_cases": [
-    "names",
-    "zip",
-    "wasm_simd"
+    "names"
   ],
   "reference_failures": [],
   "same_reference_and_candidate_binary": false,
@@ -27,8 +25,8 @@
     },
     "candidate": {
       "exists": true,
-      "sha256": "00d1a4b2b05975b2c0ca4809d5291ae95e8ef0eb23500164f633c0e692929914",
-      "size": 34929168
+      "sha256": "059ce32a2813e4d1ff2cf0722283f7e2d28db8faddc7016e211d94577bea5311",
+      "size": 35097808
     }
   },
   "environment": {
