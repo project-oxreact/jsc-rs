@@ -22,8 +22,8 @@
 //! Block functions are lexical, with Annex B aliases in sloppy code.
 //! Excludes dynamic import options, import attributes, decorators,
 //! catch patterns and labelled function declarations.
-//! Simple assignment and update targets must be identifiers or members, even in
-//! sloppy scripts where JSC defers certain call-target errors to runtime.
+//! Sloppy scripts defer errors for call targets to runtime except in logical
+//! assignment and destructuring, which require ordinary assignment targets.
 //! Names and control flow are checked within a script, without a host global
 //! environment. The parser bounds recursive descent at 64 active expression
 //! and statement calls and nested binding patterns. Left-associative operator

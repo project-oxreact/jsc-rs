@@ -979,6 +979,22 @@ impl Compiler<'_> {
         Ok(rhs)
     }
 
+    // As in JSC's AssignErrorNode, evaluate the call for its effects and
+    // propagate any throw, then reject the reference before conversion or RHS.
+    pub(super) fn call_target_error(
+        &mut self,
+        p: &Program,
+        id: ExprId,
+        depth: u16,
+        message: &str,
+    ) -> Result<i32> {
+        self.expr(p, id, depth)?;
+        self.expression_spans
+            .insert(self.out.position(), p.operation_span(id));
+        self.throw_error("ReferenceError", message)?;
+        self.constant(Word::UNDEFINED)
+    }
+
     // A compound operation must first snapshot the old value, since the
     // RHS can call another function that writes the same slot.
     pub(super) fn assignment(
@@ -989,6 +1005,14 @@ impl Compiler<'_> {
         value: ExprId,
         depth: u16,
     ) -> Result<i32> {
+        if matches!(p.expr(id).kind, ExprKind::Call { .. }) {
+            return self.call_target_error(
+                p,
+                id,
+                depth,
+                "Left side of assignment is not a reference.",
+            );
+        }
         if op == AssignOp::Assign && p.expr(id).kind.is_pattern() {
             let rhs = self.expr(p, value, depth)?;
             // A target can overwrite the original binding, and defaults
@@ -1056,6 +1080,22 @@ impl Compiler<'_> {
         prefix: bool,
         depth: u16,
     ) -> Result<i32> {
+        if matches!(p.expr(id).kind, ExprKind::Call { .. }) {
+            let position = if prefix { "Prefix" } else { "Postfix" };
+            let operator = if op == UpdateOp::Increment {
+                "++"
+            } else {
+                "--"
+            };
+            return self.call_target_error(
+                p,
+                id,
+                depth,
+                &format!(
+                    "{position} {operator} operator applied to value that is not a reference."
+                ),
+            );
+        }
         let target = self.target(p, id, depth)?;
         let (target, dst) = self.read_target(target)?;
         let old = self.local()?;

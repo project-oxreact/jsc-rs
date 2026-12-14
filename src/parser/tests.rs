@@ -340,6 +340,10 @@ fn switch_clause_spans_and_tests() {
 
 const VALID: &[&str] = &[
     "label: while (true) break label;",
+    "f()=1",
+    "++f()",
+    "(f()) -= 2",
+    "async()--",
     "with(x){}",
     "with (o) if (x) with (p) y(); else z()",
     "with (o) var x = 1;",
@@ -785,6 +789,16 @@ const INVALID: &[&str] = &[
     "try x; finally {}",
     "new ;",
     "new f() = 1",
+    "'use strict';f()=1",
+    "'use strict';++f()",
+    "'use strict';f()--",
+    "'use strict';f()+=2",
+    "f() &&= 1",
+    "f() ||= 1",
+    "f() ??= 1",
+    "f?.() = 1",
+    "[f()] = []",
+    "({a:f()} = {})",
     "do {}",
     "x\n=>x",
     "(x)/*\n*/=>x",
@@ -949,8 +963,6 @@ const UNSUPPORTED: &[&str] = &[
     "@dec class C{}",
     "import x from 'm'",
     "export const x=1",
-    "f()=1",
-    "++f()",
 ];
 
 #[test]

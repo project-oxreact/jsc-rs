@@ -150,6 +150,15 @@ impl Parser<'_> {
         id
     }
 
+    // Annex B permits a call as a simple target only outside strict code.
+    // Keep check_target strict for logical assignments and nested patterns.
+    pub(super) fn check_simple_target(&self, id: ExprId) -> Parsed<()> {
+        if !self.strict() && matches!(self.program.expr(id).kind, ExprKind::Call { .. }) {
+            return Ok(());
+        }
+        self.check_target(id)
+    }
+
     pub(super) fn check_target(&self, id: ExprId) -> Parsed<()> {
         let expr = self.program.expr(id);
         let message = match &expr.kind {
@@ -340,10 +349,10 @@ impl Parser<'_> {
         } else if min <= ASSIGN
             && let Some(op) = assignment(&self.token)
         {
-            if op == AssignOp::Assign {
-                self.check_assignment_target(left)?;
-            } else {
-                self.check_target(left)?;
+            match op {
+                AssignOp::Assign => self.check_assignment_target(left)?,
+                AssignOp::And | AssignOp::Or | AssignOp::Nullish => self.check_target(left)?,
+                _ => self.check_simple_target(left)?,
             }
             self.bump();
             let value = self.expression(ASSIGN, allow_in)?;
@@ -392,7 +401,7 @@ impl Parser<'_> {
         if let Some(op) = update(&self.token) {
             self.bump();
             let argument = self.expression(PREFIX, true)?;
-            self.check_target(argument)?;
+            self.check_simple_target(argument)?;
             return Ok(self.add_expr(
                 start,
                 ExprKind::Update {
@@ -406,7 +415,7 @@ impl Parser<'_> {
         if !self.token.line_break_before
             && let Some(op) = update(&self.token)
         {
-            self.check_target(base)?;
+            self.check_simple_target(base)?;
             self.bump();
             base = self.add_expr(
                 start,
