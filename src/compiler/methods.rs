@@ -89,9 +89,9 @@ impl Compiler<'_> {
         }
         let grouped = *callee != member;
         let spread = spread::contains(p, arguments);
-        // `String.fromCharCode(number)` through the realm's own function has no
-        // observable step between reading the function and making the string.
-        if let [argument] = arguments[..]
+        // `String.fromCharCode` of one or two numbers through the realm's own
+        // function has no observable step between the arguments and the string.
+        if matches!(arguments.len(), 1 | 2)
             && !spread
             && !grouped
             && !*optional
@@ -103,11 +103,17 @@ impl Compiler<'_> {
             let receiver = self.snapshot(value)?;
             let key = self.constant(RuntimeValue::text("fromCharCode"))?;
             let method = self.get_member((receiver, key))?;
-            let value = self.expr(p, argument, depth)?;
-            let value = self.snapshot(value)?;
+            // The receiver, then every argument, as the slow call takes them.
+            let mut inputs = vec![receiver];
+            for &argument in arguments {
+                let value = self.expr(p, argument, depth)?;
+                inputs.push(self.snapshot(value)?);
+            }
+            let mut guard = inputs.clone();
+            guard[0] = method;
             let direct = self.emit_call(
                 Callee::Host(Host::FromCharCodeIsDirect),
-                &[method, value],
+                &guard,
                 call,
                 false,
             )?;
@@ -118,14 +124,14 @@ impl Compiler<'_> {
                 .branch(opcode("op_jfalse"), &[Register(direct)], slow)?;
             let made = self.emit_call(
                 Callee::Host(Host::StringFromCharCode),
-                &[value],
+                &inputs[1..],
                 call,
                 false,
             )?;
             self.mov(result, made)?;
             self.out.branch(opcode("op_jmp"), &[], done)?;
             self.out.bind(slow)?;
-            let made = self.script_method(method, &[receiver, value], None, call)?;
+            let made = self.script_method(method, &inputs, None, call)?;
             self.mov(result, made)?;
             self.out.bind(done)?;
             return Ok(result);

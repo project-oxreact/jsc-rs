@@ -10,3 +10,13 @@ replaced during argument E
 shadowed local 2
 not callable throws TypeError String.fromCharCode is not a function. (In 'String.fromCharCode(1)', 'String.fromCharCode' is 1)
 other realm F
+pair Hi,2
+first
+second
+pair order Hi
+mixed
+pair mixed Hi
+ran
+pair second throws throws TypeError Cannot convert a symbol to a number
+pair override mine 12
+pair evaluation FG72
