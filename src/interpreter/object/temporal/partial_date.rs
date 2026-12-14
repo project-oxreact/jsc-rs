@@ -299,20 +299,11 @@ impl Runtime<'_> {
             PartialOp::Get(name) => {
                 let value = slot(0)?;
                 let date = value.iso;
+                if let Some(v) = calendar_field(date, name) {
+                    return Ok(v);
+                }
                 Ok(match name {
                     "toJSON" => R::text(&value.format(ShowCalendarName::Auto)),
-                    "calendarId" => R::text(date.calendar.as_str()),
-                    "year" => Word::from_i32(date.calendar_year()).into(),
-                    "month" => Word::from_i32(date.month.into()).into(),
-                    "monthCode" => R::text(&month_code(date.month)),
-                    "day" => Word::from_i32(date.day.into()).into(),
-                    "daysInMonth" => {
-                        Word::from_i32(days_in_month(date.year, date.month).into()).into()
-                    }
-                    "daysInYear" => Word::from_i32(calendar::days_in_year(date.year)).into(),
-                    "monthsInYear" => Word::from_i32(12).into(),
-                    "inLeapYear" => Word::from_bool(calendar::is_leap_year(date.year)).into(),
-                    "era" | "eraYear" => era_field(date, name),
                     _ => return Err(Error::Heap),
                 })
             }

@@ -588,6 +588,16 @@ pub(crate) fn plain_date_with(
     partial: CalendarFields,
     overflow: Overflow,
 ) -> Result<PlainDate, TemporalError> {
+    if current.calendar.variable() {
+        let cur = current.fields();
+        let mut fields = partial;
+        fields.year.get_or_insert(cur.year.number.into());
+        fields.day.get_or_insert(cur.day.into());
+        if fields.month.is_none() && fields.month_code.is_none() {
+            fields.month_code = Some(cur.code());
+        }
+        return date_from_fields(fields, overflow, current.calendar);
+    }
     let merged = CalendarFields {
         year: partial.year.or(Some(i64::from(current.year))),
         month: if partial.month.is_some() {

@@ -8,12 +8,11 @@
 
 mod calendars;
 mod now;
-use calendars::{DateFieldMode, era_field, validated_calendar};
+use calendars::{DateFieldMode, calendar_field, validated_calendar};
 mod partial_date;
 mod plain_date_time;
 mod zoned_date_time;
 use super::*;
-use crate::calendar;
 use crate::property::Descriptor;
 use crate::temporal::duration::{
     DifferenceSettings, DurationRoundOptions, PartialDuration, UnitGroup, difference_plain_date,
@@ -24,10 +23,9 @@ use crate::temporal::instant::{
     to_seconds_string_precision,
 };
 use crate::temporal::iso::{
-    day_of_week, day_of_year, days_in_month, format_plain_date, is_valid_duration, iso_date_add,
-    iso_date_compare, month_code, plain_date_with, regulate_iso_time,
-    to_date_duration_record_without_time, validate_and_create_plain_date, week_of_year,
-    year_of_week,
+    day_of_week, format_plain_date, is_valid_duration, iso_date_add, iso_date_compare,
+    plain_date_with, regulate_iso_time, to_date_duration_record_without_time,
+    validate_and_create_plain_date, week_of_year, year_of_week,
 };
 use crate::temporal::parse::{
     parse_calendar_identifier, parse_duration, parse_instant_string, parse_month_code,
@@ -1338,28 +1336,11 @@ impl Runtime<'_> {
                     ));
                 }
                 let date = self.require_plain_date(&first, name, site)?;
+                if let Some(v) = calendar_field(date, name) {
+                    return Ok(v);
+                }
                 Ok(match name {
                     "toJSON" => R::text(&format_plain_date(date, ShowCalendarName::Auto)),
-                    "calendarId" => R::text(date.calendar.as_str()),
-                    "year" => Word::from_i32(date.calendar_year()).into(),
-                    "month" => Word::from_i32(i32::from(date.month)).into(),
-                    "monthCode" => R::text(&month_code(date.month)),
-                    "day" => Word::from_i32(i32::from(date.day)).into(),
-                    "dayOfWeek" => Word::from_i32(i32::from(day_of_week(date))).into(),
-                    "dayOfYear" => Word::from_i32(i32::from(day_of_year(date))).into(),
-                    "weekOfYear" | "yearOfWeek" if date.calendar != CalendarId::Iso8601 => {
-                        Word::UNDEFINED.into()
-                    }
-                    "weekOfYear" => Word::from_i32(i32::from(week_of_year(date))).into(),
-                    "yearOfWeek" => Word::from_i32(year_of_week(date)).into(),
-                    "daysInWeek" => Word::from_i32(7).into(),
-                    "daysInMonth" => {
-                        Word::from_i32(i32::from(days_in_month(date.year, date.month))).into()
-                    }
-                    "daysInYear" => Word::from_i32(calendar::days_in_year(date.year)).into(),
-                    "monthsInYear" => Word::from_i32(12).into(),
-                    "inLeapYear" => Word::from_bool(calendar::is_leap_year(date.year)).into(),
-                    "era" | "eraYear" => era_field(date, name),
                     _ => {
                         return Err(Error::Unsupported {
                             offset: site.offset,

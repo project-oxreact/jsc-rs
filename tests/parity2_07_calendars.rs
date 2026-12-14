@@ -33,3 +33,8 @@ fn now_uses_host_clock_and_genuine_zone_slots() {
     }"#,
     );
 }
+
+#[test]
+fn calendar_year_starts_and_aliases() {
+    paired(include_str!("../evidence/07/calendars/years.js"));
+}

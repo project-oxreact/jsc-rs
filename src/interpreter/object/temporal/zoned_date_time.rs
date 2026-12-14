@@ -743,41 +743,16 @@ impl Runtime<'_> {
                             .map_err(|err| self.throw_temporal_error(err, site))?;
                         let d = local.date;
                         let t = local.time;
+                        if let Some(v) = calendar_field(d, name) {
+                            return Ok(v);
+                        }
                         Ok(match name {
-                            "era" | "eraYear" => era_field(d, name),
-                            "year" => Word::from_i32(d.calendar_year()).into(),
-                            "month" => Word::from_i32(i32::from(d.month)).into(),
-                            "monthCode" => R::text(&month_code(d.month)),
-                            "day" => Word::from_i32(i32::from(d.day)).into(),
                             "hour" => Word::from_i32(i32::from(t.hour)).into(),
                             "minute" => Word::from_i32(i32::from(t.minute)).into(),
                             "second" => Word::from_i32(i32::from(t.second)).into(),
                             "millisecond" => Word::from_i32(i32::from(t.millisecond)).into(),
                             "microsecond" => Word::from_i32(i32::from(t.microsecond)).into(),
                             "nanosecond" => Word::from_i32(i32::from(t.nanosecond)).into(),
-                            "dayOfWeek" => Word::from_i32(i32::from(day_of_week(d))).into(),
-                            "dayOfYear" => Word::from_i32(i32::from(day_of_year(d))).into(),
-                            "weekOfYear" => {
-                                if d.calendar == CalendarId::Iso8601 {
-                                    Word::from_i32(i32::from(week_of_year(d))).into()
-                                } else {
-                                    Word::UNDEFINED.into()
-                                }
-                            }
-                            "yearOfWeek" => {
-                                if d.calendar == CalendarId::Iso8601 {
-                                    Word::from_i32(year_of_week(d)).into()
-                                } else {
-                                    Word::UNDEFINED.into()
-                                }
-                            }
-                            "daysInWeek" => Word::from_i32(7).into(),
-                            "daysInMonth" => {
-                                Word::from_i32(i32::from(days_in_month(d.year, d.month))).into()
-                            }
-                            "daysInYear" => Word::from_i32(calendar::days_in_year(d.year)).into(),
-                            "monthsInYear" => Word::from_i32(12).into(),
-                            "inLeapYear" => Word::from_bool(calendar::is_leap_year(d.year)).into(),
                             _ => {
                                 return Err(Error::Unsupported {
                                     offset: site.offset,
