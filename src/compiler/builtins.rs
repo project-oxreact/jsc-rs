@@ -595,6 +595,7 @@ pub(super) enum StringMethod {
     PadEnd,
     ToLowerCase,
     ToUpperCase,
+    LocaleCase(bool),
     Normalize,
     IsWellFormed,
     ToWellFormed,
@@ -3994,6 +3995,7 @@ fn stringifies_arguments(host: Host) -> bool {
                     | StringMethod::PadEnd
                     | StringMethod::ToLowerCase
                     | StringMethod::ToUpperCase
+                    | StringMethod::LocaleCase(_)
                     | StringMethod::Normalize
                     | StringMethod::IsWellFormed
                     | StringMethod::ToWellFormed
@@ -4215,6 +4217,47 @@ impl StringMethod {
                     strings::pad_end(s, max_length, fill.as_deref())
                 };
                 string(padded.map_err(|error| string_error(runtime, site, error, "Out of memory"))?)
+            }
+            Self::LocaleCase(upper) => {
+                if s.len() > MAX_UNITS {
+                    return Err(Error::StringLimit);
+                }
+                let RuntimeValue::Object(locales) = first else {
+                    return Err(Error::Heap);
+                };
+                let tag = if locales.array_length()? == 0 {
+                    String::new()
+                } else {
+                    locales.array_get(0)?.try_display(MAX_UNITS)?
+                };
+                let language = tag.split('-').next().unwrap_or_default();
+                let converted = if matches!(language, "az" | "el" | "lt" | "tr") {
+                    #[cfg(feature = "system-icu")]
+                    {
+                        strings::locale_case::convert(s, language, upper, MAX_UNITS).ok_or(
+                            Error::Unsupported {
+                                offset: site.offset,
+                                opcode: "ICU case conversion",
+                            },
+                        )?
+                    }
+                    #[cfg(not(feature = "system-icu"))]
+                    return Err(Error::Unsupported {
+                        offset: site.offset,
+                        opcode: "locale case conversion needs system-icu",
+                    });
+                } else {
+                    let result = if upper {
+                        strings::to_upper_case(s)
+                    } else {
+                        strings::to_lower_case(s)
+                    };
+                    result.map_err(|error| string_error(runtime, site, error, "Out of memory"))?
+                };
+                if converted.len() > MAX_UNITS {
+                    return Err(Error::StringLimit);
+                }
+                string(converted)
             }
             Self::ToLowerCase => {
                 if s.len() > MAX_UNITS {

@@ -23,8 +23,7 @@ impl Compiler<'_> {
 
     /// Canonical locales, then the options object, as `supportedLocalesOf` and
     /// the constructor both read them.
-    fn collator_locales(&mut self) -> Result<(i32, i32)> {
-        let first = FIRST_ARGUMENT as i32;
+    fn collator_locales(&mut self, first: i32) -> Result<(i32, i32)> {
         let (locales, _) = self.intl_get_canonical_locales(first)?;
         let options = self.emit_call(
             Callee::Host(Host::IntlNumberMethod("options")),
@@ -60,7 +59,23 @@ impl Compiler<'_> {
         } else {
             target
         };
-        let (locales, options) = self.collator_locales()?;
+        let result = self.create_collator(target, prototype, FIRST_ARGUMENT as i32)?;
+        Ok((result, 2))
+    }
+
+    /// Convert both strings before observing locales or options, then use
+    /// intrinsic Collator semantics even if script replaced Intl.Collator.
+    pub(in crate::compiler) fn string_locale_compare_frame(&mut self) -> Result<(i32, usize)> {
+        let first = FIRST_ARGUMENT as i32;
+        let left = self.string_receiver_coerce(first - 1, (0, 0))?;
+        let right = self.collator_string(first)?;
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let collator = self.create_collator(undefined, undefined, first + 1)?;
+        Ok((self.collator_host("compare", &[collator, left, right])?, 3))
+    }
+
+    fn create_collator(&mut self, target: i32, prototype: i32, first: i32) -> Result<i32> {
+        let (locales, options) = self.collator_locales(first)?;
         let mut args = vec![target, prototype, locales];
         for name in [
             "usage",
@@ -82,7 +97,7 @@ impl Compiler<'_> {
                 self.collator_host(name, &[value])?
             });
         }
-        Ok((self.collator_host("create", &args)?, 2))
+        self.collator_host("create", &args)
     }
 
     pub(in crate::compiler) fn intl_collator_method(
@@ -91,7 +106,7 @@ impl Compiler<'_> {
     ) -> Result<(i32, usize)> {
         let first = FIRST_ARGUMENT as i32;
         if name == "supportedLocalesOf" {
-            let (locales, options) = self.collator_locales()?;
+            let (locales, options) = self.collator_locales(first)?;
             self.collator_locale_matcher(options)?;
             return Ok((self.collator_host(name, &[locales])?, 2));
         }

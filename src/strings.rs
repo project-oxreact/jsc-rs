@@ -2875,3 +2875,6 @@ for (let index = 0; index < count; index++) {
         }
     }
 }
+
+#[cfg(feature = "system-icu")]
+pub(crate) mod locale_case;

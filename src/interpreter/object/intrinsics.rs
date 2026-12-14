@@ -267,6 +267,8 @@ pub(crate) enum BuiltinFrame {
     StringToWellFormed,
     StringToLowerCase,
     StringToUpperCase,
+    StringLocaleCase(bool),
+    StringLocaleCompare,
     StringNormalize,
     StringIterator,
     StringRaw,
@@ -390,6 +392,7 @@ impl BuiltinFrame {
             | Self::StringToWellFormed
             | Self::StringToLowerCase
             | Self::StringToUpperCase
+            | Self::StringLocaleCase(_)
             | Self::StringNormalize
             | Self::StringIterator
             | Self::CaptureStackTrace
@@ -1038,6 +1041,9 @@ impl HostConstructor {
             Self::Builtin(BuiltinFrame::StringToWellFormed) => "toWellFormed",
             Self::Builtin(BuiltinFrame::StringToLowerCase) => "toLowerCase",
             Self::Builtin(BuiltinFrame::StringToUpperCase) => "toUpperCase",
+            Self::Builtin(BuiltinFrame::StringLocaleCompare) => "localeCompare",
+            Self::Builtin(BuiltinFrame::StringLocaleCase(false)) => "toLocaleLowerCase",
+            Self::Builtin(BuiltinFrame::StringLocaleCase(true)) => "toLocaleUpperCase",
             Self::Builtin(BuiltinFrame::StringNormalize) => "normalize",
             Self::Builtin(BuiltinFrame::SymbolCreate) => "Symbol",
             Self::Builtin(BuiltinFrame::Object(method)) => method.name(),

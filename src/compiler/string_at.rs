@@ -147,7 +147,11 @@ impl Compiler<'_> {
         Ok((result, 1))
     }
 
-    fn string_receiver_coerce(&mut self, value: i32, call: (usize, usize)) -> Result<i32> {
+    pub(super) fn string_receiver_coerce(
+        &mut self,
+        value: i32,
+        call: (usize, usize),
+    ) -> Result<i32> {
         let receiver = self.emit_call(
             Callee::Host(Host::StringMethodReceiver),
             &[value],
@@ -486,6 +490,29 @@ impl Compiler<'_> {
         self.native_frames
             .push((start_of_region..self.out.position(), name));
         Ok((result, 0))
+    }
+
+    /// StringPrototype.cpp toLocaleCase converts the receiver before reading
+    /// the first argument. Every locale is validated even though only the
+    /// first locale determines the mapping.
+    pub(super) fn string_locale_case_frame(&mut self, upper: bool) -> Result<(i32, usize)> {
+        let first = FIRST_ARGUMENT as i32;
+        let start = self.out.position();
+        let receiver = self.string_receiver_coerce(first - 1, (0, 0))?;
+        let (locales, _) = self.intl_get_canonical_locales(first)?;
+        let result = self.emit_call(
+            Callee::Host(Host::StringMethod(StringMethod::LocaleCase(upper))),
+            &[receiver, locales],
+            (0, 0),
+            false,
+        )?;
+        let name = if upper {
+            "toLocaleUpperCase"
+        } else {
+            "toLocaleLowerCase"
+        };
+        self.native_frames.push((start..self.out.position(), name));
+        Ok((result, 1))
     }
 
     /// Frame of `String.prototype.normalize`: converts `this` with observable

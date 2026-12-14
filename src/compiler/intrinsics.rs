@@ -1237,6 +1237,8 @@ impl Compiler<'_> {
             StringToWellFormed => return self.string_no_args_frame(StringMethod::ToWellFormed),
             StringToLowerCase => return self.string_no_args_frame(StringMethod::ToLowerCase),
             StringToUpperCase => return self.string_no_args_frame(StringMethod::ToUpperCase),
+            StringLocaleCompare => return self.string_locale_compare_frame(),
+            StringLocaleCase(upper) => return self.string_locale_case_frame(upper),
             StringNormalize => return self.string_normalize_frame(),
             StringIterator => return self.string_iterator_frame(),
             ObjectDefineGetter | ObjectDefineSetter => {

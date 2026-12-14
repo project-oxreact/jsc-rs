@@ -320,6 +320,14 @@ fn unsupported_paths_fail_explicitly() {
             .expect("run the shell");
         std::fs::remove_file(&file).unwrap();
         let stderr = String::from_utf8_lossy(&run.stderr);
+        if cfg!(feature = "system-icu") && case.contains("Intl-free localeCompare") {
+            assert!(
+                run.status.success() && stderr.is_empty(),
+                "{case}: {stderr}"
+            );
+            assert_eq!(run.stdout, b"Intl-free localeCompare !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds\n");
+            continue;
+        }
         assert!(!run.status.success(), "{case}");
         assert!(
             stderr.starts_with("Execution error: Unsupported")

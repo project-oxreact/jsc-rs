@@ -1427,8 +1427,14 @@ impl Realm {
             ("toWellFormed", BuiltinFrame::StringToWellFormed),
             ("toLowerCase", BuiltinFrame::StringToLowerCase),
             ("toUpperCase", BuiltinFrame::StringToUpperCase),
+            ("toLocaleLowerCase", BuiltinFrame::StringLocaleCase(false)),
+            ("toLocaleUpperCase", BuiltinFrame::StringLocaleCase(true)),
+            ("localeCompare", BuiltinFrame::StringLocaleCompare),
             ("normalize", BuiltinFrame::StringNormalize),
         ] {
+            if frame == BuiltinFrame::StringLocaleCompare && !crate::collator::AVAILABLE {
+                continue;
+            }
             let method =
                 self.dynamic_intrinsic(function_prototype, name, HostConstructor::Builtin(frame))?;
             space.define_own_property(

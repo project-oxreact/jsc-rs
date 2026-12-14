@@ -1061,6 +1061,9 @@ impl Compiler<'_> {
                                     | "toWellFormed"
                                     | "toLowerCase"
                                     | "toUpperCase"
+                                    | "toLocaleLowerCase"
+                                    | "toLocaleUpperCase"
+                                    | "localeCompare"
                                     | "normalize"
                             )
                         )
@@ -1087,6 +1090,9 @@ impl Compiler<'_> {
                             | "toWellFormed"
                             | "toLowerCase"
                             | "toUpperCase"
+                            | "toLocaleLowerCase"
+                            | "toLocaleUpperCase"
+                            | "localeCompare"
                             | "normalize"
                     )
                 ),
