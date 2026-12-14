@@ -154,13 +154,13 @@ fn traps_share_the_instruction_budget() {
 }
 
 #[test]
-fn unimplemented_internal_methods_are_not_ordinary_operations() {
-    let result = script("Object.assign({}, new Proxy({x:1}, {ownKeys(){return new Map()}}))")
-        .execute_value(10_000);
-    assert!(
-        matches!(result, Err(Error::Unsupported { .. })),
-        "{result:?}"
-    );
+fn own_keys_reads_any_array_like() {
+    let result = script(
+        "Object.keys(Object.assign({}, new Proxy({x:1}, {ownKeys(){return new Map()}}))).length",
+    )
+    .execute_value(10_000)
+    .unwrap();
+    assert_eq!(result.to_string(), "0");
 }
 
 #[test]

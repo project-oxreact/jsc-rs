@@ -10,6 +10,7 @@
 
 mod call;
 mod constructor;
+mod convert;
 mod descriptor;
 mod invariants;
 mod keys;
@@ -456,6 +457,8 @@ enum Kind {
     /// A handler proxy forwarded the trap lookup to a script getter. Its
     /// result resumes the waiting trap.
     Resume,
+    /// The frame that copies a trap result which only script can read.
+    Convert(convert::Converted),
     /// What a forwarded operation still owes its caller once the proxy
     /// target's trap completes: a throw on refusal, or another result.
     Resolve {
@@ -514,7 +517,7 @@ impl Kind {
             Self::Get => trap!("get"),
             Self::Set(_) => trap!("set"),
             Self::Apply => trap!("apply"),
-            Self::Forward(_) | Self::Resume | Self::Resolve { .. } => {
+            Self::Forward(_) | Self::Resume | Self::Resolve { .. } | Self::Convert(_) => {
                 unreachable!("a forwarded call has no trap name")
             }
             Self::Construct => trap!("construct"),
@@ -551,7 +554,7 @@ impl Trap {
         if self.lookup.is_some() || self.kind == Kind::Resume {
             return vec![];
         }
-        if matches!(self.kind, Kind::Forward(_)) {
+        if matches!(self.kind, Kind::Forward(_) | Kind::Convert(_)) {
             return self.args.clone();
         }
         std::iter::once(R::Object(self.target.clone()))
@@ -635,13 +638,21 @@ impl Trap {
             }
             return Err(self.invoke(result, handler, true));
         }
+        if let Kind::Convert(how) = self.kind {
+            return self.converted(result, how);
+        }
+        if self.checking.is_none() && self.needs_list(&result) {
+            return Err(self.convert(result, convert::Converted::List)?);
+        }
         let result = self.check_with(result);
         self.validate(result, budget, offset)
     }
 
     fn validate(&self, result: R, budget: &mut usize, offset: usize) -> Completion {
         match self.kind {
-            Kind::Forward(_) | Kind::Apply | Kind::Resume => return Ok(Ok(result)),
+            Kind::Forward(_) | Kind::Apply | Kind::Resume | Kind::Convert(_) => {
+                return Ok(Ok(result));
+            }
             Kind::Resolve {
                 ref value, refusal, ..
             } => return self.resolved(result, value.as_deref().cloned(), refusal),

@@ -387,6 +387,8 @@ impl Trap {
                 "result of 'getOwnPropertyDescriptor' call should either be an Object or undefined",
             );
         }
+        let extensible = self.extensible()?;
+        let result = self.plain_descriptor(result)?;
         let realm = &self.target.0.realm;
         let desc = match Snapshot::read(
             realm,
@@ -400,7 +402,7 @@ impl Trap {
             Err(Error::Thrown { value, .. }) => return Ok(Err(value)),
             other => other?,
         };
-        if !desc.compatible(current.as_ref(), self.extensible()?) {
+        if !desc.compatible(current.as_ref(), extensible) {
             return self.fail("Result from 'getOwnPropertyDescriptor' fails the IsCompatiblePropertyDescriptor test");
         }
         if !desc.0.configurable() {

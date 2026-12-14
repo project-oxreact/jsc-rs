@@ -279,7 +279,9 @@ impl Trap {
                 let target = self.target.clone();
                 return Err(self.schedule(target, receiver, true));
             }
-            Kind::Forward(_) | Kind::Resume | Kind::Resolve { .. } => return Err(Error::Heap),
+            Kind::Forward(_) | Kind::Resume | Kind::Resolve { .. } | Kind::Convert(_) => {
+                return Err(Error::Heap);
+            }
         };
         Ok(Ok(result))
     }

@@ -41,7 +41,7 @@ impl Trap {
             checking.next.set(0);
             return checking.result.borrow().clone();
         }
-        if self.target.is_proxy() {
+        if self.target.is_proxy() || self.needs_descriptor(&value) {
             self.checking = Some(Box::new(Checking {
                 result: RefCell::new(value.clone()),
                 answers: RefCell::new(Vec::new()),
@@ -56,6 +56,21 @@ impl Trap {
         if let Some(checking) = &self.checking {
             *checking.result.borrow_mut() = result;
         }
+    }
+
+    /// The next answer that is already known, or the error that suspends the
+    /// trap until `suspend` has produced it.
+    pub(super) fn answer_or(
+        &self,
+        suspend: impl FnOnce(Self) -> Result<Error, Error>,
+    ) -> Result<R, Error> {
+        let checking = self.checking.as_ref().ok_or(Error::Heap)?;
+        let index = checking.next.get();
+        checking.next.set(index + 1);
+        if let Some(answer) = checking.answers.borrow().get(index) {
+            return Ok(answer.clone());
+        }
+        Err(suspend(self.clone())?)
     }
 
     fn ask(&self, method: Reflect, key: Option<R>) -> Result<R, Error> {
