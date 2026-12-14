@@ -20,6 +20,8 @@ struct Registry {
     // The registry lock serializes access and retirement, including null slots.
     // Never dereference a pointer, convert it to an integer, or free its target.
     private: HashMap<usize, AtomicPtr<c_void>>,
+    // Global objects with a class, to the instance holding their data.
+    shared_private: HashMap<usize, usize>,
     // Instances whose class chain has a finalize callback still to run.
     finalizers: HashMap<usize, Finalizer>,
 }
@@ -130,11 +132,13 @@ impl OpaqueJSContextGroup {
 
     pub(in crate::embedding) fn get_private(object: usize) -> Option<*mut c_void> {
         let mut registry = REGISTRY.lock().ok()?;
+        let object = *registry.shared_private.get(&object).unwrap_or(&object);
         Some(*registry.private.get_mut(&object)?.get_mut())
     }
 
     pub(in crate::embedding) fn set_private(object: usize, data: *mut c_void) -> Option<()> {
         let mut registry = REGISTRY.lock().ok()?;
+        let object = *registry.shared_private.get(&object).unwrap_or(&object);
         *registry.private.get_mut(&object)?.get_mut() = data;
         Some(())
     }
@@ -174,6 +178,7 @@ impl OpaqueJSContextGroup {
             if let Ok(mut registry) = REGISTRY.lock() {
                 for object in objects {
                     registry.private.remove(&object);
+                    registry.shared_private.remove(&object);
                 }
             }
             drop(contexts);
@@ -235,6 +240,12 @@ impl OpaqueJSContext {
 }
 
 impl OpaqueJSContext {
+    pub(super) fn share_private(&self, object: usize, holder: usize) -> Option<()> {
+        let mut registry = REGISTRY.lock().ok()?;
+        registry.shared_private.insert(object, holder);
+        Some(())
+    }
+
     pub(super) fn bind_symbol(&self, id: usize) {
         if let Ok(mut registry) = REGISTRY.lock()
             && let Some(group) = registry.groups.get_mut(&self.group_id)

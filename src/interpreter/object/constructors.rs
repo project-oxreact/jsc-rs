@@ -253,6 +253,13 @@ impl Runtime<'_> {
                         )
                     )
                     || matches!(o.host_constructor(), Some(HostConstructor::Wasm(f)) if f.is_constructor())
+                    || matches!(
+                        o.host_constructor(),
+                        Some(HostConstructor::Embedded {
+                            constructor: true,
+                            ..
+                        })
+                    )
                     || o.is_promise_constructor()
                     || o.is_boxing_constructor()
                     || o.callback_info().is_some_and(|info| info.constructible)

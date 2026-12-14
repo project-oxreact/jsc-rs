@@ -231,6 +231,11 @@ impl ObjectRef {
         self.access(key, receiver, write, false, true)
     }
 
+    /// `Reflect.get` of a key which an object inherits through this proxy.
+    pub(super) fn reflect_get_through(&self, key: PropertyKey, receiver: R) -> Result<R, Error> {
+        self.access(key, receiver, None, false, true)
+    }
+
     fn access(
         &self,
         key: PropertyKey,
@@ -342,7 +347,7 @@ impl ObjectRef {
                 Err(ObjError::ProxyReceiver) => {
                     realm
                         .root(this)?
-                        .receiver_write(key, realm.load(value)?, strict)
+                        .receiver_write(target, key, realm.load(value)?, strict)
                 }
                 other => Ok(Word::from_bool(other.map_err(error)?).into()),
             };
@@ -357,7 +362,7 @@ impl ObjectRef {
         realm.load(space.get(target, &key, this).map_err(error)?)
     }
 
-    fn key_value(&self, key: PropertyKey) -> Result<R, Error> {
+    pub(super) fn key_value(&self, key: PropertyKey) -> Result<R, Error> {
         match key {
             PropertyKey::String(s) => Ok(R::String(s.into())),
             PropertyKey::Symbol(s) => self.0.realm.symbol_value(s)?.ok_or_else(unsupported),
@@ -433,6 +438,9 @@ enum Kind {
     Delete(bool),
     OwnKeys(Keys),
     Descriptor(descriptor::Query),
+    /// Whether the class of a C object has a property, for a query which
+    /// needs no value.
+    ClassQuery(descriptor::Query),
     // Validate the completed outer get/set against a proxy target.
     AccessDescriptor(Box<AccessCheck>),
     /// Continue `getOwnPropertyDescriptor` validation after the target proxy's
@@ -486,6 +494,7 @@ impl Kind {
             };
         }
         match self {
+            Self::ClassQuery(_) => trap!("\0query"),
             Self::Descriptor(_) | Self::AccessDescriptor(_) | Self::Receiver { .. } => {
                 trap!("getOwnPropertyDescriptor")
             }
@@ -603,6 +612,7 @@ impl Trap {
                 return self.finish_receiver(result, value, strict);
             }
             Kind::Descriptor(query) => return self.finish_descriptor(result, query),
+            Kind::ClassQuery(query) => return self.finish_class_query(&result, query),
             Kind::AccessDescriptor(ref check) => {
                 let absent = result.as_scalar().is_some_and(Word::is_undefined);
                 let completion = self.finish_descriptor(result, descriptor::Query::Descriptor)?;
@@ -634,7 +644,18 @@ impl Trap {
         let write = matches!(self.kind, Kind::Set(_)).then(|| &self.args[1]);
         let realm = &self.target.0.realm;
         let fail = |msg: &str| Ok(Err(realm.exception("TypeError", R::text(msg))?));
+        // A C class object answers for itself, as the reference's callback
+        // object does, so none of the invariants below apply to it.
+        let class = self.is_class();
         if write.is_some() && !result.truthy() {
+            // The reference refuses a write to a read-only class property in
+            // silence, even in strict code. The handler answers 0 for that.
+            if class && result.as_scalar().is_some_and(|w| w.as_number().is_some()) {
+                return Ok(Ok(Word::FALSE.into()));
+            }
+            if self.kind == Kind::Set(true) && class {
+                return fail("Attempted to assign to readonly property.");
+            }
             if self.kind == Kind::Set(true) {
                 let key = match &self.args[0] {
                     R::Symbol(symbol) => symbol.symbol_description()?.unwrap_or_default(),
@@ -654,7 +675,7 @@ impl Trap {
             if !success && self.kind == Kind::Delete(true) {
                 return fail("Unable to delete property.");
             }
-            if delete != success {
+            if delete != success || class {
                 return Ok(Ok(Word::from_bool(success).into()));
             }
             if let Some(property) = self.current(None)? {
@@ -679,8 +700,17 @@ impl Trap {
             write: write.cloned(),
             result,
         };
-        let own = self.current(Some(&check))?;
+        let own = if class {
+            None
+        } else {
+            self.current(Some(&check))?
+        };
         self.check_access(&check, own)
+    }
+
+    /// Whether this is the proxy of a C class object.
+    fn is_class(&self) -> bool {
+        self.proxy.embedding_class_target().is_some()
     }
 
     fn check_access(&self, check: &AccessCheck, own: Option<Property<R>>) -> Completion {

@@ -105,6 +105,10 @@ impl Trap {
             }
             ordered.push(key);
         }
+        // A C class lists its names whether or not the object can be extended.
+        if self.is_class() {
+            return Ok(Ok(keys.filter(&self.target, ordered)?));
+        }
         let extensible = self.extensible()?;
         let space = &self.target.0.realm.space;
         for key in self.target.visible_keys()? {

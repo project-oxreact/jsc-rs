@@ -84,17 +84,16 @@ impl OpaqueJSContext {
         id: usize,
         key: OwnedKey,
     ) -> Result<bool, Failure> {
-        self.on_object(owner, id, move |ctx, session, object| {
-            {
-                let values = ctx.values.lock().map_err(|_| Failure::Execution)?;
-                if external(&values, owner, id, key.borrowed()).is_some() {
-                    return Ok(true);
-                }
+        {
+            let values = self.values.lock().map_err(|_| Failure::Execution)?;
+            if external(&values, owner, id, key.borrowed()).is_some() {
+                return Ok(true);
             }
-            object
-                .has(key.resolve(ctx, session)?)
-                .map_err(|_| Failure::Unsupported)
-        })
+        }
+        let found = self.operation(owner, id, Operation::Has(key))?;
+        self.decode(found)
+            .map(|value| matches!(value, Value::Boolean(true)))
+            .ok_or(Failure::Execution)
     }
 
     pub(in crate::embedding::context::objects) fn live_set(

@@ -183,6 +183,44 @@ impl ObjectRef {
         realm.root(slots.target).ok()
     }
 
+    /// The key as a value, when reaching it from this object runs the trap
+    /// of a proxy on the prototype chain.
+    pub(crate) fn embedding_trapped_key(&self, key: &PropertyKey) -> Result<Option<R>, Error> {
+        if self.prototype_proxy_before(key)?.is_none() {
+            return Ok(None);
+        }
+        self.key_value(key.clone()).map(Some)
+    }
+
+    /// The object a chain of proxies wraps and the length of the chain, up to
+    /// more than any stack trace lists.
+    pub(in crate::interpreter) fn through_proxies(&self) -> (Self, usize) {
+        let realm = &self.0.realm;
+        let mut current = self.clone();
+        let mut proxies = 0;
+        while proxies < 128
+            // A C class instance is the function itself, not a proxy of it.
+            && current.embedding_class_target().is_none()
+            && let Ok(Some(slots)) = realm.space.proxy_slots(current.identity())
+            && let Ok(target) = realm.root(slots.target)
+        {
+            current = target;
+            proxies += 1;
+        }
+        (current, proxies)
+    }
+
+    /// Show scripts `view` as `this` and `globalThis` in place of this
+    /// global object. The caller keeps `view` alive for the realm's life.
+    pub(crate) fn embedding_global_view(&self, view: &ObjectRef) -> Result<(), Error> {
+        self.0.realm.globals.view.set(Some(view.identity()));
+        self.embedding_define(
+            PropertyKey::string("globalThis".encode_utf16().collect::<Vec<_>>().as_slice()),
+            R::Object(view.clone()),
+            (true, false, true),
+        )
+    }
+
     /// `new Proxy(self, handler)` without reading the global constructor.
     pub(crate) fn embedding_proxy(&self, handler: &ObjectRef) -> Result<R, Error> {
         let realm = &self.0.realm;
@@ -244,6 +282,81 @@ impl ObjectRef {
         } else {
             self.put(key, value, false, false)
         }
+    }
+
+    /// Treat the data property at `key` as a static function of a C class.
+    ///
+    /// The reference creates a static function on first read. Until then only
+    /// its class knows that it is read-only, so that a write on an inheriting
+    /// object makes a property there. A getter stands in for a read-only one.
+    pub(crate) fn embedding_class_function(
+        &self,
+        key: PropertyKey,
+        read_only: bool,
+        dont_delete: bool,
+    ) -> Result<(), Error> {
+        let space = &self.0.realm.space;
+        let holder = self.0.id;
+        let heap = |_| Error::Heap;
+        let mut unread = None;
+        if read_only
+            && let Some(Property::Data {
+                value, enumerable, ..
+            }) = space.get_own_property(holder, &key).map_err(heap)?
+        {
+            let name = key.clone();
+            let getter = space
+                .new_function(
+                    Rc::new(move |space, call| {
+                        let [holder, function] = [call.captures[0], call.captures[1]];
+                        let read = Descriptor::data(
+                            Some(function),
+                            Some(false),
+                            Some(enumerable),
+                            Some(true),
+                        );
+                        // A frozen holder keeps the getter.
+                        let _ = space.define_own_property(holder, &name, &read);
+                        Ok(function)
+                    }),
+                    vec![holder, value],
+                )
+                .map_err(heap)?;
+            let name = key.clone();
+            let setter = space
+                .new_function(
+                    Rc::new(move |space, call| {
+                        let receiver = match space.proxy_slots(call.this)? {
+                            Some(slots) => slots.target,
+                            None => call.this,
+                        };
+                        if receiver != call.captures[0]
+                            && let Some(&value) = call.args.first()
+                        {
+                            let all = Some(true);
+                            let own = Descriptor::data(Some(value), all, all, all);
+                            // As any other write, a refused one does nothing.
+                            let _ = space.define_own_property(receiver, &name, &own);
+                        }
+                        Ok(Value::UNDEFINED)
+                    }),
+                    vec![holder],
+                )
+                .map_err(heap)?;
+            let property = Descriptor::Accessor {
+                get: Some(getter),
+                set: Some(setter),
+                enumerable: Some(enumerable),
+                configurable: Some(true),
+            };
+            space
+                .define_own_property(holder, &key, &property)
+                .map_err(heap)?;
+            unread = Some(getter);
+        }
+        space
+            .mark_class_function(holder, key, dont_delete, unread)
+            .map_err(heap)
     }
 
     pub(crate) fn embedding_delete(&self, key: PropertyKey) -> Result<bool, Error> {

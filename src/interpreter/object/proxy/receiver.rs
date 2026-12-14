@@ -4,15 +4,32 @@
 
 use super::descriptor::{Define, Query, Snapshot};
 use super::{Completion, Error, Kind, ObjectRef, PropertyKey, R, Trap, Word};
+use crate::objects::Value;
 use crate::property::Descriptor;
 
 impl ObjectRef {
+    /// The second half of a [[Set]] which began at `start` and reached a
+    /// data property, with this proxy as the receiver.
     pub(in crate::interpreter::object) fn receiver_write(
         &self,
+        start: Value,
         key: PropertyKey,
         value: R,
         strict: bool,
     ) -> Result<R, Error> {
+        // Only the handler of a C class object can write to the object
+        // behind a proxy, after the class has declined. Store it there.
+        if let Some(object) = self.embedding_class_target()
+            && self
+                .0
+                .realm
+                .space
+                .class_hook(start)
+                .map_err(|_| Error::Heap)?
+                .is_some()
+        {
+            return object.class_write(&key, value, strict);
+        }
         let name = self.key_value(key.clone())?;
         let target = self.prepare(
             Kind::Receiver {
@@ -30,6 +47,44 @@ impl ObjectRef {
             .map_err(|_| Error::Heap)?
             .map(|p| p.writable() == Some(true));
         self.define_write(name, value, writable, Define::Write(strict))
+    }
+
+    /// An ordinary data write to the object itself, past any prototype.
+    fn class_write(&self, key: &PropertyKey, value: R, strict: bool) -> Result<R, Error> {
+        let realm = &self.0.realm;
+        let writable = realm
+            .space
+            .get_own_property(self.identity(), key)
+            .map_err(|_| Error::Heap)?
+            .map(|p| p.writable() == Some(true));
+        let stored = match writable {
+            Some(false) => None,
+            Some(true) => Some(Descriptor::data(
+                Some(realm.store(value)?),
+                None,
+                None,
+                None,
+            )),
+            None => {
+                let all = Some(true);
+                Some(Descriptor::data(Some(realm.store(value)?), all, all, all))
+            }
+        };
+        if let Some(stored) = stored {
+            match realm
+                .space
+                .define_own_property(self.identity(), key, &stored)
+            {
+                Ok(()) => return Ok(Word::TRUE.into()),
+                Err(e) if e.is_rejection() => {}
+                Err(_) => return Err(Error::Heap),
+            }
+        }
+        if !strict {
+            return Ok(Word::FALSE.into());
+        }
+        realm.refuse("TypeError", "Attempted to assign to readonly property.");
+        Err(Error::Property)
     }
 
     pub(super) fn define_write(

@@ -3,6 +3,7 @@
 //! receiver in the group first and wait for its owner without holding locks.
 
 use super::*;
+mod global;
 mod import;
 mod primitive;
 mod properties;
@@ -203,6 +204,10 @@ impl OpaqueJSContext {
                 // Private properties are C edges even on a realm object.
                 if let Some(private) = &props.private {
                     keep.extend(private.entries.values().copied());
+                    // A global class's callbacks keep their object.
+                    if props.global {
+                        keep.extend(private.target);
+                    }
                 }
                 if let Some(owner) = props.live_owner {
                     if owner == self.id && values.typed_peers.contains_key(&id) {

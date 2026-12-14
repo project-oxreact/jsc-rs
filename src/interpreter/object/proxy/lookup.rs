@@ -95,7 +95,7 @@ impl Trap {
                 return self.check_access(check, self.current(None)?);
             }
             Kind::Descriptor(Query::Descriptor) => reflect(Reflect::GetOwnPropertyDescriptor)?,
-            Kind::Descriptor(query) => {
+            Kind::Descriptor(query) | Kind::ClassQuery(query) => {
                 let prop = realm
                     .space
                     .get_own_property(self.target.identity(), &self.args[0].key()?)

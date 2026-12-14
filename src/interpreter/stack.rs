@@ -247,6 +247,7 @@ fn typed_with_observable(
 
 mod dynamic;
 mod imports;
+mod jsonp;
 mod persistent;
 #[cfg(feature = "baseline-jit")]
 mod retained;
@@ -265,6 +266,8 @@ struct Origin {
     entry: bool,
     script: bool,
     builtin: Option<BuiltinFrame>,
+    // An embedder's program which stacks leave out below what it calls.
+    jsonp: bool,
     // Added to reported lines, for an embedder's starting line number.
     line_offset: u32,
 }
@@ -4365,6 +4368,8 @@ fn drive_in_place<B: ScriptHost>(
                 let mut receiver = receiver;
                 let mut args = args;
                 let mut bound = false;
+                // The proxy that was called, for the frames it lists.
+                let mut called_proxy = None;
                 let function = if let Callee::Register(reg) = target {
                     let mut function = active.frame().0.read(reg)?;
                     // Resolve a callable proxy before deciding how to dispatch
@@ -4380,7 +4385,10 @@ fn drive_in_place<B: ScriptHost>(
                             &mut stack.budget,
                             offset,
                         ) {
-                            Ok(target) => function = RuntimeValue::Object(target),
+                            Ok(target) => {
+                                called_proxy = Some(function.clone());
+                                function = RuntimeValue::Object(target);
+                            }
                             Err(Error::Accessor(call)) => {
                                 active.call_site = offset;
                                 active.dst = Destination::Register(dst);
@@ -4592,7 +4600,7 @@ fn drive_in_place<B: ScriptHost>(
                     active.dst = Destination::Register(dst);
                     let function = function.ok_or(Error::Heap)?;
                     let mut roots = Vec::with_capacity(args.len() + 2);
-                    roots.push(function.clone());
+                    roots.push(called_proxy.take().unwrap_or_else(|| function.clone()));
                     roots.push(receiver.clone());
                     roots.extend(args.iter().cloned());
                     stack.tasks.suspended_hosts.push(roots);

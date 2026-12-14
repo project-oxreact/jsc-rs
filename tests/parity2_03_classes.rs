@@ -26,3 +26,51 @@ fn native_class_fields() {
 fn native_class_reflection() {
     parity2_03_support::compare("tests/parity2_03/reflection.c", 495);
 }
+
+#[test]
+#[ignore = "requires WEBKIT_RELEASE headers and libJavaScriptCore, cc and timeout"]
+fn native_class_inheritance_and_descriptors() {
+    parity2_03_support::compare("tests/parity2_03/inherit.c", 1198);
+}
+
+#[test]
+#[ignore = "requires WEBKIT_RELEASE headers and libJavaScriptCore, cc and timeout"]
+fn native_c_constructors() {
+    parity2_03_support::compare("tests/parity2_03/construct.c", 300);
+}
+
+#[test]
+#[ignore = "requires WEBKIT_RELEASE headers and libJavaScriptCore, cc and timeout"]
+fn native_global_classes() {
+    parity2_03_support::compare("tests/parity2_03/global.c", 184);
+}
+
+#[test]
+#[ignore = "requires WEBKIT_RELEASE headers and libJavaScriptCore, cc and timeout"]
+fn native_callback_exceptions() {
+    parity2_03_support::compare("tests/parity2_03/exceptions.c", 156);
+}
+
+#[test]
+#[ignore = "requires WEBKIT_RELEASE headers and libJavaScriptCore, cc and timeout"]
+fn native_protection_and_finalization() {
+    parity2_03_support::compare("tests/parity2_03/lifetime.c", 24);
+}
+
+#[test]
+#[ignore = "requires WEBKIT_RELEASE headers and libJavaScriptCore, cc and timeout"]
+fn native_class_regressions() {
+    parity2_03_support::compare("tests/parity2_03/class_gaps.c", 8);
+}
+
+#[test]
+#[ignore = "requires WEBKIT_RELEASE headers and libJavaScriptCore, cc and timeout"]
+fn native_callback_stacks() {
+    parity2_03_support::compare("tests/parity2_03/stacks.c", 19);
+}
+
+#[test]
+#[ignore = "requires WEBKIT_RELEASE headers and libJavaScriptCore, cc and timeout"]
+fn native_inheritance_from_c() {
+    parity2_03_support::compare("tests/parity2_03/chain.c", 117);
+}

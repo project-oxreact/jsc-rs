@@ -15,6 +15,15 @@ pub(super) struct PrivateFields {
     /// What `instanceof` calls for a C class object.
     class_hook: Option<Value>,
     pub(super) class_unlisted: Vec<PropertyKey>,
+    /// The static functions of a C class which this object holds.
+    pub(super) class_functions: Vec<ClassFunction>,
+}
+
+pub(super) struct ClassFunction {
+    pub(super) key: PropertyKey,
+    pub(super) dont_delete: bool,
+    /// The getter which stands in for a read-only one until it is read.
+    unread: Option<Value>,
 }
 
 impl PrivateFields {
@@ -31,6 +40,9 @@ impl PrivateFields {
             visit(value);
         }
         if let Some(value) = self.class_hook {
+            visit(value);
+        }
+        for value in self.class_functions.iter().filter_map(|f| f.unread) {
             visit(value);
         }
     }
@@ -69,6 +81,41 @@ impl ObjectSpace {
             o.private_fields
                 .as_ref()
                 .is_some_and(|fields| fields.class_unlisted.contains(key))
+        })?)
+    }
+
+    /// Record a static function that `object` holds at `key`.
+    pub(crate) fn mark_class_function(
+        &self,
+        object: Value,
+        key: PropertyKey,
+        dont_delete: bool,
+        unread: Option<Value>,
+    ) -> Result<(), ObjError> {
+        if let Some(getter) = unread {
+            self.require_live(getter)?;
+        }
+        self.vm.write(object, |o| {
+            let fields = o.private_fields.get_or_insert_with(Default::default);
+            fields.class_functions.push(ClassFunction {
+                key,
+                dont_delete,
+                unread,
+            });
+        })?;
+        Ok(())
+    }
+
+    /// For a static function of a C class at `key`, the getter which stands in
+    /// for it while unread.
+    pub(crate) fn class_function(
+        &self,
+        object: Value,
+        key: &PropertyKey,
+    ) -> Result<Option<Option<Value>>, ObjError> {
+        Ok(self.vm.read(object, |o| {
+            let functions = &o.private_fields.as_ref()?.class_functions;
+            functions.iter().find(|f| f.key == *key).map(|f| f.unread)
         })?)
     }
 

@@ -2,7 +2,7 @@
 //! Promote C-built data graphs on first use. Stage all nodes before
 //! publishing any binding, so cycles and failed imports are both safe.
 use super::*;
-use crate::embedding::ffi::{ClassHook, DONT_ENUM};
+use crate::embedding::ffi::{ClassHook, DONT_DELETE, DONT_ENUM, READ_ONLY};
 use crate::interpreter::WellKnown;
 
 struct Import<'a> {
@@ -273,6 +273,15 @@ impl Import<'_> {
                     object.embedding_define(PropertyKey::string(key.as_ref()), v, slot.attributes())
                 }
                 .map_err(|_| Failure::Execution)?;
+            }
+            for (name, flags) in p.private.iter().flat_map(|private| &private.functions) {
+                object
+                    .embedding_class_function(
+                        PropertyKey::string(name.as_ref()),
+                        flags & READ_ONLY != 0,
+                        flags & DONT_DELETE != 0,
+                    )
+                    .map_err(|_| Failure::Execution)?;
             }
             for (&symbol, &slot) in &p.symbols {
                 let key = symbol_key(self.resolve(values, symbol)?)?;

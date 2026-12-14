@@ -580,12 +580,21 @@ impl Runtime<'_> {
         let enumerable = match receiver {
             R::Object(object) => match object.typed_own_element(&key) {
                 Some(element) => element,
-                None => self
-                    .realm
-                    .space
-                    .get_own_property(object.0.id, &key)
-                    .map_err(|error| self.fail(error, site))?
-                    .is_some_and(|property| property.enumerable()),
+                None => {
+                    let own = self
+                        .realm
+                        .space
+                        .get_own_property(object.0.id, &key)
+                        .map_err(|error| self.fail(error, site))?;
+                    // A C class reports its static functions as not enumerable.
+                    own.is_some_and(|property| property.enumerable())
+                        && self
+                            .realm
+                            .space
+                            .class_function(object.0.id, &key)
+                            .map_err(|error| self.fail(error, site))?
+                            .is_none()
+                }
             },
             R::String(_) | R::Rope(_) => {
                 let units = receiver.try_string_units(HOST_STRING_LIMIT)?;

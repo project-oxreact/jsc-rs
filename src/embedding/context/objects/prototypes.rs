@@ -403,6 +403,10 @@ impl<'a> Iterator for Chain<'a> {
 }
 
 impl OpaqueJSContext {
+    pub(in crate::embedding) fn is_global(&self, object: usize) -> bool {
+        self.global.get() == Some(&object)
+    }
+
     pub(in crate::embedding) fn global_object(&self) -> Option<usize> {
         if let Some(&id) = self.global.get() {
             return Some(id);

@@ -1035,7 +1035,7 @@ impl ObjectRef {
             Ok(()) => Ok(()),
             Err(ObjError::ProxyReceiver) => realm
                 .root(receiver)?
-                .receiver_write(key, realm.load(cell)?, strict)
+                .receiver_write(*id, key, realm.load(cell)?, strict)
                 .map(drop),
             Err(error @ ObjError::ScriptAccessor { .. }) => Err(realm.accessor_call(error, false)),
             // An invalid array length throws in both modes.

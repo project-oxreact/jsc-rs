@@ -957,6 +957,24 @@ fn own_descriptor(
             else {
                 return Ok(UNDEFINED);
             };
+            // A static function of a C class is described as its class has it,
+            // whatever the property itself allows.
+            if let Some(unread) = realm
+                .space
+                .class_function(object.0.id, property)
+                .map_err(|error| fail(runtime, error, site))?
+                && match found {
+                    Property::Data { .. } => true,
+                    Property::Accessor { get, .. } => Some(get) == unread,
+                }
+            {
+                let value = realm
+                    .space
+                    .get(object.0.id, property, object.0.id)
+                    .map_err(|error| fail(runtime, error, site))?;
+                let value = realm.load(value).map_err(|_| Error::Heap)?;
+                return descriptor_object(runtime, value, false, false, true, site);
+            }
             match found {
                 Property::Data {
                     value,

@@ -18,6 +18,9 @@ pub(super) struct Globals {
     pub(super) session: Cell<bool>,
     /// An embedder named its source, so errors record where they were made.
     pub(super) located: Cell<bool>,
+    // What scripts see in place of the global object, for a global object
+    // with a C class. The embedder keeps the cell alive.
+    pub(super) view: Cell<Option<Value>>,
     current: Cell<usize>,
     suspended: RefCell<Vec<LocalState>>,
     pub(super) initializing: Cell<bool>,

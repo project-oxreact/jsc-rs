@@ -35,20 +35,31 @@ const HAS: u32 = 2;
 const DELETE: u32 = 3;
 const DESCRIBE: u32 = 4;
 const KEYS: u32 = 5;
+const GLOBAL: u32 = 6;
 
 /// Uses no global after it has run, so later script changes to Reflect do
-/// not reach the traps. `h` doubles as the answer "no class property".
+/// not reach the traps. `h` doubles as the answer "no class property". The
+/// engine holds no trap result of this handler to the Proxy invariants, and
+/// asks `\0query` instead of for a descriptor when only existence matters.
 const HANDLER: &str = "(function (h) {
 var D = Reflect.getOwnPropertyDescriptor, G = Reflect.get, S = Reflect.set, O = Reflect.ownKeys;
 var P = Reflect.defineProperty, X = Reflect.isExtensible;
 return {
 '\\0class': true,
+// For C operations on an object which inherits from a proxy. The traps need a
+// frame, so they cannot run from the host side.
+'\\0get': G,
+'\\0set': S,
+'\\0has': function (t, k) { return k in t; },
+'\\0query': function (t, k) {
+  if (typeof k !== 'symbol' && h(2, t, k) === true) return true;
+},
 get: function (t, k, r) {
   if (typeof k !== 'symbol') { var v = h(0, t, k); if (v !== h) return v; }
   return G(t, k, r);
 },
 set: function (t, k, v, r) {
-  if (typeof k !== 'symbol') { var x = h(1, t, k, v, r); if (x === true) return true; if (x === t) return S(t, k, v); }
+  if (typeof k !== 'symbol') { var x = h(1, t, k, v, r); if (x !== h) return x; }
   return S(t, k, v, r);
 },
 has: function (t, k) {
@@ -60,16 +71,24 @@ deleteProperty: function (t, k) {
   return delete t[k];
 },
 getOwnPropertyDescriptor: function (t, k) {
-  if (typeof k !== 'symbol' && X(t)) {
+  if (typeof k !== 'symbol') {
     var v = h(4, t, k);
-    if (v !== h) return { value: v, writable: false, enumerable: false, configurable: true };
+    if (v !== h) {
+      // A static function is the ordinary value of the object itself.
+      if (v === t) v = G(t, k);
+      return { value: v, writable: false, enumerable: false, configurable: true };
+    }
   }
   return D(t, k);
 },
 defineProperty: function (t, k, n) {
-  if (typeof k !== 'symbol' && X(t) && !D(t, k)) {
+  if (typeof k !== 'symbol') {
     var v = h(4, t, k);
-    if (v !== h) {
+    // The class goes on answering for its property, so there is nothing to
+    // store once the object cannot take it.
+    if (v !== h && !X(t)) return true;
+    if (v !== h && !D(t, k)) {
+      if (v === t) v = G(t, k);
       var d = D(n, 'get') || D(n, 'set') ? {} : { value: v, writable: false };
       d.enumerable = false;
       d.configurable = true;
@@ -80,14 +99,12 @@ defineProperty: function (t, k, n) {
   return P(t, k, n);
 },
 ownKeys: function (t) {
-  // A proxy may add no key to a target which cannot be extended.
-  var own = O(t);
-  if (!X(t)) return own;
-  var a = h(5, t), n = a.length;
+  var own = O(t), a = h(5, t), n = a.length, g = h(6, t);
   for (var i = 0; i < own.length; i++) {
     var j = 0;
     while (j < n && a[j] !== own[i]) j++;
-    if (j === n) a[n++] = own[i];
+    // A global object with a class lists no declared variable or function.
+    if (j === n && !(g && !D(t, own[i]).configurable)) a[n++] = own[i];
   }
   return a;
 }
@@ -218,33 +235,28 @@ impl Instance {
             .unwrap_or_else(|failure| self.ctx.exception(failure))
     }
 
-    /// Ask the classes, derived first. With `value` false a hasProperty
-    /// answer is enough and no value is read.
-    fn find(&self, name: &[u16], value: bool) -> Thrown<Option<usize>> {
+    /// Ask the classes, derived first, who has a property. A hasProperty
+    /// answer is enough: no value is read for it here.
+    fn find(&self, name: &[u16]) -> Thrown<Option<Found>> {
         let key = Name::new(name);
         for class in self.chain.iter() {
             let spec = &class.spec;
             if let Some(has) = spec.has_property {
                 // SAFETY: As in static_value.
                 if unsafe { has(self.context, handle(self.id), key.0) } {
-                    return if value {
-                        self.claimed(&key).map(Some)
-                    } else {
-                        Ok(Some(0))
-                    };
+                    return Ok(Some(Found::Claimed));
                 }
             } else if let Some(found) = self.get_property(spec, &key)? {
-                return Ok(Some(found));
+                return Ok(Some(Found::Value(found)));
             }
             if spec.static_values.iter().any(|v| *v.name == *name)
                 && let Some(found) = self.static_value(name)?
             {
-                return Ok(Some(found));
+                return Ok(Some(Found::Value(found)));
             }
-            // An own static function is an ordinary property.
             if !class.automatic_prototype && spec.static_functions.iter().any(|f| *f.name == *name)
             {
-                break;
+                return Ok(Some(Found::Own));
             }
         }
         Ok(None)
@@ -252,16 +264,19 @@ impl Instance {
 
     /// None leaves the read to the ordinary object.
     pub(super) fn get(&self, name: &[u16]) -> Thrown<Option<usize>> {
-        self.find(name, true)
+        Ok(match self.find(name)? {
+            Some(Found::Value(value)) => Some(value),
+            Some(Found::Claimed) => Some(self.claimed(&Name::new(name))?),
+            Some(Found::Own) | None => None,
+        })
     }
 
     /// False leaves the question to the ordinary object.
     pub(super) fn has(&self, name: &[u16]) -> Thrown<bool> {
-        Ok(self.find(name, false)?.is_some())
+        Ok(self.find(name)?.is_some())
     }
 
-    /// True when the classes took the write or refused it.
-    pub(super) fn set(&self, name: &[u16], value: usize) -> Thrown<bool> {
+    pub(super) fn set(&self, name: &[u16], value: usize) -> Thrown<Written> {
         let key = Name::new(name);
         let value = handle(value).cast_const();
         for class in self.chain.iter() {
@@ -272,12 +287,12 @@ impl Instance {
                     unsafe { set(self.context, handle(self.id), key.0, value, &mut thrown) }
                 });
                 if taken {
-                    return Ok(true);
+                    return Ok(Written::Taken);
                 }
             }
             if let Some(entry) = spec.static_values.iter().find(|v| *v.name == *name) {
                 if entry.attributes & READ_ONLY != 0 {
-                    return Ok(true);
+                    return Ok(Written::Refused);
                 }
                 if let Some(set) = entry.set {
                     let taken = throwing!(thrown => {
@@ -285,16 +300,18 @@ impl Instance {
                         unsafe { set(self.context, handle(self.id), key.0, value, &mut thrown) }
                     });
                     if taken {
-                        return Ok(true);
+                        return Ok(Written::Taken);
                     }
                 }
             }
+            // A static function is the object's own property, which answers
+            // for itself.
             if !class.automatic_prototype && spec.static_functions.iter().any(|f| *f.name == *name)
             {
                 break;
             }
         }
-        Ok(false)
+        Ok(Written::Ordinary)
     }
 
     /// None leaves the deletion to the ordinary object.
@@ -323,16 +340,30 @@ impl Instance {
         Ok(None)
     }
 
-    /// The value of a class property, for a descriptor. None leaves the
-    /// question to the ordinary object.
-    fn describe(&self, name: &[u16]) -> Thrown<Option<usize>> {
-        Ok(match self.find(name, false)? {
-            // A hasProperty callback claimed it. The reference reports the
-            // property even when no getProperty supplies it.
-            Some(0) => Some(self.claimed(&Name::new(name)).unwrap_or(0)),
+    /// What a class property's descriptor holds: a value, or `Own` for a
+    /// static function. None leaves the question to the ordinary object.
+    fn describe(&self, name: &[u16]) -> Thrown<Option<Found>> {
+        Ok(match self.find(name)? {
+            Some(Found::Claimed) => Some(Found::Value(self.claimed(&Name::new(name))?)),
             found => found,
         })
     }
+}
+
+/// The class property that answers a name.
+enum Found {
+    Value(usize),
+    /// hasProperty answered. getProperty has not been asked.
+    Claimed,
+    /// A static function, which the object holds as its own property.
+    Own,
+}
+
+/// What the classes did with a write.
+pub(super) enum Written {
+    Taken,
+    Refused,
+    Ordinary,
 }
 
 // The C property entry points. Each returns None when the ordinary object
@@ -375,8 +406,8 @@ pub(super) unsafe fn get_property(
         Err(thrown) => {
             // SAFETY: The caller grants the slot.
             unsafe { report(exception, thrown) };
-            // The reference reads undefined beside the exception.
-            Some(ctx.allocate(Value::Undefined).unwrap_or(0))
+            // A read which threw returns NULL.
+            Some(0)
         }
     }
 }
@@ -397,7 +428,7 @@ pub(super) unsafe fn set_property(
         return false;
     };
     match instance.set(name, value) {
-        Ok(taken) => taken,
+        Ok(written) => !matches!(written, Written::Ordinary),
         Err(thrown) => {
             // SAFETY: The caller grants the slot.
             unsafe { report(exception, thrown) };
@@ -508,6 +539,22 @@ pub(super) fn prepare(ctx: &Arc<OpaqueJSContext>, chain: &ClassChain) -> Result<
         cached(ctx, ClassHook::ToPrimitive)?;
     }
     Ok(())
+}
+
+/// Give a new context's global object a class, then run its initialize
+/// callbacks, base class first.
+pub(super) fn install_global(ctx: &Arc<OpaqueJSContext>, chain: &ClassChain) -> Option<()> {
+    prepare(ctx, chain).ok()?;
+    cached(ctx, ClassHook::Handler).ok()?;
+    let object = ctx.install_class_global(chain).ok()?;
+    ctx.register_class_finalizer(object, chain);
+    let context = ptr::without_provenance(ctx.context_token());
+    for initialize in chain.iter().rev().filter_map(|c| c.spec.initialize) {
+        // SAFETY: The class creator guarantees live C functions. The context
+        // and its global object are live, and no lock is held.
+        unsafe { initialize(context, handle(object)) };
+    }
+    Some(())
 }
 
 /// Make an instance and run its initialize callbacks, base class first.
@@ -621,6 +668,13 @@ impl Call<'_> {
             .ok_or_else(fail)?;
         let target = self.args.get(1).ok_or_else(fail)?.addr();
         let id = self.ctx.proxied_instance(target);
+        if operation == u64::from(GLOBAL) {
+            let global = self
+                .ctx
+                .global_object()
+                .is_some_and(|global| global != id && self.ctx.stands_for(global, id));
+            return self.allocate(Value::Boolean(global));
+        }
         if operation == u64::from(KEYS) {
             let names = class_names(self.ctx, id, Listing::All).ok_or_else(fail)?;
             let mut items = Vec::with_capacity(names.len());
@@ -630,19 +684,27 @@ impl Call<'_> {
             return self.made(self.ctx.make_object(Some(&items)));
         }
         let name = self.string_argument(2).ok_or_else(fail)?;
-        let instance = Instance::of(self.ctx, self.context, id).ok_or_else(fail)?;
         let miss = self.function;
+        // A global object's class may change no property operation.
+        let Some(instance) = Instance::of(self.ctx, self.context, id) else {
+            return Ok(miss);
+        };
         match u32::try_from(operation).map_err(|_| fail())? {
             GET => Ok(instance.get(&name)?.unwrap_or(miss)),
             SET => {
                 let value = self.args.get(3).ok_or_else(fail)?.addr();
                 // A write to an inheriting object is an ordinary one.
-                if self.args.get(4).is_none_or(|r| r.addr() != id) {
-                    Ok(miss)
-                } else if instance.set(&name, value)? {
-                    self.boolean(true)
-                } else {
-                    Ok(target)
+                if self
+                    .args
+                    .get(4)
+                    .is_none_or(|r| !self.ctx.stands_for(r.addr(), id))
+                {
+                    return Ok(miss);
+                }
+                match instance.set(&name, value)? {
+                    Written::Taken => self.boolean(true),
+                    Written::Refused => self.allocate(Value::Number(0.0)),
+                    Written::Ordinary => Ok(miss),
                 }
             }
             HAS => {
@@ -656,11 +718,11 @@ impl Call<'_> {
                 Some(deleted) => self.boolean(deleted),
                 None => Ok(miss),
             },
-            DESCRIBE => match instance.describe(&name)? {
-                Some(0) => self.allocate(Value::Undefined),
-                Some(value) => Ok(value),
-                None => Ok(miss),
-            },
+            DESCRIBE => Ok(match instance.describe(&name)? {
+                Some(Found::Value(value)) => value,
+                Some(_) => target,
+                None => miss,
+            }),
             _ => Err(fail()),
         }
     }
@@ -672,7 +734,8 @@ impl Call<'_> {
     }
 
     fn to_primitive(&self) -> Thrown<usize> {
-        if self.ctx.class_chain(self.this).is_none() {
+        // The global object is not an instance that converts itself.
+        if self.ctx.class_chain(self.this).is_none() || self.ctx.is_global(self.this) {
             let message =
                 "JSCallbackObject[Symbol.toPrimitive] method called on incompatible |this| value.";
             let error = self.ctx.make_type_error(message);

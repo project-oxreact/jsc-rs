@@ -118,7 +118,7 @@ pub(in crate::embedding) struct StaticValue {
     pub(in crate::embedding) attributes: c_uint,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(in crate::embedding) struct StaticFunction {
     pub(in crate::embedding) name: Box<[u16]>,
     pub(in crate::embedding) callback: JSObjectCallAsFunctionCallback,

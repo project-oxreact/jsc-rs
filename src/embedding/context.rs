@@ -100,6 +100,7 @@ pub struct OpaqueJSContext {
 }
 
 impl OpaqueJSContext {
+    #[cfg(test)]
     pub(super) fn create() -> Option<usize> {
         Self::create_in_group(0)
     }

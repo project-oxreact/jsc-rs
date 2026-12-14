@@ -313,6 +313,13 @@ impl Object {
                 return false;
             }
         }
+        // Deleting a static function of a C class only answers; the reference
+        // goes on holding it.
+        if let Some(fields) = &self.private_fields
+            && let Some(function) = fields.class_functions.iter().find(|f| f.key == *key)
+        {
+            return !function.dont_delete;
+        }
         let class_name = self.class_tag(key);
         match self.props.get(key) {
             None => true,
