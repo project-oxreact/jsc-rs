@@ -358,3 +358,29 @@ fn widened_instructions_have_one_entry_and_no_phantom_edges() {
     block.captured = &[1];
     assert_eq!(block.tier_map(1024), Err(LinkError::Invalid(0)));
 }
+
+#[test]
+fn aliased_formals_stay_rooted_after_direct_arguments_creation() {
+    let script = compile(&text(
+        "function f(x,y){arguments[0]=y;gc();return x}f(1,42)",
+    ))
+    .unwrap();
+    let block = script.layout().remove(1);
+    let map = block.tier_map(100_000).unwrap();
+    assert!(
+        map.sites
+            .iter()
+            .any(|s| s.instruction.opcode.name == "op_create_direct_arguments")
+    );
+    let ret = map
+        .sites
+        .iter()
+        .find(|s| s.instruction.opcode.name == "op_ret" && s.reachable)
+        .unwrap();
+    let roots = map.root_map(ret.instruction.pc.start).unwrap();
+    for arg in 6..8 {
+        assert!(!ret.live_in.contains(&(arg as i32)));
+        assert!(roots.contains(Slot::Argument(arg)));
+    }
+    assert_eq!(script.execute_value(100_000).unwrap().to_string(), "42");
+}

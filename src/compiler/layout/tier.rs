@@ -86,6 +86,7 @@ pub struct TierMap<'a> {
     locals: usize,
     parameters: usize,
     dynamic_scope: bool,
+    aliased_arguments: bool,
 }
 
 impl<'a> TierMap<'a> {
@@ -105,7 +106,8 @@ impl<'a> TierMap<'a> {
     }
 
     /// Convert to the Baseline owner's materialized-frame map. Retain the
-    /// frame header and lexical captures even when dead in local dataflow.
+    /// frame header, aliased formals and lexical captures even when dead
+    /// in local dataflow. Extra actuals remain in VM-managed storage.
     /// Direct eval can observe runtime-selected bindings, so the consumer
     /// must retain that frame instead of using a reduced map.
     pub fn root_map(&self, pc: usize) -> Result<RootMap, LinkError> {
@@ -118,11 +120,16 @@ impl<'a> TierMap<'a> {
         }
         let layout = Layout::new(self.locals, FIRST_ARGUMENT + self.parameters, 0)
             .map_err(LinkError::Frame)?;
-        let mut slots: Vec<_> = (0..FIRST_ARGUMENT).map(Slot::Argument).collect();
+        let pinned = if self.aliased_arguments {
+            FIRST_ARGUMENT + self.parameters
+        } else {
+            FIRST_ARGUMENT
+        };
+        let mut slots: Vec<_> = (0..pinned).map(Slot::Argument).collect();
         for &reg in &site.live_in {
             if reg < 0 {
                 slots.push(Slot::Local((!reg) as usize));
-            } else if reg >= FIRST_ARGUMENT as i32 {
+            } else if reg >= pinned as i32 {
                 slots.push(Slot::Argument(reg as usize));
             }
         }
@@ -260,7 +267,17 @@ impl<'a> BlockLayout<'a> {
                 }
             }
         }
+        let aliased_arguments = sites.iter().any(|s| {
+            matches!(
+                s.instruction.opcode.name,
+                "op_create_direct_arguments"
+                    | "op_get_from_arguments"
+                    | "op_put_to_arguments"
+                    | "op_get_argument"
+            )
+        });
         Ok(TierMap {
+            aliased_arguments,
             sites,
             live_ranges,
             captured: self.captured,

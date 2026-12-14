@@ -158,3 +158,54 @@ fn relink_is_atomic_and_requires_the_original_context() {
     assert_eq!(script.execute_value(100_000).unwrap().to_string(), "42");
     assert_eq!(script.detach_bytecode().unwrap().1, bytes);
 }
+
+#[test]
+fn stale_schema_and_invalid_targets_fail_even_with_a_valid_checksum() {
+    use jsc_rs::emitter::{Bytecode, Emitter, opcode_id};
+    let mut builder = Emitter::new();
+    let done = builder.new_label();
+    builder
+        .branch(opcode_id("op_jmp").unwrap(), &[], done)
+        .unwrap();
+    for _ in 0..200 {
+        builder.emit(opcode_id("op_nop").unwrap(), &[]).unwrap();
+    }
+    builder.bind(done).unwrap();
+    builder.emit(opcode_id("op_nop").unwrap(), &[]).unwrap();
+    let original = builder.finish().unwrap().cache_bytes().unwrap();
+    let end = original.len() - 8;
+    let check = |mut entry: Vec<u8>| {
+        let hash = entry[..end].iter().fold(0xcbf29ce484222325u64, |h, &byte| {
+            (h ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+        });
+        entry[end..].copy_from_slice(&hash.to_le_bytes());
+        Bytecode::from_cache(&entry, entry.len()).is_some()
+    };
+    assert!(check(original.clone()));
+    let mut old = original.clone();
+    old[7] = 1;
+    assert!(!check(old));
+    let mut stale = original.clone();
+    stale[8] ^= 1;
+    assert!(!check(stale));
+    for displacement in [0i32, 1, -1, i32::MAX] {
+        let mut invalid = original.clone();
+        invalid[end - 4..end].copy_from_slice(&displacement.to_le_bytes());
+        assert!(!check(invalid));
+    }
+}
+
+#[test]
+fn graph_images_are_bound_to_relocated_source_labels() {
+    let build = |id: &'static str| {
+        let files = HashMap::from([(id, "export const result=42")]);
+        modules::link(id, &files).unwrap().compile().unwrap()
+    };
+    let (mut tables, image) = build("alpha").detach_bytecode().unwrap();
+    let (_, foreign) = build("bravo").detach_bytecode().unwrap();
+    assert_eq!(image.len(), foreign.len());
+    assert!(tables.relink(&foreign, foreign.len()).is_none());
+    let loaded = tables.relink(&image, image.len()).unwrap();
+    assert_eq!(loaded.layout()[0].source[0].id, "alpha");
+    loaded.execute_value(100_000).unwrap();
+}
