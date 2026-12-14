@@ -93,6 +93,32 @@
     }
   },
   "clients": 13,
+  "tier_entries": {
+    "recorded": true,
+    "modes": {
+      "baseline": {
+        "cases": 11,
+        "with_entries": 1,
+        "entries": 460
+      },
+      "dfg": {
+        "cases": 11,
+        "with_entries": 1,
+        "entries": 933
+      },
+      "ftl": {
+        "cases": 11,
+        "with_entries": 1,
+        "entries": 966
+      },
+      "auto": {
+        "cases": 11,
+        "with_entries": 1,
+        "entries": 461
+      }
+    },
+    "ok": true
+  },
   "test262": {
     "open": 387,
     "gained": 0,

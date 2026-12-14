@@ -26,6 +26,15 @@ exact input in the recorded environment.
 
 - Paired clients matched: 13
 
+## Tier entries
+
+| mode | cases | cases with entries | total entries |
+| --- | ---: | ---: | ---: |
+| auto | 11 | 1 | 461 |
+| baseline | 11 | 1 | 460 |
+| dfg | 11 | 1 | 933 |
+| ftl | 11 | 1 | 966 |
+
 ## Test262 open rows
 
 - Open rows: 387
