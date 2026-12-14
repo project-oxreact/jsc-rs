@@ -8,9 +8,14 @@
 //! * `Source/JavaScriptCore/runtime/TemporalPlainDate.h` and `.cpp`
 //! * `Source/JavaScriptCore/runtime/TemporalPlainDateConstructor.cpp`
 //! * `Source/JavaScriptCore/runtime/TemporalPlainDatePrototype.cpp`
+//! * `Source/JavaScriptCore/runtime/TemporalInstant.h` and `.cpp`
+//! * `Source/JavaScriptCore/runtime/TemporalInstantConstructor.cpp`
+//! * `Source/JavaScriptCore/runtime/TemporalInstantPrototype.cpp`
 //! * `Source/JavaScriptCore/runtime/TemporalDuration.cpp`
 //! * `Source/JavaScriptCore/runtime/ISO8601.h` and `.cpp`
 //! * `Source/JavaScriptCore/runtime/temporal/core/ISOArithmetic.cpp`
+//! * `Source/JavaScriptCore/runtime/temporal/core/InstantCore.cpp`
+//! * `Source/JavaScriptCore/runtime/temporal/core/Rounding.cpp`
 //! * `Source/JavaScriptCore/runtime/temporal/core/CalendarFields.cpp`
 //! * `Source/JavaScriptCore/runtime/temporal/core/DurationArithmetic.cpp`
 //!
@@ -45,10 +50,12 @@
 // ===== Source/JavaScriptCore/runtime/TemporalPlainDate.cpp =====
 // ===== Source/JavaScriptCore/runtime/TemporalPlainDateConstructor.cpp =====
 // ===== Source/JavaScriptCore/runtime/TemporalPlainDatePrototype.cpp =====
+// ===== Source/JavaScriptCore/runtime/TemporalInstant{,Constructor,Prototype}.cpp =====
 // ===== Source/JavaScriptCore/runtime/TemporalDuration.cpp =====
 // ===== Source/JavaScriptCore/runtime/ISO8601.h, ISO8601.cpp =====
-// ===== Source/JavaScriptCore/runtime/temporal/core/{ISOArithmetic,CalendarFields,DurationArithmetic}.cpp =====
+// ===== Source/JavaScriptCore/runtime/temporal/core/{ISOArithmetic,InstantCore,Rounding,CalendarFields,DurationArithmetic}.cpp =====
 //
+// Copyright (C) 2021 Igalia S.L. All rights reserved.
 // Copyright (C) 2021-2026 Apple Inc. All rights reserved.
 // Copyright (C) 2021-2022 Sony Interactive Entertainment Inc.
 //
@@ -74,6 +81,7 @@
 // THE POSSIBILITY OF SUCH DAMAGE.
 // ===== end of retained notices =====
 
+pub(crate) mod instant;
 pub(crate) mod iso;
 pub(crate) mod parse;
 #[cfg(test)]

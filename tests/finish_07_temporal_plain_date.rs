@@ -25,14 +25,7 @@ fn run_rust(source: &str) -> Vec<String> {
 }
 
 fn native_jsc_path() -> Option<PathBuf> {
-    if let Ok(path) = std::env::var("NATIVE_JSC") {
-        let p = PathBuf::from(path);
-        if p.exists() {
-            return Some(p);
-        }
-    }
-    let fallback = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../native-jsc");
-    fallback.exists().then_some(fallback)
+    std::env::var_os("NATIVE_JSC").map(PathBuf::from)
 }
 
 fn run_native(jsc: &PathBuf, source: &str) -> Vec<String> {
@@ -440,7 +433,6 @@ fn temporal_exposes_no_placeholder_constructors_and_survives_gc() {
     let out = run_rust(
         r#"
         print("absent constructors:",
-          typeof Temporal.Instant,
           typeof Temporal.Duration,
           typeof Temporal.PlainTime,
           typeof Temporal.PlainDateTime,
@@ -468,7 +460,7 @@ fn temporal_exposes_no_placeholder_constructors_and_survives_gc() {
     assert_eq!(
         out,
         [
-            "absent constructors: undefined undefined undefined undefined undefined undefined undefined undefined",
+            "absent constructors: undefined undefined undefined undefined undefined undefined undefined",
             "absent cross-type methods: undefined undefined undefined undefined undefined undefined undefined",
             "gc survivor: 2024-02-29 2024 2 29 true",
         ]

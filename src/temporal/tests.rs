@@ -151,3 +151,139 @@ fn parsing_and_duration_rollover() {
     let date_dur = to_date_duration_record_without_time(dur).unwrap();
     assert_eq!(date_dur.days, -1);
 }
+
+#[test]
+fn instant_subsecond_boundaries_arithmetic_rounding_and_parsing() {
+    use super::instant::{
+        ExactTime, MAX_EPOCH_NS, MIN_EPOCH_NS, Precision, RoundingMode, TimeUnit, format_instant,
+    };
+    use super::parse::{parse_instant_string, parse_time_zone_offset_or_utc};
+
+    assert!(ExactTime::from_epoch_nanoseconds(MIN_EPOCH_NS).is_ok());
+    assert!(ExactTime::from_epoch_nanoseconds(MAX_EPOCH_NS).is_ok());
+    assert!(ExactTime::from_epoch_nanoseconds(MIN_EPOCH_NS - 1).is_err());
+    assert!(ExactTime::from_epoch_nanoseconds(MAX_EPOCH_NS + 1).is_err());
+
+    // Signed subsecond floor boundaries around epoch 0
+    let neg1 = ExactTime::from_epoch_nanoseconds(-1).unwrap();
+    assert_eq!(neg1.floor_epoch_milliseconds(), -1);
+    assert_eq!(
+        format_instant(neg1, None, Precision::Auto),
+        "1969-12-31T23:59:59.999999999Z"
+    );
+    let neg_1ms = ExactTime::from_epoch_nanoseconds(-1_000_000).unwrap();
+    assert_eq!(neg_1ms.floor_epoch_milliseconds(), -1);
+    assert_eq!(
+        format_instant(neg_1ms, None, Precision::Auto),
+        "1969-12-31T23:59:59.999Z"
+    );
+    let neg_1ms_1ns = ExactTime::from_epoch_nanoseconds(-1_000_001).unwrap();
+    assert_eq!(neg_1ms_1ns.floor_epoch_milliseconds(), -2);
+    assert_eq!(
+        format_instant(neg_1ms_1ns, None, Precision::Auto),
+        "1969-12-31T23:59:59.998999999Z"
+    );
+
+    // Exact nanosecond add / subtract across signed 0 boundary
+    let back_to_zero = neg1
+        .add_duration(
+            Duration {
+                nanoseconds: 1,
+                ..Duration::default()
+            },
+            false,
+        )
+        .unwrap();
+    assert_eq!(back_to_zero.0, 0);
+    assert!(
+        neg1.add_duration(
+            Duration {
+                days: 1,
+                ..Duration::default()
+            },
+            false
+        )
+        .is_err()
+    );
+    assert!(
+        ExactTime(MAX_EPOCH_NS)
+            .add_duration(
+                Duration {
+                    nanoseconds: 1,
+                    ..Duration::default()
+                },
+                false
+            )
+            .is_err()
+    );
+
+    // Rounding directions on negative subsecond instant (-1.5s = -1_500_000_000ns)
+    let neg_half = ExactTime(-1_500_000_000);
+    assert_eq!(
+        neg_half
+            .round(1, TimeUnit::Second, RoundingMode::HalfExpand)
+            .unwrap()
+            .0,
+        -1_000_000_000
+    );
+    assert_eq!(
+        neg_half
+            .round(1, TimeUnit::Second, RoundingMode::HalfTrunc)
+            .unwrap()
+            .0,
+        -2_000_000_000
+    );
+    assert_eq!(
+        neg_half
+            .round(1, TimeUnit::Second, RoundingMode::HalfEven)
+            .unwrap()
+            .0,
+        -2_000_000_000
+    );
+    assert_eq!(
+        neg_half
+            .round(1, TimeUnit::Second, RoundingMode::Ceil)
+            .unwrap()
+            .0,
+        -1_000_000_000
+    );
+    assert_eq!(
+        neg_half
+            .round(1, TimeUnit::Second, RoundingMode::Floor)
+            .unwrap()
+            .0,
+        -2_000_000_000
+    );
+
+    // Parsing instant strings & year-zero timezone strings
+    assert_eq!(
+        parse_instant_string("1969-12-31T23:59:59.999999999Z").unwrap(),
+        neg1
+    );
+    assert_eq!(
+        parse_instant_string("1970-01-01T01:00:00+01:00").unwrap().0,
+        0
+    );
+    assert_eq!(
+        parse_instant_string("-271821-04-20T00:00:00Z").unwrap().0,
+        MIN_EPOCH_NS
+    );
+    assert_eq!(
+        parse_instant_string("+275760-09-13T00:00:00Z").unwrap().0,
+        MAX_EPOCH_NS
+    );
+    assert!(parse_instant_string("-271821-04-19T23:59:59.999999999Z").is_err());
+    assert!(parse_instant_string("+275760-09-13T00:00:00.000000001Z").is_err());
+    assert!(parse_instant_string("1970-01-01T00:00:00").is_err());
+
+    assert_eq!(parse_time_zone_offset_or_utc("UTC").unwrap(), 0);
+    assert_eq!(
+        parse_time_zone_offset_or_utc("+02:30").unwrap(),
+        9_000_000_000_000
+    );
+    assert_eq!(
+        parse_time_zone_offset_or_utc("0000-01-01T00:00:00Z").unwrap(),
+        0
+    );
+    assert!(parse_time_zone_offset_or_utc("-000000-01-01T00:00:00Z").is_err());
+}

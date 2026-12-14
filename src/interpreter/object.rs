@@ -230,8 +230,9 @@ pub(crate) struct Realm {
     dates: DateSlots,
     // The parsed locale behind each branded Intl.Locale object.
     locales: intl::LocaleSlots,
-    // Branded Temporal.PlainDate slots.
+    // Branded Temporal.PlainDate and Temporal.Instant slots.
     plain_dates: temporal::PlainDateSlots,
+    instants: temporal::InstantSlots,
     // The last successful match's legacy RegExp static values.
     legacy_regexp: RefCell<regex_legacy::LegacyRegExpState>,
     weak_random: Cell<Option<weak_random::WeakRandom>>,
@@ -528,6 +529,7 @@ impl Realm {
         self.dates.retain(|id| vm.is_live(id).unwrap_or(true));
         self.locales.retain(|id| vm.is_live(id).unwrap_or(true));
         self.plain_dates.retain(|id| vm.is_live(id).unwrap_or(true));
+        self.instants.retain(|id| vm.is_live(id).unwrap_or(true));
         self.typed.retain_live(&self.space);
         self.wasm.retain_live(self);
     }
