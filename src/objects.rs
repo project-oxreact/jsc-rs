@@ -1421,12 +1421,10 @@ impl ObjectSpace {
             return Ok((Decision::Slow(SlowReason::StaleSnapshot), None, false));
         }
 
-        // Own data shadows every prototype, including a proxy, for a get.
-        // Resolve a get from the receiver shape alone so a proxy prototype
-        // cannot turn a plain own load into a stale-chain miss. Writes and
-        // `in` keep the ordinary path because a proxy prototype can observe
-        // them (the pinned engine invokes its set/has traps even when the
-        // receiver owns a data property).
+        // Own data shadows every prototype, including a proxy. Resolve a get
+        // from the receiver shape alone so a proxy prototype cannot turn a
+        // plain own load into a stale-chain miss. Writes and `in` are not
+        // resolved this way yet, so under a proxy prototype they stay slow.
         let own = (cache.kind() == crate::inline_cache::AccessKind::Get)
             .then(|| {
                 let shapes = self.shapes.borrow();

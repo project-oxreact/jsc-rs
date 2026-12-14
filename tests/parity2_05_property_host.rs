@@ -65,7 +65,7 @@ fn retained_sites_follow_later_requests() {
     let mut run = |source: &str| app.evaluate(&units(source), 100_000).unwrap();
     let reader = run("var o={x:1}; var list=[1,2]; (function(){return o.x+' '+list[1]})");
     let writer = run("(function(){o.x=10; list[1]=20; return o.x+' '+list[1]})");
-    let mut call = |app: &mut Context<_>, function| {
+    let call = |app: &mut Context<_>, function| {
         app.call(function, &[], 100_000)
             .unwrap()
             .value()

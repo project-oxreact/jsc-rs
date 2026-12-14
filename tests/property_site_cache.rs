@@ -1314,13 +1314,17 @@ fn own_data_shadows_proxy_prototype_and_survives_shape_change_and_gc() {
         function hasOwn(o) { return 'own' in o; }
         function hasInherited(o) { return 'inherited' in o; }
         let getTraps = 0, hasTraps = 0, setTraps = 0;
-        let proxy = new Proxy({ inherited: 5 }, {
+        let proxy = new Proxy({ inherited: 5, own: 5 }, {
             get(t, k) { getTraps++; return t[k]; },
             has(t, k) { hasTraps++; return k in t; },
             set(t, k, v) { setTraps++; t[k] = v; return true; }
         });
         let child = Object.create(proxy);
-        child.own = 7;
+        // A plain assignment would only run the trap: the property has to be
+        // defined to be the receiver's own.
+        Object.defineProperty(child, 'own',
+            { value: 7, writable: true, enumerable: true, configurable: true });
+        child.other = 1;
         let sum = 0;
         for (let i = 0; i < 8; i++) {
             sum += readOwn(child);
@@ -1359,21 +1363,8 @@ fn own_data_shadows_proxy_prototype_and_survives_shape_change_and_gc() {
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join(" ");
-    let fields: Vec<_> = line.split_whitespace().collect();
-    assert_eq!(fields.len(), 4, "{line}");
-    let get_traps: u64 = fields[1].parse().expect("get traps");
-    let has_traps: u64 = fields[2].parse().expect("has traps");
-    let set_traps: u64 = fields[3].parse().expect("set traps");
-    assert!(
-        get_traps > 0,
-        "inherited reads must observe the getter trap: {line}"
-    );
-    // The interpreter's ordinary `in` path and the pinned shell currently
-    // differ on has traps at a proxy prototype; the cache must not change
-    // that result, which `assert_same_as_uncached` already checks.
-    let _ = has_traps;
-    assert!(
-        set_traps > 0,
-        "own writes must still run the ordinary set path: {line}"
-    );
+    // As the pinned shell prints it: inherited reads and `in` reach the traps,
+    // the deleted own property is read from the proxy, and only the write of
+    // `other` runs the set trap. Writes of own data run none.
+    assert_eq!(line, "105 18 9 1");
 }
