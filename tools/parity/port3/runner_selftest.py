@@ -115,6 +115,11 @@ def test_classification() -> None:
     check(both["native_class"] == "SyntaxError" and both["rust_class"] == "SyntaxError", "classes")
     check(both["native_phase"] == "parse" and both["rust_phase"] == "parse", "phases")
 
+    late = result(3, stdout=runner.STARTED+"\nException: SyntaxError: thrown at runtime")
+    check(not runner.negative_ok(negative, late), "runtime error cannot satisfy a parse rejection")
+    runtime_syntax = runner.parse_metadata(source("negative:\n  phase: runtime\n  type: SyntaxError\n"))
+    check(runner.negative_ok(runtime_syntax, late), "runtime SyntaxError")
+    check(not runner.negative_ok(runtime_syntax, native), "parser error cannot satisfy runtime expectation")
     wrong = runner.classify(negative, "sloppy", native, result(0))
     check(wrong["status"] == "rust-fail", "negative not thrown")
 
@@ -124,7 +129,7 @@ def test_classification() -> None:
     mismatch = runner.classify(
         runtime,
         "sloppy",
-        result(3, stdout="Exception: TypeError: x"),
+        result(3, stdout=runner.STARTED+"\nException: TypeError: x"),
         result(3, stdout="Exception: ReferenceError: x"),
     )
     check(mismatch["status"] == "rust-fail", "wrong negative class")

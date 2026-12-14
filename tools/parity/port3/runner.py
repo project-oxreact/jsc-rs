@@ -35,6 +35,7 @@ FRONTMATTER = re.compile(rb"/\*---(.*?)---\*/", re.S)
 CLASS_RE = re.compile(r"(?:Exception:\s*)?([A-Za-z][A-Za-z0-9_]*Error)\b")
 UNSUPPORTED_RE = re.compile(r"\bUnsupported\b|\bnot implemented\b", re.I)
 FAILURE_MARKERS = ("Test262Error", "Test262:AsyncTestFailure", "Test262: This statement")
+STARTED = "Test262:Port3EnteredRuntime"
 ASYNC_OK = "Test262:AsyncTestComplete"
 ASYNC_FAIL = "Test262:AsyncTestFailure"
 
@@ -108,7 +109,7 @@ class BlobStore:
             return self.cache[relative]
         try:
             data = subprocess.check_output(
-                ["git", "-C", self.checkout, "show", f"{self.revision}:JSTests/test262/{relative}"],
+                ["git", "--no-lazy-fetch", "-C", self.checkout, "show", f"{self.revision}:JSTests/test262/{relative}"],
                 stderr=subprocess.DEVNULL,
             )
         except subprocess.CalledProcessError as error:
@@ -197,6 +198,8 @@ def modes_for(meta: dict) -> list[str]:
 
 
 def unsupported_reason(meta: dict, include_unsupported: bool) -> str | None:
+    if meta["raw"] and meta["negative"]:
+        return "cannot instrument a raw negative for phase"
     if meta["module"]:
         return "module mode is not implemented in this slice"
     if include_unsupported:
@@ -213,6 +216,10 @@ def assemble(store: BlobStore, source: bytes, meta: dict, mode: str) -> tuple[by
     parts = []
     if mode == "strict":
         parts.append(b'"use strict";\n')
+    # SyntaxError is also a valid runtime exception. A marker in the
+    # same script distinguishes evaluation from early/parse rejection.
+    if meta["negative"]:
+        parts.append(f'print("{STARTED}");\n'.encode())
     try:
         parts.append(store.read("harness/sta.js"))
         parts.append(b"\n")
@@ -249,18 +256,8 @@ def run_engine(engine: str, code: bytes, mode: str, async_case: bool, work: path
     safe = re.sub(r"[^A-Za-z0-9_.-]", "_", pathlib.Path(engine).name)
     path = work / f"{safe}-{os.getpid()}-{uuid.uuid4().hex}.js"
     path.write_bytes(code)
-    if engine == "native":
-        if mode == "module":
-            argv = [f"--module-file={path}"]
-        elif async_case:
-            argv = ["--test262-async", str(path)]
-        else:
-            argv = [str(path)]
-    else:
-        if mode == "module":
-            argv = [f"--module-file={path}"]
-        else:
-            argv = [str(path)]
+    # doneprintHandle.js reports async completion to stdout on both shells.
+    argv = [f"--module-file={path}"] if mode == "module" else [str(path)]
     try:
         process = subprocess.run(
             [engine, *argv],
@@ -294,13 +291,13 @@ def observed_phase(meta: dict, result: dict) -> str:
     if result["timeout"]:
         return "timeout"
     cls = error_class(result["stderr"] + "\n" + result["stdout"])
-    if cls == "SyntaxError":
-        return "parse"
     if result["exit"] == 0:
         return "none"
-    if meta.get("negative") and meta["negative"].get("phase") == "resolution":
-        return "resolution"
-    return "runtime"
+    if STARTED in result["stdout"].splitlines():
+        return "runtime"
+    if cls == "SyntaxError":
+        return "parse"
+    return "unknown" if meta.get("negative") else "runtime"
 
 
 def positive_ok(result: dict, async_case: bool) -> bool:
@@ -322,9 +319,10 @@ def negative_ok(meta: dict, result: dict) -> bool:
         return False
     expected_type = negative.get("type") or "SyntaxError"
     cls = error_class(result["stderr"] + "\n" + result["stdout"])
-    if negative.get("phase") in ("parse", "early"):
-        return cls == expected_type
-    return cls == expected_type
+    expected_phase = negative.get("phase")
+    if expected_phase == "early":
+        expected_phase = "parse"
+    return cls == expected_type and observed_phase(meta, result) == expected_phase
 
 
 def classify(meta: dict, mode: str, native: dict, rust: dict) -> dict:
@@ -447,7 +445,7 @@ def main() -> int:
     parser.add_argument(
         "--rust",
         default=os.environ.get(
-            "PARITY_RUST_SHELL", str(HERE.parents[3] / "round3" / "before")
+            "PARITY_RUST_SHELL", str(pathlib.Path(os.environ.get("CARGO_TARGET_DIR", HERE.parents[2] / "target")) / "release" / "jsc")
         ),
     )
     parser.add_argument("--webkit", default=os.environ.get("WEBKIT_SOURCE", ""))
@@ -489,7 +487,7 @@ def main() -> int:
                 print(f"runner: {failure}", file=sys.stderr)
                 return 2
 
-        if options.paths:
+        if options.paths is not None:
             paths = options.paths
         else:
             count = options.sample or len(SAMPLE)
@@ -497,6 +495,8 @@ def main() -> int:
         if options.limit:
             paths = paths[: options.limit]
 
+        if not paths or len(paths) != len(set(paths)):
+            parser.error("expected a nonempty list of distinct test paths")
         rows = []
         if options.workers == 1:
             rows = [
