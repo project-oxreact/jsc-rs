@@ -5,16 +5,17 @@
 
 use super::mutation::{Cost, data, edit, link, payload_units};
 use super::{Entry, MAX_OBJECTS, MAX_UNITS, Object, OpaqueJSContext, Value, Values, fresh_id};
+use crate::embedding::ffi::{ClassSpec, Finalizer, JSObjectInitializeCallback};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr;
 use std::sync::{Arc, LazyLock, Mutex};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Class {
     id: usize,
     automatic_prototype: bool,
-    names: crate::embedding::JSObjectGetPropertyNamesCallback,
+    spec: Arc<ClassSpec>,
 }
 
 // Uncached prototypes by their (Object.prototype, class) cache key.
@@ -37,14 +38,14 @@ static CLASSES: LazyLock<Mutex<HashMap<usize, Retained>>> =
 pub(in crate::embedding) fn create(
     automatic_prototype: bool,
     parent: usize,
-    names: crate::embedding::JSObjectGetPropertyNamesCallback,
+    spec: ClassSpec,
 ) -> Option<usize> {
     let mut classes = CLASSES.lock().ok()?;
     let id = fresh_id()?;
     let mut chain = vec![Class {
         id,
         automatic_prototype,
-        names,
+        spec: Arc::new(spec),
     }];
     if parent != 0 {
         let parent = &classes.get(&parent)?.class;
@@ -95,9 +96,11 @@ impl PrivateProperties {
     pub(super) fn enumerators(
         &self,
     ) -> impl Iterator<Item = crate::embedding::ffi::Enumerator> + '_ {
-        self.class
-            .iter()
-            .flat_map(|chain| chain.iter().filter_map(|class| class.names))
+        self.class.iter().flat_map(|chain| {
+            chain
+                .iter()
+                .filter_map(|class| class.spec.get_property_names)
+        })
     }
 }
 
@@ -140,8 +143,30 @@ impl OpaqueJSContext {
             self.publish_class_object(&mut values, prototype, None, parent);
             parent = Some(prototype);
         }
+        let finalize: Vec<_> = chain.iter().filter_map(|c| c.spec.finalize).collect();
         self.publish_class_object(&mut values, id, Some(chain), parent);
+        drop(values);
+        self.register_finalizer(Finalizer::new(id, finalize));
         Some(id)
+    }
+
+    /// The `initialize` callbacks of an instance, base class first.
+    pub(in crate::embedding) fn initializers(
+        &self,
+        object: usize,
+    ) -> Vec<JSObjectInitializeCallback> {
+        let Ok(values) = self.values.lock() else {
+            return Vec::new();
+        };
+        data(values.get(&object))
+            .and_then(|(_, props)| props.private.as_ref()?.class.as_ref())
+            .map_or_else(Vec::new, |chain| {
+                chain
+                    .iter()
+                    .rev()
+                    .filter_map(|c| c.spec.initialize)
+                    .collect()
+            })
     }
 
     // Stage uncached prototypes before publishing anything. A class
@@ -301,12 +326,12 @@ mod tests {
     fn retained_class_identity_is_independent_of_prototypes_and_handles() {
         let id = OpaqueJSContext::create().unwrap();
         let ctx = OpaqueJSContext::lookup(id).unwrap();
-        let base = create(true, 0, None).unwrap();
-        let parent = create(false, base, None).unwrap();
-        let child = create(true, parent, None).unwrap();
+        let base = create(true, 0, ClassSpec::default()).unwrap();
+        let parent = create(false, base, ClassSpec::default()).unwrap();
+        let child = create(true, parent, ClassSpec::default()).unwrap();
         release(base);
         release(parent);
-        assert!(create(true, parent, None).is_none());
+        assert!(create(true, parent, ClassSpec::default()).is_none());
         let obj = ctx.make_class_object(child, ptr::null_mut()).unwrap();
         let proto = ctx.prototype(obj).unwrap();
         // NoAutomaticPrototype on the middle class cuts off the JS
@@ -328,7 +353,7 @@ mod tests {
         let group = OpaqueJSContextGroup::create().unwrap();
         let id = OpaqueJSContext::create_in_group(group).unwrap();
         let ctx = OpaqueJSContext::lookup(id).unwrap();
-        let class = create(true, 0, None).unwrap();
+        let class = create(true, 0, ClassSpec::default()).unwrap();
         let mut bytes = [0u8; 3];
         let initial = ptr::from_mut(&mut bytes[1]).cast();
         let obj = ctx.make_class_object(class, initial).unwrap();
@@ -362,7 +387,7 @@ mod tests {
     fn concurrent_slots_and_group_retirement_are_serialized() {
         let id = OpaqueJSContext::create().unwrap();
         let ctx = OpaqueJSContext::lookup(id).unwrap();
-        let class = create(false, 0, None).unwrap();
+        let class = create(false, 0, ClassSpec::default()).unwrap();
         let obj = ctx.make_class_object(class, ptr::null_mut()).unwrap();
         let bytes = [1u8, 2];
         let barrier = std::sync::Barrier::new(3);
@@ -408,7 +433,7 @@ mod tests {
 
     #[test]
     fn private_cycles_follow_group_lifetime_without_protection_counts() {
-        let class = create(true, 0, None).unwrap();
+        let class = create(true, 0, ClassSpec::default()).unwrap();
         let weak_class = Arc::downgrade(&CLASSES.lock().unwrap()[&class].class);
         let group = OpaqueJSContextGroup::create().unwrap();
         let first = OpaqueJSContext::create_in_group(group).unwrap();
@@ -450,7 +475,7 @@ mod tests {
     fn rejected_writes_preserve_links_and_private_payload_budget() {
         let id = OpaqueJSContext::create().unwrap();
         let ctx = OpaqueJSContext::lookup(id).unwrap();
-        let class = create(false, 0, None).unwrap();
+        let class = create(false, 0, ClassSpec::default()).unwrap();
         let owner = ctx.make_class_object(class, ptr::null_mut()).unwrap();
         release(class);
         let child = ctx.make_object(None).unwrap();
@@ -489,7 +514,7 @@ mod tests {
         let other = OpaqueJSContext::create().unwrap();
         let ctx = OpaqueJSContext::lookup(id).unwrap();
         let foreign = OpaqueJSContext::lookup(other).unwrap();
-        let class = create(true, 0, None).unwrap();
+        let class = create(true, 0, ClassSpec::default()).unwrap();
         let a = ctx.make_class_object(class, ptr::null_mut()).unwrap();
         let b = foreign.make_class_object(class, ptr::null_mut()).unwrap();
         release(class);

@@ -247,7 +247,7 @@ impl OpaqueJSContext {
             }
             matches!(values.get(id).map(|e| &e.value), Some(Value::Symbol(_)))
         });
-        self.retire_objects(&mut dead, session.handles.roots.len());
+        let finalizers = self.retire_objects(&mut dead, session.handles.roots.len());
         let mut retired = Vec::new();
         for id in &dead {
             if let Some(entry) = values.remove(id)
@@ -270,6 +270,7 @@ impl OpaqueJSContext {
         // An external deallocator can reenter a group API.
         drop(values);
         drop(retired);
+        crate::embedding::ffi::Finalizer::run_all(finalizers);
         result.map_err(|_| Failure::Execution)
     }
 }

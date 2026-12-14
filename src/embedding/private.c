@@ -132,11 +132,6 @@ static void check_prototypes(JSContextRef ctx, JSContextRef peer, JSClassRef cls
 }
 
 #ifdef RUST_SUBSET
-static void unsupported(JSObjectRef object)
-{
-    (void)object;
-}
-
 static void check_invalid(JSContextRef ctx, JSObjectRef owner, JSStringRef key, JSClassRef cls)
 {
     // Foreign tokens and invalid inputs must never be passed to native JSC.
@@ -157,7 +152,7 @@ static void check_invalid(JSContextRef ctx, JSObjectRef owner, JSStringRef key, 
     assert(JSObjectDeletePrivateProperty(ctx, owner, key));
     JSGlobalContextRelease(other);
     JSClassDefinition def = kJSClassDefinitionEmpty;
-    def.finalize = unsupported;
+    def.version = 7;
     assert(!JSClassCreate(&def));
 }
 #endif

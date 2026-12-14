@@ -3,6 +3,7 @@
 // See src/embedding/NOTICE for paths and original terms.
 
 use super::{OpaqueJSContext, Values, fresh_id};
+use crate::embedding::ffi::Finalizer;
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::sync::atomic::AtomicPtr;
@@ -19,6 +20,8 @@ struct Registry {
     // The registry lock serializes access and retirement, including null slots.
     // Never dereference a pointer, convert it to an integer, or free its target.
     private: HashMap<usize, AtomicPtr<c_void>>,
+    // Instances whose class chain has a finalize callback still to run.
+    finalizers: HashMap<usize, Finalizer>,
 }
 
 // Keep the creating realm until group teardown, without a Membership
@@ -147,18 +150,28 @@ impl OpaqueJSContextGroup {
         if group.references == 0 && group.members == 0 {
             let retired = registry.groups.remove(&id).expect("registered group");
             let mut contexts = Vec::new();
+            let mut objects = Vec::new();
+            let mut finalizers = Vec::new();
             for id in &retired.realms {
                 if let Some(realm) = registry.realms.remove(id) {
                     contexts.push(realm.context);
                     for object in realm.objects {
                         registry.owners.remove(&object);
-                        registry.private.remove(&object);
+                        finalizers.extend(registry.finalizers.remove(&object));
+                        objects.push(object);
                     }
                 }
             }
             // A final release may drop the entire heap. Keep that work
             // outside the registry lock used by unrelated groups.
             drop(registry);
+            // Finalize callbacks still read the private data of any object.
+            Finalizer::run_all(finalizers);
+            if let Ok(mut registry) = REGISTRY.lock() {
+                for object in objects {
+                    registry.private.remove(&object);
+                }
+            }
             drop(contexts);
             drop(retired);
         }
@@ -230,9 +243,24 @@ impl OpaqueJSContext {
         Some(REGISTRY.lock().ok()?.realms.get(&self.id)?.survivors)
     }
 
-    pub(super) fn retire_objects(&self, dead: &mut HashSet<usize>, survivors: usize) {
+    pub(super) fn register_finalizer(&self, finalizer: Option<Finalizer>) {
+        if let Some(finalizer) = finalizer
+            && let Ok(mut registry) = REGISTRY.lock()
+        {
+            registry.finalizers.insert(finalizer.object(), finalizer);
+        }
+    }
+
+    /// Returns the finalizers of the dead objects, for the caller to run
+    /// once it holds no lock.
+    pub(super) fn retire_objects(
+        &self,
+        dead: &mut HashSet<usize>,
+        survivors: usize,
+    ) -> Vec<Finalizer> {
+        let mut finalizers = Vec::new();
         let Ok(mut registry) = REGISTRY.lock() else {
-            return;
+            return finalizers;
         };
         if let Some(group) = registry.groups.get_mut(&self.group_id) {
             dead.retain(|id| {
@@ -253,11 +281,13 @@ impl OpaqueJSContext {
         // The context that created a C object may differ from the one
         // that first promoted it into a VM.
         for id in dead.iter() {
+            finalizers.extend(registry.finalizers.remove(id));
             if let Some(creator) = registry.owners.remove(id)
                 && let Some(realm) = registry.realms.get_mut(&creator)
             {
                 realm.objects.remove(id);
             }
         }
+        finalizers
     }
 }
