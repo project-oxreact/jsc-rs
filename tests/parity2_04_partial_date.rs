@@ -71,3 +71,17 @@ fn slots_and_descriptors() {
         "true 29 M02 [object Temporal.PlainMonthDay]\nfalse true get month 0 29 true 366\nTypeError\nTypeError\nTypeError\nTypeError\nRangeError",
     );
 }
+
+#[test]
+fn calendar_arithmetic() {
+    check(
+        r"let y=new Temporal.PlainYearMonth(2024,2,'iso8601',29);
+        print(y.add('P11M').toString(),y.subtract({years:1,months:2}).toString({calendarName:'always'}));
+        print(y.add({months:-14}).toJSON(),y.subtract('-P1Y').toJSON());
+        for(let dur of ['P1D','PT1H',{weeks:1},{years:1,months:-1},{months:Infinity},{years:292278002}]){
+            try{print(y.add(dur).toString())}catch(e){print(e.name)}
+        }
+        try{y.subtract({get days(){print('days');return 1}},{get overflow(){print('overflow')}})}catch(e){print(e.name)}",
+        "2025-01 2022-12-01[u-ca=iso8601]\n2022-12 2025-02\nRangeError\nRangeError\nRangeError\nRangeError\nRangeError\nRangeError\ndays\noverflow\nRangeError",
+    );
+}
