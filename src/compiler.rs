@@ -1741,10 +1741,15 @@ impl<'a> Compiler<'a> {
         inputs: &mut Vec<i32>,
         depth: u16,
     ) -> Result<()> {
+        // Find the pure suffix once. Rescanning it for each argument makes
+        // compiling large calls quadratic. The last impure argument itself
+        // also has no later side effects.
+        let last_impure = arguments
+            .iter()
+            .rposition(|&arg| !self.pure_for_locals(p, arg))
+            .unwrap_or(0);
         for (index, &arg) in arguments.iter().enumerate() {
-            let direct = arguments[index + 1..]
-                .iter()
-                .all(|&later| self.pure_for_locals(p, later));
+            let direct = index >= last_impure;
             let reg = if direct && let Some(reg) = self.try_direct_local(p, arg)? {
                 reg
             } else {

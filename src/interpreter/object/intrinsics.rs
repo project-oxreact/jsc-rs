@@ -887,9 +887,9 @@ impl Runtime<'_> {
                 }
                 super::reflect::call(op, args, self, site).map(Some)
             }
-            BuiltinFrame::Reflect(
-                op @ (ReflectMethod::GetOwnPropertyDescriptor | ReflectMethod::Has),
-            ) => {
+            // Reflect.has can encounter a Proxy on an ordinary object's
+            // prototype chain. Its trap must run in the resumable frame.
+            BuiltinFrame::Reflect(op @ ReflectMethod::GetOwnPropertyDescriptor) => {
                 if !args.first().is_some_and(is_plain_direct_object)
                     || !args.get(1).is_none_or(is_primitive_direct_key)
                 {
