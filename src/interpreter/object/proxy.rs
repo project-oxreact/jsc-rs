@@ -434,6 +434,7 @@ impl ObjectRef {
             lookup: None,
             then: None,
             checking: None,
+            class: self.embedding_class_target().is_some(),
         };
         let (name, _) = trap.kind.method();
         if realm.space.proxy_slots(handler).is_ok_and(|s| s.is_some()) {
@@ -555,6 +556,9 @@ pub(in crate::interpreter) struct Trap {
     then: Option<Box<Trap>>,
     /// Set while validating against a proxy target.
     checking: Option<Box<invariants::Checking>>,
+    /// The trap belongs to the proxy of a C class object, which `proxy` may
+    /// only forward to.
+    class: bool,
 }
 
 type Completion = Result<Result<R, R>, Error>;
@@ -753,9 +757,9 @@ impl Trap {
         self.check_access(&result, write, own)
     }
 
-    /// Whether this is the proxy of a C class object.
+    /// Whether this is a trap of a C class object.
     fn is_class(&self) -> bool {
-        self.proxy.embedding_class_target().is_some()
+        self.class
     }
 
     fn check_access(&self, result: &R, write: Option<&R>, own: Option<Property<R>>) -> Completion {

@@ -60,7 +60,12 @@ get: function (t, k, r) {
   return G(t, k, r);
 },
 set: function (t, k, v, r) {
-  if (typeof k !== 'symbol') { var x = h(1, t, k, v, r); if (x !== h) return x; }
+  // Only a write to the instance itself is the class's. A script's proxy
+  // around it must not reach the host.
+  if (typeof k !== 'symbol' && r === this['\\0self']) {
+    var x = h(1, t, k, v, r);
+    if (x !== h) return x;
+  }
   return S(t, k, v, r);
 },
 has: function (t, k) {

@@ -17,6 +17,11 @@ static JSValueRef value(JSContextRef c, JSObjectRef o, JSStringRef n, JSValueRef
 #define F(n, a) {n, method, a}
 #define V(n, a) {n, value, 0, a}
 
+static bool claims(JSContextRef c, JSObjectRef o, JSStringRef n) { return is(n, "k"); }
+static JSValueRef claimed(JSContextRef c, JSObjectRef o, JSStringRef n, JSValueRef *e) {
+    return is(n, "k") ? JSValueMakeNumber(c, 43) : NULL;
+}
+
 static void names(const char *label, JSObjectRef object) {
     JSPropertyNameArrayRef all = JSObjectCopyPropertyNames(G, object);
     printf("%s:", label);
@@ -184,6 +189,44 @@ int main(void) {
         run("var p = Object.getPrototypeOf(o)", NULL);
         ev(receivers[i]);
         JSGlobalContextRelease(G);
+    }
+
+    /* A script proxy around an instance. A for-in through one over DontEnum
+     * names is a recorded difference, so these classes have none. */
+    static JSStaticValue seen[] = {V("name", 0), {0, 0, 0, 0}};
+    static JSStaticFunction shown[] = {F("name", 0), {0, 0, 0}};
+    for (int kind = 0; kind < 3; kind++) {
+        d = kJSClassDefinitionEmpty;
+        if (kind == 0)
+            d.staticValues = seen;
+        if (kind == 1) {
+            d.staticFunctions = shown;
+            d.attributes = kJSClassAttributeNoAutomaticPrototype;
+        }
+        if (kind == 2) {
+            d.hasProperty = claims;
+            d.getProperty = claimed;
+        }
+        JSClassRef wrapped = JSClassCreate(&d);
+        static const char *sources[] = {
+            "[Reflect.set(x, key, 1), typeof o[key], Reflect.set(x, 'z', 2), o.z]",
+            "x.w = 3; (function () { 'use strict'; x.q = 4 })(); [o.w, o.q]",
+            "var h = Object.create(x); h.r = 5; [Object.keys(h).join(), o.r]",
+            "var a = Object.keys(x).join(), f = []; for (var n in x) f.push(n); [a, f.join(), JSON.stringify(x), Object.keys(Object.assign({}, x)).join()]",
+            "var y = new Proxy(x, {}); [Object.keys(y).join(), Reflect.set(y, 'z', 9), o.z]",
+            "var n = 0, y = new Proxy(o, {set(t, k, v, r) { n++; return Reflect.set(t, k, v, r) }}); y.z = 6; [n, o.z]",
+            "Object.seal(x); [Object.isSealed(x), Object.isFrozen(x), Object.isExtensible(o), Reflect.set(x, key, 7), typeof o[key]]",
+            "Object.freeze(x); [Object.isSealed(o), Object.isFrozen(o), Reflect.set(x, key, 7), Reflect.set(o, key, 8), typeof o[key]]",
+            "Object.preventExtensions(x); [Reflect.set(x, key, 7), typeof o[key], Reflect.set(x, 'z', 1), o.z]",
+        };
+        for (unsigned i = 0; i < sizeof sources / sizeof *sources; i++) {
+            G = JSGlobalContextCreate(NULL);
+            define("o", JSObjectMake(G, wrapped, NULL));
+            run(kind == 2 ? "var key = 'k', x = new Proxy(o, {})" : "var key = 'name', x = new Proxy(o, {})", NULL);
+            ev(sources[i]);
+            JSGlobalContextRelease(G);
+        }
+        JSClassRelease(wrapped);
     }
 
     /* A global object whose class holds static functions itself and on its prototype */

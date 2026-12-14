@@ -59,6 +59,7 @@ impl Trap {
                 args: vec![],
                 then: Some(Box::new(self)),
                 checking: None,
+                class: false,
             }));
         }
         call.reflect = reflect;
@@ -101,6 +102,7 @@ impl Trap {
                     args: vec![],
                     then: None,
                     checking: None,
+                    class: self.class,
                 };
                 Err(rest.wait(call, reflect))
             }

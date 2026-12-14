@@ -138,12 +138,17 @@ impl Runtime<'_> {
     /// not enumerable and calls the class's callbacks: true reports it (an
     /// enumerable ordinary property, or a name only the class lists), undefined
     /// leaves it out. False asks for the descriptor as usual.
-    pub(crate) fn class_listed_key(&self, source: &R, key: &R) -> Result<R, Error> {
+    pub(crate) fn class_listed_key(&self, source: &R, key: &R, forwarded: &R) -> Result<R, Error> {
         let Ok(object) = source.object() else {
             return Ok(Word::FALSE.into());
         };
         let key = key.key()?;
         let space = &self.realm().space;
+        let object = &if forwarded.as_scalar().and_then(Word::as_bool) == Some(true) {
+            object.embedding_listed_source()?
+        } else {
+            object.clone()
+        };
         let proxied = object.embedding_class_target();
         let target = proxied.as_ref().unwrap_or(object);
         // A static function is listed, though its descriptor says otherwise.

@@ -113,6 +113,7 @@ impl ObjectRef {
                     lookup: None,
                     then: None,
                     checking: None,
+                    class: false,
                 };
                 return Err(forward.schedule(target, receiver.clone(), true));
             }

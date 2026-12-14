@@ -421,9 +421,10 @@ impl Compiler<'_> {
         )?;
         // A C class lists names which it need only have, not enumerate.
         let ordinary = self.out.new_label();
+        let forwarded = self.constant(Word::from_bool(true))?;
         let listed = self.emit_call(
             Callee::Host(Host::ClassListedKey),
-            &[object, regs.key],
+            &[object, regs.key, forwarded],
             (0, 0),
             false,
         )?;

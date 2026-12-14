@@ -187,6 +187,39 @@ impl ObjectRef {
         realm.root(slots.target).ok()
     }
 
+    /// The object whose names a `for-in` over this one lists: a proxy with
+    /// neither an `ownKeys` nor a `getOwnPropertyDescriptor` trap lists its
+    /// target's.
+    pub(in crate::interpreter) fn embedding_listed_source(&self) -> Result<Self, Error> {
+        let realm = &self.0.realm;
+        let mut current = self.clone();
+        for _ in 0..128 {
+            if current.embedding_class_target().is_some() {
+                break;
+            }
+            let Some(slots) = realm
+                .space
+                .proxy_slots(current.identity())
+                .map_err(|_| Error::Heap)?
+            else {
+                break;
+            };
+            // A revoked proxy, or a handler which is a proxy, keeps the
+            // ordinary path.
+            let plain = |name: &str| {
+                realm
+                    .space
+                    .has_property(slots.handler, &name.into())
+                    .is_ok_and(|found| !found)
+            };
+            if !(plain("ownKeys") && plain("getOwnPropertyDescriptor")) {
+                break;
+            }
+            current = realm.root(slots.target).map_err(|_| Error::Heap)?;
+        }
+        Ok(current)
+    }
+
     /// The key as a value, when reaching it from this object runs the trap
     /// of a proxy on the prototype chain.
     pub(crate) fn embedding_trapped_key(&self, key: &PropertyKey) -> Result<Option<R>, Error> {
@@ -226,13 +259,25 @@ impl ObjectRef {
     }
 
     /// `new Proxy(self, handler)` without reading the global constructor.
+    /// The proxy of a C class gets a handler of its own, which inherits the
+    /// traps and names the proxy: the traps must know it from a script's
+    /// proxy around it, which cannot cross into C.
     pub(crate) fn embedding_proxy(&self, handler: &ObjectRef) -> Result<R, Error> {
         let realm = &self.0.realm;
         realm.collect()?;
-        let proxy = realm
-            .space
-            .new_proxy(self.identity(), handler.identity())
+        let space = &realm.space;
+        let own = space
+            .new_object(Some(handler.identity()))
             .map_err(|_| Error::Heap)?;
+        let proxy = space
+            .new_proxy(self.identity(), own)
+            .map_err(|_| Error::Heap)?;
+        for (name, value) in [("\0class", Value::TRUE), ("\0self", proxy)] {
+            let descriptor = Descriptor::data(Some(value), None, None, None);
+            space
+                .define_own_property(own, &name.into(), &descriptor)
+                .map_err(|_| Error::Heap)?;
+        }
         realm.load(proxy)
     }
 

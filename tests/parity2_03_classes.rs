@@ -90,5 +90,5 @@ fn native_static_value_semantics() {
 #[test]
 #[ignore = "requires WEBKIT_RELEASE headers and libJavaScriptCore, cc and timeout"]
 fn native_static_member_order_and_receivers() {
-    parity2_03_support::compare("tests/parity2_03/members.c", 100);
+    parity2_03_support::compare("tests/parity2_03/members.c", 140);
 }

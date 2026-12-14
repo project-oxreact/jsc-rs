@@ -3479,7 +3479,11 @@ impl Builtin {
                 return runtime.object_key_allowed(argument(args, 0), argument(args, 1), site);
             }
             Host::ClassListedKey => {
-                return runtime.class_listed_key(argument(args, 0), argument(args, 1));
+                return runtime.class_listed_key(
+                    argument(args, 0),
+                    argument(args, 1),
+                    argument(args, 2),
+                );
             }
             Host::ObjectAssignPrepare => {
                 return runtime.object_assign_prepare(argument(args, 0), site);
