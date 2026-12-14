@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 
 fn leap_prefix(data: &[u8]) -> Vec<i64> {
     let mut prefix = vec![0];
-    for row in data.chunks_exact(7) {
+    for row in data.as_chunks::<7>().0 {
         prefix.push(prefix.last().unwrap() + i64::from(row[6] != 0));
     }
     prefix
