@@ -699,7 +699,10 @@ impl Runtime<'_> {
             .or_else(|| self.plain_time_slot(value).map(Input::Time))
             .or_else(|| self.plain_date_time_slot(value).map(Input::DateTime))
             .or_else(|| self.partial_slot(value).map(Input::Partial))
-            .or_else(|| self.zoned_date_time_slot(value).map(|_| Input::ZonedDateTime))
+            .or_else(|| {
+                self.zoned_date_time_slot(value)
+                    .map(|_| Input::ZonedDateTime)
+            })
     }
 
     fn is_any_temporal_object(&self, value: &R) -> bool {
