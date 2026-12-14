@@ -38,3 +38,7 @@ ko	cardinal	other	other
 ko	ordinal	other	other
 th	cardinal	other	other
 th	ordinal	other	other
+sl	cardinal	one,two,few,other	few,two,few,other,few,two,few,other,few,two,few,other,few,two,few,other
+sl	ordinal	other	other
+gv	cardinal	one,two,few,many,other	other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other
+gv	ordinal	other	other

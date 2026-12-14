@@ -27,6 +27,14 @@ sv ordinal one,other other,other,one,other,other,one,other,one,other,other,other
 sv cardinal one,other other,other,one,other,other,one,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other other other
 ja ordinal other other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other other other
 ja cardinal other other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other other other
+sl ordinal other other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other other other
+sl cardinal one,two,few,other other,other,one,other,few,one,few,two,few,few,other,other,other,other,other,other,other,other,other,other,other,other,one,other two few
+gv ordinal other other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other other other
+gv cardinal one,two,few,many,other other,other,one,few,many,one,many,two,other,other,other,other,other,other,other,other,one,two,other,one,two,other,one,few other other
+gv-IM ordinal other other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other other other
+gv-IM cardinal one,two,few,many,other other,other,one,few,many,one,many,two,other,other,other,other,other,other,other,other,one,two,other,one,two,other,one,few other other
+sl-SI ordinal other other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other,other other other
+sl-SI cardinal one,two,few,other other,other,one,other,few,one,few,two,few,few,other,other,other,other,other,other,other,other,other,other,other,other,one,other two few
 {"locale":"fr","type":"cardinal","notation":"compact","compactDisplay":"short","minimumIntegerDigits":1,"minimumFractionDigits":0,"maximumFractionDigits":0,"minimumSignificantDigits":1,"maximumSignificantDigits":2,"pluralCategories":["one","many","other"],"roundingIncrement":1,"roundingMode":"halfExpand","roundingPriority":"morePrecision","trailingZeroDisplay":"auto"}
 one,one,other,many,many,one
 {"locale":"fr","type":"cardinal","notation":"standard","minimumIntegerDigits":1,"minimumFractionDigits":1,"maximumFractionDigits":3,"pluralCategories":["one","many","other"],"roundingIncrement":1,"roundingMode":"halfExpand","roundingPriority":"auto","trailingZeroDisplay":"auto"}
@@ -48,3 +56,6 @@ false
 end
 RangeError
 other other
+sl-SI,gv,gv-IM,sl
+sl few few
+gv many other

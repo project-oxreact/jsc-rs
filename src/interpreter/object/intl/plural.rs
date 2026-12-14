@@ -51,7 +51,16 @@ impl Realm {
     }
 }
 
+// Rule availability is independent of localized decimal symbols. Manx and
+// Slovenian use the same decimal digit rounding as the default formatter.
+static LOCALES: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
+    let mut locales = number::available_locales().to_vec();
+    locales.extend(["gv", "gv-IM", "sl", "sl-SI"].map(String::from));
+    locales
+});
+
 pub(super) struct Rules {
+    locale: String,
     decimal: number::Formatter,
     kind: &'static str,
     categories: &'static str,
@@ -60,7 +69,7 @@ pub(super) struct Rules {
 
 impl Rules {
     fn locale(&self) -> &str {
-        self.decimal.locale().split("-u-").next().unwrap_or("en")
+        &self.locale
     }
 
     fn select(&self, value: &R) -> Result<&'static str, Error> {
@@ -130,6 +139,13 @@ impl Rules {
             "hi" | "bn" | "fa" if i == 0 || (i == 1 && !fractional) => "one",
             "he" if (i == 1 && !visible) || (i == 0 && visible) => "one",
             "he" if i == 2 && !visible => "two",
+            "gv" if visible => "many",
+            "gv" if last == 1 => "one",
+            "gv" if last == 2 => "two",
+            "gv" if pair.is_multiple_of(20) => "few",
+            "sl" if visible || matches!(pair, 3 | 4) => "few",
+            "sl" if pair == 1 => "one",
+            "sl" if pair == 2 => "two",
             "ar" if !fractional => match i {
                 0 => "zero",
                 1 => "one",
@@ -182,7 +198,8 @@ impl Runtime<'_> {
                 return Ok(Word::UNDEFINED.into());
             }
             "supportedLocalesOf" => {
-                let locales = number::supported(&number::list(first)?);
+                let locales =
+                    crate::intl::lookup_supported_locales(&LOCALES, &number::list(first)?);
                 return self.array(locales.iter().map(|v| R::text(v)).collect());
             }
             "create" => {
@@ -191,16 +208,17 @@ impl Runtime<'_> {
                 } else {
                     "cardinal"
                 };
+                let locale =
+                    crate::intl::lookup_matcher(&LOCALES, &number::list(&args[2])?, "en-US").locale;
                 let decimal = number::Formatter::new(
-                    &number::list(&args[2])?,
+                    std::slice::from_ref(&locale),
                     None,
                     self.number_options(&args[4..], site)?,
                     Value::UNDEFINED,
                 )
                 .map_err(|_| self.throw_range_error("invalid plural rules options", site))?;
-                let locale = decimal.locale().split("-u-").next().ok_or(Error::Heap)?;
                 let key = if locale == "pt-PT" {
-                    locale
+                    locale.as_str()
                 } else {
                     locale.split('-').next().ok_or(Error::Heap)?
                 };
@@ -226,6 +244,7 @@ impl Runtime<'_> {
                 realm.locales.plurals.borrow_mut().insert(
                     id,
                     Rc::new(Rules {
+                        locale,
                         decimal,
                         kind,
                         categories,

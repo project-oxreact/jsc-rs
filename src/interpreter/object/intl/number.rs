@@ -175,6 +175,10 @@ pub(super) struct Formatter {
     bound: Value,
 }
 
+pub(super) fn available_locales() -> &'static [String] {
+    &DATA.locales
+}
+
 pub(super) fn supported(locales: &[String]) -> Vec<String> {
     intl::lookup_supported_locales(&DATA.locales, locales)
 }

@@ -9,7 +9,7 @@ const opts = new Proxy({ type: "ordinal", minimumSignificantDigits: 2 }, {
 const ordinal = new C("en-US-u-nu-arab",opts);
 print(log.join());
 print(JSON.stringify(ordinal.resolvedOptions()));
-for(let locale of ["en","de","pt-PT","fr","ar","he","pl","ru","hi","bn","it","sv","ja"]) {
+for(let locale of ["en","de","pt-PT","fr","ar","he","pl","ru","hi","bn","it","sv","ja","sl","gv","gv-IM","sl-SI"]) {
   for(let type of ["ordinal","cardinal"]) {
     let pr = new C(locale,{type});
     print(locale,type,pr.resolvedOptions().pluralCategories.join(),
@@ -39,3 +39,8 @@ check(()=>other.selectRange({valueOf(){changed=true;return 1}},undefined));
 print(changed);
 check(()=>other.selectRange({valueOf(){return NaN}}, {valueOf(){print("end");return 1}}));
 print(other.selectRange(1n,2n),ordinal.select(9007199254741001n));
+print(C.supportedLocalesOf(["sl-SI","gv","gv-IM","sl"]).join());
+for (const locale of ["sl","gv"]) {
+    let pr = new C(locale,{minimumFractionDigits:1});
+    print(pr.resolvedOptions().locale,pr.select(1),pr.selectRange(1,2));
+}
