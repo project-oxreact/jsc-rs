@@ -12,6 +12,7 @@ use crate::property::{Descriptor, Property};
 pub(crate) enum HostConstructor {
     Date,
     IntlLocale,
+    IntlNumberFormat,
     Iterator,
     WeakReference(WeakClass),
     Disposable(bool),
@@ -225,6 +226,7 @@ impl Runtime<'_> {
                                 | HostConstructor::Date
                                 | HostConstructor::RegExp
                                 | HostConstructor::IntlLocale
+                                | HostConstructor::IntlNumberFormat
                                 | HostConstructor::SharedArrayBuffer
                                 | HostConstructor::ArrayBuffer
                                 | HostConstructor::TypedArray(_)
