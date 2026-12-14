@@ -114,6 +114,9 @@ impl<'a> FtlTier<'a> {
     pub fn refusal(&self, index: usize) -> Option<&NativeError> {
         self.cache.refusal(index)
     }
+    pub(crate) fn is_permanently_blocked(&self, index: usize) -> bool {
+        self.cache.is_blocked(index)
+    }
     pub fn execute_value(&mut self, budget: usize) -> Result<RuntimeValue, interpreter::Error> {
         self.execute_with_output(budget, |_| {})
     }

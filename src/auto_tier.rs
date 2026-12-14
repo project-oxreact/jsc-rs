@@ -389,10 +389,16 @@ impl<'a> AutoTier<'a> {
             self.stats.demotions = self.stats.demotions.saturating_add(1);
         }
         let refused = id.and_then(|idx| self.ftl.refusal(idx)).is_some();
-        let (reason, kind) = if refused {
-            (PromotionRejection::Unsupported, BackoffKind::Permanent)
+        let blocked = id.is_some_and(|idx| self.ftl.is_permanently_blocked(idx));
+        let reason = if refused {
+            PromotionRejection::Unsupported
         } else {
-            (PromotionRejection::Refused, BackoffKind::Transient)
+            PromotionRejection::Refused
+        };
+        let kind = if blocked {
+            BackoffKind::Permanent
+        } else {
+            BackoffKind::Transient
         };
         self.reject(reason);
         self.owners.remove(&id);

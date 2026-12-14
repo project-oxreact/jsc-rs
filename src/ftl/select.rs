@@ -33,6 +33,9 @@ impl Versions {
     fn refusal(&self) -> Option<&NativeError> {
         self.cases.iter().find_map(|v| v.result.as_ref().err())
     }
+    fn is_blocked(&self) -> bool {
+        self.blocked
+    }
     fn retire(&mut self, at: usize, stats: &mut Stats) {
         if let Ok(f) = self.cases.remove(at).result {
             stats.retired += 1;
@@ -125,14 +128,20 @@ impl Versions {
             }
             Err(e) => {
                 stats.refused += 1;
-                // These failures depend only on the immutable bytecode.
+                // These failures depend only on the immutable bytecode (or on a
+                // zero-parameter function where no alternate signature exists).
                 self.blocked = matches!(
                     e,
                     NativeError::Handlers
                         | NativeError::Eval
                         | NativeError::FunctionKind(_)
+                        | NativeError::UnsupportedControl
                         | NativeError::Lowering(Error::Bytecode(..) | Error::Cfg(_))
-                );
+                ) || (signature.is_empty()
+                    && matches!(
+                        e,
+                        NativeError::Lowering(Error::Unsupported(..) | Error::Representation(_))
+                    ));
             }
         }
         self.cases.push(Variant {
@@ -172,6 +181,9 @@ impl Cache {
     }
     pub(super) fn refusal(&self, index: usize) -> Option<&NativeError> {
         self.entries.get(&index)?.refusal()
+    }
+    pub(super) fn is_blocked(&self, index: usize) -> bool {
+        self.entries.get(&index).is_some_and(Versions::is_blocked)
     }
     pub(super) fn run(
         &mut self,
