@@ -176,6 +176,11 @@ Other comparisons may require `WEBKIT_SOURCE` for the WebKit checkout and
 requirements. Passing these comparisons establishes behavior for the
 cases exercised. Full compatibility and performance parity remain open.
 
+The [parity gate](tools/parity/README.md) records an eleven-case ledger
+against the pinned native shell and compares it with the Rust candidate in
+separate processes. It refuses an empty or truncated case set and keeps known
+failures red; `tools/parity/results/` holds the portable capture.
+
 ## Licensing
 
 Original jsc-rs code is licensed under [BSD 3-Clause](LICENSE). Adaptations
