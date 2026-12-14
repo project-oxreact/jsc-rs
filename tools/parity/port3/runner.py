@@ -33,6 +33,7 @@ import os
 import pathlib
 import posixpath
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -767,6 +768,11 @@ def run_engine(
             "stderr": (expired.stderr or b"").decode("utf-8", "replace"),
             "timeout": True,
         }
+    finally:
+        if mode == "module":
+            shutil.rmtree(module_dir, ignore_errors=True)
+        else:
+            path.unlink(missing_ok=True)
 
 
 def observed_phase(meta: dict, result: dict) -> str:
