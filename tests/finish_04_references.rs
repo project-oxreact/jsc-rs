@@ -97,6 +97,11 @@ const CASES: &[(&str, &str)] = &[
         "print(typeof g);a:b:function g(){return 3}print(g());{l:function h(){return 4}}print(h())",
         "function\n3\n4",
     ),
+    // Test262 grammar-field-named-set-followed-by-generator-asi.js
+    (
+        "class C {get\n*m(){yield 2} static set\n*n(){yield 3}}var c=new C();print(c.hasOwnProperty('get'),C.hasOwnProperty('set'),c.m().next().value,c.n().next().value)",
+        "true true 2 3",
+    ),
 ];
 
 fn replay(shell: impl AsRef<OsStr>) {
