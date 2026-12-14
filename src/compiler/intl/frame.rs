@@ -422,18 +422,61 @@ impl Compiler<'_> {
 impl Compiler<'_> {
     /// `new Intl.DateTimeFormat(locales, options)` and a plain call. Options are
     /// read and converted in spec order before any object is allocated.
-    pub(in crate::compiler) fn intl_datetime_construct(&mut self) -> Result<(i32, usize)> {
-        let first = FIRST_ARGUMENT as i32;
-        let target = self.intl_host(Host::IntlDateTimeMethod("target"), &[first - 1])?;
-        let prototype = self.snapshot(target)?;
-        let plain = self.intl_host(Host::IsUndefined, &[target])?;
-        let ready = self.out.new_label();
+    pub(in crate::compiler) fn intl_datetime_construct(
+        &mut self,
+        construct: bool,
+    ) -> Result<(i32, usize)> {
+        let receiver = FIRST_ARGUMENT as i32 - 1;
+        if construct {
+            let prototype = self.iterator_member(receiver, "prototype")?;
+            return self.datetime_options(receiver, prototype, None);
+        }
+        let empty = self.constant(Word::UNDEFINED)?;
+        let (instance, length) = self.datetime_options(empty, empty, None)?;
+        Ok((self.datetime_legacy(receiver, Some(instance))?, length))
+    }
+
+    // ChainDateTimeFormat and UnwrapDateTimeFormat use the intrinsic
+    // prototype even if the global Intl binding or @@hasInstance changed.
+    // Walk and fetch the symbol in the VM so Proxy traps can reenter.
+    fn datetime_legacy(&mut self, receiver: i32, instance: Option<i32>) -> Result<i32> {
+        use crate::interpreter::ReflectMethod;
+        let result = self.snapshot(instance.unwrap_or(receiver))?;
+        let done = self.out.new_label();
+        let object = self.conversion_test("op_is_object", receiver)?;
         self.out
-            .branch(opcode("op_jtrue"), &[Register(plain)], ready)?;
-        let parent = self.iterator_member(target, "prototype")?;
-        self.mov(prototype, parent)?;
-        self.out.bind(ready)?;
-        self.datetime_options(target, prototype, None)
+            .branch(opcode("op_jfalse"), &[Register(object)], done)?;
+        if instance.is_none() {
+            let branded = self.intl_host(Host::IntlDateTimeMethod("isFormatter"), &[receiver])?;
+            self.out
+                .branch(opcode("op_jtrue"), &[Register(branded)], done)?;
+        }
+        let prototype = self.intl_host(Host::IntlDateTimeMethod("prototype"), &[receiver])?;
+        let current = self.snapshot(receiver)?;
+        let walk = self.out.new_label();
+        self.out.bind(walk)?;
+        let parent = self.intl_host(Host::Reflect(ReflectMethod::GetPrototypeOf), &[current])?;
+        self.mov(current, parent)?;
+        self.out
+            .branch(opcode("op_jundefined_or_null"), &[Register(current)], done)?;
+        self.out.branch(
+            opcode("op_jnstricteq"),
+            &[Register(current), Register(prototype)],
+            walk,
+        )?;
+        let symbol = self.intl_host(Host::IntlDateTimeMethod("legacySymbol"), &[receiver])?;
+        if let Some(instance) = instance {
+            self.intl_host(
+                Host::IntlDateTimeMethod("chain"),
+                &[receiver, symbol, instance],
+            )?;
+            self.mov(result, receiver)?;
+        } else {
+            let fallback = self.get_member((receiver, symbol))?;
+            self.mov(result, fallback)?;
+        }
+        self.out.bind(done)?;
+        Ok(result)
     }
 
     pub(in crate::compiler) fn datetime_options(
@@ -488,13 +531,18 @@ impl Compiler<'_> {
     ) -> Result<(i32, usize)> {
         let first = FIRST_ARGUMENT as i32;
         if name == "supportedLocalesOf" {
-            let (locales, _) = self.intl_get_canonical_locales(first)?;
+            let (locales, _) = self.intl_locales_and_options()?;
             return Ok((
                 self.intl_host(Host::IntlDateTimeMethod(name), &[locales])?,
                 2,
             ));
         }
         let receiver = first - 1;
+        let receiver = if matches!(name, "get format" | "resolvedOptions") {
+            self.datetime_legacy(receiver, None)?
+        } else {
+            receiver
+        };
         if matches!(name, "formatRange" | "formatRangeToParts") {
             let check = if name == "formatRange" {
                 "checkRange"

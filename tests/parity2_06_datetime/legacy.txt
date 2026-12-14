@@ -1,0 +1,15 @@
+true 01/01/1970
+IntlLegacyConstructedSymbol true false false false
+true fr-FR
+TypeError
+TypeError
+TypeError
+TypeError
+true
+fr-FR
+trap
+true
+true de-DE
+TypeError
+TypeError
+TypeError

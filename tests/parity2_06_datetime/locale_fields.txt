@@ -1,0 +1,40 @@
+["en-Shaw","en-Shaw-GB","en-Shaw",null,null,null,{"firstDay":1,"weekend":[6,7]},{"direction":"ltr"},["h23"],["latn"],["emoji","eor"]]
+["und-Cyrl-RO","bg-Cyrl-RO","bg-RO",null,null,null,{"firstDay":1,"weekend":[6,7]},{"direction":"ltr"},["h23"],["latn"],["emoji","eor"]]
+["fr-Cyrl-ZZ","fr-Cyrl-FR","fr-Cyrl",null,null,null,{"firstDay":1,"weekend":[6,7]},{"direction":"ltr"},["h23"],["latn"],["emoji","eor"]]
+["und-Armn-SU","hy-Armn-RU","hy-SU",null,null,null,{"firstDay":1,"weekend":[6,7]},{"direction":"ltr"},["h23"],["latn"],["emoji","eor"]]
+["cmn","zh-Hans-CN","cmn",null,null,null,{"firstDay":1,"weekend":[6,7]},{"direction":"ltr"},["h23"],["latn"],["emoji","eor"]]
+["jbo-fonipa","jbo-Latn-001-fonipa","jbo-fonipa",null,null,null,{"firstDay":1,"weekend":[6,7]},{"direction":"ltr"},["h23"],["latn"],["emoji","eor"]]
+["en-u-sd-gbeng","en-Latn-US-u-sd-gbeng","en-u-sd-gbeng",null,null,null,{"firstDay":1,"weekend":[6,7]},{"direction":"ltr"},["h12"],["latn"],["emoji","eor"]]
+["en-u-rg-gbzzzz","en-Latn-US-u-rg-gbzzzz","en-u-rg-gbzzzz",null,null,null,{"firstDay":1,"weekend":[6,7]},{"direction":"ltr"},["h23"],["latn"],["emoji","eor"]]
+["ar-Latn","ar-Latn-EG","ar-Latn",null,null,null,{"firstDay":6,"weekend":[5,6]},{"direction":"ltr"},["h12"],["latn"],["emoji","eor"]]
+["ur-Aran","ur-Aran-PK","ur-Aran",null,null,null,{"firstDay":7,"weekend":[6,7]},{"direction":"ltr"},["h12"],["latn"],["emoji","eor"]]
+["zh-Hani","zh-Hani-CN","zh-Hani",null,null,null,{"firstDay":1,"weekend":[6,7]},{"direction":"ltr"},["h23"],["latn"],["emoji","eor"]]
+["en-u-fw","en-Latn-US-u-fw","en-u-fw","yes",null,null,{"firstDay":7,"weekend":[6,7]},{"direction":"ltr"},["h12"],["latn"],["emoji","eor"]]
+["en-u-fw","en-Latn-US-u-fw","en-u-fw","",null,null,{"firstDay":7,"weekend":[6,7]},{"direction":"ltr"},["h12"],["latn"],["emoji","eor"]]
+["en-u-fw","en-Latn-US-u-fw","en-u-fw","yes",null,null,{"firstDay":7,"weekend":[6,7]},{"direction":"ltr"},["h12"],["latn"],["emoji","eor"]]
+["en-u-co","en-Latn-US-u-co","en-u-co",null,"yes",null,{"firstDay":7,"weekend":[6,7]},{"direction":"ltr"},["h12"],["latn"],["yes"]]
+["en-u-co","en-Latn-US-u-co","en-u-co",null,"",null,{"firstDay":7,"weekend":[6,7]},{"direction":"ltr"},["h12"],["latn"],["emoji","eor"]]
+["en-u-nu-foo","en-Latn-US-u-nu-foo","en-u-nu-foo",null,null,"foo",{"firstDay":7,"weekend":[6,7]},{"direction":"ltr"},"TypeError",["foo"],["emoji","eor"]]
+["en-u-nu-roman","en-Latn-US-u-nu-roman","en-u-nu-roman",null,null,"roman",{"firstDay":7,"weekend":[6,7]},{"direction":"ltr"},["h12"],["roman"],["emoji","eor"]]
+["en-u-hc-h12-nu-unknown","en-Latn-US-u-hc-h12-nu-unknown","en-u-hc-h12-nu-unknown",null,null,"unknown",{"firstDay":7,"weekend":[6,7]},{"direction":"ltr"},["h12"],["unknown"],["emoji","eor"]]
+calendar de-u-ca-unknown "UNKNOWN"
+calendar de-u-ca ""
+calendar de-u-ca "yes"
+collation de-u-co-unknown "UNKNOWN"
+collation de-u-co ""
+collation de-u-co "yes"
+numberingSystem de-u-nu-unknown "UNKNOWN"
+numberingSystem de-u-nu ""
+numberingSystem de-u-nu "yes"
+firstDayOfWeek de-u-fw-unknown "UNKNOWN"
+firstDayOfWeek de-u-fw ""
+firstDayOfWeek de-u-fw "yes"
+ja-Latn-alalc97 alalc97 ja-Latn-alalc97
+ja-Latn-heploc heploc ja-Latn-heploc
+en-hepburn-heploc hepburn-heploc en-hepburn-heploc
+RangeError
+de-u-ks-level3-ms-uksystem undefined de-u-ks-level3-ms-uksystem
+und-u-tz-cnsha undefined und-u-tz-cnsha
+en-u-tz-iedub undefined en-u-tz-iedub
+en-u-tz-papty undefined en-u-tz-papty
+en-u-tz-utc undefined en-u-tz-utc

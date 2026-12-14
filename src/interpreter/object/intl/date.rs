@@ -10,10 +10,10 @@
 //! [`crate::intl_date_time_format::DateTimeFormat`].
 
 use super::*;
+use crate::intl_date_time_format::temporal::Kind as InputKind;
 use crate::intl_date_time_format::{
     DateKey, DateTimeFormat, FormatError, Month, Numeric, Options, TextStyle,
 };
-use crate::temporal::{CalendarId, partial_date::PartialKind};
 
 pub(super) struct Formatter {
     key: DateKey,
@@ -38,14 +38,6 @@ impl Cache {
         self.0.push_front((global, key.clone(), fmt.clone()));
         Ok(fmt)
     }
-}
-
-#[derive(PartialEq, Eq, Clone, Copy)]
-enum InputKind {
-    Ordinary,
-    Instant,
-    PlainDate,
-    Partial(PartialKind, CalendarId),
 }
 
 fn undefined(value: &R) -> bool {
@@ -283,38 +275,24 @@ impl<'a> Runtime<'a> {
             .map_err(|e| self.datetime_error(e, site))
     }
 
-    // Temporal values use realm slots, never public
-    // properties or prototype checks. UTC noon prevents all zone shifts on
-    // PlainDate and Temporal inputs do not pass through Date's TimeClip.
-    fn temporal_input(&self, value: &R) -> Option<(InputKind, f64)> {
-        let R::Object(object) = value else {
-            return None;
-        };
-        let id = object.identity();
-        if let Some(instant) = self.realm.temporal_slots.instants.get(id) {
-            return Some((InputKind::Instant, (instant.0 / 1_000_000) as f64));
-        }
-        let (kind, date) = if let Some(partial) = self.partial_slot(value) {
-            (
-                InputKind::Partial(partial.kind, partial.iso.calendar),
-                partial.iso,
-            )
-        } else {
-            (
-                InputKind::PlainDate,
-                self.realm.temporal_slots.plain_dates.get(id)?,
-            )
-        };
-        let days = crate::calendar::date_to_days_from_1970(
-            date.year,
-            i32::from(date.month) - 1,
-            i32::from(date.day),
-        );
-        Some((kind, days * 86_400_000. + 43_200_000.))
-    }
-    fn date_input(&self, value: &R) -> Result<(InputKind, f64), Error> {
+    fn date_input(
+        &self,
+        value: &R,
+        calendar: &str,
+        site: Site<'_>,
+    ) -> Result<(InputKind, f64), Error> {
         if let Some(record) = self.temporal_input(value) {
-            return Ok(record);
+            if !record.matches_calendar(calendar) {
+                return Err(self.throw_range_error(
+                    "Temporal object's calendar does not match DateTimeFormat calendar",
+                    site,
+                ));
+            }
+            let ms = record.milliseconds().ok_or_else(|| self.throw_type_error(
+                "Temporal.ZonedDateTime is not supported in Intl.DateTimeFormat; use toLocaleString() or convert to PlainDateTime first",
+                site,
+            ))?;
+            return Ok((record.kind(), ms));
         }
         let time = if undefined(value) {
             now_ms()
@@ -331,21 +309,10 @@ impl<'a> Runtime<'a> {
         kind: InputKind,
         site: Site<'_>,
     ) -> Result<Rc<DateTimeFormat>, Error> {
-        let key = match kind {
-            InputKind::Ordinary => return Ok(core.clone()),
-            InputKind::Instant => Some(base.instant()),
-            InputKind::Partial(kind, calendar) => {
-                if calendar.as_str() != core.calendar {
-                    return Err(self.throw_range_error(
-                        "Temporal object's calendar does not match DateTimeFormat calendar",
-                        site,
-                    ));
-                }
-                base.partial_date(kind, core)
-            }
-            InputKind::PlainDate => base.plain_date(),
+        if kind == InputKind::Ordinary {
+            return Ok(core.clone());
         }
-        .ok_or_else(|| {
+        let key = base.projected(kind, core).ok_or_else(|| {
             self.throw_type_error(
                 "DateTimeFormat has no fields applicable to this Temporal type",
                 site,
@@ -367,9 +334,9 @@ impl<'a> Runtime<'a> {
         let first = &args[0];
         match name {
             "partialLocale" => {
-                let (kind, time) = self.temporal_input(first).ok_or(Error::Heap)?;
                 let key = self.datetime_key(&args[1..], None, site)?;
                 let base = self.cached_datetime(&key, site)?;
+                let (kind, time) = self.date_input(first, base.calendar, site)?;
                 let projected = self.date_format_for(&key, &base, kind, site)?;
                 let parts = projected
                     .parts(time)
@@ -383,19 +350,37 @@ impl<'a> Runtime<'a> {
                 .into());
             }
             "dateNumber" => return Ok(Word::from_number_purified(first.try_to_number()?).into()),
-            "target" => {
-                return Ok(match first {
-                    R::Object(o)
-                        if o.is_constructor()
-                            || matches!(
-                                o.host_constructor(),
-                                Some(HostConstructor::IntlDateTimeFormat)
-                            ) =>
-                    {
-                        first.clone()
-                    }
-                    _ => Word::UNDEFINED.into(),
-                });
+            "prototype" => return self.realm.load(self.realm.prototypes()?.date_time_format),
+            "isFormatter" => {
+                let branded = matches!(first, R::Object(o) if self.realm.locales.dates.borrow().contains_key(&o.identity()));
+                return Ok(Word::from_bool(branded).into());
+            }
+            "legacySymbol" => {
+                let realm = self.realm();
+                let global = realm.current_global();
+                let symbols = &realm.locales.legacy_symbols;
+                if let Some(&id) = symbols.borrow().get(&global)
+                    && let Some(symbol) = realm.symbol_value(id)?
+                {
+                    return Ok(symbol);
+                }
+                let symbol = realm
+                    .new_symbol_described(Some(R::text("IntlLegacyConstructedSymbol")), None)?;
+                let R::Symbol(cell) = &symbol else {
+                    return Err(Error::Heap);
+                };
+                symbols.borrow_mut().insert(global, cell.symbol_id()?);
+                return Ok(symbol);
+            }
+            "chain" => {
+                self.realm.define_data(
+                    first,
+                    args[1].clone(),
+                    args[2].clone(),
+                    crate::interpreter::PROTOTYPE_ATTRIBUTES,
+                    site.offset,
+                )?;
+                return Ok(first.clone());
             }
             "fractionalSecondDigits" if !undefined(first) => {
                 let n = first.try_to_number()?;
@@ -452,14 +437,18 @@ impl<'a> Runtime<'a> {
                 Ok(Word::UNDEFINED.into())
             }
             "formatRange" | "formatRangeToParts" => {
-                let (kind, start) = self.date_input(&args[1])?;
-                let (other, end) = self.date_input(&args[2])?;
-                if kind != other {
+                // Both ordinary conversions have already run in the compiler
+                // frame. Compare brands before validating either calendar.
+                let kind_of = |v: &R| self.temporal_input(v).map(|record| record.kind());
+                if kind_of(&args[1]) != kind_of(&args[2]) {
                     return Err(self.throw_type_error(
                         "formatRange requires both arguments to be the same Temporal type",
                         site,
                     ));
                 }
+                let calendar = formatter.core.calendar;
+                let (kind, start) = self.date_input(&args[1], calendar, site)?;
+                let (_, end) = self.date_input(&args[2], calendar, site)?;
                 let core = self.date_format_for(&formatter.key, &formatter.core, kind, site)?;
                 if !start.is_finite() || !end.is_finite() {
                     return Err(self.throw_range_error("Passed date is out of range", site));
@@ -472,7 +461,7 @@ impl<'a> Runtime<'a> {
             "get format" => self.realm().load(formatter.bound),
             "resolvedOptions" => self.datetime_resolved(&formatter),
             "" | "formatToParts" => {
-                let (kind, time) = self.date_input(&args[1])?;
+                let (kind, time) = self.date_input(&args[1], formatter.core.calendar, site)?;
                 let core = self.date_format_for(&formatter.key, &formatter.core, kind, site)?;
                 if time.is_nan() {
                     return Err(self.throw_range_error(
@@ -554,6 +543,7 @@ fn now_ms() -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::temporal::{CalendarId, partial_date::PartialKind};
 
     #[test]
     fn partial_locale_uses_converted_temporal_arguments() {

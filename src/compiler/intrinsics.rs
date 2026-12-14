@@ -981,7 +981,7 @@ impl Compiler<'_> {
             IntlServiceMethod(service, name) => return self.intl_service_method(service, name),
             IntlNumberConstruct(construct) => return self.intl_number_construct(construct),
             IntlNumberMethod(name) => return self.intl_number_method(name),
-            IntlDateTimeConstruct => return self.intl_datetime_construct(),
+            IntlDateTimeConstruct(construct) => return self.intl_datetime_construct(construct),
             IntlDateTimeMethod(name) => return self.intl_datetime_method(name),
             IntlLocaleConstruct => return self.intl_locale_construct(),
             IntlLocaleCall => return self.intl_locale_call(),

@@ -36,6 +36,8 @@ pub(super) struct LocaleSlots {
     collators: RefCell<HashMap<Value, Rc<collator::Instance>>>,
     dates: RefCell<HashMap<Value, Rc<date::Formatter>>>,
     date_cache: RefCell<date::Cache>,
+    // Weak symbol identity per global. Live property keys trace their cells.
+    legacy_symbols: RefCell<HashMap<usize, crate::property::SymbolId>>,
     #[cfg(feature = "system-icu")]
     segments: RefCell<HashMap<Value, segmenter::Slot>>,
 }
@@ -628,7 +630,15 @@ impl Runtime<'_> {
             }
             "getCalendars" => list(locale.calendar(), locale.defaults().calendars)?,
             "getCollations" => list(locale.collation(), locale.profile()[5])?,
-            "getHourCycles" => list(locale.hour_cycle(), locale.defaults().clock)?,
+            "getHourCycles" => {
+                let preferred = locale.hour_cycle();
+                if preferred.as_deref().is_none_or(str::is_empty)
+                    && !locale.pattern_numbers_available()
+                {
+                    return Err(self.throw_type_error("invalid locale", site));
+                }
+                list(preferred, locale.defaults().clock)?
+            }
             "getNumberingSystems" => list(locale.numbering_system(), locale.profile()[2])?,
             "getTimeZones" => match locale.region() {
                 Some(code) => list(None, services::region(code).zones)?,

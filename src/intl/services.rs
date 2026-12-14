@@ -133,9 +133,23 @@ pub(super) fn language_alias(id: &str) -> Option<&'static str> {
     )
 }
 
+pub(super) fn keyword_alias(key: &str, value: &str) -> Option<&'static str> {
+    static ROWS: OnceLock<Vec<(&str, &str)>> = OnceLock::new();
+    lookup(
+        ROWS.get_or_init(|| pairs(include_str!("services/keyword_aliases.tsv"))),
+        &format!("{key}-{value}"),
+    )
+}
+
 fn maximize(language: &str, script: Option<&str>, region: Option<&str>) -> String {
     static ROWS: OnceLock<Vec<(&str, &str)>> = OnceLock::new();
     let rows = ROWS.get_or_init(|| pairs(include_str!("services/likely.tsv")));
+    let script = script.filter(|&s| s != "Zzzz");
+    let region = region.filter(|&r| r != "ZZ").map(|r| {
+        lookup(rows, &format!("und-{r}"))
+            .and_then(|max| max.rsplit('-').next())
+            .unwrap_or(r)
+    });
     let id = |script: Option<&str>, region: Option<&str>| {
         [Some(language), script, region]
             .into_iter()
@@ -192,6 +206,26 @@ pub(crate) fn region(code: &str) -> Region {
 
 pub(crate) const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 
+fn known_numbers(name: &str) -> bool {
+    matches!(name, "native" | "traditio" | "finance")
+        || include_str!("services/number_ids.tsv")
+            .lines()
+            .any(|id| id == name)
+}
+
+pub(super) fn known_keyword(key: &str, name: &str) -> bool {
+    match key {
+        "nu" => known_numbers(name),
+        "ca" => calendar_id(name).is_some() || name == "islamic-rgsa",
+        "co" => {
+            matches!(name, "standard" | "search")
+                || supported_values("collation").is_some_and(|ids| ids.contains(&name))
+        }
+        "fw" => DAYS.contains(&name),
+        _ => false,
+    }
+}
+
 impl super::Locale {
     /// Expand likely subtags or remove redundant ones, retaining extensions
     /// and variants. UTS 35 tries the region before the script when minimizing.
@@ -214,11 +248,20 @@ impl super::Locale {
                     break;
                 }
             }
+            if self.language() != "und" {
+                tag.language.clone_from(&self.tag.language);
+            }
+            if tag.region.is_some() && self.region().is_some_and(|r| r != "ZZ") {
+                tag.region.clone_from(&self.tag.region);
+            }
         }
         tag.variants.clone_from(&self.tag.variants);
         tag.extensions.clone_from(&self.tag.extensions);
         tag.private_use.clone_from(&self.tag.private_use);
-        Self { tag }
+        Self {
+            tag,
+            getter_values: Vec::new(),
+        }
     }
 
     pub(crate) fn defaults(&self) -> Region {
@@ -231,12 +274,18 @@ impl super::Locale {
                     .then(|| prefix.to_ascii_uppercase())
             })
         };
-        let code = override_code("rg")
-            .or_else(|| self.region().map(str::to_owned))
-            .or_else(|| override_code("sd"))
+        // ICU uses the subdivision to choose week and calendar data.
+        // The hour pattern generator instead resolves the language's
+        // likely region when no explicit region or rg override is set.
+        let explicit = override_code("rg").or_else(|| self.region().map(str::to_owned));
+        let subdivision = explicit.is_none().then(|| override_code("sd")).flatten();
+        let code = explicit
             .or_else(|| self.likely_subtags(false).tag.region)
             .unwrap_or_default();
-        let mut defaults = region(&code);
+        let mut defaults = region(subdivision.as_deref().unwrap_or(&code));
+        if subdivision.is_some() {
+            defaults.clock = region(&code).clock;
+        }
         static CLOCKS: OnceLock<Vec<(&str, &str)>> = OnceLock::new();
         let clocks = CLOCKS.get_or_init(|| pairs(include_str!("services/clocks.tsv")));
         if let Some(clock) = lookup(clocks, &format!("{}-{code}", self.language())) {
@@ -248,10 +297,24 @@ impl super::Locale {
     pub(crate) fn profile(&self) -> &'static [&'static str; 7] {
         let base = self.base_name();
         let id = super::best_available_locale(&base, |id| locale(id).is_some());
-        locale(id.as_deref().unwrap_or("en")).unwrap()
+        let data = locale(id.as_deref().unwrap_or("en")).unwrap();
+        if self
+            .script()
+            .is_some_and(|script| data[3].split('-').nth(1) != Some(script))
+        {
+            // ICU falls back to the root for an unrelated explicit script.
+            return locale("en").unwrap();
+        }
+        data
     }
+    /// Opening an ICU pattern generator requires a valid numbering
+    /// system, including algorithmic systems and locale-relative aliases.
+    pub(crate) fn pattern_numbers_available(&self) -> bool {
+        self.numbering_system().as_deref().is_none_or(known_numbers)
+    }
+
     /// Preferred first day of the week, if present.
     pub fn first_day_of_week(&self) -> Option<String> {
-        self.tag.keyword_value("fw")
+        self.locale_keyword("fw")
     }
 }

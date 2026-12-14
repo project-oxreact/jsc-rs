@@ -145,6 +145,7 @@ impl Format {
         zone: &str,
         o: Options,
         cycle: Option<&str>,
+        projection: Option<super::temporal::Kind>,
     ) -> Option<(Self, String)> {
         let f = api()?;
         let id = CString::new(locale.as_str()).ok()?;
@@ -221,6 +222,14 @@ impl Format {
                 }
                 if changed {
                     pattern = best(&skel)?;
+                }
+            }
+            if let Some(kind) = projection {
+                let mut fields = skeleton(&pattern)?;
+                let count = fields.len();
+                fields.retain(|&field| kind.allows(field));
+                if fields.len() != count {
+                    pattern = best(&fields)?;
                 }
             }
             pattern
