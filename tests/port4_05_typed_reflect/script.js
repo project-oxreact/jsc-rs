@@ -21,3 +21,7 @@ run('toString forms', () => { var u = new Uint8Array([1, 2]); return [u.toString
 run('toString own join', () => { var u = new Uint8Array(2); u.join = () => 'j'; return [u.toString(), u + '', String(u)]; });
 run('toString detached', () => { var u = new Uint8Array(2); u.buffer.transfer(); return u + ''; });
 run('toString names', () => [Uint8Array.prototype.toString.name, Uint8Array.prototype.toString.length, Object.getOwnPropertyNames(Object.getPrototypeOf(Uint8Array.prototype)).indexOf('toString') >= 0]);
+run('bigint set string', () => { var a = new BigInt64Array(3); a.set('12'); return a.join(); });
+run('bigint set bad string', () => { var a = new BigInt64Array(3); try { a.set('1x'); } catch (e) { return [e.constructor.name, e.message, a.join()]; } });
+run('bigint set too long', () => new BigInt64Array(1).set('12'));
+run('proxy property order', () => [Object.getOwnPropertyNames(Proxy), Object.getOwnPropertyNames(Proxy.revocable)]);

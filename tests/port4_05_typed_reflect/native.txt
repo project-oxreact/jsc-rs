@@ -18,3 +18,7 @@ toString forms => 1,2,1,2,1,2,1,2,1,21,1,2 |
 toString own join => j,j,j | 
 toString detached => THROW TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds | 
 toString names => toString,0,true | 
+bigint set string => 1,2,0 | 
+bigint set bad string => SyntaxError,Failed to parse String to BigInt,1,0,0 | 
+bigint set too long => THROW RangeError: Range consisting of offset and length are out of bounds | 
+proxy property order => length,name,revocable,length,name | 
