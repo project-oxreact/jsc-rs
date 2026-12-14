@@ -231,6 +231,7 @@ impl super::Runtime<'_> {
             range: None,
             keys: Vec::new(),
             strings: Vec::new(),
+            cells: Vec::new(),
         };
         match parse_with(&text, &mut builder) {
             Ok(()) => {
@@ -260,6 +261,9 @@ struct Builder<'a> {
     /// is kept, so that a lookup stays cheap.
     keys: Vec<PropertyKey>,
     strings: Vec<Arc<[u16]>>,
+    /// The cell already stored for a shared string. Each is rooted until the
+    /// parse ends, since a repeated member can drop its last other reference.
+    cells: Vec<(Arc<[u16]>, ObjectRef)>,
 }
 
 const SHARED_ENTRIES: usize = 16;
@@ -306,7 +310,7 @@ impl Builder<'_> {
         if let Some(sources) = &mut self.sources {
             sources.record(id, key.clone(), value.clone(), self.range.take())?;
         }
-        let cell = self.realm.store(value)?;
+        let cell = store(self.realm, &self.strings, &mut self.cells, value)?;
         // CreateDataProperty: an own data property, replacing a duplicate key
         // in place and never running a setter.
         match self.realm.space.create_data_property(id, key, cell) {
@@ -344,6 +348,30 @@ impl Builder<'_> {
         let finished = self.open.pop().ok_or(Error::Heap)?;
         self.put(R::Object(finished.object))
     }
+}
+
+/// Stores `value`, reusing the cell of a shared string. A string cell is
+/// immutable and script cannot observe its identity.
+fn store(
+    realm: &Rc<Realm>,
+    strings: &[Arc<[u16]>],
+    cells: &mut Vec<(Arc<[u16]>, ObjectRef)>,
+    value: R,
+) -> Result<Value, Error> {
+    let R::String(text) = &value else {
+        return realm.store(value);
+    };
+    if let Some((_, cell)) = cells.iter().find(|(known, _)| Arc::ptr_eq(known, text)) {
+        return Ok(cell.identity());
+    }
+    let shared = strings.iter().any(|known| Arc::ptr_eq(known, text));
+    let text = shared.then(|| text.clone());
+    let cell = realm.store(value)?;
+    if let Some(text) = text {
+        // Nothing allocates between the store and this root.
+        cells.push((text, realm.root(cell)?));
+    }
+    Ok(cell)
 }
 
 impl Sink for Builder<'_> {

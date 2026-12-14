@@ -32,3 +32,8 @@ SyntaxError: JSON Parse error: Expected ']'
 SyntaxError: JSON Parse error: Expected ':' before value in object property definition
 SyntaxError: JSON Parse error: Single quotes (') are not allowed in JSON
 SyntaxError: JSON Parse error: Unable to parse JSON string
+[{"a":1,"b":"keep"},{"a":"keep"},"keep"]
+3000 true
+changed undefined tag
+true replaced loop loop
+3003 0 ghost ghost
