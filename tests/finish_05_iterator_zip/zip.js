@@ -1,7 +1,7 @@
 var log = [];
 function note(x) { log.push(x); }
 function str(v) { if (Array.isArray(v)) return "[" + v.map(str).join(",") + "]"; if (v === null) return "null"; if (typeof v === "object") return "{" + Object.keys(v).map(k => k + ":" + str(v[k])).join(",") + "}"; return String(v); }
-function show(label, f) { log = []; var r; try { r = str(f()); } catch (e) { r = "THROW " + e.constructor.name + ": " + e.message; } print(label, "=>", r, log.length ? "| " + log.join(" ") : ""); }
+function show(label, f) { log = []; var r; try { r = str(f()); } catch (e) { r = "THROW " + e.constructor.name + ": " + e.message; } if (log.length) print(label, "=>", r, "| " + log.join(" ")); else print(label, "=>", r); }
 function it(name, values, opts = {}) {
   var i = 0;
   var o = {
