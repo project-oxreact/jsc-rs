@@ -152,7 +152,6 @@ impl Runtime<'_> {
     ) -> Result<R, Error> {
         let realm = self.realm();
         let proto = match prototype {
-            R::Object(o) if o.is_proxy() => return Err(super::proxy::unsupported()),
             R::Object(o) => o.identity(),
             _ => realm.constructor_roots(target)?.errors[kind],
         };
@@ -170,7 +169,6 @@ impl Runtime<'_> {
         generator: bool,
     ) -> Result<R, Error> {
         let parent = match prototype {
-            R::Object(o) if o.is_proxy() => return Err(super::proxy::unsupported()),
             R::Object(o) => o.identity(),
             _ => {
                 let roots = self.realm.constructor_roots(target)?;
@@ -212,8 +210,8 @@ impl Runtime<'_> {
         let parent = if base.as_scalar().is_some_and(Word::is_null) {
             None
         } else {
-            // A proxy superclass would itself be the constructor's prototype.
-            // ObjectSpace cannot yet perform inherited proxy traps.
+            // A proxy superclass needs its `prototype` read through VM frames,
+            // which this host step cannot run.
             if matches!(base, R::Object(o) if o.proxy_callable(true)) {
                 return Err(super::proxy::unsupported());
             }
@@ -473,7 +471,6 @@ impl Realm {
         target: &R,
     ) -> Result<R, Error> {
         let prototype = match value {
-            R::Object(object) if object.is_proxy() => return Err(super::proxy::unsupported()),
             R::Object(object) => object.identity(),
             _ => self.constructor_roots(target)?.object,
         };

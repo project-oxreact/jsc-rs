@@ -193,7 +193,6 @@ impl Runtime<'_> {
         dt: PlainDateTime,
     ) -> Result<R, Error> {
         let parent = match prototype {
-            R::Object(object) if object.is_proxy() => return Err(proxy::unsupported()),
             R::Object(object) => object.identity(),
             _ => {
                 self.realm

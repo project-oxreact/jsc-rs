@@ -416,7 +416,6 @@ impl Runtime<'_> {
                     return Err(Error::Heap);
                 };
                 let parent = match prototype {
-                    R::Object(object) if object.is_proxy() => return Err(self.unsupported(site)),
                     R::Object(object) => object.identity(),
                     _ => {
                         let mut target = target.clone();

@@ -159,7 +159,6 @@ impl Runtime<'_> {
             WeakOp::Construct(kind) => {
                 realm.collect()?;
                 let proto = match &args[2] {
-                    R::Object(o) if o.is_proxy() => return Err(super::proxy::unsupported()),
                     R::Object(o) => o.identity(),
                     _ => match kind {
                         WeakClass::Ref => realm.constructor_roots(&args[1])?.weak_ref,

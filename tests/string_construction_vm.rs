@@ -231,7 +231,7 @@ fn constructor_replacement_foreign_realms_symbols_refusals_and_budgets() {
         caught(r#"String({ toString() { return Symbol("tag"); } })"#),
         "TypeError: Cannot convert a symbol to a string"
     );
-    // 4. Explicit refusal boundaries: oversized string wrapper and Proxy prototype.
+    // 4. Explicit refusal boundary: oversized string wrapper.
     assert!(matches!(
         script(r#"class S extends String {} new S("a".repeat(20000))"#).execute_value(200_000),
         Err(Error::Unsupported {
@@ -239,15 +239,16 @@ fn constructor_replacement_foreign_realms_symbols_refusals_and_budgets() {
             ..
         })
     ));
-    assert!(matches!(
-        script(
-            r#"var NT = String.bind();
-               Object.defineProperty(NT, "prototype", { get() { return new Proxy({}, {}); } });
-               Reflect.construct(String, ["a"], NT)"#
-        )
-        .execute_value(200_000),
-        Err(Error::Unsupported { .. })
-    ));
+    // A Proxy prototype is kept, as in the native shell.
+    assert_eq!(
+        value(
+            r#"var NT = String.bind(), p = new Proxy({}, {});
+               Object.defineProperty(NT, "prototype", { get() { return p; } });
+               var s = Reflect.construct(String, ["a"], NT);
+               String(Object.getPrototypeOf(s) === p) + String.prototype.valueOf.call(s) + s.length"#
+        ),
+        text("truea1")
+    );
     // 5. Budget enforcement inside observable prototype getter.
     assert!(matches!(
         script(

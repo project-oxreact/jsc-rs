@@ -81,7 +81,6 @@ impl Runtime<'_> {
         let realm = self.realm();
         let roots = realm.prototypes()?;
         let parent = match prototype {
-            R::Object(o) if o.is_proxy() => return Err(proxy::unsupported()),
             R::Object(o) => o.identity(),
             _ if undefined(target) => roots.collator,
             _ => realm.constructor_roots(target)?.collator,

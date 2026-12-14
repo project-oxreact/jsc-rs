@@ -181,22 +181,23 @@ fn collection_subclasses() {
 }
 
 #[test]
-fn inherited_proxy_traps_require_prototype_support() {
-    for source in [
-        "let P=new Proxy(Map,{});class D extends P{}",
-        "function F(){}F.prototype=new Proxy(Set.prototype,{});Reflect.construct(Set,[],F)",
-    ] {
-        assert!(
-            matches!(
-                script(source).execute_value(1_000),
-                Err(jsc_rs::interpreter::Error::Unsupported {
-                    opcode: "Proxy operation",
-                    ..
-                })
-            ),
-            "{source}"
-        );
-    }
+fn proxy_superclass_requires_prototype_support() {
+    assert!(matches!(
+        script("let P=new Proxy(Map,{});class D extends P{}").execute_value(1_000),
+        Err(jsc_rs::interpreter::Error::Unsupported { .. })
+    ));
+}
+
+#[test]
+fn collection_keeps_a_proxy_prototype() {
+    // The native shell prints `true` and `add` succeeds.
+    assert_eq!(
+        output(
+            "function F(){}let p=new Proxy(Set.prototype,{});F.prototype=p;\
+             let s=Reflect.construct(Set,[],F);print(Object.getPrototypeOf(s)===p);s.add(1)"
+        ),
+        "true"
+    );
 }
 
 #[test]

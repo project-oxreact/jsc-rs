@@ -503,7 +503,6 @@ impl Runtime<'_> {
     ) -> Result<R, Error> {
         let realm = self.realm();
         let proto = match prototype {
-            R::Object(o) if o.is_proxy() => return Err(super::proxy::unsupported()),
             R::Object(o) => o.identity(),
             _ => {
                 let roots = realm.constructor_roots(target)?;

@@ -484,7 +484,6 @@ impl Runtime<'_> {
         let realm = self.realm();
         let roots = realm.prototypes()?;
         let parent = match &args[1] {
-            R::Object(o) if o.is_proxy() => return Err(proxy::unsupported()),
             R::Object(o) => o.identity(),
             _ if undefined(&args[0]) => roots.number_format,
             _ => realm.constructor_roots(&args[0])?.number_format,

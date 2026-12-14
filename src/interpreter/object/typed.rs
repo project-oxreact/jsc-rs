@@ -2076,7 +2076,6 @@ impl Runtime<'_> {
                     return Err(Error::Heap);
                 };
                 let parent = match prototype {
-                    R::Object(object) if object.is_proxy() => return Err(self.unsupported(site)),
                     R::Object(object) => object.identity(),
                     _ => {
                         // Not an object: the prototype of the realm of

@@ -147,9 +147,6 @@ impl Runtime<'_> {
 
     fn apply_array_prototype(&self, result: R, derived: Option<&ObjectRef>) -> Result<R, Error> {
         if let Some(prototype) = derived {
-            if prototype.is_proxy() {
-                return Err(super::proxy::unsupported());
-            }
             if prototype.identity() != self.realm.prototypes()?.array {
                 let id = result.object()?.identity();
                 if !self

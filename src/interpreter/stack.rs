@@ -4061,7 +4061,16 @@ fn drive_in_place<B: ScriptHost>(
                     continue;
                 };
                 realm.enter_global(caller.global);
-                caller.receive(value, &realm)?;
+                // A `prototype` read for construction can refuse with a
+                // revoked newTarget Proxy, which the caller can catch.
+                let offset = caller.call_site;
+                match caller.receive(value, &realm) {
+                    Err(Error::Property) => {
+                        let value = realm.property_error()?;
+                        stack.raise(&mut available, offset, value)?;
+                    }
+                    received => received?,
+                }
             }
             Exit::Scope {
                 offset,
