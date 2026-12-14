@@ -26,11 +26,25 @@ paths = subprocess.check_output(["git", "-C", checkout, "ls-tree", "-r", "--name
                                 text=True).splitlines()
 paths = [p.removeprefix(root) for p in paths if "/Temporal/" in p or
          re.search("temporal|plaindate|plaintime|monthday|yearmonth|instant|zoneddatetime|dangi", p, re.I)]
+# Feature-tagged cases also exercise Date, DurationFormat and range
+# formatting outside the Temporal trees, sometimes with generic filenames.
+tagged = subprocess.check_output([
+    "git", "-C", checkout, "grep", "--threads=1", "-l", "-E", "features:.*Temporal|^[[:space:]]*-[[:space:]]*Temporal",
+    runner.PIN, "--", root + "test/",
+], text=True).splitlines()
+paths = sorted(set(paths).union(p.split(":" + root, 1)[1] for p in tagged))
 if filters:
     paths = [p for p in paths if any(re.search(f, p) for f in filters)]
 assert paths and len(paths) == len(set(paths))
 store.prefetch_harness()
-store.prefetch_cases(paths)
+
+
+def prefetched(cases):
+    # Keep sources in the runner's bounded cache until their paired run.
+    for start in range(0, len(cases), 256):
+        chunk = cases[start:start + 256]
+        store.prefetch_cases(chunk)
+        yield from chunk
 
 
 def batch(path):
@@ -73,7 +87,7 @@ with tempfile.TemporaryDirectory(dir=os.environ["CARGO_TARGET_DIR"]) as tmp:
         for group in sorted(groups):
             counts = collections.Counter()
             with (out / (group + ".jsonl")).open("w") as f:
-                for path in groups[group]:
+                for path in prefetched(groups[group]):
                     streams.clear()
                     rows = runner.run_case(store, path, native, rust, work, 15, set())
                     assert len(streams) == 2 * len(rows), rows
