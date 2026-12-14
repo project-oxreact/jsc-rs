@@ -235,16 +235,15 @@ fn style_index(style: &str) -> usize {
     }
 }
 
-pub(super) fn resolve(
+pub(in super::super) fn resolve(
     locales: &[String],
     system: Option<String>,
-    style: &str,
-) -> Result<(String, String, Profile), Error> {
+) -> intl::ResolvedLocale {
     let mut options = ResolveLocaleOptions::new();
     if let Some(s) = system {
         options.set("nu", s)
     }
-    let result = intl::resolve_locale(
+    intl::resolve_locale(
         available(),
         locales,
         "en-US",
@@ -252,7 +251,12 @@ pub(super) fn resolve(
         &options,
         &["nu"],
         &mut Systems,
-    );
+    )
+}
+pub(super) fn profile(
+    result: &intl::ResolvedLocale,
+    style: &str,
+) -> Result<(String, Profile), Error> {
     let row = DATA
         .rows
         .get(result.data_locale.as_str())
@@ -261,9 +265,8 @@ pub(super) fn resolve(
     let default = fields.next().ok_or(Error::Heap)?;
     let system = result
         .extensions
-        .into_iter()
-        .next()
-        .map_or_else(|| default.to_owned(), |pair| pair.1);
+        .first()
+        .map_or_else(|| default.to_owned(), |pair| pair.1.clone());
     let (operand, million) = DATA
         .operands
         .get(result.data_locale.as_str())
@@ -338,7 +341,6 @@ pub(super) fn resolve(
         ..NumberSymbols::en_us()
     };
     Ok((
-        result.locale,
         system,
         Profile {
             symbols,

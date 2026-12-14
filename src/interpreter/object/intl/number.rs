@@ -167,13 +167,24 @@ impl LocaleData for Systems {
     }
 }
 
+#[derive(PartialEq, Eq)]
+pub(super) struct Key {
+    locale: intl::ResolvedLocale,
+    options: NumberFormatOptions,
+}
+
+// The bound function traces a particular JS receiver and must never
+// be shared by two objects, even if their immutable data is identical.
+pub(super) struct Instance {
+    core: Rc<Formatter>,
+    bound: Value,
+}
 pub(super) struct Formatter {
     locale: String,
     data: &'static Symbols,
     default_system: &'static str,
     resolved: ResolvedNumberFormat,
     patterns: patterns::Patterns,
-    bound: Value,
 }
 
 pub(super) fn available_locales() -> &'static [String] {
@@ -189,12 +200,7 @@ impl Formatter {
         locales: &[String],
         system: Option<String>,
     ) -> Result<Self, NumberFormatError> {
-        Self::new(
-            locales,
-            system,
-            NumberFormatOptions::default(),
-            Value::UNDEFINED,
-        )
+        Self::new(locales, system, NumberFormatOptions::default())
     }
 
     pub(super) fn locale(&self) -> &str {
@@ -209,13 +215,18 @@ impl Formatter {
         locales: &[String],
         system: Option<String>,
         options: NumberFormatOptions,
-        bound: Value,
     ) -> Result<Self, NumberFormatError> {
+        Self::from_key(&Key {
+            locale: Self::resolve(locales, system),
+            options,
+        })
+    }
+    fn resolve(locales: &[String], system: Option<String>) -> intl::ResolvedLocale {
         let mut request = ResolveLocaleOptions::new();
         if let Some(system) = system {
             request.set("nu", system);
         }
-        let resolved = intl::resolve_locale(
+        intl::resolve_locale(
             &DATA.locales,
             locales,
             "en-US",
@@ -223,22 +234,24 @@ impl Formatter {
             &request,
             &["nu"],
             &mut Systems,
-        );
+        )
+    }
+    fn from_key(key: &Key) -> Result<Self, NumberFormatError> {
+        let resolved = &key.locale;
         let rows = &DATA.rows[resolved.data_locale.as_str()];
         let data = resolved
             .extensions
             .first()
             .and_then(|(_, system)| rows.iter().find(|row| row.system == system))
             .unwrap_or(&rows[0]);
-        let digits = patterns::resolve(&options)?;
+        let digits = patterns::resolve(&key.options)?;
         let patterns = patterns::Patterns::new(&resolved.data_locale, &digits)?;
         Ok(Self {
-            locale: resolved.locale,
+            locale: resolved.locale.clone(),
             default_system: rows[0].system,
             data,
             resolved: digits,
             patterns,
-            bound,
         })
     }
 
@@ -510,8 +523,19 @@ impl Runtime<'_> {
         // The bound function already traces its receiver. Trace the reverse
         // edge too so repeated format reads preserve identity across GC.
         let function = bound.object()?.identity();
-        let formatter = Formatter::new(&list(&args[2])?, text(&args[3])?, options, function)
+        let key = Key {
+            locale: Formatter::resolve(&list(&args[2])?, text(&args[3])?),
+            options,
+        };
+        let core = realm
+            .locales
+            .number_cache
+            .resolve(realm.current_global(), key, Formatter::from_key)
             .map_err(|e| self.format_error(e, site))?;
+        let formatter = Instance {
+            core,
+            bound: function,
+        };
         realm
             .space
             .set_edge_source(id, Rc::new(move |visit| visit(function)))
@@ -616,10 +640,12 @@ impl Runtime<'_> {
                     );
                     return Err(self.throw_type_error(&message, site));
                 };
+                let instance = formatter;
+                let formatter = &instance.core;
                 match name {
                     "brand" => Ok(Word::UNDEFINED.into()),
-                    "get format" => self.realm().load(formatter.bound),
-                    "resolvedOptions" => self.number_resolved(&formatter),
+                    "get format" => self.realm().load(instance.bound),
+                    "resolvedOptions" => self.number_resolved(formatter),
                     "" => Ok(R::text(
                         &formatter
                             .parts(&args[1])?

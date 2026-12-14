@@ -214,7 +214,6 @@ impl Runtime<'_> {
                     std::slice::from_ref(&locale),
                     None,
                     self.number_options(&args[4..], site)?,
-                    Value::UNDEFINED,
                 )
                 .map_err(|_| self.throw_range_error("invalid plural rules options", site))?;
                 let key = if locale == "pt-PT" {

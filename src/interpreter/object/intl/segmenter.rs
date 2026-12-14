@@ -90,6 +90,7 @@ impl Realm {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct Settings {
     locale: String,
     granularity: &'static str,
@@ -175,14 +176,16 @@ impl Runtime<'_> {
                 R::Object(o) => o.identity(),
                 _ => realm.constructor_roots(first)?.services.segmenter.segmenter,
             };
-            return realm.segment_object(
-                parent,
-                Slot::Segmenter(Rc::new(Settings {
+            let settings = realm.locales.segment_cache.resolve(
+                realm.current_global(),
+                Settings {
                     locale,
                     granularity,
                     kind,
-                })),
-            );
+                },
+                |key| Ok::<_, Error>(key.clone()),
+            )?;
+            return realm.segment_object(parent, Slot::Segmenter(settings));
         }
         let slot = match first {
             R::Object(o) => realm.locales.segments.borrow().get(&o.identity()).cloned(),

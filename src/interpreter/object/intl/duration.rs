@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! ECMA-402 DurationFormat, backed by the Temporal, NumberFormat and ListFormat primitives.
-mod data;
+pub(super) mod data;
 mod render;
 use super::*;
 use crate::intl::DURATION_UNITS;
@@ -54,6 +54,13 @@ impl Realm {
     }
 }
 
+#[derive(PartialEq, Eq)]
+pub(super) struct Key {
+    locale: crate::intl::ResolvedLocale,
+    base: String,
+    units: Vec<(String, String)>,
+    digits: Option<u8>,
+}
 pub(super) struct Formatter {
     locale: String,
     data: data::Profile,
@@ -123,7 +130,11 @@ impl Runtime<'_> {
         Ok(R::text(display))
     }
 
-    fn duration_formatter(&self, args: &[R], site: Site<'_>) -> Result<Formatter, Error> {
+    pub(super) fn duration_formatter(
+        &self,
+        args: &[R],
+        site: Site<'_>,
+    ) -> Result<Rc<Formatter>, Error> {
         let digits = match args.last().ok_or(Error::Heap)? {
             v if v.as_scalar().is_some_and(Word::is_undefined) => None,
             v => {
@@ -137,24 +148,43 @@ impl Runtime<'_> {
             }
         };
         let base = args[2].try_display(HOST_STRING_LIMIT)?;
-        let (locale, system, data) =
-            data::resolve(&number::list(&args[0])?, number::text(&args[1])?, &base)?;
+        let locale = data::resolve(&number::list(&args[0])?, number::text(&args[1])?);
         let mut units = Vec::with_capacity(DURATION_UNITS.len());
         for pair in args[3..args.len() - 1].as_chunks::<2>().0 {
-            units.push(Unit {
-                style: pair[0].try_display(HOST_STRING_LIMIT)?,
-                display: pair[1].try_display(HOST_STRING_LIMIT)?,
-                number: OnceCell::new(),
-            });
+            units.push((
+                pair[0].try_display(HOST_STRING_LIMIT)?,
+                pair[1].try_display(HOST_STRING_LIMIT)?,
+            ));
         }
-        Ok(Formatter {
+        let key = Key {
             locale,
-            data,
-            system,
             base,
             units,
             digits,
-        })
+        };
+        let realm = self.realm();
+        realm
+            .locales
+            .duration_cache
+            .resolve(realm.current_global(), key, |k| {
+                let (system, data) = data::profile(&k.locale, &k.base)?;
+                Ok(Formatter {
+                    locale: k.locale.locale.clone(),
+                    data,
+                    system,
+                    base: k.base.clone(),
+                    units: k
+                        .units
+                        .iter()
+                        .map(|(style, display)| Unit {
+                            style: style.clone(),
+                            display: display.clone(),
+                            number: OnceCell::new(),
+                        })
+                        .collect(),
+                    digits: k.digits,
+                })
+            })
     }
 
     fn create_duration_format(&self, args: &[R], site: Site<'_>) -> Result<R, Error> {
@@ -169,7 +199,7 @@ impl Runtime<'_> {
             .locales
             .durations
             .borrow_mut()
-            .insert(object.object()?.identity(), Rc::new(formatter));
+            .insert(object.object()?.identity(), formatter);
         Ok(object)
     }
 

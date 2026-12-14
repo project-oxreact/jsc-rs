@@ -8,6 +8,8 @@
 //! `IntlObject.cpp`, `IntlLocale.cpp`, `IntlLocaleConstructor.cpp` and
 //! `IntlLocalePrototype.cpp` at the pinned revision; the notices are in `src/intl.rs`.
 
+mod cache;
+use cache::Cache;
 mod collator;
 mod date;
 mod display_names;
@@ -32,10 +34,15 @@ pub(super) struct LocaleSlots {
     relatives: RefCell<HashMap<Value, Rc<relative::Formatter>>>,
     lists: RefCell<HashMap<Value, list::Formatter>>,
     display_names: RefCell<HashMap<Value, display_names::Names>>,
-    numbers: RefCell<HashMap<Value, Rc<number::Formatter>>>,
+    numbers: RefCell<HashMap<Value, Rc<number::Instance>>>,
     collators: RefCell<HashMap<Value, Rc<collator::Instance>>>,
     dates: RefCell<HashMap<Value, Rc<date::Formatter>>>,
     date_cache: RefCell<date::Cache>,
+    duration_cache: Cache<duration::Key, duration::Formatter>,
+    number_cache: Cache<number::Key, number::Formatter>,
+    collator_cache: Cache<(String, crate::collator::Attributes), crate::collator::Collator>,
+    #[cfg(feature = "system-icu")]
+    segment_cache: Cache<segmenter::Settings, segmenter::Settings>,
     // Weak symbol identity per global. Live property keys trace their cells.
     legacy_symbols: RefCell<HashMap<usize, crate::property::SymbolId>>,
     #[cfg(feature = "system-icu")]
