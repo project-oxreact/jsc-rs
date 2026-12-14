@@ -162,6 +162,21 @@ const CASES: &[(&str, &str)] = &[
 
 const REFLECT: &[(&str, &str)] = &[
     (
+        "function C(){this.tag=new.target}let x=Reflect.construct(C,[],RegExp);
+         print(Object.getPrototypeOf(x)===RegExp.prototype,x instanceof RegExp,x instanceof C,x.tag===RegExp)",
+        "true true false true",
+    ),
+    (
+        "let log='', token={}, sym=Symbol();
+         let key={[Symbol.toPrimitive](hint){log+=hint;return sym}};
+         let obj={get [sym](){log+='g';return function C(v){this.value=v}}};
+         let instance=new obj[key]((log+='a',42));print(log,instance.value);
+         log='';let bad={toString(){log+='t';throw token}};
+         try { new obj[bad](log+='a') } catch(e) { print(e===token,log) }
+         log='';try { new (null)[bad](log+='a') } catch(e) { print(e instanceof TypeError,log.length) }",
+        "stringga 42\ntrue t\ntrue 0",
+    ),
+    (
         "function F(a,b=5){this.sum=a+b;this.count=arguments.length;this.who=()=>new.target;return 1}
          let x=Reflect.construct(F,[2]),y=Reflect['construct'](F,[3,4,5]);
          print(x.sum,x.count,x.who()===F,x instanceof F,y.sum,y.count,y.who()===F)",
@@ -350,22 +365,13 @@ fn reflect_construct_bytecode_and_limits() {
             .to_string(),
         "true"
     );
-    assert!(matches!(
-        script("function C(){}Reflect.construct(C,[],RegExp)").execute_value(1000),
-        Err(Error::Unsupported {
-            opcode: "Reflect.construct native constructor",
-            ..
-        })
-    ));
 }
 
 #[test]
-fn unsupported_constructor_protocols() {
-    let source = "let k={toString(){return 'C'}};let obj={C:function(){}};new obj[k]()";
-    assert!(matches!(
-        script(source).execute_value(1000),
-        Err(Error::Unsupported { .. })
-    ));
+fn computed_constructor_and_custom_instance_check() {
+    let source =
+        "let k={toString(){return 'C'}};let obj={C:function(){}};new obj[k]() instanceof obj.C";
+    assert!(script(source).execute(1000).unwrap().as_bool().unwrap());
 
     // A `Symbol.hasInstance` method takes over `instanceof` and runs in the
     // shared instance frame.
