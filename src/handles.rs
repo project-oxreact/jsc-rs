@@ -49,6 +49,7 @@ use crate::heap::{
 use crate::values::{Kind, ValueBits};
 use core::fmt;
 use core::marker::PhantomData;
+use core::num::NonZeroUsize;
 use std::cell::{Cell, RefCell, RefMut};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -337,7 +338,7 @@ enum Deferred {
 
 struct Protected {
     generation: u32,
-    count: usize,
+    count: NonZeroUsize,
     root: RootId,
 }
 
@@ -504,7 +505,16 @@ impl<T: Trace> Vm<T> {
 
     fn release(&self, deferred: Deferred) {
         match self.state.try_borrow_mut() {
-            Ok(mut state) => state.apply(deferred),
+            Ok(mut state) => {
+                if self.has_deferred.get() {
+                    self.has_deferred.set(false);
+                    let queued = core::mem::take(&mut *self.deferred.borrow_mut());
+                    for item in queued {
+                        state.apply(item);
+                    }
+                }
+                state.apply(deferred);
+            }
             Err(_) => {
                 self.deferred.borrow_mut().push(deferred);
                 self.has_deferred.set(true);
@@ -553,7 +563,7 @@ impl<T: Trace> Vm<T> {
         if let Some(Some(entry)) = state.protected.get_mut(index)
             && entry.generation == handle.generation()
         {
-            entry.count += 1;
+            entry.count = entry.count.checked_add(1).ok_or(VmError::Exhausted)?;
             state.protected_refs += 1;
             return Ok(());
         }
@@ -563,7 +573,7 @@ impl<T: Trace> Vm<T> {
         }
         state.protected[index] = Some(Protected {
             generation: handle.generation(),
-            count: 1,
+            count: NonZeroUsize::MIN,
             root,
         });
         state.protected_cells += 1;
@@ -591,8 +601,8 @@ impl<T: Trace> Vm<T> {
         else {
             return Ok(false);
         };
-        if entry.count > 1 {
-            entry.count -= 1;
+        if let Some(next) = NonZeroUsize::new(entry.count.get() - 1) {
+            entry.count = next;
             state.protected_refs -= 1;
             return Ok(false);
         }
@@ -600,6 +610,19 @@ impl<T: Trace> Vm<T> {
         *slot = None;
         state.protected_cells -= 1;
         state.protected_refs -= 1;
+        if index + 1 == state.protected.len() {
+            while state.protected.last().is_some_and(Option::is_none) {
+                state.protected.pop();
+            }
+            if state.protected.is_empty() {
+                state.protected.shrink_to_fit();
+            } else if state.protected.capacity() > 1024
+                && state.protected.len().saturating_mul(4) < state.protected.capacity()
+            {
+                let target = state.protected.len().saturating_mul(2);
+                state.protected.shrink_to(target);
+            }
+        }
         state.heap.remove_root(root)?;
         Ok(true)
     }
@@ -611,7 +634,7 @@ impl<T: Trace> Vm<T> {
         let count = value
             .handle()
             .and_then(|handle| state.protected_entry(handle))
-            .map_or(0, |entry| entry.count);
+            .map_or(0, |entry| entry.count.get());
         Ok(count)
     }
 
@@ -1029,13 +1052,21 @@ impl<T: Trace> Vm<T> {
     pub fn verify(&self) -> Result<(), &'static str> {
         let state = self.st().map_err(|_| "the VM is busy")?;
         state.heap.verify()?;
-        let actual_protected_cells = state.protected.iter().filter(|e| e.is_some()).count();
-        let actual_protected_refs: usize = state
-            .protected
-            .iter()
-            .flatten()
-            .map(|entry| entry.count)
-            .sum();
+        let mut actual_protected_cells = 0usize;
+        let mut actual_protected_refs = 0usize;
+        for (index, slot) in state.protected.iter().enumerate() {
+            if let Some(entry) = slot {
+                let target = state
+                    .heap
+                    .root_target(entry.root)
+                    .map_err(|_| "protected slot references a stale root")?;
+                if target.index() as usize != index || target.generation() != entry.generation {
+                    return Err("protected slot disagrees with root target");
+                }
+                actual_protected_cells += 1;
+                actual_protected_refs += entry.count.get();
+            }
+        }
         if actual_protected_cells != state.protected_cells
             || actual_protected_refs != state.protected_refs
         {
