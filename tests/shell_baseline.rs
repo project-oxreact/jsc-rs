@@ -145,6 +145,15 @@ mod linux_x86_64 {
             .unwrap_or_else(|| panic!("missing stat key {key:?} in {stats:?}"))
     }
 
+    fn assert_property_paths(stats: &HashMap<String, usize>, minimum_hits: usize) {
+        // Fast IC hits bypass the VM. Only handed-off accesses need to resume.
+        let handoffs = stat(stats, "property_handoffs");
+        assert!(handoffs > 0, "{stats:?}");
+        assert_eq!(stat(stats, "property_resumes"), handoffs, "{stats:?}");
+        assert!(stat(stats, "ic_fast") >= minimum_hits, "{stats:?}");
+        assert!(stat(stats, "ic_hits") >= minimum_hits, "{stats:?}");
+    }
+
     #[test]
     fn cli_baseline_jit_silent_by_default_and_stats_opt_in() {
         let script = "
@@ -203,9 +212,7 @@ mod linux_x86_64 {
             stat(&stats, "call_handoffs"),
             "{stats:?}"
         );
-        assert!(stat(&stats, "property_handoffs") >= 100, "{stats:?}");
-        assert!(stat(&stats, "property_resumes") >= 100, "{stats:?}");
-        assert!(stat(&stats, "ic_hits") >= 100, "{stats:?}");
+        assert_property_paths(&stats, 100);
         assert_eq!(stat(&stats, "budget_exits"), 0, "{stats:?}");
 
         // Stdin (`-`) execution parity.
@@ -383,9 +390,7 @@ mod linux_x86_64 {
         assert!(stat(&stats, "osr") >= 2, "{stats:?}");
         assert!(stat(&stats, "call_handoffs") >= 10, "{stats:?}");
         assert!(stat(&stats, "call_resumes") >= 10, "{stats:?}");
-        assert!(stat(&stats, "property_handoffs") >= 20, "{stats:?}");
-        assert!(stat(&stats, "property_resumes") >= 20, "{stats:?}");
-        assert!(stat(&stats, "ic_hits") >= 20, "{stats:?}");
+        assert_property_paths(&stats, 20);
         assert!(stat(&stats, "ic_misses") >= 4, "{stats:?}");
     }
 

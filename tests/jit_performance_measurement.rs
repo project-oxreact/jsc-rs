@@ -175,6 +175,8 @@ const CASES: &[Case] = &[
             function run(n) { let s = 0; let i = 0; while (i < n) { s = mix(s, 1); i = i + 1; } return s; }
             print(run(2000));
             print(mix('a', 'b'));
+            // String addition can stay native. Object coercion needs a slow exit.
+            print(mix(1, { valueOf() { return 2; } }));
         ",
         promoted: &["mix", "run"],
         measured: "mix",
@@ -324,7 +326,7 @@ fn measure(case: &'static Case) -> Evidence {
     let report = TierReport::from_tier(&script, &tier);
     match case.measured {
         "sumTyped" => assert!(report.stats.typed_native.loads > 0),
-        "sumPlain" => assert!(report.stats.array_index_hits > 0),
+        "sumPlain" => assert!(report.stats.array_native.gets > 0),
         _ => {}
     }
     let row = report
