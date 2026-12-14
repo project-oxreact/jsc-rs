@@ -564,6 +564,33 @@ pub enum OptionKey {
     SignDisplay,
 }
 
+// The VM reads these properties in order before handing the converted values
+// to OptionSource. The locale options precede this sequence.
+pub(crate) const NUMBER_OPTIONS: &[(OptionKey, &str)] = {
+    use OptionKey::*;
+    &[
+        (Style, "style"),
+        (Currency, "currency"),
+        (CurrencyDisplay, "currencyDisplay"),
+        (CurrencySign, "currencySign"),
+        (Unit, "unit"),
+        (UnitDisplay, "unitDisplay"),
+        (Notation, "notation"),
+        (MinimumIntegerDigits, "minimumIntegerDigits"),
+        (MinimumFractionDigits, "minimumFractionDigits"),
+        (MaximumFractionDigits, "maximumFractionDigits"),
+        (MinimumSignificantDigits, "minimumSignificantDigits"),
+        (MaximumSignificantDigits, "maximumSignificantDigits"),
+        (RoundingIncrement, "roundingIncrement"),
+        (RoundingMode, "roundingMode"),
+        (RoundingPriority, "roundingPriority"),
+        (TrailingZeroDisplay, "trailingZeroDisplay"),
+        (CompactDisplay, "compactDisplay"),
+        (UseGrouping, "useGrouping"),
+        (SignDisplay, "signDisplay"),
+    ]
+};
+
 /// A raw option value supplied by a callback.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OptionValue {
@@ -1058,6 +1085,8 @@ pub struct NumberFormat {
     resolved: ResolvedNumberFormat,
     symbols: NumberSymbols,
     data: NumberFormatData,
+    secondary_group: usize,
+    min_two: bool,
 }
 
 impl NumberFormat {
@@ -1086,6 +1115,8 @@ impl NumberFormat {
             resolved: resolve_options_with_data(&options, Some(&data))?,
             symbols,
             data,
+            secondary_group: 3,
+            min_two: false,
         })
     }
 
@@ -1098,6 +1129,13 @@ impl NumberFormat {
     ) -> Result<Self, NumberFormatError> {
         let options = NumberFormatOptions::from_source(source)?;
         Self::with_data(options, symbols, data)
+    }
+
+    /// The rightmost group contains three digits. Locale and style determine
+    /// the width of earlier groups and whether auto groups four-digit values.
+    pub(crate) fn set_grouping(&mut self, secondary: usize, min_two: bool) {
+        self.secondary_group = secondary;
+        self.min_two = min_two;
     }
 
     pub fn resolved(&self) -> &ResolvedNumberFormat {
@@ -2262,28 +2300,32 @@ fn localize_digits(text: &str, symbols: &NumberSymbols) -> String {
     localized
 }
 
-fn group_integer(text: &str, use_grouping: UseGrouping) -> Vec<&str> {
+fn group_integer(
+    text: &str,
+    use_grouping: UseGrouping,
+    secondary: usize,
+    min_two: bool,
+) -> Vec<&str> {
     let length = text.len();
     let should_group = match use_grouping {
         UseGrouping::False => false,
         UseGrouping::Min2 => length >= 5,
+        UseGrouping::Auto if min_two => length >= 5,
         UseGrouping::Auto | UseGrouping::Always => length >= 4,
     };
     if !should_group {
         return vec![text];
     }
-    let first = if length.is_multiple_of(3) {
-        3
-    } else {
-        length % 3
-    };
-    let mut groups = Vec::with_capacity(length / 3 + 1);
-    groups.push(&text[..first]);
-    let mut index = first;
-    while index < length {
-        groups.push(&text[index..index + 3]);
-        index += 3;
-    }
+    let (prefix, last) = text.split_at(length - 3);
+    let mut groups: Vec<_> = (0..prefix.len())
+        .step_by(secondary)
+        .map(|offset| {
+            let end = prefix.len() - offset;
+            &prefix[end.saturating_sub(secondary)..end]
+        })
+        .rev()
+        .collect();
+    groups.push(last);
     groups
 }
 
@@ -2291,13 +2333,15 @@ fn number_parts(
     formatted: &str,
     resolved: &ResolvedNumberFormat,
     symbols: &NumberSymbols,
+    secondary: usize,
+    min_two: bool,
 ) -> Vec<Part> {
     let (integer, fraction) = match formatted.split_once('.') {
         Some((integer, fraction)) => (integer, Some(fraction)),
         None => (formatted, None),
     };
     let mut parts = Vec::new();
-    let groups = group_integer(integer, resolved.use_grouping);
+    let groups = group_integer(integer, resolved.use_grouping, secondary, min_two);
     for (index, group) in groups.iter().enumerate() {
         if index > 0 {
             parts.push(Part {
@@ -2400,7 +2444,13 @@ impl NumberFormat {
                 let layout = self.numeric_layout(&quantity)?;
                 exponent = layout.exponent;
                 (
-                    number_parts(&layout.string, &self.resolved, &self.symbols),
+                    number_parts(
+                        &layout.string,
+                        &self.resolved,
+                        &self.symbols,
+                        self.secondary_group,
+                        self.min_two,
+                    ),
                     layout.category,
                 )
             }

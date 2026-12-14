@@ -1,0 +1,752 @@
+// SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
+//! Script-visible NumberFormat. Locale data and numbering systems are a bounded
+//! snapshot shared by the default and system-icu builds. See number_data.js.
+//! Decimal and percent styles support standard, scientific and engineering
+//! notation. Currency, unit and compact patterns require additional data.
+//!
+//! Behavior follows WebKit runtime/IntlNumberFormat{,Constructor,Prototype}.cpp
+//! and IntlNumberFormatInlines.h at 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b.
+/*
+ * Copyright (C) 2015 Andy VanWagoner (andy@vanwagoner.family)
+ * Copyright (C) 2016 Sukolsak Sakshuwong (sukolsak@gmail.com)
+ * Copyright (C) 2016-2023 Apple Inc. All rights reserved.
+ * Copyright (C) 2026 Igalia S.L.
+ * Copyright (C) 2020 Sony Interactive Entertainment Inc.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY APPLE INC. AND ITS CONTRIBUTORS ``AS IS''
+ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
+ * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+ * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL APPLE INC. OR ITS CONTRIBUTORS
+ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
+ * THE POSSIBILITY OF SUCH DAMAGE.
+ */
+
+use super::*;
+use crate::intl::{self, LocaleData, LocaleMatcher, ResolveLocaleOptions};
+use crate::intl_number_format::*;
+use std::sync::LazyLock;
+
+struct Data {
+    locales: Vec<String>,
+    rows: HashMap<&'static str, Vec<Symbols>>,
+}
+
+struct Symbols {
+    system: &'static str,
+    decimal_grouping: (usize, bool),
+    percent_grouping: (usize, bool),
+    symbols: NumberSymbols,
+    minus: [String; 2],
+    plus: [String; 2],
+    percent: [String; 2],
+    exponent: [String; 2],
+}
+
+fn decode(field: &str) -> String {
+    field
+        .split(',')
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            let code = u32::from_str_radix(s, 16).expect("hex in number_data.tsv");
+            char::from_u32(code).expect("Unicode scalar in number_data.tsv")
+        })
+        .collect()
+}
+
+static DATA: LazyLock<Data> = LazyLock::new(|| {
+    let mut data = Data {
+        locales: Vec::new(),
+        rows: HashMap::new(),
+    };
+    for line in include_str!("number_data.tsv").lines() {
+        // Field order matches number_data.js. The trailing dot protects empty fields.
+        let [
+            locale,
+            system,
+            group_size,
+            group_four,
+            percent_size,
+            percent_four,
+            decimal,
+            group,
+            minus,
+            plus,
+            percent,
+            nan,
+            infinity,
+            separator,
+            exponent_minus,
+            digits,
+            before_sign,
+            after_sign,
+            before_plus,
+            after_plus,
+            before_percent,
+            after_percent,
+            before_exponent,
+            after_exponent,
+            ".",
+        ]: [&str; 25] = line
+            .split('\t')
+            .collect::<Vec<_>>()
+            .try_into()
+            .expect("columns in number_data.tsv")
+        else {
+            panic!("missing end of row in number_data.tsv")
+        };
+        let rows = data.rows.entry(locale).or_default();
+        if rows.is_empty() {
+            data.locales.push(locale.to_owned());
+        }
+        let digits = decode(digits)
+            .chars()
+            .map(|c| c.to_string())
+            .collect::<Vec<_>>()
+            .try_into()
+            .expect("ten digits in number_data.tsv");
+        let grouping = |size: &str, four: &str| {
+            let width = match size {
+                "2" => 2,
+                "3" => 3,
+                _ => panic!("invalid group size"),
+            };
+            (width, four == "0")
+        };
+        rows.push(Symbols {
+            system,
+            decimal_grouping: grouping(group_size, group_four),
+            percent_grouping: grouping(percent_size, percent_four),
+            symbols: NumberSymbols {
+                decimal: decode(decimal),
+                group: decode(group),
+                minus_sign: decode(minus),
+                plus_sign: decode(plus),
+                percent_sign: decode(percent),
+                nan: decode(nan),
+                infinity: decode(infinity),
+                exponent_separator: decode(separator),
+                exponent_minus_sign: decode(exponent_minus),
+                digits,
+                // The range API is not installed.
+                approximately_sign: String::new(),
+                range_separator: String::new(),
+            },
+            minus: [decode(before_sign), decode(after_sign)],
+            plus: [decode(before_plus), decode(after_plus)],
+            percent: [decode(before_percent), decode(after_percent)],
+            exponent: [decode(before_exponent), decode(after_exponent)],
+        });
+    }
+    data
+});
+
+struct Systems;
+impl LocaleData for Systems {
+    fn supported_values(&mut self, locale: &str, _: &str) -> Vec<String> {
+        DATA.rows[locale]
+            .iter()
+            .map(|row| row.system.to_owned())
+            .collect()
+    }
+}
+
+pub(super) struct Formatter {
+    locale: String,
+    data: &'static Symbols,
+    core: NumberFormat,
+    bound: Value,
+}
+
+impl Formatter {
+    fn new(
+        locales: &[String],
+        system: Option<String>,
+        options: NumberFormatOptions,
+        bound: Value,
+    ) -> Result<Self, NumberFormatError> {
+        let mut request = ResolveLocaleOptions::new();
+        if let Some(system) = system {
+            request.set("nu", system);
+        }
+        let resolved = intl::resolve_locale(
+            &DATA.locales,
+            locales,
+            "en-US",
+            LocaleMatcher::Lookup,
+            &request,
+            &["nu"],
+            &mut Systems,
+        );
+        let rows = &DATA.rows[resolved.data_locale.as_str()];
+        let data = resolved
+            .extensions
+            .first()
+            .and_then(|(_, system)| rows.iter().find(|row| row.system == system))
+            .unwrap_or(&rows[0]);
+        let mut core = NumberFormat::with_symbols(options, data.symbols.clone())?;
+        let (width, min_two) = if core.resolved().style == Style::Percent {
+            data.percent_grouping
+        } else {
+            data.decimal_grouping
+        };
+        core.set_grouping(width, min_two);
+        Ok(Self {
+            locale: resolved.locale,
+            data,
+            core,
+            bound,
+        })
+    }
+
+    // Preserve exact decimal strings. Zero uses the binary64 path because
+    // normalizing an all-zero coefficient would discard its sign.
+    fn parts(&self, value: &R) -> Result<Vec<Part>, Error> {
+        let text;
+        let digits;
+        let radix_integer;
+        let numeric = if value.is_bigint() {
+            text = value.try_display(HOST_STRING_LIMIT)?;
+            NumberInput::BigIntDecimal(&text)
+        } else {
+            let n = value.try_to_number()?;
+            // ICU rounds the shortest decimal representation of a double.
+            text = if value.is_string_like() {
+                value.try_display(HOST_STRING_LIMIT)?
+            } else {
+                crate::number_format::to_string(n)
+            };
+            let trimmed = text.trim_matches(|c: char| {
+                u16::try_from(c as u32).is_ok_and(crate::strings::is_ecmascript_whitespace)
+            });
+            let unsigned = trimmed.trim_start_matches(['+', '-']);
+            let (base, power) = unsigned.split_once(['e', 'E']).unwrap_or((unsigned, "0"));
+            let (integer, fraction) = base.split_once('.').unwrap_or((base, ""));
+            digits = format!("{integer}{fraction}");
+            // Non-decimal integer strings are exact even beyond 2^53.
+            if matches!(
+                trimmed.as_bytes(),
+                [b'0', b'b' | b'B' | b'x' | b'X' | b'o' | b'O', ..]
+            ) && let Ok(integer) = crate::bigint::BigInt::parse(trimmed)
+            {
+                radix_integer = integer.to_string();
+                NumberInput::BigIntDecimal(&radix_integer)
+            } else if n.is_finite()
+                && digits.bytes().any(|b| b != b'0')
+                && digits.bytes().all(|b| b.is_ascii_digit())
+                && let Ok(power) = power.parse::<i32>()
+                && let Some(exponent) = power.checked_sub(fraction.len() as i32)
+                && exponent.unsigned_abs() <= MAX_ABS_EXPONENT as u32
+            {
+                NumberInput::ExactDecimal {
+                    negative: n.is_sign_negative(),
+                    digits: &digits,
+                    exponent,
+                }
+            } else {
+                NumberInput::Number(n)
+            }
+        };
+        let mut result = Vec::new();
+        let literal = |out: &mut Vec<Part>, s: &str| {
+            if !s.is_empty() {
+                out.push(Part {
+                    kind: PartType::Literal,
+                    value: s.to_owned(),
+                })
+            }
+        };
+        for part in self
+            .core
+            .format_to_parts(numeric)
+            .map_err(|_| Error::StringLimit)?
+        {
+            let literals = match part.kind {
+                PartType::MinusSign => &self.data.minus,
+                PartType::PlusSign => &self.data.plus,
+                PartType::ExponentMinusSign => &self.data.exponent,
+                PartType::PercentSign => &self.data.percent,
+                _ => {
+                    result.push(part);
+                    continue;
+                }
+            };
+            literal(&mut result, &literals[0]);
+            result.push(part);
+            literal(&mut result, &literals[1]);
+        }
+        Ok(result)
+    }
+}
+
+fn undefined(value: &R) -> bool {
+    value.as_scalar().is_some_and(Word::is_undefined)
+}
+
+fn text(value: &R) -> Result<Option<String>, Error> {
+    if undefined(value) {
+        Ok(None)
+    } else {
+        value.try_display(HOST_STRING_LIMIT).map(Some)
+    }
+}
+
+fn list(array: &R) -> Result<Vec<String>, Error> {
+    let array = array.object()?;
+    (0..array.array_length()?)
+        .map(|i| array.array_get(i)?.try_display(HOST_STRING_LIMIT))
+        .collect()
+}
+
+#[derive(Default)]
+struct Options(Vec<(OptionKey, OptionValue)>);
+impl Options {
+    fn add(&mut self, key: OptionKey, value: &R) -> Result<(), Error> {
+        if undefined(value) {
+            return Ok(());
+        }
+        let option = if let Some(b) = value.as_scalar().and_then(Word::as_bool) {
+            OptionValue::Boolean(b)
+        } else if let Some(n) = value.as_scalar().and_then(Word::as_number) {
+            OptionValue::Integer(n as i64)
+        } else {
+            OptionValue::String(value.try_display(HOST_STRING_LIMIT)?)
+        };
+        self.0.push((key, option));
+        Ok(())
+    }
+}
+
+impl OptionSource for Options {
+    fn get(&mut self, key: OptionKey) -> Result<Option<OptionValue>, NumberFormatError> {
+        Ok(self
+            .0
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| v.clone()))
+    }
+}
+
+impl Runtime<'_> {
+    fn format_error(&self, e: NumberFormatError, site: Site<'_>) -> Error {
+        match e {
+            NumberFormatError::Type(message) => self.throw_type_error(message, site),
+            _ => self.throw_range_error(&e.to_string(), site),
+        }
+    }
+
+    fn number_options(&self, args: &[R], site: Site<'_>) -> Result<NumberFormatOptions, Error> {
+        let mut source = Options::default();
+        for (&(key, _), value) in NUMBER_OPTIONS.iter().zip(args) {
+            source.add(key, value)?;
+        }
+        NumberFormatOptions::from_source(&mut source).map_err(|e| self.format_error(e, site))
+    }
+
+    pub(crate) fn intl_number_option(
+        &self,
+        key: OptionKey,
+        args: &[R],
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        use OptionKey::*;
+        let value = &args[0];
+        if undefined(value) && (key != UseGrouping || undefined(&args[1])) {
+            if matches!(key, Currency | Unit)
+                && text(&args[1])?.as_deref()
+                    == Some(if key == Currency { "currency" } else { "unit" })
+            {
+                return Err(self.throw_type_error(
+                    if key == Currency {
+                        "currency must be a string"
+                    } else {
+                        "unit must be a string"
+                    },
+                    site,
+                ));
+            }
+            return Ok(value.clone());
+        }
+        let converted = match key {
+            MinimumIntegerDigits
+            | MinimumSignificantDigits
+            | MaximumSignificantDigits
+            | MinimumFractionDigits
+            | MaximumFractionDigits
+            | RoundingIncrement => {
+                let (min, max) = match key {
+                    RoundingIncrement => (1., 5000.),
+                    MinimumFractionDigits | MaximumFractionDigits => (0., 100.),
+                    MaximumSignificantDigits => (
+                        args[1].as_scalar().and_then(Word::as_number).unwrap_or(1.),
+                        21.,
+                    ),
+                    _ => (1., 21.),
+                };
+                let number = value.try_to_number()?;
+                if !(min..=max).contains(&number) {
+                    let name = NUMBER_OPTIONS.iter().find(|(k, _)| *k == key).unwrap().1;
+                    return Err(self.throw_range_error(&format!("{name} is out of range"), site));
+                }
+                Word::from_number_purified(number.floor()).into()
+            }
+            Currency => {
+                let code = value.try_display(HOST_STRING_LIMIT)?;
+                if code.len() != 3 || !code.bytes().all(|b| b.is_ascii_alphabetic()) {
+                    return Err(
+                        self.throw_range_error("currency is not a well-formed currency code", site)
+                    );
+                }
+                value.clone()
+            }
+            CurrencyDisplay
+                if matches!(text(value)?.as_deref(), Some("never" | "formalSymbol")) =>
+            {
+                return Err(self.throw_range_error(
+                    "currencyDisplay must be either \"code\", \"symbol\", or \"name\"",
+                    site,
+                ));
+            }
+            Unit => {
+                // Intl.supportedValuesOf("unit") on the pinned shell. The pure
+                // core uses ICU type-subtype identifiers rather than JS names.
+                const UNITS: &str = "acre bit byte celsius centimeter day degree fahrenheit fluid-ounce foot gallon \
+                    gigabit gigabyte gram hectare hour inch kilobit kilobyte kilogram kilometer \
+                    liter megabit megabyte meter microsecond mile mile-scandinavian milliliter \
+                    millimeter millisecond minute month nanosecond ounce percent petabyte pound \
+                    second stone terabit terabyte week yard year";
+                let unit = value.try_display(HOST_STRING_LIMIT)?;
+                let simple = |name: &str| UNITS.split_ascii_whitespace().any(|u| u == name);
+                let valid = match unit.split_once("-per-") {
+                    Some((a, b)) => simple(a) && simple(b),
+                    None => simple(&unit),
+                };
+                if !valid {
+                    return Err(
+                        self.throw_range_error("unit is not a well-formed unit identifier", site)
+                    );
+                }
+                if text(&args[1])?.as_deref() != Some("unit") {
+                    return Ok(Word::UNDEFINED.into());
+                }
+                value.clone()
+            }
+            UseGrouping if !args[1].truthy() => Word::from_bool(false).into(),
+            UseGrouping if args[1].as_scalar().is_some_and(Word::is_boolean) => value.clone(),
+            UseGrouping => {
+                let group = value.try_display(HOST_STRING_LIMIT)?;
+                if matches!(group.as_str(), "true" | "false") {
+                    return Ok(Word::UNDEFINED.into());
+                }
+                R::text(&group)
+            }
+            _ => value.clone(),
+        };
+        // Reuse the core parser to reject bad enum values before the next Get.
+        let mut source = Options::default();
+        source.add(key, &converted)?;
+        NumberFormatOptions::from_source(&mut source).map_err(|e| self.format_error(e, site))?;
+        Ok(converted)
+    }
+
+    pub(crate) fn intl_number_create(&self, args: &[R], site: Site<'_>) -> Result<R, Error> {
+        let realm = self.realm();
+        let roots = realm.prototypes()?;
+        let parent = match &args[1] {
+            R::Object(o) if o.is_proxy() => return Err(proxy::unsupported()),
+            R::Object(o) => o.identity(),
+            _ if undefined(&args[0]) => roots.number_format,
+            _ => realm.constructor_roots(&args[0])?.number_format,
+        };
+        let options = self.number_options(&args[4..], site)?;
+        realm.collect()?;
+        let id = realm
+            .space
+            .new_object(Some(parent))
+            .map_err(|_| Error::Heap)?;
+        let object = realm.load(id)?;
+        let bound = self.bind_function(&[
+            realm.load(roots.number_format_target)?,
+            object.clone(),
+            self.array(vec![])?,
+            Word::from_i32(1).into(),
+            R::text(""),
+            realm.load(roots.function_prototype)?,
+        ])?;
+        realm.define_data(
+            &bound,
+            R::text("name"),
+            R::text(""),
+            crate::interpreter::FUNCTION_INFO_ATTRIBUTES,
+            0,
+        )?;
+        // The bound function already traces its receiver. Trace the reverse
+        // edge too so repeated format reads preserve identity across GC.
+        let function = bound.object()?.identity();
+        let formatter = Formatter::new(&list(&args[2])?, text(&args[3])?, options, function)
+            .map_err(|e| self.format_error(e, site))?;
+        realm
+            .space
+            .set_edge_source(id, Rc::new(move |visit| visit(function)))
+            .map_err(|_| Error::Heap)?;
+        realm
+            .locales
+            .numbers
+            .borrow_mut()
+            .insert(id, Rc::new(formatter));
+        Ok(object)
+    }
+
+    pub(crate) fn intl_number_method(
+        &self,
+        name: &str,
+        args: &[R],
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        let first = &args[0];
+        match name {
+            "options" if undefined(first) => {
+                // Absent options must not consult Object.prototype.
+                let realm = self.realm();
+                realm.collect()?;
+                realm.load(realm.space.new_object(None).map_err(|_| Error::Heap)?)
+            }
+            "options" => self.intl_to_object(first, site),
+            "localeMatcher" => {
+                if !matches!(text(first)?.as_deref(), None | Some("lookup" | "best fit")) {
+                    return Err(self.throw_range_error(
+                        "localeMatcher must be either \"lookup\" or \"best fit\"",
+                        site,
+                    ));
+                }
+                Ok(first.clone())
+            }
+            "numberingSystem" => {
+                if let Some(system) = text(first)?
+                    && !intl::is_unicode_locale_identifier_type(&system)
+                {
+                    return Err(self.throw_range_error(
+                        "numberingSystem is not a well-formed numbering system value",
+                        site,
+                    ));
+                }
+                Ok(first.clone())
+            }
+            "needFraction" => {
+                // Raw digit values may have observable coercions. Only test for presence.
+                let mut significant = false;
+                let mut auto = true;
+                for (&(key, _), value) in NUMBER_OPTIONS.iter().zip(args) {
+                    match key {
+                        OptionKey::MinimumSignificantDigits
+                        | OptionKey::MaximumSignificantDigits => significant |= !undefined(value),
+                        OptionKey::RoundingPriority => {
+                            auto = matches!(text(value)?.as_deref(), None | Some("auto"))
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(Word::from_bool(!auto || !significant).into())
+            }
+            "validateDigits" => {
+                let options = self.number_options(args, site)?;
+                resolve_options(&options).map_err(|e| self.format_error(e, site))?;
+                Ok(Word::UNDEFINED.into())
+            }
+            "supportedLocalesOf" => {
+                let locales = intl::lookup_supported_locales(&DATA.locales, &list(first)?);
+                self.array(locales.iter().map(|s| R::text(s)).collect())
+            }
+            _ => {
+                let formatter = match first {
+                    R::Object(o) => self
+                        .realm()
+                        .locales
+                        .numbers
+                        .borrow()
+                        .get(&o.identity())
+                        .cloned(),
+                    _ => None,
+                };
+                let Some(formatter) = formatter else {
+                    let method = match name {
+                        "brand" => "formatToParts",
+                        "get format" | "" => "format",
+                        _ => name,
+                    };
+                    let message = format!(
+                        "Intl.NumberFormat.prototype.{method} called on value that's not a NumberFormat"
+                    );
+                    return Err(self.throw_type_error(&message, site));
+                };
+                match name {
+                    "brand" => Ok(Word::UNDEFINED.into()),
+                    "get format" => self.realm().load(formatter.bound),
+                    "resolvedOptions" => self.number_resolved(&formatter),
+                    "" => Ok(R::text(
+                        &formatter
+                            .parts(&args[1])?
+                            .into_iter()
+                            .map(|p| p.value)
+                            .collect::<String>(),
+                    )),
+                    "formatToParts" => {
+                        let parts = formatter.parts(&args[1])?;
+                        let mut items = Vec::with_capacity(parts.len());
+                        for part in parts {
+                            let item = self.realm().create(None)?;
+                            self.number_field(&item, "type", R::text(part_name(part.kind)))?;
+                            self.number_field(&item, "value", R::text(&part.value))?;
+                            items.push(item);
+                        }
+                        self.array(items)
+                    }
+                    _ => Err(Error::Unsupported {
+                        offset: site.offset,
+                        opcode: "Intl.NumberFormat method",
+                    }),
+                }
+            }
+        }
+    }
+
+    fn number_field(&self, object: &R, name: &str, value: R) -> Result<(), Error> {
+        self.realm().define_data(
+            object,
+            R::text(name),
+            value,
+            crate::interpreter::FIELD_ATTRIBUTES,
+            0,
+        )
+    }
+
+    fn number_resolved(&self, formatter: &Formatter) -> Result<R, Error> {
+        let object = self.realm().create(None)?;
+        let put = |name, value| self.number_field(&object, name, value);
+        let integer = |n: u8| Word::from_i32(n.into()).into();
+        let r = formatter.core.resolved();
+        put("locale", R::text(&formatter.locale))?;
+        put("numberingSystem", R::text(formatter.data.system))?;
+        put(
+            "style",
+            R::text(match r.style {
+                Style::Decimal => "decimal",
+                Style::Percent => "percent",
+                Style::Unit => "unit",
+                Style::Currency => "currency",
+            }),
+        )?;
+        put("minimumIntegerDigits", integer(r.minimum_integer_digits))?;
+        if r.rounding_type != RoundingType::SignificantDigits {
+            put("minimumFractionDigits", integer(r.minimum_fraction_digits))?;
+            put("maximumFractionDigits", integer(r.maximum_fraction_digits))?;
+        }
+        if r.rounding_type != RoundingType::FractionDigits {
+            put(
+                "minimumSignificantDigits",
+                integer(r.minimum_significant_digits),
+            )?;
+            put(
+                "maximumSignificantDigits",
+                integer(r.maximum_significant_digits),
+            )?;
+        }
+        put(
+            "useGrouping",
+            match r.use_grouping {
+                UseGrouping::False => Word::from_bool(false).into(),
+                UseGrouping::Auto => R::text("auto"),
+                UseGrouping::Always => R::text("always"),
+                UseGrouping::Min2 => R::text("min2"),
+            },
+        )?;
+        put(
+            "notation",
+            R::text(match r.notation {
+                Notation::Standard => "standard",
+                Notation::Scientific => "scientific",
+                Notation::Engineering => "engineering",
+                Notation::Compact => "compact",
+            }),
+        )?;
+        put(
+            "signDisplay",
+            R::text(match r.sign_display {
+                SignDisplay::Auto => "auto",
+                SignDisplay::Always => "always",
+                SignDisplay::Negative => "negative",
+                SignDisplay::Never => "never",
+                SignDisplay::ExceptZero => "exceptZero",
+            }),
+        )?;
+        put(
+            "roundingIncrement",
+            Word::from_i32(r.rounding_increment as i32).into(),
+        )?;
+        put(
+            "roundingMode",
+            R::text(match r.rounding_mode {
+                RoundingMode::Ceil => "ceil",
+                RoundingMode::Floor => "floor",
+                RoundingMode::Expand => "expand",
+                RoundingMode::Trunc => "trunc",
+                RoundingMode::HalfCeil => "halfCeil",
+                RoundingMode::HalfFloor => "halfFloor",
+                RoundingMode::HalfExpand => "halfExpand",
+                RoundingMode::HalfTrunc => "halfTrunc",
+                RoundingMode::HalfEven => "halfEven",
+            }),
+        )?;
+        put(
+            "roundingPriority",
+            R::text(match r.rounding_type {
+                RoundingType::MorePrecision => "morePrecision",
+                RoundingType::LessPrecision => "lessPrecision",
+                RoundingType::FractionDigits | RoundingType::SignificantDigits => "auto",
+            }),
+        )?;
+        put(
+            "trailingZeroDisplay",
+            R::text(match r.trailing_zero_display {
+                TrailingZeroDisplay::Auto => "auto",
+                TrailingZeroDisplay::StripIfInteger => "stripIfInteger",
+            }),
+        )?;
+        Ok(object)
+    }
+}
+
+fn part_name(kind: PartType) -> &'static str {
+    match kind {
+        PartType::Integer => "integer",
+        PartType::Group => "group",
+        PartType::Decimal => "decimal",
+        PartType::Fraction => "fraction",
+        PartType::PlusSign => "plusSign",
+        PartType::MinusSign => "minusSign",
+        PartType::PercentSign => "percentSign",
+        PartType::ExponentSeparator => "exponentSeparator",
+        PartType::ExponentMinusSign => "exponentMinusSign",
+        PartType::ExponentInteger => "exponentInteger",
+        PartType::ApproximatelySign => "approximatelySign",
+        PartType::Literal => "literal",
+        PartType::Currency => "currency",
+        PartType::Unit => "unit",
+        PartType::Compact => "compact",
+        PartType::Nan => "nan",
+        PartType::Infinity => "infinity",
+    }
+}

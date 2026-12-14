@@ -118,6 +118,8 @@ pub(crate) enum BuiltinFrame {
     DateCall,
     DateMethod(&'static str, u8),
     IntlGetCanonicalLocales,
+    IntlNumberConstruct(bool),
+    IntlNumberMethod(&'static str),
     IntlLocaleConstruct,
     IntlLocaleCall,
     IntlLocaleMethod(&'static str),
@@ -297,6 +299,8 @@ impl BuiltinFrame {
             Self::RegExpStringNext | Self::AsyncIteratorIdentity | Self::AsyncDispose => 0,
             Self::DateMethod(name, _) => dates::arity(name),
             Self::IntlGetCanonicalLocales | Self::IntlLocaleConstruct | Self::IntlLocaleCall => 1,
+            Self::IntlNumberConstruct(_)
+            | Self::IntlNumberMethod("get format" | "resolvedOptions") => 0,
             Self::IntlLocaleMethod(_) => 0,
             Self::Atomic(method) => method.length(),
             Self::Agent(method) => method.length(),
@@ -400,6 +404,9 @@ impl BuiltinFrame {
                 } else {
                     Self::DateCall
                 });
+            }
+            Some(HostConstructor::IntlNumberFormat) => {
+                return Some(Self::IntlNumberConstruct(construct));
             }
             Some(HostConstructor::IntlLocale) => {
                 return Some(if construct {
@@ -1002,6 +1009,7 @@ impl HostConstructor {
         matches!(
             self,
             Self::Date
+                | Self::IntlNumberFormat
                 | Self::Array
                 | Self::ArrayBuffer
                 | Self::SharedArrayBuffer
@@ -1038,6 +1046,7 @@ impl HostConstructor {
                 | Self::WeakReference(_)
                 | Self::Disposable(_)
                 | Self::IntlLocale
+                | Self::IntlNumberFormat
                 | Self::Builtin(
                     JsonParse
                         | JsonStringify
@@ -1085,6 +1094,8 @@ impl HostConstructor {
                         | ParseInt
                         | ParseFloat
                         | IntlGetCanonicalLocales
+                        | IntlNumberConstruct(_)
+                        | IntlNumberMethod(_)
                         | IntlLocaleConstruct
                         | IntlLocaleCall
                         | IntlLocaleMethod(_)
@@ -1159,6 +1170,7 @@ impl HostConstructor {
                 .throw_type_error("Intl.Locale constructor can't be called without new", site)),
             Self::Date
             | Self::IntlLocale
+            | Self::IntlNumberFormat
             | Self::Function
             | Self::GeneratorFunction
             | Self::AsyncFunction

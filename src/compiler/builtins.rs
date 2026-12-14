@@ -355,6 +355,9 @@ pub(super) enum Host {
     IntlListLength,
     IntlCanonicalize,
     IntlIsStringOrObject,
+    IntlNumberCreate,
+    IntlNumberMethod(&'static str),
+    IntlNumberOption(crate::intl_number_format::OptionKey),
     IntlLocaleCreate,
     IntlLocaleGet(&'static str),
     ArrayBuffer,
@@ -1884,6 +1887,9 @@ impl Builtin {
                     | Host::IntlListLength
                     | Host::IntlCanonicalize
                     | Host::IntlIsStringOrObject
+                    | Host::IntlNumberCreate
+                    | Host::IntlNumberMethod(_)
+                    | Host::IntlNumberOption(_)
                     | Host::IntlLocaleCreate
                     | Host::IntlLocaleGet(_)
             )
@@ -2290,6 +2296,9 @@ impl Builtin {
             Host::IntlListLength => return runtime.intl_list_length(first, site),
             Host::IntlCanonicalize => return runtime.intl_canonicalize(first, site),
             Host::IntlIsStringOrObject => Word::from_bool(runtime.intl_is_string_or_object(first)),
+            Host::IntlNumberCreate => return runtime.intl_number_create(args, site),
+            Host::IntlNumberOption(name) => return runtime.intl_number_option(name, args, site),
+            Host::IntlNumberMethod(name) => return runtime.intl_number_method(name, args, site),
             Host::IntlLocaleCreate => return runtime.intl_locale_create(args, site),
             Host::IntlLocaleGet(name) => return runtime.intl_locale_get(name, first, site),
             Host::DerivedObject => return runtime.derived_object(first, argument(args, 1)),
