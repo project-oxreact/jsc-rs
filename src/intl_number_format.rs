@@ -10,9 +10,9 @@
 //!
 //! Locale data is **not** modelled. The caller supplies an explicit symbol set;
 //! [`NumberSymbols::en_us`] is a small deterministic fixture used by the tests
-//! and the differential corpus. It is not a substitute for CLDR data and does
-//! not claim locale coverage. Currency and unit styles, and compact notation,
-//! are rejected explicitly.
+//! and the differential corpus. Currency, unit and compact affixes need
+//! explicit data. The VM supplies generated patterns separately so it can
+//! choose plural forms from the rounded coefficient.
 //!
 //! Source correspondence in WebKit (observed behavior, independently
 //! reimplemented in safe Rust without copying source text):
@@ -1085,8 +1085,6 @@ pub struct NumberFormat {
     resolved: ResolvedNumberFormat,
     symbols: NumberSymbols,
     data: NumberFormatData,
-    secondary_group: usize,
-    min_two: bool,
 }
 
 impl NumberFormat {
@@ -1115,8 +1113,6 @@ impl NumberFormat {
             resolved: resolve_options_with_data(&options, Some(&data))?,
             symbols,
             data,
-            secondary_group: 3,
-            min_two: false,
         })
     }
 
@@ -1129,13 +1125,6 @@ impl NumberFormat {
     ) -> Result<Self, NumberFormatError> {
         let options = NumberFormatOptions::from_source(source)?;
         Self::with_data(options, symbols, data)
-    }
-
-    /// The rightmost group contains three digits. Locale and style determine
-    /// the width of earlier groups and whether auto groups four-digit values.
-    pub(crate) fn set_grouping(&mut self, secondary: usize, min_two: bool) {
-        self.secondary_group = secondary;
-        self.min_two = min_two;
     }
 
     pub fn resolved(&self) -> &ResolvedNumberFormat {
@@ -1233,6 +1222,24 @@ pub fn resolve_options_with_data(
         None
     };
 
+    resolve_digits(
+        options,
+        currency.map_or(2, |c| c.digits),
+        resolved_currency,
+        resolved_unit,
+    )
+}
+
+/// Digit resolution shared by explicit records and the script locale provider.
+/// Callers validate and canonicalize currency and unit identifiers first.
+pub(crate) fn resolve_digits(
+    options: &NumberFormatOptions,
+    currency_digits: u8,
+    resolved_currency: Option<String>,
+    resolved_unit: Option<String>,
+) -> Result<ResolvedNumberFormat, NumberFormatError> {
+    let style = options.style.unwrap_or(Style::Decimal);
+    let notation = options.notation.unwrap_or(Notation::Standard);
     let minimum_integer_digits = options.minimum_integer_digits.unwrap_or(1);
     if !(1..=21).contains(&minimum_integer_digits) {
         return Err(NumberFormatError::Range(
@@ -1264,7 +1271,7 @@ pub fn resolve_options_with_data(
 
     let (minimum_fraction_digits_default, mut maximum_fraction_digits_default) =
         if style == Style::Currency && notation == Notation::Standard {
-            let digits = currency.map(|currency| currency.digits).unwrap_or(2);
+            let digits = currency_digits;
             if digits > 100 {
                 return Err(NumberFormatError::InvalidInput(
                     "currency digits is out of range",
@@ -2194,16 +2201,16 @@ fn format_numeric_to_string(
 }
 
 /// ECMA-402 `ComputeExponentForMagnitude` for the supported notations.
-fn exponent_for_magnitude(magnitude: i32, notation: Notation, data: &NumberFormatData) -> i32 {
+fn exponent_for_magnitude(
+    magnitude: i32,
+    notation: Notation,
+    compact: &impl Fn(i32) -> i32,
+) -> i32 {
     match notation {
         Notation::Standard => 0,
         Notation::Scientific => magnitude,
         Notation::Engineering => magnitude.div_euclid(3) * 3,
-        Notation::Compact => data
-            .compact
-            .as_ref()
-            .map(|compact| compact.exponent_for_magnitude(magnitude))
-            .unwrap_or(0),
+        Notation::Compact => compact(magnitude),
     }
 }
 
@@ -2211,13 +2218,13 @@ fn exponent_for_magnitude(magnitude: i32, notation: Notation, data: &NumberForma
 fn compute_exponent(
     quantity: &DecimalQuantity,
     resolved: &ResolvedNumberFormat,
-    data: &NumberFormatData,
+    compact: &impl Fn(i32) -> i32,
 ) -> i32 {
     if quantity.is_zero() {
         return 0;
     }
     let magnitude = quantity.scientific_exponent();
-    let exponent = exponent_for_magnitude(magnitude, resolved.notation, data);
+    let exponent = exponent_for_magnitude(magnitude, resolved.notation, compact);
     let mut scaled = quantity.clone();
     // ComputeExponent operates on the absolute value.
     scaled.negative = false;
@@ -2226,7 +2233,7 @@ fn compute_exponent(
     match rounded.scientific_exponent {
         None => exponent,
         Some(rounded_magnitude) if rounded_magnitude == magnitude - exponent => exponent,
-        Some(_) => exponent_for_magnitude(magnitude + 1, resolved.notation, data),
+        Some(_) => exponent_for_magnitude(magnitude + 1, resolved.notation, compact),
     }
 }
 
@@ -2240,7 +2247,7 @@ enum SignCategory {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PatternKind {
+pub(crate) enum PatternKind {
     Positive,
     Zero,
     Negative,
@@ -2367,31 +2374,41 @@ fn number_parts(
     parts
 }
 
-impl NumberFormat {
+/// The numeric field before currency, unit and compact affixes. The unlocalized
+/// coefficient retains visible fractional zeros for plural selection.
+pub(crate) struct NumericParts {
+    pub(crate) parts: Vec<Part>,
+    pub(crate) coefficient: Option<String>,
+    pub(crate) exponent: i32,
+    pub(crate) pattern: PatternKind,
+}
+
+impl ResolvedNumberFormat {
     /// Scales and rounds a finite quantity, returning the coefficient text and
     /// the notation exponent used by scientific, engineering or compact form.
     fn numeric_layout(
         &self,
         quantity: &DecimalQuantity,
+        compact: &impl Fn(i32) -> i32,
     ) -> Result<NumericLayout, NumberFormatError> {
         let mut scaled = quantity.clone();
-        if self.resolved.style == Style::Percent {
+        if self.style == Style::Percent {
             scaled.exponent = scaled
                 .exponent
                 .checked_add(2)
                 .ok_or(NumberFormatError::InvalidInput("exponent overflow"))?;
         }
         let exponent = if matches!(
-            self.resolved.notation,
+            self.notation,
             Notation::Scientific | Notation::Engineering | Notation::Compact
         ) {
-            let exponent = compute_exponent(&scaled, &self.resolved, &self.data);
+            let exponent = compute_exponent(&scaled, self, compact);
             scaled.exponent -= exponent;
             exponent
         } else {
             0
         };
-        let formatted = format_numeric_to_string(&scaled, &self.resolved);
+        let formatted = format_numeric_to_string(&scaled, self);
         let category = if formatted.zero {
             if formatted.negative {
                 SignCategory::NegativeZero
@@ -2410,77 +2427,101 @@ impl NumberFormat {
         })
     }
 
-    /// Formats a value with `PartitionNumberPattern`.
-    pub fn format_to_parts(&self, input: NumberInput<'_>) -> Result<Vec<Part>, NumberFormatError> {
+    pub(crate) fn numeric_parts(
+        &self,
+        input: NumberInput<'_>,
+        symbols: &NumberSymbols,
+        grouping: (usize, bool),
+        compact: impl Fn(i32) -> i32,
+    ) -> Result<NumericParts, NumberFormatError> {
         let quantity = DecimalQuantity::from_input(input)?;
-        let mut parts = Vec::new();
+        let mut coefficient = None;
         let mut exponent = 0_i32;
-        let mut finite = false;
 
         let (number, category) = match quantity.category {
             InputCategory::Nan => (
                 vec![Part {
                     kind: PartType::Nan,
-                    value: self.symbols.nan.clone(),
+                    value: symbols.nan.clone(),
                 }],
                 SignCategory::PositiveZero,
             ),
             InputCategory::PositiveInfinity => (
                 vec![Part {
                     kind: PartType::Infinity,
-                    value: self.symbols.infinity.clone(),
+                    value: symbols.infinity.clone(),
                 }],
                 SignCategory::Positive,
             ),
             InputCategory::NegativeInfinity => (
                 vec![Part {
                     kind: PartType::Infinity,
-                    value: self.symbols.infinity.clone(),
+                    value: symbols.infinity.clone(),
                 }],
                 SignCategory::Negative,
             ),
             InputCategory::Finite => {
-                finite = true;
-                let layout = self.numeric_layout(&quantity)?;
+                let layout = self.numeric_layout(&quantity, &compact)?;
                 exponent = layout.exponent;
-                (
-                    number_parts(
-                        &layout.string,
-                        &self.resolved,
-                        &self.symbols,
-                        self.secondary_group,
-                        self.min_two,
-                    ),
-                    layout.category,
-                )
+                let parts = number_parts(&layout.string, self, symbols, grouping.0, grouping.1);
+                coefficient = Some(layout.string);
+                (parts, layout.category)
             }
         };
 
-        let pattern = select_pattern(self.resolved.sign_display, category);
+        let pattern = select_pattern(self.sign_display, category);
         let mut numeric = number;
-        if finite
-            && matches!(
-                self.resolved.notation,
-                Notation::Scientific | Notation::Engineering
-            )
+        if coefficient.is_some()
+            && matches!(self.notation, Notation::Scientific | Notation::Engineering)
         {
             numeric.push(Part {
                 kind: PartType::ExponentSeparator,
-                value: self.symbols.exponent_separator.clone(),
+                value: symbols.exponent_separator.clone(),
             });
             let mut magnitude = exponent;
             if magnitude < 0 {
                 numeric.push(Part {
                     kind: PartType::ExponentMinusSign,
-                    value: self.symbols.exponent_minus_sign.clone(),
+                    value: symbols.exponent_minus_sign.clone(),
                 });
                 magnitude = -magnitude;
             }
             numeric.push(Part {
                 kind: PartType::ExponentInteger,
-                value: localize_digits(&magnitude.to_string(), &self.symbols),
+                value: localize_digits(&magnitude.to_string(), symbols),
             });
         }
+        Ok(NumericParts {
+            parts: numeric,
+            coefficient,
+            exponent,
+            pattern,
+        })
+    }
+}
+
+impl NumberFormat {
+    fn compact_exponent(&self, magnitude: i32) -> i32 {
+        self.data
+            .compact
+            .as_ref()
+            .map_or(0, |c| c.exponent_for_magnitude(magnitude))
+    }
+
+    /// Formats a value with `PartitionNumberPattern`.
+    pub fn format_to_parts(&self, input: NumberInput<'_>) -> Result<Vec<Part>, NumberFormatError> {
+        let NumericParts {
+            parts: mut numeric,
+            coefficient,
+            exponent,
+            pattern,
+        } = self
+            .resolved
+            .numeric_parts(input, &self.symbols, (3, false), |m| {
+                self.compact_exponent(m)
+            })?;
+        let finite = coefficient.is_some();
+        let mut parts = Vec::new();
         if finite
             && self.resolved.notation == Notation::Compact
             && exponent != 0
@@ -2731,7 +2772,9 @@ impl NumberFormat {
                 operands: None,
             }),
             InputCategory::Finite => {
-                let layout = self.numeric_layout(&quantity)?;
+                let layout = self
+                    .resolved
+                    .numeric_layout(&quantity, &|m| self.compact_exponent(m))?;
                 let compact_exponent = if self.resolved.notation == Notation::Compact {
                     layout.exponent
                 } else {

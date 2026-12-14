@@ -350,3 +350,164 @@ fn formatter_and_bound_function_are_collectible() {
         "true true\n",
     );
 }
+
+#[test]
+fn currency_digits_accounting_and_display() {
+    check(
+        r#"
+        const N=Intl.NumberFormat;
+        const f=N("zh-TW",{style:"currency",currency:"usd",currencySign:"accounting",signDisplay:"negative"});
+        print(JSON.stringify(f.resolvedOptions()));
+        print(JSON.stringify(f.formatToParts(-987)));
+        print(f.format(-0),f.format(-0.0001));
+        for(let currency of ["jpy","kwd","CLF","XTS"]) {
+            const n=N("en-US",{style:"currency",currency,currencyDisplay:"code"});
+            print(n.resolvedOptions().currency,n.format(1234.56789),n.format(Infinity));
+        }
+        const name=N("en",{style:"currency",currency:"USD",currencyDisplay:"name",maximumFractionDigits:0});
+        print(name.format(1.2),name.format(1.6));
+        const de=N("de",{style:"currency",currency:"USD",currencySign:"accounting",signDisplay:"always"});
+        print(de.format(-0),de.format(0));
+    "#,
+        concat!(
+            "{\"locale\":\"zh-TW\",\"numberingSystem\":\"latn\",\"style\":\"currency\",\"currency\":\"USD\",",
+            "\"currencyDisplay\":\"symbol\",\"currencySign\":\"accounting\",\"minimumIntegerDigits\":1,",
+            "\"minimumFractionDigits\":2,\"maximumFractionDigits\":2,\"useGrouping\":\"auto\",",
+            "\"notation\":\"standard\",\"signDisplay\":\"negative\",\"roundingIncrement\":1,",
+            "\"roundingMode\":\"halfExpand\",\"roundingPriority\":\"auto\",\"trailingZeroDisplay\":\"auto\"}\n",
+            "[{\"type\":\"literal\",\"value\":\"(\"},{\"type\":\"currency\",\"value\":\"US$\"},",
+            "{\"type\":\"integer\",\"value\":\"987\"},{\"type\":\"decimal\",\"value\":\".\"},",
+            "{\"type\":\"fraction\",\"value\":\"00\"},{\"type\":\"literal\",\"value\":\")\"}]\n",
+            "US$0.00 US$0.00\n",
+            "JPY JPY\u{a0}1,235 JPY∞\n",
+            "KWD KWD\u{a0}1,234.568 KWD∞\n",
+            "CLF CLF\u{a0}1,234.5679 CLF∞\n",
+            "XTS XTS\u{a0}1,234.57 XTS∞\n",
+            "1 US dollar 2 US dollars\n",
+            "-0,00\u{a0}$ +0,00\u{a0}$\n",
+        ),
+    );
+}
+
+#[test]
+fn unit_fields_and_plural_selection() {
+    check(
+        r#"
+        const N=Intl.NumberFormat;
+        const ko=N("ko-KR",{style:"unit",unit:"kilometer-per-hour",unitDisplay:"long"});
+        print(JSON.stringify(ko.resolvedOptions()));
+        print(JSON.stringify(ko.formatToParts(-12.3)));
+        for(let unitDisplay of ["short","narrow","long"]){
+            let n=N("de-DE",{style:"unit",unit:"kilometer-per-hour",unitDisplay});
+            print(JSON.stringify(n.formatToParts(-0)));
+        }
+        for(let minimumFractionDigits of [0,1]){
+            let n=N("en",{style:"unit",unit:"meter",unitDisplay:"long",minimumFractionDigits,maximumFractionDigits:1});
+            print(n.format(1.02),n.format(2),n.format(NaN));
+        }
+        let n=N("ru",{style:"unit",unit:"hour",unitDisplay:"long"});
+        print([1,2,5,21,101,112].map(n.format).join("|"));
+    "#,
+        concat!(
+            "{\"locale\":\"ko-KR\",\"numberingSystem\":\"latn\",\"style\":\"unit\",",
+            "\"unit\":\"kilometer-per-hour\",\"unitDisplay\":\"long\",\"minimumIntegerDigits\":1,",
+            "\"minimumFractionDigits\":0,\"maximumFractionDigits\":3,\"useGrouping\":\"auto\",",
+            "\"notation\":\"standard\",\"signDisplay\":\"auto\",\"roundingIncrement\":1,",
+            "\"roundingMode\":\"halfExpand\",\"roundingPriority\":\"auto\",\"trailingZeroDisplay\":\"auto\"}\n",
+            "[{\"type\":\"unit\",\"value\":\"시속\"},{\"type\":\"literal\",\"value\":\" \"},",
+            "{\"type\":\"minusSign\",\"value\":\"-\"},{\"type\":\"integer\",\"value\":\"12\"},",
+            "{\"type\":\"decimal\",\"value\":\".\"},{\"type\":\"fraction\",\"value\":\"3\"},{\"type\":\"unit\",",
+            "\"value\":\"킬로미터\"}]\n",
+            "[{\"type\":\"minusSign\",\"value\":\"-\"},{\"type\":\"integer\",\"value\":\"0\"},",
+            "{\"type\":\"literal\",\"value\":\" \"},{\"type\":\"unit\",\"value\":\"km/h\"}]\n",
+            "[{\"type\":\"minusSign\",\"value\":\"-\"},{\"type\":\"integer\",\"value\":\"0\"},",
+            "{\"type\":\"literal\",\"value\":\" \"},{\"type\":\"unit\",\"value\":\"km/h\"}]\n",
+            "[{\"type\":\"minusSign\",\"value\":\"-\"},{\"type\":\"integer\",\"value\":\"0\"},",
+            "{\"type\":\"literal\",\"value\":\" \"},{\"type\":\"unit\",\"value\":\"Kilometer pro Stunde\"}]\n",
+            "1 meter 2 meters NaN meters\n",
+            "1.0 meters 2.0 meters NaN meters\n",
+            "1 час|2 часа|5 часов|21 час|101 час|112 часов\n",
+        ),
+    );
+}
+
+#[test]
+fn compact_thresholds_carry_and_localized_parts() {
+    check(
+        r#"
+        const N=Intl.NumberFormat;
+        print(JSON.stringify(N("ja",{notation:"compact"}).resolvedOptions()));
+        for(let loc of ["en-IN","ja-JP","ko-KR","de-DE"]){
+            const f=N(loc,{notation:"compact"});
+            print([0.00159,15.9,159,999.9,9876,98765,100000,98765432,987654321,Infinity].map(f.format).join("|"));
+            print(JSON.stringify(f.formatToParts(1234567)));
+        }
+        const n=N("de",{notation:"compact",compactDisplay:"long"});
+        print(n.format(1000000),n.format(2000000));
+        print(N("en",{notation:"compact",style:"currency",currency:"USD"}).format(12345));
+    "#,
+        concat!(
+            "{\"locale\":\"ja\",\"numberingSystem\":\"latn\",\"style\":\"decimal\",\"minimumIntegerDigits\":1,",
+            "\"minimumFractionDigits\":0,\"maximumFractionDigits\":0,\"minimumSignificantDigits\":1,",
+            "\"maximumSignificantDigits\":2,\"useGrouping\":\"min2\",\"notation\":\"compact\",",
+            "\"compactDisplay\":\"short\",\"signDisplay\":\"auto\",\"roundingIncrement\":1,",
+            "\"roundingMode\":\"halfExpand\",\"roundingPriority\":\"morePrecision\",\"trailingZeroDisplay\":\"auto\"}\n",
+            "0.0016|16|159|1K|9.9K|99K|1L|9.9Cr|99Cr|∞\n",
+            "[{\"type\":\"integer\",\"value\":\"12\"},{\"type\":\"compact\",\"value\":\"L\"}]\n",
+            "0.0016|16|159|1000|9876|9.9万|10万|9877万|9.9億|∞\n",
+            "[{\"type\":\"integer\",\"value\":\"123\"},{\"type\":\"compact\",\"value\":\"万\"}]\n",
+            "0.0016|16|159|1천|9.9천|9.9만|10만|9877만|9.9억|∞\n",
+            "[{\"type\":\"integer\",\"value\":\"123\"},{\"type\":\"compact\",\"value\":\"만\"}]\n",
+            "0,0016|16|159|1000|9876|98.765|100.000|99\u{a0}Mio.|988\u{a0}Mio.|∞\n",
+            "[{\"type\":\"integer\",\"value\":\"1\"},{\"type\":\"decimal\",\"value\":\",\"},",
+            "{\"type\":\"fraction\",\"value\":\"2\"},{\"type\":\"literal\",\"value\":\"\u{a0}\"},",
+            "{\"type\":\"compact\",\"value\":\"Mio.\"}]\n",
+            "1 Million 2 Millionen\n",
+            "$12K\n",
+        ),
+    );
+}
+
+// Exercise regional overrides, code spacing for nonfinite values, currency
+// precision, and compact thresholds independently of the generator inputs.
+#[test]
+fn style_matrix() {
+    let mut locales = Vec::new();
+    for row in include_str!("../src/interpreter/object/intl/number_data.tsv").lines() {
+        let locale = row.split_once('\t').unwrap().0;
+        if locales.last() != Some(&locale) {
+            locales.push(locale);
+        }
+    }
+    let mut script = format!("const locales={locales:?};");
+    script.push_str(r#"
+        const styles=[
+            {style:"currency",currency:"USD",currencySign:"accounting"},
+            {style:"currency",currency:"EUR"},
+            {style:"currency",currency:"JPY"},
+            {style:"currency",currency:"CAD",currencyDisplay:"narrowSymbol"},
+            {style:"currency",currency:"KWD",currencyDisplay:"code"},
+            {style:"currency",currency:"USD",currencyDisplay:"name"},
+            {style:"unit",unit:"kilometer-per-hour",unitDisplay:"long"},
+            {style:"unit",unit:"meter",unitDisplay:"long"},
+            {style:"unit",unit:"celsius"},
+            {notation:"compact"},{notation:"compact",compactDisplay:"long"}
+        ];
+        for(let locale of locales) for(let options of styles) {
+            const n=Intl.NumberFormat(locale,options);
+            const values=[-123456.78,-0,0,1,1.5,2,3,5,11,100,1000,1200,9999,10000,1234567,1e8,1e12,NaN,Infinity];
+            const parts=n.formatToParts(values[0]);
+            if(parts.map(p=>p.value).join("")!==n.format(values[0])) throw new Error(locale);
+            print(locale,JSON.stringify(options),values.map(n.format).join("|"),JSON.stringify(parts));
+        }
+    "#);
+    let actual = run(OsStr::new(env!("CARGO_BIN_EXE_jsc")), &script);
+    assert_eq!(actual.lines().count(), 53 * 11);
+    if let Some(shell) = std::env::var_os("NATIVE_JSC") {
+        let reference = run(&shell, &script);
+        assert_eq!(reference.lines().count(), actual.lines().count());
+        for (rust, native) in actual.lines().zip(reference.lines()) {
+            assert_eq!(rust, native);
+        }
+    }
+}
