@@ -27,6 +27,16 @@
     "src/intl_date_time_format/names.tsv": "27894a8497f8b6a1520565ff84065df7742cc62ae8d4adb2f9c44150f457e1a7",
     "src/intl_date_time_format/numbers.tsv": "7d031c815686daac22f6253e580a3148cf180445aa6e2693c79dd63deeb5295d",
     "src/intl_date_time_format/patterns.tsv": "7127e5843aa8b4864df4906396ffedc1603b716dc3e92b8c334edec6f204aec7",
-    "src/intl_date_time_format/zone_names.tsv": "add3b651f811eb22ce652a246d8716524ab6f82309731061a57f478209aa7a56"
-  }
+    "src/intl_date_time_format/zone_names.tsv": "add3b651f811eb22ce652a246d8716524ab6f82309731061a57f478209aa7a56",
+    "src/interpreter/object/intl/compound_data.tsv": "0aada06da8936d98eac0fb5299a85313abace245e81ef5e21a96c33a1f53aa02",
+    "src/interpreter/object/intl/display_names_data.tsv": "eac717b12b0cd14b0e1efb2478716fe9f9610b300badf57b2f0917784866bde6",
+    "src/interpreter/object/intl/duration/data.tsv": "49c1aacf313412ed1072dc9bfe82d71adba23265dc3d1443be56403c9ccc6a31",
+    "src/interpreter/object/intl/list_data.tsv": "683a2c6cc9ceae98b24e4b54e8d5e417e0c4dbaae0d48278e25637dd43c946f3",
+    "src/interpreter/object/intl/number_data.tsv": "4289689c962ba0bb1c63a7db1141529cb1be600cbf91d96e9cfa48c03ed69f48",
+    "src/interpreter/object/intl/number_patterns.tsv": "fdce61f6e75298b895cc4174905e40525a89c22de69a570aad69da934ea7c5ea",
+    "src/interpreter/object/intl/plural_data.tsv": "84cbe0ac5201b147dc70f9396e0e0e41af15030c283f45a993c48ce58ad9a21e",
+    "src/interpreter/object/intl/relative_data.tsv": "bfcc7d2b4d04203fd5c5aaf44723c4bd2f185abef936a56dd07cd7163797295e"
+  },
+  "license_spdx": "Unicode-3.0",
+  "license_sha256": "68af68845f9302fdc7f4d903cbdb6f1d376cd97e9c753bff087c35917e7d8831"
 }
