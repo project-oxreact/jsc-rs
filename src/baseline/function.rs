@@ -4690,6 +4690,7 @@ fn compile_validated_block_with_feedback(
                     let after = enc.len();
                     super::array_native::link_branches(&mut enc, array, handoff_at, after)?;
                     array_plan.use_base(base);
+                    array_plan.mark_writes();
                 }
                 property_sites.insert(
                     pc,
@@ -4895,6 +4896,7 @@ fn compile_validated_block_with_feedback(
                     let after = enc.len();
                     super::array_native::link_branches(&mut enc, array, typed_at, after)?;
                     array_plan.use_base(base);
+                    array_plan.mark_writes();
                 }
                 property_sites.insert(
                     pc,
@@ -5010,6 +5012,7 @@ fn compile_validated_block_with_feedback(
                     let after = enc.len();
                     super::array_native::link_branches(&mut enc, array, typed_at, after)?;
                     array_plan.use_base(base);
+                    array_plan.mark_writes();
                 }
                 property_sites.insert(
                     pc,
