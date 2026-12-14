@@ -114,9 +114,21 @@ fn persistent_roots_reclaim_stale_tokens_and_keep_protected_closures() {
             .unwrap()
             .as_ref()
             .unwrap()
-            .call(|s| s.as_ref().unwrap().handles.roots.len())
+            .call(|s| s
+                .as_ref()
+                .unwrap()
+                .handles
+                .roots
+                .keys()
+                .copied()
+                .collect::<HashSet<_>>())
             .unwrap(),
-        1
+        HashSet::from([
+            ctx.global_object().unwrap(),
+            ctx.prototypes.array,
+            ctx.prototypes.object,
+            ctx.prototypes.function
+        ])
     );
     OpaqueJSContext::release(id);
 }
@@ -167,5 +179,37 @@ fn persistent_host_mapping_and_collection_during_suspension() {
         .unwrap();
     collect(&ctx);
     assert!(ctx.decode(temp).is_none());
+    OpaqueJSContext::release(id);
+}
+
+#[test]
+fn persistent_imports_c_graphs_and_symbol_keys_without_copying_aliases() {
+    let id = OpaqueJSContext::create().unwrap();
+    let ctx = OpaqueJSContext::lookup(id).unwrap();
+    let global = ctx.global_object().unwrap();
+    let child = ctx.make_object(None).unwrap();
+    let pair = ctx.make_object(Some(&[child, child])).unwrap();
+    let key = ctx.allocate(Value::Symbol(Arc::new(None))).unwrap();
+    let boxed = ctx.to_object(key).unwrap();
+    ctx.set_for_key(child, boxed, pair, 0).unwrap();
+    ctx.set_property(global, &units("key"), key, 0).unwrap();
+    ctx.set_property(global, &units("pair"), pair, 0).unwrap();
+    assert_eq!(eval(&ctx, "pair[1][key][0]"), child);
+    assert_eq!(eval(&ctx, "key"), key);
+    let local = eval(&ctx, "var local = Symbol('z'); pair[0][local]=42; local");
+    assert_eq!(eval(&ctx, "local"), local);
+    assert_ne!(eval(&ctx, "Symbol('z')"), local);
+    assert_eq!(ctx.get_for_key(child, local).unwrap(), eval(&ctx, "42"));
+    assert_eq!(ctx.get_for_key(child, key).unwrap(), pair);
+    assert!(ctx.delete_for_key(child, boxed).unwrap());
+    assert!(!ctx.has_for_key(child, key).unwrap());
+    assert_eq!(
+        eval(&ctx, "pair[1][key]"),
+        ctx.immediate(ValueBits::UNDEFINED).unwrap()
+    );
+    ctx.set_for_key(child, local, child, 0).unwrap();
+    collect(&ctx);
+    assert_eq!(eval(&ctx, "pair[1][local]"), child);
+    assert_eq!(eval(&ctx, "local"), local);
     OpaqueJSContext::release(id);
 }

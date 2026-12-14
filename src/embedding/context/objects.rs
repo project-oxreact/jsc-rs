@@ -173,15 +173,21 @@ impl Snapshot<'_> {
             return Ok(*id);
         }
         if let Some((owner, _)) = self.live
-            && object.is_callable().map_err(|_| Failure::Execution)?
+            && (object.is_callable().map_err(|_| Failure::Execution)?
+                || object.embedding_buffer_intrinsic())
         {
+            let callable = object.is_callable().map_err(|_| Failure::Execution)?;
             let id = self.object_id()?;
             self.ids.insert(key, id);
             self.bindings.push((id, RuntimeValue::Object(object)));
             let properties = Properties {
-                prototype: Some(self.prototypes.function),
+                prototype: Some(if callable {
+                    self.prototypes.function
+                } else {
+                    self.prototypes.object
+                }),
                 live_owner: Some(owner),
-                script_function: true,
+                script_function: callable,
                 ..Properties::default()
             };
             self.entries.insert(
@@ -318,13 +324,16 @@ impl Snapshot<'_> {
                 self.prototypes
                     .snapshot_properties(prototype, object.date_value(), frozen);
             properties.typed = typed;
-            if let Some((owner, _)) = self.live
-                && properties.typed.is_none()
-                && properties.date.is_none()
-                && object.regex_parts().is_none()
-                && !object.is_error()
-            {
-                properties.live_owner = Some(owner);
+            if let Some((owner, _)) = self.live {
+                // Slot-bearing exotic objects keep their snapshot operations,
+                // but still reuse the same token across property reads.
+                if properties.typed.is_none()
+                    && properties.date.is_none()
+                    && object.regex_parts().is_none()
+                    && !object.is_error()
+                {
+                    properties.live_owner = Some(owner);
+                }
                 self.bindings
                     .push((id, RuntimeValue::Object(object.clone())));
             }
@@ -338,6 +347,9 @@ impl Snapshot<'_> {
                     && let PropertyKey::String(name) = &key
                     && regexp::is_accessor(name)
                 {
+                    continue;
+                }
+                if properties.live_owner.is_some() && matches!(key, PropertyKey::Symbol(_)) {
                     continue;
                 }
                 let property = object
@@ -368,6 +380,9 @@ impl Snapshot<'_> {
 
 impl OpaqueJSContext {
     pub(in crate::embedding) fn property_names(&self, id: usize) -> Option<PropertyNames> {
+        if let Some(owner) = self.live_owner(id) {
+            return self.live_names(owner, id).ok();
+        }
         // Hold one view of the whole chain while collecting the snapshot.
         let values = self.values.lock().ok()?;
         let object = match &values.get(&id)?.value {
@@ -518,14 +533,28 @@ impl OpaqueJSContext {
             other => other,
         };
         if let Value::Symbol(identity) = primitive {
-            // Boxed and direct symbols share the same allocation. Every issued
-            // symbol stays live until its group's entire property store retires.
-            return action(&mut values, Key::Symbol(Arc::as_ptr(identity).addr()));
+            // A boxed symbol and its primitive use the same canonical token.
+            let symbol = if matches!(value(&values, id)?, Value::Symbol(_)) {
+                id
+            } else {
+                values
+                    .iter()
+                    .find_map(|(&id, e)| match &e.value {
+                        Value::Symbol(s) if Arc::ptr_eq(s, identity) => Some(id),
+                        _ => None,
+                    })
+                    .ok_or(Failure::Unsupported)?
+            };
+            return action(&mut values, Key::Symbol(symbol));
         }
         action(&mut values, Key::Name(&primitive.text()?))
     }
 
     pub(in crate::embedding) fn has_for_key(&self, id: usize, key: usize) -> Result<bool, Failure> {
+        if let Some(realm) = self.live_owner(id) {
+            let key = self.with_key(key, |_, key| Ok(live::OwnedKey::from(key)))?;
+            return self.live_has(realm, id, key);
+        }
         self.with_key(key, |values, key| {
             Ok(Self::property(values, id, key)?.is_some())
         })
@@ -536,6 +565,10 @@ impl OpaqueJSContext {
         id: usize,
         key: usize,
     ) -> Result<usize, Failure> {
+        if let Some(realm) = self.live_owner(id) {
+            let key = self.with_key(key, |_, key| Ok(live::OwnedKey::from(key)))?;
+            return self.live_get(realm, id, key);
+        }
         let property = self.with_key(key, |values, key| Self::property(values, id, key))?;
         self.property_value(property)
     }
@@ -591,7 +624,9 @@ impl OpaqueJSContext {
 
     pub(in crate::embedding) fn has_property(&self, id: usize, key: &[u16]) -> bool {
         if let Some(realm) = self.live_owner(id) {
-            return self.live_has(realm, id, key.to_vec()).unwrap_or(false);
+            return self
+                .live_has(realm, id, live::OwnedKey::Name(key.to_vec()))
+                .unwrap_or(false);
         }
         self.values
             .lock()
@@ -604,7 +639,7 @@ impl OpaqueJSContext {
         key: &[u16],
     ) -> Result<usize, Failure> {
         if let Some(realm) = self.live_owner(id) {
-            return self.live_get(realm, id, key.to_vec());
+            return self.live_get(realm, id, live::OwnedKey::Name(key.to_vec()));
         }
         let property = {
             let values = self.values.lock().map_err(|_| Failure::Execution)?;

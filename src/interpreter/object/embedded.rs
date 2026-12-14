@@ -127,21 +127,10 @@ impl ObjectRef {
         value: R,
         attributes: Option<(bool, bool, bool)>,
     ) -> Result<(), Error> {
-        if let Some((writable, enumerable, configurable)) = attributes
+        if let Some(attrs) = attributes
             && !self.has(key.clone())?
         {
-            let realm = &self.0.realm;
-            let value = realm.store(value)?;
-            let descriptor = Descriptor::data(
-                Some(value),
-                Some(writable),
-                Some(enumerable),
-                Some(configurable),
-            );
-            realm
-                .space
-                .define_own_property(self.0.id, &key, &descriptor)
-                .map_err(|_| Error::Property)
+            self.embedding_define(key, value, attrs)
         } else {
             self.put(key, value, false, false)
         }
@@ -157,5 +146,74 @@ impl ObjectRef {
             .space
             .set_prototype_of(self.0.id, parent.map(Self::identity))
             .map_err(|_| Error::Property)
+    }
+}
+
+impl ObjectRef {
+    pub(crate) fn embedding_get(&self, key: PropertyKey) -> Result<R, Error> {
+        match key {
+            PropertyKey::String(name) => self.get(&name),
+            PropertyKey::Symbol(_) => self.get_symbol(&key),
+        }
+    }
+
+    pub(crate) fn embedding_keys(&self) -> Result<Vec<PropertyKey>, Error> {
+        self.0
+            .realm
+            .space
+            .keys(self.0.id)
+            .map_err(|_| Error::Property)
+    }
+
+    pub(crate) fn embedding_parent(&self) -> Result<Option<Self>, Error> {
+        let realm = &self.0.realm;
+        realm
+            .space
+            .get_prototype_of(self.0.id)
+            .map_err(|_| Error::Property)?
+            .map(|id| realm.root(id))
+            .transpose()
+    }
+
+    pub(crate) fn embedding_defaults(&self) -> Result<[Self; 3], Error> {
+        let realm = &self.0.realm;
+        let p = realm.prototypes()?;
+        Ok([
+            realm.root(p.object)?,
+            realm.root(p.array)?,
+            realm.root(p.function_prototype)?,
+        ])
+    }
+
+    pub(crate) fn embedding_define(
+        &self,
+        key: PropertyKey,
+        value: R,
+        (writable, enumerable, configurable): (bool, bool, bool),
+    ) -> Result<(), Error> {
+        let realm = &self.0.realm;
+        let value = realm.store(value)?;
+        let descriptor = Descriptor::data(
+            Some(value),
+            Some(writable),
+            Some(enumerable),
+            Some(configurable),
+        );
+        realm
+            .space
+            .define_own_property(self.0.id, &key, &descriptor)
+            .map_err(|_| Error::Property)
+    }
+}
+
+impl ObjectRef {
+    /// Persistent realms install per-element prototypes and shared accessors,
+    /// unlike the minimal interpreter used for standalone snapshots.
+    pub(crate) fn embedding_buffer_intrinsic(&self) -> bool {
+        self.0.realm.prototypes.get().is_some_and(|p| {
+            p.buffers.is_some_and(|buffers| {
+                self.0.id == p.typed_iterator_prototype || buffers.roots().any(|id| id == self.0.id)
+            })
+        })
     }
 }
