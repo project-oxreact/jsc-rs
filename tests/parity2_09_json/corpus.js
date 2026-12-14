@@ -40,3 +40,31 @@ while (node.length) { node = node[0]; ++depth; }
 print(depth);
 for (const bad of ['', '{', '[1,]', '{"a":1,}', '{a:1}', '"abc', '"a\u0001b"', '"\\x"', '"\\u12"', '"\\u12zz"', '01', '-', '1.', '1e', '-01', '+1', '.5', 'tru', '[1 2]', '{"a" 1}', "'a'", '1 2'])
     run(bad);
+// Shared text whose first holder is overwritten, read back after allocation
+// pressure and a collection; then mutation through one holder only, and a
+// reviver that makes the result cyclic.
+function churn() {
+    for (let i = 0; i < 20000; ++i) ({ s: "junk" + i });
+    if (typeof gc === "function") gc();
+}
+var dup = JSON.parse('[{"a":"keep","a":1,"b":"keep"},{"a":"keep"},"keep"]');
+churn();
+print(show(dup));
+var item = '{"x":"tag","x":"other","y":"tag"}';
+var lots = JSON.parse("[" + Array(3000).fill(item).join(",") + "]");
+churn();
+print(lots.length, lots.every(o => o.x === "other" && o.y === "tag"));
+lots[0].y = "changed";
+delete lots[1].y;
+print(lots[0].y, lots[1].y, lots[2].y);
+var cyclic = JSON.parse('[{"s":"loop"},{"s":"loop"},"loop"]', function (k, v) {
+    if (k === "1") { v.back = this; this[0].s = "replaced"; churn(); }
+    return v;
+});
+churn();
+print(cyclic[1].back === cyclic, cyclic[0].s, cyclic[1].s, cyclic[2]);
+// The only holder of a shared string is overwritten at once, and the text
+// comes back after thousands of allocations inside the same parse.
+var ghost = JSON.parse('[{"a":"ghost","a":0},' + Array(3000).fill('{"n":1}').join(",") + ',"ghost",{"g":"ghost"}]');
+churn();
+print(ghost.length, ghost[0].a, ghost[3001], ghost[3002].g);
