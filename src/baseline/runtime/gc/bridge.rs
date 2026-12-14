@@ -113,6 +113,9 @@ pub(in crate::baseline) struct FrameScratch {
     pub(in crate::baseline) math_lookup_hits: u64,
     pub(in crate::baseline) math_scope_hits: u64,
     pub(in crate::baseline) math_scope_fallbacks: u64,
+    pub(in crate::baseline) profile_timings: bool,
+    pub(in crate::baseline) entry_setup_nanos: u64,
+    pub(in crate::baseline) native_call_nanos: u64,
 }
 
 fn scalar(word: u64) -> Result<RuntimeValue, ExecError> {

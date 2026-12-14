@@ -33,6 +33,24 @@ pub struct HandoffSiteProfile {
     pub count: u64,
 }
 
+/// Which Baseline guard missed at a bytecode site.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GuardMissKind {
+    Property,
+    Array,
+    Typed,
+    Call,
+    Scope,
+}
+
+/// One guard-miss site and how many times it missed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GuardMissSiteProfile {
+    pub pc: usize,
+    pub kind: GuardMissKind,
+    pub count: u64,
+}
+
 /// Optional counters for one function in one Baseline session.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FunctionProfile {
@@ -58,12 +76,24 @@ pub struct FunctionProfile {
     pub handoffs: Vec<HandoffSiteProfile>,
     /// Handoff events at other sites after the per-function record limit.
     pub omitted_handoff_events: u64,
+    /// Per-site guard misses (property IC, array index, typed array, call IC, scope).
+    pub guard_misses: Vec<GuardMissSiteProfile>,
+    /// Guard-miss events at other sites after the per-function record limit.
+    pub omitted_guard_miss_events: u64,
+    /// Transitions that fell back to interpreter execution (unhandled handoffs or slow exits).
+    pub fallbacks: u64,
     /// Successful Baseline compilations for this function.
     pub compilations: u64,
     /// Generated machine-code bytes for compilations of this function.
     pub code_bytes: usize,
     /// Wall-clock nanoseconds spent compiling this function.
     pub compile_nanos: u64,
+    /// Wall-clock nanoseconds spent in OSR entry dispatch and frame marshaling.
+    pub osr_entry_nanos: u64,
+    /// Wall-clock nanoseconds spent executing compiled machine code (excluding OSR entry setup).
+    pub native_exec_nanos: u64,
+    /// Wall-clock nanoseconds spent inside VM helper transitions (property/call/scope handlers).
+    pub helper_nanos: u64,
 }
 
 const MAX_EXIT_SITES: usize = 64;
@@ -99,6 +129,21 @@ impl FunctionProfile {
         } else {
             self.handoffs
                 .push(HandoffSiteProfile { pc, kind, count: 1 });
+        }
+    }
+
+    fn guard_miss_count(&mut self, pc: usize, kind: GuardMissKind) {
+        if let Some(site) = self
+            .guard_misses
+            .iter_mut()
+            .find(|site| site.pc == pc && site.kind == kind)
+        {
+            site.count += 1;
+        } else if self.guard_misses.len() == MAX_EXIT_SITES {
+            self.omitted_guard_miss_events += 1;
+        } else {
+            self.guard_misses
+                .push(GuardMissSiteProfile { pc, kind, count: 1 });
         }
     }
 }
@@ -174,6 +219,32 @@ impl TierProfile {
 
     pub(crate) fn record_handoff(&self, index: Option<usize>, pc: usize, kind: HandoffKind) {
         self.with(index, |profile| profile.handoff_count(pc, kind));
+    }
+
+    pub(crate) fn record_guard_miss(&self, index: Option<usize>, pc: usize, kind: GuardMissKind) {
+        self.with(index, |profile| profile.guard_miss_count(pc, kind));
+    }
+
+    pub(crate) fn record_fallback(&self, index: Option<usize>) {
+        self.with(index, |profile| profile.fallbacks += 1);
+    }
+
+    pub(crate) fn record_osr_entry_nanos(&self, index: Option<usize>, nanos: u64) {
+        self.with(index, |profile| {
+            profile.osr_entry_nanos = profile.osr_entry_nanos.saturating_add(nanos);
+        });
+    }
+
+    pub(crate) fn record_native_exec_nanos(&self, index: Option<usize>, nanos: u64) {
+        self.with(index, |profile| {
+            profile.native_exec_nanos = profile.native_exec_nanos.saturating_add(nanos);
+        });
+    }
+
+    pub(crate) fn record_helper_nanos(&self, index: Option<usize>, nanos: u64) {
+        self.with(index, |profile| {
+            profile.helper_nanos = profile.helper_nanos.saturating_add(nanos);
+        });
     }
 
     pub(crate) fn record_compile(&self, index: Option<usize>, nanos: u64, code_bytes: usize) {
@@ -300,6 +371,13 @@ mod tests {
         session
             .profile()
             .record_handoff(Some(0), 16, HandoffKind::Property);
+        session
+            .profile()
+            .record_guard_miss(Some(0), 16, GuardMissKind::Property);
+        session.profile().record_fallback(Some(0));
+        session.profile().record_osr_entry_nanos(Some(0), 11);
+        session.profile().record_native_exec_nanos(Some(0), 23);
+        session.profile().record_helper_nanos(Some(0), 5);
         session.profile().record_budget_exit(Some(0));
         session.profile().record_compile(Some(0), 7, 128);
         let snapshot = session.profile().snapshot();
@@ -312,11 +390,18 @@ mod tests {
         assert_eq!(profile.compilations, 1);
         assert_eq!(profile.code_bytes, 128);
         assert_eq!(profile.compile_nanos, 7);
+        assert_eq!(profile.osr_entry_nanos, 11);
+        assert_eq!(profile.native_exec_nanos, 23);
+        assert_eq!(profile.helper_nanos, 5);
+        assert_eq!(profile.fallbacks, 1);
         assert_eq!(profile.exits.len(), 1);
         assert_eq!(profile.exits[0].count, 1);
         assert_eq!(profile.handoffs.len(), 1);
         assert_eq!(profile.handoffs[0].kind, HandoffKind::Property);
         assert_eq!(profile.handoffs[0].count, 1);
+        assert_eq!(profile.guard_misses.len(), 1);
+        assert_eq!(profile.guard_misses[0].kind, GuardMissKind::Property);
+        assert_eq!(profile.guard_misses[0].count, 1);
     }
 
     #[test]

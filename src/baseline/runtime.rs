@@ -41,7 +41,7 @@ use crate::interpreter::{
 };
 use crate::objects::{ArrayReadOutcome, ArrayWritePlan};
 use crate::property::{MAX_ARRAY_INDEX, PropertyKey, parse_array_index};
-use crate::tier_profile::{HandoffKind, TierSession};
+use crate::tier_profile::{GuardMissKind, HandoffKind, TierSession};
 use crate::values::ValueBits;
 pub(crate) use continuation::FrameLease;
 pub use gc::RootStats;
@@ -1338,6 +1338,10 @@ impl BaselineTier<'_> {
         } else {
             // A straight-line single-site caller cannot call again after
             // this resume. Avoid rebuilding a batch just to return once.
+            let profiling = self.session.profile().enabled();
+            let osr_pre_start =
+                (profiling && matches!(entry, EntryKind::OsrLoop(_))).then(Instant::now);
+            self.scratch.profile_timings = profiling;
             self.scratch.native_hits = 0;
             self.scratch.store_replays = 0;
             self.scratch.property_cell_gets = 0;
@@ -1365,6 +1369,9 @@ impl BaselineTier<'_> {
             } else {
                 self.window(block_id, &lease, &frame, limits)
             };
+            let osr_pre_nanos = osr_pre_start.map_or(0, |start| {
+                u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX)
+            });
             self.scratch.math_intrinsic_hits = 0;
             self.scratch.math_lookup_hits = 0;
             self.scratch.math_scope_hits = 0;
@@ -1379,6 +1386,16 @@ impl BaselineTier<'_> {
                 global_scope_mask,
                 window.as_mut(),
             );
+            if profiling {
+                let profile = self.session.profile();
+                if matches!(entry, EntryKind::OsrLoop(_)) {
+                    profile.record_osr_entry_nanos(
+                        block_id,
+                        osr_pre_nanos.saturating_add(self.scratch.entry_setup_nanos),
+                    );
+                }
+                profile.record_native_exec_nanos(block_id, self.scratch.native_call_nanos);
+            }
             self.stats.math_intrinsic_hits = self.stats.math_intrinsic_hits.saturating_add(
                 usize::try_from(self.scratch.math_intrinsic_hits).unwrap_or(usize::MAX),
             );
@@ -1540,6 +1557,7 @@ impl BaselineTier<'_> {
             Ok(NativeExecution::SlowExit { pc, reason, .. }) => {
                 self.stats.slow_exits += 1;
                 self.session.profile().record_exit(block_id, *pc, *reason);
+                self.session.profile().record_fallback(block_id);
                 self.stats.last_slow_exit = Some((block_id, *pc, *reason));
                 self.counters_mut(block_id).slow_exits += 1;
                 if *reason == SlowExitReason::VmHelper {
@@ -2046,6 +2064,10 @@ impl BaselineHook for BaselineTier<'_> {
         } else {
             self.stats.call_ic_misses += 1;
             self.counters_mut(block_id).call_ic_misses += 1;
+            self.session
+                .profile()
+                .record_guard_miss(block_id, pc, GuardMissKind::Call);
+            self.session.profile().record_fallback(block_id);
             if is_construct_site {
                 self.stats.construct_ic_misses += 1;
                 self.counters_mut(block_id).construct_ic_misses += 1;
@@ -2071,268 +2093,326 @@ impl BaselineHook for BaselineTier<'_> {
         constants: &[RuntimeValue],
         realm: &Rc<Realm>,
     ) -> Result<bool, interpreter::Error> {
-        let Some(compiled) = self.compiled_block(block_id) else {
-            return Ok(false);
-        };
-        if let Some(site) = compiled.string_sites.get(&pc) {
-            use super::string_fast_path::{StringHandoffKind, try_string_handoff};
-            match try_string_handoff(site, locals, arguments, constants) {
-                Some(StringHandoffKind::Slice) => self.stats.string_slice_handoffs += 1,
-                Some(StringHandoffKind::Concat) => self.stats.string_concat_handoffs += 1,
-                None => {
-                    self.stats.string_fast_misses += 1;
-                    return Ok(false);
-                }
-            }
-            self.stats.string_fast_hits += 1;
-            return Ok(true);
-        }
-        let Some(&site) = compiled.property_site(pc) else {
-            return Ok(false);
-        };
-        if matches!(
-            site.kind,
-            PropertyAccessKind::GetByVal | PropertyAccessKind::PutByVal
-        ) && self.try_typed_site(block_id, pc, site, locals, arguments, constants)
-        {
-            return Ok(true);
-        }
-        if site.kind == PropertyAccessKind::GetByVal
-            && let (Some(dst), Some(key_vreg)) = (site.dst_local, site.key_vreg)
-            && super::string_fast_path::try_string_read(
-                dst, site.base, key_vreg, locals, arguments, constants,
-            )
-        {
-            self.stats.string_fast_hits += 1;
-            return Ok(true);
-        }
-        if site.kind == PropertyAccessKind::ToPropertyKey {
-            let Some(dst) = site.dst_local else {
+        let helper_start = self.session.profile().enabled().then(Instant::now);
+        let outcome = (|| -> Result<bool, interpreter::Error> {
+            let Some(compiled) = self.compiled_block(block_id) else {
                 return Ok(false);
             };
-            let Some(value) = read_vreg(site.base, locals, arguments, constants) else {
-                return Ok(false);
-            };
-            let converted = match value {
-                RuntimeValue::String(units)
-                    if site.index_only
-                        && let Some(idx) =
-                            parse_array_index(units).filter(|&idx| idx <= i32::MAX as u32) =>
-                {
-                    // Canonical non-negative integer index strings (`"0"`, `"2"`, `"4"`, ...)
-                    // have the exact same `ToPropertyKey` semantics as `Int32(idx)`, so keeping
-                    // them unboxed on index-only sites lets native ArrayPlan / TypedPlan answer
-                    // the following `op_get_by_val` / `op_put_by_val` directly without a handoff.
-                    // Non-canonical strings (`"-0"`, `"01"`, `"-1"`, `"1.5"`, `"NaN"`, ...) return
-                    // `None` from `parse_array_index` and stay strings.
-                    RuntimeValue::Scalar(ValueBits::from_i32(idx as i32))
+            if let Some(site) = compiled.string_sites.get(&pc) {
+                use super::string_fast_path::{StringHandoffKind, try_string_handoff};
+                match try_string_handoff(site, locals, arguments, constants) {
+                    Some(StringHandoffKind::Slice) => self.stats.string_slice_handoffs += 1,
+                    Some(StringHandoffKind::Concat) => self.stats.string_concat_handoffs += 1,
+                    None => {
+                        self.stats.string_fast_misses += 1;
+                        return Ok(false);
+                    }
                 }
-                RuntimeValue::Symbol(_) | RuntimeValue::String(_) => value.clone(),
-                RuntimeValue::Scalar(word)
-                    if site.index_only
-                        && let Some(number) = word.as_number()
-                        && number.is_finite()
-                        && number.fract() == 0.0
-                        && (0.0..=f64::from(i32::MAX)).contains(&number) =>
-                {
-                    // Includes `-0.0` (which converts to `"0"` == `Int32(0)`).
-                    RuntimeValue::Scalar(ValueBits::from_i32(number as i32))
-                }
-                RuntimeValue::Scalar(word)
-                    if word
-                        .as_i32()
-                        .is_some_and(|n| (0..SMALL_INDEX_KEY_CACHE_LEN as i32).contains(&n)) =>
-                {
-                    let idx = word.as_i32().unwrap_or(0) as usize;
-                    RuntimeValue::String(self.small_index_key(idx))
-                }
-                _ if value.is_string_like() || value.as_scalar().is_some() || value.is_bigint() => {
-                    value.to_js_string()
-                }
-                _ => return Ok(false),
-            };
-            if let Some(slot) = locals.get_mut(dst as usize) {
-                *slot = converted;
-                self.stats.property_key_conversions += 1;
+                self.stats.string_fast_hits += 1;
                 return Ok(true);
             }
-            return Ok(false);
-        }
-        if site.direct {
-            if site.kind == PropertyAccessKind::PutByValDirect
-                && let Some(base) = read_vreg(site.base, locals, arguments, constants)
-                && let Some(index) = site
-                    .key_vreg
-                    .and_then(|vreg| read_vreg(vreg, locals, arguments, constants))
-                    .and_then(extract_array_index)
+            let Some(&site) = compiled.property_site(pc) else {
+                return Ok(false);
+            };
+            if matches!(
+                site.kind,
+                PropertyAccessKind::GetByVal | PropertyAccessKind::PutByVal
+            ) && self.try_typed_site(block_id, pc, site, locals, arguments, constants)
             {
-                let profile = self.array_profiles.entry((block_id, pc)).or_default();
-                if !profile.invalidated
-                    && matches!(
-                        realm.try_cached_array_get(base, index)?,
-                        ArrayReadOutcome::Hole
-                    )
-                    && let Some(value) = site
-                        .value_vreg
-                        .and_then(|v| read_vreg(v, locals, arguments, constants))
-                        .cloned()
-                    && matches!(
-                        realm.try_cached_array_put(base, index, value)?,
-                        ArrayWritePlan::AppendOrFill
-                    )
-                {
-                    profile.hits += 1;
-                    let fb = self.property_feedback.entry((block_id, pc)).or_default();
-                    fb.kind = Some(site.kind);
-                    fb.state = PropertySiteState::Monomorphic;
-                    fb.array_hits += 1;
-                    self.stats.array_index_hits += 1;
-                    self.counters_mut(block_id).array_index_hits += 1;
+                return Ok(true);
+            }
+            if site.kind == PropertyAccessKind::GetByVal
+                && let (Some(dst), Some(key_vreg)) = (site.dst_local, site.key_vreg)
+                && super::string_fast_path::try_string_read(
+                    dst, site.base, key_vreg, locals, arguments, constants,
+                )
+            {
+                self.stats.string_fast_hits += 1;
+                return Ok(true);
+            }
+            if site.kind == PropertyAccessKind::ToPropertyKey {
+                let Some(dst) = site.dst_local else {
+                    return Ok(false);
+                };
+                let Some(value) = read_vreg(site.base, locals, arguments, constants) else {
+                    return Ok(false);
+                };
+                let converted = match value {
+                    RuntimeValue::String(units)
+                        if site.index_only
+                            && let Some(idx) =
+                                parse_array_index(units).filter(|&idx| idx <= i32::MAX as u32) =>
+                    {
+                        // Canonical non-negative integer index strings (`"0"`, `"2"`, `"4"`, ...)
+                        // have the exact same `ToPropertyKey` semantics as `Int32(idx)`, so keeping
+                        // them unboxed on index-only sites lets native ArrayPlan / TypedPlan answer
+                        // the following `op_get_by_val` / `op_put_by_val` directly without a handoff.
+                        // Non-canonical strings (`"-0"`, `"01"`, `"-1"`, `"1.5"`, `"NaN"`, ...) return
+                        // `None` from `parse_array_index` and stay strings.
+                        RuntimeValue::Scalar(ValueBits::from_i32(idx as i32))
+                    }
+                    RuntimeValue::Symbol(_) | RuntimeValue::String(_) => value.clone(),
+                    RuntimeValue::Scalar(word)
+                        if site.index_only
+                            && let Some(number) = word.as_number()
+                            && number.is_finite()
+                            && number.fract() == 0.0
+                            && (0.0..=f64::from(i32::MAX)).contains(&number) =>
+                    {
+                        // Includes `-0.0` (which converts to `"0"` == `Int32(0)`).
+                        RuntimeValue::Scalar(ValueBits::from_i32(number as i32))
+                    }
+                    RuntimeValue::Scalar(word)
+                        if word.as_i32().is_some_and(|n| {
+                            (0..SMALL_INDEX_KEY_CACHE_LEN as i32).contains(&n)
+                        }) =>
+                    {
+                        let idx = word.as_i32().unwrap_or(0) as usize;
+                        RuntimeValue::String(self.small_index_key(idx))
+                    }
+                    _ if value.is_string_like()
+                        || value.as_scalar().is_some()
+                        || value.is_bigint() =>
+                    {
+                        value.to_js_string()
+                    }
+                    _ => return Ok(false),
+                };
+                if let Some(slot) = locals.get_mut(dst as usize) {
+                    *slot = converted;
+                    self.stats.property_key_conversions += 1;
                     return Ok(true);
                 }
-                let fb = self.property_feedback.entry((block_id, pc)).or_default();
-                fb.kind = Some(site.kind);
-                fb.array_misses += 1;
-                self.stats.array_index_misses += 1;
-                self.counters_mut(block_id).array_index_misses += 1;
                 return Ok(false);
             }
-            let fb = self.property_feedback.entry((block_id, pc)).or_default();
-            fb.kind = Some(site.kind);
-            fb.misses += 1;
-            self.stats.property_cache_misses += 1;
-            self.counters_mut(block_id).property_cache_misses += 1;
-            return Ok(false);
-        }
-
-        let Some(base) = read_vreg(site.base, locals, arguments, constants) else {
-            return Ok(false);
-        };
-
-        // Guarded indexed array element fast path for `op_get_by_val` and `op_put_by_val`.
-        if matches!(
-            site.kind,
-            PropertyAccessKind::GetByVal | PropertyAccessKind::PutByVal
-        ) && let Some(key_val) = site
-            .key_vreg
-            .and_then(|vreg| read_vreg(vreg, locals, arguments, constants))
-        {
-            if let Some(index) = extract_array_index(key_val) {
-                let profile = self.array_profiles.entry((block_id, pc)).or_default();
-                if profile.invalidated {
-                    let fb = self.property_feedback.entry((block_id, pc)).or_default();
-                    fb.kind = Some(site.kind);
-                    fb.state = PropertySiteState::Invalidated;
-                    fb.array_misses += 1;
-                    self.stats.array_index_misses += 1;
-                    self.counters_mut(block_id).array_index_misses += 1;
-                    return Ok(false);
-                }
-                let mut invalidated_now = false;
-                let outcome = match site.kind {
-                    PropertyAccessKind::GetByVal => {
-                        match realm.try_cached_array_get(base, index)? {
-                            ArrayReadOutcome::Hit(raw) => {
-                                if let Some(dst) = site.dst_local {
-                                    let value = realm.load_cached_value(raw)?;
-                                    if let Some(slot) = locals.get_mut(dst as usize) {
-                                        *slot = value;
-                                        profile.hits += 1;
-                                        true
-                                    } else {
-                                        false
-                                    }
-                                } else {
-                                    false
-                                }
-                            }
-                            ArrayReadOutcome::Hole => false,
-                            ArrayReadOutcome::NotArray => {
-                                if profile.hits > 0 {
-                                    profile.invalidated = true;
-                                    invalidated_now = true;
-                                }
-                                false
-                            }
-                            ArrayReadOutcome::Invalidated => {
-                                profile.invalidated = true;
-                                invalidated_now = true;
-                                false
-                            }
-                        }
-                    }
-                    PropertyAccessKind::PutByVal => {
-                        if let Some(value) = site
+            if site.direct {
+                if site.kind == PropertyAccessKind::PutByValDirect
+                    && let Some(base) = read_vreg(site.base, locals, arguments, constants)
+                    && let Some(index) = site
+                        .key_vreg
+                        .and_then(|vreg| read_vreg(vreg, locals, arguments, constants))
+                        .and_then(extract_array_index)
+                {
+                    let profile = self.array_profiles.entry((block_id, pc)).or_default();
+                    if !profile.invalidated
+                        && matches!(
+                            realm.try_cached_array_get(base, index)?,
+                            ArrayReadOutcome::Hole
+                        )
+                        && let Some(value) = site
                             .value_vreg
                             .and_then(|v| read_vreg(v, locals, arguments, constants))
                             .cloned()
-                        {
-                            match realm.try_cached_array_put(base, index, value)? {
-                                ArrayWritePlan::OverwriteWritable
-                                | ArrayWritePlan::AppendOrFill => {
-                                    profile.hits += 1;
-                                    true
+                        && matches!(
+                            realm.try_cached_array_put(base, index, value)?,
+                            ArrayWritePlan::AppendOrFill
+                        )
+                    {
+                        profile.hits += 1;
+                        let fb = self.property_feedback.entry((block_id, pc)).or_default();
+                        fb.kind = Some(site.kind);
+                        fb.state = PropertySiteState::Monomorphic;
+                        fb.array_hits += 1;
+                        self.stats.array_index_hits += 1;
+                        self.counters_mut(block_id).array_index_hits += 1;
+                        return Ok(true);
+                    }
+                    let fb = self.property_feedback.entry((block_id, pc)).or_default();
+                    fb.kind = Some(site.kind);
+                    fb.array_misses += 1;
+                    self.stats.array_index_misses += 1;
+                    self.counters_mut(block_id).array_index_misses += 1;
+                    self.session
+                        .profile()
+                        .record_guard_miss(block_id, pc, GuardMissKind::Array);
+                    return Ok(false);
+                }
+                let fb = self.property_feedback.entry((block_id, pc)).or_default();
+                fb.kind = Some(site.kind);
+                fb.misses += 1;
+                self.stats.property_cache_misses += 1;
+                self.counters_mut(block_id).property_cache_misses += 1;
+                self.session
+                    .profile()
+                    .record_guard_miss(block_id, pc, GuardMissKind::Property);
+                return Ok(false);
+            }
+
+            let Some(base) = read_vreg(site.base, locals, arguments, constants) else {
+                return Ok(false);
+            };
+
+            // Guarded indexed array element fast path for `op_get_by_val` and `op_put_by_val`.
+            if matches!(
+                site.kind,
+                PropertyAccessKind::GetByVal | PropertyAccessKind::PutByVal
+            ) && let Some(key_val) = site
+                .key_vreg
+                .and_then(|vreg| read_vreg(vreg, locals, arguments, constants))
+            {
+                if let Some(index) = extract_array_index(key_val) {
+                    let profile = self.array_profiles.entry((block_id, pc)).or_default();
+                    if profile.invalidated {
+                        let fb = self.property_feedback.entry((block_id, pc)).or_default();
+                        fb.kind = Some(site.kind);
+                        fb.state = PropertySiteState::Invalidated;
+                        fb.array_misses += 1;
+                        self.stats.array_index_misses += 1;
+                        self.counters_mut(block_id).array_index_misses += 1;
+                        self.session.profile().record_guard_miss(
+                            block_id,
+                            pc,
+                            GuardMissKind::Array,
+                        );
+                        return Ok(false);
+                    }
+                    let mut invalidated_now = false;
+                    let outcome = match site.kind {
+                        PropertyAccessKind::GetByVal => {
+                            match realm.try_cached_array_get(base, index)? {
+                                ArrayReadOutcome::Hit(raw) => {
+                                    if let Some(dst) = site.dst_local {
+                                        let value = realm.load_cached_value(raw)?;
+                                        if let Some(slot) = locals.get_mut(dst as usize) {
+                                            *slot = value;
+                                            profile.hits += 1;
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    } else {
+                                        false
+                                    }
                                 }
-                                ArrayWritePlan::Miss => false,
-                                ArrayWritePlan::NotArray => {
+                                ArrayReadOutcome::Hole => false,
+                                ArrayReadOutcome::NotArray => {
                                     if profile.hits > 0 {
                                         profile.invalidated = true;
                                         invalidated_now = true;
                                     }
                                     false
                                 }
-                                ArrayWritePlan::Invalidated => {
+                                ArrayReadOutcome::Invalidated => {
                                     profile.invalidated = true;
                                     invalidated_now = true;
                                     false
                                 }
                             }
-                        } else {
-                            false
+                        }
+                        PropertyAccessKind::PutByVal => {
+                            if let Some(value) = site
+                                .value_vreg
+                                .and_then(|v| read_vreg(v, locals, arguments, constants))
+                                .cloned()
+                            {
+                                match realm.try_cached_array_put(base, index, value)? {
+                                    ArrayWritePlan::OverwriteWritable
+                                    | ArrayWritePlan::AppendOrFill => {
+                                        profile.hits += 1;
+                                        true
+                                    }
+                                    ArrayWritePlan::Miss => false,
+                                    ArrayWritePlan::NotArray => {
+                                        if profile.hits > 0 {
+                                            profile.invalidated = true;
+                                            invalidated_now = true;
+                                        }
+                                        false
+                                    }
+                                    ArrayWritePlan::Invalidated => {
+                                        profile.invalidated = true;
+                                        invalidated_now = true;
+                                        false
+                                    }
+                                }
+                            } else {
+                                false
+                            }
+                        }
+                        _ => unreachable!(),
+                    };
+                    if invalidated_now {
+                        let fb = self.property_feedback.entry((block_id, pc)).or_default();
+                        fb.kind = Some(site.kind);
+                        fb.state = PropertySiteState::Invalidated;
+                        fb.array_invalidations += 1;
+                        self.stats.array_index_invalidations += 1;
+                        self.counters_mut(block_id).array_index_invalidations += 1;
+                        if let Some(BlockSlot::Compiled {
+                            array_invalidations_since_compile,
+                            ..
+                        }) = self.cache.get_mut(&block_id)
+                        {
+                            *array_invalidations_since_compile += 1;
+                            if *array_invalidations_since_compile
+                                >= AUTO_JETTISON_ARRAY_INVALIDATIONS
+                            {
+                                self.jettison_internal(
+                                    block_id,
+                                    JettisonReason::ExcessiveArrayInvalidations,
+                                    JETTISON_COOLDOWN_ENTRIES,
+                                );
+                            }
                         }
                     }
-                    _ => unreachable!(),
-                };
-                if invalidated_now {
+                    if outcome {
+                        let fb = self.property_feedback.entry((block_id, pc)).or_default();
+                        fb.kind = Some(site.kind);
+                        fb.state = PropertySiteState::Monomorphic;
+                        fb.array_hits += 1;
+                        self.stats.array_index_hits += 1;
+                        self.counters_mut(block_id).array_index_hits += 1;
+                        return Ok(true);
+                    }
                     let fb = self.property_feedback.entry((block_id, pc)).or_default();
                     fb.kind = Some(site.kind);
-                    fb.state = PropertySiteState::Invalidated;
-                    fb.array_invalidations += 1;
-                    self.stats.array_index_invalidations += 1;
-                    self.counters_mut(block_id).array_index_invalidations += 1;
-                    if let Some(BlockSlot::Compiled {
-                        array_invalidations_since_compile,
-                        ..
-                    }) = self.cache.get_mut(&block_id)
+                    fb.array_misses += 1;
+                    self.stats.array_index_misses += 1;
+                    self.counters_mut(block_id).array_index_misses += 1;
+                    self.session
+                        .profile()
+                        .record_guard_miss(block_id, pc, GuardMissKind::Array);
+                    return Ok(false);
+                }
+                if site.kind == PropertyAccessKind::GetByVal
+                    && key_val.as_utf16().is_some_and(is_length_units)
+                    && let Some(len_val) = realm.try_cached_array_length(base)?
+                {
+                    if let Some(dst) = site.dst_local
+                        && let Some(slot) = locals.get_mut(dst as usize)
                     {
-                        *array_invalidations_since_compile += 1;
-                        if *array_invalidations_since_compile >= AUTO_JETTISON_ARRAY_INVALIDATIONS {
-                            self.jettison_internal(
-                                block_id,
-                                JettisonReason::ExcessiveArrayInvalidations,
-                                JETTISON_COOLDOWN_ENTRIES,
-                            );
-                        }
+                        *slot = len_val;
+                        self.stats.property_cache_hits += 1;
+                        self.counters_mut(block_id).property_cache_hits += 1;
+                        return Ok(true);
                     }
+                    return Ok(false);
                 }
-                if outcome {
-                    let fb = self.property_feedback.entry((block_id, pc)).or_default();
-                    fb.kind = Some(site.kind);
-                    fb.state = PropertySiteState::Monomorphic;
-                    fb.array_hits += 1;
-                    self.stats.array_index_hits += 1;
-                    self.counters_mut(block_id).array_index_hits += 1;
-                    return Ok(true);
-                }
-                let fb = self.property_feedback.entry((block_id, pc)).or_default();
-                fb.kind = Some(site.kind);
-                fb.array_misses += 1;
-                self.stats.array_index_misses += 1;
-                self.counters_mut(block_id).array_index_misses += 1;
-                return Ok(false);
             }
-            if site.kind == PropertyAccessKind::GetByVal
-                && key_val.as_utf16().is_some_and(is_length_units)
+
+            let Some(key_const_idx) = site.key_const_index else {
+                self.stats.property_cache_misses += 1;
+                self.counters_mut(block_id).property_cache_misses += 1;
+                self.session
+                    .profile()
+                    .record_guard_miss(block_id, pc, GuardMissKind::Property);
+                return Ok(false);
+            };
+            let Some(key_units) = constants
+                .get(key_const_idx as usize)
+                .and_then(RuntimeValue::as_utf16)
+            else {
+                self.stats.property_cache_misses += 1;
+                self.counters_mut(block_id).property_cache_misses += 1;
+                self.session
+                    .profile()
+                    .record_guard_miss(block_id, pc, GuardMissKind::Property);
+                return Ok(false);
+            };
+
+            // Guarded `arr.length` fast path for `op_get_by_id` on ordinary arrays.
+            if site.kind == PropertyAccessKind::GetById
+                && is_length_units(key_units)
                 && let Some(len_val) = realm.try_cached_array_length(base)?
             {
                 if let Some(dst) = site.dst_local
@@ -2345,147 +2425,132 @@ impl BaselineHook for BaselineTier<'_> {
                 }
                 return Ok(false);
             }
-        }
 
-        let Some(key_const_idx) = site.key_const_index else {
-            self.stats.property_cache_misses += 1;
-            self.counters_mut(block_id).property_cache_misses += 1;
-            return Ok(false);
-        };
-        let Some(key_units) = constants
-            .get(key_const_idx as usize)
-            .and_then(RuntimeValue::as_utf16)
-        else {
-            self.stats.property_cache_misses += 1;
-            self.counters_mut(block_id).property_cache_misses += 1;
-            return Ok(false);
-        };
+            let access_kind = match site.kind {
+                PropertyAccessKind::GetById | PropertyAccessKind::GetByVal => AccessKind::Get,
+                PropertyAccessKind::PutById | PropertyAccessKind::PutByVal => AccessKind::Put,
+                PropertyAccessKind::PutByValDirect
+                | PropertyAccessKind::InByVal
+                | PropertyAccessKind::StringMaterialization
+                | PropertyAccessKind::ToPropertyKey => {
+                    self.stats.property_cache_misses += 1;
+                    self.counters_mut(block_id).property_cache_misses += 1;
+                    return Ok(false);
+                }
+            };
 
-        // Guarded `arr.length` fast path for `op_get_by_id` on ordinary arrays.
-        if site.kind == PropertyAccessKind::GetById
-            && is_length_units(key_units)
-            && let Some(len_val) = realm.try_cached_array_length(base)?
-        {
-            if let Some(dst) = site.dst_local
-                && let Some(slot) = locals.get_mut(dst as usize)
-            {
-                *slot = len_val;
-                self.stats.property_cache_hits += 1;
-                self.counters_mut(block_id).property_cache_hits += 1;
-                return Ok(true);
-            }
-            return Ok(false);
-        }
-
-        let access_kind = match site.kind {
-            PropertyAccessKind::GetById | PropertyAccessKind::GetByVal => AccessKind::Get,
-            PropertyAccessKind::PutById | PropertyAccessKind::PutByVal => AccessKind::Put,
-            PropertyAccessKind::PutByValDirect
-            | PropertyAccessKind::InByVal
-            | PropertyAccessKind::StringMaterialization
-            | PropertyAccessKind::ToPropertyKey => {
-                self.stats.property_cache_misses += 1;
-                self.counters_mut(block_id).property_cache_misses += 1;
+            let Some(watch) = self.resident.watchpoint(&block_id) else {
                 return Ok(false);
-            }
-        };
+            };
+            let Some(roots) = self.weak.watch(block_id, &realm.baseline_roots, watch) else {
+                self.roots.stats.uncached_sites += 1;
+                return Ok(false);
+            };
+            let cache = self
+                .property_caches
+                .entry((block_id, pc))
+                .or_insert_with(|| {
+                    PropertyInlineCache::new(access_kind, PropertyKey::string(key_units))
+                });
 
-        let Some(watch) = self.resident.watchpoint(&block_id) else {
-            return Ok(false);
-        };
-        let Some(roots) = self.weak.watch(block_id, &realm.baseline_roots, watch) else {
-            self.roots.stats.uncached_sites += 1;
-            return Ok(false);
-        };
-        let cache = self
-            .property_caches
-            .entry((block_id, pc))
-            .or_insert_with(|| {
-                PropertyInlineCache::new(access_kind, PropertyKey::string(key_units))
-            });
-
-        let fast_before = cache.fast_hits();
-        let (hit_ok, invalidated) = match access_kind {
-            AccessKind::Get => {
-                let (hit, invalidated) = realm.try_cached_get(base, cache, roots)?;
-                let stored = if let Some(value) = hit
-                    && let Some(dst) = site.dst_local
-                    && let Some(slot) = locals.get_mut(dst as usize)
-                {
-                    *slot = value;
-                    true
-                } else {
-                    false
-                };
-                (stored, invalidated)
-            }
-            AccessKind::Put => {
-                let Some(value_vreg) = site.value_vreg else {
-                    return Ok(false);
-                };
-                let Some(value) = read_vreg(value_vreg, locals, arguments, constants).cloned()
-                else {
-                    return Ok(false);
-                };
-                realm.try_cached_put(base, value, cache, roots)?
-            }
-            AccessKind::In => unreachable!(),
-        };
-        let fast_hits = cache.fast_hits().saturating_sub(fast_before) as usize;
-        let case_count = cache.case_count();
-        let site_state = if cache.is_megamorphic() {
-            PropertySiteState::Megamorphic
-        } else if case_count == 0 {
-            PropertySiteState::Unlinked
-        } else if case_count == 1 {
-            PropertySiteState::Monomorphic
-        } else {
-            PropertySiteState::Polymorphic
-        };
-        self.stats.property_cache_fast_hits += fast_hits;
-        {
-            let fb = self.property_feedback.entry((block_id, pc)).or_default();
-            fb.kind = Some(site.kind);
-            fb.state = site_state;
-            fb.cases = case_count;
-            fb.fast_hits += fast_hits;
-            if invalidated {
-                fb.invalidations += 1;
-            }
-            if hit_ok {
-                fb.hits += 1;
+            let fast_before = cache.fast_hits();
+            let (hit_ok, invalidated) = match access_kind {
+                AccessKind::Get => {
+                    let (hit, invalidated) = realm.try_cached_get(base, cache, roots)?;
+                    let stored = if let Some(value) = hit
+                        && let Some(dst) = site.dst_local
+                        && let Some(slot) = locals.get_mut(dst as usize)
+                    {
+                        *slot = value;
+                        true
+                    } else {
+                        false
+                    };
+                    (stored, invalidated)
+                }
+                AccessKind::Put => {
+                    let Some(value_vreg) = site.value_vreg else {
+                        return Ok(false);
+                    };
+                    let Some(value) = read_vreg(value_vreg, locals, arguments, constants).cloned()
+                    else {
+                        return Ok(false);
+                    };
+                    realm.try_cached_put(base, value, cache, roots)?
+                }
+                AccessKind::In => unreachable!(),
+            };
+            let fast_hits = cache.fast_hits().saturating_sub(fast_before) as usize;
+            let case_count = cache.case_count();
+            let site_state = if cache.is_megamorphic() {
+                PropertySiteState::Megamorphic
+            } else if case_count == 0 {
+                PropertySiteState::Unlinked
+            } else if case_count == 1 {
+                PropertySiteState::Monomorphic
             } else {
-                fb.misses += 1;
-            }
-        }
-
-        if invalidated {
-            self.stats.property_cache_invalidations += 1;
-            self.counters_mut(block_id).property_cache_invalidations += 1;
-            if let Some(BlockSlot::Compiled {
-                property_invalidations_since_compile,
-                ..
-            }) = self.cache.get_mut(&block_id)
+                PropertySiteState::Polymorphic
+            };
+            self.stats.property_cache_fast_hits += fast_hits;
             {
-                *property_invalidations_since_compile += 1;
-                if *property_invalidations_since_compile >= AUTO_JETTISON_PROPERTY_INVALIDATIONS {
-                    self.jettison_internal(
-                        block_id,
-                        JettisonReason::ExcessivePropertyInvalidations,
-                        JETTISON_COOLDOWN_ENTRIES,
-                    );
+                let fb = self.property_feedback.entry((block_id, pc)).or_default();
+                fb.kind = Some(site.kind);
+                fb.state = site_state;
+                fb.cases = case_count;
+                fb.fast_hits += fast_hits;
+                if invalidated {
+                    fb.invalidations += 1;
+                }
+                if hit_ok {
+                    fb.hits += 1;
+                } else {
+                    fb.misses += 1;
                 }
             }
+
+            if invalidated {
+                self.stats.property_cache_invalidations += 1;
+                self.counters_mut(block_id).property_cache_invalidations += 1;
+                if let Some(BlockSlot::Compiled {
+                    property_invalidations_since_compile,
+                    ..
+                }) = self.cache.get_mut(&block_id)
+                {
+                    *property_invalidations_since_compile += 1;
+                    if *property_invalidations_since_compile >= AUTO_JETTISON_PROPERTY_INVALIDATIONS
+                    {
+                        self.jettison_internal(
+                            block_id,
+                            JettisonReason::ExcessivePropertyInvalidations,
+                            JETTISON_COOLDOWN_ENTRIES,
+                        );
+                    }
+                }
+            }
+            if hit_ok {
+                self.stats.property_cache_hits += 1;
+                self.counters_mut(block_id).property_cache_hits += 1;
+                Ok(true)
+            } else {
+                self.stats.property_cache_misses += 1;
+                self.counters_mut(block_id).property_cache_misses += 1;
+                self.session
+                    .profile()
+                    .record_guard_miss(block_id, pc, GuardMissKind::Property);
+                Ok(false)
+            }
+        })();
+        if let Some(start) = helper_start {
+            let profile = self.session.profile();
+            profile.record_helper_nanos(
+                block_id,
+                u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX),
+            );
+            if matches!(outcome, Ok(false)) {
+                profile.record_fallback(block_id);
+            }
         }
-        if hit_ok {
-            self.stats.property_cache_hits += 1;
-            self.counters_mut(block_id).property_cache_hits += 1;
-            Ok(true)
-        } else {
-            self.stats.property_cache_misses += 1;
-            self.counters_mut(block_id).property_cache_misses += 1;
-            Ok(false)
-        }
+        outcome
     }
 
     fn try_scope_fast_path(
@@ -2494,69 +2559,37 @@ impl BaselineHook for BaselineTier<'_> {
         pc: usize,
         scope: &mut dyn ScopeAccess,
     ) -> bool {
-        let Some(compiled) = self.compiled_block(block_id) else {
-            return false;
-        };
-        let Some(&site) = compiled.scope_site(pc) else {
-            return false;
-        };
-        if !matches!(
-            site.kind,
-            ScopeAccessKind::GetFromScope | ScopeAccessKind::PutToScope
-        ) || site.hops == 0
-        {
-            self.stats.scope_cache_misses += 1;
-            self.counters_mut(block_id).scope_cache_misses += 1;
-            return false;
-        }
-        let slot_index = site.slot_index as usize;
-        let Some(parent) = scope.current_parent() else {
-            self.stats.scope_cache_misses += 1;
-            self.counters_mut(block_id).scope_cache_misses += 1;
-            return false;
-        };
+        let helper_start = self.session.profile().enabled().then(Instant::now);
+        let hit = (|| -> bool {
+            let Some(compiled) = self.compiled_block(block_id) else {
+                return false;
+            };
+            let Some(&site) = compiled.scope_site(pc) else {
+                return false;
+            };
+            if !matches!(
+                site.kind,
+                ScopeAccessKind::GetFromScope | ScopeAccessKind::PutToScope
+            ) || site.hops == 0
+            {
+                self.stats.scope_cache_misses += 1;
+                self.counters_mut(block_id).scope_cache_misses += 1;
+                return false;
+            }
+            let slot_index = site.slot_index as usize;
+            let Some(parent) = scope.current_parent() else {
+                self.stats.scope_cache_misses += 1;
+                self.counters_mut(block_id).scope_cache_misses += 1;
+                return false;
+            };
 
-        let mut invalidated_count = 0usize;
-        let mut hit = false;
-        {
-            let cache = self.scope_caches.entry((block_id, pc)).or_default();
-            if let Some(pos) = cache.cases.iter().position(|case| case.parent == parent) {
-                let owner = cache.cases[pos].owner;
-                if scope.is_direct_owner_valid(owner, slot_index) {
-                    hit = match site.kind {
-                        ScopeAccessKind::GetFromScope => {
-                            if let VirtualRegister::Local(dst) = site.local_vreg {
-                                scope.direct_get_scope(owner, slot_index, dst as usize)
-                            } else {
-                                false
-                            }
-                        }
-                        ScopeAccessKind::PutToScope => scope
-                            .read_active_vreg(site.local_vreg)
-                            .is_some_and(|val| scope.direct_put_scope(owner, slot_index, val)),
-                        ScopeAccessKind::GetFromArguments | ScopeAccessKind::PutToArguments => {
-                            unreachable!()
-                        }
-                    };
-                }
-                if !hit {
-                    cache.cases.swap_remove(pos);
-                    invalidated_count += 1;
-                }
-            } else if !cache.megamorphic {
-                let before_prune = cache.cases.len();
-                cache
-                    .cases
-                    .retain(|case| scope.is_direct_owner_valid(case.owner, case.slot_index));
-                if cache.cases.len() < before_prune {
-                    invalidated_count += 1;
-                }
-                if let Some(owner) = scope.resolve_direct_owner(site.hops, slot_index) {
-                    if cache.cases.len() >= SCOPE_CACHE_CAPACITY {
-                        cache.cases.clear();
-                        cache.megamorphic = true;
-                        invalidated_count += 1;
-                    } else {
+            let mut invalidated_count = 0usize;
+            let mut hit = false;
+            {
+                let cache = self.scope_caches.entry((block_id, pc)).or_default();
+                if let Some(pos) = cache.cases.iter().position(|case| case.parent == parent) {
+                    let owner = cache.cases[pos].owner;
+                    if scope.is_direct_owner_valid(owner, slot_index) {
                         hit = match site.kind {
                             ScopeAccessKind::GetFromScope => {
                                 if let VirtualRegister::Local(dst) = site.local_vreg {
@@ -2572,50 +2605,101 @@ impl BaselineHook for BaselineTier<'_> {
                                 unreachable!()
                             }
                         };
-                        if hit {
-                            cache.cases.push(ScopeCase {
-                                guard: None,
-                                changed: false,
-                                parent,
-                                owner,
-                                slot_index,
-                            });
+                    }
+                    if !hit {
+                        cache.cases.swap_remove(pos);
+                        invalidated_count += 1;
+                    }
+                } else if !cache.megamorphic {
+                    let before_prune = cache.cases.len();
+                    cache
+                        .cases
+                        .retain(|case| scope.is_direct_owner_valid(case.owner, case.slot_index));
+                    if cache.cases.len() < before_prune {
+                        invalidated_count += 1;
+                    }
+                    if let Some(owner) = scope.resolve_direct_owner(site.hops, slot_index) {
+                        if cache.cases.len() >= SCOPE_CACHE_CAPACITY {
+                            cache.cases.clear();
+                            cache.megamorphic = true;
+                            invalidated_count += 1;
+                        } else {
+                            hit = match site.kind {
+                                ScopeAccessKind::GetFromScope => {
+                                    if let VirtualRegister::Local(dst) = site.local_vreg {
+                                        scope.direct_get_scope(owner, slot_index, dst as usize)
+                                    } else {
+                                        false
+                                    }
+                                }
+                                ScopeAccessKind::PutToScope => {
+                                    scope.read_active_vreg(site.local_vreg).is_some_and(|val| {
+                                        scope.direct_put_scope(owner, slot_index, val)
+                                    })
+                                }
+                                ScopeAccessKind::GetFromArguments
+                                | ScopeAccessKind::PutToArguments => {
+                                    unreachable!()
+                                }
+                            };
+                            if hit {
+                                cache.cases.push(ScopeCase {
+                                    guard: None,
+                                    changed: false,
+                                    parent,
+                                    owner,
+                                    slot_index,
+                                });
+                            }
                         }
                     }
                 }
             }
-        }
 
-        if invalidated_count > 0 {
-            self.stats.scope_cache_invalidations += invalidated_count;
-            self.counters_mut(block_id).scope_cache_invalidations += invalidated_count;
-            if let Some(BlockSlot::Compiled {
-                scope_invalidations_since_compile,
-                ..
-            }) = self.cache.get_mut(&block_id)
-            {
-                *scope_invalidations_since_compile += invalidated_count;
-                if *scope_invalidations_since_compile >= AUTO_JETTISON_SCOPE_INVALIDATIONS {
-                    self.jettison_internal(
-                        block_id,
-                        JettisonReason::ExcessiveScopeInvalidations,
-                        JETTISON_COOLDOWN_ENTRIES,
-                    );
+            if invalidated_count > 0 {
+                self.stats.scope_cache_invalidations += invalidated_count;
+                self.counters_mut(block_id).scope_cache_invalidations += invalidated_count;
+                if let Some(BlockSlot::Compiled {
+                    scope_invalidations_since_compile,
+                    ..
+                }) = self.cache.get_mut(&block_id)
+                {
+                    *scope_invalidations_since_compile += invalidated_count;
+                    if *scope_invalidations_since_compile >= AUTO_JETTISON_SCOPE_INVALIDATIONS {
+                        self.jettison_internal(
+                            block_id,
+                            JettisonReason::ExcessiveScopeInvalidations,
+                            JETTISON_COOLDOWN_ENTRIES,
+                        );
+                    }
                 }
             }
-        }
-        if hit {
-            if site.kind == ScopeAccessKind::GetFromScope && site.hops == 1 && self.active_calls {
-                self.sample_input(block_id, pc, parent, scope, site.local_vreg);
+            if hit {
+                if site.kind == ScopeAccessKind::GetFromScope && site.hops == 1 && self.active_calls
+                {
+                    self.sample_input(block_id, pc, parent, scope, site.local_vreg);
+                }
+                self.stats.scope_cache_hits += 1;
+                self.counters_mut(block_id).scope_cache_hits += 1;
+                true
+            } else {
+                self.stats.scope_cache_misses += 1;
+                self.counters_mut(block_id).scope_cache_misses += 1;
+                false
             }
-            self.stats.scope_cache_hits += 1;
-            self.counters_mut(block_id).scope_cache_hits += 1;
-            true
-        } else {
-            self.stats.scope_cache_misses += 1;
-            self.counters_mut(block_id).scope_cache_misses += 1;
-            false
+        })();
+        if let Some(start) = helper_start {
+            let profile = self.session.profile();
+            profile.record_helper_nanos(
+                block_id,
+                u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX),
+            );
+            if !hit {
+                profile.record_guard_miss(block_id, pc, GuardMissKind::Scope);
+                profile.record_fallback(block_id);
+            }
         }
+        hit
     }
 
     fn slow_resume_offset(&self, block_id: Option<usize>, slow_pc: usize) -> Option<usize> {
@@ -2769,6 +2853,9 @@ impl BaselineTier<'_> {
         let Some(value) = answer else {
             if touched {
                 self.stats.typed_misses += 1;
+                self.session
+                    .profile()
+                    .record_guard_miss(block_id, pc, GuardMissKind::Typed);
             }
             return false;
         };
