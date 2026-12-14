@@ -45,6 +45,54 @@ static void equal(JSContextRef c, JSValueRef object, const char *expression)
     assert(JSValueCompare(c, expected, object, &ex) == kJSRelationConditionEqual && !ex);
 }
 
+// The C constructor always creates a fresh RegExp. Observe IsRegExp,
+// getter order and exception identity independently of new RegExp in JS.
+static void regexp_controls(JSContextRef c)
+{
+    JSValueRef ex = NULL;
+    JSValueRef pattern = run(c, "var raw=/a/g; raw[Symbol.match]=false; raw");
+    JSObjectRef copy = JSObjectMakeRegExp(c, 1, &pattern, &ex);
+    assert(copy && copy != pattern && !ex);
+    equal(c, copy, "'/a/g'");
+    JSValueRef flags = run(c, "'i'");
+    JSValueRef tag = run(c, "var marker={}; marker");
+    const char *failures[] = {
+        "({[Symbol.match]:true,get constructor(){throw marker}})",
+        "({[Symbol.match]:'yes',get source(){throw marker},get flags(){throw 0}})",
+        "({[Symbol.match]:[],source:'x',get flags(){throw marker}})"
+    };
+    for (size_t i = 0; i < sizeof failures / sizeof *failures; i++) {
+        JSValueRef bad = run(c, failures[i]);
+        ex = NULL;
+        assert(!JSObjectMakeRegExp(c, 1, &bad, &ex) && ex == tag);
+    }
+    ex = NULL;
+    JSValueRef override[] = {
+        run(c, "({[Symbol.match]:Symbol(),get constructor(){throw 0},source:'src',get flags(){throw 0}})"), flags };
+    copy = JSObjectMakeRegExp(c, 2, override, &ex);
+    assert(copy && !ex);
+    equal(c, copy, "'/src/i'");
+    pattern = run(c, "({[Symbol.match]:86,constructor:RegExp,source:'x',flags:'g'})");
+    copy = JSObjectMakeRegExp(c, 1, &pattern, &ex);
+    assert(copy && copy != pattern && !ex);
+    assert(JSObjectGetPrototype(c, copy) == run(c, "RegExp.prototype"));
+    equal(c, copy, "'/x/g'");
+    puts("regexp-like fresh=1 getter-throws=3 override=i");
+}
+
+static void numeric_write(JSContextRef c)
+{
+    JSObjectRef view = JSValueToObject(c, run(c,
+        "var buf=new ArrayBuffer(4,{maxByteLength:8}),v=new Uint8Array(buf,1,2);v[0]=123;v"), NULL);
+    JSValueRef date = run(c, "var conversions=0;d.valueOf=()=>{conversions++;buf.resize(2);return 77};d");
+    JSValueRef ex = NULL;
+    JSObjectSetPropertyAtIndex(c, view, 0, date, &ex);
+    assert(!ex && JSObjectGetTypedArrayLength(c, view, NULL) == 0);
+    run(c, "buf.resize(4)");
+    assert(JSValueToBoolean(c, run(c, "v[0]===123 && conversions===1")));
+    puts("numeric write conversions=1 out-of-bounds preserved=123");
+}
+
 static unsigned calls;
 static JSValueRef nested(JSContextRef c, JSObjectRef f, JSObjectRef receiver,
     size_t count, const JSValueRef args[], JSValueRef *exception)
@@ -87,6 +135,8 @@ int main(void)
     JSObjectRef partsDate = JSObjectMakeDate(c, 3, parts, &ex);
     assert(partsDate && !ex && JSValueToNumber(c, partsDate, NULL) == 946857600000.);
     puts("date methods slot key components");
+    numeric_write(c);
+    regexp_controls(c);
 
     JSValueRef input = run(c, "'x'");
     JSObjectRef r = JSObjectMakeRegExp(c, 1, &input, &ex);
