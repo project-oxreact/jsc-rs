@@ -71,11 +71,15 @@ done
 python3 - "$out" "$matched" "$profile" <<'PY'
 import json, pathlib, sys
 out, matched, profile = pathlib.Path(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
+audit = json.loads((out / "profile.json").read_text())
 record = {
     "kind": "clients",
+    "clients_version": "1.0",
     "profile": profile,
     "clients": matched,
-    "profile_audit": json.loads((out / "profile.json").read_text()),
+    "library_sha256": audit["candidate_library"]["sha256"],
+    "library_size": audit["candidate_library"]["size"],
+    "shell_sha256": audit["candidate_shell"]["sha256"],
 }
 (out / "summary.json").write_text(json.dumps(record, indent=2) + "\n")
 PY

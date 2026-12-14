@@ -141,6 +141,9 @@ printf '{"native":%d,"candidate":%d,"diff":%d}\n' \
 clients_status=0
 if [ "${PARITY_SKIP_CLIENTS:-0}" != 1 ]; then
     PARITY_PROFILE=$PROFILE EVIDENCE=$OUT "$PARITY/clients.sh" || clients_status=$?
+    if [ -f "$OUT/clients/summary.json" ]; then
+        cp "$OUT/clients/summary.json" "$RESULTS/clients-summary.json"
+    fi
 fi
 
 # Six native Proxy coercion results requested by agent 05.

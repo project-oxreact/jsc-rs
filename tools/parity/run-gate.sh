@@ -3,9 +3,14 @@
 # Resolve one audited profile and run the behaviour gate in single or matrix
 # mode. Reusable by owners 02-10; extra arguments pass through to gate.py.
 set -eu
-mode=${1:?usage: run-gate.sh single|matrix [gate.py args...]}
+mode=${1:?usage: run-gate.sh single|matrix|replay [gate.py args...]}
 shift
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+modes_arg=$mode
+if [ "$mode" = replay ]; then
+    modes_arg=matrix
+    set -- --expected "$root/tools/parity/expected.jsonl" "$@"
+fi
 target=${CARGO_TARGET_DIR:-$root/target}
 profile=${PARITY_PROFILE:-release}
 profile_dir=$target/$profile
@@ -32,4 +37,4 @@ exec python3 "$root/tools/parity/gate.py" \
     --candidate "$profile_dir/jsc" \
     --candidate-binary "$profile_dir/jsc" \
     --candidate-library "$profile_dir/libjsc_rs.so" \
-    --modes "$mode" "$@"
+    --modes "$modes_arg" "$@"

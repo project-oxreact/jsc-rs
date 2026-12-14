@@ -14,6 +14,12 @@
       "requires": ["WEBKIT_RELEASE", "WEBKIT_SOURCE"],
       "timeout": 900
     },
+    "gate-replay": {
+      "description": "Fifty-five recorded pairs replayed without a live reference",
+      "command": ["tools/parity/run-gate.sh", "replay"],
+      "requires": ["WEBKIT_RELEASE", "WEBKIT_SOURCE"],
+      "timeout": 900
+    },
     "clients": {
       "description": "Thirteen paired C clients, one engine per process",
       "command": ["tools/parity/clients.sh"],
@@ -30,6 +36,21 @@
       "description": "Locked, dependency-free rebuild leaves both artifacts unchanged",
       "command": ["python3", "tools/parity/repro.py"],
       "timeout": 1800
+    },
+    "feature-matrix": {
+      "description": "Default and affected feature sets compile at one revision",
+      "command": ["tools/parity/feature_matrix.sh", "--check"],
+      "timeout": 1800
+    },
+    "report": {
+      "description": "Classify every recorded gate pair, client and Test262 row",
+      "command": ["python3", "tools/parity/report.py", "--out", "tools/parity/results/coverage.md", "--json", "tools/parity/results/coverage.json"],
+      "timeout": 300
+    },
+    "speed-control": {
+      "description": "Seeded slowdown makes the paired speed gate exit nonzero",
+      "command": ["python3", "tools/parity/seed_slowdown.py", "--out", "tools/parity/evidence/speed-control"],
+      "timeout": 300
     },
     "test262-replay": {
       "description": "Frozen 2,048-script Test262 screen against the pinned shell",

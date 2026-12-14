@@ -1,11 +1,20 @@
 {
   "kind": "summary",
-  "gate_version": "1.0",
+  "gate_version": "2.0",
   "normalization": "identity-v1",
   "mode": "native",
+  "modes": [
+    "interpreter",
+    "baseline",
+    "dfg",
+    "ftl",
+    "auto"
+  ],
+  "cases": 11,
+  "pairs_per_case": 5,
   "webkit_revision": "6468bf53e0a3a1fb364fc0bd894b35dbc50af01b",
-  "total": 11,
-  "green": 11,
+  "total": 55,
+  "green": 55,
   "red": 0,
   "red_cases": [],
   "reference_failures": [],
@@ -21,10 +30,20 @@
       "sha256": "2e8f9bb94a1877455baf72005265005db237ac7d001d605c3684b9d29f0910b1",
       "size": 742528
     },
+    "native_library": {
+      "exists": true,
+      "sha256": "0a796085301083dc5755048c80b9f8303251e3edc6843eaae3b8de604bdab094",
+      "size": 45794480
+    },
     "candidate": {
       "exists": true,
-      "sha256": "1bebb159dacf372361b51e6669f4741aa9a49386444aef4ca3b654dcb6d5a1d2",
-      "size": 37271640
+      "sha256": "ae139cdd5b88f957075e896bed36fba1afcc44d3111a73357eb8ea765a0bb06f",
+      "size": 13698432
+    },
+    "candidate_library": {
+      "exists": true,
+      "sha256": "6848b2b7e984c01fe4364e2f2056dfad8ed482d54161c018fcf69a165d8fd708",
+      "size": 11386368
     }
   },
   "environment": {
@@ -33,5 +52,7 @@
     "LC_ALL": "C.UTF-8",
     "LANGUAGE": ""
   },
-  "native_binary": "$WEBKIT_RELEASE/bin/jsc"
+  "native_binary": "$WEBKIT_RELEASE/bin/jsc",
+  "native_library": "$WEBKIT_RELEASE/lib/libJavaScriptCore.so.1",
+  "candidate_library": "$CARGO_TARGET_DIR/$PARITY_PROFILE/libjsc_rs.so"
 }

@@ -361,3 +361,46 @@ fn gate_matrix_runs_fifty_five_pairs() {
     assert!(record.contains("\"pairs_per_case\": 5"), "{record}");
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn harness_partition_names_every_prerequisite() {
+    let dir = scratch("partition");
+    let report = dir.join("ignored.json");
+    let output = run_tool(
+        "harness.py",
+        &[
+            "--partition",
+            root().join("tests").to_str().unwrap(),
+            "--json",
+            report.to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = fs::read_to_string(&report).unwrap();
+    assert!(text.contains("\"ignored\": 889"), "{text}");
+    // WEBKIT_RELEASE contains the substring KIT; the classifier must not
+    // count every WebKit prerequisite as a finish-map kit prerequisite.
+    assert!(text.contains("\"KIT\": {\n      \"count\": 0"), "{text}");
+    assert!(
+        text.contains("\"unstated\": {\n      \"count\": 2"),
+        "{text}"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn harness_reports_unavailable_suite_with_reason() {
+    let output = Command::new(python())
+        .arg(root().join("tools/parity/harness.py"))
+        .args(["--run", "speed-gate"])
+        .env_remove("PARITY_PERF_DIR")
+        .current_dir(root())
+        .output()
+        .expect("run harness.py");
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("unavailable") && stderr(&output).contains("PARITY_PERF_DIR"),
+        "{}",
+        stderr(&output)
+    );
+}
