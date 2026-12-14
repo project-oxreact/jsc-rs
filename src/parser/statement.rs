@@ -43,7 +43,7 @@ impl Parser<'_> {
     }
 
     fn starts_label(&self) -> bool {
-        matches!(self.token.kind, TokenKind::Identifier(_))
+        expression::possible_identifier(&self.token)
             && self.lexer.clone().next_token().kind == TokenKind::Punctuator(":")
     }
 
