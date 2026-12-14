@@ -1,0 +1,34 @@
+[{"a":1,"b":"x","c":null,"d":false},{"a":2,"b":"x","c":null,"d":true},{"d":0,"b":"x","a":"x"}]
+{"1":4,"2":6,"4294967294":8,"b":5,"a":3,"01":7,"4294967295":9}
+[0,-0,7,-7,123456789012345,-123456789012345,1234567890123456,9007199254740992,1.5,-2000,Infinity,5e-324]
+["","a\nb","aAb","x\"y","\ud800","plain run of text that is longer than thirty two code units long","plain run of text that is longer than thirty two code units long"]
+{"a":2,"":4}
+[{"k0":"v0","k1":"v1","k2":"v2","k3":"v3","k4":"v4","k5":"v5","k6":"v6","k7":"v7","k8":"v8","k9":"v9","k10":"v10","k11":"v11","k12":"v12","k13":"v13","k14":"v14","k15":"v15","k16":"v16","k17":"v17","k18":"v18","k19":"v19","k20":"v20","k21":"v21","k22":"v22","k23":"v23","k24":"v24","k25":"v25","k26":"v26","k27":"v27","k28":"v28","k29":"v29","k30":"v30","k31":"v31","k32":"v32","k33":"v33","k34":"v34","k35":"v35","k36":"v36","k37":"v37","k38":"v38","k39":"v39"},{"k0":"v0","k1":"v1","k2":"v2","k3":"v3","k4":"v4","k5":"v5","k6":"v6","k7":"v7","k8":"v8","k9":"v9","k10":"v10","k11":"v11","k12":"v12","k13":"v13","k14":"v14","k15":"v15","k16":"v16","k17":"v17","k18":"v18","k19":"v19","k20":"v20","k21":"v21","k22":"v22","k23":"v23","k24":"v24","k25":"v25","k26":"v26","k27":"v27","k28":"v28","k29":"v29","k30":"v30","k31":"v31","k32":"v32","k33":"v33","k34":"v34","k35":"v35","k36":"v36","k37":"v37","k38":"v38","k39":"v39"}]
+{"__proto__":{"polluted":1},"constructor":2,"toString":"3"}
+true undefined undefined
+1 2 0
+[{"s":"same!","extra":1},{"s":"same"}]
+{"a":["number:1","string:\"x\"","string:\"x\""],"b":{"a":"string:\"x\""}}
+4999
+SyntaxError: JSON Parse error: Unexpected EOF
+SyntaxError: JSON Parse error: Expected '}'
+SyntaxError: JSON Parse error: Unexpected comma at the end of array expression
+SyntaxError: JSON Parse error: Property name must be a string literal
+SyntaxError: JSON Parse error: Expected '}'
+SyntaxError: JSON Parse error: Unterminated string
+SyntaxError: JSON Parse error: Unterminated string
+SyntaxError: JSON Parse error: Invalid escape character x
+SyntaxError: JSON Parse error: \u must be followed by 4 hex digits
+SyntaxError: JSON Parse error: "\u12zz" is not a valid unicode escape
+SyntaxError: JSON Parse error: Unable to parse JSON string
+SyntaxError: JSON Parse error: Invalid number
+SyntaxError: JSON Parse error: Invalid digits after decimal point
+SyntaxError: JSON Parse error: Unable to parse JSON string
+SyntaxError: JSON Parse error: Unable to parse JSON string
+SyntaxError: JSON Parse error: Unrecognized token '+'
+SyntaxError: JSON Parse error: Unexpected token '.'
+SyntaxError: JSON Parse error: Unexpected identifier "tru"
+SyntaxError: JSON Parse error: Expected ']'
+SyntaxError: JSON Parse error: Expected ':' before value in object property definition
+SyntaxError: JSON Parse error: Single quotes (') are not allowed in JSON
+SyntaxError: JSON Parse error: Unable to parse JSON string
