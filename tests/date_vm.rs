@@ -171,6 +171,43 @@ fn constructor_forms_and_clipping() {
 }
 
 #[test]
+fn invalid_date_does_not_overwrite_writes_from_setter_arguments() {
+    for field in [
+        "Milliseconds",
+        "Seconds",
+        "Minutes",
+        "Hours",
+        "Date",
+        "Month",
+    ] {
+        for prefix in ["setUTC", "set"] {
+            if prefix == "set" && !cfg!(feature = "system-icu") {
+                continue;
+            }
+            let input = format!(
+                r#"
+                let d = new Date(NaN), calls = 0;
+                let arg = {{ valueOf() {{ d.setTime(42); ++calls; return 1 }} }};
+                print(d.{prefix}{field}(arg), calls, d.getTime());
+            "#
+            );
+            assert_eq!(lines(&input), ["NaN 1 42"], "{prefix}{field}");
+        }
+    }
+    assert_eq!(
+        lines(
+            r#"
+        let d = new Date(NaN), log = "";
+        function value(s) { return {valueOf(){log+=s;d.setTime(log.length);return 1}} }
+        print(d.setUTCMinutes(value("m"),value("s"),value("f")),log,d.getTime());
+        print(new Date(NaN).setUTCFullYear(1970));
+    "#
+        ),
+        ["NaN msf 3", "0"]
+    );
+}
+
+#[test]
 fn copies_are_independent_and_mutation_is_stored() {
     let out = lines(
         r"let a = new Date(1000); let b = new Date(a);
