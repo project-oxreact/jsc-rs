@@ -16,7 +16,11 @@ impl Compiler<'_> {
     }
 
     /// Reads `Get(options, name)` and, when it is not undefined, `ToString`s it.
-    pub(in crate::compiler) fn intl_option_text(&mut self, options: i32, name: &str) -> Result<i32> {
+    pub(in crate::compiler) fn intl_option_text(
+        &mut self,
+        options: i32,
+        name: &str,
+    ) -> Result<i32> {
         let key = self.constant(RuntimeValue::text(name))?;
         let raw = self.get_member((options, key))?;
         let undefined = self.intl_host(Host::IsUndefined, &[raw])?;

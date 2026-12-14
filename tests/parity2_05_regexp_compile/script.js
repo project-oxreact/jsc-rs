@@ -3,7 +3,7 @@ var compile = RegExp.prototype.compile;
 print(typeof compile, compile.length, compile.name);
 var re = /./; re.lastIndex = 23;
 for (const [n, f] of [['null', null], ['0', 0], ['str', ''], ['false', false], ['obj', {}], ['arr', []]]) t(n, () => re.compile(re, f));
-print(re.lastIndex, re.source, re.flags);
+print(re.lastIndex, re.source, JSON.stringify(re.flags));
 for (const [n, v] of [['{}', {}], ['[]', []], ['args', (function(){return arguments})()], ['undef', undefined], ['null', null], ['23', 23], ['true', true], ['string', '/s/'], ['symbol', Symbol('')], ['proxy', new Proxy(/a/, {})], ['proto', RegExp.prototype]]) t('this ' + n, () => compile.call(v));
 class S extends RegExp {}
 const s = new S("");

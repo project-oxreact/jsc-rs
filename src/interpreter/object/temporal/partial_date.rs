@@ -231,7 +231,7 @@ impl Runtime<'_> {
                 )?;
                 let overflow = self.parse_overflow_arg(&fields[4], site)?;
                 let value = if let PartialOp::Fields(kind) = op {
-                    kind.from_fields(bag, overflow)
+                    kind.resolve_fields(bag, overflow)
                 } else {
                     slot(0)?.with(bag, overflow)
                 };

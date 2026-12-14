@@ -175,6 +175,11 @@ impl OpaqueJSContext {
         Some(Self::lookup(id)?.group_id)
     }
 
+    /// Stable opaque C token, independent of the Rust allocation address.
+    pub(super) fn token(&self) -> usize {
+        self.id
+    }
+
     // An operation takes a temporary strong reference. Never hold the global
     // registry lock across a script execution, conversion or final drop.
     pub(super) fn lookup(id: usize) -> Option<Arc<Self>> {

@@ -153,7 +153,12 @@ pub extern "C" fn JSObjectMake(
         for initialize in context.initializers(object) {
             // SAFETY: The class creator guarantees live C functions. The
             // context and the new object are live, and no lock is held.
-            unsafe { initialize(ctx, ptr::without_provenance_mut(object)) };
+            unsafe {
+                initialize(
+                    ptr::without_provenance(context.token()),
+                    ptr::without_provenance_mut(object),
+                )
+            };
         }
     }
     value_ref(object).cast_mut()

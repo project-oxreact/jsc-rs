@@ -97,7 +97,8 @@ impl FunctionProfile {
         } else if self.handoffs.len() == MAX_EXIT_SITES {
             self.omitted_handoff_events += 1;
         } else {
-            self.handoffs.push(HandoffSiteProfile { pc, kind, count: 1 });
+            self.handoffs
+                .push(HandoffSiteProfile { pc, kind, count: 1 });
         }
     }
 }

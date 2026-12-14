@@ -109,7 +109,7 @@ impl PartialKind {
         Ok(PartialDate { kind: self, iso })
     }
 
-    pub(crate) fn from_fields(
+    pub(crate) fn resolve_fields(
         self,
         fields: CalendarFields,
         overflow: Overflow,
@@ -192,7 +192,7 @@ impl PartialDate {
                 fields.day.get_or_insert(self.iso.day.into());
             }
         }
-        self.kind.from_fields(fields, overflow)
+        self.kind.resolve_fields(fields, overflow)
     }
 
     pub(crate) fn to_plain_date(self, component: i64) -> Result<PlainDate, TemporalError> {

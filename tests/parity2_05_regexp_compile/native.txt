@@ -5,7 +5,7 @@ str TypeError Cannot supply flags when constructing one RegExp from another.
 false TypeError Cannot supply flags when constructing one RegExp from another.
 obj TypeError Cannot supply flags when constructing one RegExp from another.
 arr TypeError Cannot supply flags when constructing one RegExp from another.
-23 . 
+23 . ""
 this {} TypeError Type error
 this [] TypeError Type error
 this args TypeError Type error
