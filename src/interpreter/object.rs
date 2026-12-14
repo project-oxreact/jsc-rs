@@ -783,8 +783,8 @@ impl ObjectRef {
             && ["name", "length"]
                 .iter()
                 .any(|name| key.iter().copied().eq(name.encode_utf16()))
-            // Static fields can shadow restricted names, and function
-            // literals in fields have explicit name and length descriptors.
+            // Function literals in fields have explicit name and length
+            // descriptors.
             && !self.has(PropertyKey::string(key))?
         {
             return Err(Error::Unsupported {
