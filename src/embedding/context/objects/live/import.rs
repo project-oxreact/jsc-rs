@@ -157,7 +157,7 @@ impl OpaqueJSContext {
             if let Some(props) = mutation::edit(&mut values, id) {
                 props.live_owner = Some(self.id);
             }
-            bind(graph.session, id, v);
+            self.bind(graph.session, id, v);
         }
         Ok(root)
     }

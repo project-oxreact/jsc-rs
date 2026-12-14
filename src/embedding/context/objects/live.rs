@@ -10,14 +10,17 @@ use crate::embedding::context::OpaqueJSContextGroup;
 pub(super) use properties::OwnedKey;
 use properties::symbol_key;
 
-fn bind(session: &mut Persistent, id: usize, value: RuntimeValue) {
-    if let RuntimeValue::Object(cell) | RuntimeValue::Symbol(cell) = &value {
-        session.handles.ids.insert(cell.identity(), id);
-        session.root_handle(id, value);
-    }
-}
-
 impl OpaqueJSContext {
+    fn bind(&self, session: &mut Persistent, id: usize, value: RuntimeValue) {
+        if matches!(value, RuntimeValue::Symbol(_)) {
+            self.bind_symbol(id);
+        }
+        if let RuntimeValue::Object(cell) | RuntimeValue::Symbol(cell) = &value {
+            session.handles.ids.insert(cell.identity(), id);
+            session.root_handle(id, value);
+        }
+    }
+
     fn bind_global(&self, session: &mut Persistent) -> Result<usize, Failure> {
         let id = self.global_object().ok_or(Failure::Execution)?;
         if !session.handles.roots.contains_key(&id) {
@@ -39,9 +42,9 @@ impl OpaqueJSContext {
                         .ok_or(Failure::Execution)?
                         .live_owner = Some(self.id);
                 }
-                bind(session, token, RuntimeValue::Object(cell));
+                self.bind(session, token, RuntimeValue::Object(cell));
             }
-            bind(session, id, global);
+            self.bind(session, id, global);
         }
         Ok(id)
     }
@@ -68,7 +71,7 @@ impl OpaqueJSContext {
         let bindings = std::mem::take(&mut graph.bindings);
         self.publish(graph, root)?;
         for (id, value) in bindings {
-            bind(session, id, value);
+            self.bind(session, id, value);
         }
         // Do not wait indefinitely for an explicit collection. Allow a
         // full graph's worth of growth above the last live set. Pin the
@@ -151,7 +154,22 @@ impl OpaqueJSContext {
                 keep.insert(id);
             }
             if let Some((_, props)) = mutation::data(Some(entry)) {
-                if props.live_owner == Some(self.id) {
+                if let Some(owner) = props.live_owner {
+                    // Only cross-realm C object edges are outside both
+                    // heaps. Each VM traces its own symbol cells.
+                    if owner != self.id {
+                        keep.extend(
+                            props
+                                .lookup
+                                .values()
+                                .chain(props.symbols.values())
+                                .filter_map(|s| {
+                                    mutation::data(values.get(&s.id))
+                                        .filter(|(_, p)| p.live_owner == Some(self.id))
+                                        .map(|_| s.id)
+                                }),
+                        );
+                    }
                     continue;
                 }
                 keep.extend(props.prototype);
@@ -192,12 +210,13 @@ impl OpaqueJSContext {
         }
         session.handles.ids.retain(|_, id| !dead.contains(id));
         session.handles.hosts.retain(|_, id| !dead.contains(id));
-        // A callback can also be registered in a sibling VM, and detached
-        // objects have an independent lifetime in the existing C store.
+        // Detached objects have an independent lifetime in the C store.
+        // The group also tracks symbol bindings held by sibling VMs.
         dead.retain(|id| {
             mutation::data(values.get(id)).is_some_and(|(_, p)| p.live_owner == Some(self.id))
                 || matches!(values.get(id).map(|e| &e.value), Some(Value::Symbol(_)))
         });
+        self.retire_objects(&mut dead, session.handles.roots.len());
         for id in &dead {
             if let Some(entry) = values.remove(id)
                 && let Some((_, props)) = mutation::data(Some(&entry))
@@ -209,7 +228,6 @@ impl OpaqueJSContext {
                 }
             }
         }
-        self.retire_objects(&dead, session.handles.roots.len());
         result.map_err(|_| Failure::Execution)
     }
 }

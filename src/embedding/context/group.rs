@@ -40,6 +40,9 @@ pub struct OpaqueJSContextGroup {
     members: usize,
     values: Arc<Mutex<Values>>,
     realms: Vec<usize>,
+    // Each evaluator that materializes the same symbol has a distinct VM
+    // cell. Its group token survives until the last binding is retired.
+    symbol_bindings: HashMap<usize, usize>,
 }
 
 /// One membership per registered context, independent of its retain count.
@@ -60,6 +63,7 @@ impl OpaqueJSContextGroup {
             members: 0,
             values: Arc::default(),
             realms: Vec::new(),
+            symbol_bindings: HashMap::new(),
         }
     }
 
@@ -214,20 +218,46 @@ impl OpaqueJSContext {
 }
 
 impl OpaqueJSContext {
+    pub(super) fn bind_symbol(&self, id: usize) {
+        if let Ok(mut registry) = REGISTRY.lock()
+            && let Some(group) = registry.groups.get_mut(&self.group_id)
+        {
+            *group.symbol_bindings.entry(id).or_default() += 1;
+        }
+    }
+
     pub(super) fn last_live_count(&self) -> Option<usize> {
         Some(REGISTRY.lock().ok()?.realms.get(&self.id)?.survivors)
     }
 
-    pub(super) fn retire_objects(&self, dead: &std::collections::HashSet<usize>, survivors: usize) {
-        if let Ok(mut registry) = REGISTRY.lock()
-            && let Some(realm) = registry.realms.get_mut(&self.id)
-        {
+    pub(super) fn retire_objects(
+        &self,
+        dead: &mut std::collections::HashSet<usize>,
+        survivors: usize,
+    ) {
+        let Ok(mut registry) = REGISTRY.lock() else {
+            return;
+        };
+        if let Some(group) = registry.groups.get_mut(&self.group_id) {
+            dead.retain(|id| {
+                let Some(count) = group.symbol_bindings.get_mut(id) else {
+                    return true;
+                };
+                *count -= 1;
+                if *count != 0 {
+                    return false;
+                }
+                group.symbol_bindings.remove(id);
+                true
+            });
+        }
+        if let Some(realm) = registry.realms.get_mut(&self.id) {
             realm.survivors = survivors;
             if dead.is_empty() {
                 return;
             }
             realm.objects.retain(|id| !dead.contains(id));
-            for id in dead {
+            for id in dead.iter() {
                 registry.owners.remove(id);
             }
         }
