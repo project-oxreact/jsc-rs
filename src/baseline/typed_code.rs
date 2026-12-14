@@ -42,6 +42,7 @@ use super::x86_64::{BranchSite, Gpr, X86_64Encoder, Xmm};
 use super::{CompileError, RefusalReason, VirtualRegister};
 use crate::interpreter::RuntimeValue;
 use crate::interpreter::typed_access::ViewMember;
+use crate::values::{VALUE_UNDEFINED, ValueBits};
 
 type Result<T> = std::result::Result<T, CompileError>;
 
@@ -434,6 +435,26 @@ pub(super) fn emit_put_site(
     emit_store(enc, plan, base, key, value)
 }
 
+/// Guard that `key` holds a boxed Int32 or `-0.0`, normalizing `-0.0` to boxed `Int32(0)`.
+/// `ToPropertyKey(-0.0)` is `"0"`, identical to `ToPropertyKey(0)`.
+fn guard_index_key(
+    enc: &mut X86_64Encoder,
+    key: Gpr,
+    scratch: Gpr,
+    guards: &mut Vec<BranchSite>,
+) -> Result<()> {
+    let not_int32 = enc.branch_if_not_int32(key, Gpr::R14);
+    let ok_int32 = enc.jmp_rel32();
+    let check_neg_zero = enc.len();
+    link(enc, not_int32, check_neg_zero)?;
+    enc.movq_i64r(ValueBits::from_number_purified(-0.0).raw(), scratch);
+    enc.cmpq_rr(scratch, key);
+    guards.push(enc.jne_rel32());
+    enc.movq_rr(Gpr::R14, key);
+    let done = enc.len();
+    link(enc, ok_int32, done)
+}
+
 /// `dst = base[key]` for an array in a window.
 pub(super) fn emit_load(
     enc: &mut X86_64Encoder,
@@ -449,7 +470,16 @@ pub(super) fn emit_load(
     let mut guards = Vec::new();
     load_vreg(enc, key, Gpr::Rdx)?;
     guard_cell(enc, base, &mut guards)?;
-    guards.push(enc.branch_if_not_int32(Gpr::Rdx, Gpr::R14));
+    guard_index_key(enc, Gpr::Rdx, Gpr::Rax, &mut guards)?;
+    // Any Int32 key < 0 or >= view.length is an out-of-bounds canonical numeric index on a live
+    // TypedArray: ECMA-262 IntegerIndexedElementGet returns `undefined` without walking the
+    // prototype chain or disturbing window placement hints.
+    enc.testl_rr(Gpr::Rdx, Gpr::Rdx);
+    let neg_oob = enc.js_rel32();
+    enc.movl_rr(Gpr::Rdx, Gpr::Rdx);
+    enc.movq_mr(D_LENGTH, Gpr::R8, Gpr::Rax);
+    enc.cmpq_rr(Gpr::Rax, Gpr::Rdx);
+    let high_oob = enc.jae_rel32();
     guard_window(enc, &mut guards)?;
     enc.movq_mr(D_DATA, Gpr::R8, Gpr::Rsi);
     enc.movq_mr(D_KIND, Gpr::R8, Gpr::Rcx);
@@ -503,6 +533,19 @@ pub(super) fn emit_load(
     // An element type the descriptor does not describe: not reachable for a descriptor the
     // host built, but the code that reads one must not run past what it knows.
     guards.push(enc.jmp_rel32());
+    let oob_at = enc.len();
+    link(enc, neg_oob, oob_at)?;
+    link(enc, high_oob, oob_at)?;
+    // Only answer OOB natively when the descriptor covers the whole view; partial sub-windows
+    // keep leaving to the host so large-view stride/backoff policies remain exact.
+    enc.movq_mr(D_COUNT, Gpr::R8, Gpr::Rax);
+    enc.movq_mr(D_LENGTH, Gpr::R8, Gpr::Rcx);
+    enc.cmpq_rr(Gpr::Rcx, Gpr::Rax);
+    guards.push(enc.jne_rel32());
+    // inc qword [r8 + D_USES]: count the native OOB answer so mixed in-bounds/OOB sites stay hot.
+    let [a, b, c, d] = D_USES.to_le_bytes();
+    enc.append_raw_verified_fast_path(&[0x49, 0xFF, 0x80, a, b, c, d]);
+    enc.movq_i64r(VALUE_UNDEFINED, Gpr::Rax);
     let end = enc.len();
     for site in done {
         link(enc, site, end)?;
@@ -527,7 +570,16 @@ pub(super) fn emit_store(
     load_vreg(enc, key, Gpr::Rdx)?;
     load_vreg(enc, value, Gpr::R9)?;
     guard_cell(enc, base, &mut guards)?;
-    guards.push(enc.branch_if_not_int32(Gpr::Rdx, Gpr::R14));
+    guard_index_key(enc, Gpr::Rdx, Gpr::Rax, &mut guards)?;
+    // Out-of-bounds TypedArray store (`key < 0` or `key >= view.length`) is a side-effect-free
+    // no-op in both sloppy and strict mode once `value` is confirmed to be a Number (so `ToNumber`
+    // cannot invoke script or throw on BigInt/Symbol).
+    enc.testl_rr(Gpr::Rdx, Gpr::Rdx);
+    let neg_oob = enc.js_rel32();
+    enc.movl_rr(Gpr::Rdx, Gpr::Rdx);
+    enc.movq_mr(D_LENGTH, Gpr::R8, Gpr::Rax);
+    enc.cmpq_rr(Gpr::Rax, Gpr::Rdx);
+    let high_oob = enc.jae_rel32();
     guard_window(enc, &mut guards)?;
     note_store(enc)?;
     enc.movq_mr(D_DATA, Gpr::R8, Gpr::Rsi);
@@ -600,6 +652,17 @@ pub(super) fn emit_store(
         link(enc, next, after)?;
     }
     guards.push(enc.jmp_rel32());
+    let oob_at = enc.len();
+    link(enc, neg_oob, oob_at)?;
+    link(enc, high_oob, oob_at)?;
+    enc.movq_mr(D_COUNT, Gpr::R8, Gpr::Rax);
+    enc.movq_mr(D_LENGTH, Gpr::R8, Gpr::Rcx);
+    enc.cmpq_rr(Gpr::Rcx, Gpr::Rax);
+    guards.push(enc.jne_rel32());
+    guards.push(enc.branch_if_not_number(Gpr::R9, Gpr::R14));
+    // inc qword [r8 + D_USES]: count the native OOB no-op store without marking any dirty range.
+    let [a, b, c, d] = D_USES.to_le_bytes();
+    enc.append_raw_verified_fast_path(&[0x49, 0xFF, 0x80, a, b, c, d]);
     let end = enc.len();
     for site in done {
         link(enc, site, end)?;

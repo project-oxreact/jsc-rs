@@ -543,6 +543,42 @@ fn mixed_array_and_typed_array_avoids_invalidation_storm_and_stays_native() {
         rstats.typed_megamorphic_sites >= 1 && rstats.typed_invalidations <= 8,
         "expected resize guard thrash to cap at megamorphic: {rstats:?}"
     );
+
+    // TypedArray OOB positive/negative + `-0.0` at a single hot site must stay 100% native
+    // without property handoffs, typed_invalidations, or window muting.
+    let oob_neg_zero = r#"
+        function getOnly(a, k) { return a[k]; }
+        function putOnly(a, k, v) { a[k] = v; }
+        let u8 = new Uint8Array([1, 2, 3, 4]);
+        let keys = [0, 1, 2, 4, -1, -0];
+        let s = 0;
+        for (let i = 0; i < 420; i++) {
+            let k = keys[i % keys.length];
+            putOnly(u8, k, (i & 7) + 1);
+            let v = getOnly(u8, k);
+            if (v !== undefined) s += v;
+        }
+        // Non-number value on OOB store must still invoke valueOf / throw on BigInt.
+        let calls = 0;
+        putOnly(u8, 4, { valueOf() { calls += 1; return 9; } });
+        let bigErr = "";
+        try { putOnly(u8, -1, 1n); } catch (e) { bigErr = e.name; }
+        print(s, calls, bigErr, Array.from(u8).join(","));
+    "#;
+    let (oout, ostats, _, _) = assert_modes_match(oob_neg_zero, 5_000_000);
+    assert_eq!(oout, "1256 1 TypeError 4,8,1,4\n");
+    assert_eq!(
+        ostats.typed_invalidations, 0,
+        "OOB + -0.0 on fixed TypedArray must not invalidate TypedSiteCache: {ostats:?}"
+    );
+    assert_eq!(
+        ostats.typed_native.muted, 0,
+        "OOB + -0.0 on fixed TypedArray must not mute TypedPlan: {ostats:?}"
+    );
+    assert!(
+        ostats.typed_native.loads >= 350 && ostats.typed_native.stores >= 350,
+        "expected native loads and stores across in-bounds, OOB, and -0.0: {ostats:?}"
+    );
 }
 
 #[test]

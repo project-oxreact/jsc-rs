@@ -429,6 +429,145 @@ const AUTO_GUARD_DEMOTION: &str = r#"
     print(effects, last, coerced, mixed);
 "#;
 
+const SHAPE_AND_DENSE_INDEX_MIXED_KEYS: &str = r#"
+    function sumPair(o) { return o.a + o.b; }
+    function bumpField(o, n) {
+        let s = 0;
+        for (let i = 0; i < n; i++) { o.x = (o.x + 1) | 0; s = (s + o.x) | 0; }
+        return s;
+    }
+    function denseOps(a) {
+        let s = a[0] + a[1] + a.length;
+        a[0] = (a[0] + 1) | 0;
+        a.push(7);
+        s += a.pop();
+        return s;
+    }
+    function getMix(a, k) { return a[k]; }
+    function putMix(a, k, v) { a[k] = v; return a[k]; }
+
+    let shapes = [{ a: 1, b: 2 }, { b: 5, a: 3, c: 9 }, { d: 0, a: 7, b: 11 }];
+    let pSum = 0;
+    for (let i = 0; i < 180; i++) pSum += sumPair(shapes[i % 3]);
+
+    let cellObj = { x: 2 };
+    let cSum = bumpField(cellObj, 600);
+
+    let dArr = [1, 2, 3, 4];
+    let dSum = 0;
+    for (let i = 0; i < 80; i++) dSum += denseOps(dArr);
+
+    let arr = [10, 20, 30, 40];
+    let u8 = new Uint8Array([1, 2, 3, 4]);
+    let i16 = new Int16Array([5, 6, 7, 8]);
+    let numKeys = [0, 1, 2, 4, -1, -0];
+    let nSum = 0;
+    for (let i = 0; i < 240; i++) {
+        let recv = (i % 3 === 0) ? arr : ((i % 3 === 1) ? u8 : i16);
+        let r = getMix(recv, numKeys[i % numKeys.length]);
+        if (r !== undefined) nSum += r;
+    }
+    let strKeys = ["-0", "0", "2", "4", "01", "-1", "1.5", "NaN", "Infinity"];
+    let sSum = 0;
+    for (let i = 0; i < 180; i++) {
+        let recv = (i & 1) === 0 ? arr : u8;
+        let r = putMix(recv, strKeys[i % strKeys.length], 9);
+        if (r !== undefined) sSum += r;
+    }
+    print(pSum, cSum, cellObj.x, dSum, dArr[0], nSum, sSum, u8[0], u8[2], arr[0], arr[2]);
+"#;
+
+const PROTOTYPE_INVALIDATION_TYPED_PROXY_ACCESSOR: &str = r#"
+    let log = "";
+    function readX(o) { return o.x; }
+    function touchIdx(a, k, v) { let old = a[k]; a[k] = v; return old; }
+
+    let proto = { x: 10 };
+    let child = Object.create(proto);
+    let acc = 0;
+    for (let i = 0; i < 50; i++) acc += readX(child);
+    proto.x = 20;
+    acc += readX(child);
+    Object.setPrototypeOf(child, { x: 30 });
+    acc += readX(child);
+    Object.defineProperty(child, "x", { get() { log += "gx,"; return 40; }, configurable: true });
+    acc += readX(child);
+
+    let rab = new ArrayBuffer(8, { maxByteLength: 16 });
+    let r8 = new Uint8Array(rab);
+    r8[0] = 1; r8[1] = 2; r8[2] = 3; r8[3] = 4;
+    let sab = new SharedArrayBuffer(16, { maxByteLength: 32 });
+    let s32 = new Int32Array(sab);
+    s32[0] = 5;
+    Atomics.add(s32, 0, 7);
+    sab.grow(32);
+
+    let tSum = 0;
+    for (let i = 0; i < 60; i++) {
+        tSum += touchIdx((i & 1) === 0 ? r8 : s32, 0, (i & 7) + 1);
+    }
+    rab.resize(2);
+    let oobAfterShrink = touchIdx(r8, 3, 9);
+    rab.resize(12);
+    let afterGrow = touchIdx(r8, 5, 11);
+
+    let doomed = new Uint8Array([3, 4, 5, 6]);
+    touchIdx(doomed, 1, 9);
+    doomed.buffer.transfer();
+    let afterDetach = touchIdx(doomed, 1, 8);
+
+    let proxyTypes = "";
+    let pTarget = [10, 20, 30];
+    let proxy = new Proxy(pTarget, {
+        get(t, k) { proxyTypes += typeof k + ":" + String(k) + ","; return t[k]; },
+        set(t, k, v) { t[k] = v; return true; }
+    });
+    let pr1 = touchIdx(proxy, -0, 99);
+    let pr2 = touchIdx(proxy, 1, 88);
+
+    let rev = Proxy.revocable({ x: 1 }, {});
+    rev.revoke();
+    let revErr = "";
+    try { readX(rev.proxy); } catch (e) { revErr = e.name; }
+
+    Object.defineProperty(Uint8Array.prototype, "-0", { get() { log += "bad-ta,"; return 999; }, configurable: true });
+    Object.defineProperty(Array.prototype, "-0", { get() { log += "arr-nz,"; return 77; }, configurable: true });
+    let taNz = r8["-0"];
+    let arrNz = [1, 2]["-0"];
+    delete Uint8Array.prototype["-0"];
+    delete Array.prototype["-0"];
+
+    print(acc, tSum, oobAfterShrink, afterGrow, afterDetach, pr1, pr2, pTarget[0], pTarget[1], revErr, taNz, arrNz, proxyTypes, log);
+"#;
+
+const EXIT_EFFECTS_AND_ROOTS_RECONSTRUCTION: &str = r#"
+    let clog = "";
+    function mutateAndExit(o, a, u, cb) {
+        o.n = (o.n + 3) | 0;
+        a[0] = (a[0] + 4) | 0;
+        u[0] = (u[0] + 5) & 255;
+        let res = cb(o, a, u);
+        return o.n + a[0] + u[0] + res;
+    }
+    function noop(o, a, u) { return 1; }
+    let mo = { n: 1 }, ma = [2, 3, 4], mu = new Uint8Array([3, 4, 5]);
+    let msum = 0;
+    for (let i = 0; i < 60; i++) msum += mutateAndExit(mo, ma, mu, noop);
+    let seenInCb = "";
+    let cErr = "";
+    try {
+        mutateAndExit(mo, ma, mu, function(o, a, u) {
+            seenInCb = o.n + ":" + a[0] + ":" + u[0];
+            if (typeof fullGC === "function") fullGC();
+            clog += "throw,";
+            throw new RangeError("exit-reconstruct");
+        });
+    } catch (e) {
+        cErr = e.name + ":" + e.message;
+    }
+    print(msum, seenInCb, mo.n, ma[0], mu[0], cErr, clog);
+"#;
+
 #[test]
 fn hot_case_captured_in_five_modes_with_separated_counters() {
     let run = run_five_modes(HOT_FIVE_MODE, 1_000_000);
@@ -805,6 +944,157 @@ fn auto_tier_preserves_math_scope_fast_path_and_counts_guard_demotions() {
 }
 
 #[test]
+fn shape_guarded_property_and_dense_index_paths_stay_native() {
+    let run = run_five_modes(SHAPE_AND_DENSE_INDEX_MIXED_KEYS, 5_000_000);
+    assert_eq!(run.output, "1740 181500 602 4280 81 960 1080 9 9 9 9\n");
+    assert!(
+        run.baseline.property_cache_fast_hits > 0
+            && run.baseline.property_cell_gets > 50
+            && run.baseline.property_cell_stores > 50
+            && run.baseline.property_cell_write_backs > 0,
+        "expected shape-guarded polymorphic reads and coherent mutable property cells: {:?}",
+        run.baseline
+    );
+    assert!(
+        run.baseline.array_native.gets > 100
+            && run.baseline.array_native.stores >= 40
+            && run.baseline.array_native.pushes >= 40
+            && run.baseline.array_native.pops >= 40
+            && run.baseline.array_native.write_backs >= 40,
+        "expected native dense-index array reads, writes, push, pop, and write-backs: {:?}",
+        run.baseline
+    );
+    assert!(
+        run.baseline.typed_native.loads > 100 && run.baseline.typed_invalidations <= 16,
+        "expected native typed-array OOB/-0/element reads with bounded invalidations: {:?}",
+        run.baseline
+    );
+    assert!(run.auto.baseline_entries > 0, "{:?}", run.auto);
+}
+
+#[test]
+fn prototype_invalidation_typed_buffer_proxy_and_accessor_fallbacks() {
+    let run = run_five_modes(PROTOTYPE_INVALIDATION_TYPED_PROXY_ACCESSOR, 5_000_000);
+    assert_eq!(
+        run.output,
+        "590 268 undefined 0 undefined 10 20 99 88 TypeError undefined 77 string:0,string:1, gx,arr-nz,\n"
+    );
+    assert!(
+        run.baseline.property_cache_hits > 0
+            && run.baseline.property_cache_invalidations >= 1
+            && run.baseline.abrupt_completions >= 1,
+        "expected prototype/accessor invalidation and revoked-proxy exception: {:?}",
+        run.baseline
+    );
+    assert!(
+        run.baseline.typed_load_hits > 0
+            && run.baseline.typed_store_hits > 0
+            && run.baseline.typed_invalidations <= 16,
+        "expected live resizable/shared typed-buffer hits and bounded invalidations: {:?}",
+        run.baseline
+    );
+    assert!(run.auto.baseline_entries > 0, "{:?}", run.auto);
+}
+
+#[test]
+fn exit_reconstruction_pending_effects_budget_and_roots() {
+    // 1. Pending effects (mutable property cell, dense array store, typed window store) must be
+    //    flushed before call/GC/throw exits and match across all five modes.
+    let run = run_five_modes(EXIT_EFFECTS_AND_ROOTS_RECONSTRUCTION, 5_000_000);
+    assert_eq!(
+        run.output,
+        "19820 184:246:52 184 246 52 RangeError:exit-reconstruct throw,\n"
+    );
+    assert!(
+        run.baseline.property_cell_write_backs > 0
+            && run.baseline.array_native.write_backs > 0
+            && run.baseline.typed_native.write_backs > 0
+            && run.baseline.abrupt_completions >= 1,
+        "expected all three write-back paths plus abrupt exit: {:?}",
+        run.baseline
+    );
+
+    // 2. Exact GC root tracking across handoff, resume, and collection on mixed frames.
+    let gc_script = compile(EXIT_EFFECTS_AND_ROOTS_RECONSTRUCTION);
+    let mut gc_tier = BaselineTier::new(&gc_script);
+    let mut gc_out = String::new();
+    gc_tier
+        .execute_value_with_output_result(5_000_000, |args| {
+            append_print(&mut gc_out, args);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(gc_out, run.output);
+    let roots = *gc_tier.root_stats();
+    assert!(
+        roots.mapped_handoffs > 0 && roots.mapped_resumes > 0 && roots.live_cell_slots > 0,
+        "expected exact root map coverage across handoff/resume/GC: {roots:?}"
+    );
+    assert_eq!(roots.conservative_frames, 0, "{roots:?}");
+
+    // 3. Exact instruction budget reconstruction across property cells, dense arrays, typed
+    //    arrays, OOB/-0 keys, and side-effecting exits in all five execution modes.
+    let budget_source = r#"
+        function step(o, a, u, k) {
+            o.n = (o.n + 1) | 0;
+            a[0] = (a[0] + 1) | 0;
+            let v = u[k];
+            return o.n + a[0] + (v === undefined ? 0 : v);
+        }
+        let o = { n: 0 }, a = [1, 2, 3, 4], u = new Uint8Array([2, 4, 6, 8]);
+        let keys = [0, 1, 4, -1, -0, "2"];
+        let total = 0;
+        for (let i = 0; i < 60; i++) {
+            total += step(o, a, u, keys[i % keys.length]);
+        }
+        total + o.n + a[0];
+    "#;
+    let reference = compile(budget_source);
+    let mut lo = 0usize;
+    let mut hi = 120_000usize;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if reference.execute_value(mid).is_ok() {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    let min_budget = lo;
+    assert!(min_budget > 500 && min_budget < 120_000, "min={min_budget}");
+
+    let b_script = compile(budget_source);
+    let mut baseline = BaselineTier::new(&b_script);
+    let d_script = compile(budget_source);
+    let mut dfg = DfgTier::new(&d_script);
+    let f_script = compile(budget_source);
+    let mut ftl = FtlTier::new(&f_script);
+    let a_script = compile(budget_source);
+    let mut auto = AutoTier::new(&a_script);
+
+    let expected_ok = reference.execute_value(min_budget).unwrap();
+    assert_eq!(baseline.execute_value(min_budget).unwrap(), expected_ok);
+    assert_eq!(dfg.execute_value(min_budget).unwrap(), expected_ok);
+    assert_eq!(ftl.execute_value(min_budget).unwrap(), expected_ok);
+    assert_eq!(auto.execute_value(min_budget).unwrap(), expected_ok);
+
+    let mut cuts: Vec<usize> = (min_budget.saturating_sub(15)..=min_budget + 1).collect();
+    cuts.extend([min_budget / 3, min_budget / 2, (min_budget * 2) / 3]);
+    for budget in cuts {
+        let exp = reference.execute_value(budget);
+        let b = baseline.execute_value(budget);
+        let d = dfg.execute_value(budget);
+        let f = ftl.execute_value(budget);
+        let a = auto.execute_value(budget);
+        assert!(same_completion(&exp, &b), "baseline mismatch at {budget}");
+        assert!(same_completion(&exp, &d), "dfg mismatch at {budget}");
+        assert!(same_completion(&exp, &f), "ftl mismatch at {budget}");
+        assert!(same_completion(&exp, &a), "auto mismatch at {budget}");
+    }
+    assert!(baseline.stats().budget_exits > 0, "{:?}", baseline.stats());
+}
+
+#[test]
 #[ignore = "requires bounded NATIVE_JSC"]
 fn native_jsc_paired_differential_guard_exit_matrix() {
     let shell = std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC to bounded native shell");
@@ -825,6 +1115,18 @@ fn native_jsc_paired_differential_guard_exit_matrix() {
         ("dfg_lone_surrogate", DFG_LONE_SURROGATE),
         ("auto_math_scope", AUTO_MATH_SCOPE),
         ("auto_guard_demotion", AUTO_GUARD_DEMOTION),
+        (
+            "shape_and_dense_index_mixed_keys",
+            SHAPE_AND_DENSE_INDEX_MIXED_KEYS,
+        ),
+        (
+            "prototype_invalidation_typed_proxy_accessor",
+            PROTOTYPE_INVALIDATION_TYPED_PROXY_ACCESSOR,
+        ),
+        (
+            "exit_effects_and_roots_reconstruction",
+            EXIT_EFFECTS_AND_ROOTS_RECONSTRUCTION,
+        ),
     ];
 
     for (name, source) in cases {
