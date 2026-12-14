@@ -10,3 +10,9 @@ t('replaced during argument', () => { var s = String.fromCharCode; try { return 
 t('shadowed', () => { var String = { fromCharCode: n => 'local ' + n }; return String.fromCharCode(2); });
 t('not callable', () => { var s = String.fromCharCode; String.fromCharCode = 1; try { return String.fromCharCode(1); } finally { String.fromCharCode = s; } });
 t('other realm', () => { var s = String.fromCharCode; String.fromCharCode = $.createRealm().global.String.fromCharCode; try { return String.fromCharCode(70); } finally { String.fromCharCode = s; } });
+t('pair', () => [String.fromCharCode(72, 105), String.fromCharCode(65601, -1).length]);
+t('pair order', () => String.fromCharCode({ valueOf() { print('first'); return 72; } }, { valueOf() { print('second'); return 105; } }));
+t('pair mixed', () => String.fromCharCode(72, { valueOf() { print('mixed'); return 105; } }));
+t('pair second throws', () => String.fromCharCode({ valueOf() { print('ran'); return 1; } }, Symbol()));
+t('pair override', () => { var s = String.fromCharCode; String.fromCharCode = (a, b) => 'mine ' + a + b; try { return String.fromCharCode(1, 2); } finally { String.fromCharCode = s; } });
+t('pair evaluation', () => { var x = 70; return String.fromCharCode(x++, x++) + x; });

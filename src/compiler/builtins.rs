@@ -326,7 +326,7 @@ pub(super) enum Host {
     RegExpTestResult,
     RegExpTestBuiltin,
     RegExpTestSkipsExec,
-    /// Whether a one-argument `fromCharCode` call needs no frame.
+    /// Whether a one or two argument `fromCharCode` call needs no frame.
     FromCharCodeIsDirect,
     /// Steps used by the bytecode lowering of `RegExp.prototype.compile`.
     RegExpCompileReceiver,
@@ -2992,7 +2992,9 @@ impl Builtin {
                 }
             }
             Host::FromCharCodeIsDirect => Word::from_bool(
-                argument(args, 1).as_scalar().is_some_and(Word::is_number)
+                args[1..]
+                    .iter()
+                    .all(|value| value.as_scalar().is_some_and(Word::is_number))
                     && matches!(first, RuntimeValue::Object(method)
                         if method.is_own_from_char_code()),
             ),
