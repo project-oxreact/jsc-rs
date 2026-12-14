@@ -107,7 +107,7 @@ impl Runtime<'_> {
         }
         // With no `toString` in the chain, `ToPrimitive` would try `valueOf`.
         // Calling it needs script code; with neither method it has no default.
-        if object.has("valueOf".into())? {
+        if object.has_custom_value_of()? {
             return Err(unsupported(site));
         }
         Err(self.throw_type_error("No default value", site))
@@ -182,7 +182,7 @@ impl Runtime<'_> {
             return Ok(true);
         }
         Ok(object.has_custom_to_string()?
-            || (!self.inherits_object_prototype(object)? && object.has("valueOf".into())?)
+            || (!self.inherits_object_prototype(object)? && object.has_custom_value_of()?)
             || object.is_array()?
             || object.is_arguments()
             || object.has_well_known(WellKnown::ToStringTag)?)

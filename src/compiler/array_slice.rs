@@ -147,18 +147,13 @@ impl Step {
                 )
                 .into());
             }
-            // Shell views and buffers have a real toString and may inherit conversion
-            // hooks. An absent virtual Object.prototype.valueOf just returns
-            // the object, so undefined here skips straight to toString.
+            // An inherited Object.prototype.valueOf returns the view or
+            // buffer unchanged. Skip directly to toString unless lookup
+            // could observe an override or proxy.
             Self::NativeDefault => {
                 return Ok(Word::from_bool(match first {
                     RuntimeValue::Object(o) if o.has_typed_intrinsics() => {
-                        if !runtime.has_method(
-                            first,
-                            &RuntimeValue::text("valueOf"),
-                            Some(PrototypeKind::Object),
-                            site,
-                        )? {
+                        if !o.has_custom_value_of()? {
                             return Ok(Word::UNDEFINED.into());
                         }
                         false

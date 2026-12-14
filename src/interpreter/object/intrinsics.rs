@@ -87,6 +87,7 @@ pub(crate) enum BuiltinFrame {
     FunctionArguments,
     LoadArguments,
     ObjectToString,
+    ObjectValueOf,
     ObjectHasOwnProperty,
     ObjectPropertyIsEnumerable,
     ObjectIsPrototypeOf,
@@ -352,6 +353,7 @@ impl BuiltinFrame {
             | Self::CaptureStackTrace
             | Self::RegExpToString
             | Self::ObjectToString
+            | Self::ObjectValueOf
             | Self::FunctionToString
             | Self::ErrorToString
             | Self::TypedOf
@@ -767,6 +769,7 @@ impl Realm {
         // Embedding snapshots still represent these as virtual methods.
         if self.globals.shell.get() {
             method(roots.object, "toString", BuiltinFrame::ObjectToString)?;
+            method(roots.object, "valueOf", BuiltinFrame::ObjectValueOf)?;
             method(roots.regexp, "toString", BuiltinFrame::RegExpToString)?;
         }
         method(
@@ -1064,6 +1067,7 @@ impl HostConstructor {
                         | StringRaw
                         | RegExpToString
                         | ObjectToString
+                        | ObjectValueOf
                         | ObjectHasOwnProperty
                         | ObjectPropertyIsEnumerable
                         | ObjectIsPrototypeOf

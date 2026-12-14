@@ -1028,12 +1028,11 @@ impl ObjectRef {
         }
     }
 
-    /// Whether this object, or a prototype, has a `toString`, `valueOf` or
-    /// `Symbol.toPrimitive` member. Converting such an object to a primitive
-    /// would run script, which the intrinsic conversions cannot do.
+    /// Whether conversion could run script. The ordinary Object.prototype
+    /// conversion methods are safe on host paths that cannot enter script.
     pub(crate) fn has_conversion_hook(&self) -> Result<bool, Error> {
         Ok(self.has_custom_to_string()?
-            || self.has("valueOf".into())?
+            || self.has_custom_value_of()?
             || self.has_to_primitive()?)
     }
 
