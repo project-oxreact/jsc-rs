@@ -1048,6 +1048,7 @@ struct Compiler<'a> {
     locals: i32,
     dead_temporaries: Vec<(usize, std::ops::Range<usize>)>,
     calls: HashMap<usize, (i32, Callee<Builtin>)>,
+    method_keys: HashMap<usize, i32>,
     eval_sites: HashMap<usize, interpreter::EvalCompiler<Builtin>>,
     global_eval: Option<interpreter::EvalCompiler<Builtin>>,
     // Entry-frame registers for the global object and declaration guard.
@@ -1636,6 +1637,7 @@ impl<'a> Compiler<'a> {
             locals: 1,
             dead_temporaries: Vec::new(),
             calls: HashMap::new(),
+            method_keys: HashMap::new(),
             eval_sites: HashMap::new(),
             global_eval: None,
             global_guards: HashMap::new(),
@@ -1667,32 +1669,220 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    /// Tests only: the interpreter has fused compare and branch instructions
-    /// that the compiler does not emit. With the flag set, an `if` whose test
-    /// is a comparison takes one, so the real stack runs them with real hooks.
-    #[cfg(test)]
-    fn fused_branch(&mut self, p: &Program, test: ExprId, no: Label, depth: u16) -> Result<bool> {
-        let ExprKind::Binary { op, left, right } = &p.expr(test).kind else {
-            return Ok(false);
-        };
-        if !FUSED_BRANCHES.get() {
-            return Ok(false);
+    /// Whether `id` can be evaluated without mutating any local variable in
+    /// the current frame, so an already-evaluated local register remains valid.
+    pub(super) fn pure_for_locals(&self, p: &Program, id: ExprId) -> bool {
+        match &p.expr(id).kind {
+            ExprKind::Number(_)
+            | ExprKind::BigInt { .. }
+            | ExprKind::String(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Null => true,
+            ExprKind::Identifier(name) => {
+                !self.dynamic_name(name)
+                    && matches!(
+                        self.binding(name),
+                        Some(Binding::Local { slot, .. }) if self.direct_local_reg(slot).is_some()
+                    )
+            }
+            _ => false,
         }
-        let name = match op {
-            BinaryOp::Lt => "op_jnless",
-            BinaryOp::Le => "op_jnlesseq",
-            BinaryOp::Gt => "op_jngreater",
-            BinaryOp::Ge => "op_jngreatereq",
-            BinaryOp::Eq => "op_jneq",
-            BinaryOp::Ne => "op_jeq",
-            _ => return Ok(false),
-        };
-        let left = self.expr(p, *left, depth)?;
-        let left = self.snapshot(left)?;
-        let right = self.expr(p, *right, depth)?;
-        self.out
-            .branch(opcode(name), &[Register(left), Register(right)], no)?;
-        Ok(true)
+    }
+
+    /// If `id` is a same-frame local identifier that can be read directly
+    /// without snapshotting, perform any TDZ check and return its register.
+    /// Non-recursive so it adds zero stack depth to recursive expression walks.
+    pub(super) fn try_direct_local(&mut self, p: &Program, id: ExprId) -> Result<Option<i32>> {
+        if let ExprKind::Identifier(name) = &p.expr(id).kind
+            && !self.dynamic_name(name)
+            && matches!(
+                self.binding(name),
+                Some(Binding::Local { slot, .. }) if self.direct_local_reg(slot).is_some()
+            )
+        {
+            let previous = self.mark_location(p.expr(id).divot);
+            let resolved = self.resolve(name);
+            self.mark_location(previous);
+            if let Some(Binding::Local { slot, .. }) = resolved?
+                && let Some(reg) = self.direct_local_reg(slot)
+            {
+                return Ok(Some(reg));
+            }
+        }
+        Ok(None)
+    }
+
+    fn try_direct_binary_left(
+        &mut self,
+        p: &Program,
+        op: BinaryOp,
+        left: ExprId,
+        right: ExprId,
+    ) -> Result<Option<i32>> {
+        if !matches!(
+            op,
+            BinaryOp::Instanceof
+                | BinaryOp::In
+                | BinaryOp::Comma
+                | BinaryOp::And
+                | BinaryOp::Or
+                | BinaryOp::Nullish
+        ) && self.pure_for_locals(p, right)
+        {
+            return self.try_direct_local(p, left);
+        }
+        Ok(None)
+    }
+
+    pub(super) fn eval_arguments(
+        &mut self,
+        p: &Program,
+        arguments: &[ExprId],
+        inputs: &mut Vec<i32>,
+        depth: u16,
+    ) -> Result<()> {
+        for (index, &arg) in arguments.iter().enumerate() {
+            let direct = arguments[index + 1..]
+                .iter()
+                .all(|&later| self.pure_for_locals(p, later));
+            let reg = if direct && let Some(reg) = self.try_direct_local(p, arg)? {
+                reg
+            } else {
+                self.expr(p, arg, depth)?
+            };
+            inputs.push(reg);
+        }
+        Ok(())
+    }
+
+    /// Evaluate `test` and branch to `target` when its boolean value equals
+    /// `jump_if_true`, fusing comparisons, unary `!`, and short-circuit
+    /// `&&`/`||` onto existing conditional branch opcodes.
+    fn branch_if(
+        &mut self,
+        p: &Program,
+        test: ExprId,
+        jump_if_true: bool,
+        target: Label,
+        depth: u16,
+    ) -> Result<()> {
+        #[cfg(test)]
+        let fuse = FUSED_BRANCHES.get();
+        #[cfg(not(test))]
+        let fuse = true;
+        if !fuse || depth > 96 {
+            let check = match self.try_direct_local(p, test)? {
+                Some(reg) => reg,
+                None => self.expr(p, test, depth)?,
+            };
+            let op = if jump_if_true {
+                "op_jtrue"
+            } else {
+                "op_jfalse"
+            };
+            self.out.branch(opcode(op), &[Register(check)], target)?;
+            return Ok(());
+        }
+        let next = depth + 1;
+        match &p.expr(test).kind {
+            ExprKind::Unary {
+                op: UnaryOp::Not,
+                argument,
+            } => self.branch_if(p, *argument, !jump_if_true, target, next),
+            ExprKind::Binary {
+                op: BinaryOp::And,
+                left,
+                right,
+            } => {
+                if !jump_if_true {
+                    self.branch_if(p, *left, false, target, next)?;
+                    self.branch_if(p, *right, false, target, next)
+                } else {
+                    let skip = self.out.new_label();
+                    self.branch_if(p, *left, false, skip, next)?;
+                    self.branch_if(p, *right, true, target, next)?;
+                    self.out.bind(skip)?;
+                    Ok(())
+                }
+            }
+            ExprKind::Binary {
+                op: BinaryOp::Or,
+                left,
+                right,
+            } => {
+                if jump_if_true {
+                    self.branch_if(p, *left, true, target, next)?;
+                    self.branch_if(p, *right, true, target, next)
+                } else {
+                    let skip = self.out.new_label();
+                    self.branch_if(p, *left, true, skip, next)?;
+                    self.branch_if(p, *right, false, target, next)?;
+                    self.out.bind(skip)?;
+                    Ok(())
+                }
+            }
+            ExprKind::Binary { op, left, right } => {
+                let name = match (op, jump_if_true) {
+                    (BinaryOp::Lt, true) => "op_jless",
+                    (BinaryOp::Lt, false) => "op_jnless",
+                    (BinaryOp::Le, true) => "op_jlesseq",
+                    (BinaryOp::Le, false) => "op_jnlesseq",
+                    (BinaryOp::Gt, true) => "op_jgreater",
+                    (BinaryOp::Gt, false) => "op_jngreater",
+                    (BinaryOp::Ge, true) => "op_jgreatereq",
+                    (BinaryOp::Ge, false) => "op_jngreatereq",
+                    (BinaryOp::Eq, true) => "op_jeq",
+                    (BinaryOp::Eq, false) => "op_jneq",
+                    (BinaryOp::Ne, true) => "op_jneq",
+                    (BinaryOp::Ne, false) => "op_jeq",
+                    (BinaryOp::StrictEq, true) => "op_jstricteq",
+                    (BinaryOp::StrictEq, false) => "op_jnstricteq",
+                    (BinaryOp::StrictNe, true) => "op_jnstricteq",
+                    (BinaryOp::StrictNe, false) => "op_jstricteq",
+                    _ => {
+                        let check = self.expr(p, test, depth)?;
+                        let op = if jump_if_true {
+                            "op_jtrue"
+                        } else {
+                            "op_jfalse"
+                        };
+                        self.out.branch(opcode(op), &[Register(check)], target)?;
+                        return Ok(());
+                    }
+                };
+                let previous = self.mark_location(p.expr(test).divot);
+                let l = if self.pure_for_locals(p, *right)
+                    && let Some(reg) = self.try_direct_local(p, *left)?
+                {
+                    reg
+                } else {
+                    self.expr(p, *left, next)?
+                };
+                let r = match self.try_direct_local(p, *right)? {
+                    Some(reg) => reg,
+                    None => self.expr(p, *right, next)?,
+                };
+                let res = self
+                    .out
+                    .branch(opcode(name), &[Register(l), Register(r)], target);
+                self.mark_location(previous);
+                res?;
+                Ok(())
+            }
+            _ => {
+                let check = match self.try_direct_local(p, test)? {
+                    Some(reg) => reg,
+                    None => self.expr(p, test, depth)?,
+                };
+                let op = if jump_if_true {
+                    "op_jtrue"
+                } else {
+                    "op_jfalse"
+                };
+                self.out.branch(opcode(op), &[Register(check)], target)?;
+                Ok(())
+            }
+        }
     }
 
     fn finish(mut self, parameters: usize, kind: FunctionKind) -> Result<Block<Builtin>> {
@@ -1723,6 +1913,7 @@ impl<'a> Compiler<'a> {
             derived_this: self.derived_this,
             async_result_then: None,
             calls: self.calls,
+            method_keys: self.method_keys,
             eval_sites: self.eval_sites,
             global_eval: self.global_eval,
             shell_eval: (self.shell && self.base == 0).then(eval::shell_compiler),
@@ -2051,6 +2242,9 @@ impl<'a> Compiler<'a> {
 
     fn identifier(&mut self, name: &str, offset: usize) -> Result<i32> {
         if self.dynamic_name(name) {
+            if let Some(value) = self.read_single_global(name, false)? {
+                return Ok(value);
+            }
             let object = self.resolve_object(name)?;
             return self.read_object_name(name, offset, object, false);
         }
@@ -2319,7 +2513,7 @@ impl<'a> Compiler<'a> {
                 if let Some(value) = self.static_constant(p, *object, property)? {
                     return Ok(value);
                 }
-                let pair = self.member(p, id, next)?;
+                let pair = self.member_read(p, id, next)?;
                 if Self::spelled_key(p, property).as_deref() == Some("flags") {
                     return self.regexp_flags_member(pair, (offset, e.span.end.offset));
                 }
@@ -2380,8 +2574,13 @@ impl<'a> Compiler<'a> {
                     && let ExprKind::Identifier(name) = &p.expr(*argument).kind
                 {
                     if self.dynamic_name(name) {
-                        let object = self.resolve_object(name)?;
-                        let value = self.read_object_name(name, offset, object, true)?;
+                        let value = match self.read_single_global(name, true)? {
+                            Some(value) => value,
+                            None => {
+                                let object = self.resolve_object(name)?;
+                                self.read_object_name(name, offset, object, true)?
+                            }
+                        };
                         let dst = self.local()?;
                         self.emit("op_typeof", &[Register(dst), Register(value)])?;
                         return Ok(dst);
@@ -2422,7 +2621,13 @@ impl<'a> Compiler<'a> {
                         return self.constant(RuntimeValue::text(kind));
                     }
                 }
-                let src = self.expr(p, *argument, next)?;
+                let src = if *op != UnaryOp::Await
+                    && let Some(reg) = self.try_direct_local(p, *argument)?
+                {
+                    reg
+                } else {
+                    self.expr(p, *argument, next)?
+                };
                 let dst = self.local()?;
                 let args = [Register(dst), Register(src), Unsigned(0), Unsigned(0x7e)];
                 match op {
@@ -2457,7 +2662,10 @@ impl<'a> Compiler<'a> {
             }
             ExprKind::Binary { op, left, right } => {
                 let left_expr = *left;
-                let left = self.expr(p, left_expr, next)?;
+                let left = match self.try_direct_binary_left(p, *op, left_expr, *right)? {
+                    Some(reg) => reg,
+                    None => self.expr(p, left_expr, next)?,
+                };
                 if *op == BinaryOp::Instanceof {
                     let constructor = self.constructor_operand(p, *right, next)?;
                     let dst = self.local()?;
@@ -2538,7 +2746,10 @@ impl<'a> Compiler<'a> {
                     BinaryOp::Or => "op_jtrue",
                     BinaryOp::Nullish => "op_jnundefined_or_null",
                     _ => {
-                        let r = self.expr(p, *right, next)?;
+                        let r = match self.try_direct_local(p, *right)? {
+                            Some(reg) => reg,
+                            None => self.expr(p, *right, next)?,
+                        };
                         return self.binary(*op, left, r, offset);
                     }
                 };
@@ -2557,9 +2768,7 @@ impl<'a> Compiler<'a> {
             } => {
                 let no = self.out.new_label();
                 let end = self.out.new_label();
-                let check = self.expr(p, *test, next)?;
-                self.out
-                    .branch(opcode("op_jfalse"), &[Register(check)], no)?;
+                self.branch_if(p, *test, false, no, next)?;
                 let yes = self.expr(p, *consequent, next)?;
                 let dst = self.snapshot(yes)?;
                 self.out.branch(opcode("op_jmp"), &[], end)?;
@@ -2896,27 +3105,21 @@ impl<'a> Compiler<'a> {
                 alternate,
             } => {
                 let no = self.out.new_label();
-                let end = self.out.new_label();
-                #[cfg(test)]
-                let fused = self.fused_branch(p, *test, no, next)?;
-                #[cfg(not(test))]
-                let fused = false;
-                if !fused {
-                    let check = self.expr(p, *test, next)?;
-                    if self.is_script() {
-                        let undefined = self.constant(Word::UNDEFINED)?;
-                        self.mov(self.completion, undefined)?;
-                    }
-                    self.out
-                        .branch(opcode("op_jfalse"), &[Register(check)], no)?;
+                if self.is_script() {
+                    let undefined = self.constant(Word::UNDEFINED)?;
+                    self.mov(self.completion, undefined)?;
                 }
+                self.branch_if(p, *test, false, no, next)?;
                 self.statement(p, *consequent, next)?;
-                self.out.branch(opcode("op_jmp"), &[], end)?;
-                self.out.bind(no)?;
                 if let Some(other) = alternate {
-                    self.statement(p, *other, next)?
+                    let end = self.out.new_label();
+                    self.out.branch(opcode("op_jmp"), &[], end)?;
+                    self.out.bind(no)?;
+                    self.statement(p, *other, next)?;
+                    self.out.bind(end)?;
+                } else {
+                    self.out.bind(no)?;
                 }
-                self.out.bind(end)?;
             }
             StmtKind::Switch {
                 discriminant,
@@ -3009,9 +3212,7 @@ impl<'a> Compiler<'a> {
                 self.controls.push(Control::Loop { stop, step });
                 self.out.bind(start)?;
                 if let Some(test) = test {
-                    let check = self.expr(p, test, next)?;
-                    self.out
-                        .branch(opcode("op_jfalse"), &[Register(check)], stop)?;
+                    self.branch_if(p, test, false, stop, next)?;
                 }
                 self.emit("op_loop_hint", &[])?;
                 self.statement(p, *body, next)?;
@@ -3023,9 +3224,7 @@ impl<'a> Compiler<'a> {
                     self.expr(p, update, next)?;
                 }
                 if let StmtKind::DoWhile { test, .. } = stmt.kind {
-                    let check = self.expr(p, test, next)?;
-                    self.out
-                        .branch(opcode("op_jtrue"), &[Register(check)], start)?;
+                    self.branch_if(p, test, true, start, next)?;
                 } else {
                     self.out.branch(opcode("op_jmp"), &[], start)?;
                 }
@@ -3044,6 +3243,10 @@ impl<'a> Compiler<'a> {
                         self.emit_await(result)?;
                         result
                     }
+                    Some(e) if self.finalizers.is_empty() => match self.try_direct_local(p, *e)? {
+                        Some(reg) => reg,
+                        None => self.expr(p, *e, next)?,
+                    },
                     Some(e) => self.expr(p, *e, next)?,
                     None => self.constant(Word::UNDEFINED)?,
                 };
@@ -3064,7 +3267,7 @@ mod functions;
 
 #[cfg(test)]
 thread_local! {
-    static FUSED_BRANCHES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FUSED_BRANCHES: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
 }
 
 #[cfg(test)]
@@ -3183,7 +3386,7 @@ mod tests {
     fn printed(source: &str, fused: bool) -> (Vec<String>, Vec<&'static str>) {
         FUSED_BRANCHES.set(fused);
         let code = compile_str(source);
-        FUSED_BRANCHES.set(false);
+        FUSED_BRANCHES.set(true);
         let code = code.unwrap();
         let jumps = crate::bytecode::instructions(&code.bytecode().bytes)
             .map(|op| op.unwrap().opcode().name)
@@ -3256,6 +3459,132 @@ mod tests {
         ] {
             assert!(jumps.contains(&name), "{name} {jumps:?}");
         }
+    }
+
+    #[test]
+    fn general_execution_optimizations_preserve_semantics_and_ordering() {
+        let source = r#"
+            var log = [];
+            // 1. Global Proxy prototype fallback & typeof ordering.
+            var origProto = Object.getPrototypeOf(globalThis);
+            var proxyProto = new Proxy(Object.create(origProto), {
+                has(t, k) {
+                    if (k === "proxiedGlobal" || k === "missingProxyGlobal") log.push("has:" + String(k));
+                    if (k === "proxiedGlobal") return true;
+                    return Reflect.has(t, k);
+                },
+                get(t, k, r) {
+                    if (k === "proxiedGlobal") { log.push("get:" + String(k)); return 77; }
+                    return Reflect.get(t, k, r);
+                }
+            });
+            var mid = Object.create(proxyProto);
+            Object.setPrototypeOf(globalThis, mid);
+            function readGlobal() { return proxiedGlobal; }
+            function typeofMissing() { return typeof missingProxyGlobal; }
+            var rg = readGlobal();
+            var tm = typeofMissing();
+            Object.setPrototypeOf(globalThis, origProto);
+            if (rg !== 77 || tm !== "undefined") throw new Error("global proxy mismatch");
+            if (log.join(",") !== "has:proxiedGlobal,get:proxiedGlobal,has:missingProxyGlobal") {
+                throw new Error("global proxy log: " + log.join(","));
+            }
+
+            // 2. Global accessor getter & undefined/NaN/Infinity local/with shadowing.
+            Object.defineProperty(globalThis, "getterGlobal", {
+                get() { log.push("getter"); return 99; },
+                configurable: true
+            });
+            function readGetter() { return getterGlobal; }
+            if (readGetter() !== 99 || log[log.length - 1] !== "getter") throw new Error("getter failed");
+            delete globalThis.getterGlobal;
+            function shadowBuiltins() {
+                var a = undefined, b = NaN, c = Infinity;
+                var d = (function(undefined) { return undefined; })(42);
+                var e;
+                with ({ undefined: 11, NaN: 22, Infinity: 33 }) { e = undefined + NaN + Infinity; }
+                return a === void 0 && Number.isNaN(b) && c === 1 / 0 && d === 42 && e === 66;
+            }
+            if (!shadowBuiltins()) throw new Error("shadowBuiltins failed");
+
+            // 3. Computed member key ordering: null[obj] rejects base before ToPrimitive(key),
+            //    and obj[k] snapshots base before k.toString() mutates obj.
+            var keyLog = [];
+            try {
+                var n = null;
+                void n[{ toString() { keyLog.push("bad"); return "x"; } }];
+                throw new Error("expected TypeError");
+            } catch (err) {
+                if (!(err instanceof TypeError) || keyLog.length !== 0) throw new Error("null[obj] order");
+            }
+            function mutateBaseInKey() {
+                var o = { a: 10 };
+                var k = { toString() { o = { a: 99 }; return "a"; } };
+                return o[k];
+            }
+            if (mutateBaseInKey() !== 10) throw new Error("base snapshot violated");
+
+            // 4. Function.prototype.call unwrap: chaining, indirect eval, Proxy target.
+            function sum(x, y) { return this.v + x + y; }
+            if (Function.prototype.call.call(sum, { v: 10 }, 2, 3) !== 15) throw new Error("call chain");
+            var evalOuter = "global";
+            function checkIndirectEval() {
+                var evalOuter = "local";
+                return eval.call(null, "evalOuter");
+            }
+            if (checkIndirectEval() !== "global") throw new Error("indirect eval via call");
+            var proxyFn = new Proxy(function(a) { return a + 1; }, {
+                apply(t, thisArg, args) { return t.apply(thisArg, args) * 10; }
+            });
+            if (Function.prototype.call.call(proxyFn, null, 4) !== 50) throw new Error("proxy call");
+
+            // 5. Direct builtin fallback for Object.values getter, hasOwnProperty object key, Math.max object arg.
+            var gvLog = [];
+            var withGetter = { a: 1, get b() { gvLog.push("b"); return 2; } };
+            if (Object.values(withGetter).join(",") !== "1,2" || gvLog.join(",") !== "b") {
+                throw new Error("Object.values getter");
+            }
+            var hopKey = { toString() { gvLog.push("hop"); return "a"; } };
+            if (!Object.prototype.hasOwnProperty.call(withGetter, hopKey) || gvLog.join(",") !== "b,hop") {
+                throw new Error("hasOwnProperty key");
+            }
+            if (Math.max(1, { valueOf() { gvLog.push("max"); return 5; } }) !== 5 || gvLog.join(",") !== "b,hop,max") {
+                throw new Error("Math.max valueOf");
+            }
+
+            // 6. script_method non-callable error ordering after argument evaluation.
+            var argRan = false;
+            try {
+                ({ m: 123 }).m(argRan = true);
+                throw new Error("expected TypeError");
+            } catch (err) {
+                if (!(err instanceof TypeError) || !argRan) throw new Error("method error order");
+            }
+
+            // 7. try_direct_local mutation safety & finally return preservation & fused branch completion.
+            function directSafety(x) {
+                var a = x + (x = 3);
+                var b = (function(p, q) { return p * 10 + q; })(x, x = 5);
+                var c = (function(v) { try { return v; } finally { v = 99; } })(7);
+                return a === 7 && b === 35 && c === 7;
+            }
+            if (!directSafety(4)) throw new Error("directSafety failed");
+            if (eval("1; if (false) 2;") !== undefined || eval("1; if (true) { 2; }") !== 2) {
+                throw new Error("if completion value");
+            }
+            true
+        "#;
+        let script = compile_with_shell(&source.encode_utf16().collect::<Vec<_>>(), true).unwrap();
+        assert_eq!(script.execute(200_000).unwrap().as_bool(), Some(true));
+
+        // 8. Budget accounting is preserved across Function.prototype.call unwrapping.
+        let loop_call = "function f() { return f.call(); } f();";
+        let script =
+            compile_with_shell(&loop_call.encode_utf16().collect::<Vec<_>>(), true).unwrap();
+        assert!(matches!(
+            script.execute(1_000),
+            Err(interpreter::Error::BudgetExceeded(_) | interpreter::Error::StackOverflow)
+        ));
     }
 
     #[test]

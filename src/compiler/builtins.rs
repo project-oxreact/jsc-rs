@@ -50,6 +50,10 @@ pub(super) enum Host {
     WebAssembly(super::wasm_builtins::WasmHost),
     ScriptBinding,
     CheckScriptBinding(bool),
+    ReadGlobal {
+        check_lexical: bool,
+        typeof_: bool,
+    },
     ValidateLexical(bool),
     DefineLexical(bool),
     GlobalDeclaration {
@@ -820,7 +824,19 @@ impl Compiler<'_> {
                 _ => {}
             }
         }
-        Self::receiver_method(key)
+        let host = Self::receiver_method(key);
+        // `next` and `values` are concrete prototype methods in every realm;
+        // `keys` and `entries` are concrete in every shell realm as well.
+        if matches!(
+            host,
+            Some(Host::CollectionIterator(
+                IteratorMethod::Next | IteratorMethod::Values
+            ))
+        ) || (self.shell && matches!(host, Some(Host::CollectionIterator(_))))
+        {
+            return None;
+        }
+        host
     }
 
     fn receiver_method(key: &str) -> Option<Host> {
@@ -983,7 +999,7 @@ fn virtual_method(receiver: &RuntimeValue, key: &RuntimeValue) -> Option<Host> {
     present.then_some(host)
 }
 
-fn missing_intrinsic(receiver: &RuntimeValue, key: &RuntimeValue) -> bool {
+pub(super) fn missing_intrinsic(receiver: &RuntimeValue, key: &RuntimeValue) -> bool {
     // A function object's missing methods are ordinary undefined properties.
     // Unlike typed arrays, it has no virtual members that need a script
     // function value as a stand-in. RegExp objects have a few named ones.
@@ -2348,6 +2364,15 @@ impl Builtin {
             Host::ScriptBinding => return runtime.script_binding(first),
             Host::CheckScriptBinding(write) => {
                 return runtime.check_script_binding(first, argument(args, 1), write, site);
+            }
+            Host::ReadGlobal {
+                check_lexical,
+                typeof_,
+            } => {
+                return match runtime.try_read_global(first, check_lexical, typeof_, site)? {
+                    Some(value) => Ok(value),
+                    None => Err(Error::Heap),
+                };
             }
             Host::ValidateLexical(conflict) => {
                 return runtime.validate_lexical(first, conflict, site);
