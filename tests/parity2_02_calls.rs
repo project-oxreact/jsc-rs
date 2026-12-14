@@ -81,3 +81,81 @@ fn cloned_scalar_and_closure_handles_survive_collection() {
     #[cfg(feature = "baseline-jit")]
     assert_eq!(app.scalar_tier_stats(), Default::default());
 }
+
+#[test]
+fn retained_scalar_results_and_throws_are_isolated_from_later_calls() {
+    let mut calls = 0;
+    let mut app = Context::new(&[("next", 0)], &[], |_, _| {
+        calls += 1;
+        match calls {
+            1 => Ok(Primitive::Number(-0.0)),
+            2 => Err(Primitive::Number(42.)),
+            3 => Ok(Primitive::Boolean(false)),
+            4 => Ok(Primitive::Number(f64::NAN)),
+            _ => Ok(Primitive::Number(calls as f64)),
+        }
+    })
+    .unwrap();
+    let callback = app
+        .evaluate(&"(() => next())".encode_utf16().collect::<Vec<_>>(), 1000)
+        .unwrap();
+    let first = app.call(&callback, &[], 1000).unwrap();
+    let saved = first.clone();
+    drop(first);
+    let Err(Error::Thrown(thrown)) = app.call(&callback, &[], 1000) else {
+        panic!("missing host throw")
+    };
+    assert_eq!(
+        app.call(&callback, &[], 1000).unwrap().value().to_string(),
+        "false"
+    );
+    let nan = app.call(&callback, &[], 1000).unwrap();
+    assert!(
+        nan.value()
+            .as_scalar()
+            .unwrap()
+            .as_number()
+            .unwrap()
+            .is_nan()
+    );
+    drop(nan);
+    app.collect().unwrap();
+    for expected in 5..=8 {
+        let result = app.call(&callback, &[], 1000).unwrap();
+        assert_eq!(
+            result.value().as_scalar().unwrap().as_number(),
+            Some(f64::from(expected))
+        );
+    }
+    drop(app);
+    assert_eq!(calls, 8);
+    let zero = saved.value().as_scalar().unwrap().as_number().unwrap();
+    assert_eq!(zero.to_bits(), (-0.0_f64).to_bits());
+    assert_eq!(thrown.value().as_scalar().unwrap().as_number(), Some(42.));
+}
+
+#[test]
+fn warm_calls_charge_the_full_budget_across_the_inline_argument_boundary() {
+    let mut app = Context::new(&[], &[], |_, _| unreachable!()).unwrap();
+    let source = "(function f(a,b,c){return 1})";
+    let callback = app
+        .evaluate(&source.encode_utf16().collect::<Vec<_>>(), 1000)
+        .unwrap();
+    let args = [
+        Primitive::Null,
+        Primitive::Boolean(true),
+        Primitive::Number(3.),
+        Primitive::Undefined,
+    ];
+    for count in [0, 1, 2, 3, 4, 3, 0] {
+        let budget = 10 + 2 * count;
+        let args = &args[..count];
+        assert!(matches!(
+            app.call(&callback, args, budget - 1),
+            Err(Error::Engine(jsc_rs::interpreter::Error::BudgetExceeded(_)))
+        ));
+        let result = app.call(&callback, args, budget).unwrap();
+        assert_eq!(app.remaining_instructions(), 0);
+        assert_eq!(result.value().as_scalar().unwrap().as_number(), Some(1.));
+    }
+}
