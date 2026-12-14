@@ -241,6 +241,82 @@ impl Compiler<'_> {
         Ok((undefined, 2))
     }
 
+    /// `__lookupGetter__` and `__lookupSetter__`. With a proxy on the chain
+    /// each step runs `getOwnPropertyDescriptor` and `getPrototypeOf` here, so
+    /// that their traps can.
+    fn lookup_accessor_frame(
+        &mut self,
+        method: ObjectPrototypeMethod,
+        half: ObjectPrototypeMethod,
+        receiver: i32,
+        key: i32,
+        call: (usize, usize),
+    ) -> Result<i32> {
+        use crate::interpreter::ReflectMethod;
+        let result = self.local()?;
+        let plain = self.out.new_label();
+        let done = self.out.new_label();
+        let traps = self.emit_call(
+            Callee::Host(Host::ObjectPrototype(
+                ObjectPrototypeMethod::LookupNeedsTraps,
+            )),
+            &[receiver, key],
+            call,
+            false,
+        )?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(traps)], plain)?;
+
+        let cursor = self.local()?;
+        self.mov(cursor, receiver)?;
+        let step = self.out.new_label();
+        let next = self.out.new_label();
+        self.out.bind(step)?;
+        let descriptor = self.emit_call(
+            Callee::Host(Host::Reflect(ReflectMethod::GetOwnPropertyDescriptor)),
+            &[cursor, key],
+            call,
+            false,
+        )?;
+        self.out.branch(
+            opcode("op_jundefined_or_null"),
+            &[Register(descriptor)],
+            next,
+        )?;
+        let found = self.emit_call(
+            Callee::Host(Host::ObjectPrototype(half)),
+            &[descriptor],
+            call,
+            false,
+        )?;
+        self.mov(result, found)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(next)?;
+        let prototype = self.emit_call(
+            Callee::Host(Host::Reflect(ReflectMethod::GetPrototypeOf)),
+            &[cursor],
+            call,
+            false,
+        )?;
+        self.mov(cursor, prototype)?;
+        self.out
+            .branch(opcode("op_jnundefined_or_null"), &[Register(cursor)], step)?;
+        let undefined = self.constant(Word::UNDEFINED)?;
+        self.mov(result, undefined)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+
+        self.out.bind(plain)?;
+        let answer = self.emit_call(
+            Callee::Host(Host::ObjectPrototype(method)),
+            &[receiver, key],
+            call,
+            false,
+        )?;
+        self.mov(result, answer)?;
+        self.out.bind(done)?;
+        Ok(result)
+    }
+
     /// `TypedArray.prototype.set` with a typed-array source and object offset.
     /// The offset converts first, then the target and source are validated and
     /// the range check uses their lengths at that point, before the overlap-safe
@@ -1301,21 +1377,28 @@ impl Compiler<'_> {
                 self.throw_error("TypeError", message)?;
                 self.out.bind(valid)?;
                 let key = self.property_key_with_hooks(first, call)?;
-                let value = self.emit_call(
+                self.emit_call(
                     Callee::Host(Host::ObjectPrototype(method)),
                     &[receiver, key, function],
                     call,
                     false,
                 )?;
-                return Ok((value, 2));
+                // A trap's answer is not the method's.
+                return Ok((self.constant(Word::UNDEFINED)?, 2));
             }
             ObjectLookupGetter | ObjectLookupSetter => {
                 // ToObject runs before ToPropertyKey, so a nullish receiver
                 // rejects without touching a key object's conversion hooks.
-                let method = if method == ObjectLookupGetter {
-                    ObjectPrototypeMethod::LookupGetter
+                let (method, half) = if method == ObjectLookupGetter {
+                    (
+                        ObjectPrototypeMethod::LookupGetter,
+                        ObjectPrototypeMethod::DescriptorGetter,
+                    )
                 } else {
-                    ObjectPrototypeMethod::LookupSetter
+                    (
+                        ObjectPrototypeMethod::LookupSetter,
+                        ObjectPrototypeMethod::DescriptorSetter,
+                    )
                 };
                 let receiver = first - 1;
                 self.emit_call(
@@ -1325,13 +1408,10 @@ impl Compiler<'_> {
                     false,
                 )?;
                 let key = self.property_key_with_hooks(first, call)?;
-                let value = self.emit_call(
-                    Callee::Host(Host::ObjectPrototype(method)),
-                    &[receiver, key],
-                    call,
-                    false,
-                )?;
-                return Ok((value, 1));
+                return Ok((
+                    self.lookup_accessor_frame(method, half, receiver, key, call)?,
+                    1,
+                ));
             }
             WasmGet => return Ok((self.get_member((first, first + 1))?, 2)),
             WasmDrive => return Ok((first, 1)),

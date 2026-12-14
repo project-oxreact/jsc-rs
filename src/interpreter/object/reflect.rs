@@ -478,10 +478,12 @@ pub(crate) fn call(
                     ));
                 }
             };
-            let result = space
-                .set_prototype_of(object.0.id, proto)
+            // `Object.prototype` has an immutable prototype.
+            let refusal = runtime
+                .realm()
+                .change_prototype(object.0.id, proto)
                 .map_err(|error| define_property::fail(runtime, error, site))?;
-            Ok(boolean(result))
+            Ok(boolean(refusal.is_none()))
         }
         ReflectMethod::IsExtensible => {
             let result = space

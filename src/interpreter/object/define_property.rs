@@ -812,7 +812,7 @@ fn same_text_as_current(
     descriptor.clone()
 }
 
-fn define_one(
+pub(super) fn define_one(
     runtime: &Runtime<'_>,
     target: Value,
     property: &PropertyKey,

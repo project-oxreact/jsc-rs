@@ -64,6 +64,11 @@ pub(crate) enum ObjectPrototypeMethod {
     DefineSetter,
     LookupGetter,
     LookupSetter,
+    /// Whether a lookup must run traps, and so loop in the frame.
+    LookupNeedsTraps,
+    /// The accessor half of a descriptor object, for that loop.
+    DescriptorGetter,
+    DescriptorSetter,
 }
 
 impl ObjectPrototypeMethod {
@@ -101,11 +106,18 @@ impl Runtime<'_> {
             return match method {
                 ObjectPrototypeMethod::HasOwnProperty => proxy.proxy_has_own(args, site),
                 ObjectPrototypeMethod::PropertyIsEnumerable => proxy.proxy_enumerable(args, site),
-                ObjectPrototypeMethod::DefineGetter
-                | ObjectPrototypeMethod::DefineSetter
-                | ObjectPrototypeMethod::IsPrototypeOf
+                ObjectPrototypeMethod::DefineGetter => {
+                    self.define_accessor(receiver, args, site, false)
+                }
+                ObjectPrototypeMethod::DefineSetter => {
+                    self.define_accessor(receiver, args, site, true)
+                }
+                ObjectPrototypeMethod::LookupNeedsTraps => Ok(Word::TRUE.into()),
+                ObjectPrototypeMethod::IsPrototypeOf
                 | ObjectPrototypeMethod::LookupGetter
-                | ObjectPrototypeMethod::LookupSetter => Err(unsupported(site)),
+                | ObjectPrototypeMethod::LookupSetter
+                | ObjectPrototypeMethod::DescriptorGetter
+                | ObjectPrototypeMethod::DescriptorSetter => Err(unsupported(site)),
             };
         }
         match method {
@@ -122,6 +134,18 @@ impl Runtime<'_> {
                 self.lookup_accessor(receiver, args, site, false)
             }
             ObjectPrototypeMethod::LookupSetter => self.lookup_accessor(receiver, args, site, true),
+            ObjectPrototypeMethod::LookupNeedsTraps => {
+                let needs = match receiver {
+                    R::Object(object) if self.realm.space.has_proxies() => {
+                        let key = self.property_key(argument(args, 1), site)?;
+                        object.prototype_proxy_before(&key)?.is_some()
+                    }
+                    _ => false,
+                };
+                Ok(Word::from_bool(needs).into())
+            }
+            ObjectPrototypeMethod::DescriptorGetter => self.descriptor_half(receiver, "get"),
+            ObjectPrototypeMethod::DescriptorSetter => self.descriptor_half(receiver, "set"),
         }
     }
 
@@ -602,10 +626,27 @@ impl Runtime<'_> {
         Ok(Word::from_bool(enumerable).into())
     }
 
-    /// `__defineGetter__` and `__defineSetter__` on an ordinary object. The
-    /// frame has already converted the receiver, checked the function before
-    /// the key and run ToPropertyKey with hooks; this step defines the one
-    /// accessor half with native enumerable/configurable flags.
+    /// The `get` or `set` of a fresh descriptor object. A data descriptor has
+    /// neither, and an inherited one does not count.
+    fn descriptor_half(&self, descriptor: &R, half: &str) -> Result<R, Error> {
+        let R::Object(object) = descriptor else {
+            return Err(Error::Property);
+        };
+        match self
+            .realm
+            .space
+            .get_own_property(object.0.id, &PropertyKey::from(half))
+            .map_err(|_| Error::Heap)?
+        {
+            Some(Property::Data { value, .. }) => self.realm.load(value).map_err(|_| Error::Heap),
+            _ => Ok(UNDEFINED),
+        }
+    }
+
+    /// `__defineGetter__` and `__defineSetter__`. The frame has already
+    /// converted the receiver, checked the function before the key and run
+    /// ToPropertyKey with hooks; this step defines the one accessor half with
+    /// native enumerable/configurable flags. A proxy runs `defineProperty`.
     fn define_accessor(
         &self,
         receiver: &R,
@@ -613,12 +654,6 @@ impl Runtime<'_> {
         site: Site<'_>,
         setter: bool,
     ) -> Result<R, Error> {
-        let R::Object(object) = receiver else {
-            return Err(unsupported(site));
-        };
-        if object.is_proxy() {
-            return Err(unsupported(site));
-        }
         let function = argument(args, 2);
         if !matches!(function, R::Object(f) if f.is_callable()?) {
             let message = if setter {
@@ -632,16 +667,27 @@ impl Runtime<'_> {
             unreachable!("a callable getter or setter is an object")
         };
         let key = self.property_key(argument(args, 1), site)?;
+        let object = match receiver {
+            R::Object(object) => object,
+            // A definition on a temporary wrapper is unobservable. A String
+            // wrapper has properties of its own that could refuse it.
+            R::Scalar(_) | R::BigInt(_) | R::Symbol(_) => return Ok(UNDEFINED),
+            _ => return Err(unsupported(site)),
+        };
         let descriptor = if setter {
             Descriptor::accessor(None, Some(function.identity()), Some(true), Some(true))
         } else {
             Descriptor::accessor(Some(function.identity()), None, Some(true), Some(true))
         };
-        self.realm
-            .space
-            .define_own_property_validated(object.0.id, &key, &descriptor)
-            .map_err(|error| super::define_property::fail(self, error, site))?;
-        Ok(R::Scalar(Word::UNDEFINED))
+        let forwarded;
+        let destination = if object.is_proxy() {
+            forwarded = object.proxy_definition_target(key.clone(), &descriptor, false)?;
+            &forwarded
+        } else {
+            object
+        };
+        super::define_property::define_one(self, destination.0.id, &key, &descriptor, site, false)?;
+        Ok(UNDEFINED)
     }
 
     /// The first property `key` in the receiver's prototype chain decides the
@@ -686,6 +732,10 @@ impl Runtime<'_> {
         let space = &self.realm.space;
         let mut current = start;
         while let Some(id) = current {
+            // A primitive's chain is not walked in the frame.
+            if space.proxy_slots(id).map_err(|_| Error::Heap)?.is_some() {
+                return Err(unsupported(site));
+            }
             if let Some(property) = space
                 .get_own_property(id, &key)
                 .map_err(|error| self.fail(error, site))?

@@ -139,11 +139,15 @@ fn borrowed_methods() {
 }
 
 #[test]
-fn unsupported_native_paths_are_explicit() {
-    let source = "const g=createGlobalObject();g.RegExp({[Symbol.match]:true,source:'a'})";
-    let script = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
-    assert!(
-        matches!(script.execute_value(10_000), Err(Error::Unsupported { .. })),
+fn cross_realm_regexp_reads_match_and_constructor() {
+    // Recorded from the native shell: the other realm's `constructor` differs,
+    // so a copy is made, and an own `constructor` of that realm is returned as is.
+    let source = "const g=createGlobalObject();var p={[Symbol.match]:true,source:'a'};
+        var r=g.RegExp(p);var q={[Symbol.match]:true,source:'b',flags:'g',constructor:g.RegExp};
+        print(String(r),r===p,r instanceof g.RegExp,g.RegExp(q)===q,RegExp(q)===q)";
+    assert_eq!(
+        output(source, 100_000),
+        "/a/ false true true false",
         "{source}"
     );
 }
