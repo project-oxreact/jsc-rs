@@ -143,8 +143,9 @@ Each global context has a persistent realm. Scripts share bindings and the
 global object within that context. The [reentry client](src/embedding/reentry.c)
 installs C callbacks, updates a protected JavaScript object, collects garbage
 and calls a script function from C. It checks identity across nested throws
-and repeats the sequence in a second realm. Some operations, including JSON
-serialization and enumeration, still use snapshots.
+and repeats the sequence in a second realm. Ordinary objects support live
+JSON serialization and enumeration. Specialized objects such as typed arrays
+still use snapshots for some operations.
 
 ## Testing
 
@@ -179,7 +180,7 @@ cases exercised. Full compatibility and performance parity remain open.
 The [parity gate](tools/parity/README.md) records an eleven-case ledger
 against the pinned native shell and compares it with the Rust candidate in
 separate processes. It refuses an empty or truncated case set and keeps known
-failures red; `tools/parity/results/` holds the portable capture.
+failures red. See [the recorded results](tools/parity/results/red-list.md).
 
 ## Licensing
 

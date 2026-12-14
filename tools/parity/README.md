@@ -32,7 +32,7 @@ export WEBKIT_SOURCE=/path/to/WebKit            # required
 # NATIVE_JSC_BIN defaults to $WEBKIT_RELEASE/bin/jsc
 export CARGO_TARGET_DIR=/tmp/jsc-parity
 cargo build --locked --all-features
-tools/parity/clients.sh            # compares 11 C clients
+tools/parity/clients.sh            # compares 13 C clients
 tools/parity/capture.sh            # exits nonzero on JS or C differences
 ```
 
@@ -90,8 +90,19 @@ to retrieve the original comparison.
 candidate as separate processes. No reference and candidate code share an
 address space.
 
-## CI
+## Replay the Test262 sample
 
-CI is intentionally not wired in this change. The wrappers and `capture.sh`
-are the stable entry points; a later change can call them from CI after the
-red list is burn-down ready.
+With Python 3.11 or later, use the original screen from the unzipped finish map.
+The pinned WebKit Git object store must contain the scripts and harness files.
+A sparse checkout works if those blobs have already been fetched.
+
+```sh
+python3 tools/parity/replay262.py "$KIT/evidence/test262-screen.tsv" \
+    "$CARGO_TARGET_DIR/debug/jsc" "$NATIVE_JSC" > /tmp/test262-replay.tsv
+```
+
+This compares process exits on the same 2,048 scripts, using the map's
+strictness selection and four-second timeout. The report includes the
+prior Rust exit, native exit, current Rust exit and diagnostics. Exit 124
+marks a timeout. A clean exit does not establish full Test262 conformance.
+The script checks the harness and the input file before running any cases.

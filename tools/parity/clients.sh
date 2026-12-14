@@ -12,10 +12,11 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 export TZ=UTC LC_ALL=C.UTF-8
 ulimit -c 0
-for client in live reentry deferred session functions classes enumeration scripts external globals private client; do
+for client in live reentry deferred session constructors functions classes enumeration scripts external globals private client; do
     sources=("src/embedding/$client.c")
     case $client in
         live) sources=(tools/parity/probes/live.c) ;;
+        constructors) sources=(tests/finish_03/constructors.c) ;;
         client) sources+=(src/embedding/{objects,compare,values,contexts,keys,dates,typed}.c) ;;
     esac
     for build in native rust; do
