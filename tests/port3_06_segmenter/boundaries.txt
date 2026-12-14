@@ -1,0 +1,38 @@
+0 "é" undefined
+2 "\r\n" undefined
+4 "👩🏽‍💻" undefined
+11 "🇨🇦" undefined
+15 "🇫🇷" undefined
+19 "한" undefined
+22 "क्ष" undefined
+0 "\ud800" undefined
+1 "x" undefined
+2 "\udc00" undefined
+3 "\u0000" undefined
+4 "a" undefined
+0 "We're" true
+5 " " false
+6 "1,234.50" true
+14 "!" false
+15 "🛴" false
+0 "日本語" true
+3 " " false
+4 "カタカナ" true
+8 "。" false
+0 "ภาษา" true
+4 "ไทย" true
+7 "ดี" true
+0 "Été ! " undefined
+6 "Oui.\n" undefined
+11 "Fin？" undefined
+can't ! can't
+5 5 true true
+{"segment":"can't","index":0,"input":"can't!","isWordLike":true}
+{"segment":"can't","index":0,"input":"can't!","isWordLike":true}
+{"segment":"can't","index":0,"input":"can't!","isWordLike":true}
+{"segment":"can't","index":0,"input":"can't!","isWordLike":true}
+undefined
+undefined
+undefined
+true [object Segment String Iterator] A
+🇳🇿 true

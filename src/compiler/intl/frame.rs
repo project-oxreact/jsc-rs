@@ -5,6 +5,8 @@ mod display_names;
 mod list;
 mod plural;
 mod relative;
+#[cfg(feature = "system-icu")]
+mod segmenter;
 
 use crate::compiler::builtins::Host;
 use crate::compiler::conversion::Hint;
@@ -543,6 +545,16 @@ impl Compiler<'_> {
             crate::intl::Service::Relative => self.intl_relative_construct(construct),
             crate::intl::Service::DisplayNames if construct => self.intl_display_names_construct(),
             crate::intl::Service::DisplayNames => self.intl_display_names_call(),
+            #[cfg(feature = "system-icu")]
+            crate::intl::Service::Segmenter if construct => self.intl_segmenter_construct(),
+            #[cfg(feature = "system-icu")]
+            crate::intl::Service::Segmenter => {
+                self.throw_error(
+                    "TypeError",
+                    "calling Segmenter constructor without new is invalid",
+                )?;
+                Ok((self.constant(Word::UNDEFINED)?, 0))
+            }
         }
     }
 
@@ -556,6 +568,8 @@ impl Compiler<'_> {
             crate::intl::Service::Plural => self.intl_plural_method(name),
             crate::intl::Service::Relative => self.intl_relative_method(name),
             crate::intl::Service::DisplayNames => self.intl_display_names_method(name),
+            #[cfg(feature = "system-icu")]
+            crate::intl::Service::Segmenter => self.intl_segmenter_method(name),
         }
     }
 }

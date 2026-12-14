@@ -1624,7 +1624,7 @@ impl Realm {
         let object_constructor = self.install_object(global, object, function_prototype)?;
         let reflect = self.install_reflect(global, object, function_prototype)?;
         let (date, date_constructor) = self.install_date(global, object, function_prototype)?;
-        let intl = self.install_intl(global, object, function_prototype)?;
+        let intl = self.install_intl(global, object, function_prototype, iterator_prototype)?;
         let temporal = self.install_temporal(global, object, function_prototype)?;
         let mut roots = Prototypes {
             script_lexicals: None,
