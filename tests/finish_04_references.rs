@@ -92,6 +92,11 @@ const CASES: &[(&str, &str)] = &[
             try{eval(s)}catch(e){print(e.name)}"#,
         "SyntaxError\nSyntaxError\nSyntaxError\nSyntaxError\nSyntaxError",
     ),
+    // Test262 annexB/language/statements/labeled/function-declaration.js
+    (
+        "print(typeof g);a:b:function g(){return 3}print(g());{l:function h(){return 4}}print(h())",
+        "function\n3\n4",
+    ),
 ];
 
 fn replay(shell: impl AsRef<OsStr>) {

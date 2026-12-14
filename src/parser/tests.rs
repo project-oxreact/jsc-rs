@@ -363,6 +363,8 @@ const VALID: &[&str] = &[
     "'use strict';{f();function f(){}}",
     "{function f(){} function f(){}}",
     "if(1)function f(){}else function f(){}",
+    "outer: inner: function f() {}",
+    "{ l: function g() {} }",
     "function g(f){{function f(){}}}",
     "{function f(){}}let f;",
     "try{}catch(f){{function f(){}}}",
@@ -606,6 +608,12 @@ const INVALID: &[&str] = &[
     "'use strict'; {function f(){} function f(){}}",
     "'use strict'; if(1)function f(){}",
     "while(false)function f(){}",
+    "'use strict'; l: function f(){}",
+    "l: function* f(){}",
+    "l: async function f(){}",
+    "if(0) l: function f(){}",
+    "if(0) function* f(){}",
+    "while(0) l: function f(){}",
     "{var f;function f(){}}",
     "{function f(){} {var f}}",
     "{let f;function f(){}}",
@@ -959,11 +967,7 @@ const INVALID: &[&str] = &[
     "[1 2]",
 ];
 
-const UNSUPPORTED: &[&str] = &[
-    "@dec class C{}",
-    "import x from 'm'",
-    "export const x=1",
-];
+const UNSUPPORTED: &[&str] = &["@dec class C{}", "import x from 'm'", "export const x=1"];
 
 #[test]
 fn script_syntax_corpus() {
