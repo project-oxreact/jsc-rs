@@ -72,10 +72,11 @@
 //! JSObjectMakeFunction compiles a live function in the context's realm. Its
 //! text and name match native JSC for C callers. A script's toString omits
 //! the name when the body spells it or uses eval, to avoid binding it there.
-//! JSObjectMakeConstructor objects have construct behavior only and cannot
-//! yet be passed into scripts. JSObjectCallAsConstructor also constructs
-//! script functions and classes, and JSValueIsInstanceOfConstructor covers
-//! both kinds. JSValueToStringCopy of a script function runs in its realm.
+//! JSObjectMakeConstructor objects construct from C only: a script sees an
+//! ordinary object and `new` throws. JSObjectCallAsConstructor also
+//! constructs script functions and classes, and
+//! JSValueIsInstanceOfConstructor covers both kinds. JSValueToStringCopy of a
+//! script function runs in its realm.
 //! Detached objects with private slots cannot be imported into scripts.
 //!
 //! JSClassCreate accepts version-zero classes with an optional
