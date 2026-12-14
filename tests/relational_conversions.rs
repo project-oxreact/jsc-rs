@@ -159,21 +159,26 @@ fn text(source: &str) -> String {
         .to_string()
 }
 
-fn refused(source: &str, what: &str) {
-    let error = eval(source).expect_err(source);
-    assert!(
-        error.contains("Unsupported") && error.contains(what),
-        "{source}\n{error}"
-    );
-}
-
 #[test]
-fn a_value_without_text_to_convert_is_refused_by_name() {
-    // The source of a class and of a native function converts to text as it
-    // does natively. The default string of a proxy is not available here.
+fn a_value_converts_to_text_as_it_does_natively() {
+    // The source of a class and of a native function, and the default string
+    // of a proxy, convert to text as they do natively.
     assert_eq!(text("(class K {}) < 'x'"), "true");
     assert_eq!(text("Math.abs >= 'x'"), "false");
-    refused("'x' > new Proxy({}, {})", "Proxy operation");
+    assert_eq!(text("'x' > new Proxy({}, {})"), "true");
+    // A revoked proxy and a throwing hook still throw.
+    assert_eq!(
+        text(
+            "var p = Proxy.revocable({}, {}); p.revoke(); p = p.proxy; try { 'x' > p; 'no throw' } catch (e) { e.constructor.name + ': ' + e.message }"
+        ),
+        "TypeError: Proxy has already been revoked. No more operations are allowed to be performed on it"
+    );
+    assert_eq!(
+        text(
+            "var p = new Proxy({}, { get() { throw new EvalError('trap'); } }); try { 'x' > p; 'no throw' } catch (e) { e.constructor.name + ': ' + e.message }"
+        ),
+        "EvalError: trap"
+    );
     // A proxy with hooks of its own converts through them.
     assert_eq!(
         text("var p = new Proxy({ valueOf() { return 5; } }, {}); (p > 4) + ',' + (p <= 4)"),

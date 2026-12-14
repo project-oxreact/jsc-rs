@@ -163,6 +163,7 @@ fn text(source: &str) -> String {
         .to_string()
 }
 
+#[cfg(not(feature = "system-icu"))]
 fn refused(source: &str, what: &str) {
     let error = eval(source).expect_err(source);
     assert!(
@@ -172,7 +173,7 @@ fn refused(source: &str, what: &str) {
 }
 
 #[test]
-fn a_value_without_text_to_convert_is_refused_by_name() {
+fn a_value_converts_to_text_as_it_does_natively() {
     assert_eq!(
         text("Math.abs + 1"),
         "function abs() {\n    [native code]\n}1"
@@ -181,8 +182,21 @@ fn a_value_without_text_to_convert_is_refused_by_name() {
         text("(function () {}).bind(null) + ''"),
         "function () {\n    [native code]\n}"
     );
-    refused("new Proxy({}, {}) + 1", "Proxy operation");
-    refused("`${new Proxy({}, {})}`", "Proxy operation");
+    assert_eq!(text("new Proxy({}, {}) + 1"), "[object Object]1");
+    assert_eq!(text("`${new Proxy({}, {})}`"), "[object Object]");
+    // A revoked proxy and a throwing hook still throw.
+    assert_eq!(
+        text(
+            "var p = Proxy.revocable({}, {}); p.revoke(); p = p.proxy; try { p + 1; 'no throw' } catch (e) { e.constructor.name + ': ' + e.message }"
+        ),
+        "TypeError: Proxy has already been revoked. No more operations are allowed to be performed on it"
+    );
+    assert_eq!(
+        text(
+            "var p = new Proxy({}, { get() { throw new EvalError('trap'); } }); try { p + 1; 'no throw' } catch (e) { e.constructor.name + ': ' + e.message }"
+        ),
+        "EvalError: trap"
+    );
     // One that answers every conversion step has no default left to read.
     assert_eq!(
         text(

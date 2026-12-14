@@ -161,22 +161,26 @@ fn text(source: &str) -> String {
         .to_string()
 }
 
-fn refused(source: &str, what: &str) {
-    let error = eval(source).expect_err(source);
-    assert!(
-        error.contains("Unsupported") && error.contains(what),
-        "{source}\n{error}"
-    );
-}
-
 #[test]
-fn a_proxy_without_hooks_is_refused_by_name() {
-    // The default string of a proxy is not available here, where a class and
-    // a native function give NaN as they do natively.
+fn a_proxy_without_hooks_converts_as_an_object() {
+    // A proxy, a class and a native function give NaN as they do natively.
     assert_eq!(text("-(class K {})"), "NaN");
     assert_eq!(text("+Math.abs"), "NaN");
-    refused("-new Proxy({}, {})", "Proxy operation");
-    refused("var p = new Proxy({}, {}); p++", "Proxy operation");
+    assert_eq!(text("-new Proxy({}, {})"), "NaN");
+    assert_eq!(text("var p = new Proxy({}, {}); p++"), "NaN");
+    // A revoked proxy and a throwing hook still throw.
+    assert_eq!(
+        text(
+            "var p = Proxy.revocable({}, {}); p.revoke(); p = p.proxy; try { -p; 'no throw' } catch (e) { e.constructor.name + ': ' + e.message }"
+        ),
+        "TypeError: Proxy has already been revoked. No more operations are allowed to be performed on it"
+    );
+    assert_eq!(
+        text(
+            "var p = new Proxy({}, { get() { throw new EvalError('trap'); } }); try { -p; 'no throw' } catch (e) { e.constructor.name + ': ' + e.message }"
+        ),
+        "EvalError: trap"
+    );
     // A proxy with hooks of its own converts through them.
     assert_eq!(
         text(
