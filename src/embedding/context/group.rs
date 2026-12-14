@@ -21,14 +21,14 @@ struct Registry {
     private: HashMap<usize, AtomicPtr<c_void>>,
 }
 
-// Group storage already keeps every published object until group teardown.
-// Keep its creating realm for exactly that lifetime, without a Membership
+// Keep the creating realm until group teardown, without a Membership
 // (which would keep the group alive). Only a reverse lookup issues a
 // borrowed context handle independently of the explicit retain count.
 struct Realm {
     context: Arc<OpaqueJSContext>,
     borrowed: bool,
     objects: Vec<usize>,
+    survivors: usize,
 }
 
 static REGISTRY: LazyLock<Mutex<Registry>> = LazyLock::new(Mutex::default);
@@ -198,6 +198,7 @@ impl OpaqueJSContext {
             Realm {
                 context,
                 borrowed: false,
+                survivors: 0,
                 objects,
             }
         });
@@ -213,13 +214,18 @@ impl OpaqueJSContext {
 }
 
 impl OpaqueJSContext {
-    pub(super) fn unregister_objects(&self, dead: &std::collections::HashSet<usize>) {
-        if dead.is_empty() {
-            return;
-        }
+    pub(super) fn last_live_count(&self) -> Option<usize> {
+        Some(REGISTRY.lock().ok()?.realms.get(&self.id)?.survivors)
+    }
+
+    pub(super) fn retire_objects(&self, dead: &std::collections::HashSet<usize>, survivors: usize) {
         if let Ok(mut registry) = REGISTRY.lock()
             && let Some(realm) = registry.realms.get_mut(&self.id)
         {
+            realm.survivors = survivors;
+            if dead.is_empty() {
+                return;
+            }
             realm.objects.retain(|id| !dead.contains(id));
             for id in dead {
                 registry.owners.remove(id);
