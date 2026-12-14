@@ -820,6 +820,36 @@ pub(crate) fn parse_plain_date_string(input: &str) -> Option<ParsedPlainDateStri
     })
 }
 
+/// Short partial dates admit annotations but no time. Full forms validate
+/// the complete date before discarding the unrepresented component.
+pub(super) fn parse_partial_date(input: &str, year_month: bool) -> Option<(i32, u8, u8)> {
+    let (year, month, day, calendar) = if let Some(date) = parse_plain_date_string(input) {
+        (date.year, date.month, date.day, date.calendar)
+    } else {
+        let mut cur = Cursor::new(input)?;
+        let (year, month, day) = if year_month {
+            let (y, m) = parse_date_spec_year_month(&mut cur)?;
+            (y, m, 1)
+        } else {
+            let (m, d) = parse_date_spec_month_day(&mut cur)?;
+            (1972, m, d)
+        };
+        let calendar = parse_trailing_tokens(&mut cur, false)?;
+        if !cur.at_end() {
+            return None;
+        }
+        (year, month, day, calendar)
+    };
+    if let Some(id) = calendar {
+        CalendarId::from_builtin_str(id)?;
+    }
+    Some(if year_month {
+        (year, month, 1)
+    } else {
+        (1972, month, day)
+    })
+}
+
 /// Validates and constructs a [`PlainDate`] from an ISO date-time string.
 pub(crate) fn plain_date_from_string(input: &str) -> Result<PlainDate, TemporalError> {
     let parsed = parse_plain_date_string(input)
