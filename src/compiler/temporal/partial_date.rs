@@ -41,6 +41,8 @@ pub(crate) enum PartialOp {
     Compare,
     Get(&'static str),
     Format,
+    LocaleOption(&'static str),
+    LocaleFormat,
     ToDate,
     AddFields(bool),
     AddString(bool),
@@ -265,6 +267,22 @@ impl Compiler<'_> {
                     }
                     "with" => self.partial_with(kind, first),
                     "toPlainDate" => self.partial_to_date(kind, first),
+                    "toLocaleString" => {
+                        let (locales, options) = self.intl_locales_and_options()?;
+                        let mut args = vec![this, locales];
+                        for key in crate::temporal::partial_date::LOCALE_OPTIONS {
+                            let value = match key {
+                                "hour12" => self.iterator_member(options, key)?,
+                                "fractionalSecondDigits" => {
+                                    let v = self.iterator_member(options, key)?;
+                                    self.primitive(v, (0, 0), Hint::Number)?
+                                }
+                                _ => self.intl_option_text(options, key)?,
+                            };
+                            args.push(self.partial(PartialOp::LocaleOption(key), &[value])?);
+                        }
+                        Ok((self.partial(PartialOp::LocaleFormat, &args)?, 2))
+                    }
                     "toString" => {
                         self.temporal_host(
                             TemporalOp::ValidateOptionsObject(
