@@ -12,13 +12,19 @@ const locales = ('en en-US en-GB en-CA en-AU en-IN de de-DE de-AT de-CH fr fr-FR
 function encode(value) {
     return Array.from(value, c => c.codePointAt(0).toString(16)).join(',');
 }
+// Reuse the complete digit repertoire already in DurationFormat. Reject
+// omitted symbol rows unless only the ten decimal digits differ from latn.
+const digits = new Map(read("duration/data.tsv").split("\n")
+    .filter(line => line.startsWith("digits\t"))
+    .map(line => line.split("\t").slice(1)));
 for (const locale of locales) {
     const defaults = new Intl.NumberFormat(locale).resolvedOptions();
     if (defaults.locale !== locale) throw new Error("Unexpected locale fallback for " + locale);
-    const systems = new Set([defaults.numberingSystem, 'latn', 'arab']);
+    const systems = new Set([defaults.numberingSystem, 'latn', 'arab', 'arabext']);
     if (/^(en|hi|th|bn|fa|ar)/.test(locale))
-        for (const id of ['deva', 'thai', 'beng', 'arabext', 'fullwide']) systems.add(id);
-    for (const numberingSystem of systems) {
+        for (const id of ['deva', 'thai', 'beng', 'fullwide']) systems.add(id);
+    let latin;
+    for (const numberingSystem of new Set([...systems,...Intl.supportedValuesOf("numberingSystem")])) {
         const make = options => new Intl.NumberFormat(locale, { numberingSystem, ...options });
         const format = make({});
         if (format.resolvedOptions().numberingSystem !== numberingSystem)
@@ -47,11 +53,17 @@ for (const locale of locales) {
         ];
         // Decimal and percent patterns may use different grouping (e.g. bn).
         const grouping = (parts, four) => [
-            parts.filter(p => p.type === 'integer').at(-2).value.length,
+            Array.from(parts.filter(p => p.type === 'integer').at(-2).value).length,
             +four.some(p => p.type === 'group')
         ];
-        print([locale, numberingSystem, ...grouping(sample, format.formatToParts(1234)),
-            ...grouping(percent, percentFormat.formatToParts(12.34)),
-            ...values.map(encode)].join('\t') + '\t.');
+        const groups = [...grouping(sample, format.formatToParts(1234)),
+            ...grouping(percent, percentFormat.formatToParts(12.34))];
+        if (values[9] !== digits.get(numberingSystem)) throw new Error("Digit mismatch " + numberingSystem);
+        const fields = JSON.stringify([...groups,...values.filter((_,i)=>i!==9)]);
+        if (numberingSystem === "latn") latin = fields;
+        if (systems.has(numberingSystem))
+            print([locale, numberingSystem, ...groups, ...values.map(encode)].join('\t') + '\t.');
+        else if (fields !== latin)
+            throw new Error("Missing symbols " + locale + "/" + numberingSystem);
     }
 }

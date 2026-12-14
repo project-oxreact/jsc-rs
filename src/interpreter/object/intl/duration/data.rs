@@ -68,7 +68,7 @@ pub(in super::super) fn available() -> &'static [String] {
     &DATA.locales
 }
 
-struct Systems;
+pub(in super::super) struct Systems;
 impl LocaleData for Systems {
     fn supported_values(&mut self, locale: &str, _: &str) -> Vec<String> {
         let Some(default) = DATA.rows.get(locale).and_then(|s| s.split(',').next()) else {
@@ -316,15 +316,7 @@ pub(super) fn profile(
     };
     let grouping = (width, fields.next() == Some("0"));
     let mut symbol = || decode(fields.next().ok_or(Error::Heap)?);
-    let digits = DATA
-        .digits
-        .get(system.as_str())
-        .ok_or(Error::Heap)?
-        .chars()
-        .map(|c| c.to_string())
-        .collect::<Vec<_>>()
-        .try_into()
-        .map_err(|_| Error::Heap)?;
+    let digits = digits(&system)?;
     // Only finite decimal fields occur in a validated Temporal duration.
     let decimal = symbol()?;
     let group = symbol()?;
@@ -365,4 +357,15 @@ pub(in super::super) fn default_system(locale: &str) -> &'static str {
         .split(',')
         .next()
         .expect("numbering system column")
+}
+
+pub(in super::super) fn digits(system: &str) -> Result<[String; 10], Error> {
+    DATA.digits
+        .get(system)
+        .ok_or(Error::Heap)?
+        .chars()
+        .map(|c| c.to_string())
+        .collect::<Vec<_>>()
+        .try_into()
+        .map_err(|_| Error::Heap)
 }

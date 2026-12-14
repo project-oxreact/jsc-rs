@@ -29,7 +29,7 @@ pub(super) fn resolve(
 
 #[cfg(not(feature = "system-icu"))]
 pub(super) struct Patterns {
-    style: Option<&'static str>,
+    style: Option<std::borrow::Cow<'static, str>>,
     currency: Option<CurrencyLayout>,
     scales: Vec<(i32, &'static str)>,
     plural: &'static str,
@@ -122,12 +122,20 @@ impl Patterns {
                 group,
                 decimal,
             });
-            (r.currency_display == CurrencyDisplay::Name).then_some(record)
+            (r.currency_display == CurrencyDisplay::Name)
+                .then_some(std::borrow::Cow::Borrowed(record))
         } else if let Some(unit) = &r.unit {
-            Some(
-                get(&format!("{}/{unit}", unit_display(r.unit_display)))
-                    .ok_or(NumberFormatError::Unsupported("unit pattern unavailable"))?,
-            )
+            let display = unit_display(r.unit_display);
+            Some(if unit.contains("-per-") {
+                std::borrow::Cow::Owned(compound::pattern(locale, display, unit).ok_or(
+                    NumberFormatError::Unsupported("compound unit pattern unavailable"),
+                )?)
+            } else {
+                std::borrow::Cow::Borrowed(
+                    get(&format!("{display}/{unit}"))
+                        .ok_or(NumberFormatError::Unsupported("unit pattern unavailable"))?,
+                )
+            })
         } else {
             None
         };
@@ -393,7 +401,7 @@ impl Formatter {
             literal(&mut parts, &self.data.percent[1]);
         }
         if let Some(currency) = &self.patterns.currency {
-            if let Some(name) = self.patterns.style {
+            if let Some(name) = self.patterns.style.as_deref() {
                 parts = apply(
                     name,
                     category,
@@ -422,7 +430,13 @@ impl Formatter {
         result.extend(parts);
         // A unit pattern can surround the entire signed number (e.g. Korean).
         if r.unit.is_some() {
-            result = apply(self.patterns.style.unwrap(), category, false, None, result);
+            result = apply(
+                self.patterns.style.as_deref().unwrap(),
+                category,
+                false,
+                None,
+                result,
+            );
         }
         Ok(result)
     }

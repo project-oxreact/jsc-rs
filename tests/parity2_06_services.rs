@@ -45,3 +45,11 @@ fn live_services_cross_types_and_realm_identity() {
         include_str!("parity2_06_services/live.txt"),
     );
 }
+
+#[test]
+fn numbering_systems_compound_patterns_and_currency_coverage() {
+    pair(
+        include_str!("parity2_06_services/portable.js"),
+        include_str!("parity2_06_services/portable.txt"),
+    );
+}

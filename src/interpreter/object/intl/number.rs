@@ -37,11 +37,13 @@
 mod patterns;
 pub(super) use patterns::duration_unit;
 #[cfg(not(feature = "system-icu"))]
+mod compound;
+#[cfg(not(feature = "system-icu"))]
 mod range;
 use super::*;
 use crate::intl;
 #[cfg(not(feature = "system-icu"))]
-use crate::intl::{LocaleData, LocaleMatcher, ResolveLocaleOptions};
+use crate::intl::{LocaleMatcher, ResolveLocaleOptions};
 use crate::intl_number_format::*;
 use std::sync::LazyLock;
 
@@ -52,8 +54,9 @@ struct Data {
 }
 
 #[cfg(not(feature = "system-icu"))]
+#[derive(Clone)]
 struct Symbols {
-    system: &'static str,
+    system: String,
     decimal_grouping: (usize, bool),
     percent_grouping: (usize, bool),
     symbols: NumberSymbols,
@@ -138,7 +141,7 @@ static DATA: LazyLock<Data> = LazyLock::new(|| {
             (width, four == "0")
         };
         rows.push(Symbols {
-            system,
+            system: system.into(),
             decimal_grouping: grouping(group_size, group_four),
             percent_grouping: grouping(percent_size, percent_four),
             symbols: NumberSymbols {
@@ -164,18 +167,6 @@ static DATA: LazyLock<Data> = LazyLock::new(|| {
     data
 });
 
-#[cfg(not(feature = "system-icu"))]
-struct Systems;
-#[cfg(not(feature = "system-icu"))]
-impl LocaleData for Systems {
-    fn supported_values(&mut self, locale: &str, _: &str) -> Vec<String> {
-        DATA.rows[locale]
-            .iter()
-            .map(|row| row.system.to_owned())
-            .collect()
-    }
-}
-
 #[derive(PartialEq, Eq)]
 pub(super) struct Key {
     locale: intl::ResolvedLocale,
@@ -195,7 +186,7 @@ pub(super) struct Formatter {
     #[cfg(feature = "system-icu")]
     system: String,
     #[cfg(not(feature = "system-icu"))]
-    data: &'static Symbols,
+    data: std::borrow::Cow<'static, Symbols>,
     #[cfg(not(feature = "system-icu"))]
     default_system: &'static str,
     resolved: ResolvedNumberFormat,
@@ -259,14 +250,14 @@ impl Formatter {
                 LocaleMatcher::Lookup,
                 &request,
                 &["nu"],
-                &mut Systems,
+                &mut duration::data::Systems,
             )
         };
         if locale.extensions.is_empty() {
             #[cfg(feature = "system-icu")]
             let default = duration::data::default_system(&locale.data_locale);
             #[cfg(not(feature = "system-icu"))]
-            let default = DATA.rows[locale.data_locale.as_str()][0].system;
+            let default = DATA.rows[locale.data_locale.as_str()][0].system.as_str();
             locale.extensions.push(("nu".into(), default.into()));
         }
         locale
@@ -293,16 +284,27 @@ impl Formatter {
     fn from_key(key: &Key) -> Result<Self, NumberFormatError> {
         let resolved = &key.locale;
         let rows = &DATA.rows[resolved.data_locale.as_str()];
-        let data = resolved
-            .extensions
-            .first()
-            .and_then(|(_, system)| rows.iter().find(|row| row.system == system))
-            .unwrap_or(&rows[0]);
+        let system = &resolved.extensions[0].1;
+        let data = if let Some(symbols) = rows.iter().find(|row| row.system == *system) {
+            std::borrow::Cow::Borrowed(symbols)
+        } else {
+            // The generator verifies the remaining systems share every
+            // non-digit field with latn. Expand only the requested mapping.
+            let mut symbols = rows
+                .iter()
+                .find(|row| row.system == "latn")
+                .unwrap()
+                .clone();
+            symbols.system.clone_from(system);
+            symbols.symbols.digits = duration::data::digits(system)
+                .map_err(|_| NumberFormatError::Unsupported("numbering system unavailable"))?;
+            std::borrow::Cow::Owned(symbols)
+        };
         let digits = patterns::resolve(&key.options)?;
         let patterns = patterns::Patterns::new(&resolved.data_locale, &digits)?;
         Ok(Self {
             locale: resolved.locale.clone(),
-            default_system: rows[0].system,
+            default_system: &rows[0].system,
             data,
             resolved: digits,
             patterns,
@@ -831,7 +833,7 @@ impl Runtime<'_> {
         #[cfg(feature = "system-icu")]
         let system = &formatter.system;
         #[cfg(not(feature = "system-icu"))]
-        let system = formatter.data.system;
+        let system = &formatter.data.system;
         put("numberingSystem", R::text(system))?;
         put(
             "style",

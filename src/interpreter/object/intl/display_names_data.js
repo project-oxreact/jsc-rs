@@ -15,7 +15,7 @@ const codes = {
     language: words("af am ar bg bn ca cs da de de-AT de-CH el en fil no sh tl uz yue en-AU en-CA en-GB en-US es es-419 es-ES es-MX et fa fi fr fr-CA fr-CH he hi hr hu id it ja ko lt lv ms nb nl nl-BE pl pt pt-BR pt-PT ro ru sk sl sr sv sw ta th tr uk und ur vi zh zh-Hans zh-Hant"),
     region: words("001 150 419 AF AQ CD MD MM RS AE AR AT AU BE BR CA CH CL CN CO CZ DE DK EG ES FI FR GB GR HK HU ID IE IL IN IR IT JP KR MX NL NO NZ PE PH PK PL PT RO RU SA SE SG TH TR TW UA US VE VN ZA ZZ"),
     script: words("Arab Armn Beng Cyrl Deva Grek Hang Hans Hant Hebr Hira Jpan Kana Kore Latn Taml Thai Zyyy Zzzz"),
-    currency: words("AED ARS AUD BRL CAD CHF CNY CZK DKK EUR GBP HKD HUF IDR ILS INR JPY KRW MXN NOK NZD PLN RUB SEK SGD THB TRY TWD USD XXX ZAR"),
+    currency: Intl.supportedValuesOf("currency"),
     calendar: words("buddhist chinese coptic dangi ethioaa ethiopic gregory hebrew indian islamic islamic-civil islamic-rgsa islamic-tbla islamic-umalqura iso8601 japanese persian roc"),
     dateTimeField: words("era year quarter month weekOfYear weekday day dayPeriod hour minute second timeZoneName"),
 };
