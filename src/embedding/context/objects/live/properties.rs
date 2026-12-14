@@ -72,9 +72,11 @@ impl OpaqueJSContext {
                 }
             }
             let key = key.resolve(ctx, session)?;
-            let value = object
-                .embedding_get(key)
-                .map_err(|_| Failure::Unsupported)?;
+            let value = match object.embedding_get(key) {
+                Ok(value) => value,
+                Err(crate::interpreter::Error::Accessor(call)) => accessor(session, *call)?,
+                Err(_) => return Err(Failure::Unsupported),
+            };
             ctx.export(session, value)
         })
     }
@@ -126,9 +128,13 @@ impl OpaqueJSContext {
             } else {
                 ctx.import(session, input)?
             };
-            object
-                .embedding_put(prop, value, (flags != 0).then(|| slot.attributes()))
-                .map_err(|_| Failure::Execution)?;
+            match object.embedding_put(prop, value, (flags != 0).then(|| slot.attributes())) {
+                Ok(()) => (),
+                Err(crate::interpreter::Error::Accessor(call)) => {
+                    return accessor(session, *call).map(drop);
+                }
+                Err(_) => return Err(Failure::Execution),
+            }
             // Keep the view used by detached JSON graphs and C prototypes
             // coherent with writes through the embedding API.
             let mut values = ctx.values.lock().map_err(|_| Failure::Execution)?;
@@ -236,6 +242,82 @@ impl OpaqueJSContext {
             }
             let mut values = ctx.values.lock().map_err(|_| Failure::Execution)?;
             ctx.change_prototype(&mut values, id, input, prototypes::Setter::Direct)
+        })
+    }
+}
+
+// Property calls run only after the heap and group borrows have ended.
+// These operations have no C dispatch channel. Refuse nested host requests
+// and finish unwinding the inner request before returning to the caller.
+fn invoke(
+    session: &mut Persistent,
+    function: RuntimeValue,
+    receiver: RuntimeValue,
+    args: &[RuntimeValue],
+) -> Result<RuntimeValue, Failure> {
+    use crate::compiler::{PersistentOutcome, PersistentStep};
+    let mut step = session
+        .call(
+            function,
+            receiver,
+            args,
+            crate::embedding::INSTRUCTION_BUDGET,
+        )
+        .map_err(|_| Failure::Execution)?;
+    let mut refused = false;
+    while let PersistentStep::Host(_) = step {
+        refused = true;
+        step = session
+            .resume(Err(RuntimeValue::text("host function unavailable")))
+            .map_err(|_| Failure::Execution)?;
+    }
+    match step {
+        PersistentStep::Done(PersistentOutcome::Value(value)) if !refused => Ok(value),
+        _ => Err(Failure::Execution),
+    }
+}
+
+fn accessor(
+    session: &mut Persistent,
+    call: crate::interpreter::AccessorCall,
+) -> Result<RuntimeValue, Failure> {
+    let (function, receiver, argument) = call.embedding_call().map_err(|_| Failure::Unsupported)?;
+    invoke(session, function, receiver, argument.as_slice())
+}
+
+impl OpaqueJSContext {
+    pub(in crate::embedding::context::objects) fn live_json(
+        &self,
+        owner: usize,
+        id: usize,
+        indent: u32,
+        limit: usize,
+    ) -> Result<Option<String>, Failure> {
+        self.on_object(owner, id, move |_, session, object| {
+            let intrinsic = object
+                .embedding_stringify()
+                .map_err(|_| Failure::Execution)?;
+            let result = invoke(
+                session,
+                intrinsic,
+                ValueBits::UNDEFINED.into(),
+                &[
+                    RuntimeValue::Object(object),
+                    ValueBits::UNDEFINED.into(),
+                    ValueBits::from_u32(indent.min(10)).into(),
+                ],
+            )?;
+            if matches!(result,RuntimeValue::Scalar(word) if word.is_undefined()) {
+                return Ok(None);
+            }
+            let units = result
+                .try_string_units(limit)
+                .map_err(|_| Failure::Execution)?;
+            let text = String::from_utf16(&units).map_err(|_| Failure::Execution)?;
+            if text.len() > limit {
+                return Err(Failure::Execution);
+            }
+            Ok(Some(text))
         })
     }
 }

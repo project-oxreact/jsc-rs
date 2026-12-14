@@ -217,3 +217,31 @@ impl ObjectRef {
         })
     }
 }
+
+impl crate::interpreter::AccessorCall {
+    /// Object-space lookup has finished. Only ordinary accessor calls can
+    /// run as independent requests. Proxy traps require a continuation.
+    pub(crate) fn embedding_call(self) -> Result<(R, R, Option<R>), Error> {
+        if self.proxy.is_some() || self.reflect {
+            return Err(Error::Property);
+        }
+        Ok((R::Object(self.function), self.receiver, self.argument))
+    }
+}
+
+impl ObjectRef {
+    /// The API calls the intrinsic even if script replaced globalThis.JSON.
+    /// The private callee never becomes a property visible to script.
+    pub(crate) fn embedding_stringify(&self) -> Result<R, Error> {
+        let realm = &self.0.realm;
+        realm.collect()?;
+        let function = realm
+            .vm_function(realm.prototypes()?.function_prototype)
+            .map_err(|_| Error::Heap)?;
+        realm.host_constructors.borrow_mut().insert(
+            function,
+            HostConstructor::Builtin(BuiltinFrame::JsonStringify),
+        );
+        realm.load(function)
+    }
+}
