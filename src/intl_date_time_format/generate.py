@@ -8,8 +8,12 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 
-icu=c.CDLL('libicui18n.so.78')
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "intl/services"))
+from pinned import load_icu
+
+icu=load_icu()
 icu.udatpg_open_78.restype=c.c_void_p
 icu.udat_open_78.restype=c.c_void_p
 ids=['en-US','en-GB','de-DE','fr-FR','ar-EG','en-US-u-ca-iso8601']
@@ -60,3 +64,6 @@ with open('patterns.tsv','w') as f:
 
 js='const ids='+json.dumps(ids[:5])+';'+Path('names.js').read_text()
 Path('names.tsv').write_bytes(subprocess.check_output([os.environ['NATIVE_JSC'],'-e',js]))
+
+js='const ids='+json.dumps(ids)+';'+Path('numbers.js').read_text()
+Path('numbers.tsv').write_bytes(subprocess.check_output([os.environ['NATIVE_JSC'],'-e',js]))

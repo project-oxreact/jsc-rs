@@ -390,17 +390,42 @@ fn negotiate(
     } else {
         select("hc", o.hour_cycle, &["h11", "h12", "h23", "h24"])
     };
-    #[cfg(feature = "system-icu")]
     let systems = services::supported_values("numberingSystem").unwrap();
-    #[cfg(not(feature = "system-icu"))]
-    let systems = ["latn", "arab", "arabext", "deva", "beng", "fullwide"];
     let digits = select("nu", o.numbering_system, &systems).unwrap_or(row[2]);
     let mut locale = matched.locale.clone();
     if !additions.is_empty() {
         locale.push_str("-u");
         locale.push_str(&additions);
     }
-    (locale, matched.locale, calendar, digits, cycle)
+    // JSC leaves absent ca and nu keys out of the ICU data locale. An
+    // explicit default calendar can trigger a different era pattern.
+    // Keep that distinction in the formatter cache as well.
+    #[cfg(feature = "system-icu")]
+    let data_locale = {
+        let has = |key| {
+            extension
+                .as_ref()
+                .is_some_and(|tag| tag.keyword_value(key).is_some())
+        };
+        let ca = o.calendar.is_some() || has("ca");
+        let nu = o.numbering_system.is_some() || has("nu");
+        let mut id = matched.locale;
+        if ca || nu {
+            id.push_str("-u");
+        }
+        if ca {
+            id.push_str("-ca-");
+            id.push_str(calendar);
+        }
+        if nu {
+            id.push_str("-nu-");
+            id.push_str(digits);
+        }
+        id
+    };
+    #[cfg(not(feature = "system-icu"))]
+    let data_locale = matched.locale;
+    (locale, data_locale, calendar, digits, cycle)
 }
 
 /// Fully resolved inputs for immutable formatter data. No caller string or
@@ -576,19 +601,14 @@ impl DateTimeFormat {
             o.day = Some(Numeric::Numeric);
         }
         #[cfg(feature = "system-icu")]
-        let (backend, pattern) = icu::Format::new(
-            format!("{base}-u-ca-{calendar}-nu-{numbering_system}"),
-            &time_zone,
-            o,
-            cycle,
-        )
-        .ok_or(FormatError::Unsupported("ICU date pattern"))?;
+        let (backend, pattern) = icu::Format::new(base, &time_zone, o, cycle)
+            .ok_or(FormatError::Unsupported("ICU date pattern"))?;
         #[cfg(not(feature = "system-icu"))]
         let (backend, pattern) = portable::Format::new(
             &base,
             calendar,
             numbering_system,
-            _offset.unwrap_or(0),
+            _offset,
             Options {
                 time_zone: Some(time_zone.as_str()),
                 ..o
@@ -838,7 +858,7 @@ fn offset_minutes(zone: &str) -> Option<i32> {
 
 pub(crate) fn resolve_time_zone(zone: Option<&str>) -> Result<(String, Option<i32>), FormatError> {
     let Some(zone) = zone else {
-        return Ok((host_time_zone(), None));
+        return resolve_time_zone(Some(&host_time_zone()));
     };
     if let Some(minutes) = offset_minutes(zone) {
         let sign = if minutes < 0 { '-' } else { '+' };
@@ -874,14 +894,18 @@ pub(crate) fn resolve_time_zone(zone: Option<&str>) -> Result<(String, Option<i3
         }
         return Ok((format!("Etc/GMT{suffix}"), Some(offset * 3_600_000)));
     }
-    #[cfg(feature = "system-icu")]
-    if crate::date_zone::DateCache::new(zone).is_ok() {
-        return Ok((zone.to_owned(), None));
-    }
-    Err(invalid())
+    // The inventory already validated the name. Let the selected backend
+    // bind the zone once, when constructing its formatter.
+    Ok((zone.to_owned(), None))
 }
 
 fn host_time_zone() -> String {
+    #[cfg(not(feature = "system-icu"))]
+    if let Ok(tz) = std::env::var("TZ")
+        && let Some(zone) = services::named_zone(tz.trim_start_matches(':'))
+    {
+        return zone.primary.to_owned();
+    }
     #[cfg(feature = "system-icu")]
     {
         if let Ok(cache) = crate::date_zone::DateCache::host() {

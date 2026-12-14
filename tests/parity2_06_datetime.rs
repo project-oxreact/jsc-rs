@@ -91,3 +91,28 @@ fn pre_epoch_calendar_eras() {
         include_str!("parity2_06_datetime/era.txt"),
     );
 }
+
+#[test]
+fn fallback_numbering_systems_and_fractional_separator() {
+    compare(
+        include_str!("parity2_06_datetime/fallback.js"),
+        include_str!("parity2_06_datetime/fallback.txt"),
+    );
+}
+
+#[test]
+fn named_zones_before_and_after_transitions() {
+    compare(
+        include_str!("parity2_06_datetime/transitions.js"),
+        include_str!("parity2_06_datetime/transitions.txt"),
+    );
+}
+
+#[test]
+#[cfg(feature = "system-icu")]
+fn implicit_and_explicit_calendar_data_locales() {
+    compare(
+        include_str!("parity2_06_datetime/calendars.js"),
+        include_str!("parity2_06_datetime/calendars.txt"),
+    );
+}

@@ -59,7 +59,7 @@
 //!   identifier ICU does not know falling back to UTC as WebKit's host path does; an explicit
 //!   [`DateCache::new`] or [`DateCache::set_time_zone`] still rejects it. WebKit additionally
 //!   maps the host name to the IANA primary name (`Asia/Calcutta` to `Asia/Kolkata`) for
-//!   `Intl`; that mapping is not ported, and nothing here depends on it.
+//!   `Intl`. Our Intl layer applies that mapping separately.
 //! * The display name in `toString` is in a fixed locale (`en-US` by default, see
 //!   [`DateCache::set_locale`]), where WebKit uses the platform's preferred language.
 //! * There is no time zone change notification: call [`DateCache::set_time_zone`] or
@@ -614,10 +614,28 @@ impl DateCache {
         }
     }
 
-    /// First transition strictly after (next=true) or before a UTC epoch
-    /// millisecond. Returns None for zones without any such transition.
+    /// First offset change strictly after (next=true) or before a UTC epoch
+    /// millisecond. A rule or DST designation change alone is unobservable.
     pub fn transition(&mut self, ms: i64, next: bool) -> Result<Option<i64>, ZoneError> {
-        self.calendar.transition(ms, next)
+        use crate::calendar::Int64Milliseconds as Time;
+
+        let mut cursor = ms;
+        // Match the search bound in WebKit's TimeZoneICUBridge.cpp.
+        for _ in 0..20 {
+            let Some(t) = self.calendar.transition(cursor, next)? else {
+                return Ok(None);
+            };
+            if !(Time::MIN_ECMASCRIPT_TIME..=Time::MAX_ECMASCRIPT_TIME).contains(&t) {
+                return Ok(None);
+            }
+            let before = self.offset_at(t - 1).ok_or(ZoneError::Icu(-1))?;
+            let after = self.offset_at(t).ok_or(ZoneError::Icu(-1))?;
+            if before != after {
+                return Ok(Some(t));
+            }
+            cursor = if next { t + 1 } else { t - 1 };
+        }
+        Ok(None)
     }
 
     /// Raw historical UTC offset in milliseconds, without Date's equivalent-year

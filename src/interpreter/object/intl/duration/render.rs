@@ -34,10 +34,8 @@ impl Formatter {
         if numeric(&unit.style) || self.data.primary != 3 || self.data.symbols.group.is_empty() {
             options.use_grouping = Some(UseGrouping::False);
         }
-        if numeric(&unit.style) {
-            if unit.style == "2-digit" {
-                options.minimum_integer_digits = Some(2)
-            }
+        if unit.style == "2-digit" {
+            options.minimum_integer_digits = Some(2)
         }
         if scale != 0 {
             options.rounding_mode = Some(RoundingMode::Trunc);
@@ -109,6 +107,11 @@ impl Formatter {
                         value: after.clone(),
                     })
                 }
+            } else if !self.data.unsigned_prefix.is_empty() {
+                parts.push(Part {
+                    kind: PartType::Literal,
+                    value: self.data.unsigned_prefix.clone(),
+                });
             }
             // The shared decimal renderer assumes a three-digit final group.
             // For other widths, split the ungrouped localized integer by digit.
@@ -146,12 +149,25 @@ impl Formatter {
                 });
             }
             if !digital {
+                let coefficient = numeric.coefficient.as_deref().ok_or(Error::Heap)?;
+                let operand = self.data.plural_operand(coefficient)?;
                 parts = number::duration_unit(
-                    self.data.plural,
+                    self.data.plural(&operand)?,
                     self.data.unit(i, &self.units[i].style)?,
-                    numeric.coefficient.as_deref(),
+                    Some(&operand),
                     parts,
                 )?;
+                // A unit prefix may end in a space immediately before a
+                // directional sign literal. ICU returns a single literal
+                // for this run, bounded by the current unit.
+                parts.dedup_by(|next, prev| {
+                    if next.kind == PartType::Literal && prev.kind == PartType::Literal {
+                        prev.value.push_str(&next.value);
+                        true
+                    } else {
+                        false
+                    }
+                });
             }
             let unit = DURATION_UNITS[i].trim_end_matches('s');
             if !digital || !clock {

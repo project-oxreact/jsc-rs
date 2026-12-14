@@ -1,0 +1,12 @@
+az-u-nu-arab arab standart onluq kəsr٢:standart onluq kəsr٠٠:standart onluq kəsr٠٣٫١٢٥
+[["literal","hour","standart onluq kəsr"],["integer","hour","٢"],["literal",null,":"],["literal","minute","standart onluq kəsr"],["integer","minute","٠٠"],["literal",null,":"],["literal","second","standart onluq kəsr"],["integer","second","٠٣"],["decimal","second","٫"],["fraction","second","١٢٥"]]
+az-AZ arabext -standart onluq kəsr۰:standart onluq kəsr۰۰:standart onluq kəsr۰۳,۱۲۵
+[["minusSign","hour","-"],["literal","hour","standart onluq kəsr"],["integer","hour","۰"],["literal",null,":"],["literal","minute","standart onluq kəsr"],["integer","minute","۰۰"],["literal",null,":"],["literal","second","standart onluq kəsr"],["integer","second","۰۳"],["decimal","second",","],["fraction","second","۱۲۵"]]
+az-Latn-u-nu-arab arab -standart onluq kəsr١٢٣٤٥ gün, standart onluq kəsr٢ saat
+[["minusSign","day","-"],["literal","day","standart onluq kəsr"],["integer","day","١٢٣٤٥"],["literal","day"," "],["unit","day","gün"],["literal",null,", "],["literal","hour","standart onluq kəsr"],["integer","hour","٢"],["literal","hour"," "],["unit","hour","saat"]]
+az-Latn-AZ arab standart onluq kəsr٢ gün, standart onluq kəsr٣ san
+[["literal","day","standart onluq kəsr"],["integer","day","٢"],["literal","day"," "],["unit","day","gün"],["literal",null,", "],["literal","second","standart onluq kəsr"],["integer","second","٣"],["literal","second"," "],["unit","second","san"]]
+az latn 0:01:00
+[["integer","hour","0"],["literal",null,":"],["integer","minute","01"],["literal",null,":"],["integer","second","00"]]
+az latn 2 gün
+[["integer","day","2"],["literal","day"," "],["unit","day","gün"]]

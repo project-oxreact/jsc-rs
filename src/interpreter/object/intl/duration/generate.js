@@ -40,13 +40,18 @@ function symbols(locale,numberingSystem) {
     if (sign < 0) throw Error(locale);
     const literal = i => parts[i]?.type==="literal" ? parts[i].value : "";
     const group = parts.find(p=>p.type==="group")?.value ?? "";
-    const primary = Array.from(parts.filter(p=>p.type==="integer").at(-1).value).length;
-    const width = Array.from(parts.filter(p=>p.type==="integer").at(-2)?.value ?? "000").length;
-    const four = nf.formatToParts(1234).some(p=>p.type==="group");
+    const integers = parts.filter(p=>p.type==="integer");
+    const primary = group ? Array.from(integers.at(-1).value).length : 3;
+    const width = Array.from(integers.at(-2)?.value ?? "000").length;
+    const unsigned = nf.formatToParts(1234);
+    const four = unsigned.some(p=>p.type==="group");
     const clock = new Intl.DurationFormat(locale,{style:"digital",numberingSystem});
-    const separator = clock.formatToParts({hours:1}).find(p=>p.type==="literal").value;
+    // Number literals are unit-tagged. Only an untagged literal separates
+    // the clock fields, even when a decimal prefix precedes every number.
+    const separator = clock.formatToParts({hours:1}).find(p=>p.type==="literal" && !p.unit).value;
     const strings = [parts.find(p=>p.type==="decimal").value,group,literal(sign-1),
                      parts[sign].value,literal(sign+1),separator];
+    if (unsigned[0].type==="literal") strings.push(unsigned[0].value);
     return intern("symbols",[primary,width,+four,...strings.map(hex)].join("|"));
 }
 
@@ -76,15 +81,82 @@ function pattern(parts) {
     }
     return tokens.join("|").replace(/[\s\u061c\u200e\u200f]/g,c=>"\\"+c.charCodeAt(0).toString(16).padStart(4,"0"));
 }
+// Fractional CLDR operands depend on visible precision (v), the digits
+// including trailing zeros (f), or those without trailing zeros (t).
+// Keep the full integer categories for every distinct fractional class.
+function fractionRules(locale, ints, integers, zeros, base) {
+    const rules = [1,2,3].map(v=>new Intl.PluralRules(locale,
+        {minimumFractionDigits:v,maximumFractionDigits:v}));
+    const at = (i,v,f)=>categories[rules[v-1].select(i+f/10**v)];
+    // Most languages use one row for all nonzero fractions. Probe each
+    // suffix at fixed precision, including the two-digit v=2 rules.
+    const varies = [0,1,2].some(i=>ints.some(f=>
+        (f>0 && at(i,3,f)!==base[i]) || (f>0 && f<100 && at(i,2,f)!==base[i])));
+    if (!varies) return "";
+    const rowFor = (v,f)=>ints.map(i=>at(i,v,f)).join("");
+    const rows = ints.map(f=>rowFor(3, f || 200));
+    const pairs = ints.slice(0,100).map(f=>f ? rowFor(2,f) : rows[0]);
+    // A difference between .100 and .200 cannot be represented by f%100.
+    // In CLDR 48 these rules use t, with any trailing zeros removed.
+    const trimmed = rows[100]!==rows[0];
+    const exact = rows.slice(0,100).some((x,i)=>x!==rows[i+100]);
+    const precision = pairs.some((x,i)=>x!==rows[i]);
+    const table = rows.slice(0,exact && !trimmed ? 200 : 100);
+    if (precision) table.push(...pairs);
+    const operand = trimmed ? "t" : exact ? "f" : "f%100";
+    const key = (v,f)=>{
+        if (precision && v===2) return table.length-100+f;
+        if (trimmed) while (f%10===0) f/=10;
+        return !trimmed && exact && f>=100 ? 100+f%100 : f%100;
+    };
+    for (const v of [1,2,3]) {
+        for (let f=1; f<10**v; f++) {
+            for (const i of [0,1,2]) {
+                if (table[key(v,f)][i]!==at(i,v,f)) throw Error("fraction operands "+locale);
+            }
+        }
+    }
+    // The common plural selector indexes the fractional row by integer.
+    // Intern its tables so all languages sharing a class reuse the same data.
+    const ids = table.map(row=>intern("fractionPlural", [integers,zeros,row].join("/")));
+    return ":"+intern("fractions",[operand, +precision, ...ids].join(","));
+}
+
+// CLDR 48 cardinal rules with modulo tests on the absolute number (n).
+// ICU computes n in binary64 after formatting, but i, v and f come from
+// the exact displayed digits. Only these modulo tests can distinguish
+// rounding at large magnitudes from the usual integer/fraction tables.
+// Source: ICU 78.3 plurals resource, cardinal rules (LICENSE-UNICODE).
+const numberOperands = new Map([
+    ["ar","n"], ["be","n"], ["br","n"], ["kw","n"], ["mt","n"],
+    ["lt","n,f=0"], ["ro","n,v=0"], ["lv","n+f"], ["prg","n+f"]
+]);
+
 function unitForms(locale) {
     const rules = new Intl.PluralRules(locale);
     const visible = new Intl.PluralRules(locale,{minimumFractionDigits:1});
     const ints = Array.from({length:200},(_,i)=>i);
     const select = n=>categories[rules.select(n)];
-    const plural = intern("plural",[ints.map(select),ints.map(i=>categories[visible.select(i)]),
-        ints.map(i=>select(i+.5))].map(v=>v.join("")).join("/"));
+    const fractions = ints.map(i=>select(i+.5));
+    const integers = ints.map(select).join("");
+    const zeros = ints.map(i=>categories[visible.select(i)]).join("");
+    const plural = intern("plural",[integers,zeros,fractions.join("")].join("/"))
+        + fractionRules(locale,ints,integers,zeros,fractions);
+    // A nonzero multiple of a million can take a distinct category.
+    // Generate both the integer and padded forms at the repeating index.
+    const million = select(1000000);
+    const padded = categories[visible.select(1000000)];
+    const operand = numberOperands.get(locale.split("-")[0]);
+    const extended = million!==integers[100] || padded!==zeros[100];
+    if (operand || extended) {
+        const replace = (row,c)=>row.slice(0,100)+c+row.slice(101);
+        const override = extended ? intern("million",[
+            replace(integers,million),replace(zeros,padded),fractions.join("")
+        ].join("/")) : "";
+        row("operand",locale,(operand || "i")+"|"+override);
+    }
     const sample = new Map();
-    for (const n of [1.5,5,3,2,1,0,11,100, ...ints])
+    for (const n of [1.5,5,3,2,1,0,11,100, ...ints,1000000])
         if(!sample.has(select(n))) sample.set(select(n),n);
     const forms = [];
     for (const unit of units) {
