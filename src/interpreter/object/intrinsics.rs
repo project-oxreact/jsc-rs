@@ -118,6 +118,8 @@ pub(crate) enum BuiltinFrame {
     DateCall,
     DateMethod(&'static str, u8),
     IntlGetCanonicalLocales,
+    IntlCollatorConstruct(bool),
+    IntlCollatorMethod(&'static str),
     IntlNumberConstruct(bool),
     IntlNumberMethod(&'static str),
     IntlLocaleConstruct,
@@ -299,6 +301,9 @@ impl BuiltinFrame {
             Self::RegExpStringNext | Self::AsyncIteratorIdentity | Self::AsyncDispose => 0,
             Self::DateMethod(name, _) => dates::arity(name),
             Self::IntlGetCanonicalLocales | Self::IntlLocaleConstruct | Self::IntlLocaleCall => 1,
+            Self::IntlCollatorMethod("compare") => 2,
+            Self::IntlCollatorConstruct(_)
+            | Self::IntlCollatorMethod("get compare" | "resolvedOptions") => 0,
             Self::IntlNumberConstruct(_)
             | Self::IntlNumberMethod("get format" | "resolvedOptions") => 0,
             Self::IntlLocaleMethod(_) => 0,
@@ -404,6 +409,9 @@ impl BuiltinFrame {
                 } else {
                     Self::DateCall
                 });
+            }
+            Some(HostConstructor::IntlCollator) => {
+                return Some(Self::IntlCollatorConstruct(construct));
             }
             Some(HostConstructor::IntlNumberFormat) => {
                 return Some(Self::IntlNumberConstruct(construct));
@@ -1010,6 +1018,7 @@ impl HostConstructor {
             self,
             Self::Date
                 | Self::IntlNumberFormat
+                | Self::IntlCollator
                 | Self::Array
                 | Self::ArrayBuffer
                 | Self::SharedArrayBuffer
@@ -1047,6 +1056,7 @@ impl HostConstructor {
                 | Self::Disposable(_)
                 | Self::IntlLocale
                 | Self::IntlNumberFormat
+                | Self::IntlCollator
                 | Self::Builtin(
                     JsonParse
                         | JsonStringify
@@ -1094,6 +1104,8 @@ impl HostConstructor {
                         | ParseInt
                         | ParseFloat
                         | IntlGetCanonicalLocales
+                        | IntlCollatorConstruct(_)
+                        | IntlCollatorMethod(_)
                         | IntlNumberConstruct(_)
                         | IntlNumberMethod(_)
                         | IntlLocaleConstruct
@@ -1171,6 +1183,7 @@ impl HostConstructor {
             Self::Date
             | Self::IntlLocale
             | Self::IntlNumberFormat
+            | Self::IntlCollator
             | Self::Function
             | Self::GeneratorFunction
             | Self::AsyncFunction

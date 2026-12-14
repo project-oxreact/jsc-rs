@@ -355,6 +355,7 @@ pub(super) enum Host {
     IntlListLength,
     IntlCanonicalize,
     IntlIsStringOrObject,
+    IntlCollator(&'static str),
     IntlNumberCreate,
     IntlNumberMethod(&'static str),
     IntlNumberOption(crate::intl_number_format::OptionKey),
@@ -1888,6 +1889,7 @@ impl Builtin {
                     | Host::IntlListLength
                     | Host::IntlCanonicalize
                     | Host::IntlIsStringOrObject
+                    | Host::IntlCollator(_)
                     | Host::IntlNumberCreate
                     | Host::IntlNumberMethod(_)
                     | Host::IntlNumberOption(_)
@@ -2297,6 +2299,7 @@ impl Builtin {
             Host::IntlListLength => return runtime.intl_list_length(first, site),
             Host::IntlCanonicalize => return runtime.intl_canonicalize(first, site),
             Host::IntlIsStringOrObject => Word::from_bool(runtime.intl_is_string_or_object(first)),
+            Host::IntlCollator(name) => return runtime.intl_collator_method(name, args, site),
             Host::IntlNumberCreate => return runtime.intl_number_create(args, site),
             Host::IntlNumberOption(name) => return runtime.intl_number_option(name, args, site),
             Host::IntlNumberMethod(name) => return runtime.intl_number_method(name, args, site),
