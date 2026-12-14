@@ -1,0 +1,273 @@
+// SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
+//! Observable operations run in VM frames. Host operations consume only
+//! converted fields, validated options and branded slots.
+use super::*;
+use crate::temporal::partial_date::PartialKind::{self, *};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum PartialFrame {
+    Call,
+    Construct,
+    From,
+    Compare,
+    Method(&'static str),
+}
+impl PartialFrame {
+    pub(crate) fn length(self) -> u32 {
+        match self {
+            Self::Call | Self::Construct | Self::Compare => 2,
+            Self::From
+            | Self::Method(
+                "equals" | "with" | "toPlainDate" | "add" | "subtract" | "until" | "since",
+            ) => 1,
+            Self::Method(_) => 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PartialOp {
+    Validate(PartialKind),
+    Create(PartialKind),
+    Is(PartialKind),
+    IsCalendarObject,
+    Require(PartialKind, &'static str),
+    CheckString(PartialKind),
+    Parse(PartialKind),
+    Clone,
+    Fields(PartialKind),
+    With,
+    Equals,
+    Compare,
+    Get(&'static str),
+    Format,
+    ToDate,
+    FromDate(PartialKind),
+}
+
+impl Compiler<'_> {
+    fn partial(&mut self, op: PartialOp, args: &[i32]) -> Result<i32> {
+        self.temporal_host(TemporalOp::Partial(op), args)
+    }
+
+    fn partial_construct(&mut self, kind: PartialKind, first: i32) -> Result<(i32, usize)> {
+        let (a, b, c, default) = match kind {
+            YearMonth => (
+                "Temporal.PlainYearMonth year property must be finite",
+                "Temporal.PlainYearMonth month property must be finite",
+                "Temporal.PlainYearMonth reference day must be finite",
+                1,
+            ),
+            MonthDay => (
+                "Temporal.PlainMonthDay month property must be finite",
+                "Temporal.PlainMonthDay day property must be finite",
+                "Temporal.PlainMonthDay reference year must be finite",
+                1972,
+            ),
+        };
+        let number = self.numeric_input(first)?;
+        let left = self.temporal_host(TemporalOp::ToIntegerWithTruncation(a), &[number])?;
+        let number = self.numeric_input(first + 1)?;
+        let right = self.temporal_host(TemporalOp::ToIntegerWithTruncation(b), &[number])?;
+        self.temporal_host(TemporalOp::ValidateConstructorCalendar, &[first + 2])?;
+        let reference = self.local()?;
+        let fallback = self.constant(Word::from_i32(default))?;
+        self.mov(reference, fallback)?;
+        let missing =
+            self.emit_call(Callee::Host(Host::IsUndefined), &[first + 3], (0, 0), false)?;
+        let skip = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(missing)], skip)?;
+        let number = self.numeric_input(first + 3)?;
+        let converted = self.temporal_host(TemporalOp::ToIntegerWithTruncation(c), &[number])?;
+        self.mov(reference, converted)?;
+        self.out.bind(skip)?;
+        let [y, m, d] = match kind {
+            YearMonth => [left, right, reference],
+            MonthDay => [reference, left, right],
+        };
+        self.partial(PartialOp::Validate(kind), &[y, m, d])?;
+        let target = first - 1;
+        let prototype = self.iterator_member(target, "prototype")?;
+        Ok((
+            self.partial(PartialOp::Create(kind), &[y, m, d, target, prototype])?,
+            4,
+        ))
+    }
+
+    fn partial_options(&mut self, opts: Option<i32>) -> Result<i32> {
+        match opts {
+            Some(reg) => {
+                self.temporal_read_overflow(reg, "options argument is not an object or undefined")
+            }
+            None => self.constant(Word::UNDEFINED),
+        }
+    }
+
+    fn convert_partial(&mut self, kind: PartialKind, item: i32, opts: Option<i32>) -> Result<i32> {
+        let result = self.local()?;
+        let done = self.out.new_label();
+        let normal = self.out.new_label();
+        let primitive = self.out.new_label();
+        let branded = self.partial(PartialOp::Is(kind), &[item])?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(branded)], normal)?;
+        self.partial_options(opts)?;
+        let cloned = self.partial(PartialOp::Clone, &[item])?;
+        self.mov(result, cloned)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+
+        self.out.bind(normal)?;
+        let obj = self.temporal_host(TemporalOp::IsObject, &[item])?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(obj)], primitive)?;
+        let calendar_done = self.out.new_label();
+        let has_calendar = self.partial(PartialOp::IsCalendarObject, &[item])?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(has_calendar)], calendar_done)?;
+        let calendar = self.iterator_member(item, "calendar")?;
+        let missing =
+            self.emit_call(Callee::Host(Host::IsUndefined), &[calendar], (0, 0), false)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(missing)], calendar_done)?;
+        self.temporal_host(TemporalOp::ValidateCalendarIdentifier, &[calendar])?;
+        self.out.bind(calendar_done)?;
+        let (d, m, code, y, _) = self.temporal_read_iso_fields(item, kind == MonthDay)?;
+        let overflow = self.partial_options(opts)?;
+        let from = self.partial(PartialOp::Fields(kind), &[d, m, code, y, overflow])?;
+        self.mov(result, from)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+
+        self.out.bind(primitive)?;
+        self.partial(PartialOp::CheckString(kind), &[item])?;
+        self.partial_options(opts)?;
+        let parsed = self.partial(PartialOp::Parse(kind), &[item])?;
+        self.mov(result, parsed)?;
+        self.out.bind(done)?;
+        Ok(result)
+    }
+
+    fn partial_with(&mut self, kind: PartialKind, first: i32) -> Result<(i32, usize)> {
+        let bad = self.out.new_label();
+        let valid = self.out.new_label();
+        let object = self.temporal_host(TemporalOp::IsObject, &[first])?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(object)], bad)?;
+        let branded = self.partial(PartialOp::IsCalendarObject, &[first])?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(branded)], bad)?;
+        for key in ["calendar", "timeZone"] {
+            let raw = self.iterator_member(first, key)?;
+            let absent = self.emit_call(Callee::Host(Host::IsUndefined), &[raw], (0, 0), false)?;
+            self.out
+                .branch(opcode("op_jfalse"), &[Register(absent)], bad)?;
+        }
+        self.out.branch(opcode("op_jmp"), &[], valid)?;
+        self.out.bind(bad)?;
+        self.throw_error("TypeError",match kind {
+            YearMonth=>"First argument to Temporal.PlainYearMonth.prototype.with must be a partial Temporal object",
+            MonthDay=>"First argument to Temporal.PlainMonthDay.prototype.with must be a partial Temporal object",
+        })?;
+        self.out.bind(valid)?;
+        let (d, m, code, y, any) = self.temporal_read_iso_fields(first, kind == MonthDay)?;
+        let fields = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(any)], fields)?;
+        self.throw_error(
+            "TypeError",
+            "Object must contain at least one Temporal date property",
+        )?;
+        self.out.bind(fields)?;
+        let overflow = self.partial_options(Some(first + 1))?;
+        Ok((
+            self.partial(PartialOp::With, &[first - 1, d, m, code, y, overflow])?,
+            2,
+        ))
+    }
+
+    fn partial_to_date(&mut self, kind: PartialKind, first: i32) -> Result<(i32, usize)> {
+        let obj = self.temporal_host(TemporalOp::IsObject, &[first])?;
+        let valid = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(obj)], valid)?;
+        self.throw_error(
+            "TypeError",
+            match kind {
+                YearMonth => "Temporal.PlainYearMonth.prototype.toPlainDate: item is not an object",
+                MonthDay => "Temporal.PlainMonthDay.prototype.toPlainDate: item is not an object",
+            },
+        )?;
+        self.out.bind(valid)?;
+        let raw = self.iterator_member(first, if kind == YearMonth { "day" } else { "year" })?;
+        let missing = self.emit_call(Callee::Host(Host::IsUndefined), &[raw], (0, 0), false)?;
+        let present = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(missing)], present)?;
+        self.throw_error("TypeError",match kind{
+            YearMonth=>"Temporal.PlainYearMonth.prototype.toPlainDate: item does not have a day field",
+            MonthDay=>"Temporal.PlainMonthDay.prototype.toPlainDate: item does not have a year or era/eraYear field",
+        })?;
+        self.out.bind(present)?;
+        let number = self.numeric_input(raw)?;
+        let val = self.temporal_host(
+            match kind {
+                YearMonth => TemporalOp::ToPositiveIntegerWithTruncation(
+                    "day property must be a positive integer",
+                ),
+                MonthDay => TemporalOp::ToIntegerWithTruncation("year must be finite"),
+            },
+            &[number],
+        )?;
+        Ok((self.partial(PartialOp::ToDate, &[first - 1, val])?, 1))
+    }
+
+    pub(in crate::compiler) fn temporal_partial(
+        &mut self,
+        kind: PartialKind,
+        frame: PartialFrame,
+    ) -> Result<(i32, usize)> {
+        let first = FIRST_ARGUMENT as i32;
+        let this = first - 1;
+        match frame {
+            PartialFrame::Call => {
+                self.throw_error(
+                    "TypeError",
+                    match kind {
+                        YearMonth => "calling PlainYearMonth constructor without new is invalid",
+                        MonthDay => "calling PlainMonthDay constructor without new is invalid",
+                    },
+                )?;
+                Ok((self.constant(Word::UNDEFINED)?, 0))
+            }
+            PartialFrame::Construct => self.partial_construct(kind, first),
+            PartialFrame::From => Ok((self.convert_partial(kind, first, Some(first + 1))?, 2)),
+            PartialFrame::Compare => {
+                let a = self.convert_partial(kind, first, None)?;
+                let b = self.convert_partial(kind, first + 1, None)?;
+                Ok((self.partial(PartialOp::Compare, &[a, b])?, 2))
+            }
+            PartialFrame::Method(name) => {
+                self.partial(PartialOp::Require(kind, name), &[this])?;
+                match name {
+                    "equals" => {
+                        let other = self.convert_partial(kind, first, None)?;
+                        Ok((self.partial(PartialOp::Equals, &[this, other])?, 1))
+                    }
+                    "with" => self.partial_with(kind, first),
+                    "toPlainDate" => self.partial_to_date(kind, first),
+                    "toString" => {
+                        self.temporal_host(
+                            TemporalOp::ValidateOptionsObject(
+                                "options argument is not an object or undefined",
+                            ),
+                            &[first],
+                        )?;
+                        let show = self.temporal_calendar_name(first)?;
+                        Ok((self.partial(PartialOp::Format, &[this, show])?, 1))
+                    }
+                    _ => Ok((self.partial(PartialOp::Get(name), &[this])?, 0)),
+                }
+            }
+        }
+    }
+}

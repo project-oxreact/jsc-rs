@@ -163,6 +163,7 @@ impl Runtime<'_> {
                                 | super::HostConstructor::IntlNumberFormat
                                 | super::HostConstructor::IntlDateTimeFormat
                                 | super::HostConstructor::IntlCollator
+                                | super::HostConstructor::TemporalPartial(_)
                                 | super::HostConstructor::TemporalPlainDate
                                 | super::HostConstructor::TemporalInstant
                                 | super::HostConstructor::TypedArray(_)

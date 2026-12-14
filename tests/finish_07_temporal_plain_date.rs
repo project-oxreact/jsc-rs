@@ -432,7 +432,7 @@ fn temporal_plain_date_matches_pinned_native_jsc() {
 fn temporal_exposes_no_placeholder_constructors_and_survives_gc() {
     let out = run_rust(
         r#"
-        print("absent constructors:",
+        print("constructors:",
           typeof Temporal.Duration,
           typeof Temporal.PlainTime,
           typeof Temporal.PlainDateTime,
@@ -440,7 +440,7 @@ fn temporal_exposes_no_placeholder_constructors_and_survives_gc() {
           typeof Temporal.PlainMonthDay,
           typeof Temporal.ZonedDateTime,
           typeof Temporal.Now);
-        print("absent cross-type methods:",
+        print("cross-type methods:",
           typeof Temporal.PlainDate.prototype.until,
           typeof Temporal.PlainDate.prototype.since,
           typeof Temporal.PlainDate.prototype.toPlainDateTime,
@@ -460,8 +460,8 @@ fn temporal_exposes_no_placeholder_constructors_and_survives_gc() {
     assert_eq!(
         out,
         [
-            "absent constructors: undefined undefined undefined undefined undefined undefined undefined",
-            "absent cross-type methods: undefined undefined undefined undefined undefined undefined undefined",
+            "constructors: undefined undefined undefined function function undefined undefined",
+            "cross-type methods: undefined undefined undefined function function undefined undefined",
             "gc survivor: 2024-02-29 2024 2 29 true",
         ]
     );

@@ -6,6 +6,7 @@
 //! `Temporal.PlainDate` stores its [`crate::temporal::PlainDate`] in a side table
 //! keyed by heap object identity and pruned alongside the other realm slot tables.
 
+mod partial_date;
 use super::*;
 use crate::calendar;
 use crate::property::Descriptor;
@@ -76,6 +77,7 @@ impl InstantSlots {
 
 /// The realm roots the `Temporal` namespace owns.
 pub(super) struct TemporalRoots {
+    pub(super) partial: [Value; 4],
     pub(super) namespace: Value,
     pub(super) plain_date_prototype: Value,
     pub(super) plain_date_constructor: Value,
@@ -84,6 +86,8 @@ pub(super) struct TemporalRoots {
 }
 
 const PLAIN_DATE_METHODS: &[&str] = &[
+    "toPlainYearMonth",
+    "toPlainMonthDay",
     "withCalendar",
     "add",
     "subtract",
@@ -246,6 +250,7 @@ impl Realm {
         self.define_tag(instant_prototype, "Temporal.Instant")?;
 
         Ok(TemporalRoots {
+            partial: self.install_partial_dates(namespace, object, function)?,
             namespace,
             plain_date_prototype: prototype,
             plain_date_constructor: constructor,
@@ -503,6 +508,7 @@ impl Runtime<'_> {
         use crate::compiler::temporal::TemporalOp;
         let first = argument(args, 0);
         match op {
+            TemporalOp::Partial(op) => self.partial_op(op, args, site),
             TemporalOp::IsPlainDate => {
                 Ok(Word::from_bool(self.plain_date_slot(&first).is_some()).into())
             }
@@ -570,7 +576,7 @@ impl Runtime<'_> {
                 Ok(Word::UNDEFINED.into())
             }
             TemporalOp::ValidateCalendarIdentifier => {
-                if self.plain_date_slot(&first).is_some() {
+                if self.plain_date_slot(&first).is_some() || self.partial_slot(&first).is_some() {
                     return Ok(Word::UNDEFINED.into());
                 }
                 if !first.is_string_like() {

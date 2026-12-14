@@ -69,6 +69,7 @@ pub(super) struct Prototypes {
     pub(super) list_format: Value,
     pub(super) number_format: Value,
     pub(super) number_format_target: Value,
+    pub(super) temporal_partial: [Value; 4],
     pub(super) temporal: Value,
     pub(super) temporal_plain_date: Value,
     temporal_plain_date_constructor: Value,
@@ -210,6 +211,10 @@ impl Prototypes {
             self.number_format,
             self.number_format_target,
             self.temporal,
+            self.temporal_partial[0],
+            self.temporal_partial[1],
+            self.temporal_partial[2],
+            self.temporal_partial[3],
             self.temporal_plain_date,
             self.temporal_plain_date_constructor,
             self.date_time_format,
@@ -367,7 +372,7 @@ impl Realm {
         };
         let length = match kind {
             HostConstructor::Builtin(frame) => f64::from(frame.length()),
-            HostConstructor::Error(AGGREGATE_ERROR) => 2.0,
+            HostConstructor::TemporalPartial(_) | HostConstructor::Error(AGGREGATE_ERROR) => 2.0,
             HostConstructor::Error(SUPPRESSED_ERROR)
             | HostConstructor::TypedArray(Some(_))
             | HostConstructor::TemporalPlainDate => 3.0,
@@ -1639,6 +1644,7 @@ impl Realm {
             list_format: intl.list_format,
             number_format: intl.number_format,
             number_format_target: intl.number_format_target,
+            temporal_partial: temporal.partial,
             temporal: temporal.namespace,
             temporal_plain_date: temporal.plain_date_prototype,
             temporal_plain_date_constructor: temporal.plain_date_constructor,

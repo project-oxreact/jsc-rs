@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: BSD-3-Clause
+use std::{env, process::Command};
+
+fn check(source: &str, expected: &str) {
+    for shell in [
+        Some(env!("CARGO_BIN_EXE_jsc").into()),
+        env::var_os("NATIVE_JSC"),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let output = Command::new(&shell).args(["-e", source]).output().unwrap();
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "{shell:?} {source}: {output:?}"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            format!("{expected}\n"),
+            "{shell:?} {source}"
+        );
+    }
+}
+
+#[test]
+fn references_and_conversions() {
+    check(
+        r"let Y=Temporal.PlainYearMonth,M=Temporal.PlainMonthDay;
+        let y=new Y(2024,2,'iso8601',29), m=new M(2,29,'iso8601',2024);
+        print(y.toString(),y.toString({calendarName:'always'}),Y.compare(y,'2024-02'),Y.from(y).equals(y));
+        print(m.toJSON(),m.toString({calendarName:'critical'}),m.equals('02-29'),M.from(m).equals(m));
+        print(y.toPlainDate({day:31}).toString(),m.toPlainDate({year:2023}).toString());
+        let date=new Temporal.PlainDate(2024,2,29);
+        print(date.toPlainMonthDay().equals('02-29'),date.toPlainYearMonth().equals('2024-02'));
+        print(y.with({monthCode:'M01'}).toString(),m.with({year:2023}).toString())",
+        "2024-02 2024-02-29[u-ca=iso8601] 1 true\n02-29 2024-02-29[!u-ca=iso8601] false true\n2024-02-29 2023-02-28\ntrue true\n2024-01 02-28",
+    );
+}
+
+#[test]
+fn observes_fields_before_options() {
+    check(
+        r"for(let C of [Temporal.PlainYearMonth,Temporal.PlainMonthDay]){
+        let reads=[], opts={get overflow(){reads.push('overflow');return 'constrain'}};
+        let bag=new Proxy({year:2024,month:{valueOf(){reads.push('number');return 2}},day:29},{get(t,k){reads.push(k);return t[k]}});
+        print(C.from(bag,opts).toJSON(),reads.join(','));
+        try{C.from({get month(){throw 'abrupt'}},opts)}catch(e){print(e,reads.length)}
+    }",
+        "2024-02 calendar,month,number,monthCode,year,overflow\nabrupt 6\n02-29 calendar,day,month,number,monthCode,year,overflow\nabrupt 7",
+    );
+    check(
+        r"let Y=Temporal.PlainYearMonth;
+        for(let s of ['2024-02-30','-271821-03']) try{Y.from(s,{get overflow(){throw 'options'}})}catch(e){print(e.name||e)}
+        let seen=[]; function n(x){return {valueOf(){seen.push(x);return x}}}
+        print(new Y(n(2024),n(2),undefined,n(29)).toString(),seen.join(','))",
+        "RangeError\noptions\n2024-02 2024,2,29",
+    );
+}
+
+#[test]
+fn slots_and_descriptors() {
+    check(
+        r"class C extends Temporal.PlainMonthDay{}
+        let m=new C(2,29);gc();print(m instanceof C,m.day,m.monthCode,Object.prototype.toString.call(m));
+        let y=Temporal.PlainYearMonth.from('2000-02');
+        let d=Object.getOwnPropertyDescriptor(Temporal.PlainYearMonth.prototype,'month');
+        print(d.enumerable,d.configurable,d.get.name,d.get.length,y.daysInMonth,y.inLeapYear,y.daysInYear);
+        for(let o of [m,{},new Proxy(y,{})])try{print(d.get.call(o))}catch(e){print(e.name)}
+        try{y.with(m)}catch(e){print(e.name)}
+        try{new Temporal.PlainMonthDay(2,29,'iso8601',2023)}catch(e){print(e.name)}",
+        "true 29 M02 [object Temporal.PlainMonthDay]\nfalse true get month 0 29 true 366\nTypeError\nTypeError\nTypeError\nTypeError\nRangeError",
+    );
+}

@@ -15,6 +15,7 @@ pub(crate) enum HostConstructor {
     IntlListFormat,
     IntlNumberFormat,
     IntlCollator,
+    TemporalPartial(crate::temporal::partial_date::PartialKind),
     TemporalPlainDate,
     IntlDateTimeFormat,
     TemporalInstant,
@@ -237,6 +238,7 @@ impl Runtime<'_> {
                                 | HostConstructor::IntlListFormat
                                 | HostConstructor::IntlNumberFormat
                                 | HostConstructor::IntlCollator
+                                | HostConstructor::TemporalPartial(_)
                                 | HostConstructor::TemporalPlainDate
                                 | HostConstructor::IntlDateTimeFormat
                                 | HostConstructor::TemporalInstant
