@@ -11,12 +11,39 @@
 
 use super::*;
 use crate::intl_date_time_format::{
-    DateTimeFormat, FormatError, Month, Numeric, Options, TextStyle,
+    DateKey, DateTimeFormat, FormatError, Month, Numeric, Options, TextStyle,
 };
 
 pub(super) struct Formatter {
-    pub(super) core: DateTimeFormat,
+    key: DateKey,
+    core: Rc<DateTimeFormat>,
     pub(super) bound: Value,
+}
+
+// Eight entries across the realm's globals. The active global is part
+// of the key, and no JS objects, bound functions or user strings are held.
+#[derive(Default)]
+pub(super) struct Cache(std::collections::VecDeque<(usize, DateKey, Rc<DateTimeFormat>)>);
+impl Cache {
+    fn resolve(&mut self, global: usize, key: &DateKey) -> Result<Rc<DateTimeFormat>, FormatError> {
+        if let Some(i) = self.0.iter().position(|(g, k, _)| *g == global && k == key) {
+            let item = self.0.remove(i).unwrap();
+            let value = item.2.clone();
+            self.0.push_front(item);
+            return Ok(value);
+        }
+        let fmt = Rc::new(DateTimeFormat::from_key(key)?);
+        self.0.truncate(7);
+        self.0.push_front((global, key.clone(), fmt.clone()));
+        Ok(fmt)
+    }
+}
+
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum InputKind {
+    Ordinary,
+    Instant,
+    PlainDate,
 }
 
 fn undefined(value: &R) -> bool {
@@ -156,8 +183,9 @@ impl<'a> Runtime<'a> {
                 .map_err(|message| self.throw_range_error(&message, site))?,
             unsupported: &[],
         };
-        let datetime = DateTimeFormat::new(&list(&args[2])?, options)
-            .map_err(|error| self.datetime_error(error, site))?;
+        let key = DateKey::resolve(&list(&args[2])?, options)
+            .map_err(|e| self.datetime_error(e, site))?;
+        let datetime = self.cached_datetime(&key, site)?;
         realm.collect()?;
         let id = realm
             .space
@@ -187,11 +215,75 @@ impl<'a> Runtime<'a> {
         realm.locales.dates.borrow_mut().insert(
             id,
             Rc::new(Formatter {
+                key,
                 core: datetime,
                 bound: function,
             }),
         );
         Ok(object)
+    }
+
+    fn cached_datetime(&self, key: &DateKey, site: Site<'_>) -> Result<Rc<DateTimeFormat>, Error> {
+        let realm = self.realm();
+        realm
+            .locales
+            .date_cache
+            .borrow_mut()
+            .resolve(realm.current_global(), key)
+            .map_err(|e| self.datetime_error(e, site))
+    }
+
+    // The two implemented Temporal types use realm slots, never public
+    // properties or prototype checks. UTC noon prevents all zone shifts on
+    // PlainDate and Temporal inputs do not pass through Date's TimeClip.
+    fn temporal_input(&self, value: &R) -> Option<(InputKind, f64)> {
+        let R::Object(object) = value else {
+            return None;
+        };
+        let id = object.identity();
+        if let Some(instant) = self.realm.instants.get(id) {
+            return Some((InputKind::Instant, (instant.0 / 1_000_000) as f64));
+        }
+        let date = self.realm.plain_dates.get(id)?;
+        let days = crate::calendar::date_to_days_from_1970(
+            date.year,
+            i32::from(date.month) - 1,
+            i32::from(date.day),
+        );
+        Some((InputKind::PlainDate, days * 86_400_000. + 43_200_000.))
+    }
+    fn date_input(&self, value: &R) -> Result<(InputKind, f64), Error> {
+        if let Some(record) = self.temporal_input(value) {
+            return Ok(record);
+        }
+        let time = if undefined(value) {
+            now_ms()
+        } else {
+            crate::calendar::time_clip(value.try_to_number()?)
+        };
+        Ok((InputKind::Ordinary, time))
+    }
+
+    fn date_format_for(
+        &self,
+        fmt: &Formatter,
+        kind: InputKind,
+        site: Site<'_>,
+    ) -> Result<Rc<DateTimeFormat>, Error> {
+        let key = match kind {
+            InputKind::Ordinary => return Ok(fmt.core.clone()),
+            InputKind::Instant => fmt.key.instant(),
+            InputKind::PlainDate => fmt.key.plain_date().ok_or_else(|| {
+                self.throw_type_error(
+                    "DateTimeFormat has no fields applicable to this Temporal type",
+                    site,
+                )
+            })?,
+        };
+        if key == fmt.key {
+            return Ok(fmt.core.clone());
+        }
+        self.cached_datetime(&key, site)
     }
 
     /// One `Intl.DateTimeFormat` method, the bound `format` or `resolvedOptions`.
@@ -203,7 +295,13 @@ impl<'a> Runtime<'a> {
     ) -> Result<R, Error> {
         let first = &args[0];
         match name {
-            "rangeStart" => return Ok(Word::from_number_purified(first.try_to_number()?).into()),
+            "preserveInput" => {
+                return Ok(Word::from_bool(
+                    undefined(first) || self.temporal_input(first).is_some(),
+                )
+                .into());
+            }
+            "dateNumber" => return Ok(Word::from_number_purified(first.try_to_number()?).into()),
             "target" => {
                 return Ok(match first {
                     R::Object(o)
@@ -273,13 +371,19 @@ impl<'a> Runtime<'a> {
                 Ok(Word::UNDEFINED.into())
             }
             "formatRange" | "formatRangeToParts" => {
-                let start = crate::calendar::time_clip(args[1].try_to_number()?);
-                let end = crate::calendar::time_clip(args[2].try_to_number()?);
+                let (kind, start) = self.date_input(&args[1])?;
+                let (other, end) = self.date_input(&args[2])?;
+                if kind != other {
+                    return Err(self.throw_type_error(
+                        "formatRange requires both arguments to be the same Temporal type",
+                        site,
+                    ));
+                }
+                let core = self.date_format_for(&formatter, kind, site)?;
                 if !start.is_finite() || !end.is_finite() {
                     return Err(self.throw_range_error("Passed date is out of range", site));
                 }
-                let parts = formatter
-                    .core
+                let parts = core
                     .range(start, end)
                     .ok_or_else(|| self.throw_type_error("failed to format date range", site))?;
                 self.datetime_output(parts, name == "formatRangeToParts", true)
@@ -287,20 +391,15 @@ impl<'a> Runtime<'a> {
             "get format" => self.realm().load(formatter.bound),
             "resolvedOptions" => self.datetime_resolved(&formatter),
             "" | "formatToParts" => {
-                let date = argument(args, 1);
-                let time = if undefined(&date) {
-                    now_ms()
-                } else {
-                    crate::calendar::time_clip(date.try_to_number()?)
-                };
+                let (kind, time) = self.date_input(&args[1])?;
+                let core = self.date_format_for(&formatter, kind, site)?;
                 if time.is_nan() {
                     return Err(self.throw_range_error(
                         "date value is not finite in DateTimeFormat format()",
                         site,
                     ));
                 }
-                let parts = formatter
-                    .core
+                let parts = core
                     .parts(time)
                     .ok_or_else(|| self.throw_type_error("failed to format date value", site))?;
                 self.datetime_output(parts, name == "formatToParts", false)
@@ -369,4 +468,44 @@ fn now_ms() -> f64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs_f64() * 1000.0)
         .unwrap_or(0.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formatter_cache_is_bounded_and_isolates_globals() {
+        let mut cache = Cache::default();
+        let key = DateKey::resolve(
+            &[],
+            Options {
+                time_zone: Some("UTC"),
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        let first = cache.resolve(0, &key).unwrap();
+        assert!(Rc::ptr_eq(&first, &cache.resolve(0, &key).unwrap()));
+        assert!(!Rc::ptr_eq(&first, &cache.resolve(1, &key).unwrap()));
+        let witness = Rc::downgrade(&first);
+        drop(first);
+        for i in 1..=9 {
+            let zone = format!("+{i:02}");
+            let other = DateKey::resolve(
+                &[],
+                Options {
+                    time_zone: Some(&zone),
+                    ..Options::default()
+                },
+            )
+            .unwrap();
+            cache.resolve(0, &other).unwrap();
+        }
+        assert!(witness.upgrade().is_none());
+        assert_eq!(cache.0.len(), 8);
+        let last = Rc::downgrade(&cache.resolve(0, &key).unwrap());
+        drop(cache);
+        assert!(last.upgrade().is_none());
+    }
 }

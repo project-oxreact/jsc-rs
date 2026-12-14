@@ -411,6 +411,21 @@ impl Compiler<'_> {
         Ok((self.intl_host(Host::IntlDateTimeCreate, &args)?, 2))
     }
 
+    // Temporal slots must bypass ToPrimitive, including shadowed valueOf.
+    // Ordinary inputs complete ToNumber before the next endpoint is touched.
+    fn datetime_input(&mut self, input: i32) -> Result<i32> {
+        let value = self.snapshot(input)?;
+        let bypass = self.intl_host(Host::IntlDateTimeMethod("preserveInput"), &[input])?;
+        let done = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(bypass)], done)?;
+        let primitive = self.primitive(input, (0, 0), Hint::Number)?;
+        let number = self.intl_host(Host::IntlDateTimeMethod("dateNumber"), &[primitive])?;
+        self.mov(value, number)?;
+        self.out.bind(done)?;
+        Ok(value)
+    }
+
     /// `Intl.DateTimeFormat.prototype.format`, `resolvedOptions` and
     /// `supportedLocalesOf`.
     pub(in crate::compiler) fn intl_datetime_method(
@@ -436,9 +451,8 @@ impl Compiler<'_> {
                 Host::IntlDateTimeMethod(check),
                 &[receiver, first, first + 1],
             )?;
-            let start = self.primitive(first, (0, 0), Hint::Number)?;
-            let number = self.intl_host(Host::IntlDateTimeMethod("rangeStart"), &[start])?;
-            let end = self.primitive(first + 1, (0, 0), Hint::Number)?;
+            let number = self.datetime_input(first)?;
+            let end = self.datetime_input(first + 1)?;
             return Ok((
                 self.intl_host(Host::IntlDateTimeMethod(name), &[receiver, number, end])?,
                 2,
@@ -453,7 +467,7 @@ impl Compiler<'_> {
                 }),
                 &[receiver],
             )?;
-            let value = self.primitive(first, (0, 0), Hint::Number)?;
+            let value = self.datetime_input(first)?;
             return Ok((
                 self.intl_host(Host::IntlDateTimeMethod(name), &[receiver, value])?,
                 1,
