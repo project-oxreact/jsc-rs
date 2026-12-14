@@ -340,7 +340,8 @@ fn temporal_instant_exposes_no_placeholders_and_survives_gc() {
           typeof Temporal.Instant.prototype.until,
           typeof Temporal.Instant.prototype.since,
           typeof Temporal.Instant.prototype.toZonedDateTimeISO,
-          typeof Temporal.Instant.prototype.toLocaleString);
+          Object.hasOwn(Temporal.Instant.prototype, "toLocaleString"),
+          Temporal.Instant.prototype.toLocaleString === Object.prototype.toLocaleString);
 
         let keep = new Temporal.Instant(-123456789n);
         for (let i = 0; i < 2000; ++i) {
@@ -353,7 +354,7 @@ fn temporal_instant_exposes_no_placeholders_and_survives_gc() {
     assert_eq!(
         out,
         [
-            "absent cross-type methods: undefined undefined undefined undefined",
+            "absent cross-type methods: undefined undefined undefined false true",
             "gc survivor: 1969-12-31T23:59:59.876543211Z -124 -123456789",
         ]
     );

@@ -447,7 +447,8 @@ fn temporal_exposes_no_placeholder_constructors_and_survives_gc() {
           typeof Temporal.PlainDate.prototype.toPlainYearMonth,
           typeof Temporal.PlainDate.prototype.toPlainMonthDay,
           typeof Temporal.PlainDate.prototype.toZonedDateTime,
-          typeof Temporal.PlainDate.prototype.toLocaleString);
+          Object.hasOwn(Temporal.PlainDate.prototype, "toLocaleString"),
+          Temporal.PlainDate.prototype.toLocaleString === Object.prototype.toLocaleString);
 
         let keep = new Temporal.PlainDate(2024, 2, 29);
         for (let i = 0; i < 2000; ++i) {
@@ -461,7 +462,7 @@ fn temporal_exposes_no_placeholder_constructors_and_survives_gc() {
         out,
         [
             "constructors: undefined undefined undefined function function undefined undefined",
-            "cross-type methods: undefined undefined undefined function function undefined undefined",
+            "cross-type methods: undefined undefined undefined function function undefined false true",
             "gc survivor: 2024-02-29 2024 2 29 true",
         ]
     );
