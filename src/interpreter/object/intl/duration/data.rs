@@ -14,6 +14,8 @@ struct Data {
     symbols: Vec<&'static str>,
     lists: Vec<&'static str>,
     plurals: Vec<&'static str>,
+    fractions: Vec<&'static str>,
+    fraction_plurals: Vec<&'static str>,
     patterns: Vec<&'static str>,
     units: Vec<&'static str>,
 }
@@ -41,6 +43,8 @@ static DATA: LazyLock<Data> = LazyLock::new(|| {
             "symbols" => &mut data.symbols,
             "list" => &mut data.lists,
             "plural" => &mut data.plurals,
+            "fractions" => &mut data.fractions,
+            "fractionPlural" => &mut data.fraction_plurals,
             "pattern" => &mut data.patterns,
             "units" => &mut data.units,
             _ => continue,
@@ -93,12 +97,54 @@ pub(super) struct Profile {
     pub minus: [String; 2],
     pub unsigned_prefix: String,
     pub separator: String,
-    pub plural: &'static str,
+    plural: &'static str,
+    fractions: Option<&'static str>,
     patterns: &'static str,
     list: [String; 4],
 }
 
 impl Profile {
+    // CLDR uses the displayed decimal digits, including padding, after
+    // truncation. A duration has at most nine fraction digits.
+    pub fn plural(&self, coefficient: Option<&str>) -> Result<&'static str, Error> {
+        let Some(rules) = self.fractions else {
+            return Ok(self.plural);
+        };
+        let Some((_, digits)) = coefficient.and_then(|s| s.split_once('.')) else {
+            return Ok(self.plural);
+        };
+        if digits.bytes().all(|d| d == b'0') {
+            return Ok(self.plural);
+        }
+        let mut fields = rules.split(',');
+        let operand = fields.next().ok_or(Error::Heap)?;
+        let precision = fields.next() == Some("1");
+        let fraction = if operand == "t" {
+            digits.trim_end_matches('0')
+        } else {
+            digits
+        };
+        let f = fraction.parse::<usize>().map_err(|_| Error::Heap)?;
+        // The first 100 entries encode remainders. Exact f rules keep a
+        // second block for larger numbers. v=2 may have a separate block.
+        let block = match operand {
+            "f" => 200,
+            "f%100" | "t" => 100,
+            _ => return Err(Error::Heap),
+        };
+        let index = if precision && digits.len() == 2 {
+            block + f
+        } else if operand == "f" && f >= 100 {
+            100 + f % 100
+        } else {
+            f % 100
+        };
+        record(
+            &DATA.fraction_plurals,
+            fields.nth(index).ok_or(Error::Heap)?,
+        )
+    }
+
     pub fn unit(&self, index: usize, style: &str) -> Result<&'static str, Error> {
         let key = self
             .patterns
@@ -159,7 +205,12 @@ pub(super) fn resolve(
         .into_iter()
         .next()
         .map_or_else(|| default.to_owned(), |pair| pair.1);
-    let plural = record(&DATA.plurals, fields.next().ok_or(Error::Heap)?)?;
+    let mut rules = fields.next().ok_or(Error::Heap)?.split(':');
+    let plural = record(&DATA.plurals, rules.next().ok_or(Error::Heap)?)?;
+    let fractions = rules
+        .next()
+        .map(|id| record(&DATA.fractions, id))
+        .transpose()?;
     let patterns = record(&DATA.units, fields.next().ok_or(Error::Heap)?)?;
     let lists = [fields.next(), fields.next(), fields.next()];
     let list = record(&DATA.lists, lists[style_index(style)].ok_or(Error::Heap)?)?;
@@ -222,6 +273,7 @@ pub(super) fn resolve(
             unsigned_prefix,
             separator,
             plural,
+            fractions,
             patterns,
             list,
         },

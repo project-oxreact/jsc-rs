@@ -81,13 +81,57 @@ function pattern(parts) {
     }
     return tokens.join("|").replace(/[\s\u061c\u200e\u200f]/g,c=>"\\"+c.charCodeAt(0).toString(16).padStart(4,"0"));
 }
+// Fractional CLDR operands depend on visible precision (v), the digits
+// including trailing zeros (f), or those without trailing zeros (t).
+// Keep the full integer categories for every distinct fractional class.
+function fractionRules(locale, ints, integers, zeros, base) {
+    const rules = [1,2,3].map(v=>new Intl.PluralRules(locale,
+        {minimumFractionDigits:v,maximumFractionDigits:v}));
+    const at = (i,v,f)=>categories[rules[v-1].select(i+f/10**v)];
+    // Most languages use one row for all nonzero fractions. Probe each
+    // suffix at fixed precision, including the two-digit v=2 rules.
+    const varies = [0,1,2].some(i=>ints.some(f=>
+        (f>0 && at(i,3,f)!==base[i]) || (f>0 && f<100 && at(i,2,f)!==base[i])));
+    if (!varies) return "";
+    const rowFor = (v,f)=>ints.map(i=>at(i,v,f)).join("");
+    const rows = ints.map(f=>rowFor(3, f || 200));
+    const pairs = ints.slice(0,100).map(f=>f ? rowFor(2,f) : rows[0]);
+    // A difference between .100 and .200 cannot be represented by f%100.
+    // In CLDR 48 these rules use t, with any trailing zeros removed.
+    const trimmed = rows[100]!==rows[0];
+    const exact = rows.slice(0,100).some((x,i)=>x!==rows[i+100]);
+    const precision = pairs.some((x,i)=>x!==rows[i]);
+    const table = rows.slice(0,exact && !trimmed ? 200 : 100);
+    if (precision) table.push(...pairs);
+    const operand = trimmed ? "t" : exact ? "f" : "f%100";
+    const key = (v,f)=>{
+        if (precision && v===2) return table.length-100+f;
+        if (trimmed) while (f%10===0) f/=10;
+        return !trimmed && exact && f>=100 ? 100+f%100 : f%100;
+    };
+    for (const v of [1,2,3]) {
+        for (let f=1; f<10**v; f++) {
+            for (const i of [0,1,2]) {
+                if (table[key(v,f)][i]!==at(i,v,f)) throw Error("fraction operands "+locale);
+            }
+        }
+    }
+    // The common plural selector indexes the fractional row by integer.
+    // Intern its tables so all languages sharing a class reuse the same data.
+    const ids = table.map(row=>intern("fractionPlural", [integers,zeros,row].join("/")));
+    return ":"+intern("fractions",[operand, +precision, ...ids].join(","));
+}
+
 function unitForms(locale) {
     const rules = new Intl.PluralRules(locale);
     const visible = new Intl.PluralRules(locale,{minimumFractionDigits:1});
     const ints = Array.from({length:200},(_,i)=>i);
     const select = n=>categories[rules.select(n)];
-    const plural = intern("plural",[ints.map(select),ints.map(i=>categories[visible.select(i)]),
-        ints.map(i=>select(i+.5))].map(v=>v.join("")).join("/"));
+    const fractions = ints.map(i=>select(i+.5));
+    const integers = ints.map(select).join("");
+    const zeros = ints.map(i=>categories[visible.select(i)]).join("");
+    const plural = intern("plural",[integers,zeros,fractions.join("")].join("/"))
+        + fractionRules(locale,ints,integers,zeros,fractions);
     const sample = new Map();
     for (const n of [1.5,5,3,2,1,0,11,100, ...ints])
         if(!sample.has(select(n))) sample.set(select(n),n);

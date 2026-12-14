@@ -65,3 +65,11 @@ fn duration_numbering_system_prefix_and_clock_separator() -> std::io::Result<()>
         include_str!("port3_06_duration/numbering.txt"),
     )
 }
+
+#[test]
+fn duration_fractional_plurals_and_numbering_fallback() -> std::io::Result<()> {
+    compare(
+        include_str!("port3_06_duration/fractions.js"),
+        include_str!("port3_06_duration/fractions.txt"),
+    )
+}

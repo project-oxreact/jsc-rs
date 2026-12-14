@@ -150,11 +150,22 @@ impl Formatter {
             }
             if !digital {
                 parts = number::duration_unit(
-                    self.data.plural,
+                    self.data.plural(numeric.coefficient.as_deref())?,
                     self.data.unit(i, &self.units[i].style)?,
                     numeric.coefficient.as_deref(),
                     parts,
                 )?;
+                // A unit prefix may end in a space immediately before a
+                // directional sign literal. ICU returns a single literal
+                // for this run, bounded by the current unit.
+                parts.dedup_by(|next, prev| {
+                    if next.kind == PartType::Literal && prev.kind == PartType::Literal {
+                        prev.value.push_str(&next.value);
+                        true
+                    } else {
+                        false
+                    }
+                });
             }
             let unit = DURATION_UNITS[i].trim_end_matches('s');
             if !digital || !clock {

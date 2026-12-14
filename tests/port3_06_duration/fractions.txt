@@ -1,0 +1,42 @@
+sr-Latn-u-nu-arabext arabext 1 ‎-‎۰٫۱ sekunda
+[["literal","‎","second"],["minusSign","-","second"],["literal","‎","second"],["integer","۰","second"],["decimal","٫","second"],["fraction","۱","second"],["literal"," ","second"],["unit","sekunda","second"]]
+sr-Latn latn 3 -0,100 sekundi
+[["minusSign","-","second"],["integer","0","second"],["decimal",",","second"],["fraction","100","second"],["literal"," ","second"],["unit","sekundi","second"]]
+hr latn 2 −0,22 sekunde
+[["minusSign","−","second"],["integer","0","second"],["decimal",",","second"],["fraction","22","second"],["literal"," ","second"],["unit","sekunde","second"]]
+is-u-nu-latn latn 3 -0,100 sekúnda
+[["minusSign","-","second"],["integer","0","second"],["decimal",",","second"],["fraction","100","second"],["literal"," ","second"],["unit","sekúnda","second"]]
+is latn 3 -0,110 sekúndur
+[["minusSign","-","second"],["integer","0","second"],["decimal",",","second"],["fraction","110","second"],["literal"," ","second"],["unit","sekúndur","second"]]
+mk-u-nu-arab arab 2 ؜-٠٫٢١ секунда
+[["literal","؜","second"],["minusSign","-","second"],["integer","٠","second"],["decimal","٫","second"],["fraction","٢١","second"],["literal"," ","second"],["unit","секунда","second"]]
+lv-u-nu-fullwide fullwide 2 -０,１１ sekunžu
+[["minusSign","-","second"],["integer","０","second"],["decimal",",","second"],["fraction","１１","second"],["literal"," ","second"],["unit","sekunžu","second"]]
+lv-u-nu-fullwide fullwide 3 -０,１１０ sekundes
+[["minusSign","-","second"],["integer","０","second"],["decimal",",","second"],["fraction","１１０","second"],["literal"," ","second"],["unit","sekundes","second"]]
+hsb deva 2 ०,०२ sekundźe
+[["integer","०","second"],["decimal",",","second"],["fraction","०२","second"],["literal"," ","second"],["unit","sekundźe","second"]]
+fil latn 2 0.99 na segundo
+[["integer","0","second"],["decimal",".","second"],["fraction","99","second"],["literal"," ","second"],["unit","na segundo","second"]]
+si-u-nu-arabext arabext 3 තත්පර ‎-‎۰٫۰۰۱
+[["unit","තත්පර","second"],["literal"," ‎","second"],["minusSign","-","second"],["literal","‎","second"],["integer","۰","second"],["decimal","٫","second"],["fraction","۰۰۱","second"]]
+si-u-nu-arabext arabext 3 තත්පර ‎-‎۰٫۱۰۱
+[["unit","තත්පර","second"],["literal"," ‎","second"],["minusSign","-","second"],["literal","‎","second"],["integer","۰","second"],["decimal","٫","second"],["fraction","۱۰۱","second"]]
+bs-u-nu-beng beng 9 ০,০০০০০০০০১ sekunda
+[["integer","০","second"],["decimal",",","second"],["fraction","০০০০০০০০১","second"],["literal"," ","second"],["unit","sekunda","second"]]
+dsb latn 9 -0,000000102 sekunźe
+[["minusSign","-","second"],["integer","0","second"],["decimal",",","second"],["fraction","000000102","second"],["literal"," ","second"],["unit","sekunźe","second"]]
+en-u-nu-arab arab 0 ؜-٠ seconds
+[["literal","؜","second"],["minusSign","-","second"],["integer","٠","second"],["literal"," ","second"],["unit","seconds","second"]]
+format RangeError
+formatToParts RangeError
+format RangeError
+formatToParts RangeError
+fa-IR-u-ca-persian-nu-latn-x-test fa-IR-u-nu-latn latn 2-digit 2 ‎−0:00:01.29
+ar-EG-u-nu-latn ar-EG arab 2-digit 2 ؜-٠:٠٠:٠١٫٢٩
+sr-Latn-u-nu-foobar sr-Latn latn 2-digit 2 -0:00:01,29
+RangeError
+fa-IR-u-ca-persian-nu-latn-x-test fa-IR-u-nu-latn latn 2-digit 2 ‎−0:00:01.29
+ar-EG-u-nu-latn ar-EG arab 2-digit 2 ؜-٠:٠٠:٠١٫٢٩
+sr-Latn-u-nu-foobar sr-Latn latn 2-digit 2 -0:00:01,29
+RangeError
