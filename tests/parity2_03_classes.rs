@@ -14,3 +14,15 @@ fn native_class_lifecycle() {
 fn native_class_definitions() {
     parity2_03_support::compare("tests/parity2_03/classes.c", 120);
 }
+
+#[test]
+#[ignore = "requires WEBKIT_RELEASE headers and libJavaScriptCore, cc and timeout"]
+fn native_class_fields() {
+    parity2_03_support::compare("tests/parity2_03/fields.c", 176);
+}
+
+#[test]
+#[ignore = "requires WEBKIT_RELEASE headers and libJavaScriptCore, cc and timeout"]
+fn native_class_reflection() {
+    parity2_03_support::compare("tests/parity2_03/reflection.c", 495);
+}

@@ -48,8 +48,16 @@ impl ObjectRef {
                     .host_constructors
                     .borrow()
                     .get(&target)
-                    .is_some_and(|kind| {
-                        kind.proxy_constructable() || !construct && kind.proxy_callable_intrinsic()
+                    .is_some_and(|kind| match kind {
+                        // A C constructor object is not callable.
+                        crate::interpreter::object::HostConstructor::Embedded {
+                            callable: false,
+                            ..
+                        } if !construct => false,
+                        kind => {
+                            kind.proxy_constructable()
+                                || !construct && kind.proxy_callable_intrinsic()
+                        }
                     })
                 || (!construct && realm.collection_functions.borrow().contains_key(&target))
             {

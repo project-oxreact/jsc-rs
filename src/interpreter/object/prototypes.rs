@@ -1977,6 +1977,8 @@ impl ObjectRef {
             .is_ok_and(|symbol| symbol == *key)
         {
             HostConstructor::Builtin(BuiltinFrame::RegExpSplit)
+        } else if key == &PropertyKey::from("toString") {
+            HostConstructor::Builtin(BuiltinFrame::RegExpToString)
         } else if key == &PropertyKey::from("constructor") {
             HostConstructor::RegExp
         } else {
@@ -1993,7 +1995,7 @@ impl ObjectRef {
     pub(crate) fn pristine_object_members(&self, keys: &[PropertyKey]) -> Result<bool, Error> {
         let realm = &self.0.realm;
         let roots = realm.prototypes()?;
-        if keys.len() != 9 {
+        if keys.len() != 12 {
             return Ok(false);
         }
         let proto = realm
@@ -2012,7 +2014,18 @@ impl ObjectRef {
                 configurable: true,
             }) if f.identity() == expected)
         };
-        Ok(matches!(proto, Some(crate::property::Property::Accessor {
+        let builtin = |name: &str, frame: BuiltinFrame| {
+            matches!(self.own_data_property(&PropertyKey::from(name)), Ok(DataProperty {
+                value: R::Object(f),
+                writable: true,
+                enumerable: false,
+                configurable: true,
+            }) if f.host_constructor() == Some(HostConstructor::Builtin(frame)))
+        };
+        Ok(builtin("toString", BuiltinFrame::ObjectToString)
+            && builtin("valueOf", BuiltinFrame::ObjectValueOf)
+            && builtin("toLocaleString", BuiltinFrame::ObjectToLocaleString)
+            && matches!(proto, Some(crate::property::Property::Accessor {
             get, set, enumerable: false, configurable: true
         }) if (get,set) == roots.proto_accessors)
             && matches!(constructor, Some(crate::property::Property::Data {

@@ -6,6 +6,7 @@ use super::{
     Evaluated, Failure, JSClassRef, JSContextRef, JSObjectRef, JSStringRef, JSValueRef,
     OpaqueJSContext, OpaqueJSContextGroup, diagnostics, finish, value_ref,
 };
+use crate::embedding::context::private::chain_of;
 use crate::embedding::{
     ValueBits,
     context::{
@@ -90,10 +91,13 @@ pub unsafe extern "C" fn JSObjectMakeConstructor(
     class: JSClassRef,
     callback: JSObjectCallAsConstructorCallback,
 ) -> JSObjectRef {
-    value_ref(
-        OpaqueJSContext::lookup(ctx.addr())
-            .and_then(|ctx| ctx.make_constructor(class.addr(), callback).ok()),
-    )
+    value_ref(OpaqueJSContext::lookup(ctx.addr()).and_then(|ctx| {
+        // Scripts may reach the class prototype before any instance.
+        if let Some(chain) = chain_of(class.addr()) {
+            super::class_object::prepare(&ctx, &chain).ok()?;
+        }
+        ctx.make_constructor(class.addr(), callback).ok()
+    }))
     .cast_mut()
 }
 
@@ -339,7 +343,8 @@ pub unsafe extern "C" fn JSObjectMakeFunction(
             Ok(Evaluated::Discarded) => Ok(None),
             Err(failure) => {
                 if !exception.is_null() {
-                    let error = diagnostics::syntax_error(&ctx, &failure, &origin)?;
+                    let url = diagnostics::UrlArgument::of(source_url);
+                    let error = diagnostics::syntax_error(&ctx, &failure, &origin, url)?;
                     // SAFETY: As above.
                     unsafe { throw(exception, error) };
                 }

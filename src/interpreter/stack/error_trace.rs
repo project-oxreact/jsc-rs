@@ -210,7 +210,9 @@ impl<'a> Sources<'a> {
                 .filter(|(range, _)| range.contains(&frame.call_site))
                 .map(|(_, name)| *name);
             for native in [
-                frame.native_call,
+                frame
+                    .native_call
+                    .filter(|&name| name != super::EMBEDDED_CALL),
                 inline.filter(|name| frame.native_call != Some(*name)),
             ]
             .into_iter()
@@ -302,6 +304,7 @@ impl<'a> Sources<'a> {
         let mut async_remaining = limit;
         let mut pending = None;
         let mut suspended = std::collections::HashSet::new();
+        let mut hosts = stack.tasks.suspended_hosts.len();
         loop {
             let asynchronous = pending.is_some();
             let id = if let Some(id) = pending.take() {
@@ -319,6 +322,12 @@ impl<'a> Sources<'a> {
                 .get(id)
                 .and_then(Option::as_ref)
                 .ok_or(Error::Heap)?;
+            // Count every waiting frame, listed or not, to keep its callee.
+            let mut host = None;
+            if !asynchronous && frame.native_call == Some(super::EMBEDDED_CALL) {
+                hosts = hosts.saturating_sub(1);
+                host = embedded_callee(stack.tasks.suspended_hosts.get(hosts))?;
+            }
             if let Some(caller) = skip {
                 // Direct calls of declarations avoid creating a callee cell.
                 // Match their code index and lexical owner instead of a name.
@@ -349,9 +358,12 @@ impl<'a> Sources<'a> {
                 .map(|(_, name)| *name);
             // A builtin that is running a native callee shows the callee first and then
             // itself, as `decodeURI` under `map` does.
+            let native = frame
+                .native_call
+                .filter(|&name| name != super::EMBEDDED_CALL);
             let natives = [
-                frame.native_call,
-                inline.filter(|name| frame.native_call != Some(*name)),
+                host.as_deref().or(native),
+                inline.filter(|name| native != Some(*name)),
             ];
             let mut finished = false;
             for native in natives.into_iter().flatten() {
@@ -402,6 +414,10 @@ impl<'a> Sources<'a> {
                 _ => "",
             };
             let location = self.location(frame, budget, offset)?;
+            // The traps of a C class are not frames of the script.
+            if location.is_some_and(|(label, _, _)| label.starts_with('\0')) {
+                continue;
+            }
             let label_len = location.map_or(0, |(label, _, _)| label.len());
             if name.len() + trace.len() + label_len + 32 > crate::interpreter::HOST_STRING_LIMIT {
                 return Err(Error::Unsupported {
@@ -464,4 +480,20 @@ impl<'a> Sources<'a> {
         }
         put("stack", R::text(&trace))
     }
+}
+
+/// The name an embedder's function lists in a stack. Hidden class hooks begin
+/// with NUL.
+fn embedded_callee(roots: Option<&Vec<R>>) -> Result<Option<String>, Error> {
+    let Some(R::Object(function)) = roots.and_then(|roots| roots.first()) else {
+        return Ok(None);
+    };
+    let name = match function.own_data_property(&"name".into()) {
+        Ok(property) if property.value.is_string_like() => property
+            .value
+            .try_display(crate::interpreter::HOST_STRING_LIMIT)?,
+        // A class instance and a C constructor object have no name.
+        _ => String::new(),
+    };
+    Ok(Some(name).filter(|name| !name.starts_with('\0')))
 }

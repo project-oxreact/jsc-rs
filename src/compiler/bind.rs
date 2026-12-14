@@ -88,6 +88,8 @@ impl Compiler<'_> {
         let lookup = self.out.new_label();
         let default_test = self.out.new_label();
         let inspect = self.out.new_label();
+        let class_test = self.out.new_label();
+        let ordinary_class = self.out.new_label();
         let symbol = self.emit_call(
             Callee::Host(Host::WellKnownSymbol(interpreter::WellKnown::HasInstance)),
             &[],
@@ -102,7 +104,7 @@ impl Compiler<'_> {
         self.out.branch(
             opcode("op_jundefined_or_null"),
             &[Register(method)],
-            default_test,
+            class_test,
         )?;
         // GetMethod rejects a non-callable hook before attempting a call.
         let callable = self.conversion_test("op_is_callable", method)?;
@@ -142,6 +144,32 @@ impl Compiler<'_> {
             .branch(opcode("op_jfalse"), &[Register(result)], no)?;
         let yes = self.constant(Word::TRUE)?;
         self.emit("op_ret", &[Register(yes)])?;
+        // A C class object has no `@@hasInstance` property of its own.
+        self.out.bind(class_test)?;
+        let hook = self.emit_call(
+            Callee::Host(Host::ClassInstanceHook),
+            &[target],
+            (0, 0),
+            false,
+        )?;
+        self.out.branch(
+            opcode("op_jundefined_or_null"),
+            &[Register(hook)],
+            default_test,
+        )?;
+        let callable = self.conversion_test("op_is_callable", hook)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(callable)], ordinary_class)?;
+        let answer = self.emit_call_with_receiver(
+            Callee::Register(hook),
+            &[value],
+            (0, 0),
+            false,
+            Some(target),
+        )?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(answer)], no)?;
+        self.emit("op_ret", &[Register(yes)])?;
         self.out.bind(default_test)?;
         let callable = self.conversion_test("op_is_callable", target)?;
         if ordinary {
@@ -164,6 +192,7 @@ impl Compiler<'_> {
             .branch(opcode("op_jundefined_or_null"), &[Register(next)], inspect)?;
         self.mov(target, next)?;
         self.out.branch(opcode("op_jmp"), &[], lookup)?;
+        self.out.bind(ordinary_class)?;
         self.out.bind(inspect)?;
         let object = self.conversion_test("op_is_object", value)?;
         self.out

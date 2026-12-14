@@ -903,17 +903,14 @@ impl Realm {
             )?;
             define(owner, name, value, true)
         };
-        // Embedding snapshots still represent these as virtual methods.
-        if self.globals.shell.get() {
-            method(roots.object, "toString", BuiltinFrame::ObjectToString)?;
-            method(roots.object, "valueOf", BuiltinFrame::ObjectValueOf)?;
-            method(
-                roots.object,
-                "toLocaleString",
-                BuiltinFrame::ObjectToLocaleString,
-            )?;
-            method(roots.regexp, "toString", BuiltinFrame::RegExpToString)?;
-        }
+        method(roots.object, "toString", BuiltinFrame::ObjectToString)?;
+        method(roots.object, "valueOf", BuiltinFrame::ObjectValueOf)?;
+        method(
+            roots.object,
+            "toLocaleString",
+            BuiltinFrame::ObjectToLocaleString,
+        )?;
+        method(roots.regexp, "toString", BuiltinFrame::RegExpToString)?;
         method(
             roots.string_constructor,
             "fromCharCode",
@@ -1177,6 +1174,13 @@ impl HostConstructor {
                 | Self::WeakReference(_)
                 | Self::Disposable(_)
         ) || matches!(self, Self::Wasm(function) if function.is_constructor())
+            || matches!(
+                self,
+                Self::Embedded {
+                    constructor: true,
+                    ..
+                }
+            )
     }
 
     // These functions can also be entered as property hooks or proxy traps.

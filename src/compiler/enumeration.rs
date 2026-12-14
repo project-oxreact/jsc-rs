@@ -419,6 +419,31 @@ impl Compiler<'_> {
             &[Register(object)],
             rejected,
         )?;
+        // A C class lists names which it need only have, not enumerate.
+        let ordinary = self.out.new_label();
+        let listed = self.emit_call(
+            Callee::Host(Host::ClassListedKey),
+            &[object, regs.key],
+            (0, 0),
+            false,
+        )?;
+        self.out.branch(
+            opcode("op_jundefined_or_null"),
+            &[Register(listed)],
+            rejected,
+        )?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(listed)], ordinary)?;
+        let present = self.emit_call(
+            Callee::Host(Host::Reflect(ReflectMethod::Has)),
+            &[object, regs.key],
+            (0, 0),
+            false,
+        )?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(present)], have)?;
+        self.out.branch(opcode("op_jmp"), &[], rejected)?;
+        self.out.bind(ordinary)?;
         let descriptor = self.emit_call(
             Callee::Host(Host::Reflect(ReflectMethod::GetOwnPropertyDescriptor)),
             &[object, key],

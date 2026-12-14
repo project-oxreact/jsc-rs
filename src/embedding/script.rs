@@ -152,9 +152,10 @@ mod tests {
     }
 
     #[test]
-    fn syntax_failure_releases_source_and_clamps_line_numbers() {
+    fn syntax_failure_releases_source_and_numbers_lines_like_the_reference() {
         let group = OpaqueJSContextGroup::create().unwrap();
-        for (start, expected) in [(i32::MIN, 3), (0, 3), (11, 13), (i32::MAX, i32::MAX)] {
+        // The reference adds the lines in a wrapping 32-bit integer.
+        for (start, expected) in [(i32::MIN, 3), (0, 3), (11, 13), (i32::MAX, i32::MIN + 1)] {
             let text = source("'λ';\r\n\u{2029}1 +");
             let weak = Arc::downgrade(&text);
             let err = OpaqueJSScript::create(group, text, start).unwrap_err();

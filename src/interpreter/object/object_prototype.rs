@@ -238,9 +238,6 @@ impl Runtime<'_> {
         site: Site<'_>,
     ) -> Result<bool, Error> {
         let realm = &self.realm;
-        if !realm.globals.shell.get() {
-            return self.has_method(receiver, key, None, site);
-        }
         if !receiver.is_string_like() {
             return Ok(true);
         }
@@ -410,10 +407,7 @@ impl Runtime<'_> {
         }
         // Shell realms have real valueOf properties. Deleting the last
         // one must leave a missing method, even on primitive receivers.
-        if home == Some(PrototypeKind::Object)
-            && self.realm.globals.shell.get()
-            && key.key()? == PropertyKey::from("valueOf")
-        {
+        if home == Some(PrototypeKind::Object) && key.key()? == PropertyKey::from("valueOf") {
             return Ok(true);
         }
         // A proxy has no virtual join. Even a callable proxy without
@@ -448,9 +442,20 @@ impl Runtime<'_> {
         let start = self.method_start(receiver, site)?;
         let space = &self.realm.space;
         let key = key.key()?;
+        // Below a proxy only its traps know the property: read it.
+        let mut step = Some(start);
+        while let Some(id) = step {
+            if space.proxy_slots(id).is_ok_and(|slots| slots.is_some()) {
+                return Ok(true);
+            }
+            step = space
+                .get_prototype_of(id)
+                .map_err(|error| self.fail(error, site))?;
+        }
         // A bound function inherits real call/apply methods. When that
         // prototype is replaced a missing method must stay missing.
-        if matches!(receiver,R::Object(o) if o.is_bound())
+        // A C class instance inherits them only from its class's chain.
+        if matches!(receiver,R::Object(o) if o.is_bound() || o.class_hook().is_some())
             && (key == PropertyKey::from("call") || key == PropertyKey::from("apply"))
         {
             return Ok(true);
@@ -870,7 +875,14 @@ impl R {
                 Ok(units) => format!("\"{}\"", String::from_utf16_lossy(&units)),
                 Err(_) => "an instance of String".to_owned(),
             },
-            R::Object(o) if o.is_proxy() => "ProxyObject".into(),
+            R::Object(o) if o.is_proxy() => match o.embedding_class_target() {
+                Some(target) => R::Object(target).diagnostic_text(),
+                None => "ProxyObject".into(),
+            },
+            // `JSObjectMakeConstructor` objects are named by their class.
+            R::Object(o) if o.is_uncallable_embedded() && o.string_tag_data().is_none() => {
+                "CallbackConstructor".into()
+            }
             R::Object(o) if o.is_callback() => "function".into(),
             R::Object(o) if o.is_symbol_wrapper() => "Symbol".into(),
             R::Object(o) if o.is_promise() => "Promise".into(),
@@ -889,8 +901,16 @@ impl R {
                         && let R::String(name) = name.value
                         && !name.is_empty()
                         && name.len() <= HOST_STRING_LIMIT
+                        && String::from_utf16_lossy(&name) != "Object"
                     {
                         return String::from_utf16_lossy(&name);
+                    }
+                    // As JSObject::calculatedClassName, a plain object is then
+                    // named by its `@@toStringTag` data property.
+                    if tag == "Object"
+                        && let Some(name) = o.string_tag_data()
+                    {
+                        return name;
                     }
                 }
                 tag
@@ -937,3 +957,31 @@ impl Site<'_> {
         callee.strip_suffix("?.").unwrap_or(callee).to_owned()
     }
 }
+
+impl ObjectRef {
+    /// The first `@@toStringTag` on the prototype chain, read as data only.
+    fn string_tag_data(&self) -> Option<String> {
+        let realm = &self.0.realm;
+        let key = realm.well_known_key(symbols::WellKnown::ToStringTag).ok()?;
+        let mut object = self.0.id;
+        for _ in 0..HOST_PROTOTYPE_WALK_LIMIT {
+            if realm.space.proxy_slots(object).ok()?.is_some() {
+                return None;
+            }
+            if let Some(property) = realm.space.get_own_property(object, &key).ok()? {
+                let crate::property::Property::Data { value, .. } = property else {
+                    return None;
+                };
+                let R::String(name) = realm.load(value).ok()? else {
+                    return None;
+                };
+                return (name.len() <= HOST_STRING_LIMIT).then(|| String::from_utf16_lossy(&name));
+            }
+            object = realm.space.get_prototype_of(object).ok()??;
+        }
+        None
+    }
+}
+
+/// Longest prototype chain a diagnostic follows.
+const HOST_PROTOTYPE_WALK_LIMIT: usize = 64;

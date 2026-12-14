@@ -105,7 +105,7 @@ impl ObjectRef {
         self.is_bound()
             || self.0.realm.callbacks.borrow().contains_key(&self.0.id)
             || self.collection_function().is_some()
-            || self.host_constructor().is_some()
+            || (self.host_constructor().is_some() && !self.is_uncallable_embedded())
             || self.proxy_callable(false)
             || self.generator_method().is_some()
             || self.is_revoker()
@@ -161,6 +161,9 @@ impl ObjectRef {
     pub(crate) fn is_callable(&self) -> Result<bool, Error> {
         if self.is_callback() {
             return Ok(true);
+        }
+        if self.is_uncallable_embedded() {
+            return Ok(false);
         }
         self.0
             .realm

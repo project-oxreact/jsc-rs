@@ -59,6 +59,8 @@ pub(crate) enum HostConstructor {
     Embedded {
         id: u32,
         constructor: bool,
+        /// False for a C constructor object, which only `new` reaches.
+        callable: bool,
     },
 }
 
@@ -572,6 +574,9 @@ impl Realm {
         self: &Rc<Self>,
         function: &ObjectRef,
     ) -> Result<bool, Error> {
+        if function.class_hook().is_some() || function.is_uncallable_embedded() {
+            return Ok(true);
+        }
         let key = self
             .well_known_key(WellKnown::HasInstance)
             .map_err(|_| Error::Heap)?;
@@ -697,6 +702,7 @@ impl Realm {
         };
         if function.host_constructor() == Some(HostConstructor::Function)
             && object.is_callback()
+            && !object.is_proxy()
             && !object.is_bound()
             && object.callback_info().is_none()
             && !object.is_wasm_function()
@@ -724,6 +730,7 @@ impl Realm {
                         | HostConstructor::EvalScript
                         | HostConstructor::Load
                         | HostConstructor::FunctionPrototype
+                        | HostConstructor::Embedded { .. }
                 )
             )
         {

@@ -174,7 +174,11 @@ impl OpaqueJSContext {
         operator: &str,
         operands: Vec<usize>,
     ) -> Result<Evaluated, Failure> {
-        let context = self.realm_of(function).ok_or(Failure::Unsupported)?;
+        // An object which no realm has seen yet converts in the calling one.
+        let context = self
+            .realm_of(function)
+            .or_else(|| Self::lookup(self.context_token()))
+            .ok_or(Failure::Unsupported)?;
         // Nothing else may collect the unprotected operator before its call.
         let _request = context.worker()?.request()?;
         let source: Vec<_> = units(operator).collect();
@@ -254,5 +258,13 @@ impl OpaqueJSContext {
     ) -> Result<Evaluated, Failure> {
         let operator = "(function(f){return `${f}`})";
         self.apply(function, operator, vec![function])
+    }
+
+    /// ToNumber of a class instance, through its prototype chain.
+    pub(in crate::embedding) fn instance_to_number(
+        &self,
+        instance: usize,
+    ) -> Result<Evaluated, Failure> {
+        self.apply(instance, "(function(o){return +o})", vec![instance])
     }
 }

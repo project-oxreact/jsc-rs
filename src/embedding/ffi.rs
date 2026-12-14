@@ -25,7 +25,9 @@ mod private;
 mod scripts;
 mod typed;
 mod values;
-pub(in crate::embedding) use class_object::{ClassHook, class_hook, class_names, hooked};
+pub(in crate::embedding) use class_object::{
+    ClassHook, Listing, class_hook, class_names, hooked, unlisted,
+};
 pub use classes::*;
 pub(in crate::embedding) use classes::{ClassSpec, DONT_DELETE, DONT_ENUM, READ_ONLY};
 pub use construct::*;
@@ -263,6 +265,7 @@ unsafe fn evaluate_source(
     source: &[u16],
     receiver: usize,
     origin: SourceOrigin,
+    url: diagnostics::UrlArgument,
     exception: *mut JSValueRef,
 ) -> Result<Option<usize>, Failure> {
     let result =
@@ -275,7 +278,8 @@ unsafe fn evaluate_source(
             let id = match parser::parse(source) {
                 Ok(_) => id,
                 Err(error) => {
-                    diagnostics::syntax_error(ctx, &Diagnostic::new(source, error, 1), &origin)?
+                    let failure = Diagnostic::new(source, error, 1);
+                    diagnostics::syntax_error(ctx, &failure, &origin, url)?
                 }
             };
             // SAFETY: The caller grants exclusive access to one aligned slot.
@@ -314,7 +318,10 @@ pub unsafe extern "C" fn JSEvaluateScript(
     let origin = unsafe { diagnostics::origin(source_url, starting_line_number) };
     let evaluate_script = |ctx: &Arc<OpaqueJSContext>, source: &[u16]| {
         // SAFETY: The caller guarantees exclusive access to the optional slot.
-        unsafe { evaluate_source(ctx, source, this_object.addr(), origin, exception) }
+        unsafe {
+            let url = diagnostics::UrlArgument::of(source_url);
+            evaluate_source(ctx, source, this_object.addr(), origin, url, exception)
+        }
     };
     // SAFETY: The caller guarantees handle lifetimes and optional slot access.
     let result = unsafe { run(ctx, script, exception, evaluate_script) };
@@ -346,7 +353,8 @@ pub unsafe extern "C" fn JSCheckScriptSyntax(
         };
         if !exception.is_null() {
             let diagnostic = Diagnostic::new(source, error, 1);
-            let thrown = diagnostics::syntax_error(ctx, &diagnostic, &origin)?;
+            let url = diagnostics::UrlArgument::of(source_url);
+            let thrown = diagnostics::syntax_error(ctx, &diagnostic, &origin, url)?;
             // SAFETY: The caller supplies a writable exception slot.
             unsafe { exception.write(ptr::without_provenance(thrown)) };
         }

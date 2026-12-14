@@ -112,6 +112,13 @@ impl Runtime<'_> {
                         .is_some()
                     || object.proxy_callable(true)
                     || object.host_constructor() == Some(super::HostConstructor::Proxy)
+                    || matches!(
+                        object.host_constructor(),
+                        Some(super::HostConstructor::Embedded {
+                            constructor: true,
+                            ..
+                        })
+                    )
                 {
                     return Ok(());
                 }

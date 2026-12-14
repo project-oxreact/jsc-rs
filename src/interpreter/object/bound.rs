@@ -391,6 +391,20 @@ impl Runtime<'_> {
             None => Ok(Word::UNDEFINED.into()),
         }
     }
+    /// What `instanceof` consults for a C object on its right: the class hook
+    /// to call, `true` to walk the `prototype` chain of an object that is not
+    /// callable, or `undefined` for the ordinary rules.
+    pub(crate) fn class_instance_hook(&self, value: &R) -> R {
+        let Ok(object) = value.object() else {
+            return Word::UNDEFINED.into();
+        };
+        match object.class_hook() {
+            Some(hook) => hook,
+            None if object.is_uncallable_embedded() => Word::TRUE.into(),
+            None => Word::UNDEFINED.into(),
+        }
+    }
+
     pub(crate) fn ordinary_instance_method(&self, value: &R) -> bool {
         matches!(
             value.object().ok().and_then(ObjectRef::host_constructor),

@@ -173,6 +173,13 @@ impl ObjectRef {
         if self.is_wasm_function() {
             return self.wasm_display().map(|s| R::text(&s));
         }
+        if let Some(target) = self.embedding_class_target() {
+            return target.function_text();
+        }
+        // A C constructor object is not a function and has no source.
+        if self.is_uncallable_embedded() {
+            return None;
+        }
         let label = if self.proxy_callable(false) {
             R::text("ProxyObject")
         } else if let Some((_, CollectionFunction::FunctionReflection { key, .. })) =

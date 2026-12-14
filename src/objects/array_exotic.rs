@@ -313,8 +313,14 @@ impl Object {
                 return false;
             }
         }
+        let class_name = self.class_tag(key);
         match self.props.get(key) {
             None => true,
+            Some(property) if property.configurable() && class_name.is_some() => {
+                // Only the tag's value and attributes change, never its slot.
+                let tag = Descriptor::data(class_name, Some(true), Some(false), Some(true));
+                self.define_own(key, &tag, shapes).is_ok()
+            }
             Some(property) if property.configurable() => {
                 if let Ok(transition) = shapes.remove_property(self.shape, key) {
                     self.shape = transition.shape;
@@ -324,6 +330,11 @@ impl Object {
             }
             Some(_) => false,
         }
+    }
+
+    fn class_tag(&self, key: &PropertyKey) -> Option<Value> {
+        let (tag, name) = self.private_fields.as_deref()?.class_tag.as_ref()?;
+        (tag == key).then_some(*name)
     }
 
     /// `[[OwnPropertyKeys]]` in specification order.
@@ -339,6 +350,12 @@ impl Object {
             keys.push(length_key());
         }
         keys.extend(self.props.iter().map(|(key, _)| key.clone()));
+        if let Some(fields) = &self.private_fields
+            && let Some((tag, name)) = &fields.class_tag
+            && matches!(self.props.get(tag), Some(Property::Data { value, .. }) if value == name)
+        {
+            keys.retain(|key| key != tag);
+        }
         // Namespace strings were inserted in UTF-16 order, including indices.
         if !self.module_namespace {
             order_own_keys(&mut keys);

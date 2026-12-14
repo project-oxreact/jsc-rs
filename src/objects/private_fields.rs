@@ -2,11 +2,19 @@
 //! Private storage is independent of ordinary property keys and descriptors.
 
 use super::{DefineError, ObjError, ObjectSpace, Value};
+use crate::property::{Property, PropertyKey};
 use std::collections::HashMap;
 
 #[derive(Default)]
 pub(super) struct PrivateFields {
     slots: HashMap<Value, Value>,
+    /// The `@@toStringTag` of a C class object, as `JSCallbackObject` answers
+    /// it: its key and the class name. While the property still holds that
+    /// name it is not listed, and deleting it restores the name.
+    pub(super) class_tag: Option<(PropertyKey, Value)>,
+    /// What `instanceof` calls for a C class object.
+    class_hook: Option<Value>,
+    pub(super) class_unlisted: Vec<PropertyKey>,
 }
 
 impl PrivateFields {
@@ -19,10 +27,57 @@ impl PrivateFields {
             visit(name);
             visit(value);
         }
+        if let Some((_, value)) = self.class_tag {
+            visit(value);
+        }
+        if let Some(value) = self.class_hook {
+            visit(value);
+        }
     }
 }
 
 impl ObjectSpace {
+    /// Record a C class object: its `instanceof` hook, the data property at
+    /// `key` as its own tag, and the names enumeration leaves out.
+    pub(crate) fn mark_class_object(
+        &self,
+        object: Value,
+        hook: Value,
+        key: &PropertyKey,
+        unlisted: Vec<PropertyKey>,
+    ) -> Result<(), ObjError> {
+        self.require_live(hook)?;
+        self.vm.write(object, |o| {
+            let tag = match o.get_own(key) {
+                Some(Property::Data { value, .. }) => Some((key.clone(), value)),
+                _ => None,
+            };
+            let fields = o.private_fields.get_or_insert_with(Default::default);
+            fields.class_tag = tag;
+            fields.class_hook = Some(hook);
+            fields.class_unlisted = unlisted;
+        })?;
+        Ok(())
+    }
+
+    pub(crate) fn class_unlisted(
+        &self,
+        object: Value,
+        key: &PropertyKey,
+    ) -> Result<bool, ObjError> {
+        Ok(self.vm.read(object, |o| {
+            o.private_fields
+                .as_ref()
+                .is_some_and(|fields| fields.class_unlisted.contains(key))
+        })?)
+    }
+
+    pub(crate) fn class_hook(&self, object: Value) -> Result<Option<Value>, ObjError> {
+        Ok(self
+            .vm
+            .read(object, |o| o.private_fields.as_ref()?.class_hook)?)
+    }
+
     /// Private fields are own slots. An initialized undefined value is
     /// distinct from an absent slot, including during class initialization.
     pub(crate) fn private_field(
