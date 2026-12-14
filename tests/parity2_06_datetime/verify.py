@@ -5,6 +5,8 @@ Run under Linux/glibc with NATIVE_JSC_BIN, WEBKIT_SOURCE and CARGO_TARGET_DIR.
 Use --system or --portable with a compiled jsc shell, or neither for data only.
 """
 import argparse
+import csv
+import difflib
 import hashlib
 import json
 import os
@@ -40,27 +42,87 @@ def library_hashes(binary):
     return {Path(path).resolve().name: digest(Path(path)) for path in paths}
 
 
-def snapshot():
+OBJECT = ROOT / "src/interpreter/object/intl"
+ROOTS = (SERVICES, DATES, OBJECT)
+
+
+def inventory(root):
+    return {str(path.relative_to(root)) for src in ROOTS
+            for path in (root / src.relative_to(ROOT)).rglob("*.tsv")}
+
+
+def check_license(path):
+    check(digest(path) == PINS["license_sha256"], "Unicode license bytes changed")
+    check(f'SPDX-License-Identifier: {PINS["license_spdx"]}' in path.read_text(),
+          "Unicode license identifier mismatch")
+
+
+def regenerate(root):
+    # Mirror only generator inputs. Each downstream script reads the new
+    # output of its dependencies, including the locale and digit inventories.
+    for source, programs in [(SERVICES, ["generate.py", "zone_rules.py"]),
+                             (DATES, ["generate.py"])]:
+        dest = root / source.relative_to(ROOT)
+        dest.mkdir(parents=True)
+        for script in source.glob("*.js"):
+            shutil.copy(script, dest)
+        for program in programs:
+            subprocess.run([sys.executable, source / program], cwd=dest, env=ENV, check=True)
+
+    dest = root / OBJECT.relative_to(ROOT)
+    (dest / "duration").mkdir(parents=True)
+    scripts = ["duration/generate.js", "number_data.js", "number_patterns.js",
+               "compound_data.js", "relative_data.js", "plural_data.js",
+               "list_data.js", "display_names_data.js"]
+    for script in scripts:
+        table = "duration/data.tsv" if script == "duration/generate.js" else script[:-3] + ".tsv"
+        with (dest / table).open("wb") as out:
+            subprocess.run([NATIVE, OBJECT / script], cwd=dest, env=ENV, stdout=out, check=True)
+
+
+def compare_tables(original, generated, evidence=None):
+    expected = set(PINS["sha256"])
+    errors = []
+    manifest = []
+    diff = bytearray()
+    for label, root in [("committed", original), ("regenerated", generated)]:
+        delta = inventory(root) ^ expected
+        if delta:
+            errors.append(f"{label} table inventory mismatch: {sorted(delta)}")
+    for name, pinned in sorted(PINS["sha256"].items()):
+        left, right = original / name, generated / name
+        if not left.is_file() or not right.is_file():
+            continue
+        a, b = left.read_bytes(), right.read_bytes()
+        if a != b:
+            errors.append(f"regeneration mismatch {name}")
+            diff.extend(b"".join(difflib.diff_bytes(
+                difflib.unified_diff, a.splitlines(True), b.splitlines(True),
+                ("committed/" + name).encode(), ("regenerated/" + name).encode())))
+        if digest(left) != pinned or digest(right) != pinned:
+            errors.append(f"manifest digest mismatch {name}")
+        manifest.append([name, len(b), b.count(b"\n"), digest(left), digest(right),
+                         PINS["license_spdx"], PINS["license"], PINS["license_sha256"]])
+    if evidence:
+        evidence.mkdir(parents=True, exist_ok=True)
+        (evidence / "regeneration.diff").write_bytes(diff)
+        with (evidence / "tables.tsv").open("w", newline="") as stream:
+            writer = csv.writer(stream, delimiter="\t", lineterminator="\n")
+            writer.writerow(["path", "bytes", "lines", "committed_sha256",
+                             "generated_sha256", "spdx", "notice", "notice_sha256"])
+            writer.writerows(manifest)
+    check(not errors, "\n".join(errors))
+
+
+def snapshot(evidence=None):
     head = subprocess.check_output(["git", "-C", ENV["WEBKIT_SOURCE"], "rev-parse", "HEAD"],
                                    text=True).strip()
     check(head == PINS["webkit"], f"unexpected WebKit revision {head}")
-    check((ROOT / PINS["license"]).is_file(), "missing Unicode data license")
-    hashes = {}
+    check_license(ROOT / PINS["license"])
     with tempfile.TemporaryDirectory(dir=ENV["CARGO_TARGET_DIR"]) as work:
-        for source, programs in [(SERVICES, ["generate.py", "zone_rules.py"]),
-                                 (DATES, ["generate.py"])]:
-            dest = Path(work) / source.name
-            dest.mkdir()
-            for script in source.glob("*.js"):
-                shutil.copy(script, dest)
-            for program in programs:
-                subprocess.run([sys.executable, source / program], cwd=dest, env=ENV, check=True)
-            for table in sorted(dest.glob("*.tsv")):
-                original = source / table.name
-                check(table.read_bytes() == original.read_bytes(), f"regeneration mismatch {original}")
-                hashes[str(original.relative_to(ROOT))] = digest(table)
-    check(hashes == PINS["sha256"], "generated data manifest does not match")
-    print(f'{len(hashes)} identical tables, WebKit {head}, ICU {PINS["icu"]}, '
+        regenerate(Path(work))
+        compare_tables(ROOT, Path(work), evidence)
+    print(f'{len(PINS["sha256"])} identical tables, WebKit {head}, ICU {PINS["icu"]}, '
           f'Unicode {PINS["unicode"]}, CLDR {PINS["cldr"]}, tzdb {PINS["tzdb"]}')
 
 
@@ -138,9 +200,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--portable", type=Path)
     parser.add_argument("--system", type=Path)
+    parser.add_argument("--evidence", type=Path, help="write per-table hashes, licenses and a content diff")
     args = parser.parse_args()
     check(library_hashes(NATIVE) == PINS["libraries"], "pinned JSC loaded unexpected ICU libraries")
-    snapshot()
+    snapshot(args.evidence)
     if args.portable:
         probe(args.portable, False)
     if args.system:
