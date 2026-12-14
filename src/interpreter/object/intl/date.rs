@@ -203,6 +203,7 @@ impl<'a> Runtime<'a> {
     ) -> Result<R, Error> {
         let first = &args[0];
         match name {
+            "rangeStart" => return Ok(Word::from_number_purified(first.try_to_number()?).into()),
             "target" => {
                 return Ok(match first {
                     R::Object(o)
@@ -252,6 +253,9 @@ impl<'a> Runtime<'a> {
         };
         let Some(formatter) = formatter else {
             let method = match name {
+                "checkRange" => "formatRange",
+                "checkRangeParts" => "formatRangeToParts",
+                "brandParts" => "formatToParts",
                 "brand" | "get format" | "" => "format",
                 other => other,
             };
@@ -261,7 +265,25 @@ impl<'a> Runtime<'a> {
             return Err(self.throw_type_error(&message, site));
         };
         match name {
-            "brand" => Ok(Word::UNDEFINED.into()),
+            "brand" | "brandParts" => Ok(Word::UNDEFINED.into()),
+            "checkRange" | "checkRangeParts" => {
+                if undefined(&args[1]) || undefined(&args[2]) {
+                    return Err(self.throw_type_error("startDate or endDate is undefined", site));
+                }
+                Ok(Word::UNDEFINED.into())
+            }
+            "formatRange" | "formatRangeToParts" => {
+                let start = crate::calendar::time_clip(args[1].try_to_number()?);
+                let end = crate::calendar::time_clip(args[2].try_to_number()?);
+                if !start.is_finite() || !end.is_finite() {
+                    return Err(self.throw_range_error("Passed date is out of range", site));
+                }
+                let parts = formatter
+                    .core
+                    .range(start, end)
+                    .ok_or_else(|| self.throw_type_error("failed to format date range", site))?;
+                self.datetime_output(parts, name == "formatRangeToParts", true)
+            }
             "get format" => self.realm().load(formatter.bound),
             "resolvedOptions" => self.datetime_resolved(&formatter),
             "" | "formatToParts" => {

@@ -247,6 +247,15 @@ impl Realm {
                 Some(true),
             ),
         )?;
+        for name in ["formatRange", "formatRangeToParts"] {
+            let method = datetime_method(name)?;
+            self.space.define_own_property(
+                method,
+                &"length".into(),
+                &Descriptor::data(Some(Value::number(2.)), None, None, None),
+            )?;
+            define(date_time_format, name, method, true)?;
+        }
         define(
             date_time_format,
             "formatToParts",

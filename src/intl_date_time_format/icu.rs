@@ -14,6 +14,25 @@ type Close = unsafe extern "C" fn(Ptr);
 type Status = *mut i32;
 
 struct Api {
+    interval: unsafe extern "C" fn(*const c_char, *const u16, i32, *const u16, i32, Status) -> Ptr,
+    close_interval: unsafe extern "C" fn(Ptr),
+    result: unsafe extern "C" fn(Status) -> Ptr,
+    close_result: unsafe extern "C" fn(Ptr),
+    range: unsafe extern "C" fn(Ptr, f64, f64, Ptr, Status),
+    range_cal: unsafe extern "C" fn(Ptr, Ptr, Ptr, Ptr, Status),
+    clone_calendar: unsafe extern "C" fn(Ptr, Status) -> Ptr,
+    close_calendar: unsafe extern "C" fn(Ptr),
+    set_ms: unsafe extern "C" fn(Ptr, f64, Status),
+    get: unsafe extern "C" fn(Ptr, i32, Status) -> i32,
+    view: unsafe extern "C" fn(Ptr, Status) -> Ptr,
+    string: unsafe extern "C" fn(Ptr, *mut i32, Status) -> *const u16,
+    position: unsafe extern "C" fn(Status) -> Ptr,
+    close_position: unsafe extern "C" fn(Ptr),
+    advance: unsafe extern "C" fn(Ptr, Ptr, Status) -> i8,
+    category: unsafe extern "C" fn(Ptr, Status) -> i32,
+    field: unsafe extern "C" fn(Ptr, Status) -> i32,
+    indexes: unsafe extern "C" fn(Ptr, *mut i32, *mut i32, Status),
+
     open: unsafe extern "C" fn(
         i32,
         i32,
@@ -41,6 +60,25 @@ struct Api {
 fn load() -> Result<Api, String> {
     let (lib, v) = open_library()?;
     Ok(Api {
+        interval: symbol(lib, "udtitvfmt_open", v)?,
+        close_interval: symbol(lib, "udtitvfmt_close", v)?,
+        result: symbol(lib, "udtitvfmt_openResult", v)?,
+        close_result: symbol(lib, "udtitvfmt_closeResult", v)?,
+        range: symbol(lib, "udtitvfmt_formatToResult", v)?,
+        range_cal: symbol(lib, "udtitvfmt_formatCalendarToResult", v)?,
+        clone_calendar: symbol(lib, "ucal_clone", v)?,
+        close_calendar: symbol(lib, "ucal_close", v)?,
+        set_ms: symbol(lib, "ucal_setMillis", v)?,
+        get: symbol(lib, "ucal_get", v)?,
+        view: symbol(lib, "udtitvfmt_resultAsValue", v)?,
+        string: symbol(lib, "ufmtval_getString", v)?,
+        position: symbol(lib, "ucfpos_open", v)?,
+        close_position: symbol(lib, "ucfpos_close", v)?,
+        advance: symbol(lib, "ufmtval_nextPosition", v)?,
+        category: symbol(lib, "ucfpos_getCategory", v)?,
+        field: symbol(lib, "ucfpos_getField", v)?,
+        indexes: symbol(lib, "ucfpos_getIndexes", v)?,
+
         open: symbol(lib, "udat_open", v)?,
         close: symbol(lib, "udat_close", v)?,
         calendar: symbol(lib, "udat_getCalendar", v)?,
@@ -90,6 +128,7 @@ fn buffer(call: impl FnOnce(*mut u16, i32, Status) -> i32) -> Option<Vec<u16>> {
 #[derive(Debug)]
 pub(super) struct Format {
     date: Owned,
+    interval: std::cell::OnceCell<Owned>,
     locale: String,
     zone: Vec<u16>,
     pattern: Vec<u16>,
@@ -221,12 +260,155 @@ impl Format {
         Some((
             Self {
                 date,
+                interval: std::cell::OnceCell::new(),
                 locale,
                 zone,
                 pattern,
             },
             text,
         ))
+    }
+
+    fn calendar_at(&self, ms: f64) -> Option<Owned> {
+        let f = api()?;
+        let mut status = 0;
+        // SAFETY: the date owns the source calendar. The independent clone
+        // lives until dropped by Owned and is mutated only by this call.
+        unsafe {
+            let source = (f.calendar)(self.date.ptr());
+            if source.is_null() {
+                return None;
+            }
+            let cal = Owned::new(
+                (f.clone_calendar)(source, &mut status),
+                f.close_calendar,
+                status,
+            )?;
+            (f.set_ms)(cal.ptr(), ms, &mut status);
+            (status <= 0).then_some(cal)
+        }
+    }
+
+    pub(super) fn year_at(&self, ms: f64) -> Option<i32> {
+        let cal = self.calendar_at(ms)?;
+        let mut status = 0;
+        // SAFETY: cal is a live clone and 1 is UCAL_YEAR.
+        let year = unsafe { (api()?.get)(cal.ptr(), 1, &mut status) };
+        (status <= 0).then_some(year)
+    }
+
+    fn interval(&self, hc: Option<&str>) -> Option<&Owned> {
+        if let Some(interval) = self.interval.get() {
+            return Some(interval);
+        }
+        let f = api()?;
+        let locale = match hc {
+            Some(hc) => format!("{}-hc-{hc}", self.locale),
+            None => self.locale.clone(),
+        };
+        let id = CString::new(locale).ok()?;
+        let skel = skeleton(&self.pattern)?;
+        let mut status = 0;
+        // SAFETY: id is NUL terminated and the two UTF-16 inputs live for
+        // this call with exact lengths. The formatter owns copies.
+        let ptr = unsafe {
+            (f.interval)(
+                id.as_ptr(),
+                skel.as_ptr(),
+                skel.len() as i32,
+                self.zone.as_ptr(),
+                self.zone.len() as i32,
+                &mut status,
+            )
+        };
+        self.interval
+            .set(Owned::new(ptr, f.close_interval, status)?)
+            .ok()?;
+        self.interval.get()
+    }
+
+    pub(super) fn range(&self, start: f64, end: f64, hc: Option<&str>) -> Option<Vec<Part>> {
+        let f = api()?;
+        let interval = self.interval(hc)?;
+        let mut status = 0;
+        // SAFETY: writable status and matching destructor for each handle.
+        let result = Owned::new(unsafe { (f.result)(&mut status) }, f.close_result, status)?;
+        // SAFETY: interval is live and result is uniquely owned. Dates
+        // before the reform use proleptic clones of our date calendar.
+        unsafe {
+            if start >= -12_219_206_400_000. {
+                (f.range)(interval.ptr(), start, end, result.ptr(), &mut status);
+            } else {
+                let from = self.calendar_at(start)?;
+                let to = self.calendar_at(end)?;
+                (f.range_cal)(
+                    interval.ptr(),
+                    from.ptr(),
+                    to.ptr(),
+                    result.ptr(),
+                    &mut status,
+                );
+            }
+        }
+        if status > 0 {
+            return None;
+        }
+        // SAFETY: view and text borrow the unchanged result until partition
+        // copies them. ICU supplies the length in UChars.
+        let view = unsafe { (f.view)(result.ptr(), &mut status) };
+        if view.is_null() || status > 0 {
+            return None;
+        }
+        let mut len = 0;
+        // SAFETY: view borrows result and both outputs are writable.
+        let raw = unsafe { (f.string)(view, &mut len, &mut status) };
+        if raw.is_null() || status > 0 || !(0..=4096).contains(&len) {
+            return None;
+        }
+        // SAFETY: result owns the contiguous UTF-16 buffer of len units.
+        let text = unsafe { std::slice::from_raw_parts(raw, len as usize) };
+        // SAFETY: each position has its own live owner.
+        let pos = Owned::new(
+            unsafe { (f.position)(&mut status) },
+            f.close_position,
+            status,
+        )?;
+        let mut spans = Vec::new();
+        let mut sources = Vec::new();
+        for _ in 0..256 {
+            // SAFETY: view, position and status stay valid throughout the iteration.
+            if unsafe { (f.advance)(view, pos.ptr(), &mut status) } == 0 {
+                if status > 0 {
+                    return None;
+                }
+                if sources.is_empty() {
+                    return self.parts(start);
+                }
+                return partition(text, spans, &sources);
+            }
+            let (mut a, mut b) = (0, 0);
+            // SAFETY: position has advanced to a field, all outputs are live.
+            let (category, field) = unsafe {
+                (f.indexes)(pos.ptr(), &mut a, &mut b, &mut status);
+                (
+                    (f.category)(pos.ptr(), &mut status),
+                    (f.field)(pos.ptr(), &mut status),
+                )
+            };
+            if status > 0 || a < 0 || b < a || b > len {
+                return None;
+            }
+            match category {
+                1 => spans.push((a as usize, b as usize, field)),
+                0x1005 => sources.push((
+                    a as usize,
+                    b as usize,
+                    if field == 0 { "startRange" } else { "endRange" },
+                )),
+                _ => {}
+            }
+        }
+        None
     }
 
     pub(super) fn parts(&self, ms: f64) -> Option<Vec<Part>> {

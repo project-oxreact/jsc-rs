@@ -54,3 +54,11 @@ fn localized_patterns_parts_and_options() {
         include_str!("parity2_06_datetime/common.txt"),
     );
 }
+
+#[test]
+fn intervals_and_abrupt_conversions() {
+    compare(
+        include_str!("parity2_06_datetime/range.js"),
+        include_str!("parity2_06_datetime/range.txt"),
+    );
+}

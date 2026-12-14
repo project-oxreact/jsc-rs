@@ -276,3 +276,112 @@ impl Format {
         Some(parts)
     }
 }
+
+impl Format {
+    pub(super) fn range(&self, start: f64, end: f64, _hc: Option<&str>) -> Option<Vec<Part>> {
+        let mut left = self.parts(start)?;
+        let mut right = self.parts(end)?;
+        let day = |t: f64| (t as i64 + i64::from(self.offset)).div_euclid(86_400_000);
+        let same_day = day(start) == day(end);
+        let has = |kind| left.iter().any(|p| p.kind == kind);
+        let has_date = has("day") || has("month") || has("year") || has("weekday");
+        let clock = has("hour");
+        let same =
+            |kind| left.iter().find(|p| p.kind == kind) == right.iter().find(|p| p.kind == kind);
+        let mut lo = 0;
+        let mut hi = left.len();
+        let mut separator = " – ";
+        let mut suffix = "";
+        if !same_day && !has_date {
+            let column = match self.id {
+                "en-GB" => 1,
+                "de-DE" => 2,
+                "fr-FR" => 3,
+                "ar-EG" => 4,
+                _ => 0,
+            };
+            let join = match column {
+                3 => " ",
+                4 => "، ",
+                _ => ", ",
+            };
+            let combined = Self {
+                pattern: format!("{}{join}{}", pattern("yMd", column).ok()?, self.pattern),
+                ..*self
+            };
+            left = combined.parts(start)?;
+            right = combined.parts(end)?;
+            hi = left.len();
+        } else if left == right {
+            return Some(left);
+        } else if same_day && clock {
+            lo = left.iter().position(|p| p.kind == "hour")?;
+            if same("dayPeriod") && hi >= 2 && left[hi - 1].kind == "dayPeriod" {
+                hi -= 2;
+            }
+            if matches!(self.id, "ar-EG" | "de-DE") {
+                separator = "–";
+            }
+            if self.id == "de-DE" && has("minute") && !has("second") {
+                suffix = " Uhr";
+            }
+        } else if !clock
+            && has("day")
+            && has("month")
+            && same("year")
+            && (self.pattern.contains("MMM") || self.id == "de-DE")
+        {
+            let day_index = left.iter().position(|p| p.kind == "day")?;
+            let month_index = left.iter().position(|p| p.kind == "month")?;
+            let equal_month = same("month");
+            if !has("weekday") {
+                lo = if equal_month {
+                    day_index
+                } else {
+                    day_index.min(month_index)
+                };
+                hi = if equal_month {
+                    day_index + 1
+                } else {
+                    day_index.max(month_index) + 1
+                };
+            }
+            if self.id == "de-DE" && !self.pattern.contains("MMM") {
+                for parts in [&mut left, &mut right] {
+                    for index in [day_index, month_index] {
+                        if parts[index].value.chars().count() == 1 {
+                            parts[index].value.insert(0, '0');
+                        }
+                    }
+                }
+            }
+            if equal_month {
+                separator = match self.id {
+                    "de-DE" => ".–",
+                    "fr-FR" | "ar-EG" | "en-GB" => "–",
+                    _ => " – ",
+                };
+            }
+        }
+        let mut result = left.get(..lo)?.to_vec();
+        let literal = |text: &str| Part {
+            kind: "literal",
+            value: text.to_owned(),
+            source: "shared",
+        };
+        for (parts, source) in [(&mut left, "startRange"), (&mut right, "endRange")] {
+            if source == "endRange" {
+                result.push(literal(separator));
+            }
+            for p in parts.get_mut(lo..hi)? {
+                p.source = source;
+                result.push(p.clone());
+            }
+        }
+        result.extend_from_slice(left.get(hi..)?);
+        if !suffix.is_empty() {
+            result.push(literal(suffix));
+        }
+        Some(result)
+    }
+}

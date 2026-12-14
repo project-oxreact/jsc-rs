@@ -1,0 +1,41 @@
+Jan 1, 1970
+[{"type":"month","value":"Jan","source":"shared"},{"type":"literal","value":" ","source":"shared"},{"type":"day","value":"1","source":"shared"},{"type":"literal","value":", ","source":"shared"},{"type":"year","value":"1970","source":"shared"}]
+Jan 1 – 2, 1970
+[{"type":"month","value":"Jan","source":"shared"},{"type":"literal","value":" ","source":"shared"},{"type":"day","value":"1","source":"startRange"},{"type":"literal","value":" – ","source":"shared"},{"type":"day","value":"2","source":"endRange"},{"type":"literal","value":", ","source":"shared"},{"type":"year","value":"1970","source":"shared"}]
+12:00 AM
+[{"type":"hour","value":"12","source":"shared"},{"type":"literal","value":":","source":"shared"},{"type":"minute","value":"00","source":"shared"},{"type":"literal","value":" ","source":"shared"},{"type":"dayPeriod","value":"AM","source":"shared"}]
+12:00 – 1:00 AM
+[{"type":"hour","value":"12","source":"startRange"},{"type":"literal","value":":","source":"startRange"},{"type":"minute","value":"00","source":"startRange"},{"type":"literal","value":" – ","source":"shared"},{"type":"hour","value":"1","source":"endRange"},{"type":"literal","value":":","source":"endRange"},{"type":"minute","value":"00","source":"endRange"},{"type":"literal","value":" ","source":"shared"},{"type":"dayPeriod","value":"AM","source":"shared"}]
+1. Jan. 1970
+[{"type":"day","value":"1","source":"shared"},{"type":"literal","value":". ","source":"shared"},{"type":"month","value":"Jan.","source":"shared"},{"type":"literal","value":" ","source":"shared"},{"type":"year","value":"1970","source":"shared"}]
+1.–2. Jan. 1970
+[{"type":"day","value":"1","source":"startRange"},{"type":"literal","value":".–","source":"shared"},{"type":"day","value":"2","source":"endRange"},{"type":"literal","value":". ","source":"shared"},{"type":"month","value":"Jan.","source":"shared"},{"type":"literal","value":" ","source":"shared"},{"type":"year","value":"1970","source":"shared"}]
+00:00
+[{"type":"hour","value":"00","source":"shared"},{"type":"literal","value":":","source":"shared"},{"type":"minute","value":"00","source":"shared"}]
+00:00–01:00 Uhr
+[{"type":"hour","value":"00","source":"startRange"},{"type":"literal","value":":","source":"startRange"},{"type":"minute","value":"00","source":"startRange"},{"type":"literal","value":"–","source":"shared"},{"type":"hour","value":"01","source":"endRange"},{"type":"literal","value":":","source":"endRange"},{"type":"minute","value":"00","source":"endRange"},{"type":"literal","value":" Uhr","source":"shared"}]
+1 janv. 1970
+[{"type":"day","value":"1","source":"shared"},{"type":"literal","value":" ","source":"shared"},{"type":"month","value":"janv.","source":"shared"},{"type":"literal","value":" ","source":"shared"},{"type":"year","value":"1970","source":"shared"}]
+1–2 janv. 1970
+[{"type":"day","value":"1","source":"startRange"},{"type":"literal","value":"–","source":"shared"},{"type":"day","value":"2","source":"endRange"},{"type":"literal","value":" ","source":"shared"},{"type":"month","value":"janv.","source":"shared"},{"type":"literal","value":" ","source":"shared"},{"type":"year","value":"1970","source":"shared"}]
+00:00
+[{"type":"hour","value":"00","source":"shared"},{"type":"literal","value":":","source":"shared"},{"type":"minute","value":"00","source":"shared"}]
+00:00 – 01:00
+[{"type":"hour","value":"00","source":"startRange"},{"type":"literal","value":":","source":"startRange"},{"type":"minute","value":"00","source":"startRange"},{"type":"literal","value":" – ","source":"shared"},{"type":"hour","value":"01","source":"endRange"},{"type":"literal","value":":","source":"endRange"},{"type":"minute","value":"00","source":"endRange"}]
+١ يناير ١٩٧٠
+[{"type":"day","value":"١","source":"shared"},{"type":"literal","value":" ","source":"shared"},{"type":"month","value":"يناير","source":"shared"},{"type":"literal","value":" ","source":"shared"},{"type":"year","value":"١٩٧٠","source":"shared"}]
+١–٢ يناير ١٩٧٠
+[{"type":"day","value":"١","source":"startRange"},{"type":"literal","value":"–","source":"shared"},{"type":"day","value":"٢","source":"endRange"},{"type":"literal","value":" ","source":"shared"},{"type":"month","value":"يناير","source":"shared"},{"type":"literal","value":" ","source":"shared"},{"type":"year","value":"١٩٧٠","source":"shared"}]
+١٢:٠٠ ص
+[{"type":"hour","value":"١٢","source":"shared"},{"type":"literal","value":":","source":"shared"},{"type":"minute","value":"٠٠","source":"shared"},{"type":"literal","value":" ","source":"shared"},{"type":"dayPeriod","value":"ص","source":"shared"}]
+١٢:٠٠–١:٠٠ ص
+[{"type":"hour","value":"١٢","source":"startRange"},{"type":"literal","value":":","source":"startRange"},{"type":"minute","value":"٠٠","source":"startRange"},{"type":"literal","value":"–","source":"shared"},{"type":"hour","value":"١","source":"endRange"},{"type":"literal","value":":","source":"endRange"},{"type":"minute","value":"٠٠","source":"endRange"},{"type":"literal","value":" ","source":"shared"},{"type":"dayPeriod","value":"ص","source":"shared"}]
+TypeError
+x
+y
+RangeError
+TypeError
+TypeError
+TypeError
+stop
+1 2 2
