@@ -50,5 +50,5 @@ exact input in the recorded environment.
 | candidate | `ae139cdd5b88f957075e896bed36fba1afcc44d3111a73357eb8ea765a0bb06f` |
 | candidate_library | `6848b2b7e984c01fe4364e2f2056dfad8ed482d54161c018fcf69a165d8fd708` |
 
-- Source revision: `61f89248eac754645430191b4179874cbed76c32`
+- Source revision: `9fc10554e06066f5cf2f3ac6c92ce7e7d4d94ccc`
 - Source dirty: False
