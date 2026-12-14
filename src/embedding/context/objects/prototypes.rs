@@ -458,7 +458,9 @@ impl OpaqueJSContext {
         owner: usize,
         value: usize,
     ) -> Result<(), Failure> {
-        if let Some(realm) = self.live_owner(owner) {
+        // Only the evaluator sees what a live prototype supplies, so an heir
+        // joins its realm.
+        if let Some(realm) = self.live_owner(owner).or_else(|| self.live_owner(value)) {
             return self.live_set_prototype(realm, owner, value);
         }
         let mut values = self.values.lock().map_err(|_| Failure::Execution)?;

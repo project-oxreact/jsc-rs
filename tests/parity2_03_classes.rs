@@ -72,5 +72,5 @@ fn native_callback_stacks() {
 #[test]
 #[ignore = "requires WEBKIT_RELEASE headers and libJavaScriptCore, cc and timeout"]
 fn native_inheritance_from_c() {
-    parity2_03_support::compare("tests/parity2_03/chain.c", 117);
+    parity2_03_support::compare("tests/parity2_03/chain.c", 185);
 }

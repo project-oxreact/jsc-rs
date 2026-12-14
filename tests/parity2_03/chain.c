@@ -36,6 +36,38 @@ static void ops(const char *label, JSObjectRef o) {
     flag("instanceof Object", JSValueIsInstanceOfConstructor(G, o, (JSObjectRef)run("Object", &e), &e));
     show("ToString", o, NULL);
 }
+// Attributes apply to a write only when the object neither has nor inherits
+// the name. The classes answer that question.
+static void attributed_writes(JSClassRef cls) {
+    printf("== writes with attributes\n");
+    static const char *const names[] = {"x", "v", "m", "claimed", "y", "fresh"};
+    static const char *const receivers[] = {"instance", "heir"};
+    for (size_t r = 0; r < 2; r++) {
+        for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
+            for (int keyed = 0; keyed < 2; keyed++) {
+                JSObjectRef object = JSObjectMake(G, cls, NULL);
+                if (r) {
+                    object = JSObjectMake(G, NULL, NULL);
+                    JSObjectSetPrototype(G, object, JSObjectMake(G, cls, NULL));
+                }
+                define("w", object);
+                printf("-- %s %s %s\n", receivers[r], names[i], keyed ? "forKey" : "byName");
+                JSStringRef n = str(names[i]);
+                JSValueRef e = NULL;
+                if (keyed)
+                    JSObjectSetPropertyForKey(G, object, string(G, names[i]), number(G, 5),
+                                              kJSPropertyAttributeDontEnum, &e);
+                else
+                    JSObjectSetProperty(G, object, n, number(G, 5), kJSPropertyAttributeDontEnum, &e);
+                JSStringRelease(n);
+                if (e)
+                    show("threw", NULL, e);
+                ev("var own = Object.getOwnPropertyDescriptor(w, Object.getOwnPropertyNames(w).filter(k => k !== 'v')[0] || 'none'); "
+                   "Object.keys(w).join() + ' | ' + Object.getOwnPropertyNames(w).join() + ' | ' + JSON.stringify(own)");
+            }
+        }
+    }
+}
 int main(void) {
     JSClassDefinition d = kJSClassDefinitionEmpty;
     d.className = "P"; d.getProperty = get; d.setProperty = set; d.hasProperty = has; d.staticValues = values; d.staticFunctions = functions;
@@ -48,6 +80,9 @@ int main(void) {
     flag("C prototype is p", JSObjectGetPrototype(G, o) == p);
     ops("set prototype", o);
     JSValueRef e = NULL;
+    JSObjectRef unseen = JSObjectMake(G, NULL, NULL);
+    JSObjectSetPrototype(G, unseen, p);
+    ops("heir which no script has seen", unseen);
     JSObjectRef second = JSObjectMake(G, cls, NULL);
     JSObjectSetPrototype(G, second, p);
     ops("instance of a class", second);
@@ -55,5 +90,6 @@ int main(void) {
     ops("two deep", (JSObjectRef)run("Object.create(Object.create(p))", &e));
     ops("array", (JSObjectRef)run("Object.setPrototypeOf([], Object.create(p))", &e));
     ops("function", (JSObjectRef)run("Object.setPrototypeOf(function () {}, Object.create(p))", &e));
+    attributed_writes(cls);
     return 0;
 }
