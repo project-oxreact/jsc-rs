@@ -25,3 +25,5 @@ const original=new C("de-DE");
 print(C.call(original,"fr-FR")===original,original.resolvedOptions().locale);
 check(()=>prototype.resolvedOptions.call({[sym]:desc.value}));
 check(()=>prototype.resolvedOptions.call(Object.create(prototype,{[sym]:{value:{}}})));
+// A DateTimeFormat receiver must never cause NumberFormat to fetch its symbol.
+check(()=>Intl.NumberFormat.prototype.resolvedOptions.call(trapped));

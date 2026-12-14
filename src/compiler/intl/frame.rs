@@ -388,11 +388,6 @@ impl Compiler<'_> {
             return Ok((self.intl_host(Host::IntlNumberMethod(name), &[locales])?, 2));
         }
         let receiver = first - 1;
-        let receiver = if matches!(name, "get format" | "resolvedOptions") {
-            self.datetime_legacy(receiver, None)?
-        } else {
-            receiver
-        };
         if matches!(name, "formatRange" | "formatRangeToParts") {
             // Both arguments must be present before either can run user code.
             let check = if name == "formatRange" {
