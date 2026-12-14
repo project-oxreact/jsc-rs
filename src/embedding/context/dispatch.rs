@@ -82,9 +82,6 @@ impl OpaqueJSContext {
             Action::Begin(source, None) => session.begin(&source, INSTRUCTION_BUDGET),
             Action::Begin(source, Some(id)) => {
                 let receiver = self.import(session, id)?;
-                if !matches!(receiver, RuntimeValue::Object(_)) {
-                    return Err(Failure::Unsupported);
-                }
                 session.begin_with_receiver(&source, receiver, INSTRUCTION_BUDGET)
             }
             Action::Call {

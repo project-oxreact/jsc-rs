@@ -34,8 +34,8 @@
 //! Snapshots reject partially restricted objects and changes to the shared
 //! interpreter prototypes. Context edits are visible to subsequent C calls.
 //! Ordinary script objects use worker-owned handles for string-keyed property
-//! reads, writes, deletes and membership checks. Other operations, including
-//! serialization and enumeration, may still use the initial snapshot. Protect
+//! reads, writes, deletes, membership checks, enumeration and JSON.
+//! Specialized objects may still use their initial snapshot. Protect
 //! handles that must outlive an explicit collection with JSValueProtect.
 //!
 //! Each context owns one realm for its whole life, built by its first
@@ -197,8 +197,9 @@
 //! Common syntax diagnostics follow the pinned build. Other errors use the
 //! subset parser's messages. Source URLs and runtime locations are unsupported.
 //! Evaluation recompiles the source in the supplied context’s persistent
-//! realm. It requires the original group and a default receiver (C null,
-//! JS null or undefined). A valid parse can still fail at compilation.
+//! realm. It requires the original group. C null, JS null and undefined
+//! select the global object. Other primitive receivers are boxed.
+//! A valid parse can still fail at compilation.
 //!
 //! Contexts in one group exchange value handles, including protected values,
 //! mutable graphs and their prototype identities. Each global context has

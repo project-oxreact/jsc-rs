@@ -292,7 +292,8 @@ impl Context {
             // The global variable environment is independent of an explicit
             // API receiver. Bind this lexically so arrows and direct eval see it.
             if self.explicit_receiver {
-                let receiver = eval.snapshot(FIRST_ARGUMENT as i32 - 1)?;
+                // Script evaluation boxes primitive receivers even for strict code.
+                let receiver = eval.sloppy_receiver(FIRST_ARGUMENT as i32 - 1)?;
                 eval.scopes[0].insert("this".into(), Entry::local(eval.level, receiver, false));
             }
             let global = eval.static_identifier("globalThis", 0)?;

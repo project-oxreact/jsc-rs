@@ -124,9 +124,9 @@ pub extern "C" fn JSScriptRelease(script: JSScriptRef) {
     OpaqueJSScript::release(script.addr());
 }
 
-/// Execute in a live context of the creating group. Only the default receiver
-/// (C null, JavaScript null or undefined) is supported. A throw returns C
-/// null and supplies the thrown value to the optional exception slot.
+/// Execute in a live context of the creating group. Null and undefined
+/// select the global object. Other primitives are boxed in the script realm.
+/// A throw returns C null and supplies the value to the optional exception slot.
 ///
 /// # Safety
 /// Keep the context and script live for this call. A non-null exception slot
@@ -147,14 +147,15 @@ pub unsafe extern "C" fn JSScriptEvaluate(
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let group = OpaqueJSContext::group(ctx.addr()).ok_or(Failure::Unsupported)?;
         let script = OpaqueJSScript::lookup(script.addr(), group).ok_or(Failure::Unsupported)?;
-        if !matches!(
-            context.decode(this_value.addr()),
-            Some(Value::Null | Value::Undefined)
-        ) {
-            return Err(Failure::Unsupported);
-        }
+        let receiver = match context
+            .decode(this_value.addr())
+            .ok_or(Failure::Unsupported)?
+        {
+            Value::Null | Value::Undefined => 0,
+            _ => this_value.addr(),
+        };
         // SAFETY: The caller provides an exclusive exception slot or null.
-        unsafe { evaluate_source(&context, &script.source, 0, exception) }
+        unsafe { evaluate_source(&context, &script.source, receiver, exception) }
     }))
     .unwrap_or(Err(Failure::Execution));
     // SAFETY: The caller supplies the optional output slot described above.
