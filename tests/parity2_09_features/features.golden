@@ -119,6 +119,16 @@ call=5
 == custom page size
 validate=false
 compile=CompileError: WebAssembly.Module doesn't parse at byte 23: resizable limits flag are not valid 08
+== self-referential function type
+validate=true
+compile=ok
+instantiate=ok
+call=1
+== nullable typed reference global
+validate=true
+compile=ok
+instantiate=ok
+call=1
 == undefined 0xfc opcode
 validate=false
 compile=CompileError: WebAssembly.Module doesn't parse at byte 3: invalid 0xfc extended op 127, in function at index 0

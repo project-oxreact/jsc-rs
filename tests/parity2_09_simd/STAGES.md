@@ -78,6 +78,7 @@ One program each in `../parity2_09_features/features.js`.
 | bulk memory (`memory.fill`) | same | same | same | same | i32 same | enters |
 | reference types (`ref.null`, `ref.is_null`) | same | same | same | same | i32 same | enters |
 | `call`, `call_ref` | same | same | same | same | i32 same | enters |
+| self-referential function type, `(ref null t)` global | refused | - | - | - | refused | - |
 | `call_ref` of the wrong type | same | rejects | - | - | `CompileError` same | - |
 | tail call (`return_call`) | same | same | same | same | i32 same | enters |
 | exceptions (`try_table`, legacy `try`, `throw`) | same | same | same | same | i32 same | interpreted |

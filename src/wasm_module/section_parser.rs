@@ -120,6 +120,7 @@ pub(super) fn parse_section<'a>(
         reader: Reader::new(&bytes[payload.clone()]),
         window_start: payload.start,
         module,
+        defining: None,
     };
     match section {
         Section::Type => parser.parse_type()?,
@@ -218,6 +219,8 @@ struct SectionParser<'m, 'a> {
     /// Module offset of the first byte of `reader`'s source.
     window_start: usize,
     module: &'m mut Module<'a>,
+    /// The index of the type whose definition is being read.
+    defining: Option<i32>,
 }
 
 impl<'a> SectionParser<'_, 'a> {
@@ -286,6 +289,9 @@ impl<'a> SectionParser<'_, 'a> {
                             TypeByte::Value(ValType::NullableFuncRef(type_index))
                         }
                         Some(type_index) => TypeByte::Value(ValType::NonNullFuncRef(type_index)),
+                        // A type naming itself is valid; recursive
+                        // types are not modelled here.
+                        None if self.defining == Some(index) => TypeByte::UnsupportedReference,
                         None => TypeByte::Invalid,
                     },
                     // The remaining abstract heap types of the GC and typed
@@ -368,6 +374,7 @@ impl<'a> SectionParser<'_, 'a> {
             };
             match kind {
                 -0x20 => {
+                    self.defining = i32::try_from(i).ok();
                     let (function_type, precise) = self.parse_function_type(i)?;
                     let canonical = *seen.entry(precise.clone()).or_insert(i);
                     self.module.types.push(function_type);

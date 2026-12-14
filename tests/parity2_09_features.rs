@@ -24,6 +24,8 @@ const REFUSED: &[&str] = &[
     "multi-memory",
     "wide arithmetic",
     "extended const",
+    "self-referential function type",
+    "nullable typed reference global",
     // Malformed, but under a prefix that is refused whole.
     "undefined atomic opcode",
     "undefined gc opcode",

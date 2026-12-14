@@ -639,10 +639,9 @@ fn type_cases(cases: &mut Vec<Case>) {
         only(1, &[1, 0x60, 1, 0x63, 0x01, 0]),
         "can't get 0th argument Type",
     ));
-    cases.push(bad(
+    cases.push(unsupported(
         "self-referential typed heap type",
         only(1, &[1, 0x60, 1, 0x63, 0x00, 0]),
-        "can't get 0th argument Type",
     ));
     cases.push(bad(
         "truncated typed heap type",
@@ -657,7 +656,7 @@ fn type_cases(cases: &mut Vec<Case>) {
         "typed reference global",
         typed(&[section(
             6,
-            &vector(&[vec![0x63, 0x00, 0, 0xd0, FUNCREF, 0x0b]]),
+            &vector(&[vec![0x63, 0x00, 0, 0xd0, 0x00, 0x0b]]),
         )]),
     ));
 }
