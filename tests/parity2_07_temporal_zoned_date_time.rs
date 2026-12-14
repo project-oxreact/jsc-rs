@@ -1,0 +1,474 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Script-visible parity tests, GC coverage, and focused Test262 replay for
+//! `Temporal.ZonedDateTime` and `Temporal.Instant.prototype.toZonedDateTimeISO`.
+
+use jsc_rs::compiler::{Script, compile};
+use std::path::PathBuf;
+use std::process::Command;
+
+fn script(source: &str) -> Script {
+    compile(&source.encode_utf16().collect::<Vec<_>>()).expect("compile parity script")
+}
+
+fn run_rust(source: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    script(source)
+        .execute_value_with_output(4_000_000, |args| {
+            out.push(
+                args.iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            );
+        })
+        .expect("execute parity script");
+    out
+}
+
+fn native_jsc_path() -> Option<PathBuf> {
+    std::env::var_os("NATIVE_JSC")
+        .map(PathBuf::from)
+        .filter(|p| p.exists())
+}
+
+fn run_native(jsc: &PathBuf, source: &str) -> Vec<String> {
+    let output = Command::new(jsc)
+        .arg("-e")
+        .arg(source)
+        .output()
+        .expect("failed to execute NATIVE_JSC");
+    assert!(
+        output.status.success(),
+        "NATIVE_JSC exited with {}: stderr={}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .expect("NATIVE_JSC stdout must be UTF-8")
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+const PARITY_SCRIPT_CORE: &str = r#"
+function check(label, fn) {
+  try {
+    print(label + ": " + String(fn()));
+  } catch (e) {
+    print(label + ": " + e.name);
+  }
+}
+
+// 1. Constructor & prototype descriptors
+let d = Object.getOwnPropertyDescriptor(Temporal, "ZonedDateTime");
+print("Temporal.ZonedDateTime desc:", d.writable, d.enumerable, d.configurable);
+let p = Object.getOwnPropertyDescriptor(Temporal.ZonedDateTime, "prototype");
+print("ZonedDateTime.prototype desc:", p.writable, p.enumerable, p.configurable);
+print("ZonedDateTime meta:", Temporal.ZonedDateTime.length, Temporal.ZonedDateTime.name,
+      Temporal.ZonedDateTime.from.length, Temporal.ZonedDateTime.compare.length,
+      Temporal.ZonedDateTime.prototype.constructor === Temporal.ZonedDateTime,
+      Object.prototype.toString.call(new Temporal.ZonedDateTime(0n, "UTC")));
+
+let tziso = Object.getOwnPropertyDescriptor(Temporal.Instant.prototype, "toZonedDateTimeISO");
+print("Instant.toZonedDateTimeISO desc:", tziso.writable, tziso.enumerable, tziso.configurable, tziso.value.length, tziso.value.name);
+
+for (let name of ["calendarId","timeZoneId","era","eraYear","year","month","monthCode","day",
+                  "hour","minute","second","millisecond","microsecond","nanosecond",
+                  "epochMilliseconds","epochNanoseconds",
+                  "dayOfWeek","dayOfYear","weekOfYear","yearOfWeek",
+                  "hoursInDay","daysInWeek","daysInMonth","daysInYear","monthsInYear","inLeapYear",
+                  "offsetNanoseconds","offset"]) {
+  let desc = Object.getOwnPropertyDescriptor(Temporal.ZonedDateTime.prototype, name);
+  print("getter " + name + ":", desc.enumerable, desc.configurable, typeof desc.get, desc.set === undefined, desc.get.name, desc.get.length);
+}
+for (let name of ["toInstant","toPlainDate","toPlainTime","toPlainDateTime","equals",
+                  "toString","toJSON","valueOf","withTimeZone","withCalendar",
+                  "startOfDay","getTimeZoneTransition"]) {
+  let desc = Object.getOwnPropertyDescriptor(Temporal.ZonedDateTime.prototype, name);
+  print("method " + name + ":", desc.writable, desc.enumerable, desc.configurable, desc.value.length, desc.value.name);
+}
+
+// 2. Construction, epoch ns limits, zone validation, calendar validation, subclassing
+const MIN_NS = -8640000000000000000000n;
+const MAX_NS = 8640000000000000000000n;
+check("ctor 0n UTC", () => new Temporal.ZonedDateTime(0n, "UTC"));
+check("ctor Etc/UTC", () => new Temporal.ZonedDateTime(0n, "Etc/UTC"));
+check("ctor offset +0200", () => new Temporal.ZonedDateTime(0n, "+0200"));
+check("ctor offset -00:00", () => new Temporal.ZonedDateTime(0n, "-00:00"));
+check("ctor min", () => new Temporal.ZonedDateTime(MIN_NS, "UTC"));
+check("ctor max", () => new Temporal.ZonedDateTime(MAX_NS, "UTC"));
+check("ctor below min", () => new Temporal.ZonedDateTime(MIN_NS - 1n, "UTC"));
+check("ctor above max", () => new Temporal.ZonedDateTime(MAX_NS + 1n, "UTC"));
+check("ctor gregory", () => new Temporal.ZonedDateTime(0n, "UTC", "gregory"));
+check("ctor iso string tz rejects", () => new Temporal.ZonedDateTime(0n, "1970-01-01T00:00Z"));
+check("ctor sub-min offset rejects", () => new Temporal.ZonedDateTime(0n, "+01:00:00"));
+check("ctor bad tz", () => new Temporal.ZonedDateTime(0n, "Mars/Olympus"));
+check("ctor non-string tz", () => new Temporal.ZonedDateTime(0n, 0));
+check("ctor zdt tz rejects", () => new Temporal.ZonedDateTime(0n, new Temporal.ZonedDateTime(0n, "UTC")));
+check("ctor bad cal", () => new Temporal.ZonedDateTime(0n, "UTC", "invalid-cal"));
+check("ctor non-string cal", () => new Temporal.ZonedDateTime(0n, "UTC", 123));
+check("ctor 0 args", () => new Temporal.ZonedDateTime());
+check("ctor 1 arg", () => new Temporal.ZonedDateTime(0n));
+check("ctor without new", () => Temporal.ZonedDateTime(0n, "UTC"));
+
+class MyZDT extends Temporal.ZonedDateTime {}
+let mz = new MyZDT(1000000000n, "+02:30");
+print("subclass:", mz instanceof MyZDT, mz instanceof Temporal.ZonedDateTime,
+      Object.getPrototypeOf(mz) === MyZDT.prototype, mz.toString());
+
+function Target() {}
+let rc = Reflect.construct(Temporal.ZonedDateTime, [0n, "+01:00"], Target);
+print("Reflect.construct:", rc instanceof Target, Object.getPrototypeOf(rc) === Target.prototype, rc.toString());
+
+let BoundZDT = Temporal.ZonedDateTime.bind(null, 0n);
+let bz = new BoundZDT("-05:00");
+print("bound ctor:", bz instanceof Temporal.ZonedDateTime, bz.toString());
+
+{
+  let protoRead = false;
+  let BadTarget = function () {}.bind();
+  Object.defineProperty(BadTarget, "prototype", {
+    get() { protoRead = true; return Temporal.ZonedDateTime.prototype; }
+  });
+  try { Reflect.construct(Temporal.ZonedDateTime, [0n, "Bad/Zone"], BadTarget); } catch (e) {
+    print("invalid ctor skips newTarget.prototype:", e.name, protoRead);
+  }
+}
+
+// 3. Instant.prototype.toZonedDateTimeISO
+let inst = Temporal.Instant.from("2024-02-29T12:34:56.789123456Z");
+check("inst toZDT UTC", () => inst.toZonedDateTimeISO("UTC"));
+check("inst toZDT +05:30", () => inst.toZonedDateTimeISO("+05:30"));
+check("inst toZDT -00:00", () => inst.toZonedDateTimeISO("-00:00"));
+check("inst toZDT from ISO string", () => inst.toZonedDateTimeISO("2020-01-01T00:00:00+03:00[+03:00]"));
+check("inst toZDT from Z string", () => inst.toZonedDateTimeISO("2020-01-01T00:00:00Z"));
+check("inst toZDT from ZDT", () => inst.toZonedDateTimeISO(new Temporal.ZonedDateTime(0n, "-04:00")));
+check("inst toZDT invalid", () => inst.toZonedDateTimeISO("Invalid/Zone"));
+check("inst toZDT undefined", () => inst.toZonedDateTimeISO());
+check("inst toZDT bad receiver", () => Temporal.Instant.prototype.toZonedDateTimeISO.call({}, "UTC"));
+
+// 4. All 28 getters on ISO and gregory
+let z = new Temporal.ZonedDateTime(1709210096789123456n, "+05:30");
+print("iso getters:",
+      z.calendarId, z.timeZoneId, z.era, z.eraYear,
+      z.year, z.month, z.monthCode, z.day,
+      z.hour, z.minute, z.second, z.millisecond, z.microsecond, z.nanosecond,
+      z.epochMilliseconds, z.epochNanoseconds,
+      z.dayOfWeek, z.dayOfYear, z.weekOfYear, z.yearOfWeek,
+      z.hoursInDay, z.daysInWeek, z.daysInMonth, z.daysInYear, z.monthsInYear, z.inLeapYear,
+      z.offsetNanoseconds, z.offset);
+
+let zg = new Temporal.ZonedDateTime(0n, "UTC", "gregory");
+print("gregory getters:", zg.calendarId, zg.era, zg.eraYear, zg.year, zg.weekOfYear, zg.yearOfWeek, zg.toString());
+let zbc = Temporal.ZonedDateTime.from({ era: "bce", eraYear: 44, month: 3, day: 15, timeZone: "UTC", calendar: "gregory" });
+print("gregory bce:", zbc.era, zbc.eraYear, zbc.year, zbc.toString());
+
+// 5. from, compare, equals, conversions, withTimeZone, withCalendar, startOfDay, toString
+check("from Z string", () => Temporal.ZonedDateTime.from("2024-02-29T12:00:00Z[+02:00]"));
+check("from offset string", () => Temporal.ZonedDateTime.from("2024-02-29T14:00:00+02:00[+02:00]"));
+check("from date-only string", () => Temporal.ZonedDateTime.from("2024-02-29[+02:00]"));
+check("from mismatch reject", () => Temporal.ZonedDateTime.from("2024-02-29T14:00:00+03:00[+02:00]"));
+check("from mismatch use", () => Temporal.ZonedDateTime.from("2024-02-29T14:00:00+03:00[+02:00]", { offset: "use" }));
+check("from mismatch ignore", () => Temporal.ZonedDateTime.from("2024-02-29T14:00:00+03:00[+02:00]", { offset: "ignore" }));
+check("from mismatch prefer", () => Temporal.ZonedDateTime.from("2024-02-29T14:00:00+03:00[+02:00]", { offset: "prefer" }));
+check("from unzoned rejects", () => Temporal.ZonedDateTime.from("2024-02-29T14:00:00+02:00"));
+check("from bag", () => Temporal.ZonedDateTime.from({ year: 2024, month: 2, day: 29, hour: 10, timeZone: "+02:00" }));
+check("from bag missing tz", () => Temporal.ZonedDateTime.from({ year: 2024, month: 2, day: 29 }));
+{
+  let order = [];
+  let bag = {};
+  for (let k of ["year","timeZone","second","offset","nanosecond","monthCode","month","minute","millisecond","microsecond","hour","day","calendar"]) {
+    Object.defineProperty(bag, k, {
+      get() {
+        order.push(k);
+        if (k === "calendar") return "iso8601";
+        if (k === "timeZone") return "+02:00";
+        if (k === "offset") return "+02:00";
+        if (k === "monthCode") return "M02";
+        if (k === "year") return 2024;
+        if (k === "month") return 2;
+        return 1;
+      }
+    });
+  }
+  Temporal.ZonedDateTime.from(bag);
+  print("bag read order:", order.join(","));
+}
+
+print("compare:",
+      Temporal.ZonedDateTime.compare(new Temporal.ZonedDateTime(0n, "UTC"), new Temporal.ZonedDateTime(0n, "+02:00")),
+      Temporal.ZonedDateTime.compare("1970-01-01T00:00:00Z[UTC]", "1970-01-01T00:00:01Z[UTC]"),
+      Temporal.ZonedDateTime.compare("1970-01-01T00:00:01Z[UTC]", "1970-01-01T00:00:00Z[UTC]"));
+
+print("equals:",
+      new Temporal.ZonedDateTime(0n, "UTC").equals(new Temporal.ZonedDateTime(0n, "Etc/UTC")),
+      new Temporal.ZonedDateTime(0n, "UTC").equals(new Temporal.ZonedDateTime(0n, "+00:00")),
+      new Temporal.ZonedDateTime(0n, "UTC").equals(new Temporal.ZonedDateTime(0n, "UTC", "gregory")));
+
+print("conversions:",
+      z.toInstant().toString(),
+      z.toPlainDate().toString(),
+      z.toPlainTime().toString(),
+      z.toPlainDateTime().toString(),
+      z.startOfDay().toString(),
+      z.withTimeZone("UTC").toString(),
+      z.withCalendar("gregory").toString(),
+      z.getTimeZoneTransition("next"),
+      z.getTimeZoneTransition("previous"));
+
+check("transition missing", () => z.getTimeZoneTransition());
+check("transition bad str", () => z.getTimeZoneTransition("sideways"));
+check("transition empty obj", () => z.getTimeZoneTransition({}));
+check("valueOf", () => z.valueOf());
+check("branding getter", () => Object.getOwnPropertyDescriptor(Temporal.ZonedDateTime.prototype, "timeZoneId").get.call({}));
+
+print("toString opts:",
+      z.toString({ offset: "never", timeZoneName: "never" }),
+      z.toString({ timeZoneName: "critical", calendarName: "always" }),
+      z.toString({ smallestUnit: "minute", roundingMode: "halfExpand" }),
+      z.toString({ fractionalSecondDigits: 3 }),
+      z.toJSON());
+
+{
+  let order = [];
+  let opts = {};
+  for (let k of ["timeZoneName","smallestUnit","roundingMode","offset","fractionalSecondDigits","calendarName"]) {
+    Object.defineProperty(opts, k, {
+      get() {
+        order.push(k);
+        if (k === "fractionalSecondDigits") return "auto";
+        if (k === "smallestUnit") return undefined;
+        if (k === "roundingMode") return "trunc";
+        return "auto";
+      }
+    });
+  }
+  z.toString(opts);
+  print("toString option order:", order.join(","));
+}
+
+{
+  let other = createGlobalObject();
+  let oz = new other.Temporal.ZonedDateTime(0n, "UTC");
+  print("cross-realm:",
+    other.Temporal.ZonedDateTime !== Temporal.ZonedDateTime,
+    oz instanceof other.Temporal.ZonedDateTime,
+    oz instanceof Temporal.ZonedDateTime,
+    Temporal.ZonedDateTime.prototype.toString.call(oz),
+    Temporal.ZonedDateTime.from(oz) instanceof Temporal.ZonedDateTime);
+}
+"#;
+
+#[cfg(feature = "system-icu")]
+const PARITY_SCRIPT_ICU: &str = r#"
+function check(label, fn) {
+  try {
+    print(label + ": " + String(fn()));
+  } catch (e) {
+    print(label + ": " + e.name);
+  }
+}
+
+// 1. IANA DST offsets, gap disambiguation, fold disambiguation, hoursInDay, transitions
+let winter = Temporal.Instant.from("2020-01-15T12:00:00Z").toZonedDateTimeISO("America/New_York");
+let summer = Temporal.Instant.from("2020-07-15T12:00:00Z").toZonedDateTimeISO("America/New_York");
+print("ny winter:", winter.toString(), winter.offset, winter.offsetNanoseconds, winter.hoursInDay);
+print("ny summer:", summer.toString(), summer.offset, summer.offsetNanoseconds, summer.hoursInDay);
+
+// Spring-forward gap: 2020-03-08 02:00 -> 03:00 in America/New_York
+check("gap compatible", () => Temporal.ZonedDateTime.from({ year: 2020, month: 3, day: 8, hour: 2, minute: 30, timeZone: "America/New_York" }, { disambiguation: "compatible" }));
+check("gap earlier", () => Temporal.ZonedDateTime.from({ year: 2020, month: 3, day: 8, hour: 2, minute: 30, timeZone: "America/New_York" }, { disambiguation: "earlier" }));
+check("gap later", () => Temporal.ZonedDateTime.from({ year: 2020, month: 3, day: 8, hour: 2, minute: 30, timeZone: "America/New_York" }, { disambiguation: "later" }));
+check("gap reject", () => Temporal.ZonedDateTime.from({ year: 2020, month: 3, day: 8, hour: 2, minute: 30, timeZone: "America/New_York" }, { disambiguation: "reject" }));
+
+let springDay = Temporal.ZonedDateTime.from("2020-03-08T12:00:00[America/New_York]");
+print("spring hoursInDay:", springDay.hoursInDay);
+
+// Fall-back fold: 2020-11-01 01:00..02:00 repeated in America/New_York
+check("fold compatible", () => Temporal.ZonedDateTime.from({ year: 2020, month: 11, day: 1, hour: 1, minute: 30, timeZone: "America/New_York" }, { disambiguation: "compatible" }));
+check("fold earlier", () => Temporal.ZonedDateTime.from({ year: 2020, month: 11, day: 1, hour: 1, minute: 30, timeZone: "America/New_York" }, { disambiguation: "earlier" }));
+check("fold later", () => Temporal.ZonedDateTime.from({ year: 2020, month: 11, day: 1, hour: 1, minute: 30, timeZone: "America/New_York" }, { disambiguation: "later" }));
+check("fold reject", () => Temporal.ZonedDateTime.from({ year: 2020, month: 11, day: 1, hour: 1, minute: 30, timeZone: "America/New_York" }, { disambiguation: "reject" }));
+check("fold offset -04:00", () => Temporal.ZonedDateTime.from("2020-11-01T01:30:00-04:00[America/New_York]"));
+check("fold offset -05:00", () => Temporal.ZonedDateTime.from("2020-11-01T01:30:00-05:00[America/New_York]"));
+
+let fallDay = Temporal.ZonedDateTime.from("2020-11-01T12:00:00[America/New_York]");
+print("fall hoursInDay:", fallDay.hoursInDay);
+
+// Transitions
+let nextT = winter.getTimeZoneTransition("next");
+let prevT = summer.getTimeZoneTransition({ direction: "previous" });
+print("transitions:", nextT.toString(), prevT.toString(), nextT.equals(prevT));
+
+// Midnight in DST gap: America/Sao_Paulo 2018-11-04 00:00 -> 01:00
+let sp = Temporal.ZonedDateTime.from("2018-11-04[America/Sao_Paulo]");
+print("sao paulo startOfDay:", sp.toString(), sp.startOfDay().toString(), sp.hoursInDay);
+
+// Sub-minute historical offset: Africa/Monrovia at epoch 0 (-00:44:30)
+let mon = new Temporal.ZonedDateTime(0n, "Africa/Monrovia");
+print("monrovia:", mon.offset, mon.offsetNanoseconds, mon.toString());
+check("monrovia string roundtrip", () => Temporal.ZonedDateTime.from(mon.toString()));
+check("monrovia bag rounded offset rejects", () => Temporal.ZonedDateTime.from({
+  year: 1969, month: 12, day: 31, hour: 23, minute: 15, second: 30,
+  offset: "-00:45", timeZone: "Africa/Monrovia"
+}));
+check("monrovia bag exact offset ok", () => Temporal.ZonedDateTime.from({
+  year: 1969, month: 12, day: 31, hour: 23, minute: 15, second: 30,
+  offset: "-00:44:30", timeZone: "Africa/Monrovia"
+}));
+
+// Case-insensitive IANA lookup + alias equality
+let calcutta = new Temporal.ZonedDateTime(0n, "asia/calcutta");
+let kolkata = new Temporal.ZonedDateTime(0n, "Asia/Kolkata");
+print("alias:", calcutta.timeZoneId, kolkata.timeZoneId, calcutta.equals(kolkata));
+
+// Instant.prototype.toString with IANA timeZone and ZDT object
+let i = Temporal.Instant.from("2020-07-15T12:00:00Z");
+print("instant toString IANA:", i.toString({ timeZone: "America/Vancouver" }), i.toString({ timeZone: summer }));
+"#;
+
+#[test]
+fn temporal_zoned_date_time_core_matches_pinned_native_jsc() {
+    let rust_out = run_rust(PARITY_SCRIPT_CORE);
+    assert!(!rust_out.is_empty());
+    if let Some(jsc) = native_jsc_path() {
+        let native_out = run_native(&jsc, PARITY_SCRIPT_CORE);
+        assert_eq!(
+            rust_out, native_out,
+            "Rust Temporal.ZonedDateTime core output diverged from live pinned NATIVE_JSC"
+        );
+    }
+}
+
+#[cfg(feature = "system-icu")]
+#[test]
+fn temporal_zoned_date_time_icu_matches_pinned_native_jsc() {
+    let rust_out = run_rust(PARITY_SCRIPT_ICU);
+    assert!(!rust_out.is_empty());
+    if let Some(jsc) = native_jsc_path() {
+        let native_out = run_native(&jsc, PARITY_SCRIPT_ICU);
+        assert_eq!(
+            rust_out, native_out,
+            "Rust Temporal.ZonedDateTime ICU output diverged from live pinned NATIVE_JSC"
+        );
+    }
+}
+
+#[test]
+fn temporal_zoned_date_time_survives_gc_and_has_no_placeholders() {
+    let out = run_rust(
+        r#"
+        print("unimplemented methods absent:",
+          typeof Temporal.ZonedDateTime.prototype.with,
+          typeof Temporal.ZonedDateTime.prototype.add,
+          typeof Temporal.ZonedDateTime.prototype.subtract,
+          typeof Temporal.ZonedDateTime.prototype.until,
+          typeof Temporal.ZonedDateTime.prototype.since,
+          typeof Temporal.ZonedDateTime.prototype.round,
+          Object.hasOwn(Temporal.ZonedDateTime.prototype, "toLocaleString"));
+
+        let keep = new Temporal.ZonedDateTime(1709210096789123456n, "+05:30", "gregory");
+        for (let i = 0; i < 2000; ++i) {
+          let tmp = new Temporal.ZonedDateTime(BigInt(i) * 1000000000n, "UTC");
+          tmp.toString();
+        }
+        print("gc survivor:", keep.toString(), keep.epochNanoseconds, keep.era, keep.eraYear, keep.offset);
+        "#,
+    );
+    assert_eq!(
+        out,
+        [
+            "unimplemented methods absent: undefined undefined undefined undefined undefined undefined false",
+            "gc survivor: 2024-02-29T18:04:56.789123456+05:30[+05:30][u-ca=gregory] 1709210096789123456 ce 2024 +05:30",
+        ]
+    );
+}
+
+#[cfg(feature = "system-icu")]
+const FOCUSED_ZDT_TEST262_CASES: &[&str] = &[
+    "test/built-ins/Temporal/Instant/prototype/toZonedDateTimeISO/to-zoned-date-time-iso.js",
+    "test/built-ins/Temporal/Instant/prototype/toZonedDateTimeISO/branding.js",
+    "test/built-ins/Temporal/Instant/prototype/toZonedDateTimeISO/timezone-case-insensitive.js",
+    "test/built-ins/Temporal/Instant/prototype/toZonedDateTimeISO/timezone-string-datetime.js",
+    "test/built-ins/Temporal/Instant/prototype/toZonedDateTimeISO/timezone-string-leap-second.js",
+    "test/built-ins/Temporal/Instant/prototype/toZonedDateTimeISO/timezone-string-sub-minute-offset.js",
+    "test/built-ins/Temporal/Instant/prototype/toZonedDateTimeISO/timezone-wrong-type.js",
+    "test/built-ins/Temporal/ZonedDateTime/construction-and-properties.js",
+    "test/built-ins/Temporal/ZonedDateTime/constructor.js",
+    "test/built-ins/Temporal/ZonedDateTime/limits.js",
+    "test/built-ins/Temporal/ZonedDateTime/calendar-case-insensitive.js",
+    "test/built-ins/Temporal/ZonedDateTime/calendar-wrong-type.js",
+    "test/built-ins/Temporal/ZonedDateTime/compare/basic.js",
+    "test/built-ins/Temporal/ZonedDateTime/compare/argument-string-limits.js",
+    "test/built-ins/Temporal/ZonedDateTime/compare/argument-string-time-zone-annotation.js",
+    "test/built-ins/Temporal/ZonedDateTime/from/argument-zoneddatetime.js",
+    "test/built-ins/Temporal/ZonedDateTime/from/argument-string-limits.js",
+    "test/built-ins/Temporal/ZonedDateTime/from/argument-string-time-zone-annotation.js",
+    "test/built-ins/Temporal/ZonedDateTime/from/argument-propertybag-timezone-wrong-type.js",
+    "test/built-ins/Temporal/ZonedDateTime/from/offset-undefined.js",
+    "test/built-ins/Temporal/ZonedDateTime/from/timezone-case-insensitive.js",
+    "test/built-ins/Temporal/ZonedDateTime/prototype/equals/branding.js",
+    "test/built-ins/Temporal/ZonedDateTime/prototype/epochMilliseconds/basic.js",
+    "test/built-ins/Temporal/ZonedDateTime/prototype/epochNanoseconds/basic.js",
+    "test/built-ins/Temporal/ZonedDateTime/prototype/hoursInDay/basic.js",
+    "test/built-ins/Temporal/ZonedDateTime/prototype/offset/basic.js",
+    "test/built-ins/Temporal/ZonedDateTime/prototype/offsetNanoseconds/basic.js",
+    "test/built-ins/Temporal/ZonedDateTime/prototype/startOfDay/basic.js",
+    "test/built-ins/Temporal/ZonedDateTime/prototype/toInstant/branding.js",
+    "test/built-ins/Temporal/ZonedDateTime/prototype/toPlainDate/basic.js",
+    "test/built-ins/Temporal/ZonedDateTime/prototype/toPlainTime/basic.js",
+    "test/built-ins/Temporal/ZonedDateTime/prototype/toPlainDateTime/basic.js",
+    "test/built-ins/Temporal/ZonedDateTime/prototype/toJSON/basic.js",
+    "test/built-ins/Temporal/ZonedDateTime/prototype/valueOf/basic.js",
+    "test/built-ins/Temporal/ZonedDateTime/prototype/withTimeZone/branding.js",
+    "test/built-ins/Temporal/ZonedDateTime/prototype/withCalendar/branding.js",
+    "test/built-ins/Temporal/ZonedDateTime/prototype/getTimeZoneTransition/branding.js",
+];
+
+#[cfg(feature = "system-icu")]
+fn git_show_test262(webkit: &PathBuf, rel: &str) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(webkit)
+        .arg("show")
+        .arg(format!("HEAD:JSTests/test262/{rel}"))
+        .output()
+        .expect("failed to run git show on WEBKIT_SOURCE");
+    assert!(
+        output.status.success(),
+        "git show HEAD:JSTests/test262/{rel} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).expect("Test262 source must be UTF-8")
+}
+
+#[cfg(feature = "system-icu")]
+#[test]
+fn replay_zoned_date_time_test262_cases() {
+    let Some(webkit) = std::env::var_os("WEBKIT_SOURCE").map(PathBuf::from) else {
+        return;
+    };
+    if !webkit.exists() {
+        return;
+    }
+    let sta = git_show_test262(&webkit, "harness/sta.js");
+    let assert_js = git_show_test262(&webkit, "harness/assert.js");
+    let helpers = git_show_test262(&webkit, "harness/temporalHelpers.js");
+    let native = native_jsc_path();
+
+    for &path in FOCUSED_ZDT_TEST262_CASES {
+        let body = git_show_test262(&webkit, path);
+        let combined = format!(
+            "{sta}\n{assert_js}\n{helpers}\ntry {{\n{body}\n}} catch (e) {{ print('ERR:' + e.name + ':' + e.message); }}"
+        );
+        let rust_out = run_rust(&combined);
+        assert!(
+            rust_out.is_empty(),
+            "Test262 case {path} failed in Rust: {rust_out:?}"
+        );
+        if let Some(jsc) = &native {
+            let native_out = run_native(jsc, &combined);
+            assert_eq!(rust_out, native_out, "Test262 parity mismatch on {path}");
+        }
+    }
+}

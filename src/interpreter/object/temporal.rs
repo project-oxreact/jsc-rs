@@ -10,6 +10,7 @@ mod calendars;
 use calendars::{era_field, validated_calendar};
 mod partial_date;
 mod plain_date_time;
+mod zoned_date_time;
 use super::*;
 use crate::calendar;
 use crate::property::Descriptor;
@@ -158,6 +159,7 @@ pub(super) struct TemporalSlots {
     pub(super) durations: DurationSlots,
     pub(super) plain_times: PlainTimeSlots,
     plain_date_times: plain_date_time::PlainDateTimeSlots,
+    zoned_date_times: zoned_date_time::ZonedDateTimeSlots,
     pub(super) relative_to: RelativeToSlots,
 }
 
@@ -168,6 +170,7 @@ impl TemporalSlots {
         self.durations.retain(&mut live);
         self.plain_times.retain(&mut live);
         self.plain_date_times.retain(&mut live);
+        self.zoned_date_times.retain(&mut live);
         self.relative_to.retain(&mut live);
     }
 }
@@ -187,6 +190,8 @@ pub(super) struct TemporalRoots {
     pub(super) plain_time_constructor: Value,
     pub(super) plain_date_time_prototype: Value,
     pub(super) plain_date_time_constructor: Value,
+    pub(super) zoned_date_time_prototype: Value,
+    pub(super) zoned_date_time_constructor: Value,
 }
 
 impl TemporalRoots {
@@ -207,6 +212,8 @@ impl TemporalRoots {
             self.plain_time_constructor,
             self.plain_date_time_prototype,
             self.plain_date_time_constructor,
+            self.zoned_date_time_prototype,
+            self.zoned_date_time_constructor,
         ]
         .into_iter()
     }
@@ -290,7 +297,16 @@ const PLAIN_DATE_GETTERS: &[&str] = &[
 ];
 
 const INSTANT_METHODS: &[&str] = &[
-    "add", "subtract", "until", "since", "round", "equals", "toString", "toJSON", "valueOf",
+    "add",
+    "subtract",
+    "until",
+    "since",
+    "round",
+    "equals",
+    "toString",
+    "toJSON",
+    "valueOf",
+    "toZonedDateTimeISO",
 ];
 
 const INSTANT_GETTERS: &[&str] = &["epochMilliseconds", "epochNanoseconds"];
@@ -304,7 +320,7 @@ pub(super) fn plain_date_method_arity(name: &str) -> u32 {
 
 pub(super) fn instant_method_arity(name: &str) -> u32 {
     match name {
-        "add" | "subtract" | "until" | "since" | "round" | "equals" => 1,
+        "add" | "subtract" | "until" | "since" | "round" | "equals" | "toZonedDateTimeISO" => 1,
         _ => 0,
     }
 }
@@ -540,6 +556,8 @@ impl Realm {
 
         let (plain_date_time_prototype, plain_date_time_constructor) =
             self.install_plain_date_time(namespace, object, function)?;
+        let (zoned_date_time_prototype, zoned_date_time_constructor) =
+            self.install_zoned_date_time(namespace, object, function)?;
 
         Ok(TemporalRoots {
             partial: self.install_partial_dates(namespace, object, function)?,
@@ -554,6 +572,8 @@ impl Realm {
             plain_time_constructor,
             plain_date_time_prototype,
             plain_date_time_constructor,
+            zoned_date_time_prototype,
+            zoned_date_time_constructor,
         })
     }
 }
@@ -670,6 +690,7 @@ impl Runtime<'_> {
             || self.duration_slot(value).is_some()
             || self.plain_time_slot(value).is_some()
             || self.plain_date_time_slot(value).is_some()
+            || self.zoned_date_time_slot(value).is_some()
     }
 
     fn create_plain_time_intrinsic(&self, time: PlainTime) -> Result<R, Error> {
@@ -1083,6 +1104,7 @@ impl Runtime<'_> {
         match op {
             TemporalOp::Partial(op) => self.partial_op(op, args, site),
             TemporalOp::PlainDateTime(op) => self.pdt_op(op, args, site),
+            TemporalOp::ZonedDateTime(op) => self.zdt_op(op, args, site),
             TemporalOp::IsPlainDate => {
                 Ok(Word::from_bool(self.plain_date_slot(&first).is_some()).into())
             }
@@ -1156,6 +1178,7 @@ impl Runtime<'_> {
             }
             TemporalOp::CalendarSlot => Ok(self
                 .calendar_slot(&first)
+                .or_else(|| self.zoned_date_time_slot(&first).map(|z| z.calendar))
                 .map_or_else(|| Word::UNDEFINED.into(), |id| R::text(id.as_str()))),
             TemporalOp::HasEra => {
                 Ok(Word::from_bool(validated_calendar(&first)? == CalendarId::Gregory).into())
@@ -1163,6 +1186,9 @@ impl Runtime<'_> {
             TemporalOp::ValidateCalendarIdentifier => {
                 if is_undefined(&first) {
                     return Ok(first);
+                }
+                if let Some(zdt) = self.zoned_date_time_slot(&first) {
+                    return Ok(R::text(zdt.calendar.as_str()));
                 }
                 Ok(R::text(self.calendar_identifier(&first, site)?.as_str()))
             }
@@ -1630,18 +1656,10 @@ impl Runtime<'_> {
                     }
                     Some(unit)
                 };
-                let offset_ns = if is_undefined(&tz_arg) {
+                let tz = if is_undefined(&tz_arg) {
                     None
-                } else if tz_arg.is_string_like() {
-                    let text = value_to_string(&tz_arg)?;
-                    Some(
-                        parse_time_zone_offset_or_utc(&text)
-                            .map_err(|err| self.throw_temporal_error(err, site))?,
-                    )
                 } else {
-                    return Err(
-                        self.throw_type_error("time zone must be a string or ZonedDateTime", site)
-                    );
+                    Some(self.resolve_time_zone_arg(&tz_arg, site)?)
                 };
 
                 let prec = to_seconds_string_precision(smallest_unit, digits);
@@ -1651,6 +1669,13 @@ impl Runtime<'_> {
                         .map_err(|err| self.throw_temporal_error(err, site))?
                 } else {
                     exact
+                };
+                let offset_ns = match tz {
+                    None => None,
+                    Some(zone) => Some(
+                        crate::temporal::zoned_date_time::offset_nanoseconds_for(zone, rounded)
+                            .map_err(|err| self.throw_temporal_error(err, site))?,
+                    ),
                 };
                 Ok(R::text(&format_instant(rounded, offset_ns, prec.precision)))
             }
@@ -1932,15 +1957,8 @@ impl Runtime<'_> {
                 Ok(first)
             }
             TemporalOp::ValidateTimeZoneIdentifier => {
-                if !first.is_string_like() {
-                    return Err(
-                        self.throw_type_error("timeZone must be a string or ZonedDateTime", site)
-                    );
-                }
-                let text = value_to_string(&first)?;
-                parse_time_zone_offset_or_utc(&text)
-                    .map_err(|err| self.throw_temporal_error(err, site))?;
-                Ok(first)
+                let tz = self.resolve_time_zone_arg(&first, site)?;
+                Ok(R::text(&tz.id_string()))
             }
             TemporalOp::ResolveRelativeToString => {
                 let text = value_to_string(&first)?;
