@@ -52,6 +52,8 @@
     "LC_ALL": "C.UTF-8",
     "LANGUAGE": ""
   },
+  "repository_revision": "61f89248eac754645430191b4179874cbed76c32",
+  "repository_dirty": false,
   "native_binary": "$WEBKIT_RELEASE/bin/jsc",
   "native_library": "$WEBKIT_RELEASE/lib/libJavaScriptCore.so.1",
   "candidate_library": "$CARGO_TARGET_DIR/$PARITY_PROFILE/libjsc_rs.so"

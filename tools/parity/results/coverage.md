@@ -49,3 +49,6 @@ exact input in the recorded environment.
 | native_library | `0a796085301083dc5755048c80b9f8303251e3edc6843eaae3b8de604bdab094` |
 | candidate | `ae139cdd5b88f957075e896bed36fba1afcc44d3111a73357eb8ea765a0bb06f` |
 | candidate_library | `6848b2b7e984c01fe4364e2f2056dfad8ed482d54161c018fcf69a165d8fd708` |
+
+- Source revision: `61f89248eac754645430191b4179874cbed76c32`
+- Source dirty: False
