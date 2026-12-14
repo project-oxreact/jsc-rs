@@ -669,6 +669,7 @@ enum Mode {
     /// Compiled before the first call.
     Eager,
     /// Compiled before the first call, with machine code where there is some.
+    #[cfg(feature = "baseline-jit")]
     Native,
 }
 
@@ -709,6 +710,7 @@ fn run(program: &Program, mode: Mode, n: i32, k: i32, fuel: u64) -> Run {
         Mode::Eager => {
             i.enable_b3();
         }
+        #[cfg(feature = "baseline-jit")]
         Mode::Native => {
             i.enable_native_b3();
         }
@@ -771,6 +773,13 @@ fn compare(reference: &Program, other: &Program, mode: Mode) -> (usize, usize, V
     (compared, traps, wrong)
 }
 
+/// Compiled before the first call, and with machine code in a build that has it.
+const EAGER: &[Mode] = &[
+    Mode::Eager,
+    #[cfg(feature = "baseline-jit")]
+    Mode::Native,
+];
+
 #[test]
 fn compiled_functions_agree_with_the_interpreter_at_every_fuel_value() {
     let mut wrong = Vec::new();
@@ -779,7 +788,7 @@ fn compiled_functions_agree_with_the_interpreter_at_every_fuel_value() {
     crate::wasm::tier::ALL_HERE.set(true);
     for program in programs().into_iter().filter(|p| !p.engine_only) {
         // Positive control: every function compiles and compiled code runs.
-        for mode in [Mode::Hot(1), Mode::Eager, Mode::Native] {
+        for &mode in [Mode::Hot(1)].iter().chain(EAGER) {
             let check = run(&program, mode, 12, 0, FULL);
             assert_eq!(
                 check.compiled,
@@ -800,7 +809,7 @@ fn compiled_functions_agree_with_the_interpreter_at_every_fuel_value() {
                 check.outcome.result
             );
         }
-        for mode in [Mode::Hot(1), Mode::Hot(5), Mode::Eager, Mode::Native] {
+        for &mode in [Mode::Hot(1), Mode::Hot(5)].iter().chain(EAGER) {
             let (compared, traps, differences) = compare(&program, &program, mode);
             println!(
                 "{}: {mode:?} compared={compared} errors={traps} differences={}",
