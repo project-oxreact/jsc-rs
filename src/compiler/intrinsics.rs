@@ -1126,6 +1126,15 @@ impl Compiler<'_> {
                 let inputs = [first - 1, first, first + 1];
                 return Ok((self.regexp_compile(&inputs, call)?, 2));
             }
+            RegExpTest => return Ok((self.regexp_test(&[first - 1, first], call)?, 1)),
+            Uint8(function) => {
+                let inputs = [first - 1, first, first + 1];
+                let host = Host::Uint8Call(function);
+                return Ok((
+                    self.emit_call(Callee::Host(host), &inputs, call, false)?,
+                    2,
+                ));
+            }
             RegExpExec => {
                 let receiver = first - 1;
                 self.emit_call(

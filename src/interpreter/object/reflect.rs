@@ -310,6 +310,9 @@ pub(crate) fn call(
         }
         ReflectMethod::Has => {
             let property = key(argument(args, 1), site)?;
+            if let Some(proxy) = object.has_proxy(&property)? {
+                return proxy.proxy_query(property, false, false, true);
+            }
             let found = space
                 .has_property(object.0.id, &property)
                 .map_err(|error| define_property::fail(runtime, error, site))?;

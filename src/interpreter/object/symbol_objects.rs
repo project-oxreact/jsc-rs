@@ -200,6 +200,21 @@ impl Realm {
                     CollectionFunction::SymbolPrototype(method),
                 ),
             );
+            space.set_prototype_of(function, Some(function_prototype))?;
+            let value = self.load(function).map_err(|_| ObjError::NotAnObject)?;
+            for (key, info) in [
+                ("length", R::from(crate::interpreter::Word::from_u32(0))),
+                ("name", R::text(name)),
+            ] {
+                self.define_data(
+                    &value,
+                    R::text(key),
+                    info,
+                    crate::interpreter::FUNCTION_INFO_ATTRIBUTES,
+                    0,
+                )
+                .map_err(|_| ObjError::NotAnObject)?;
+            }
             space.define_own_property(
                 prototype,
                 &name.into(),

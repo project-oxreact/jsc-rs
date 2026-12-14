@@ -32,7 +32,7 @@ mod iterator_helpers;
 pub(crate) use iterator_helpers::{IteratorBuiltin, IteratorOp};
 mod iteration;
 pub(super) use generator::GeneratorState;
-pub(crate) use intrinsics::BuiltinFrame;
+pub(crate) use intrinsics::{BuiltinFrame, Uint8Function};
 mod object_assign;
 mod object_enumerable;
 mod object_prototype;
@@ -842,6 +842,29 @@ impl ObjectRef {
             self.check_buffer_prototype(key)?;
         }
         realm.load(value)
+    }
+
+    /// The proxy on the prototype chain of this ordinary object that answers
+    /// `[[HasProperty]]`, so the caller can run it with a resumable trap.
+    pub(in crate::interpreter) fn has_proxy(
+        &self,
+        key: &PropertyKey,
+    ) -> Result<Option<ObjectRef>, Error> {
+        if self
+            .typed_has(key)
+            .or_else(|| self.wasm_has(key))
+            .is_some()
+        {
+            return Ok(None);
+        }
+        self.prototype_proxy_before(key)
+    }
+
+    pub(crate) fn name_reaches_proxy(&self, name: &R) -> Result<bool, Error> {
+        match name.as_utf16() {
+            Some(units) => Ok(self.has_proxy(&PropertyKey::string(units))?.is_some()),
+            None => Ok(false),
+        }
     }
 
     fn prototype_proxy_before(&self, key: &PropertyKey) -> Result<Option<ObjectRef>, Error> {

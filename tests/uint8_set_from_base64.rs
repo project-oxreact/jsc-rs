@@ -9,7 +9,7 @@
 //!     cargo test --test uint8_set_from_base64 -- --include-ignored
 //! ```
 
-use jsc_rs::compiler::{Error as CompileError, Script, compile};
+use jsc_rs::compiler::{Script, compile};
 use jsc_rs::interpreter::Error;
 use std::process::Command;
 
@@ -203,28 +203,32 @@ fn errors_and_wrong_receivers_match_the_pinned_shell() {
     );
 }
 
-/// Reading the method as a bare value, or a getter in the options object, needs
-/// a script call this engine refuses, never a stand-in.
+/// A getter in the options object needs a script call this engine refuses,
+/// never a stand-in.
 #[test]
-fn unsupported_paths_fail_explicitly() {
+fn option_getters_are_refused() {
     for source in [
-        "new Uint8Array(2).setFromBase64",
-        "var a = new Uint8Array(2); var m = a.setFromBase64; m('TQ==')",
         "new Uint8Array(2).setFromBase64('TQ==', {get alphabet() { return 'base64' }})",
         "new Uint8Array(2).setFromBase64('TQ==', {get lastChunkHandling() { return 'loose' }})",
     ] {
-        match compile(&source.encode_utf16().collect::<Vec<_>>()) {
-            Err(CompileError::Unsupported { .. } | CompileError::Binding { .. }) => {}
-            Err(other) => panic!("{source}: {other:?}"),
-            Ok(program) => {
-                let result = program.execute_value(10_000);
-                assert!(
-                    matches!(result, Err(Error::Unsupported { .. })),
-                    "{source}: {result:?}"
-                );
-            }
-        }
+        let result = script(source).execute_value(10_000);
+        assert!(
+            matches!(result, Err(Error::Unsupported { .. })),
+            "{source}: {result:?}"
+        );
     }
+}
+
+/// Read as a value the method is a function; called bare it has no receiver.
+#[test]
+fn methods_are_functions_that_check_their_receiver() {
+    assert_eq!(
+        lines(
+            r#"const m = new Uint8Array(2).setFromBase64; print(typeof m);
+               try { m('TQ==') } catch (e) { print(e.name) }"#
+        ),
+        ["function", "TypeError"]
+    );
 }
 
 // ---------------------------------------------------------------------------------------

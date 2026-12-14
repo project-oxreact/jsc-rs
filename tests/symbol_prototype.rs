@@ -233,9 +233,11 @@ fn a_replaced_primitive_hook_runs_for_number_conversions() {
 }
 
 #[test]
-fn symbol_to_string_metadata_is_still_unsupported() {
-    let error = eval("Symbol.prototype.toString.name").unwrap_err();
-    assert!(error.contains("Unsupported"), "{error}");
+fn symbol_to_string_has_a_name_and_length() {
+    assert_eq!(
+        text("[Symbol.prototype.toString.name, Symbol.prototype.valueOf.length].join()"),
+        "toString,0"
+    );
 }
 
 #[test]

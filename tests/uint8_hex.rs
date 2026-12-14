@@ -9,8 +9,7 @@
 //!     cargo test --test uint8_hex -- --include-ignored
 //! ```
 
-use jsc_rs::compiler::{Error as CompileError, Script, compile};
-use jsc_rs::interpreter::Error;
+use jsc_rs::compiler::{Script, compile};
 use std::process::Command;
 
 /// Valid, partial, malformed and empty strings through all three methods.
@@ -206,32 +205,15 @@ fn other_views_do_not_inherit_the_uint8_method() {
     assert_eq!(lines(OTHER_VIEW), ["undefined", "false"]);
 }
 
-/// Reading the methods as values is refused, never a stand-in; each prints
-/// something natively (the non-Uint8 views print `undefined`).
+/// Read as a value the method is a function; called bare it has no receiver.
 #[test]
-fn unsupported_paths_fail_explicitly() {
-    for source in [
-        "new Uint8Array(2).toHex",
-        "new Uint8Array(2).setFromHex",
-        "var a = new Uint8Array(2); var m = a.toHex; m()",
-    ] {
-        match compile(&source.encode_utf16().collect::<Vec<_>>()) {
-            Err(CompileError::Unsupported { .. } | CompileError::Binding { .. }) => {}
-            Err(other) => panic!("{source}: {other:?}"),
-            Ok(program) => {
-                let result = program.execute_value(10_000);
-                assert!(
-                    matches!(result, Err(Error::Unsupported { .. })),
-                    "{source}: {result:?}"
-                );
-            }
-        }
-    }
-    // Shadowing the global constructor makes the member read an ordinary
-    // property of the shadow value, which both shells answer alike.
+fn methods_are_functions_that_check_their_receiver() {
     assert_eq!(
-        lines("let Uint8Array = 1; print(Uint8Array.fromHex)"),
-        ["undefined"]
+        lines(
+            r#"const m = new Uint8Array(2).toHex; print(typeof m);
+               try { m('TQ==') } catch (e) { print(e.name) }"#
+        ),
+        ["function", "TypeError"]
     );
 }
 

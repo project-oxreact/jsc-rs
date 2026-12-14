@@ -51,7 +51,7 @@ pub(crate) use object::{
     ERROR_KIND_COUNT, ERROR_NAMES, GroupByKind, HexMethod, IteratorBuiltin, IteratorMethod,
     IteratorOp, JsonMethod, ObjectMethod, ObjectPrototypeMethod, PrimitiveMethod, Receiver,
     ReflectMethod, RegexStep, ReplaceStep, Runtime, SUPPRESSED_ERROR, Site, SortMode, StackMethod,
-    StackOp, SymbolMethod, TypedMethod, TypedOp, TypedStep, WasmFunction, WeakMethod, WeakOp,
+    StackOp, SymbolMethod, TypedMethod, TypedOp, TypedStep, Uint8Function, WasmFunction, WeakMethod, WeakOp,
     WellKnown, error_kinds, is_error_global, reflect_call, symbol_number_error,
     symbol_string_error,
 };
@@ -1338,6 +1338,9 @@ where
                                 })?;
                                 if object.is_proxy() {
                                     return object.proxy_query(key, false, false, false).map(Some);
+                                }
+                                if let Some(proxy) = object.has_proxy(&key)? {
+                                    return proxy.proxy_query(key, false, false, false).map(Some);
                                 }
                                 Ok(Some(Word::from_bool(object.has(key)?).into()))
                             }

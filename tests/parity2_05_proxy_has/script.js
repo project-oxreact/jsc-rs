@@ -1,0 +1,22 @@
+function t(label, f) { try { var v = f(); print(label, String(v)); } catch (e) { print(label, 'throws', e.constructor.name, e.message); } }
+var o = { get 0() { return 1; }, foo: 2, set bar(v) {} };
+var pt = new Proxy(o, {}), pp = new Proxy(pt, { get: undefined });
+t('a', () => 0 in Object.create(pp));
+t('b', () => 'foo' in pp);
+t('c', () => Reflect.has(pp, 'bar'));
+var at = new Proxy([1, 2], {}), ap = new Proxy(at, { get: undefined });
+t('d', () => 'length' in Object.create(ap));
+t('e', () => '1' in ap);
+t('f', () => !('2' in ap));
+t('g', () => 'foo' in Object.create(new Proxy(o, {})));
+t('h', () => Reflect.has(Object.create(pp), 'foo'));
+t('trap', () => 'x' in Object.create(new Proxy({}, { has(t, k) { print('has', String(k)); return true; } })));
+t('trap deep', () => 'x' in Object.create(Object.create(new Proxy({}, { has(t, k) { print('has', String(k)); return 1; } }))));
+t('own shadows', () => { var c = Object.create(new Proxy({}, { has() { print('no'); return false; } })); c.y = 1; return 'y' in c; });
+t('reflect trap chain', () => Reflect.has(Object.create(new Proxy({}, { has(t, k) { print('has', String(k)); return true; } })), 'z'));
+t('throwing', () => 'x' in Object.create(new Proxy({}, { has() { throw new RangeError('boom'); } })));
+t('invariant', () => 'x' in Object.create(new Proxy(Object.preventExtensions({ x: 1 }), { has() { return false; } })));
+t('revoked', () => { var r = Proxy.revocable({}, {}); var c = Object.create(r.proxy); r.revoke(); return 'x' in c; });
+t('forEach', () => { var c = Object.create(new Proxy({ 0: 'a', length: 1 }, { has(t, k) { print('has', String(k)); return Reflect.has(t, k); }, get(t, k) { print('get', String(k)); return t[k]; } })); var out = []; Array.prototype.forEach.call(c, v => out.push(v)); return out; });
+t('with', () => { var x = 'outer'; var env = Object.create(new Proxy({ x: 'inner' }, { has(t, k) { if (k === 'x') print('has', k); return Reflect.has(t, k); } })); with (env) { return x; } });
+t('symbol', () => Symbol.iterator in Object.create(new Proxy([], {})));
