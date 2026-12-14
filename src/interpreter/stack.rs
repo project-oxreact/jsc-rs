@@ -1094,6 +1094,7 @@ impl<'a, B: Copy> Stack<'a, B> {
                             | HostConstructor::IntlLocale
                             | HostConstructor::IntlListFormat
                             | HostConstructor::IntlNumberFormat
+                            | HostConstructor::IntlDateTimeFormat
                             | HostConstructor::IntlCollator
                             | HostConstructor::TemporalPlainDate
                             | HostConstructor::Wasm(_),

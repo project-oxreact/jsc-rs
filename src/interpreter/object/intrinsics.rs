@@ -124,6 +124,8 @@ pub(crate) enum BuiltinFrame {
     IntlListMethod(&'static str),
     IntlNumberConstruct(bool),
     IntlNumberMethod(&'static str),
+    IntlDateTimeConstruct,
+    IntlDateTimeMethod(&'static str),
     IntlLocaleConstruct,
     IntlLocaleCall,
     IntlLocaleMethod(&'static str),
@@ -314,7 +316,9 @@ impl BuiltinFrame {
             | Self::IntlCollatorMethod("get compare" | "resolvedOptions") => 0,
             Self::IntlListConstruct(_) | Self::IntlListMethod("resolvedOptions") => 0,
             Self::IntlNumberConstruct(_)
-            | Self::IntlNumberMethod("get format" | "resolvedOptions") => 0,
+            | Self::IntlNumberMethod("get format" | "resolvedOptions")
+            | Self::IntlDateTimeConstruct
+            | Self::IntlDateTimeMethod("get format" | "resolvedOptions") => 0,
             Self::IntlLocaleMethod(_) => 0,
             Self::TemporalPlainDateConstruct(_) | Self::TemporalPlainDateCall => 3,
             Self::TemporalPlainDateFrom => 1,
@@ -432,6 +436,9 @@ impl BuiltinFrame {
             }
             Some(HostConstructor::IntlNumberFormat) => {
                 return Some(Self::IntlNumberConstruct(construct));
+            }
+            Some(HostConstructor::IntlDateTimeFormat) => {
+                return Some(Self::IntlDateTimeConstruct);
             }
             Some(HostConstructor::IntlLocale) => {
                 return Some(if construct {
@@ -1044,6 +1051,7 @@ impl HostConstructor {
             Self::Date
                 | Self::IntlListFormat
                 | Self::IntlNumberFormat
+                | Self::IntlDateTimeFormat
                 | Self::IntlCollator
                 | Self::Array
                 | Self::ArrayBuffer
@@ -1083,6 +1091,7 @@ impl HostConstructor {
                 | Self::IntlLocale
                 | Self::IntlListFormat
                 | Self::IntlNumberFormat
+                | Self::IntlDateTimeFormat
                 | Self::IntlCollator
                 | Self::TemporalPlainDate
                 | Self::Builtin(
@@ -1138,6 +1147,8 @@ impl HostConstructor {
                         | IntlListMethod(_)
                         | IntlNumberConstruct(_)
                         | IntlNumberMethod(_)
+                        | IntlDateTimeConstruct
+                        | IntlDateTimeMethod(_)
                         | IntlLocaleConstruct
                         | IntlLocaleCall
                         | IntlLocaleMethod(_)
@@ -1223,6 +1234,7 @@ impl HostConstructor {
             | Self::IntlNumberFormat
             | Self::IntlCollator
             | Self::TemporalPlainDate
+            | Self::IntlDateTimeFormat
             | Self::Function
             | Self::GeneratorFunction
             | Self::AsyncFunction

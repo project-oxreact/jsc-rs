@@ -1,0 +1,299 @@
+// SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
+//! Script-visible `Intl.DateTimeFormat`: constructor, `format` getter/bound
+//! function and `resolvedOptions`. The resolved formatter lives in the realm's
+//! branded slot table, like Date's time value and NumberFormat's data, and is
+//! pruned with the heap.
+//!
+//! The constructor frame has already read and converted the option values in
+//! the caller's stack frames; this module validates them, creates the object,
+//! and renders epoch milliseconds through
+//! [`crate::intl_date_time_format::DateTimeFormat`].
+
+use super::*;
+use crate::intl_date_time_format::{
+    DateTimeFormat, FormatError, Month, Numeric, Options, TextStyle,
+};
+
+pub(super) struct Formatter {
+    pub(super) core: DateTimeFormat,
+    pub(super) bound: Value,
+}
+
+fn undefined(value: &R) -> bool {
+    value.as_scalar().is_some_and(Word::is_undefined)
+}
+
+fn text(value: &R) -> Result<Option<String>, Error> {
+    if undefined(value) {
+        return Ok(None);
+    }
+    let units = value.try_string_units(HOST_STRING_LIMIT)?;
+    Ok(Some(String::from_utf16_lossy(&units)))
+}
+
+fn list(array: &R) -> Result<Vec<String>, Error> {
+    let array = array.object()?;
+    (0..array.array_length()?)
+        .map(|index| array.array_get(index)?.try_display(HOST_STRING_LIMIT))
+        .collect()
+}
+
+fn numeric(value: Option<String>, name: &str) -> Result<Option<Numeric>, String> {
+    match value.as_deref() {
+        None => Ok(None),
+        Some("numeric") => Ok(Some(Numeric::Numeric)),
+        Some("2-digit") => Ok(Some(Numeric::TwoDigit)),
+        Some(other) => Err(format!(
+            "{name} must be \"numeric\" or \"2-digit\", got {other:?}"
+        )),
+    }
+}
+
+fn text_style(value: Option<String>, name: &str) -> Result<Option<TextStyle>, String> {
+    match value.as_deref() {
+        None => Ok(None),
+        Some("long") => Ok(Some(TextStyle::Long)),
+        Some("short") => Ok(Some(TextStyle::Short)),
+        Some("narrow") => Ok(Some(TextStyle::Narrow)),
+        Some(other) => Err(format!(
+            "{name} must be \"long\", \"short\" or \"narrow\", got {other:?}"
+        )),
+    }
+}
+
+fn month(value: Option<String>) -> Result<Option<Month>, String> {
+    match value.as_deref() {
+        None => Ok(None),
+        Some("numeric") => Ok(Some(Month::Numeric)),
+        Some("2-digit") => Ok(Some(Month::TwoDigit)),
+        Some("long") => Ok(Some(Month::Long)),
+        Some("short") => Ok(Some(Month::Short)),
+        Some("narrow") => Ok(Some(Month::Narrow)),
+        Some(other) => Err(format!(
+            "month is not a valid DateTimeFormat option value: {other:?}"
+        )),
+    }
+}
+
+impl<'a> Runtime<'a> {
+    fn datetime_error(&self, error: FormatError, site: Site<'_>) -> Error {
+        match error {
+            FormatError::Range(message) => self.throw_range_error(&message, site),
+            FormatError::Unsupported(opcode) => Error::Unsupported {
+                offset: site.offset,
+                opcode,
+            },
+        }
+    }
+
+    /// `new Intl.DateTimeFormat(locales, options)` and a call without `new`.
+    /// `args` is target, prototype, locale list, then each option in the
+    /// constructor's read order.
+    pub(crate) fn intl_datetime_create(&self, args: &[R], site: Site<'_>) -> Result<R, Error> {
+        let realm = self.realm();
+        let roots = realm.prototypes()?;
+        let parent = match &args[1] {
+            R::Object(o) if o.is_proxy() => return Err(proxy::unsupported()),
+            R::Object(o) => o.identity(),
+            _ if undefined(&args[0]) => roots.date_time_format,
+            _ => realm.constructor_roots(&args[0])?.date_time_format,
+        };
+        let option = |index: usize| text(&argument(args, index));
+        let calendar = option(3)?;
+        let numbering_system = option(4)?;
+        let time_zone = option(5)?;
+        let hour_cycle = option(7)?;
+        let weekday = option(8)?;
+        let year = option(9)?;
+        let month_option = option(10)?;
+        let day = option(11)?;
+        let hour = option(12)?;
+        let minute = option(13)?;
+        let second = option(14)?;
+        let options = Options {
+            calendar: calendar.as_deref(),
+            numbering_system: numbering_system.as_deref(),
+            time_zone: time_zone.as_deref(),
+            hour12: if undefined(&argument(args, 6)) {
+                None
+            } else {
+                Some(argument(args, 6).truthy())
+            },
+            hour_cycle: hour_cycle.as_deref(),
+            weekday: text_style(weekday, "weekday")
+                .map_err(|message| self.throw_range_error(&message, site))?,
+            year: numeric(year, "year")
+                .map_err(|message| self.throw_range_error(&message, site))?,
+            month: month(month_option).map_err(|message| self.throw_range_error(&message, site))?,
+            day: numeric(day, "day").map_err(|message| self.throw_range_error(&message, site))?,
+            hour: numeric(hour, "hour")
+                .map_err(|message| self.throw_range_error(&message, site))?,
+            minute: numeric(minute, "minute")
+                .map_err(|message| self.throw_range_error(&message, site))?,
+            second: numeric(second, "second")
+                .map_err(|message| self.throw_range_error(&message, site))?,
+            unsupported: &[],
+        };
+        for index in 15..=20 {
+            if !undefined(&argument(args, index)) {
+                let opcode = match index {
+                    15 => "Intl.DateTimeFormat era",
+                    16 => "Intl.DateTimeFormat dayPeriod",
+                    17 => "Intl.DateTimeFormat fractionalSecondDigits",
+                    18 => "Intl.DateTimeFormat timeZoneName",
+                    19 => "Intl.DateTimeFormat dateStyle",
+                    _ => "Intl.DateTimeFormat timeStyle",
+                };
+                return Err(self.datetime_error(FormatError::Unsupported(opcode), site));
+            }
+        }
+        let datetime = DateTimeFormat::new(&list(&args[2])?, options)
+            .map_err(|error| self.datetime_error(error, site))?;
+        realm.collect()?;
+        let id = realm
+            .space
+            .new_object(Some(parent))
+            .map_err(|_| Error::Heap)?;
+        let object = realm.load(id)?;
+        let bound = self.bind_function(&[
+            realm.load(roots.date_time_format_target)?,
+            object.clone(),
+            self.array(vec![])?,
+            Word::from_i32(1).into(),
+            R::text(""),
+            realm.load(roots.function_prototype)?,
+        ])?;
+        realm.define_data(
+            &bound,
+            R::text("name"),
+            R::text(""),
+            crate::interpreter::FUNCTION_INFO_ATTRIBUTES,
+            0,
+        )?;
+        let function = bound.object()?.identity();
+        realm
+            .space
+            .set_edge_source(id, Rc::new(move |visit| visit(function)))
+            .map_err(|_| Error::Heap)?;
+        realm.locales.dates.borrow_mut().insert(
+            id,
+            Rc::new(Formatter {
+                core: datetime,
+                bound: function,
+            }),
+        );
+        Ok(object)
+    }
+
+    /// One `Intl.DateTimeFormat` method, the bound `format` or `resolvedOptions`.
+    pub(crate) fn intl_datetime_method(
+        &self,
+        name: &str,
+        args: &[R],
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        let first = &args[0];
+        match name {
+            "options" if undefined(first) => {
+                // An absent options argument must not consult Object.prototype.
+                let realm = self.realm();
+                realm.collect()?;
+                return realm.load(realm.space.new_object(None).map_err(|_| Error::Heap)?);
+            }
+            "options" => return self.intl_to_object(first, site),
+            "localeMatcher" => {
+                if !matches!(text(first)?.as_deref(), None | Some("lookup" | "best fit")) {
+                    return Err(self.throw_range_error(
+                        "localeMatcher must be either \"lookup\" or \"best fit\"",
+                        site,
+                    ));
+                }
+                return Ok(first.clone());
+            }
+            "supportedLocalesOf" => {
+                let available = crate::intl_date_time_format::SUPPORTED_LOCALES
+                    .iter()
+                    .map(|locale| (*locale).to_owned())
+                    .collect::<Vec<_>>();
+                let locales = crate::intl::lookup_supported_locales(&available, &list(first)?);
+                return self.array(locales.iter().map(|s| R::text(s)).collect());
+            }
+            _ => {}
+        }
+        let formatter = match first {
+            R::Object(o) => self
+                .realm()
+                .locales
+                .dates
+                .borrow()
+                .get(&o.identity())
+                .cloned(),
+            _ => None,
+        };
+        let Some(formatter) = formatter else {
+            let method = match name {
+                "brand" | "get format" | "" => "format",
+                other => other,
+            };
+            let message = format!(
+                "Intl.DateTimeFormat.prototype.{method} called on value that's not a DateTimeFormat"
+            );
+            return Err(self.throw_type_error(&message, site));
+        };
+        match name {
+            "brand" => Ok(Word::UNDEFINED.into()),
+            "get format" => self.realm().load(formatter.bound),
+            "resolvedOptions" => self.datetime_resolved(&formatter),
+            "" => {
+                let date = argument(args, 1);
+                let time = if undefined(&date) {
+                    now_ms()
+                } else {
+                    crate::calendar::time_clip(date.try_to_number()?)
+                };
+                if time.is_nan() {
+                    return Err(self.throw_range_error(
+                        "date value is not finite in DateTimeFormat format()",
+                        site,
+                    ));
+                }
+                Ok(R::text(&formatter.core.format(time)))
+            }
+            _ => Err(Error::Unsupported {
+                offset: site.offset,
+                opcode: "Intl.DateTimeFormat method",
+            }),
+        }
+    }
+
+    fn datetime_field(&self, object: &R, name: &str, value: R) -> Result<(), Error> {
+        self.realm().define_data(
+            object,
+            R::text(name),
+            value,
+            crate::interpreter::FIELD_ATTRIBUTES,
+            0,
+        )
+    }
+
+    fn datetime_resolved(&self, formatter: &Formatter) -> Result<R, Error> {
+        let object = self.realm().create(None)?;
+        for (name, value) in formatter.core.resolved() {
+            let value = match value {
+                crate::intl_date_time_format::ResolvedValue::Text(text) => R::text(&text),
+                crate::intl_date_time_format::ResolvedValue::Bool(value) => {
+                    Word::from_bool(value).into()
+                }
+            };
+            self.datetime_field(&object, name, value)?;
+        }
+        Ok(object)
+    }
+}
+
+fn now_ms() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs_f64() * 1000.0)
+        .unwrap_or(0.0)
+}

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
-//! Realm-owned `Intl` namespace, `Intl.Locale`, `Intl.NumberFormat` and `Intl.ListFormat`.
+//! Realm-owned Intl namespace, Locale, NumberFormat, ListFormat, Collator and DateTimeFormat.
 //!
 //! The namespace and the `Locale` constructor/prototype are installed per realm, so their
 //! identity, `new.target` handling and branding are realm-local. The locale itself is a
@@ -9,6 +9,7 @@
 //! `IntlLocalePrototype.cpp` at the pinned revision; the notices are in `src/intl.rs`.
 
 mod collator;
+mod date;
 mod list;
 mod number;
 use super::*;
@@ -23,6 +24,7 @@ pub(super) struct LocaleSlots {
     lists: RefCell<HashMap<Value, list::Formatter>>,
     numbers: RefCell<HashMap<Value, Rc<number::Formatter>>>,
     collators: RefCell<HashMap<Value, Rc<collator::Instance>>>,
+    dates: RefCell<HashMap<Value, Rc<date::Formatter>>>,
 }
 
 impl LocaleSlots {
@@ -37,6 +39,7 @@ impl LocaleSlots {
     pub(super) fn retain(&self, mut live: impl FnMut(Value) -> bool) {
         self.collators.borrow_mut().retain(|id, _| live(*id));
         self.lists.borrow_mut().retain(|id, _| live(*id));
+        self.dates.borrow_mut().retain(|id, _| live(*id));
         self.numbers.borrow_mut().retain(|id, _| live(*id));
         self.locales.borrow_mut().retain(|id, _| live(*id));
     }
@@ -50,6 +53,8 @@ pub(super) struct IntlRoots {
     pub(super) list_format: Value,
     pub(super) number_format: Value,
     pub(super) number_format_target: Value,
+    pub(super) date_time_format: Value,
+    pub(super) date_time_format_target: Value,
     pub(super) locale_prototype: Value,
     pub(super) locale_constructor: Value,
 }
@@ -209,12 +214,54 @@ impl Realm {
             )?;
             define(collator, "constructor", ctor, true)?;
         }
+
+        let date_time_format = self.space.new_object(Some(object))?;
+        let datetime_method = |name| {
+            self.dynamic_intrinsic(
+                function,
+                name,
+                HostConstructor::Builtin(BuiltinFrame::IntlDateTimeMethod(name)),
+            )
+        };
+        let datetime = self.vm_function(function)?;
+        define(
+            datetime,
+            "supportedLocalesOf",
+            datetime_method("supportedLocalesOf")?,
+            true,
+        )?;
+        self.name_intrinsic(datetime, function, "DateTimeFormat", 0.)?;
+        self.host_constructors
+            .borrow_mut()
+            .insert(datetime, HostConstructor::IntlDateTimeFormat);
+        define(namespace, "DateTimeFormat", datetime, true)?;
+        define(datetime, "prototype", date_time_format, false)?;
+        self.define_tag(date_time_format, "Intl.DateTimeFormat")?;
+        self.space.define_own_property(
+            date_time_format,
+            &"format".into(),
+            &Descriptor::accessor(
+                Some(datetime_method("get format")?),
+                None,
+                Some(false),
+                Some(true),
+            ),
+        )?;
+        define(
+            date_time_format,
+            "resolvedOptions",
+            datetime_method("resolvedOptions")?,
+            true,
+        )?;
+        define(date_time_format, "constructor", datetime, true)?;
         Ok(IntlRoots {
             collator,
             collator_compare,
             list_format,
             number_format,
             number_format_target: method("")?,
+            date_time_format,
+            date_time_format_target: datetime_method("")?,
             namespace,
             locale_prototype: prototype,
             locale_constructor: constructor,

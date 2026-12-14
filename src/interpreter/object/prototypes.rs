@@ -72,6 +72,8 @@ pub(super) struct Prototypes {
     pub(super) temporal: Value,
     pub(super) temporal_plain_date: Value,
     temporal_plain_date_constructor: Value,
+    pub(super) date_time_format: Value,
+    pub(super) date_time_format_target: Value,
     object_constructor: Value,
     // Compare original identities when taking a data-only context snapshot.
     proto_accessors: (Value, Value),
@@ -208,6 +210,8 @@ impl Prototypes {
             self.temporal,
             self.temporal_plain_date,
             self.temporal_plain_date_constructor,
+            self.date_time_format,
+            self.date_time_format_target,
             self.lookup_getter,
             self.lookup_setter,
             self.reflect,
@@ -366,6 +370,7 @@ impl Realm {
             HostConstructor::Date => 7.0,
             HostConstructor::IntlListFormat
             | HostConstructor::IntlNumberFormat
+            | HostConstructor::IntlDateTimeFormat
             | HostConstructor::IntlCollator
             | HostConstructor::TypedArray(None)
             | HostConstructor::FunctionPrototype
@@ -1587,6 +1592,8 @@ impl Realm {
             temporal: temporal.namespace,
             temporal_plain_date: temporal.plain_date_prototype,
             temporal_plain_date_constructor: temporal.plain_date_constructor,
+            date_time_format: intl.date_time_format,
+            date_time_format_target: intl.date_time_format_target,
             proto_accessors: (getter, setter),
             object_queries,
             define_getter,

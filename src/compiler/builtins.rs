@@ -362,6 +362,8 @@ pub(super) enum Host {
     IntlListFormat(&'static str),
     IntlNumberCreate,
     IntlNumberMethod(&'static str),
+    IntlDateTimeCreate,
+    IntlDateTimeMethod(&'static str),
     IntlNumberOption(crate::intl_number_format::OptionKey),
     IntlLocaleCreate,
     IntlLocaleGet(&'static str),
@@ -1910,6 +1912,8 @@ impl Builtin {
                     | Host::IntlListFormat(_)
                     | Host::IntlNumberCreate
                     | Host::IntlNumberMethod(_)
+                    | Host::IntlDateTimeCreate
+                    | Host::IntlDateTimeMethod(_)
                     | Host::IntlNumberOption(_)
                     | Host::IntlLocaleCreate
                     | Host::IntlLocaleGet(_)
@@ -2323,6 +2327,10 @@ impl Builtin {
             Host::IntlNumberCreate => return runtime.intl_number_create(args, site),
             Host::IntlNumberOption(name) => return runtime.intl_number_option(name, args, site),
             Host::IntlNumberMethod(name) => return runtime.intl_number_method(name, args, site),
+            Host::IntlDateTimeCreate => return runtime.intl_datetime_create(args, site),
+            Host::IntlDateTimeMethod(name) => {
+                return runtime.intl_datetime_method(name, args, site);
+            }
             Host::IntlLocaleCreate => return runtime.intl_locale_create(args, site),
             Host::IntlLocaleGet(name) => return runtime.intl_locale_get(name, first, site),
             Host::Temporal(op) => return runtime.temporal_op(op, args, site),
