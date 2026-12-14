@@ -231,7 +231,14 @@ fn pinned_native_gate_keeps_baseline_green_cases() {
         "key_order",
         "let",
         "caller",
+        "zip",
+        "wasm_simd",
+        "names",
     ] {
+        if name == "names" && !cfg!(feature = "system-icu") {
+            // The default feature set does not install Intl.Collator.
+            continue;
+        }
         let row = rows
             .iter()
             .find(|line| line.contains(&format!("\"case\": \"{name}\"")))

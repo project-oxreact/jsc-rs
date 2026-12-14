@@ -9,9 +9,8 @@
 //! other than `gregory`, a numbering system other than `latn`, or a field this
 //! slice does not render is reported as unsupported rather than ignored.
 //!
-//! With the `system-icu` feature the resolved time zone is the host zone and
-//! its offset comes from [`crate::date_zone::DateCache`]. Without the feature
-//! only `UTC`, `GMT` and `Etc/UTC` are accepted and the offset is zero.
+//! Both configurations support UTC aliases and fixed offsets. With
+//! `system-icu`, named zones and the host zone use the system DateCache.
 //!
 //! Field boundaries follow WebKit `runtime/IntlDateTimeFormat*.cpp` and
 //! ECMA-402 at 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b.
@@ -110,6 +109,7 @@ pub struct DateTimeFormat {
     pub numbering_system: &'static str,
     /// IANA time zone identifier.
     pub time_zone: String,
+    fixed_offset_ms: Option<i32>,
     /// `weekday`
     pub weekday: Option<TextStyle>,
     /// `year`
@@ -152,13 +152,14 @@ impl DateTimeFormat {
                 ));
             }
         }
-        let time_zone = resolve_time_zone(options.time_zone)?;
+        let (time_zone, fixed_offset_ms) = resolve_time_zone(options.time_zone)?;
         let hour_cycle = resolve_hour_cycle(options.hour, options.hour12, options.hour_cycle)?;
         let mut format = Self {
             locale: resolve_locale(locales),
             calendar: "gregory",
             numbering_system: "latn",
             time_zone,
+            fixed_offset_ms,
             weekday: options.weekday,
             year: options.year,
             month: options.month,
@@ -193,7 +194,9 @@ impl DateTimeFormat {
 
     /// Milliseconds from the UTC epoch added to the resolved zone offset.
     fn local_ms(&self, time: f64) -> f64 {
-        time + self.offset_ms(time) as f64
+        time + self
+            .fixed_offset_ms
+            .map_or_else(|| self.offset_ms(time), i64::from) as f64
     }
 
     #[cfg(feature = "system-icu")]
@@ -446,22 +449,84 @@ fn resolve_hour_cycle(
     }))
 }
 
-fn resolve_time_zone(zone: Option<&str>) -> Result<String, FormatError> {
-    let Some(zone) = zone else {
-        return Ok(host_time_zone());
-    };
-    let valid = matches!(zone, "UTC" | "GMT" | "Etc/UTC") || zone.starts_with("Etc/GMT");
-    #[cfg(feature = "system-icu")]
-    let valid = valid || crate::date_zone::DateCache::new(zone).is_ok();
-    if !valid {
-        return Err(FormatError::Range(format!(
-            "Invalid time zone specified: {zone}"
-        )));
+// ECMA-402 accepts signed HH, HHMM and HH:MM offsets. A sign on zero
+// is canonicalized to '+'. Named Etc/GMT zones use the opposite sign.
+fn offset_minutes(zone: &str) -> Option<i32> {
+    let (sign, rest) = zone.as_bytes().split_first()?;
+    if !matches!(sign, b'+' | b'-') {
+        return None;
     }
-    Ok(match zone {
-        "GMT" | "Etc/UTC" => "UTC".into(),
-        other => other.into(),
-    })
+    let digit = |c: u8| c.is_ascii_digit().then(|| i32::from(c - b'0'));
+    let (h, m) = match *rest {
+        [a, b] => (digit(a)? * 10 + digit(b)?, 0),
+        [a, b, c, d] | [a, b, b':', c, d] => {
+            (digit(a)? * 10 + digit(b)?, digit(c)? * 10 + digit(d)?)
+        }
+        _ => return None,
+    };
+    (h < 24 && m < 60).then_some((h * 60 + m) * if *sign == b'-' { -1 } else { 1 })
+}
+
+fn resolve_time_zone(zone: Option<&str>) -> Result<(String, Option<i32>), FormatError> {
+    let Some(zone) = zone else {
+        return Ok((host_time_zone(), None));
+    };
+    if let Some(minutes) = offset_minutes(zone) {
+        let sign = if minutes < 0 { '-' } else { '+' };
+        let id = format!("{sign}{:02}:{:02}", minutes.abs() / 60, minutes.abs() % 60);
+        return Ok((id, Some(minutes * 60_000)));
+    }
+    for id in [
+        "UTC",
+        "GMT",
+        "GMT0",
+        "Etc/UTC",
+        "Etc/GMT",
+        "Etc/GMT0",
+        "Zulu",
+        "UCT",
+        "Universal",
+        "Greenwich",
+        "Etc/UCT",
+        "Etc/Universal",
+        "Etc/Zulu",
+        "Etc/Greenwich",
+    ] {
+        if zone.eq_ignore_ascii_case(id) {
+            return Ok((id.to_owned(), Some(0)));
+        }
+    }
+    let invalid = || FormatError::Range(format!("Invalid time zone specified: {zone}"));
+    if zone
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("Etc/GMT"))
+    {
+        let suffix = &zone[7..];
+        let (sign, hours) = match suffix.as_bytes() {
+            [sign @ (b'+' | b'-'), rest @ ..] => (*sign, rest),
+            _ => return Err(invalid()),
+        };
+        if hours.is_empty()
+            || hours.len() > 2
+            || hours.len() == 2 && hours[0] == b'0'
+            || !hours.iter().all(u8::is_ascii_digit)
+        {
+            return Err(invalid());
+        }
+        let n: i32 = suffix[1..].parse().map_err(|_| invalid())?;
+        let offset = if sign == b'+' { -n } else { n };
+        if !(-12..=14).contains(&offset) {
+            return Err(invalid());
+        }
+        return Ok((format!("Etc/GMT{suffix}"), Some(offset * 3_600_000)));
+    }
+    #[cfg(feature = "system-icu")]
+    if (!zone.contains(['+', ':']) && !zone.starts_with('-') && !zone.starts_with("GMT-"))
+        && crate::date_zone::DateCache::new(zone).is_ok()
+    {
+        return Ok((zone.to_owned(), None));
+    }
+    Err(invalid())
 }
 
 fn host_time_zone() -> String {

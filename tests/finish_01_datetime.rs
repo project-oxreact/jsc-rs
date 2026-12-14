@@ -83,9 +83,27 @@ print(before); print(middle); print(after);
 print(f.format === format, typeof f.format, f.resolvedOptions().timeZone);
 "#;
 
-fn all() -> [(&'static str, &'static str); 4] {
+const ZONES: &str = r#"
+for (let id of ["utc", "GMT", "Etc/UTC", "+01", "+2359", "-00:00", "-00:45", "Etc/GMT+5", "Etc/GMT-14", "Etc/GMT+13", "Etc/GMTfoo", "+24", "-01:60"]) {
+    try {
+        let f = new Intl.DateTimeFormat("en-US", {timeZone:id});
+        print(f.resolvedOptions().timeZone, f.format(0));
+    } catch(e) { print(e.name) }
+}
+"#;
+
+#[test]
+fn fixed_offsets_and_invalid_zone_ids() {
+    assert_eq!(
+        shell(ZONES),
+        "UTC 1/1/1970\nGMT 1/1/1970\nEtc/UTC 1/1/1970\n+01:00 1/1/1970\n+23:59 1/1/1970\n+00:00 1/1/1970\n-00:45 12/31/1969\nEtc/GMT+5 12/31/1969\nEtc/GMT-14 1/1/1970\nRangeError\nRangeError\nRangeError\nRangeError\n"
+    );
+}
+
+fn all() -> [(&'static str, &'static str); 5] {
     [
         ("formats", FORMATS),
+        ("zones", ZONES),
         ("resolved", RESOLVED),
         ("branding", BRANDING),
         ("collection", COLLECTION),
