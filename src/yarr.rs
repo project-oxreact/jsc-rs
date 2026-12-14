@@ -575,6 +575,18 @@ impl BuiltInClass {
     }
 }
 
+/// The ranges of `\d`, `\s`, `\w` and their complements. With `u` and
+/// `ignoreCase`, U+017F and U+212A are word characters because they fold to
+/// `s` and `k`, so `\W` leaves them out.
+fn builtin_ranges(class: BuiltInClass, ignore_case: bool, flags: Flags) -> Vec<(u32, u32)> {
+    if class == BuiltInClass::NotWord && ignore_case && flags.unicode {
+        let mut word = WORD_RANGES.to_vec();
+        word.extend([(0x017f, 0x017f), (0x212a, 0x212a)]);
+        return complement_ranges(&word);
+    }
+    class.ranges()
+}
+
 const MAX_CODE_POINT: u32 = 0x10_ffff;
 
 const DIGIT_RANGES: [(u32, u32); 1] = [(b'0' as u32, b'9' as u32)];
@@ -689,28 +701,10 @@ fn canonicalize(ch: u32) -> u32 {
     mapped
 }
 
+/// In Unicode mode `Canonicalize` is simple case folding (CaseFolding.txt
+/// statuses C and S), the mapping the `v` flag uses as well.
 fn canonicalize_unicode(ch: u32) -> u32 {
-    if (0xd800..=0xdfff).contains(&ch) || matches!(ch, 0x0130 | 0x0131) {
-        return ch;
-    }
-    let Some(character) = char::from_u32(ch) else {
-        return ch;
-    };
-    let mut upper = character.to_uppercase();
-    let Some(first) = upper.next() else {
-        return ch;
-    };
-    if upper.next().is_some() {
-        return ch;
-    }
-    let mut lower = first.to_lowercase();
-    let Some(first) = lower.next() else {
-        return ch;
-    };
-    if lower.next().is_some() {
-        return ch;
-    }
-    first as u32
+    sets::fold(ch)
 }
 
 fn canonicalize_with(ch: u32, unicode: bool) -> u32 {
@@ -1114,11 +1108,6 @@ impl ClassBuilder {
         Ok(())
     }
 
-    fn push_class(&mut self, class: BuiltInClass) -> Result<(), CompileError> {
-        let ranges = class.ranges();
-        self.push_ranges(&ranges)
-    }
-
     fn push_ranges(&mut self, ranges: &[(u32, u32)]) -> Result<(), CompileError> {
         match self.state {
             ClassState::Cached => {
@@ -1321,7 +1310,7 @@ impl<'a> Parser<'a> {
                             Node::Class(CharacterClass {
                                 strings: None,
                                 ranges: normalize_ranges(
-                                    class.ranges(),
+                                    builtin_ranges(class, self.ignore_case, self.flags),
                                     self.ignore_case,
                                     self.flags.unicode,
                                 ),
@@ -1548,7 +1537,8 @@ impl<'a> Parser<'a> {
                         positive,
                         body: Box::new(body),
                     },
-                    false,
+                    // Only Annex B lets a lookahead take a quantifier.
+                    self.flags.unicode || self.flags.unicode_sets,
                 ))
             }
             Some(b'<') => {
@@ -1715,7 +1705,11 @@ impl<'a> Parser<'a> {
                         Escaped::Literal(character) => {
                             builder.push_character(character, false)?;
                         }
-                        Escaped::BuiltIn(class) => builder.push_class(class)?,
+                        Escaped::BuiltIn(class) => builder.push_ranges(&builtin_ranges(
+                            class,
+                            self.ignore_case,
+                            self.flags,
+                        ))?,
                         Escaped::Property { ranges, negated } => {
                             if negated {
                                 let complement = complement_ranges(&ranges);
@@ -3613,7 +3607,8 @@ impl Program {
             Node::WordBoundary(invert) => {
                 let word = |unit: u16| {
                     let ch = u32::from(unit);
-                    is_word_character(if self.flags.unicode_sets && context.ignore_case {
+                    let unicode = self.flags.unicode || self.flags.unicode_sets;
+                    is_word_character(if unicode && context.ignore_case {
                         sets::fold(ch)
                     } else {
                         ch
