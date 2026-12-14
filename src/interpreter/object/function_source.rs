@@ -175,6 +175,11 @@ impl ObjectRef {
         }
         let label = if self.proxy_callable(false) {
             R::text("ProxyObject")
+        } else if let Some((_, CollectionFunction::FunctionReflection { key, .. })) =
+            self.collection_function()
+        {
+            // The native accessors print the property name alone.
+            R::text(key)
         } else if let Some(name) = self.0.realm.native_names.borrow().get(&self.identity()) {
             match name {
                 StoredString::Flat(s) => R::String(s.clone()),

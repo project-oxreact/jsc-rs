@@ -54,6 +54,7 @@ mod regex_protocol;
 mod regex_replace;
 pub(crate) use regex_protocol::RegexStep;
 mod regexp_escape;
+mod restricted;
 mod script_lexicals;
 mod set_algebra;
 mod shell;
@@ -147,6 +148,13 @@ pub(in crate::interpreter) enum CollectionFunction {
     BigIntStatic(bigint_objects::BigIntStatic),
     StringNext,
     StringIterator,
+    /// The `caller` and `arguments` accessors of `Function.prototype`.
+    FunctionReflection {
+        key: &'static str,
+        setter: bool,
+    },
+    /// `%ThrowTypeError%`, the `callee` accessor of unmapped arguments.
+    ThrowTypeError,
 }
 pub(crate) use json::JsonMethod;
 pub(crate) use object_prototype::ObjectPrototypeMethod;
@@ -768,28 +776,13 @@ impl ObjectRef {
 
     /// Read a string-keyed property of a result, preserving object identity.
     pub fn get(&self, key: &[u16]) -> Result<R, Error> {
-        if self.is_bound()
-            && ["arguments", "caller"]
+        if self.is_callback()
+            && !self.is_bound()
+            && !self.callback_info().is_some_and(|info| info.class_member)
+            && self.host_constructor().is_none()
+            && ["name", "length"]
                 .iter()
                 .any(|name| key.iter().copied().eq(name.encode_utf16()))
-            && !self.has(PropertyKey::string(key))?
-            && self.inherits_function_prototype()?
-        {
-            self.0.realm.refuse(
-                "TypeError",
-                "'arguments', 'callee', and 'caller' cannot be accessed in this context.",
-            );
-            return Err(Error::Property);
-        }
-        if self.is_callback() && !self.is_bound()
-            && (["arguments", "caller"]
-                .iter()
-                .any(|name| key.iter().copied().eq(name.encode_utf16()))
-                || (!self.callback_info().is_some_and(|info| info.class_member)
-                    && self.host_constructor().is_none()
-                    && ["name", "length"]
-                        .iter()
-                        .any(|name| key.iter().copied().eq(name.encode_utf16()))))
             // Static fields can shadow restricted names, and function
             // literals in fields have explicit name and length descriptors.
             && !self.has(PropertyKey::string(key))?

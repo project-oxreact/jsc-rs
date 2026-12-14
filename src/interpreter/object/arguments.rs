@@ -78,13 +78,8 @@ impl CallArguments {
                 Some(true),
             )
         } else {
-            const RESTRICTED: &str =
-                "'arguments', 'callee', and 'caller' cannot be accessed in this context.";
-            let accessor = realm
-                .space
-                .new_function(Rc::new(|_, _| Err(ObjError::TypeError(RESTRICTED))), vec![])
-                .map_err(|_| Error::Heap)?;
-            Descriptor::accessor(Some(accessor), Some(accessor), Some(false), Some(false))
+            let thrower = Some(realm.prototypes()?.throw_type_error);
+            Descriptor::accessor(thrower, thrower, Some(false), Some(false))
         };
         realm
             .space
