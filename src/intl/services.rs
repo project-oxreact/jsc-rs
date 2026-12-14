@@ -95,3 +95,139 @@ pub(crate) fn locale(id: &str) -> Option<&'static [&'static str; 7]> {
         .ok()
         .map(|idx| &rows[idx])
 }
+
+fn pairs(table: &'static str) -> Vec<(&'static str, &'static str)> {
+    table
+        .lines()
+        .map(|line| line.split_once('\t').unwrap())
+        .collect()
+}
+fn lookup(rows: &[(&'static str, &'static str)], id: &str) -> Option<&'static str> {
+    rows.binary_search_by_key(&id, |row| row.0)
+        .ok()
+        .map(|i| rows[i].1)
+}
+pub(super) fn language_alias(id: &str) -> Option<&'static str> {
+    static ROWS: OnceLock<Vec<(&str, &str)>> = OnceLock::new();
+    lookup(
+        ROWS.get_or_init(|| pairs(include_str!("services/aliases.tsv"))),
+        id,
+    )
+}
+
+fn maximize(language: &str, script: Option<&str>, region: Option<&str>) -> String {
+    static ROWS: OnceLock<Vec<(&str, &str)>> = OnceLock::new();
+    let rows = ROWS.get_or_init(|| pairs(include_str!("services/likely.tsv")));
+    let id = |script: Option<&str>, region: Option<&str>| {
+        [Some(language), script, region]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("-")
+    };
+    let full = id(script, region);
+    let default = lookup(rows, &full)
+        .or_else(|| script.and_then(|_| lookup(rows, &id(script, None))))
+        .or_else(|| region.and_then(|_| lookup(rows, &id(None, region))))
+        .or_else(|| lookup(rows, language));
+    let Some(default) = default else { return full };
+    let mut fields = default.split('-');
+    let language = fields.next();
+    let default_script = fields.next();
+    let default_region = fields.next();
+    [
+        language,
+        script.or(default_script),
+        region.or(default_region),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join("-")
+}
+
+/// Region defaults for calendar, hour cycle, week and zone lookups.
+pub(crate) struct Region {
+    pub calendars: &'static str,
+    pub clock: &'static str,
+    pub first: i32,
+    pub weekend: &'static str,
+    pub zones: &'static str,
+}
+
+pub(crate) fn region(code: &str) -> Region {
+    static ROWS: OnceLock<Vec<(&str, &str)>> = OnceLock::new();
+    let row = lookup(
+        ROWS.get_or_init(|| pairs(include_str!("services/regions.tsv"))),
+        code,
+    )
+    .unwrap_or("gregory\th23\t1\t6,7\t-");
+    let mut fields = row.split('\t');
+    Region {
+        calendars: fields.next().unwrap(),
+        clock: fields.next().unwrap(),
+        first: fields.next().unwrap().parse().unwrap(),
+        weekend: fields.next().unwrap(),
+        zones: fields.next().unwrap(),
+    }
+}
+
+pub(crate) const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+
+impl super::Locale {
+    /// Expand likely subtags or remove redundant ones, retaining extensions
+    /// and variants. UTS 35 tries the region before the script when minimizing.
+    pub fn likely_subtags(&self, minimize: bool) -> Self {
+        let max = maximize(self.language(), self.script(), self.region());
+        let Some(mut tag) = super::LanguageTag::parse(&max) else {
+            return self.clone();
+        };
+        if minimize {
+            let (original_script, original_region) = (tag.script.clone(), tag.region.clone());
+            for (script, region) in [
+                (None, None),
+                (None, original_region.as_deref()),
+                (original_script.as_deref(), None),
+            ] {
+                if maximize(tag.language(), script, region) == max {
+                    let (s, r) = (script.map(str::to_owned), region.map(str::to_owned));
+                    tag.script = s;
+                    tag.region = r;
+                    break;
+                }
+            }
+        }
+        tag.variants.clone_from(&self.tag.variants);
+        tag.extensions.clone_from(&self.tag.extensions);
+        tag.private_use.clone_from(&self.tag.private_use);
+        Self { tag }
+    }
+
+    pub(crate) fn defaults(&self) -> Region {
+        let override_code = |key: &str| {
+            self.tag.keyword_value(key).and_then(|v| {
+                let prefix = v.get(..2)?;
+                (prefix.bytes().all(|c| c.is_ascii_alphabetic())
+                    && ((key == "rg" && v.ends_with("zzzz") && v.len() == 6)
+                        || (key == "sd" && v.len() >= 3)))
+                    .then(|| prefix.to_ascii_uppercase())
+            })
+        };
+        let code = override_code("rg")
+            .or_else(|| self.region().map(str::to_owned))
+            .or_else(|| override_code("sd"))
+            .or_else(|| self.likely_subtags(false).tag.region)
+            .unwrap_or_default();
+        region(&code)
+    }
+
+    pub(crate) fn profile(&self) -> &'static [&'static str; 7] {
+        let base = self.base_name();
+        let id = super::best_available_locale(&base, |id| locale(id).is_some());
+        locale(id.as_deref().unwrap_or("en")).unwrap()
+    }
+    /// Preferred first day of the week, if present.
+    pub fn first_day_of_week(&self) -> Option<String> {
+        self.tag.keyword_value("fw")
+    }
+}

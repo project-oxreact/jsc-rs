@@ -1,0 +1,29 @@
+fr-FR fr-Latn-FR fr gregory h23 emoji,eor latn {"firstDay":1,"weekend":[6,7]} {"direction":"ltr"}
+de-DE de-Latn-DE de gregory h23 emoji,eor,phonebk latn {"firstDay":1,"weekend":[6,7]} {"direction":"ltr"}
+ar-EG ar-Arab-EG ar gregory,coptic,islamic,islamic-civil,islamic-tbla h12 compat,emoji,eor arab {"firstDay":6,"weekend":[5,6]} {"direction":"rtl"}
+zh-Hant zh-Hant-TW zh-TW gregory,roc,chinese h12 emoji,eor,pinyin,stroke,unihan,zhuyin latn {"firstDay":7,"weekend":[6,7]} {"direction":"ltr"}
+en-u-sd-inka en-Latn-US-u-sd-inka en-u-sd-inka gregory,indian h12 emoji,eor latn {"firstDay":7,"weekend":[7]} {"direction":"ltr"}
+en-US-u-rg-thzzzz en-Latn-US-u-rg-thzzzz en-u-rg-thzzzz buddhist,gregory h23 emoji,eor latn {"firstDay":7,"weekend":[6,7]} {"direction":"ltr"}
+en-u-hc-h11-nu-deva en-Latn-US-u-hc-h11-nu-deva en-u-hc-h11-nu-deva gregory h11 emoji,eor deva {"firstDay":7,"weekend":[6,7]} {"direction":"ltr"}
+und-Thai th-Thai-TH th buddhist,gregory h23 emoji,eor latn {"firstDay":7,"weekend":[6,7]} {"direction":"ltr"}
+und-CW pap-Latn-CW pap gregory h23 emoji,eor latn {"firstDay":1,"weekend":[6,7]} {"direction":"ltr"}
+und-419 es-Latn-419 es-419 gregory h12 emoji,eor latn {"firstDay":1,"weekend":[6,7]} {"direction":"ltr"}
+aae-Latn-IT aae-Latn-IT aae gregory h23 emoji,eor latn {"firstDay":1,"weekend":[6,7]} {"direction":"ltr"}
+Asia/Calcutta undefined
+language,script,region,variants,calendar,collation,firstDayOfWeek,hourCycle,caseFirst,numeric,numberingSystem tue 2 en-US-oxendict-spanglis-u-fw-tue
+RangeError
+RangeError
+stop
+TypeError
+TypeError
+TypeError
+TypeError
+TypeError
+6,7
+[object Intl.Locale] 1
+calendar 16 buddhist roc
+timeZone 445 Africa/Abidjan UTC
+currency 307 ADP ZWR
+collation 12 compat zhuyin
+unit 45 acre year
+numberingSystem 78 adlm wcho

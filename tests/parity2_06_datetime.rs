@@ -62,3 +62,11 @@ fn intervals_and_abrupt_conversions() {
         include_str!("parity2_06_datetime/range.txt"),
     );
 }
+
+#[test]
+fn locale_info_and_supported_values() {
+    compare(
+        include_str!("parity2_06_datetime/locale.js"),
+        include_str!("parity2_06_datetime/locale.txt"),
+    );
+}

@@ -180,59 +180,33 @@ impl Compiler<'_> {
         self.mov(tag, text)?;
         self.out.bind(tag_done)?;
 
-        // undefined options become a fresh empty object; null throws in ToObject.
-        let options = first + 1;
-        let options_undefined = self.intl_host(Host::IsUndefined, &[options])?;
-        let options_object = self.local()?;
-        let provided = self.out.new_label();
-        let options_done = self.out.new_label();
-        self.out.branch(
-            opcode("op_jfalse"),
-            &[Register(options_undefined)],
-            provided,
-        )?;
-        let undefined = self.constant(Word::UNDEFINED)?;
-        let empty = self.intl_host(Host::ObjectValue, &[undefined])?;
-        self.mov(options_object, empty)?;
-        self.out.branch(opcode("op_jmp"), &[], options_done)?;
-        self.out.bind(provided)?;
-        let object = self.intl_host(Host::IntlToObject, &[options])?;
-        self.mov(options_object, object)?;
-        self.out.bind(options_done)?;
-
-        // Get each option in the pinned order; strings are ToString'd, numeric stays raw for
-        // ToBoolean in the host.
-        let language = self.intl_option_text(options_object, "language")?;
-        let script = self.intl_option_text(options_object, "script")?;
-        let region = self.intl_option_text(options_object, "region")?;
-        let variants = self.intl_option_text(options_object, "variants")?;
-        let calendar = self.intl_option_text(options_object, "calendar")?;
-        let collation = self.intl_option_text(options_object, "collation")?;
-        let hour_cycle = self.intl_option_text(options_object, "hourCycle")?;
-        let case_first = self.intl_option_text(options_object, "caseFirst")?;
-        let numeric_key = self.constant(RuntimeValue::text("numeric"))?;
-        let numeric = self.get_member((options_object, numeric_key))?;
-        let numbering_system = self.intl_option_text(options_object, "numberingSystem")?;
-
-        let prototype = self.iterator_member(target, "prototype")?;
-        let object = self.intl_host(
-            Host::IntlLocaleCreate,
-            &[
-                target,
-                prototype,
-                tag,
-                language,
-                script,
-                region,
-                variants,
-                calendar,
-                collation,
-                numeric,
-                hour_cycle,
-                case_first,
-                numbering_system,
-            ],
-        )?;
+        let options = self.intl_host(Host::IntlNumberMethod("options"), &[first + 1])?;
+        self.intl_host(Host::IntlLocaleGet("check tag"), &[tag])?;
+        let mut args = vec![target, target, tag];
+        for name in [
+            "check language",
+            "check script",
+            "check region",
+            "check variants",
+            "check calendar",
+            "check collation",
+            "check firstDayOfWeek",
+            "check hourCycle",
+            "check caseFirst",
+            "check numeric",
+            "check numberingSystem",
+        ] {
+            let key = &name[6..];
+            let value = if key == "numeric" {
+                self.iterator_member(options, key)?
+            } else {
+                let value = self.intl_option_text(options, key)?;
+                self.intl_host(Host::IntlLocaleGet(name), &[value])?
+            };
+            args.push(value);
+        }
+        args[1] = self.iterator_member(target, "prototype")?;
+        let object = self.intl_host(Host::IntlLocaleCreate, &args)?;
         Ok((object, 2))
     }
 
@@ -251,6 +225,11 @@ impl Compiler<'_> {
         name: &'static str,
         first: i32,
     ) -> Result<(i32, usize)> {
+        if name == "supportedValuesOf" {
+            let primitive = self.primitive(first, (0, 0), Hint::String)?;
+            let text = self.intl_host(Host::ToStringValue, &[primitive])?;
+            return Ok((self.intl_host(Host::IntlLocaleGet(name), &[text])?, 1));
+        }
         let receiver = first - 1;
         let value = self.intl_host(Host::IntlLocaleGet(name), &[receiver])?;
         Ok((value, 0))
