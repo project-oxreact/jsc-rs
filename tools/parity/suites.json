@@ -58,6 +58,12 @@
       "requires": ["KIT", "WEBKIT_SOURCE", "WEBKIT_RELEASE", "NATIVE_JSC"],
       "timeout": 3600
     },
+    "application": {
+      "description": "OxReact mount and update scenarios compared with Node",
+      "command": ["cargo", "test", "--release", "--all-features", "--test", "oxreact_todo", "--test", "oxreact", "--test", "oxreact_stores", "--", "--include-ignored"],
+      "requires": ["OXREACT_SOURCE"],
+      "timeout": 900
+    },
     "speed-gate": {
       "description": "Paired per-kernel speed gate over a measured run directory",
       "command": ["python3", "tools/parity/speed_gate.py", "$PARITY_PERF_DIR", "--mode", "$PARITY_SPEED_MODE"],

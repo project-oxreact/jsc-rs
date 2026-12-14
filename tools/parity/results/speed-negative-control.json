@@ -402,5 +402,12 @@
       ]
     }
   ],
-  "ok": false
+  "ok": false,
+  "gate_exit": 1,
+  "control": {
+    "case": "arithmetic",
+    "factor": 2.0,
+    "seed": 4637,
+    "repetitions": 7
+  }
 }
