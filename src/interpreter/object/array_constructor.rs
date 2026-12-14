@@ -129,6 +129,7 @@ impl Runtime<'_> {
         &self,
         prototype: &R,
         items: &R,
+        new_target: &R,
         offset: usize,
     ) -> Result<R, Error> {
         let array = items.object()?;
@@ -142,7 +143,16 @@ impl Runtime<'_> {
         } else {
             items.clone()
         };
-        self.apply_array_prototype(result, prototype.object().ok())
+        // Without an object the default is newTarget's realm's, which a
+        // revoked newTarget cannot name.
+        let fallback = match (prototype, new_target) {
+            (R::Object(_), _) | (_, R::Scalar(_)) => None,
+            _ => Some(
+                self.realm
+                    .root(self.realm.constructor_roots(new_target)?.array)?,
+            ),
+        };
+        self.apply_array_prototype(result, prototype.object().ok().or(fallback.as_ref()))
     }
 
     fn apply_array_prototype(&self, result: R, derived: Option<&ObjectRef>) -> Result<R, Error> {

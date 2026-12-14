@@ -23,4 +23,7 @@ run('revoked in prototype get', () => new (revoking())());
 run('revoked reflect', () => Reflect.construct(function () {}, [], revoking()));
 run('revoked error', () => Reflect.construct(Error, [], revoking()));
 run('revoked map', () => Reflect.construct(Map, [], revoking()));
+run('revoked array', () => Reflect.construct(Array, [], revoking()));
+run('foreign array', () => { var other = createGlobalObject(); var NT = new other.Function(); NT.prototype = false; var a = Reflect.construct(Array, [1, 2], NT); return [a.length, Object.getPrototypeOf(a) === other.Array.prototype, a instanceof Array]; });
+run('foreign array through proxy', () => { var a1 = createGlobalObject(), a2 = createGlobalObject(), a3 = createGlobalObject(); var NT = new a1.Function(); NT.prototype = false; var a = Reflect.construct(a3.Array, [], new a2.Proxy(NT, {})); return [a instanceof a1.Array, Object.getPrototypeOf(a) === a1.Array.prototype]; });
 run('after', () => 1);

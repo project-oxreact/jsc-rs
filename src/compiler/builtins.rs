@@ -2275,7 +2275,12 @@ impl Builtin {
                 });
             }
             Host::ArrayFromRest => {
-                return runtime.array_from_rest(first, argument(args, 1), self.offset);
+                return runtime.array_from_rest(
+                    first,
+                    argument(args, 1),
+                    argument(args, 2),
+                    self.offset,
+                );
             }
             Host::SpliceRest => return first.array_splice_rest(argument(args, 1)),
             Host::ConcatRest => return first.array_concat_rest(argument(args, 1)),

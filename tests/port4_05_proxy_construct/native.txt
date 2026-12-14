@@ -18,4 +18,7 @@ revoked in prototype get => THROW TypeError: Cannot get function realm from revo
 revoked reflect => THROW TypeError: Cannot get function realm from revoked Proxy
 revoked error => THROW TypeError: Cannot get function realm from revoked Proxy
 revoked map => THROW TypeError: Cannot get function realm from revoked Proxy
+revoked array => THROW TypeError: Cannot get function realm from revoked Proxy
+foreign array => 2,true,false
+foreign array through proxy => true,true
 after => 1

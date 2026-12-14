@@ -41,7 +41,7 @@ impl Compiler<'_> {
                 self.emit("op_create_rest", &[Register(items), Unsigned(0)])?;
                 let value = self.emit_call(
                     Callee::Host(Host::ArrayFromRest),
-                    &[prototype, items],
+                    &[prototype, items, first - 1],
                     (0, 0),
                     false,
                 )?;
