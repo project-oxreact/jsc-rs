@@ -1,0 +1,573 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-3-Clause
+"""Metadata-driven offline Test262 runner for the pinned JSC and the Rust port.
+
+The runner reads test sources, harness files and includes directly from the
+pinned WebKit Git object store, so no Test262 checkout or network access is
+required. It derives strict/sloppy modes from the test frontmatter, handles
+``includes``, ``raw``, ``async`` and negative parse/early/resolution/runtime
+expectations, and runs each case in separate native and Rust processes.
+
+The first slice deliberately reports module tests as unsupported: module
+harness loading is a separate dependency. Unsupported features and missing
+blobs are named, never counted as passes.
+
+Exit status: 0 the runner completed (individual Rust failures are evidence),
+2 unusable input or harness control failure.
+"""
+
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import tempfile
+import uuid
+
+PIN = "6468bf53e0a3a1fb364fc0bd894b35dbc50af01b"
+HERE = pathlib.Path(__file__).resolve().parent
+FRONTMATTER = re.compile(rb"/\*---(.*?)---\*/", re.S)
+CLASS_RE = re.compile(r"(?:Exception:\s*)?([A-Za-z][A-Za-z0-9_]*Error)\b")
+UNSUPPORTED_RE = re.compile(r"\bUnsupported\b|\bnot implemented\b", re.I)
+FAILURE_MARKERS = ("Test262Error", "Test262:AsyncTestFailure", "Test262: This statement")
+ASYNC_OK = "Test262:AsyncTestComplete"
+ASYNC_FAIL = "Test262:AsyncTestFailure"
+
+# Features known to be absent or incomplete at the 49ab9317 baseline. A test
+# requiring one is reported unsupported instead of a false red or green.
+KNOWN_UNSUPPORTED = {
+    "Temporal",
+    "Intl.DateTimeFormat",
+    "Intl.Locale",
+    "Intl.Segmenter",
+    "Intl.DurationFormat",
+    "Intl.DisplayNames",
+    "Intl.ListFormat",
+    "Intl.RelativeTimeFormat",
+    "iterator-helpers",
+    "Iterator.prototype.join",
+    "Iterator.prototype.includes",
+    "Iterator.zip",
+    "Iterator.zipKeyed",
+    "Iterator.concat",
+    "Iterator.prototype.chunks",
+    "decorators",
+    "explicit-resource-management",
+    "ShadowRealm",
+    "source-phase-imports",
+    "import-attributes",
+    "import-defer",
+    "regexp-duplicate-named-groups",
+    "regexp-modifiers",
+    "Array.fromAsync",
+    "Promise.withResolvers",
+    "Set.prototype.union",
+    "Set.prototype.intersection",
+    "Set.prototype.difference",
+    "Set.prototype.symmetricDifference",
+    "Uint8Array.prototype.toBase64",
+    "Uint8Array.prototype.toHex",
+    "Float16Array",
+    "Atomics.pause",
+    "change-array-by-copy",
+    "json-parse-with-source",
+    "String.prototype.isWellFormed",
+    "String.prototype.toWellFormed",
+    "ArrayBuffer.prototype.transfer",
+    "Symbols-as-weakmap-keys",
+}
+
+SAMPLE = (
+    "test/language/expressions/addition/S11.6.1_A1.js",
+    "test/built-ins/Object/assign/assign-descriptor.js",
+    "test/language/statements/labeled/value-yield-non-strict.js",
+    "test/language/statements/try/scope-catch-param-lex-open.js",
+    "test/language/asi/S7.9.2_A1_T1.js",
+    "test/language/identifier-resolution/assign-to-global-undefined.js",
+)
+
+
+class BlobError(RuntimeError):
+    pass
+
+
+class BlobStore:
+    def __init__(self, checkout: str, revision: str = PIN):
+        self.checkout = checkout
+        self.revision = revision
+        self.cache: dict[str, bytes] = {}
+
+    def read(self, relative: str) -> bytes:
+        relative = relative.removeprefix("JSTests/test262/")
+        if relative in self.cache:
+            return self.cache[relative]
+        try:
+            data = subprocess.check_output(
+                ["git", "-C", self.checkout, "show", f"{self.revision}:JSTests/test262/{relative}"],
+                stderr=subprocess.DEVNULL,
+            )
+        except subprocess.CalledProcessError as error:
+            raise BlobError(relative) from error
+        self.cache[relative] = data
+        return data
+
+
+def parse_list(value: str) -> list[str]:
+    value = value.strip()
+    if value.startswith("[") and value.endswith("]"):
+        value = value[1:-1]
+    if not value:
+        return []
+    return [item.strip().strip("'\"") for item in value.split(",") if item.strip()]
+
+
+def parse_metadata(source: bytes) -> dict:
+    match = FRONTMATTER.search(source)
+    if not match:
+        return {
+            "includes": [],
+            "flags": [],
+            "features": [],
+            "negative": None,
+            "raw": False,
+            "module": False,
+            "async": False,
+        }
+    text = match.group(1).decode("utf-8", "replace")
+    includes: list[str] = []
+    flags: list[str] = []
+    features: list[str] = []
+    negative: dict | None = None
+    current: str | None = None
+    for raw_line in text.splitlines():
+        if not raw_line.strip() or raw_line.lstrip().startswith("#"):
+            continue
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+        line = raw_line.strip()
+        if indent == 0:
+            key, _, value = line.partition(":")
+            key = key.strip()
+            value = value.strip()
+            current = key
+            if key == "includes":
+                includes = parse_list(value)
+            elif key == "flags":
+                flags = parse_list(value)
+            elif key == "features":
+                features = parse_list(value)
+            elif key == "negative":
+                negative = {"phase": "runtime", "type": None}
+            continue
+        if current in ("includes", "flags", "features") and line.startswith("-"):
+            item = line[1:].strip().strip("'\"")
+            if item:
+                {"includes": includes, "flags": flags, "features": features}[current].append(item)
+        elif current == "negative" and negative is not None:
+            key, _, value = line.partition(":")
+            key = key.strip()
+            value = value.strip().strip("'\"")
+            if key in ("phase", "type") and value:
+                negative[key] = value
+    return {
+        "includes": includes,
+        "flags": flags,
+        "features": features,
+        "negative": negative,
+        "raw": "raw" in flags,
+        "module": "module" in flags,
+        "async": "async" in flags,
+    }
+
+
+def modes_for(meta: dict) -> list[str]:
+    if meta["module"]:
+        return ["module"]
+    if meta["raw"]:
+        return ["raw"]
+    if "onlyStrict" in meta["flags"]:
+        return ["strict"]
+    if "noStrict" in meta["flags"]:
+        return ["sloppy"]
+    return ["sloppy", "strict"]
+
+
+def unsupported_reason(meta: dict, include_unsupported: bool) -> str | None:
+    if meta["module"]:
+        return "module mode is not implemented in this slice"
+    if include_unsupported:
+        return None
+    for feature in meta["features"]:
+        if feature in KNOWN_UNSUPPORTED:
+            return f"feature {feature}"
+    return None
+
+
+def assemble(store: BlobStore, source: bytes, meta: dict, mode: str) -> tuple[bytes, str | None]:
+    if meta["raw"]:
+        return source, None
+    parts = []
+    if mode == "strict":
+        parts.append(b'"use strict";\n')
+    try:
+        parts.append(store.read("harness/sta.js"))
+        parts.append(b"\n")
+        parts.append(store.read("harness/assert.js"))
+        parts.append(b"\n")
+        names = list(meta["includes"])
+        if meta["async"]:
+            names.append("doneprintHandle.js")
+        seen = {"sta.js", "assert.js"}
+        for name in names:
+            name = name.removeprefix("harness/")
+            if name in seen:
+                continue
+            seen.add(name)
+            parts.append(store.read(f"harness/{name}"))
+            parts.append(b"\n")
+    except BlobError as error:
+        return b"", str(error)
+    parts.append(source)
+    parts.append(b"\n")
+    return b"".join(parts), None
+
+
+def error_class(text: str) -> str | None:
+    match = CLASS_RE.search(text)
+    return match.group(1) if match else None
+
+
+def has_failure(text: str) -> bool:
+    return any(marker in text for marker in FAILURE_MARKERS)
+
+
+def run_engine(engine: str, code: bytes, mode: str, async_case: bool, work: pathlib.Path, timeout: int) -> dict:
+    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", pathlib.Path(engine).name)
+    path = work / f"{safe}-{os.getpid()}-{uuid.uuid4().hex}.js"
+    path.write_bytes(code)
+    if engine == "native":
+        if mode == "module":
+            argv = ["--module-file", str(path)]
+        elif async_case:
+            argv = ["--test262-async", str(path)]
+        else:
+            argv = [str(path)]
+    else:
+        if mode == "module":
+            argv = [f"--module-file={path}"]
+        else:
+            argv = [str(path)]
+    try:
+        process = subprocess.run(
+            [engine, *argv],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=timeout,
+            env={
+                **os.environ,
+                "TZ": "UTC",
+                "LANG": "C.UTF-8",
+                "LC_ALL": "C.UTF-8",
+                "LANGUAGE": "",
+            },
+        )
+        return {
+            "exit": process.returncode,
+            "stdout": process.stdout.decode("utf-8", "replace"),
+            "stderr": process.stderr.decode("utf-8", "replace"),
+            "timeout": False,
+        }
+    except subprocess.TimeoutExpired as expired:
+        return {
+            "exit": 124,
+            "stdout": (expired.stdout or b"").decode("utf-8", "replace"),
+            "stderr": (expired.stderr or b"").decode("utf-8", "replace"),
+            "timeout": True,
+        }
+
+
+def observed_phase(meta: dict, result: dict) -> str:
+    if result["timeout"]:
+        return "timeout"
+    cls = error_class(result["stderr"] + "\n" + result["stdout"])
+    if cls == "SyntaxError":
+        return "parse"
+    if result["exit"] == 0:
+        return "none"
+    if meta.get("negative") and meta["negative"].get("phase") == "resolution":
+        return "resolution"
+    return "runtime"
+
+
+def positive_ok(result: dict, async_case: bool) -> bool:
+    if result["timeout"] or result["exit"] != 0:
+        return False
+    combined = result["stdout"] + result["stderr"]
+    if has_failure(combined):
+        return False
+    if async_case:
+        return ASYNC_OK in combined and ASYNC_FAIL not in combined
+    return True
+
+
+def negative_ok(meta: dict, result: dict) -> bool:
+    negative = meta.get("negative")
+    if not negative:
+        return False
+    if result["timeout"] or result["exit"] == 0:
+        return False
+    expected_type = negative.get("type") or "SyntaxError"
+    cls = error_class(result["stderr"] + "\n" + result["stdout"])
+    if negative.get("phase") in ("parse", "early"):
+        return cls == expected_type
+    return cls == expected_type
+
+
+def classify(meta: dict, mode: str, native: dict, rust: dict) -> dict:
+    if meta.get("negative"):
+        n_ok = negative_ok(meta, native)
+        r_ok = negative_ok(meta, rust)
+        expected = f"{meta['negative'].get('phase')}:{meta['negative'].get('type')}"
+    else:
+        n_ok = positive_ok(native, meta["async"])
+        r_ok = positive_ok(rust, meta["async"])
+        expected = "pass"
+    rust_unsupported = bool(UNSUPPORTED_RE.search(rust["stderr"]))
+    if native["timeout"] or rust["timeout"]:
+        status = "timeout"
+    elif n_ok and r_ok:
+        status = "pass"
+    elif n_ok and rust_unsupported:
+        status = "rust-unsupported"
+    elif n_ok:
+        status = "rust-fail"
+    elif r_ok:
+        status = "native-disagreement"
+    else:
+        status = "both-fail"
+    return {
+        "expected": expected,
+        "status": status,
+        "native_ok": n_ok,
+        "rust_ok": r_ok,
+        "native_phase": observed_phase(meta, native),
+        "rust_phase": observed_phase(meta, rust),
+        "native_class": error_class(native["stderr"] + "\n" + native["stdout"]),
+        "rust_class": error_class(rust["stderr"] + "\n" + rust["stdout"]),
+        "native_exit": native["exit"],
+        "rust_exit": rust["exit"],
+    }
+
+
+def harness_control(engine: str, native_engine: str, store: BlobStore, work: pathlib.Path, timeout: int) -> str | None:
+    sta = store.read("harness/sta.js")
+    assert_js = store.read("harness/assert.js")
+    good = sta + b"\n" + assert_js + b"\nassert.sameValue(1, 1);\n"
+    bad = sta + b"\n" + assert_js + b"\nassert.sameValue(1, 2);\n"
+    first = run_engine(engine, good, "sloppy", False, work, timeout)
+    if first["timeout"] or first["exit"] != 0:
+        return f"{engine} harness control failed to pass: exit={first['exit']} {first['stderr'][:160]}"
+    second = run_engine(engine, bad, "sloppy", False, work, timeout)
+    combined = second["stdout"] + second["stderr"]
+    if second["timeout"] or second["exit"] == 0:
+        return f"{engine} harness control failed to fail: exit={second['exit']} {combined[:160]}"
+    # The Rust shell currently renders a thrown Test262Error as
+    # `Exception: [object Object]`; require the native shell to preserve the
+    # class name, but accept any nonzero failure from the Rust candidate.
+    if engine == native_engine and "Test262Error" not in combined:
+        return f"{engine} harness control lost Test262Error: {combined[:160]}"
+    return None
+
+
+def run_case(store: BlobStore, relative: str, native: str, rust: str, work: pathlib.Path, timeout: int, include_unsupported: bool) -> list[dict]:
+    def blank() -> dict:
+        return {
+            "path": relative,
+            "mode": "",
+            "flags": "",
+            "features": "",
+            "expected": "",
+            "status": "",
+            "native_exit": None,
+            "rust_exit": None,
+            "native_class": "",
+            "rust_class": "",
+            "native_phase": "",
+            "rust_phase": "",
+            "detail": "",
+        }
+
+    try:
+        source = store.read(relative)
+    except BlobError:
+        row = blank()
+        row.update(status="missing-blob", detail="test source")
+        return [row]
+    meta = parse_metadata(source)
+    flags = ",".join(meta["flags"])
+    features = ",".join(meta["features"])
+    reason = unsupported_reason(meta, include_unsupported)
+    if reason:
+        row = blank()
+        row.update(
+            mode=",".join(modes_for(meta)),
+            flags=flags,
+            features=features,
+            status="unsupported",
+            detail=reason,
+        )
+        return [row]
+    rows = []
+    for mode in modes_for(meta):
+        row = blank()
+        row.update(mode=mode, flags=flags, features=features)
+        code, missing = assemble(store, source, meta, mode)
+        if missing:
+            row.update(status="missing-blob", detail=f"include {missing}")
+            rows.append(row)
+            continue
+        native_result = run_engine(native, code, mode, meta["async"], work, timeout)
+        rust_result = run_engine(rust, code, mode, meta["async"], work, timeout)
+        result = classify(meta, mode, native_result, rust_result)
+        row.update(**result)
+        if result["status"] != "pass":
+            detail = (rust_result["stderr"] or rust_result["stdout"] or "").strip().splitlines()[:2]
+            row["detail"] = " | ".join(detail)[:240]
+        rows.append(row)
+    return rows
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--native", default=os.environ.get("NATIVE_JSC_BIN", ""))
+    parser.add_argument(
+        "--rust",
+        default=os.environ.get(
+            "PARITY_RUST_SHELL", str(HERE.parents[3] / "round3" / "before")
+        ),
+    )
+    parser.add_argument("--webkit", default=os.environ.get("WEBKIT_SOURCE", ""))
+    parser.add_argument("--paths", nargs="*", default=None)
+    parser.add_argument("--sample", type=int, default=0, help="first N built-in sample paths")
+    parser.add_argument("--limit", type=int, default=0)
+    parser.add_argument("--timeout", type=int, default=10)
+    parser.add_argument("--workers", type=int, default=1)
+    parser.add_argument("--include-unsupported", action="store_true")
+    parser.add_argument("--out", default="")
+    parser.add_argument("--json", default="")
+    options = parser.parse_args()
+
+    native = options.native or ""
+    rust = options.rust
+    webkit = options.webkit or os.environ.get("WEBKIT_SOURCE", "")
+    if not native or not pathlib.Path(native).is_file():
+        print("runner: --native or NATIVE_JSC_BIN must name the pinned shell", file=sys.stderr)
+        return 2
+    if not pathlib.Path(rust).is_file():
+        print(f"runner: Rust shell not found: {rust}", file=sys.stderr)
+        return 2
+    if not webkit or not pathlib.Path(webkit).is_dir():
+        print("runner: --webkit or WEBKIT_SOURCE must name the WebKit checkout", file=sys.stderr)
+        return 2
+    if os.path.samefile(native, rust):
+        print("runner: native and Rust shells must be distinct", file=sys.stderr)
+        return 2
+    if options.workers < 1:
+        print("runner: workers must be positive", file=sys.stderr)
+        return 2
+
+    store = BlobStore(webkit)
+    with tempfile.TemporaryDirectory(prefix="t262-port3-") as tmp:
+        work = pathlib.Path(tmp)
+        for engine in (native, rust):
+            failure = harness_control(engine, native, store, work, options.timeout)
+            if failure:
+                print(f"runner: {failure}", file=sys.stderr)
+                return 2
+
+        if options.paths:
+            paths = options.paths
+        else:
+            count = options.sample or len(SAMPLE)
+            paths = list(SAMPLE[:count])
+        if options.limit:
+            paths = paths[: options.limit]
+
+        rows = []
+        if options.workers == 1:
+            rows = [
+                row
+                for path in paths
+                for row in run_case(
+                    store, path, native, rust, work, options.timeout, options.include_unsupported
+                )
+            ]
+        else:
+            with concurrent.futures.ThreadPoolExecutor(options.workers) as pool:
+                batches = list(
+                    pool.map(
+                        lambda path: run_case(
+                            store, path, native, rust, work, options.timeout, options.include_unsupported
+                        ),
+                        paths,
+                    )
+                )
+            rows = [row for batch in batches for row in batch]
+
+    columns = [
+        "path",
+        "mode",
+        "flags",
+        "features",
+        "expected",
+        "status",
+        "native_exit",
+        "rust_exit",
+        "native_class",
+        "rust_class",
+        "native_phase",
+        "rust_phase",
+        "detail",
+    ]
+    if options.out:
+        with open(options.out, "w", encoding="utf-8", newline="") as handle:
+            import csv
+
+            writer = csv.DictWriter(handle, fieldnames=columns, delimiter="\t", lineterminator="\n", extrasaction="ignore")
+            writer.writeheader()
+            writer.writerows(rows)
+    else:
+        import csv
+
+        writer = csv.DictWriter(sys.stdout, fieldnames=columns, delimiter="\t", lineterminator="\n", extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(rows)
+
+    counts: dict[str, int] = {}
+    for row in rows:
+        counts[row["status"]] = counts.get(row["status"], 0) + 1
+    summary = {
+        "kind": "test262-runner",
+        "pin": PIN,
+        "native": native,
+        "rust": rust,
+        "cases": len(rows),
+        "status_counts": counts,
+        "rows": rows,
+    }
+    if options.json:
+        pathlib.Path(options.json).write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    print(
+        f"runner: cases={len(rows)} "
+        + " ".join(f"{key}={value}" for key, value in sorted(counts.items())),
+        file=sys.stderr,
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
