@@ -160,6 +160,23 @@ def git_revision(source: pathlib.Path | None) -> str | None:
     return None
 
 
+def git_dirty(source: pathlib.Path | None) -> bool | None:
+    if source is None:
+        return None
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(source), "status", "--porcelain", "--untracked-files=no"],
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        if result.returncode == 0:
+            return bool(result.stdout.strip())
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return None
+
+
 def resolve_library(directory: pathlib.Path, name: str) -> pathlib.Path | None:
     candidate = directory / name
     if candidate.is_symlink() or candidate.is_file():
@@ -176,6 +193,12 @@ def main() -> int:
     parser.add_argument("--native", help="pinned native jsc binary")
     parser.add_argument("--native-release", help="pinned native build directory")
     parser.add_argument("--source", help="WebKit source checkout")
+    parser.add_argument("--root", help="jsc-rs checkout; records the source revision")
+    parser.add_argument(
+        "--require-clean",
+        action="store_true",
+        help="fail when tracked files under --root differ from HEAD",
+    )
     parser.add_argument("--pin", default=str(HERE / "webkit-pin.json"))
     parser.add_argument("--json", help="write the audit record here")
     parser.add_argument("--print", dest="print_field", help="print one resolved field")
@@ -247,6 +270,10 @@ def main() -> int:
                 f"WebKit source is at {revision}, expected {pin['webkit_revision']}"
             )
 
+    repository = pathlib.Path(options.root) if options.root else None
+    dirty = git_dirty(repository)
+    if options.require_clean and dirty:
+        fail(f"tracked files under {repository} differ from HEAD")
     record = {
         "kind": "profile",
         "audit_version": AUDIT_VERSION,
@@ -259,6 +286,8 @@ def main() -> int:
         "webkit_revision": git_revision(
             pathlib.Path(options.source) if options.source else None
         ),
+        "repository_revision": git_revision(repository),
+        "repository_dirty": dirty,
         "pin": str(pin_path) if pin is not None else None,
         "cpu": cpu_record(),
         "toolchain": rustc_record(),

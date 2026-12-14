@@ -61,6 +61,8 @@ python3 "$PARITY/profile.py" \
     --native "$NATIVE_BIN" \
     --native-release "$RELEASE" \
     --source "$SOURCE" \
+    --root "$ROOT" \
+    --require-clean \
     --pin "$PARITY/webkit-pin.json" \
     --json "$OUT/profile.json" \
     --print profile_dir >"$WORK/profile-dir"
@@ -222,12 +224,15 @@ PY
 python3 - "$OUT/gate-summary.json" "$RESULTS/summary.json" <<'PY'
 import json, sys
 summary = json.load(open(sys.argv[1]))
+profile = json.load(open(sys.argv[1].replace("gate-summary.json", "profile.json")))
 summary["binaries"] = {
     role: {key: value for key, value in record.items() if key in ("sha256", "size", "exists")}
     if isinstance(record, dict)
     else record
     for role, record in summary.get("binaries", {}).items()
 }
+summary["repository_revision"] = profile.get("repository_revision")
+summary["repository_dirty"] = profile.get("repository_dirty")
 summary["native_binary"] = "$WEBKIT_RELEASE/bin/jsc"
 summary["native_library"] = "$WEBKIT_RELEASE/lib/libJavaScriptCore.so.1"
 summary["candidate_library"] = "$CARGO_TARGET_DIR/$PARITY_PROFILE/libjsc_rs.so"

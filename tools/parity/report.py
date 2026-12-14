@@ -175,6 +175,11 @@ def main() -> int:
     for role, record in (summary.get("binaries") or {}).items():
         if isinstance(record, dict) and record.get("sha256"):
             lines.append(f"| {role} | `{record['sha256']}` |")
+    lines += [
+        "",
+        f"- Source revision: `{summary.get('repository_revision', 'unrecorded')}`",
+        f"- Source dirty: {summary.get('repository_dirty', 'unrecorded')}",
+    ]
 
     text = "\n".join(lines) + "\n"
     pathlib.Path(options.out).write_text(text, encoding="utf-8")
