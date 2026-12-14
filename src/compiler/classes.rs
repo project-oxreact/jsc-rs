@@ -104,6 +104,7 @@ impl Compiler<'_> {
                         | "Number"
                         | "String"
                         | "Boolean"
+                        | "Symbol"
                         | "Promise"
                         | "Array"
                         | "Object"

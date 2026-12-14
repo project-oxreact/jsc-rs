@@ -122,3 +122,33 @@ fn catch_early_errors() {
     }
     early_error("try{}catch({await}){}", "await", true);
 }
+
+#[test]
+fn symbol_heritage_defers_throw_to_super() {
+    check(
+        r"class S extends Symbol {}
+        print(Object.getPrototypeOf(S)===Symbol,Object.getPrototypeOf(S.prototype)===Symbol.prototype);
+        try {new S()} catch(e){print(e.name)}
+        class T extends S {constructor(){print('before');super(print('arg'));print('after')}}
+        try {new T()} catch(e){print(e.name)}",
+        "true true\nTypeError\nbefore\narg\nTypeError",
+    );
+    check(
+        r"class S extends Symbol {constructor(){return {x:1}}}
+        print(new S().x);try{class X extends Symbol.for{}}catch(e){print(e.name)}",
+        "1\nTypeError",
+    );
+    check(
+        r"class S extends Symbol {constructor(){super({toString(){print('coerce')}})}}
+        try{new S()}catch(e){print(e.name)}",
+        "TypeError",
+    );
+}
+
+#[test]
+fn symbol_construct_diagnostics() {
+    check(
+        "let Base=Symbol;class S extends Base{};class T extends Symbol{constructor(){super()}};for(let c of [S,T])try{new c()}catch(e){print(e.name,e.message)}",
+        "TypeError function is not a constructor (evaluating 'super(...args)')\nTypeError function is not a constructor (evaluating 'super()')",
+    );
+}
