@@ -2051,6 +2051,26 @@ impl<'a> Compiler<'a> {
 
     fn identifier(&mut self, name: &str, offset: usize) -> Result<i32> {
         if self.dynamic_name(name) {
+            // A read (unlike an assignment reference) can finish immediately
+            // when its only environment is the script global and the current
+            // binding is an initialized data property.
+            if self.script_global_only(name) {
+                let key = self.constant(RuntimeValue::text(name))?;
+                let result = self.emit_call(
+                    Callee::Host(Host::ScriptData),
+                    &[key],
+                    (offset, offset),
+                    false,
+                )?;
+                let done = self.out.new_label();
+                self.out
+                    .branch(opcode("op_jnundefined_or_null"), &[Register(result)], done)?;
+                let object = self.resolve_object(name)?;
+                let value = self.read_object_name(name, offset, object, false)?;
+                self.mov(result, value)?;
+                self.out.bind(done)?;
+                return Ok(result);
+            }
             let object = self.resolve_object(name)?;
             return self.read_object_name(name, offset, object, false);
         }

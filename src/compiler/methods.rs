@@ -1044,7 +1044,12 @@ impl Compiler<'_> {
             Some(key) => &[function, inputs[0], key],
             None => &[function, inputs[0]],
         };
+        let callable = self.conversion_test("op_is_callable", function)?;
+        let ready = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(callable)], ready)?;
         self.emit_call(Callee::Host(Host::CheckMethod), check, call, false)?;
+        self.out.bind(ready)?;
         self.emit_call_with_receiver(
             Callee::Register(function),
             &inputs[1..],

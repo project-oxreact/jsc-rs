@@ -17,6 +17,28 @@ impl Runtime<'_> {
         self.realm.prototypes()?.script_lexicals.ok_or(Error::Heap)
     }
 
+    /// Probe without running script. A missing binding, TDZ, accessor or
+    /// nullish value takes the full reference path, including diagnostics.
+    pub(crate) fn script_data(&self, name: &R) -> Result<R, Error> {
+        let key = name.key()?;
+        let env = self.environment()?;
+        let own = |id| {
+            self.realm
+                .space
+                .get_own_property(id, &key)
+                .map_err(|_| Error::Heap)
+        };
+        let property = match own(env)? {
+            Some(p) if p.value() == Some(&env) => None,
+            Some(p) => Some(p),
+            None => own(self.realm.prototypes()?.global)?,
+        };
+        match property.and_then(|p| p.value().copied()) {
+            Some(value) => self.realm.load(value),
+            None => Ok(Word::UNDEFINED.into()),
+        }
+    }
+
     pub(crate) fn script_binding(&self, name: &R) -> Result<R, Error> {
         let env = self.environment()?;
         if self

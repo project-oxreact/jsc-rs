@@ -48,6 +48,7 @@ pub(super) struct Builtin {
 #[derive(Clone, Copy)]
 pub(super) enum Host {
     WebAssembly(super::wasm_builtins::WasmHost),
+    ScriptData,
     ScriptBinding,
     CheckScriptBinding(bool),
     ValidateLexical(bool),
@@ -2345,6 +2346,7 @@ impl Builtin {
             }
             Host::CreateStringIterator => return runtime.string_iterator(first, site),
             Host::FinishNamespace(deferred) => return runtime.finish_namespace(first, deferred),
+            Host::ScriptData => return runtime.script_data(first),
             Host::ScriptBinding => return runtime.script_binding(first),
             Host::CheckScriptBinding(write) => {
                 return runtime.check_script_binding(first, argument(args, 1), write, site);

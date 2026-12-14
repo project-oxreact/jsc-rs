@@ -176,11 +176,25 @@ impl Compiler<'_> {
             }
         ) {
             let (base, key) = pair;
-            let key = self.computed_member_key(
-                base,
-                key,
-                (expr.span.start.offset, expr.span.end.offset),
-            )?;
+            // GetByVal accepts primitive keys directly. Only objects need
+            // the observable ToPropertyKey conversion before the read.
+            let key = if key >= FIRST_CONSTANT_REGISTER {
+                key
+            } else {
+                let result = self.snapshot(key)?;
+                let done = self.out.new_label();
+                let object = self.conversion_test("op_is_object", key)?;
+                self.out
+                    .branch(opcode("op_jfalse"), &[Register(object)], done)?;
+                let converted = self.computed_member_key(
+                    base,
+                    key,
+                    (expr.span.start.offset, expr.span.end.offset),
+                )?;
+                self.mov(result, converted)?;
+                self.out.bind(done)?;
+                result
+            };
             self.expression_spans.insert(self.out.position(), span);
             self.get_member((base, key))
         } else {

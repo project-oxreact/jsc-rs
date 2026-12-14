@@ -344,6 +344,14 @@ impl Compiler<'_> {
             })
     }
 
+    pub(super) fn script_global_only(&self, name: &str) -> bool {
+        self.functions.loadable
+            && self
+                .environments_for(name)
+                .map(|(index, _, with)| (index, with))
+                .eq([(0, false)])
+    }
+
     pub(super) fn has_with(&self, name: &str) -> bool {
         self.environments_for(name).any(|(_, _, with)| with)
     }

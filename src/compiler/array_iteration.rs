@@ -162,9 +162,13 @@ impl Compiler<'_> {
                 .branch(opcode("op_jfalse"), &[Register(index)], stop)?;
             self.emit("op_dec", &[Register(index), Unsigned(0)])?;
         } else {
-            let more = self.binary(BinaryOp::Lt, index, length, call.0)?;
-            self.out
-                .branch(opcode("op_jfalse"), &[Register(more)], stop)?;
+            // Both operands are numbers. Branch on the comparison directly
+            // without materializing a boolean on every callback iteration.
+            self.out.branch(
+                opcode("op_jnless"),
+                &[Register(index), Register(length)],
+                stop,
+            )?;
         }
         if !matches!(method, Find | FindIndex | FindLast | FindLastIndex) {
             let present = self.local()?;
