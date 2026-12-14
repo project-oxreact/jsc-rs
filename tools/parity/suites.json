@@ -1,0 +1,47 @@
+{
+  "harness_version": "1.0",
+  "note": "Reusable suite catalogue for owners 01-10. Commands are argv arrays; environment variables expand at run time. A suite with a missing prerequisite is reported unavailable with the named dependency, never silently skipped.",
+  "suites": {
+    "gate-single": {
+      "description": "Eleven recorded cases through the interpreter",
+      "command": ["tools/parity/run-gate.sh", "single"],
+      "requires": ["WEBKIT_RELEASE", "WEBKIT_SOURCE"],
+      "timeout": 600
+    },
+    "gate-matrix": {
+      "description": "Eleven recorded cases through interpreter, Baseline, DFG, FTL and auto (55 pairs)",
+      "command": ["tools/parity/run-gate.sh", "matrix"],
+      "requires": ["WEBKIT_RELEASE", "WEBKIT_SOURCE"],
+      "timeout": 900
+    },
+    "clients": {
+      "description": "Thirteen paired C clients, one engine per process",
+      "command": ["tools/parity/clients.sh"],
+      "requires": ["WEBKIT_RELEASE"],
+      "timeout": 900
+    },
+    "exports": {
+      "description": "Public C umbrella names present in the candidate dynamic symbols",
+      "command": ["python3", "tools/parity/exports.py", "--output", "tools/parity/evidence/public-exports.tsv"],
+      "requires": ["WEBKIT_RELEASE"],
+      "timeout": 300
+    },
+    "reproducible": {
+      "description": "Locked, dependency-free rebuild leaves both artifacts unchanged",
+      "command": ["python3", "tools/parity/repro.py"],
+      "timeout": 1800
+    },
+    "test262-replay": {
+      "description": "Frozen 2,048-script Test262 screen against the pinned shell",
+      "command": ["tools/parity/run-test262.sh"],
+      "requires": ["KIT", "WEBKIT_SOURCE", "WEBKIT_RELEASE", "NATIVE_JSC"],
+      "timeout": 3600
+    },
+    "speed-gate": {
+      "description": "Paired per-kernel speed gate over a measured run directory",
+      "command": ["python3", "tools/parity/speed_gate.py", "$PARITY_PERF_DIR", "--mode", "$PARITY_SPEED_MODE"],
+      "requires": ["PARITY_PERF_DIR"],
+      "timeout": 300
+    }
+  }
+}
