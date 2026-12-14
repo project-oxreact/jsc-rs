@@ -1040,9 +1040,15 @@ impl ObjectRef {
         {
             return Ok(());
         }
-        // The walk only looks for a proxy that would observe the store.
+        // The walk only looks for a proxy that would observe the store. A
+        // namespace refuses the store itself, and asking a deferred one for
+        // the property would evaluate its module.
         if realm.space.has_proxies()
             && !self.is_typed()
+            && !realm
+                .space
+                .is_module_namespace(*id)
+                .map_err(|_| Error::Heap)?
             && realm
                 .space
                 .get_own_property(*id, &key)
