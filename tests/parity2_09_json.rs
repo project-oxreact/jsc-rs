@@ -1,14 +1,11 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! `JSON.parse` where the parser shares names and strings within one parse.
-//! The golden file is the pinned native shell's output.
+//! `JSON.parse` where the parser shares names, strings and layouts. Each golden
+//! file is the pinned native shell's output for its script.
 
 use jsc_rs::compiler::compile;
 
-#[test]
-fn parsing_prints_what_the_native_shell_printed() {
-    let source: Vec<u16> = include_str!("parity2_09_json/corpus.js")
-        .encode_utf16()
-        .collect();
+fn prints(source: &str, want: &str) {
+    let source: Vec<u16> = source.encode_utf16().collect();
     let mut out = Vec::new();
     compile(&source)
         .unwrap()
@@ -17,6 +14,21 @@ fn parsing_prints_what_the_native_shell_printed() {
             out.push(words.join(" "));
         })
         .unwrap();
-    let want = include_str!("parity2_09_json/corpus.golden");
     assert_eq!(out, want.lines().collect::<Vec<_>>());
+}
+
+#[test]
+fn parsing_prints_what_the_native_shell_printed() {
+    prints(
+        include_str!("parity2_09_json/corpus.js"),
+        include_str!("parity2_09_json/corpus.golden"),
+    );
+}
+
+#[test]
+fn materialized_values_match_the_native_shell() {
+    prints(
+        include_str!("parity2_09_json/materialize.js"),
+        include_str!("parity2_09_json/materialize.golden"),
+    );
 }
