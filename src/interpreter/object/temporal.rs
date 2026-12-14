@@ -226,7 +226,17 @@ const PLAIN_TIME_GETTERS: &[&str] = &[
 ];
 
 const DURATION_METHODS: &[&str] = &[
-    "with", "negated", "abs", "add", "subtract", "round", "total", "toString", "toJSON", "valueOf",
+    "with",
+    "negated",
+    "abs",
+    "add",
+    "subtract",
+    "round",
+    "total",
+    "toString",
+    "toJSON",
+    "toLocaleString",
+    "valueOf",
 ];
 
 const DURATION_GETTERS: &[&str] = &[

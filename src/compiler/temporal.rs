@@ -1942,6 +1942,10 @@ impl Compiler<'_> {
             "round" => self.temporal_duration_round(first),
             "total" => self.temporal_duration_total(first),
             "toString" => self.temporal_duration_to_string(first),
+            "toLocaleString" => {
+                self.temporal_host(TemporalOp::RequireDuration(name), &[receiver])?;
+                self.intl_duration_to_locale_string(first)
+            }
             _ => {
                 let value = self.temporal_host(TemporalOp::DurationGet(name), &[receiver])?;
                 Ok((value, 0))

@@ -1,0 +1,12 @@
+toLocaleString 0 true
+TypeError 0
+TypeError 0
+TypeError 0
+2 Tg., 3:04:05,678 true true
+length,locale,localeMatcher,numberingSystem,style,years,yearsDisplay,months,monthsDisplay,weeks,weeksDisplay,days,daysDisplay,hours,hoursDisplay,minutes,minutesDisplay,seconds,secondsDisplay,milliseconds,millisecondsDisplay,microseconds,microsecondsDisplay,nanoseconds,nanosecondsDisplay,fractionalDigits
+1:02:03
+2 days, 3 hr, 4 min, 5 sec, 678 ms, 900 μs
+TypeError
+RangeError
+RangeError
+stop
