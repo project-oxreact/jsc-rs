@@ -1139,3 +1139,202 @@ fn deferred_releases_and_cost_reconciliation_survive_drop_during_unwind() {
     assert_eq!(vm2.stats().unwrap().heap_roots, 0);
     vm2.verify().unwrap();
 }
+
+#[test]
+fn deterministic_root_cleanup_and_bounded_pause_records_under_churn() {
+    use crate::heap::{CollectionScope, PauseHistogram, TelemetryScope};
+
+    // PauseHistogram is fixed-size with zero heap allocation regardless of collection count.
+    assert_eq!(
+        size_of::<PauseHistogram>(),
+        4 * size_of::<u64>() + PauseHistogram::BUCKETS * size_of::<u64>()
+    );
+
+    const RETAINED: usize = 8;
+    const WAVES: usize = 40;
+    const ROUNDS_PER_WAVE: usize = 30;
+
+    let scope = TelemetryScope::enter();
+    let mut wave_live_cells = Vec::with_capacity(WAVES);
+    let mut wave_live_bytes = Vec::with_capacity(WAVES);
+    let mut wave_roots = Vec::with_capacity(WAVES);
+    let mut total_expected_eden = 0u64;
+    let mut total_expected_full = 0u64;
+
+    {
+        let vm = TestVm::with_config(Config {
+            min_bytes_per_cycle: 4096,
+            growth_percent: 50,
+        });
+
+        // Fixed retained working set pinned via mixed Strong + protect + RootLease.
+        let mut retained_strong = Vec::new();
+        let mut retained_protected = Vec::new();
+        let mut retained_leases = Vec::new();
+        for i in 0..RETAINED {
+            let cell = obj(&vm, i as u32);
+            match i % 3 {
+                0 => retained_strong.push(Strong::new(&vm, Some(cell)).unwrap()),
+                1 => {
+                    vm.protect(cell).unwrap();
+                    retained_protected.push(cell);
+                }
+                _ => retained_leases.push(vm.acquire_lease(cell).unwrap()),
+            }
+        }
+        vm.collect().unwrap();
+        total_expected_full += 1;
+
+        let baseline = vm.telemetry().unwrap();
+        assert_eq!(baseline.live_cells, RETAINED);
+        assert_eq!(baseline.root_count, RETAINED);
+
+        for wave in 0..WAVES {
+            let mut weaks = Vec::new();
+            for round in 0..ROUNDS_PER_WAVE {
+                let s = vm.scope().unwrap();
+                let a = obj(&vm, (wave * 1000 + round) as u32);
+                let b = obj(&vm, (wave * 1000 + round + 1) as u32);
+                let c = obj(&vm, (wave * 1000 + round + 2) as u32);
+                s.root(a).unwrap();
+
+                let mut strong = Strong::new(&vm, Some(b)).unwrap();
+                let strong_copy = strong.try_clone().unwrap();
+                vm.protect(c).unwrap();
+                vm.protect(c).unwrap();
+
+                let leases = vm
+                    .acquire_leases(&[a, Value::int32(round as i32), b])
+                    .unwrap();
+                let mut resume = vm
+                    .begin_resume((wave * 100 + round) as u64, &[c, a])
+                    .unwrap();
+
+                if round % 5 == 0 {
+                    vm.collect_scope(CollectionScope::Eden).unwrap();
+                    total_expected_eden += 1;
+                }
+
+                // Exercise both normal completion and thrown-exception unwind paths.
+                if round % 7 == 0 {
+                    let exc = obj(&vm, 999_999);
+                    let thrown = vm.throw(exc).unwrap();
+                    assert_eq!(vm.complete_resume(&mut resume, Err(thrown)), Ok(None));
+                    assert_eq!(vm.exception().unwrap(), Some(exc));
+                    vm.clear_exception().unwrap();
+                } else {
+                    let ret = vm.complete_resume(&mut resume, Ok(b)).unwrap().unwrap();
+                    vm.release_lease(ret).unwrap();
+                }
+
+                assert_eq!(vm.release_leases(&leases).unwrap(), 2);
+                assert_eq!(vm.unprotect(c), Ok(false));
+                assert_eq!(vm.unprotect(c), Ok(true));
+                assert_eq!(vm.unprotect(c), Ok(false));
+
+                strong.set(Value::UNDEFINED).unwrap();
+                drop(strong_copy);
+                drop(strong);
+                drop(s);
+
+                weaks.push(Weak::new(&vm, a).unwrap());
+                weaks.push(Weak::new(&vm, c).unwrap());
+            }
+
+            // End-of-wave Eden + Full collections must reclaim all wave garbage and dead weaks.
+            vm.collect_scope(CollectionScope::Eden).unwrap();
+            total_expected_eden += 1;
+            vm.collect().unwrap();
+            total_expected_full += 1;
+            weaks.clear();
+            vm.verify().unwrap();
+
+            let t = vm.telemetry().unwrap();
+            wave_live_cells.push(t.live_cells);
+            wave_live_bytes.push(t.live_bytes);
+            wave_roots.push(t.root_count);
+
+            // Exact retained live-set stability across every wave (zero drift).
+            assert_eq!(t.live_cells, RETAINED);
+            assert_eq!(t.live_bytes, baseline.live_bytes);
+            assert_eq!(t.root_count, RETAINED);
+            assert_eq!(t.total_stale_edges, 0);
+        }
+
+        // Clean up every retained root and verify full reclamation to zero.
+        retained_strong.clear();
+        for cell in retained_protected {
+            assert_eq!(vm.unprotect(cell), Ok(true));
+        }
+        for lease in retained_leases {
+            vm.release_lease(lease).unwrap();
+        }
+        let final_report = vm.collect().unwrap();
+        total_expected_full += 1;
+        assert_eq!(final_report.live_cells, 0);
+        assert_eq!(final_report.live_bytes, 0);
+        vm.verify().unwrap();
+
+        let stats = vm.stats().unwrap();
+        assert_eq!(stats.depth, 0);
+        assert_eq!(stats.scopes, 0);
+        assert_eq!(stats.strong_slots, 0);
+        assert_eq!(stats.strong_cells, 0);
+        assert_eq!(stats.scoped_cells, 0);
+        assert_eq!(stats.protected_cells, 0);
+        assert_eq!(stats.protected_refs, 0);
+        assert_eq!(stats.protected_object_count, 0);
+        assert_eq!(stats.leased_cells, 0);
+        assert_eq!(stats.active_resumes, 0);
+        assert_eq!(stats.weaks, 0);
+        assert!(!stats.exception_pending);
+        assert_eq!(stats.heap_cells, 0);
+        assert_eq!(stats.heap_roots, 0);
+        assert!(vm.st().unwrap().protected.is_empty());
+    }
+
+    let captured = scope
+        .finish()
+        .expect("TelemetryScope captured dropped VM heap");
+    let expected_total = total_expected_eden + total_expected_full;
+    assert_eq!(captured.eden_collections, total_expected_eden);
+    assert_eq!(captured.full_collections, total_expected_full);
+    assert_eq!(captured.total_collections(), expected_total);
+    assert_eq!(captured.live_cells, 0);
+    assert_eq!(captured.live_bytes, 0);
+    assert_eq!(captured.root_count, 0);
+    assert_eq!(captured.total_stale_edges, 0);
+    assert_eq!(captured.total_freed_cells, captured.total_allocated_cells);
+    assert!(captured.total_weaks_cleared > 0);
+    assert!(wave_live_cells.iter().all(|&c| c == RETAINED));
+    assert!(wave_live_bytes.windows(2).all(|w| w[0] == w[1]));
+    assert!(wave_roots.iter().all(|&r| r == RETAINED));
+
+    // Strictly deterministic pause-record invariants without any wall-time assertions.
+    assert_eq!(captured.pauses.count, expected_total);
+    assert_eq!(captured.eden_pauses.count, total_expected_eden);
+    assert_eq!(captured.full_pauses.count, total_expected_full);
+    assert_eq!(
+        captured.pauses.buckets.iter().sum::<u64>(),
+        captured.pauses.count
+    );
+    assert_eq!(
+        captured.eden_pauses.buckets.iter().sum::<u64>(),
+        captured.eden_pauses.count
+    );
+    assert_eq!(
+        captured.full_pauses.buckets.iter().sum::<u64>(),
+        captured.full_pauses.count
+    );
+    assert_eq!(
+        captured.eden_pauses.total_ns + captured.full_pauses.total_ns,
+        captured.pauses.total_ns
+    );
+    assert!(captured.pauses.min_ns <= captured.pauses.mean_ns());
+    assert!(captured.pauses.mean_ns() <= captured.pauses.max_ns);
+    assert!(captured.pauses.max_ns <= captured.pauses.total_ns);
+    let p50 = captured.pauses.percentile_upper_ns(50.0);
+    let p95 = captured.pauses.percentile_upper_ns(95.0);
+    let p99 = captured.pauses.percentile_upper_ns(99.0);
+    assert!(p50 <= p95 && p95 <= p99 && p99 <= captured.pauses.max_ns);
+}

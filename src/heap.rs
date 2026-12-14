@@ -1140,6 +1140,8 @@ impl<T: Trace> Heap<T> {
                 }
             }
         }
+        self.metrics.peak_live_cells = self.metrics.peak_live_cells.max(before);
+        self.metrics.peak_live_bytes = self.metrics.peak_live_bytes.max(bytes(self.live_bytes));
         let mut report = Collection::default();
         let mut work = std::mem::take(&mut self.work);
         work.clear();

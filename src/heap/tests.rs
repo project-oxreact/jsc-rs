@@ -1094,3 +1094,68 @@ fn pause_histogram_merge_handles_empty_and_disjoint_ranges() {
     assert!(a.percentile_upper_ns(50.0) <= a.percentile_upper_ns(95.0));
     assert!(a.percentile_upper_ns(95.0) <= a.max_ns);
 }
+
+#[test]
+fn peak_live_bytes_captures_untracked_interior_growth_before_reclamation() {
+    struct SharedGrowth(StdCell<usize>);
+    impl Trace for SharedGrowth {
+        fn trace(&self, _tracer: &mut Tracer<'_, Self>) {}
+        fn cost(&self) -> usize {
+            self.0.get()
+        }
+    }
+
+    let mut heap = Heap::<SharedGrowth>::new();
+    let h = heap.alloc(SharedGrowth(StdCell::new(64))).unwrap();
+    heap.get(h).unwrap().0.set(16_384);
+    let report = heap.collect();
+    assert_eq!(report.freed_cells, 1);
+    assert_eq!(report.freed_bytes, 16_384);
+    assert_eq!(report.live_bytes, 0);
+    let telemetry = heap.telemetry();
+    assert_eq!(telemetry.live_bytes, 0);
+    assert_eq!(telemetry.peak_live_bytes, 16_384);
+    assert_eq!(telemetry.total_freed_bytes, 16_384);
+}
+
+#[test]
+fn pause_histogram_is_fixed_size_and_deterministic_across_bucket_edges() {
+    assert_eq!(
+        size_of::<PauseHistogram>(),
+        4 * size_of::<u64>() + PauseHistogram::BUCKETS * size_of::<u64>()
+    );
+    let mut hist = PauseHistogram::default();
+    assert_eq!(hist.mean_ns(), 0);
+    assert_eq!(hist.percentile_upper_ns(50.0), 0);
+
+    // Deterministic synthetic samples spanning bucket edges and overflow.
+    let edges = [
+        0u64,
+        1,
+        127,
+        128,
+        255,
+        256,
+        1_024,
+        65_536,
+        1u64 << 37,
+        u64::MAX,
+    ];
+    for i in 0..10_000u64 {
+        let sample = edges[(i as usize) % edges.len()];
+        hist.record(sample);
+    }
+    assert_eq!(hist.count, 10_000);
+    assert_eq!(hist.min_ns, 0);
+    assert_eq!(hist.max_ns, u64::MAX);
+    assert_eq!(hist.buckets.iter().sum::<u64>(), 10_000);
+    // Bucket 0 receives 0, 1, 127 (3 of 10 samples -> 3000).
+    assert_eq!(hist.buckets[0], 3_000);
+    // Bucket 1 ([128, 256)) receives 128, 255 (2 of 10 -> 2000).
+    assert_eq!(hist.buckets[1], 2_000);
+    // Overflow bucket receives 2^37 and u64::MAX (2 of 10 -> 2000).
+    assert_eq!(hist.buckets[PauseHistogram::BUCKETS - 1], 2_000);
+    assert_eq!(hist.percentile_upper_ns(30.0), 128);
+    assert_eq!(hist.percentile_upper_ns(50.0), 256);
+    assert_eq!(hist.percentile_upper_ns(100.0), u64::MAX);
+}

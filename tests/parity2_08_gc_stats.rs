@@ -44,6 +44,10 @@ fn assert_gc_stats_invariants(stats: &HashMap<String, u64>) {
     assert_eq!(collections, eden + full);
 
     let live_cells = stats["live_cells"];
+    let young_cells = stats["young_cells"];
+    let old_cells = stats["old_cells"];
+    let _roots = stats["roots"];
+    assert_eq!(live_cells, young_cells + old_cells);
     let live_bytes = stats["live_bytes"];
     let peak_live_cells = stats["peak_live_cells"];
     let peak_live_bytes = stats["peak_live_bytes"];
@@ -315,4 +319,79 @@ fn gc_stats_handles_scalar_module_quit_and_thrown_paths() {
     let thrown_stats = parse_gc_stats(&thrown_stderr);
     assert_gc_stats_invariants(&thrown_stats);
     assert!(thrown_stats["full"] >= 1);
+}
+
+#[test]
+fn gc_stats_measures_repeated_collection_and_retained_live_set_stability_under_churn() {
+    let make_script = |waves: usize| {
+        format!(
+            r#"
+        const retained = [];
+        for (let i = 0; i < 32; i++) {{
+            retained.push(JSON.parse('{{"slot":' + i + ',"tag":"keep_' + i + '"}}'));
+        }}
+        function churnWave(w) {{
+            let acc = 0;
+            let grow = [];
+            for (let i = 0; i < 120; i++) {{
+                let k = 'k_' + ((w * 7 + i) % 32);
+                let obj = JSON.parse('{{"' + k + '":' + i + ',"arr":[1,2,3]}}');
+                grow.push(i, i + 1, i + 2, i + 3);
+                acc += obj[k] + obj.arr.length;
+            }}
+            if (w % 2 === 0) edenGC();
+            return acc + grow.length;
+        }}
+        let checksum = 0;
+        let first = 0;
+        let last = 0;
+        for (let w = 0; w < {waves}; w++) {{
+            checksum += churnWave(w);
+            fullGC();
+            let sz = gcHeapSize();
+            if (w === 0) first = sz;
+            last = sz;
+        }}
+        print("waves={waves} retained=" + retained.length + " checksum=" + checksum);
+        print("stable=" + (first > 0 && last === first));
+        "#
+        )
+    };
+
+    let run1 = run_jsc(&["--gc-stats", "-e", &make_script(4)]);
+    assert!(
+        run1.status.success(),
+        "4-wave churn failed: {}",
+        String::from_utf8_lossy(&run1.stderr)
+    );
+    let run3 = run_jsc(&["--gc-stats", "-e", &make_script(12)]);
+    assert!(
+        run3.status.success(),
+        "12-wave churn failed: {}",
+        String::from_utf8_lossy(&run3.stderr)
+    );
+
+    let out1 = String::from_utf8_lossy(&run1.stdout);
+    let out3 = String::from_utf8_lossy(&run3.stdout);
+    assert!(out1.contains("stable=true\n"), "4-wave unstable:\n{out1}");
+    assert!(out3.contains("stable=true\n"), "12-wave unstable:\n{out3}");
+
+    let stats1 = parse_gc_stats(&String::from_utf8_lossy(&run1.stderr));
+    let stats3 = parse_gc_stats(&String::from_utf8_lossy(&run3.stderr));
+    assert_gc_stats_invariants(&stats1);
+    assert_gc_stats_invariants(&stats3);
+
+    // Repeated collections and freed totals scale across 3x churn waves,
+    // while retained live_cells, live_bytes, peak bounds, and roots stay strictly stable.
+    assert!(stats3["collections"] > stats1["collections"]);
+    assert!(stats3["full"] > stats1["full"]);
+    assert!(stats3["eden"] > stats1["eden"]);
+    assert!(stats3["freed_cells"] > stats1["freed_cells"]);
+    assert!(stats3["freed_bytes"] > stats1["freed_bytes"]);
+    assert_eq!(stats3["live_cells"], stats1["live_cells"]);
+    assert_eq!(stats3["live_bytes"], stats1["live_bytes"]);
+    assert_eq!(stats3["peak_live_cells"], stats1["peak_live_cells"]);
+    assert_eq!(stats3["peak_live_bytes"], stats1["peak_live_bytes"]);
+    assert_eq!(stats3["roots"], stats1["roots"]);
+    assert!(stats3["peak_live_bytes"] > stats3["live_bytes"]);
 }
