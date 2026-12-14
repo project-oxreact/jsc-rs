@@ -44,6 +44,14 @@ impl Realm {
                 true,
             )?;
             if kind == YearMonth {
+                for name in ["add", "subtract"] {
+                    define(
+                        prototype,
+                        name,
+                        builtin(name, PartialFrame::Method(name))?,
+                        true,
+                    )?;
+                }
                 define(
                     constructor,
                     "compare",
@@ -100,7 +108,7 @@ impl Realm {
 }
 
 impl Runtime<'_> {
-    pub(super) fn partial_slot(&self, value: &R) -> Option<PartialDate> {
+    pub(in crate::interpreter::object) fn partial_slot(&self, value: &R) -> Option<PartialDate> {
         let R::Object(object) = value else {
             return None;
         };
@@ -194,6 +202,25 @@ impl Runtime<'_> {
                     kind.new_date(y.into(), m.into(), d.into()).map_err(error)?,
                     None,
                 )
+            }
+            PartialOp::AddFields(subtract) | PartialOp::AddString(subtract) => {
+                let duration = if matches!(op, PartialOp::AddString(_)) {
+                    parse_duration(&value_to_string(&args[1])?).ok_or(Error::Heap)?
+                } else {
+                    self.extract_duration_fields(&args[1..11])?
+                };
+                let overflow = self.parse_overflow_arg(args.last().ok_or(Error::Heap)?, site)?;
+                let added = slot(0)?
+                    .add(
+                        if subtract {
+                            duration.negated()
+                        } else {
+                            duration
+                        },
+                        overflow,
+                    )
+                    .map_err(error)?;
+                self.create_partial(added, None)
             }
             PartialOp::Clone => self.create_partial(slot(0)?, None),
             PartialOp::Fields(_) | PartialOp::With => {

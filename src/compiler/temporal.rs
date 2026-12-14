@@ -386,11 +386,25 @@ impl Compiler<'_> {
         subtract: bool,
         first: i32,
     ) -> Result<(i32, usize)> {
+        self.temporal_host(TemporalOp::RequirePlainDate(name), &[first - 1])?;
+        self.temporal_date_add(
+            first,
+            TemporalOp::PlainDateAddFields { subtract },
+            TemporalOp::PlainDateAddString { subtract },
+        )
+    }
+
+    // Read and validate a duration before evaluating the overflow option.
+    // The target type applies its unit restrictions after the option read.
+    fn temporal_date_add(
+        &mut self,
+        first: i32,
+        fields: TemporalOp,
+        string: TemporalOp,
+    ) -> Result<(i32, usize)> {
         let receiver = first - 1;
         let dur_arg = first;
         let opts_arg = first + 1;
-
-        self.temporal_host(TemporalOp::RequirePlainDate(name), &[receiver])?;
 
         let result = self.local()?;
         let done = self.out.new_label();
@@ -453,7 +467,7 @@ impl Compiler<'_> {
             field_regs[9],
             overflow,
         ];
-        let added = self.temporal_host(TemporalOp::PlainDateAddFields { subtract }, &call_args)?;
+        let added = self.temporal_host(fields, &call_args)?;
         self.mov(result, added)?;
         self.out.branch(opcode("op_jmp"), &[], done)?;
 
@@ -465,10 +479,7 @@ impl Compiler<'_> {
         self.temporal_host(TemporalOp::CheckDurationStringBeforeOptions, &[dur_arg])?;
         let overflow = self
             .temporal_read_overflow(opts_arg, "options argument is not an object or undefined")?;
-        let added = self.temporal_host(
-            TemporalOp::PlainDateAddString { subtract },
-            &[receiver, dur_arg, overflow],
-        )?;
+        let added = self.temporal_host(string, &[receiver, dur_arg, overflow])?;
         self.mov(result, added)?;
         self.out.branch(opcode("op_jmp"), &[], done)?;
 
@@ -496,7 +507,7 @@ impl Compiler<'_> {
         let is_obj = self.temporal_host(TemporalOp::IsObject, &[bag])?;
         self.out
             .branch(opcode("op_jfalse"), &[Register(is_obj)], bad_partial)?;
-        let is_pd = self.temporal_host(TemporalOp::IsPlainDate, &[bag])?;
+        let is_pd = self.temporal_host(TemporalOp::Partial(PartialOp::IsCalendarObject), &[bag])?;
         self.out
             .branch(opcode("op_jtrue"), &[Register(is_pd)], bad_partial)?;
 

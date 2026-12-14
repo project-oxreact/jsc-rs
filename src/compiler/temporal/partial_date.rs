@@ -42,6 +42,8 @@ pub(crate) enum PartialOp {
     Get(&'static str),
     Format,
     ToDate,
+    AddFields(bool),
+    AddString(bool),
     FromDate(PartialKind),
 }
 
@@ -249,6 +251,14 @@ impl Compiler<'_> {
             PartialFrame::Method(name) => {
                 self.partial(PartialOp::Require(kind, name), &[this])?;
                 match name {
+                    "add" | "subtract" => {
+                        let subtract = name == "subtract";
+                        self.temporal_date_add(
+                            first,
+                            TemporalOp::Partial(PartialOp::AddFields(subtract)),
+                            TemporalOp::Partial(PartialOp::AddString(subtract)),
+                        )
+                    }
                     "equals" => {
                         let other = self.convert_partial(kind, first, None)?;
                         Ok((self.partial(PartialOp::Equals, &[this, other])?, 1))
