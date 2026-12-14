@@ -251,7 +251,7 @@ def run_engine(engine: str, code: bytes, mode: str, async_case: bool, work: path
     path.write_bytes(code)
     if engine == "native":
         if mode == "module":
-            argv = ["--module-file", str(path)]
+            argv = [f"--module-file={path}"]
         elif async_case:
             argv = ["--test262-async", str(path)]
         else:
