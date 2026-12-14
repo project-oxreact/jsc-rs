@@ -895,7 +895,14 @@ impl Compiler<'_> {
                     slot,
                     mutable: true,
                 }) => self.store(slot, value),
-                Some(Binding::Local { mutable: false, .. }) if !self.is_private_function(name) => {
+                // CreateImmutableBinding(name, false) for a named function
+                // expression ignores sloppy writes, unlike a const binding.
+                Some(Binding::Local { mutable: false, .. })
+                    if !self.strict && self.is_private_function(name) =>
+                {
+                    Ok(())
+                }
+                Some(Binding::Local { mutable: false, .. }) => {
                     self.throw_error("TypeError", "Attempted to assign to readonly property.")
                 }
                 Some(Binding::Arguments) => Err(Error::Unsupported {

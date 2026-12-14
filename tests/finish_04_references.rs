@@ -113,6 +113,17 @@ const CASES: &[(&str, &str)] = &[
         function fail(){throw "inner"}new Y().m()"#,
         "ReferenceError\nexpr\nReferenceError\ninner",
     ),
+    // Test262 language/expressions/generators/scope-name-var-open-strict.js
+    (
+        r#""use strict";var g=42,change,read;
+        var f=function* g(a=()=>{g=1}){change=a;read=()=>g;try{g=(print("rhs"),2)}catch(e){print(e.name)}};
+        f().next();try{change()}catch(e){print(e.name)}print(read()===f,g)"#,
+        "rhs\nTypeError\nTypeError\ntrue 42",
+    ),
+    (
+        "var f=function g(){print(g=(print('rhs'),7),g===f)};f()",
+        "rhs\n7 true",
+    ),
 ];
 
 fn replay(shell: impl AsRef<OsStr>) {
