@@ -16,3 +16,6 @@ for (var index = 0; index < literals.length; index++) {
         catch (e) { print(how, text, e.constructor.name, e.message, ran); }
     }
 }
+for (var call of [function () { /a/(); }, function () { new /a/; }, function () { ({})(); }, function () { [1](2); }]) {
+  try { call(); print('no'); } catch (e) { print(e.constructor.name, e.message); }
+}

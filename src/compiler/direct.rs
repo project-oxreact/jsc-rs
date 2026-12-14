@@ -422,6 +422,11 @@ impl Compiler<'_> {
             | ExprKind::Conditional { .. }
             | ExprKind::OptionalChain(_) => Callee::Register(self.expr(p, callee, next)?),
             ExprKind::Binary { .. } => Callee::Register(self.expr(p, callee, next)?),
+            // These literals are never callable; the call throws the TypeError.
+            ExprKind::RegExp { .. }
+            | ExprKind::Array(_)
+            | ExprKind::Object(_)
+            | ExprKind::ObjectLiteral(_) => Callee::Register(self.expr(p, callee, next)?),
             _ if optional => Callee::Register(self.expr(p, callee, next)?),
             _ => return Err(unsupported()),
         };

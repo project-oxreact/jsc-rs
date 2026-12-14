@@ -28,3 +28,7 @@ eval /[\p{L}--[a]]/v ok 1
 Function /[\p{L}--[a]]/v ok 1
 eval /a{2,}/ ok 1
 Function /a{2,}/ ok 1
+TypeError /a/ is not a function. (In '/a/()', '/a/' is an instance of RegExp)
+TypeError RegExp is not a constructor (evaluating 'new /a/')
+TypeError ({}) is not a function. (In '({})()', '({})' is an instance of Object)
+TypeError [1] is not a function. (In '[1](2)', '[1]' is an instance of Array)
