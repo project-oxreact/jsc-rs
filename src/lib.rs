@@ -54,6 +54,7 @@ pub mod shapes;
 pub mod string_normalize;
 pub mod string_replace;
 pub mod strings;
+pub(crate) mod temporal;
 #[cfg(feature = "baseline-jit")]
 pub mod tier_profile;
 #[cfg(feature = "baseline-jit")]

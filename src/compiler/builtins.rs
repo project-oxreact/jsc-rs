@@ -357,6 +357,7 @@ pub(super) enum Host {
     IntlIsStringOrObject,
     IntlLocaleCreate,
     IntlLocaleGet(&'static str),
+    Temporal(crate::compiler::temporal::TemporalOp),
     ArrayBuffer,
     IsView,
     BufferResize,
@@ -1886,6 +1887,7 @@ impl Builtin {
                     | Host::IntlIsStringOrObject
                     | Host::IntlLocaleCreate
                     | Host::IntlLocaleGet(_)
+                    | Host::Temporal(_)
             )
             && args.iter().any(RuntimeValue::is_rope)
         {
@@ -2292,6 +2294,7 @@ impl Builtin {
             Host::IntlIsStringOrObject => Word::from_bool(runtime.intl_is_string_or_object(first)),
             Host::IntlLocaleCreate => return runtime.intl_locale_create(args, site),
             Host::IntlLocaleGet(name) => return runtime.intl_locale_get(name, first, site),
+            Host::Temporal(op) => return runtime.temporal_op(op, args, site),
             Host::DerivedObject => return runtime.derived_object(first, argument(args, 1)),
             Host::DerivedString => {
                 return runtime.derived_string(

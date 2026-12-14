@@ -145,6 +145,7 @@ mod intl;
 mod intrinsics;
 mod iterator_helpers;
 mod set_superset;
+pub(crate) mod temporal;
 mod typed;
 pub use hot_blocks::{BaselineCandidate, DfgCandidate, LoopLivenessError};
 mod atomics;
@@ -2044,6 +2045,7 @@ impl<'a> Compiler<'a> {
                 "Proxy"
                     | "JSON"
                     | "Intl"
+                    | "Temporal"
                     | "encodeURI"
                     | "encodeURIComponent"
                     | "decodeURI"
@@ -2338,9 +2340,8 @@ impl<'a> Compiler<'a> {
                         Some(_) => None,
                         None if self.builtin(name).is_some() => Some("function"),
                         None => match name.as_str() {
-                            "Math" | "globalThis" | "WebAssembly" | "JSON" | "Intl" => {
-                                Some("object")
-                            }
+                            "Math" | "globalThis" | "WebAssembly" | "JSON" | "Intl"
+                            | "Temporal" => Some("object"),
                             "Date" | "Promise" => Some("function"),
                             "drainMicrotasks" | "createGlobalObject" | "runString"
                             | "checkModuleSyntax" | "checkScriptSyntax" | "setTimeout" | "quit"

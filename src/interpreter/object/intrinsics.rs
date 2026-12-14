@@ -121,6 +121,11 @@ pub(crate) enum BuiltinFrame {
     IntlLocaleConstruct,
     IntlLocaleCall,
     IntlLocaleMethod(&'static str),
+    TemporalPlainDateConstruct(u8),
+    TemporalPlainDateCall,
+    TemporalPlainDateFrom,
+    TemporalPlainDateCompare,
+    TemporalPlainDateMethod(&'static str),
     TypedConstruct,
     /// `new DataView(...)` through a function object, with the number of
     /// arguments the call made (at most three).
@@ -298,6 +303,10 @@ impl BuiltinFrame {
             Self::DateMethod(name, _) => dates::arity(name),
             Self::IntlGetCanonicalLocales | Self::IntlLocaleConstruct | Self::IntlLocaleCall => 1,
             Self::IntlLocaleMethod(_) => 0,
+            Self::TemporalPlainDateConstruct(_) | Self::TemporalPlainDateCall => 3,
+            Self::TemporalPlainDateFrom => 1,
+            Self::TemporalPlainDateCompare => 2,
+            Self::TemporalPlainDateMethod(name) => temporal::plain_date_method_arity(name),
             Self::Atomic(method) => method.length(),
             Self::Agent(method) => method.length(),
             Self::Buffer(method) => method.length(),
@@ -406,6 +415,13 @@ impl BuiltinFrame {
                     Self::IntlLocaleConstruct
                 } else {
                     Self::IntlLocaleCall
+                });
+            }
+            Some(HostConstructor::TemporalPlainDate) => {
+                return Some(if construct {
+                    Self::TemporalPlainDateConstruct(args.len().min(4) as u8)
+                } else {
+                    Self::TemporalPlainDateCall
                 });
             }
             Some(HostConstructor::Builtin(Self::DateMethod(name, _))) if !construct => {
@@ -1038,6 +1054,7 @@ impl HostConstructor {
                 | Self::WeakReference(_)
                 | Self::Disposable(_)
                 | Self::IntlLocale
+                | Self::TemporalPlainDate
                 | Self::Builtin(
                     JsonParse
                         | JsonStringify
@@ -1088,6 +1105,11 @@ impl HostConstructor {
                         | IntlLocaleConstruct
                         | IntlLocaleCall
                         | IntlLocaleMethod(_)
+                        | TemporalPlainDateConstruct(_)
+                        | TemporalPlainDateCall
+                        | TemporalPlainDateFrom
+                        | TemporalPlainDateCompare
+                        | TemporalPlainDateMethod(_)
                 )
         ) || self.dynamic_function_prefix().is_some()
             || matches!(self, Self::Wasm(function) if function.is_accessor())
@@ -1157,8 +1179,11 @@ impl HostConstructor {
             }
             Self::IntlLocale if !construct => Err(runtime
                 .throw_type_error("Intl.Locale constructor can't be called without new", site)),
+            Self::TemporalPlainDate if !construct => Err(runtime
+                .throw_type_error("calling PlainDate constructor without new is invalid", site)),
             Self::Date
             | Self::IntlLocale
+            | Self::TemporalPlainDate
             | Self::Function
             | Self::GeneratorFunction
             | Self::AsyncFunction
