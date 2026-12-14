@@ -1,5 +1,148 @@
 en	pattern	long	name	{0} ({1})
 en	pattern	long	separator	{0}, {1}
+en	variant	long	1901	Traditional German orthography
+en	variant	long	1996	German orthography of 1996
+en	variant	long	fonipa	IPA Phonetics
+en	variant	long	oxendict	Oxford English Dictionary spelling
+en	variant	long	posix	Computer
+en	variant	long	valencia	Valencian
+en-US	pattern	long	name	{0} ({1})
+en-US	pattern	long	separator	{0}, {1}
+en-US	variant	long	1901	Traditional German orthography
+en-US	variant	long	1996	German orthography of 1996
+en-US	variant	long	fonipa	IPA Phonetics
+en-US	variant	long	oxendict	Oxford English Dictionary spelling
+en-US	variant	long	posix	Computer
+en-US	variant	long	valencia	Valencian
+en-GB	pattern	long	name	{0} ({1})
+en-GB	pattern	long	separator	{0}, {1}
+en-GB	variant	long	1901	Traditional German orthography
+en-GB	variant	long	1996	German orthography of 1996
+en-GB	variant	long	fonipa	IPA Phonetics
+en-GB	variant	long	oxendict	Oxford English Dictionary spelling
+en-GB	variant	long	posix	Computer
+en-GB	variant	long	valencia	Valencian
+de	pattern	long	name	{0} ({1})
+de	pattern	long	separator	{0}, {1}
+de	variant	long	1901	Alte deutsche Rechtschreibung
+de	variant	long	1996	Neue deutsche Rechtschreibung
+de	variant	long	fonipa	IPA Phonetisch
+de	variant	long	posix	Posix
+de	variant	long	valencia	Valencianisch
+de-DE	pattern	long	name	{0} ({1})
+de-DE	pattern	long	separator	{0}, {1}
+de-DE	variant	long	1901	Alte deutsche Rechtschreibung
+de-DE	variant	long	1996	Neue deutsche Rechtschreibung
+de-DE	variant	long	fonipa	IPA Phonetisch
+de-DE	variant	long	posix	Posix
+de-DE	variant	long	valencia	Valencianisch
+es	pattern	long	name	{0} ({1})
+es	pattern	long	separator	{0}, {1}
+es	variant	long	1901	Ortografía alemana tradicional
+es	variant	long	1996	Ortografía alemana de 1996
+es	variant	long	fonipa	Alfabeto fonético internacional IPA
+es	variant	long	posix	Ordenador
+es	variant	long	valencia	Valenciano
+es-ES	pattern	long	name	{0} ({1})
+es-ES	pattern	long	separator	{0}, {1}
+es-ES	variant	long	1901	Ortografía alemana tradicional
+es-ES	variant	long	1996	Ortografía alemana de 1996
+es-ES	variant	long	fonipa	Alfabeto fonético internacional IPA
+es-ES	variant	long	posix	Ordenador
+es-ES	variant	long	valencia	Valenciano
+fr	pattern	long	name	{0} ({1})
+fr	pattern	long	separator	{0}, {1}
+fr	variant	long	1901	orthographe allemande traditionnelle
+fr	variant	long	1996	orthographe allemande de 1996
+fr	variant	long	fonipa	alphabet phonétique international
+fr	variant	long	posix	informatique
+fr	variant	long	valencia	valencien
+fr-FR	pattern	long	name	{0} ({1})
+fr-FR	pattern	long	separator	{0}, {1}
+fr-FR	variant	long	1901	orthographe allemande traditionnelle
+fr-FR	variant	long	1996	orthographe allemande de 1996
+fr-FR	variant	long	fonipa	alphabet phonétique international
+fr-FR	variant	long	posix	informatique
+fr-FR	variant	long	valencia	valencien
+he	pattern	long	name	{0} ({1})
+he	pattern	long	separator	{0}, {1}
+he	variant	long	1901	כתיב גרמני מסורתי
+he	variant	long	1996	כתיב גרמני משנת 1996
+he	variant	long	fonipa	אלפבית פונטי בינלאומי
+he	variant	long	oxendict	איות מילון אנגלית של אוקספורד
+he	variant	long	posix	מחשב
+he	variant	long	valencia	ולנסיה
+ja	pattern	long	name	{0} ({1})
+ja	pattern	long	separator	{0}、{1}
+ja	variant	long	1901	ドイツ語旧正書法
+ja	variant	long	1996	ドイツ語正書法[1996]
+ja	variant	long	fonipa	国際音声記号
+ja	variant	long	posix	コンピュータ
+ja	variant	long	valencia	バレンシア方言
+ja-JP	pattern	long	name	{0} ({1})
+ja-JP	pattern	long	separator	{0}、{1}
+ja-JP	variant	long	1901	ドイツ語旧正書法
+ja-JP	variant	long	1996	ドイツ語正書法[1996]
+ja-JP	variant	long	fonipa	国際音声記号
+ja-JP	variant	long	posix	コンピュータ
+ja-JP	variant	long	valencia	バレンシア方言
+zh	pattern	long	name	{0}（{1}）
+zh	pattern	long	separator	{0}，{1}
+zh	variant	long	1901	传统德文拼字
+zh	variant	long	1996	1996 年德文拼字
+zh	variant	long	fonipa	国际音标
+zh	variant	long	oxendict	《牛津英语词典》拼法
+zh	variant	long	posix	电脑
+zh	variant	long	valencia	巴伦西亚文
+zh-CN	pattern	long	name	{0}（{1}）
+zh-CN	pattern	long	separator	{0}，{1}
+zh-CN	variant	long	1901	传统德文拼字
+zh-CN	variant	long	1996	1996 年德文拼字
+zh-CN	variant	long	fonipa	国际音标
+zh-CN	variant	long	oxendict	《牛津英语词典》拼法
+zh-CN	variant	long	posix	电脑
+zh-CN	variant	long	valencia	巴伦西亚文
+en	alias	long	arb	ar
+en	alias	long	chi	zh
+en	alias	long	cmn	zh
+en	alias	long	cze	cs
+en	alias	long	dut	nl
+en	alias	long	ekk	et
+en	alias	long	fre	fr
+en	alias	long	ger	de
+en	alias	long	gre	el
+en	alias	long	lvs	lv
+en	alias	long	may	ms
+en	alias	long	per	fa
+en	alias	long	pes	fa
+en	alias	long	rum	ro
+en	alias	long	scc	sr
+en	alias	long	scr	hr
+en	alias	long	slo	sk
+en	alias	long	swh	sw
+en	alias	long	uzn	uz
+en	alias	long	zsm	ms
+en	substitute	long	de-AT	1
+en	substitute	long	de-CH	1
+en	substitute	long	en-AU	1
+en	substitute	long	en-CA	1
+en	substitute	long	en-GB	1
+en	substitute	long	en-US	1
+en	substitute	long	es-419	1
+en	substitute	long	es-ES	1
+en	substitute	long	es-MX	1
+en	substitute	long	fr-CA	1
+en	substitute	long	fr-CH	1
+en	substitute	long	nl-BE	1
+en	substitute	long	pt-BR	1
+en	substitute	long	pt-PT	1
+en	substitute	long	zh-Hans	1
+en	substitute	long	zh-Hant	1
+en	substitute	long	ar-001	1
+en	substitute	long	fa-AF	1
+en	substitute	long	ro-MD	1
+en	substitute	long	sw-CD	1
+en	substitute	long	hi-Latn	1
 en	language	long	af	Afrikaans
 en	language	long	am	Amharic
 en	language	long	ar	Arabic
@@ -13,6 +156,12 @@ en	language	long	de-AT	Austrian German
 en	language	long	de-CH	Swiss High German
 en	language	long	el	Greek
 en	language	long	en	English
+en	language	long	fil	Filipino
+en	language	long	no	Norwegian
+en	language	long	sh	Serbo-Croatian
+en	language	long	tl	Tagalog
+en	language	long	uz	Uzbek
+en	language	long	yue	Cantonese
 en	language	long	en-AU	Australian English
 en	language	long	en-CA	Canadian English
 en	language	long	en-GB	British English
@@ -61,6 +210,11 @@ en	language	long	vi	Vietnamese
 en	language	long	zh	Chinese
 en	language	long	zh-Hans	Simplified Chinese
 en	language	long	zh-Hant	Traditional Chinese
+en	language	long	ar-001	Modern Standard Arabic
+en	language	long	fa-AF	Dari
+en	language	long	ro-MD	Moldavian
+en	language	long	sw-CD	Congo Swahili
+en	language	long	hi-Latn	Hindi (Latin)
 en	language	short	en-GB	UK English
 en	language	short	en-US	US English
 en	language	narrow	en-GB	UK English
@@ -81,6 +235,10 @@ en	language-standard	long	pt-BR	Portuguese (Brazil)
 en	language-standard	long	pt-PT	Portuguese (Portugal)
 en	language-standard	long	zh-Hans	Chinese (Simplified)
 en	language-standard	long	zh-Hant	Chinese (Traditional)
+en	language-standard	long	ar-001	Arabic (world)
+en	language-standard	long	fa-AF	Persian (Afghanistan)
+en	language-standard	long	ro-MD	Romanian (Moldova)
+en	language-standard	long	sw-CD	Swahili (Congo - Kinshasa)
 en	language-standard	short	de-AT	German (Austria)
 en	language-standard	short	de-CH	German (Switzerland)
 en	language-standard	short	en-AU	English (Australia)
@@ -97,6 +255,10 @@ en	language-standard	short	pt-BR	Portuguese (Brazil)
 en	language-standard	short	pt-PT	Portuguese (Portugal)
 en	language-standard	short	zh-Hans	Chinese (Simplified)
 en	language-standard	short	zh-Hant	Chinese (Traditional)
+en	language-standard	short	ar-001	Arabic (world)
+en	language-standard	short	fa-AF	Persian (Afghanistan)
+en	language-standard	short	ro-MD	Romanian (Moldova)
+en	language-standard	short	sw-CD	Swahili (Congo - Kinshasa)
 en	language-standard	narrow	de-AT	German (Austria)
 en	language-standard	narrow	de-CH	German (Switzerland)
 en	language-standard	narrow	en-AU	English (Australia)
@@ -113,9 +275,19 @@ en	language-standard	narrow	pt-BR	Portuguese (Brazil)
 en	language-standard	narrow	pt-PT	Portuguese (Portugal)
 en	language-standard	narrow	zh-Hans	Chinese (Simplified)
 en	language-standard	narrow	zh-Hant	Chinese (Traditional)
+en	language-standard	narrow	ar-001	Arabic (world)
+en	language-standard	narrow	fa-AF	Persian (Afghanistan)
+en	language-standard	narrow	ro-MD	Romanian (Moldova)
+en	language-standard	narrow	sw-CD	Swahili (Congo - Kinshasa)
 en	region	long	001	world
 en	region	long	150	Europe
 en	region	long	419	Latin America
+en	region	long	AF	Afghanistan
+en	region	long	AQ	Antarctica
+en	region	long	CD	Congo - Kinshasa
+en	region	long	MD	Moldova
+en	region	long	MM	Myanmar (Burma)
+en	region	long	RS	Serbia
 en	region	long	AE	United Arab Emirates
 en	region	long	AR	Argentina
 en	region	long	AT	Austria
@@ -169,9 +341,11 @@ en	region	long	VE	Venezuela
 en	region	long	VN	Vietnam
 en	region	long	ZA	South Africa
 en	region	long	ZZ	Unknown Region
+en	region	short	MM	Myanmar
 en	region	short	GB	UK
 en	region	short	HK	Hong Kong
 en	region	short	US	US
+en	region	narrow	MM	Myanmar
 en	region	narrow	GB	UK
 en	region	narrow	HK	Hong Kong
 en	region	narrow	US	US
@@ -335,8 +509,27 @@ en	dateTimeField	narrow	hour	hr
 en	dateTimeField	narrow	minute	min
 en	dateTimeField	narrow	second	sec
 en	dateTimeField	narrow	timeZoneName	zone
-en-US	pattern	long	name	{0} ({1})
-en-US	pattern	long	separator	{0}, {1}
+en-US	substitute	long	de-AT	1
+en-US	substitute	long	de-CH	1
+en-US	substitute	long	en-AU	1
+en-US	substitute	long	en-CA	1
+en-US	substitute	long	en-GB	1
+en-US	substitute	long	en-US	1
+en-US	substitute	long	es-419	1
+en-US	substitute	long	es-ES	1
+en-US	substitute	long	es-MX	1
+en-US	substitute	long	fr-CA	1
+en-US	substitute	long	fr-CH	1
+en-US	substitute	long	nl-BE	1
+en-US	substitute	long	pt-BR	1
+en-US	substitute	long	pt-PT	1
+en-US	substitute	long	zh-Hans	1
+en-US	substitute	long	zh-Hant	1
+en-US	substitute	long	ar-001	1
+en-US	substitute	long	fa-AF	1
+en-US	substitute	long	ro-MD	1
+en-US	substitute	long	sw-CD	1
+en-US	substitute	long	hi-Latn	1
 en-US	language	long	af	Afrikaans
 en-US	language	long	am	Amharic
 en-US	language	long	ar	Arabic
@@ -350,6 +543,12 @@ en-US	language	long	de-AT	Austrian German
 en-US	language	long	de-CH	Swiss High German
 en-US	language	long	el	Greek
 en-US	language	long	en	English
+en-US	language	long	fil	Filipino
+en-US	language	long	no	Norwegian
+en-US	language	long	sh	Serbo-Croatian
+en-US	language	long	tl	Tagalog
+en-US	language	long	uz	Uzbek
+en-US	language	long	yue	Cantonese
 en-US	language	long	en-AU	Australian English
 en-US	language	long	en-CA	Canadian English
 en-US	language	long	en-GB	British English
@@ -398,6 +597,11 @@ en-US	language	long	vi	Vietnamese
 en-US	language	long	zh	Chinese
 en-US	language	long	zh-Hans	Simplified Chinese
 en-US	language	long	zh-Hant	Traditional Chinese
+en-US	language	long	ar-001	Modern Standard Arabic
+en-US	language	long	fa-AF	Dari
+en-US	language	long	ro-MD	Moldavian
+en-US	language	long	sw-CD	Congo Swahili
+en-US	language	long	hi-Latn	Hindi (Latin)
 en-US	language	short	en-GB	UK English
 en-US	language	short	en-US	US English
 en-US	language	narrow	en-GB	UK English
@@ -418,6 +622,10 @@ en-US	language-standard	long	pt-BR	Portuguese (Brazil)
 en-US	language-standard	long	pt-PT	Portuguese (Portugal)
 en-US	language-standard	long	zh-Hans	Chinese (Simplified)
 en-US	language-standard	long	zh-Hant	Chinese (Traditional)
+en-US	language-standard	long	ar-001	Arabic (world)
+en-US	language-standard	long	fa-AF	Persian (Afghanistan)
+en-US	language-standard	long	ro-MD	Romanian (Moldova)
+en-US	language-standard	long	sw-CD	Swahili (Congo - Kinshasa)
 en-US	language-standard	short	de-AT	German (Austria)
 en-US	language-standard	short	de-CH	German (Switzerland)
 en-US	language-standard	short	en-AU	English (Australia)
@@ -434,6 +642,10 @@ en-US	language-standard	short	pt-BR	Portuguese (Brazil)
 en-US	language-standard	short	pt-PT	Portuguese (Portugal)
 en-US	language-standard	short	zh-Hans	Chinese (Simplified)
 en-US	language-standard	short	zh-Hant	Chinese (Traditional)
+en-US	language-standard	short	ar-001	Arabic (world)
+en-US	language-standard	short	fa-AF	Persian (Afghanistan)
+en-US	language-standard	short	ro-MD	Romanian (Moldova)
+en-US	language-standard	short	sw-CD	Swahili (Congo - Kinshasa)
 en-US	language-standard	narrow	de-AT	German (Austria)
 en-US	language-standard	narrow	de-CH	German (Switzerland)
 en-US	language-standard	narrow	en-AU	English (Australia)
@@ -450,9 +662,19 @@ en-US	language-standard	narrow	pt-BR	Portuguese (Brazil)
 en-US	language-standard	narrow	pt-PT	Portuguese (Portugal)
 en-US	language-standard	narrow	zh-Hans	Chinese (Simplified)
 en-US	language-standard	narrow	zh-Hant	Chinese (Traditional)
+en-US	language-standard	narrow	ar-001	Arabic (world)
+en-US	language-standard	narrow	fa-AF	Persian (Afghanistan)
+en-US	language-standard	narrow	ro-MD	Romanian (Moldova)
+en-US	language-standard	narrow	sw-CD	Swahili (Congo - Kinshasa)
 en-US	region	long	001	world
 en-US	region	long	150	Europe
 en-US	region	long	419	Latin America
+en-US	region	long	AF	Afghanistan
+en-US	region	long	AQ	Antarctica
+en-US	region	long	CD	Congo - Kinshasa
+en-US	region	long	MD	Moldova
+en-US	region	long	MM	Myanmar (Burma)
+en-US	region	long	RS	Serbia
 en-US	region	long	AE	United Arab Emirates
 en-US	region	long	AR	Argentina
 en-US	region	long	AT	Austria
@@ -506,9 +728,11 @@ en-US	region	long	VE	Venezuela
 en-US	region	long	VN	Vietnam
 en-US	region	long	ZA	South Africa
 en-US	region	long	ZZ	Unknown Region
+en-US	region	short	MM	Myanmar
 en-US	region	short	GB	UK
 en-US	region	short	HK	Hong Kong
 en-US	region	short	US	US
+en-US	region	narrow	MM	Myanmar
 en-US	region	narrow	GB	UK
 en-US	region	narrow	HK	Hong Kong
 en-US	region	narrow	US	US
@@ -672,8 +896,27 @@ en-US	dateTimeField	narrow	hour	hr
 en-US	dateTimeField	narrow	minute	min
 en-US	dateTimeField	narrow	second	sec
 en-US	dateTimeField	narrow	timeZoneName	zone
-en-GB	pattern	long	name	{0} ({1})
-en-GB	pattern	long	separator	{0}, {1}
+en-GB	substitute	long	de-AT	1
+en-GB	substitute	long	de-CH	1
+en-GB	substitute	long	en-AU	1
+en-GB	substitute	long	en-CA	1
+en-GB	substitute	long	en-GB	1
+en-GB	substitute	long	en-US	1
+en-GB	substitute	long	es-419	1
+en-GB	substitute	long	es-ES	1
+en-GB	substitute	long	es-MX	1
+en-GB	substitute	long	fr-CA	1
+en-GB	substitute	long	fr-CH	1
+en-GB	substitute	long	nl-BE	1
+en-GB	substitute	long	pt-BR	1
+en-GB	substitute	long	pt-PT	1
+en-GB	substitute	long	zh-Hans	1
+en-GB	substitute	long	zh-Hant	1
+en-GB	substitute	long	ar-001	1
+en-GB	substitute	long	fa-AF	1
+en-GB	substitute	long	ro-MD	1
+en-GB	substitute	long	sw-CD	1
+en-GB	substitute	long	hi-Latn	1
 en-GB	language	long	af	Afrikaans
 en-GB	language	long	am	Amharic
 en-GB	language	long	ar	Arabic
@@ -687,6 +930,12 @@ en-GB	language	long	de-AT	Austrian German
 en-GB	language	long	de-CH	Swiss High German
 en-GB	language	long	el	Greek
 en-GB	language	long	en	English
+en-GB	language	long	fil	Filipino
+en-GB	language	long	no	Norwegian
+en-GB	language	long	sh	Serbo-Croatian
+en-GB	language	long	tl	Tagalog
+en-GB	language	long	uz	Uzbek
+en-GB	language	long	yue	Cantonese
 en-GB	language	long	en-AU	Australian English
 en-GB	language	long	en-CA	Canadian English
 en-GB	language	long	en-GB	British English
@@ -735,6 +984,11 @@ en-GB	language	long	vi	Vietnamese
 en-GB	language	long	zh	Chinese
 en-GB	language	long	zh-Hans	Simplified Chinese
 en-GB	language	long	zh-Hant	Traditional Chinese
+en-GB	language	long	ar-001	Modern Standard Arabic
+en-GB	language	long	fa-AF	Dari
+en-GB	language	long	ro-MD	Moldavian
+en-GB	language	long	sw-CD	Congo Swahili
+en-GB	language	long	hi-Latn	Hindi (Latin)
 en-GB	language	short	en-GB	UK English
 en-GB	language	short	en-US	US English
 en-GB	language	narrow	en-GB	UK English
@@ -755,6 +1009,10 @@ en-GB	language-standard	long	pt-BR	Portuguese (Brazil)
 en-GB	language-standard	long	pt-PT	Portuguese (Portugal)
 en-GB	language-standard	long	zh-Hans	Chinese (Simplified)
 en-GB	language-standard	long	zh-Hant	Chinese (Traditional)
+en-GB	language-standard	long	ar-001	Arabic (world)
+en-GB	language-standard	long	fa-AF	Persian (Afghanistan)
+en-GB	language-standard	long	ro-MD	Romanian (Moldova)
+en-GB	language-standard	long	sw-CD	Swahili (Congo - Kinshasa)
 en-GB	language-standard	short	de-AT	German (Austria)
 en-GB	language-standard	short	de-CH	German (Switzerland)
 en-GB	language-standard	short	en-AU	English (Australia)
@@ -771,6 +1029,10 @@ en-GB	language-standard	short	pt-BR	Portuguese (Brazil)
 en-GB	language-standard	short	pt-PT	Portuguese (Portugal)
 en-GB	language-standard	short	zh-Hans	Chinese (Simplified)
 en-GB	language-standard	short	zh-Hant	Chinese (Traditional)
+en-GB	language-standard	short	ar-001	Arabic (world)
+en-GB	language-standard	short	fa-AF	Persian (Afghanistan)
+en-GB	language-standard	short	ro-MD	Romanian (Moldova)
+en-GB	language-standard	short	sw-CD	Swahili (Congo - Kinshasa)
 en-GB	language-standard	narrow	de-AT	German (Austria)
 en-GB	language-standard	narrow	de-CH	German (Switzerland)
 en-GB	language-standard	narrow	en-AU	English (Australia)
@@ -787,9 +1049,19 @@ en-GB	language-standard	narrow	pt-BR	Portuguese (Brazil)
 en-GB	language-standard	narrow	pt-PT	Portuguese (Portugal)
 en-GB	language-standard	narrow	zh-Hans	Chinese (Simplified)
 en-GB	language-standard	narrow	zh-Hant	Chinese (Traditional)
+en-GB	language-standard	narrow	ar-001	Arabic (world)
+en-GB	language-standard	narrow	fa-AF	Persian (Afghanistan)
+en-GB	language-standard	narrow	ro-MD	Romanian (Moldova)
+en-GB	language-standard	narrow	sw-CD	Swahili (Congo - Kinshasa)
 en-GB	region	long	001	world
 en-GB	region	long	150	Europe
 en-GB	region	long	419	Latin America
+en-GB	region	long	AF	Afghanistan
+en-GB	region	long	AQ	Antarctica
+en-GB	region	long	CD	Congo - Kinshasa
+en-GB	region	long	MD	Moldova
+en-GB	region	long	MM	Myanmar (Burma)
+en-GB	region	long	RS	Serbia
 en-GB	region	long	AE	United Arab Emirates
 en-GB	region	long	AR	Argentina
 en-GB	region	long	AT	Austria
@@ -843,9 +1115,11 @@ en-GB	region	long	VE	Venezuela
 en-GB	region	long	VN	Vietnam
 en-GB	region	long	ZA	South Africa
 en-GB	region	long	ZZ	Unknown Region
+en-GB	region	short	MM	Myanmar
 en-GB	region	short	GB	UK
 en-GB	region	short	HK	Hong Kong
 en-GB	region	short	US	US
+en-GB	region	narrow	MM	Myanmar
 en-GB	region	narrow	GB	UK
 en-GB	region	narrow	HK	Hong Kong
 en-GB	region	narrow	US	US
@@ -1009,8 +1283,18 @@ en-GB	dateTimeField	narrow	hour	hr
 en-GB	dateTimeField	narrow	minute	min
 en-GB	dateTimeField	narrow	second	sec
 en-GB	dateTimeField	narrow	timeZoneName	zone
-de	pattern	long	name	{0} ({1})
-de	pattern	long	separator	{0}, {1}
+de	substitute	long	de-AT	1
+de	substitute	long	de-CH	1
+de	substitute	short	en-GB	1
+de	substitute	narrow	en-GB	1
+de	substitute	long	nl-BE	1
+de	substitute	long	zh-Hans	1
+de	substitute	long	zh-Hant	1
+de	substitute	long	ar-001	1
+de	substitute	long	fa-AF	1
+de	substitute	long	ro-MD	1
+de	substitute	long	sw-CD	1
+de	substitute	long	hi-Latn	1
 de	language	long	af	Afrikaans
 de	language	long	am	Amharisch
 de	language	long	ar	Arabisch
@@ -1024,6 +1308,12 @@ de	language	long	de-AT	Österreichisches Deutsch
 de	language	long	de-CH	Schweizer Hochdeutsch
 de	language	long	el	Griechisch
 de	language	long	en	Englisch
+de	language	long	fil	Filipino
+de	language	long	no	Norwegisch
+de	language	long	sh	Serbo-Kroatisch
+de	language	long	tl	Tagalog
+de	language	long	uz	Usbekisch
+de	language	long	yue	Kantonesisch
 de	language	long	en-AU	Englisch (Australien)
 de	language	long	en-CA	Englisch (Kanada)
 de	language	long	en-GB	Englisch (Vereinigtes Königreich)
@@ -1072,6 +1362,11 @@ de	language	long	vi	Vietnamesisch
 de	language	long	zh	Chinesisch
 de	language	long	zh-Hans	Chinesisch (vereinfacht)
 de	language	long	zh-Hant	Chinesisch (traditionell)
+de	language	long	ar-001	Modernes Hocharabisch
+de	language	long	fa-AF	Dari
+de	language	long	ro-MD	Moldauisch
+de	language	long	sw-CD	Kongo-Swahili
+de	language	long	hi-Latn	Hindi (lateinisch)
 de	language	short	en-GB	Englisch (GB)
 de	language	short	en-US	Englisch (USA)
 de	language	narrow	en-GB	Englisch (GB)
@@ -1081,21 +1376,42 @@ de	language-standard	long	de-CH	Deutsch (Schweiz)
 de	language-standard	long	nl-BE	Niederländisch (Belgien)
 de	language-standard	long	zh-Hans	Chinesisch (Vereinfacht)
 de	language-standard	long	zh-Hant	Chinesisch (Traditionell)
+de	language-standard	long	ar-001	Arabisch (Welt)
+de	language-standard	long	fa-AF	Persisch (Afghanistan)
+de	language-standard	long	ro-MD	Rumänisch (Republik Moldau)
+de	language-standard	long	sw-CD	Suaheli (Kongo-Kinshasa)
+de	language-standard	long	hi-Latn	Hindi (Lateinisch)
 de	language-standard	short	de-AT	Deutsch (Österreich)
 de	language-standard	short	de-CH	Deutsch (Schweiz)
 de	language-standard	short	en-GB	Englisch (UK)
 de	language-standard	short	nl-BE	Niederländisch (Belgien)
 de	language-standard	short	zh-Hans	Chinesisch (Vereinfacht)
 de	language-standard	short	zh-Hant	Chinesisch (Traditionell)
+de	language-standard	short	ar-001	Arabisch (Welt)
+de	language-standard	short	fa-AF	Persisch (Afghanistan)
+de	language-standard	short	ro-MD	Rumänisch (Republik Moldau)
+de	language-standard	short	sw-CD	Suaheli (Kongo-Kinshasa)
+de	language-standard	short	hi-Latn	Hindi (Lateinisch)
 de	language-standard	narrow	de-AT	Deutsch (Österreich)
 de	language-standard	narrow	de-CH	Deutsch (Schweiz)
 de	language-standard	narrow	en-GB	Englisch (UK)
 de	language-standard	narrow	nl-BE	Niederländisch (Belgien)
 de	language-standard	narrow	zh-Hans	Chinesisch (Vereinfacht)
 de	language-standard	narrow	zh-Hant	Chinesisch (Traditionell)
+de	language-standard	narrow	ar-001	Arabisch (Welt)
+de	language-standard	narrow	fa-AF	Persisch (Afghanistan)
+de	language-standard	narrow	ro-MD	Rumänisch (Republik Moldau)
+de	language-standard	narrow	sw-CD	Suaheli (Kongo-Kinshasa)
+de	language-standard	narrow	hi-Latn	Hindi (Lateinisch)
 de	region	long	001	Welt
 de	region	long	150	Europa
 de	region	long	419	Lateinamerika
+de	region	long	AF	Afghanistan
+de	region	long	AQ	Antarktis
+de	region	long	CD	Kongo-Kinshasa
+de	region	long	MD	Republik Moldau
+de	region	long	MM	Myanmar
+de	region	long	RS	Serbien
 de	region	long	AE	Vereinigte Arabische Emirate
 de	region	long	AR	Argentinien
 de	region	long	AT	Österreich
@@ -1311,8 +1627,18 @@ de	dateTimeField	narrow	hour	Std.
 de	dateTimeField	narrow	minute	Min.
 de	dateTimeField	narrow	second	Sek.
 de	dateTimeField	narrow	timeZoneName	Zeitz.
-de-DE	pattern	long	name	{0} ({1})
-de-DE	pattern	long	separator	{0}, {1}
+de-DE	substitute	long	de-AT	1
+de-DE	substitute	long	de-CH	1
+de-DE	substitute	short	en-GB	1
+de-DE	substitute	narrow	en-GB	1
+de-DE	substitute	long	nl-BE	1
+de-DE	substitute	long	zh-Hans	1
+de-DE	substitute	long	zh-Hant	1
+de-DE	substitute	long	ar-001	1
+de-DE	substitute	long	fa-AF	1
+de-DE	substitute	long	ro-MD	1
+de-DE	substitute	long	sw-CD	1
+de-DE	substitute	long	hi-Latn	1
 de-DE	language	long	af	Afrikaans
 de-DE	language	long	am	Amharisch
 de-DE	language	long	ar	Arabisch
@@ -1326,6 +1652,12 @@ de-DE	language	long	de-AT	Österreichisches Deutsch
 de-DE	language	long	de-CH	Schweizer Hochdeutsch
 de-DE	language	long	el	Griechisch
 de-DE	language	long	en	Englisch
+de-DE	language	long	fil	Filipino
+de-DE	language	long	no	Norwegisch
+de-DE	language	long	sh	Serbo-Kroatisch
+de-DE	language	long	tl	Tagalog
+de-DE	language	long	uz	Usbekisch
+de-DE	language	long	yue	Kantonesisch
 de-DE	language	long	en-AU	Englisch (Australien)
 de-DE	language	long	en-CA	Englisch (Kanada)
 de-DE	language	long	en-GB	Englisch (Vereinigtes Königreich)
@@ -1374,6 +1706,11 @@ de-DE	language	long	vi	Vietnamesisch
 de-DE	language	long	zh	Chinesisch
 de-DE	language	long	zh-Hans	Chinesisch (vereinfacht)
 de-DE	language	long	zh-Hant	Chinesisch (traditionell)
+de-DE	language	long	ar-001	Modernes Hocharabisch
+de-DE	language	long	fa-AF	Dari
+de-DE	language	long	ro-MD	Moldauisch
+de-DE	language	long	sw-CD	Kongo-Swahili
+de-DE	language	long	hi-Latn	Hindi (lateinisch)
 de-DE	language	short	en-GB	Englisch (GB)
 de-DE	language	short	en-US	Englisch (USA)
 de-DE	language	narrow	en-GB	Englisch (GB)
@@ -1383,21 +1720,42 @@ de-DE	language-standard	long	de-CH	Deutsch (Schweiz)
 de-DE	language-standard	long	nl-BE	Niederländisch (Belgien)
 de-DE	language-standard	long	zh-Hans	Chinesisch (Vereinfacht)
 de-DE	language-standard	long	zh-Hant	Chinesisch (Traditionell)
+de-DE	language-standard	long	ar-001	Arabisch (Welt)
+de-DE	language-standard	long	fa-AF	Persisch (Afghanistan)
+de-DE	language-standard	long	ro-MD	Rumänisch (Republik Moldau)
+de-DE	language-standard	long	sw-CD	Suaheli (Kongo-Kinshasa)
+de-DE	language-standard	long	hi-Latn	Hindi (Lateinisch)
 de-DE	language-standard	short	de-AT	Deutsch (Österreich)
 de-DE	language-standard	short	de-CH	Deutsch (Schweiz)
 de-DE	language-standard	short	en-GB	Englisch (UK)
 de-DE	language-standard	short	nl-BE	Niederländisch (Belgien)
 de-DE	language-standard	short	zh-Hans	Chinesisch (Vereinfacht)
 de-DE	language-standard	short	zh-Hant	Chinesisch (Traditionell)
+de-DE	language-standard	short	ar-001	Arabisch (Welt)
+de-DE	language-standard	short	fa-AF	Persisch (Afghanistan)
+de-DE	language-standard	short	ro-MD	Rumänisch (Republik Moldau)
+de-DE	language-standard	short	sw-CD	Suaheli (Kongo-Kinshasa)
+de-DE	language-standard	short	hi-Latn	Hindi (Lateinisch)
 de-DE	language-standard	narrow	de-AT	Deutsch (Österreich)
 de-DE	language-standard	narrow	de-CH	Deutsch (Schweiz)
 de-DE	language-standard	narrow	en-GB	Englisch (UK)
 de-DE	language-standard	narrow	nl-BE	Niederländisch (Belgien)
 de-DE	language-standard	narrow	zh-Hans	Chinesisch (Vereinfacht)
 de-DE	language-standard	narrow	zh-Hant	Chinesisch (Traditionell)
+de-DE	language-standard	narrow	ar-001	Arabisch (Welt)
+de-DE	language-standard	narrow	fa-AF	Persisch (Afghanistan)
+de-DE	language-standard	narrow	ro-MD	Rumänisch (Republik Moldau)
+de-DE	language-standard	narrow	sw-CD	Suaheli (Kongo-Kinshasa)
+de-DE	language-standard	narrow	hi-Latn	Hindi (Lateinisch)
 de-DE	region	long	001	Welt
 de-DE	region	long	150	Europa
 de-DE	region	long	419	Lateinamerika
+de-DE	region	long	AF	Afghanistan
+de-DE	region	long	AQ	Antarktis
+de-DE	region	long	CD	Kongo-Kinshasa
+de-DE	region	long	MD	Republik Moldau
+de-DE	region	long	MM	Myanmar
+de-DE	region	long	RS	Serbien
 de-DE	region	long	AE	Vereinigte Arabische Emirate
 de-DE	region	long	AR	Argentinien
 de-DE	region	long	AT	Österreich
@@ -1613,8 +1971,26 @@ de-DE	dateTimeField	narrow	hour	Std.
 de-DE	dateTimeField	narrow	minute	Min.
 de-DE	dateTimeField	narrow	second	Sek.
 de-DE	dateTimeField	narrow	timeZoneName	Zeitz.
-es	pattern	long	name	{0} ({1})
-es	pattern	long	separator	{0}, {1}
+es	substitute	long	de-AT	1
+es	substitute	long	de-CH	1
+es	substitute	long	en-AU	1
+es	substitute	long	en-CA	1
+es	substitute	long	en-GB	1
+es	substitute	long	en-US	1
+es	substitute	long	es-419	1
+es	substitute	long	es-ES	1
+es	substitute	long	es-MX	1
+es	substitute	long	fr-CA	1
+es	substitute	long	fr-CH	1
+es	substitute	long	nl-BE	1
+es	substitute	long	pt-BR	1
+es	substitute	long	pt-PT	1
+es	substitute	long	zh-Hans	1
+es	substitute	long	zh-Hant	1
+es	substitute	long	ar-001	1
+es	substitute	long	fa-AF	1
+es	substitute	long	ro-MD	1
+es	substitute	long	sw-CD	1
 es	language	long	af	Afrikáans
 es	language	long	am	Amárico
 es	language	long	ar	Árabe
@@ -1628,6 +2004,12 @@ es	language	long	de-AT	Alemán austríaco
 es	language	long	de-CH	Alto alemán suizo
 es	language	long	el	Griego
 es	language	long	en	Inglés
+es	language	long	fil	Filipino
+es	language	long	no	Noruego
+es	language	long	sh	Serbocroata
+es	language	long	tl	Tagalo
+es	language	long	uz	Uzbeko
+es	language	long	yue	Cantonés
 es	language	long	en-AU	Inglés australiano
 es	language	long	en-CA	Inglés canadiense
 es	language	long	en-GB	Inglés británico
@@ -1676,6 +2058,11 @@ es	language	long	vi	Vietnamita
 es	language	long	zh	Chino
 es	language	long	zh-Hans	Chino simplificado
 es	language	long	zh-Hant	Chino tradicional
+es	language	long	ar-001	Árabe estándar moderno
+es	language	long	fa-AF	Darí
+es	language	long	ro-MD	Moldavo
+es	language	long	sw-CD	Suajili del Congo
+es	language	long	hi-Latn	Hindi (latino)
 es	language	short	en-GB	Inglés (RU)
 es	language	short	en-US	Inglés (EE. UU.)
 es	language	narrow	en-GB	Inglés (RU)
@@ -1696,6 +2083,10 @@ es	language-standard	long	pt-BR	Portugués (Brasil)
 es	language-standard	long	pt-PT	Portugués (Portugal)
 es	language-standard	long	zh-Hans	Chino (simplificado)
 es	language-standard	long	zh-Hant	Chino (tradicional)
+es	language-standard	long	ar-001	Árabe (Mundo)
+es	language-standard	long	fa-AF	Persa (Afganistán)
+es	language-standard	long	ro-MD	Rumano (Moldavia)
+es	language-standard	long	sw-CD	Suajili (República Democrática del Congo)
 es	language-standard	short	de-AT	Alemán (Austria)
 es	language-standard	short	de-CH	Alemán (Suiza)
 es	language-standard	short	en-AU	Inglés (Australia)
@@ -1710,6 +2101,10 @@ es	language-standard	short	pt-BR	Portugués (Brasil)
 es	language-standard	short	pt-PT	Portugués (Portugal)
 es	language-standard	short	zh-Hans	Chino (simplificado)
 es	language-standard	short	zh-Hant	Chino (tradicional)
+es	language-standard	short	ar-001	Árabe (Mundo)
+es	language-standard	short	fa-AF	Persa (Afganistán)
+es	language-standard	short	ro-MD	Rumano (Moldavia)
+es	language-standard	short	sw-CD	Suajili (República Democrática del Congo)
 es	language-standard	narrow	de-AT	Alemán (Austria)
 es	language-standard	narrow	de-CH	Alemán (Suiza)
 es	language-standard	narrow	en-AU	Inglés (Australia)
@@ -1724,9 +2119,19 @@ es	language-standard	narrow	pt-BR	Portugués (Brasil)
 es	language-standard	narrow	pt-PT	Portugués (Portugal)
 es	language-standard	narrow	zh-Hans	Chino (simplificado)
 es	language-standard	narrow	zh-Hant	Chino (tradicional)
+es	language-standard	narrow	ar-001	Árabe (Mundo)
+es	language-standard	narrow	fa-AF	Persa (Afganistán)
+es	language-standard	narrow	ro-MD	Rumano (Moldavia)
+es	language-standard	narrow	sw-CD	Suajili (República Democrática del Congo)
 es	region	long	001	Mundo
 es	region	long	150	Europa
 es	region	long	419	Latinoamérica
+es	region	long	AF	Afganistán
+es	region	long	AQ	Antártida
+es	region	long	CD	República Democrática del Congo
+es	region	long	MD	Moldavia
+es	region	long	MM	Myanmar (Birmania)
+es	region	long	RS	Serbia
 es	region	long	AE	Emiratos Árabes Unidos
 es	region	long	AR	Argentina
 es	region	long	AT	Austria
@@ -1946,8 +2351,26 @@ es	dateTimeField	narrow	hour	h
 es	dateTimeField	narrow	minute	min
 es	dateTimeField	narrow	second	s
 es	dateTimeField	narrow	timeZoneName	zona
-es-ES	pattern	long	name	{0} ({1})
-es-ES	pattern	long	separator	{0}, {1}
+es-ES	substitute	long	de-AT	1
+es-ES	substitute	long	de-CH	1
+es-ES	substitute	long	en-AU	1
+es-ES	substitute	long	en-CA	1
+es-ES	substitute	long	en-GB	1
+es-ES	substitute	long	en-US	1
+es-ES	substitute	long	es-419	1
+es-ES	substitute	long	es-ES	1
+es-ES	substitute	long	es-MX	1
+es-ES	substitute	long	fr-CA	1
+es-ES	substitute	long	fr-CH	1
+es-ES	substitute	long	nl-BE	1
+es-ES	substitute	long	pt-BR	1
+es-ES	substitute	long	pt-PT	1
+es-ES	substitute	long	zh-Hans	1
+es-ES	substitute	long	zh-Hant	1
+es-ES	substitute	long	ar-001	1
+es-ES	substitute	long	fa-AF	1
+es-ES	substitute	long	ro-MD	1
+es-ES	substitute	long	sw-CD	1
 es-ES	language	long	af	Afrikáans
 es-ES	language	long	am	Amárico
 es-ES	language	long	ar	Árabe
@@ -1961,6 +2384,12 @@ es-ES	language	long	de-AT	Alemán austríaco
 es-ES	language	long	de-CH	Alto alemán suizo
 es-ES	language	long	el	Griego
 es-ES	language	long	en	Inglés
+es-ES	language	long	fil	Filipino
+es-ES	language	long	no	Noruego
+es-ES	language	long	sh	Serbocroata
+es-ES	language	long	tl	Tagalo
+es-ES	language	long	uz	Uzbeko
+es-ES	language	long	yue	Cantonés
 es-ES	language	long	en-AU	Inglés australiano
 es-ES	language	long	en-CA	Inglés canadiense
 es-ES	language	long	en-GB	Inglés británico
@@ -2009,6 +2438,11 @@ es-ES	language	long	vi	Vietnamita
 es-ES	language	long	zh	Chino
 es-ES	language	long	zh-Hans	Chino simplificado
 es-ES	language	long	zh-Hant	Chino tradicional
+es-ES	language	long	ar-001	Árabe estándar moderno
+es-ES	language	long	fa-AF	Darí
+es-ES	language	long	ro-MD	Moldavo
+es-ES	language	long	sw-CD	Suajili del Congo
+es-ES	language	long	hi-Latn	Hindi (latino)
 es-ES	language	short	en-GB	Inglés (RU)
 es-ES	language	short	en-US	Inglés (EE. UU.)
 es-ES	language	narrow	en-GB	Inglés (RU)
@@ -2029,6 +2463,10 @@ es-ES	language-standard	long	pt-BR	Portugués (Brasil)
 es-ES	language-standard	long	pt-PT	Portugués (Portugal)
 es-ES	language-standard	long	zh-Hans	Chino (simplificado)
 es-ES	language-standard	long	zh-Hant	Chino (tradicional)
+es-ES	language-standard	long	ar-001	Árabe (Mundo)
+es-ES	language-standard	long	fa-AF	Persa (Afganistán)
+es-ES	language-standard	long	ro-MD	Rumano (Moldavia)
+es-ES	language-standard	long	sw-CD	Suajili (República Democrática del Congo)
 es-ES	language-standard	short	de-AT	Alemán (Austria)
 es-ES	language-standard	short	de-CH	Alemán (Suiza)
 es-ES	language-standard	short	en-AU	Inglés (Australia)
@@ -2043,6 +2481,10 @@ es-ES	language-standard	short	pt-BR	Portugués (Brasil)
 es-ES	language-standard	short	pt-PT	Portugués (Portugal)
 es-ES	language-standard	short	zh-Hans	Chino (simplificado)
 es-ES	language-standard	short	zh-Hant	Chino (tradicional)
+es-ES	language-standard	short	ar-001	Árabe (Mundo)
+es-ES	language-standard	short	fa-AF	Persa (Afganistán)
+es-ES	language-standard	short	ro-MD	Rumano (Moldavia)
+es-ES	language-standard	short	sw-CD	Suajili (República Democrática del Congo)
 es-ES	language-standard	narrow	de-AT	Alemán (Austria)
 es-ES	language-standard	narrow	de-CH	Alemán (Suiza)
 es-ES	language-standard	narrow	en-AU	Inglés (Australia)
@@ -2057,9 +2499,19 @@ es-ES	language-standard	narrow	pt-BR	Portugués (Brasil)
 es-ES	language-standard	narrow	pt-PT	Portugués (Portugal)
 es-ES	language-standard	narrow	zh-Hans	Chino (simplificado)
 es-ES	language-standard	narrow	zh-Hant	Chino (tradicional)
+es-ES	language-standard	narrow	ar-001	Árabe (Mundo)
+es-ES	language-standard	narrow	fa-AF	Persa (Afganistán)
+es-ES	language-standard	narrow	ro-MD	Rumano (Moldavia)
+es-ES	language-standard	narrow	sw-CD	Suajili (República Democrática del Congo)
 es-ES	region	long	001	Mundo
 es-ES	region	long	150	Europa
 es-ES	region	long	419	Latinoamérica
+es-ES	region	long	AF	Afganistán
+es-ES	region	long	AQ	Antártida
+es-ES	region	long	CD	República Democrática del Congo
+es-ES	region	long	MD	Moldavia
+es-ES	region	long	MM	Myanmar (Birmania)
+es-ES	region	long	RS	Serbia
 es-ES	region	long	AE	Emiratos Árabes Unidos
 es-ES	region	long	AR	Argentina
 es-ES	region	long	AT	Austria
@@ -2279,8 +2731,26 @@ es-ES	dateTimeField	narrow	hour	h
 es-ES	dateTimeField	narrow	minute	min
 es-ES	dateTimeField	narrow	second	s
 es-ES	dateTimeField	narrow	timeZoneName	zona
-fr	pattern	long	name	{0} ({1})
-fr	pattern	long	separator	{0}, {1}
+fr	substitute	long	de-AT	1
+fr	substitute	long	de-CH	1
+fr	substitute	long	en-AU	1
+fr	substitute	long	en-CA	1
+fr	substitute	long	en-GB	1
+fr	substitute	long	en-US	1
+fr	substitute	long	es-419	1
+fr	substitute	long	es-ES	1
+fr	substitute	long	es-MX	1
+fr	substitute	long	fr-CA	1
+fr	substitute	long	fr-CH	1
+fr	substitute	long	nl-BE	1
+fr	substitute	long	pt-BR	1
+fr	substitute	long	pt-PT	1
+fr	substitute	long	zh-Hans	1
+fr	substitute	long	zh-Hant	1
+fr	substitute	long	ar-001	1
+fr	substitute	long	fa-AF	1
+fr	substitute	long	ro-MD	1
+fr	substitute	long	sw-CD	1
 fr	language	long	af	afrikaans
 fr	language	long	am	amharique
 fr	language	long	ar	arabe
@@ -2294,6 +2764,12 @@ fr	language	long	de-AT	allemand autrichien
 fr	language	long	de-CH	allemand suisse
 fr	language	long	el	grec
 fr	language	long	en	anglais
+fr	language	long	fil	filipino
+fr	language	long	no	norvégien
+fr	language	long	sh	serbo-croate
+fr	language	long	tl	tagalog
+fr	language	long	uz	ouzbek
+fr	language	long	yue	cantonais
 fr	language	long	en-AU	anglais australien
 fr	language	long	en-CA	anglais canadien
 fr	language	long	en-GB	anglais britannique
@@ -2342,6 +2818,11 @@ fr	language	long	vi	vietnamien
 fr	language	long	zh	chinois
 fr	language	long	zh-Hans	chinois simplifié
 fr	language	long	zh-Hant	chinois traditionnel
+fr	language	long	ar-001	arabe standard moderne
+fr	language	long	fa-AF	dari
+fr	language	long	ro-MD	moldave
+fr	language	long	sw-CD	swahili du Congo
+fr	language	long	hi-Latn	hindi (latin)
 fr	language-standard	long	de-AT	allemand (Autriche)
 fr	language-standard	long	de-CH	allemand (Suisse)
 fr	language-standard	long	en-AU	anglais (Australie)
@@ -2358,6 +2839,10 @@ fr	language-standard	long	pt-BR	portugais (Brésil)
 fr	language-standard	long	pt-PT	portugais (Portugal)
 fr	language-standard	long	zh-Hans	chinois (simplifié)
 fr	language-standard	long	zh-Hant	chinois (traditionnel)
+fr	language-standard	long	ar-001	arabe (Monde)
+fr	language-standard	long	fa-AF	persan (Afghanistan)
+fr	language-standard	long	ro-MD	roumain (Moldavie)
+fr	language-standard	long	sw-CD	swahili (Congo-Kinshasa)
 fr	language-standard	short	de-AT	allemand (Autriche)
 fr	language-standard	short	de-CH	allemand (Suisse)
 fr	language-standard	short	en-AU	anglais (Australie)
@@ -2374,6 +2859,10 @@ fr	language-standard	short	pt-BR	portugais (Brésil)
 fr	language-standard	short	pt-PT	portugais (Portugal)
 fr	language-standard	short	zh-Hans	chinois (simplifié)
 fr	language-standard	short	zh-Hant	chinois (traditionnel)
+fr	language-standard	short	ar-001	arabe (Monde)
+fr	language-standard	short	fa-AF	persan (Afghanistan)
+fr	language-standard	short	ro-MD	roumain (Moldavie)
+fr	language-standard	short	sw-CD	swahili (Congo-Kinshasa)
 fr	language-standard	narrow	de-AT	allemand (Autriche)
 fr	language-standard	narrow	de-CH	allemand (Suisse)
 fr	language-standard	narrow	en-AU	anglais (Australie)
@@ -2390,9 +2879,19 @@ fr	language-standard	narrow	pt-BR	portugais (Brésil)
 fr	language-standard	narrow	pt-PT	portugais (Portugal)
 fr	language-standard	narrow	zh-Hans	chinois (simplifié)
 fr	language-standard	narrow	zh-Hant	chinois (traditionnel)
+fr	language-standard	narrow	ar-001	arabe (Monde)
+fr	language-standard	narrow	fa-AF	persan (Afghanistan)
+fr	language-standard	narrow	ro-MD	roumain (Moldavie)
+fr	language-standard	narrow	sw-CD	swahili (Congo-Kinshasa)
 fr	region	long	001	Monde
 fr	region	long	150	Europe
 fr	region	long	419	Amérique latine
+fr	region	long	AF	Afghanistan
+fr	region	long	AQ	Antarctique
+fr	region	long	CD	Congo-Kinshasa
+fr	region	long	MD	Moldavie
+fr	region	long	MM	Myanmar (Birmanie)
+fr	region	long	RS	Serbie
 fr	region	long	AE	Émirats arabes unis
 fr	region	long	AR	Argentine
 fr	region	long	AT	Autriche
@@ -2611,8 +3110,26 @@ fr	dateTimeField	narrow	day	j
 fr	dateTimeField	narrow	hour	h
 fr	dateTimeField	narrow	minute	min
 fr	dateTimeField	narrow	second	s
-fr-FR	pattern	long	name	{0} ({1})
-fr-FR	pattern	long	separator	{0}, {1}
+fr-FR	substitute	long	de-AT	1
+fr-FR	substitute	long	de-CH	1
+fr-FR	substitute	long	en-AU	1
+fr-FR	substitute	long	en-CA	1
+fr-FR	substitute	long	en-GB	1
+fr-FR	substitute	long	en-US	1
+fr-FR	substitute	long	es-419	1
+fr-FR	substitute	long	es-ES	1
+fr-FR	substitute	long	es-MX	1
+fr-FR	substitute	long	fr-CA	1
+fr-FR	substitute	long	fr-CH	1
+fr-FR	substitute	long	nl-BE	1
+fr-FR	substitute	long	pt-BR	1
+fr-FR	substitute	long	pt-PT	1
+fr-FR	substitute	long	zh-Hans	1
+fr-FR	substitute	long	zh-Hant	1
+fr-FR	substitute	long	ar-001	1
+fr-FR	substitute	long	fa-AF	1
+fr-FR	substitute	long	ro-MD	1
+fr-FR	substitute	long	sw-CD	1
 fr-FR	language	long	af	afrikaans
 fr-FR	language	long	am	amharique
 fr-FR	language	long	ar	arabe
@@ -2626,6 +3143,12 @@ fr-FR	language	long	de-AT	allemand autrichien
 fr-FR	language	long	de-CH	allemand suisse
 fr-FR	language	long	el	grec
 fr-FR	language	long	en	anglais
+fr-FR	language	long	fil	filipino
+fr-FR	language	long	no	norvégien
+fr-FR	language	long	sh	serbo-croate
+fr-FR	language	long	tl	tagalog
+fr-FR	language	long	uz	ouzbek
+fr-FR	language	long	yue	cantonais
 fr-FR	language	long	en-AU	anglais australien
 fr-FR	language	long	en-CA	anglais canadien
 fr-FR	language	long	en-GB	anglais britannique
@@ -2674,6 +3197,11 @@ fr-FR	language	long	vi	vietnamien
 fr-FR	language	long	zh	chinois
 fr-FR	language	long	zh-Hans	chinois simplifié
 fr-FR	language	long	zh-Hant	chinois traditionnel
+fr-FR	language	long	ar-001	arabe standard moderne
+fr-FR	language	long	fa-AF	dari
+fr-FR	language	long	ro-MD	moldave
+fr-FR	language	long	sw-CD	swahili du Congo
+fr-FR	language	long	hi-Latn	hindi (latin)
 fr-FR	language-standard	long	de-AT	allemand (Autriche)
 fr-FR	language-standard	long	de-CH	allemand (Suisse)
 fr-FR	language-standard	long	en-AU	anglais (Australie)
@@ -2690,6 +3218,10 @@ fr-FR	language-standard	long	pt-BR	portugais (Brésil)
 fr-FR	language-standard	long	pt-PT	portugais (Portugal)
 fr-FR	language-standard	long	zh-Hans	chinois (simplifié)
 fr-FR	language-standard	long	zh-Hant	chinois (traditionnel)
+fr-FR	language-standard	long	ar-001	arabe (Monde)
+fr-FR	language-standard	long	fa-AF	persan (Afghanistan)
+fr-FR	language-standard	long	ro-MD	roumain (Moldavie)
+fr-FR	language-standard	long	sw-CD	swahili (Congo-Kinshasa)
 fr-FR	language-standard	short	de-AT	allemand (Autriche)
 fr-FR	language-standard	short	de-CH	allemand (Suisse)
 fr-FR	language-standard	short	en-AU	anglais (Australie)
@@ -2706,6 +3238,10 @@ fr-FR	language-standard	short	pt-BR	portugais (Brésil)
 fr-FR	language-standard	short	pt-PT	portugais (Portugal)
 fr-FR	language-standard	short	zh-Hans	chinois (simplifié)
 fr-FR	language-standard	short	zh-Hant	chinois (traditionnel)
+fr-FR	language-standard	short	ar-001	arabe (Monde)
+fr-FR	language-standard	short	fa-AF	persan (Afghanistan)
+fr-FR	language-standard	short	ro-MD	roumain (Moldavie)
+fr-FR	language-standard	short	sw-CD	swahili (Congo-Kinshasa)
 fr-FR	language-standard	narrow	de-AT	allemand (Autriche)
 fr-FR	language-standard	narrow	de-CH	allemand (Suisse)
 fr-FR	language-standard	narrow	en-AU	anglais (Australie)
@@ -2722,9 +3258,19 @@ fr-FR	language-standard	narrow	pt-BR	portugais (Brésil)
 fr-FR	language-standard	narrow	pt-PT	portugais (Portugal)
 fr-FR	language-standard	narrow	zh-Hans	chinois (simplifié)
 fr-FR	language-standard	narrow	zh-Hant	chinois (traditionnel)
+fr-FR	language-standard	narrow	ar-001	arabe (Monde)
+fr-FR	language-standard	narrow	fa-AF	persan (Afghanistan)
+fr-FR	language-standard	narrow	ro-MD	roumain (Moldavie)
+fr-FR	language-standard	narrow	sw-CD	swahili (Congo-Kinshasa)
 fr-FR	region	long	001	Monde
 fr-FR	region	long	150	Europe
 fr-FR	region	long	419	Amérique latine
+fr-FR	region	long	AF	Afghanistan
+fr-FR	region	long	AQ	Antarctique
+fr-FR	region	long	CD	Congo-Kinshasa
+fr-FR	region	long	MD	Moldavie
+fr-FR	region	long	MM	Myanmar (Birmanie)
+fr-FR	region	long	RS	Serbie
 fr-FR	region	long	AE	Émirats arabes unis
 fr-FR	region	long	AR	Argentine
 fr-FR	region	long	AT	Autriche
@@ -2943,8 +3489,13 @@ fr-FR	dateTimeField	narrow	day	j
 fr-FR	dateTimeField	narrow	hour	h
 fr-FR	dateTimeField	narrow	minute	min
 fr-FR	dateTimeField	narrow	second	s
-he	pattern	long	name	{0} ({1})
-he	pattern	long	separator	{0}, {1}
+he	substitute	long	nl-BE	1
+he	substitute	long	zh-Hans	1
+he	substitute	long	zh-Hant	1
+he	substitute	long	ar-001	1
+he	substitute	long	fa-AF	1
+he	substitute	long	ro-MD	1
+he	substitute	long	sw-CD	1
 he	language	long	af	אפריקאנס
 he	language	long	am	אמהרית
 he	language	long	ar	ערבית
@@ -2958,6 +3509,12 @@ he	language	long	de-AT	גרמנית (אוסטריה)
 he	language	long	de-CH	גרמנית (שווייץ)
 he	language	long	el	יוונית
 he	language	long	en	אנגלית
+he	language	long	fil	פיליפינית
+he	language	long	no	נורווגית
+he	language	long	sh	סרבו-קרואטית
+he	language	long	tl	טאגאלוג
+he	language	long	uz	אוזבקית
+he	language	long	yue	קנטונזית
 he	language	long	en-AU	אנגלית (אוסטרליה)
 he	language	long	en-CA	אנגלית (קנדה)
 he	language	long	en-GB	אנגלית (בריטניה)
@@ -3006,20 +3563,43 @@ he	language	long	vi	וייטנאמית
 he	language	long	zh	סינית
 he	language	long	zh-Hans	סינית פשוטה
 he	language	long	zh-Hant	סינית מסורתית
+he	language	long	ar-001	ערבית ספרותית
+he	language	long	fa-AF	דארי
+he	language	long	ro-MD	מולדבית
+he	language	long	sw-CD	סווהילי קונגו
+he	language	long	hi-Latn	הינדי (לטיני)
 he	language	short	en-US	אנגלית (ארה״ב)
 he	language	narrow	en-US	אנגלית (ארה״ב)
 he	language-standard	long	nl-BE	הולנדית (בלגיה)
 he	language-standard	long	zh-Hans	סינית (פשוט)
 he	language-standard	long	zh-Hant	סינית (מסורתי)
+he	language-standard	long	ar-001	ערבית (העולם)
+he	language-standard	long	fa-AF	פרסית (אפגניסטן)
+he	language-standard	long	ro-MD	רומנית (מולדובה)
+he	language-standard	long	sw-CD	סווהילי (קונגו - קינשאסה)
 he	language-standard	short	nl-BE	הולנדית (בלגיה)
 he	language-standard	short	zh-Hans	סינית (פשוט)
 he	language-standard	short	zh-Hant	סינית (מסורתי)
+he	language-standard	short	ar-001	ערבית (העולם)
+he	language-standard	short	fa-AF	פרסית (אפגניסטן)
+he	language-standard	short	ro-MD	רומנית (מולדובה)
+he	language-standard	short	sw-CD	סווהילי (קונגו - קינשאסה)
 he	language-standard	narrow	nl-BE	הולנדית (בלגיה)
 he	language-standard	narrow	zh-Hans	סינית (פשוט)
 he	language-standard	narrow	zh-Hant	סינית (מסורתי)
+he	language-standard	narrow	ar-001	ערבית (העולם)
+he	language-standard	narrow	fa-AF	פרסית (אפגניסטן)
+he	language-standard	narrow	ro-MD	רומנית (מולדובה)
+he	language-standard	narrow	sw-CD	סווהילי (קונגו - קינשאסה)
 he	region	long	001	העולם
 he	region	long	150	אירופה
 he	region	long	419	אמריקה הלטינית
+he	region	long	AF	אפגניסטן
+he	region	long	AQ	אנטארקטיקה
+he	region	long	CD	קונגו - קינשאסה
+he	region	long	MD	מולדובה
+he	region	long	MM	מיאנמר (בורמה)
+he	region	long	RS	סרביה
 he	region	long	AE	איחוד האמירויות הערביות
 he	region	long	AR	ארגנטינה
 he	region	long	AT	אוסטריה
@@ -3236,8 +3816,20 @@ he	dateTimeField	narrow	hour	שע׳
 he	dateTimeField	narrow	minute	דק׳
 he	dateTimeField	narrow	second	שנ׳
 he	dateTimeField	narrow	timeZoneName	אזור
-ja	pattern	long	name	{0} ({1})
-ja	pattern	long	separator	{0}、{1}
+ja	substitute	long	de-CH	1
+ja	substitute	long	en-AU	1
+ja	substitute	long	en-CA	1
+ja	substitute	long	en-GB	1
+ja	substitute	long	en-US	1
+ja	substitute	long	es-ES	1
+ja	substitute	long	nl-BE	1
+ja	substitute	long	pt-PT	1
+ja	substitute	long	zh-Hans	1
+ja	substitute	long	zh-Hant	1
+ja	substitute	long	ar-001	1
+ja	substitute	long	fa-AF	1
+ja	substitute	long	ro-MD	1
+ja	substitute	long	sw-CD	1
 ja	language	long	af	アフリカーンス語
 ja	language	long	am	アムハラ語
 ja	language	long	ar	アラビア語
@@ -3251,6 +3843,12 @@ ja	language	long	de-AT	ドイツ語 (オーストリア)
 ja	language	long	de-CH	標準ドイツ語 (スイス)
 ja	language	long	el	ギリシャ語
 ja	language	long	en	英語
+ja	language	long	fil	フィリピノ語
+ja	language	long	no	ノルウェー語
+ja	language	long	sh	セルボ・クロアチア語
+ja	language	long	tl	タガログ語
+ja	language	long	uz	ウズベク語
+ja	language	long	yue	広東語
 ja	language	long	en-AU	オーストラリア英語
 ja	language	long	en-CA	カナダ英語
 ja	language	long	en-GB	イギリス英語
@@ -3299,6 +3897,11 @@ ja	language	long	vi	ベトナム語
 ja	language	long	zh	中国語
 ja	language	long	zh-Hans	簡体中国語
 ja	language	long	zh-Hant	繁体中国語
+ja	language	long	ar-001	現代標準アラビア語
+ja	language	long	fa-AF	ダリー語
+ja	language	long	ro-MD	モルダビア語
+ja	language	long	sw-CD	コンゴ・スワヒリ語
+ja	language	long	hi-Latn	ヒンディー語 (ラテン文字)
 ja	language	short	en-GB	英語(英国)
 ja	language	short	en-US	英語(米国)
 ja	language	narrow	en-GB	英語(英国)
@@ -3313,6 +3916,10 @@ ja	language-standard	long	nl-BE	オランダ語 (ベルギー)
 ja	language-standard	long	pt-PT	ポルトガル語 (ポルトガル)
 ja	language-standard	long	zh-Hans	中国語 (簡体字)
 ja	language-standard	long	zh-Hant	中国語 (繁体字)
+ja	language-standard	long	ar-001	アラビア語 (世界)
+ja	language-standard	long	fa-AF	ペルシア語 (アフガニスタン)
+ja	language-standard	long	ro-MD	ルーマニア語 (モルドバ)
+ja	language-standard	long	sw-CD	スワヒリ語 (コンゴ民主共和国[キンシャサ])
 ja	language-standard	short	de-CH	ドイツ語 (スイス)
 ja	language-standard	short	en-AU	英語 (オーストラリア)
 ja	language-standard	short	en-CA	英語 (カナダ)
@@ -3323,6 +3930,10 @@ ja	language-standard	short	nl-BE	オランダ語 (ベルギー)
 ja	language-standard	short	pt-PT	ポルトガル語 (ポルトガル)
 ja	language-standard	short	zh-Hans	中国語 (簡体字)
 ja	language-standard	short	zh-Hant	中国語 (繁体字)
+ja	language-standard	short	ar-001	アラビア語 (世界)
+ja	language-standard	short	fa-AF	ペルシア語 (アフガニスタン)
+ja	language-standard	short	ro-MD	ルーマニア語 (モルドバ)
+ja	language-standard	short	sw-CD	スワヒリ語 (コンゴ民主共和国[キンシャサ])
 ja	language-standard	narrow	de-CH	ドイツ語 (スイス)
 ja	language-standard	narrow	en-AU	英語 (オーストラリア)
 ja	language-standard	narrow	en-CA	英語 (カナダ)
@@ -3333,9 +3944,19 @@ ja	language-standard	narrow	nl-BE	オランダ語 (ベルギー)
 ja	language-standard	narrow	pt-PT	ポルトガル語 (ポルトガル)
 ja	language-standard	narrow	zh-Hans	中国語 (簡体字)
 ja	language-standard	narrow	zh-Hant	中国語 (繁体字)
+ja	language-standard	narrow	ar-001	アラビア語 (世界)
+ja	language-standard	narrow	fa-AF	ペルシア語 (アフガニスタン)
+ja	language-standard	narrow	ro-MD	ルーマニア語 (モルドバ)
+ja	language-standard	narrow	sw-CD	スワヒリ語 (コンゴ民主共和国[キンシャサ])
 ja	region	long	001	世界
 ja	region	long	150	ヨーロッパ
 ja	region	long	419	ラテンアメリカ
+ja	region	long	AF	アフガニスタン
+ja	region	long	AQ	南極
+ja	region	long	CD	コンゴ民主共和国(キンシャサ)
+ja	region	long	MD	モルドバ
+ja	region	long	MM	ミャンマー (ビルマ)
+ja	region	long	RS	セルビア
 ja	region	long	AE	アラブ首長国連邦
 ja	region	long	AR	アルゼンチン
 ja	region	long	AT	オーストリア
@@ -3535,8 +4156,20 @@ ja	dateTimeField	long	hour	時
 ja	dateTimeField	long	minute	分
 ja	dateTimeField	long	second	秒
 ja	dateTimeField	long	timeZoneName	タイムゾーン
-ja-JP	pattern	long	name	{0} ({1})
-ja-JP	pattern	long	separator	{0}、{1}
+ja-JP	substitute	long	de-CH	1
+ja-JP	substitute	long	en-AU	1
+ja-JP	substitute	long	en-CA	1
+ja-JP	substitute	long	en-GB	1
+ja-JP	substitute	long	en-US	1
+ja-JP	substitute	long	es-ES	1
+ja-JP	substitute	long	nl-BE	1
+ja-JP	substitute	long	pt-PT	1
+ja-JP	substitute	long	zh-Hans	1
+ja-JP	substitute	long	zh-Hant	1
+ja-JP	substitute	long	ar-001	1
+ja-JP	substitute	long	fa-AF	1
+ja-JP	substitute	long	ro-MD	1
+ja-JP	substitute	long	sw-CD	1
 ja-JP	language	long	af	アフリカーンス語
 ja-JP	language	long	am	アムハラ語
 ja-JP	language	long	ar	アラビア語
@@ -3550,6 +4183,12 @@ ja-JP	language	long	de-AT	ドイツ語 (オーストリア)
 ja-JP	language	long	de-CH	標準ドイツ語 (スイス)
 ja-JP	language	long	el	ギリシャ語
 ja-JP	language	long	en	英語
+ja-JP	language	long	fil	フィリピノ語
+ja-JP	language	long	no	ノルウェー語
+ja-JP	language	long	sh	セルボ・クロアチア語
+ja-JP	language	long	tl	タガログ語
+ja-JP	language	long	uz	ウズベク語
+ja-JP	language	long	yue	広東語
 ja-JP	language	long	en-AU	オーストラリア英語
 ja-JP	language	long	en-CA	カナダ英語
 ja-JP	language	long	en-GB	イギリス英語
@@ -3598,6 +4237,11 @@ ja-JP	language	long	vi	ベトナム語
 ja-JP	language	long	zh	中国語
 ja-JP	language	long	zh-Hans	簡体中国語
 ja-JP	language	long	zh-Hant	繁体中国語
+ja-JP	language	long	ar-001	現代標準アラビア語
+ja-JP	language	long	fa-AF	ダリー語
+ja-JP	language	long	ro-MD	モルダビア語
+ja-JP	language	long	sw-CD	コンゴ・スワヒリ語
+ja-JP	language	long	hi-Latn	ヒンディー語 (ラテン文字)
 ja-JP	language	short	en-GB	英語(英国)
 ja-JP	language	short	en-US	英語(米国)
 ja-JP	language	narrow	en-GB	英語(英国)
@@ -3612,6 +4256,10 @@ ja-JP	language-standard	long	nl-BE	オランダ語 (ベルギー)
 ja-JP	language-standard	long	pt-PT	ポルトガル語 (ポルトガル)
 ja-JP	language-standard	long	zh-Hans	中国語 (簡体字)
 ja-JP	language-standard	long	zh-Hant	中国語 (繁体字)
+ja-JP	language-standard	long	ar-001	アラビア語 (世界)
+ja-JP	language-standard	long	fa-AF	ペルシア語 (アフガニスタン)
+ja-JP	language-standard	long	ro-MD	ルーマニア語 (モルドバ)
+ja-JP	language-standard	long	sw-CD	スワヒリ語 (コンゴ民主共和国[キンシャサ])
 ja-JP	language-standard	short	de-CH	ドイツ語 (スイス)
 ja-JP	language-standard	short	en-AU	英語 (オーストラリア)
 ja-JP	language-standard	short	en-CA	英語 (カナダ)
@@ -3622,6 +4270,10 @@ ja-JP	language-standard	short	nl-BE	オランダ語 (ベルギー)
 ja-JP	language-standard	short	pt-PT	ポルトガル語 (ポルトガル)
 ja-JP	language-standard	short	zh-Hans	中国語 (簡体字)
 ja-JP	language-standard	short	zh-Hant	中国語 (繁体字)
+ja-JP	language-standard	short	ar-001	アラビア語 (世界)
+ja-JP	language-standard	short	fa-AF	ペルシア語 (アフガニスタン)
+ja-JP	language-standard	short	ro-MD	ルーマニア語 (モルドバ)
+ja-JP	language-standard	short	sw-CD	スワヒリ語 (コンゴ民主共和国[キンシャサ])
 ja-JP	language-standard	narrow	de-CH	ドイツ語 (スイス)
 ja-JP	language-standard	narrow	en-AU	英語 (オーストラリア)
 ja-JP	language-standard	narrow	en-CA	英語 (カナダ)
@@ -3632,9 +4284,19 @@ ja-JP	language-standard	narrow	nl-BE	オランダ語 (ベルギー)
 ja-JP	language-standard	narrow	pt-PT	ポルトガル語 (ポルトガル)
 ja-JP	language-standard	narrow	zh-Hans	中国語 (簡体字)
 ja-JP	language-standard	narrow	zh-Hant	中国語 (繁体字)
+ja-JP	language-standard	narrow	ar-001	アラビア語 (世界)
+ja-JP	language-standard	narrow	fa-AF	ペルシア語 (アフガニスタン)
+ja-JP	language-standard	narrow	ro-MD	ルーマニア語 (モルドバ)
+ja-JP	language-standard	narrow	sw-CD	スワヒリ語 (コンゴ民主共和国[キンシャサ])
 ja-JP	region	long	001	世界
 ja-JP	region	long	150	ヨーロッパ
 ja-JP	region	long	419	ラテンアメリカ
+ja-JP	region	long	AF	アフガニスタン
+ja-JP	region	long	AQ	南極
+ja-JP	region	long	CD	コンゴ民主共和国(キンシャサ)
+ja-JP	region	long	MD	モルドバ
+ja-JP	region	long	MM	ミャンマー (ビルマ)
+ja-JP	region	long	RS	セルビア
 ja-JP	region	long	AE	アラブ首長国連邦
 ja-JP	region	long	AR	アルゼンチン
 ja-JP	region	long	AT	オーストリア
@@ -3834,8 +4496,27 @@ ja-JP	dateTimeField	long	hour	時
 ja-JP	dateTimeField	long	minute	分
 ja-JP	dateTimeField	long	second	秒
 ja-JP	dateTimeField	long	timeZoneName	タイムゾーン
-zh	pattern	long	name	{0}（{1}）
-zh	pattern	long	separator	{0}，{1}
+zh	substitute	long	de-AT	1
+zh	substitute	long	de-CH	1
+zh	substitute	long	en-AU	1
+zh	substitute	long	en-CA	1
+zh	substitute	long	en-GB	1
+zh	substitute	long	en-US	1
+zh	substitute	long	es-419	1
+zh	substitute	long	es-ES	1
+zh	substitute	long	es-MX	1
+zh	substitute	long	fr-CA	1
+zh	substitute	long	fr-CH	1
+zh	substitute	long	nl-BE	1
+zh	substitute	long	pt-BR	1
+zh	substitute	long	pt-PT	1
+zh	substitute	long	zh-Hans	1
+zh	substitute	long	zh-Hant	1
+zh	substitute	long	ar-001	1
+zh	substitute	long	fa-AF	1
+zh	substitute	long	ro-MD	1
+zh	substitute	long	sw-CD	1
+zh	substitute	long	hi-Latn	1
 zh	language	long	af	南非荷兰语
 zh	language	long	am	阿姆哈拉语
 zh	language	long	ar	阿拉伯语
@@ -3849,6 +4530,12 @@ zh	language	long	de-AT	奥地利德语
 zh	language	long	de-CH	瑞士高地德语
 zh	language	long	el	希腊语
 zh	language	long	en	英语
+zh	language	long	fil	菲律宾语
+zh	language	long	no	挪威语
+zh	language	long	sh	塞尔维亚-克罗地亚语
+zh	language	long	tl	他加禄语
+zh	language	long	uz	乌兹别克语
+zh	language	long	yue	粤语
 zh	language	long	en-AU	澳大利亚英语
 zh	language	long	en-CA	加拿大英语
 zh	language	long	en-GB	英国英语
@@ -3897,6 +4584,11 @@ zh	language	long	vi	越南语
 zh	language	long	zh	中文
 zh	language	long	zh-Hans	简体中文
 zh	language	long	zh-Hant	繁体中文
+zh	language	long	ar-001	现代标准阿拉伯语
+zh	language	long	fa-AF	达里语
+zh	language	long	ro-MD	摩尔多瓦语
+zh	language	long	sw-CD	刚果斯瓦希里语
+zh	language	long	hi-Latn	印地语（拉丁字母）
 zh	language	short	en-GB	英式英语
 zh	language	short	en-US	美式英语
 zh	language	narrow	en-GB	英式英语
@@ -3917,6 +4609,11 @@ zh	language-standard	long	pt-BR	葡萄牙语（巴西）
 zh	language-standard	long	pt-PT	葡萄牙语（葡萄牙）
 zh	language-standard	long	zh-Hans	中文（简体）
 zh	language-standard	long	zh-Hant	中文（繁体）
+zh	language-standard	long	ar-001	阿拉伯语（世界）
+zh	language-standard	long	fa-AF	波斯语（阿富汗）
+zh	language-standard	long	ro-MD	罗马尼亚语（摩尔多瓦）
+zh	language-standard	long	sw-CD	斯瓦希里语（刚果［金］）
+zh	language-standard	long	hi-Latn	印地语（拉丁文）
 zh	language-standard	short	de-AT	德语（奥地利）
 zh	language-standard	short	de-CH	德语（瑞士）
 zh	language-standard	short	en-AU	英语（澳大利亚）
@@ -3933,6 +4630,11 @@ zh	language-standard	short	pt-BR	葡萄牙语（巴西）
 zh	language-standard	short	pt-PT	葡萄牙语（葡萄牙）
 zh	language-standard	short	zh-Hans	中文（简体）
 zh	language-standard	short	zh-Hant	中文（繁体）
+zh	language-standard	short	ar-001	阿拉伯语（世界）
+zh	language-standard	short	fa-AF	波斯语（阿富汗）
+zh	language-standard	short	ro-MD	罗马尼亚语（摩尔多瓦）
+zh	language-standard	short	sw-CD	斯瓦希里语（刚果［金］）
+zh	language-standard	short	hi-Latn	印地语（拉丁文）
 zh	language-standard	narrow	de-AT	德语（奥地利）
 zh	language-standard	narrow	de-CH	德语（瑞士）
 zh	language-standard	narrow	en-AU	英语（澳大利亚）
@@ -3949,9 +4651,20 @@ zh	language-standard	narrow	pt-BR	葡萄牙语（巴西）
 zh	language-standard	narrow	pt-PT	葡萄牙语（葡萄牙）
 zh	language-standard	narrow	zh-Hans	中文（简体）
 zh	language-standard	narrow	zh-Hant	中文（繁体）
+zh	language-standard	narrow	ar-001	阿拉伯语（世界）
+zh	language-standard	narrow	fa-AF	波斯语（阿富汗）
+zh	language-standard	narrow	ro-MD	罗马尼亚语（摩尔多瓦）
+zh	language-standard	narrow	sw-CD	斯瓦希里语（刚果［金］）
+zh	language-standard	narrow	hi-Latn	印地语（拉丁文）
 zh	region	long	001	世界
 zh	region	long	150	欧洲
 zh	region	long	419	拉丁美洲
+zh	region	long	AF	阿富汗
+zh	region	long	AQ	南极洲
+zh	region	long	CD	刚果（金）
+zh	region	long	MD	摩尔多瓦
+zh	region	long	MM	缅甸
+zh	region	long	RS	塞尔维亚
 zh	region	long	AE	阿拉伯联合酋长国
 zh	region	long	AR	阿根廷
 zh	region	long	AT	奥地利
@@ -4152,8 +4865,27 @@ zh	dateTimeField	short	quarter	季
 zh	dateTimeField	short	minute	分
 zh	dateTimeField	narrow	quarter	季
 zh	dateTimeField	narrow	minute	分
-zh-CN	pattern	long	name	{0}（{1}）
-zh-CN	pattern	long	separator	{0}，{1}
+zh-CN	substitute	long	de-AT	1
+zh-CN	substitute	long	de-CH	1
+zh-CN	substitute	long	en-AU	1
+zh-CN	substitute	long	en-CA	1
+zh-CN	substitute	long	en-GB	1
+zh-CN	substitute	long	en-US	1
+zh-CN	substitute	long	es-419	1
+zh-CN	substitute	long	es-ES	1
+zh-CN	substitute	long	es-MX	1
+zh-CN	substitute	long	fr-CA	1
+zh-CN	substitute	long	fr-CH	1
+zh-CN	substitute	long	nl-BE	1
+zh-CN	substitute	long	pt-BR	1
+zh-CN	substitute	long	pt-PT	1
+zh-CN	substitute	long	zh-Hans	1
+zh-CN	substitute	long	zh-Hant	1
+zh-CN	substitute	long	ar-001	1
+zh-CN	substitute	long	fa-AF	1
+zh-CN	substitute	long	ro-MD	1
+zh-CN	substitute	long	sw-CD	1
+zh-CN	substitute	long	hi-Latn	1
 zh-CN	language	long	af	南非荷兰语
 zh-CN	language	long	am	阿姆哈拉语
 zh-CN	language	long	ar	阿拉伯语
@@ -4167,6 +4899,12 @@ zh-CN	language	long	de-AT	奥地利德语
 zh-CN	language	long	de-CH	瑞士高地德语
 zh-CN	language	long	el	希腊语
 zh-CN	language	long	en	英语
+zh-CN	language	long	fil	菲律宾语
+zh-CN	language	long	no	挪威语
+zh-CN	language	long	sh	塞尔维亚-克罗地亚语
+zh-CN	language	long	tl	他加禄语
+zh-CN	language	long	uz	乌兹别克语
+zh-CN	language	long	yue	粤语
 zh-CN	language	long	en-AU	澳大利亚英语
 zh-CN	language	long	en-CA	加拿大英语
 zh-CN	language	long	en-GB	英国英语
@@ -4215,6 +4953,11 @@ zh-CN	language	long	vi	越南语
 zh-CN	language	long	zh	中文
 zh-CN	language	long	zh-Hans	简体中文
 zh-CN	language	long	zh-Hant	繁体中文
+zh-CN	language	long	ar-001	现代标准阿拉伯语
+zh-CN	language	long	fa-AF	达里语
+zh-CN	language	long	ro-MD	摩尔多瓦语
+zh-CN	language	long	sw-CD	刚果斯瓦希里语
+zh-CN	language	long	hi-Latn	印地语（拉丁字母）
 zh-CN	language	short	en-GB	英式英语
 zh-CN	language	short	en-US	美式英语
 zh-CN	language	narrow	en-GB	英式英语
@@ -4235,6 +4978,11 @@ zh-CN	language-standard	long	pt-BR	葡萄牙语（巴西）
 zh-CN	language-standard	long	pt-PT	葡萄牙语（葡萄牙）
 zh-CN	language-standard	long	zh-Hans	中文（简体）
 zh-CN	language-standard	long	zh-Hant	中文（繁体）
+zh-CN	language-standard	long	ar-001	阿拉伯语（世界）
+zh-CN	language-standard	long	fa-AF	波斯语（阿富汗）
+zh-CN	language-standard	long	ro-MD	罗马尼亚语（摩尔多瓦）
+zh-CN	language-standard	long	sw-CD	斯瓦希里语（刚果［金］）
+zh-CN	language-standard	long	hi-Latn	印地语（拉丁文）
 zh-CN	language-standard	short	de-AT	德语（奥地利）
 zh-CN	language-standard	short	de-CH	德语（瑞士）
 zh-CN	language-standard	short	en-AU	英语（澳大利亚）
@@ -4251,6 +4999,11 @@ zh-CN	language-standard	short	pt-BR	葡萄牙语（巴西）
 zh-CN	language-standard	short	pt-PT	葡萄牙语（葡萄牙）
 zh-CN	language-standard	short	zh-Hans	中文（简体）
 zh-CN	language-standard	short	zh-Hant	中文（繁体）
+zh-CN	language-standard	short	ar-001	阿拉伯语（世界）
+zh-CN	language-standard	short	fa-AF	波斯语（阿富汗）
+zh-CN	language-standard	short	ro-MD	罗马尼亚语（摩尔多瓦）
+zh-CN	language-standard	short	sw-CD	斯瓦希里语（刚果［金］）
+zh-CN	language-standard	short	hi-Latn	印地语（拉丁文）
 zh-CN	language-standard	narrow	de-AT	德语（奥地利）
 zh-CN	language-standard	narrow	de-CH	德语（瑞士）
 zh-CN	language-standard	narrow	en-AU	英语（澳大利亚）
@@ -4267,9 +5020,20 @@ zh-CN	language-standard	narrow	pt-BR	葡萄牙语（巴西）
 zh-CN	language-standard	narrow	pt-PT	葡萄牙语（葡萄牙）
 zh-CN	language-standard	narrow	zh-Hans	中文（简体）
 zh-CN	language-standard	narrow	zh-Hant	中文（繁体）
+zh-CN	language-standard	narrow	ar-001	阿拉伯语（世界）
+zh-CN	language-standard	narrow	fa-AF	波斯语（阿富汗）
+zh-CN	language-standard	narrow	ro-MD	罗马尼亚语（摩尔多瓦）
+zh-CN	language-standard	narrow	sw-CD	斯瓦希里语（刚果［金］）
+zh-CN	language-standard	narrow	hi-Latn	印地语（拉丁文）
 zh-CN	region	long	001	世界
 zh-CN	region	long	150	欧洲
 zh-CN	region	long	419	拉丁美洲
+zh-CN	region	long	AF	阿富汗
+zh-CN	region	long	AQ	南极洲
+zh-CN	region	long	CD	刚果（金）
+zh-CN	region	long	MD	摩尔多瓦
+zh-CN	region	long	MM	缅甸
+zh-CN	region	long	RS	塞尔维亚
 zh-CN	region	long	AE	阿拉伯联合酋长国
 zh-CN	region	long	AR	阿根廷
 zh-CN	region	long	AT	奥地利

@@ -17,3 +17,14 @@ for (const code of ["de-Latn-CH", "fr-BE", "zh-Hant-TW", "en-GB", "es-419", "zh-
     show("example " + code, () => ["en", "de", "ja-JP", "zh-CN", "he", "fr"].map((locale) => make(locale, { type: "language" }).of(code)));
 for (const code of ["", "en_US", "en-u-ca-roc", "en-x-y", "abcd", "root"])
     show("rejected " + JSON.stringify(code), () => make("en", { type: "language", fallback: "none" }).of(code));
+// Dialect substitution, variants and ICU aliases, in every recorded locale.
+for (const locale of ["en", "en-US", "en-GB", "de", "de-DE", "es", "es-ES", "fr", "fr-FR", "he", "ja", "ja-JP", "zh", "zh-CN"])
+    for (const languageDisplay of ["dialect", "standard"])
+        for (const style of ["long", "short", "narrow"])
+            show(["dialect", locale, languageDisplay, style].join(), () => {
+                const names = make(locale, { type: "language", languageDisplay, style });
+                return ["ar-001", "hi-Latn", "hi-Latn-IN", "ro-MD", "sw-CD", "fa-AF", "de-1901", "de-CH-1901", "nl-BE-1901", "en-US-posix", "ca-valencia", "ca-ES-valencia", "es-419-valencia",
+                    "cmn", "cmn-Hans", "cmn-TW", "arb", "chi", "swh", "zsm-SG", "rum-MD", "fil", "tl", "no", "sh", "yue-HK", "uz-Arab-AF", "sr-Cyrl-RS", "en-AQ", "de-MM", "cmn-QZ", "de-1901-QZ", "zz-1901", "en-posix", "zz-posix", "en-posix-1901", "de-1901-1996", "es-419-1901", "pt-PT-1901"].map((code) => {
+                    try { return names.of(code); } catch (e) { return code + " " + e.name; }
+                });
+            });

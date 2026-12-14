@@ -69,27 +69,77 @@ impl Names {
     }
 
     fn find(&self, code: &str) -> Option<String> {
+        if self.kind != "language" {
+            return self.direct(code).map(str::to_owned);
+        }
+        // Canonicalization writes the posix variant as a Unicode extension.
+        let posix = code
+            .strip_suffix("-u-va-posix")
+            .map(|rest| format!("{rest}-posix"));
+        let code = posix.as_deref().unwrap_or(code);
         match self.direct(code) {
             Some(name) => Some(name.to_owned()),
-            None if self.kind == "language" => self.composed(code),
-            None => None,
+            None => self.composed(code),
         }
     }
 
-    /// ICU's `language (script, region)` for an identifier with no name of its
-    /// own. Variants have no recorded names and take the fallback path.
+    /// The name of a bare language. ICU names some codes that canonicalization
+    /// keeps, such as `cmn`, as another language.
+    fn language_name(&self, language: &str) -> Option<&'static str> {
+        self.direct(language).or_else(|| {
+            let target = DATA.names.get(&["en", "alias", "long", language])?;
+            self.direct(target)
+        })
+    }
+
+    fn subtag_name(&self, subtag: &str) -> Option<&'static str> {
+        match subtag.len() {
+            4 if subtag.starts_with(|c: char| c.is_ascii_alphabetic()) => {
+                self.styled("script", subtag)
+            }
+            2 | 3 => self.styled("region", subtag),
+            _ => self.styled("variant", subtag),
+        }
+    }
+
+    /// ICU's `language (script, region, variant)` for an identifier with no
+    /// name of its own. Any unnamed part, or a second variant, leaves the whole
+    /// code unnamed.
     fn composed(&self, code: &str) -> Option<String> {
-        let mut subtags = code.split('-');
-        let language = self.direct(subtags.next()?)?;
-        let rest = subtags
-            .map(|subtag| {
-                let script =
-                    subtag.len() == 4 && subtag.starts_with(|c: char| c.is_ascii_alphabetic());
-                self.styled(if script { "script" } else { "region" }, subtag)
-            })
-            .collect::<Option<Vec<_>>>()?;
-        if rest.is_empty() {
+        let subtags: Vec<&str> = code.split('-').collect();
+        let (language, parts) = subtags.split_first()?;
+        let script = parts
+            .first()
+            .is_some_and(|s| s.len() == 4 && s.starts_with(|c: char| c.is_ascii_alphabetic()));
+        let region = parts
+            .get(usize::from(script))
+            .is_some_and(|s| matches!(s.len(), 2 | 3));
+        if parts.len() > usize::from(script) + usize::from(region) + 1 {
             return None;
+        }
+        let base = self.language_name(language)?;
+        // A dialect entry for the language with a script or a region, not both,
+        // stands for that pair before a variant.
+        if self.language_display == "dialect"
+            && script != region
+            && let [part, rest @ ..] = parts
+            && !rest.is_empty()
+        {
+            let pair = format!("{language}-{part}");
+            if self.styled("substitute", &pair) == Some("1") {
+                return self.join(self.direct(&pair)?, rest);
+            }
+        }
+        self.join(base, parts)
+    }
+
+    fn join(&self, base: &str, parts: &[&str]) -> Option<String> {
+        let names = parts
+            .iter()
+            .map(|subtag| self.subtag_name(subtag))
+            .collect::<Option<Vec<_>>>()?;
+        if names.is_empty() {
+            return Some(base.to_owned());
         }
         let pattern = self.entry("pattern", "long", "name")?;
         let separator = self
@@ -97,17 +147,27 @@ impl Names {
             .strip_prefix("{0}")?
             .strip_suffix("{1}")?;
         // Parentheses inside a part become brackets of the pattern's width.
-        let rest = rest.join(separator);
-        let rest = if pattern.contains('（') {
-            rest.replace('（', "［").replace('）', "］")
+        let (open, close, open_to, close_to) = if pattern.contains('（') {
+            ('（', '）', "［", "］")
         } else {
-            rest.replace('(', "[").replace(')', "]")
+            ('(', ')', "[", "]")
         };
-        Some(
-            pattern
-                .replacen("{0}", language, 1)
-                .replacen("{1}", &rest, 1),
-        )
+        let names = names
+            .join(separator)
+            .replace(open, open_to)
+            .replace(close, close_to);
+        Some(pattern.replacen("{0}", base, 1).replacen("{1}", &names, 1))
+    }
+}
+
+/// The reference writes `posix` as a Unicode extension only when it is the sole
+/// variant.
+fn keep_posix_variant(tag: String) -> String {
+    let variant =
+        |s: &str| s.len() > 4 || s.len() == 4 && s.starts_with(|c: char| c.is_ascii_digit());
+    match tag.strip_suffix("-u-va-posix") {
+        Some(rest) if rest.split('-').skip(1).any(variant) => format!("{rest}-posix"),
+        _ => tag,
     }
 }
 
@@ -119,6 +179,7 @@ fn canonical_code(kind: &str, code: &str) -> Result<String, &'static str> {
         "language" => (code.split('-').all(|subtag| subtag.len() > 1) && !code.contains('_'))
             .then(|| intl::canonicalize_language_tag(code))
             .flatten()
+            .map(keep_posix_variant)
             .ok_or("argument is not a language id"),
         "region" => (alpha(2) || code.len() == 3 && code.bytes().all(|b| b.is_ascii_digit()))
             .then(|| code.to_ascii_uppercase())
