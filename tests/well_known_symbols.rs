@@ -285,18 +285,24 @@ fn extracted_string_iterator_requires_a_receiver() {
 }
 
 #[test]
-fn protocols_that_need_a_script_call_name_themselves() {
+fn protocols_run_script_hooks_in_order() {
     assert_eq!(
         text(
             "function C() {} Object.defineProperty(C,Symbol.hasInstance,{value:()=>true}); 1 instanceof C"
         ),
         "true"
     );
-    let source = "'abc'.startsWith({[Symbol.match]: false})";
-    let error = eval(source).unwrap_err();
-    assert!(
-        error.contains("Unsupported") && error.contains("Symbol.match"),
-        "{source}\n{error}"
+    assert_eq!(text("'abc'.startsWith({[Symbol.match]:false})"), "false");
+    assert_eq!(
+        text(
+            "let log='';let obj={get [Symbol.match](){log+='m';return false},
+              toString(){log+='s';return 'a'}}; 'abc'.startsWith(obj)+':'+log"
+        ),
+        "true:ms"
+    );
+    assert_eq!(
+        text("let r;try{'abc'.startsWith({[Symbol.match]:true})}catch(e){r=e.name}r"),
+        "TypeError"
     );
 }
 

@@ -84,6 +84,10 @@ fn the_prototype_reads_as_it_does_natively() {
 /// Programs and what the native shell printed for them.
 const PROGRAMS: &[(&str, &[&str])] = &[
     (
+        r#"t('arg order ok', function(){ var l = []; var x = new WebAssembly.Memory({initial:1,maximum:5}); M.grow.call(x, {valueOf(){ l.push('v'); return 1 }}); return l });"#,
+        &["arg order ok => v"],
+    ),
+    (
         r#"t('spread call', function(){ return M.grow.call(m, ...[1]) });"#,
         &["spread call => 1"],
     ),
@@ -112,11 +116,9 @@ fn programs_print_what_the_native_shell_printed() {
 }
 
 /// Programs that run natively and require what this engine does not model: a resizable buffer
-/// of a memory and an argument whose conversion would run the script's own method.
-const REFUSED: &[&str] = &[
-    r#"t('toResizable', function(){ return M.toResizableBuffer.call(m) });"#,
-    r#"t('arg order ok', function(){ var l = []; var x = new WebAssembly.Memory({initial:1,maximum:5}); M.grow.call(x, {valueOf(){ l.push('v'); return 1 }}); return l });"#,
-];
+/// of a memory.
+const REFUSED: &[&str] =
+    &[r#"t('toResizable', function(){ return M.toResizableBuffer.call(m) });"#];
 
 #[test]
 fn unsupported_paths_fail_explicitly() {
