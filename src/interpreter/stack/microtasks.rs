@@ -144,6 +144,7 @@ enum After {
     // Resume a suspended intrinsic in its own realm after a foreign getter,
     // executor or reaction handler returns or throws.
     RestoreGlobal(usize),
+    Trap(Box<crate::interpreter::object::proxy::Trap>),
     Cleanup(R),
     Pump(R),
     AwaitReturn(R),
@@ -403,7 +404,8 @@ impl Tasks {
                     mark(target);
                     mark(original.as_ref().unwrap_or_else(|v| v))
                 }
-                After::RestoreGlobal(_)
+                After::Trap(_)
+                | After::RestoreGlobal(_)
                 | After::Module(_)
                 | After::Script
                 | After::Callback
@@ -436,6 +438,11 @@ impl Tasks {
             Some(Step::Complete(Ok(value) | Err(value))) => mark(value),
             _ => {}
         }
+        for after in &self.after {
+            if let After::Trap(trap) = after {
+                trap.trace(trace);
+            }
+        }
     }
 
     pub(super) fn defer_wasm(&mut self, task: Box<DeferredWasm>) {
@@ -459,6 +466,26 @@ impl Tasks {
             receiver,
             args,
             construct: false,
+        });
+    }
+
+    fn call_accessor(&mut self, call: crate::interpreter::AccessorCall, after: Option<After>) {
+        if let Some(after) = after {
+            self.after.push(after);
+        }
+        let construct = call.proxy.as_ref().is_some_and(|t| t.forwards_construct());
+        let args = match &call.proxy {
+            Some(trap) => trap.arguments(),
+            None => call.argument.into_iter().collect(),
+        };
+        if let Some(trap) = call.proxy {
+            self.after.push(After::Trap(trap));
+        }
+        self.next = Some(Step::Call {
+            function: R::Object(call.function),
+            receiver: call.receiver,
+            args,
+            construct,
         });
     }
 
@@ -565,16 +592,14 @@ impl Tasks {
     }
 
     // PromiseResolve and SpeciesConstructor both read the constructor
-    // synchronously. A user getter may run script or throw at this point.
+    // synchronously. A user getter or proxy trap may run script or throw here.
     fn constructor(
         &mut self,
         realm: &Rc<Realm>,
         source: R,
         action: ConstructorUse,
     ) -> Result<(), Error> {
-        let result = source
-            .object()?
-            .get(&"constructor".encode_utf16().collect::<Vec<_>>());
+        let result = realm.read_property(&source, &R::text("constructor"));
         self.read_property(realm, result, After::Constructor { source, action })
     }
 
@@ -586,13 +611,9 @@ impl Tasks {
     ) -> Result<(), Error> {
         match result {
             Ok(value) => self.complete(realm, after, Ok(value)),
-            Err(Error::Accessor(call)) if call.proxy.is_some() => Err(Error::Unsupported {
-                offset: 0,
-                opcode: "proxy promise property",
-            }),
             Err(Error::Property) => self.complete(realm, after, Err(realm.property_error()?)),
             Err(Error::Accessor(call)) => {
-                self.call(R::Object(call.function), call.receiver, vec![], after);
+                self.call_accessor(*call, Some(after));
                 Ok(())
             }
             Err(Error::Thrown { value, .. }) => self.complete(realm, after, Err(value)),
@@ -657,21 +678,19 @@ impl Tasks {
         value: R,
         original: Option<Outcome>,
     ) -> Result<(), Error> {
-        let R::Object(object) = &value else {
+        let R::Object(_) = &value else {
             return self.then_value(realm, target, value, UNDEFINED, original);
         };
-        match object.get(&"then".encode_utf16().collect::<Vec<_>>()) {
+        match realm.read_property(&value, &R::text("then")) {
             Ok(then) => self.then_value(realm, target, value, then, original),
             Err(Error::Accessor(call)) => {
-                self.call(
-                    R::Object(call.function),
-                    call.receiver,
-                    vec![],
-                    After::Getter {
+                self.call_accessor(
+                    *call,
+                    Some(After::Getter {
                         target,
                         object: value,
                         original,
-                    },
+                    }),
                 );
                 Ok(())
             }
@@ -1190,7 +1209,7 @@ impl Tasks {
                 };
                 self.get_then(realm, target, value, Some(original))
             }
-            After::Script => unreachable!(),
+            After::Script | After::Trap(_) => unreachable!(),
         }
     }
 }
@@ -1353,6 +1372,20 @@ impl<'a, B: ScriptHost> Stack<'a, B> {
                         }
                     }
                     Ok(())
+                } else if let After::Trap(trap) = after {
+                    match outcome {
+                        Ok(value) => match trap.finish(value, &mut self.budget, 0) {
+                            Ok(outcome) => self.tasks.finish(outcome),
+                            Err(Error::Accessor(call)) => self.tasks.call_accessor(*call, None),
+                            Err(Error::Property) => {
+                                self.tasks.finish(Err(realm.property_error()?));
+                            }
+                            Err(Error::Thrown { value, .. }) => self.tasks.finish(Err(value)),
+                            Err(error) => return Err(error),
+                        },
+                        Err(reason) => self.tasks.finish(Err(reason)),
+                    }
+                    Ok(())
                 } else {
                     self.tasks.complete(realm, after, outcome)
                 }
@@ -1366,8 +1399,10 @@ impl<'a, B: ScriptHost> Stack<'a, B> {
                 // Bound and dynamically compiling jobs re-enter VM dispatch even
                 // when the original script frame has already returned.
                 let object = function.object()?;
-                // Cleanup callbacks may be proxies with an apply trap.
+                // Cleanup callbacks, Promise reactions, traps and constructors
+                // may be proxies with apply/construct traps.
                 let needs_forwarding = object.needs_call_forwarding()
+                    || object.is_proxy()
                     || object.is_wasm_function()
                     || matches!(
                         object.host_constructor(),

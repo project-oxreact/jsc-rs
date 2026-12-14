@@ -69,7 +69,7 @@ impl Iteration {
         tasks.after.push(After::Return(target));
         let list = realm.create(Some(0))?;
         // GetPromiseResolve is observable once, before GetIterator.
-        let method = constructor.get(&R::text("resolve"));
+        let method = realm.read_property(&constructor, &R::text("resolve"));
         let walk = Box::new(Self {
             combination: Combination::new(kind, constructor, pair, &list)?,
             list,
@@ -89,7 +89,7 @@ impl Iteration {
             return Ok(());
         }
         let key = Runtime::new(realm).well_known_symbol(WellKnown::Iterator)?;
-        let method = self.source.get(&key);
+        let method = realm.read_property(&self.source, &key);
         self.read(tasks, realm, method, Phase::Method)
     }
 
@@ -104,7 +104,7 @@ impl Iteration {
         let outcome = match result {
             Ok(v) => Ok(v),
             Err(Error::Accessor(call)) => {
-                tasks.call(R::Object(call.function), call.receiver, vec![], after);
+                tasks.call_accessor(*call, Some(after));
                 return Ok(());
             }
             Err(Error::Thrown { value, .. }) => Err(value),
@@ -135,7 +135,7 @@ impl Iteration {
             && let Some((source, index, pair)) = self.iterator.object()?.array_iteration_read()?
         {
             let value = if matches!(source, R::Object(_)) {
-                source.get(&Word::from_u32(index).into())
+                realm.read_property(&source, &Word::from_u32(index).into())
             } else {
                 Ok(source)
             };
@@ -193,7 +193,7 @@ impl Iteration {
         if self.cursor.is_some() {
             return self.fail(tasks, reason);
         }
-        let method = self.iterator.get(&R::text("return"));
+        let method = realm.read_property(&self.iterator, &R::text("return"));
         self.read(tasks, realm, method, Phase::ReturnMethod(reason))
     }
 
@@ -246,7 +246,7 @@ impl Iteration {
                     tasks.next = Some(Step::Nullish(word));
                     return Ok(());
                 }
-                let then = value.get(&R::text("then"));
+                let then = realm.read_property(&value, &R::text("then"));
                 self.read(tasks, realm, then, Phase::Then(value))
             }
             Phase::Then(receiver) => {
@@ -297,7 +297,7 @@ impl Iteration {
                 if !matches!(value, R::Object(_)) {
                     return self.invalid(tasks, realm, "Type error");
                 }
-                let next = value.get(&R::text("next"));
+                let next = realm.read_property(&value, &R::text("next"));
                 self.iterator = value;
                 self.read(tasks, realm, next, Phase::Next)
             }
@@ -316,14 +316,19 @@ impl Iteration {
                         "Iterator result interface is not an object.",
                     );
                 }
-                let done = value.get(&R::text("done"));
+                let done = realm.read_property(&value, &R::text("done"));
                 self.read(tasks, realm, done, Phase::Done(value))
             }
             Phase::Done(result) => {
                 if value.truthy() {
                     return self.done(tasks, realm);
                 }
-                self.read(tasks, realm, result.get(&R::text("value")), Phase::Value)
+                self.read(
+                    tasks,
+                    realm,
+                    realm.read_property(&result, &R::text("value")),
+                    Phase::Value,
+                )
             }
             Phase::Entry(_) | Phase::Value => {
                 let item = if let Phase::Entry(i) = phase {

@@ -44,28 +44,27 @@ pub(super) fn script_constructor(value: &R) -> Result<bool, Error> {
     let Ok(object) = value.object() else {
         return Ok(false);
     };
-    if object.proxy_callable(true)
-        || object.host_constructor().is_some_and(|kind| {
-            !matches!(
-                kind,
-                HostConstructor::Eval
-                    | HostConstructor::EvalScript
-                    | HostConstructor::Load
-                    | HostConstructor::CreateGlobalObject
-                    | HostConstructor::CreateRealm
-                    | HostConstructor::Builtin(_)
-                    | HostConstructor::IsView
-                    | HostConstructor::FunctionPrototype
-                    | HostConstructor::ProxyRevocable
-            )
-        })
-    {
+    if object.host_constructor().is_some_and(|kind| {
+        !matches!(
+            kind,
+            HostConstructor::Eval
+                | HostConstructor::EvalScript
+                | HostConstructor::Load
+                | HostConstructor::CreateGlobalObject
+                | HostConstructor::CreateRealm
+                | HostConstructor::Builtin(_)
+                | HostConstructor::IsView
+                | HostConstructor::FunctionPrototype
+                | HostConstructor::ProxyRevocable
+        )
+    }) {
         return Err(Error::Unsupported {
             offset: 0,
-            opcode: "native or proxy promise capability constructor",
+            opcode: "native promise capability constructor",
         });
     }
-    Ok(object.bound_constructor()
+    Ok(object.proxy_callable(true)
+        || object.bound_constructor()
         || object
             .callback_info()
             .is_some_and(|info| info.constructible))
