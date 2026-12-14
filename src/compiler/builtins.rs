@@ -455,10 +455,6 @@ pub(super) enum Host {
     /// `subarray`, which only the typed arrays have. The other typed array methods
     /// share the names of `Map.set`, `Array.fill`, `Array.copyWithin` and `slice`.
     TypedSubarray,
-    /// `toHex`, `setFromHex` and `toBase64`, which only a `Uint8Array` has; on
-    /// every other receiver they are not functions, like `subarray` on a non-view.
-    /// `Uint8Array.fromHex(string)` and `Uint8Array.fromBase64(string)`,
-    /// resolved either statically or on a live constructor reference.
     /// The body of a `Uint8Array` base64 or hex function, receiver first.
     Uint8Call(crate::interpreter::Uint8Function),
     /// A step of the loop `forEach`, `map` and `filter` run on a typed array.
