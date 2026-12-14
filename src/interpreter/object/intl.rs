@@ -36,6 +36,8 @@ pub(super) struct LocaleSlots {
     relatives: RefCell<HashMap<Value, Rc<relative::Formatter>>>,
     lists: RefCell<HashMap<Value, list::Formatter>>,
     display_names: RefCell<HashMap<Value, Rc<display_names::Formatter>>>,
+    plural_cache: Cache<plural::Key, plural::Rules>,
+    relative_cache: Cache<relative::Key, relative::Formatter>,
     display_cache: Cache<display_names::Names, display_names::Formatter>,
     numbers: RefCell<HashMap<Value, Rc<number::Instance>>>,
     collators: RefCell<HashMap<Value, Rc<collator::Instance>>>,

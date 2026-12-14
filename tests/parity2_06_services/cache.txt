@@ -1,0 +1,36 @@
+NumberFormat 0 length/tag/signDisplay true auto 1,234
+NumberFormat 1 length/tag/signDisplay false auto 1,234
+NumberFormat 2 length/tag/signDisplay false always +1,234
+NumberFormat length/tag/signDisplay stop
+NumberFormat 4 length/tag/signDisplay false auto 1,234
+NumberFormat TypeError true
+NumberFormat 1,234
+DurationFormat 0 length/tag/secondsDisplay true auto 1 min
+DurationFormat 1 length/tag/secondsDisplay false auto 1 min
+DurationFormat 2 length/tag/secondsDisplay false always 1 min, 0 sec
+DurationFormat length/tag/secondsDisplay stop
+DurationFormat 4 length/tag/secondsDisplay false auto 1 min
+DurationFormat TypeError false
+DurationFormat 1 min
+PluralRules 0 length/tag/minimumFractionDigits true 0 one
+PluralRules 1 length/tag/minimumFractionDigits false 0 one
+PluralRules 2 length/tag/minimumFractionDigits false 2 other
+PluralRules length/tag/minimumFractionDigits stop
+PluralRules 4 length/tag/minimumFractionDigits false 0 one
+PluralRules TypeError false
+PluralRules one
+RelativeTimeFormat 0 length/tag/numeric true always 1 day ago
+RelativeTimeFormat 1 length/tag/numeric false always 1 day ago
+RelativeTimeFormat 2 length/tag/numeric false auto yesterday
+RelativeTimeFormat length/tag/numeric stop
+RelativeTimeFormat 4 length/tag/numeric false always 1 day ago
+RelativeTimeFormat TypeError false
+RelativeTimeFormat 1 day ago
+DisplayNames 0 length/tag/fallback true code XZZ
+DisplayNames 1 length/tag/fallback false code XZZ
+DisplayNames 2 length/tag/fallback false none undefined
+DisplayNames length/tag/fallback stop
+DisplayNames 4 length/tag/fallback false code XZZ
+DisplayNames TypeError false
+DisplayNames XZZ
+1,000 42 undefined

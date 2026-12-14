@@ -358,3 +358,11 @@ pub(super) fn profile(
         },
     ))
 }
+
+#[cfg(feature = "system-icu")]
+pub(in super::super) fn default_system(locale: &str) -> &'static str {
+    DATA.rows[locale]
+        .split(',')
+        .next()
+        .expect("numbering system column")
+}

@@ -69,3 +69,19 @@ fn buffer(mut fill: impl FnMut(*mut u16, i32, Status) -> i32) -> Result<String, 
 
 mod names;
 pub(super) use names::Display;
+
+type OpenResult = unsafe extern "C" fn(Status) -> Ptr;
+type View = unsafe extern "C" fn(Ptr, Status) -> Ptr;
+mod fields;
+mod relative;
+pub(super) use relative::Relative;
+
+fn data_locale(locale: &crate::intl::ResolvedLocale) -> Option<CString> {
+    let system = &locale.extensions.first()?.1;
+    CString::new(format!("{}-u-nu-{system}", locale.data_locale)).ok()
+}
+mod numeric;
+mod plural;
+mod skeleton;
+pub(super) use numeric::{Input, Number};
+pub(super) use plural::Plural;

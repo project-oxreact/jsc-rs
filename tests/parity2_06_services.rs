@@ -28,3 +28,20 @@ fn numeric_legacy_brand_and_multi_digit_borrow() {
         include_str!("parity2_06_services/numeric.txt"),
     );
 }
+
+#[test]
+fn warm_constructors_repeat_getters_and_isolate_results() {
+    pair(
+        include_str!("parity2_06_services/cache.js"),
+        include_str!("parity2_06_services/cache.txt"),
+    );
+}
+
+#[cfg(feature = "system-icu")]
+#[test]
+fn live_services_cross_types_and_realm_identity() {
+    pair(
+        include_str!("parity2_06_services/live.js"),
+        include_str!("parity2_06_services/live.txt"),
+    );
+}

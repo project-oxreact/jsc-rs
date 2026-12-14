@@ -1,16 +1,27 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! ECMA-402 RelativeTimeFormat. Locale support follows the portable
-//! NumberFormat data. The side table contains no traced JavaScript edges.
+//! ECMA-402 RelativeTimeFormat with realm-local immutable formatting data.
 use super::*;
+#[cfg(not(feature = "system-icu"))]
 use std::sync::LazyLock;
 
-pub(super) struct Formatter {
-    decimal: number::Formatter,
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Key {
+    locale: crate::intl::ResolvedLocale,
     style: String,
     numeric: String,
 }
 
+pub(super) struct Formatter {
+    key: Key,
+    #[cfg(feature = "system-icu")]
+    live: icu::Relative,
+    #[cfg(not(feature = "system-icu"))]
+    decimal: number::Formatter,
+}
+
+#[cfg(not(feature = "system-icu"))]
 type PatternKey<'a> = (&'a str, &'a str, &'a str, &'a str);
+#[cfg(not(feature = "system-icu"))]
 static PATTERNS: LazyLock<HashMap<PatternKey<'static>, &'static str>> = LazyLock::new(|| {
     include_str!("relative_data.tsv")
         .lines()
@@ -72,18 +83,40 @@ impl Realm {
 }
 
 impl Formatter {
+    fn new(key: &Key) -> Option<Self> {
+        Some(Self {
+            key: key.clone(),
+            #[cfg(feature = "system-icu")]
+            live: icu::Relative::new(&key.locale, &key.style)?,
+            #[cfg(not(feature = "system-icu"))]
+            decimal: number::Formatter::decimal(&key.locale).ok()?,
+        })
+    }
+
+    #[cfg(feature = "system-icu")]
+    fn parts(&self, value: f64, unit: &str) -> Result<Vec<(&'static str, String)>, Error> {
+        Ok(self
+            .live
+            .parts(value, unit, self.key.numeric == "always")
+            .ok_or(Error::Heap)?
+            .into_iter()
+            .map(|part| (number::part_name(part.kind), part.value))
+            .collect())
+    }
+    #[cfg(not(feature = "system-icu"))]
     fn pattern(&self, unit: &str, form: &str) -> Option<&'static str> {
-        let locale = self.decimal.locale().split("-u-").next()?;
+        let locale = self.key.locale.data_locale.split("-u-").next()?;
         let language = locale.split('-').next()?;
         [locale, language].into_iter().find_map(|id| {
             PATTERNS
-                .get(&(id, self.style.as_str(), unit, form))
+                .get(&(id, self.key.style.as_str(), unit, form))
                 .copied()
         })
     }
 
+    #[cfg(not(feature = "system-icu"))]
     fn parts(&self, value: f64, unit: &str) -> Result<Vec<(&'static str, String)>, Error> {
-        if self.numeric == "auto"
+        if self.key.numeric == "auto"
             && value.fract() == 0.
             && value.abs() <= 3.
             && let Some(label) = self.pattern(unit, &(value as i32).to_string())
@@ -142,9 +175,23 @@ impl Runtime<'_> {
                     return Err(self.throw_range_error("invalid numeric option", site));
                 }
                 let style = number::text(&args[4])?.unwrap_or_else(|| "long".into());
-                let decimal =
-                    number::Formatter::decimal(&number::list(&args[2])?, number::text(&args[3])?)
-                        .map_err(|_| self.throw_range_error("invalid relative time locale", site))?;
+                let locale =
+                    number::Formatter::resolve(&number::list(&args[2])?, number::text(&args[3])?);
+                let formatter = realm
+                    .locales
+                    .relative_cache
+                    .resolve(
+                        realm.current_global(),
+                        Key {
+                            locale,
+                            style,
+                            numeric,
+                        },
+                        |key| Formatter::new(key).ok_or(()),
+                    )
+                    .map_err(|_| {
+                        self.throw_type_error("failed to initialize RelativeTimeFormat", site)
+                    })?;
                 let parent = match &args[1] {
                     R::Object(o) => o.identity(),
                     _ => realm.constructor_roots(first)?.services.relative,
@@ -154,14 +201,7 @@ impl Runtime<'_> {
                     .space
                     .new_object(Some(parent))
                     .map_err(|_| Error::Heap)?;
-                realm.locales.relatives.borrow_mut().insert(
-                    id,
-                    Rc::new(Formatter {
-                        decimal,
-                        style,
-                        numeric,
-                    }),
-                );
+                realm.locales.relatives.borrow_mut().insert(id, formatter);
                 return realm.load(id);
             }
             "supportedLocalesOf" => {
@@ -178,10 +218,10 @@ impl Runtime<'_> {
         if name == "resolvedOptions" {
             let object = realm.create(None)?;
             for (key, val) in [
-                ("locale", formatter.decimal.locale()),
-                ("style", &formatter.style),
-                ("numeric", &formatter.numeric),
-                ("numberingSystem", formatter.decimal.system()),
+                ("locale", formatter.key.locale.locale.as_str()),
+                ("style", &formatter.key.style),
+                ("numeric", &formatter.key.numeric),
+                ("numberingSystem", &formatter.key.locale.extensions[0].1),
             ] {
                 self.number_field(&object, key, R::text(val))?;
             }

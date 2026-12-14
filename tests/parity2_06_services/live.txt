@@ -1,0 +1,51 @@
+Segmenter false false true true true
+DisplayNames false false true true true
+DurationFormat false false true true true
+NumberFormat false false true true true
+PluralRules false false true true true
+RelativeTimeFormat false false true true true
+cy cy zero,one,two,few,many,other one other other two Tsieinëeg (Traddodiadol)
+ddoe [{"type":"integer","value":"12","unit":"month"},{"type":"group","value":",","unit":"month"},{"type":"integer","value":"345","unit":"month"},{"type":"decimal","value":".","unit":"month"},{"type":"fraction","value":"68","unit":"month"},{"type":"literal","value":" mis yn ôl"}]
+-2,345.5 milltir yr eiliad 9,007,199,254,740,993 milltir yr eiliad
+1 filltir yr eiliad,2 filltir yr eiliad 2,500 milltir yr eiliad
+uk-UA uk-UA one,few,many,other other other other other Китайська (традиційна)
+учора [{"type":"integer","value":"12","unit":"month"},{"type":"group","value":" ","unit":"month"},{"type":"integer","value":"345","unit":"month"},{"type":"decimal","value":",","unit":"month"},{"type":"fraction","value":"68","unit":"month"},{"type":"literal","value":" місяця тому"}]
+-2 345,5 милі на секунду 9 007 199 254 740 993 милі на секунду
+1 миля на секунду,2 милі на секунду 2 500 миль на секунду
+sl sl one,two,few,other few few few few kitajščina (tradicionalna pisava)
+včeraj [{"type":"literal","value":"pred "},{"type":"integer","value":"12","unit":"month"},{"type":"group","value":".","unit":"month"},{"type":"integer","value":"345","unit":"month"},{"type":"decimal","value":",","unit":"month"},{"type":"fraction","value":"68","unit":"month"},{"type":"literal","value":" meseci"}]
+−2345,5 milje na sekundo 9.007.199.254.740.993 milj na sekundo
+1 milja na sekundo,2 milji na sekundo 2500 milj na sekundo
+ar-EG ar-EG zero,one,two,few,many,other one other many other الصينية (التقليدية)
+أمس [{"type":"literal","value":"قبل "},{"type":"integer","value":"١٢","unit":"month"},{"type":"group","value":"٬","unit":"month"},{"type":"integer","value":"٣٤٥","unit":"month"},{"type":"decimal","value":"٫","unit":"month"},{"type":"fraction","value":"٦٨","unit":"month"},{"type":"literal","value":" شهر"}]
+؜-٢٬٣٤٥٫٥ ميل في الثانية ٩٬٠٠٧٬١٩٩٬٢٥٤٬٧٤٠٬٩٩٣ ميلاً في الثانية
+ميل في الثانية,ميلان في الثانية ٢٬٥٠٠ ميل في الثانية
+fr-u-nu-mathbold fr one,many,other one other other other chinois (traditionnel)
+hier [{"type":"literal","value":"il y a "},{"type":"integer","value":"𝟏𝟐","unit":"month"},{"type":"group","value":" ","unit":"month"},{"type":"integer","value":"𝟑𝟒𝟓","unit":"month"},{"type":"decimal","value":",","unit":"month"},{"type":"fraction","value":"𝟔𝟖","unit":"month"},{"type":"literal","value":" mois"}]
+-𝟐 𝟑𝟒𝟓,𝟓 miles par seconde 𝟗 𝟎𝟎𝟕 𝟏𝟗𝟗 𝟐𝟓𝟒 𝟕𝟒𝟎 𝟗𝟗𝟑 miles par seconde
+𝟏 mile par seconde,𝟐 miles par seconde 𝟐 𝟓𝟎𝟎 miles par seconde
+mt mt one,two,few,many,other one other other other Ċiniż (Tradizzjonali)
+lbieraħ [{"type":"integer","value":"12","unit":"month"},{"type":"group","value":",","unit":"month"},{"type":"integer","value":"345","unit":"month"},{"type":"decimal","value":".","unit":"month"},{"type":"fraction","value":"68","unit":"month"},{"type":"literal","value":" xahar ilu"}]
+-2,345.5 mi/s 9,007,199,254,740,993 mi/s
+1 mi/s,2 mi/s 2,500 mi/s
+lv lv zero,one,other one one other other ķīniešu (tradicionālā)
+vakar [{"type":"literal","value":"pirms "},{"type":"integer","value":"12","unit":"month"},{"type":"group","value":" ","unit":"month"},{"type":"integer","value":"345","unit":"month"},{"type":"decimal","value":",","unit":"month"},{"type":"fraction","value":"68","unit":"month"},{"type":"literal","value":" mēnešiem"}]
+-2345,5 jūdzes sekundē 9 007 199 254 740 993 jūdzes sekundē
+1 jūdze sekundē,2 jūdzes sekundē 2500 jūdžu sekundē
+zz en-US one,other other other other other Chinese (Traditional)
+yesterday [{"type":"integer","value":"12","unit":"month"},{"type":"group","value":",","unit":"month"},{"type":"integer","value":"345","unit":"month"},{"type":"decimal","value":".","unit":"month"},{"type":"fraction","value":"68","unit":"month"},{"type":"literal","value":" months ago"}]
+-2,345.5 miles per second 9,007,199,254,740,993 miles per second
+1 mile per second,2 miles per second 2,500 miles per second
+[{"type":"literal","value":"‎","source":"startRange"},{"type":"minusSign","value":"−","source":"startRange"},{"type":"integer","value":"𞥑𞥒","source":"startRange"},{"type":"group","value":",","source":"startRange"},{"type":"integer","value":"𞥓𞥔𞥕","source":"startRange"},{"type":"literal","value":" – ‎","source":"shared"},{"type":"plusSign","value":"+","source":"endRange"},{"type":"integer","value":"𞥙𞥘𞥗","source":"endRange"},{"type":"group","value":",","source":"endRange"},{"type":"integer","value":"𞥖𞥕𞥔","source":"endRange"},{"type":"group","value":",","source":"endRange"},{"type":"integer","value":"𞥓𞥒𞥑","source":"endRange"},{"type":"group","value":",","source":"endRange"},{"type":"integer","value":"𞥐𞥑𞥒","source":"endRange"},{"type":"group","value":",","source":"endRange"},{"type":"integer","value":"𞥓𞥔𞥕","source":"endRange"},{"type":"group","value":",","source":"endRange"},{"type":"integer","value":"𞥖𞥗𞥘","source":"endRange"},{"type":"group","value":",","source":"endRange"},{"type":"integer","value":"𞥙𞥐𞥑","source":"endRange"},{"type":"decimal","value":".","source":"endRange"},{"type":"fraction","value":"𞥒𞥕","source":"endRange"}]
+RangeError
+RangeError
+RangeError
+RangeError
+word
+0,4,7
+word
+0,4,7
+stop
+5
+grapheme
+0,1,2,3,4,5,6,7

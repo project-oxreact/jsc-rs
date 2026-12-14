@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! ECMA-402 PluralRules. CLDR 48 rules for NumberFormat's portable locale
-//! inventory. See plural_data.js and LICENSE-UNICODE for the range data.
+//! ECMA-402 PluralRules. The portable CLDR snapshot is described in
+//! plural_data.js and LICENSE-UNICODE. Live ICU uses the same digit options.
 use super::*;
 
 impl Realm {
@@ -53,17 +53,39 @@ impl Realm {
 
 // Rule availability is independent of localized decimal symbols. Manx and
 // Slovenian use the same decimal digit rounding as the default formatter.
+#[cfg(not(feature = "system-icu"))]
 static LOCALES: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
     let mut locales = number::available_locales().to_vec();
     locales.extend(["gv", "gv-IM", "sl", "sl-SI"].map(String::from));
     locales
 });
 
+fn available() -> &'static [String] {
+    #[cfg(feature = "system-icu")]
+    {
+        number::available_locales()
+    }
+    #[cfg(not(feature = "system-icu"))]
+    {
+        &LOCALES
+    }
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) struct Key {
+    locale: String,
+    kind: &'static str,
+    options: crate::intl_number_format::NumberFormatOptions,
+}
+
 pub(super) struct Rules {
     locale: String,
     decimal: number::Formatter,
     kind: &'static str,
-    categories: &'static str,
+    categories: String,
+    #[cfg(feature = "system-icu")]
+    live: icu::Plural,
+    #[cfg(not(feature = "system-icu"))]
     ranges: &'static str,
 }
 
@@ -72,6 +94,7 @@ impl Rules {
         &self.locale
     }
 
+    #[cfg(not(feature = "system-icu"))]
     fn select(&self, value: &R) -> Result<&'static str, Error> {
         let (coefficient, exponent) = self.decimal.plural_coefficient(value)?;
         let Some(coefficient) = coefficient else {
@@ -167,6 +190,7 @@ impl Rules {
         })
     }
 
+    #[cfg(not(feature = "system-icu"))]
     fn range(&self, start: &str, end: &str) -> Result<&'static str, Error> {
         let categories = self.categories.split(',');
         let index = |key: &str| categories.clone().position(|s| s == key).ok_or(Error::Heap);
@@ -175,6 +199,7 @@ impl Rules {
     }
 }
 
+#[cfg(not(feature = "system-icu"))]
 fn retained_digits(n: u32) -> u32 {
     if n < 1_000_000 {
         n
@@ -199,7 +224,7 @@ impl Runtime<'_> {
             }
             "supportedLocalesOf" => {
                 let locales =
-                    crate::intl::lookup_supported_locales(&LOCALES, &number::list(first)?);
+                    crate::intl::lookup_supported_locales(available(), &number::list(first)?);
                 return self.array(locales.iter().map(|v| R::text(v)).collect());
             }
             "create" => {
@@ -209,28 +234,61 @@ impl Runtime<'_> {
                     "cardinal"
                 };
                 let locale =
-                    crate::intl::lookup_matcher(&LOCALES, &number::list(&args[2])?, "en-US").locale;
-                let decimal = number::Formatter::new(
-                    std::slice::from_ref(&locale),
-                    None,
-                    self.number_options(&args[4..], site)?,
-                )
-                .map_err(|_| self.throw_range_error("invalid plural rules options", site))?;
-                let key = if locale == "pt-PT" {
-                    locale.as_str()
-                } else {
-                    locale.split('-').next().ok_or(Error::Heap)?
-                };
-                let (categories, ranges) = include_str!("plural_data.tsv")
-                    .lines()
-                    .find_map(|line| {
-                        let mut fields = line.split('\t');
-                        if fields.next()? != key || fields.next()? != kind {
-                            return None;
-                        }
-                        Some((fields.next()?, fields.next()?))
-                    })
-                    .ok_or(Error::Heap)?;
+                    crate::intl::lookup_matcher(available(), &number::list(&args[2])?, "en-US")
+                        .locale;
+                let options = self.number_options(&args[4..], site)?;
+                let rules = realm.locales.plural_cache.resolve(
+                    realm.current_global(),
+                    Key {
+                        locale,
+                        kind,
+                        options,
+                    },
+                    |key| {
+                        let locale = key.locale.clone();
+                        let kind = key.kind;
+                        let decimal =
+                            number::Formatter::plural(&locale, &key.options).map_err(|_| {
+                                self.throw_range_error("invalid plural rules options", site)
+                            })?;
+                        #[cfg(feature = "system-icu")]
+                        let (live, categories) = icu::Plural::new(&locale, kind == "ordinal")
+                            .ok_or_else(|| {
+                                self.throw_type_error("failed to initialize PluralRules", site)
+                            })?;
+                        #[cfg(not(feature = "system-icu"))]
+                        let (categories, ranges) = {
+                            let key = if locale == "pt-PT" {
+                                locale.as_str()
+                            } else {
+                                locale.split('-').next().ok_or(Error::Heap)?
+                            };
+                            include_str!("plural_data.tsv")
+                                .lines()
+                                .find_map(|line| {
+                                    let mut fields = line.split('\t');
+                                    if fields.next()? != key || fields.next()? != kind {
+                                        return None;
+                                    }
+                                    Some((fields.next()?, fields.next()?))
+                                })
+                                .ok_or(Error::Heap)?
+                        };
+                        Ok::<_, Error>(Rules {
+                            locale,
+                            decimal,
+                            kind,
+                            #[cfg(feature = "system-icu")]
+                            live,
+                            #[cfg(feature = "system-icu")]
+                            categories,
+                            #[cfg(not(feature = "system-icu"))]
+                            categories: categories.into(),
+                            #[cfg(not(feature = "system-icu"))]
+                            ranges,
+                        })
+                    },
+                )?;
                 let parent = match &args[1] {
                     R::Object(o) => o.identity(),
                     _ => realm.constructor_roots(first)?.services.plural,
@@ -240,16 +298,7 @@ impl Runtime<'_> {
                     .space
                     .new_object(Some(parent))
                     .map_err(|_| Error::Heap)?;
-                realm.locales.plurals.borrow_mut().insert(
-                    id,
-                    Rc::new(Rules {
-                        locale,
-                        decimal,
-                        kind,
-                        categories,
-                        ranges,
-                    }),
-                );
+                realm.locales.plurals.borrow_mut().insert(id, rules);
                 return realm.load(id);
             }
             _ => {}
@@ -279,7 +328,27 @@ impl Runtime<'_> {
                 Err(self.throw_type_error("selectRange requires two arguments", site))
             }
             "check" | "checkRange" => Ok(Word::UNDEFINED.into()),
+            #[cfg(feature = "system-icu")]
+            "select" | "selectRange" => {
+                let a = rule.decimal.input(&args[1])?;
+                let b = if name == "selectRange" {
+                    let b = rule.decimal.input(&args[2])?;
+                    if a.value.is_nan() || b.value.is_nan() {
+                        return Err(self.throw_range_error("invalid plural range", site));
+                    }
+                    Some(b)
+                } else {
+                    None
+                };
+                let category = rule
+                    .live
+                    .select(&rule.decimal.live, &a, b.as_ref())
+                    .ok_or_else(|| self.throw_type_error("failed to select plural rule", site))?;
+                Ok(R::text(&category))
+            }
+            #[cfg(not(feature = "system-icu"))]
             "select" => Ok(R::text(rule.select(&args[1])?)),
+            #[cfg(not(feature = "system-icu"))]
             "selectRange" => {
                 let a = &args[1];
                 let b = &args[2];

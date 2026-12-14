@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
-//! Script-visible NumberFormat. Locale data and numbering systems are a bounded
-//! snapshot shared by the default and system-icu builds. See number_data.js.
-//! Currency, unit and compact patterns are supplied by number_patterns.js.
+//! Script-visible NumberFormat. The system-icu build shares ICU formatting
+//! primitives with PluralRules and RelativeTimeFormat. Portable builds
+//! use the bounded snapshots from number_data.js and number_patterns.js.
 //!
 //! Behavior follows WebKit runtime/IntlNumberFormat{,Constructor,Prototype}.cpp
 //! and IntlNumberFormatInlines.h at 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b.
@@ -36,17 +36,22 @@
 
 mod patterns;
 pub(super) use patterns::duration_unit;
+#[cfg(not(feature = "system-icu"))]
 mod range;
 use super::*;
-use crate::intl::{self, LocaleData, LocaleMatcher, ResolveLocaleOptions};
+use crate::intl;
+#[cfg(not(feature = "system-icu"))]
+use crate::intl::{LocaleData, LocaleMatcher, ResolveLocaleOptions};
 use crate::intl_number_format::*;
 use std::sync::LazyLock;
 
+#[cfg(not(feature = "system-icu"))]
 struct Data {
     locales: Vec<String>,
     rows: HashMap<&'static str, Vec<Symbols>>,
 }
 
+#[cfg(not(feature = "system-icu"))]
 struct Symbols {
     system: &'static str,
     decimal_grouping: (usize, bool),
@@ -58,6 +63,7 @@ struct Symbols {
     exponent: [String; 2],
 }
 
+#[cfg(not(feature = "system-icu"))]
 fn decode(field: &str) -> String {
     field
         .split(',')
@@ -69,6 +75,7 @@ fn decode(field: &str) -> String {
         .collect()
 }
 
+#[cfg(not(feature = "system-icu"))]
 static DATA: LazyLock<Data> = LazyLock::new(|| {
     let mut data = Data {
         locales: Vec::new(),
@@ -157,7 +164,9 @@ static DATA: LazyLock<Data> = LazyLock::new(|| {
     data
 });
 
+#[cfg(not(feature = "system-icu"))]
 struct Systems;
+#[cfg(not(feature = "system-icu"))]
 impl LocaleData for Systems {
     fn supported_values(&mut self, locale: &str, _: &str) -> Vec<String> {
         DATA.rows[locale]
@@ -181,61 +190,106 @@ pub(super) struct Instance {
 }
 pub(super) struct Formatter {
     locale: String,
+    #[cfg(feature = "system-icu")]
+    pub(super) live: icu::Number,
+    #[cfg(feature = "system-icu")]
+    system: String,
+    #[cfg(not(feature = "system-icu"))]
     data: &'static Symbols,
+    #[cfg(not(feature = "system-icu"))]
     default_system: &'static str,
     resolved: ResolvedNumberFormat,
+    #[cfg(not(feature = "system-icu"))]
     patterns: patterns::Patterns,
 }
 
 pub(super) fn available_locales() -> &'static [String] {
-    &DATA.locales
+    #[cfg(not(feature = "system-icu"))]
+    {
+        &DATA.locales
+    }
+    #[cfg(feature = "system-icu")]
+    {
+        duration::data::available()
+    }
 }
 
 pub(super) fn supported(locales: &[String]) -> Vec<String> {
-    intl::lookup_supported_locales(&DATA.locales, locales)
+    intl::lookup_supported_locales(available_locales(), locales)
 }
 
 impl Formatter {
-    pub(super) fn decimal(
-        locales: &[String],
-        system: Option<String>,
-    ) -> Result<Self, NumberFormatError> {
-        Self::new(locales, system, NumberFormatOptions::default())
-    }
-
-    pub(super) fn locale(&self) -> &str {
-        &self.locale
-    }
-
-    pub(super) fn system(&self) -> &str {
-        self.data.system
-    }
-
-    pub(super) fn new(
-        locales: &[String],
-        system: Option<String>,
-        options: NumberFormatOptions,
-    ) -> Result<Self, NumberFormatError> {
+    #[cfg(not(feature = "system-icu"))]
+    pub(super) fn decimal(locale: &intl::ResolvedLocale) -> Result<Self, NumberFormatError> {
         Self::from_key(&Key {
-            locale: Self::resolve(locales, system),
-            options,
+            locale: locale.clone(),
+            options: NumberFormatOptions::default(),
         })
     }
-    fn resolve(locales: &[String], system: Option<String>) -> intl::ResolvedLocale {
-        let mut request = ResolveLocaleOptions::new();
-        if let Some(system) = system {
-            request.set("nu", system);
+    pub(super) fn plural(
+        locale: &str,
+        options: &NumberFormatOptions,
+    ) -> Result<Self, NumberFormatError> {
+        let key = Key {
+            locale: Self::resolve(&[locale.into()], None),
+            options: options.clone(),
+        };
+        #[cfg(feature = "system-icu")]
+        {
+            Self::build(&key, true)
         }
-        intl::resolve_locale(
-            &DATA.locales,
-            locales,
-            "en-US",
-            LocaleMatcher::Lookup,
-            &request,
-            &["nu"],
-            &mut Systems,
-        )
+        #[cfg(not(feature = "system-icu"))]
+        {
+            Self::from_key(&key)
+        }
     }
+    pub(super) fn resolve(locales: &[String], system: Option<String>) -> intl::ResolvedLocale {
+        #[cfg(feature = "system-icu")]
+        let mut locale = duration::data::resolve(locales, system);
+        #[cfg(not(feature = "system-icu"))]
+        let mut locale = {
+            let mut request = ResolveLocaleOptions::new();
+            if let Some(system) = system {
+                request.set("nu", system);
+            }
+            intl::resolve_locale(
+                &DATA.locales,
+                locales,
+                "en-US",
+                LocaleMatcher::Lookup,
+                &request,
+                &["nu"],
+                &mut Systems,
+            )
+        };
+        if locale.extensions.is_empty() {
+            #[cfg(feature = "system-icu")]
+            let default = duration::data::default_system(&locale.data_locale);
+            #[cfg(not(feature = "system-icu"))]
+            let default = DATA.rows[locale.data_locale.as_str()][0].system;
+            locale.extensions.push(("nu".into(), default.into()));
+        }
+        locale
+    }
+    #[cfg(feature = "system-icu")]
+    fn from_key(key: &Key) -> Result<Self, NumberFormatError> {
+        Self::build(key, false)
+    }
+    #[cfg(feature = "system-icu")]
+    fn build(key: &Key, plural: bool) -> Result<Self, NumberFormatError> {
+        let resolved = patterns::resolve(&key.options)?;
+        let live = icu::Number::new(&key.locale, &resolved, plural).ok_or(
+            NumberFormatError::Type("failed to initialize number formatter"),
+        )?;
+        Ok(Self {
+            locale: key.locale.locale.clone(),
+            system: key.locale.extensions[0].1.clone(),
+            resolved,
+            live,
+        })
+    }
+
+    #[cfg(not(feature = "system-icu"))]
     fn from_key(key: &Key) -> Result<Self, NumberFormatError> {
         let resolved = &key.locale;
         let rows = &DATA.rows[resolved.data_locale.as_str()];
@@ -257,6 +311,24 @@ impl Formatter {
 
     // Preserve exact decimal strings. Zero uses the binary64 path because
     // normalizing an all-zero coefficient would discard its sign.
+    #[cfg(feature = "system-icu")]
+    pub(super) fn input(&self, value: &R) -> Result<icu::Input, Error> {
+        self.with_input(value, |input| {
+            icu::Input::new(input).ok_or(Error::StringLimit)
+        })
+    }
+    #[cfg(feature = "system-icu")]
+    fn parts(&self, value: &R) -> Result<Vec<Part>, Error> {
+        let value = self.input(value)?;
+        Ok(self
+            .live
+            .parts(&value, None)
+            .ok_or(Error::Heap)?
+            .into_iter()
+            .map(|p| p.part)
+            .collect())
+    }
+    #[cfg(not(feature = "system-icu"))]
     pub(super) fn parts(&self, value: &R) -> Result<Vec<Part>, Error> {
         self.with_input(value, |input| self.partition(input))
     }
@@ -274,6 +346,10 @@ impl Formatter {
             NumberInput::BigIntDecimal(&text)
         } else {
             let n = value.try_to_number()?;
+            #[cfg(feature = "system-icu")]
+            if !value.is_string_like() {
+                return apply(NumberInput::Number(n));
+            }
             // ICU rounds the shortest decimal representation of a double.
             text = if value.is_string_like() {
                 value.try_display(HOST_STRING_LIMIT)?
@@ -618,7 +694,7 @@ impl Runtime<'_> {
                 Ok(Word::UNDEFINED.into())
             }
             "supportedLocalesOf" => {
-                let locales = intl::lookup_supported_locales(&DATA.locales, &list(first)?);
+                let locales = intl::lookup_supported_locales(available_locales(), &list(first)?);
                 self.array(locales.iter().map(|s| R::text(s)).collect())
             }
             _ => {
@@ -668,14 +744,30 @@ impl Runtime<'_> {
                         Ok(Word::UNDEFINED.into())
                     }
                     "formatRange" | "formatRangeToParts" => {
-                        let start = formatter.parts(&args[1])?;
-                        let end = formatter.parts(&args[2])?;
-                        if start.iter().chain(&end).any(|p| p.kind == PartType::Nan) {
-                            return Err(
-                                self.throw_range_error("Passed numbers are out of range", site)
-                            );
-                        }
-                        let parts = formatter.range(start, end);
+                        #[cfg(feature = "system-icu")]
+                        let parts = {
+                            let start = formatter.input(&args[1])?;
+                            let end = formatter.input(&args[2])?;
+                            if start.value.is_nan() || end.value.is_nan() {
+                                return Err(
+                                    self.throw_range_error("Passed numbers are out of range", site)
+                                );
+                            }
+                            formatter.live.parts(&start, Some(&end)).ok_or_else(|| {
+                                self.throw_type_error("failed to format a range", site)
+                            })?
+                        };
+                        #[cfg(not(feature = "system-icu"))]
+                        let parts = {
+                            let start = formatter.parts(&args[1])?;
+                            let end = formatter.parts(&args[2])?;
+                            if start.iter().chain(&end).any(|p| p.kind == PartType::Nan) {
+                                return Err(
+                                    self.throw_range_error("Passed numbers are out of range", site)
+                                );
+                            }
+                            formatter.range(start, end)
+                        };
                         if name == "formatRange" {
                             Ok(R::text(
                                 &parts.into_iter().map(|p| p.part.value).collect::<String>(),
@@ -736,7 +828,11 @@ impl Runtime<'_> {
 
         let r = &formatter.resolved;
         put("locale", R::text(&formatter.locale))?;
-        put("numberingSystem", R::text(formatter.data.system))?;
+        #[cfg(feature = "system-icu")]
+        let system = &formatter.system;
+        #[cfg(not(feature = "system-icu"))]
+        let system = formatter.data.system;
+        put("numberingSystem", R::text(system))?;
         put(
             "style",
             R::text(match r.style {
