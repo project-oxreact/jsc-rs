@@ -251,9 +251,9 @@ pub(crate) enum BuiltinFrame {
     Uint8(Uint8Function),
     RegExpFlagsGetter,
     DerivedRegExp,
+    /// `RegExp` with an object argument; `construct` is `new RegExp`.
     RegExp {
-        pattern: bool,
-        flags: bool,
+        construct: bool,
     },
     BigInt,
     BigIntAsN {
@@ -614,15 +614,10 @@ impl BuiltinFrame {
             {
                 return Some(Self::DerivedRegExp);
             }
+            // An object argument has hooks to run; primitives stay with the host.
             Some(HostConstructor::RegExp) => {
-                // Branded patterns use their internal matcher. Ordinary
-                // patterns and flags use ToString, in that order.
-                let pattern = args.first().is_some_and(|v| {
-                    !v.is_regexp() && !v.as_scalar().is_some_and(Word::is_undefined)
-                });
-                let flags = matches!(args.get(1), Some(R::Object(_)));
-                return ((input_object && pattern) || flags)
-                    .then_some(Self::RegExp { pattern, flags });
+                return (input_object || matches!(args.get(1), Some(R::Object(_))))
+                    .then_some(Self::RegExp { construct });
             }
             Some(HostConstructor::Wasm(WasmFunction::ModuleCustomSections))
                 if !construct && matches!(args.get(1), Some(R::Object(_))) =>

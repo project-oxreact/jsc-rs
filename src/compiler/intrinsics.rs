@@ -1067,28 +1067,18 @@ impl Compiler<'_> {
             SymbolFor => return Ok((self.symbol_for(&[first], call)?, 1)),
             FromCharCode => return Ok((self.numeric_list(Host::StringFromCharCode)?, 0)),
             FromCodePoint => return Ok((self.numeric_list(Host::StringFromCodePoint)?, 0)),
-            RegExp { pattern, flags } => {
-                let source = if pattern {
-                    self.emit_call(
-                        Callee::Host(Host::CheckRegExpPattern),
-                        &[first],
-                        call,
-                        false,
-                    )?;
-                    self.regexp_argument(first, call)?
+            RegExp { construct } => {
+                let form = if construct {
+                    regex_protocol::RegExpForm::Construct
                 } else {
-                    first
+                    regex_protocol::RegExpForm::Call
                 };
-                let flags = if flags {
-                    self.regexp_argument(first + 1, call)?
-                } else {
-                    first + 1
-                };
-                // After conversion both inputs are primitive. Call and new
-                // have identical behavior on these inputs.
-                (Host::RegExpConstructor, vec![source, flags])
+                return Ok((self.regexp_constructor_frame(first, form)?, 2));
             }
-            DerivedRegExp => return Ok((self.derived_regexp(first)?, 2)),
+            DerivedRegExp => {
+                let form = regex_protocol::RegExpForm::Derived;
+                return Ok((self.regexp_constructor_frame(first, form)?, 2));
+            }
             RegExpFlagsGetter => {
                 return Ok((self.regexp_flags_getter(&[first - 1], call)?, 0));
             }

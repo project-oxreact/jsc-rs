@@ -311,7 +311,6 @@ pub(super) enum Host {
     RegExpConstructor,
     RegExpValue,
     /// Steps used by the bytecode lowering of `RegExp.prototype.test`.
-    CheckRegExpPattern,
     RegExpExecReceiver,
     NumberReceiver,
     /// A member of a WebAssembly prototype run with its first input as the
@@ -2927,17 +2926,6 @@ impl Builtin {
             }
             Host::WasmReceiver(function) => {
                 return runtime.wasm_function(function, first, &args[1..], false, None, site);
-            }
-            Host::CheckRegExpPattern => {
-                if let RuntimeValue::Object(o) = first
-                    && o.has_well_known(WellKnown::Match)?
-                {
-                    return Err(Error::Unsupported {
-                        offset: site.offset,
-                        opcode: "custom RegExp match protocol",
-                    });
-                }
-                return Ok(first.clone());
             }
             Host::RegExpExecReceiver => {
                 if !first.is_regexp() {
