@@ -1471,10 +1471,8 @@ pub(crate) fn parse_plain_date_time_string(input: &str) -> Result<PlainDateTime,
         );
         match cur.peek() {
             Some(b'Z' | b'z') => return Err(invalid()),
-            Some(b'+' | b'-') => {
-                if parse_utc_offset(&mut cur, true).is_none() {
-                    return Err(invalid());
-                }
+            Some(b'+' | b'-') if parse_utc_offset(&mut cur, true).is_none() => {
+                return Err(invalid());
             }
             _ => {}
         }

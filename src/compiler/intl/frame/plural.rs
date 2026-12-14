@@ -4,14 +4,7 @@ use super::*;
 use crate::intl::Service::Plural;
 
 impl Compiler<'_> {
-    pub(in crate::compiler) fn intl_plural_construct(
-        &mut self,
-        construct: bool,
-    ) -> Result<(i32, usize)> {
-        if !construct {
-            self.throw_error("TypeError", "Intl.PluralRules must be constructed with new")?;
-            return Ok((self.constant(Word::UNDEFINED)?, 0));
-        }
+    pub(in crate::compiler) fn intl_plural_construct(&mut self) -> Result<(i32, usize)> {
         let target = FIRST_ARGUMENT as i32 - 1;
         let prototype = self.iterator_member(target, "prototype")?;
         let (locales, options) = self.intl_locales_and_options()?;

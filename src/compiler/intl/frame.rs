@@ -541,7 +541,11 @@ impl Compiler<'_> {
     ) -> Result<(i32, usize)> {
         match service {
             crate::intl::Service::List => self.intl_list_construct(construct),
-            crate::intl::Service::Plural => self.intl_plural_construct(construct),
+            crate::intl::Service::Plural if construct => self.intl_plural_construct(),
+            crate::intl::Service::Plural => {
+                self.throw_error("TypeError", "Intl.PluralRules must be constructed with new")?;
+                Ok((self.constant(Word::UNDEFINED)?, 0))
+            }
             crate::intl::Service::Relative => self.intl_relative_construct(construct),
             crate::intl::Service::DisplayNames if construct => self.intl_display_names_construct(),
             crate::intl::Service::DisplayNames => self.intl_display_names_call(),
