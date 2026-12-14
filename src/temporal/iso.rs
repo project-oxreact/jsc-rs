@@ -523,8 +523,11 @@ pub(crate) fn format_iso_date(date: PlainDate) -> String {
 pub(crate) fn format_plain_date(date: PlainDate, show: ShowCalendarName) -> String {
     let base = format_iso_date(date);
     match show {
-        ShowCalendarName::Auto | ShowCalendarName::Never => base,
-        ShowCalendarName::Always => format!("{base}[u-ca={}]", date.calendar.as_str()),
+        ShowCalendarName::Never => base,
+        ShowCalendarName::Auto if date.calendar == CalendarId::Iso8601 => base,
+        ShowCalendarName::Auto | ShowCalendarName::Always => {
+            format!("{base}[u-ca={}]", date.calendar.as_str())
+        }
         ShowCalendarName::Critical => format!("{base}[!u-ca={}]", date.calendar.as_str()),
     }
 }

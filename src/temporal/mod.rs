@@ -197,29 +197,8 @@ impl TemporalError {
     }
 }
 
-/// ISO 8601 calendar identifier (the sole calendar implemented in this slice).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub(crate) enum CalendarId {
-    #[default]
-    Iso8601,
-}
-
-impl CalendarId {
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Iso8601 => "iso8601",
-        }
-    }
-
-    /// Recognizes built-in calendar identifiers supported by this ISO-only slice.
-    pub(crate) fn from_builtin_str(s: &str) -> Option<Self> {
-        if s.eq_ignore_ascii_case("iso8601") {
-            Some(Self::Iso8601)
-        } else {
-            None
-        }
-    }
-}
+mod calendars;
+pub(crate) use calendars::CalendarId;
 
 /// Temporal overflow handling (`"constrain"` or `"reject"`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
