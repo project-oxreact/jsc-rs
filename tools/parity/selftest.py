@@ -323,14 +323,18 @@ def main() -> int:
             "foreign library is named",
         )
 
-        # When the build carries the tier features, the matrix records 55
+        # When the build carries every tier feature, the matrix records 55
         # pairs and a replay missing one mode row is unusable input.
-        probe = subprocess.run(
-            [shell, "--auto-jit", "-e", "print(1)"],
-            capture_output=True,
-            timeout=60,
+        probe = all(
+            subprocess.run(
+                [shell, flag, "-e", "print(1)"],
+                capture_output=True,
+                timeout=60,
+            ).returncode
+            == 0
+            for flag in ("--baseline-jit", "--dfg-tier", "--ftl-jit", "--auto-jit")
         )
-        if probe.returncode == 0:
+        if probe:
             matrix = run_gate(
                 [
                     "--cases",
