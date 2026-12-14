@@ -152,3 +152,190 @@ fn symbol_construct_diagnostics() {
         "TypeError function is not a constructor (evaluating 'super(...args)')\nTypeError function is not a constructor (evaluating 'super()')",
     );
 }
+
+#[test]
+fn label_errors_use_the_offending_utf16_token() {
+    for (statement, token, message) in [
+        (
+            "break missing",
+            "missing",
+            "Cannot use the undeclared label 'missing'.",
+        ),
+        (
+            r"continue aw\u0061it",
+            r"aw\u0061it",
+            "Cannot use the undeclared label 'await'.",
+        ),
+        (
+            "target: {continue target",
+            "target",
+            "Cannot continue to the label 'target' as it is not targeting a loop.",
+        ),
+    ] {
+        let close = if statement.contains('{') { "}" } else { "" };
+        let source = format!(";\r\n'😀'; {statement}\r\n;{close}");
+        let units: Vec<_> = source.encode_utf16().collect();
+        let start = source[..source.rfind(token).unwrap()]
+            .encode_utf16()
+            .count();
+        let end = start + token.encode_utf16().count();
+        for (goal, err) in [
+            ("checkScriptSyntax", parse(&units).err()),
+            ("checkModuleSyntax", parse_module(&units).err()),
+        ] {
+            let span = err.expect(&source).span;
+            assert_eq!(span.range(), start..end);
+            assert_eq!((span.start.line, span.start.column), (2, start - 3));
+            assert_eq!((span.end.line, span.end.column), (2, end - 3));
+            check(
+                &format!("try{{{goal}({source:?})}}catch(e){{print(e)}}"),
+                &format!("SyntaxError: {message}:2"),
+            );
+        }
+    }
+}
+
+#[test]
+fn contextual_label_diagnostics() {
+    check(
+        r#"for (let [goal,src] of [
+            [checkScriptSyntax, "function* g(){\nyield: 1}"],
+            [checkModuleSyntax, "function* g(){\nyield: 1}"],
+            [checkModuleSyntax, "function f(){\nawait: 1}"],
+            [checkModuleSyntax, "async function f(){\nawait: 1}"],
+            [checkModuleSyntax, "aw\\u0061it: 1"],
+            [checkScriptSyntax, "x: x:\n;"],
+            [checkScriptSyntax, "x: {x:\n;}"],
+            [checkScriptSyntax, "x: {function f(){break x\n;}}"],
+            [checkScriptSyntax, "x: {break\nx;}"],
+            [checkScriptSyntax, "x: while(0){class C{static {continue x;}}}"]
+        ]) try {goal(src);print("accepted")} catch(e) {print(e)}"#,
+        r"SyntaxError: Cannot use 'yield' as a label in a generator function.:2
+SyntaxError: Cannot use 'yield' as a label in strict mode.:2
+SyntaxError: Cannot use 'await' as a label in a module.:2
+SyntaxError: Cannot use 'await' as a label in an async function.:2
+SyntaxError: Unexpected escaped characters in keyword token: 'aw\u0061it':1
+SyntaxError: Unexpected token ';'. Attempted to redeclare the label 'x'.:2
+SyntaxError: Unexpected token ';'. Cannot find scope for the label 'x'.:2
+SyntaxError: Cannot use the undeclared label 'x'.:1
+SyntaxError: 'break' is only valid inside a switch or loop statement.:2
+SyntaxError: 'continue' cannot cross static block boundary.:1",
+    );
+}
+
+#[test]
+fn runtime_error_origins() {
+    check(
+        r#"class T extends Symbol {constructor(){
+    super("a");
+}}
+try {new T()} catch(e) {print(e.name,e.line,e.column,e.message)}
+try { try{throw []}catch([a=x,x]){print("bad")} }catch(e){print(e.name,e.line,e.column,e.message)}"#,
+        r#"TypeError 2 10 function is not a constructor (evaluating 'super("a")')
+ReferenceError 5 30 Cannot access 'x' before initialization."#,
+    );
+}
+
+#[test]
+fn implicit_super_has_its_own_source_origin() {
+    check(
+        r#"class S extends Symbol {}
+class T extends S {}
+class V extends Symbol {constructor(...a){super(...a)}}
+for(let c of [S,T,V])try{new c()}catch(e){
+    print(e.name,e.line,e.column,typeof e.sourceURL,e.stack.split("\n")[0])
+}"#,
+        "TypeError 1 28 undefined Symbol@[native code]\nTypeError 1 28 undefined Symbol@[native code]\nTypeError 3 48 string Symbol@[native code]",
+    );
+}
+
+#[test]
+fn catch_errors_keep_name_spans_and_report_the_validation_line() {
+    for (source, name, diagnostic) in [
+        (
+            "try{}catch([x,\n...x\n]){}",
+            "x",
+            "Unexpected identifier 'x'. Cannot declare a lexical variable twice: 'x'.:3",
+        ),
+        (
+            "try{}catch([x,\nx=1]){}",
+            "x",
+            "Unexpected identifier 'x'. Cannot declare a lexical variable twice: 'x'.:2",
+        ),
+        (
+            "try{}catch({x,\nx\n}){}",
+            "x",
+            "Unexpected token '}'. Cannot declare a lexical variable twice: 'x'.:3",
+        ),
+        (
+            "try{}catch([x]){let x\n}",
+            "x",
+            "Cannot declare a let variable twice: 'x'.:2",
+        ),
+        (
+            "try{}catch({x}){{var x\n}}",
+            "x",
+            "Cannot declare a var variable that shadows a let/const/class variable: 'x'.:2",
+        ),
+        (
+            "try{}catch({x}){function x()\n{\n}\n}",
+            "x",
+            "Cannot declare a function that shadows a let/const/class/function variable 'x'.:4",
+        ),
+        (
+            "try{}catch({x} \n= {}){}",
+            "=",
+            "Unexpected token '='. Expected ')' to end a 'catch' target.:2",
+        ),
+        (
+            "try{}catch([...a,\nb]){}",
+            ",",
+            "Unexpected token ','. Expected a closing ']' following a rest element destructuring pattern.:1",
+        ),
+        (
+            "'use strict';try{}catch({eval\n}){}",
+            "eval",
+            "Cannot destructure to a variable named 'eval' in strict mode.:2",
+        ),
+        (
+            "'use strict';try{}catch(arguments\n){}",
+            "arguments",
+            "Cannot declare a catch variable named 'arguments' in strict mode.:2",
+        ),
+    ] {
+        let units: Vec<_> = source.encode_utf16().collect();
+        let start = source.rfind(name).unwrap();
+        for (goal, result) in [
+            ("checkScriptSyntax", parse(&units).err()),
+            ("checkModuleSyntax", parse_module(&units).err()),
+        ] {
+            assert_eq!(
+                result.expect(source).span.range(),
+                start..start + name.len()
+            );
+            check(
+                &format!("try{{{goal}({source:?})}}catch(e){{print(e)}}"),
+                &format!("SyntaxError: {diagnostic}"),
+            );
+        }
+    }
+    check(
+        r#"try{checkModuleSyntax("try{}catch({await\n}){}")}catch(e){print(e)}"#,
+        "SyntaxError: Cannot use 'await' as a catch parameter name in a module.:2",
+    );
+}
+
+#[test]
+fn abrupt_property_assignment_reaches_the_right_catch_binding() {
+    check(
+        r#"function run(simple,failKey) {
+    let log=[], key={[Symbol.toPrimitive](hint){log.push(hint);if(failKey)throw ["key"];return "a"}};
+    let obj={get a(){log.push("get");return 1},set a(v){log.push("set")}};
+    function rhs(){log.push("rhs"); throw ["rhs"]}
+    try { if(simple)obj[key]=rhs();else obj[key]+=rhs() }
+    catch([reason]) {print(simple,failKey,log.join(","),reason)}
+}
+for (let a of [true,false]) for(let b of [true,false]) run(a,b)"#,
+        "true true rhs rhs\ntrue false rhs rhs\nfalse true string key\nfalse false string,get,rhs rhs",
+    );
+}

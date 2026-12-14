@@ -824,12 +824,12 @@ pub(crate) fn parse_plain_date_string(input: &str) -> Option<ParsedPlainDateStri
     })
 }
 
-/// Short partial dates admit annotations but no time. Full forms validate
-/// the complete date before discarding the unrepresented component.
+/// Parse the syntax before the options read. Preserve the full ISO date
+/// until calendar projection can check its limits after that read.
 pub(super) fn parse_partial_date(
     input: &str,
     year_month: bool,
-) -> Option<(i32, u8, u8, CalendarId)> {
+) -> Option<(i32, u8, u8, Option<&str>)> {
     let (year, month, day, calendar) = if let Some(date) = parse_plain_date_string(input) {
         (date.year, date.month, date.day, date.calendar)
     } else {
@@ -847,17 +847,7 @@ pub(super) fn parse_partial_date(
         }
         (year, month, day, calendar)
     };
-    let id = CalendarId::from_builtin_str(calendar.unwrap_or("iso8601"))?;
-    // ISO month-days can drop the input year immediately. Other calendars
-    // must first convert the entire ISO date to a calendar date.
-    if !year_month && id != CalendarId::Iso8601 && !is_iso_date_within_limits(year, month, day) {
-        return None;
-    }
-    Some(if year_month {
-        (year, month, 1, id)
-    } else {
-        (1972, month, day, id)
-    })
+    Some((year, month, day, calendar))
 }
 
 /// Validates and constructs a [`PlainDate`] from an ISO date-time string.

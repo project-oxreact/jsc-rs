@@ -253,6 +253,18 @@ impl<'a> Lexer<'a> {
         self.pos
     }
 
+    /// Preserve the spelling of an escaped keyword in a diagnostic.
+    pub(crate) fn spelling(&self, span: Span) -> String {
+        match self.source {
+            Source::Latin1(bytes) => bytes[span.range()]
+                .iter()
+                .copied()
+                .map(char::from)
+                .collect(),
+            Source::Utf16(units) => String::from_utf16_lossy(&units[span.range()]),
+        }
+    }
+
     /// Range of the last sourceURL value scanned so far, in source units.
     /// An empty or malformed directive clears the previous value.
     pub fn source_url(&self) -> Option<Range<usize>> {

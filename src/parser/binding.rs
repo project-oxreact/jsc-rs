@@ -62,6 +62,7 @@ impl<'a> Parser<'a> {
         Parser {
             lexer: self.lexer.clone(),
             before_token: self.before_token.clone(),
+            shell_diagnostic: self.shell_diagnostic,
             token: self.token.clone(),
             end: self.end,
             program: Program::default(),
@@ -130,14 +131,18 @@ impl<'a> Parser<'a> {
         result
     }
 
-    pub(super) fn catch_parameter(&mut self) -> Parsed<BindingElement> {
-        self.binding_element(Site::Catch)
+    pub(super) fn catch_parameter(&mut self, scope: &mut Scope) -> Parsed<BindingElement> {
+        self.binding_element(Site::Catch, Some(scope))
     }
 
     // A rest element in an array or parameter list can itself be a pattern.
     // In an object it must be an identifier. No rest position allows a
     // default or a following comma.
-    fn binding_element(&mut self, site: Site) -> Parsed<BindingElement> {
+    fn binding_element(
+        &mut self,
+        site: Site,
+        mut catch: Option<&mut Scope>,
+    ) -> Parsed<BindingElement> {
         let start = self.token.span.start;
         let rest = matches!(site, Site::List | Site::ObjectRest) && self.eat("...");
         let name_only = matches!(site, Site::Shorthand | Site::ObjectRest);
@@ -150,9 +155,14 @@ impl<'a> Parser<'a> {
                     elements.push(None);
                     continue;
                 }
-                let element = self.binding_element(Site::List)?;
+                let element = self.binding_element(Site::List, catch.as_deref_mut())?;
                 let last = element.rest;
                 elements.push(Some(element));
+                if last && !self.at("]") {
+                    return Err(self.syntax_expected(
+                        "Expected a closing ']' following a rest element destructuring pattern.",
+                    ));
+                }
                 if last || !self.eat(",") {
                     break;
                 }
@@ -175,9 +185,14 @@ impl<'a> Parser<'a> {
                     self.expect(":")?;
                     (Some(key), Site::Single)
                 };
-                let value = self.binding_element(site)?;
+                let value = self.binding_element(site, catch.as_deref_mut())?;
                 let rest = value.rest;
                 properties.push(ObjectBinding { key, value });
+                if rest && !self.at("}") {
+                    return Err(self.syntax_expected(
+                        "Expected a closing '}' following a rest element destructuring pattern.",
+                    ));
+                }
                 if rest || !self.eat(",") {
                     break;
                 }
@@ -185,6 +200,8 @@ impl<'a> Parser<'a> {
             self.expect("}")?;
             self.depth -= 1;
             BindingPattern::Object(properties)
+        } else if let Some(scope) = catch {
+            BindingPattern::Identifier(self.catch_identifier(&site, scope)?)
         } else {
             BindingPattern::Identifier(self.identifier()?)
         };
@@ -199,6 +216,78 @@ impl<'a> Parser<'a> {
             rest,
             span: self.span_since(start),
         })
+    }
+
+    // Check names as they are parsed. A rest prefix or initializer is
+    // part of the binding element, but not of the offending identifier.
+    fn catch_identifier(&mut self, site: &Site, scope: &mut Scope) -> Parsed<String> {
+        let span = self.token.span;
+        let shorthand = matches!(site, Site::Shorthand);
+        let reserved = match self.token.kind {
+            TokenKind::Keyword("await")
+                if self.function_scope != 0 && self.await_mode != KeywordMode::Identifier =>
+            {
+                Some(("await", "an async function"))
+            }
+            TokenKind::Keyword("await") if self.lexer.mode == Mode::Module => {
+                Some(("await", "a module"))
+            }
+            TokenKind::Keyword(word @ ("yield" | "let")) if self.strict() => {
+                Some((word, "strict mode"))
+            }
+            TokenKind::Keyword("yield") if self.yield_mode != KeywordMode::Identifier => {
+                Some(("yield", "a generator function"))
+            }
+            _ => None,
+        };
+        if let Some((word, context)) = reserved {
+            if self.token.escaped {
+                return Err(self.escaped_keyword_error());
+            }
+            if shorthand && self.shell_diagnostic {
+                self.bump();
+            }
+            let message = if shorthand && word != "await" {
+                format!("Cannot use abbreviated destructuring syntax for keyword '{word}'.")
+            } else {
+                format!("Cannot use '{word}' as a catch parameter name in {context}.")
+            };
+            return Err(self.error(&message));
+        }
+        let name = self.identifier()?;
+        let simple = matches!(site, Site::Catch);
+        let error_span = if self.shell_diagnostic {
+            self.token.span
+        } else {
+            span
+        };
+        if self.strict() && matches!(name.as_str(), "eval" | "arguments") {
+            let message = if simple {
+                format!("Cannot declare a catch variable named '{name}' in strict mode.")
+            } else {
+                format!("Cannot destructure to a variable named '{name}' in strict mode.")
+            };
+            return Err(ParseError {
+                span: error_span,
+                message,
+            });
+        }
+        // Annex B allows var redeclaration only for a simple catch parameter.
+        if simple {
+            scope.vars.insert(name.clone());
+        } else if !scope.lexical.insert(name.clone()) {
+            let detail = format!("Cannot declare a lexical variable twice: '{name}'.");
+            let message = if shorthand {
+                self.syntax_expected(&detail).message
+            } else {
+                format!("Unexpected identifier '{name}'. {detail}")
+            };
+            return Err(ParseError {
+                span: error_span,
+                message,
+            });
+        }
+        Ok(name)
     }
 
     pub(super) fn declaration(
@@ -224,7 +313,7 @@ impl<'a> Parser<'a> {
                 }));
             }
             let first_token = self.token.span;
-            let binding = self.binding_element(Site::Declarator { allow_in })?;
+            let binding = self.binding_element(Site::Declarator { allow_in }, None)?;
             let mut names = Vec::new();
             binding.names(&mut names);
             for (name, span) in names {
@@ -238,7 +327,7 @@ impl<'a> Parser<'a> {
                     check_strict_binding(name, span)?;
                 }
                 if let Err(error) = self.declare(kind, name, span) {
-                    if self.lexer.mode == Mode::Module {
+                    if self.dynamic_parameters_end.is_none() {
                         let message = match kind {
                             DeclKind::Let | DeclKind::Const
                                 if !matches!(binding.pattern, BindingPattern::Identifier(_)) =>
@@ -321,7 +410,7 @@ impl<'a> Parser<'a> {
         let mut params = Vec::new();
         match method {
             MethodKind::Getter => {}
-            MethodKind::Setter => params.push(self.binding_element(Site::Single)?),
+            MethodKind::Setter => params.push(self.binding_element(Site::Single, None)?),
             MethodKind::Ordinary => {
                 while !self.at(")") {
                     if self.lexer.mode == Mode::Module
@@ -331,7 +420,7 @@ impl<'a> Parser<'a> {
                             self.error("Cannot use 'await' as a parameter name in a module.")
                         );
                     }
-                    let param = self.binding_element(Site::List)?;
+                    let param = self.binding_element(Site::List, None)?;
                     let last = param.rest;
                     params.push(param);
                     if last || !self.eat(",") {

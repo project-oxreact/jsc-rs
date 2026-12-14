@@ -19,7 +19,11 @@ impl ParseGoal {
     }
     pub(crate) fn check(self, source: &[u16]) -> Parsed<()> {
         match self {
-            Self::Script => parse(source).map(drop),
+            Self::Script => {
+                let mut parser = script_parser(source, false, Context::Script);
+                parser.shell_diagnostic = true;
+                parse_script_body(parser, HashSet::new()).map(drop)
+            }
             Self::Module => module::parse(source, true).map(drop),
         }
     }
@@ -49,6 +53,13 @@ fn unexpected(token: &TokenKind) -> String {
 }
 
 impl Parser<'_> {
+    pub(super) fn escaped_keyword_error(&self) -> ParseError {
+        self.error(&format!(
+            "Unexpected escaped characters in keyword token: '{}'",
+            self.lexer.spelling(self.token.span)
+        ))
+    }
+
     pub(super) fn syntax_expected(&self, detail: &str) -> ParseError {
         let mut message = unexpected(&self.token.kind);
         if !detail.is_empty() && self.token.kind != TokenKind::Eof {
@@ -84,6 +95,17 @@ impl ParseError {
                     unexpected(&next.kind),
                     &text["duplicate shorthand binding ".len()..]
                 )
+            }
+            // Simple declarations check for conflicts just after consuming
+            // the identifier, before an initializer (if any) is parsed.
+            text if text.starts_with("Cannot declare a var variable that shadows ")
+                || text.starts_with("Cannot declare a let variable twice:")
+                || text.starts_with("Cannot declare a const variable twice:") =>
+            {
+                let mut lexer = Lexer::utf16(&source[self.span.start.offset..]);
+                lexer.next_token();
+                line += lexer.next_token().span.start.line - 1;
+                text.into()
             }
             // The analyzer leaves the shell ParserError unset.
             "invalid import attribute" => return "SyntaxError: :-1".into(),

@@ -150,3 +150,96 @@ month=2|literal=/|day=29
 RangeError",
     );
 }
+
+#[test]
+fn partial_bags_coerce_once_and_propagate_abrupt_completion() {
+    compare(
+        r#"
+        const {PlainYearMonth:Y,PlainMonthDay:M}=Temporal;
+        const m=new M(2,29,"buddhist");
+        let trace=[], stop={};
+        function bag(fail){
+            const target={calendar:"buddhist",era:"BE",eraYear:2567.9,year:2567.1,month:2,day:29};
+            return new Proxy(target,{get(o,k){
+                trace.push(k);
+                if(k==="calendar" || o[k]===undefined)return o[k];
+                return {[Symbol.toPrimitive](hint){
+                    trace.push(hint);
+                    if(k===fail)throw stop;
+                    return o[k];
+                }};
+            }});
+        }
+        const options={get overflow(){trace.push("overflow");return "reject"}};
+        for(const f of [a=>Y.from(a,options),a=>M.from(a,options),a=>m.toPlainDate(a)]){
+            for(const fail of ["","era","eraYear","year"]){
+                trace=[];
+                try {print(f(bag(fail)).toJSON(),trace.join(","))}
+                catch(e){print(e===stop,trace.join(","))}
+            }
+        }
+        "#,
+        "2024-02-01[u-ca=buddhist] calendar,era,string,eraYear,number,month,number,monthCode,year,number,overflow
+true calendar,era,string
+true calendar,era,string,eraYear,number
+true calendar,era,string,eraYear,number,month,number,monthCode,year,number
+1972-02-29[u-ca=buddhist] calendar,day,number,era,string,eraYear,number,month,number,monthCode,year,number,overflow
+true calendar,day,number,era,string
+true calendar,day,number,era,string,eraYear,number
+true calendar,day,number,era,string,eraYear,number,month,number,monthCode,year,number
+2024-02-29[u-ca=buddhist] era,string,eraYear,number,year,number
+true era,string
+true era,string,eraYear,number
+true era,string,eraYear,number,year,number",
+    );
+}
+
+#[test]
+fn partial_limits_are_checked_after_options_and_era_pairing() {
+    compare(
+        r#"
+        const {PlainYearMonth:Y,PlainMonthDay:M}=Temporal;
+        const calendar="buddhist", md=new M(2,29,calendar);
+        const stop={};
+        for(const s of ["-271821-04-18","-271821-04-19","+275760-09-13","+275760-09-14","2023-02-29"]){
+            const annotated=s+"[u-ca=buddhist]";
+            try {print(M.from(annotated,{get overflow(){throw stop}}).toJSON())}
+            catch(e){print(e===stop?"overflow":e.name)}
+            try {print(M.from(annotated).toJSON())}
+            catch(e){print(e.name)}
+        }
+        for(const f of [
+            ()=>md.toPlainDate({year:1e100,era:"be"}),
+            ()=>md.toPlainDate({year:1e100,eraYear:1}),
+            ()=>md.toPlainDate({eraYear:300001,era:"be"}),
+            ()=>Y.from({year:-300000,month:1,calendar}),
+            ()=>Y.from({year:-271278,month:4,calendar}),
+            ()=>Y.from({year:276303,month:9,calendar}),
+            ()=>Y.from({year:276303,month:10,calendar}),
+            ()=>md.with({monthCode:"M02L"}),
+            ()=>md.with({year:2566},{overflow:"reject"}),
+            ()=>M.from({calendar,monthCode:"M13",day:1})
+        ])try{print(f().toJSON())}catch(e){print(e.name,e.message)}
+        "#,
+        "overflow
+RangeError
+overflow
+1972-04-19[u-ca=buddhist]
+overflow
+1972-09-13[u-ca=buddhist]
+overflow
+RangeError
+RangeError
+RangeError
+TypeError era and eraYear must both be present or both absent
+TypeError era and eraYear must both be present or both absent
+RangeError eraYear is not within representable range
+RangeError YearMonth is not within representable range
+-271821-04-01[u-ca=buddhist]
++275760-09-01[u-ca=buddhist]
+RangeError YearMonth is not within representable range
+RangeError monthCode is not valid for this calendar
+RangeError Day is out of range for the given month
+RangeError monthCode is not valid for this calendar",
+    );
+}
