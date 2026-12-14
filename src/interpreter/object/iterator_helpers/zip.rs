@@ -99,6 +99,7 @@ impl Runtime<'_> {
             callback: Value::UNDEFINED,
             count: 0.,
             inner: None,
+            window: None,
             zip: Some(Box::new(zip)),
         };
         realm.iterator_object(realm.prototypes()?.iterator.helper, Slot::Lazy(helper))
