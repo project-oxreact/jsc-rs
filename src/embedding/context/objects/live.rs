@@ -225,7 +225,7 @@ impl OpaqueJSContext {
             mutation::data(values.get(id)).is_some_and(|(_, p)| p.live_owner == Some(self.id))
                 || matches!(values.get(id).map(|e| &e.value), Some(Value::Symbol(_)))
         });
-        self.retire_objects(&mut dead, session.handles.roots.len());
+        let finalizers = self.retire_objects(&mut dead, session.handles.roots.len());
         for id in &dead {
             if let Some(entry) = values.remove(id)
                 && let Some((_, props)) = mutation::data(Some(&entry))
@@ -237,6 +237,8 @@ impl OpaqueJSContext {
                 }
             }
         }
+        drop(values);
+        crate::embedding::ffi::Finalizer::run_all(finalizers);
         result.map_err(|_| Failure::Execution)
     }
 }

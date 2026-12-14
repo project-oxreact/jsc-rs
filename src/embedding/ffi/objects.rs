@@ -141,14 +141,22 @@ pub extern "C" fn JSObjectMake(
     class: super::JSClassRef,
     data: *mut std::ffi::c_void,
 ) -> JSObjectRef {
-    value_ref(OpaqueJSContext::lookup(ctx.addr()).and_then(|ctx| {
-        if class.is_null() {
-            ctx.make_object(None).ok()
-        } else {
-            ctx.make_class_object(class.addr(), data)
+    let Some(context) = OpaqueJSContext::lookup(ctx.addr()) else {
+        return ptr::null_mut();
+    };
+    let object = if class.is_null() {
+        context.make_object(None).ok()
+    } else {
+        context.make_class_object(class.addr(), data)
+    };
+    if let Some(object) = object {
+        for initialize in context.initializers(object) {
+            // SAFETY: The class creator guarantees live C functions. The
+            // context and the new object are live, and no lock is held.
+            unsafe { initialize(ctx, ptr::without_provenance_mut(object)) };
         }
-    }))
-    .cast_mut()
+    }
+    value_ref(object).cast_mut()
 }
 
 /// Create an array containing each supplied value, even a single number.

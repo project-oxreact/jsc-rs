@@ -14,6 +14,7 @@ use std::ffi::{c_int, c_void};
 use std::ptr;
 use std::sync::Arc;
 
+mod classes;
 mod construct;
 mod diagnostics;
 mod functions;
@@ -23,6 +24,8 @@ mod private;
 mod scripts;
 mod typed;
 mod values;
+pub(in crate::embedding) use classes::ClassSpec;
+pub use classes::*;
 pub use construct::*;
 pub use functions::*;
 pub use names::*;
