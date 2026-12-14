@@ -148,3 +148,28 @@ fn locale_fields_script_region_and_keyword_fallbacks() {
         include_str!("parity2_06_datetime/locale_fields.txt"),
     );
 }
+
+#[test]
+fn localized_interval_fields_sources_and_folds() {
+    compare(
+        include_str!("parity2_06_datetime/interval_fields.js"),
+        include_str!("parity2_06_datetime/interval_fields.txt"),
+    );
+}
+
+#[test]
+fn default_fields_for_date_methods_and_formatter() {
+    compare(
+        include_str!("parity2_06_datetime/selection.js"),
+        include_str!("parity2_06_datetime/selection.txt"),
+    );
+}
+
+#[test]
+#[cfg(feature = "system-icu")]
+fn calendar_parts_across_lunar_new_year() {
+    compare(
+        include_str!("parity2_06_datetime/calendar_parts.js"),
+        include_str!("parity2_06_datetime/calendar_parts.txt"),
+    );
+}

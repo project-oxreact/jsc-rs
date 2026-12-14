@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Portable Gregorian formatter. The snapshot factors date and time
 //! skeletons separately to avoid a Cartesian product of all fields.
+mod interval;
 use super::{FormatError, Options, Part, is_twelve};
 use crate::intl::services::{ZoneRules, named_zone};
 use std::{collections::HashMap, sync::OnceLock};
@@ -8,6 +9,9 @@ use std::{collections::HashMap, sync::OnceLock};
 #[derive(Debug)]
 pub(super) struct Format {
     pattern: String,
+    column: usize,
+    date_pattern: &'static str,
+    clock_pattern: &'static str,
     id: &'static str,
     glyphs: [char; 10],
     offset: i32,
@@ -59,18 +63,19 @@ impl Format {
             &o.date_style.map(|s| format!("date-{s}")).unwrap_or(skel),
             col,
         )?;
-        let mut clock = pattern(
+        let mut clock_pattern = pattern(
             &o.time_style.map(|s| format!("time-{s}")).unwrap_or(time),
             col,
-        )?
-        .to_owned();
+        )?;
+        let mut clock = clock_pattern.to_owned();
         if let Some(style) = o.time_style
             && let Some(twelve) = o.hour12.or_else(|| cycle.map(is_twelve))
             && twelve != clock.contains('h')
         {
             let hour = if twelve { "h" } else { "HH" };
             let rest = if style == "short" { "mm" } else { "mmss" };
-            clock = pattern(&format!("{hour}{rest}"), col)?.to_owned();
+            clock_pattern = pattern(&format!("{hour}{rest}"), col)?;
+            clock = clock_pattern.to_owned();
             clock.push_str(match style {
                 "full" => " zzzz",
                 "long" => " z",
@@ -109,10 +114,12 @@ impl Format {
         let mut result = date.to_owned();
         if !clock.is_empty() || !zone.is_empty() {
             if !date.is_empty() {
-                let join = if date.contains("MMMM") && !date.contains("MMMMM") {
+                let long_month = (date.contains("MMMM") && !date.contains("MMMMM"))
+                    || (date.contains("LLLL") && !date.contains("LLLLL"));
+                let join = if long_month {
                     [" 'at' ", " 'at' ", " 'um' ", " 'à' ", " في "][column]
-                } else if (column == 3 && !date.contains("MMM"))
-                    || (date.starts_with('E') && !date.contains('d') && column != 2)
+                } else if (column == 3 && !date.contains("MMM") && !date.contains("LLL"))
+                    || (date.starts_with(['E', 'c']) && !date.contains('d') && column != 2)
                 {
                     " "
                 } else if column == 4 {
@@ -144,6 +151,9 @@ impl Format {
         Ok((
             Self {
                 pattern: result.clone(),
+                column: col,
+                date_pattern: date,
+                clock_pattern,
                 id,
                 offset: offset.unwrap_or_default(),
                 rules,
@@ -313,114 +323,5 @@ impl Format {
             push("literal", literal);
         }
         Some(parts)
-    }
-}
-
-impl Format {
-    pub(super) fn range(&self, start: f64, end: f64, _hc: Option<&str>) -> Option<Vec<Part>> {
-        let mut left = self.parts(start)?;
-        let mut right = self.parts(end)?;
-        let day = |t: f64| (t as i64 + i64::from(self.offset_at(t as i64))).div_euclid(86_400_000);
-        let same_day = day(start) == day(end);
-        let has = |kind| left.iter().any(|p| p.kind == kind);
-        let has_date = has("day") || has("month") || has("year") || has("weekday");
-        let clock = has("hour");
-        let same =
-            |kind| left.iter().find(|p| p.kind == kind) == right.iter().find(|p| p.kind == kind);
-        let mut lo = 0;
-        let mut hi = left.len();
-        let mut separator = " – ";
-        let mut suffix = "";
-        if !same_day && !has_date {
-            let column = match self.id {
-                "en-GB" => 1,
-                "de-DE" => 2,
-                "fr-FR" => 3,
-                "ar-EG" => 4,
-                _ => 0,
-            };
-            let join = match column {
-                3 => " ",
-                4 => "، ",
-                _ => ", ",
-            };
-            let combined = Self {
-                pattern: format!("{}{join}{}", pattern("yMd", column).ok()?, self.pattern),
-                ..*self
-            };
-            left = combined.parts(start)?;
-            right = combined.parts(end)?;
-            hi = left.len();
-        } else if left == right {
-            return Some(left);
-        } else if same_day && clock {
-            lo = left.iter().position(|p| p.kind == "hour")?;
-            if same("dayPeriod") && hi >= 2 && left[hi - 1].kind == "dayPeriod" {
-                hi -= 2;
-            }
-            if matches!(self.id, "ar-EG" | "de-DE") {
-                separator = "–";
-            }
-            if self.id == "de-DE" && has("minute") && !has("second") {
-                suffix = " Uhr";
-            }
-        } else if !clock
-            && has("day")
-            && has("month")
-            && same("year")
-            && (self.pattern.contains("MMM") || self.id == "de-DE")
-        {
-            let day_index = left.iter().position(|p| p.kind == "day")?;
-            let month_index = left.iter().position(|p| p.kind == "month")?;
-            let equal_month = same("month");
-            if !has("weekday") {
-                lo = if equal_month {
-                    day_index
-                } else {
-                    day_index.min(month_index)
-                };
-                hi = if equal_month {
-                    day_index + 1
-                } else {
-                    day_index.max(month_index) + 1
-                };
-            }
-            if self.id == "de-DE" && !self.pattern.contains("MMM") {
-                for parts in [&mut left, &mut right] {
-                    for index in [day_index, month_index] {
-                        if parts[index].value.chars().count() == 1 {
-                            parts[index].value.insert(0, self.glyphs[0]);
-                        }
-                    }
-                }
-            }
-            if equal_month {
-                separator = match self.id {
-                    "de-DE" => ".–",
-                    "fr-FR" | "ar-EG" | "en-GB" => "–",
-                    _ => " – ",
-                };
-            }
-        }
-        let mut result = left.get(..lo)?.to_vec();
-        let literal = |text: &str| Part {
-            kind: "literal",
-            value: text.to_owned(),
-            source: "shared",
-        };
-        for (parts, source) in [(&mut left, "startRange"), (&mut right, "endRange")] {
-            if source == "endRange" {
-                result.push(literal(separator));
-            }
-            for p in parts.get_mut(lo..hi)? {
-                p.source = source;
-                result.push(p.clone());
-            }
-        }
-        result.extend_from_slice(left.get(hi..)?);
-        if !suffix.is_empty() {
-            result.push(literal(suffix));
-        }
-        Some(result)
     }
 }

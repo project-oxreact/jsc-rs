@@ -12,6 +12,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "intl/services"))
 from pinned import load_icu
+from intervals import generate
 
 icu=load_icu()
 icu.udatpg_open_78.restype=c.c_void_p
@@ -67,3 +68,5 @@ Path('names.tsv').write_bytes(subprocess.check_output([os.environ['NATIVE_JSC'],
 
 js='const ids='+json.dumps(ids)+';'+Path('numbers.js').read_text()
 Path('numbers.tsv').write_bytes(subprocess.check_output([os.environ['NATIVE_JSC'],'-e',js]))
+
+generate(ids,patterns)
