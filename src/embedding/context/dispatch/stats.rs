@@ -10,6 +10,8 @@ pub(in crate::embedding) struct ScriptStats {
     pub(super) calls: usize,
     pub(super) arguments: usize,
     pub(super) direct: usize,
+    pub(super) direct_lookup: Duration,
+    pub(super) direct_convert: Duration,
     pub(super) queue: Duration,
     pub(super) imports: Duration,
     pub(super) execution: Duration,
@@ -117,6 +119,11 @@ impl ScriptStats {
             self.resume.as_nanos(),
             self.throws,
             self.failures
+        );
+        eprintln!(
+            "jsc-rs direct_lookup_ns={} direct_convert_ns={}",
+            self.direct_lookup.as_nanos(),
+            self.direct_convert.as_nanos()
         );
         let h = &self.handles;
         eprintln!(

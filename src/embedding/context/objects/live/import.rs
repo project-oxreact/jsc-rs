@@ -304,6 +304,7 @@ impl OpaqueJSContext {
         function: usize,
         receiver: usize,
         args: &[usize],
+        lookup_done: Option<&mut std::time::Instant>,
     ) -> Option<(RuntimeValue, [RuntimeValue; 4])> {
         if args.len() > 3 {
             return None;
@@ -311,6 +312,9 @@ impl OpaqueJSContext {
         let roots = &session.handles.roots;
         let function = roots.get(&function)?.as_ref();
         let receiver = roots.get(&receiver)?.as_ref();
+        if let Some(time) = lookup_done {
+            *time = std::time::Instant::now();
+        }
         let mut frame = [
             receiver.clone(),
             ValueBits::UNDEFINED.into(),

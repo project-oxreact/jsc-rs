@@ -759,7 +759,7 @@ fn retained_entry_reads_current_roots_and_declines_before_any_promotion() {
         .unwrap()
         .call(move |session| {
             let session = session.as_mut().unwrap();
-            let fast = |args: &[usize]| owner.retained_call(session, f, receiver, args);
+            let fast = |args: &[usize]| owner.retained_call(session, f, receiver, args, None);
             for args in [&[][..], &[a], &[a, b], &[a, b, 0]] {
                 let (function, frame) = fast(args).unwrap();
                 assert_eq!(&function, session.handles.roots[&f].as_ref());
@@ -775,7 +775,7 @@ fn retained_entry_reads_current_roots_and_declines_before_any_promotion() {
             assert!(fast(&[a, plain]).is_none());
             assert!(fast(&[a, usize::MAX]).is_none());
             assert!(!session.handles.roots.contains_key(&plain));
-            assert!(owner.retained_call(session, f, plain, &[]).is_none());
+            assert!(owner.retained_call(session, f, plain, &[], None).is_none());
         })
         .unwrap();
     collect(&ctx);

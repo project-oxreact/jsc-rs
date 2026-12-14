@@ -200,12 +200,15 @@ impl OpaqueJSContext {
             } => {
                 // Both paths enter the same cached forwarding frame. Do not
                 // skip the persistent request, its FIFO drain or host yields.
+                let mut lookup_done = start;
                 let frame;
                 let mut many;
                 let (function, forwarded): (_, &[RuntimeValue]) = if let Some((callee, inline)) =
-                    self.retained_call(session, function, receiver, &args)
+                    self.retained_call(session, function, receiver, &args, lookup_done.as_mut())
                 {
-                    if start.is_some() {
+                    if let Some((start, split)) = start.zip(lookup_done) {
+                        stats.direct_lookup += split - start;
+                        stats.direct_convert += split.elapsed();
                         stats.direct += 1;
                         handles.rooted += 2;
                         handles.primitives += args.len();
