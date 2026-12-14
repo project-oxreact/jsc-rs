@@ -438,10 +438,13 @@ fn compilation_error(e: compiler::Error) -> String {
 
 fn write_gc_stats(stats: &jsc_rs::heap::Telemetry) {
     eprintln!(
-        "gc-stats: collections={} eden={} full={} live_cells={} young_cells={} old_cells={} roots={} live_bytes={} peak_live_cells={} peak_live_bytes={} allocated_cells={} allocated_bytes={} freed_cells={} freed_bytes={} promoted_cells={} weaks_cleared={} ephemeron_marks={} stale_edges={} pause_total_ns={} pause_min_ns={} pause_mean_ns={} pause_p50_ns={} pause_p95_ns={} pause_p99_ns={} pause_max_ns={} eden_pause_total_ns={} eden_pause_max_ns={} full_pause_total_ns={} full_pause_max_ns={}",
+        "gc-stats: collections={} eden={} full={} pause_samples={} eden_pause_samples={} full_pause_samples={} live_cells={} young_cells={} old_cells={} roots={} live_bytes={} peak_live_cells={} peak_live_bytes={} allocated_cells={} allocated_bytes={} freed_cells={} freed_bytes={} promoted_cells={} weaks_cleared={} ephemeron_marks={} stale_edges={} pause_total_ns={} pause_min_ns={} pause_mean_ns={} pause_p50_ns={} pause_p95_ns={} pause_p99_ns={} pause_max_ns={} eden_pause_total_ns={} eden_pause_p50_ns={} eden_pause_p95_ns={} eden_pause_p99_ns={} eden_pause_max_ns={} full_pause_total_ns={} full_pause_p50_ns={} full_pause_p95_ns={} full_pause_p99_ns={} full_pause_max_ns={}",
         stats.total_collections(),
         stats.eden_collections,
         stats.full_collections,
+        stats.pauses.count,
+        stats.eden_pauses.count,
+        stats.full_pauses.count,
         stats.live_cells,
         stats.young_cells,
         stats.old_cells,
@@ -465,8 +468,14 @@ fn write_gc_stats(stats: &jsc_rs::heap::Telemetry) {
         stats.pauses.percentile_upper_ns(99.0),
         stats.pauses.max_ns,
         stats.eden_pauses.total_ns,
+        stats.eden_pauses.percentile_upper_ns(50.0),
+        stats.eden_pauses.percentile_upper_ns(95.0),
+        stats.eden_pauses.percentile_upper_ns(99.0),
         stats.eden_pauses.max_ns,
         stats.full_pauses.total_ns,
+        stats.full_pauses.percentile_upper_ns(50.0),
+        stats.full_pauses.percentile_upper_ns(95.0),
+        stats.full_pauses.percentile_upper_ns(99.0),
         stats.full_pauses.max_ns,
     );
 }

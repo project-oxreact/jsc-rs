@@ -42,6 +42,9 @@ fn assert_gc_stats_invariants(stats: &HashMap<String, u64>) {
     let eden = stats["eden"];
     let full = stats["full"];
     assert_eq!(collections, eden + full);
+    assert_eq!(stats["pause_samples"], collections);
+    assert_eq!(stats["eden_pause_samples"], eden);
+    assert_eq!(stats["full_pause_samples"], full);
 
     let live_cells = stats["live_cells"];
     let young_cells = stats["young_cells"];
@@ -69,8 +72,14 @@ fn assert_gc_stats_invariants(stats: &HashMap<String, u64>) {
     let pause_p99 = stats["pause_p99_ns"];
     let pause_max = stats["pause_max_ns"];
     let eden_total = stats["eden_pause_total_ns"];
+    let eden_p50 = stats["eden_pause_p50_ns"];
+    let eden_p95 = stats["eden_pause_p95_ns"];
+    let eden_p99 = stats["eden_pause_p99_ns"];
     let eden_max = stats["eden_pause_max_ns"];
     let full_total = stats["full_pause_total_ns"];
+    let full_p50 = stats["full_pause_p50_ns"];
+    let full_p95 = stats["full_pause_p95_ns"];
+    let full_p99 = stats["full_pause_p99_ns"];
     let full_max = stats["full_pause_max_ns"];
 
     assert_eq!(eden_total + full_total, pause_total);
@@ -80,6 +89,8 @@ fn assert_gc_stats_invariants(stats: &HashMap<String, u64>) {
     assert!(pause_p95 <= pause_p99);
     assert!(pause_p99 <= pause_max);
     assert!(pause_max <= pause_total);
+    assert!(eden_p50 <= eden_p95 && eden_p95 <= eden_p99 && eden_p99 <= eden_max);
+    assert!(full_p50 <= full_p95 && full_p95 <= full_p99 && full_p99 <= full_max);
     assert!(eden_max <= eden_total);
     assert!(full_max <= full_total);
     if collections == 0 {
