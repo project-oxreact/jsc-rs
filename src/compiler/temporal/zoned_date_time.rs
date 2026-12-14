@@ -14,6 +14,7 @@ use crate::temporal::zoned_date_time::ZdtDiffOp;
 pub(crate) enum ZdtOp {
     Is,
     Require(&'static str),
+    TryConstruct,
     ValidateComponents,
     Create,
     Clone,
@@ -334,11 +335,17 @@ impl Compiler<'_> {
         let tz_arg = if count > 1 { first + 1 } else { undefined };
         let cal_arg = if count > 2 { first + 2 } else { undefined };
 
+        let result = self.zdt_host(ZdtOp::TryConstruct, &[target, epoch_arg, tz_arg, cal_arg])?;
+        let done = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(result)], done)?;
         let bi = self.temporal_to_bigint(epoch_arg)?;
         self.zdt_host(ZdtOp::ValidateComponents, &[bi, tz_arg, cal_arg])?;
         let prototype = self.iterator_member(target, "prototype")?;
         let object = self.zdt_host(ZdtOp::Create, &[target, prototype, bi, tz_arg, cal_arg])?;
-        Ok((object, usize::from(count)))
+        self.mov(result, object)?;
+        self.out.bind(done)?;
+        Ok((result, usize::from(count)))
     }
 
     pub(super) fn temporal_zoned_date_time_call(&mut self) -> Result<(i32, usize)> {
@@ -661,10 +668,16 @@ impl Compiler<'_> {
                 ))
             }
             "equals" => {
-                self.zdt_host(ZdtOp::Require("equals"), &[receiver])?;
+                // Comparing two branded values needs no intermediate clone.
+                let result = self.zdt_host(ZdtOp::Equals, &[receiver, first])?;
+                let done = self.out.new_label();
+                self.out
+                    .branch(opcode("op_jnundefined_or_null"), &[Register(result)], done)?;
                 let other = self.temporal_to_zoned_date_time(first, None)?;
                 let eq = self.zdt_host(ZdtOp::Equals, &[receiver, other])?;
-                Ok((eq, 1))
+                self.mov(result, eq)?;
+                self.out.bind(done)?;
+                Ok((result, 1))
             }
             "until" => self.temporal_zdt_diff("until", ZdtDiffOp::Until, first),
             "since" => self.temporal_zdt_diff("since", ZdtDiffOp::Since, first),

@@ -1687,6 +1687,7 @@ where
                             a.to_js_string()
                         }
                         "to_property_key" => return Err(unsupported),
+                        "to_string" if let Some(text) = realm.plain_date_string(&a)? => text,
                         "to_string" if a.is_object_like() => {
                             return Ok(Exit::Conversion {
                                 frame: BuiltinFrame::Substitution,

@@ -291,6 +291,14 @@ impl Runtime<'_> {
         OffsetDisambiguation::parse(&text).map_err(|err| self.throw_temporal_error(err, site))
     }
 
+    fn zdt_components(&self, args: &[R], site: Site<'_>) -> Result<ZonedDateTime, Error> {
+        Ok(ZonedDateTime {
+            exact: self.bigint_to_exact_time(&args[0], site)?,
+            time_zone: self.resolve_direct_time_zone_arg(&args[1], site)?,
+            calendar: self.resolve_constructor_calendar_arg(&args[2], site)?,
+        })
+    }
+
     pub(super) fn zdt_op(&self, op: ZdtOp, args: &[R], site: Site<'_>) -> Result<R, Error> {
         let first = argument(args, 0);
         match op {
@@ -299,23 +307,26 @@ impl Runtime<'_> {
                 self.require_zoned_date_time(&first, name, site)?;
                 Ok(Word::UNDEFINED.into())
             }
+            ZdtOp::TryConstruct => {
+                // The intrinsic's prototype is a frozen data property. Keep
+                // ToBigInt hooks and arbitrary new.target lookups in the VM.
+                let roots = self.realm.prototypes()?.temporal_roots;
+                if !matches!(&first, R::Object(o) if o.identity() == roots.zoned_date_time_constructor)
+                    || !args[1].is_bigint()
+                {
+                    return Ok(Word::UNDEFINED.into());
+                }
+                let zdt = self.zdt_components(&args[1..], site)?;
+                self.create_zoned_date_time_intrinsic(zdt)
+            }
             ZdtOp::ValidateComponents => {
-                let _ = self.bigint_to_exact_time(&argument(args, 0), site)?;
-                let _ = self.resolve_direct_time_zone_arg(&argument(args, 1), site)?;
-                let _ = self.resolve_constructor_calendar_arg(&argument(args, 2), site)?;
+                self.zdt_components(args, site)?;
                 Ok(Word::UNDEFINED.into())
             }
             ZdtOp::Create => {
                 let target = argument(args, 0);
                 let prototype = argument(args, 1);
-                let exact = self.bigint_to_exact_time(&argument(args, 2), site)?;
-                let time_zone = self.resolve_direct_time_zone_arg(&argument(args, 3), site)?;
-                let calendar = self.resolve_constructor_calendar_arg(&argument(args, 4), site)?;
-                let zdt = ZonedDateTime {
-                    exact,
-                    time_zone,
-                    calendar,
-                };
+                let zdt = self.zdt_components(&args[2..], site)?;
                 self.create_zoned_date_time_derived(&target, &prototype, zdt)
             }
             ZdtOp::Clone => {
@@ -470,12 +481,10 @@ impl Runtime<'_> {
                 Ok(Word::from_i32(one.exact.compare(two.exact)).into())
             }
             ZdtOp::Equals => {
-                let one = self
-                    .zoned_date_time_slot(&argument(args, 0))
-                    .ok_or(Error::Heap)?;
-                let two = self
-                    .zoned_date_time_slot(&argument(args, 1))
-                    .ok_or(Error::Heap)?;
+                let one = self.require_zoned_date_time(&first, "equals", site)?;
+                let Some(two) = self.zoned_date_time_slot(&args[1]) else {
+                    return Ok(Word::UNDEFINED.into());
+                };
                 Ok(Word::from_bool(one.equals(two)).into())
             }
             ZdtOp::CheckCalendarMatch => {

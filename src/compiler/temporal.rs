@@ -49,6 +49,7 @@ pub(crate) enum TemporalOp {
     PlainDateClone,
     CheckPlainDateStringBeforeOptions,
     PlainDateFromString,
+    TryDateBag,
     PlainDateFromFields,
     PlainDateCompare,
     PlainDateEquals,
@@ -457,7 +458,13 @@ impl Compiler<'_> {
         &mut self,
         first: i32,
     ) -> Result<(i32, usize)> {
-        let result = self.temporal_to_plain_date(first, Some(first + 1))?;
+        let result = self.temporal_host(TemporalOp::TryDateBag, &[first, first + 1])?;
+        let done = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(result)], done)?;
+        let converted = self.temporal_to_plain_date(first, Some(first + 1))?;
+        self.mov(result, converted)?;
+        self.out.bind(done)?;
         Ok((result, 2))
     }
 

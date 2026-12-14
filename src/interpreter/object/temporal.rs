@@ -8,6 +8,7 @@
 
 mod calendars;
 mod now;
+mod ordinary;
 use calendars::{DateFieldMode, calendar_field, validated_calendar};
 mod locale;
 mod partial_date;
@@ -1292,7 +1293,17 @@ impl Runtime<'_> {
                     .map_err(|err| self.throw_temporal_error(err, site))?;
                 self.create_plain_date_intrinsic(date)
             }
-            TemporalOp::PlainDateFromFields => {
+            TemporalOp::TryDateBag | TemporalOp::PlainDateFromFields => {
+                let fields;
+                let args = if op == TemporalOp::TryDateBag {
+                    let Some(bag) = self.integer_date_bag(&first, &args[1])? else {
+                        return Ok(Word::UNDEFINED.into());
+                    };
+                    fields = bag;
+                    &fields[..]
+                } else {
+                    args
+                };
                 let (fields, overflow, id) =
                     self.resolve_date_fields(args, None, DateFieldMode::Complete, site)?;
                 let date = crate::temporal::iso::date_from_fields(fields, overflow, id)
