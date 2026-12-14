@@ -2,7 +2,8 @@
 use std::{env, ffi::OsStr, process::Command};
 
 // Independent reductions of Test262 language/expressions/compound-assignment/
-// left-hand-side-property-reference-topropertykey-once-{add,bitor,mult}.js.
+// left-hand-side-property-reference-topropertykey-once-{add,bitor,mult}.js
+// and language/statements/*/let-{block,identifier}-with-newline.js.
 const CASES: &[(&str, &str)] = &[
     (
         r#"var count=0,prop={toString:function(){count++;return "p";}},base={p:2};base[prop]+=3;print(count,base.p)"#,
@@ -49,6 +50,23 @@ const CASES: &[(&str, &str)] = &[
         try {null[(print("expr"),k)]+=print("bad")}catch(e){print(e.name)}
         try {({})[k]+=print("bad")}catch(e){print(e)}"#,
         "expr\nTypeError\nkey",
+    ),
+    ("if(false) let\nx=1;print(x,globalThis.x)", "1 1"),
+    (
+        "try{if(true) let\nx=1}catch(e){print(e.name,typeof x)}",
+        "ReferenceError undefined",
+    ),
+    (
+        "'use strict';try{unbound=1}catch(e){print(e.name)}",
+        "ReferenceError",
+    ),
+    (
+        "var let=0;while(false) let\n{print(1)} for(var a in {}) let\n{print(2)} label: let\n{print(3)} for(var b of []) let\ny=4;print(y)",
+        "1\n2\n3\n4",
+    ),
+    (
+        r#"for(var s of ["if(false) let\n[x]=1","if(false) let x=1","'use strict';if(false) let\nx=1"])try{eval(s)}catch(e){print(e.name)}"#,
+        "SyntaxError\nSyntaxError\nSyntaxError",
     ),
 ];
 
