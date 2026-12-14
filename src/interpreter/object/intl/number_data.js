@@ -41,7 +41,9 @@ for (const locale of locales) {
             make({useGrouping:false, minimumIntegerDigits:10}).format(123456789),
             ...literals(sample, 'minusSign'), ...literals(positive, 'plusSign'),
             ...literals(percent, 'percentSign'),
-            ...literals(sci, 'exponentMinusSign')
+            ...literals(sci, 'exponentMinusSign'),
+            get('approximatelySign', format.formatRangeToParts(1, 1)),
+            get('literal', format.formatRangeToParts(1, 2))
         ];
         // Decimal and percent patterns may use different grouping (e.g. bn).
         const grouping = (parts, four) => [

@@ -143,6 +143,15 @@ impl Realm {
             &"format".into(),
             &Descriptor::accessor(Some(method("get format")?), None, Some(false), Some(true)),
         )?;
+        for name in ["formatRange", "formatRangeToParts"] {
+            let range = method(name)?;
+            self.space.define_own_property(
+                range,
+                &"length".into(),
+                &Descriptor::data(Some(Value::number(2.)), None, None, None),
+            )?;
+            define(number_format, name, range, true)?;
+        }
         for name in ["formatToParts", "resolvedOptions"] {
             define(number_format, name, method(name)?, true)?;
         }
