@@ -145,3 +145,92 @@ fn fixed_and_tracking_ranges_recover_then_detach() {
         JSGlobalContextRelease(c);
     }
 }
+
+#[test]
+fn peer_vm_retains_the_backing_and_original_tokens() {
+    let a = JSGlobalContextCreate(null_mut());
+    let b = JSGlobalContextCreateInGroup(JSContextGetGroup(a), null_mut());
+    let v = eval(a, "var v=new Uint8Array([7,2,3]); v");
+    let buffer = JSObjectGetTypedArrayBuffer(a, v, null_mut());
+    install(b, "foreign", v);
+    install(b, "backing", buffer);
+    assert_eq!(eval(b, "foreign"), v);
+    assert_eq!(eval(b, "foreign.buffer"), buffer);
+    assert_eq!(
+        number(
+            b,
+            eval(
+                b,
+                "var other=new Uint8Array(backing,1); other[0]=55; foreign[1]"
+            )
+        ),
+        55.
+    );
+    assert_eq!(number(a, eval(a, "v[1]")), 55.);
+    eval(a, "v[2]=31; v=null");
+    JSGarbageCollect(a);
+    JSGarbageCollect(b);
+    assert_eq!(number(b, eval(b, "other[1]")), 31.);
+    assert_eq!(eval(b, "other.buffer"), buffer);
+    // SAFETY: Both globals share a group. The peer remains live for
+    // accesses through the original handle, which is rooted by foreign.
+    unsafe {
+        JSGlobalContextRelease(a);
+        JSObjectSetPropertyAtIndex(b, v, 0, JSValueMakeNumber(b, 11.), null_mut());
+        assert_eq!(number(b, eval(b, "foreign[0]")), 11.);
+        JSGlobalContextRelease(b);
+    }
+}
+
+#[test]
+fn external_storage_survives_gc_and_releases_once() {
+    use std::{
+        ffi::c_void,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+    static RELEASES: AtomicUsize = AtomicUsize::new(0);
+    extern "C" fn release(bytes: *mut c_void, context: *mut c_void) {
+        // SAFETY: Only this callback takes back ownership of the Box.
+        let data = unsafe { Box::from_raw(context.cast::<[u8; 6]>()) };
+        let correct =
+            bytes == context.cast::<u8>().wrapping_add(1).cast() && *data == [1, 2, 42, 77, 5, 6];
+        RELEASES.fetch_add(if correct { 1 } else { 100 }, Ordering::SeqCst);
+    }
+    let c = JSGlobalContextCreate(null_mut());
+    let owner = Box::into_raw(Box::new([1u8, 2, 3, 4, 5, 6]));
+    let bytes = owner.cast::<u8>().wrapping_add(1);
+    // SAFETY: Four initialized bytes inside the Box stay live until
+    // release. Direct reads and writes are sequenced between API calls.
+    unsafe {
+        let v = JSObjectMakeTypedArrayWithBytesNoCopy(
+            c,
+            JSTypedArrayType(3),
+            bytes.cast(),
+            4,
+            Some(release),
+            owner.cast(),
+            null_mut(),
+        );
+        assert!(!v.is_null());
+        install(c, "external", v);
+        eval(
+            c,
+            "var keep=new Uint8Array(external.buffer,1,2); external=null",
+        );
+        JSGarbageCollect(c);
+        assert_eq!(RELEASES.load(Ordering::SeqCst), 0);
+        *bytes.add(1) = 42;
+        assert_eq!(number(c, eval(c, "keep[1]=77; keep[0]")), 42.);
+        assert_eq!(*bytes.add(2), 77);
+        assert_eq!(
+            JSObjectGetTypedArrayBytesPtr(c, eval(c, "keep"), null_mut()),
+            bytes.cast()
+        );
+        eval(c, "keep=null");
+        JSGarbageCollect(c);
+        JSGarbageCollect(c);
+        assert_eq!(RELEASES.load(Ordering::SeqCst), 1);
+        JSGlobalContextRelease(c);
+    }
+    assert_eq!(RELEASES.load(Ordering::SeqCst), 1);
+}

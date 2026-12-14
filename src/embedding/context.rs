@@ -47,8 +47,7 @@ struct Entry {
     protections: usize,
 }
 
-// Buffer accounting lives under the same group lock as publication. Cells
-// and their fixed storage are retired together on the last group release.
+// Buffer accounting and peer leases use the same group lock as publication.
 #[derive(Default)]
 struct Values {
     entries: HashMap<usize, Entry>,
@@ -56,6 +55,8 @@ struct Values {
     class_prototypes: HashMap<(usize, usize), usize>,
     buffer_bytes: usize,
     typed_objects: usize,
+    // One lease per sibling VM wrapper, released by its collecting VM.
+    typed_peers: HashMap<usize, usize>,
 }
 
 impl std::ops::Deref for Values {

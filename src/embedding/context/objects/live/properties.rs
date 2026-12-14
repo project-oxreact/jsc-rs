@@ -48,7 +48,7 @@ impl OwnedKey {
 // the existing group-only C edge for these properties.
 fn foreign(values: &Values, owner: usize, input: usize) -> bool {
     mutation::data(values.get(&input))
-        .is_some_and(|(_, p)| p.live_owner.is_some_and(|realm| realm != owner))
+        .is_some_and(|(_, p)| p.typed.is_none() && p.live_owner.is_some_and(|realm| realm != owner))
 }
 
 fn external(values: &Values, owner: usize, id: usize, key: Key<'_>) -> Option<usize> {

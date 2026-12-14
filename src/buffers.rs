@@ -1558,7 +1558,7 @@ impl TypedArray {
         }
         match self.length {
             Some(length) => length,
-            None => (inner.data.len() - self.byte_offset) / self.element.size(),
+            None => inner.data.len().saturating_sub(self.byte_offset) / self.element.size(),
         }
     }
 
@@ -1918,7 +1918,7 @@ impl DataView {
         }
         Ok(match self.byte_length {
             Some(length) => length,
-            None => inner.data.len() - self.byte_offset,
+            None => inner.data.len().saturating_sub(self.byte_offset),
         })
     }
 
