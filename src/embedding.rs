@@ -69,11 +69,13 @@
 //! in their original context. JS can invoke an installed callback, including
 //! one that evaluates scripts or returns or throws a supported live value.
 //!
-//! JSClassCreate accepts version-zero callback-free classes with an optional
+//! JSClassCreate accepts version-zero classes with an optional
 //! parent and kJSClassAttributeNoAutomaticPrototype. Class chains are limited
 //! to 4,096 entries. JSValueIsObjectOfClass checks the instance's retained
 //! class chain within its group, independently of JavaScript prototype edits.
-//! Automatic prototypes have a distinct internal class. Names, callbacks,
+//! Automatic prototypes have a distinct internal class. C enumeration invokes
+//! getPropertyNames from derived to base before ordinary properties, without
+//! holding a group lock. Class names, other class callbacks,
 //! static members and custom global classes are unsupported.
 //!
 //! JSObjectMake stores the caller's opaque data pointer for class instances.

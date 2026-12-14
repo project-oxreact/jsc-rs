@@ -29,7 +29,7 @@ use prototypes::{Chain, Field};
 
 const MAX_OBJECTS: usize = 4096;
 pub(in crate::embedding) const MAX_PROPERTIES: usize = 16_384;
-const MAX_UNITS: usize = 1 << 20;
+pub(in crate::embedding) const MAX_UNITS: usize = 1 << 20;
 
 /// Keep the order supplied by own_keys or the JSON parser. Hash iteration
 /// cannot reproduce the creation order of non-index keys.
@@ -389,6 +389,27 @@ impl OpaqueJSContext {
         if let Some(owner) = self.live_owner(id) {
             return self.live_names(owner, id).ok();
         }
+        // Get the class callbacks under the lock, then release it before
+        // entering C. Callbacks can install ordinary keys and reenter us.
+        let mut callbacks = Vec::new();
+        {
+            let values = self.values.lock().ok()?;
+            if matches!(&values.get(&id)?.value, Value::Object(o) if matches!(o.as_ref(), Object::Data { .. }))
+            {
+                for level in Chain::new(&values, Some(id)) {
+                    let (receiver, _, props) = level.ok()?;
+                    if let Some(private) = &props.private {
+                        for callback in private.enumerators() {
+                            if callbacks.len() >= MAX_PROPERTIES {
+                                return None;
+                            }
+                            callbacks.push((receiver, callback));
+                        }
+                    }
+                }
+            }
+        }
+        let mut extra = crate::embedding::ffi::enumerate(self.id, callbacks)?;
         // Hold one view of the whole chain while collecting the snapshot.
         let values = self.values.lock().ok()?;
         let object = match &values.get(&id)?.value {
@@ -412,7 +433,16 @@ impl OpaqueJSContext {
                     }
                 }
                 for level in Chain::new(&values, Some(id)) {
-                    let (_, array, props) = level.ok()?;
+                    let (receiver, array, props) = level.ok()?;
+                    for key in extra.remove(&receiver).unwrap_or_default() {
+                        if seen.insert(key.clone()) {
+                            units += key.len();
+                            if keys.len() >= MAX_PROPERTIES || units > MAX_UNITS {
+                                return None;
+                            }
+                            keys.push(key);
+                        }
+                    }
                     for key in &props.ordered {
                         // JSObjectCopyPropertyNames skips non-enumerable keys
                         // before de-duplicating, unlike for-in.
@@ -422,7 +452,7 @@ impl OpaqueJSContext {
                             .is_some_and(|t| t.key(key).is_some())
                             || (array && key.as_ref() == mutation::LENGTH)
                             || !props.lookup.get(key)?.enumerable()
-                            || !seen.insert(key.as_ref())
+                            || !seen.insert(key.clone())
                         {
                             continue;
                         }
