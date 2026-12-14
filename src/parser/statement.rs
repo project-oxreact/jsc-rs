@@ -246,13 +246,9 @@ impl Parser<'_> {
             let handler = if self.word("catch") {
                 self.bump();
                 let binding = if self.eat("(") {
-                    let span = self.token.span;
-                    let name = self.identifier()?;
-                    if self.strict() {
-                        check_strict_binding(&name, span)?;
-                    }
+                    let parameter = self.catch_parameter()?;
                     self.expect(")")?;
-                    Some(name)
+                    Some(Box::new(parameter))
                 } else {
                     None
                 };
@@ -379,14 +375,28 @@ impl Parser<'_> {
 
     // A try statement and its mandatory braces share one nesting level.
     // Every statement within the block still enters its own level.
-    fn required_block(&mut self, catch: Option<&str>) -> Parsed<StmtId> {
+    fn required_block(&mut self, catch: Option<&BindingElement>) -> Parsed<StmtId> {
         let start = self.token.span.start;
         self.expect("{")?;
         let mut scope = Scope::default();
-        // A simple catch parameter conflicts with lexical declarations but
-        // permits var redeclaration. Keep it local to this block.
-        if let Some(name) = catch {
-            scope.vars.insert(name.into());
+        // The simple parameter alone permits var redeclaration (Annex B).
+        // Pattern names also block var declarations nested in this body.
+        if let Some(parameter) = catch {
+            let mut names = Vec::new();
+            parameter.names(&mut names);
+            for (name, span) in names {
+                if self.strict() {
+                    check_strict_binding(name, span)?;
+                }
+                if parameter.is_simple_parameter() {
+                    scope.vars.insert(name.into());
+                } else if !scope.lexical.insert(name.into()) {
+                    return Err(ParseError {
+                        span,
+                        message: format!("Cannot declare a lexical variable twice: '{name}'."),
+                    });
+                }
+            }
         }
         self.scopes.push(scope);
         let body = self.statement_list()?;

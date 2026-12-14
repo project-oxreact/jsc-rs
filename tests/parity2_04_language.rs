@@ -24,6 +24,17 @@ fn check(source: &str, expected: &str) {
 }
 
 fn early_error(source: &str, token: &str, module: bool) {
+    let syntax = if module {
+        "checkModuleSyntax"
+    } else {
+        "checkScriptSyntax"
+    };
+    check(
+        &format!(
+            "try{{{syntax}({source:?}); print('accepted')}}catch(e){{print(String(e).split(':')[0])}}"
+        ),
+        "SyntaxError",
+    );
     let input: Vec<_> = source.encode_utf16().collect();
     let err = if module {
         parse_module(&input).err()
@@ -64,4 +75,50 @@ fn contextual_labels() {
     }
     early_error("await: 1", "await", true);
     early_error(r"function f(){aw\u0061it: 1}", r"aw\u0061it", true);
+}
+
+#[test]
+fn catch_parameter_environment() {
+    check(
+        r"let x='outer', get, body; try {throw []}
+        catch ([f = () => x]) { get=f; let x='inner'; body=()=>x }
+        print(get(),body())",
+        "outer inner",
+    );
+    check(
+        r"var saved=[]; for(let i=0;i<3;i++) {
+        try {throw {a:[i]}} catch ({a:[x,y=x+1], f=()=>x+y}) {saved.push(f); x++}
+        } print(saved[0](),saved[1](),saved[2]())",
+        "2 4 6",
+    );
+    check(
+        r"let x=5; try { try {throw []} catch([a=x,x]) {print('body')} finally {print('finally')} }
+        catch(e){print(e.name,x)}",
+        "finally\nReferenceError 5",
+    );
+    check(
+        r"try{throw {x:1,z:3}}catch({['x']:x,...rest}){print(x,rest.z)}
+        try{throw 2}catch(e){var e=4;print(e)}print(e)",
+        "1 3\n4\nundefined",
+    );
+    check(
+        r"try{try{throw null}catch({}){print('body')}}catch(e){print(e.name)}",
+        "TypeError",
+    );
+}
+
+#[test]
+fn catch_early_errors() {
+    for (src, token) in [
+        ("try{}catch([x,{y:x}]){}", "x"),
+        ("try{}catch({x}){{var x}}", "x"),
+        ("try{}catch([x]){let x}", "x"),
+        ("try{}catch({x} = {}){}", "="),
+        ("try{}catch([...a,b]){}", ","),
+        ("'use strict';try{}catch({eval}){}", "eval"),
+        ("function f(){try{}catch([a]){function a(){}}}", "a()"),
+    ] {
+        early_error(src, token, false);
+    }
+    early_error("try{}catch({await}){}", "await", true);
 }
