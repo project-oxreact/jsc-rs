@@ -6,8 +6,12 @@
 use super::*;
 use crate::interpreter::{IteratorBuiltin, IteratorOp, ReflectMethod};
 
+mod chunks;
+mod concat;
+mod consume;
 mod windows;
 mod zip;
+mod zip_keyed;
 
 impl Compiler<'_> {
     pub(super) fn helper_op(&mut self, op: IteratorOp, args: &[i32]) -> Result<i32> {
@@ -100,8 +104,13 @@ impl Compiler<'_> {
                 let proto = self.iterator_member(this, "prototype")?;
                 self.helper_op(Instance, &[proto])?
             }
+            Concat => self.iterator_concat_frame()?,
             Zip => self.zip_frame(first)?,
+            ZipKeyed => self.zip_keyed_frame(first)?,
             Windows => self.windows_frame(this, first)?,
+            Chunks => self.chunks_frame(this, first)?,
+            Includes => self.includes_frame(this, first)?,
+            Join => self.join_frame(this, first)?,
             From => {
                 let (iter, next) = self.flattenable(first, false)?;
                 // OrdinaryHasInstance uses the intrinsic prototype even if
@@ -240,12 +249,7 @@ impl Compiler<'_> {
         // Pinned JSC uses its native iterator protocol for these two
         // consumers, which reports a generic error for non-callable next.
         if matches!(method, ToArray | ForEach) {
-            let callable = self.conversion_test("op_is_callable", next)?;
-            let ok = self.out.new_label();
-            self.out
-                .branch(opcode("op_jtrue"), &[Register(callable)], ok)?;
-            self.iterator_error("Type error", (0, 0))?;
-            self.out.bind(ok)?;
+            self.require_native_next(next)?;
         }
         let regs = self.direct_iterator(iter, next)?;
         let zero = self.constant(Word::from_i32(0))?;
@@ -361,6 +365,15 @@ impl Compiler<'_> {
             self.zip_return(owner)?;
             self.out.branch(opcode("op_jmp"), &[], closed)?;
             self.out.bind(single)?;
+            // `concat` suspends only inside an iterable it opened.
+            let single = self.out.new_label();
+            let concat = self.helper_op(Is(IteratorBuiltin::Concat), &[owner])?;
+            self.out
+                .branch(opcode("op_jfalse"), &[Register(concat)], single)?;
+            let inner = self.helper_op(Inner, &[owner])?;
+            self.close_iterator(inner, (0, 0))?;
+            self.out.branch(opcode("op_jmp"), &[], closed)?;
+            self.out.bind(single)?;
             // Explicit return closes both records, innermost first. A
             // failure closing the inner wins over a secondary failure.
             let inner = self.helper_op(Inner, &[owner])?;
@@ -399,6 +412,12 @@ impl Compiler<'_> {
         self.out
             .branch(opcode("op_jfalse"), &[Register(zip)], single)?;
         self.zip_step(owner, finish)?;
+        self.out.bind(single)?;
+        let single = self.out.new_label();
+        let concat = self.helper_op(Is(IteratorBuiltin::Concat), &[owner])?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(concat)], single)?;
+        self.concat_step(owner, finish)?;
         self.out.bind(single)?;
         let single = self.out.new_label();
         let windows = self.helper_op(Is(IteratorBuiltin::Windows), &[owner])?;

@@ -4,6 +4,7 @@
 use super::*;
 use crate::{interpreter::WellKnown, property::Descriptor};
 
+mod concat;
 mod windows;
 mod zip;
 
@@ -11,8 +12,13 @@ mod zip;
 pub(crate) enum IteratorBuiltin {
     Construct,
     From,
+    Concat,
     Zip,
+    ZipKeyed,
     Windows,
+    Chunks,
+    Includes,
+    Join,
     WrapperNext,
     WrapperReturn,
     ToArray,
@@ -43,7 +49,11 @@ impl IteratorBuiltin {
             | Self::Drop
             | Self::From
             | Self::Zip
+            | Self::ZipKeyed
             | Self::Windows
+            | Self::Chunks
+            | Self::Includes
+            | Self::Join
             | Self::ForEach
             | Self::Reduce
             | Self::SomeMatch
@@ -97,6 +107,18 @@ pub(crate) enum IteratorOp {
     ZipOpen,
     /// Drop the iterator at an index after it finished or failed.
     ZipRetire,
+    /// The yielded value: the array itself, or an object with the keys.
+    ZipResult,
+    /// From the open methods and iterables of `Iterator.concat`.
+    ConcatCreate,
+    /// The next open method, or undefined when none is left.
+    ConcatMethod,
+    /// The iterable that method belongs to. Advances past it.
+    ConcatIterable,
+    /// Classify the second argument of `includes`: a count, -1 or -2.
+    IncludesSkip,
+    /// Validate the size of `chunks`.
+    ChunkCheck,
     /// Validate the size and the undersized mode.
     WindowCheck,
     WindowCreate,
@@ -139,6 +161,7 @@ pub(super) struct Helper {
     count: f64,
     inner: Option<(Value, Value)>,
     zip: Option<Box<zip::Zip>>,
+    concat: Option<Box<concat::Concat>>,
     window: Option<Box<windows::Window>>,
 }
 
@@ -165,6 +188,9 @@ impl Slot {
                 }
                 if let Some(zip) = &h.zip {
                     zip.visit(visit);
+                }
+                if let Some(concat) = &h.concat {
+                    concat.visit(visit);
                 }
             }
             Self::Wrapper { iterator, next } | Self::AsyncFromSync { iterator, next } => {
@@ -284,7 +310,9 @@ impl Realm {
         }
         for (owner, name, method) in [
             (constructor, "from", From),
+            (constructor, "concat", Concat),
             (constructor, "zip", Zip),
+            (constructor, "zipKeyed", ZipKeyed),
             (wrapper, "next", WrapperNext),
             (wrapper, "return", WrapperReturn),
             (proto, "toArray", ToArray),
@@ -298,7 +326,10 @@ impl Realm {
             (proto, "take", Take),
             (proto, "drop", Drop),
             (proto, "flatMap", FlatMap),
+            (proto, "chunks", Chunks),
             (proto, "windows", Windows),
+            (proto, "includes", Includes),
+            (proto, "join", Join),
             (helper, "next", HelperNext),
             (helper, "return", HelperReturn),
         ] {
@@ -468,6 +499,7 @@ impl Runtime<'_> {
                     callback,
                     count,
                     zip: None,
+                    concat: None,
                     window: None,
                 };
                 realm.iterator_object(roots.iterator.helper, Slot::Lazy(h))
@@ -484,11 +516,15 @@ impl Runtime<'_> {
             | Suspend
             | Complete => self.helper_state(op, args, site),
             ZipCreate => self.create_zip(args),
-            WindowCheck | WindowCreate | WindowPush | WindowRest | WindowSpent => {
+            ConcatCreate => self.create_concat(args),
+            ConcatMethod | ConcatIterable => self.concat_op(op, args),
+            IncludesSkip => self.includes_skip(&args[0]),
+            ChunkCheck | WindowCheck | WindowCreate | WindowPush | WindowRest | WindowSpent => {
                 self.window_op(op, args, site)
             }
             ZipMode | ZipCount | ZipOpenCount | ZipIterator | ZipNext | ZipPadding | ZipOpen
             | ZipRetire => self.zip_op(op, args, site),
+            ZipResult => self.zip_result(args, site),
             SyncIterator | SyncNext => {
                 let value = args[0]
                     .object()
@@ -530,6 +566,20 @@ impl Runtime<'_> {
 }
 
 impl Runtime<'_> {
+    // `includes` validates its count without converting it.
+    fn includes_skip(&self, value: &R) -> Result<R, Error> {
+        let number = value.as_scalar().and_then(Word::as_number);
+        let code = match number {
+            Some(n) if n == f64::INFINITY => n,
+            Some(n) if n == f64::NEG_INFINITY => -2.,
+            Some(n) if n % 1. != 0. => -1.,
+            Some(n) if !(0. ..=9_007_199_254_740_991.).contains(&n) => -2.,
+            Some(n) => n,
+            None => -1.,
+        };
+        Ok(Word::from_number_purified(code).into())
+    }
+
     fn helper_state(&self, op: IteratorOp, args: &[R], site: Site<'_>) -> Result<R, Error> {
         let realm = self.realm();
         let slot = args[0]
@@ -569,7 +619,11 @@ impl Slot {
                     return Ok(Value::UNDEFINED);
                 }
                 let iterator = h.iterator;
-                if closing && h.state == State::Initial && h.zip.is_some() {
+                if closing && h.state == State::Initial && h.concat.is_some() {
+                    // Nothing is open, so there is nothing to close.
+                    *self = Self::Done;
+                    return Ok(Value::UNDEFINED);
+                } else if closing && h.state == State::Initial && h.zip.is_some() {
                     h.state = State::Closing;
                 } else if closing && h.state == State::Initial {
                     // A return before the first next completes the helper
@@ -613,32 +667,6 @@ impl Slot {
         })
     }
 }
-impl ObjectRef {
-    // These optional proposals are outside the synchronous helper set.
-    // In particular, treating iterator.join as Array.prototype.join can
-    // silently return an empty string without advancing the iterator.
-    pub(super) fn check_iterator_proposal(&self, key: &[u16]) -> Result<(), Error> {
-        if !(3..=8).contains(&key.len()) {
-            return Ok(());
-        }
-        let realm = &self.0.realm;
-        let named = |name: &str| key.iter().copied().eq(name.encode_utf16());
-        let reserved = if ["join", "includes", "chunks"].into_iter().any(named) {
-            realm.inherits_iterator(self.identity())?
-        } else {
-            ["concat", "zipKeyed"].into_iter().any(named)
-                && self.host_constructor() == Some(HostConstructor::Iterator)
-        };
-        if reserved && !self.has(PropertyKey::string(key))? {
-            return Err(Error::Unsupported {
-                offset: 0,
-                opcode: "iterator proposal",
-            });
-        }
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

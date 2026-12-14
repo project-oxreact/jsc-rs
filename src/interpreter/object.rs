@@ -837,7 +837,6 @@ impl ObjectRef {
             })?;
         if value == Value::UNDEFINED {
             self.check_buffer_prototype(key)?;
-            self.check_iterator_proposal(key)?;
         }
         realm.load(value)
     }
@@ -1721,8 +1720,7 @@ impl Realm {
             }
             Decision::Absent => {
                 if let Some(units) = key.as_string()
-                    && (object.check_buffer_prototype(units).is_err()
-                        || object.check_iterator_proposal(units).is_err())
+                    && object.check_buffer_prototype(units).is_err()
                 {
                     return Ok((CachedGet::Ineligible, invalidated));
                 }
