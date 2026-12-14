@@ -414,10 +414,12 @@ impl PartialDate {
             .get("calendar")
             .cloned()
             .or_else(|| locale.calendar());
-        let explicit = LOCALE_OPTIONS[5..16]
+        let has_components = LOCALE_OPTIONS[5..16]
             .iter()
             .any(|k| options.contains_key(k));
-        if options.contains_key("timeStyle") || (explicit && options.contains_key("dateStyle")) {
+        if options.contains_key("timeStyle")
+            || (has_components && options.contains_key("dateStyle"))
+        {
             return Err(TemporalError::type_error(
                 "incompatible DateTimeFormat style and components",
             ));
@@ -427,25 +429,39 @@ impl PartialDate {
                 "Temporal object's calendar does not match DateTimeFormat calendar",
             ));
         }
+        // Era and timeZoneName do not disable date defaults.
+        let explicit = LOCALE_OPTIONS[5..15]
+            .iter()
+            .any(|&k| k != "era" && options.contains_key(k));
         let ym = self.kind == PartialKind::YearMonth;
         let key = if ym { "year" } else { "day" };
         let component = options.get(key).map(String::as_str);
-        let month = options.get("month").map(String::as_str);
+        let month = match options.get("dateStyle").map(String::as_str) {
+            Some("medium" | "long" | "full") => Some("long"),
+            _ => options.get("month").map(String::as_str),
+        };
+        let textual = matches!(month, Some("long" | "short" | "narrow"));
+        let paired = !explicit || component.is_some();
         if explicit && component.is_none() && month.is_none() {
             return Err(TemporalError::type_error(
                 "DateTimeFormat has no fields applicable to this Temporal type",
             ));
         }
         let mut parts = Vec::new();
-        if !explicit || component.is_some() {
+        if paired {
             let n = if ym {
-                self.iso.year
+                // DateTimeFormat uses year of era, unlike ISO serialization.
+                if self.iso.year <= 0 {
+                    1 - self.iso.year
+                } else {
+                    self.iso.year
+                }
             } else {
                 self.iso.day.into()
             };
             let value = if component == Some("2-digit") {
                 format!("{:02}", n.rem_euclid(100))
-            } else if !ym && (!explicit || month.is_some()) {
+            } else if !ym && !textual && (!explicit || month.is_some()) {
                 format!("{n:02}")
             } else {
                 n.to_string()
@@ -456,13 +472,14 @@ impl PartialDate {
             let n = self.iso.month;
             let text = if month == Some("numeric") && component.is_none() {
                 n.to_string()
-            } else if matches!(month, Some("short" | "long" | "narrow")) {
+            } else if month == Some("long") || (month == Some("short") && paired) {
+                // In the pinned ICU data the ISO wide month symbol is empty.
+                // A paired MMM skeleton also resolves to the wide pattern.
+                // Keep surrounding literals even when the symbol is absent.
+                String::new()
+            } else if textual {
                 use crate::intl_date_time_format::{DateTimeFormat, Month, Options};
-                let style = if month == Some("long") {
-                    Month::Long
-                } else {
-                    Month::Short
-                };
+                let style = Month::Short;
                 let fmt = DateTimeFormat::new(
                     &[tag.into()],
                     Options {
@@ -490,7 +507,7 @@ impl PartialDate {
                 parts.insert(0, text)
             }
         }
-        let text = parts.join("-");
+        let text = parts.join(if textual { " " } else { "-" });
         let numbering = options
             .get("numberingSystem")
             .cloned()

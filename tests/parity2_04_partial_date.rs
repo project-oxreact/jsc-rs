@@ -117,3 +117,13 @@ fn relative_rounding_and_duration_slots() {
         "P1Y6M -P1Y6M 1 false 0 [object Temporal.Duration]\nPT0S\nP6M 18\nP1M PT0S\n-P3M largestUnit,roundingIncrement,roundingMode,smallestUnit\n2025-07\nRangeError\nRangeError\nRangeError",
     );
 }
+
+#[test]
+fn iso_locale_patterns() {
+    check(
+        r"let m=new Temporal.PlainMonthDay(2,3),y=new Temporal.PlainYearMonth(0,2),l='en-US-u-ca-iso8601';
+        for(let o of [{month:'long'},{month:'short'},{dateStyle:'medium'},{dateStyle:'short'},{timeZoneName:'long'}])
+            print(JSON.stringify([m.toLocaleString(l,o),y.toLocaleString(l,o)]));",
+        "[\"\",\"\"]\n[\"Feb\",\"Feb\"]\n[\" 3\",\"1 \"]\n[\"02-03\",\"1-02\"]\n[\"02-03\",\"1-02\"]",
+    );
+}
