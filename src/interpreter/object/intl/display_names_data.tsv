@@ -26,6 +26,313 @@ en	variant	long	fonipa	IPA Phonetics
 en	variant	long	oxendict	Oxford English Dictionary spelling
 en	variant	long	posix	Computer
 en	variant	long	valencia	Valencian
+en	$	ADP	Andorran Peseta
+en	$	AED	United Arab Emirates Dirham
+en	$	AFA	Afghan Afghani (1927–2002)
+en	$	AFN	Afghan Afghani	=	؋
+en	$	ALK	Albanian Lek (1946–1965)
+en	$	ALL	Albanian Lek
+en	$	AMD	Armenian Dram	=	֏
+en	$	ANG	Netherlands Antillean Guilder
+en	$	AOA	Angolan Kwanza	=	Kz
+en	$	AOK	Angolan Kwanza (1977–1991)
+en	$	AON	Angolan New Kwanza (1990–2000)
+en	$	AOR	Angolan Readjusted Kwanza (1995–1999)
+en	$	ARA	Argentine Austral
+en	$	ARL	Argentine Peso Ley (1970–1983)
+en	$	ARM	Argentine Peso (1881–1970)
+en	$	ARP	Argentine Peso (1983–1985)
+en	$	ARS	Argentine Peso	=	$
+en	$	ATS	Austrian Schilling
+en	$	AUD	Australian Dollar	A$	$
+en	$	AWG	Aruban Florin
+en	$	AZM	Azerbaijani Manat (1993–2006)
+en	$	AZN	Azerbaijani Manat	=	₼
+en	$	BAD	Bosnia-Herzegovina Dinar (1992–1994)
+en	$	BAM	Bosnia-Herzegovina Convertible Mark	=	KM
+en	$	BAN	Bosnia-Herzegovina New Dinar (1994–1997)
+en	$	BBD	Barbadian Dollar	=	$
+en	$	BDT	Bangladeshi Taka	=	৳
+en	$	BEC	Belgian Franc (convertible)
+en	$	BEF	Belgian Franc
+en	$	BEL	Belgian Franc (financial)
+en	$	BGL	Bulgarian Hard Lev
+en	$	BGM	Bulgarian Socialist Lev
+en	$	BGN	Bulgarian Lev
+en	$	BGO	Bulgarian Lev (1879–1952)
+en	$	BHD	Bahraini Dinar
+en	$	BIF	Burundian Franc
+en	$	BMD	Bermudan Dollar	=	$
+en	$	BND	Brunei Dollar	=	$
+en	$	BOB	Bolivian Boliviano	=	Bs
+en	$	BOL	Bolivian Boliviano (1863–1963)
+en	$	BOP	Bolivian Peso
+en	$	BOV	Bolivian Mvdol
+en	$	BRB	Brazilian New Cruzeiro (1967–1986)
+en	$	BRC	Brazilian Cruzado (1986–1989)
+en	$	BRE	Brazilian Cruzeiro (1990–1993)
+en	$	BRL	Brazilian Real	R$
+en	$	BRN	Brazilian New Cruzado (1989–1990)
+en	$	BRR	Brazilian Cruzeiro (1993–1994)
+en	$	BRZ	Brazilian Cruzeiro (1942–1967)
+en	$	BSD	Bahamian Dollar	=	$
+en	$	BTN	Bhutanese Ngultrum
+en	$	BUK	Burmese Kyat
+en	$	BWP	Botswanan Pula	=	P
+en	$	BYB	Belarusian Ruble (1994–1999)
+en	$	BYN	Belarusian Ruble
+en	$	BYR	Belarusian Ruble (2000–2016)
+en	$	BZD	Belize Dollar	=	$
+en	$	CAD	Canadian Dollar	CA$	$
+en	$	CDF	Congolese Franc
+en	$	CHE	WIR Euro
+en	$	CHF	Swiss Franc
+en	$	CHW	WIR Franc
+en	$	CLE	Chilean Escudo
+en	$	CLF	Chilean Unit of Account (UF)
+en	$	CLP	Chilean Peso	=	$
+en	$	CNH	Chinese Yuan (offshore)
+en	$	CNX	Chinese People’s Bank Dollar
+en	$	CNY	Chinese Yuan	CN¥	¥
+en	$	COP	Colombian Peso	=	$
+en	$	COU	Colombian Real Value Unit
+en	$	CRC	Costa Rican Colón	=	₡
+en	$	CSD	Serbian Dinar (2002–2006)
+en	$	CSK	Czechoslovak Hard Koruna
+en	$	CUC	Cuban Convertible Peso	=	$
+en	$	CUP	Cuban Peso	=	$
+en	$	CVE	Cape Verdean Escudo
+en	$	CYP	Cypriot Pound
+en	$	CZK	Czech Koruna	=	Kč
+en	$	DDM	East German Mark
+en	$	DEM	German Mark
+en	$	DJF	Djiboutian Franc
+en	$	DKK	Danish Krone	=	kr
+en	$	DOP	Dominican Peso	=	$
+en	$	DZD	Algerian Dinar
+en	$	ECS	Ecuadorian Sucre
+en	$	ECV	Ecuadorian Unit of Constant Value
+en	$	EEK	Estonian Kroon
+en	$	EGP	Egyptian Pound	=	E£
+en	$	ERN	Eritrean Nakfa
+en	$	ESA	Spanish Peseta (A account)
+en	$	ESB	Spanish Peseta (convertible account)
+en	$	ESP	Spanish Peseta	=	₧
+en	$	ETB	Ethiopian Birr
+en	$	EUR	Euro	€
+en	$	FIM	Finnish Markka
+en	$	FJD	Fijian Dollar	=	$
+en	$	FKP	Falkland Islands Pound	=	£
+en	$	FRF	French Franc
+en	$	GBP	British Pound	£
+en	$	GEK	Georgian Kupon Larit
+en	$	GEL	Georgian Lari	=	₾
+en	$	GHC	Ghanaian Cedi (1979–2007)
+en	$	GHS	Ghanaian Cedi	=	GH₵
+en	$	GIP	Gibraltar Pound	=	£
+en	$	GMD	Gambian Dalasi
+en	$	GNF	Guinean Franc	=	FG
+en	$	GNS	Guinean Syli
+en	$	GQE	Equatorial Guinean Ekwele
+en	$	GRD	Greek Drachma
+en	$	GTQ	Guatemalan Quetzal	=	Q
+en	$	GWE	Portuguese Guinea Escudo
+en	$	GWP	Guinea-Bissau Peso
+en	$	GYD	Guyanaese Dollar	=	$
+en	$	HKD	Hong Kong Dollar	HK$	$
+en	$	HNL	Honduran Lempira	=	L
+en	$	HRD	Croatian Dinar
+en	$	HRK	Croatian Kuna	=	kn
+en	$	HTG	Haitian Gourde
+en	$	HUF	Hungarian Forint	=	Ft
+en	$	IDR	Indonesian Rupiah	=	Rp
+en	$	IEP	Irish Pound
+en	$	ILP	Israeli Pound
+en	$	ILR	Israeli Shekel (1980–1985)
+en	$	ILS	Israeli New Shekel	₪
+en	$	INR	Indian Rupee	₹
+en	$	IQD	Iraqi Dinar
+en	$	IRR	Iranian Rial
+en	$	ISJ	Icelandic Króna (1918–1981)
+en	$	ISK	Icelandic Króna	=	kr
+en	$	ITL	Italian Lira
+en	$	JMD	Jamaican Dollar	=	$
+en	$	JOD	Jordanian Dinar
+en	$	JPY	Japanese Yen	¥
+en	$	KES	Kenyan Shilling
+en	$	KGS	Kyrgyz Som	=	⃀
+en	$	KHR	Cambodian Riel	=	៛
+en	$	KMF	Comorian Franc	=	CF
+en	$	KPW	North Korean Won	=	₩
+en	$	KRH	South Korean Hwan (1953–1962)
+en	$	KRO	South Korean Won (1945–1953)
+en	$	KRW	South Korean Won	₩
+en	$	KWD	Kuwaiti Dinar
+en	$	KYD	Cayman Islands Dollar	=	$
+en	$	KZT	Kazakhstani Tenge	=	₸
+en	$	LAK	Laotian Kip	=	₭
+en	$	LBP	Lebanese Pound	=	L£
+en	$	LKR	Sri Lankan Rupee	=	Rs
+en	$	LRD	Liberian Dollar	=	$
+en	$	LSL	Lesotho Loti
+en	$	LTL	Lithuanian Litas	=	Lt
+en	$	LTT	Lithuanian Talonas
+en	$	LUC	Luxembourgian Convertible Franc
+en	$	LUF	Luxembourgian Franc
+en	$	LUL	Luxembourg Financial Franc
+en	$	LVL	Latvian Lats	=	Ls
+en	$	LVR	Latvian Ruble
+en	$	LYD	Libyan Dinar
+en	$	MAD	Moroccan Dirham
+en	$	MAF	Moroccan Franc
+en	$	MCF	Monegasque Franc
+en	$	MDC	Moldovan Cupon
+en	$	MDL	Moldovan Leu
+en	$	MGA	Malagasy Ariary	=	Ar
+en	$	MGF	Malagasy Franc
+en	$	MKD	Macedonian Denar
+en	$	MKN	Macedonian Denar (1992–1993)
+en	$	MLF	Malian Franc
+en	$	MMK	Myanmar Kyat	=	K
+en	$	MNT	Mongolian Tugrik	=	₮
+en	$	MOP	Macanese Pataca
+en	$	MRO	Mauritanian Ouguiya (1973–2017)
+en	$	MRU	Mauritanian Ouguiya
+en	$	MTL	Maltese Lira
+en	$	MTP	Maltese Pound
+en	$	MUR	Mauritian Rupee	=	Rs
+en	$	MVP	Maldivian Rupee (1947–1981)
+en	$	MVR	Maldivian Rufiyaa
+en	$	MWK	Malawian Kwacha
+en	$	MXN	Mexican Peso	MX$	$
+en	$	MXP	Mexican Silver Peso (1861–1992)
+en	$	MXV	Mexican Investment Unit
+en	$	MYR	Malaysian Ringgit	=	RM
+en	$	MZE	Mozambican Escudo
+en	$	MZM	Mozambican Metical (1980–2006)
+en	$	MZN	Mozambican Metical
+en	$	NAD	Namibian Dollar	=	$
+en	$	NGN	Nigerian Naira	=	₦
+en	$	NIC	Nicaraguan Córdoba (1988–1991)
+en	$	NIO	Nicaraguan Córdoba	=	C$
+en	$	NLG	Dutch Guilder
+en	$	NOK	Norwegian Krone	=	kr
+en	$	NPR	Nepalese Rupee	=	Rs
+en	$	NZD	New Zealand Dollar	NZ$	$
+en	$	OMR	Omani Rial
+en	$	PAB	Panamanian Balboa
+en	$	PEI	Peruvian Inti
+en	$	PEN	Peruvian Sol
+en	$	PES	Peruvian Sol (1863–1965)
+en	$	PGK	Papua New Guinean Kina
+en	$	PHP	Philippine Peso	₱
+en	$	PKR	Pakistani Rupee	=	Rs
+en	$	PLN	Polish Zloty	=	zł
+en	$	PLZ	Polish Zloty (1950–1995)
+en	$	PTE	Portuguese Escudo
+en	$	PYG	Paraguayan Guarani	=	₲
+en	$	QAR	Qatari Riyal
+en	$	RHD	Rhodesian Dollar
+en	$	ROL	Romanian Leu (1952–2006)
+en	$	RON	Romanian Leu	=	lei
+en	$	RSD	Serbian Dinar
+en	$	RUB	Russian Ruble	=	₽
+en	$	RUR	Russian Ruble (1991–1998)
+en	$	RWF	Rwandan Franc	=	RF
+en	$	SAR	Saudi Riyal
+en	$	SBD	Solomon Islands Dollar	=	$
+en	$	SCR	Seychellois Rupee
+en	$	SDD	Sudanese Dinar (1992–2007)
+en	$	SDG	Sudanese Pound
+en	$	SDP	Sudanese Pound (1957–1998)
+en	$	SEK	Swedish Krona	=	kr
+en	$	SGD	Singapore Dollar	=	$
+en	$	SHP	St. Helena Pound	=	£
+en	$	SIT	Slovenian Tolar
+en	$	SKK	Slovak Koruna
+en	$	SLE	Sierra Leonean Leone
+en	$	SLL	Sierra Leonean Leone (1964—2022)
+en	$	SOS	Somali Shilling
+en	$	SRD	Surinamese Dollar	=	$
+en	$	SRG	Surinamese Guilder
+en	$	SSP	South Sudanese Pound	=	£
+en	$	STD	São Tomé & Príncipe Dobra (1977–2017)
+en	$	STN	São Tomé & Príncipe Dobra	=	Db
+en	$	SUR	Soviet Rouble
+en	$	SVC	Salvadoran Colón
+en	$	SYP	Syrian Pound	=	£
+en	$	SZL	Swazi Lilangeni
+en	$	THB	Thai Baht	=	฿
+en	$	TJR	Tajikistani Ruble
+en	$	TJS	Tajikistani Somoni
+en	$	TMM	Turkmenistani Manat (1993–2009)
+en	$	TMT	Turkmenistani Manat
+en	$	TND	Tunisian Dinar
+en	$	TOP	Tongan Paʻanga	=	T$
+en	$	TPE	Timorese Escudo
+en	$	TRL	Turkish Lira (1922–2005)
+en	$	TRY	Turkish Lira	=	₺
+en	$	TTD	Trinidad & Tobago Dollar	=	$
+en	$	TWD	New Taiwan Dollar	NT$	$
+en	$	TZS	Tanzanian Shilling
+en	$	UAH	Ukrainian Hryvnia	=	₴
+en	$	UAK	Ukrainian Karbovanets
+en	$	UGS	Ugandan Shilling (1966–1987)
+en	$	UGX	Ugandan Shilling
+en	$	USD	US Dollar	$
+en	$	USN	US Dollar (Next day)
+en	$	USS	US Dollar (Same day)
+en	$	UYI	Uruguayan Peso (Indexed Units)
+en	$	UYP	Uruguayan Peso (1975–1993)
+en	$	UYU	Uruguayan Peso	=	$
+en	$	UYW	Uruguayan Nominal Wage Index Unit
+en	$	UZS	Uzbekistani Som
+en	$	VEB	Venezuelan Bolívar (1871–2008)
+en	$	VED	Bolívar Soberano
+en	$	VEF	Venezuelan Bolívar (2008–2018)	=	Bs
+en	$	VES	Venezuelan Bolívar
+en	$	VND	Vietnamese Dong	₫
+en	$	VNN	Vietnamese Dong (1978–1985)
+en	$	VUV	Vanuatu Vatu
+en	$	WST	Samoan Tala
+en	$	XAF	Central African CFA Franc	FCFA
+en	$	XAG	Silver
+en	$	XAU	Gold
+en	$	XBA	European Composite Unit
+en	$	XBB	European Monetary Unit
+en	$	XBC	European Unit of Account (XBC)
+en	$	XBD	European Unit of Account (XBD)
+en	$	XCD	East Caribbean Dollar	EC$	$
+en	$	XCG	Caribbean guilder	Cg.
+en	$	XDR	Special Drawing Rights
+en	$	XEU	European Currency Unit
+en	$	XFO	French Gold Franc
+en	$	XFU	French UIC-Franc
+en	$	XOF	West African CFA Franc	F CFA
+en	$	XPD	Palladium
+en	$	XPF	CFP Franc	CFPF
+en	$	XPT	Platinum
+en	$	XRE	RINET Funds
+en	$	XSU	Sucre
+en	$	XTS	Testing Currency Code
+en	$	XUA	ADB Unit of Account
+en	$	XXX	Unknown Currency	¤
+en	$	YDD	Yemeni Dinar
+en	$	YER	Yemeni Rial
+en	$	YUD	Yugoslavian Hard Dinar (1966–1990)
+en	$	YUM	Yugoslavian New Dinar (1994–2002)
+en	$	YUN	Yugoslavian Convertible Dinar (1990–1992)
+en	$	YUR	Yugoslavian Reformed Dinar (1992–1993)
+en	$	ZAL	South African Rand (financial)
+en	$	ZAR	South African Rand	=	R
+en	$	ZMK	Zambian Kwacha (1968–2012)
+en	$	ZMW	Zambian Kwacha	=	ZK
+en	$	ZRN	Zairean New Zaire (1993–1998)
+en	$	ZRZ	Zairean Zaire (1971–1993)
+en	$	ZWD	Zimbabwean Dollar (1980–2008)
+en	$	ZWG	Zimbabwean Gold
+en	$	ZWL	Zimbabwean Dollar (2009–2024)
+en	$	ZWR	Zimbabwean Dollar (2008)
 en	substitute	long	de-AT	1
 en	substitute	long	de-CH	1
 en	substitute	long	en-AU	1
@@ -736,99 +1043,6 @@ en	script	short	Cans	UCAS
 en	script	short	Xsux	S-A Cuneiform
 en	script	narrow	Cans	UCAS
 en	script	narrow	Xsux	S-A Cuneiform
-en	currency	long	AED	United Arab Emirates Dirham
-en	currency	long	ARS	Argentine Peso
-en	currency	long	AUD	Australian Dollar
-en	currency	long	BRL	Brazilian Real
-en	currency	long	CAD	Canadian Dollar
-en	currency	long	CHF	Swiss Franc
-en	currency	long	CNY	Chinese Yuan
-en	currency	long	CZK	Czech Koruna
-en	currency	long	DKK	Danish Krone
-en	currency	long	EUR	Euro
-en	currency	long	GBP	British Pound
-en	currency	long	HKD	Hong Kong Dollar
-en	currency	long	HUF	Hungarian Forint
-en	currency	long	IDR	Indonesian Rupiah
-en	currency	long	ILS	Israeli New Shekel
-en	currency	long	INR	Indian Rupee
-en	currency	long	JPY	Japanese Yen
-en	currency	long	KRW	South Korean Won
-en	currency	long	MXN	Mexican Peso
-en	currency	long	NOK	Norwegian Krone
-en	currency	long	NZD	New Zealand Dollar
-en	currency	long	PLN	Polish Zloty
-en	currency	long	RUB	Russian Ruble
-en	currency	long	SEK	Swedish Krona
-en	currency	long	SGD	Singapore Dollar
-en	currency	long	THB	Thai Baht
-en	currency	long	TRY	Turkish Lira
-en	currency	long	TWD	New Taiwan Dollar
-en	currency	long	USD	US Dollar
-en	currency	long	XXX	Unknown Currency
-en	currency	long	ZAR	South African Rand
-en	currency	short	AED	AED
-en	currency	short	ARS	ARS
-en	currency	short	AUD	A$
-en	currency	short	BRL	R$
-en	currency	short	CAD	CA$
-en	currency	short	CHF	CHF
-en	currency	short	CNY	CN¥
-en	currency	short	CZK	CZK
-en	currency	short	DKK	DKK
-en	currency	short	EUR	€
-en	currency	short	GBP	£
-en	currency	short	HKD	HK$
-en	currency	short	HUF	HUF
-en	currency	short	IDR	IDR
-en	currency	short	ILS	₪
-en	currency	short	INR	₹
-en	currency	short	JPY	¥
-en	currency	short	KRW	₩
-en	currency	short	MXN	MX$
-en	currency	short	NOK	NOK
-en	currency	short	NZD	NZ$
-en	currency	short	PLN	PLN
-en	currency	short	RUB	RUB
-en	currency	short	SEK	SEK
-en	currency	short	SGD	SGD
-en	currency	short	THB	THB
-en	currency	short	TRY	TRY
-en	currency	short	TWD	NT$
-en	currency	short	USD	$
-en	currency	short	XXX	¤
-en	currency	short	ZAR	ZAR
-en	currency	narrow	AED	AED
-en	currency	narrow	ARS	$
-en	currency	narrow	AUD	$
-en	currency	narrow	BRL	R$
-en	currency	narrow	CAD	$
-en	currency	narrow	CHF	CHF
-en	currency	narrow	CNY	¥
-en	currency	narrow	CZK	Kč
-en	currency	narrow	DKK	kr
-en	currency	narrow	EUR	€
-en	currency	narrow	GBP	£
-en	currency	narrow	HKD	$
-en	currency	narrow	HUF	Ft
-en	currency	narrow	IDR	Rp
-en	currency	narrow	ILS	₪
-en	currency	narrow	INR	₹
-en	currency	narrow	JPY	¥
-en	currency	narrow	KRW	₩
-en	currency	narrow	MXN	$
-en	currency	narrow	NOK	kr
-en	currency	narrow	NZD	$
-en	currency	narrow	PLN	zł
-en	currency	narrow	RUB	₽
-en	currency	narrow	SEK	kr
-en	currency	narrow	SGD	$
-en	currency	narrow	THB	฿
-en	currency	narrow	TRY	₺
-en	currency	narrow	TWD	$
-en	currency	narrow	USD	$
-en	currency	narrow	XXX	¤
-en	currency	narrow	ZAR	R
 en	calendar	long	buddhist	Buddhist Calendar
 en	calendar	long	chinese	Chinese Calendar
 en	calendar	long	coptic	Coptic Calendar
@@ -886,6 +1100,313 @@ en-GB	variant	long	fonipa	IPA Phonetics
 en-GB	variant	long	oxendict	Oxford English Dictionary spelling
 en-GB	variant	long	posix	Computer
 en-GB	variant	long	valencia	Valencian
+en-GB	$	ADP	Andorran Peseta
+en-GB	$	AED	United Arab Emirates Dirham
+en-GB	$	AFA	Afghan Afghani (1927–2002)
+en-GB	$	AFN	Afghan Afghani	=	؋
+en-GB	$	ALK	Albanian Lek (1946–1965)
+en-GB	$	ALL	Albanian Lek
+en-GB	$	AMD	Armenian Dram	=	֏
+en-GB	$	ANG	Netherlands Antillean Guilder
+en-GB	$	AOA	Angolan Kwanza	=	Kz
+en-GB	$	AOK	Angolan Kwanza (1977–1991)
+en-GB	$	AON	Angolan New Kwanza (1990–2000)
+en-GB	$	AOR	Angolan Readjusted Kwanza (1995–1999)
+en-GB	$	ARA	Argentine Austral
+en-GB	$	ARL	Argentine Peso Ley (1970–1983)
+en-GB	$	ARM	Argentine Peso (1881–1970)
+en-GB	$	ARP	Argentine Peso (1983–1985)
+en-GB	$	ARS	Argentine Peso	=	$
+en-GB	$	ATS	Austrian Schilling
+en-GB	$	AUD	Australian Dollar	A$	$
+en-GB	$	AWG	Aruban Florin
+en-GB	$	AZM	Azerbaijani Manat (1993–2006)
+en-GB	$	AZN	Azerbaijani Manat	=	₼
+en-GB	$	BAD	Bosnia-Herzegovina Dinar (1992–1994)
+en-GB	$	BAM	Bosnia-Herzegovina Convertible Mark	=	KM
+en-GB	$	BAN	Bosnia-Herzegovina New Dinar (1994–1997)
+en-GB	$	BBD	Barbadian Dollar	=	$
+en-GB	$	BDT	Bangladeshi Taka	=	৳
+en-GB	$	BEC	Belgian Franc (convertible)
+en-GB	$	BEF	Belgian Franc
+en-GB	$	BEL	Belgian Franc (financial)
+en-GB	$	BGL	Bulgarian Hard Lev
+en-GB	$	BGM	Bulgarian Socialist Lev
+en-GB	$	BGN	Bulgarian Lev
+en-GB	$	BGO	Bulgarian Lev (1879–1952)
+en-GB	$	BHD	Bahraini Dinar
+en-GB	$	BIF	Burundian Franc
+en-GB	$	BMD	Bermudian Dollar	=	$
+en-GB	$	BND	Brunei Dollar	=	$
+en-GB	$	BOB	Bolivian Boliviano	=	Bs
+en-GB	$	BOL	Bolivian Boliviano (1863–1963)
+en-GB	$	BOP	Bolivian Peso
+en-GB	$	BOV	Bolivian Mvdol
+en-GB	$	BRB	Brazilian New Cruzeiro (1967–1986)
+en-GB	$	BRC	Brazilian Cruzado (1986–1989)
+en-GB	$	BRE	Brazilian Cruzeiro (1990–1993)
+en-GB	$	BRL	Brazilian Real	R$
+en-GB	$	BRN	Brazilian New Cruzado (1989–1990)
+en-GB	$	BRR	Brazilian Cruzeiro (1993–1994)
+en-GB	$	BRZ	Brazilian Cruzeiro (1942–1967)
+en-GB	$	BSD	Bahamian Dollar	=	$
+en-GB	$	BTN	Bhutanese Ngultrum
+en-GB	$	BUK	Burmese Kyat
+en-GB	$	BWP	Botswanan Pula	=	P
+en-GB	$	BYB	Belarusian New Rouble (1994–1999)
+en-GB	$	BYN	Belarusian Rouble
+en-GB	$	BYR	Belarusian Rouble (2000–2016)
+en-GB	$	BZD	Belize Dollar	=	$
+en-GB	$	CAD	Canadian Dollar	CA$	$
+en-GB	$	CDF	Congolese Franc
+en-GB	$	CHE	WIR Euro
+en-GB	$	CHF	Swiss Franc
+en-GB	$	CHW	WIR Franc
+en-GB	$	CLE	Chilean Escudo
+en-GB	$	CLF	Chilean Unit of Account (UF)
+en-GB	$	CLP	Chilean Peso	=	$
+en-GB	$	CNH	Chinese Yuan (offshore)
+en-GB	$	CNX	Chinese People’s Bank Dollar
+en-GB	$	CNY	Chinese Yuan	CN¥	¥
+en-GB	$	COP	Colombian Peso	=	$
+en-GB	$	COU	Colombian Real Value Unit
+en-GB	$	CRC	Costa Rican Colón	=	₡
+en-GB	$	CSD	Serbian Dinar (2002–2006)
+en-GB	$	CSK	Czechoslovak Hard Koruna
+en-GB	$	CUC	Cuban Convertible Peso	=	$
+en-GB	$	CUP	Cuban Peso	=	$
+en-GB	$	CVE	Cape Verdean Escudo
+en-GB	$	CYP	Cypriot Pound
+en-GB	$	CZK	Czech Koruna	=	Kč
+en-GB	$	DDM	East German Mark
+en-GB	$	DEM	German Mark
+en-GB	$	DJF	Djiboutian Franc
+en-GB	$	DKK	Danish Krone	=	kr
+en-GB	$	DOP	Dominican Peso	=	$
+en-GB	$	DZD	Algerian Dinar
+en-GB	$	ECS	Ecuadorian Sucre
+en-GB	$	ECV	Ecuadorian Unit of Constant Value
+en-GB	$	EEK	Estonian Kroon
+en-GB	$	EGP	Egyptian Pound	=	E£
+en-GB	$	ERN	Eritrean Nakfa
+en-GB	$	ESA	Spanish Peseta (A account)
+en-GB	$	ESB	Spanish Peseta (convertible account)
+en-GB	$	ESP	Spanish Peseta	=	₧
+en-GB	$	ETB	Ethiopian Birr
+en-GB	$	EUR	Euro	€
+en-GB	$	FIM	Finnish Markka
+en-GB	$	FJD	Fijian Dollar	=	$
+en-GB	$	FKP	Falkland Islands Pound	=	£
+en-GB	$	FRF	French Franc
+en-GB	$	GBP	British Pound	£
+en-GB	$	GEK	Georgian Kupon Larit
+en-GB	$	GEL	Georgian Lari	=	₾
+en-GB	$	GHC	Ghanaian Cedi (1979–2007)
+en-GB	$	GHS	Ghanaian Cedi	=	GH₵
+en-GB	$	GIP	Gibraltar Pound	=	£
+en-GB	$	GMD	Gambian Dalasi
+en-GB	$	GNF	Guinean Franc	=	FG
+en-GB	$	GNS	Guinean Syli
+en-GB	$	GQE	Equatorial Guinean Ekwele
+en-GB	$	GRD	Greek Drachma
+en-GB	$	GTQ	Guatemalan Quetzal	=	Q
+en-GB	$	GWE	Portuguese Guinea Escudo
+en-GB	$	GWP	Guinea-Bissau Peso
+en-GB	$	GYD	Guyanaese Dollar	=	$
+en-GB	$	HKD	Hong Kong Dollar	HK$	$
+en-GB	$	HNL	Honduran Lempira	=	L
+en-GB	$	HRD	Croatian Dinar
+en-GB	$	HRK	Croatian Kuna	=	kn
+en-GB	$	HTG	Haitian Gourde
+en-GB	$	HUF	Hungarian Forint	=	Ft
+en-GB	$	IDR	Indonesian Rupiah	=	Rp
+en-GB	$	IEP	Irish Pound
+en-GB	$	ILP	Israeli Pound
+en-GB	$	ILR	Israeli Shekel (1980–1985)
+en-GB	$	ILS	Israeli New Shekel	₪
+en-GB	$	INR	Indian Rupee	₹
+en-GB	$	IQD	Iraqi Dinar
+en-GB	$	IRR	Iranian Rial
+en-GB	$	ISJ	Icelandic Króna (1918–1981)
+en-GB	$	ISK	Icelandic Króna	=	kr
+en-GB	$	ITL	Italian Lira
+en-GB	$	JMD	Jamaican Dollar	=	$
+en-GB	$	JOD	Jordanian Dinar
+en-GB	$	JPY	Japanese Yen	JP¥	¥
+en-GB	$	KES	Kenyan Shilling
+en-GB	$	KGS	Kyrgyz Som	=	⃀
+en-GB	$	KHR	Cambodian Riel	=	៛
+en-GB	$	KMF	Comorian Franc	=	CF
+en-GB	$	KPW	North Korean Won	=	₩
+en-GB	$	KRH	South Korean Hwan (1953–1962)
+en-GB	$	KRO	South Korean Won (1945–1953)
+en-GB	$	KRW	South Korean Won	₩
+en-GB	$	KWD	Kuwaiti Dinar
+en-GB	$	KYD	Cayman Islands Dollar	=	$
+en-GB	$	KZT	Kazakhstani Tenge	=	₸
+en-GB	$	LAK	Laotian Kip	=	₭
+en-GB	$	LBP	Lebanese Pound	=	L£
+en-GB	$	LKR	Sri Lankan Rupee	=	Rs
+en-GB	$	LRD	Liberian Dollar	=	$
+en-GB	$	LSL	Lesotho Loti
+en-GB	$	LTL	Lithuanian Litas	=	Lt
+en-GB	$	LTT	Lithuanian Talonas
+en-GB	$	LUC	Luxembourgian Convertible Franc
+en-GB	$	LUF	Luxembourgian Franc
+en-GB	$	LUL	Luxembourg Financial Franc
+en-GB	$	LVL	Latvian Lats	=	Ls
+en-GB	$	LVR	Latvian Rouble
+en-GB	$	LYD	Libyan Dinar
+en-GB	$	MAD	Moroccan Dirham
+en-GB	$	MAF	Moroccan Franc
+en-GB	$	MCF	Monegasque Franc
+en-GB	$	MDC	Moldovan Cupon
+en-GB	$	MDL	Moldovan Leu
+en-GB	$	MGA	Malagasy Ariary	=	Ar
+en-GB	$	MGF	Malagasy Franc
+en-GB	$	MKD	Macedonian Denar
+en-GB	$	MKN	Macedonian Denar (1992–1993)
+en-GB	$	MLF	Malian Franc
+en-GB	$	MMK	Myanmar Kyat	=	K
+en-GB	$	MNT	Mongolian Tugrik	=	₮
+en-GB	$	MOP	Macanese Pataca
+en-GB	$	MRO	Mauritanian Ouguiya (1973–2017)
+en-GB	$	MRU	Mauritanian Ouguiya
+en-GB	$	MTL	Maltese Lira
+en-GB	$	MTP	Maltese Pound
+en-GB	$	MUR	Mauritian Rupee	=	Rs
+en-GB	$	MVP	Maldivian Rupee (1947–1981)
+en-GB	$	MVR	Maldivian Rufiyaa
+en-GB	$	MWK	Malawian Kwacha
+en-GB	$	MXN	Mexican Peso	MX$	$
+en-GB	$	MXP	Mexican Silver Peso (1861–1992)
+en-GB	$	MXV	Mexican Investment Unit
+en-GB	$	MYR	Malaysian Ringgit	=	RM
+en-GB	$	MZE	Mozambican Escudo
+en-GB	$	MZM	Mozambican Metical (1980–2006)
+en-GB	$	MZN	Mozambican Metical
+en-GB	$	NAD	Namibian Dollar	=	$
+en-GB	$	NGN	Nigerian Naira	=	₦
+en-GB	$	NIC	Nicaraguan Córdoba (1988–1991)
+en-GB	$	NIO	Nicaraguan Córdoba	=	C$
+en-GB	$	NLG	Dutch Guilder
+en-GB	$	NOK	Norwegian Krone	=	kr
+en-GB	$	NPR	Nepalese Rupee	=	Rs
+en-GB	$	NZD	New Zealand Dollar	NZ$	$
+en-GB	$	OMR	Omani Rial
+en-GB	$	PAB	Panamanian Balboa
+en-GB	$	PEI	Peruvian Inti
+en-GB	$	PEN	Peruvian Sol
+en-GB	$	PES	Peruvian Sol (1863–1965)
+en-GB	$	PGK	Papua New Guinean Kina
+en-GB	$	PHP	Philippine Peso	₱
+en-GB	$	PKR	Pakistani Rupee	=	Rs
+en-GB	$	PLN	Polish Zloty	=	zł
+en-GB	$	PLZ	Polish Zloty (1950–1995)
+en-GB	$	PTE	Portuguese Escudo
+en-GB	$	PYG	Paraguayan Guarani	=	₲
+en-GB	$	QAR	Qatari Riyal
+en-GB	$	RHD	Rhodesian Dollar
+en-GB	$	ROL	Romanian Leu (1952–2006)
+en-GB	$	RON	Romanian Leu	=	lei
+en-GB	$	RSD	Serbian Dinar
+en-GB	$	RUB	Russian Rouble	=	₽
+en-GB	$	RUR	Russian Rouble (1991–1998)
+en-GB	$	RWF	Rwandan Franc	=	RF
+en-GB	$	SAR	Saudi Riyal
+en-GB	$	SBD	Solomon Islands Dollar	=	$
+en-GB	$	SCR	Seychellois Rupee
+en-GB	$	SDD	Sudanese Dinar (1992–2007)
+en-GB	$	SDG	Sudanese Pound
+en-GB	$	SDP	Sudanese Pound (1957–1998)
+en-GB	$	SEK	Swedish Krona	=	kr
+en-GB	$	SGD	Singapore Dollar	=	$
+en-GB	$	SHP	St Helena Pound	=	£
+en-GB	$	SIT	Slovenian Tolar
+en-GB	$	SKK	Slovak Koruna
+en-GB	$	SLE	Sierra Leonean Leone
+en-GB	$	SLL	Sierra Leonean Leone (1964—2022)
+en-GB	$	SOS	Somali Shilling
+en-GB	$	SRD	Surinamese Dollar	=	$
+en-GB	$	SRG	Surinamese Guilder
+en-GB	$	SSP	South Sudanese Pound	=	£
+en-GB	$	STD	São Tomé & Príncipe Dobra (1977–2017)
+en-GB	$	STN	São Tomé & Príncipe Dobra	=	Db
+en-GB	$	SUR	Soviet Rouble
+en-GB	$	SVC	Salvadoran Colón
+en-GB	$	SYP	Syrian Pound	=	£
+en-GB	$	SZL	Swazi Lilangeni
+en-GB	$	THB	Thai Baht	=	฿
+en-GB	$	TJR	Tajikistani Rouble
+en-GB	$	TJS	Tajikistani Somoni
+en-GB	$	TMM	Turkmenistani Manat (1993–2009)
+en-GB	$	TMT	Turkmenistani Manat
+en-GB	$	TND	Tunisian Dinar
+en-GB	$	TOP	Tongan Paʻanga	=	T$
+en-GB	$	TPE	Timorese Escudo
+en-GB	$	TRL	Turkish Lira (1922–2005)
+en-GB	$	TRY	Turkish Lira	=	₺
+en-GB	$	TTD	Trinidad & Tobago Dollar	=	$
+en-GB	$	TWD	New Taiwan Dollar	NT$	$
+en-GB	$	TZS	Tanzanian Shilling
+en-GB	$	UAH	Ukrainian Hryvnia	=	₴
+en-GB	$	UAK	Ukrainian Karbovanets
+en-GB	$	UGS	Ugandan Shilling (1966–1987)
+en-GB	$	UGX	Ugandan Shilling
+en-GB	$	USD	US Dollar	US$	$
+en-GB	$	USN	US Dollar (Next day)
+en-GB	$	USS	US Dollar (Same day)
+en-GB	$	UYI	Uruguayan Peso (Indexed Units)
+en-GB	$	UYP	Uruguayan Peso (1975–1993)
+en-GB	$	UYU	Uruguayan Peso	=	$
+en-GB	$	UYW	Uruguayan Nominal Wage Index Unit
+en-GB	$	UZS	Uzbekistani Som
+en-GB	$	VEB	Venezuelan Bolívar (1871–2008)
+en-GB	$	VED	Bolívar Soberano
+en-GB	$	VEF	Venezuelan Bolívar (2008–2018)	=	Bs
+en-GB	$	VES	Venezuelan Bolívar
+en-GB	$	VND	Vietnamese Dong	₫
+en-GB	$	VNN	Vietnamese Dong (1978–1985)
+en-GB	$	VUV	Vanuatu Vatu
+en-GB	$	WST	Samoan Tala
+en-GB	$	XAF	Central African CFA Franc	FCFA
+en-GB	$	XAG	Silver
+en-GB	$	XAU	Gold
+en-GB	$	XBA	European Composite Unit
+en-GB	$	XBB	European Monetary Unit
+en-GB	$	XBC	European Unit of Account (XBC)
+en-GB	$	XBD	European Unit of Account (XBD)
+en-GB	$	XCD	East Caribbean Dollar	EC$	$
+en-GB	$	XCG	Caribbean guilder	Cg.
+en-GB	$	XDR	Special Drawing Rights
+en-GB	$	XEU	European Currency Unit
+en-GB	$	XFO	French Gold Franc
+en-GB	$	XFU	French UIC-Franc
+en-GB	$	XOF	West African CFA Franc	F CFA
+en-GB	$	XPD	Palladium
+en-GB	$	XPF	CFP Franc	CFPF
+en-GB	$	XPT	Platinum
+en-GB	$	XRE	RINET Funds
+en-GB	$	XSU	Sucre
+en-GB	$	XTS	Testing Currency Code
+en-GB	$	XUA	ADB Unit of Account
+en-GB	$	XXX	Unknown Currency	¤
+en-GB	$	YDD	Yemeni Dinar
+en-GB	$	YER	Yemeni Rial
+en-GB	$	YUD	Yugoslavian Hard Dinar (1966–1990)
+en-GB	$	YUM	Yugoslavian New Dinar (1994–2002)
+en-GB	$	YUN	Yugoslavian Convertible Dinar (1990–1992)
+en-GB	$	YUR	Yugoslavian Reformed Dinar (1992–1993)
+en-GB	$	ZAL	South African Rand (financial)
+en-GB	$	ZAR	South African Rand	=	R
+en-GB	$	ZMK	Zambian Kwacha (1968–2012)
+en-GB	$	ZMW	Zambian Kwacha	=	ZK
+en-GB	$	ZRN	Zairean New Zaire (1993–1998)
+en-GB	$	ZRZ	Zairean Zaire (1971–1993)
+en-GB	$	ZWD	Zimbabwean Dollar (1980–2008)
+en-GB	$	ZWG	Zimbabwean Gold
+en-GB	$	ZWL	Zimbabwean Dollar (2009–2024)
+en-GB	$	ZWR	Zimbabwean Dollar (2008)
 en-GB	substitute	long	de-AT	1
 en-GB	substitute	long	de-CH	1
 en-GB	substitute	long	en-AU	1
@@ -1596,99 +2117,6 @@ en-GB	script	short	Cans	UCAS
 en-GB	script	short	Xsux	S-A Cuneiform
 en-GB	script	narrow	Cans	UCAS
 en-GB	script	narrow	Xsux	S-A Cuneiform
-en-GB	currency	long	AED	United Arab Emirates Dirham
-en-GB	currency	long	ARS	Argentine Peso
-en-GB	currency	long	AUD	Australian Dollar
-en-GB	currency	long	BRL	Brazilian Real
-en-GB	currency	long	CAD	Canadian Dollar
-en-GB	currency	long	CHF	Swiss Franc
-en-GB	currency	long	CNY	Chinese Yuan
-en-GB	currency	long	CZK	Czech Koruna
-en-GB	currency	long	DKK	Danish Krone
-en-GB	currency	long	EUR	Euro
-en-GB	currency	long	GBP	British Pound
-en-GB	currency	long	HKD	Hong Kong Dollar
-en-GB	currency	long	HUF	Hungarian Forint
-en-GB	currency	long	IDR	Indonesian Rupiah
-en-GB	currency	long	ILS	Israeli New Shekel
-en-GB	currency	long	INR	Indian Rupee
-en-GB	currency	long	JPY	Japanese Yen
-en-GB	currency	long	KRW	South Korean Won
-en-GB	currency	long	MXN	Mexican Peso
-en-GB	currency	long	NOK	Norwegian Krone
-en-GB	currency	long	NZD	New Zealand Dollar
-en-GB	currency	long	PLN	Polish Zloty
-en-GB	currency	long	RUB	Russian Rouble
-en-GB	currency	long	SEK	Swedish Krona
-en-GB	currency	long	SGD	Singapore Dollar
-en-GB	currency	long	THB	Thai Baht
-en-GB	currency	long	TRY	Turkish Lira
-en-GB	currency	long	TWD	New Taiwan Dollar
-en-GB	currency	long	USD	US Dollar
-en-GB	currency	long	XXX	Unknown Currency
-en-GB	currency	long	ZAR	South African Rand
-en-GB	currency	short	AED	AED
-en-GB	currency	short	ARS	ARS
-en-GB	currency	short	AUD	A$
-en-GB	currency	short	BRL	R$
-en-GB	currency	short	CAD	CA$
-en-GB	currency	short	CHF	CHF
-en-GB	currency	short	CNY	CN¥
-en-GB	currency	short	CZK	CZK
-en-GB	currency	short	DKK	DKK
-en-GB	currency	short	EUR	€
-en-GB	currency	short	GBP	£
-en-GB	currency	short	HKD	HK$
-en-GB	currency	short	HUF	HUF
-en-GB	currency	short	IDR	IDR
-en-GB	currency	short	ILS	₪
-en-GB	currency	short	INR	₹
-en-GB	currency	short	JPY	JP¥
-en-GB	currency	short	KRW	₩
-en-GB	currency	short	MXN	MX$
-en-GB	currency	short	NOK	NOK
-en-GB	currency	short	NZD	NZ$
-en-GB	currency	short	PLN	PLN
-en-GB	currency	short	RUB	RUB
-en-GB	currency	short	SEK	SEK
-en-GB	currency	short	SGD	SGD
-en-GB	currency	short	THB	THB
-en-GB	currency	short	TRY	TRY
-en-GB	currency	short	TWD	NT$
-en-GB	currency	short	USD	US$
-en-GB	currency	short	XXX	¤
-en-GB	currency	short	ZAR	ZAR
-en-GB	currency	narrow	AED	AED
-en-GB	currency	narrow	ARS	$
-en-GB	currency	narrow	AUD	$
-en-GB	currency	narrow	BRL	R$
-en-GB	currency	narrow	CAD	$
-en-GB	currency	narrow	CHF	CHF
-en-GB	currency	narrow	CNY	¥
-en-GB	currency	narrow	CZK	Kč
-en-GB	currency	narrow	DKK	kr
-en-GB	currency	narrow	EUR	€
-en-GB	currency	narrow	GBP	£
-en-GB	currency	narrow	HKD	$
-en-GB	currency	narrow	HUF	Ft
-en-GB	currency	narrow	IDR	Rp
-en-GB	currency	narrow	ILS	₪
-en-GB	currency	narrow	INR	₹
-en-GB	currency	narrow	JPY	¥
-en-GB	currency	narrow	KRW	₩
-en-GB	currency	narrow	MXN	$
-en-GB	currency	narrow	NOK	kr
-en-GB	currency	narrow	NZD	$
-en-GB	currency	narrow	PLN	zł
-en-GB	currency	narrow	RUB	₽
-en-GB	currency	narrow	SEK	kr
-en-GB	currency	narrow	SGD	$
-en-GB	currency	narrow	THB	฿
-en-GB	currency	narrow	TRY	₺
-en-GB	currency	narrow	TWD	$
-en-GB	currency	narrow	USD	$
-en-GB	currency	narrow	XXX	¤
-en-GB	currency	narrow	ZAR	R
 en-GB	calendar	long	buddhist	Buddhist Calendar
 en-GB	calendar	long	chinese	Chinese Calendar
 en-GB	calendar	long	coptic	Coptic Calendar
@@ -1744,6 +2172,311 @@ de	variant	long	1996	Neue deutsche Rechtschreibung
 de	variant	long	fonipa	IPA Phonetisch
 de	variant	long	posix	Posix
 de	variant	long	valencia	Valencianisch
+de	$	ADP	Andorranische Pesete
+de	$	AED	VAE-Dirham
+de	$	AFA	Afghanische Afghani (1927–2002)
+de	$	AFN	Afghanischer Afghani	=	؋
+de	$	ALK	Albanischer Lek (1946–1965)
+de	$	ALL	Albanischer Lek
+de	$	AMD	Armenischer Dram	=	֏
+de	$	ANG	Niederländische-Antillen-Gulden
+de	$	AOA	Angolanischer Kwanza	=	Kz
+de	$	AOK	Angolanischer Kwanza (1977–1990)
+de	$	AON	Angolanischer Neuer Kwanza (1990–2000)
+de	$	AOR	Angolanischer Kwanza Reajustado (1995–1999)
+de	$	ARA	Argentinischer Austral
+de	$	ARL	Argentinischer Peso Ley (1970–1983)
+de	$	ARM	Argentinischer Peso (1881–1970)
+de	$	ARP	Argentinischer Peso (1983–1985)
+de	$	ARS	Argentinischer Peso	=	$
+de	$	ATS	Österreichischer Schilling	öS
+de	$	AUD	Australischer Dollar	AU$	$
+de	$	AWG	Aruba-Florin
+de	$	AZM	Aserbaidschan-Manat (1993–2006)
+de	$	AZN	Aserbaidschan-Manat	=	₼
+de	$	BAD	Bosnien und Herzegowina Dinar (1992–1994)
+de	$	BAM	Konvertible Mark Bosnien und Herzegowina	=	KM
+de	$	BAN	Bosnien und Herzegowina Neuer Dinar (1994–1997)
+de	$	BBD	Barbados-Dollar	=	$
+de	$	BDT	Bangladesch-Taka	=	৳
+de	$	BEC	Belgischer Franc (konvertibel)
+de	$	BEF	Belgischer Franc
+de	$	BEL	Belgischer Finanz-Franc
+de	$	BGL	Bulgarische Lew (1962–1999)
+de	$	BGM	Bulgarischer Lew (1952–1962)	BGK
+de	$	BGN	Bulgarischer Lew
+de	$	BGO	Bulgarischer Lew (1879–1952)	BGJ
+de	$	BHD	Bahrain-Dinar
+de	$	BIF	Burundi-Franc
+de	$	BMD	Bermuda-Dollar	=	$
+de	$	BND	Brunei-Dollar	=	$
+de	$	BOB	Bolivianischer Boliviano	=	Bs
+de	$	BOL	Bolivianischer Boliviano (1863–1963)
+de	$	BOP	Bolivianischer Peso
+de	$	BOV	Boliviansiche Mvdol
+de	$	BRB	Brasilianischer Cruzeiro Novo (1967–1986)
+de	$	BRC	Brasilianischer Cruzado (1986–1989)
+de	$	BRE	Brasilianischer Cruzeiro (1990–1993)
+de	$	BRL	Brasilianischer Real	R$
+de	$	BRN	Brasilianischer Cruzado Novo (1989–1990)
+de	$	BRR	Brasilianischer Cruzeiro (1993–1994)
+de	$	BRZ	Brasilianischer Cruzeiro (1942–1967)
+de	$	BSD	Bahamas-Dollar	=	$
+de	$	BTN	Bhutan-Ngultrum
+de	$	BUK	Birmanischer Kyat
+de	$	BWP	Botswanischer Pula	=	P
+de	$	BYB	Belarus-Rubel (1994–1999)
+de	$	BYN	Weißrussischer Rubel	=	р.
+de	$	BYR	Weißrussischer Rubel (2000–2016)
+de	$	BZD	Belize-Dollar	=	$
+de	$	CAD	Kanadischer Dollar	CA$	$
+de	$	CDF	Kongo-Franc
+de	$	CHE	WIR-Euro
+de	$	CHF	Schweizer Franken
+de	$	CHW	WIR Franken
+de	$	CLE	Chilenischer Escudo
+de	$	CLF	Chilenische Unidades de Fomento
+de	$	CLP	Chilenischer Peso	=	$
+de	$	CNH	Renminbi-Yuan (Offshore)
+de	$	CNX	Dollar der Chinesischen Volksbank
+de	$	CNY	Renminbi Yuan	CN¥	¥
+de	$	COP	Kolumbianischer Peso	=	$
+de	$	COU	Kolumbianische Unidades de valor real
+de	$	CRC	Costa-Rica-Colón	=	₡
+de	$	CSD	Serbischer Dinar (2002–2006)
+de	$	CSK	Tschechoslowakische Krone
+de	$	CUC	Kubanischer Peso (konvertibel)	=	Cub$
+de	$	CUP	Kubanischer Peso	=	$
+de	$	CVE	Cabo-Verde-Escudo
+de	$	CYP	Zypern-Pfund
+de	$	CZK	Tschechische Krone	=	Kč
+de	$	DDM	Mark der DDR
+de	$	DEM	Deutsche Mark	DM
+de	$	DJF	Dschibuti-Franc
+de	$	DKK	Dänische Krone	=	kr
+de	$	DOP	Dominikanischer Peso	=	$
+de	$	DZD	Algerischer Dinar
+de	$	ECS	Ecuadorianischer Sucre
+de	$	ECV	Verrechnungseinheit für Ecuador
+de	$	EEK	Estnische Krone
+de	$	EGP	Ägyptisches Pfund	=	E£
+de	$	ERN	Eritreischer Nakfa
+de	$	ESA	Spanische Peseta (A–Konten)
+de	$	ESB	Spanische Peseta (konvertibel)
+de	$	ESP	Spanische Peseta	=	₧
+de	$	ETB	Äthiopischer Birr
+de	$	EUR	Euro	€
+de	$	FIM	Finnische Mark
+de	$	FJD	Fidschi-Dollar	=	$
+de	$	FKP	Falkland-Pfund	=	Fl£
+de	$	FRF	Französischer Franc
+de	$	GBP	Britisches Pfund	£
+de	$	GEK	Georgischer Kupon Larit
+de	$	GEL	Georgischer Lari	=	₾
+de	$	GHC	Ghanaischer Cedi (1979–2007)
+de	$	GHS	Ghanaischer Cedi	=	₵
+de	$	GIP	Gibraltar-Pfund	=	£
+de	$	GMD	Gambia-Dalasi
+de	$	GNF	Guinea-Franc	=	F.G.
+de	$	GNS	Guineischer Syli
+de	$	GQE	Äquatorialguinea-Ekwele
+de	$	GRD	Griechische Drachme
+de	$	GTQ	Guatemaltekischer Quetzal	=	Q
+de	$	GWE	Portugiesisch Guinea Escudo
+de	$	GWP	Guinea-Bissau Peso
+de	$	GYD	Guyana-Dollar	=	$
+de	$	HKD	Hongkong-Dollar	HK$	$
+de	$	HNL	Honduras-Lempira	=	L
+de	$	HRD	Kroatischer Dinar
+de	$	HRK	Kroatischer Kuna	=	kn
+de	$	HTG	Haitianische Gourde
+de	$	HUF	Ungarischer Forint	=	Ft
+de	$	IDR	Indonesische Rupiah	=	Rp
+de	$	IEP	Irisches Pfund
+de	$	ILP	Israelisches Pfund
+de	$	ILR	Israelischer Schekel (1980–1985)
+de	$	ILS	Israelischer Neuer Schekel	₪
+de	$	INR	Indische Rupie	₹
+de	$	IQD	Irakischer Dinar
+de	$	IRR	Iranischer Rial
+de	$	ISJ	Isländische Krone (1918–1981)
+de	$	ISK	Isländische Krone	=	kr
+de	$	ITL	Italienische Lira
+de	$	JMD	Jamaika-Dollar	=	$
+de	$	JOD	Jordanischer Dinar
+de	$	JPY	Japanischer Yen	¥
+de	$	KES	Kenia-Schilling
+de	$	KGS	Kirgisischer Som	=	⃀
+de	$	KHR	Kambodschanischer Riel	=	៛
+de	$	KMF	Komoren-Franc	=	FC
+de	$	KPW	Nordkoreanischer Won	=	₩
+de	$	KRH	Südkoreanischer Hwan (1953–1962)
+de	$	KRO	Südkoreanischer Won (1945–1953)
+de	$	KRW	Südkoreanischer Won	₩
+de	$	KWD	Kuwait-Dinar
+de	$	KYD	Kaiman-Dollar	=	$
+de	$	KZT	Kasachischer Tenge	=	₸
+de	$	LAK	Laotischer Kip	=	₭
+de	$	LBP	Libanesisches Pfund	=	L£
+de	$	LKR	Sri-Lanka-Rupie	=	Rs
+de	$	LRD	Liberianischer Dollar	=	$
+de	$	LSL	Loti
+de	$	LTL	Litauischer Litas	=	Lt
+de	$	LTT	Litauischer Talonas
+de	$	LUC	Luxemburgischer Franc (konvertibel)
+de	$	LUF	Luxemburgischer Franc
+de	$	LUL	Luxemburgischer Finanz-Franc
+de	$	LVL	Lettischer Lats	=	Ls
+de	$	LVR	Lettischer Rubel
+de	$	LYD	Libyscher Dinar
+de	$	MAD	Marokkanischer Dirham
+de	$	MAF	Marokkanischer Franc
+de	$	MCF	Monegassischer Franc
+de	$	MDC	Moldau-Cupon
+de	$	MDL	Moldau-Leu
+de	$	MGA	Madagaskar-Ariary	=	Ar
+de	$	MGF	Madagaskar-Franc
+de	$	MKD	Mazedonischer Denar
+de	$	MKN	Mazedonischer Denar (1992–1993)
+de	$	MLF	Malischer Franc
+de	$	MMK	Myanmarischer Kyat	=	K
+de	$	MNT	Mongolischer Tögrög	=	₮
+de	$	MOP	Macao-Pataca
+de	$	MRO	Mauretanischer Ouguiya (1973–2017)
+de	$	MRU	Mauretanischer Ouguiya
+de	$	MTL	Maltesische Lira
+de	$	MTP	Maltesisches Pfund
+de	$	MUR	Mauritius-Rupie	=	Rs
+de	$	MVP	Malediven-Rupie (alt)
+de	$	MVR	Malediven-Rufiyaa
+de	$	MWK	Malawi-Kwacha
+de	$	MXN	Mexikanischer Peso	MX$	$
+de	$	MXP	Mexikanischer Silber-Peso (1861–1992)
+de	$	MXV	Mexicanischer Unidad de Inversion (UDI)
+de	$	MYR	Malaysischer Ringgit	=	RM
+de	$	MZE	Mosambikanischer Escudo
+de	$	MZM	Mosambikanischer Metical (1980–2006)
+de	$	MZN	Mosambikanischer Metical
+de	$	NAD	Namibia-Dollar	=	$
+de	$	NGN	Nigerianischer Naira	=	₦
+de	$	NIC	Nicaraguanischer Córdoba (1988–1991)
+de	$	NIO	Nicaragua-Córdoba	=	C$
+de	$	NLG	Niederländischer Gulden
+de	$	NOK	Norwegische Krone	=	kr
+de	$	NPR	Nepalesische Rupie	=	Rs
+de	$	NZD	Neuseeland-Dollar	NZ$	$
+de	$	OMR	Omanischer Rial
+de	$	PAB	Panamaischer Balboa
+de	$	PEI	Peruanischer Inti
+de	$	PEN	Peruanischer Sol
+de	$	PES	Peruanischer Sol (1863–1965)
+de	$	PGK	Papua-neuguineischer Kina
+de	$	PHP	Philippinischer Peso	=	₱
+de	$	PKR	Pakistanische Rupie	=	Rs
+de	$	PLN	Polnischer Złoty	=	zł
+de	$	PLZ	Polnischer Zloty (1950–1995)
+de	$	PTE	Portugiesischer Escudo
+de	$	PYG	Paraguayischer Guaraní	=	₲
+de	$	QAR	Katar-Riyal
+de	$	RHD	Rhodesischer Dollar
+de	$	ROL	Rumänischer Leu (1952–2006)
+de	$	RON	Rumänischer Leu	=	L
+de	$	RSD	Serbischer Dinar
+de	$	RUB	Russischer Rubel	=	₽
+de	$	RUR	Russischer Rubel (1991–1998)	=	р.
+de	$	RWF	Ruanda-Franc	=	F.Rw
+de	$	SAR	Saudi-Rial
+de	$	SBD	Salomonen-Dollar	=	$
+de	$	SCR	Seychellen-Rupie
+de	$	SDD	Sudanesischer Dinar (1992–2007)
+de	$	SDG	Sudanesisches Pfund
+de	$	SDP	Sudanesisches Pfund (1957–1998)
+de	$	SEK	Schwedische Krone	=	kr
+de	$	SGD	Singapur-Dollar	=	$
+de	$	SHP	St.-Helena-Pfund	=	£
+de	$	SIT	Slowenischer Tolar
+de	$	SKK	Slowakische Krone
+de	$	SLE	Sierra-leonischer Leone
+de	$	SLL	Sierra-leonischer Leone (1964–2022)
+de	$	SOS	Somalia-Schilling
+de	$	SRD	Suriname-Dollar	=	$
+de	$	SRG	Suriname Gulden
+de	$	SSP	Südsudanesisches Pfund	=	£
+de	$	STD	São-toméischer Dobra (1977–2017)
+de	$	STN	São-toméischer Dobra	=	Db
+de	$	SUR	Sowjetischer Rubel
+de	$	SVC	El Salvador Colon
+de	$	SYP	Syrisches Pfund
+de	$	SZL	Swasiländischer Lilangeni
+de	$	THB	Thailändischer Baht	฿
+de	$	TJR	Tadschikistan Rubel
+de	$	TJS	Tadschikistan-Somoni
+de	$	TMM	Turkmenistan-Manat (1993–2009)
+de	$	TMT	Turkmenistan-Manat
+de	$	TND	Tunesischer Dinar
+de	$	TOP	Tongaischer Paʻanga	=	T$
+de	$	TPE	Timor-Escudo
+de	$	TRL	Türkische Lira (1922–2005)
+de	$	TRY	Türkische Lira	=	₺
+de	$	TTD	Trinidad-und-Tobago-Dollar	=	$
+de	$	TWD	Neuer Taiwan-Dollar	NT$
+de	$	TZS	Tansania-Schilling
+de	$	UAH	Ukrainische Hrywnja	=	₴
+de	$	UAK	Ukrainischer Karbovanetz
+de	$	UGS	Uganda-Schilling (1966–1987)
+de	$	UGX	Uganda-Schilling
+de	$	USD	US-Dollar	$
+de	$	USN	US Dollar (Nächster Tag)
+de	$	USS	US Dollar (Gleicher Tag)
+de	$	UYI	Uruguayischer Peso (Indexierte Rechnungseinheiten)
+de	$	UYP	Uruguayischer Peso (1975–1993)
+de	$	UYU	Uruguayischer Peso	=	$
+de	$	UZS	Usbekistan-Sum
+de	$	VEB	Venezolanischer Bolívar (1871–2008)
+de	$	VEF	Venezolanischer Bolívar (2008–2018)	=	Bs
+de	$	VES	Venezolanischer Bolívar
+de	$	VND	Vietnamesischer Dong	₫
+de	$	VNN	Vietnamesischer Dong(1978–1985)
+de	$	VUV	Vanuatu-Vatu
+de	$	WST	Samoanischer Tala
+de	$	XAF	CFA-Franc (BEAC)	FCFA
+de	$	XAG	Unze Silber
+de	$	XAU	Unze Gold
+de	$	XBA	Europäische Rechnungseinheit
+de	$	XBB	Europäische Währungseinheit (XBB)
+de	$	XBC	Europäische Rechnungseinheit (XBC)
+de	$	XBD	Europäische Rechnungseinheit (XBD)
+de	$	XCD	Ostkaribischer Dollar	EC$	$
+de	$	XCG	Karibischer Gulden	Cg.
+de	$	XDR	Sonderziehungsrechte
+de	$	XEU	Europäische Währungseinheit (XEU)
+de	$	XFO	Französischer Gold-Franc
+de	$	XFU	Französischer UIC-Franc
+de	$	XOF	CFA-Franc (BCEAO)	F CFA
+de	$	XPD	Unze Palladium
+de	$	XPF	CFP-Franc	CFPF
+de	$	XPT	Unze Platin
+de	$	XRE	RINET Funds
+de	$	XSU	SUCRE
+de	$	XTS	Testwährung
+de	$	XUA	Rechnungseinheit der AfEB
+de	$	XXX	Unbekannte Währung
+de	$	YDD	Jemen-Dinar
+de	$	YER	Jemen-Rial
+de	$	YUD	Jugoslawischer Dinar (1966–1990)
+de	$	YUM	Jugoslawischer Neuer Dinar (1994–2002)
+de	$	YUN	Jugoslawischer Dinar (konvertibel)
+de	$	YUR	Jugoslawischer reformierter Dinar (1992–1993)
+de	$	ZAL	Südafrikanischer Rand (Finanz)
+de	$	ZAR	Südafrikanischer Rand	=	R
+de	$	ZMK	Kwacha (1968–2012)
+de	$	ZMW	Kwacha	=	K
+de	$	ZRN	Zaire-Neuer Zaïre (1993–1998)
+de	$	ZRZ	Zaire-Zaïre (1971–1993)
+de	$	ZWD	Simbabwe-Dollar (1980–2008)
+de	$	ZWG	Simbabwe-Gold
+de	$	ZWL	Simbabwe-Dollar (2009)
+de	$	ZWR	Simbabwe-Dollar (2008)
 de	substitute	long	de-AT	1
 de	substitute	long	de-CH	1
 de	substitute	short	en-GB	1
@@ -2354,99 +3087,6 @@ de	script	long	Zsym	Symbole
 de	script	long	Zxxx	Schriftlos
 de	script	long	Zyyy	Unbestimmt
 de	script	long	Zzzz	Unbekannte Schrift
-de	currency	long	AED	VAE-Dirham
-de	currency	long	ARS	Argentinischer Peso
-de	currency	long	AUD	Australischer Dollar
-de	currency	long	BRL	Brasilianischer Real
-de	currency	long	CAD	Kanadischer Dollar
-de	currency	long	CHF	Schweizer Franken
-de	currency	long	CNY	Renminbi Yuan
-de	currency	long	CZK	Tschechische Krone
-de	currency	long	DKK	Dänische Krone
-de	currency	long	EUR	Euro
-de	currency	long	GBP	Britisches Pfund
-de	currency	long	HKD	Hongkong-Dollar
-de	currency	long	HUF	Ungarischer Forint
-de	currency	long	IDR	Indonesische Rupiah
-de	currency	long	ILS	Israelischer Neuer Schekel
-de	currency	long	INR	Indische Rupie
-de	currency	long	JPY	Japanischer Yen
-de	currency	long	KRW	Südkoreanischer Won
-de	currency	long	MXN	Mexikanischer Peso
-de	currency	long	NOK	Norwegische Krone
-de	currency	long	NZD	Neuseeland-Dollar
-de	currency	long	PLN	Polnischer Złoty
-de	currency	long	RUB	Russischer Rubel
-de	currency	long	SEK	Schwedische Krone
-de	currency	long	SGD	Singapur-Dollar
-de	currency	long	THB	Thailändischer Baht
-de	currency	long	TRY	Türkische Lira
-de	currency	long	TWD	Neuer Taiwan-Dollar
-de	currency	long	USD	US-Dollar
-de	currency	long	XXX	Unbekannte Währung
-de	currency	long	ZAR	Südafrikanischer Rand
-de	currency	short	AED	AED
-de	currency	short	ARS	ARS
-de	currency	short	AUD	AU$
-de	currency	short	BRL	R$
-de	currency	short	CAD	CA$
-de	currency	short	CHF	CHF
-de	currency	short	CNY	CN¥
-de	currency	short	CZK	CZK
-de	currency	short	DKK	DKK
-de	currency	short	EUR	€
-de	currency	short	GBP	£
-de	currency	short	HKD	HK$
-de	currency	short	HUF	HUF
-de	currency	short	IDR	IDR
-de	currency	short	ILS	₪
-de	currency	short	INR	₹
-de	currency	short	JPY	¥
-de	currency	short	KRW	₩
-de	currency	short	MXN	MX$
-de	currency	short	NOK	NOK
-de	currency	short	NZD	NZ$
-de	currency	short	PLN	PLN
-de	currency	short	RUB	RUB
-de	currency	short	SEK	SEK
-de	currency	short	SGD	SGD
-de	currency	short	THB	฿
-de	currency	short	TRY	TRY
-de	currency	short	TWD	NT$
-de	currency	short	USD	$
-de	currency	short	XXX	XXX
-de	currency	short	ZAR	ZAR
-de	currency	narrow	AED	AED
-de	currency	narrow	ARS	$
-de	currency	narrow	AUD	$
-de	currency	narrow	BRL	R$
-de	currency	narrow	CAD	$
-de	currency	narrow	CHF	CHF
-de	currency	narrow	CNY	¥
-de	currency	narrow	CZK	Kč
-de	currency	narrow	DKK	kr
-de	currency	narrow	EUR	€
-de	currency	narrow	GBP	£
-de	currency	narrow	HKD	$
-de	currency	narrow	HUF	Ft
-de	currency	narrow	IDR	Rp
-de	currency	narrow	ILS	₪
-de	currency	narrow	INR	₹
-de	currency	narrow	JPY	¥
-de	currency	narrow	KRW	₩
-de	currency	narrow	MXN	$
-de	currency	narrow	NOK	kr
-de	currency	narrow	NZD	$
-de	currency	narrow	PLN	zł
-de	currency	narrow	RUB	₽
-de	currency	narrow	SEK	kr
-de	currency	narrow	SGD	$
-de	currency	narrow	THB	฿
-de	currency	narrow	TRY	₺
-de	currency	narrow	TWD	NT$
-de	currency	narrow	USD	$
-de	currency	narrow	XXX	XXX
-de	currency	narrow	ZAR	R
 de	calendar	long	buddhist	Buddhistischer Kalender
 de	calendar	long	chinese	Chinesischer Kalender
 de	calendar	long	coptic	Koptischer Kalender
@@ -2500,6 +3140,289 @@ es	variant	long	1996	Ortografía alemana de 1996
 es	variant	long	fonipa	Alfabeto fonético internacional IPA
 es	variant	long	posix	Ordenador
 es	variant	long	valencia	Valenciano
+es	$	ADP	peseta andorrana
+es	$	AED	dírham de los Emiratos Árabes Unidos
+es	$	AFA	afgani (1927–2002)
+es	$	AFN	afgani afgano	=	؋
+es	$	ALL	lek albanés
+es	$	AMD	dram armenio	=	֏
+es	$	ANG	florín antillano
+es	$	AOA	kuanza angoleño	=	Kz
+es	$	AOK	kwanza angoleño (1977–1990)
+es	$	AON	nuevo kwanza angoleño (1990–2000)
+es	$	AOR	kwanza reajustado angoleño (1995–1999)
+es	$	ARA	austral argentino
+es	$	ARP	peso argentino (1983–1985)
+es	$	ARS	peso argentino	=	$
+es	$	ATS	chelín austriaco
+es	$	AUD	dólar australiano	=	$
+es	$	AWG	florín arubeño
+es	$	AZM	manat azerí (1993–2006)
+es	$	AZN	manat azerbaiyano	=	₼
+es	$	BAD	dinar bosnio
+es	$	BAM	marco convertible de Bosnia y Herzegovina	=	KM
+es	$	BBD	dólar barbadense	=	$
+es	$	BDT	taka bangladesí	=	৳
+es	$	BEC	franco belga (convertible)
+es	$	BEF	franco belga
+es	$	BEL	franco belga (financiero)
+es	$	BGL	lev fuerte búlgaro
+es	$	BGN	leva búlgara
+es	$	BHD	dinar bareiní
+es	$	BIF	franco burundés
+es	$	BMD	dólar bermudeño	=	$
+es	$	BND	dólar bruneano	=	$
+es	$	BOB	boliviano	=	Bs
+es	$	BOP	peso boliviano
+es	$	BOV	MVDOL boliviano
+es	$	BRB	nuevo cruceiro brasileño (1967–1986)
+es	$	BRC	cruzado brasileño
+es	$	BRE	cruceiro brasileño (1990–1993)
+es	$	BRL	real brasileño	=	R$
+es	$	BRN	nuevo cruzado brasileño
+es	$	BRR	cruceiro brasileño
+es	$	BSD	dólar bahameño	=	$
+es	$	BTN	gultrum butanés
+es	$	BUK	kyat birmano
+es	$	BWP	pula botsuano	=	P
+es	$	BYB	nuevo rublo bielorruso (1994–1999)
+es	$	BYN	rublo bielorruso	=	р.
+es	$	BYR	rublo bielorruso (2000–2016)
+es	$	BZD	dólar beliceño	=	$
+es	$	CAD	dólar canadiense	=	$
+es	$	CDF	franco congoleño
+es	$	CHE	euro WIR
+es	$	CHF	franco suizo
+es	$	CHW	franco WIR
+es	$	CLF	unidad de fomento chilena
+es	$	CLP	peso chileno	=	$
+es	$	CNH	yuan chino (extracontinental)
+es	$	CNY	yuan renminbi	=	¥
+es	$	COP	peso colombiano	=	$
+es	$	COU	unidad de valor real colombiana
+es	$	CRC	colón costarricense	=	₡
+es	$	CSD	antiguo dinar serbio
+es	$	CSK	corona fuerte checoslovaca
+es	$	CUC	peso cubano convertible	=	$
+es	$	CUP	peso cubano	=	$
+es	$	CVE	escudo de Cabo Verde
+es	$	CYP	libra chipriota
+es	$	CZK	corona checa	=	Kč
+es	$	DDM	ostmark de Alemania del Este
+es	$	DEM	marco alemán
+es	$	DJF	franco yibutiano
+es	$	DKK	corona danesa	=	kr
+es	$	DOP	peso dominicano	=	$
+es	$	DZD	dinar argelino
+es	$	ECS	sucre ecuatoriano
+es	$	ECV	unidad de valor constante (UVC) ecuatoriana
+es	$	EEK	corona estonia
+es	$	EGP	libra egipcia
+es	$	ERN	nakfa eritreo
+es	$	ESA	peseta española (cuenta A)
+es	$	ESB	peseta española (cuenta convertible)
+es	$	ESP	peseta española	₧
+es	$	ETB	bir etíope
+es	$	EUR	euro	€
+es	$	FIM	marco finlandés
+es	$	FJD	dólar fiyiano	=	$
+es	$	FKP	libra malvinense	=	£
+es	$	FRF	franco francés
+es	$	GBP	libra esterlina	=	£
+es	$	GEK	kupon larit georgiano
+es	$	GEL	lari georgiano	=	₾
+es	$	GHC	cedi ghanés (1979–2007)
+es	$	GHS	cedi ghanés	=	GH₵
+es	$	GIP	libra gibraltareña	=	£
+es	$	GMD	dalasi gambiano
+es	$	GNF	franco guineano	=	FG
+es	$	GNS	syli guineano
+es	$	GQE	ekuele de Guinea Ecuatorial
+es	$	GRD	dracma griego
+es	$	GTQ	quetzal guatemalteco	=	Q
+es	$	GWE	escudo de Guinea Portuguesa
+es	$	GWP	peso de Guinea-Bissáu
+es	$	GYD	dólar guyanés	=	$
+es	$	HKD	dólar hongkonés	=	$
+es	$	HNL	lempira hondureño	=	L
+es	$	HRD	dinar croata
+es	$	HRK	kuna croata	=	kn
+es	$	HTG	gurde haitiano
+es	$	HUF	forinto húngaro	=	Ft
+es	$	IDR	rupia indonesia	=	Rp
+es	$	IEP	libra irlandesa
+es	$	ILP	libra israelí
+es	$	ILS	nuevo séquel israelí	=	₪
+es	$	INR	rupia india	=	₹
+es	$	IQD	dinar iraquí
+es	$	IRR	rial iraní
+es	$	ISK	corona islandesa	=	kr
+es	$	ITL	lira italiana
+es	$	JMD	dólar jamaicano	=	$
+es	$	JOD	dinar jordano
+es	$	JPY	yen japonés	=	¥
+es	$	KES	chelín keniano
+es	$	KGS	som kirguís	=	⃀
+es	$	KHR	riel camboyano	=	៛
+es	$	KMF	franco comorense	=	CF
+es	$	KPW	won norcoreano	=	₩
+es	$	KRW	won surcoreano	=	₩
+es	$	KWD	dinar kuwaití
+es	$	KYD	dólar de las Islas Caimán	=	$
+es	$	KZT	tengue kazajo	=	₸
+es	$	LAK	kip laosiano	=	₭
+es	$	LBP	libra libanesa	=	L£
+es	$	LKR	rupia esrilanquesa	=	Rs
+es	$	LRD	dólar liberiano	=	$
+es	$	LSL	loti lesotense
+es	$	LTL	litas lituano	=	Lt
+es	$	LTT	talonas lituano
+es	$	LUC	franco convertible luxemburgués
+es	$	LUF	franco luxemburgués
+es	$	LUL	franco financiero luxemburgués
+es	$	LVL	lats letón	=	Ls
+es	$	LVR	rublo letón
+es	$	LYD	dinar libio
+es	$	MAD	dírham marroquí
+es	$	MAF	franco marroquí
+es	$	MDL	leu moldavo
+es	$	MGA	ariari malgache	=	Ar
+es	$	MGF	franco malgache
+es	$	MKD	dinar macedonio
+es	$	MLF	franco malí
+es	$	MMK	kiat de Myanmar	=	K
+es	$	MNT	tugrik mongol	=	₮
+es	$	MOP	pataca macaense
+es	$	MRO	uguiya (1973–2017)
+es	$	MRU	uguiya mauritano
+es	$	MTL	lira maltesa
+es	$	MTP	libra maltesa
+es	$	MUR	rupia mauriciana	=	Rs
+es	$	MVR	rufiya maldiva
+es	$	MWK	kuacha malauí
+es	$	MXN	peso mexicano	=	$
+es	$	MXP	peso de plata mexicano (1861–1992)
+es	$	MXV	unidad de inversión (UDI) mexicana
+es	$	MYR	ringit malasio	=	RM
+es	$	MZE	escudo mozambiqueño
+es	$	MZM	antiguo metical mozambiqueño
+es	$	MZN	metical mozambiqueño
+es	$	NAD	dólar namibio	=	$
+es	$	NGN	naira nigeriano	=	₦
+es	$	NIC	córdoba nicaragüense (1988–1991)
+es	$	NIO	córdoba oro	=	C$
+es	$	NLG	florín neerlandés
+es	$	NOK	corona noruega	=	kr
+es	$	NPR	rupia nepalí	=	Rs
+es	$	NZD	dólar neozelandés	=	$
+es	$	OMR	rial omaní
+es	$	PAB	balboa panameño
+es	$	PEI	inti peruano
+es	$	PEN	sol peruano
+es	$	PES	sol peruano (1863–1965)
+es	$	PGK	kina papú
+es	$	PHP	peso filipino	=	₱
+es	$	PKR	rupia pakistaní	=	Rs
+es	$	PLN	esloti polaco	=	zł
+es	$	PLZ	zloty polaco (1950–1995)
+es	$	PTE	escudo portugués
+es	$	PYG	guaraní paraguayo	=	₲
+es	$	QAR	rial catarí
+es	$	RHD	dólar rodesiano
+es	$	ROL	antiguo leu rumano
+es	$	RON	leu rumano	=	L
+es	$	RSD	dinar serbio
+es	$	RUB	rublo ruso	=	₽
+es	$	RUR	rublo ruso (1991–1998)
+es	$	RWF	franco ruandés	=	RF
+es	$	SAR	rial saudí
+es	$	SBD	dólar salomonense	=	$
+es	$	SCR	rupia seychellense
+es	$	SDD	dinar sudanés
+es	$	SDG	libra sudanesa
+es	$	SDP	libra sudanesa antigua
+es	$	SEK	corona sueca	=	kr
+es	$	SGD	dólar singapurense	=	$
+es	$	SHP	libra de Santa Elena	=	£
+es	$	SIT	tólar esloveno
+es	$	SKK	corona eslovaca
+es	$	SLE	leona sierraleonesa
+es	$	SLL	leona sierraleonesa (1964–2022)
+es	$	SOS	chelín somalí
+es	$	SRD	dólar surinamés	=	$
+es	$	SRG	florín surinamés
+es	$	SSP	libra sursudanesa	=	£
+es	$	STD	dobra (1977–2017)
+es	$	STN	dobra santotomense	=	Db
+es	$	SUR	rublo soviético
+es	$	SVC	colón salvadoreño
+es	$	SYP	libra siria	=	£
+es	$	SZL	lilangeni esuatiní
+es	$	THB	bat tailandés	฿
+es	$	TJR	rublo tayiko
+es	$	TJS	somoni tayiko
+es	$	TMM	manat turcomano (1993–2009)
+es	$	TMT	manat turcomano
+es	$	TND	dinar tunecino
+es	$	TOP	paanga tongano	=	T$
+es	$	TPE	escudo timorense
+es	$	TRL	lira turca (1922–2005)
+es	$	TRY	lira turca	=	₺
+es	$	TTD	dólar de Trinidad y Tobago	=	$
+es	$	TWD	nuevo dólar taiwanés	=	NT$
+es	$	TZS	chelín tanzano
+es	$	UAH	grivna ucraniana	=	₴
+es	$	UAK	karbovanet ucraniano
+es	$	UGS	chelín ugandés (1966–1987)
+es	$	UGX	chelín ugandés
+es	$	USD	dólar estadounidense	US$	$
+es	$	USN	dólar estadounidense (día siguiente)
+es	$	USS	dólar estadounidense (mismo día)
+es	$	UYI	peso uruguayo en unidades indexadas
+es	$	UYP	peso uruguayo (1975–1993)
+es	$	UYU	peso uruguayo	=	$
+es	$	UYW	unidad previsional uruguayo
+es	$	UZS	sum uzbeko
+es	$	VEB	bolívar venezolano (1871–2008)
+es	$	VEF	bolívar venezolano (2008–2018)	=	Bs
+es	$	VES	bolívar venezolano
+es	$	VND	dong vietnamita	₫
+es	$	VUV	vatu vanuatense
+es	$	WST	tala samoano
+es	$	XAF	franco CFA de África Central
+es	$	XAG	plata
+es	$	XAU	oro
+es	$	XBA	unidad compuesta europea
+es	$	XBB	unidad monetaria europea
+es	$	XBC	unidad de cuenta europea (XBC)
+es	$	XBD	unidad de cuenta europea (XBD)
+es	$	XCD	dólar del Caribe Oriental	=	$
+es	$	XCG	florín caribeño	Cg.
+es	$	XDR	derechos especiales de giro
+es	$	XEU	unidad de moneda europea
+es	$	XFO	franco oro francés
+es	$	XFU	franco UIC francés
+es	$	XOF	franco CFA de África Occidental
+es	$	XPD	paladio
+es	$	XPF	franco CFP	CFPF
+es	$	XPT	platino
+es	$	XRE	fondos RINET
+es	$	XTS	código reservado para pruebas
+es	$	XXX	moneda desconocida	¤
+es	$	YDD	dinar yemení
+es	$	YER	rial yemení
+es	$	YUD	dinar fuerte yugoslavo
+es	$	YUM	super dinar yugoslavo
+es	$	YUN	dinar convertible yugoslavo
+es	$	ZAL	rand sudafricano (financiero)
+es	$	ZAR	rand sudafricano	=	R
+es	$	ZMK	kwacha zambiano (1968–2012)
+es	$	ZMW	kuacha zambiano	=	ZK
+es	$	ZRN	nuevo zaire zaireño
+es	$	ZRZ	zaire zaireño
+es	$	ZWD	dólar de Zimbabue
+es	$	ZWG	oro zimbabuense
+es	$	ZWL	dólar zimbabuense
 es	substitute	long	de-AT	1
 es	substitute	long	de-CH	1
 es	substitute	long	en-AU	1
@@ -3102,99 +4025,6 @@ es	script	long	Zsym	símbolos
 es	script	long	Zxxx	no escrito
 es	script	long	Zyyy	común
 es	script	long	Zzzz	alfabeto desconocido
-es	currency	long	AED	dírham de los Emiratos Árabes Unidos
-es	currency	long	ARS	peso argentino
-es	currency	long	AUD	dólar australiano
-es	currency	long	BRL	real brasileño
-es	currency	long	CAD	dólar canadiense
-es	currency	long	CHF	franco suizo
-es	currency	long	CNY	yuan renminbi
-es	currency	long	CZK	corona checa
-es	currency	long	DKK	corona danesa
-es	currency	long	EUR	euro
-es	currency	long	GBP	libra esterlina
-es	currency	long	HKD	dólar hongkonés
-es	currency	long	HUF	forinto húngaro
-es	currency	long	IDR	rupia indonesia
-es	currency	long	ILS	nuevo séquel israelí
-es	currency	long	INR	rupia india
-es	currency	long	JPY	yen japonés
-es	currency	long	KRW	won surcoreano
-es	currency	long	MXN	peso mexicano
-es	currency	long	NOK	corona noruega
-es	currency	long	NZD	dólar neozelandés
-es	currency	long	PLN	esloti polaco
-es	currency	long	RUB	rublo ruso
-es	currency	long	SEK	corona sueca
-es	currency	long	SGD	dólar singapurense
-es	currency	long	THB	bat tailandés
-es	currency	long	TRY	lira turca
-es	currency	long	TWD	nuevo dólar taiwanés
-es	currency	long	USD	dólar estadounidense
-es	currency	long	XXX	moneda desconocida
-es	currency	long	ZAR	rand sudafricano
-es	currency	short	AED	AED
-es	currency	short	ARS	ARS
-es	currency	short	AUD	AUD
-es	currency	short	BRL	BRL
-es	currency	short	CAD	CAD
-es	currency	short	CHF	CHF
-es	currency	short	CNY	CNY
-es	currency	short	CZK	CZK
-es	currency	short	DKK	DKK
-es	currency	short	EUR	€
-es	currency	short	GBP	GBP
-es	currency	short	HKD	HKD
-es	currency	short	HUF	HUF
-es	currency	short	IDR	IDR
-es	currency	short	ILS	ILS
-es	currency	short	INR	INR
-es	currency	short	JPY	JPY
-es	currency	short	KRW	KRW
-es	currency	short	MXN	MXN
-es	currency	short	NOK	NOK
-es	currency	short	NZD	NZD
-es	currency	short	PLN	PLN
-es	currency	short	RUB	RUB
-es	currency	short	SEK	SEK
-es	currency	short	SGD	SGD
-es	currency	short	THB	฿
-es	currency	short	TRY	TRY
-es	currency	short	TWD	TWD
-es	currency	short	USD	US$
-es	currency	short	XXX	¤
-es	currency	short	ZAR	ZAR
-es	currency	narrow	AED	AED
-es	currency	narrow	ARS	$
-es	currency	narrow	AUD	$
-es	currency	narrow	BRL	R$
-es	currency	narrow	CAD	$
-es	currency	narrow	CHF	CHF
-es	currency	narrow	CNY	¥
-es	currency	narrow	CZK	Kč
-es	currency	narrow	DKK	kr
-es	currency	narrow	EUR	€
-es	currency	narrow	GBP	£
-es	currency	narrow	HKD	$
-es	currency	narrow	HUF	Ft
-es	currency	narrow	IDR	Rp
-es	currency	narrow	ILS	₪
-es	currency	narrow	INR	₹
-es	currency	narrow	JPY	¥
-es	currency	narrow	KRW	₩
-es	currency	narrow	MXN	$
-es	currency	narrow	NOK	kr
-es	currency	narrow	NZD	$
-es	currency	narrow	PLN	zł
-es	currency	narrow	RUB	₽
-es	currency	narrow	SEK	kr
-es	currency	narrow	SGD	$
-es	currency	narrow	THB	฿
-es	currency	narrow	TRY	₺
-es	currency	narrow	TWD	NT$
-es	currency	narrow	USD	$
-es	currency	narrow	XXX	¤
-es	currency	narrow	ZAR	R
 es	calendar	long	buddhist	calendario budista
 es	calendar	long	chinese	calendario chino
 es	calendar	long	coptic	calendario cóptico
@@ -3251,6 +4081,290 @@ fr	variant	long	1996	orthographe allemande de 1996
 fr	variant	long	fonipa	alphabet phonétique international
 fr	variant	long	posix	informatique
 fr	variant	long	valencia	valencien
+fr	$	ADP	peseta andorrane
+fr	$	AED	dirham des Émirats arabes unis
+fr	$	AFA	afghani (1927–2002)
+fr	$	AFN	afghani afghan	=	؋
+fr	$	ALK	lek albanais (1947–1961)
+fr	$	ALL	lek albanais
+fr	$	AMD	dram arménien	=	֏
+fr	$	ANG	florin antillais
+fr	$	AOA	kwanza angolais	=	Kz
+fr	$	AOK	kwanza angolais (1977–1990)
+fr	$	AON	nouveau kwanza angolais (1990–2000)
+fr	$	AOR	kwanza angolais réajusté (1995–1999)
+fr	$	ARA	austral argentin
+fr	$	ARP	peso argentin (1983–1985)
+fr	$	ARS	peso argentin	$AR	$
+fr	$	ATS	schilling autrichien
+fr	$	AUD	dollar australien	$AU	$
+fr	$	AWG	florin arubais
+fr	$	AZM	manat azéri (1993–2006)
+fr	$	AZN	manat azéri	=	₼
+fr	$	BAD	dinar bosniaque
+fr	$	BAM	mark convertible bosniaque	=	KM
+fr	$	BBD	dollar barbadien	=	$
+fr	$	BDT	taka bangladeshi	=	৳
+fr	$	BEC	franc belge (convertible)
+fr	$	BEF	franc belge	FB
+fr	$	BEL	franc belge (financier)
+fr	$	BGL	lev bulgare (1962–1999)
+fr	$	BGN	lev bulgare
+fr	$	BHD	dinar bahreïni
+fr	$	BIF	franc burundais
+fr	$	BMD	dollar bermudien	$BM	$
+fr	$	BND	dollar brunéien	$BN	$
+fr	$	BOB	boliviano bolivien	=	Bs
+fr	$	BOP	peso bolivien
+fr	$	BOV	mvdol bolivien
+fr	$	BRB	nouveau cruzeiro brésilien (1967–1986)
+fr	$	BRC	cruzado brésilien (1986–1989)
+fr	$	BRE	cruzeiro brésilien (1990–1993)
+fr	$	BRL	réal brésilien	R$
+fr	$	BRN	nouveau cruzado
+fr	$	BRR	cruzeiro
+fr	$	BSD	dollar bahaméen	=	$
+fr	$	BTN	ngultrum bouthanais
+fr	$	BUK	kyat birman
+fr	$	BWP	pula botswanais	=	P
+fr	$	BYB	nouveau rouble biélorusse (1994–1999)
+fr	$	BYN	rouble biélorusse	=	р.
+fr	$	BYR	rouble biélorusse (2000–2016)
+fr	$	BZD	dollar bélizéen	$BZ	$
+fr	$	CAD	dollar canadien	$CA	$
+fr	$	CDF	franc congolais
+fr	$	CHE	euro WIR
+fr	$	CHF	franc suisse
+fr	$	CHW	franc WIR
+fr	$	CLF	unité d’investissement chilienne
+fr	$	CLP	peso chilien	$CL	$
+fr	$	CNH	yuan chinois (zone extracôtière)
+fr	$	CNY	yuan renminbi chinois	=	¥
+fr	$	COP	peso colombien	$CO	$
+fr	$	COU	unité de valeur réelle colombienne
+fr	$	CRC	colón costaricain	=	₡
+fr	$	CSD	dinar serbo-monténégrin
+fr	$	CSK	couronne forte tchécoslovaque
+fr	$	CUC	peso cubain convertible	=	$
+fr	$	CUP	peso cubain	=	$
+fr	$	CVE	escudo capverdien
+fr	$	CYP	livre chypriote	£CY
+fr	$	CZK	couronne tchèque	=	Kč
+fr	$	DDM	mark est-allemand
+fr	$	DEM	mark allemand
+fr	$	DJF	franc djiboutien
+fr	$	DKK	couronne danoise	=	kr
+fr	$	DOP	peso dominicain	=	$
+fr	$	DZD	dinar algérien
+fr	$	ECS	sucre équatorien
+fr	$	ECV	unité de valeur constante équatoriale (UVC)
+fr	$	EEK	couronne estonienne
+fr	$	EGP	livre égyptienne	=	£E
+fr	$	ERN	nafka érythréen
+fr	$	ESA	peseta espagnole (compte A)
+fr	$	ESB	peseta espagnole (compte convertible)
+fr	$	ESP	peseta espagnole	=	₧
+fr	$	ETB	birr éthiopien
+fr	$	EUR	euro	€
+fr	$	FIM	mark finlandais
+fr	$	FJD	dollar fidjien	$FJ	$
+fr	$	FKP	livre des îles Malouines	£FK	£
+fr	$	FRF	franc français	F
+fr	$	GBP	livre sterling	£GB	£
+fr	$	GEK	coupon de lari géorgien
+fr	$	GEL	lari géorgien	=	₾
+fr	$	GHC	cédi
+fr	$	GHS	cédi ghanéen	=	GH₵
+fr	$	GIP	livre de Gibraltar	£GI	£
+fr	$	GMD	dalasi gambien
+fr	$	GNF	franc guinéen	=	FG
+fr	$	GNS	syli guinéen
+fr	$	GQE	ekwélé équatoguinéen
+fr	$	GRD	drachme grecque
+fr	$	GTQ	quetzal guatémaltèque	=	Q
+fr	$	GWE	escudo de Guinée portugaise
+fr	$	GWP	peso bissau-guinéen
+fr	$	GYD	dollar du Guyana	=	$
+fr	$	HKD	dollar de Hong Kong	=	$
+fr	$	HNL	lempira hondurien	=	L
+fr	$	HRD	dinar croate
+fr	$	HRK	kuna croate	=	kn
+fr	$	HTG	gourde haïtienne
+fr	$	HUF	forint hongrois	=	Ft
+fr	$	IDR	roupie indonésienne	=	Rp
+fr	$	IEP	livre irlandaise	£IE
+fr	$	ILP	livre israélienne	£IL
+fr	$	ILS	nouveau shekel israélien	₪
+fr	$	INR	roupie indienne	₹
+fr	$	IQD	dinar irakien
+fr	$	IRR	riyal iranien
+fr	$	ISK	couronne islandaise	=	kr
+fr	$	ITL	lire italienne	₤IT
+fr	$	JMD	dollar jamaïcain	=	$
+fr	$	JOD	dinar jordanien
+fr	$	JPY	yen japonais	=	¥
+fr	$	KES	shilling kényan
+fr	$	KGS	som kirghize	=	⃀
+fr	$	KHR	riel cambodgien	=	៛
+fr	$	KMF	franc comorien	=	FC
+fr	$	KPW	won nord-coréen	=	₩
+fr	$	KRW	won sud-coréen	₩
+fr	$	KWD	dinar koweïtien
+fr	$	KYD	dollar des îles Caïmans	=	$
+fr	$	KZT	tenge kazakh	=	₸
+fr	$	LAK	kip laotien	=	₭
+fr	$	LBP	livre libanaise	£LB	£L
+fr	$	LKR	roupie srilankaise	=	Rs
+fr	$	LRD	dollar libérien	=	$
+fr	$	LSL	loti lesothan
+fr	$	LTL	litas lituanien	=	Lt
+fr	$	LTT	talonas lituanien
+fr	$	LUC	franc convertible luxembourgeois
+fr	$	LUF	franc luxembourgeois
+fr	$	LUL	franc financier luxembourgeois
+fr	$	LVL	lats letton	=	Ls
+fr	$	LVR	rouble letton
+fr	$	LYD	dinar libyen
+fr	$	MAD	dirham marocain
+fr	$	MAF	franc marocain
+fr	$	MDL	leu moldave
+fr	$	MGA	ariary malgache	=	Ar
+fr	$	MGF	franc malgache
+fr	$	MKD	denar macédonien
+fr	$	MLF	franc malien
+fr	$	MMK	kyat myanmarais	=	K
+fr	$	MNT	tugrik mongol	=	₮
+fr	$	MOP	pataca macanaise
+fr	$	MRO	ouguiya mauritanien (1973–2017)
+fr	$	MRU	ouguiya mauritanien
+fr	$	MTL	lire maltaise
+fr	$	MTP	livre maltaise	£MT
+fr	$	MUR	roupie mauricienne	=	Rs
+fr	$	MVR	rufiyaa maldivienne
+fr	$	MWK	kwacha malawite
+fr	$	MXN	peso mexicain	$MX	$
+fr	$	MXP	peso d’argent mexicain (1861–1992)
+fr	$	MXV	unité de conversion mexicaine (UDI)
+fr	$	MYR	ringgit malais	=	RM
+fr	$	MZE	escudo mozambicain
+fr	$	MZM	métical
+fr	$	MZN	metical mozambicain
+fr	$	NAD	dollar namibien	$NA	$
+fr	$	NGN	naira nigérian	=	₦
+fr	$	NIC	cordoba
+fr	$	NIO	córdoba oro nicaraguayen	=	$C
+fr	$	NLG	florin néerlandais
+fr	$	NOK	couronne norvégienne	=	kr
+fr	$	NPR	roupie népalaise	=	Rs
+fr	$	NZD	dollar néo-zélandais	$NZ	$
+fr	$	OMR	riyal omanais
+fr	$	PAB	balboa panaméen
+fr	$	PEI	inti péruvien
+fr	$	PEN	sol péruvien
+fr	$	PES	sol péruvien (1863–1985)
+fr	$	PGK	kina papouan-néo-guinéen
+fr	$	PHP	peso philippin	=	₱
+fr	$	PKR	roupie pakistanaise	=	Rs
+fr	$	PLN	zloty polonais	=	zł
+fr	$	PLZ	zloty (1950–1995)
+fr	$	PTE	escudo portugais
+fr	$	PYG	guaraní paraguayen	=	₲
+fr	$	QAR	riyal qatari
+fr	$	RHD	dollar rhodésien	$RH
+fr	$	ROL	ancien leu roumain
+fr	$	RON	leu roumain	=	L
+fr	$	RSD	dinar serbe
+fr	$	RUB	rouble russe	=	₽
+fr	$	RUR	rouble russe (1991–1998)
+fr	$	RWF	franc rwandais	=	FR
+fr	$	SAR	riyal saoudien
+fr	$	SBD	dollar des îles Salomon	$SB	$
+fr	$	SCR	roupie des Seychelles
+fr	$	SDD	dinar soudanais
+fr	$	SDG	livre soudanaise
+fr	$	SDP	livre soudanaise (1956–2007)
+fr	$	SEK	couronne suédoise	=	kr
+fr	$	SGD	dollar de Singapour	$SG	$
+fr	$	SHP	livre de Sainte-Hélène	=	£
+fr	$	SIT	tolar slovène
+fr	$	SKK	couronne slovaque
+fr	$	SLE	leone sierra-léonais
+fr	$	SLL	leone sierra-léonais (1964—2022)
+fr	$	SOS	shilling somalien
+fr	$	SRD	dollar surinamais	$SR	$
+fr	$	SRG	florin surinamais
+fr	$	SSP	livre sud-soudanaise	=	£
+fr	$	STD	dobra santoméen (1977–2017)
+fr	$	STN	dobra santoméen	=	Db
+fr	$	SUR	rouble soviétique
+fr	$	SVC	colón salvadorien
+fr	$	SYP	livre syrienne	=	£
+fr	$	SZL	lilangeni swazi
+fr	$	THB	baht thaïlandais	=	฿
+fr	$	TJR	rouble tadjik
+fr	$	TJS	somoni tadjik
+fr	$	TMM	manat turkmène
+fr	$	TMT	nouveau manat turkmène
+fr	$	TND	dinar tunisien
+fr	$	TOP	pa’anga tongan	=	$T
+fr	$	TPE	escudo timorais
+fr	$	TRL	livre turque (1844–2005)
+fr	$	TRY	livre turque	=	₺
+fr	$	TTD	dollar de Trinité-et-Tobago	$TT	$
+fr	$	TWD	nouveau dollar taïwanais	=	NT$
+fr	$	TZS	shilling tanzanien
+fr	$	UAH	hryvnia ukrainienne	=	₴
+fr	$	UAK	karbovanetz
+fr	$	UGS	shilling ougandais (1966–1987)
+fr	$	UGX	shilling ougandais
+fr	$	USD	dollar des États-Unis	$US	$
+fr	$	USN	dollar des Etats-Unis (jour suivant)
+fr	$	USS	dollar des Etats-Unis (jour même)
+fr	$	UYI	peso uruguayen (unités indexées)
+fr	$	UYP	peso uruguayen (1975–1993)
+fr	$	UYU	peso uruguayen	$UY	$
+fr	$	UZS	sum ouzbek
+fr	$	VEB	bolivar vénézuélien (1871–2008)
+fr	$	VEF	bolivar vénézuélien (2008–2018)	=	Bs
+fr	$	VES	bolivar vénézuélien
+fr	$	VND	dông vietnamien	₫
+fr	$	VUV	vatu vanuatuan
+fr	$	WST	tala samoan	$WS
+fr	$	XAF	franc CFA (BEAC)	FCFA
+fr	$	XAG	argent
+fr	$	XAU	or
+fr	$	XBA	unité européenne composée
+fr	$	XBB	unité monétaire européenne
+fr	$	XBC	unité de compte européenne (XBC)
+fr	$	XBD	unité de compte européenne (XBD)
+fr	$	XCD	dollar des Caraïbes orientales	=	$
+fr	$	XCG	florin caribéen	Cg.
+fr	$	XDR	droit de tirage spécial
+fr	$	XEU	unité de compte européenne (ECU)
+fr	$	XFO	franc or
+fr	$	XFU	franc UIC
+fr	$	XOF	franc CFA (BCEAO)	F CFA
+fr	$	XPD	palladium
+fr	$	XPF	franc CFP	FCFP
+fr	$	XPT	platine
+fr	$	XRE	type de fonds RINET
+fr	$	XTS	(devise de test)
+fr	$	XXX	devise inconnue ou non valide	¤
+fr	$	YDD	dinar du Yémen
+fr	$	YER	riyal yéménite
+fr	$	YUD	nouveau dinar yougoslave
+fr	$	YUM	dinar yougoslave Noviy
+fr	$	YUN	dinar yougoslave convertible
+fr	$	ZAL	rand sud-africain (financier)
+fr	$	ZAR	rand sud-africain	=	R
+fr	$	ZMK	kwacha zambien (1968–2012)
+fr	$	ZMW	kwacha zambien	=	Kw
+fr	$	ZRN	nouveau zaïre zaïrien
+fr	$	ZRZ	zaïre zaïrois
+fr	$	ZWD	dollar zimbabwéen
+fr	$	ZWG	or du Zimbabwe
+fr	$	ZWL	dollar zimbabwéen (2009)
+fr	$	ZWR	dollar zimbabwéen (2008)
 fr	substitute	long	de-AT	1
 fr	substitute	long	de-CH	1
 fr	substitute	long	en-AU	1
@@ -3868,99 +4982,6 @@ fr	script	long	Zsym	symboles
 fr	script	long	Zxxx	non écrit
 fr	script	long	Zyyy	commun
 fr	script	long	Zzzz	écriture inconnue
-fr	currency	long	AED	dirham des Émirats arabes unis
-fr	currency	long	ARS	peso argentin
-fr	currency	long	AUD	dollar australien
-fr	currency	long	BRL	réal brésilien
-fr	currency	long	CAD	dollar canadien
-fr	currency	long	CHF	franc suisse
-fr	currency	long	CNY	yuan renminbi chinois
-fr	currency	long	CZK	couronne tchèque
-fr	currency	long	DKK	couronne danoise
-fr	currency	long	EUR	euro
-fr	currency	long	GBP	livre sterling
-fr	currency	long	HKD	dollar de Hong Kong
-fr	currency	long	HUF	forint hongrois
-fr	currency	long	IDR	roupie indonésienne
-fr	currency	long	ILS	nouveau shekel israélien
-fr	currency	long	INR	roupie indienne
-fr	currency	long	JPY	yen japonais
-fr	currency	long	KRW	won sud-coréen
-fr	currency	long	MXN	peso mexicain
-fr	currency	long	NOK	couronne norvégienne
-fr	currency	long	NZD	dollar néo-zélandais
-fr	currency	long	PLN	zloty polonais
-fr	currency	long	RUB	rouble russe
-fr	currency	long	SEK	couronne suédoise
-fr	currency	long	SGD	dollar de Singapour
-fr	currency	long	THB	baht thaïlandais
-fr	currency	long	TRY	livre turque
-fr	currency	long	TWD	nouveau dollar taïwanais
-fr	currency	long	USD	dollar des États-Unis
-fr	currency	long	XXX	devise inconnue ou non valide
-fr	currency	long	ZAR	rand sud-africain
-fr	currency	short	AED	AED
-fr	currency	short	ARS	$AR
-fr	currency	short	AUD	$AU
-fr	currency	short	BRL	R$
-fr	currency	short	CAD	$CA
-fr	currency	short	CHF	CHF
-fr	currency	short	CNY	CNY
-fr	currency	short	CZK	CZK
-fr	currency	short	DKK	DKK
-fr	currency	short	EUR	€
-fr	currency	short	GBP	£GB
-fr	currency	short	HKD	HKD
-fr	currency	short	HUF	HUF
-fr	currency	short	IDR	IDR
-fr	currency	short	ILS	₪
-fr	currency	short	INR	₹
-fr	currency	short	JPY	JPY
-fr	currency	short	KRW	₩
-fr	currency	short	MXN	$MX
-fr	currency	short	NOK	NOK
-fr	currency	short	NZD	$NZ
-fr	currency	short	PLN	PLN
-fr	currency	short	RUB	RUB
-fr	currency	short	SEK	SEK
-fr	currency	short	SGD	$SG
-fr	currency	short	THB	THB
-fr	currency	short	TRY	TRY
-fr	currency	short	TWD	TWD
-fr	currency	short	USD	$US
-fr	currency	short	XXX	¤
-fr	currency	short	ZAR	ZAR
-fr	currency	narrow	AED	AED
-fr	currency	narrow	ARS	$
-fr	currency	narrow	AUD	$
-fr	currency	narrow	BRL	R$
-fr	currency	narrow	CAD	$
-fr	currency	narrow	CHF	CHF
-fr	currency	narrow	CNY	¥
-fr	currency	narrow	CZK	Kč
-fr	currency	narrow	DKK	kr
-fr	currency	narrow	EUR	€
-fr	currency	narrow	GBP	£
-fr	currency	narrow	HKD	$
-fr	currency	narrow	HUF	Ft
-fr	currency	narrow	IDR	Rp
-fr	currency	narrow	ILS	₪
-fr	currency	narrow	INR	₹
-fr	currency	narrow	JPY	¥
-fr	currency	narrow	KRW	₩
-fr	currency	narrow	MXN	$
-fr	currency	narrow	NOK	kr
-fr	currency	narrow	NZD	$
-fr	currency	narrow	PLN	zł
-fr	currency	narrow	RUB	₽
-fr	currency	narrow	SEK	kr
-fr	currency	narrow	SGD	$
-fr	currency	narrow	THB	฿
-fr	currency	narrow	TRY	₺
-fr	currency	narrow	TWD	NT$
-fr	currency	narrow	USD	$
-fr	currency	narrow	XXX	¤
-fr	currency	narrow	ZAR	R
 fr	calendar	long	buddhist	calendrier bouddhiste
 fr	calendar	long	chinese	calendrier chinois
 fr	calendar	long	coptic	calendrier copte
@@ -4017,6 +5038,238 @@ he	variant	long	fonipa	אלפבית פונטי בינלאומי
 he	variant	long	oxendict	איות מילון אנגלית של אוקספורד
 he	variant	long	posix	מחשב
 he	variant	long	valencia	ולנסיה
+he	$	ADP	פזטה אנדורית
+he	$	AED	דירהם של איחוד הנסיכויות הערביות
+he	$	AFN	אפגני אפגני	=	؋
+he	$	ALL	לק אלבני
+he	$	AMD	דראם ארמני	=	֏
+he	$	ANG	גילדר של האנטילים ההולנדיים
+he	$	AOA	קואנזה אנגולי	=	Kz
+he	$	AON	קואנזה חדש אנגולי (1990–2000)
+he	$	AOR	קואנזה רג׳וסטדו אנגולי (1995–1999)
+he	$	ARP	פזו ארגנטינאי (1983–1985)
+he	$	ARS	פסו ארגנטינאי	=	$
+he	$	ATS	שילינג אוסטרי
+he	$	AUD	דולר אוסטרלי	A$	$
+he	$	AWG	פלורין של ארובה
+he	$	AZM	מנאט אזרביג׳אני (1993–2006)
+he	$	AZN	מאנאט אזרבייג׳ני	=	₼
+he	$	BAD	דינר של בוסניה־הרצגובינה
+he	$	BAM	מארק סחיר של בוסניה והרצגובינה	=	KM
+he	$	BBD	דולר ברבדיאני	=	$
+he	$	BDT	טאקה בנגלדשי	=	৳
+he	$	BEC	פרנק בלגי (בר המרה)
+he	$	BEF	פרנק בלגי
+he	$	BGL	לב בולגרי ישן
+he	$	BGN	לב בולגרי
+he	$	BHD	דינר בחרייני
+he	$	BIF	פרנק בורונדי
+he	$	BMD	דולר ברמודה	=	$
+he	$	BND	דולר ברוניי	=	$
+he	$	BOB	בוליביאנו	=	Bs
+he	$	BOP	פזו בוליבי
+he	$	BRB	קרוזיארו חדש ברזילאי (1967–1986)
+he	$	BRC	קרוזדו ברזילאי
+he	$	BRL	ריאל ברזילאי	R$
+he	$	BSD	דולר בהאמי	=	$
+he	$	BTN	נגולטרום בהוטני
+he	$	BWP	פולה בוטסואני	=	P
+he	$	BYN	רובל בלרוסי	=	р
+he	$	BYR	רובל בלרוסי (2000–2016)
+he	$	BZD	דולר בליזי	=	$
+he	$	CAD	דולר קנדי	CA$	$
+he	$	CDF	פרנק קונגולזי
+he	$	CHF	פרנק שוויצרי
+he	$	CLP	פסו צ׳ילאני	=	$
+he	$	CNH	יואן סיני (CNH)
+he	$	CNY	יואן סיני	‎CN¥‎	¥
+he	$	COP	פסו קולומביאני	=	$
+he	$	CRC	קולון קוסטה־ריקני	=	₡
+he	$	CSD	דינר סרבי ישן
+he	$	CUC	פסו קובני להמרה	=	$
+he	$	CUP	פסו קובני	=	$
+he	$	CVE	אסקודו כף ורדה
+he	$	CYP	לירה קפריסאית
+he	$	CZK	קורונה צ׳כית	=	Kč
+he	$	DDM	מרק מזרח גרמני
+he	$	DEM	מרק גרמני
+he	$	DJF	פרנק ג׳יבוטי
+he	$	DKK	כתר דני	=	kr
+he	$	DOP	פסו דומיניקני	=	$
+he	$	DZD	דינר אלג׳ירי
+he	$	ECS	סוקר אקואדורי
+he	$	EEK	קרון אסטוני
+he	$	EGP	לירה מצרית	=	E£
+he	$	ERN	נאקפה אריתראי
+he	$	ESP	פסטה ספרדי	=	₧
+he	$	ETB	ביר אתיופי
+he	$	EUR	אירו	€
+he	$	FIM	מרק פיני
+he	$	FJD	דולר פיג׳י	=	$
+he	$	FKP	לירה של איי פוקלנד	=	£
+he	$	FRF	פרנק צרפתי
+he	$	GBP	לירה שטרלינג	£
+he	$	GEL	לארי גאורגי	=	₾
+he	$	GHS	סדי גאני	=	GH₵
+he	$	GIP	פאונד גיברלטר	=	£
+he	$	GMD	דלסי גמבי
+he	$	GNF	פרנק גינאי	=	FG
+he	$	GRD	דרכמה
+he	$	GTQ	קצאל גואטמלי	=	Q
+he	$	GWP	פזו גינאי
+he	$	GYD	דולר גיאני	=	$
+he	$	HKD	דולר הונג קונגי	HK$	$
+he	$	HNL	למפירה הונדורי	=	L
+he	$	HRK	קונה קרואטי	=	kn
+he	$	HTG	גורד האיטי
+he	$	HUF	פורינט הונגרי	=	Ft
+he	$	IDR	רופיה אינדונזית	=	Rp
+he	$	IEP	לירה אירית
+he	$	ILP	לירה ישראלית	ל״י
+he	$	ILS	שקל חדש	₪
+he	$	INR	רופי הודי	₹
+he	$	IQD	דינר עיראקי
+he	$	IRR	ריאל איראני
+he	$	ISK	כתר איסלנדי	=	kr
+he	$	ITL	לירה איטלקית
+he	$	JMD	דולר ג׳מייקני	=	$
+he	$	JOD	דינר ירדני
+he	$	JPY	ין יפני	¥
+he	$	KES	שילינג קנייתי
+he	$	KGS	סום קירגיזי	=	⃀
+he	$	KHR	ריל קמבודי	=	៛
+he	$	KMF	פרנק קומורואי	=	CF
+he	$	KPW	וון צפון קוריאני	=	₩
+he	$	KRW	וון דרום קוריאני	₩
+he	$	KWD	דינר כוויתי
+he	$	KYD	דולר קיימני	=	$
+he	$	KZT	טנגה קזחסטני	=	₸
+he	$	LAK	קיפ לאי	=	₭
+he	$	LBP	לירה לבנונית	=	L£
+he	$	LKR	רופי סרי לנקי	=	Rs
+he	$	LRD	דולר ליברי	=	$
+he	$	LSL	לוטי לסותי
+he	$	LTL	ליטא ליטאי	=	Lt
+he	$	LUF	פרנק לוקסמבורגי
+he	$	LVL	לט לטבי	=	Ls
+he	$	LYD	דינר לובי
+he	$	MAD	דירהם מרוקאי
+he	$	MAF	פרנק מרוקאי
+he	$	MDL	לאו מולדובני
+he	$	MGA	אריארי מלגשי	=	Ar
+he	$	MGF	פרנק מדגסקארי
+he	$	MKD	דינר מקדוני
+he	$	MMK	קיאט מיאנמרי	=	K
+he	$	MNT	טוגרוג מונגולי	=	₮
+he	$	MOP	פטקה של מקאו
+he	$	MRO	אואוגויה מאוריטני (1973–2017)
+he	$	MRU	אואוגויה מאוריטני
+he	$	MTL	לירה מלטית
+he	$	MUR	רופי מאוריציני	=	Rs
+he	$	MVR	רופיה מלדיבית
+he	$	MWK	קואצ׳ה מלאווי
+he	$	MXN	פסו מקסיקני	MX$	$
+he	$	MXP	פזו מקסיקני (1861 – 1992)
+he	$	MXV	יחידת השקעות מקסיקנית
+he	$	MYR	רינגיט מלזי	=	RM
+he	$	MZE	אסקודו מוזמביקי
+he	$	MZM	מטיקל
+he	$	MZN	מטיקל מוזמביני
+he	$	NAD	דולר נמיבי	=	$
+he	$	NGN	נאירה ניגרי	=	₦
+he	$	NIC	קורדובה (1988–1991)
+he	$	NIO	קורדובה ניקרגואה	=	C$
+he	$	NLG	גילדן הולנדי
+he	$	NOK	כתר נורווגי	=	kr
+he	$	NPR	רופי נפאלי	=	Rs
+he	$	NZD	דולר ניו זילנדי	NZ$	$
+he	$	OMR	ריאל עומאני
+he	$	PAB	בלבואה פנמי
+he	$	PEN	סול פרואני
+he	$	PGK	קינה של פפואה גינאה החדשה
+he	$	PHP	פסו פיליפיני	=	₱
+he	$	PKR	רופי פקיסטני	=	Rs
+he	$	PLN	זלוטי פולני	=	zł
+he	$	PTE	אסקודו פורטוגלי
+he	$	PYG	גוארני פרגוואי	=	₲
+he	$	QAR	ריאל קטארי
+he	$	ROL	לאו רומני ישן
+he	$	RON	לאו רומני	=	lei
+he	$	RSD	דינר סרבי
+he	$	RUB	רובל רוסי	=	₽
+he	$	RUR	רובל רוסי (1991 – 1998)
+he	$	RWF	פרנק רואנדי	=	RF
+he	$	SAR	ריאל סעודי
+he	$	SBD	דולר איי שלמה	=	$
+he	$	SCR	רופי סיישלי
+he	$	SDD	דינר סודני
+he	$	SDG	לירה סודנית
+he	$	SDP	לירה סודנית (1957–1998)
+he	$	SEK	כתר שוודי	=	kr
+he	$	SGD	דולר סינגפורי	=	$
+he	$	SHP	פאונד סנט הלני	=	£
+he	$	SIT	טולאר סלובני
+he	$	SKK	קורונה סלובקי
+he	$	SLE	ליאון סיירה לאוני
+he	$	SLL	ליאון סיירה לאוני - 1964-2022
+he	$	SOS	שילינג סומלי
+he	$	SRD	דולר סורינאמי	=	$
+he	$	SRG	גילדר סורינאמי
+he	$	SSP	לירה דרום-סודנית	=	£
+he	$	STD	דוברה של סן טומה ופרינסיפה (1977–2017)
+he	$	STN	דוברה של סאו טומה ופרינסיפה	=	Db
+he	$	SUR	רובל סובייטי
+he	$	SVC	קולון סלבדורי
+he	$	SYP	לירה סורית	=	£
+he	$	SZL	לילנגני סווזילנדי
+he	$	THB	בהט תאילנדי	฿
+he	$	TJS	סומוני טג׳קיסטני
+he	$	TMM	מנאט טורקמאני
+he	$	TMT	מאנאט טורקמני
+he	$	TND	דינר טוניסאי
+he	$	TOP	פאנגה טונגי	=	T$
+he	$	TPE	אסקודו טימוראי
+he	$	TRL	לירה טורקית
+he	$	TRY	לירה טורקית חדשה	=	₺
+he	$	TTD	דולר טרינידדי	=	$
+he	$	TWD	דולר טייוואני חדש	NT$
+he	$	TZS	שילינג טנזני
+he	$	UAH	הריבנה אוקראיני	=	₴
+he	$	UGS	שילינג אוגנדי (1966 – 1987)
+he	$	UGX	שילינג אוגנדי
+he	$	USD	דולר אמריקאי	$
+he	$	USN	דולר אמריקאי (היום הבא)
+he	$	USS	דולר אמריקאי (היום הזה)
+he	$	UYU	פסו אורוגוואי	=	$
+he	$	UZS	סום אוזבקי
+he	$	VEB	בוליבר ונצואלי (1871–2008)
+he	$	VEF	בוליבר ונצואלי (2008–2018)	=	Bs
+he	$	VES	בוליבר ונצואלי
+he	$	VND	דונג וייטנאמי	₫
+he	$	VUV	ואטו של ונואטו
+he	$	WST	טאלה סמואי
+he	$	XAF	פרנק CFA מרכז אפריקני	FCFA
+he	$	XAG	כסף
+he	$	XAU	זהב
+he	$	XCD	דולר מזרח קריבי	EC$	$
+he	$	XCG	גילדר של הקריביים	Cg.
+he	$	XDR	זכויות משיכה מיוחדות
+he	$	XFO	פרנק זהב
+he	$	XOF	פרנק CFA מערב אפריקני	F CFA
+he	$	XPD	פלדיום
+he	$	XPF	פרנק פולינזיה הצרפתית	CFPF
+he	$	XPT	פלטינה
+he	$	XTS	סימון למטרות בדיקה
+he	$	XXX	מטבע שאינו ידוע	¤
+he	$	YDD	דינר תימני
+he	$	YER	ריאל תימני
+he	$	ZAL	ראנד דרום אפריקאי (כספי)
+he	$	ZAR	ראנד דרום אפריקאי	=	R
+he	$	ZMK	קוואצ׳ה זמבית (1968–2012)
+he	$	ZMW	קוואצ׳ה זמבי	=	ZK
+he	$	ZRN	זאיר חדש
+he	$	ZWD	דולר זימבבואי
+he	$	ZWG	זהב של זימבבואה
 he	substitute	long	nl-BE	1
 he	substitute	long	zh-Hans	1
 he	substitute	long	zh-Hant	1
@@ -4620,99 +5873,6 @@ he	script	long	Zsym	סמלים
 he	script	long	Zxxx	לא כתוב
 he	script	long	Zyyy	רגיל
 he	script	long	Zzzz	כתב שאינו ידוע
-he	currency	long	AED	דירהם של איחוד הנסיכויות הערביות
-he	currency	long	ARS	פסו ארגנטינאי
-he	currency	long	AUD	דולר אוסטרלי
-he	currency	long	BRL	ריאל ברזילאי
-he	currency	long	CAD	דולר קנדי
-he	currency	long	CHF	פרנק שוויצרי
-he	currency	long	CNY	יואן סיני
-he	currency	long	CZK	קורונה צ׳כית
-he	currency	long	DKK	כתר דני
-he	currency	long	EUR	אירו
-he	currency	long	GBP	לירה שטרלינג
-he	currency	long	HKD	דולר הונג קונגי
-he	currency	long	HUF	פורינט הונגרי
-he	currency	long	IDR	רופיה אינדונזית
-he	currency	long	ILS	שקל חדש
-he	currency	long	INR	רופי הודי
-he	currency	long	JPY	ין יפני
-he	currency	long	KRW	וון דרום קוריאני
-he	currency	long	MXN	פסו מקסיקני
-he	currency	long	NOK	כתר נורווגי
-he	currency	long	NZD	דולר ניו זילנדי
-he	currency	long	PLN	זלוטי פולני
-he	currency	long	RUB	רובל רוסי
-he	currency	long	SEK	כתר שוודי
-he	currency	long	SGD	דולר סינגפורי
-he	currency	long	THB	בהט תאילנדי
-he	currency	long	TRY	לירה טורקית חדשה
-he	currency	long	TWD	דולר טייוואני חדש
-he	currency	long	USD	דולר אמריקאי
-he	currency	long	XXX	מטבע שאינו ידוע
-he	currency	long	ZAR	ראנד דרום אפריקאי
-he	currency	short	AED	AED
-he	currency	short	ARS	ARS
-he	currency	short	AUD	A$
-he	currency	short	BRL	R$
-he	currency	short	CAD	CA$
-he	currency	short	CHF	CHF
-he	currency	short	CNY	‎CN¥‎
-he	currency	short	CZK	CZK
-he	currency	short	DKK	DKK
-he	currency	short	EUR	€
-he	currency	short	GBP	£
-he	currency	short	HKD	HK$
-he	currency	short	HUF	HUF
-he	currency	short	IDR	IDR
-he	currency	short	ILS	₪
-he	currency	short	INR	₹
-he	currency	short	JPY	¥
-he	currency	short	KRW	₩
-he	currency	short	MXN	MX$
-he	currency	short	NOK	NOK
-he	currency	short	NZD	NZ$
-he	currency	short	PLN	PLN
-he	currency	short	RUB	RUB
-he	currency	short	SEK	SEK
-he	currency	short	SGD	SGD
-he	currency	short	THB	฿
-he	currency	short	TRY	TRY
-he	currency	short	TWD	NT$
-he	currency	short	USD	$
-he	currency	short	XXX	¤
-he	currency	short	ZAR	ZAR
-he	currency	narrow	AED	AED
-he	currency	narrow	ARS	$
-he	currency	narrow	AUD	$
-he	currency	narrow	BRL	R$
-he	currency	narrow	CAD	$
-he	currency	narrow	CHF	CHF
-he	currency	narrow	CNY	¥
-he	currency	narrow	CZK	Kč
-he	currency	narrow	DKK	kr
-he	currency	narrow	EUR	€
-he	currency	narrow	GBP	£
-he	currency	narrow	HKD	$
-he	currency	narrow	HUF	Ft
-he	currency	narrow	IDR	Rp
-he	currency	narrow	ILS	₪
-he	currency	narrow	INR	₹
-he	currency	narrow	JPY	¥
-he	currency	narrow	KRW	₩
-he	currency	narrow	MXN	$
-he	currency	narrow	NOK	kr
-he	currency	narrow	NZD	$
-he	currency	narrow	PLN	zł
-he	currency	narrow	RUB	₽
-he	currency	narrow	SEK	kr
-he	currency	narrow	SGD	$
-he	currency	narrow	THB	฿
-he	currency	narrow	TRY	₺
-he	currency	narrow	TWD	NT$
-he	currency	narrow	USD	$
-he	currency	narrow	XXX	¤
-he	currency	narrow	ZAR	R
 he	calendar	long	buddhist	לוח השנה הבודהיסטי
 he	calendar	long	chinese	לוח השנה הסיני
 he	calendar	long	coptic	לוח השנה הקופטי
@@ -4767,6 +5927,311 @@ ja	variant	long	1996	ドイツ語正書法[1996]
 ja	variant	long	fonipa	国際音声記号
 ja	variant	long	posix	コンピュータ
 ja	variant	long	valencia	バレンシア方言
+ja	$	ADP	アンドラ ペセタ
+ja	$	AED	アラブ首長国連邦ディルハム
+ja	$	AFA	アフガニスタン アフガニー (1927–2002)
+ja	$	AFN	アフガニスタン アフガニー	=	؋
+ja	$	ALK	アルバニア レク (1946–1965)
+ja	$	ALL	アルバニア レク
+ja	$	AMD	アルメニア ドラム	=	֏
+ja	$	ANG	オランダ領アンティル ギルダー
+ja	$	AOA	アンゴラ クワンザ	=	Kz
+ja	$	AOK	アンゴラ クワンザ (1977–1991)
+ja	$	AON	アンゴラ 新クワンザ (1990–2000)
+ja	$	AOR	アンゴラ 旧クワンザ (1995–1999)
+ja	$	ARA	アルゼンチン アゥストラール
+ja	$	ARL	アルゼンチン・ペソ・レイ（1970–1983）
+ja	$	ARM	アルゼンチン・ペソ（1881–1970）
+ja	$	ARP	アルゼンチン ペソ (1983–1985)
+ja	$	ARS	アルゼンチン ペソ	=	$
+ja	$	ATS	オーストリア シリング
+ja	$	AUD	オーストラリア ドル	A$	$
+ja	$	AWG	アルバ フロリン
+ja	$	AZM	アゼルバイジャン マナト (1993–2006)
+ja	$	AZN	アゼルバイジャン マナト	=	₼
+ja	$	BAD	ボスニア・ヘルツェゴビナ ディナール (1992–1994)
+ja	$	BAM	ボスニア・ヘルツェゴビナ 兌換マルク (BAM)	=	KM
+ja	$	BAN	ボスニア・ヘルツェゴビナ 新ディナール（1994–1997）
+ja	$	BBD	バルバドス ドル	=	$
+ja	$	BDT	バングラデシュ タカ	=	৳
+ja	$	BEC	ベルギー フラン (BEC)
+ja	$	BEF	ベルギー フラン
+ja	$	BEL	ベルギー フラン (BEL)
+ja	$	BGL	ブルガリア レフ
+ja	$	BGM	ブルガリア社会主義 レフ
+ja	$	BGN	ブルガリア 新レフ
+ja	$	BGO	ブルガリア レフ（1879–1952）
+ja	$	BHD	バーレーン ディナール
+ja	$	BIF	ブルンジ フラン
+ja	$	BMD	バミューダ ドル	=	$
+ja	$	BND	ブルネイ ドル	=	$
+ja	$	BOB	ボリビア ボリビアーノ	=	Bs
+ja	$	BOL	ボリビア ボリビアーノ (1863–1963)
+ja	$	BOP	ボリビア ペソ
+ja	$	BOV	ボリビア (Mvdol)
+ja	$	BRB	ブラジル 新クルゼイロ (1967–1986)
+ja	$	BRC	ブラジル クルザード (1986–1989)
+ja	$	BRE	ブラジル クルゼイロ (1990–1993)
+ja	$	BRL	ブラジル レアル	R$
+ja	$	BRN	ブラジル 新クルザード (1989–1990)
+ja	$	BRR	ブラジル クルゼイロ (1993–1994)
+ja	$	BRZ	ブラジル クルゼイロ（1942–1967）
+ja	$	BSD	バハマ ドル	=	$
+ja	$	BTN	ブータン ニュルタム
+ja	$	BUK	ビルマ チャット
+ja	$	BWP	ボツワナ プラ	=	P
+ja	$	BYB	ベラルーシ 新ルーブル (1994–1999)
+ja	$	BYN	ベラルーシ ルーブル	=	р.
+ja	$	BYR	ベラルーシ ルーブル (2000–2016)
+ja	$	BZD	ベリーズ ドル	=	$
+ja	$	CAD	カナダ ドル	CA$	$
+ja	$	CDF	コンゴ フラン
+ja	$	CHE	ユーロ (WIR)
+ja	$	CHF	スイス フラン
+ja	$	CHW	フラン (WIR)
+ja	$	CLE	チリ エスクード
+ja	$	CLF	チリ ウニダ・デ・フォメント (UF)
+ja	$	CLP	チリ ペソ	=	$
+ja	$	CNH	中国人民元(オフショア)
+ja	$	CNX	中国人民銀行ドル
+ja	$	CNY	中国人民元	元	￥
+ja	$	COP	コロンビア ペソ	=	$
+ja	$	COU	コロンビア レアル （UVR)
+ja	$	CRC	コスタリカ コロン	=	₡
+ja	$	CSD	セルビア ディナール (2002–2006)
+ja	$	CSK	チェコスロバキア コルナ
+ja	$	CUC	キューバ 兌換ペソ	=	$
+ja	$	CUP	キューバ ペソ	=	$
+ja	$	CVE	カーボベルデ エスクード
+ja	$	CYP	キプロス ポンド
+ja	$	CZK	チェコ コルナ	=	Kč
+ja	$	DDM	東ドイツ マルク
+ja	$	DEM	ドイツ マルク
+ja	$	DJF	ジブチ フラン
+ja	$	DKK	デンマーク クローネ	=	kr
+ja	$	DOP	ドミニカ ペソ	=	$
+ja	$	DZD	アルジェリア ディナール
+ja	$	ECS	エクアドル スクレ
+ja	$	ECV	エクアドル (UVC)
+ja	$	EEK	エストニア クルーン
+ja	$	EGP	エジプト ポンド	=	E£
+ja	$	ERN	エリトリア ナクファ
+ja	$	ESA	スペインペセタ（勘定A）
+ja	$	ESB	スペイン 兌換ペセタ
+ja	$	ESP	スペイン ペセタ	=	₧
+ja	$	ETB	エチオピア ブル
+ja	$	EUR	ユーロ	€
+ja	$	FIM	フィンランド マルカ
+ja	$	FJD	フィジー ドル	=	$
+ja	$	FKP	フォークランド（マルビナス）諸島 ポンド	=	£
+ja	$	FRF	フランス フラン
+ja	$	GBP	英国ポンド	£
+ja	$	GEK	ジョージア クーポン ラリ
+ja	$	GEL	ジョージア ラリ	=	₾
+ja	$	GHC	ガーナ セディ (1979–2007)
+ja	$	GHS	ガーナ セディ	=	GH₵
+ja	$	GIP	ジブラルタル ポンド	=	£
+ja	$	GMD	ガンビア ダラシ
+ja	$	GNF	ギニア フラン	=	FG
+ja	$	GNS	ギニア シリー
+ja	$	GQE	赤道ギニア エクウェレ
+ja	$	GRD	ギリシャ ドラクマ
+ja	$	GTQ	グアテマラ ケツァル	=	Q
+ja	$	GWE	ポルトガル領ギニア エスクード
+ja	$	GWP	ギニアビサウ ペソ
+ja	$	GYD	ガイアナ ドル	=	$
+ja	$	HKD	香港ドル	HK$	$
+ja	$	HNL	ホンジュラス レンピラ	=	L
+ja	$	HRD	クロアチア ディナール
+ja	$	HRK	クロアチア クーナ	=	kn
+ja	$	HTG	ハイチ グールド
+ja	$	HUF	ハンガリー フォリント	=	Ft
+ja	$	IDR	インドネシア ルピア	=	Rp
+ja	$	IEP	アイリッシュ ポンド
+ja	$	ILP	イスラエル ポンド
+ja	$	ILR	イスラエル シェケル (1980–1985)
+ja	$	ILS	イスラエル新シェケル	₪
+ja	$	INR	インド ルピー	₹
+ja	$	IQD	イラク ディナール
+ja	$	IRR	イラン リアル
+ja	$	ISJ	アイスランド クローナ (1918–1981)
+ja	$	ISK	アイスランド クローナ	=	kr
+ja	$	ITL	イタリア リラ
+ja	$	JMD	ジャマイカ ドル	=	$
+ja	$	JOD	ヨルダン ディナール
+ja	$	JPY	日本円	￥
+ja	$	KES	ケニア シリング
+ja	$	KGS	キルギス ソム	=	⃀
+ja	$	KHR	カンボジア リエル	=	៛
+ja	$	KMF	コモロ フラン	=	CF
+ja	$	KPW	北朝鮮ウォン	=	₩
+ja	$	KRH	韓国 ファン（1953–1962）
+ja	$	KRO	韓国 ウォン（1945–1953）
+ja	$	KRW	韓国ウォン	₩
+ja	$	KWD	クウェート ディナール
+ja	$	KYD	ケイマン諸島 ドル	=	$
+ja	$	KZT	カザフスタン テンゲ	=	₸
+ja	$	LAK	ラオス キープ	=	₭
+ja	$	LBP	レバノン ポンド	=	L£
+ja	$	LKR	スリランカ ルピー	=	Rs
+ja	$	LRD	リベリア ドル	=	$
+ja	$	LSL	レソト ロティ
+ja	$	LTL	リトアニア リタス	=	Lt
+ja	$	LTT	リトアニア タロナ
+ja	$	LUC	ルクセンブルク 兌換フラン
+ja	$	LUF	ルクセンブルグ フラン
+ja	$	LUL	ルクセンブルク 金融フラン
+ja	$	LVL	ラトビア ラッツ	=	Ls
+ja	$	LVR	ラトビア ルーブル
+ja	$	LYD	リビア ディナール
+ja	$	MAD	モロッコ ディルハム
+ja	$	MAF	モロッコ フラン
+ja	$	MCF	モネガスク フラン
+ja	$	MDC	モルドバ クーポン
+ja	$	MDL	モルドバ レイ
+ja	$	MGA	マダガスカル アリアリ	=	Ar
+ja	$	MGF	マラガシ フラン
+ja	$	MKD	マケドニア デナル
+ja	$	MKN	マケドニア ディナール（1992–1993）
+ja	$	MLF	マリ フラン
+ja	$	MMK	ミャンマー チャット	=	K
+ja	$	MNT	モンゴル トグログ	=	₮
+ja	$	MOP	マカオ パタカ
+ja	$	MRO	モーリタニア ウギア (1973–2017)
+ja	$	MRU	モーリタニア ウギア
+ja	$	MTL	マルタ リラ
+ja	$	MTP	マルタ ポンド
+ja	$	MUR	モーリシャス ルピー	=	Rs
+ja	$	MVP	モルディブ諸島 ルピー
+ja	$	MVR	モルディブ ルフィア
+ja	$	MWK	マラウィ クワチャ
+ja	$	MXN	メキシコ ペソ	MX$	$
+ja	$	MXP	メキシコ ペソ (1861–1992)
+ja	$	MXV	メキシコ (UDI)
+ja	$	MYR	マレーシア リンギット	=	RM
+ja	$	MZE	モザンピーク エスクード
+ja	$	MZM	モザンビーク メティカル (1980–2006)
+ja	$	MZN	モザンビーク メティカル
+ja	$	NAD	ナミビア ドル	=	$
+ja	$	NGN	ナイジェリア ナイラ	=	₦
+ja	$	NIC	ニカラグア コルドバ (1988–1991)
+ja	$	NIO	ニカラグア コルドバ オロ	=	C$
+ja	$	NLG	オランダ ギルダー
+ja	$	NOK	ノルウェー クローネ	=	kr
+ja	$	NPR	ネパール ルピー	=	Rs
+ja	$	NZD	ニュージーランド ドル	NZ$	$
+ja	$	OMR	オマーン リアル
+ja	$	PAB	パナマ バルボア
+ja	$	PEI	ペルー インティ
+ja	$	PEN	ペルー ソル
+ja	$	PES	ペルー ソル (1863–1965)
+ja	$	PGK	パプアニューギニア キナ
+ja	$	PHP	フィリピン ペソ	=	₱
+ja	$	PKR	パキスタン ルピー	=	Rs
+ja	$	PLN	ポーランド ズウォティ	=	zł
+ja	$	PLZ	ポーランド ズウォティ (1950–1995)
+ja	$	PTE	ポルトガル エスクード
+ja	$	PYG	パラグアイ グアラニ	=	₲
+ja	$	QAR	カタール リアル
+ja	$	RHD	ローデシア ドル
+ja	$	ROL	ルーマニア レイ (1952–2006)
+ja	$	RON	ルーマニア レイ	=	レイ
+ja	$	RSD	セルビア ディナール
+ja	$	RUB	ロシア ルーブル	=	₽
+ja	$	RUR	ロシア ルーブル (1991–1998)
+ja	$	RWF	ルワンダ フラン	=	RF
+ja	$	SAR	サウジ リヤル
+ja	$	SBD	ソロモン諸島 ドル	=	$
+ja	$	SCR	セーシェル ルピー
+ja	$	SDD	スーダン ディナール (1992–2007)
+ja	$	SDG	スーダン ポンド
+ja	$	SDP	スーダン ポンド (1957–1998)
+ja	$	SEK	スウェーデン クローナ	=	kr
+ja	$	SGD	シンガポール ドル	=	$
+ja	$	SHP	セントヘレナ ポンド	=	£
+ja	$	SIT	スロベニア トラール
+ja	$	SKK	スロバキア コルナ
+ja	$	SLE	シエラレオネ レオン
+ja	$	SLL	シエラレオネ レオン (1964—2022)
+ja	$	SOS	ソマリア シリング
+ja	$	SRD	スリナム ドル	=	$
+ja	$	SRG	スリナム ギルダー
+ja	$	SSP	南スーダン ポンド	=	£
+ja	$	STD	サントメ・プリンシペ ドブラ (1977–2017)
+ja	$	STN	サントメ・プリンシペ ドブラ	=	Db
+ja	$	SUR	ソ連 ルーブル
+ja	$	SVC	エルサルバドル コロン
+ja	$	SYP	シリア ポンド	=	£
+ja	$	SZL	スワジランド リランゲニ
+ja	$	THB	タイ バーツ	=	฿
+ja	$	TJR	タジキスタン ルーブル
+ja	$	TJS	タジキスタン ソモニ
+ja	$	TMM	トルクメニスタン マナト (1993–2009)
+ja	$	TMT	トルクメニスタン マナト
+ja	$	TND	チュニジア ディナール
+ja	$	TOP	トンガ パ・アンガ	=	T$
+ja	$	TPE	ティモール エスクード
+ja	$	TRL	トルコ リラ (1922–2005)
+ja	$	TRY	トルコ リラ	=	₺
+ja	$	TTD	トリニダード・トバゴ ドル	=	$
+ja	$	TWD	新台湾ドル	NT$	$
+ja	$	TZS	タンザニア シリング
+ja	$	UAH	ウクライナ フリヴニャ	=	₴
+ja	$	UAK	ウクライナ カルボバネツ
+ja	$	UGS	ウガンダ シリング (1966–1987)
+ja	$	UGX	ウガンダ シリング
+ja	$	USD	米ドル	$
+ja	$	USN	米ドル (翌日)
+ja	$	USS	米ドル (当日)
+ja	$	UYI	ウルグアイ ペソエン
+ja	$	UYP	ウルグアイ ペソ (1975–1993)
+ja	$	UYU	ウルグアイ ペソ	=	$
+ja	$	UZS	ウズベキスタン スム
+ja	$	VEB	ベネズエラ ボリバル (1871–2008)
+ja	$	VEF	ベネズエラ ボリバル (2008–2018)	=	Bs
+ja	$	VES	ベネズエラ ボリバル
+ja	$	VND	ベトナム ドン	₫
+ja	$	VNN	ベトナム ドン（1978–1985）
+ja	$	VUV	バヌアツ バツ
+ja	$	WST	サモア タラ
+ja	$	XAF	中央アフリカ CFA フラン	FCFA
+ja	$	XAG	銀
+ja	$	XAU	金
+ja	$	XBA	ヨーロッパ混合単位 (EURCO)
+ja	$	XBB	ヨーロッパ通貨単位 (EMU–6)
+ja	$	XBC	ヨーロッパ勘定単位 (EUA–9)
+ja	$	XBD	ヨーロッパ勘定単位 (EUA–17)
+ja	$	XCD	東カリブ ドル	EC$	$
+ja	$	XCG	カリブ ギルダー	Cg
+ja	$	XDR	特別引き出し権
+ja	$	XEU	ヨーロッパ通貨単位
+ja	$	XFO	フランス金フラン
+ja	$	XFU	フランス フラン (UIC)
+ja	$	XOF	西アフリカ CFA フラン	F CFA
+ja	$	XPD	パラジウム
+ja	$	XPF	CFP フラン	CFPF
+ja	$	XPT	プラチナ
+ja	$	XRE	RINET基金
+ja	$	XSU	スクレ
+ja	$	XTS	テスト用通貨コード
+ja	$	XUA	UA (アフリカ開発銀行)
+ja	$	XXX	不明または無効な通貨
+ja	$	YDD	イエメン ディナール
+ja	$	YER	イエメン リアル
+ja	$	YUD	ユーゴスラビア ハード・ディナール (1966–1990)
+ja	$	YUM	ユーゴスラビア ノビ・ディナール (1994–2002)
+ja	$	YUN	ユーゴスラビア 兌換ディナール (1990–1992)
+ja	$	YUR	ユーゴスラビア 改革ディナール（1992–1993）
+ja	$	ZAL	南アフリカ ランド (ZAL)
+ja	$	ZAR	南アフリカ ランド	=	R
+ja	$	ZMK	ザンビア クワチャ (1968–2012)
+ja	$	ZMW	ザンビア クワチャ	=	ZK
+ja	$	ZRN	ザイール 新ザイール (1993–1998)
+ja	$	ZRZ	ザイール ザイール (1971–1993)
+ja	$	ZWD	ジンバブエ ドル (1980–2008)
+ja	$	ZWG	ジンバブエ ゴールド
+ja	$	ZWL	ジンバブエ ドル (2009)
+ja	$	ZWR	シンバブエ ドル（2008）
 ja	substitute	long	de-CH	1
 ja	substitute	long	en-AU	1
 ja	substitute	long	en-CA	1
@@ -5393,99 +6858,6 @@ ja	script	long	Zsym	記号文字
 ja	script	long	Zxxx	非表記
 ja	script	long	Zyyy	共通文字
 ja	script	long	Zzzz	不明な文字
-ja	currency	long	AED	アラブ首長国連邦ディルハム
-ja	currency	long	ARS	アルゼンチン ペソ
-ja	currency	long	AUD	オーストラリア ドル
-ja	currency	long	BRL	ブラジル レアル
-ja	currency	long	CAD	カナダ ドル
-ja	currency	long	CHF	スイス フラン
-ja	currency	long	CNY	中国人民元
-ja	currency	long	CZK	チェコ コルナ
-ja	currency	long	DKK	デンマーク クローネ
-ja	currency	long	EUR	ユーロ
-ja	currency	long	GBP	英国ポンド
-ja	currency	long	HKD	香港ドル
-ja	currency	long	HUF	ハンガリー フォリント
-ja	currency	long	IDR	インドネシア ルピア
-ja	currency	long	ILS	イスラエル新シェケル
-ja	currency	long	INR	インド ルピー
-ja	currency	long	JPY	日本円
-ja	currency	long	KRW	韓国ウォン
-ja	currency	long	MXN	メキシコ ペソ
-ja	currency	long	NOK	ノルウェー クローネ
-ja	currency	long	NZD	ニュージーランド ドル
-ja	currency	long	PLN	ポーランド ズウォティ
-ja	currency	long	RUB	ロシア ルーブル
-ja	currency	long	SEK	スウェーデン クローナ
-ja	currency	long	SGD	シンガポール ドル
-ja	currency	long	THB	タイ バーツ
-ja	currency	long	TRY	トルコ リラ
-ja	currency	long	TWD	新台湾ドル
-ja	currency	long	USD	米ドル
-ja	currency	long	XXX	不明または無効な通貨
-ja	currency	long	ZAR	南アフリカ ランド
-ja	currency	short	AED	AED
-ja	currency	short	ARS	ARS
-ja	currency	short	AUD	A$
-ja	currency	short	BRL	R$
-ja	currency	short	CAD	CA$
-ja	currency	short	CHF	CHF
-ja	currency	short	CNY	元
-ja	currency	short	CZK	CZK
-ja	currency	short	DKK	DKK
-ja	currency	short	EUR	€
-ja	currency	short	GBP	£
-ja	currency	short	HKD	HK$
-ja	currency	short	HUF	HUF
-ja	currency	short	IDR	IDR
-ja	currency	short	ILS	₪
-ja	currency	short	INR	₹
-ja	currency	short	JPY	￥
-ja	currency	short	KRW	₩
-ja	currency	short	MXN	MX$
-ja	currency	short	NOK	NOK
-ja	currency	short	NZD	NZ$
-ja	currency	short	PLN	PLN
-ja	currency	short	RUB	RUB
-ja	currency	short	SEK	SEK
-ja	currency	short	SGD	SGD
-ja	currency	short	THB	THB
-ja	currency	short	TRY	TRY
-ja	currency	short	TWD	NT$
-ja	currency	short	USD	$
-ja	currency	short	XXX	XXX
-ja	currency	short	ZAR	ZAR
-ja	currency	narrow	AED	AED
-ja	currency	narrow	ARS	$
-ja	currency	narrow	AUD	$
-ja	currency	narrow	BRL	R$
-ja	currency	narrow	CAD	$
-ja	currency	narrow	CHF	CHF
-ja	currency	narrow	CNY	￥
-ja	currency	narrow	CZK	Kč
-ja	currency	narrow	DKK	kr
-ja	currency	narrow	EUR	€
-ja	currency	narrow	GBP	£
-ja	currency	narrow	HKD	$
-ja	currency	narrow	HUF	Ft
-ja	currency	narrow	IDR	Rp
-ja	currency	narrow	ILS	₪
-ja	currency	narrow	INR	₹
-ja	currency	narrow	JPY	￥
-ja	currency	narrow	KRW	₩
-ja	currency	narrow	MXN	$
-ja	currency	narrow	NOK	kr
-ja	currency	narrow	NZD	$
-ja	currency	narrow	PLN	zł
-ja	currency	narrow	RUB	₽
-ja	currency	narrow	SEK	kr
-ja	currency	narrow	SGD	$
-ja	currency	narrow	THB	฿
-ja	currency	narrow	TRY	₺
-ja	currency	narrow	TWD	$
-ja	currency	narrow	USD	$
-ja	currency	narrow	XXX	XXX
-ja	currency	narrow	ZAR	R
 ja	calendar	long	buddhist	仏暦
 ja	calendar	long	chinese	中国暦
 ja	calendar	long	coptic	コプト暦
@@ -5523,6 +6895,313 @@ zh	variant	long	fonipa	国际音标
 zh	variant	long	oxendict	《牛津英语词典》拼法
 zh	variant	long	posix	电脑
 zh	variant	long	valencia	巴伦西亚文
+zh	$	ADP	安道尔比塞塔
+zh	$	AED	阿联酋迪拉姆
+zh	$	AFA	阿富汗尼 (1927–2002)
+zh	$	AFN	阿富汗尼	=	؋
+zh	$	ALK	阿尔巴尼亚列克(1946–1965)
+zh	$	ALL	阿尔巴尼亚列克
+zh	$	AMD	亚美尼亚德拉姆	=	֏
+zh	$	ANG	荷属安的列斯盾
+zh	$	AOA	安哥拉宽扎	=	Kz
+zh	$	AOK	安哥拉宽扎 (1977–1990)
+zh	$	AON	安哥拉新宽扎 (1990–2000)
+zh	$	AOR	安哥拉重新调整宽扎 (1995–1999)
+zh	$	ARA	阿根廷奥斯特拉尔
+zh	$	ARL	阿根廷法定比索 (1970–1983)
+zh	$	ARM	阿根廷比索 (1881–1970)
+zh	$	ARP	阿根廷比索 (1983–1985)
+zh	$	ARS	阿根廷比索	=	$
+zh	$	ATS	奥地利先令
+zh	$	AUD	澳大利亚元	AU$	$
+zh	$	AWG	阿鲁巴弗罗林
+zh	$	AZM	阿塞拜疆马纳特 (1993–2006)
+zh	$	AZN	阿塞拜疆马纳特	=	₼
+zh	$	BAD	波士尼亚-赫塞哥维纳第纳尔 (1992–1994)
+zh	$	BAM	波斯尼亚-黑塞哥维那可兑换马克	=	KM
+zh	$	BAN	波士尼亚-赫塞哥维纳新第纳尔 (1994–1997)
+zh	$	BBD	巴巴多斯元	=	$
+zh	$	BDT	孟加拉塔卡	=	৳
+zh	$	BEC	比利时法郎（可兑换）
+zh	$	BEF	比利时法郎
+zh	$	BEL	比利时法郎（金融）
+zh	$	BGL	保加利亚硬列弗
+zh	$	BGM	保加利亚社会党列弗
+zh	$	BGN	保加利亚列弗
+zh	$	BGO	保加利亚列弗 (1879–1952)
+zh	$	BHD	巴林第纳尔
+zh	$	BIF	布隆迪法郎
+zh	$	BMD	百慕大元	=	$
+zh	$	BND	文莱元	=	$
+zh	$	BOB	玻利维亚诺	=	Bs
+zh	$	BOL	玻利维亚诺 (1863–1963)
+zh	$	BOP	玻利维亚比索
+zh	$	BOV	玻利维亚 Mvdol（资金）
+zh	$	BRB	巴西新克鲁赛罗 (1967–1986)
+zh	$	BRC	巴西克鲁扎多 (1986–1989)
+zh	$	BRE	巴西克鲁塞罗 (1990–1993)
+zh	$	BRL	巴西雷亚尔	R$
+zh	$	BRN	巴西新克鲁扎多 (1989–1990)
+zh	$	BRR	巴西克鲁塞罗 (1993–1994)
+zh	$	BRZ	巴西克鲁塞罗 (1942–1967)
+zh	$	BSD	巴哈马元	=	$
+zh	$	BTN	不丹努尔特鲁姆
+zh	$	BUK	缅元
+zh	$	BWP	博茨瓦纳普拉	=	P
+zh	$	BYB	白俄罗斯新卢布 (1994–1999)
+zh	$	BYN	白俄罗斯卢布	=	р.
+zh	$	BYR	白俄罗斯卢布 (2000–2016)
+zh	$	BZD	伯利兹元	=	$
+zh	$	CAD	加拿大元	CA$	$
+zh	$	CDF	刚果法郎
+zh	$	CHE	欧元 (WIR)
+zh	$	CHF	瑞士法郎
+zh	$	CHW	法郎 (WIR)
+zh	$	CLE	智利埃斯库多
+zh	$	CLF	智利（资金）
+zh	$	CLP	智利比索	=	$
+zh	$	CNH	人民币（离岸）
+zh	$	CNX	中国人民银行元
+zh	$	CNY	人民币	¥
+zh	$	COP	哥伦比亚比索	=	$
+zh	$	COU	哥伦比亚币
+zh	$	CRC	哥斯达黎加科朗	=	₡
+zh	$	CSD	旧塞尔维亚第纳尔
+zh	$	CSK	捷克硬克朗
+zh	$	CUC	古巴可兑换比索	=	$
+zh	$	CUP	古巴比索	=	$
+zh	$	CVE	佛得角埃斯库多
+zh	$	CYP	塞浦路斯镑
+zh	$	CZK	捷克克朗	=	Kč
+zh	$	DDM	东德马克
+zh	$	DEM	德国马克
+zh	$	DJF	吉布提法郎
+zh	$	DKK	丹麦克朗	=	kr
+zh	$	DOP	多米尼加比索	=	$
+zh	$	DZD	阿尔及利亚第纳尔
+zh	$	ECS	厄瓜多尔苏克雷
+zh	$	ECV	厄瓜多尔 (UVC)
+zh	$	EEK	爱沙尼亚克朗
+zh	$	EGP	埃及镑	=	E£
+zh	$	ERN	厄立特里亚纳克法
+zh	$	ESA	西班牙比塞塔（帐户 A）
+zh	$	ESB	西班牙比塞塔（兑换帐户）
+zh	$	ESP	西班牙比塞塔	=	₧
+zh	$	ETB	埃塞俄比亚比尔
+zh	$	EUR	欧元	€
+zh	$	FIM	芬兰马克
+zh	$	FJD	斐济元	=	$
+zh	$	FKP	福克兰群岛镑	=	£
+zh	$	FRF	法国法郎
+zh	$	GBP	英镑	£
+zh	$	GEK	格鲁吉亚库蓬拉瑞特
+zh	$	GEL	格鲁吉亚拉里	=	₾
+zh	$	GHC	加纳塞第
+zh	$	GHS	加纳塞地	=	GH₵
+zh	$	GIP	直布罗陀镑	=	£
+zh	$	GMD	冈比亚达拉西
+zh	$	GNF	几内亚法郎	=	FG
+zh	$	GNS	几内亚西里
+zh	$	GQE	赤道几内亚埃奎勒
+zh	$	GRD	希腊德拉克马
+zh	$	GTQ	危地马拉格查尔	=	Q
+zh	$	GWE	葡萄牙几内亚埃斯库多
+zh	$	GWP	几内亚比绍比索
+zh	$	GYD	圭亚那元	=	$
+zh	$	HKD	港元	HK$	$
+zh	$	HNL	洪都拉斯伦皮拉	=	L
+zh	$	HRD	克罗地亚第纳尔
+zh	$	HRK	克罗地亚库纳	=	kn
+zh	$	HTG	海地古德
+zh	$	HUF	匈牙利福林	=	Ft
+zh	$	IDR	印度尼西亚卢比	=	Rp
+zh	$	IEP	爱尔兰镑
+zh	$	ILP	以色列镑
+zh	$	ILR	以色列谢克尔(1980–1985)	ILS
+zh	$	ILS	以色列新谢克尔	₪
+zh	$	INR	印度卢比	₹
+zh	$	IQD	伊拉克第纳尔
+zh	$	IRR	伊朗里亚尔
+zh	$	ISJ	冰岛克朗(1918–1981)
+zh	$	ISK	冰岛克朗	=	kr
+zh	$	ITL	意大利里拉
+zh	$	JMD	牙买加元	=	$
+zh	$	JOD	约旦第纳尔
+zh	$	JPY	日元	JP¥	¥
+zh	$	KES	肯尼亚先令
+zh	$	KGS	吉尔吉斯斯坦索姆	=	⃀
+zh	$	KHR	柬埔寨瑞尔	=	៛
+zh	$	KMF	科摩罗法郎	=	CF
+zh	$	KPW	朝鲜元	=	₩
+zh	$	KRH	韩元 (1953–1962)
+zh	$	KRO	韩元 (1945–1953)
+zh	$	KRW	韩元	₩
+zh	$	KWD	科威特第纳尔
+zh	$	KYD	开曼元	=	$
+zh	$	KZT	哈萨克斯坦坚戈	=	₸
+zh	$	LAK	老挝基普	=	₭
+zh	$	LBP	黎巴嫩镑	=	L£
+zh	$	LKR	斯里兰卡卢比	=	Rs
+zh	$	LRD	利比里亚元	=	$
+zh	$	LSL	莱索托洛蒂
+zh	$	LTL	立陶宛立特	=	Lt
+zh	$	LTT	立陶宛塔咯呐司
+zh	$	LUC	卢森堡可兑换法郎
+zh	$	LUF	卢森堡法郎
+zh	$	LUL	卢森堡金融法郎
+zh	$	LVL	拉脱维亚拉特	=	Ls
+zh	$	LVR	拉脱维亚卢布
+zh	$	LYD	利比亚第纳尔
+zh	$	MAD	摩洛哥迪拉姆
+zh	$	MAF	摩洛哥法郎
+zh	$	MCF	摩纳哥法郎
+zh	$	MDC	摩尔多瓦库邦
+zh	$	MDL	摩尔多瓦列伊
+zh	$	MGA	马达加斯加阿里亚里	=	Ar
+zh	$	MGF	马达加斯加法郎
+zh	$	MKD	马其顿第纳尔
+zh	$	MKN	马其顿第纳尔 (1992–1993)
+zh	$	MLF	马里法郎
+zh	$	MMK	缅甸元	=	K
+zh	$	MNT	蒙古图格里克	=	₮
+zh	$	MOP	澳门币
+zh	$	MRO	毛里塔尼亚乌吉亚 (1973–2017)
+zh	$	MRU	毛里塔尼亚乌吉亚
+zh	$	MTL	马耳他里拉
+zh	$	MTP	马耳他镑
+zh	$	MUR	毛里求斯卢比	=	Rs
+zh	$	MVP	马尔代夫卢比(1947–1981)
+zh	$	MVR	马尔代夫卢菲亚
+zh	$	MWK	马拉维克瓦查
+zh	$	MXN	墨西哥比索	MX$	$
+zh	$	MXP	墨西哥银比索 (1861–1992)
+zh	$	MXV	墨西哥（资金）
+zh	$	MYR	马来西亚林吉特	=	RM
+zh	$	MZE	莫桑比克埃斯库多
+zh	$	MZM	旧莫桑比克美提卡
+zh	$	MZN	莫桑比克美提卡
+zh	$	NAD	纳米比亚元	=	$
+zh	$	NGN	尼日利亚奈拉	=	₦
+zh	$	NIC	尼加拉瓜科多巴 (1988–1991)
+zh	$	NIO	尼加拉瓜科多巴	=	C$
+zh	$	NLG	荷兰盾
+zh	$	NOK	挪威克朗	=	kr
+zh	$	NPR	尼泊尔卢比	=	Rs
+zh	$	NZD	新西兰元	NZ$	$
+zh	$	OMR	阿曼里亚尔
+zh	$	PAB	巴拿马巴波亚
+zh	$	PEI	秘鲁印第
+zh	$	PEN	秘鲁索尔
+zh	$	PES	秘鲁索尔 (1863–1965)
+zh	$	PGK	巴布亚新几内亚基那
+zh	$	PHP	菲律宾比索	=	₱
+zh	$	PKR	巴基斯坦卢比	=	Rs
+zh	$	PLN	波兰兹罗提	=	zł
+zh	$	PLZ	波兰兹罗提 (1950–1995)
+zh	$	PTE	葡萄牙埃斯库多
+zh	$	PYG	巴拉圭瓜拉尼	=	₲
+zh	$	QAR	卡塔尔里亚尔
+zh	$	RHD	罗得西亚元
+zh	$	ROL	旧罗马尼亚列伊
+zh	$	RON	罗马尼亚列伊	=	lei
+zh	$	RSD	塞尔维亚第纳尔
+zh	$	RUB	俄罗斯卢布	=	₽
+zh	$	RUR	俄国卢布 (1991–1998)	=	р.
+zh	$	RWF	卢旺达法郎	=	RF
+zh	$	SAR	沙特里亚尔
+zh	$	SBD	所罗门群岛元	=	$
+zh	$	SCR	塞舌尔卢比
+zh	$	SDD	苏丹第纳尔 (1992–2007)
+zh	$	SDG	苏丹镑
+zh	$	SDP	苏丹镑 (1957–1998)
+zh	$	SEK	瑞典克朗	=	kr
+zh	$	SGD	新加坡元	=	$
+zh	$	SHP	圣赫勒拿群岛磅	=	£
+zh	$	SIT	斯洛文尼亚托拉尔
+zh	$	SKK	斯洛伐克克朗
+zh	$	SLE	塞拉利昂新利昂
+zh	$	SLL	塞拉利昂利昂
+zh	$	SOS	索马里先令
+zh	$	SRD	苏里南元	=	$
+zh	$	SRG	苏里南盾
+zh	$	SSP	南苏丹镑	=	£
+zh	$	STD	圣多美和普林西比多布拉 (1977–2017)
+zh	$	STN	圣多美和普林西比多布拉	=	Db
+zh	$	SUR	苏联卢布
+zh	$	SVC	萨尔瓦多科朗
+zh	$	SYP	叙利亚镑	=	£
+zh	$	SZL	斯威士兰里兰吉尼
+zh	$	THB	泰铢	=	฿
+zh	$	TJR	塔吉克斯坦卢布
+zh	$	TJS	塔吉克斯坦索莫尼
+zh	$	TMM	土库曼斯坦马纳特 (1993–2009)
+zh	$	TMT	土库曼斯坦马纳特
+zh	$	TND	突尼斯第纳尔
+zh	$	TOP	汤加潘加	=	T$
+zh	$	TPE	帝汶埃斯库多
+zh	$	TRL	土耳其里拉 (1922–2005)
+zh	$	TRY	土耳其里拉	=	₺
+zh	$	TTD	特立尼达和多巴哥元	=	$
+zh	$	TWD	新台币	NT$
+zh	$	TZS	坦桑尼亚先令
+zh	$	UAH	乌克兰格里夫纳	=	₴
+zh	$	UAK	乌克兰币
+zh	$	UGS	乌干达先令 (1966–1987)
+zh	$	UGX	乌干达先令
+zh	$	USD	美元	US$	$
+zh	$	USN	美元（次日）
+zh	$	USS	美元（当日）
+zh	$	UYI	乌拉圭比索（索引单位）
+zh	$	UYP	乌拉圭比索 (1975–1993)
+zh	$	UYU	乌拉圭比索	=	$
+zh	$	UYW	乌拉圭票面工资指数单位
+zh	$	UZS	乌兹别克斯坦苏姆
+zh	$	VEB	委内瑞拉玻利瓦尔 (1871–2008)
+zh	$	VED	委内瑞拉主权币
+zh	$	VEF	委内瑞拉玻利瓦尔 (2008–2018)	=	Bs
+zh	$	VES	委内瑞拉玻利瓦尔
+zh	$	VND	越南盾	₫
+zh	$	VNN	越南盾 (1978–1985)
+zh	$	VUV	瓦努阿图瓦图
+zh	$	WST	萨摩亚塔拉
+zh	$	XAF	中非法郎	FCFA
+zh	$	XAG	银
+zh	$	XAU	黄金
+zh	$	XBA	欧洲复合单位
+zh	$	XBB	欧洲货币联盟
+zh	$	XBC	欧洲计算单位 (XBC)
+zh	$	XBD	欧洲计算单位 (XBD)
+zh	$	XCD	东加勒比元	EC$	$
+zh	$	XCG	加勒比盾	Cg.
+zh	$	XDR	特别提款权
+zh	$	XEU	欧洲货币单位
+zh	$	XFO	法国金法郎
+zh	$	XFU	法国法郎 (UIC)
+zh	$	XOF	西非法郎	F CFA
+zh	$	XPD	钯
+zh	$	XPF	太平洋法郎	CFPF
+zh	$	XPT	铂
+zh	$	XRE	RINET 基金
+zh	$	XSU	苏克雷
+zh	$	XTS	测试货币代码
+zh	$	XUA	非洲开发银行记账单位
+zh	$	XXX	未知货币
+zh	$	YDD	也门第纳尔
+zh	$	YER	也门里亚尔
+zh	$	YUD	南斯拉夫硬第纳尔 (1966–1990)
+zh	$	YUM	南斯拉夫新第纳尔 (1994–2002)
+zh	$	YUN	南斯拉夫可兑换第纳尔 (1990–1992)
+zh	$	YUR	南斯拉夫改良第纳尔 (1992–1993)
+zh	$	ZAL	南非兰特 (金融)
+zh	$	ZAR	南非兰特	=	R
+zh	$	ZMK	赞比亚克瓦查 (1968–2012)
+zh	$	ZMW	赞比亚克瓦查	=	ZK
+zh	$	ZRN	新扎伊尔 (1993–1998)
+zh	$	ZRZ	扎伊尔 (1971–1993)
+zh	$	ZWD	津巴布韦元 (1980–2008)
+zh	$	ZWG	津巴布韦金元
+zh	$	ZWL	津巴布韦元 (2009)
+zh	$	ZWR	津巴布韦元 (2008)
 zh	substitute	long	de-AT	1
 zh	substitute	long	de-CH	1
 zh	substitute	long	en-AU	1
@@ -6201,99 +7880,6 @@ zh	script	long	Zsym	符号
 zh	script	long	Zxxx	非书面文字
 zh	script	long	Zyyy	通用
 zh	script	long	Zzzz	未知文字
-zh	currency	long	AED	阿联酋迪拉姆
-zh	currency	long	ARS	阿根廷比索
-zh	currency	long	AUD	澳大利亚元
-zh	currency	long	BRL	巴西雷亚尔
-zh	currency	long	CAD	加拿大元
-zh	currency	long	CHF	瑞士法郎
-zh	currency	long	CNY	人民币
-zh	currency	long	CZK	捷克克朗
-zh	currency	long	DKK	丹麦克朗
-zh	currency	long	EUR	欧元
-zh	currency	long	GBP	英镑
-zh	currency	long	HKD	港元
-zh	currency	long	HUF	匈牙利福林
-zh	currency	long	IDR	印度尼西亚卢比
-zh	currency	long	ILS	以色列新谢克尔
-zh	currency	long	INR	印度卢比
-zh	currency	long	JPY	日元
-zh	currency	long	KRW	韩元
-zh	currency	long	MXN	墨西哥比索
-zh	currency	long	NOK	挪威克朗
-zh	currency	long	NZD	新西兰元
-zh	currency	long	PLN	波兰兹罗提
-zh	currency	long	RUB	俄罗斯卢布
-zh	currency	long	SEK	瑞典克朗
-zh	currency	long	SGD	新加坡元
-zh	currency	long	THB	泰铢
-zh	currency	long	TRY	土耳其里拉
-zh	currency	long	TWD	新台币
-zh	currency	long	USD	美元
-zh	currency	long	XXX	未知货币
-zh	currency	long	ZAR	南非兰特
-zh	currency	short	AED	AED
-zh	currency	short	ARS	ARS
-zh	currency	short	AUD	AU$
-zh	currency	short	BRL	R$
-zh	currency	short	CAD	CA$
-zh	currency	short	CHF	CHF
-zh	currency	short	CNY	¥
-zh	currency	short	CZK	CZK
-zh	currency	short	DKK	DKK
-zh	currency	short	EUR	€
-zh	currency	short	GBP	£
-zh	currency	short	HKD	HK$
-zh	currency	short	HUF	HUF
-zh	currency	short	IDR	IDR
-zh	currency	short	ILS	₪
-zh	currency	short	INR	₹
-zh	currency	short	JPY	JP¥
-zh	currency	short	KRW	₩
-zh	currency	short	MXN	MX$
-zh	currency	short	NOK	NOK
-zh	currency	short	NZD	NZ$
-zh	currency	short	PLN	PLN
-zh	currency	short	RUB	RUB
-zh	currency	short	SEK	SEK
-zh	currency	short	SGD	SGD
-zh	currency	short	THB	THB
-zh	currency	short	TRY	TRY
-zh	currency	short	TWD	NT$
-zh	currency	short	USD	US$
-zh	currency	short	XXX	XXX
-zh	currency	short	ZAR	ZAR
-zh	currency	narrow	AED	AED
-zh	currency	narrow	ARS	$
-zh	currency	narrow	AUD	$
-zh	currency	narrow	BRL	R$
-zh	currency	narrow	CAD	$
-zh	currency	narrow	CHF	CHF
-zh	currency	narrow	CNY	¥
-zh	currency	narrow	CZK	Kč
-zh	currency	narrow	DKK	kr
-zh	currency	narrow	EUR	€
-zh	currency	narrow	GBP	£
-zh	currency	narrow	HKD	$
-zh	currency	narrow	HUF	Ft
-zh	currency	narrow	IDR	Rp
-zh	currency	narrow	ILS	₪
-zh	currency	narrow	INR	₹
-zh	currency	narrow	JPY	¥
-zh	currency	narrow	KRW	₩
-zh	currency	narrow	MXN	$
-zh	currency	narrow	NOK	kr
-zh	currency	narrow	NZD	$
-zh	currency	narrow	PLN	zł
-zh	currency	narrow	RUB	₽
-zh	currency	narrow	SEK	kr
-zh	currency	narrow	SGD	$
-zh	currency	narrow	THB	฿
-zh	currency	narrow	TRY	₺
-zh	currency	narrow	TWD	NT$
-zh	currency	narrow	USD	$
-zh	currency	narrow	XXX	XXX
-zh	currency	narrow	ZAR	R
 zh	calendar	long	buddhist	佛历
 zh	calendar	long	chinese	农历
 zh	calendar	long	coptic	科普特历

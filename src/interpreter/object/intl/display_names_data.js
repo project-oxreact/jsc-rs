@@ -34,6 +34,31 @@ function namedScripts() {
                         found.push(a + b + c + d);
     return found;
 }
+// One `$` record per currency: long, short and narrow. A missing short name is
+// the code, a missing narrow name repeats the short one, `=` stands for the code
+// and `~` for no name.
+function currencies() {
+    const upper = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"];
+    const all = upper.flatMap((a) => upper.flatMap((b) => upper.map((c) => a + b + c)));
+    const tables = locales.map((locale) => ["long", "short", "narrow"].map((style) => new Intl.DisplayNames(locale, { type: "currency", style, fallback: "none" })));
+    const named = all.filter((code) => tables.some((styles) => styles.some((names) => names.of(code) !== undefined)));
+    locales.forEach((locale, i) => {
+        for (const code of named) {
+            const row = tables[i].map((names) => {
+                const name = names.of(code);
+                return name === undefined ? "~" : name === code ? "=" : name;
+            });
+            if (row.every((name) => name === "~"))
+                continue;
+            if (row[2] === row[1]) {
+                row.pop();
+                if (row[1] === "=")
+                    row.pop();
+            }
+            emit(locale, "$", code, ...row);
+        }
+    });
+}
 // Records of each locale, printed at the end so that equal locales share one set.
 const blocks = new Map(locales.map((locale) => [locale, []]));
 const emit = (locale, ...fields) => blocks.get(locale).push(fields.join("\t"));
@@ -41,7 +66,6 @@ const codes = {
     language: words("af am ar bg bn ca cs da de de-AT de-CH el en fil no sh tl uz yue en-AU en-CA en-GB en-US es es-419 es-ES es-MX et fa fi fr fr-CA fr-CH he hi hr hu id it ja ko lt lv ms nb nl nl-BE pl pt pt-BR pt-PT ro ru sk sl sr sv sw ta th tr uk und ur vi zh zh-Hans zh-Hant"),
     region: namedRegions(),
     script: namedScripts(),
-    currency: words("AED ARS AUD BRL CAD CHF CNY CZK DKK EUR GBP HKD HUF IDR ILS INR JPY KRW MXN NOK NZD PLN RUB SEK SGD THB TRY TWD USD XXX ZAR"),
     calendar: words("buddhist chinese coptic dangi ethioaa ethiopic gregory hebrew indian islamic islamic-civil islamic-rgsa islamic-tbla islamic-umalqura iso8601 japanese persian roc"),
     dateTimeField: words("era year quarter month weekOfYear weekday day dayPeriod hour minute second timeZoneName"),
 };
@@ -129,6 +153,7 @@ function aliases() {
 }
 findOwnNames();
 aliases();
+currencies();
 for (const locale of locales) {
     substitutes(locale);
     for (const type in codes) {

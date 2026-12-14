@@ -11,18 +11,18 @@ const attempt = (action) => {
 const samples = {
     region: ["ke", "Ax", "su", "bu", "830", "QZ", "999"],
     script: ["adlm", "BENG", "geor", "kHMR", "Mymr", "Tibt", "Cans", "Zsye", "Qaaa", "Qabx", "Zzzz", "Aaaa"],
-    currency: ["chf", "Inr", "XAU", "qqq"],
+    currency: ["chf", "Inr", "XAU", "qqq", "usd", "AFN", "BDT", "BYN", "CAD", "CNY", "EUR", "GBP", "JPY", "KZT", "PHP", "RUB", "SYP", "UAH", "VND", "ZWL",
+        "ADP", "BEF", "XBT", "XTS", "XXX", "XUA", "ZZZ", "AAA"],
     calendar: ["gregory", "GREGORY", "gregorian", "ethioaa", "ethiopic-amete-alem", "islamicc", "islamic-civil", "ISO8601", "roc", "abc", "Abc-DEF"],
 };
 for (const locale of ["en", "en-US", "en-GB", "de", "de-DE", "es", "es-ES", "fr", "fr-FR", "he", "ja", "ja-JP", "zh", "zh-CN"])
     for (const type in samples)
         for (const style of ["long", "short", "narrow"])
             for (const fallback of ["code", "none"])
-                if (type !== "currency" || samples.currency.length)
-                    show([locale, type, style, fallback].join(), () => {
-                        const names = make(locale, { type, style, fallback });
-                        return samples[type].filter((code) => type !== "currency" || code === "qqq").map((code) => attempt(() => names.of(code)));
-                    });
+                show([locale, type, style, fallback].join(), () => {
+                    const names = make(locale, { type, style, fallback });
+                    return samples[type].map((code) => attempt(() => names.of(code)));
+                });
 // A script outside the pattern's own examples composes like any other.
 for (const locale of ["en", "de", "es", "fr", "he", "ja", "zh"])
     show("compound script " + locale, () => ["ko-Adlm", "ko-Geor-KE", "sv-Tibt", "uk-Zsye", "tr-Qaaa"].map((code) => make(locale, { type: "language" }).of(code)));

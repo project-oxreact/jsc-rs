@@ -30,19 +30,31 @@ struct Data {
     /// Locales that read another locale's records.
     same: HashMap<&'static str, &'static str>,
     names: HashMap<[&'static str; 4], &'static str>,
+    /// Locale and code to the tab-separated long, short and narrow names.
+    currencies: HashMap<[&'static str; 2], &'static str>,
 }
 
 static DATA: LazyLock<Data> = LazyLock::new(|| {
     let mut locales: Vec<String> = Vec::new();
     let mut names = HashMap::new();
     let mut same = HashMap::new();
+    let mut currencies = HashMap::new();
     for line in include_str!("display_names_data.tsv").lines() {
-        let mut fields = line.splitn(5, '\t');
+        let mut fields = line.splitn(3, '\t');
         let mut field = || fields.next().unwrap_or_default();
-        let [locale, table, style, code, name] = [field(), field(), field(), field(), field()];
+        let [locale, table, rest] = [field(), field(), field()];
         if locales.last().is_none_or(|last| last != locale) {
             locales.push(locale.to_owned());
         }
+        if table == "$" {
+            if let Some((code, forms)) = rest.split_once('\t') {
+                currencies.insert([locale, code], forms);
+            }
+            continue;
+        }
+        let mut fields = rest.splitn(3, '\t');
+        let mut field = || fields.next().unwrap_or_default();
+        let [style, code, name] = [field(), field(), field()];
         if table == "same" {
             same.insert(locale, name);
         } else {
@@ -53,13 +65,38 @@ static DATA: LazyLock<Data> = LazyLock::new(|| {
         locales,
         same,
         names,
+        currencies,
     }
 });
 
 impl Names {
+    fn data_locale(&self) -> &'static str {
+        DATA.same.get(self.locale).copied().unwrap_or(self.locale)
+    }
+
     fn entry(&self, table: &str, style: &str, code: &str) -> Option<&'static str> {
-        let locale = DATA.same.get(self.locale).copied().unwrap_or(self.locale);
-        DATA.names.get(&[locale, table, style, code]).copied()
+        DATA.names
+            .get(&[self.data_locale(), table, style, code])
+            .copied()
+    }
+
+    fn currency(&self, code: &str) -> Option<String> {
+        let mut forms = DATA
+            .currencies
+            .get(&[self.data_locale(), code])?
+            .split('\t');
+        let long = forms.next()?;
+        let short = forms.next().unwrap_or("=");
+        let narrow = forms.next().unwrap_or(short);
+        match match self.style {
+            "short" => short,
+            "narrow" => narrow,
+            _ => long,
+        } {
+            "~" => None,
+            "=" => Some(code.to_owned()),
+            name => Some(name.to_owned()),
+        }
     }
 
     /// Short and narrow names repeat the long name unless recorded.
@@ -81,8 +118,10 @@ impl Names {
     }
 
     fn find(&self, code: &str) -> Option<String> {
-        if self.kind != "language" {
-            return self.direct(code).map(str::to_owned);
+        match self.kind {
+            "language" => {}
+            "currency" => return self.currency(code),
+            _ => return self.direct(code).map(str::to_owned),
         }
         // Canonicalization writes the posix variant as a Unicode extension.
         let posix = code
