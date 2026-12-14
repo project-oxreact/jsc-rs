@@ -350,19 +350,37 @@ impl<'a> Runtime<'a> {
                 .into());
             }
             "dateNumber" => return Ok(Word::from_number_purified(first.try_to_number()?).into()),
-            "target" => {
-                return Ok(match first {
-                    R::Object(o)
-                        if o.is_constructor()
-                            || matches!(
-                                o.host_constructor(),
-                                Some(HostConstructor::IntlDateTimeFormat)
-                            ) =>
-                    {
-                        first.clone()
-                    }
-                    _ => Word::UNDEFINED.into(),
-                });
+            "prototype" => return self.realm.load(self.realm.prototypes()?.date_time_format),
+            "isFormatter" => {
+                let branded = matches!(first, R::Object(o) if self.realm.locales.dates.borrow().contains_key(&o.identity()));
+                return Ok(Word::from_bool(branded).into());
+            }
+            "legacySymbol" => {
+                let realm = self.realm();
+                let global = realm.current_global();
+                let symbols = &realm.locales.legacy_symbols;
+                if let Some(&id) = symbols.borrow().get(&global)
+                    && let Some(symbol) = realm.symbol_value(id)?
+                {
+                    return Ok(symbol);
+                }
+                let symbol = realm
+                    .new_symbol_described(Some(R::text("IntlLegacyConstructedSymbol")), None)?;
+                let R::Symbol(cell) = &symbol else {
+                    return Err(Error::Heap);
+                };
+                symbols.borrow_mut().insert(global, cell.symbol_id()?);
+                return Ok(symbol);
+            }
+            "chain" => {
+                self.realm.define_data(
+                    first,
+                    args[1].clone(),
+                    args[2].clone(),
+                    crate::interpreter::PROTOTYPE_ATTRIBUTES,
+                    site.offset,
+                )?;
+                return Ok(first.clone());
             }
             "fractionalSecondDigits" if !undefined(first) => {
                 let n = first.try_to_number()?;

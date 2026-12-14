@@ -36,6 +36,8 @@ pub(super) struct LocaleSlots {
     collators: RefCell<HashMap<Value, Rc<collator::Instance>>>,
     dates: RefCell<HashMap<Value, Rc<date::Formatter>>>,
     date_cache: RefCell<date::Cache>,
+    // Weak symbol identity per global. Live property keys trace their cells.
+    legacy_symbols: RefCell<HashMap<usize, crate::property::SymbolId>>,
     #[cfg(feature = "system-icu")]
     segments: RefCell<HashMap<Value, segmenter::Slot>>,
 }

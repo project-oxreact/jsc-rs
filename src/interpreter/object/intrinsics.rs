@@ -155,7 +155,7 @@ pub(crate) enum BuiltinFrame {
     IntlServiceMethod(crate::intl::Service, &'static str),
     IntlNumberConstruct(bool),
     IntlNumberMethod(&'static str),
-    IntlDateTimeConstruct,
+    IntlDateTimeConstruct(bool),
     IntlDateTimeMethod(&'static str),
     IntlLocaleConstruct,
     IntlLocaleCall,
@@ -366,7 +366,7 @@ impl BuiltinFrame {
             Self::IntlServiceMethod(service, name) => service.arity(name),
             Self::IntlNumberConstruct(_)
             | Self::IntlNumberMethod("get format" | "resolvedOptions")
-            | Self::IntlDateTimeConstruct
+            | Self::IntlDateTimeConstruct(_)
             | Self::IntlDateTimeMethod("get format" | "resolvedOptions") => 0,
             Self::IntlLocaleMethod(_) => 0,
             Self::TemporalPartial(_, frame) => frame.length(),
@@ -503,7 +503,7 @@ impl BuiltinFrame {
                 return Some(Self::IntlNumberConstruct(construct));
             }
             Some(HostConstructor::IntlDateTimeFormat) => {
-                return Some(Self::IntlDateTimeConstruct);
+                return Some(Self::IntlDateTimeConstruct(construct));
             }
             Some(HostConstructor::IntlLocale) => {
                 return Some(if construct {
@@ -1277,7 +1277,7 @@ impl HostConstructor {
                         | IntlServiceMethod(..)
                         | IntlNumberConstruct(_)
                         | IntlNumberMethod(_)
-                        | IntlDateTimeConstruct
+                        | IntlDateTimeConstruct(_)
                         | IntlDateTimeMethod(_)
                         | IntlLocaleConstruct
                         | IntlLocaleCall

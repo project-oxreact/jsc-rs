@@ -132,3 +132,11 @@ fn option_read_order_including_supported_locales() {
         include_str!("parity2_06_datetime/effects.txt"),
     );
 }
+
+#[test]
+fn legacy_unwrap_is_limited_to_format_and_resolved_options() {
+    compare(
+        include_str!("parity2_06_datetime/legacy.js"),
+        include_str!("parity2_06_datetime/legacy.txt"),
+    );
+}
