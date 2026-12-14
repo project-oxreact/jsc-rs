@@ -336,6 +336,17 @@ impl Runtime<'_> {
         let property = key(argument(args, 1), site)?;
         let fields = args.get(2..).unwrap_or_default();
         let descriptor = descriptor_from_args(self, fields, site)?;
+        // Nothing else holds the descriptor's cells, and reaching a proxy's
+        // target allocates.
+        let root = |cell: Option<&Value>| match cell {
+            Some(&cell @ Value::Cell(_)) => self.realm().root(cell).map(Some),
+            _ => Ok(None),
+        };
+        let _roots = (
+            root(descriptor.value())?,
+            root(descriptor.getter())?,
+            root(descriptor.setter())?,
+        );
         let forwarded;
         let destination = if object.is_proxy() {
             forwarded = object.proxy_definition_target(property.clone(), &descriptor, reflect)?;

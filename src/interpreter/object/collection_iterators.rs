@@ -292,8 +292,13 @@ impl ObjectRef {
 impl Realm {
     /// A fresh `[key, value]` array. The values are the table's own cells.
     fn pair(self: &Rc<Self>, key: Value, value: Value) -> Result<R, Error> {
-        // Rooted for the allocation, which may collect.
-        let (key_root, value_root) = (self.load(key)?, self.load(value)?);
+        // Root the cells themselves for the allocation, which may collect:
+        // loading a string cell copies its text and keeps no hold on it.
+        let root = |cell: Value| match cell {
+            Value::Scalar(_) => Ok(None),
+            Value::Cell(_) => self.root(cell).map(Some),
+        };
+        let roots = (root(key)?, root(value)?);
         let array = self.create(Some(2))?;
         let id = array.object()?.0.id;
         for (index, cell) in [key, value].into_iter().enumerate() {
@@ -304,7 +309,7 @@ impl Realm {
                 return Err(Error::Heap);
             }
         }
-        drop((key_root, value_root));
+        drop(roots);
         Ok(array)
     }
 

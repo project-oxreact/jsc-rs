@@ -393,9 +393,8 @@ impl Realm {
         length: f64,
     ) -> Result<(), ObjError> {
         self.space.set_prototype_of(function, Some(parent))?;
-        let label = self
-            .store(R::text(name))
-            .map_err(|_| ObjError::NotAnObject)?;
+        // Nothing roots `function` yet, so the name must not collect.
+        let label = self.prototype_string(name)?;
         for (key, value) in [("length", Value::number(length)), ("name", label)] {
             self.space.define_own_property(
                 function,

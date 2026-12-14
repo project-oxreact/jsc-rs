@@ -18,7 +18,7 @@ fn run(shell: &std::ffi::OsStr) -> String {
 }
 
 #[test]
-fn typed_reflect_set_and_to_string_match_the_native_shell() {
+fn shell_output_matches_recorded_native() {
     assert_eq!(run(env!("CARGO_BIN_EXE_jsc").as_ref()), EXPECTED);
 }
 

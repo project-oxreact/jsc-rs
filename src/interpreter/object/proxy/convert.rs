@@ -108,6 +108,9 @@ impl Trap {
     /// Suspend this trap behind the frame that copies `result`.
     pub(super) fn convert(self, result: R, how: Converted) -> Result<Error, Error> {
         let realm = self.target.0.realm.clone();
+        // Each conversion allocates a function and its argument. `result`,
+        // the proxy and the target are rooted, so collect before doing so.
+        realm.collect()?;
         let parent = realm.prototypes()?.function_prototype;
         let (name, frame) = match how {
             Converted::List => ("apply", BuiltinFrame::ReflectApply),
