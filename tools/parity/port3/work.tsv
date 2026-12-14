@@ -30,3 +30,26 @@ integration	plural-locales	plurals features	2b2e9692	Support Manx and Slovenian 
 02	global-guard	global-control	7ade9c7c	Guard global access by creation of a non-configurable property
 06	duration	cursors plurals	9d4899e5	Implement DurationFormat with real conversion and localized unit lists
 09	gc-control	rooted reclaim	69b55deb	Collect between overwritten and reused JSON strings with negative control
+06	duration-locale	duration	a1728200	Share formatter operations with Temporal.Duration.toLocaleString
+07	zoned	calendar-slot	36e33694	Wire ZonedDateTime slots and Instant conversion
+integration	zone-bound	zoned	17372dd8	Check the wall day in offset matching and replay edge dates
+01	modules	suite	-	Add module fixtures and resolution-phase controls to both hosts
+01	agents	modules	-	Qualify host helpers, agents, async completion and realm boundaries
+02	host-profile	call-control global-guard	-	Measure retained arguments and callback costs after tier entry
+03	locale-data	separators plural-locales	-	Differentially check remaining locale data and display-name substitutions
+03	api	locale-data	-	Extend per-symbol C behavior and platform client coverage
+04	calendars	partial-locale	-	Extend conversion beyond Gregorian and ISO using shared calendar data
+04	date-formats	calendars zone-bound	-	Use calendar projections for date-time and range formatting
+05	regexp-limits	global-guard regexp	-	Separate loop budget and large UTF-16 operand failures, preserving default resource limits
+06	locale-ranges	duration-locale	-	Test unsupported locales, numbering systems and range rendering
+07	zoned-conversion	zone-bound	-	Complete PlainDate and PlainDateTime conversions with disambiguation tests
+07	zoned-arithmetic	zoned-conversion calendars	-	Verify offset transitions, rounding, differences and calendar arithmetic
+07	now	zoned-conversion	-	Implement Temporal.Now with a controllable clock and zone
+08	gc-telemetry	gc-control	-	Record collection latency and live bytes under root churn
+08	sanitizers	gc-telemetry cursors	-	Exercise heap roots, C API and ICU cursor ownership under sanitizers
+09	json-objects	gc-control	-	Profile object construction and descriptor validation on repeated shapes
+09	wasm	json-objects	-	Run proposal, SIMD and embedding suites with real tier counters
+10	indexed	guard-tests	-	Remove repeated indexed-access helper exits while checking mutation and deoptimization
+10	crossings	indexed wasm	-	Measure JS and Wasm crossings with entry counters and frame reconstruction
+integration	speed	host-profile gc-telemetry json-objects indexed crossings	-	Run the three-session performance matrix and tail checks
+integration	signoff	agents api date-formats regexp-limits locale-ranges zoned-arithmetic now sanitizers speed	-	Qualify all remaining original work items and pass full scope release gates

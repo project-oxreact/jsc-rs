@@ -1,6 +1,8 @@
 # Parity gate
 
-See the [integrated Linux results](results/parity2/README.md) for the paired
+See the [latest Linux results](results/port3/README.md), [completion plan](port3/PLAN.md)
+and [offline Test262 runner](port3/README.md). The [prior checkpoint](results/parity2/README.md)
+records the earlier paired
 Test262 screens, C bridge, performance measurements and remaining gaps.
 The [earlier harness checkpoint](STATUS.md) covers the feature matrix.
 
