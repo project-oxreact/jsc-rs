@@ -76,6 +76,11 @@ static void exercise(JSContextRef ctx)
     assert(JSValueToBoolean(ctx, run(ctx, "host.call(obj, obj) === obj && obj.n === 42")));
     JSGarbageCollect(ctx);
     JSObjectRef object = JSValueToObject(ctx, obj, NULL);
+    JSStringRef script = JSStringCreateWithUTF8CString("var savedReceiver = () => this; this.n + 1");
+    JSValueRef explicitResult = JSEvaluateScript(ctx, script, object, NULL, 1, NULL);
+    JSStringRelease(script);
+    assert(explicitResult && JSValueToNumber(ctx, explicitResult, NULL) == 43);
+    assert(JSValueToBoolean(ctx, run(ctx, "savedReceiver() === obj && this === globalThis")));
     assert(read_n(ctx, object) == 42);
     assert(JSValueToBoolean(ctx, run(ctx, "var caught = false; try { raiseObject(obj) } catch (e) { caught = e === obj } caught")));
     JSObjectRef plus = JSValueToObject(ctx, run(ctx, "(function(x){ return this.n + x })"), NULL);

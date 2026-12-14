@@ -1195,10 +1195,10 @@ impl Persistent {
 
     pub(crate) fn new() -> Option<Self> {
         let mut root = compile_with_shell(&[], false).ok()?.main;
-        root.global_eval = Some(eval::session_compiler());
+        root.global_eval = Some(eval::session_compiler(false));
         let inner = interpreter::Persistent::new(
             root,
-            eval::session_compiler(),
+            eval::session_compiler(false),
             interpreter::Agent::default(),
         )
         .ok()?;
@@ -1296,7 +1296,22 @@ impl Persistent {
     ) -> std::result::Result<PersistentStep, interpreter::Error> {
         let zone = &mut self.zone;
         self.inner
-            .begin(source, budget, shell_print(), host_call(zone))
+            .begin(source, None, budget, shell_print(), host_call(zone))
+    }
+
+    pub(crate) fn begin_with_receiver(
+        &mut self,
+        source: &[u16],
+        receiver: RuntimeValue,
+        budget: usize,
+    ) -> std::result::Result<PersistentStep, interpreter::Error> {
+        self.inner.begin(
+            source,
+            Some((eval::session_compiler(true), receiver)),
+            budget,
+            shell_print(),
+            host_call(&mut self.zone),
+        )
     }
 
     #[allow(dead_code)] // Used by the tests until the embedding layer calls it.

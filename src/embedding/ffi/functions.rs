@@ -114,7 +114,7 @@ impl CallbackArguments {
     }
 }
 
-/// Dispatch a C callback. Non-callable and unknown receivers return null
+/// Dispatch a C callback or a live script function. Non-callable and unknown receivers return null
 /// without touching the exception slot. Missing this selects the calling
 /// context's global, even when the function belongs to a peer context.
 ///

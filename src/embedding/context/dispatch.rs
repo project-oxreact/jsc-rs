@@ -8,7 +8,7 @@ use crate::embedding::{INSTRUCTION_BUDGET, evaluator::Evaluator, ffi};
 use crate::interpreter::Error;
 
 pub(super) enum Action {
-    Begin(Vec<u16>),
+    Begin(Vec<u16>, Option<usize>),
     Call {
         function: usize,
         receiver: usize,
@@ -79,7 +79,14 @@ impl OpaqueJSContext {
         keep_thrown: bool,
     ) -> Result<Reply, Failure> {
         let mut step = match action {
-            Action::Begin(source) => session.begin(&source, INSTRUCTION_BUDGET),
+            Action::Begin(source, None) => session.begin(&source, INSTRUCTION_BUDGET),
+            Action::Begin(source, Some(id)) => {
+                let receiver = self.import(session, id)?;
+                if !matches!(receiver, RuntimeValue::Object(_)) {
+                    return Err(Failure::Unsupported);
+                }
+                session.begin_with_receiver(&source, receiver, INSTRUCTION_BUDGET)
+            }
             Action::Call {
                 function,
                 receiver,

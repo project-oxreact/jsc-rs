@@ -154,7 +154,7 @@ pub unsafe extern "C" fn JSScriptEvaluate(
             return Err(Failure::Unsupported);
         }
         // SAFETY: The caller provides an exclusive exception slot or null.
-        unsafe { evaluate_source(&context, &script.source, exception) }
+        unsafe { evaluate_source(&context, &script.source, 0, exception) }
     }))
     .unwrap_or(Err(Failure::Execution));
     // SAFETY: The caller supplies the optional output slot described above.

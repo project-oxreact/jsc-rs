@@ -250,9 +250,10 @@ unsafe fn run<T>(
 unsafe fn evaluate_source(
     ctx: &Arc<OpaqueJSContext>,
     source: &[u16],
+    receiver: usize,
     exception: *mut JSValueRef,
 ) -> Result<Option<usize>, Failure> {
-    match ctx.evaluate(source, !exception.is_null())? {
+    match ctx.evaluate_with_receiver(source, receiver, !exception.is_null())? {
         Evaluated::Normal(id) => Ok(Some(id)),
         Evaluated::Thrown(id) => {
             // SAFETY: The caller grants exclusive access to one aligned slot.
@@ -265,7 +266,7 @@ unsafe fn evaluate_source(
 
 /// Evaluate a script in the context's persistent global environment, so it
 /// sees the declarations and global writes of earlier evaluations. A non-null
-/// this object may be the context global. The URL and starting line have no effect
+/// this object must be importable into the context. The URL and starting line have no effect
 /// without diagnostic metadata.
 /// On success leave the exception slot untouched. On a throw return a null
 /// pointer and write the thrown value to the optional slot. Other errors
@@ -287,11 +288,8 @@ pub unsafe extern "C" fn JSEvaluateScript(
     exception: *mut JSValueRef,
 ) -> JSValueRef {
     let evaluate_script = |ctx: &Arc<OpaqueJSContext>, source: &[u16]| {
-        if !this_object.is_null() && ctx.global_object() != Some(this_object.addr()) {
-            return Err(Failure::Unsupported);
-        }
         // SAFETY: The caller guarantees exclusive access to the optional slot.
-        unsafe { evaluate_source(ctx, source, exception) }
+        unsafe { evaluate_source(ctx, source, this_object.addr(), exception) }
     };
     // SAFETY: The caller guarantees handle lifetimes and optional slot access.
     let result = unsafe { run(ctx, script, exception, evaluate_script) };

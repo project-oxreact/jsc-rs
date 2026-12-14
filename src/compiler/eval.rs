@@ -12,6 +12,7 @@ enum Goal {
 }
 
 struct Context {
+    explicit_receiver: bool,
     scopes: Vec<Scope>,
     level: u32,
     strict: bool,
@@ -27,6 +28,7 @@ struct Context {
 // because it loads the active global at execution time.
 pub(super) fn shell_compiler() -> interpreter::EvalCompiler<Builtin> {
     let context = Context {
+        explicit_receiver: false,
         scopes: Vec::new(),
         level: 1,
         strict: false,
@@ -42,8 +44,9 @@ pub(super) fn shell_compiler() -> interpreter::EvalCompiler<Builtin> {
 
 /// Script-goal code for a long-lived embedding realm. It has the global
 /// environment as its only scope and none of the shell's globals.
-pub(super) fn session_compiler() -> interpreter::EvalCompiler<Builtin> {
+pub(super) fn session_compiler(explicit_receiver: bool) -> interpreter::EvalCompiler<Builtin> {
     let context = Context {
+        explicit_receiver,
         scopes: Vec::new(),
         level: 1,
         strict: false,
@@ -130,6 +133,7 @@ impl Compiler<'_> {
             return Err(Error::Limit);
         }
         let context = Context {
+            explicit_receiver: false,
             scopes: self.eval_scopes(),
             level: self.level + 1,
             strict,
@@ -285,6 +289,12 @@ impl Context {
         eval.loaded = matches!(goal, Goal::Load);
         eval.emit("op_enter", &[])?;
         if self.scopes.is_empty() {
+            // The global variable environment is independent of an explicit
+            // API receiver. Bind this lexically so arrows and direct eval see it.
+            if self.explicit_receiver {
+                let receiver = eval.snapshot(FIRST_ARGUMENT as i32 - 1)?;
+                eval.scopes[0].insert("this".into(), Entry::local(eval.level, receiver, false));
+            }
             let global = eval.static_identifier("globalThis", 0)?;
             eval.scopes[0].insert(
                 eval_bindings::VAR_OBJECT.into(),

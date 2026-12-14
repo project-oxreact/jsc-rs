@@ -150,7 +150,22 @@ impl OpaqueJSContext {
         source: &[u16],
         keep_thrown: bool,
     ) -> Result<Evaluated, Failure> {
-        self.drive(dispatch::Action::Begin(source.to_vec()), keep_thrown)
+        self.drive(dispatch::Action::Begin(source.to_vec(), None), keep_thrown)
+    }
+
+    pub(super) fn evaluate_with_receiver(
+        self: &Arc<Self>,
+        source: &[u16],
+        receiver: usize,
+        keep_thrown: bool,
+    ) -> Result<Evaluated, Failure> {
+        if receiver == 0 || self.global.get() == Some(&receiver) {
+            return self.evaluate(source, keep_thrown);
+        }
+        self.drive(
+            dispatch::Action::Begin(source.to_vec(), Some(receiver)),
+            keep_thrown,
+        )
     }
 
     pub(super) fn group(id: usize) -> Option<usize> {
