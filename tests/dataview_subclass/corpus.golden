@@ -114,6 +114,7 @@ prototype getter shrinks => ["RangeError:Length out of range of buffer","RangeEr
 prototype getter throws => ["URIError","RangeError","TypeError"]
 method override => [105,5]
 proto methods same => [true,"constructor"]
+isView => [true,true,false,false,false,false]
 isView without proxy => [true,true,false,false,false]
 reflect construct => [true,1,false,"undefined",true]
 foreign methods => "ok"

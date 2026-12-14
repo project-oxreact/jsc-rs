@@ -21,11 +21,6 @@ use std::process::Command;
 const CORPUS: &str = include_str!("dataview_subclass/corpus.js");
 const GOLDEN: &str = include_str!("dataview_subclass/corpus.golden");
 
-/// The shared definitions of the programs this engine refuses, and the programs themselves, one
-/// per line. Each prints something natively.
-const REFUSED_PRELUDE: &str = include_str!("dataview_subclass/refused.js");
-const REFUSED: &str = include_str!("dataview_subclass/refused.cases");
-
 fn output(source: &str, budget: usize) -> String {
     let script =
         compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap_or_else(|e| panic!("{e:?}"));
@@ -210,6 +205,7 @@ fn the_corpus_covers_the_construction_paths() {
         "Reflect.construct",
         "createGlobalObject",
         "ArrayBuffer.isView",
+        "ArrayBuffer.isView(new Proxy(",
         "transfer()",
         "resize(",
         "get prototype",
@@ -233,36 +229,25 @@ fn subclasses_share_budget() {
     script.execute_value(1_000_000).unwrap();
 }
 
-/// What this engine cannot yet do is refused, never answered: a proxy over a view.
+const PROXY_VIEWS: &str = r#"print(ArrayBuffer.isView(new Proxy(new DataView(new ArrayBuffer(8)), {})));
+print(ArrayBuffer.isView(new Proxy(new Uint8Array(1), {})));
+let b = new ArrayBuffer(8), d = new DataView(b), a = new Uint8Array(b);
+let traps = 0;
+let handler = {
+    get() { ++traps; throw "get" },
+    getPrototypeOf() { ++traps; throw "getPrototypeOf" }
+};
+let r = Proxy.revocable(d, handler);
+print(ArrayBuffer.isView(d), ArrayBuffer.isView(a), ArrayBuffer.isView(r.proxy), ArrayBuffer.isView(new Proxy(a, handler)));
+r.revoke();
+print(ArrayBuffer.isView(r.proxy), traps);"#;
+
 #[test]
-fn unsupported_paths_fail_explicitly() {
-    let cases: Vec<&str> = REFUSED.lines().filter(|l| !l.is_empty()).collect();
-    assert_eq!(cases.len(), 1);
-    for case in cases {
-        let source = format!("{REFUSED_PRELUDE}{case}\n");
-        let script = compile(&source.encode_utf16().collect::<Vec<_>>())
-            .unwrap_or_else(|e| panic!("{case}: {e:?}"));
-        assert!(
-            matches!(
-                script.execute_value(10_000_000),
-                Err(Error::Unsupported { .. })
-            ),
-            "{case}"
-        );
-    }
-    for source in [
-        "ArrayBuffer.isView(new Proxy(new DataView(new ArrayBuffer(8)), {}))",
-        "ArrayBuffer.isView(new Proxy(new Uint8Array(1), {}))",
-    ] {
-        let script = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
-        assert!(
-            matches!(
-                script.execute_value(100_000),
-                Err(Error::Unsupported { .. })
-            ),
-            "{source}"
-        );
-    }
+fn is_view_rejects_proxies_without_invoking_traps() {
+    assert_eq!(
+        output(PROXY_VIEWS, 100_000),
+        "false\nfalse\ntrue true false false\nfalse 0"
+    );
 }
 
 fn temporary(name: &str, source: &str) -> std::path::PathBuf {
@@ -292,26 +277,13 @@ fn native_corpus() {
     assert_eq!(printed, GOLDEN, "the recorded output is stale");
 }
 
-/// What this engine refuses is what the native shell runs, so each refusal marks a real gap.
 #[test]
 #[ignore = "requires bounded NATIVE_JSC and timeout"]
-fn native_runs_what_this_engine_refuses() {
-    for case in REFUSED.lines().filter(|l| !l.is_empty()) {
-        let file = temporary("refused", &format!("{REFUSED_PRELUDE}{case}\n"));
-        let printed = native(&[file.to_str().unwrap()]);
-        std::fs::remove_file(&file).unwrap();
-        assert!(!printed.is_empty(), "{case}");
-    }
-    for source in [
-        "print(ArrayBuffer.isView(new Proxy(new DataView(new ArrayBuffer(8)), {})))",
-        "print(ArrayBuffer.isView(new Proxy(new Uint8Array(1), {})))",
-    ] {
-        assert_eq!(native(&["-e", source]).trim_end(), "false");
-    }
+fn native_proxy_views() {
+    compare(PROXY_VIEWS, 100_000);
 }
 
-/// The pinned stress file, with the proxy over a typed array, which the proxy implementation
-/// refuses, left out. The loops are shortened.
+/// Run every case in the pinned stress file with shorter loops.
 #[test]
 #[ignore = "requires WEBKIT_SOURCE, bounded NATIVE_JSC and timeout"]
 fn pinned_array_buffer_is_view() {
@@ -321,7 +293,7 @@ fn pinned_array_buffer_is_view() {
         std::fs::read_to_string(root.join("JSTests/stress/array-buffer-is-view.js")).unwrap();
     let proxy = "    [ new Proxy(new Uint8Array(1), {}), false ],\n";
     assert!(source.contains(proxy));
-    let source = source.replace(proxy, "").replace("1e4", "30");
+    let source = source.replace("1e4", "30");
     assert!(source.contains("class DerivedDataView extends DataView"));
     compare(
         &format!("'use strict';\n{source}\nprint('done')"),

@@ -1,1 +1,0 @@
-t('isView', ()=>[ArrayBuffer.isView(new D(buffer)), ArrayBuffer.isView(new DataView(buffer)), ArrayBuffer.isView(buffer), ArrayBuffer.isView(), ArrayBuffer.isView({}), ArrayBuffer.isView(new Proxy(new DataView(buffer), {}))]);
