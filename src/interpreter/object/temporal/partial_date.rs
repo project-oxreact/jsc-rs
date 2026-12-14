@@ -318,23 +318,43 @@ impl Runtime<'_> {
                 if is_undefined(first) || key == "hour12" {
                     return Ok(first.clone());
                 }
-                if key == "fractionalSecondDigits" {
-                    let n = first.try_to_number()?;
-                    if !(1.0..=3.0).contains(&n) {
-                        return Err(self.throw_range_error(
-                            "fractionalSecondDigits must be between 1 and 3",
-                            site,
-                        ));
-                    }
-                    return Ok(Word::from_i32(n as i32).into());
-                }
-                let text = value_to_string(first)?;
-                if !crate::temporal::partial_date::valid_locale_option(key, &text) {
-                    return Err(self.throw_range_error(&format!("invalid {key} option"), site));
+                // Share Intl's number bounds, time-zone resolution and error
+                // diagnostics. All inputs here have already been coerced.
+                if matches!(key, "fractionalSecondDigits" | "timeZone")
+                    || !crate::temporal::partial_date::valid_locale_option(
+                        key,
+                        &value_to_string(first)?,
+                    )
+                {
+                    return self.intl_datetime_method(key, args, site);
                 }
                 Ok(first.clone())
             }
             PartialOp::LocaleFormat => {
+                // Unlike DateTimeFormat.format, Temporal.toLocaleString
+                // requires a date-only style. Check conflicts after all reads
+                // but before looking for a matching calendar.
+                let options = &args[2..];
+                let [.., date_style, time_style] = options else {
+                    return Err(Error::Heap);
+                };
+                if (!is_undefined(date_style) || !is_undefined(time_style))
+                    && options[5..=15].iter().any(|value| !is_undefined(value))
+                {
+                    return Err(self.throw_type_error(
+                        "dateStyle and timeStyle may not be used with other DateTimeFormat options",
+                        site,
+                    ));
+                }
+                if !is_undefined(time_style) {
+                    return Err(self.throw_type_error(
+                        "timeStyle is specified while formatting date is requested",
+                        site,
+                    ));
+                }
+                if slot(0)?.iso.calendar == CalendarId::Gregory {
+                    return self.intl_datetime_method("partialLocale", args, site);
+                }
                 let locales = args[1].object()?;
                 let tag = if locales.array_length()? == 0 {
                     String::from("en-US")
