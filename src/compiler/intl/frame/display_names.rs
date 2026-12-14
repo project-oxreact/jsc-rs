@@ -5,17 +5,15 @@ use super::*;
 use crate::intl::Service::DisplayNames;
 
 impl Compiler<'_> {
-    pub(in crate::compiler) fn intl_display_names_construct(
-        &mut self,
-        construct: bool,
-    ) -> Result<(i32, usize)> {
-        if !construct {
-            self.throw_error(
-                "TypeError",
-                "calling DisplayNames constructor without new is invalid",
-            )?;
-            return Ok((self.constant(Word::UNDEFINED)?, 0));
-        }
+    pub(in crate::compiler) fn intl_display_names_call(&mut self) -> Result<(i32, usize)> {
+        self.throw_error(
+            "TypeError",
+            "calling DisplayNames constructor without new is invalid",
+        )?;
+        Ok((self.constant(Word::UNDEFINED)?, 0))
+    }
+
+    pub(in crate::compiler) fn intl_display_names_construct(&mut self) -> Result<(i32, usize)> {
         let first = FIRST_ARGUMENT as i32;
         let target = first - 1;
         let prototype = self.iterator_member(target, "prototype")?;

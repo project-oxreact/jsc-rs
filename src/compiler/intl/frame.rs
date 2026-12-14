@@ -502,7 +502,8 @@ impl Compiler<'_> {
         match service {
             crate::intl::Service::List => self.intl_list_construct(construct),
             crate::intl::Service::Relative => self.intl_relative_construct(construct),
-            crate::intl::Service::DisplayNames => self.intl_display_names_construct(construct),
+            crate::intl::Service::DisplayNames if construct => self.intl_display_names_construct(),
+            crate::intl::Service::DisplayNames => self.intl_display_names_call(),
         }
     }
 
