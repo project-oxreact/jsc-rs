@@ -1,0 +1,22 @@
+surrogates 41,d800,dc00,d800,dc00,dbff,dfff,0
+empty 0
+large 10000
+range first throws RangeError Arguments contain a value that is out of range of code points
+fraction throws RangeError Arguments contain a value that is out of range of code points
+nan throws RangeError Arguments contain a value that is out of range of code points
+hole throws RangeError Arguments contain a value that is out of range of code points
+proto get
+hole getter ACB
+g0
+g1
+g2
+getter order ABC
+v1
+v2
+coercion order ABC
+range before coercion throws RangeError Arguments contain a value that is out of range of code points
+coercion throws throws TypeError Cannot convert a symbol to a number
+direct call Hi
+override mine 2
+charCode list 41,ffff,41,0
+max min NaN,Infinity,-Infinity,5

@@ -328,6 +328,8 @@ pub(super) enum Host {
     RegExpTestSkipsExec,
     /// Whether a one or two argument `fromCharCode` call needs no frame.
     FromCharCodeIsDirect,
+    /// Whether every element of a fresh argument array is already a Number.
+    AllNumbers,
     /// Steps used by the bytecode lowering of `RegExp.prototype.compile`.
     RegExpCompileReceiver,
     RegExpCompileFrom,
@@ -2991,6 +2993,20 @@ impl Builtin {
                     ));
                 }
             }
+            Host::AllNumbers => Word::from_bool(match first {
+                RuntimeValue::Object(list) => {
+                    let mut numbers = true;
+                    for index in 0..list.array_length()? {
+                        let value = list.array_get(index)?;
+                        if !value.as_scalar().is_some_and(Word::is_number) {
+                            numbers = false;
+                            break;
+                        }
+                    }
+                    numbers
+                }
+                _ => false,
+            }),
             Host::FromCharCodeIsDirect => Word::from_bool(
                 args[1..]
                     .iter()

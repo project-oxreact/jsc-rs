@@ -1590,6 +1590,11 @@ impl Compiler<'_> {
         let index = self.snapshot(zero)?;
         let step = self.out.new_label();
         let done = self.out.new_label();
+        // ToNumber of a Number does nothing, so a list of only Numbers needs
+        // no conversion loop. The host step still validates each value in order.
+        let numbers = self.emit_call(Callee::Host(Host::AllNumbers), &[args], (0, 0), false)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(numbers)], done)?;
         self.out.bind(step)?;
         self.out.branch(
             opcode("op_jstricteq"),
