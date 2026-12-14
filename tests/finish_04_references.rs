@@ -92,6 +92,49 @@ const CASES: &[(&str, &str)] = &[
             try{eval(s)}catch(e){print(e.name)}"#,
         "SyntaxError\nSyntaxError\nSyntaxError\nSyntaxError\nSyntaxError",
     ),
+    // Test262 annexB/language/statements/labeled/function-declaration.js
+    (
+        "print(typeof g);a:b:function g(){return 3}print(g());{l:function h(){return 4}}print(h())",
+        "function\n3\n4",
+    ),
+    // Test262 grammar-field-named-set-followed-by-generator-asi.js
+    (
+        "class C {get\n*m(){yield 2} static set\n*n(){yield 3}}var c=new C();print(c.hasOwnProperty('get'),C.hasOwnProperty('set'),c.m().next().value,c.n().next().value)",
+        "true true 2 3",
+    ),
+    // Test262 language/expressions/delete/super-property-method.js
+    (
+        r#"class X {get x(){print("get")}}
+        class Y extends X {m(){
+            try{delete super.x}catch(e){print(e.name)}
+            try{delete super[(print("expr"),{toString(){print("key");return "x"}})]}catch(e){print(e.name)}
+            try{delete super[fail()]}catch(e){print(e)}
+        }}
+        function fail(){throw "inner"}new Y().m()"#,
+        "ReferenceError\nexpr\nReferenceError\ninner",
+    ),
+    // Test262 language/expressions/generators/scope-name-var-open-strict.js
+    (
+        r#""use strict";var g=42,change,read;
+        var f=function* g(a=()=>{g=1}){change=a;read=()=>g;try{g=(print("rhs"),2)}catch(e){print(e.name)}};
+        f().next();try{change()}catch(e){print(e.name)}print(read()===f,g)"#,
+        "rhs\nTypeError\nTypeError\ntrue 42",
+    ),
+    (
+        "var f=function g(){print(g=(print('rhs'),7),g===f)};f()",
+        "rhs\n7 true",
+    ),
+    // Test262 compound-assignment-operator-calls-putvalue-lref--v--13.js
+    (
+        r#"Object.defineProperty(this,"x",{configurable:true,get(){print("get");delete this.x;return 2}});
+        (function(){"use strict";try{x-=(print("rhs"),1)}catch(e){print(e.name)}})();print("x" in this)"#,
+        "get\nrhs\nReferenceError\nfalse",
+    ),
+    (
+        r#"Object.defineProperty(this,"x",{configurable:true,get(){delete this.x;return 2}});
+        x-=1;print(x)"#,
+        "1",
+    ),
 ];
 
 fn replay(shell: impl AsRef<OsStr>) {

@@ -21,7 +21,7 @@
 //!
 //! Block functions are lexical, with Annex B aliases in sloppy code.
 //! Excludes dynamic import options, import attributes, decorators,
-//! catch patterns and labelled function declarations.
+//! and catch patterns.
 //! Sloppy scripts defer errors for call targets to runtime except in logical
 //! assignment and destructuring, which require ordinary assignment targets.
 //! Names and control flow are checked within a script, without a host global
