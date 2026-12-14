@@ -170,7 +170,7 @@ impl Runtime<'_> {
         })
     }
 
-    fn create_plain_date_time_intrinsic(&self, dt: PlainDateTime) -> Result<R, Error> {
+    pub(super) fn create_plain_date_time_intrinsic(&self, dt: PlainDateTime) -> Result<R, Error> {
         let prototype = self
             .realm
             .prototypes()?

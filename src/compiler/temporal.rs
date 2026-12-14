@@ -18,12 +18,15 @@ mod partial_date;
 pub(crate) use partial_date::{PartialFrame, PartialOp};
 mod plain_date_time;
 pub(crate) use plain_date_time::PdtOp;
+mod zoned_date_time;
+pub(crate) use zoned_date_time::ZdtOp;
 
 /// Host operations invoked by Temporal intrinsic frames.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TemporalOp {
     Partial(PartialOp),
     PlainDateTime(PdtOp),
+    ZonedDateTime(ZdtOp),
     IsPlainDate,
     IsDuration,
     IsTemporalObject,
@@ -1233,6 +1236,7 @@ impl Compiler<'_> {
             "since" => self.temporal_instant_diff("since", true, first),
             "round" => self.temporal_instant_round(first),
             "toString" => self.temporal_instant_to_string(first),
+            "toZonedDateTimeISO" => self.temporal_instant_to_zoned_date_time_iso(first),
             "equals" => {
                 self.temporal_host(TemporalOp::RequireInstant("equals"), &[receiver])?;
                 let other = self.temporal_to_instant(first)?;
@@ -1271,6 +1275,15 @@ impl Compiler<'_> {
             TemporalFrame::PlainDateTimeCompare => self.temporal_plain_date_time_compare(first),
             TemporalFrame::PlainDateTimeMethod(name) => {
                 self.temporal_plain_date_time_method(name, first)
+            }
+            TemporalFrame::ZonedDateTimeConstruct(count) => {
+                self.temporal_zoned_date_time_construct(count)
+            }
+            TemporalFrame::ZonedDateTimeCall => self.temporal_zoned_date_time_call(),
+            TemporalFrame::ZonedDateTimeFrom => self.temporal_zoned_date_time_from(first),
+            TemporalFrame::ZonedDateTimeCompare => self.temporal_zoned_date_time_compare(first),
+            TemporalFrame::ZonedDateTimeMethod(name) => {
+                self.temporal_zoned_date_time_method(name, first)
             }
         }
     }

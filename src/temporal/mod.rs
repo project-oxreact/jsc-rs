@@ -90,6 +90,7 @@ pub(crate) mod plain_date_time;
 pub(crate) mod plain_time;
 #[cfg(test)]
 mod tests;
+pub(crate) mod zoned_date_time;
 
 /// Constructible Temporal types registered via the isolated `HostConstructor::Temporal` hook.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -97,6 +98,7 @@ pub(crate) enum TemporalCtor {
     Duration,
     PlainTime,
     PlainDateTime,
+    ZonedDateTime,
 }
 
 impl TemporalCtor {
@@ -104,6 +106,7 @@ impl TemporalCtor {
         match self {
             Self::Duration | Self::PlainTime => 0.0,
             Self::PlainDateTime => 3.0,
+            Self::ZonedDateTime => 2.0,
         }
     }
 
@@ -112,6 +115,7 @@ impl TemporalCtor {
             Self::Duration => "calling Duration constructor without new is invalid",
             Self::PlainTime => "calling PlainTime constructor without new is invalid",
             Self::PlainDateTime => "calling PlainDateTime constructor without new is invalid",
+            Self::ZonedDateTime => "calling ZonedDateTime constructor without new is invalid",
         }
     }
 
@@ -138,6 +142,13 @@ impl TemporalCtor {
                     TemporalFrame::PlainDateTimeCall
                 }
             }
+            Self::ZonedDateTime => {
+                if construct {
+                    TemporalFrame::ZonedDateTimeConstruct(arg_count.min(3) as u8)
+                } else {
+                    TemporalFrame::ZonedDateTimeCall
+                }
+            }
         }
     }
 }
@@ -160,6 +171,11 @@ pub(crate) enum TemporalFrame {
     PlainDateTimeFrom,
     PlainDateTimeCompare,
     PlainDateTimeMethod(&'static str),
+    ZonedDateTimeConstruct(u8),
+    ZonedDateTimeCall,
+    ZonedDateTimeFrom,
+    ZonedDateTimeCompare,
+    ZonedDateTimeMethod(&'static str),
 }
 
 impl TemporalFrame {
@@ -169,9 +185,16 @@ impl TemporalFrame {
             | Self::DurationCall
             | Self::PlainTimeConstruct(_)
             | Self::PlainTimeCall => 0,
+            Self::ZonedDateTimeConstruct(_) | Self::ZonedDateTimeCall => 2,
             Self::PlainDateTimeConstruct(_) | Self::PlainDateTimeCall => 3,
-            Self::DurationFrom | Self::PlainTimeFrom | Self::PlainDateTimeFrom => 1,
-            Self::DurationCompare | Self::PlainTimeCompare | Self::PlainDateTimeCompare => 2,
+            Self::DurationFrom
+            | Self::PlainTimeFrom
+            | Self::PlainDateTimeFrom
+            | Self::ZonedDateTimeFrom => 1,
+            Self::DurationCompare
+            | Self::PlainTimeCompare
+            | Self::PlainDateTimeCompare
+            | Self::ZonedDateTimeCompare => 2,
             Self::DurationMethod(name) => match name {
                 "with" | "add" | "subtract" | "round" | "total" => 1,
                 _ => 0,
@@ -183,6 +206,10 @@ impl TemporalFrame {
             Self::PlainDateTimeMethod(name) => match name {
                 "with" | "withCalendar" | "add" | "subtract" | "until" | "since" | "round"
                 | "equals" => 1,
+                _ => 0,
+            },
+            Self::ZonedDateTimeMethod(name) => match name {
+                "equals" | "withTimeZone" | "withCalendar" | "getTimeZoneTransition" => 1,
                 _ => 0,
             },
         }

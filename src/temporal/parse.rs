@@ -11,6 +11,7 @@ use super::iso::{
     days_in_month, get_utc_epoch_nanoseconds, is_iso_date_within_limits, is_year_within_limits,
 };
 use super::plain_date_time::PlainDateTime;
+use super::zoned_date_time::{MatchBehaviour, OffsetBehaviour, StartOfDayMode, TimeZoneId};
 use super::{
     CalendarId, Duration, ParsedMonthCode, PlainDate, PlainTime, RelativeTo, TemporalError,
 };
@@ -1496,4 +1497,275 @@ pub(crate) fn parse_plain_date_time_string(input: &str) -> Result<PlainDateTime,
     }
     let plain_date = PlainDate::new_unchecked(date.year, date.month, date.day, calendar);
     PlainDateTime::from_date_time(plain_date, time)
+}
+
+/// `ParseTimeZoneIdentifier` for `new Temporal.ZonedDateTime(epochNs, timeZone)`:
+/// accepts ONLY a direct IANA time zone name or minute-precision UTC offset (`±HH[:MM]`).
+pub(crate) fn parse_time_zone_identifier_direct(input: &str) -> Result<TimeZoneId, TemporalError> {
+    let invalid = || TemporalError::range(format!("'{input}' is not a valid time zone identifier"));
+    let mut cur = Cursor::new(input).ok_or_else(invalid)?;
+    let start = cur.checkpoint();
+    if parse_time_zone_iana_name(&mut cur) && cur.at_end() {
+        return TimeZoneId::from_named(input).ok_or_else(invalid);
+    }
+    cur.restore(start);
+    if let Some((off_ns, _)) = parse_utc_offset(&mut cur, false)
+        && cur.at_end()
+    {
+        return Ok(TimeZoneId::from_offset_ns(off_ns));
+    }
+    Err(invalid())
+}
+
+/// `ToTemporalTimeZoneIdentifier` for string inputs: resolves any IANA name in
+/// `crate::intl::services::named_zone`, fixed minute-precision UTC offsets (`±HH[:MM]`),
+/// or ISO 8601 date/time strings carrying a time zone annotation / `Z` / minute-precision offset.
+pub(crate) fn parse_time_zone_identifier(input: &str) -> Result<TimeZoneId, TemporalError> {
+    let invalid = || TemporalError::range(format!("'{input}' is not a valid time zone identifier"));
+    if let Ok(tz) = parse_time_zone_identifier_direct(input) {
+        return Ok(tz);
+    }
+    let mut cur = Cursor::new(input).ok_or_else(invalid)?;
+    let start = cur.checkpoint();
+
+    let resolve_tz = |tz: Option<ParsedTzAnnotation<'_>>,
+                      has_z: bool,
+                      offset: Option<(i64, bool)>|
+     -> Option<Result<TimeZoneId, TemporalError>> {
+        if let Some(ann) = tz {
+            return Some(match ann {
+                ParsedTzAnnotation::OffsetNs(ns) => Ok(TimeZoneId::from_offset_ns(ns)),
+                ParsedTzAnnotation::Name(name) => TimeZoneId::from_named(name).ok_or_else(invalid),
+            });
+        }
+        if has_z {
+            return Some(TimeZoneId::from_named("UTC").ok_or_else(invalid));
+        }
+        if let Some((off_ns, sub_min)) = offset {
+            return Some(if sub_min {
+                Err(invalid())
+            } else {
+                Ok(TimeZoneId::from_offset_ns(off_ns))
+            });
+        }
+        None
+    };
+
+    for (zoned, require_z_or_offset) in [(false, true), (true, false), (false, false)] {
+        cur.restore(start);
+        if parse_date(&mut cur).is_some() {
+            let mut ok = true;
+            let mut has_z = false;
+            let mut offset = None;
+            if matches!(cur.peek(), Some(b'T' | b't' | b' ')) {
+                cur.advance();
+                if parse_time_spec(&mut cur, true, true).is_none() {
+                    ok = false;
+                } else {
+                    match cur.peek() {
+                        Some(b'Z' | b'z') if zoned || require_z_or_offset => {
+                            cur.advance();
+                            has_z = true;
+                        }
+                        Some(b'Z' | b'z') => ok = false,
+                        Some(b'+' | b'-') => {
+                            if let Some(off) = parse_utc_offset(&mut cur, true) {
+                                offset = Some(off);
+                            } else {
+                                ok = false;
+                            }
+                        }
+                        _ => {
+                            if require_z_or_offset {
+                                ok = false;
+                            }
+                        }
+                    }
+                }
+            } else if require_z_or_offset {
+                ok = false;
+            }
+            if ok
+                && let Some((tz, _)) = parse_trailing_tokens_with_tz(&mut cur, zoned)
+                && cur.at_end()
+            {
+                return resolve_tz(tz, has_z, offset).unwrap_or_else(|| Err(invalid()));
+            }
+        }
+    }
+
+    // Short YearMonth / MonthDay / AnnotatedTime.
+    cur.restore(start);
+    if parse_date_spec_year_month(&mut cur).is_some()
+        && let Some((tz, cal)) = parse_trailing_tokens_with_tz(&mut cur, false)
+        && cur.at_end()
+        && cal.is_none_or(|c| c.eq_ignore_ascii_case("iso8601"))
+    {
+        return resolve_tz(tz, false, None).unwrap_or_else(|| Err(invalid()));
+    }
+    cur.restore(start);
+    if parse_date_spec_month_day(&mut cur).is_some()
+        && let Some((tz, cal)) = parse_trailing_tokens_with_tz(&mut cur, false)
+        && cur.at_end()
+        && cal.is_none_or(|c| c.eq_ignore_ascii_case("iso8601"))
+    {
+        return resolve_tz(tz, false, None).unwrap_or_else(|| Err(invalid()));
+    }
+    cur.restore(start);
+    let had_t = matches!(cur.peek(), Some(b'T' | b't'));
+    if had_t {
+        cur.advance();
+    }
+    if parse_time_spec(&mut cur, true, true).is_some() {
+        let mut ok = true;
+        let mut offset = None;
+        if let Some(b) = cur.peek() {
+            if matches!(b, b'Z' | b'z') {
+                ok = false;
+            } else if matches!(b, b'+' | b'-') {
+                if let Some(off) = parse_utc_offset(&mut cur, true) {
+                    offset = Some(off);
+                } else {
+                    ok = false;
+                }
+            }
+        }
+        let prefix_end = cur.pos;
+        if ok
+            && let Some((tz, _)) = parse_trailing_tokens_with_tz(&mut cur, false)
+            && cur.at_end()
+        {
+            let ambiguous = if !had_t {
+                let prefix = &input[..prefix_end];
+                let md = Cursor::new(prefix)
+                    .is_some_and(|mut c| parse_date_spec_month_day(&mut c).is_some() && c.at_end());
+                let ym = Cursor::new(prefix).is_some_and(|mut c| {
+                    parse_date_spec_year_month(&mut c).is_some() && c.at_end()
+                });
+                md || ym
+            } else {
+                false
+            };
+            if !ambiguous {
+                return resolve_tz(tz, false, offset).unwrap_or_else(|| Err(invalid()));
+            }
+        }
+    }
+
+    Err(invalid())
+}
+
+/// Parsed `TemporalDateTimeString[+Zoned]` ready for `InterpretISODateTimeOffset`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ParsedZonedDateTime {
+    pub(crate) date: PlainDate,
+    pub(crate) time: PlainTime,
+    pub(crate) start_of_day_mode: StartOfDayMode,
+    pub(crate) offset_behaviour: OffsetBehaviour,
+    pub(crate) offset_ns: i64,
+    pub(crate) match_behaviour: MatchBehaviour,
+    pub(crate) time_zone: TimeZoneId,
+    pub(crate) calendar: CalendarId,
+}
+
+/// `ParseISODateTime(string, « TemporalDateTimeString[+Zoned] »)` for `Temporal.ZonedDateTime.from`.
+pub(crate) fn parse_zoned_date_time_string(
+    input: &str,
+) -> Result<ParsedZonedDateTime, TemporalError> {
+    let invalid = || TemporalError::range("invalid zoned date time string");
+    let mut cur = Cursor::new(input).ok_or_else(invalid)?;
+    let date = parse_date(&mut cur).ok_or_else(invalid)?;
+
+    let mut has_time = false;
+    let mut time = PlainTime::MIDNIGHT;
+    let mut has_z = false;
+    let mut offset: Option<(i64, bool)> = None;
+
+    if matches!(cur.peek(), Some(b'T' | b't' | b' ')) {
+        cur.advance();
+        let t = parse_time_spec(&mut cur, true, true).ok_or_else(invalid)?;
+        has_time = true;
+        time = PlainTime::new_unchecked(
+            t.hour,
+            t.minute,
+            t.second,
+            t.millisecond,
+            t.microsecond,
+            t.nanosecond,
+        );
+        match cur.peek() {
+            Some(b'Z' | b'z') => {
+                cur.advance();
+                has_z = true;
+            }
+            Some(b'+' | b'-') => {
+                offset = Some(parse_utc_offset(&mut cur, true).ok_or_else(invalid)?);
+            }
+            _ => {}
+        }
+    }
+
+    let (tz_ann, cal_opt) = parse_trailing_tokens_with_tz(&mut cur, true).ok_or_else(invalid)?;
+    if !cur.at_end() {
+        return Err(invalid());
+    }
+
+    let time_zone = match tz_ann {
+        Some(ParsedTzAnnotation::OffsetNs(ns)) => TimeZoneId::from_offset_ns(ns),
+        Some(ParsedTzAnnotation::Name(name)) => TimeZoneId::from_named(name).ok_or_else(|| {
+            TemporalError::range(format!("'{name}' is not a valid time zone identifier"))
+        })?,
+        None => return Err(invalid()),
+    };
+
+    let calendar = match cal_opt {
+        None => CalendarId::Iso8601,
+        Some(c) => CalendarId::from_builtin_str(c).ok_or_else(|| {
+            TemporalError::range(format!("'{c}' is not a valid calendar identifier"))
+        })?,
+    };
+
+    if !date.in_year_limits {
+        return Err(TemporalError::range(
+            "wall-clock date is outside the representable range for Temporal.ZonedDateTime",
+        ));
+    }
+    let plain_date = PlainDate::new_unchecked(date.year, date.month, date.day, calendar);
+    if has_time {
+        PlainDateTime::from_date_time(plain_date, time)?;
+    } else if !is_iso_date_within_limits(date.year, date.month, date.day) {
+        return Err(TemporalError::range(
+            "wall-clock date is outside the representable range for Temporal.ZonedDateTime",
+        ));
+    }
+
+    let (offset_behaviour, offset_ns, match_behaviour) = if has_z {
+        (OffsetBehaviour::Exact, 0, MatchBehaviour::MatchMinutes)
+    } else if let Some((ns, has_sub_min)) = offset {
+        let mb = if has_sub_min {
+            MatchBehaviour::MatchExactly
+        } else {
+            MatchBehaviour::MatchMinutes
+        };
+        (OffsetBehaviour::Option, ns, mb)
+    } else {
+        (OffsetBehaviour::Wall, 0, MatchBehaviour::MatchMinutes)
+    };
+
+    let start_of_day_mode = if has_time {
+        StartOfDayMode::ExplicitTime
+    } else {
+        StartOfDayMode::StartOfDay
+    };
+
+    Ok(ParsedZonedDateTime {
+        date: plain_date,
+        time,
+        start_of_day_mode,
+        offset_behaviour,
+        offset_ns,
+        match_behaviour,
+        time_zone,
+        calendar,
+    })
 }

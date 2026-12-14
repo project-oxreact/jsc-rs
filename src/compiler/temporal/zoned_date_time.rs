@@ -1,0 +1,531 @@
+// SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
+//! Bytecode intrinsic frames for `Temporal.ZonedDateTime` and
+//! `Temporal.Instant.prototype.toZonedDateTimeISO`.
+//!
+//! Observable property reads, numeric/BigInt/string conversions, and
+//! `new.target.prototype` lookups execute inside VM frames in TC39 / WebKit
+//! order. Pure time-zone and offset logic lives in [`crate::temporal::zoned_date_time`].
+
+use super::*;
+
+/// Host operations invoked by `Temporal.ZonedDateTime` intrinsic frames.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ZdtOp {
+    Is,
+    Require(&'static str),
+    ValidateComponents,
+    Create,
+    Clone,
+    CheckStringBeforeOptions,
+    FromString,
+    FromFields,
+    Compare,
+    Equals,
+    Get(&'static str),
+    WithTimeZone,
+    WithCalendar,
+    GetTimeZoneTransition,
+    ValidateDisambiguation,
+    ValidateOffsetDisambiguation,
+    ValidateShowOffset,
+    ValidateShowTimeZoneName,
+    ValidateShowCalendarName,
+    ValidateTransitionDirection,
+    ToString,
+    InstantToZonedDateTimeISO,
+}
+
+impl Compiler<'_> {
+    fn zdt_host(&mut self, op: ZdtOp, args: &[i32]) -> Result<i32> {
+        self.temporal_host(TemporalOp::ZonedDateTime(op), args)
+    }
+
+    /// Reads an optional string option `key` from `options` and validates via `op`.
+    fn zdt_read_string_option(&mut self, options: i32, key: &str, op: ZdtOp) -> Result<i32> {
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let dest = self.local()?;
+        self.mov(dest, undefined)?;
+        let k = self.constant(RuntimeValue::text(key))?;
+        let raw = self.get_member((options, k))?;
+        let skip = self.out.new_label();
+        let u = self.emit_call(Callee::Host(Host::IsUndefined), &[raw], (0, 0), false)?;
+        self.out.branch(opcode("op_jtrue"), &[Register(u)], skip)?;
+        let prim = self.primitive(raw, (0, 0), Hint::String)?;
+        let text = self.emit_call(Callee::Host(Host::ToStringValue), &[prim], (0, 0), false)?;
+        let validated = self.zdt_host(op, &[text])?;
+        self.mov(dest, validated)?;
+        self.out.bind(skip)?;
+        Ok(dest)
+    }
+
+    /// Reads `ZonedDateTime.from` options in alphabetical order:
+    /// `disambiguation`, `offset`, `overflow`.
+    fn temporal_read_zdt_from_options(&mut self, options: i32) -> Result<[i32; 3]> {
+        self.temporal_host(
+            TemporalOp::ValidateOptionsObject("options argument is not an object or undefined"),
+            &[options],
+        )?;
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let disamb = self.local()?;
+        let offset = self.local()?;
+        let overflow = self.local()?;
+        self.mov(disamb, undefined)?;
+        self.mov(offset, undefined)?;
+        self.mov(overflow, undefined)?;
+
+        let opts_undef =
+            self.emit_call(Callee::Host(Host::IsUndefined), &[options], (0, 0), false)?;
+        let done = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(opts_undef)], done)?;
+
+        let d =
+            self.zdt_read_string_option(options, "disambiguation", ZdtOp::ValidateDisambiguation)?;
+        self.mov(disamb, d)?;
+
+        let o =
+            self.zdt_read_string_option(options, "offset", ZdtOp::ValidateOffsetDisambiguation)?;
+        self.mov(offset, o)?;
+
+        let ov_k = self.constant(RuntimeValue::text("overflow"))?;
+        let ov_raw = self.get_member((options, ov_k))?;
+        let ov_undef = self.emit_call(Callee::Host(Host::IsUndefined), &[ov_raw], (0, 0), false)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(ov_undef)], done)?;
+        let ov_prim = self.primitive(ov_raw, (0, 0), Hint::String)?;
+        let ov_text =
+            self.emit_call(Callee::Host(Host::ToStringValue), &[ov_prim], (0, 0), false)?;
+        let ov_val = self.temporal_host(TemporalOp::ValidateOverflow, &[ov_text])?;
+        self.mov(overflow, ov_val)?;
+
+        self.out.bind(done)?;
+        Ok([disamb, offset, overflow])
+    }
+
+    /// Reads property-bag fields for `ToTemporalZonedDateTime` in spec alphabetical order:
+    /// `day`, (`era`, `eraYear` if calendar has eras), `hour`, `microsecond`, `millisecond`,
+    /// `minute`, `month`, `monthCode`, `nanosecond`, `offset`, `second`, `timeZone`, `year`.
+    fn temporal_read_zdt_fields(&mut self, obj: i32, calendar: i32) -> Result<[i32; 14]> {
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let flag_false = self.constant(Word::from_bool(false))?;
+        let any_present = self.local()?;
+        self.mov(any_present, flag_false)?;
+
+        let mut regs = [0_i32; 14];
+        for slot in &mut regs {
+            let r = self.local()?;
+            self.mov(r, undefined)?;
+            *slot = r;
+        }
+
+        let read_pos = |c: &mut Self, name: &str, dest: i32, msg: &'static str| -> Result<()> {
+            let k = c.constant(RuntimeValue::text(name))?;
+            let raw = c.get_member((obj, k))?;
+            let u = c.emit_call(Callee::Host(Host::IsUndefined), &[raw], (0, 0), false)?;
+            let skip = c.out.new_label();
+            c.out.branch(opcode("op_jtrue"), &[Register(u)], skip)?;
+            let num = c.numeric_input(raw)?;
+            let val = c.temporal_host(TemporalOp::ToPositiveIntegerWithTruncation(msg), &[num])?;
+            c.mov(dest, val)?;
+            c.out.bind(skip)?;
+            Ok(())
+        };
+        let read_int = |c: &mut Self, name: &str, dest: i32, msg: &'static str| -> Result<()> {
+            let k = c.constant(RuntimeValue::text(name))?;
+            let raw = c.get_member((obj, k))?;
+            let u = c.emit_call(Callee::Host(Host::IsUndefined), &[raw], (0, 0), false)?;
+            let skip = c.out.new_label();
+            c.out.branch(opcode("op_jtrue"), &[Register(u)], skip)?;
+            let num = c.numeric_input(raw)?;
+            let val = c.temporal_host(TemporalOp::ToIntegerWithTruncation(msg), &[num])?;
+            c.mov(dest, val)?;
+            c.out.bind(skip)?;
+            Ok(())
+        };
+
+        read_pos(self, "day", regs[0], "day must be positive and finite")?;
+        let [era, era_year] = self.read_date_era(obj, calendar, any_present)?;
+        self.mov(regs[1], era)?;
+        self.mov(regs[2], era_year)?;
+        read_int(
+            self,
+            "hour",
+            regs[3],
+            "Temporal time properties must be finite",
+        )?;
+        read_int(
+            self,
+            "microsecond",
+            regs[4],
+            "Temporal time properties must be finite",
+        )?;
+        read_int(
+            self,
+            "millisecond",
+            regs[5],
+            "Temporal time properties must be finite",
+        )?;
+        read_int(
+            self,
+            "minute",
+            regs[6],
+            "Temporal time properties must be finite",
+        )?;
+        read_pos(self, "month", regs[7], "month must be positive and finite")?;
+        {
+            let k = self.constant(RuntimeValue::text("monthCode"))?;
+            let raw = self.get_member((obj, k))?;
+            let u = self.emit_call(Callee::Host(Host::IsUndefined), &[raw], (0, 0), false)?;
+            let skip = self.out.new_label();
+            self.out.branch(opcode("op_jtrue"), &[Register(u)], skip)?;
+            let prim = self.primitive(raw, (0, 0), Hint::String)?;
+            let parsed = self.temporal_host(TemporalOp::ParseMonthCode, &[prim])?;
+            self.mov(regs[8], parsed)?;
+            self.out.bind(skip)?;
+        }
+        read_int(
+            self,
+            "nanosecond",
+            regs[9],
+            "Temporal time properties must be finite",
+        )?;
+        {
+            let k = self.constant(RuntimeValue::text("offset"))?;
+            let raw = self.get_member((obj, k))?;
+            let u = self.emit_call(Callee::Host(Host::IsUndefined), &[raw], (0, 0), false)?;
+            let skip = self.out.new_label();
+            self.out.branch(opcode("op_jtrue"), &[Register(u)], skip)?;
+            let prim = self.primitive(raw, (0, 0), Hint::String)?;
+            let validated = self.temporal_host(TemporalOp::ValidateOffsetString, &[prim])?;
+            self.mov(regs[10], validated)?;
+            self.out.bind(skip)?;
+        }
+        read_int(
+            self,
+            "second",
+            regs[11],
+            "Temporal time properties must be finite",
+        )?;
+        {
+            let k = self.constant(RuntimeValue::text("timeZone"))?;
+            let raw = self.get_member((obj, k))?;
+            let u = self.emit_call(Callee::Host(Host::IsUndefined), &[raw], (0, 0), false)?;
+            let has_tz = self.out.new_label();
+            self.out
+                .branch(opcode("op_jfalse"), &[Register(u)], has_tz)?;
+            self.throw_error(
+                "TypeError",
+                "Temporal.ZonedDateTime property bag requires a timeZone property",
+            )?;
+            self.out.bind(has_tz)?;
+            let validated = self.temporal_host(TemporalOp::ValidateTimeZoneIdentifier, &[raw])?;
+            self.mov(regs[12], validated)?;
+        }
+        read_int(self, "year", regs[13], "year must be finite")?;
+
+        Ok(regs)
+    }
+
+    /// `ToTemporalZonedDateTime(item, options?)`.
+    pub(super) fn temporal_to_zoned_date_time(
+        &mut self,
+        item: i32,
+        options: Option<i32>,
+    ) -> Result<i32> {
+        let result = self.local()?;
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let done = self.out.new_label();
+        let not_zdt = self.out.new_label();
+        let not_object = self.out.new_label();
+        let not_string = self.out.new_label();
+
+        // Fast path: branded ZonedDateTime.
+        let is_zdt = self.zdt_host(ZdtOp::Is, &[item])?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(is_zdt)], not_zdt)?;
+        if let Some(opts) = options {
+            let _ = self.temporal_read_zdt_from_options(opts)?;
+        }
+        let cloned = self.zdt_host(ZdtOp::Clone, &[item])?;
+        self.mov(result, cloned)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+
+        // Property bag object path.
+        self.out.bind(not_zdt)?;
+        let is_obj = self.temporal_host(TemporalOp::IsObject, &[item])?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(is_obj)], not_object)?;
+        let calendar = self.calendar_for_bag(item)?;
+        let fields = self.temporal_read_zdt_fields(item, calendar)?;
+        let [disamb, offset_opt, overflow] = if let Some(opts) = options {
+            self.temporal_read_zdt_from_options(opts)?
+        } else {
+            [undefined, undefined, undefined]
+        };
+        let call_args = [
+            calendar, fields[0], fields[1], fields[2], fields[3], fields[4], fields[5], fields[6],
+            fields[7], fields[8], fields[9], fields[10], fields[11], fields[12], fields[13],
+            disamb, offset_opt, overflow,
+        ];
+        let from_fields = self.zdt_host(ZdtOp::FromFields, &call_args)?;
+        self.mov(result, from_fields)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+
+        // String path.
+        self.out.bind(not_object)?;
+        let is_str = self.temporal_host(TemporalOp::IsString, &[item])?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(is_str)], not_string)?;
+        self.zdt_host(ZdtOp::CheckStringBeforeOptions, &[item])?;
+        let [disamb, offset_opt, _overflow] = if let Some(opts) = options {
+            self.temporal_read_zdt_from_options(opts)?
+        } else {
+            [undefined, undefined, undefined]
+        };
+        let from_str = self.zdt_host(ZdtOp::FromString, &[item, disamb, offset_opt])?;
+        self.mov(result, from_str)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+
+        // Invalid primitive.
+        self.out.bind(not_string)?;
+        self.throw_error(
+            "TypeError",
+            "can only convert to ZonedDateTime from object or string values",
+        )?;
+
+        self.out.bind(done)?;
+        Ok(result)
+    }
+
+    /// `new Temporal.ZonedDateTime(epochNanoseconds, timeZone, calendar?)`.
+    pub(super) fn temporal_zoned_date_time_construct(&mut self, count: u8) -> Result<(i32, usize)> {
+        let first = FIRST_ARGUMENT as i32;
+        let target = first - 1;
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let epoch_arg = if count > 0 { first } else { undefined };
+        let tz_arg = if count > 1 { first + 1 } else { undefined };
+        let cal_arg = if count > 2 { first + 2 } else { undefined };
+
+        let bi = self.temporal_to_bigint(epoch_arg)?;
+        self.zdt_host(ZdtOp::ValidateComponents, &[bi, tz_arg, cal_arg])?;
+        let prototype = self.iterator_member(target, "prototype")?;
+        let object = self.zdt_host(ZdtOp::Create, &[target, prototype, bi, tz_arg, cal_arg])?;
+        Ok((object, usize::from(count)))
+    }
+
+    pub(super) fn temporal_zoned_date_time_call(&mut self) -> Result<(i32, usize)> {
+        self.throw_error(
+            "TypeError",
+            "calling ZonedDateTime constructor without new is invalid",
+        )?;
+        Ok((self.constant(Word::UNDEFINED)?, 0))
+    }
+
+    pub(super) fn temporal_zoned_date_time_from(&mut self, first: i32) -> Result<(i32, usize)> {
+        let result = self.temporal_to_zoned_date_time(first, Some(first + 1))?;
+        Ok((result, 2))
+    }
+
+    pub(super) fn temporal_zoned_date_time_compare(&mut self, first: i32) -> Result<(i32, usize)> {
+        let one = self.temporal_to_zoned_date_time(first, None)?;
+        let two = self.temporal_to_zoned_date_time(first + 1, None)?;
+        let cmp = self.zdt_host(ZdtOp::Compare, &[one, two])?;
+        Ok((cmp, 2))
+    }
+
+    /// `Temporal.Instant.prototype.toZonedDateTimeISO(timeZone)`.
+    pub(super) fn temporal_instant_to_zoned_date_time_iso(
+        &mut self,
+        first: i32,
+    ) -> Result<(i32, usize)> {
+        let receiver = first - 1;
+        let tz_arg = first;
+        self.temporal_host(
+            TemporalOp::RequireInstant("toZonedDateTimeISO"),
+            &[receiver],
+        )?;
+        let zdt = self.zdt_host(ZdtOp::InstantToZonedDateTimeISO, &[receiver, tz_arg])?;
+        Ok((zdt, 1))
+    }
+
+    fn temporal_zdt_to_string(&mut self, first: i32) -> Result<(i32, usize)> {
+        let receiver = first - 1;
+        let opts_arg = first;
+        self.zdt_host(ZdtOp::Require("toString"), &[receiver])?;
+        self.temporal_host(
+            TemporalOp::ValidateOptionsObject("options argument is not an object or undefined"),
+            &[opts_arg],
+        )?;
+
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let cal_reg = self.local()?;
+        let digits_reg = self.local()?;
+        let offset_reg = self.local()?;
+        let mode_reg = self.local()?;
+        let unit_reg = self.local()?;
+        let tz_reg = self.local()?;
+        self.mov(cal_reg, undefined)?;
+        self.mov(digits_reg, undefined)?;
+        self.mov(offset_reg, undefined)?;
+        self.mov(mode_reg, undefined)?;
+        self.mov(unit_reg, undefined)?;
+        self.mov(tz_reg, undefined)?;
+
+        let opts_undef =
+            self.emit_call(Callee::Host(Host::IsUndefined), &[opts_arg], (0, 0), false)?;
+        let format_label = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(opts_undef)], format_label)?;
+
+        // Alphabetical order: calendarName, fractionalSecondDigits, offset,
+        // roundingMode, smallestUnit, timeZoneName.
+        let cal =
+            self.zdt_read_string_option(opts_arg, "calendarName", ZdtOp::ValidateShowCalendarName)?;
+        self.mov(cal_reg, cal)?;
+
+        {
+            let key = self.constant(RuntimeValue::text("fractionalSecondDigits"))?;
+            let raw = self.get_member((opts_arg, key))?;
+            let skip = self.out.new_label();
+            let u = self.emit_call(Callee::Host(Host::IsUndefined), &[raw], (0, 0), false)?;
+            self.out.branch(opcode("op_jtrue"), &[Register(u)], skip)?;
+            let is_num = self.temporal_host(TemporalOp::IsNumber, &[raw])?;
+            let val_reg = self.local()?;
+            let str_path = self.out.new_label();
+            let check_digits = self.out.new_label();
+            self.out
+                .branch(opcode("op_jfalse"), &[Register(is_num)], str_path)?;
+            self.mov(val_reg, raw)?;
+            self.out.branch(opcode("op_jmp"), &[], check_digits)?;
+            self.out.bind(str_path)?;
+            let prim = self.primitive(raw, (0, 0), Hint::String)?;
+            let text = self.emit_call(Callee::Host(Host::ToStringValue), &[prim], (0, 0), false)?;
+            self.mov(val_reg, text)?;
+            self.out.bind(check_digits)?;
+            let validated =
+                self.temporal_host(TemporalOp::ValidateFractionalSecondDigits, &[val_reg])?;
+            self.mov(digits_reg, validated)?;
+            self.out.bind(skip)?;
+        }
+
+        let off = self.zdt_read_string_option(opts_arg, "offset", ZdtOp::ValidateShowOffset)?;
+        self.mov(offset_reg, off)?;
+
+        {
+            let key = self.constant(RuntimeValue::text("roundingMode"))?;
+            let raw = self.get_member((opts_arg, key))?;
+            let skip = self.out.new_label();
+            let u = self.emit_call(Callee::Host(Host::IsUndefined), &[raw], (0, 0), false)?;
+            self.out.branch(opcode("op_jtrue"), &[Register(u)], skip)?;
+            let prim = self.primitive(raw, (0, 0), Hint::String)?;
+            let text = self.emit_call(Callee::Host(Host::ToStringValue), &[prim], (0, 0), false)?;
+            let validated = self.temporal_host(TemporalOp::ValidateRoundingMode, &[text])?;
+            self.mov(mode_reg, validated)?;
+            self.out.bind(skip)?;
+        }
+        {
+            let key = self.constant(RuntimeValue::text("smallestUnit"))?;
+            let raw = self.get_member((opts_arg, key))?;
+            let skip = self.out.new_label();
+            let u = self.emit_call(Callee::Host(Host::IsUndefined), &[raw], (0, 0), false)?;
+            self.out.branch(opcode("op_jtrue"), &[Register(u)], skip)?;
+            let prim = self.primitive(raw, (0, 0), Hint::String)?;
+            let text = self.emit_call(Callee::Host(Host::ToStringValue), &[prim], (0, 0), false)?;
+            let validated = self.temporal_host(TemporalOp::ValidateUnitSyntax, &[text])?;
+            self.mov(unit_reg, validated)?;
+            self.out.bind(skip)?;
+        }
+
+        let tz =
+            self.zdt_read_string_option(opts_arg, "timeZoneName", ZdtOp::ValidateShowTimeZoneName)?;
+        self.mov(tz_reg, tz)?;
+
+        self.out.bind(format_label)?;
+        let formatted = self.zdt_host(
+            ZdtOp::ToString,
+            &[
+                receiver, cal_reg, digits_reg, offset_reg, mode_reg, unit_reg, tz_reg,
+            ],
+        )?;
+        Ok((formatted, 1))
+    }
+
+    fn temporal_zdt_get_time_zone_transition(&mut self, first: i32) -> Result<(i32, usize)> {
+        let receiver = first - 1;
+        let param = first;
+        self.zdt_host(ZdtOp::Require("getTimeZoneTransition"), &[receiver])?;
+
+        let is_undef = self.emit_call(Callee::Host(Host::IsUndefined), &[param], (0, 0), false)?;
+        let not_undef = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(is_undef)], not_undef)?;
+        self.throw_error(
+            "TypeError",
+            "Temporal.ZonedDateTime.prototype.getTimeZoneTransition requires a direction option",
+        )?;
+        self.out.bind(not_undef)?;
+
+        let dir_reg = self.local()?;
+        let is_str = self.temporal_host(TemporalOp::IsString, &[param])?;
+        let obj_path = self.out.new_label();
+        let do_lookup = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(is_str)], obj_path)?;
+        let validated_str = self.zdt_host(ZdtOp::ValidateTransitionDirection, &[param])?;
+        self.mov(dir_reg, validated_str)?;
+        self.out.branch(opcode("op_jmp"), &[], do_lookup)?;
+
+        self.out.bind(obj_path)?;
+        self.temporal_host(
+            TemporalOp::ValidateOptionsObject("directionParam must be a string or object"),
+            &[param],
+        )?;
+        let key = self.constant(RuntimeValue::text("direction"))?;
+        let raw = self.get_member((param, key))?;
+        let raw_undef = self.emit_call(Callee::Host(Host::IsUndefined), &[raw], (0, 0), false)?;
+        let has_dir = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(raw_undef)], has_dir)?;
+        self.throw_error("RangeError", "direction must be \"next\" or \"previous\"")?;
+        self.out.bind(has_dir)?;
+        let prim = self.primitive(raw, (0, 0), Hint::String)?;
+        let text = self.emit_call(Callee::Host(Host::ToStringValue), &[prim], (0, 0), false)?;
+        let validated_opt = self.zdt_host(ZdtOp::ValidateTransitionDirection, &[text])?;
+        self.mov(dir_reg, validated_opt)?;
+
+        self.out.bind(do_lookup)?;
+        let result = self.zdt_host(ZdtOp::GetTimeZoneTransition, &[receiver, dir_reg])?;
+        Ok((result, 1))
+    }
+
+    /// One `Temporal.ZonedDateTime.prototype` method or getter.
+    pub(super) fn temporal_zoned_date_time_method(
+        &mut self,
+        name: &'static str,
+        first: i32,
+    ) -> Result<(i32, usize)> {
+        let receiver = first - 1;
+        match name {
+            "equals" => {
+                self.zdt_host(ZdtOp::Require("equals"), &[receiver])?;
+                let other = self.temporal_to_zoned_date_time(first, None)?;
+                let eq = self.zdt_host(ZdtOp::Equals, &[receiver, other])?;
+                Ok((eq, 1))
+            }
+            "withTimeZone" => {
+                let res = self.zdt_host(ZdtOp::WithTimeZone, &[receiver, first])?;
+                Ok((res, 1))
+            }
+            "withCalendar" => {
+                let res = self.zdt_host(ZdtOp::WithCalendar, &[receiver, first])?;
+                Ok((res, 1))
+            }
+            "getTimeZoneTransition" => self.temporal_zdt_get_time_zone_transition(first),
+            "toString" => self.temporal_zdt_to_string(first),
+            _ => {
+                let value = self.zdt_host(ZdtOp::Get(name), &[receiver])?;
+                Ok((value, 0))
+            }
+        }
+    }
+}

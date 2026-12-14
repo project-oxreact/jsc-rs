@@ -356,7 +356,7 @@ fn temporal_instant_exposes_no_placeholders_and_survives_gc() {
         out,
         [
             "implemented diff methods: function function",
-            "absent cross-type methods: undefined false true",
+            "absent cross-type methods: function false true",
             "gc survivor: 1969-12-31T23:59:59.876543211Z -124 -123456789",
         ]
     );
