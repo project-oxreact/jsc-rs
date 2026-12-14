@@ -18,7 +18,7 @@ mod date;
 mod error;
 pub(in crate::embedding) mod function;
 mod json;
-mod live;
+pub(super) mod live;
 mod mutation;
 pub(in crate::embedding) mod private;
 mod prototypes;
@@ -33,6 +33,14 @@ const MAX_OBJECTS: usize = 4096;
 pub(in crate::embedding) const MAX_PROPERTIES: usize = 16_384;
 pub(in crate::embedding) const MAX_UNITS: usize = 1 << 20;
 
+// A retained VM cell has a stable brand, but its payload can change.
+// Only graphs detached from their original VM carry a copy of the slot.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::embedding) enum InternalSlot<T> {
+    Live,
+    Detached(T),
+}
+
 /// Keep the order supplied by own_keys or the JSON parser. Hash iteration
 /// cannot reproduce the creation order of non-index keys.
 #[derive(Clone, Debug, Default)]
@@ -44,9 +52,9 @@ pub(in crate::embedding) struct Properties {
     function: Option<function::Function>,
     constructor: Option<constructor::Constructor>,
     intrinsic: Option<prototypes::Intrinsic>,
-    date: Option<crate::date_utc::UtcDate>,
+    date: Option<InternalSlot<crate::date_utc::UtcDate>>,
     error_kind: Option<usize>,
-    regexp: Option<Arc<regexp::Pattern>>,
+    regexp: Option<InternalSlot<Arc<regexp::Pattern>>>,
     typed: Option<typed::Typed>,
     frozen: bool,
     legacy_proto: bool,
@@ -219,7 +227,23 @@ impl Snapshot<'_> {
         let (parent, intrinsic, frozen) =
             object.prototype_info().map_err(|_| Failure::Unsupported)?;
         if let Some(kind) = intrinsic {
-            let id = self.intrinsic(&object, kind, parent, frozen)?;
+            // Live intrinsic identities survive user edits. Bind them only
+            // on first exposure, without retaining unused prototype roots.
+            use crate::interpreter::PrototypeKind;
+            let token = match (self.live, kind) {
+                (Some(_), PrototypeKind::Date) => Some(self.prototypes.date),
+                (Some(_), PrototypeKind::RegExp) => Some(self.prototypes.regexp),
+                (Some(_), PrototypeKind::Error(index)) => {
+                    Some(self.prototypes.error_prototype(index))
+                }
+                _ => None,
+            };
+            let id = if let Some(token) = token {
+                self.bindings.push((token, RuntimeValue::Object(object)));
+                token
+            } else {
+                self.intrinsic(&object, kind, parent, frozen)?
+            };
             self.ids.insert(key, id);
             return Ok(id);
         }
@@ -341,6 +365,9 @@ impl Snapshot<'_> {
             properties.typed = typed;
             if let Some((owner, _)) = self.live {
                 properties.live_owner = Some(owner);
+                if properties.date.is_some() {
+                    properties.date = Some(InternalSlot::Live);
+                }
                 if object.is_error() {
                     properties.error_kind =
                         Some(self.prototypes.error_index(prototype).unwrap_or(0));
@@ -575,15 +602,15 @@ impl OpaqueJSContext {
         }
     }
 
-    // Resolve ToPropertyKey and access the receiver under the same group lock.
-    // The built-in string hint conversions never call back into client code.
+    // ToPropertyKey may invoke a live getter or a conversion method.
+    // Acquire the group lock only after those calls have completed.
     fn with_key<T>(
         &self,
         id: usize,
         action: impl FnOnce(&mut Values, Key<'_>) -> Result<T, Failure>,
     ) -> Result<T, Failure> {
+        let input = self.string_input(id)?;
         let mut values = self.values.lock().map_err(|_| Failure::Execution)?;
-        let input = date::string_input(&values, id)?;
         let primitive = match &input {
             Value::Object(object) => object.unbox()?,
             other => other,

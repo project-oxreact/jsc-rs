@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Send only opaque handles through the channel. The evaluator yields before
+//! Send handles and owned primitive results through the channel. The evaluator yields before
 //! calling C, leaving the worker free to service synchronous reentry.
 
 use super::{Arc, Evaluated, Failure, OpaqueJSContext, RuntimeValue};
@@ -17,6 +17,7 @@ pub(super) enum Action {
         receiver: usize,
         args: Vec<usize>,
     },
+    Object(usize, super::objects::live::Operation),
     Resume(Result<usize, usize>),
 }
 
@@ -28,15 +29,24 @@ pub(in crate::embedding) struct Callback {
     pub(in crate::embedding) construct: bool,
 }
 
+// Intermediate strings from ToPrimitive and JSON must not become
+// permanent entries in the C handle table. Preserve this choice on Resume.
+#[derive(Clone, Copy)]
+enum Output {
+    Handle { keep_thrown: bool },
+    Primitive { limit: usize },
+}
+
 pub(in crate::embedding) enum Reply {
     Done(Evaluated),
+    Primitive(Option<super::Value>),
     Host(Callback),
 }
 
 pub(in crate::embedding) struct Script {
     context: Arc<OpaqueJSContext>,
     action: Action,
-    keep_thrown: bool,
+    output: Output,
     queued: Option<Instant>,
 }
 
@@ -87,7 +97,7 @@ impl Script {
             now
         });
         self.context
-            .advance(session, self.action, self.keep_thrown, stats, start)
+            .advance(session, self.action, self.output, stats, start)
     }
 }
 
@@ -111,9 +121,28 @@ impl OpaqueJSContext {
 
     pub(super) fn drive(
         self: &Arc<Self>,
-        mut action: Action,
+        action: Action,
         keep_thrown: bool,
     ) -> Result<Evaluated, Failure> {
+        match self.request(action, Output::Handle { keep_thrown })? {
+            Reply::Done(value) => Ok(value),
+            _ => Err(Failure::Execution),
+        }
+    }
+
+    pub(super) fn drive_primitive(
+        self: &Arc<Self>,
+        action: Action,
+        limit: usize,
+    ) -> Result<Option<super::Value>, Failure> {
+        match self.request(action, Output::Primitive { limit })? {
+            Reply::Primitive(value) => Ok(value),
+            Reply::Done(Evaluated::Thrown(id)) => Err(Failure::Thrown(id)),
+            _ => Err(Failure::Execution),
+        }
+    }
+
+    fn request(self: &Arc<Self>, mut action: Action, output: Output) -> Result<Reply, Failure> {
         let evaluator = self
             .evaluator
             .get_or_init(Evaluator::spawn)
@@ -126,11 +155,11 @@ impl OpaqueJSContext {
             let reply = request.script(Script {
                 context: self.clone(),
                 action,
-                keep_thrown,
+                output,
                 queued,
             })?;
             match reply {
-                Reply::Done(result) => return Ok(result),
+                Reply::Done(_) | Reply::Primitive(_) => return Ok(reply),
                 Reply::Host(callback) => {
                     action = Action::Resume(ffi::invoke_host(self.id, callback));
                 }
@@ -142,7 +171,7 @@ impl OpaqueJSContext {
         &self,
         session: &mut Persistent,
         action: Action,
-        keep_thrown: bool,
+        output: Output,
         stats: &mut ScriptStats,
         start: Option<Instant>,
     ) -> Result<Reply, Failure> {
@@ -188,6 +217,13 @@ impl OpaqueJSContext {
                 }
                 result
             }
+            Action::Object(id, op) => {
+                use super::objects::live::Started;
+                match op.start(self, session, id)? {
+                    Started::Value(value) => return Ok(Reply::Done(Evaluated::Normal(value))),
+                    Started::Step(step) => step,
+                }
+            }
             Action::Resume(answer) => {
                 let result = match answer {
                     Ok(id) => self.import(session, id).map(Ok),
@@ -203,16 +239,20 @@ impl OpaqueJSContext {
         loop {
             match step {
                 Ok(Step::Done(Outcome::Value(v))) => {
+                    if let Output::Primitive { limit } = output {
+                        return self
+                            .primitive_result(session, v, limit)
+                            .map(Reply::Primitive);
+                    }
                     return self
                         .export(session, v)
                         .map(Evaluated::Normal)
                         .map(Reply::Done);
                 }
                 Ok(Step::Done(Outcome::Thrown(v))) => {
-                    return Ok(Reply::Done(if keep_thrown {
-                        Evaluated::Thrown(self.export(session, v)?)
-                    } else {
-                        Evaluated::Discarded
+                    return Ok(Reply::Done(match output {
+                        Output::Handle { keep_thrown: false } => Evaluated::Discarded,
+                        _ => Evaluated::Thrown(self.export(session, v)?),
                     }));
                 }
                 Ok(Step::Host(call)) => {

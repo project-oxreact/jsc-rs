@@ -354,12 +354,4 @@ impl ObjectRef {
     pub(crate) fn embedding_new_error(&self, kind: usize) -> Result<R, Error> {
         self.0.realm.error_object(kind, None, None)
     }
-
-    pub(crate) fn embedding_conversion(&self, numeric: bool) -> Result<R, Error> {
-        if numeric {
-            self.0.realm.number_constructor_value()
-        } else {
-            self.0.realm.string_constructor_value()
-        }
-    }
 }

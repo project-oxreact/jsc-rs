@@ -214,7 +214,7 @@ impl Writer<'_> {
                 } => {
                     // Date.toJSON runs before cycle detection, even when
                     // the Date has an enumerable property pointing to itself.
-                    if let Some(date) = properties.date
+                    if let Some(super::InternalSlot::Detached(date)) = properties.date
                         && super::date::uses_date_json(self.values, id, date, &mut self.probes)?
                     {
                         if let Ok(iso) = date.to_iso_string() {

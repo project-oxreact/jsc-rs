@@ -61,6 +61,9 @@ const GROUPS: &str = "groups";
 // continue to use the original pattern. Already escaped slashes and slashes
 // inside character classes cannot terminate the literal.
 fn literal_source(pattern: &[u16]) -> Arc<[u16]> {
+    if pattern.is_empty() {
+        return "(?:)".encode_utf16().collect();
+    }
     let mut units = Vec::with_capacity(pattern.len());
     let mut in_class = false;
     let mut escaped = false;

@@ -106,6 +106,10 @@ impl OpaqueJSContextGroup {
         Self::decrement(id, |group| &mut group.references);
     }
 
+    pub(super) fn owner_id(object: usize) -> Option<usize> {
+        REGISTRY.lock().ok()?.owners.get(&object).copied()
+    }
+
     pub(in crate::embedding) fn owner(object: usize) -> Option<usize> {
         let mut registry = REGISTRY.lock().ok()?;
         let id = *registry.owners.get(&object)?;

@@ -164,7 +164,7 @@ impl Prototypes {
     ) -> Properties {
         Properties {
             prototype,
-            date: time.map(crate::date_utc::UtcDate::new),
+            date: time.map(|ms| super::InternalSlot::Detached(crate::date_utc::UtcDate::new(ms))),
             frozen,
             ..Properties::default()
         }

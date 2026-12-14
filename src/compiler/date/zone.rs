@@ -3,6 +3,7 @@
 //! read through [`crate::date_zone`]. Without the feature there is no zone: every operation
 //! that needs one returns None, which the caller reports as an unsupported call. Only
 //! strings that name their own zone (or none that matters) can be parsed then.
+//! A portable C evaluator may supply its own UTC date-time formatter.
 
 use super::{Field, Format, SetField};
 
@@ -99,7 +100,9 @@ mod local {
 
     /// No local time zone is available. See the module documentation.
     #[derive(Default)]
-    pub(in crate::compiler) struct Zone(());
+    pub(in crate::compiler) struct Zone {
+        pub(in crate::compiler) formatter: Option<fn(f64) -> Option<String>>,
+    }
 
     impl Zone {
         pub(in crate::compiler) fn get(&mut self, _: Field, time: f64) -> Option<f64> {
@@ -130,8 +133,14 @@ mod local {
             (!needed).then_some(value)
         }
 
-        pub(in crate::compiler) fn format(&mut self, _: Format, time: f64) -> Option<String> {
-            (!time.is_finite()).then(|| "Invalid Date".into())
+        pub(in crate::compiler) fn format(&mut self, format: Format, time: f64) -> Option<String> {
+            if !time.is_finite() {
+                return Some("Invalid Date".into());
+            }
+            match format {
+                Format::DateAndTime => self.formatter?(time),
+                _ => None,
+            }
         }
     }
 }

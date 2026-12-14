@@ -159,3 +159,167 @@ fn warm_calls_charge_the_full_budget_across_the_inline_argument_boundary() {
         assert_eq!(result.value().as_scalar().unwrap().as_number(), Some(1.));
     }
 }
+
+#[test]
+fn recursive_throws_charge_host_dispatch_and_unwind_once() {
+    let seen = std::cell::Cell::new(None);
+    let mut app = Context::new(&[("fail", 1)], &[], |_, args| {
+        let value = args[0].as_scalar().unwrap().as_number().unwrap();
+        assert_eq!(seen.replace(Some(value)), None, "replayed host effect");
+        Err(Primitive::Number(value + 40.))
+    })
+    .unwrap();
+    let source = r#"(function run(a, b, c) {
+        "use strict";
+        const n = arguments.length;
+        function descend(k) {
+            if (!k) return fail(n + (a || 0) + (b || 0) + (c || 0));
+            try { return descend(k - 1); }
+            catch (e) { throw e + 1; }
+        }
+        try { return descend(2); }
+        catch (e) { if (n % 2) throw e; return e; }
+    })"#;
+    let run = app
+        .evaluate(&source.encode_utf16().collect::<Vec<_>>(), 5000)
+        .unwrap();
+    let args = [
+        Primitive::Number(1.),
+        Primitive::Number(2.),
+        Primitive::Number(3.),
+    ];
+    // Interpreter thresholds for the first observable effect and completion.
+    let boundaries = [(76, 88, 0.), (78, 89, 2.), (80, 92, 5.), (82, 93, 9.)];
+    let mut saved = Vec::new();
+    for (n, (dispatch, done, input)) in boundaries.into_iter().enumerate() {
+        for budget in [dispatch - 1, dispatch, done - 1, done, done + 1] {
+            let result = app.call(&run, &args[..n], budget);
+            assert_eq!(seen.take(), (budget >= dispatch).then_some(input));
+            assert_eq!(app.remaining_instructions(), budget.saturating_sub(done));
+            if budget < done {
+                assert!(matches!(
+                    result,
+                    Err(Error::Engine(jsc_rs::interpreter::Error::BudgetExceeded(_)))
+                ));
+            } else {
+                let handle = match result {
+                    Ok(value) if n % 2 == 0 => value,
+                    Err(Error::Thrown(value)) if n % 2 == 1 => value,
+                    other => panic!("arity {n}, budget {budget}: {other:?}"),
+                };
+                assert_eq!(
+                    handle.value().as_scalar().unwrap().as_number(),
+                    Some(input + 42.)
+                );
+                if budget == done {
+                    saved.push(handle);
+                }
+            }
+            app.collect().unwrap();
+        }
+    }
+    for (handle, expected) in saved.iter().zip([42., 44., 47., 51.]) {
+        assert_eq!(
+            handle.value().as_scalar().unwrap().as_number(),
+            Some(expected)
+        );
+    }
+}
+
+#[test]
+fn rejection_notifications_keep_distinct_promises_and_captured_reasons_alive() {
+    use jsc_rs::jobs::RejectionOperation::{Handle, Reject};
+    use jsc_rs::modules::RejectionKind::{Tracker, Unhandled};
+
+    let mut app = Context::with_checkpoints(&[], &[], |_, _| unreachable!()).unwrap();
+    app.set_rejection_tracking(true).unwrap();
+    let source = r#"(function reject(x, handled) {
+        const p = Promise.reject(() => ++x);
+        if (handled) p.catch(() => {});
+        return p;
+    })"#;
+    let reject = app
+        .evaluate(&source.encode_utf16().collect::<Vec<_>>(), 5000)
+        .unwrap();
+    let promises = [(10., true), (20., false)].map(|(x, handled)| {
+        let args = [Primitive::Number(x), Primitive::Boolean(handled)];
+        let promise = app.call(&reject, &args, 5000).unwrap();
+        assert_eq!(app.checkpoint(1, 5000).unwrap(), usize::from(handled));
+        promise
+    });
+    let events = app.take_rejection_events();
+    assert_eq!(
+        events.iter().map(|e| e.kind).collect::<Vec<_>>(),
+        [Tracker(Reject), Tracker(Handle), Tracker(Reject), Unhandled]
+    );
+    assert_ne!(promises[0].value(), promises[1].value());
+    let (pairs, _) = events.as_chunks::<2>();
+    for ([first, second], promise) in pairs.iter().zip(promises) {
+        assert_eq!(first.promise.value(), promise.value());
+        assert_eq!(second.promise.value(), promise.value());
+        assert_eq!(first.reason.value(), second.reason.value());
+    }
+    // Keep only one reason from each pair across collection.
+    let reasons = [events[1].reason.clone(), events[2].reason.clone()];
+    drop(events);
+    drop(reject);
+    app.collect().unwrap();
+    for (reason, expected) in reasons.iter().zip([11., 21.]) {
+        let value = app.call(reason, &[], 5000).unwrap();
+        assert_eq!(
+            value.value().as_scalar().unwrap().as_number(),
+            Some(expected)
+        );
+        app.collect().unwrap();
+    }
+}
+
+#[test]
+fn host_exception_rejects_a_reaction_but_escapes_a_queued_callback() {
+    use jsc_rs::jobs::RejectionOperation::Reject;
+    use jsc_rs::modules::RejectionKind::{Tracker, Unhandled};
+
+    let mut effects = Vec::new();
+    let mut app = Context::with_checkpoints(&[("fail", 1)], &[], |_, args| {
+        let n = args[0].as_scalar().unwrap().as_number().unwrap();
+        effects.push(n);
+        Err(Primitive::Number(n + 1.))
+    })
+    .unwrap();
+    app.set_rejection_tracking(true).unwrap();
+    let source = r#"(() => {
+        const p = Promise.resolve(40).then(fail);
+        queueMicrotask(() => fail(50));
+        queueMicrotask(() => {});
+        return p;
+    })"#;
+    let run = app
+        .evaluate(&source.encode_utf16().collect::<Vec<_>>(), 5000)
+        .unwrap();
+    let promise = app.call(&run, &[], 5000).unwrap();
+    assert_eq!(app.checkpoint(1, 5000).unwrap(), 1);
+    let rejected = app.take_rejection_events();
+    assert_eq!(rejected.len(), 1);
+    assert_eq!(rejected[0].kind, Tracker(Reject));
+    assert_eq!(rejected[0].promise.value(), promise.value());
+    let Err(Error::Thrown(thrown)) = app.checkpoint(2, 5000) else {
+        panic!("expected queued exception")
+    };
+    assert_eq!(app.pending_microtasks(), 1);
+    assert!(app.take_rejection_events().is_empty());
+    app.collect().unwrap();
+    assert_eq!(app.checkpoint(1, 5000).unwrap(), 1);
+    let reports = app.take_rejection_events();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].kind, Unhandled);
+    assert_eq!(reports[0].promise.value(), promise.value());
+    assert_eq!(reports[0].reason.value(), rejected[0].reason.value());
+    app.collect().unwrap();
+    drop(app);
+    assert_eq!(effects, [40., 50.]);
+    assert_eq!(thrown.value().as_scalar().unwrap().as_number(), Some(51.));
+    assert_eq!(
+        reports[0].reason.value().as_scalar().unwrap().as_number(),
+        Some(41.)
+    );
+}

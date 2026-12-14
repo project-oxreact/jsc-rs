@@ -6,6 +6,7 @@ use crate::embedding::ffi::{ClassHook, DONT_ENUM, READ_ONLY};
 use crate::interpreter::WellKnown;
 
 struct Import<'a> {
+    owner: usize,
     session: &'a mut Persistent,
     global: ObjectRef,
     prototypes: Prototypes,
@@ -67,9 +68,9 @@ impl Import<'_> {
                         )
                     }
                 }
-            } else if let Some(date) = p.date {
+            } else if let Some(InternalSlot::Detached(date)) = p.date {
                 self.global.embedding_new_date(date.get_time())
-            } else if let Some(pattern) = &p.regexp {
+            } else if let Some(InternalSlot::Detached(pattern)) = &p.regexp {
                 self.global
                     .embedding_new_regexp(&pattern.raw, pattern.flags)
             } else if let Some(kind) = p.error_kind {
@@ -267,6 +268,11 @@ impl Import<'_> {
             }
             for key in &p.ordered {
                 let slot = p.lookup[key];
+                // Like live_set, retain a foreign cause in the group. A
+                // second VM must never receive the original realm's Rc.
+                if p.error_kind.is_some() && properties::foreign(values, self.owner, slot.id) {
+                    continue;
+                }
                 let v = self.resolve(values, slot.id)?;
                 if array && key.as_ref() == mutation::LENGTH {
                     object.embedding_put(PropertyKey::string(key.as_ref()), v, None)
@@ -306,6 +312,7 @@ impl OpaqueJSContext {
         };
         let mut values = self.values.lock().map_err(|_| Failure::Execution)?;
         let mut graph = Import {
+            owner: self.id,
             session,
             global,
             prototypes: self.prototypes,
@@ -323,6 +330,12 @@ impl OpaqueJSContext {
                     *values.typed_peers.entry(id).or_default() += 1;
                 } else {
                     props.live_owner = Some(self.id);
+                    if props.date.is_some() {
+                        props.date = Some(InternalSlot::Live);
+                    }
+                    if props.regexp.is_some() {
+                        props.regexp = Some(InternalSlot::Live);
+                    }
                 }
             }
             self.bind(graph.session, id, v);

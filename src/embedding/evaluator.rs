@@ -138,7 +138,19 @@ impl Evaluator {
             .spawn(move || {
                 let _slot = slot;
                 // The realm is built here, on the thread that will own it.
-                let mut session = catch_unwind(Persistent::new).ok().flatten();
+                let mut session = catch_unwind(|| {
+                    let session = Persistent::new()?;
+                    #[cfg(not(feature = "system-icu"))]
+                    let session = session
+                        .with_date_formatter(super::context::OpaqueJSContext::portable_date_text);
+                    let super::RuntimeValue::Object(global) = session.global_this().ok()? else {
+                        return None;
+                    };
+                    global.install_embedding_conversions().ok()?;
+                    Some(session)
+                })
+                .ok()
+                .flatten();
                 // The loop ends when the context drops its sender.
                 let mut stats = ScriptStats::default();
                 for job in receiver {

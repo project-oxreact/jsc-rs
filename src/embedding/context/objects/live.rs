@@ -4,9 +4,11 @@
 
 use super::*;
 mod import;
+mod primitive;
 mod properties;
 use crate::compiler::Persistent;
 use crate::embedding::context::OpaqueJSContextGroup;
+pub(in crate::embedding::context) use primitive::{Operation, Started};
 pub(super) use properties::OwnedKey;
 use properties::symbol_key;
 
@@ -71,6 +73,12 @@ impl OpaqueJSContext {
         let bindings = std::mem::take(&mut graph.bindings);
         self.publish(graph, root)?;
         for (id, value) in bindings {
+            if self.prototypes.shared(id) {
+                let mut values = self.values.lock().map_err(|_| Failure::Execution)?;
+                mutation::edit(&mut values, id)
+                    .ok_or(Failure::Execution)?
+                    .live_owner = Some(self.id);
+            }
             self.bind(session, id, value);
         }
         self.sweep_if_needed(session, [root])?;
@@ -111,6 +119,25 @@ impl OpaqueJSContext {
     pub(super) fn live_owner(&self, id: usize) -> Option<usize> {
         let values = self.values.lock().ok()?;
         mutation::data(values.get(&id))?.1.live_owner
+    }
+
+    pub(super) fn new_live_builtin(
+        &self,
+        create: impl FnOnce(ObjectRef) -> Result<RuntimeValue, crate::interpreter::Error>
+        + Send
+        + 'static,
+    ) -> Result<usize, Failure> {
+        let id = self.global_object().ok_or(Failure::Execution)?;
+        self.on_object(self.id, id, move |ctx, session, global| {
+            let value = create(global).map_err(|_| Failure::Execution)?;
+            ctx.export(session, value)
+        })
+    }
+
+    // Error graphs are validated and charged before promotion. From
+    // the first public operation onwards the VM owns the instance and slots.
+    pub(super) fn promote_builtin(&self, id: usize) -> Result<usize, Failure> {
+        self.on_object(self.id, id, move |_, _, _| Ok(id))
     }
 
     fn on_object<T: Send + 'static>(

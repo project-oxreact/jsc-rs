@@ -98,11 +98,71 @@ static void ranges(JSContextRef c)
     print_range(c, JSValueToObject(c, run(c, "new DataView(moved,2,4)"), NULL));
 }
 
+static void overlap(JSContextRef c, JSContextRef peer)
+{
+    JSObjectRef bytes = JSValueToObject(c, run(c,
+        "var store=new ArrayBuffer(24,{maxByteLength:64});"
+        "var left=new Uint8Array(store,3,8),right=new Uint16Array(store,6,4);"
+        "left[0]=11; left[3]=7; left[4]=8; right[3]=99; left"), NULL);
+    JSObjectRef words = JSValueToObject(c, run(c, "right"), NULL);
+    JSObjectRef buf = JSObjectGetTypedArrayBuffer(c, bytes, NULL);
+    assert(buf && buf == JSObjectGetTypedArrayBuffer(c, words, NULL));
+    JSObjectRef middle = JSObjectMakeTypedArrayWithArrayBufferAndOffset(c,
+        kJSTypedArrayTypeUint8Array, buf, 6, 4, NULL);
+    // The pinned lengthless C constructor aborts on resizable storage.
+    // Compare a JS tracking view with the fixed C view on the same buffer.
+    JSObjectRef all = JSValueToObject(c, run(c, "new Uint8Array(store)"), NULL);
+    assert(middle && all);
+    JSValueProtect(c, bytes);
+    JSValueProtect(c, words);
+    JSValueProtect(c, middle);
+    JSValueProtect(c, all);
+    assert(JSObjectGetTypedArrayByteOffset(c, bytes, NULL) == 3);
+    assert(JSObjectGetTypedArrayByteOffset(c, words, NULL) == 6);
+    assert(JSObjectGetTypedArrayByteOffset(c, middle, NULL) == 6);
+    assert(JSObjectGetTypedArrayByteLength(c, words, NULL) == 8);
+    install(peer, "middle", middle);
+    install(peer, "all", all);
+    assert(run(peer, "middle.buffer") == buf);
+    assert(run(peer, "all.buffer") == buf);
+    JSValueRef ex = NULL;
+    JSObjectSetPropertyAtIndex(c, middle, 1, JSValueMakeNumber(c, 61), &ex);
+    assert(!ex && JSValueToNumber(c, run(c, "left[4]"), NULL) == 61);
+    run(peer, "middle[0]=52");
+    assert(JSValueToNumber(c, JSObjectGetPropertyAtIndex(c, bytes, 3, NULL), NULL) == 52);
+    assert(JSValueToBoolean(c, run(c, "left[0]===11 && right[3]===99")));
+    run(c, "store.resize(9)");
+    assert(JSObjectGetTypedArrayLength(c, middle, NULL) == 0);
+    assert(JSObjectGetTypedArrayLength(c, words, NULL) == 0);
+    print_range(c, all);
+    run(c, "store.resize(30)");
+    print_range(c, all);
+    assert(JSValueToBoolean(peer, run(peer, "middle[0]===52 && middle[1]===61 && middle[3]===0")));
+    run(c, "left=null;right=null;store=null");
+    JSGarbageCollect(c);
+    JSGarbageCollect(peer);
+    // The API returns the backing base, even for a nonzero byteOffset.
+    // Reacquire it after every intervening API call.
+    unsigned char *p = JSObjectGetTypedArrayBytesPtr(c, words, &ex);
+    assert(p && !ex && p[3] == 11 && p[6] == 52 && p[7] == 61);
+    p[8] = 73;
+    assert(JSValueToNumber(peer, run(peer, "middle[2]"), NULL) == 73);
+    run(peer, "all[7]=29");
+    p = JSObjectGetTypedArrayBytesPtr(c, bytes, &ex);
+    assert(p && !ex && p[7] == 29);
+    puts("overlap offsets=3,6,6 peer=52,29,73");
+    JSValueUnprotect(c, all);
+    JSValueUnprotect(c, middle);
+    JSValueUnprotect(c, words);
+    JSValueUnprotect(c, bytes);
+}
+
 int main(void)
 {
     JSGlobalContextRef a = JSGlobalContextCreate(NULL);
     JSGlobalContextRef b = JSGlobalContextCreateInGroup(JSContextGetGroup(a), NULL);
     ranges(a);
+    overlap(a, b);
     install(a, "host", JSObjectMakeFunctionWithCallback(a, NULL, host));
     JSObjectRef root = JSValueToObject(a, run(a, "var a=new Uint8Array([1,2,3,4]); var b=a.subarray(2); a"), NULL);
     JSValueProtect(a, root);
@@ -121,10 +181,17 @@ int main(void)
     assert(!atomic_load(&releases));
     external[1] = 22;
     printf("external %u %.0f\n", (unsigned)external[2], JSValueToNumber(a, run(a, "alias[0]"), NULL));
+    install(b, "foreignAlias", run(a, "alias"));
+    run(a, "alias=null");
     JSValueUnprotect(a, root);
     JSGlobalContextRelease(a);
     JSGarbageCollect(b);
+    assert(!atomic_load(&releases));
     assert(JSValueToNumber(b, run(b, "shared[2]"), NULL) == 99);
+    run(b, "foreignAlias[1]=41");
+    assert(external[2] == 41);
+    external[3] = 19;
+    assert(JSValueToNumber(b, run(b, "foreignAlias[2]"), NULL) == 19);
     JSGlobalContextRelease(b);
     printf("released %u\n", atomic_load(&releases));
     assert(atomic_load(&releases) == 1);

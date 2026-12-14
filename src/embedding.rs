@@ -283,12 +283,13 @@ mod tests;
 const INSTRUCTION_BUDGET: usize = 10_000_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u64)]
 enum Failure {
     Syntax,
     Unsupported,
     Binding,
     Execution,
+    /// A script or callback supplied its own exception value.
+    Thrown(usize),
 }
 
 /// Defer allocating a thrown object until the client requests it.

@@ -159,7 +159,7 @@ impl OpaqueJSContext {
             .filter(|context| context.group_id == self.group_id)
     }
 
-    fn worker(&self) -> Result<&Evaluator, Failure> {
+    pub(super) fn worker(&self) -> Result<&Evaluator, Failure> {
         self.evaluator
             .get_or_init(Evaluator::spawn)
             .as_ref()
@@ -224,8 +224,8 @@ impl OpaqueJSContext {
         value: usize,
         function: usize,
     ) -> Result<InstanceOf, Failure> {
-        // Errors, dates and C objects have no identity in the realm. Their
-        // published chain shares prototype handles with it.
+        // A detached or foreign object has no identity in this realm.
+        // Its published chain can still share prototype handles with it.
         let detached = matches!(
             self.decode(value).ok_or(Failure::Unsupported)?,
             Value::Object(_) | Value::Exception(_)
