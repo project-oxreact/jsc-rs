@@ -14,9 +14,11 @@ per shard with a fixed worker count. Shard names and contents are stable.
 
 ```sh
 export WEBKIT_SOURCE=/path/to/WebKit
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target}"
+cargo build --locked --release --all-features
 export NATIVE_JSC_BIN=$WEBKIT_RELEASE/bin/jsc
 python3 tools/parity/port3/suite_driver.py \
-  --native "$NATIVE_JSC_BIN" --rust ../round3/before --webkit "$WEBKIT_SOURCE" \
+  --native "$NATIVE_JSC_BIN" --rust "$CARGO_TARGET_DIR/release/jsc" --webkit "$WEBKIT_SOURCE" \
   --prefix test/intl402/Segmenter --limit 2 \
   --shard-size 1 --jobs 2 --out-dir /tmp/t262-smoke
 ```
