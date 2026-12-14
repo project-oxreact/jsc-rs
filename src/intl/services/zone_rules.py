@@ -54,7 +54,11 @@ def timeline(zone):
                 break
             if t <= cursor or t % 1000:
                 raise ValueError((zone, cursor, t))
-            events.append((int(t) // 1000, offset(t)))
+            # ICU also reports changes between standard time and DST with
+            # an unchanged total offset. Only offset changes are observable.
+            current = offset(t)
+            if current != (events[-1][1] if events else initial):
+                events.append((int(t) // 1000, current))
             cursor = t
         check(zone)
         history = [(t, o) for t, o in events if t < START]

@@ -90,6 +90,51 @@ fn pinned_rules_cover_all_links_and_primary_names() {
 }
 
 #[test]
+fn transition_search_skips_rule_only_changes_and_respects_time_limits() {
+    use jsc_rs::calendar::Int64Milliseconds as Time;
+    for (zone, ms, previous, next) in [
+        (
+            "Europe/London",
+            0,
+            Some(-59_004_000_000),
+            Some(57_722_400_000),
+        ),
+        (
+            "Africa/Tripoli",
+            1_609_459_200_000,
+            Some(1_364_515_200_000),
+            None,
+        ),
+        ("UTC", 0, None, None),
+    ] {
+        let rules = named_zone(zone).unwrap().rules().unwrap();
+        #[cfg(feature = "system-icu")]
+        let mut live = jsc_rs::date_zone::DateCache::new(zone).unwrap();
+        for (forward, expected) in [(false, previous), (true, next)] {
+            assert_eq!(rules.transition(ms, forward), expected, "{zone}");
+            #[cfg(feature = "system-icu")]
+            assert_eq!(live.transition(ms, forward).unwrap(), expected, "{zone}");
+        }
+    }
+    let zone = "America/New_York";
+    let rules = named_zone(zone).unwrap().rules().unwrap();
+    for (ms, forward) in [
+        (Time::MAX_ECMASCRIPT_TIME, true),
+        (Time::MIN_ECMASCRIPT_TIME, false),
+    ] {
+        assert_eq!(rules.transition(ms, forward), None);
+        #[cfg(feature = "system-icu")]
+        assert_eq!(
+            jsc_rs::date_zone::DateCache::new(zone)
+                .unwrap()
+                .transition(ms, forward)
+                .unwrap(),
+            None
+        );
+    }
+}
+
+#[test]
 fn portable_offsets_gaps_folds_and_cycle_edges() {
     let ny = named_zone("US/Eastern").unwrap().rules().unwrap();
     let spring = 1_615_705_200_000;
@@ -133,6 +178,40 @@ fn portable_offsets_gaps_folds_and_cycle_edges() {
             ny.transition(edge + cycle, forward),
             Some(transition + cycle)
         );
+    }
+}
+
+#[cfg(feature = "system-icu")]
+#[test]
+fn every_historical_and_first_cycle_change_matches_live_icu() {
+    use jsc_rs::{calendar::Int64Milliseconds as Time, date_zone::DateCache};
+    const END: i64 = 16_725_225_600_000; // 2500-01-01T00:00Z
+    for primary in supported_values("timeZone").unwrap() {
+        let rules = named_zone(primary).unwrap().rules().unwrap();
+        let mut live = DateCache::new(primary).unwrap();
+        let mut cursor = Time::MIN_ECMASCRIPT_TIME;
+        loop {
+            let next = rules.transition(cursor, true);
+            assert_eq!(
+                next,
+                live.transition(cursor, true).unwrap(),
+                "{primary} {cursor}"
+            );
+            let Some(t) = next.filter(|&t| t < END) else {
+                break;
+            };
+            assert!(t > cursor);
+            assert_eq!(rules.transition(t + 1, false), Some(t));
+            assert_ne!(rules.offset_at(t - 1), rules.offset_at(t));
+            for ms in [t - 1, t] {
+                assert_eq!(
+                    Some(rules.offset_at(ms)),
+                    live.offset_at(ms),
+                    "{primary} {ms}"
+                );
+            }
+            cursor = t;
+        }
     }
 }
 

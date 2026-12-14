@@ -114,6 +114,12 @@ impl ZoneRules {
     /// First change strictly after the instant, or strictly before it when
     /// next is false. The first cycle's predecessor belongs to the history.
     pub fn transition(self, ms: i64, next: bool) -> Option<i64> {
+        use crate::calendar::Int64Milliseconds as Time;
+        self.find_change(ms, next)
+            .filter(|t| (Time::MIN_ECMASCRIPT_TIME..=Time::MAX_ECMASCRIPT_TIME).contains(t))
+    }
+
+    fn find_change(self, ms: i64, next: bool) -> Option<i64> {
         let t = self.0;
         if ms < START || t.cycle.is_empty() {
             if !next {

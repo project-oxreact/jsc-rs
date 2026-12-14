@@ -109,8 +109,26 @@ def probe(binary, system):
         print(JSON.stringify([row,f.resolvedOptions().timeZone,...dates.map(t=>f.format(t))]));
     """)
     if system:
+        compare(binary, "consumer zone transitions", zones, """
+            const result = [];
+            for (const ns of [0n, 1609459200000000000n]) {
+                const z = new Temporal.ZonedDateTime(ns, row);
+                const prev = z.getTimeZoneTransition("previous"), next = z.getTimeZoneTransition("next");
+                result.push([z.timeZoneId, z.offset, prev?.epochMilliseconds, next?.epochMilliseconds]);
+            }
+            print(JSON.stringify(result));
+        """)
+        values = dict(line.split("\t") for line in (SERVICES / "values.tsv").read_text().splitlines())
+        calendars = values["calendar"].split(",") + ["islamic", "islamicc", "ethiopic-amete-alem", "notreal"]
+        compare(binary, "calendar options and aliases", calendars, """
+            const f = new Intl.DateTimeFormat("en-US", {calendar:row, timeZone:"UTC"});
+            print(JSON.stringify([f.resolvedOptions(),f.format(1582999312789),f.formatToParts(1582999312789)]));
+        """)
         tags = [line.split("\t")[0] for line in (SERVICES / "locales.tsv").read_text().splitlines()]
-        compare(binary, "ICU date locales", tags, """
+        requests = [tag + extension for tag in tags for extension in (
+            "", "-u-ca-aaaa-nu-zzzz", "-u-ca-iso8601-nu-arab", "-u-ca-islamic", "-u-nu-hanidec"
+        )]
+        compare(binary, "ICU date locales and extensions", requests, """
             const f=new Intl.DateTimeFormat(["zz",row],{timeZone:"UTC"});
             print(JSON.stringify([row,f.resolvedOptions(),f.format(1582999312789),f.formatToParts(1582999312789)]));
         """)
