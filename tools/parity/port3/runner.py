@@ -19,6 +19,7 @@ Exit status: 0 the runner completed (individual Rust failures are evidence),
 from __future__ import annotations
 
 import argparse
+import collections
 import concurrent.futures
 import json
 import os
@@ -27,6 +28,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import uuid
 
 PIN = "6468bf53e0a3a1fb364fc0bd894b35dbc50af01b"
@@ -98,24 +100,181 @@ class BlobError(RuntimeError):
 
 
 class BlobStore:
-    def __init__(self, checkout: str, revision: str = PIN):
+    """Bounded, offline reader over the pinned Test262 Git tree.
+
+    A single `git cat-file --batch` process serves every requested path in one
+    call. Lazy promisor fetches are disabled, missing objects are remembered so
+    a later read cannot be confused with a neighbouring blob, and the cache is
+    bounded with an LRU that keeps the small harness files pinned.
+    """
+
+    GIT_FLAGS = ("--no-lazy-fetch",)
+    HARNESS = ("harness/sta.js", "harness/assert.js", "harness/doneprintHandle.js")
+
+    def __init__(
+        self,
+        checkout: str,
+        revision: str = PIN,
+        max_bytes: int = 64 * 1024 * 1024,
+        max_entries: int = 4096,
+    ):
         self.checkout = checkout
         self.revision = revision
-        self.cache: dict[str, bytes] = {}
+        self.max_bytes = max_bytes
+        self.max_entries = max_entries
+        self.cache: collections.OrderedDict[str, bytes] = collections.OrderedDict()
+        self.cache_bytes = 0
+        self.missing: set[str] = set()
+        self.pinned: set[str] = set()
+        self.batch_calls = 0
+        self.lock = threading.RLock()
+
+    @staticmethod
+    def normalize(relative: str) -> str:
+        return relative.removeprefix("JSTests/test262/")
+
+    def _batch(self, names: list[str]) -> dict[str, bytes]:
+        if not names:
+            return {}
+        request = "".join(
+            f"{self.revision}:JSTests/test262/{name}\n" for name in names
+        ).encode()
+        env = {
+            **os.environ,
+            "GIT_NO_LAZY_FETCH": "1",
+            "GIT_OPTIONAL_LOCKS": "0",
+            "GIT_TERMINAL_PROMPT": "0",
+        }
+        try:
+            process = subprocess.run(
+                ["git", *self.GIT_FLAGS, "-C", self.checkout, "cat-file", "--batch"],
+                input=request,
+                capture_output=True,
+                timeout=120,
+                env=env,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise BlobError(f"git cat-file failed: {error}") from error
+        if process.returncode != 0:
+            raise BlobError(
+                "git cat-file failed: "
+                + process.stderr.decode("utf-8", "replace").strip()[:240]
+            )
+        self.batch_calls += 1
+        data = process.stdout
+        position = 0
+        found: dict[str, bytes] = {}
+        for name in names:
+            end = data.find(b"\n", position)
+            if end < 0:
+                raise BlobError(f"truncated git cat-file response for {name}")
+            header = data[position:end]
+            position = end + 1
+            fields = header.split()
+            if not fields:
+                raise BlobError(f"empty git cat-file response for {name}")
+            if fields[-1] == b"missing":
+                self.missing.add(name)
+                continue
+            if fields[-1] == b"ambiguous":
+                raise BlobError(f"ambiguous git object for {name}")
+            try:
+                size = int(fields[-1])
+            except ValueError as error:
+                raise BlobError(f"bad git cat-file header for {name}: {header!r}") from error
+            if position + size + 1 > len(data):
+                raise BlobError(f"truncated git cat-file body for {name}")
+            blob = data[position : position + size]
+            position += size
+            if data[position : position + 1] != b"\n":
+                raise BlobError(f"missing git cat-file terminator for {name}")
+            position += 1
+            found[name] = blob
+        if position != len(data):
+            raise BlobError(
+                f"unexpected trailing git cat-file data for {len(names)} requests"
+            )
+        return found
+
+    def _insert(self, name: str, blob: bytes, pin: bool = False) -> None:
+        previous = self.cache.pop(name, None)
+        if previous is not None:
+            self.cache_bytes -= len(previous)
+        self.cache[name] = blob
+        self.cache_bytes += len(blob)
+        if pin:
+            self.pinned.add(name)
+        self._evict()
+
+    def _evict(self) -> None:
+        while (
+            self.cache_bytes > self.max_bytes or len(self.cache) > self.max_entries
+        ):
+            for name in list(self.cache):
+                if name not in self.pinned:
+                    self.cache_bytes -= len(self.cache.pop(name))
+                    break
+            else:
+                return
+
+    def prefetch(self, relatives, pin: bool = False) -> set[str]:
+        names = []
+        already_missing: set[str] = set()
+        with self.lock:
+            for relative in relatives:
+                name = self.normalize(relative)
+                if name in self.missing:
+                    already_missing.add(name)
+                    continue
+                if name in self.cache:
+                    continue
+                if name not in names:
+                    names.append(name)
+            if names:
+                found = self._batch(names)
+                for name, blob in found.items():
+                    self._insert(name, blob, pin=pin)
+            return already_missing | {
+                name for name in names if name in self.missing
+            }
 
     def read(self, relative: str) -> bytes:
-        relative = relative.removeprefix("JSTests/test262/")
-        if relative in self.cache:
-            return self.cache[relative]
-        try:
-            data = subprocess.check_output(
-                ["git", "--no-lazy-fetch", "-C", self.checkout, "show", f"{self.revision}:JSTests/test262/{relative}"],
-                stderr=subprocess.DEVNULL,
-            )
-        except subprocess.CalledProcessError as error:
-            raise BlobError(relative) from error
-        self.cache[relative] = data
-        return data
+        name = self.normalize(relative)
+        with self.lock:
+            if name in self.cache:
+                blob = self.cache.pop(name)
+                self.cache[name] = blob
+                return blob
+            if name in self.missing:
+                raise BlobError(name)
+            found = self._batch([name])
+            if name not in found:
+                raise BlobError(name)
+            self._insert(name, found[name])
+            return found[name]
+
+    def prefetch_cases(self, relatives) -> set[str]:
+        """Fetch test sources, then every include named by their metadata."""
+        missing = self.prefetch(relatives)
+        includes: list[str] = []
+        for relative in relatives:
+            name = self.normalize(relative)
+            if name in self.missing or name not in self.cache:
+                continue
+            try:
+                meta = parse_metadata(self.cache[name])
+            except Exception:
+                continue
+            for include in meta["includes"]:
+                include = include.removeprefix("harness/")
+                if include not in ("sta.js", "assert.js"):
+                    includes.append(f"harness/{include}")
+        if includes:
+            missing |= self.prefetch(includes)
+        return missing
+
+    def prefetch_harness(self) -> set[str]:
+        return self.prefetch(self.HARNESS, pin=True)
 
 
 def parse_list(value: str) -> list[str]:
@@ -454,6 +613,8 @@ def main() -> int:
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--timeout", type=int, default=10)
     parser.add_argument("--workers", type=int, default=1)
+    parser.add_argument("--cache-bytes", type=int, default=64 * 1024 * 1024)
+    parser.add_argument("--cache-entries", type=int, default=4096)
     parser.add_argument("--include-unsupported", action="store_true")
     parser.add_argument("--out", default="")
     parser.add_argument("--json", default="")
@@ -477,10 +638,16 @@ def main() -> int:
     if options.workers < 1:
         print("runner: workers must be positive", file=sys.stderr)
         return 2
+    if options.cache_bytes <= 0 or options.cache_entries <= 0:
+        print("runner: cache bounds must be positive", file=sys.stderr)
+        return 2
 
-    store = BlobStore(webkit)
+    store = BlobStore(
+        webkit, max_bytes=options.cache_bytes, max_entries=options.cache_entries
+    )
     with tempfile.TemporaryDirectory(prefix="t262-port3-") as tmp:
         work = pathlib.Path(tmp)
+        store.prefetch_harness()
         for engine in (native, rust):
             failure = harness_control(engine, native, store, work, options.timeout)
             if failure:
@@ -497,6 +664,7 @@ def main() -> int:
 
         if not paths or len(paths) != len(set(paths)):
             parser.error("expected a nonempty list of distinct test paths")
+        store.prefetch_cases(paths)
         rows = []
         if options.workers == 1:
             rows = [
@@ -557,6 +725,9 @@ def main() -> int:
         "rust": rust,
         "cases": len(rows),
         "status_counts": counts,
+        "blob_batch_calls": store.batch_calls,
+        "blob_cache_bytes": store.cache_bytes,
+        "blob_cache_entries": len(store.cache),
         "rows": rows,
     }
     if options.json:
