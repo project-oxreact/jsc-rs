@@ -414,9 +414,15 @@ impl Runtime<'_> {
             Prototype => realm.load(roots.iterator_prototype),
             Constructor => realm.load(roots.iterator.constructor),
             Instance => {
-                let proto = args[0]
-                    .object()
-                    .map_or(roots.iterator_prototype, ObjectRef::identity);
+                let proto = match args[0].object() {
+                    Ok(object) => object.identity(),
+                    Err(_) => match args.get(1) {
+                        Some(target @ R::Object(_)) => {
+                            realm.constructor_roots(target)?.iterator_prototype
+                        }
+                        _ => roots.iterator_prototype,
+                    },
+                };
                 realm.collect()?;
                 let id = realm
                     .space
