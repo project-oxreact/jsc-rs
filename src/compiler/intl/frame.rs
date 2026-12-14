@@ -2,6 +2,7 @@
 //! `Intl` intrinsic frames use the caller's stack, budget and exception handlers.
 
 mod display_names;
+mod duration;
 mod list;
 mod plural;
 mod relative;
@@ -541,6 +542,14 @@ impl Compiler<'_> {
     ) -> Result<(i32, usize)> {
         match service {
             crate::intl::Service::List => self.intl_list_construct(construct),
+            crate::intl::Service::Duration if construct => self.intl_duration_construct(),
+            crate::intl::Service::Duration => {
+                self.throw_error(
+                    "TypeError",
+                    "Intl.DurationFormat must be constructed with new",
+                )?;
+                Ok((self.constant(Word::UNDEFINED)?, 0))
+            }
             crate::intl::Service::Plural if construct => self.intl_plural_construct(),
             crate::intl::Service::Plural => {
                 self.throw_error("TypeError", "Intl.PluralRules must be constructed with new")?;
@@ -569,6 +578,7 @@ impl Compiler<'_> {
     ) -> Result<(i32, usize)> {
         match service {
             crate::intl::Service::List => self.intl_list_method(name),
+            crate::intl::Service::Duration => self.intl_duration_method(name),
             crate::intl::Service::Plural => self.intl_plural_method(name),
             crate::intl::Service::Relative => self.intl_relative_method(name),
             crate::intl::Service::DisplayNames => self.intl_display_names_method(name),

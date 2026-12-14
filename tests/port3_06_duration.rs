@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! DurationFormat output and observable conversions from JSCOnly 6468bf53e0a3.
+use std::process::Command;
+
+fn compare(script: &str, expected: &str) -> std::io::Result<()> {
+    let run = |shell: &std::ffi::OsStr| -> std::io::Result<()> {
+        let output = Command::new(shell)
+            .env("TZ", "UTC")
+            .env("LC_ALL", "C.UTF-8")
+            .args(["-e", script])
+            .output()?;
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "{shell:?}: {output:?}"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            expected,
+            "{shell:?}"
+        );
+        Ok(())
+    };
+    if let Some(native) = std::env::var_os("NATIVE_JSC") {
+        run(&native)?;
+    }
+    run(env!("CARGO_BIN_EXE_jsc").as_ref())
+}
+
+#[test]
+fn duration_units_parts_and_clock() -> std::io::Result<()> {
+    compare(
+        include_str!("port3_06_duration/render.js"),
+        include_str!("port3_06_duration/render.txt"),
+    )
+}
+
+#[test]
+fn duration_options_slots_and_abrupt_completion() -> std::io::Result<()> {
+    compare(
+        include_str!("port3_06_duration/effects.js"),
+        include_str!("port3_06_duration/effects.txt"),
+    )
+}

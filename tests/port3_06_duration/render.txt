@@ -1,0 +1,26 @@
+2 yrs, 3 mths, 1 wk, 2 hr, 3 ms, 4 μs, 5 ns
+[{"type":"integer","value":"2","unit":"year"},{"type":"literal","value":" ","unit":"year"},{"type":"unit","value":"yrs","unit":"year"},{"type":"literal","value":", "},{"type":"integer","value":"3","unit":"month"},{"type":"literal","value":" ","unit":"month"},{"type":"unit","value":"mths","unit":"month"},{"type":"literal","value":", "},{"type":"integer","value":"1","unit":"week"},{"type":"literal","value":" ","unit":"week"},{"type":"unit","value":"wk","unit":"week"},{"type":"literal","value":", "},{"type":"integer","value":"2","unit":"hour"},{"type":"literal","value":" ","unit":"hour"},{"type":"unit","value":"hr","unit":"hour"},{"type":"literal","value":", "},{"type":"integer","value":"3","unit":"millisecond"},{"type":"literal","value":" ","unit":"millisecond"},{"type":"unit","value":"ms","unit":"millisecond"},{"type":"literal","value":", "},{"type":"integer","value":"4","unit":"microsecond"},{"type":"literal","value":" ","unit":"microsecond"},{"type":"unit","value":"μs","unit":"microsecond"},{"type":"literal","value":", "},{"type":"integer","value":"5","unit":"nanosecond"},{"type":"literal","value":" ","unit":"nanosecond"},{"type":"unit","value":"ns","unit":"nanosecond"}]
+0 d, 1h y 4 minutos
+[{"type":"integer","value":"0","unit":"day"},{"type":"literal","value":" ","unit":"day"},{"type":"unit","value":"d","unit":"day"},{"type":"literal","value":", "},{"type":"integer","value":"1","unit":"hour"},{"type":"unit","value":"h","unit":"hour"},{"type":"literal","value":" y "},{"type":"integer","value":"4","unit":"minute"},{"type":"literal","value":" ","unit":"minute"},{"type":"unit","value":"minutos","unit":"minute"}]
+-1 Tg., 2:03:04,1237
+[{"type":"minusSign","value":"-","unit":"day"},{"type":"integer","value":"1","unit":"day"},{"type":"literal","value":" ","unit":"day"},{"type":"unit","value":"Tg.","unit":"day"},{"type":"literal","value":", "},{"type":"integer","value":"2","unit":"hour"},{"type":"literal","value":":"},{"type":"integer","value":"03","unit":"minute"},{"type":"literal","value":":"},{"type":"integer","value":"04","unit":"second"},{"type":"decimal","value":",","unit":"second"},{"type":"fraction","value":"1237","unit":"second"}]
+1 an, 2 mois, 3 jours, 4 heures, 5 minutes et 6 secondes
+[{"type":"integer","value":"1","unit":"year"},{"type":"literal","value":" ","unit":"year"},{"type":"unit","value":"an","unit":"year"},{"type":"literal","value":", "},{"type":"integer","value":"2","unit":"month"},{"type":"literal","value":" ","unit":"month"},{"type":"unit","value":"mois","unit":"month"},{"type":"literal","value":", "},{"type":"integer","value":"3","unit":"day"},{"type":"literal","value":" ","unit":"day"},{"type":"unit","value":"jours","unit":"day"},{"type":"literal","value":", "},{"type":"integer","value":"4","unit":"hour"},{"type":"literal","value":" ","unit":"hour"},{"type":"unit","value":"heures","unit":"hour"},{"type":"literal","value":", "},{"type":"integer","value":"5","unit":"minute"},{"type":"literal","value":" ","unit":"minute"},{"type":"unit","value":"minutes","unit":"minute"},{"type":"literal","value":" et "},{"type":"integer","value":"6","unit":"second"},{"type":"literal","value":" ","unit":"second"},{"type":"unit","value":"secondes","unit":"second"}]
+-00:02.000000001
+[{"type":"minusSign","value":"-","unit":"minute"},{"type":"integer","value":"00","unit":"minute"},{"type":"literal","value":":"},{"type":"integer","value":"02","unit":"second"},{"type":"decimal","value":".","unit":"second"},{"type":"fraction","value":"000000001","unit":"second"}]
+-0:00:01
+[{"type":"minusSign","value":"-","unit":"hour"},{"type":"integer","value":"0","unit":"hour"},{"type":"literal","value":":"},{"type":"integer","value":"00","unit":"minute"},{"type":"literal","value":":"},{"type":"integer","value":"01","unit":"second"}]
+1 day, 4 hr, 2:07
+[{"type":"integer","value":"1","unit":"day"},{"type":"literal","value":" ","unit":"day"},{"type":"unit","value":"day","unit":"day"},{"type":"literal","value":", "},{"type":"integer","value":"4","unit":"hour"},{"type":"literal","value":" ","unit":"hour"},{"type":"unit","value":"hr","unit":"hour"},{"type":"literal","value":", "},{"type":"integer","value":"2","unit":"minute"},{"type":"literal","value":":"},{"type":"integer","value":"07","unit":"second"}]
+1000:05:00.123456789
+[{"type":"integer","value":"1000","unit":"hour"},{"type":"literal","value":":"},{"type":"integer","value":"05","unit":"minute"},{"type":"literal","value":":"},{"type":"integer","value":"00","unit":"second"},{"type":"decimal","value":".","unit":"second"},{"type":"fraction","value":"123456789","unit":"second"}]
+0.99 seconds
+[{"type":"integer","value":"0","unit":"second"},{"type":"decimal","value":".","unit":"second"},{"type":"fraction","value":"99","unit":"second"},{"type":"literal","value":" ","unit":"second"},{"type":"unit","value":"seconds","unit":"second"}]
+١:٠٢:٠٣٫٤٥٦
+[{"type":"integer","value":"١","unit":"hour"},{"type":"literal","value":":"},{"type":"integer","value":"٠٢","unit":"minute"},{"type":"literal","value":":"},{"type":"integer","value":"٠٣","unit":"second"},{"type":"decimal","value":"٫","unit":"second"},{"type":"fraction","value":"٤٥٦","unit":"second"}]
+
+[]
+sr 2 дана и 1:00:02,023
+da 2 dage og 1.00.02,023
+en-u-nu-adlm 𞥒 days, 𞥑:𞥐𞥐:𞥐𞥒.𞥐𞥒𞥓
+de-u-nu-hanidec 二 Tg., 一:〇〇:〇二,〇二三

@@ -1,0 +1,20 @@
+localeMatcher,numberingSystem,style,years,yearsDisplay,months,monthsDisplay,weeks,weeksDisplay,days,daysDisplay,hours,hoursDisplay,minutes,minutesDisplay,seconds,secondsDisplay,milliseconds,millisecondsDisplay,microseconds,microsecondsDisplay,nanoseconds,nanosecondsDisplay,fractionalDigits
+{"locale":"en","numberingSystem":"latn","style":"digital","years":"short","yearsDisplay":"auto","months":"short","monthsDisplay":"auto","weeks":"short","weeksDisplay":"auto","days":"short","daysDisplay":"auto","hours":"numeric","hoursDisplay":"always","minutes":"2-digit","minutesDisplay":"always","seconds":"2-digit","secondsDisplay":"always","milliseconds":"numeric","millisecondsDisplay":"auto","microseconds":"numeric","microsecondsDisplay":"auto","nanoseconds":"numeric","nanosecondsDisplay":"auto","fractionalDigits":3}
+0:00:02.000
+days,hours,microseconds,milliseconds,minutes,months,nanoseconds,seconds,number,weeks,years
+1:02:03.456
+TypeError
+TypeError
+RangeError
+display
+RangeError
+RangeError
+TypeError
+RangeError
+RangeError
+RangeError
+TypeError
+abrupt
+TypeError
+fr,de-DE
+false true

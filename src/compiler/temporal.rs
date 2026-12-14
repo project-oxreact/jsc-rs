@@ -1315,7 +1315,7 @@ impl Compiler<'_> {
     }
 
     /// `ToTemporalDuration(item)` returning a newly created branded `Temporal.Duration`.
-    fn temporal_to_duration(&mut self, item: i32) -> Result<i32> {
+    pub(in crate::compiler) fn temporal_to_duration(&mut self, item: i32) -> Result<i32> {
         let result = self.local()?;
         let done = self.out.new_label();
         let not_duration = self.out.new_label();

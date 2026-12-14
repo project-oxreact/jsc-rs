@@ -237,9 +237,14 @@ impl Formatter {
         })
     }
 
+    pub(super) fn duration_patterns(&mut self, locale: &str) -> Result<(), NumberFormatError> {
+        self.patterns = patterns::Patterns::new(locale, &self.resolved)?;
+        Ok(())
+    }
+
     // Preserve exact decimal strings. Zero uses the binary64 path because
     // normalizing an all-zero coefficient would discard its sign.
-    fn parts(&self, value: &R) -> Result<Vec<Part>, Error> {
+    pub(super) fn parts(&self, value: &R) -> Result<Vec<Part>, Error> {
         self.with_input(value, |input| self.partition(input))
     }
 
