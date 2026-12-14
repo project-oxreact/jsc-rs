@@ -93,6 +93,8 @@
 
 mod arguments;
 mod layout;
+mod link_cache;
+pub use link_cache::ScriptBindings;
 mod lazy;
 pub use layout::{BlockLayout, ExpressionRange, HandlerLayout, LinkedSite, SourceRegion};
 pub(crate) use lazy::DeferredFunctions;
