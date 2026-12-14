@@ -549,6 +549,12 @@ impl Runtime<'_> {
     /// record is only read by [`Runtime::define_properties_commit`], after the
     /// whole first pass has succeeded.
     pub(crate) fn descriptor_record(&self, args: &[R], site: Site<'_>) -> Result<R, Error> {
+        // Allocate and root the record before materializing any string or
+        // BigInt cells. A collection in create() would otherwise reclaim those
+        // temporary values before their first edge is installed below.
+        let realm = self.realm();
+        let space = &realm.space;
+        let result = realm.create(Some(13))?;
         let descriptor = descriptor_from_args(self, args, site)?;
         let kind = if descriptor.is_accessor() {
             2
@@ -557,9 +563,6 @@ impl Runtime<'_> {
         } else {
             0
         };
-        let realm = self.realm();
-        let space = &realm.space;
-        let result = realm.create(Some(13))?;
         let R::Object(object) = &result else {
             unreachable!("array creation yields an object");
         };

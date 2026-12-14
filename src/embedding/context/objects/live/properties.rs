@@ -360,6 +360,16 @@ impl OpaqueJSContext {
         numeric: bool,
     ) -> Result<Value, Failure> {
         self.on_object(owner, id, move |_, session, object| {
+            // The portable C API formats dates in UTC. Read the current slot only
+            // when both conversion hooks are intrinsic. User hooks still run in JS.
+            #[cfg(not(feature = "system-icu"))]
+            if !numeric
+                && let Some(time) = object.date_value()
+                && object.can_format_date().map_err(|_| Failure::Execution)?
+            {
+                let text = date::format_date(crate::date_utc::UtcDate::new(time))?;
+                return Ok(Value::String(text.encode_utf16().collect()));
+            }
             let function = object
                 .embedding_conversion(numeric)
                 .map_err(|_| Failure::Execution)?;

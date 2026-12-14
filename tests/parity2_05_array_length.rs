@@ -81,3 +81,20 @@ called 1 1 undefined
 ",
     );
 }
+
+#[test]
+fn descriptor_values_survive_record_allocation() {
+    compare(
+        r#"
+for(let i=0; i<300; ++i) {
+    let a = [];
+    try { Object.defineProperties(a, {length: {value: "-42"}}); throw "expected RangeError" }
+    catch (e) { if (!(e instanceof RangeError) || a.length !== 0) throw e }
+    let obj = Object.defineProperties({}, {str: {value: "x"+i}, big: {value: 123n}});
+    if (obj.str !== "x"+i || obj.big !== 123n) throw "wrong descriptor";
+}
+print("ok");
+"#,
+        "ok\n",
+    );
+}
