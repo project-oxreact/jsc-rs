@@ -12,6 +12,13 @@ for(const [locale, opts, start, end] of [
     ["en-US",{hour:"2-digit",minute:"numeric",second:"numeric",fractionalSecondDigits:3},3600789,123],
     ["en-US-u-nu-arab",{minute:"numeric",second:"numeric",fractionalSecondDigits:2},1012,1123],
     ["ar-EG-u-nu-latn",{minute:"numeric",second:"numeric",fractionalSecondDigits:2},1012,1123],
+    ["en-US",{hour:"numeric",minute:"numeric",timeZone:ny,timeZoneName:"long"},1615705199999,1615705200000],
+    ["en-US",{hour:"numeric",minute:"numeric",second:"numeric",timeZone:"US/Eastern",timeZoneName:"short"},1615705199999,1615705200000],
+    ["fr-FR",{hour:"numeric",minute:"numeric",second:"numeric",timeZone:ny,timeZoneName:"long"},1636263000000,1636266600000],
+    ["de-DE",{dateStyle:"short",timeStyle:"medium",timeZone:"Europe/Berlin"},0,3600000],
+    ["ar-EG",{hour:"numeric",minute:"numeric",timeZone:"Pacific/Apia",timeZoneName:"longGeneric"},1615705199999,1615705200000],
+    ["en-GB",{year:"numeric",month:"numeric",day:"numeric",hour:"numeric",minute:"numeric",
+              second:"numeric",timeZone:"Asia/Calcutta",timeZoneName:"short"},1709231139123,1709234739123],
     ["fr-FR",{timeStyle:"short"},0,86400000]
 ]) {
     const f=new Intl.DateTimeFormat(locale,opts);

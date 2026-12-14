@@ -16,6 +16,7 @@ pub(super) struct Format {
     glyphs: [char; 10],
     offset: i32,
     rules: Option<ZoneRules>,
+    primary: Option<&'static str>,
     gmt: bool,
 }
 
@@ -90,6 +91,15 @@ impl Format {
                 clock = clock.replace('h', "K");
             }
         }
+        // ICU matches the requested hour width on specific-zone
+        // skeletons with seconds, even in locales that normally pad it.
+        if zone.starts_with('z')
+            && o.hour == Some(super::Numeric::Numeric)
+            && clock.starts_with("HH")
+            && clock.contains('s')
+        {
+            clock.remove(0);
+        }
         let mut numbers = include_str!("numbers.tsv")
             .lines()
             .filter_map(|line| line.split_once('\t'))
@@ -135,16 +145,18 @@ impl Format {
             result.push_str(&clock);
             result.push_str(&zone);
         }
-        let rules = if offset.is_none() {
+        let named = if offset.is_none() {
             Some(
                 o.time_zone
                     .and_then(named_zone)
-                    .and_then(|z| z.rules())
-                    .ok_or(FormatError::Unsupported("zone rules"))?,
+                    .ok_or(FormatError::Unsupported("named zone"))?,
             )
         } else {
             None
         };
+        let rules = named
+            .map(|zone| zone.rules().ok_or(FormatError::Unsupported("zone rules")))
+            .transpose()?;
         let gmt = o
             .time_zone
             .is_some_and(|z| z.to_ascii_uppercase().contains("GMT") || z.starts_with(['+', '-']));
@@ -157,6 +169,7 @@ impl Format {
                 id,
                 offset: offset.unwrap_or_default(),
                 rules,
+                primary: named.map(|zone| zone.primary),
                 glyphs,
                 gmt,
             },
@@ -186,6 +199,31 @@ impl Format {
         self.rules.map_or(self.offset, |rules| rules.offset_at(ms))
     }
 
+    // Each row stores the four widths for each locale in names.tsv
+    // order. Only actual names are retained. GMT displays use the runtime
+    // offset and numbering system, including historical second offsets.
+    fn zone_name(&self, c: char, long: bool, offset: i32) -> Option<&'static str> {
+        type Names = HashMap<(&'static str, i32), &'static str>;
+        static NAMES: OnceLock<Names> = OnceLock::new();
+        let zone = self.primary?;
+        let rows = NAMES.get_or_init(|| {
+            include_str!("zone_names.tsv")
+                .lines()
+                .map(|line| {
+                    let (name, data) = line.split_once('\t').unwrap();
+                    let (offset, values) = data.split_once('\t').unwrap();
+                    ((name, offset.parse().unwrap()), values)
+                })
+                .collect()
+        });
+        let locale = if self.column == 5 { 0 } else { self.column };
+        let index = locale * 4 + usize::from(c == 'v') * 2 + usize::from(long);
+        rows.get(&(zone, offset))?
+            .split('\t')
+            .nth(index)
+            .filter(|v| !v.is_empty())
+    }
+
     fn zone(&self, c: char, long: bool, offset: i32) -> Option<String> {
         let width = match (c, long) {
             ('O', true) => "longOffset",
@@ -197,6 +235,11 @@ impl Format {
         };
         if offset == 0 && c != 'O' && self.rules.is_none() {
             return self.name(if self.gmt { "gmt" } else { "timeZoneName" }, width, 0);
+        }
+        if c != 'O'
+            && let Some(name) = self.zone_name(c, long, offset)
+        {
+            return Some(name.to_owned());
         }
         let sign = match (offset < 0, self.id) {
             (true, "fr-FR") => '−',

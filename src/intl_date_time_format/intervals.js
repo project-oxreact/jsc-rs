@@ -10,6 +10,7 @@ function options(key) {
     const result = {};
     for(const match of key.matchAll(/(.)\1*/g)) {
         const ch=match[1], n=match[0].length;
+        if (ch==="z") { result.timeZoneName="short"; continue; }
         const name=({E:"weekday",G:"era",y:"year",M:"month",d:"day",j:"hour",h:"hour",H:"hour",
                      m:"minute",s:"second",B:"dayPeriod",S:"fractionalSecondDigits"})[ch];
         if (!name) throw Error(key);
@@ -23,6 +24,8 @@ function options(key) {
 const fields = {era:"G",year:"y",month:"M",day:"d",weekday:"E",
                 hour:"h",minute:"m",second:"s",fractionalSecond:"S",
                 dayPeriod:"a",timeZoneName:"z"};
+const longEra = new Intl.DateTimeFormat(locale, {era:"long",timeZone:"UTC"})
+    .formatToParts(0).find(p=>p.type==="era")?.value;
 function layout(f, from, to) {
     const parts=f.formatRangeToParts(from,to);
     if (parts.every(p=>p.source==="shared")) return "-";
@@ -34,6 +37,7 @@ function layout(f, from, to) {
         }
         const field=fields[type];
         if (!field) throw Error(type);
+        if (field==="G" && value===longEra) return side+"G4";
         const width = /[Mdhmsy]/.test(field) && /^\p{Nd}+$/u.test(value) ? value.length : "";
         return side+field+width;
     }).join("|")+"|";

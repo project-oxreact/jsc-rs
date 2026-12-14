@@ -95,11 +95,16 @@ impl Format {
         if !same_day && date && time {
             // Combined day-to-day intervals use the skeleton's hour
             // width. Twelve-hour fields lose their optional leading zero.
-            if self.clock_pattern.contains("hh") {
-                for part in a.parts.iter_mut().chain(&mut b.parts) {
-                    if part.kind == "hour" && part.value.starts_with(self.glyphs[0]) {
-                        part.value.remove(0);
-                    }
+            for part in a
+                .parts
+                .iter_mut()
+                .chain(&mut b.parts)
+                .filter(|p| p.kind == "hour")
+            {
+                if self.clock_pattern.contains("hh") && part.value.starts_with(self.glyphs[0]) {
+                    part.value.remove(0);
+                } else if self.clock_pattern.contains("HH") && part.value.chars().count() == 1 {
+                    part.value.insert(0, self.glyphs[0]);
                 }
             }
             return Some(expanded(a.parts, b.parts));
@@ -135,9 +140,37 @@ impl Format {
             };
             (self.date_pattern, rank)
         };
+        let zone = self
+            .pattern
+            .chars()
+            .next_back()
+            .filter(|c| matches!(c, 'z' | 'v' | 'O'));
+        let zoned;
+        let pattern = if time
+            && !pattern.ends_with('z')
+            && (matches!(zone, Some('z' | 'v'))
+                || (zone == Some('O') && same_day && !date && pattern.contains('s')))
+        {
+            zoned = format!("{pattern} z");
+            &zoned
+        } else {
+            pattern
+        };
         let template = layout(self.column, pattern, field)?;
         if template == "-" {
             return Some(a.parts);
+        }
+        // ICU rebuilds the date prefix from the reduced skeleton for
+        // second-precision combined intervals without a matching layout.
+        if self.id == "de-DE"
+            && self.clock_pattern.contains('s')
+            && matches!(self.date_pattern, "dd.MM.y" | "dd.MM.yy")
+        {
+            for part in &mut prefix {
+                if matches!(part.kind, "month" | "day") && part.value.starts_with(self.glyphs[0]) {
+                    part.value.remove(0);
+                }
+            }
         }
         let mut result = prefix;
         for token in template.split_terminator('|') {
@@ -178,6 +211,21 @@ impl Format {
                 } else {
                     spec.to_owned()
                 }
+            } else if kind == "timeZoneName" {
+                // Compact shared suffixes describe the end. Combined
+                // same-day date and clock intervals abbreviate zone names.
+                let (endpoint, instant) = if source == "endRange" || source == "shared" {
+                    (&b, end)
+                } else {
+                    (&a, start)
+                };
+                if date || source == "shared" {
+                    self.zone(zone?, false, self.offset_at(instant as i64))?
+                } else {
+                    endpoint.find(kind)?.to_owned()
+                }
+            } else if kind == "era" && spec == "4" {
+                self.name("era", "long", usize::from(side.date().0 > 0))?
             } else if kind == "dayPeriod" && self.clock_pattern.contains('B') {
                 // ICU uses the abbreviated flexible period in intervals.
                 // A single suffix describes the end of the interval.

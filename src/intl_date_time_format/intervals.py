@@ -16,6 +16,9 @@ def generate(ids, patterns):
         for key, values in sorted(patterns.items()):
             pattern = values[column].replace("\u202f", " ").replace("\u2009", " ")
             keys.setdefault(pattern, key)
+            # Named zone intervals share their layout across z/v widths.
+            if key[0] in "jHhmBsS" and "-" not in key:
+                keys.setdefault(pattern + " z", key + "z")
         program = "const locale=" + json.dumps(locale) + ",keys=" + json.dumps(list(keys.values())) + ";"
         program += Path("intervals.js").read_text()
         result = subprocess.run([os.environ["NATIVE_JSC"], "-e", program], text=True, capture_output=True)

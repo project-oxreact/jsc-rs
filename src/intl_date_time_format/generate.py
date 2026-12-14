@@ -70,3 +70,7 @@ js='const ids='+json.dumps(ids)+';'+Path('numbers.js').read_text()
 Path('numbers.tsv').write_bytes(subprocess.check_output([os.environ['NATIVE_JSC'],'-e',js]))
 
 generate(ids,patterns)
+
+js='const ids='+json.dumps(ids[:5])+';'+Path('zone_names.js').read_text()
+rows=subprocess.check_output([os.environ['NATIVE_JSC'],'-e',js],text=True).splitlines()
+Path("zone_names.tsv").write_text("\n".join(sorted(rows))+"\n")
