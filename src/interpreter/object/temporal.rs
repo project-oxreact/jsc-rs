@@ -23,15 +23,15 @@ use crate::temporal::instant::{
     to_seconds_string_precision,
 };
 use crate::temporal::iso::{
-    day_of_week, day_of_year, days_in_month, format_plain_date, get_utc_epoch_nanoseconds,
-    is_valid_duration, iso_date_add, iso_date_compare, month_code, plain_date_with,
-    regulate_iso_time, to_date_duration_record_without_time, validate_and_create_plain_date,
-    week_of_year, year_of_week,
+    day_of_week, day_of_year, days_in_month, format_plain_date, is_valid_duration, iso_date_add,
+    iso_date_compare, month_code, plain_date_with, regulate_iso_time,
+    to_date_duration_record_without_time, validate_and_create_plain_date, week_of_year,
+    year_of_week,
 };
 use crate::temporal::parse::{
     parse_calendar_identifier, parse_duration, parse_instant_string, parse_month_code,
     parse_offset_string, parse_plain_date_string, parse_plain_time_string,
-    parse_relative_to_string, parse_time_zone_offset_or_utc, plain_date_from_string,
+    parse_relative_to_string, parse_time_zone_identifier_direct, plain_date_from_string,
 };
 use crate::temporal::plain_time::PartialTime;
 use crate::temporal::{
@@ -788,14 +788,8 @@ impl Runtime<'_> {
         if let Some(pdt) = self.plain_date_time_slot(value) {
             return Some(RelativeTo::Plain(pdt.date));
         }
-        if let Some(zdt) = self.zoned_date_time_slot(value)
-            && let Ok(offset_ns) = zdt.offset_nanoseconds()
-        {
-            return Some(RelativeTo::ZonedFixed {
-                exact: zdt.exact,
-                offset_ns,
-                calendar: zdt.calendar,
-            });
+        if let Some(zdt) = self.zoned_date_time_slot(value) {
+            return Some(RelativeTo::Zoned(zdt));
         }
         match value {
             R::Object(object) => self.realm.temporal_slots.relative_to.get(object.identity()),
@@ -1981,22 +1975,28 @@ impl Runtime<'_> {
                 self.create_relative_to_handle(rel)
             }
             TemporalOp::ResolveRelativeToFields => {
-                // 0: day, 1: hour, 2: us, 3: ms, 4: min, 5: month,
-                // 6: monthCode, 7: ns, 8: offset, 9: sec, 10: timeZone, 11: year.
-                let fields = self.extract_calendar_fields(
-                    &argument(args, 0),
-                    &argument(args, 5),
-                    &argument(args, 6),
-                    &argument(args, 11),
-                    site,
-                )?;
-                let plain_date = crate::temporal::iso::date_from_fields(
-                    fields,
-                    Overflow::Constrain,
-                    CalendarId::Iso8601,
-                )
-                .map_err(|err| self.throw_temporal_error(err, site))?;
+                // 0: calendar, 1: day, 2: era, 3: eraYear, 4: hour, 5: us, 6: ms, 7: min,
+                // 8: month, 9: monthCode, 10: ns, 11: offset, 12: sec, 13: timeZone, 14: year.
+                let date_args = [
+                    argument(args, 1),
+                    argument(args, 8),
+                    argument(args, 9),
+                    argument(args, 14),
+                    Word::UNDEFINED.into(),
+                    argument(args, 0),
+                    argument(args, 2),
+                    argument(args, 3),
+                ];
+                let (fields, _overflow, cal_id) =
+                    self.resolve_date_fields(&date_args, None, DateFieldMode::Complete, site)?;
+                let plain_date =
+                    crate::temporal::iso::date_from_fields(fields, Overflow::Constrain, cal_id)
+                        .map_err(|err| self.throw_temporal_error(err, site))?;
 
+                let time_indices = [4, 7, 12, 6, 5, 10];
+                let all_time_undefined = time_indices
+                    .iter()
+                    .all(|&idx| is_undefined(&argument(args, idx)));
                 let time_field = |idx: usize| -> Result<i64, Error> {
                     let v = argument(args, idx);
                     if is_undefined(&v) {
@@ -2006,48 +2006,67 @@ impl Runtime<'_> {
                     }
                 };
                 let plain_time = regulate_iso_time(
-                    time_field(1)?,
                     time_field(4)?,
-                    time_field(9)?,
-                    time_field(3)?,
-                    time_field(2)?,
                     time_field(7)?,
+                    time_field(12)?,
+                    time_field(6)?,
+                    time_field(5)?,
+                    time_field(10)?,
                     Overflow::Constrain,
                 )
                 .map_err(|err| self.throw_temporal_error(err, site))?;
 
-                let tz_arg = argument(args, 10);
+                let tz_arg = argument(args, 13);
                 if is_undefined(&tz_arg) {
                     return self.create_relative_to_handle(RelativeTo::Plain(plain_date));
                 }
                 let tz_text = value_to_string(&tz_arg)?;
-                let tz_offset_ns = parse_time_zone_offset_or_utc(&tz_text)
+                let time_zone = parse_time_zone_identifier_direct(&tz_text)
                     .map_err(|err| self.throw_temporal_error(err, site))?;
 
-                let wall_ns = get_utc_epoch_nanoseconds(plain_date, plain_time);
-                let off_arg = argument(args, 8);
-                let exact = if !is_undefined(&off_arg) {
+                let off_arg = argument(args, 11);
+                let (start_of_day_mode, offset_behaviour, offset_ns) = if !is_undefined(&off_arg) {
                     let off_text = value_to_string(&off_arg)?;
-                    let (off_ns, _) = parse_offset_string(&off_text)
+                    let (ns, _) = parse_offset_string(&off_text)
                         .map_err(|err| self.throw_temporal_error(err, site))?;
-                    if off_ns != tz_offset_ns {
-                        return Err(self.throw_range_error(
-                            "offset does not match time zone for relativeTo",
-                            site,
-                        ));
-                    }
-                    ExactTime::from_epoch_nanoseconds(wall_ns - i128::from(off_ns))
-                        .map_err(|err| self.throw_temporal_error(err, site))?
+                    (
+                        crate::temporal::zoned_date_time::StartOfDayMode::ExplicitTime,
+                        crate::temporal::zoned_date_time::OffsetBehaviour::Option,
+                        ns,
+                    )
+                } else if all_time_undefined {
+                    (
+                        crate::temporal::zoned_date_time::StartOfDayMode::StartOfDay,
+                        crate::temporal::zoned_date_time::OffsetBehaviour::Wall,
+                        0,
+                    )
                 } else {
-                    ExactTime::from_epoch_nanoseconds(wall_ns - i128::from(tz_offset_ns))
-                        .map_err(|err| self.throw_temporal_error(err, site))?
+                    (
+                        crate::temporal::zoned_date_time::StartOfDayMode::ExplicitTime,
+                        crate::temporal::zoned_date_time::OffsetBehaviour::Wall,
+                        0,
+                    )
                 };
+                let exact = crate::temporal::zoned_date_time::interpret_iso_date_time_offset(
+                    plain_date,
+                    plain_time,
+                    start_of_day_mode,
+                    offset_behaviour,
+                    offset_ns,
+                    crate::temporal::zoned_date_time::MatchBehaviour::MatchExactly,
+                    time_zone,
+                    crate::temporal::zoned_date_time::Disambiguation::Compatible,
+                    crate::temporal::zoned_date_time::OffsetDisambiguation::Reject,
+                )
+                .map_err(|err| self.throw_temporal_error(err, site))?;
 
-                self.create_relative_to_handle(RelativeTo::ZonedFixed {
-                    exact,
-                    offset_ns: tz_offset_ns,
-                    calendar: CalendarId::Iso8601,
-                })
+                self.create_relative_to_handle(RelativeTo::Zoned(
+                    crate::temporal::zoned_date_time::ZonedDateTime {
+                        exact,
+                        time_zone,
+                        calendar: cal_id,
+                    },
+                ))
             }
             TemporalOp::IsPlainTime => {
                 Ok(Word::from_bool(self.plain_time_slot(&first).is_some()).into())
