@@ -13,7 +13,9 @@ Run: python3 tools/parity/port3/runner_selftest.py
 from __future__ import annotations
 
 import pathlib
+import subprocess
 import sys
+import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import runner  # noqa: E402
@@ -136,6 +138,78 @@ def test_classification() -> None:
     check(mismatch["rust_class"] == "ReferenceError", "wrong class recorded")
 
 
+def make_repo(root: pathlib.Path) -> str:
+    repo = root / "webkit"
+    repo.mkdir()
+    files = {
+        "harness/sta.js": "function Test262Error(m){this.message=m;}\n",
+        "harness/assert.js": "function assertSame(a,b){if(a!==b)throw new Test262Error('x');}\n",
+        "harness/extra.js": "var extra = 1;\n",
+        "harness/doneprintHandle.js": "function $DONE(){}\n",
+        "test/good.js": (
+            "/*---\nincludes: [extra.js]\n---*/\n"
+            "assertSame(1, 1);\n"
+        ),
+        "test/missing-include.js": (
+            "/*---\nincludes: [not-there.js]\n---*/\n"
+            "assertSame(1, 1);\n"
+        ),
+        "test/one.js": "/*---\n---*/\nvar one = 1;\n",
+        "test/two.js": "/*---\n---*/\nvar two = 2;\n",
+    }
+    for relative, text in files.items():
+        path = repo / "JSTests" / "test262" / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.email", "runner@example.test"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "runner"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "fixture"], cwd=repo, check=True)
+    return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+
+def test_blob_store() -> None:
+    with tempfile.TemporaryDirectory(prefix="runner-selftest-") as tmp:
+        root = pathlib.Path(tmp)
+        revision = make_repo(root)
+        store = runner.BlobStore(str(root / "webkit"), revision=revision)
+        missing = store.prefetch_harness()
+        check(not missing, "harness prefetch")
+        check(store.batch_calls == 1, "harness uses one batch")
+        check(store.read("harness/sta.js").startswith(b"function Test262Error"), "harness content")
+        check(store.batch_calls == 1, "read is a cache hit")
+
+        missing = store.prefetch(["test/one.js", "test/missing.js", "test/two.js"])
+        check(missing == {"test/missing.js"}, "missing middle path")
+        check(store.read("test/one.js") == b"/*---\n---*/\nvar one = 1;\n", "first neighbour")
+        check(store.read("test/two.js") == b"/*---\n---*/\nvar two = 2;\n", "second neighbour")
+
+        before = store.batch_calls
+        missing = store.prefetch_cases(["test/good.js"])
+        check(not missing, "include prefetch")
+        check(store.read("harness/extra.js") == b"var extra = 1;\n", "include content")
+        check(store.batch_calls == before + 2, "sources and includes use one batch each")
+
+        missing = store.prefetch_cases(["test/missing-include.js"])
+        check(missing == {"harness/not-there.js"}, "missing include named")
+        check(
+            store.prefetch_cases(["test/missing-include.js"]) == {"harness/not-there.js"},
+            "missing include remains named on a repeated prefetch",
+        )
+        check("--no-lazy-fetch" in runner.BlobStore.GIT_FLAGS, "lazy fetch disabled")
+        source = store.read("test/missing-include.js")
+        code, failure = runner.assemble(store, source, runner.parse_metadata(source), "sloppy")
+        check(code == b"" and failure == "harness/not-there.js", "assemble reports missing include")
+        check(store.read("harness/sta.js").startswith(b"function Test262Error"), "harness intact after miss")
+
+        bounded = runner.BlobStore(str(root / "webkit"), revision=revision, max_bytes=64, max_entries=2)
+        bounded.prefetch(["test/one.js", "test/two.js", "test/good.js"])
+        check(bounded.cache_bytes <= 64 or len(bounded.cache) <= 2, "cache bounded")
+        check(bounded.read("test/one.js") == b"/*---\n---*/\nvar one = 1;\n", "evicted content refetches")
+        check(bounded.batch_calls >= 2, "bounded cache refetches")
+
+
 def test_async_markers() -> None:
     positive = runner.parse_metadata(source("flags: [async]"))
     ok = runner.classify(
@@ -153,6 +227,7 @@ def main() -> int:
     test_modes()
     test_unsupported()
     test_classification()
+    test_blob_store()
     test_async_markers()
     print("runner_selftest: all checks passed")
     return 0
