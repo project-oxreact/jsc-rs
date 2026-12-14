@@ -349,3 +349,63 @@ impl OpaqueJSContext {
         })
     }
 }
+
+impl OpaqueJSContext {
+    // Use the realm's original conversion functions, even if the global
+    // bindings were overwritten. No VM or values borrow spans the call.
+    pub(in crate::embedding::context::objects) fn live_conversion(
+        &self,
+        id: usize,
+        numeric: bool,
+    ) -> Option<Result<Value, Failure>> {
+        let owner = {
+            let values = self.values.lock().ok()?;
+            let (_, p) = mutation::data(values.get(&id))?;
+            if p.date.is_none() && p.regexp.is_none() && p.error_kind.is_none() && p.typed.is_none()
+            {
+                return None;
+            }
+            p.live_owner?
+        };
+        Some(self.on_object(owner, id, move |_, session, object| {
+            let function = object
+                .embedding_conversion(numeric)
+                .map_err(|_| Failure::Execution)?;
+            let result = invoke(
+                session,
+                function,
+                ValueBits::UNDEFINED.into(),
+                &[RuntimeValue::Object(object)],
+            )?;
+            if numeric {
+                let n = result
+                    .as_scalar()
+                    .and_then(ValueBits::as_number)
+                    .ok_or(Failure::Execution)?;
+                Ok(Value::Number(n))
+            } else {
+                Ok(Value::String(
+                    result
+                        .try_string_units(MAX_UNITS)
+                        .map_err(|_| Failure::Execution)?
+                        .into(),
+                ))
+            }
+        }))
+    }
+
+    pub(in crate::embedding::context::objects) fn live_date_slot(
+        &self,
+        id: usize,
+    ) -> Option<Result<f64, Failure>> {
+        let owner = {
+            let values = self.values.lock().ok()?;
+            let (_, p) = mutation::data(values.get(&id))?;
+            p.date?;
+            p.live_owner?
+        };
+        Some(self.on_object(owner, id, |_, _, object| {
+            object.date_value().ok_or(Failure::Execution)
+        }))
+    }
+}

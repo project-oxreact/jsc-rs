@@ -118,6 +118,15 @@ impl Prototypes {
         Ok(self.errors[kind])
     }
 
+    pub(super) fn error_index(&self, id: Option<usize>) -> Option<usize> {
+        let id = id?;
+        self.errors.iter().position(|&token| token == id)
+    }
+
+    pub(super) fn error_prototype(&self, index: usize) -> usize {
+        self.errors[index]
+    }
+
     fn error_parent(&self, kind: usize) -> usize {
         if kind == 0 {
             self.object

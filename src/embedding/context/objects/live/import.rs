@@ -45,8 +45,6 @@ impl Import<'_> {
             if (p.live_owner.is_some() && p.typed.is_none())
                 || p.intrinsic.is_some()
                 || p.private.is_some()
-                || p.date.is_some()
-                || p.regexp.is_some()
                 || p.frozen
             {
                 return Err(Failure::Unsupported);
@@ -68,6 +66,13 @@ impl Import<'_> {
                         )
                     }
                 }
+            } else if let Some(date) = p.date {
+                self.global.embedding_new_date(date.get_time())
+            } else if let Some(pattern) = &p.regexp {
+                self.global
+                    .embedding_new_regexp(&pattern.raw, pattern.flags)
+            } else if let Some(kind) = p.error_kind {
+                self.global.embedding_new_error(kind)
             } else if let Some(f) = &p.function {
                 if !matches!(f.target, function::Target::Callback(_)) {
                     return Err(Failure::Unsupported);
@@ -100,6 +105,12 @@ impl Import<'_> {
             let (array, p) = mutation::data(values.get(&id)).ok_or(Failure::Execution)?;
             let default = if matches!(p.typed, Some(typed::Typed::View(_))) {
                 self.prototypes.typed_array
+            } else if p.date.is_some() {
+                self.prototypes.date
+            } else if p.regexp.is_some() {
+                self.prototypes.regexp
+            } else if let Some(index) = p.error_kind {
+                self.prototypes.error_prototype(index)
             } else if p.function.is_some() {
                 self.prototypes.function
             } else if array {

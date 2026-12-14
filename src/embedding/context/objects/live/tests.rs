@@ -415,3 +415,64 @@ fn persistent_caller_identity_survives_reentry_and_collection() {
     assert_eq!(eval(&ctx, "leaf.caller"), eval(&ctx, "null"));
     OpaqueJSContext::release(id);
 }
+
+#[test]
+fn persistent_internal_slots_and_properties_follow_both_writers() {
+    let id = OpaqueJSContext::create().unwrap();
+    let ctx = OpaqueJSContext::lookup(id).unwrap();
+    let date = eval(&ctx, "var d=new Date(123); d");
+    let re = eval(&ctx, "var r=/a/g; r");
+    let err = eval(&ctx, "var e=new Error('old'); e");
+    eval(
+        &ctx,
+        "d.setTime(321); r.test('aa'); e.message='new'; e.tag=42",
+    );
+    collect(&ctx);
+    assert_eq!(ctx.to_number(date), Ok(321.));
+    assert_eq!(ctx.to_number(ctx.make_date(&[date]).unwrap()), Ok(321.));
+    assert_eq!(
+        ctx.get_property(re, &units("lastIndex")),
+        Ok(eval(&ctx, "1"))
+    );
+    assert_eq!(ctx.get_property(err, &units("tag")), Ok(eval(&ctx, "42")));
+    assert_eq!(
+        ctx.string_input(err).unwrap().text().unwrap().as_ref(),
+        units("Error: new")
+    );
+    let n = eval(&ctx, "9");
+    for (obj, key) in [(date, "tag"), (re, "lastIndex"), (err, "tag")] {
+        ctx.set_property(obj, &units(key), n, 0).unwrap();
+    }
+    assert_eq!(eval(&ctx, "d.tag+r.lastIndex+e.tag"), eval(&ctx, "27"));
+    assert_eq!(ctx.delete_property(err, &units("tag")), Ok(true));
+    assert_eq!(eval(&ctx, "e.tag"), eval(&ctx, "undefined"));
+    OpaqueJSContext::release(id);
+}
+
+#[test]
+fn promote_c_created_date_regex_and_error_with_their_brands() {
+    let id = OpaqueJSContext::create().unwrap();
+    let ctx = OpaqueJSContext::lookup(id).unwrap();
+    let n = eval(&ctx, "17");
+    let text = eval(&ctx, "'ok'");
+    let date = ctx.make_date(&[n]).unwrap();
+    let regex = ctx.make_regexp(&[text]).unwrap();
+    let crate::embedding::Construction::Object(error) = ctx.make_error(&[text]).unwrap() else {
+        panic!("expected Error")
+    };
+    for (obj, key) in [(date, "d"), (regex, "r"), (error, "e")] {
+        ctx.set_property(ctx.global_object().unwrap(), &units(key), obj, 0)
+            .unwrap();
+        assert_eq!(eval(&ctx, key), obj);
+    }
+    let check = "d.getTime()===17 && r.test('okay') && e instanceof Error && e.message==='ok'";
+    assert_eq!(eval(&ctx, check), eval(&ctx, "true"));
+    eval(&ctx, "d.setTime(99); r.lastIndex=4; e.tag=15");
+    assert_eq!(ctx.to_number(date), Ok(99.));
+    assert_eq!(
+        ctx.get_property(regex, &units("lastIndex")),
+        Ok(eval(&ctx, "4"))
+    );
+    assert_eq!(ctx.get_property(error, &units("tag")), Ok(eval(&ctx, "15")));
+    OpaqueJSContext::release(id);
+}
