@@ -74,7 +74,9 @@ int main(void)
     put(c, "d", d);
     JSValueRef date = run(c, "d.setTime(86400000); d");
     assert(date == d && JSValueToNumber(c, call(c, d, "getTime", NULL), NULL) == 86400000);
-    equal(c, date, "'Fri Jan 02 1970 00:00:00 GMT+0000 (Coordinated Universal Time)'");
+    const char *friday = "'Fri Jan 02 1970 00:00:00 GMT+0000 (Coordinated Universal Time)'";
+    equal(c, date, friday);
+    equal(c, call(c, d, "toString", NULL), friday);
     run(c, "d.valueOf=()=>3; d.toString=()=>'key'; 0");
     JSObjectRef copy = JSObjectMakeDate(c, 1, &date, &ex);
     assert(copy && copy != d && !ex && JSValueToNumber(c, copy, NULL) == 86400000);

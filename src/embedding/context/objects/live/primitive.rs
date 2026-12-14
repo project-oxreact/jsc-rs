@@ -111,17 +111,6 @@ impl OpaqueJSContext {
             .filter(|ctx| ctx.group_id == self.group_id)
             .ok_or(Failure::Unsupported)?;
         let _request = context.worker()?.request()?;
-        #[cfg(not(feature = "system-icu"))]
-        if !matches!(hint, Hint::Number)
-            && let Some(time) = self.on_object(owner, id, |_, _, object| {
-                Ok(object
-                    .date_value()
-                    .filter(|_| object.can_format_date().unwrap_or(false)))
-            })?
-        {
-            let text = date::format_date(crate::date_utc::UtcDate::new(time))?;
-            return Ok(Value::String(text.encode_utf16().collect()));
-        }
         let callable = |method| self.is_live_function(method) || self.call_target(method).is_some();
         let call = |method, hint| {
             let result = self.operation(owner, id, Operation::Method(method, hint))?;

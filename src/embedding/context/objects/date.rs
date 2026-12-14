@@ -220,6 +220,11 @@ pub(super) fn number(values: &Values, id: usize) -> Result<f64, Failure> {
 }
 
 impl OpaqueJSContext {
+    #[cfg(not(feature = "system-icu"))]
+    pub(in crate::embedding) fn portable_date_text(time: f64) -> Option<String> {
+        format_date(UtcDate::new(time)).ok()
+    }
+
     fn construct_date(&self, args: &[usize]) -> Result<UtcDate, Failure> {
         // Even ignored handles must be valid. Coercion may reenter, so
         // release the group lock before the first observable operation.

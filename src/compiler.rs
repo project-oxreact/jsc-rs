@@ -1190,6 +1190,12 @@ impl Persistent {
         self.inner.global_this()
     }
 
+    #[cfg(not(feature = "system-icu"))]
+    pub(crate) fn with_date_formatter(mut self, formatter: fn(f64) -> Option<String>) -> Self {
+        self.zone.formatter = Some(formatter);
+        self
+    }
+
     pub(crate) fn set_request_origin(&mut self, origin: SourceOrigin) {
         self.inner.set_request_origin(origin);
     }
