@@ -86,6 +86,7 @@ pub(crate) mod instant;
 pub(crate) mod iso;
 pub(crate) mod parse;
 pub(crate) mod partial_date;
+pub(crate) mod plain_time;
 #[cfg(test)]
 mod tests;
 
@@ -93,18 +94,20 @@ mod tests;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum TemporalCtor {
     Duration,
+    PlainTime,
 }
 
 impl TemporalCtor {
     pub(crate) const fn length(self) -> f64 {
         match self {
-            Self::Duration => 0.0,
+            Self::Duration | Self::PlainTime => 0.0,
         }
     }
 
     pub(crate) const fn call_error(self) -> &'static str {
         match self {
             Self::Duration => "calling Duration constructor without new is invalid",
+            Self::PlainTime => "calling PlainTime constructor without new is invalid",
         }
     }
 
@@ -117,29 +120,47 @@ impl TemporalCtor {
                     TemporalFrame::DurationCall
                 }
             }
+            Self::PlainTime => {
+                if construct {
+                    TemporalFrame::PlainTimeConstruct(arg_count.min(6) as u8)
+                } else {
+                    TemporalFrame::PlainTimeCall
+                }
+            }
         }
     }
 }
 
 /// Bytecode-compiled intrinsic frames routed via the isolated `BuiltinFrame::Temporal` hook.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[allow(clippy::enum_variant_names)] // Type prefix distinguishes each Temporal intrinsic family.
 pub(crate) enum TemporalFrame {
     DurationConstruct(u8),
     DurationCall,
     DurationFrom,
     DurationCompare,
     DurationMethod(&'static str),
+    PlainTimeConstruct(u8),
+    PlainTimeCall,
+    PlainTimeFrom,
+    PlainTimeCompare,
+    PlainTimeMethod(&'static str),
 }
 
 impl TemporalFrame {
     pub(crate) fn length(self) -> u32 {
         match self {
-            Self::DurationConstruct(_) | Self::DurationCall => 0,
-            Self::DurationFrom => 1,
-            Self::DurationCompare => 2,
+            Self::DurationConstruct(_)
+            | Self::DurationCall
+            | Self::PlainTimeConstruct(_)
+            | Self::PlainTimeCall => 0,
+            Self::DurationFrom | Self::PlainTimeFrom => 1,
+            Self::DurationCompare | Self::PlainTimeCompare => 2,
             Self::DurationMethod(name) => match name {
                 "with" | "add" | "subtract" | "round" | "total" => 1,
+                _ => 0,
+            },
+            Self::PlainTimeMethod(name) => match name {
+                "add" | "subtract" | "with" | "until" | "since" | "round" | "equals" => 1,
                 _ => 0,
             },
         }
