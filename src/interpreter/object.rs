@@ -494,7 +494,9 @@ impl Realm {
             self.wasm.retain_live(self);
             return;
         }
-        self.finalizers.borrow_mut().prune(&self.space);
+        self.finalizers
+            .borrow_mut()
+            .prune(&self.space, self.wait_signal.snapshot());
         self.prune_owners(deaths);
         let vm = self.space.vm();
         self.prune_table(&self.arguments, deaths);

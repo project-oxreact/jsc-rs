@@ -223,6 +223,7 @@ pub(super) struct Finalizers {
     known: Vec<Value>,
     pending: std::collections::VecDeque<Value>,
     dirty: bool,
+    ready_serial: Option<u64>,
 }
 
 impl Finalizers {
@@ -247,11 +248,23 @@ impl Finalizers {
         Ok(())
     }
 
-    pub(super) fn prune(&mut self, space: &ObjectSpace) {
+    pub(super) fn prune(&mut self, space: &ObjectSpace, wait_serial: u64) {
         self.known
             .retain(|id| space.vm().is_live(*id).unwrap_or(true));
         self.pending.clear();
         self.dirty = !self.known.is_empty();
+        let any_dead = self.known.iter().any(|&id| {
+            space
+                .registry_counts(id)
+                .ok()
+                .flatten()
+                .is_some_and(|(_, dead)| dead != 0)
+        });
+        if any_dead {
+            self.ready_serial.get_or_insert(wait_serial);
+        } else {
+            self.ready_serial = None;
+        }
     }
 }
 
@@ -264,19 +277,31 @@ impl Realm {
             state.pending = pending;
             state.dirty = false;
         }
-        Ok(!state.pending.is_empty())
+        if state.pending.is_empty() {
+            state.ready_serial = None;
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    pub(in crate::interpreter) fn registry_ready_serial(&self) -> Result<Option<u64>, Error> {
+        if !self.has_registry()? {
+            return Ok(None);
+        }
+        Ok(Some(self.finalizers.borrow().ready_serial.unwrap_or(0)))
     }
 
     pub(in crate::interpreter) fn next_registry(self: &Rc<Self>) -> Result<Option<R>, Error> {
         if !self.has_registry()? {
             return Ok(None);
         }
-        self.finalizers
-            .borrow_mut()
-            .pending
-            .pop_front()
-            .map(|id| self.load(id))
-            .transpose()
+        let mut state = self.finalizers.borrow_mut();
+        let next = state.pending.pop_front();
+        if state.pending.is_empty() {
+            state.ready_serial = None;
+        }
+        drop(state);
+        next.map(|id| self.load(id)).transpose()
     }
 
     pub(in crate::interpreter) fn take_finalizer(
