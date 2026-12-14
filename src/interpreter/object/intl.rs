@@ -10,6 +10,7 @@
 
 mod collator;
 mod date;
+mod display_names;
 mod list;
 mod number;
 mod plural;
@@ -26,6 +27,7 @@ pub(super) struct LocaleSlots {
     plurals: RefCell<HashMap<Value, Rc<plural::Rules>>>,
     relatives: RefCell<HashMap<Value, Rc<relative::Formatter>>>,
     lists: RefCell<HashMap<Value, list::Formatter>>,
+    display_names: RefCell<HashMap<Value, display_names::Names>>,
     numbers: RefCell<HashMap<Value, Rc<number::Formatter>>>,
     collators: RefCell<HashMap<Value, Rc<collator::Instance>>>,
     dates: RefCell<HashMap<Value, Rc<date::Formatter>>>,
@@ -46,6 +48,7 @@ impl LocaleSlots {
         self.plurals.borrow_mut().retain(|id, _| live(*id));
         self.relatives.borrow_mut().retain(|id, _| live(*id));
         self.lists.borrow_mut().retain(|id, _| live(*id));
+        self.display_names.borrow_mut().retain(|id, _| live(*id));
         self.dates.borrow_mut().retain(|id, _| live(*id));
         self.numbers.borrow_mut().retain(|id, _| live(*id));
         self.locales.borrow_mut().retain(|id, _| live(*id));
@@ -57,10 +60,11 @@ pub(super) struct ServiceRoots {
     list: Value,
     plural: Value,
     relative: Value,
+    display_names: Value,
 }
 impl ServiceRoots {
     pub(super) fn roots(self) -> impl Iterator<Item = Value> {
-        [self.list, self.relative, self.plural].into_iter()
+        [self.list, self.relative, self.plural, self.display_names].into_iter()
     }
 }
 
@@ -76,6 +80,7 @@ impl Runtime<'_> {
             crate::intl::Service::List => self.intl_list_format(name, args, site),
             crate::intl::Service::Plural => self.intl_plural(name, args, site),
             crate::intl::Service::Relative => self.intl_relative_time_format(name, args, site),
+            crate::intl::Service::DisplayNames => self.intl_display_names(name, args, site),
         }
     }
 }
@@ -235,6 +240,7 @@ impl Realm {
         let plural = self.install_plural(namespace, object, function)?;
         let relative_time_format =
             self.install_relative_time_format(namespace, object, function)?;
+        let display_names = self.install_display_names(namespace, object, function)?;
         // Without ICU there is no constructor, and these roots are unused.
         let collator = self.space.new_object(Some(object))?;
         let ctor = self.vm_function(function)?;
@@ -340,6 +346,7 @@ impl Realm {
                 list: list_format,
                 relative: relative_time_format,
                 plural,
+                display_names,
             },
             number_format,
             number_format_target: method("")?,
