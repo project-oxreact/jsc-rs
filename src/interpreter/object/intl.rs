@@ -51,7 +51,7 @@ impl LocaleSlots {
         self.collators.borrow_mut().retain(|id, _| live(*id));
         self.plurals.borrow_mut().retain(|id, _| live(*id));
         #[cfg(feature = "system-icu")]
-        self.segments.borrow_mut().retain(|id, _| live(*id));
+        segmenter::retain_live(&mut self.segments.borrow_mut(), &mut live);
         self.relatives.borrow_mut().retain(|id, _| live(*id));
         self.lists.borrow_mut().retain(|id, _| live(*id));
         self.display_names.borrow_mut().retain(|id, _| live(*id));
