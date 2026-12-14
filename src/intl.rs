@@ -240,6 +240,22 @@
 // THE POSSIBILITY OF SUCH DAMAGE.
 
 mod data;
+
+/// Intl services whose constructor, prototype methods and runtime operations
+/// share a dispatch path. The enum is also part of the intrinsic cache key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Service {
+    List,
+}
+
+impl Service {
+    pub(crate) fn arity(self, name: &str) -> u32 {
+        match name {
+            "resolvedOptions" => 0,
+            _ => 1,
+        }
+    }
+}
 pub mod services;
 #[cfg(test)]
 mod tests;

@@ -159,7 +159,10 @@ impl Realm {
             self.dynamic_intrinsic(
                 function,
                 name,
-                HostConstructor::Builtin(BuiltinFrame::IntlListMethod(name)),
+                HostConstructor::Builtin(BuiltinFrame::IntlServiceMethod(
+                    crate::intl::Service::List,
+                    name,
+                )),
             )
         };
         define(
@@ -169,9 +172,10 @@ impl Realm {
             true,
         )?;
         self.name_intrinsic(ctor, function, "ListFormat", 0.)?;
-        self.host_constructors
-            .borrow_mut()
-            .insert(ctor, HostConstructor::IntlListFormat);
+        self.host_constructors.borrow_mut().insert(
+            ctor,
+            HostConstructor::IntlService(crate::intl::Service::List),
+        );
         define(namespace, "ListFormat", ctor, true)?;
         define(ctor, "prototype", prototype, false)?;
         self.define_tag(prototype, "Intl.ListFormat")?;
@@ -242,7 +246,7 @@ impl Runtime<'_> {
                 let formatter = DATA.patterns[&(locale.as_str(), kind.as_str(), style.as_str())];
                 let parent = match &args[1] {
                     R::Object(o) => o.identity(),
-                    _ => realm.constructor_roots(first)?.list_format,
+                    _ => realm.constructor_roots(first)?.services.list,
                 };
                 realm.collect()?;
                 let id = realm
