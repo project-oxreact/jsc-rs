@@ -14,8 +14,7 @@ pub(crate) const MIN_YEAR: i32 = -271_821;
 /// Maximum ISO year representable in Temporal (`+275760-09-13`).
 pub(crate) const MAX_YEAR: i32 = 275_760;
 
-const SAFE_YEAR_MIN: i64 = -300_000;
-const SAFE_YEAR_MAX: i64 = 300_000;
+pub(super) const SAFE_YEARS: std::ops::RangeInclusive<i64> = -300_000..=300_000;
 
 pub(crate) const NS_PER_MICROSECOND: i128 = 1_000;
 pub(crate) const NS_PER_MILLISECOND: i128 = 1_000_000;
@@ -571,7 +570,7 @@ pub(crate) fn date_from_fields(
     calendar_id: CalendarId,
 ) -> Result<PlainDate, TemporalError> {
     if let Some(y) = fields.year
-        && !(SAFE_YEAR_MIN..=SAFE_YEAR_MAX).contains(&y)
+        && !SAFE_YEARS.contains(&y)
     {
         return Err(TemporalError::range(
             "Date is not within representable range",
