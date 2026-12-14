@@ -67,3 +67,36 @@ fn runaway_getter_still_exhausts_the_default_shell_budget() {
         "{out:?}"
     );
 }
+
+/// A script passed on the command line has no file loader. Exercise that
+/// compilation path as well as the file-based Test262 replay. Both cases
+/// use only the standard sta/assert harness and the normal shell budget.
+#[cfg(feature = "system-icu")]
+#[test]
+fn complete_temporal_aggregates_without_a_loader() {
+    let Some(checkout) = std::env::var_os("WEBKIT_SOURCE") else {
+        return;
+    };
+    let read = |path: &str| {
+        let pin = "6468bf53e0a3a1fb364fc0bd894b35dbc50af01b";
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(&checkout)
+            .args(["show", &format!("{pin}:JSTests/test262/{path}")])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let sta = read("harness/sta.js");
+    let assertions = read("harness/assert.js");
+    for path in [
+        "test/intl402/Temporal/ZonedDateTime/prototype/equals/canonical-not-equal.js",
+        "test/intl402/DateTimeFormat/prototype/formatToParts/compare-to-temporal.js",
+    ] {
+        let body = read(path);
+        for mode in ["", "\"use strict\";\n"] {
+            compare(&format!("{mode}{sta}\n{assertions}\n{body}\n"), "");
+        }
+    }
+}

@@ -19,21 +19,27 @@ impl Runtime<'_> {
 
     /// Probe without running script. A missing binding, TDZ, accessor or
     /// nullish value takes the full reference path, including diagnostics.
-    pub(crate) fn script_data(&self, name: &R) -> Result<R, Error> {
+    pub(crate) fn script_data(&self, name: &R, lexicals: bool) -> Result<R, Error> {
         let key = name.key()?;
-        let env = self.environment()?;
         let own = |id| {
             self.realm
                 .space
                 .get_own_property(id, &key)
                 .map_err(|_| Error::Heap)
         };
-        let property = match own(env)? {
-            Some(p) if p.value() == Some(&env) => None,
-            Some(p) => Some(p),
-            None => own(self.realm.prototypes()?.global)?,
-        };
-        match property.and_then(|p| p.value().copied()) {
+        // Match resolve_reference: only a loadable script consults
+        // declarative bindings left by earlier scripts. In a standalone
+        // shell script lexical slots have already shadowed this lookup.
+        if lexicals {
+            let env = self.environment()?;
+            if let Some(p) = own(env)? {
+                return match p.value() {
+                    Some(value) if *value != env => self.realm.load(*value),
+                    _ => Ok(Word::UNDEFINED.into()),
+                };
+            }
+        }
+        match own(self.realm.prototypes()?.global)?.and_then(|p| p.value().copied()) {
             Some(value) => self.realm.load(value),
             None => Ok(Word::UNDEFINED.into()),
         }

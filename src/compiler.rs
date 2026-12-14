@@ -2057,7 +2057,9 @@ impl<'a> Compiler<'a> {
             if self.script_global_only(name) {
                 let key = self.constant(RuntimeValue::text(name))?;
                 let result = self.emit_call(
-                    Callee::Host(Host::ScriptData),
+                    Callee::Host(Host::ScriptData {
+                        lexicals: self.functions.loadable,
+                    }),
                     &[key],
                     (offset, offset),
                     false,
