@@ -92,7 +92,10 @@ impl Names {
             return None;
         }
         let pattern = self.entry("pattern", "long", "name")?;
-        let separator = self.entry("pattern", "long", "separator")?;
+        let separator = self
+            .entry("pattern", "long", "separator")?
+            .strip_prefix("{0}")?
+            .strip_suffix("{1}")?;
         // Parentheses inside a part become brackets of the pattern's width.
         let rest = rest.join(separator);
         let rest = if pattern.contains('（') {

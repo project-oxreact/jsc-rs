@@ -2,7 +2,8 @@
 // Regenerate display_names_data.tsv with the pinned C++ JSC shell:
 //   $NATIVE_JSC display_names_data.js > display_names_data.tsv
 // Records are locale, type, style, code and name. `pattern` records hold the
-// text that composes a language with its subtags. A short or narrow record,
+// text that composes a language with its subtags; the separator is stored
+// between {0} and {1} so that no field ends in a space. A short or narrow record,
 // or a standard-language record, is omitted when it repeats the long or
 // dialect name.
 const locales = ["en", "en-US", "en-GB", "de", "de-DE", "es", "es-ES", "fr", "fr-FR", "he", "ja", "ja-JP", "zh", "zh-CN"];
@@ -24,7 +25,7 @@ function composition(locale) {
     const both = of("language", "long", "fr-Latn-BE");
     const separator = both.slice(both.indexOf(latin) + latin.length, both.lastIndexOf(belgium));
     print([locale, "pattern", "long", "name", pattern].join("\t"));
-    print([locale, "pattern", "long", "separator", separator].join("\t"));
+    print([locale, "pattern", "long", "separator", `{0}${separator}{1}`].join("\t"));
 }
 for (const locale of locales) {
     composition(locale);
