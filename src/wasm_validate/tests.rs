@@ -228,6 +228,7 @@ pub(super) fn corpus() -> Vec<Case> {
     cases.extend(basic_cases());
     cases.extend(stack_cases());
     cases.extend(control_cases());
+    cases.extend(unreachable_exception_cases());
     cases.extend(unreachable_cases());
     cases.extend(variable_cases());
     cases.extend(call_cases());
@@ -1494,7 +1495,7 @@ fn return_call_indirect_cases() -> Vec<Case> {
             &[0x41, 0, 0x41, 0, 0x13, T_I32_I32, 0],
             parse_error(
                 8,
-                "tail call indirect function with return count 1, but the caller's signature has 0 return values",
+                "tail call indirect function with return count 1_s, but the caller's signature has 0 return values",
             ),
         ),
         case(
@@ -1511,7 +1512,7 @@ fn return_call_indirect_cases() -> Vec<Case> {
             &[0x02, I32, 0x41, 0, 0x41, 0, 0x13, T_I32_I32, 0, 0x0b, 0x0b],
             parse_error(
                 10,
-                "tail call indirect function with return count 1, but the caller's signature has 0 return values",
+                "tail call indirect function with return count 1_s, but the caller's signature has 0 return values",
             ),
         ),
         open(
@@ -1620,7 +1621,7 @@ fn return_call_ref_cases() -> Vec<Case> {
             &[0x41, 0, 0xd2, 1, 0x15, T_I32_I32],
             parse_error(
                 7,
-                "tail call indirect function with return count 1, but the caller's signature has 0 return values",
+                "tail call indirect function with return count 1_s, but the caller's signature has 0 return values",
             ),
         ),
         case(
@@ -1637,7 +1638,7 @@ fn return_call_ref_cases() -> Vec<Case> {
             &[0x02, I32, 0x41, 0, 0xd2, 1, 0x15, T_I32_I32, 0x0b, 0x0b],
             parse_error(
                 9,
-                "tail call indirect function with return count 1, but the caller's signature has 0 return values",
+                "tail call indirect function with return count 1_s, but the caller's signature has 0 return values",
             ),
         ),
     ]
@@ -2210,6 +2211,27 @@ fn bulk_cases() -> Vec<Case> {
             "extended opcode truncated",
             &[0xfc],
             parse_error(2, "can't parse 0xfc extended opcode"),
+        ),
+    ]
+}
+
+/// Exception instructions after `unreachable`, which the engine still checks.
+fn unreachable_exception_cases() -> Vec<Case> {
+    vec![
+        void(
+            "unreachable rethrow outside a catch",
+            &[0x00, 0x09, 0],
+            invalid("rethrow doesn't refer to a catch block"),
+        ),
+        void(
+            "unreachable catch at the top level reads its tag first",
+            &[0x00, 0x07, 0],
+            invalid("exception index 0 is invalid, limit is 0"),
+        ),
+        void(
+            "unreachable catch_all at the top level",
+            &[0x00, 0x19],
+            invalid("catch block isn't associated to a try"),
         ),
     ]
 }

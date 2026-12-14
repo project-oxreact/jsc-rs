@@ -551,7 +551,7 @@ impl ValType {
         match self {
             ValType::ExnRef => "(ref null exn)".into(),
             ValType::NonNullExnRef => "(ref exn)".into(),
-            ValType::NoExnRef => "(ref null noexn)".into(),
+            ValType::NoExnRef => "(ref null noexnref)".into(),
             ValType::I32 => "I32".into(),
             ValType::I64 => "I64".into(),
             ValType::F32 => "F32".into(),
