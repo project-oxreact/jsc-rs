@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
 //! Script-visible NumberFormat. Locale data and numbering systems are a bounded
 //! snapshot shared by the default and system-icu builds. See number_data.js.
-//! Decimal and percent styles support standard, scientific and engineering
-//! notation. Currency, unit and compact patterns require additional data.
+//! Currency, unit and compact patterns are supplied by number_patterns.js.
 //!
 //! Behavior follows WebKit runtime/IntlNumberFormat{,Constructor,Prototype}.cpp
 //! and IntlNumberFormatInlines.h at 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b.
@@ -35,6 +34,7 @@
  * THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+mod patterns;
 use super::*;
 use crate::intl::{self, LocaleData, LocaleMatcher, ResolveLocaleOptions};
 use crate::intl_number_format::*;
@@ -167,7 +167,9 @@ impl LocaleData for Systems {
 pub(super) struct Formatter {
     locale: String,
     data: &'static Symbols,
-    core: NumberFormat,
+    default_system: &'static str,
+    resolved: ResolvedNumberFormat,
+    patterns: patterns::Patterns,
     bound: Value,
 }
 
@@ -197,17 +199,14 @@ impl Formatter {
             .first()
             .and_then(|(_, system)| rows.iter().find(|row| row.system == system))
             .unwrap_or(&rows[0]);
-        let mut core = NumberFormat::with_symbols(options, data.symbols.clone())?;
-        let (width, min_two) = if core.resolved().style == Style::Percent {
-            data.percent_grouping
-        } else {
-            data.decimal_grouping
-        };
-        core.set_grouping(width, min_two);
+        let digits = patterns::resolve(&options)?;
+        let patterns = patterns::Patterns::new(&resolved.data_locale, &digits)?;
         Ok(Self {
             locale: resolved.locale,
+            default_system: rows[0].system,
             data,
-            core,
+            resolved: digits,
+            patterns,
             bound,
         })
     }
@@ -260,35 +259,7 @@ impl Formatter {
                 NumberInput::Number(n)
             }
         };
-        let mut result = Vec::new();
-        let literal = |out: &mut Vec<Part>, s: &str| {
-            if !s.is_empty() {
-                out.push(Part {
-                    kind: PartType::Literal,
-                    value: s.to_owned(),
-                })
-            }
-        };
-        for part in self
-            .core
-            .format_to_parts(numeric)
-            .map_err(|_| Error::StringLimit)?
-        {
-            let literals = match part.kind {
-                PartType::MinusSign => &self.data.minus,
-                PartType::PlusSign => &self.data.plus,
-                PartType::ExponentMinusSign => &self.data.exponent,
-                PartType::PercentSign => &self.data.percent,
-                _ => {
-                    result.push(part);
-                    continue;
-                }
-            };
-            literal(&mut result, &literals[0]);
-            result.push(part);
-            literal(&mut result, &literals[1]);
-        }
-        Ok(result)
+        self.partition(numeric)
     }
 }
 
@@ -563,7 +534,7 @@ impl Runtime<'_> {
             }
             "validateDigits" => {
                 let options = self.number_options(args, site)?;
-                resolve_options(&options).map_err(|e| self.format_error(e, site))?;
+                patterns::resolve(&options).map_err(|e| self.format_error(e, site))?;
                 Ok(Word::UNDEFINED.into())
             }
             "supportedLocalesOf" => {
@@ -637,7 +608,7 @@ impl Runtime<'_> {
         let object = self.realm().create(None)?;
         let put = |name, value| self.number_field(&object, name, value);
         let integer = |n: u8| Word::from_i32(n.into()).into();
-        let r = formatter.core.resolved();
+        let r = &formatter.resolved;
         put("locale", R::text(&formatter.locale))?;
         put("numberingSystem", R::text(formatter.data.system))?;
         put(
@@ -649,6 +620,34 @@ impl Runtime<'_> {
                 Style::Currency => "currency",
             }),
         )?;
+        if let Some(currency) = &r.currency {
+            put("currency", R::text(currency))?;
+            put(
+                "currencyDisplay",
+                R::text(match r.currency_display {
+                    CurrencyDisplay::Code => "code",
+                    CurrencyDisplay::Symbol => "symbol",
+                    CurrencyDisplay::NarrowSymbol => "narrowSymbol",
+                    CurrencyDisplay::Name => "name",
+                    CurrencyDisplay::FormalSymbol => "formalSymbol",
+                    CurrencyDisplay::Never => "never",
+                }),
+            )?;
+            put(
+                "currencySign",
+                R::text(match r.currency_sign {
+                    CurrencySign::Standard => "standard",
+                    CurrencySign::Accounting => "accounting",
+                }),
+            )?;
+        }
+        if let Some(unit) = &r.unit {
+            put("unit", R::text(unit))?;
+            put(
+                "unitDisplay",
+                R::text(patterns::unit_display(r.unit_display)),
+            )?;
+        }
         put("minimumIntegerDigits", integer(r.minimum_integer_digits))?;
         if r.rounding_type != RoundingType::SignificantDigits {
             put("minimumFractionDigits", integer(r.minimum_fraction_digits))?;
@@ -682,6 +681,12 @@ impl Runtime<'_> {
                 Notation::Compact => "compact",
             }),
         )?;
+        if r.notation == Notation::Compact {
+            put(
+                "compactDisplay",
+                R::text(patterns::compact_display(r.compact_display)),
+            )?;
+        }
         put(
             "signDisplay",
             R::text(match r.sign_display {
