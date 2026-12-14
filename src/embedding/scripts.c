@@ -168,6 +168,24 @@ static void failures(JSContextGroupRef group, JSGlobalContextRef ctx)
     JSScriptRelease(script);
 }
 
+static void persistent(JSContextGroupRef group, JSGlobalContextRef ctx)
+{
+    static const char input[] = "counter += 1";
+    JSStringRef init = JSStringCreateWithUTF8CString("var counter = 40");
+    assert(JSEvaluateScript(ctx, init, NULL, NULL, 1, NULL));
+    JSStringRelease(init);
+    JSScriptRef script = JSScriptCreateReferencingImmortalASCIIText(group, NULL, 1,
+        input, sizeof input - 1, NULL, NULL);
+    assert(script);
+    assert(JSValueToNumber(ctx, run(ctx, script, NULL), NULL) == 41);
+    assert(JSValueToNumber(ctx, run(ctx, script, NULL), NULL) == 42);
+    JSScriptRelease(script);
+    JSStringRef read = JSStringCreateWithUTF8CString("counter");
+    JSValueRef answer = JSEvaluateScript(ctx, read, NULL, NULL, 1, NULL);
+    assert(answer && JSValueToNumber(ctx, answer, NULL) == 42);
+    JSStringRelease(read);
+}
+
 int main(void)
 {
     JSContextGroupRef group = JSContextGroupCreate();
@@ -176,6 +194,7 @@ int main(void)
     JSGlobalContextRef ctx = JSGlobalContextCreateInGroup(group, NULL);
     assert(ctx);
     reuse(group, ctx);
+    persistent(group, ctx);
     utf16(group, ctx);
     failures(group, ctx);
     JSScriptRef empty = JSScriptCreateReferencingImmortalASCIIText(group, NULL, 1, "", 0, NULL, NULL);

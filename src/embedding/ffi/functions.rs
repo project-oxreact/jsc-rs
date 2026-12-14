@@ -3,7 +3,7 @@
 // and APICallbackFunction.h. See src/embedding/NOTICE for original terms.
 
 use super::{
-    Failure, JSContextRef, JSObjectRef, JSStringRef, JSValueRef, OpaqueJSContext,
+    Evaluated, Failure, JSContextRef, JSObjectRef, JSStringRef, JSValueRef, OpaqueJSContext,
     OpaqueJSContextGroup, finish, value_ref,
 };
 use crate::embedding::{
@@ -56,9 +56,9 @@ pub unsafe extern "C" fn JSObjectMakeFunctionWithCallback(
 // SAFETY: Unique JSObjectRef.h export. Neither input is dereferenced.
 #[unsafe(no_mangle)]
 pub extern "C" fn JSObjectIsFunction(ctx: JSContextRef, object: JSObjectRef) -> bool {
-    OpaqueJSContext::lookup(ctx.addr())
-        .and_then(|c| c.call_target(object.addr()))
-        .is_some()
+    OpaqueJSContext::lookup(ctx.addr()).is_some_and(|c| {
+        c.call_target(object.addr()).is_some() || c.is_live_function(object.addr())
+    })
 }
 
 const MAX_CALLBACK_DEPTH: usize = 64;
@@ -137,9 +137,10 @@ pub unsafe extern "C" fn JSObjectCallAsFunction(
     let Some(ctx) = OpaqueJSContext::lookup(ctx.addr()) else {
         return ptr::null();
     };
-    let Some(target) = ctx.call_target(function.addr()) else {
+    let target = ctx.call_target(function.addr());
+    if target.is_none() && !ctx.is_live_function(function.addr()) {
         return ptr::null();
-    };
+    }
     let call = || {
         if count > MAX_PROPERTIES || (count != 0 && arguments.is_null()) {
             return Err(Failure::Unsupported);
@@ -159,6 +160,23 @@ pub unsafe extern "C" fn JSObjectCallAsFunction(
             this_object
         };
         let mut thrown: JSValueRef = ptr::null();
+        let Some(target) = target else {
+            let ids = args.iter().map(|arg| arg.addr()).collect();
+            return match ctx.call_script(
+                function.addr(),
+                this_object.addr(),
+                ids,
+                !exception.is_null(),
+            )? {
+                Evaluated::Normal(id) => Ok(value_ref(Some(id))),
+                Evaluated::Thrown(id) => {
+                    // SAFETY: A throw is exported only for a writable slot.
+                    unsafe { exception.write(value_ref(Some(id))) };
+                    Ok(ptr::null())
+                }
+                Evaluated::Discarded => Ok(ptr::null()),
+            };
+        };
         let result = match target {
             Target::Prototype => ptr::null(),
             Target::ToString => {

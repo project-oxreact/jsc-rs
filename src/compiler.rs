@@ -1387,6 +1387,7 @@ impl Persistent {
         self.inner.is_suspended()
     }
 
+    #[cfg(test)]
     /// Run one top-level script to its end. A call of an embedder function
     /// is refused with a TypeError the script can catch.
     pub(crate) fn evaluate(

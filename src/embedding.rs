@@ -2,7 +2,7 @@
 // Adapted from WebKit Source/JavaScriptCore/API/JSBase, JSContextRef,
 // JSValueRef and APICast.h. See embedding/NOTICE for paths and original terms.
 
-//! Initial Linux x86-64 context and evaluation API for independent scripts.
+//! Linux x86-64 context and evaluation API with persistent script realms.
 //!
 //! Scripts can return or throw primitives, plain objects, arrays, Errors, Dates,
 //! regular expressions, fixed ArrayBuffers and supported typed arrays.
@@ -33,7 +33,10 @@
 //! participate in prototype chains. Frozen data objects retain their state.
 //! Snapshots reject partially restricted objects and changes to the shared
 //! interpreter prototypes. Context edits are visible to subsequent C calls.
-//! Results are detached snapshots, never live references into the realm.
+//! Ordinary script objects use worker-owned handles for string-keyed property
+//! reads, writes, deletes and membership checks. Other operations, including
+//! serialization and enumeration, may still use the initial snapshot. Protect
+//! handles that must outlive an explicit collection with JSValueProtect.
 //!
 //! Each context owns one realm for its whole life, built by its first
 //! JSEvaluateScript on a dedicated evaluator thread (at most 256 across the
@@ -47,8 +50,9 @@
 //! allows 8,192 function declarations and 4 MiB of dynamic code across all of
 //! its evaluations, and each source is limited to 1,048,576 UTF-16 units. A
 //! limit fails that evaluation alone. Evaluation from inside the evaluator
-//! thread, which no C callback can reach yet, is refused instead of waiting.
-//! The C-side global object is still a data snapshot, apart from the realm.
+//! thread is refused instead of waiting. Host callbacks execute on the
+//! requesting thread while the evaluator is available for nested requests.
+//! Nested calls share the outer instruction budget.
 //!
 //! JSObjectMakeFunctionWithCallback copies the name and stores a C function
 //! pointer for the lifetime of its group. JSObjectIsFunction checks the
@@ -61,8 +65,9 @@
 //! An absent implementation creates a callable object but dispatch fails.
 //! Function.prototype and its toString method have per-context identity.
 //! The latter uses the original callable name across the group. Other
-//! function methods, script invocation of C callbacks and exporting script
-//! functions are outside this subset.
+//! function methods remain limited. Script functions can be called from C
+//! in their original context. JS can invoke an installed callback, including
+//! one that evaluates scripts or returns or throws a supported live value.
 //!
 //! JSClassCreate accepts version-zero callback-free classes with an optional
 //! parent and kJSClassAttributeNoAutomaticPrototype. Class chains are limited
@@ -176,11 +181,10 @@
 //! Serialization visits at most 65,536 expanded properties or array slots
 //! and emits at most 8 MiB of UTF-8 before conversion to JSStringRef. Both
 //! directions allow 512 levels of nesting.
-//! This subset does not implement script access to host functions or
-//! debugger metadata. Syntax checking
+//! Debugger metadata remains unsupported. Syntax checking
 //! uses the Rust parser's grammar, which is broader than the compiler's.
 //!
-//! JSScriptRefPrivate.h scripts own their UTF-16 source and parsed program.
+//! JSScriptRefPrivate.h scripts own their validated UTF-16 source.
 //! The immortal ASCII entry point also copies its input. Keep the buffer
 //! immutable and permanent for compatibility with native JSC. Each creation
 //! or retain owns one script reference. Keep the creating group live through
@@ -190,18 +194,16 @@
 //! owned JSStringRef and a line relative to the clamped one-based start line.
 //! Common syntax diagnostics follow the pinned build. Other errors use the
 //! subset parser's messages. Source URLs and runtime locations are unsupported.
-//! Evaluation compiles the stored program on the calling thread in a fresh
+//! Evaluation recompiles the source in the supplied context’s persistent
 //! realm. It requires the original group and a default receiver (C null,
 //! JS null or undefined). A valid parse can still fail at compilation.
 //!
 //! Contexts in one group exchange value handles, including protected values,
 //! mutable graphs and their prototype identities. Each global context has
 //! distinct default prototypes. Sharing values does not share script bindings.
-//! JSContextGetGlobalObject exposes one stable data object per context. Its
-//! fixed prototype is that context's Object.prototype. It initially exposes
-//! globalThis, undefined, NaN and Infinity, with normal C-side data property
-//! edits. The embedding does not export the interpreter's global constructors
-//! or functions. Evaluations still run independently of this object.
+//! JSContextGetGlobalObject returns a stable token for the realm global.
+//! String-keyed assignments of supported values are visible to scripts in
+//! that context. Each context has its own global, including in a shared group.
 //!
 //! JSObjectGetGlobalContext borrows an object's creating context, including
 //! when the object is accessed through a peer. Keep the object and group
@@ -243,9 +245,11 @@
 //! JSValueCreateJSONString, which clears it as in the native API.
 
 use crate::compiler::RuntimeValue;
+#[cfg(test)]
+use crate::interpreter;
 use crate::parser;
 use crate::values::{Kind, ValueBits};
-use crate::{compiler, interpreter, number, number_format};
+use crate::{compiler, number, number_format};
 use std::sync::Arc;
 
 mod bigint;
@@ -448,6 +452,7 @@ fn check_syntax(source: &[u16]) -> Result<(), Failure> {
         .map_err(|_| Failure::Syntax)
 }
 
+#[cfg(test)]
 #[derive(Debug, PartialEq)]
 enum Completion {
     Normal(RuntimeValue),
@@ -461,6 +466,7 @@ fn evaluate(source: &[u16], budget: usize) -> Result<Completion, Failure> {
     execute(compiler::compile_with_shell(source, false), budget)
 }
 
+#[cfg(test)]
 fn execute(
     compiled: Result<compiler::Script, compiler::Error>,
     budget: usize,

@@ -5,7 +5,7 @@
 
 use super::context::Evaluated;
 pub use super::context::{OpaqueJSContext, OpaqueJSContextGroup};
-use super::{Completion, Failure, JSType, Value, check_syntax};
+use super::{Failure, JSType, Value, check_syntax};
 use crate::api_string::JSStringRef;
 use std::ffi::{c_int, c_void};
 use std::ptr;
@@ -246,24 +246,20 @@ unsafe fn run<T>(
 }
 
 /// # Safety
-/// A non-null exception slot must be exclusively writable for one JSValueRef.
-unsafe fn store_completion(
-    ctx: &OpaqueJSContext,
-    completion: Completion,
+/// The exception slot must be null or exclusively writable for one JSValueRef.
+unsafe fn evaluate_source(
+    ctx: &Arc<OpaqueJSContext>,
+    source: &[u16],
     exception: *mut JSValueRef,
 ) -> Result<Option<usize>, Failure> {
-    match completion {
-        Completion::Normal(value) => ctx.store_result(value).map(Some),
-        Completion::Thrown(value) => {
-            // A discarded throw needs no context allocation. JS null
-            // and undefined both have non-null handles when requested.
-            if !exception.is_null() {
-                let id = ctx.store_result(value)?;
-                // SAFETY: The caller grants exclusive access to one aligned slot.
-                unsafe { exception.write(ptr::without_provenance(id)) };
-            }
+    match ctx.evaluate(source, !exception.is_null())? {
+        Evaluated::Normal(id) => Ok(Some(id)),
+        Evaluated::Thrown(id) => {
+            // SAFETY: The caller grants exclusive access to one aligned slot.
+            unsafe { exception.write(ptr::without_provenance(id)) };
             Ok(None)
         }
+        Evaluated::Discarded => Ok(None),
     }
 }
 
@@ -294,15 +290,8 @@ pub unsafe extern "C" fn JSEvaluateScript(
         if !this_object.is_null() && ctx.global_object() != Some(this_object.addr()) {
             return Err(Failure::Unsupported);
         }
-        match ctx.evaluate(source, !exception.is_null())? {
-            Evaluated::Normal(id) => Ok(Some(id)),
-            Evaluated::Thrown(id) => {
-                // SAFETY: The caller grants exclusive access to one aligned slot.
-                unsafe { exception.write(ptr::without_provenance(id)) };
-                Ok(None)
-            }
-            Evaluated::Discarded => Ok(None),
-        }
+        // SAFETY: The caller guarantees exclusive access to the optional slot.
+        unsafe { evaluate_source(ctx, source, exception) }
     };
     // SAFETY: The caller guarantees handle lifetimes and optional slot access.
     let result = unsafe { run(ctx, script, exception, evaluate_script) };
@@ -346,4 +335,37 @@ pub extern "C" fn JSValueGetType(ctx: JSContextRef, value: JSValueRef) -> JSType
 #[unsafe(no_mangle)]
 pub extern "C" fn JSValueToBoolean(ctx: JSContextRef, value: JSValueRef) -> bool {
     decode(ctx, value).is_some_and(|v| v.truthy())
+}
+/// Request a full collection in the context's realm, including live C roots.
+// SAFETY: Unique JSBase.h export. The opaque input is never dereferenced.
+#[unsafe(no_mangle)]
+pub extern "C" fn JSGarbageCollect(ctx: JSContextRef) {
+    if let Some(context) = OpaqueJSContext::lookup(ctx.addr()) {
+        context.collect();
+    }
+}
+
+pub(super) fn invoke_host(
+    ctx: usize,
+    call: super::context::dispatch::Callback,
+) -> Result<usize, usize> {
+    let args: Vec<JSValueRef> = call.args.into_iter().map(ptr::without_provenance).collect();
+    let mut thrown = ptr::null();
+    // SAFETY: The suspended VM and the caller own the handles. The argument
+    // vector and private exception slot live through this synchronous call.
+    let result = unsafe {
+        JSObjectCallAsFunction(
+            ptr::without_provenance(ctx),
+            ptr::without_provenance_mut(call.function),
+            ptr::without_provenance_mut(call.receiver),
+            args.len(),
+            args.as_ptr(),
+            &mut thrown,
+        )
+    };
+    if thrown.is_null() && !result.is_null() {
+        Ok(result.addr())
+    } else {
+        Err(thrown.addr())
+    }
 }

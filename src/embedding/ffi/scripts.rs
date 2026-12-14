@@ -4,7 +4,7 @@
 
 use super::{
     Failure, JSContextGroupRef, JSContextRef, JSStringRef, JSValueRef, OpaqueJSContext,
-    OpaqueJSContextGroup, Value, finish, store_completion, value_ref, values::copy_units,
+    OpaqueJSContextGroup, Value, evaluate_source, finish, value_ref, values::copy_units,
 };
 use crate::embedding::script::Diagnostic;
 pub use crate::embedding::script::OpaqueJSScript;
@@ -153,9 +153,8 @@ pub unsafe extern "C" fn JSScriptEvaluate(
         ) {
             return Err(Failure::Unsupported);
         }
-        let completion = script.evaluate()?;
         // SAFETY: The caller provides an exclusive exception slot or null.
-        unsafe { store_completion(&context, completion, exception) }
+        unsafe { evaluate_source(&context, &script.source, exception) }
     }))
     .unwrap_or(Err(Failure::Execution));
     // SAFETY: The caller supplies the optional output slot described above.
