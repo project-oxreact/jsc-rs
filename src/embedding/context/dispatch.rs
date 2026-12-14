@@ -6,6 +6,7 @@ use super::{Arc, Evaluated, Failure, OpaqueJSContext, RuntimeValue};
 use crate::compiler::{Persistent, PersistentOutcome as Outcome, PersistentStep as Step};
 use crate::embedding::{INSTRUCTION_BUDGET, evaluator::Evaluator, ffi};
 use crate::interpreter::Error;
+use std::time::{Duration, Instant};
 
 pub(super) enum Action {
     Begin(Vec<u16>, Option<usize>),
@@ -23,9 +24,67 @@ pub(in crate::embedding) struct Callback {
     pub(in crate::embedding) args: Vec<usize>,
 }
 
-enum Reply {
+pub(in crate::embedding) enum Reply {
     Done(Evaluated),
     Host(Callback),
+}
+
+pub(in crate::embedding) struct Script {
+    context: Arc<OpaqueJSContext>,
+    action: Action,
+    keep_thrown: bool,
+    queued: Option<Instant>,
+}
+
+// Worker-local counters for retained script calls. Begin and Resume steps
+// are separate from calls, so startup and suspended host time are excluded.
+#[derive(Default)]
+pub(in crate::embedding) struct ScriptStats {
+    calls: usize,
+    arguments: usize,
+    queue: Duration,
+    imports: Duration,
+    execution: Duration,
+    completion: Duration,
+}
+
+struct CompletionTimer<'a>(Instant, &'a mut Duration);
+
+impl Drop for CompletionTimer<'_> {
+    fn drop(&mut self) {
+        *self.1 += self.0.elapsed();
+    }
+}
+
+impl ScriptStats {
+    pub(in crate::embedding) fn report(&self) {
+        eprintln!(
+            "jsc-rs calls={} arguments={} queue_ns={} import_ns={} execution_ns={} completion_ns={}",
+            self.calls,
+            self.arguments,
+            self.queue.as_nanos(),
+            self.imports.as_nanos(),
+            self.execution.as_nanos(),
+            self.completion.as_nanos()
+        );
+    }
+}
+
+impl Script {
+    pub(in crate::embedding) fn run(
+        self,
+        session: &mut Persistent,
+        stats: &mut ScriptStats,
+    ) -> Result<Reply, Failure> {
+        let start = self.queued.map(|queued| {
+            let now = Instant::now();
+            stats.queue += now - queued;
+            stats.calls += 1;
+            now
+        });
+        self.context
+            .advance(session, self.action, self.keep_thrown, stats, start)
+    }
 }
 
 impl OpaqueJSContext {
@@ -56,13 +115,16 @@ impl OpaqueJSContext {
             .get_or_init(Evaluator::spawn)
             .as_ref()
             .ok_or(Failure::Execution)?;
-        let _request = evaluator.request()?;
+        let request = evaluator.request()?;
         loop {
-            let ctx = self.clone();
-            let reply = evaluator.call(move |slot| {
-                let session = slot.as_mut().ok_or(Failure::Execution)?;
-                ctx.advance(session, action, keep_thrown)
-            })??;
+            let queued =
+                (evaluator.profile && matches!(action, Action::Call { .. })).then(Instant::now);
+            let reply = request.script(Script {
+                context: self.clone(),
+                action,
+                keep_thrown,
+                queued,
+            })?;
             match reply {
                 Reply::Done(result) => return Ok(result),
                 Reply::Host(callback) => {
@@ -77,6 +139,8 @@ impl OpaqueJSContext {
         session: &mut Persistent,
         action: Action,
         keep_thrown: bool,
+        stats: &mut ScriptStats,
+        start: Option<Instant>,
     ) -> Result<Reply, Failure> {
         let mut step = match action {
             Action::Begin(source, None) => session.begin(&source, INSTRUCTION_BUDGET),
@@ -91,11 +155,30 @@ impl OpaqueJSContext {
             } => {
                 let function = self.import(session, function)?;
                 let receiver = self.import(session, receiver)?;
-                let args = args
-                    .into_iter()
-                    .map(|id| self.import(session, id))
-                    .collect::<Result<Vec<_>, _>>()?;
-                session.call(function, receiver, &args, INSTRUCTION_BUDGET)
+                let many;
+                let args: &[RuntimeValue] = match args.as_slice() {
+                    [] => &[],
+                    [a] => &[self.import(session, *a)?],
+                    [a, b] => &[self.import(session, *a)?, self.import(session, *b)?],
+                    _ => {
+                        many = args
+                            .into_iter()
+                            .map(|id| self.import(session, id))
+                            .collect::<Result<Vec<_>, _>>()?;
+                        &many
+                    }
+                };
+                let entered = start.map(|start| {
+                    let now = Instant::now();
+                    stats.arguments += args.len();
+                    stats.imports += now - start;
+                    now
+                });
+                let result = session.call(function, receiver, args, INSTRUCTION_BUDGET);
+                if let Some(entered) = entered {
+                    stats.execution += entered.elapsed();
+                }
+                result
             }
             Action::Resume(answer) => {
                 let result = match answer {
@@ -108,6 +191,7 @@ impl OpaqueJSContext {
                 )
             }
         };
+        let _completion = start.map(|_| CompletionTimer(Instant::now(), &mut stats.completion));
         loop {
             match step {
                 Ok(Step::Done(Outcome::Value(v))) => {

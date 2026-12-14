@@ -296,18 +296,20 @@ impl OpaqueJSContext {
     }
 
     pub(in crate::embedding) fn numeric_input(&self, id: usize) -> Result<Value, Failure> {
-        if let Some(result) = self.live_conversion(id, true) {
-            return result;
-        }
         let values = self.values.lock().map_err(|_| Failure::Execution)?;
+        if let Some(owner) = conversion_owner(&values, id) {
+            drop(values);
+            return self.live_conversion(owner, id, true);
+        }
         numeric_input(&values, id)
     }
 
     pub(in crate::embedding) fn string_input(&self, id: usize) -> Result<Value, Failure> {
-        if let Some(result) = self.live_conversion(id, false) {
-            return result;
-        }
         let values = self.values.lock().map_err(|_| Failure::Execution)?;
+        if let Some(owner) = conversion_owner(&values, id) {
+            drop(values);
+            return self.live_conversion(owner, id, false);
+        }
         string_input(&values, id)
     }
 
@@ -315,6 +317,14 @@ impl OpaqueJSContext {
         let values = self.values.lock().map_err(|_| Failure::Execution)?;
         equal(&values, a, b)
     }
+}
+
+fn conversion_owner(values: &Values, id: usize) -> Option<usize> {
+    let (_, p) = super::mutation::data(values.get(&id))?;
+    if p.date.is_some() || p.regexp.is_some() || p.error_kind.is_some() || p.typed.is_some() {
+        return p.live_owner;
+    }
+    None
 }
 
 pub(super) fn numeric_input(values: &Values, id: usize) -> Result<Value, Failure> {
