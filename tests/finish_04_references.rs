@@ -52,6 +52,20 @@ const CASES: &[(&str, &str)] = &[
         "expr\nTypeError\nkey",
     ),
     ("if(false) let\nx=1;print(x,globalThis.x)", "1 1"),
+    // The same spelling can resolve to a local in the loop and to a
+    // sloppy global in other scopes, even without a globalThis reference.
+    (
+        "function set(){i=6} function read(){return i}set();for(let i=0;i<2;i=i+1){}print(read(),delete i,typeof i)",
+        "6 true undefined",
+    ),
+    (
+        "let f;for(let i=0;i<2;i=i+1){if(!i) f=()=>i}i=42;print(f(),i)",
+        "0 42",
+    ),
+    (
+        "'use strict';let n=0;for(let i=0;i<3;i=i+1)n=n+i;try{i=(print('rhs'),4)}catch(e){print(e.name,n)}",
+        "rhs\nReferenceError 3",
+    ),
     (
         "try{if(true) let\nx=1}catch(e){print(e.name,typeof x)}",
         "ReferenceError undefined",
