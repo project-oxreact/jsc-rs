@@ -1,0 +1,13 @@
+bytes	8793fa0793f91093f8065af811195e7da1fafaf90000a1f9f9100103b8f80056f811ef6bfa
+0	1	op_enter	-	1	[]
+1	4	op_mov	-	4	[]
+4	7	op_mov	-	7	[5]
+7	10	op_mov	-	10	[5, 6]
+10	14	op_jngreater	35	14	[5, 6, 7]
+14	15	op_loop_hint	-	15	[5, 6, 7]
+15	16	op_check_traps	-	16	[5, 6, 7]
+16	22	op_add	-	22	[5, 6, 7]
+22	28	op_add	-	28	[5, 6, 7]
+28	31	op_dec	-	31	[5, 6, 7]
+31	35	op_jgreater	14	35	[5, 6, 7]
+35	37	op_ret	-	-	[5]

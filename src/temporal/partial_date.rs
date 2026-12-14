@@ -29,6 +29,9 @@
 //! ISO partial dates. Adapted from WebKit 6468bf53 runtime/TemporalPlainYearMonth,
 //! TemporalPlainMonthDay, their constructors/prototypes and temporal/core/CalendarFields.cpp.
 
+mod locale;
+pub(crate) use locale::{LOCALE_OPTIONS, valid_locale_option};
+
 use super::{
     CalendarFields, CalendarId, Duration, Overflow, PlainDate, ShowCalendarName, TemporalError,
     iso, parse,
@@ -39,6 +42,8 @@ pub(crate) enum PartialKind {
     YearMonth,
     MonthDay,
 }
+
+const REFERENCE_YEAR: i32 = 1972;
 
 fn year_month_within_limits(date: PlainDate) -> bool {
     ((iso::MIN_YEAR, 4)..=(iso::MAX_YEAR, 9)).contains(&(date.year, date.month))
@@ -90,7 +95,7 @@ impl PartialKind {
                         "Date is not within ISO date time limits",
                     ));
                 }
-                self.new_date(1972, month.into(), day.into())
+                self.new_date(REFERENCE_YEAR.into(), month.into(), day.into())
                     .map(|v| v.with_calendar(id))
             }
             Self::YearMonth if id == CalendarId::Iso8601 => {
@@ -167,9 +172,11 @@ impl PartialKind {
                 let day = fields
                     .day
                     .ok_or_else(|| TemporalError::type_error("day property must be present"))?;
+                // JSC regulates February against the converted int32 year
+                // before storing the fixed leap-year reference.
                 let year = fields
                     .year
-                    .unwrap_or(1972)
+                    .unwrap_or(REFERENCE_YEAR.into())
                     .clamp(i32::MIN.into(), i32::MAX.into());
                 (year as i32, day)
             }
@@ -189,7 +196,7 @@ impl PartialKind {
                         "Date is not within representable range",
                     ));
                 }
-                date.year = 1972;
+                date.year = REFERENCE_YEAR;
             }
         }
         Ok(PartialDate {
@@ -411,192 +418,32 @@ impl PartialDate {
     }
 }
 
-// DateTimeFormat step order after localeMatcher. The VM performs conversion
-// and validation of each field before getting the next one.
-pub(crate) const LOCALE_OPTIONS: [&str; 19] = [
-    "calendar",
-    "numberingSystem",
-    "hour12",
-    "hourCycle",
-    "timeZone",
-    "weekday",
-    "era",
-    "year",
-    "month",
-    "day",
-    "dayPeriod",
-    "hour",
-    "minute",
-    "second",
-    "fractionalSecondDigits",
-    "timeZoneName",
-    "formatMatcher",
-    "dateStyle",
-    "timeStyle",
-];
-
-pub(crate) fn valid_locale_option(key: &str, value: &str) -> bool {
-    match key {
-        "calendar" | "numberingSystem" => crate::intl::is_unicode_locale_identifier_type(value),
-        "hourCycle" => matches!(value, "h11" | "h12" | "h23" | "h24"),
-        "timeZone" => crate::intl_date_time_format::DateTimeFormat::new(
-            &[],
-            crate::intl_date_time_format::Options {
-                time_zone: Some(value),
-                ..Default::default()
-            },
-        )
-        .is_ok(),
-        "month" => matches!(value, "numeric" | "2-digit" | "long" | "short" | "narrow"),
-        "weekday" | "era" | "dayPeriod" => matches!(value, "long" | "short" | "narrow"),
-        "year" | "day" | "hour" | "minute" | "second" => matches!(value, "numeric" | "2-digit"),
-        "timeZoneName" => matches!(
-            value,
-            "long" | "short" | "shortOffset" | "longOffset" | "shortGeneric" | "longGeneric"
-        ),
-        "formatMatcher" => matches!(value, "basic" | "best fit"),
-        "dateStyle" | "timeStyle" => matches!(value, "full" | "long" | "medium" | "short"),
-        _ => false,
-    }
-}
-
-impl PartialDate {
-    /// ISO partial fields have no time zone conversion and the reference
-    /// component must not leak into the formatted result.
-    pub(crate) fn format_locale(
-        self,
-        tag: &str,
-        options: &std::collections::HashMap<&str, String>,
-    ) -> Result<String, TemporalError> {
-        let locale = crate::intl::Locale::new(tag, Default::default())
-            .map_err(|_| TemporalError::range("Invalid locale"))?;
-        let calendar = options
-            .get("calendar")
-            .cloned()
-            .or_else(|| locale.calendar());
-        let has_components = LOCALE_OPTIONS[5..16]
-            .iter()
-            .any(|k| options.contains_key(k));
-        if options.contains_key("timeStyle")
-            || (has_components && options.contains_key("dateStyle"))
-        {
-            return Err(TemporalError::type_error(
-                "incompatible DateTimeFormat style and components",
-            ));
-        }
-        if self.iso.calendar != CalendarId::Iso8601
-            || !calendar.is_some_and(|c| c.eq_ignore_ascii_case("iso8601"))
-        {
-            return Err(TemporalError::range(
-                "Temporal object's calendar does not match DateTimeFormat calendar",
-            ));
-        }
-        // Era and timeZoneName do not disable date defaults.
-        let explicit = LOCALE_OPTIONS[5..15]
-            .iter()
-            .any(|&k| k != "era" && options.contains_key(k));
-        let ym = self.kind == PartialKind::YearMonth;
-        let key = if ym { "year" } else { "day" };
-        let component = options.get(key).map(String::as_str);
-        let month = match options.get("dateStyle").map(String::as_str) {
-            Some("medium" | "long" | "full") => Some("long"),
-            _ => options.get("month").map(String::as_str),
-        };
-        let textual = matches!(month, Some("long" | "short" | "narrow"));
-        let paired = !explicit || component.is_some();
-        if explicit && component.is_none() && month.is_none() {
-            return Err(TemporalError::type_error(
-                "DateTimeFormat has no fields applicable to this Temporal type",
-            ));
-        }
-        let mut parts = Vec::new();
-        if paired {
-            let n = if ym {
-                // DateTimeFormat uses year of era, unlike ISO serialization.
-                if self.iso.year <= 0 {
-                    1 - self.iso.year
-                } else {
-                    self.iso.year
-                }
-            } else {
-                self.iso.day.into()
-            };
-            let value = if component == Some("2-digit") {
-                format!("{:02}", n.rem_euclid(100))
-            } else if !ym && !textual && (!explicit || month.is_some()) {
-                format!("{n:02}")
-            } else {
-                n.to_string()
-            };
-            parts.push(value);
-        }
-        if !explicit || month.is_some() {
-            let n = self.iso.month;
-            let text = if month == Some("numeric") && component.is_none() {
-                n.to_string()
-            } else if month == Some("long") || (month == Some("short") && paired) {
-                // In the pinned ICU data the ISO wide month symbol is empty.
-                // A paired MMM skeleton also resolves to the wide pattern.
-                // Keep surrounding literals even when the symbol is absent.
-                String::new()
-            } else if textual {
-                use crate::intl_date_time_format::{DateTimeFormat, Month, Options};
-                let style = Month::Short;
-                let fmt = DateTimeFormat::new(
-                    &[tag.into()],
-                    Options {
-                        time_zone: Some("UTC"),
-                        month: Some(style),
-                        ..Default::default()
-                    },
-                )
-                .map_err(|_| TemporalError::range("invalid date formatter"))?;
-                let ms = crate::calendar::date_to_days_from_1970(1972, i32::from(n) - 1, 1)
-                    * 86_400_000.0;
-                let formatted = fmt.format(ms);
-                let word = formatted.split_whitespace().next().unwrap_or_default();
-                if month == Some("narrow") {
-                    word.chars().take(1).collect()
-                } else {
-                    word.to_owned()
-                }
-            } else {
-                format!("{n:02}")
-            };
-            if ym {
-                parts.push(text)
-            } else {
-                parts.insert(0, text)
-            }
-        }
-        let text = parts.join(if textual { " " } else { "-" });
-        let numbering = options
-            .get("numberingSystem")
-            .cloned()
-            .or_else(|| locale.numbering_system());
-        let zero = match numbering.as_deref() {
-            Some("arab") => '٠',
-            Some("arabext") => '۰',
-            Some("deva") => '०',
-            Some("beng") => '০',
-            None if tag.starts_with("ar-EG") => '٠',
-            None if locale.language() == "fa" => '۰',
-            _ => return Ok(text),
-        };
-        Ok(text
-            .chars()
-            .map(|c| {
-                c.to_digit(10)
-                    .and_then(|n| char::from_u32(zero as u32 + n))
-                    .unwrap_or(c)
-            })
-            .collect())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{PartialKind::*, *};
+    #[test]
+    fn regulate_then_store_reference_year() {
+        for (year, day) in [
+            (1900, 28),
+            (2000, 29),
+            (-1_000_000, 29),
+            (1_000_000_000_000_004, 28),
+            (i64::MIN, 29),
+        ] {
+            let fields = CalendarFields {
+                year: Some(year),
+                month: Some(2),
+                day: Some(29),
+                ..Default::default()
+            };
+            let resolve = |overflow| MonthDay.resolve_fields(fields, overflow, CalendarId::Iso8601);
+            let date = resolve(Overflow::Constrain).unwrap();
+            assert_eq!(date.iso.year, 1972);
+            assert_eq!(date.iso.day, day);
+            assert_eq!(resolve(Overflow::Reject).is_ok(), day == 29);
+        }
+    }
+
     #[test]
     fn full_and_short_forms() {
         for input in [

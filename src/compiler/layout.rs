@@ -4,6 +4,8 @@
 //! profile samples survive a relink.
 use super::*;
 use std::{collections::BTreeMap, ops::Range};
+mod tier;
+pub use tier::{LinkError, SourcePoint, TierMap, TierSite};
 
 /// Source and instruction ranges are half-open. Children precede parents.
 /// Constant expressions that emit no instructions have no PC range.
@@ -54,6 +56,13 @@ pub struct BlockLayout<'a> {
     pub locations: &'a [(usize, usize)],
     pub ranges: &'a [ExpressionRange],
     pub expressions: Vec<(usize, Range<usize>)>,
+    /// Register callees need a live slot. Symbolic host and direct targets
+    /// instead use a placeholder register in the instruction encoding.
+    pub register_calls: Vec<usize>,
+    pub return_inputs: [Option<i32>; 2],
+    pub generator: bool,
+    pub async_generator: bool,
+    pub source_text: &'a [u16],
 }
 
 /// One decoded site in a linked block. Byte PCs are local to the block.
@@ -138,6 +147,14 @@ impl Script {
                 expressions.sort_unstable_by_key(|e| e.0);
                 let mut eval_sites: Vec<_> = block.eval_sites.keys().copied().collect();
                 eval_sites.sort_unstable();
+                let mut register_calls: Vec<_> = block
+                    .calls
+                    .iter()
+                    .filter_map(|(&pc, (_, target))| {
+                        matches!(target, Callee::Register(_)).then_some(pc)
+                    })
+                    .collect();
+                register_calls.sort_unstable();
                 let source = if block.module_sources.is_empty() {
                     vec![SourceRegion {
                         pc: 0,
@@ -184,6 +201,14 @@ impl Script {
                     locations: &block.locations,
                     ranges: &block.ranges,
                     expressions,
+                    register_calls,
+                    return_inputs: [block.derived_this, block.async_result_then],
+                    generator: matches!(block.kind, FunctionKind::Generator { .. }),
+                    async_generator: matches!(
+                        block.kind,
+                        FunctionKind::Generator { is_async: true, .. }
+                    ),
+                    source_text: &self.source,
                 }
             })
             .collect()

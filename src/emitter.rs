@@ -31,6 +31,7 @@ use crate::bytecode::{
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+pub(crate) mod cache;
 mod encoding;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

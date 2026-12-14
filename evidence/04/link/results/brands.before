@@ -1,0 +1,20 @@
+read calendar
+[object Temporal.Duration] 2024-03
+read calendar
+[object Temporal.Duration] 03-31
+read calendar
+[object Temporal.Instant] 2024-03
+read calendar
+[object Temporal.Instant] 03-31
+read calendar
+[object Temporal.PlainTime] 2024-03
+read calendar
+[object Temporal.PlainTime] 03-31
+read calendar
+[object Temporal.PlainDateTime] RangeError
+read calendar
+[object Temporal.PlainDateTime] RangeError
+read calendar
+[object Temporal.ZonedDateTime] RangeError
+read calendar
+[object Temporal.ZonedDateTime] RangeError

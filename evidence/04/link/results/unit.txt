@@ -1,0 +1,56 @@
+   Compiling jsc-rs v0.1.0 (.)
+    Finished `test` profile [unoptimized] target(s) in 47.64s
+     Running unittests src/lib.rs ($CARGO_TARGET_DIR/debug/deps/jsc_rs-567c91f251054df1)
+
+running 49 tests
+test baseline::safepoint::plan::tests::immutable_sites_share_equal_narrow_and_wide_maps ... ok
+test baseline::safepoint::tests::limits_and_mismatches_are_checked_before_visiting_or_writing ... ok
+test bytecode::tests::get_by_id_at_all_widths ... ok
+test bytecode::tests::packed_fields_normalize_across_widths ... ok
+test bytecode::tests::pinned_schema ... ok
+test bytecode::tests::register_boundaries_and_integer_conversion ... ok
+test baseline::safepoint::plan::tests::refuse_oversize_without_decoding_or_publishing_partial_maps ... ok
+test bytecode::tests::mixed_widths_and_out_of_line_jumps ... ok
+test bytecode::tests::all_label_slots_use_the_instruction_start ... ok
+test baseline::safepoint::plan::tests::enter_preserves_incoming_reads_and_unused_formals_die ... ok
+test baseline::safepoint::plan::tests::exact_live_in_at_call_and_resume_includes_reversed_receiver_window ... ok
+test baseline::safepoint::plan::tests::loop_and_guard_maps_agree_with_independent_numeric_liveness ... ok
+test bytecode::tests::reject_targets_before_start_at_end_or_in_an_operand ... ok
+test bytecode::tests::malformed_headers_and_iteration_stop ... ok
+test emitter::tests::checked_writes_and_patches_are_atomic ... ok
+test emitter::tests::label_and_target_errors ... ok
+test emitter::tests::every_label_opcode_patches_the_generated_slot ... ok
+test emitter::tests::packed_values_and_signed_fits ... ok
+test emitter::tests::differential_jsc_function_bodies ... ok
+test bytecode::tests::every_instruction_at_every_width_and_truncation ... ok
+test liveness::tests::diamond_joins_by_union_and_deduplicates_edges ... ok
+test liveness::tests::backedge_revisits_a_separate_wide_loop_body ... ok
+test liveness::tests::empty_stream_and_loop_at_byte_zero ... ok
+test liveness::tests::malformed_streams_and_unsupported_dead_code_are_errors ... ok
+test emitter::tests::automatic_register_widths_and_constants ... ok
+test liveness::tests::enter_kills_variables_but_not_temporaries ... ok
+test liveness::tests::unreachable_cycle_is_analyzed_in_isolation ... ok
+test temporal::partial_date::tests::regulate_then_store_reference_year ... ok
+test temporal::partial_date::tests::reference_and_range ... ok
+test temporal::partial_date::tests::full_and_short_forms ... ok
+test liveness::tests::out_of_line_branch_over_dead_code_and_sparse_wide_registers ... ok
+test yarr::bytecode::tests::bytecode_reports_stack_and_step_exhaustion ... ok
+test yarr::bytecode::tests::bytecode_is_opt_in ... ok
+test yarr::bytecode::tests::exhaustion_kinds_match_the_reference_engine ... ok
+test liveness::tests::every_declared_rule_matches_its_generated_register_slots ... ok
+test yarr::bytecode::tests::bytecode_work_is_deterministic_and_bounded ... ok
+test emitter::tests::round_trip_every_schema_field_at_each_width ... ok
+test yarr::bytecode::tests::lone_surrogate_inputs_match_the_reference_engine ... ok
+test yarr::bytecode::tests::malformed_patterns_still_fail_compilation ... ok
+test yarr::bytecode::tests::unsupported_patterns_fall_back_safely ... ok
+test yarr::bytecode::tests::randomized_bytecode_equivalence ... ok
+test yarr::bytecode::tests::bytecode_and_unicode_sets_fallback_match_the_reference_engine ... ok
+test yarr::bytecode::tests::assertion_subprograms_share_limits ... ok
+test yarr::bytecode::tests::oversized_bytecode_programs_fall_back ... ok
+test emitter::tests::forward_fixups_share_a_label_and_keep_their_original_widths ... ok
+test liveness::tests::differential_jsc_cfg_and_liveness ... ok
+test emitter::tests::backward_labels_widen_and_forward_labels_spill_at_signed_limits ... ok
+test baseline::safepoint::tests::checkpoint_preserves_object_and_symbol_identity_across_word_boundaries ... ok
+test emitter::tests::metadata_ids_are_per_opcode_and_participate_in_width_selection ... ok
+
+test result: ok. 49 passed; 0 failed; 0 ignored; 0 measured; 2555 filtered out; finished in 0.08s
