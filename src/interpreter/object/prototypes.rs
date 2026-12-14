@@ -588,7 +588,16 @@ impl Realm {
             }),
             vec![],
         )?;
-        for (function, name) in [(getter, "get __proto__"), (setter, "set __proto__")] {
+        // Keep the object-space callbacks for ordinary inherited property
+        // access. Extracted accessors also need callable VM frames so that
+        // .call and .apply preserve primitive and nullish receivers.
+        for (function, name, frame) in [
+            (getter, "get __proto__", BuiltinFrame::ObjectGetProto),
+            (setter, "set __proto__", BuiltinFrame::ObjectSetProto),
+        ] {
+            self.host_constructors
+                .borrow_mut()
+                .insert(function, HostConstructor::Builtin(frame));
             self.register_owner(function);
             space.set_prototype_of(function, Some(function_prototype))?;
             for (key, value) in [

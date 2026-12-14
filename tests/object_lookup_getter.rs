@@ -165,3 +165,26 @@ fn pinned_typedarray_bad_getter_matches_native() {
     let actual = run_file(env!("CARGO_BIN_EXE_jsc").as_ref(), None, &path);
     assert_same_output("typedarray-bad-getter.js", &expected, &actual);
 }
+
+#[test]
+fn extracted_proto_accessors_preserve_the_receiver() {
+    let script = r#"
+let d = Object.getOwnPropertyDescriptor(Object.prototype, "__proto__");
+let o = {}, p = {n: 9};
+print(typeof d.get, typeof d.set, d.get === Object.__lookupGetter__("__proto__"));
+print(d.get.call(1) === Number.prototype, d.set.call(o, p), d.get.call(o) === p, o.n);
+print(d.set.call(o, 1), d.get.call(o) === p, d.set.call(1, p));
+print(d.set.call(o, null), d.get.call(o));
+for (let v of [null,undefined]) {
+    try { d.get.call(v); } catch (e) { print(e instanceof TypeError); }
+    try { d.set.call(v, 5); } catch (e) { print(e instanceof TypeError); }
+}
+try { d.set.call(o,o); } catch (e) { print(e instanceof TypeError); }
+"#;
+    let output = run_script(env!("CARGO_BIN_EXE_jsc").as_ref(), None, script);
+    assert_success("extracted __proto__ accessors", &output);
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "function function true\ntrue undefined true 9\nundefined true undefined\nundefined null\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+    );
+}

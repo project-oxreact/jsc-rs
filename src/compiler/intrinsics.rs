@@ -779,6 +779,29 @@ impl Compiler<'_> {
                 return Ok((self.borrowed_is_prototype_of(&[first - 1, first], call)?, 1));
             }
             ObjectToString => return Ok((self.borrowed_object_to_string(&[first - 1], call)?, 0)),
+            ObjectGetProto => {
+                let get = Host::Object(crate::interpreter::ObjectMethod::GetPrototypeOf);
+                return Ok((
+                    self.emit_call(Callee::Host(get), &[first - 1], call, false)?,
+                    0,
+                ));
+            }
+            ObjectSetProto => {
+                // RequireObjectCoercible precedes the check for an invalid prototype.
+                self.emit_call(
+                    Callee::Host(Host::ObjectHasOwnTarget),
+                    &[first - 1],
+                    call,
+                    false,
+                )?;
+                self.emit_call(
+                    Callee::Host(Host::LiteralPrototype),
+                    &[first - 1, first],
+                    call,
+                    false,
+                )?;
+                return Ok((self.constant(Word::UNDEFINED)?, 1));
+            }
             ObjectValueOf => {
                 // ToObject uses the callee's realm. Reject nullish receivers before
                 // op_to_this, which otherwise substitutes the global object. Its

@@ -199,3 +199,4 @@ t('proto join replaced', ()=>{ var b = new ArrayBuffer(4); var a = new Uint8Arra
 t('toString deleted', ()=>{ var T = Object.getPrototypeOf(Uint8Array.prototype); var old = T.toString; delete T.toString; var a = new Uint8Array([1, 2]); var r = [String(a), a + '']; T.toString = old; return r });
 t('getOwnPropertyNames', ()=>Object.getOwnPropertyNames(det(Uint8Array)));
 t('hasOwnProperty arg', ()=>({}).hasOwnProperty(det(Uint8Array)));
+t('toString non-callable', ()=>{ var T = Object.getPrototypeOf(Uint8Array.prototype); var old = T.toString; T.toString = 5; var a = new Uint8Array([1, 2]); var r; try { r = [String(a), a + ''] } catch (e) { r = e.name + e.message } T.toString = old; return r });

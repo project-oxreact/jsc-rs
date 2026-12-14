@@ -88,6 +88,8 @@ pub(crate) enum BuiltinFrame {
     LoadArguments,
     ObjectToString,
     ObjectValueOf,
+    ObjectGetProto,
+    ObjectSetProto,
     ObjectHasOwnProperty,
     ObjectPropertyIsEnumerable,
     ObjectIsPrototypeOf,
@@ -394,6 +396,8 @@ impl BuiltinFrame {
             | Self::RegExpToString
             | Self::ObjectToString
             | Self::ObjectValueOf
+            | Self::ObjectGetProto
+            | Self::ObjectSetProto
             | Self::FunctionToString
             | Self::ErrorToString
             | Self::TypedOf
@@ -1146,6 +1150,8 @@ impl HostConstructor {
                         | RegExpToString
                         | ObjectToString
                         | ObjectValueOf
+                        | ObjectGetProto
+                        | ObjectSetProto
                         | ObjectHasOwnProperty
                         | ObjectPropertyIsEnumerable
                         | ObjectIsPrototypeOf
