@@ -47,10 +47,7 @@ impl Import<'_> {
             self.class_object(values, id)?
         } else {
             let (array, p) = mutation::data(values.get(&id)).ok_or(Failure::Unsupported)?;
-            if (p.live_owner.is_some() && p.typed.is_none())
-                || p.intrinsic.is_some()
-                || p.frozen
-            {
+            if (p.live_owner.is_some() && p.typed.is_none()) || p.intrinsic.is_some() || p.frozen {
                 return Err(Failure::Unsupported);
             }
             let result = if let Some(t) = &p.typed {
@@ -84,12 +81,11 @@ impl Import<'_> {
                 ) {
                     return Err(Failure::Unsupported);
                 }
-                self.host_function(id, &f.original_name, false)?
+                Ok(self.host_function(id, &f.original_name, false)?)
             } else {
-                self.global
-                    .embedding_object(array)
-                    .map_err(|_| Failure::Execution)?
-            };
+                self.global.embedding_object(array)
+            }
+            .map_err(|_| Failure::Execution)?;
             let RuntimeValue::Object(object) = &result else {
                 return Err(Failure::Execution);
             };
