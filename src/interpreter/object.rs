@@ -280,6 +280,8 @@ pub(crate) struct Realm {
     // The WebAssembly modules, instances and exported functions.
     wasm: wasm::WasmStore,
     #[cfg(feature = "baseline-jit")]
+    cache_scratch: Cell<crate::objects::PropertyCacheScratch>,
+    #[cfg(feature = "baseline-jit")]
     tier_session: RefCell<Option<Rc<crate::tier_profile::TierSession>>>,
     #[cfg(feature = "baseline-jit")]
     tier_profile_enabled: std::cell::Cell<bool>,
@@ -2041,6 +2043,22 @@ impl Realm {
         }
     }
 
+    /// Lends the realm's scratch vectors to one compiled-tier decision, which
+    /// records its prototypes into `roots`.
+    #[cfg(feature = "baseline-jit")]
+    fn with_cache_scratch<T>(
+        &self,
+        roots: &Rc<crate::baseline::weak::Dependencies>,
+        action: impl FnOnce(&mut crate::objects::PropertyCacheScratch) -> T,
+    ) -> T {
+        let mut scratch = self.cache_scratch.take();
+        scratch.set_dependencies(Some(Rc::clone(roots)));
+        let result = action(&mut scratch);
+        scratch.set_dependencies(None);
+        self.cache_scratch.set(scratch);
+        result
+    }
+
     /// Baseline wrapper: `(Some(value), invalidated)` on a hit or guarded
     /// absence, `(None, invalidated)` on the slow path.
     #[cfg(feature = "baseline-jit")]
@@ -2051,8 +2069,8 @@ impl Realm {
         roots: &Rc<crate::baseline::weak::Dependencies>,
     ) -> Result<(Option<R>, bool), Error> {
         let key = cache.key().clone();
-        let mut scratch = crate::objects::PropertyCacheScratch::for_baseline(roots);
-        let (outcome, invalidated) = self.cached_get(base, &key, cache, &mut scratch)?;
+        let (outcome, invalidated) =
+            self.with_cache_scratch(roots, |scratch| self.cached_get(base, &key, cache, scratch))?;
         Ok((
             match outcome {
                 CachedGet::Value { value, .. } => Some(value),
@@ -2073,8 +2091,9 @@ impl Realm {
         roots: &Rc<crate::baseline::weak::Dependencies>,
     ) -> Result<(bool, bool), Error> {
         let key = cache.key().clone();
-        let mut scratch = crate::objects::PropertyCacheScratch::for_baseline(roots);
-        let (outcome, invalidated) = self.cached_put(base, &key, value, cache, &mut scratch)?;
+        let (outcome, invalidated) = self.with_cache_scratch(roots, |scratch| {
+            self.cached_put(base, &key, value, cache, scratch)
+        })?;
         Ok((matches!(outcome, CachedPut::Wrote), invalidated))
     }
 }

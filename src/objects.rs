@@ -571,11 +571,13 @@ pub(crate) struct PropertyCacheScratch {
 
 #[cfg(feature = "baseline-jit")]
 impl PropertyCacheScratch {
-    pub(crate) fn for_baseline(roots: &Rc<crate::baseline::weak::Dependencies>) -> Self {
-        Self {
-            dependencies: Some(Rc::clone(roots)),
-            ..Self::default()
-        }
+    /// Who records the prototypes of the next decision. `None` afterwards, so
+    /// a retained scratch keeps no dependency list alive.
+    pub(crate) fn set_dependencies(
+        &mut self,
+        roots: Option<Rc<crate::baseline::weak::Dependencies>>,
+    ) {
+        self.dependencies = roots;
     }
 }
 

@@ -180,6 +180,10 @@ pub fn to_string(value: f64) -> String {
     if value == 0.0 {
         return String::from("0");
     }
+    // Every integer below 2^53 is its own shortest form, printed in full.
+    if value.fract() == 0.0 && value.abs() < 9_007_199_254_740_992.0 {
+        return (value as i64).to_string();
+    }
 
     let negative = value.is_sign_negative();
     let (digits, exponent) = shortest_decimal_parts(value.abs());
@@ -1523,6 +1527,31 @@ mod tests {
         }
         result.push_str(&format_shortest(&digits, exponent));
         result
+    }
+
+    #[test]
+    fn integers_below_2_53_match_the_exact_formatter() {
+        let mut values = Vec::new();
+        for shift in 0..=54 {
+            let power = (1u64 << shift) as f64;
+            values.extend([power - 1.0, power, power + 1.0]);
+        }
+        for power in 0..=22 {
+            let ten = 10f64.powi(power);
+            values.extend([ten - 1.0, ten, ten + 1.0]);
+        }
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        for index in 0..4000 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            values.push((state >> (11 + index % 53)) as f64);
+        }
+        for value in values {
+            for value in [value, -value] {
+                assert_eq!(to_string(value), to_string_exact(value), "value {value:?}");
+            }
+        }
     }
 
     #[test]
