@@ -240,24 +240,7 @@ pub fn build_osr_exit_descriptors(graph: &SsaGraph) -> Result<OsrExitTable, OsrV
         }
         let bid = BlockId(b_idx as u32);
         let mut avail: BTreeMap<i32, (VReg, ValueRecovery)> = if b_idx == 0 {
-            let mut init = BTreeMap::new();
-            for l in 0..graph.num_locals {
-                let vr = VirtualRegister::Local(l as u32);
-                init.insert(
-                    vr.offset(),
-                    (vr, ValueRecovery::Constant(ConstantValue::Undefined)),
-                );
-            }
-            let this_vr = VirtualRegister::Argument(5);
-            init.insert(
-                this_vr.offset(),
-                (this_vr, ValueRecovery::Argument(this_vr)),
-            );
-            for p in 0..graph.num_parameters {
-                let vr = VirtualRegister::Argument(6 + p as u32);
-                init.insert(vr.offset(), (vr, ValueRecovery::Argument(vr)));
-            }
-            init
+            initial_entry_availability(graph)
         } else {
             let idom = graph.dominators.idom(b_idx);
             tail_avail[idom].clone().unwrap_or_default()
@@ -432,6 +415,114 @@ pub fn build_osr_exit_descriptors(graph: &SsaGraph) -> Result<OsrExitTable, OsrV
 
     validate_osr_table(graph, &table)?;
     Ok(table)
+}
+
+fn initial_entry_availability(graph: &SsaGraph) -> BTreeMap<i32, (VReg, ValueRecovery)> {
+    let mut init = BTreeMap::new();
+    for l in 0..graph.num_locals {
+        let vr = VirtualRegister::Local(l as u32);
+        init.insert(
+            vr.offset(),
+            (vr, ValueRecovery::Constant(ConstantValue::Undefined)),
+        );
+    }
+    let this_vr = VirtualRegister::Argument(5);
+    init.insert(
+        this_vr.offset(),
+        (this_vr, ValueRecovery::Argument(this_vr)),
+    );
+    for p in 0..graph.num_parameters {
+        let vr = VirtualRegister::Argument(6 + p as u32);
+        init.insert(vr.offset(), (vr, ValueRecovery::Argument(vr)));
+    }
+    init
+}
+
+/// Compute the live `VReg -> ValueRecovery` availability map valid immediately
+/// before `target_block` executes (inherited from its strict dominator chain).
+///
+/// Used by Loop OSR entry seeding so each dominating SSA node is seeded from
+/// the interpreter virtual register that actually holds it at `target_block`
+/// entry (including through `op_mov` aliases), rather than from a stale
+/// `def_vreg` that was later overwritten.
+pub(super) fn availability_at_block_entry(
+    graph: &SsaGraph,
+    target_block: BlockId,
+) -> BTreeMap<i32, (VReg, ValueRecovery)> {
+    let mut avail = initial_entry_availability(graph);
+    if target_block == BlockId(0) || target_block.index() >= graph.blocks.len() {
+        return avail;
+    }
+    let mut chain = Vec::new();
+    let mut cur = graph.dominators.idom(target_block.index());
+    while cur < graph.blocks.len() && cur != target_block.index() {
+        chain.push(cur);
+        if cur == 0 {
+            break;
+        }
+        let next = graph.dominators.idom(cur);
+        if next == cur {
+            break;
+        }
+        cur = next;
+    }
+    chain.reverse();
+
+    for b_idx in chain {
+        if !graph.blocks[b_idx].reachable {
+            continue;
+        }
+        let bid = BlockId(b_idx as u32);
+        let mut aliases: Vec<&super::ir::MovAlias> = graph
+            .mov_aliases
+            .iter()
+            .filter(|alias| alias.block == bid)
+            .collect();
+        aliases.sort_by_key(|alias| alias.offset.0);
+        let mut alias_index = 0;
+        let mut hoisted_defs: Vec<&super::ir::HoistedVRegDef> = graph
+            .hoisted_vreg_defs
+            .iter()
+            .filter(|hdef| hdef.block == bid)
+            .collect();
+        hoisted_defs.sort_by_key(|hdef| hdef.offset.0);
+        let mut hdef_index = 0;
+        for &nid in &graph.blocks[b_idx].nodes {
+            let node = graph.node(nid);
+            replay_aliases_and_hoisted_defs(
+                graph,
+                &aliases,
+                &mut alias_index,
+                &hoisted_defs,
+                &mut hdef_index,
+                node.origin.for_exit.0,
+                &mut avail,
+            );
+            if !node.alive {
+                continue;
+            }
+            if let Some(vreg) = node.def_vreg
+                && !matches!(vreg, VirtualRegister::Constant(_))
+            {
+                let rec = match &node.op {
+                    IrOp::JSConstant(cv) => ValueRecovery::Constant(*cv),
+                    IrOp::GetArgument { vreg: av } => ValueRecovery::Argument(*av),
+                    _ => ValueRecovery::NodeValue(nid),
+                };
+                avail.insert(vreg.offset(), (vreg, rec));
+            }
+        }
+        replay_aliases_and_hoisted_defs(
+            graph,
+            &aliases,
+            &mut alias_index,
+            &hoisted_defs,
+            &mut hdef_index,
+            usize::MAX,
+            &mut avail,
+        );
+    }
+    avail
 }
 
 fn replay_aliases_and_hoisted_defs(

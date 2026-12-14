@@ -29,6 +29,7 @@ pub(super) fn execute(
 ) -> Result<Option<Result<ChainExecution, ExecError>>, Resume> {
     if let Some(index) = block
         && frame.captured.is_empty()
+        && frame.pending.is_none()
         && matches!(entry, EntryKind::FunctionEntry | EntryKind::OsrLoop(_))
         && let Some(args) = frame.arguments.get(FIRST_ARGUMENT..)
         && let Some(action) = hook.try_inline(Request {
