@@ -464,12 +464,18 @@ impl ArrayPlan {
         let at = admission.descriptor;
         let counted = |index: usize| words[at + index] as usize;
         let (gets, lengths) = (counted(GET_HITS), counted(LENGTH_HITS));
-        let (stores, appends, shrinks) = (
-            counted(STORE_HITS),
-            counted(APPEND_HITS),
-            counted(SHRINK_HITS),
-        );
-        let (pushes, pops, checks) = (counted(PUSH_HITS), counted(POP_HITS), counted(METHOD_HITS));
+        let (stores, appends, shrinks, pushes, pops, checks) = if self.writes {
+            (
+                counted(STORE_HITS),
+                counted(APPEND_HITS),
+                counted(SHRINK_HITS),
+                counted(PUSH_HITS),
+                counted(POP_HITS),
+                counted(METHOD_HITS),
+            )
+        } else {
+            (0, 0, 0, 0, 0, 0)
+        };
         self.note(|stats| {
             stats.gets += gets;
             stats.lengths += lengths;
@@ -481,7 +487,7 @@ impl ArrayPlan {
             stats.method_checks += checks;
         });
         let mut outcome = Ok(());
-        if stores + appends + shrinks + pushes + pops > 0 {
+        if self.writes && stores + appends + shrinks + pushes + pops > 0 {
             for (record, copied) in admission.records.iter().enumerate() {
                 let Some(copied) = copied else { continue };
                 let base = at + RECORD_BASE + record * RECORD_WORDS;
