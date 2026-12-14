@@ -266,7 +266,7 @@ fn unsupported_proposals_do_not_fall_through_to_array_methods() {
         "[1].values().join()",
         "[1].values().includes(1)",
         "Iterator.prototype.windows",
-        "Iterator.zip",
+        "Iterator.zipKeyed",
     ] {
         let result = script(source).execute_value_with_output(2000, |_| {});
         assert!(
