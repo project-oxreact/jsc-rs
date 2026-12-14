@@ -356,6 +356,8 @@ fn unsupported_paths_fail_explicitly() {
         compile_error("new Foo()"),
         CompileError::Unsupported { .. } | CompileError::Binding { .. }
     ));
+    // One source remains under all features, where ICU handles the other.
+    #[allow(clippy::single_element_loop)]
     for source in [
         "let d=new Date(0);d.toString=()=>1;print(d)",
         #[cfg(not(feature = "system-icu"))]

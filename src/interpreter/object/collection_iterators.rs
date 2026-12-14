@@ -782,7 +782,7 @@ impl Runtime<'_> {
             ArrayNextStep::Entry => {
                 let stored = realm.store(argument(1))?;
                 let index = argument(0).as_scalar().ok_or(Error::Heap)?;
-                return Ok(realm.pair(Value::Scalar(index), stored)?);
+                return realm.pair(Value::Scalar(index), stored);
             }
             ArrayNextStep::Result => {
                 let result = realm.create(None)?;

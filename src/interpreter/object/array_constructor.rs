@@ -156,17 +156,17 @@ impl Runtime<'_> {
     }
 
     fn apply_array_prototype(&self, result: R, derived: Option<&ObjectRef>) -> Result<R, Error> {
-        if let Some(prototype) = derived {
-            if prototype.identity() != self.realm.prototypes()?.array {
-                let id = result.object()?.identity();
-                if !self
-                    .realm
-                    .space
-                    .set_prototype_of(id, Some(prototype.identity()))
-                    .map_err(|_| Error::Heap)?
-                {
-                    return Err(Error::Heap);
-                }
+        if let Some(prototype) = derived
+            && prototype.identity() != self.realm.prototypes()?.array
+        {
+            let id = result.object()?.identity();
+            if !self
+                .realm
+                .space
+                .set_prototype_of(id, Some(prototype.identity()))
+                .map_err(|_| Error::Heap)?
+            {
+                return Err(Error::Heap);
             }
         }
         Ok(result)

@@ -596,10 +596,9 @@ impl Trap {
 
     /// The trap that receives the final completion of this chain.
     fn last_mut(&mut self) -> &mut Trap {
-        if self.then.is_some() {
-            self.then.as_mut().expect("checked above").last_mut()
-        } else {
-            self
+        match self.then {
+            Some(ref mut waiting) => waiting.last_mut(),
+            None => self,
         }
     }
 

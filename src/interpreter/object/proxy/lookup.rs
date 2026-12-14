@@ -111,11 +111,11 @@ impl Trap {
     /// Keep this trap pending when its function is a proxy: the result of
     /// that proxy's `apply` trap is this trap's result.
     pub(in crate::interpreter) fn queue(
-        self: Box<Self>,
+        self,
         next: Box<AccessorCall>,
         reflect: bool,
     ) -> Box<AccessorCall> {
-        match (*self).wait(next, reflect) {
+        match self.wait(next, reflect) {
             Error::Accessor(call) => call,
             _ => unreachable!("waiting keeps the accessor call"),
         }
