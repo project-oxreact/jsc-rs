@@ -164,9 +164,10 @@ pub unsafe extern "C" fn JSObjectCallAsConstructor(
             Some(Construct::Default(class)) => {
                 let owner = owner(object)?;
                 match class {
-                    Some(class) => owner
-                        .make_class_object(class.id(), ptr::null_mut())
-                        .ok_or(Failure::Execution),
+                    Some(class) => {
+                        super::class_object::instantiate(&owner, class.id(), ptr::null_mut())
+                            .ok_or(Failure::Execution)
+                    }
                     None => owner.make_object(None),
                 }
                 .map(Some)
@@ -230,6 +231,7 @@ pub unsafe extern "C" fn JSValueIsInstanceOfConstructor(
     constructor: JSObjectRef,
     exception: *mut JSValueRef,
 ) -> bool {
+    let context = ctx;
     let Some(ctx) = OpaqueJSContext::lookup(ctx.addr()) else {
         return false;
     };
@@ -239,6 +241,15 @@ pub unsafe extern "C" fn JSValueIsInstanceOfConstructor(
         } else {
             value.addr()
         };
+        match super::class_object::has_instance(&ctx, context, constructor.addr(), value) {
+            Some(Ok(answer)) => return Ok(answer),
+            Some(Err(thrown)) => {
+                // SAFETY: The caller provides the slot described above.
+                unsafe { throw(exception, thrown) };
+                return Ok(false);
+            }
+            None => {}
+        }
         let outcome = if ctx.is_live_function(constructor.addr()) {
             ctx.function_has_instance(value, constructor.addr())?
         } else {

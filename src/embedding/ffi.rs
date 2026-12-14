@@ -14,6 +14,7 @@ use std::ffi::{c_int, c_void};
 use std::ptr;
 use std::sync::Arc;
 
+mod class_object;
 mod classes;
 mod construct;
 mod diagnostics;
@@ -24,8 +25,9 @@ mod private;
 mod scripts;
 mod typed;
 mod values;
-pub(in crate::embedding) use classes::ClassSpec;
+pub(in crate::embedding) use class_object::{ClassHook, class_hook, class_names, hooked};
 pub use classes::*;
+pub(in crate::embedding) use classes::{ClassSpec, DONT_DELETE, DONT_ENUM, READ_ONLY};
 pub use construct::*;
 pub use functions::*;
 pub use names::*;
@@ -387,17 +389,34 @@ pub(super) fn invoke_host(
 ) -> Result<usize, usize> {
     let args: Vec<JSValueRef> = call.args.into_iter().map(ptr::without_provenance).collect();
     let mut thrown = ptr::null();
+    let context = ptr::without_provenance(ctx);
+    let function = ptr::without_provenance_mut(call.function);
+    // A constructor object reaches scripts as a function, but has no call.
+    if !call.construct
+        && let Some(context) = OpaqueJSContext::lookup(ctx)
+        && context.call_target(call.function).is_none()
+        && context.construct_target(call.function).is_some()
+    {
+        return Err(context
+            .make_type_error("Object is not a function.")
+            .unwrap_or_else(|failure| context.exception(failure)));
+    }
     // SAFETY: The suspended VM and the caller own the handles. The argument
     // vector and private exception slot live through this synchronous call.
     let result = unsafe {
-        JSObjectCallAsFunction(
-            ptr::without_provenance(ctx),
-            ptr::without_provenance_mut(call.function),
-            ptr::without_provenance_mut(call.receiver),
-            args.len(),
-            args.as_ptr(),
-            &mut thrown,
-        )
+        if call.construct {
+            JSObjectCallAsConstructor(context, function, args.len(), args.as_ptr(), &mut thrown)
+                .cast_const()
+        } else {
+            JSObjectCallAsFunction(
+                context,
+                function,
+                ptr::without_provenance_mut(call.receiver),
+                args.len(),
+                args.as_ptr(),
+                &mut thrown,
+            )
+        }
     };
     if thrown.is_null() && !result.is_null() {
         Ok(result.addr())

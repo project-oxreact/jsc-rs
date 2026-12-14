@@ -2,6 +2,7 @@
 // Adapted from WebKit Source/JavaScriptCore/API/JSValueRef.h and JSValueRef.cpp.
 // Full original terms and notices are in src/embedding/NOTICE.
 
+use super::class_object;
 use super::{
     Evaluated, JSContextRef, JSStringRef, JSType, JSValueRef, OpaqueJSContext, Value, decode,
     finish, value_ref,
@@ -237,12 +238,39 @@ pub unsafe extern "C" fn JSValueToNumber(
     value: JSValueRef,
     exception: *mut JSValueRef,
 ) -> f64 {
+    let context = ctx;
     let Some(ctx) = OpaqueJSContext::lookup(ctx.addr()) else {
         return f64::NAN;
     };
-    let result = ctx.to_number(value.addr());
+    // SAFETY: The caller guarantees exclusive slot access or null.
+    let Some(input) = (unsafe { numeric_input(&ctx, context, value, exception) }) else {
+        return f64::NAN;
+    };
+    let result = ctx.to_number(input);
     // SAFETY: The caller guarantees exclusive slot access or null.
     unsafe { finish(&ctx, exception, result) }.unwrap_or(f64::NAN)
+}
+
+/// The value to convert to a number, after any convertToType callback.
+///
+/// # Safety
+/// A non-null exception slot must be exclusively writable for one JSValueRef.
+unsafe fn numeric_input(
+    ctx: &OpaqueJSContext,
+    context: JSContextRef,
+    value: JSValueRef,
+    exception: *mut JSValueRef,
+) -> Option<usize> {
+    match class_object::converted(ctx, context, value.addr(), class_object::NUMBER_HINT) {
+        Ok(input) => Some(input),
+        Err(thrown) => {
+            if !exception.is_null() {
+                // SAFETY: The caller grants an exclusive aligned slot.
+                unsafe { exception.write(value_ref(Some(thrown))) };
+            }
+            None
+        }
+    }
 }
 
 macro_rules! integer_conversion {
@@ -259,10 +287,15 @@ macro_rules! integer_conversion {
             value: JSValueRef,
             exception: *mut JSValueRef,
         ) -> $ty {
+            let context = ctx;
             let Some(ctx) = OpaqueJSContext::lookup(ctx.addr()) else {
                 return 0;
             };
-            let result = ctx.to_uint64(value.addr());
+            // SAFETY: The caller guarantees exclusive slot access or null.
+            let Some(input) = (unsafe { numeric_input(&ctx, context, value, exception) }) else {
+                return 0;
+            };
+            let result = ctx.to_uint64(input);
             // SAFETY: The caller guarantees exclusive slot access or null.
             unsafe { finish(&ctx, exception, result) }.unwrap_or(0) as $ty
         }
@@ -291,9 +324,21 @@ pub unsafe extern "C" fn JSValueToStringCopy(
     value: JSValueRef,
     exception: *mut JSValueRef,
 ) -> JSStringRef {
+    let context = ctx;
     let Some(ctx) = OpaqueJSContext::lookup(ctx.addr()) else {
         return ptr::null_mut();
     };
+    let value =
+        match class_object::converted(&ctx, context, value.addr(), class_object::STRING_HINT) {
+            Ok(input) => ptr::without_provenance::<std::ffi::c_void>(input),
+            Err(thrown) => {
+                if !exception.is_null() {
+                    // SAFETY: The caller guarantees exclusive slot access.
+                    unsafe { exception.write(value_ref(Some(thrown))) };
+                }
+                return ptr::null_mut();
+            }
+        };
     let primitive = if ctx.is_live_function(value.addr()) {
         match ctx.function_to_string(value.addr()) {
             Ok(Evaluated::Normal(text)) => ctx.string_input(text),

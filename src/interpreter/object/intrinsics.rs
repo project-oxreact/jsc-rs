@@ -1103,7 +1103,7 @@ impl HostConstructor {
     // `new` throws, and the call forwards to the same VM dispatch.
     pub(super) fn proxy_callable_intrinsic(self) -> bool {
         self.is_object_intrinsic()
-            || matches!(self, Self::Builtin(_))
+            || matches!(self, Self::Builtin(_) | Self::Embedded { .. })
             || self.proxy_constructable()
             || matches!(
                 self,

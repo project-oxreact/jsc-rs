@@ -72,21 +72,21 @@
 //! JSObjectMakeFunction compiles a live function in the context's realm. Its
 //! text and name match native JSC for C callers. A script's toString omits
 //! the name when the body spells it or uses eval, to avoid binding it there.
-//! JSObjectMakeConstructor objects construct from C only: a script sees an
-//! ordinary object and `new` throws. JSObjectCallAsConstructor also
+//! Scripts see a JSObjectMakeConstructor object as a function that only
+//! `new` accepts. JSObjectCallAsConstructor also
 //! constructs script functions and classes, and
 //! JSValueIsInstanceOfConstructor covers both kinds. JSValueToStringCopy of a
 //! script function runs in its realm.
-//! Detached objects with private slots cannot be imported into scripts.
 //!
-//! JSClassCreate accepts version-zero classes with an optional
-//! parent and kJSClassAttributeNoAutomaticPrototype. Class chains are limited
-//! to 4,096 entries. JSValueIsObjectOfClass checks the instance's retained
+//! JSClassCreate takes every field of a version-zero definition. Class chains
+//! and static tables are limited to 4,096 entries. A class with property
+//! callbacks or static values is seen by scripts through a proxy. Its
+//! differences from the reference are reproduced by
+//! tests/parity2_03/class_gaps.c. JSValueIsObjectOfClass checks the instance's retained
 //! class chain within its group, independently of JavaScript prototype edits.
-//! Automatic prototypes have a distinct internal class. C enumeration invokes
-//! getPropertyNames from derived to base before ordinary properties, without
-//! holding a group lock. Class names, other class callbacks,
-//! static members and custom global classes are unsupported.
+//! Automatic prototypes have a distinct internal class. Property callbacks and
+//! C enumeration run from derived to base without holding a group lock.
+//! Custom global classes are unsupported.
 //!
 //! JSObjectMake stores the caller's opaque data pointer for class instances.
 //! JSObjectGetPrivate and JSObjectSetPrivate access this slot without a

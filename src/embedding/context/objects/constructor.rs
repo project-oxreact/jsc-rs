@@ -100,6 +100,11 @@ impl OpaqueJSContext {
     }
 
     pub(in crate::embedding) fn construct_target(&self, id: usize) -> Option<Construct> {
+        if let Some(chain) = self.class_chain(id)
+            && let Some(callback) = chain.iter().find_map(|c| c.spec.call_as_constructor)
+        {
+            return Some(Construct::Callback(Some(callback)));
+        }
         let values = self.values.lock().ok()?;
         let Value::Object(object) = &values.get(&id)?.value else {
             return None;

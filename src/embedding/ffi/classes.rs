@@ -3,46 +3,89 @@
 // JSClassRef.cpp. See src/embedding/NOTICE.
 //! `JSClassDefinition` and the class references made from it.
 
-use super::{JSClassRef, JSContextRef, JSObjectGetPropertyNamesCallback, JSObjectRef};
+use super::{
+    JSClassRef, JSContextRef, JSObjectCallAsConstructorCallback, JSObjectCallAsFunctionCallback,
+    JSObjectGetPropertyNamesCallback, JSObjectRef, JSStringRef, JSValueRef,
+};
 use crate::embedding::context::private;
 use std::ffi::{CStr, c_char, c_int, c_uint};
 use std::ptr;
 
 pub type JSObjectInitializeCallback = unsafe extern "C" fn(JSContextRef, JSObjectRef);
 pub type JSObjectFinalizeCallback = unsafe extern "C" fn(JSObjectRef);
+pub type JSObjectHasPropertyCallback =
+    unsafe extern "C" fn(JSContextRef, JSObjectRef, JSStringRef) -> bool;
+pub type JSObjectGetPropertyCallback =
+    unsafe extern "C" fn(JSContextRef, JSObjectRef, JSStringRef, *mut JSValueRef) -> JSValueRef;
+pub type JSObjectSetPropertyCallback = unsafe extern "C" fn(
+    JSContextRef,
+    JSObjectRef,
+    JSStringRef,
+    JSValueRef,
+    *mut JSValueRef,
+) -> bool;
+pub type JSObjectDeletePropertyCallback =
+    unsafe extern "C" fn(JSContextRef, JSObjectRef, JSStringRef, *mut JSValueRef) -> bool;
+pub type JSObjectHasInstanceCallback =
+    unsafe extern "C" fn(JSContextRef, JSObjectRef, JSValueRef, *mut JSValueRef) -> bool;
+pub type JSObjectConvertToTypeCallback =
+    unsafe extern "C" fn(JSContextRef, JSObjectRef, c_int, *mut JSValueRef) -> JSValueRef;
+
+/// One entry of a definition's static value table.
+#[repr(C)]
+pub struct JSStaticValue {
+    name: *const c_char,
+    get_property: Option<JSObjectGetPropertyCallback>,
+    set_property: Option<JSObjectSetPropertyCallback>,
+    attributes: c_uint,
+}
+
+/// One entry of a definition's static function table.
+#[repr(C)]
+pub struct JSStaticFunction {
+    name: *const c_char,
+    call_as_function: JSObjectCallAsFunctionCallback,
+    attributes: c_uint,
+}
 
 /// Layout of the pinned Linux x86-64 JSClassDefinition. Every pointer is
 /// eight bytes and all-zero bits are null. The parent is a library-issued
-/// integer token. Callbacks not yet supported are held as integers so that
-/// a definition which sets one is refused, never silently ignored.
+/// integer token.
 #[repr(C)]
 pub struct JSClassDefinition {
     version: c_int,
     attributes: c_uint,
     class_name: *const c_char,
     parent_class: usize,
-    static_values: usize,
-    static_functions: usize,
+    static_values: *const JSStaticValue,
+    static_functions: *const JSStaticFunction,
     initialize: Option<JSObjectInitializeCallback>,
     finalize: Option<JSObjectFinalizeCallback>,
-    has_property: usize,
-    get_property: usize,
-    set_property: usize,
-    delete_property: usize,
+    has_property: Option<JSObjectHasPropertyCallback>,
+    get_property: Option<JSObjectGetPropertyCallback>,
+    set_property: Option<JSObjectSetPropertyCallback>,
+    delete_property: Option<JSObjectDeletePropertyCallback>,
     get_property_names: JSObjectGetPropertyNamesCallback,
-    call_as_function: usize,
-    call_as_constructor: usize,
-    has_instance: usize,
-    convert_to_type: usize,
+    call_as_function: JSObjectCallAsFunctionCallback,
+    call_as_constructor: JSObjectCallAsConstructorCallback,
+    has_instance: Option<JSObjectHasInstanceCallback>,
+    convert_to_type: Option<JSObjectConvertToTypeCallback>,
 }
 
 const _: () = assert!(size_of::<JSClassDefinition>() == 128);
+const _: () = assert!(size_of::<JSStaticValue>() == 32);
+const _: () = assert!(size_of::<JSStaticFunction>() == 24);
 
 // SAFETY: The null pointers of this immutable value are never written, and
 // a `static` of a raw pointer needs the promise that sharing it is sound.
 unsafe impl Sync for JSClassDefinition {}
 
 const NO_AUTOMATIC_PROTOTYPE: c_uint = 1 << 1;
+pub(in crate::embedding) const READ_ONLY: c_uint = 1 << 1;
+pub(in crate::embedding) const DONT_ENUM: c_uint = 1 << 2;
+pub(in crate::embedding) const DONT_DELETE: c_uint = 1 << 3;
+/// Static tables are terminated by a null name. Bound the walk.
+const MAX_STATIC_MEMBERS: usize = 4096;
 
 // SAFETY: Unique immutable JSObjectRef.h export with the pinned C layout.
 #[unsafe(no_mangle)]
@@ -52,29 +95,53 @@ pub static kJSClassDefinitionEmpty: JSClassDefinition = JSClassDefinition {
     attributes: 0,
     class_name: ptr::null(),
     parent_class: 0,
-    static_values: 0,
-    static_functions: 0,
+    static_values: ptr::null(),
+    static_functions: ptr::null(),
     initialize: None,
     finalize: None,
-    has_property: 0,
-    get_property: 0,
-    set_property: 0,
-    delete_property: 0,
+    has_property: None,
+    get_property: None,
+    set_property: None,
+    delete_property: None,
     get_property_names: None,
-    call_as_function: 0,
-    call_as_constructor: 0,
-    has_instance: 0,
-    convert_to_type: 0,
+    call_as_function: None,
+    call_as_constructor: None,
+    has_instance: None,
+    convert_to_type: None,
 };
 
-/// What a class keeps of its definition. Strings are copied.
+#[derive(Debug)]
+pub(in crate::embedding) struct StaticValue {
+    pub(in crate::embedding) name: Box<[u16]>,
+    pub(in crate::embedding) get: Option<JSObjectGetPropertyCallback>,
+    pub(in crate::embedding) set: Option<JSObjectSetPropertyCallback>,
+    pub(in crate::embedding) attributes: c_uint,
+}
+
+#[derive(Debug)]
+pub(in crate::embedding) struct StaticFunction {
+    pub(in crate::embedding) name: Box<[u16]>,
+    pub(in crate::embedding) callback: JSObjectCallAsFunctionCallback,
+    pub(in crate::embedding) attributes: c_uint,
+}
+
+/// What a class keeps of its definition. Names are copied.
 #[derive(Debug, Default)]
 pub(in crate::embedding) struct ClassSpec {
-    #[allow(dead_code)] // Read once scripts can see class instances.
     pub(in crate::embedding) name: Box<[u16]>,
+    pub(in crate::embedding) static_values: Vec<StaticValue>,
+    pub(in crate::embedding) static_functions: Vec<StaticFunction>,
     pub(in crate::embedding) initialize: Option<JSObjectInitializeCallback>,
     pub(in crate::embedding) finalize: Option<JSObjectFinalizeCallback>,
+    pub(in crate::embedding) has_property: Option<JSObjectHasPropertyCallback>,
+    pub(in crate::embedding) get_property: Option<JSObjectGetPropertyCallback>,
+    pub(in crate::embedding) set_property: Option<JSObjectSetPropertyCallback>,
+    pub(in crate::embedding) delete_property: Option<JSObjectDeletePropertyCallback>,
     pub(in crate::embedding) get_property_names: JSObjectGetPropertyNamesCallback,
+    pub(in crate::embedding) call_as_function: JSObjectCallAsFunctionCallback,
+    pub(in crate::embedding) call_as_constructor: JSObjectCallAsConstructorCallback,
+    pub(in crate::embedding) has_instance: Option<JSObjectHasInstanceCallback>,
+    pub(in crate::embedding) convert_to_type: Option<JSObjectConvertToTypeCallback>,
 }
 
 /// # Safety
@@ -89,18 +156,45 @@ unsafe fn copy_name(name: *const c_char) -> Box<[u16]> {
     name.to_str().unwrap_or_default().encode_utf16().collect()
 }
 
-/// Create a class with a name, parent, initialize, finalize and
-/// getPropertyNames callbacks and/or kJSClassAttributeNoAutomaticPrototype.
-/// A definition with static members or other callbacks returns null.
+/// Copy a table that ends at a null name. None for an unreasonably long one.
+///
+/// # Safety
+/// A non-null table must be readable through its terminating entry.
+unsafe fn copy_table<T, U>(
+    mut entry: *const T,
+    name: impl Fn(&T) -> *const c_char,
+    copy: impl Fn(&T, Box<[u16]>) -> U,
+) -> Option<Vec<U>> {
+    let mut out = Vec::new();
+    if entry.is_null() {
+        return Some(out);
+    }
+    for _ in 0..MAX_STATIC_MEMBERS {
+        // SAFETY: No entry before this one had a null name.
+        let item = unsafe { &*entry };
+        let text = name(item);
+        if text.is_null() {
+            return Some(out);
+        }
+        // SAFETY: The caller keeps each terminated name readable.
+        out.push(copy(item, unsafe { copy_name(text) }));
+        // SAFETY: A terminating entry follows.
+        entry = unsafe { entry.add(1) };
+    }
+    None
+}
+
+/// Create a class from a definition. Strings and static tables are copied.
+/// Unknown versions, attributes or parents return null.
 ///
 /// # Safety
 /// A non-null definition must point to one aligned, fully initialized
 /// JSClassDefinition of the pinned ABI, readable and immutable for the call,
-/// and its non-null className must be terminated. Callbacks must remain
-/// callable until all classes, subclasses, objects and pending calls have
-/// retired. They must synchronize their state and never unwind or longjmp
-/// across Rust. initialize and getPropertyNames may reenter the API. finalize
-/// runs while objects are destroyed and may only use JSObjectGetPrivate.
+/// with terminated names and static tables that end at a null name. Callbacks
+/// must remain callable until all classes, subclasses, objects and pending
+/// calls have retired. They must synchronize their state and never unwind or
+/// longjmp across Rust. All but finalize may reenter the API. finalize runs
+/// while objects are destroyed and may only use JSObjectGetPrivate.
 // SAFETY: This is the unique JSObjectRef.h export with this signature.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn JSClassCreate(definition: *const JSClassDefinition) -> JSClassRef {
@@ -108,27 +202,53 @@ pub unsafe extern "C" fn JSClassCreate(definition: *const JSClassDefinition) -> 
     let Some(definition) = (unsafe { definition.as_ref() }) else {
         return ptr::null_mut();
     };
-    if definition.version != 0
-        || definition.attributes & !NO_AUTOMATIC_PROTOTYPE != 0
-        || definition.static_values != 0
-        || definition.static_functions != 0
-        || definition.has_property != 0
-        || definition.get_property != 0
-        || definition.set_property != 0
-        || definition.delete_property != 0
-        || definition.call_as_function != 0
-        || definition.call_as_constructor != 0
-        || definition.has_instance != 0
-        || definition.convert_to_type != 0
-    {
+    if definition.version != 0 || definition.attributes & !NO_AUTOMATIC_PROTOTYPE != 0 {
         return ptr::null_mut();
     }
+    // SAFETY: The caller keeps a non-null table readable.
+    let values = unsafe {
+        copy_table(
+            definition.static_values,
+            |v| v.name,
+            |v, name| StaticValue {
+                name,
+                get: v.get_property,
+                set: v.set_property,
+                attributes: v.attributes,
+            },
+        )
+    };
+    // SAFETY: As above.
+    let functions = unsafe {
+        copy_table(
+            definition.static_functions,
+            |f| f.name,
+            |f, name| StaticFunction {
+                name,
+                callback: f.call_as_function,
+                attributes: f.attributes,
+            },
+        )
+    };
+    let (Some(static_values), Some(static_functions)) = (values, functions) else {
+        return ptr::null_mut();
+    };
     let spec = ClassSpec {
         // SAFETY: The caller keeps the name readable for this call.
         name: unsafe { copy_name(definition.class_name) },
+        static_values,
+        static_functions,
         initialize: definition.initialize,
         finalize: definition.finalize,
+        has_property: definition.has_property,
+        get_property: definition.get_property,
+        set_property: definition.set_property,
+        delete_property: definition.delete_property,
         get_property_names: definition.get_property_names,
+        call_as_function: definition.call_as_function,
+        call_as_constructor: definition.call_as_constructor,
+        has_instance: definition.has_instance,
+        convert_to_type: definition.convert_to_type,
     };
     let automatic = definition.attributes == 0;
     ptr::without_provenance_mut(

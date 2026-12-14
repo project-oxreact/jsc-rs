@@ -54,6 +54,8 @@ struct Values {
     entries: HashMap<usize, Entry>,
     // (global's Object.prototype, class) -> automatic class prototype.
     class_prototypes: HashMap<(usize, usize), usize>,
+    // The per-global proxy handler and functions of class instances.
+    pub(super) class_hooks: HashMap<(usize, crate::embedding::ffi::ClassHook), usize>,
     buffer_bytes: usize,
     typed_objects: usize,
     // One lease per sibling VM wrapper, released by its collecting VM.
@@ -173,11 +175,6 @@ impl OpaqueJSContext {
 
     pub(super) fn group(id: usize) -> Option<usize> {
         Some(Self::lookup(id)?.group_id)
-    }
-
-    /// Stable opaque C token, independent of the Rust allocation address.
-    pub(super) fn token(&self) -> usize {
-        self.id
     }
 
     // An operation takes a temporary strong reference. Never hold the global

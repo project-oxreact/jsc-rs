@@ -3,19 +3,21 @@
 // JSCallbackObjectFunctions.h, JSClassRef.cpp, JSValueRef.cpp and
 // JSObjectRef.cpp. See src/embedding/NOTICE.
 
-use super::mutation::{Cost, data, edit, link, payload_units};
+use super::mutation::{Cost, Slot, data, edit, link, payload_units};
 use super::{Entry, MAX_OBJECTS, MAX_UNITS, Object, OpaqueJSContext, Value, Values, fresh_id};
-use crate::embedding::ffi::{ClassSpec, Finalizer, JSObjectInitializeCallback};
+use crate::embedding::ffi::{
+    ClassHook, ClassSpec, DONT_DELETE, DONT_ENUM, Finalizer, JSObjectInitializeCallback, READ_ONLY,
+};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr;
 use std::sync::{Arc, LazyLock, Mutex};
 
 #[derive(Clone, Debug)]
-struct Class {
+pub(in crate::embedding) struct Class {
     id: usize,
-    automatic_prototype: bool,
-    spec: Arc<ClassSpec>,
+    pub(in crate::embedding) automatic_prototype: bool,
+    pub(in crate::embedding) spec: Arc<ClassSpec>,
 }
 
 // Uncached prototypes by their (Object.prototype, class) cache key.
@@ -23,7 +25,7 @@ type Staged = Vec<((usize, usize), usize)>;
 
 // Keep the full lineage, derived first, independently
 // of the external handle counts. Flat storage avoids recursive destruction.
-type ClassChain = Arc<[Class]>;
+pub(in crate::embedding) type ClassChain = Arc<[Class]>;
 
 struct Retained {
     class: ClassChain,
@@ -90,9 +92,28 @@ pub(super) struct PrivateProperties {
     // They never match an externally created class.
     class: Option<ClassChain>,
     pub(super) entries: HashMap<Arc<[u16]>, usize>,
+    // Once scripts see a proxy for an instance, the token of the plain
+    // object behind it, and on that token the instance it stands behind.
+    pub(super) target: Option<usize>,
+    pub(super) instance: Option<usize>,
 }
 
 impl PrivateProperties {
+    pub(super) fn class(&self) -> Option<&ClassChain> {
+        self.class.as_ref()
+    }
+
+    /// The listed static values of this object's class chain.
+    pub(super) fn static_names(&self) -> Vec<Arc<[u16]>> {
+        self.class
+            .iter()
+            .flat_map(|chain| chain.iter())
+            .flat_map(|class| &class.spec.static_values)
+            .filter(|value| value.get.is_some() && value.attributes & DONT_ENUM == 0)
+            .map(|value| Arc::from(&*value.name))
+            .collect()
+    }
+
     pub(super) fn enumerators(
         &self,
     ) -> impl Iterator<Item = crate::embedding::ffi::Enumerator> + '_ {
@@ -105,6 +126,89 @@ impl PrivateProperties {
 }
 
 impl OpaqueJSContext {
+    /// The class chain of an instance, derived first. None for other objects,
+    /// including the automatic prototypes.
+    pub(in crate::embedding) fn class_chain(&self, object: usize) -> Option<ClassChain> {
+        let values = self.values.lock().ok()?;
+        data(values.get(&object))?.1.private.as_ref()?.class.clone()
+    }
+
+    pub(in crate::embedding) fn context_token(&self) -> usize {
+        self.id
+    }
+
+    pub(in crate::embedding) fn cached_class_hook(&self, hook: ClassHook) -> Option<usize> {
+        let values = self.values.lock().ok()?;
+        values
+            .class_hooks
+            .get(&(self.prototypes.object, hook))
+            .copied()
+    }
+
+    pub(in crate::embedding) fn cache_class_hook(
+        &self,
+        hook: ClassHook,
+        token: usize,
+    ) -> Result<(), super::Failure> {
+        let mut values = self.values.lock().map_err(|_| super::Failure::Execution)?;
+        values
+            .class_hooks
+            .insert((self.prototypes.object, hook), token);
+        Ok(())
+    }
+
+    /// The object behind an instance's proxy.
+    pub(super) fn proxy_target(&self, object: usize) -> Option<usize> {
+        let values = self.values.lock().ok()?;
+        data(values.get(&object))?.1.private.as_ref()?.target
+    }
+
+    /// The instance that a proxy trap's target argument stands for.
+    pub(in crate::embedding) fn proxied_instance(&self, target: usize) -> usize {
+        self.values
+            .lock()
+            .ok()
+            .and_then(|values| data(values.get(&target))?.1.private.as_ref()?.instance)
+            .unwrap_or(target)
+    }
+
+    /// Record the token of the object behind `instance`'s proxy.
+    pub(super) fn publish_proxy_target(
+        &self,
+        values: &mut Values,
+        instance: usize,
+    ) -> Option<usize> {
+        let target = fresh_id()?;
+        self.register_objects([target])?;
+        self.publish_class_object(values, target, None, None);
+        edit(values, target)?.private.as_mut()?.instance = Some(instance);
+        edit(values, instance)?.private.as_mut()?.target = Some(target);
+        Some(target)
+    }
+
+    /// Give a new object its class's static functions as properties.
+    fn define_static_functions(&self, owner: usize, spec: &ClassSpec) -> Option<()> {
+        for function in &spec.static_functions {
+            if function.callback.is_none() {
+                continue;
+            }
+            let token = self
+                .make_function(Some(&function.name), function.callback)
+                .ok()?;
+            let mut values = self.values.lock().ok()?;
+            let flags = function.attributes & (READ_ONLY | DONT_ENUM | DONT_DELETE);
+            let slot = Slot::from_flags(token, flags).ok()?;
+            let props = edit(&mut values, owner)?;
+            if props.lookup.contains_key(&*function.name) {
+                continue;
+            }
+            props.units += function.name.len();
+            props.add(&function.name, slot);
+            link(&mut values, owner, token, true);
+        }
+        Some(())
+    }
+
     pub(in crate::embedding) fn is_object_of_class(&self, object: usize, class: usize) -> bool {
         let Ok(values) = self.values.lock() else {
             return false;
@@ -138,16 +242,37 @@ impl OpaqueJSContext {
             .ok()?;
         }
         self.register_private(&slots)?;
+        let mut created = Vec::new();
         for (key, prototype) in pending.into_iter().rev() {
             values.class_prototypes.insert(key, prototype);
             self.publish_class_object(&mut values, prototype, None, parent);
             parent = Some(prototype);
+            created.push((prototype, key.1));
         }
         let finalize: Vec<_> = chain.iter().filter_map(|c| c.spec.finalize).collect();
-        self.publish_class_object(&mut values, id, Some(chain), parent);
+        self.publish_class_object(&mut values, id, Some(chain.clone()), parent);
+        if crate::embedding::ffi::hooked(&chain) {
+            self.publish_proxy_target(&mut values, id)?;
+        }
         drop(values);
         self.register_finalizer(Finalizer::new(id, finalize));
+        self.define_prototype_functions(&chain, &created)?;
+        for class in chain.iter().filter(|c| !c.automatic_prototype) {
+            self.define_static_functions(id, &class.spec)?;
+        }
         Some(id)
+    }
+
+    fn define_prototype_functions(
+        &self,
+        chain: &[Class],
+        created: &[(usize, usize)],
+    ) -> Option<()> {
+        for &(prototype, id) in created {
+            let class = chain.iter().find(|class| class.id == id)?;
+            self.define_static_functions(prototype, &class.spec)?;
+        }
+        Some(())
     }
 
     /// The `initialize` callbacks of an instance, base class first.
@@ -213,11 +338,15 @@ impl OpaqueJSContext {
                 .ok()?;
             }
             self.register_private(&slots)?;
+            let mut created = Vec::new();
             for (key, prototype) in pending.into_iter().rev() {
                 values.class_prototypes.insert(key, prototype);
                 self.publish_class_object(&mut values, prototype, None, parent);
                 parent = Some(prototype);
+                created.push((prototype, key.1));
             }
+            drop(values);
+            self.define_prototype_functions(&chain, &created)?;
         }
         Some(parent)
     }
@@ -236,6 +365,8 @@ impl OpaqueJSContext {
         properties.private = Some(Box::new(PrivateProperties {
             class,
             entries: HashMap::new(),
+            target: None,
+            instance: None,
         }));
         let object = Object::Data {
             id,

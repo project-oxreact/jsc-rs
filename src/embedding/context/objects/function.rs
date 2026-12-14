@@ -19,6 +19,8 @@ pub(in crate::embedding) enum Target {
     Prototype,
     ToString,
     Callback(JSObjectCallAsFunctionCallback),
+    /// The C side of what scripts see of a class instance.
+    Class(crate::embedding::ffi::ClassHook),
 }
 
 #[derive(Clone, Debug)]
@@ -174,7 +176,30 @@ impl OpaqueJSContext {
     }
 
     pub(in crate::embedding) fn call_target(&self, id: usize) -> Option<Target> {
-        let values = self.values.lock().ok()?;
-        Some(values.get(&id)?.value.function()?.target)
+        let own = {
+            let values = self.values.lock().ok()?;
+            values.get(&id)?.value.function().map(|f| f.target)
+        };
+        own.or_else(|| {
+            let chain = self.class_chain(id)?;
+            let callback = chain.iter().find_map(|c| c.spec.call_as_function)?;
+            Some(Target::Callback(Some(callback)))
+        })
+    }
+
+    /// A function that reaches the C side of class instances.
+    pub(in crate::embedding) fn make_class_hook(
+        &self,
+        name: &str,
+        hook: crate::embedding::ffi::ClassHook,
+    ) -> Result<usize, Failure> {
+        let name: Vec<u16> = name.encode_utf16().collect();
+        let id = self.make_function(Some(&name), None)?;
+        let mut values = self.values.lock().map_err(|_| Failure::Execution)?;
+        let function = super::mutation::edit(&mut values, id)
+            .and_then(|props| props.function.as_mut())
+            .ok_or(Failure::Execution)?;
+        function.target = Target::Class(hook);
+        Ok(id)
     }
 }
