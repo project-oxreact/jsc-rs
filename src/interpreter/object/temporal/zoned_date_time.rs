@@ -348,25 +348,18 @@ impl Runtime<'_> {
                 // 0: cal, 1: day, 2: era, 3: eraYear, 4: hour, 5: us, 6: ms, 7: min,
                 // 8: month, 9: monthCode, 10: ns, 11: offset, 12: sec, 13: tz, 14: year,
                 // 15: disambiguation, 16: offsetOption, 17: overflow.
-                let cal_id = validated_calendar(&argument(args, 0))?;
-                let mut date_fields = self.extract_calendar_fields(
-                    &argument(args, 1),
-                    &argument(args, 8),
-                    &argument(args, 9),
-                    &argument(args, 14),
-                    site,
-                )?;
-                let era = argument(args, 2);
-                let era_year = argument(args, 3);
-                if cal_id == CalendarId::Gregory
-                    && date_fields.year.is_none()
-                    && (is_undefined(&era) != is_undefined(&era_year))
-                {
-                    return Err(self.throw_type_error("year property must be present", site));
-                }
-                date_fields.year =
-                    self.calendar_year(cal_id, date_fields.year, &era, &era_year, site)?;
-                let overflow = self.parse_overflow_arg(&argument(args, 17), site)?;
+                let date_args = [
+                    argument(args, 1),
+                    argument(args, 8),
+                    argument(args, 9),
+                    argument(args, 14),
+                    argument(args, 17),
+                    argument(args, 0),
+                    argument(args, 2),
+                    argument(args, 3),
+                ];
+                let (date_fields, overflow, cal_id) =
+                    self.resolve_date_fields(&date_args, None, DateFieldMode::Complete, site)?;
                 let plain_date =
                     crate::temporal::iso::date_from_fields(date_fields, overflow, cal_id)
                         .map_err(|err| self.throw_temporal_error(err, site))?;
@@ -710,7 +703,7 @@ impl Runtime<'_> {
                         let t = local.time;
                         Ok(match name {
                             "era" | "eraYear" => era_field(d, name),
-                            "year" => Word::from_i32(d.year).into(),
+                            "year" => Word::from_i32(d.calendar_year()).into(),
                             "month" => Word::from_i32(i32::from(d.month)).into(),
                             "monthCode" => R::text(&month_code(d.month)),
                             "day" => Word::from_i32(i32::from(d.day)).into(),

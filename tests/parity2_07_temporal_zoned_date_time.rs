@@ -321,6 +321,47 @@ print("greg reverse:",
   });
   print("reverse slots skip getters:", !touched);
 }
+
+// 8. Buddhist & Gregory calendar year projection and field resolution (both directions)
+for (const d of [
+  new Temporal.PlainDate(2024, 2, 29, "buddhist").toPlainDateTime(),
+  new Temporal.ZonedDateTime(1709164800000000000n, "UTC", "buddhist"),
+]) {
+  print("buddhist proj:", d.calendarId, d.year, d.era, d.eraYear, d.dayOfYear, d.daysInYear, d.inLeapYear, d.weekOfYear, d.yearOfWeek, d.toString());
+  print("buddhist -> PYM:", Temporal.PlainYearMonth.from(d).toJSON());
+}
+
+// Forward (calendar fields -> ISO storage) and reverse (ISO -> calendar getters)
+let pdtBud = Temporal.PlainDateTime.from({ calendar: "buddhist", era: "be", eraYear: 2567, month: 2, day: 29, hour: 12, minute: 30 });
+print("pdt buddhist from:", pdtBud.toString(), pdtBud.year, pdtBud.era, pdtBud.eraYear, pdtBud.inLeapYear);
+let pdtBudWith = pdtBud.with({ year: 2566 });
+print("pdt buddhist with nonleap:", pdtBudWith.toString(), pdtBudWith.year, pdtBudWith.eraYear, pdtBudWith.day);
+let pdtBudNeg = Temporal.PlainDateTime.from({ calendar: "buddhist", year: -1, month: 2, day: 29 });
+print("pdt buddhist neg leap:", pdtBudNeg.toString(), pdtBudNeg.year, pdtBudNeg.era, pdtBudNeg.eraYear, pdtBudNeg.inLeapYear);
+
+let zdtBud = Temporal.ZonedDateTime.from({ calendar: "buddhist", era: "be", eraYear: 2567, month: 2, day: 29, hour: 12, timeZone: "UTC" });
+print("zdt buddhist from:", zdtBud.toString(), zdtBud.year, zdtBud.era, zdtBud.eraYear, zdtBud.inLeapYear);
+let zdtBudZero = Temporal.ZonedDateTime.from({ calendar: "buddhist", year: 0, month: 2, day: 29, timeZone: "UTC" });
+print("zdt buddhist year 0 constrain:", zdtBudZero.toString(), zdtBudZero.year, zdtBudZero.eraYear);
+let zdtBudNeg = Temporal.ZonedDateTime.from({ calendar: "buddhist", year: -1, month: 2, day: 29, timeZone: "UTC" });
+print("zdt buddhist neg leap:", zdtBudNeg.toString(), zdtBudNeg.year, zdtBudNeg.eraYear, zdtBudNeg.inLeapYear);
+
+// Exception controls: missing year/era pair, inconsistent year vs eraYear, wrong era, leap reject
+check("pdt buddhist missing year", () => Temporal.PlainDateTime.from({ calendar: "buddhist", month: 2, day: 28 }));
+check("pdt buddhist missing eraYear", () => Temporal.PlainDateTime.from({ calendar: "buddhist", era: "be", month: 2, day: 28 }));
+check("pdt buddhist missing era", () => Temporal.PlainDateTime.from({ calendar: "buddhist", eraYear: 2567, month: 2, day: 28 }));
+check("pdt buddhist inconsistent year", () => Temporal.PlainDateTime.from({ calendar: "buddhist", year: 2567, era: "be", eraYear: 2566, month: 2, day: 28 }));
+check("pdt buddhist wrong era", () => Temporal.PlainDateTime.from({ calendar: "buddhist", era: "ce", eraYear: 2024, month: 2, day: 28 }));
+check("pdt buddhist nonleap reject", () => Temporal.PlainDateTime.from({ calendar: "buddhist", year: 2566, month: 2, day: 29 }, { overflow: "reject" }));
+check("pdt buddhist with unpaired era", () => pdtBud.with({ era: "be" }));
+
+check("zdt buddhist missing year", () => Temporal.ZonedDateTime.from({ calendar: "buddhist", month: 2, day: 28, timeZone: "UTC" }));
+check("zdt buddhist missing eraYear", () => Temporal.ZonedDateTime.from({ calendar: "buddhist", era: "be", month: 2, day: 28, timeZone: "UTC" }));
+check("zdt buddhist missing era", () => Temporal.ZonedDateTime.from({ calendar: "buddhist", eraYear: 2567, month: 2, day: 28, timeZone: "UTC" }));
+check("zdt buddhist inconsistent year", () => Temporal.ZonedDateTime.from({ calendar: "buddhist", year: 2567, era: "be", eraYear: 2566, month: 2, day: 28, timeZone: "UTC" }));
+check("zdt buddhist wrong era", () => Temporal.ZonedDateTime.from({ calendar: "buddhist", era: "ce", eraYear: 2024, month: 2, day: 28, timeZone: "UTC" }));
+check("zdt buddhist nonleap reject", () => Temporal.ZonedDateTime.from({ calendar: "buddhist", year: 2566, month: 2, day: 29, timeZone: "UTC" }, { overflow: "reject" }));
+check("zdt gregory missing eraYear", () => Temporal.ZonedDateTime.from({ calendar: "gregory", era: "ce", month: 2, day: 28, timeZone: "UTC" }));
 "#;
 
 #[cfg(feature = "system-icu")]
@@ -529,6 +570,24 @@ const FOCUSED_ZDT_TEST262_CASES: &[&str] = &[
     "test/built-ins/Temporal/ZonedDateTime/prototype/toPlainDateTime/balance-negative-time-units.js",
     "test/intl402/Temporal/ZonedDateTime/prototype/toPlainDateTime/dst.js",
     "test/intl402/Temporal/ZonedDateTime/prototype/toPlainDate/preserves-calendar.js",
+    "test/intl402/Temporal/PlainDateTime/from/calendar-invalid-era-with-era-year.js",
+    "test/intl402/Temporal/PlainDateTime/from/canonicalize-era-codes.js",
+    "test/intl402/Temporal/PlainDateTime/from/era-boundary-gregory.js",
+    "test/intl402/Temporal/PlainDateTime/prototype/era/basic.js",
+    "test/intl402/Temporal/PlainDateTime/prototype/eraYear/basic.js",
+    "test/intl402/Temporal/PlainDateTime/prototype/inLeapYear/basic-buddhist.js",
+    "test/intl402/Temporal/PlainDateTime/prototype/daysInYear/basic-buddhist.js",
+    "test/intl402/Temporal/PlainDateTime/prototype/with/basic-buddhist.js",
+    "test/intl402/Temporal/PlainDateTime/prototype/with/leap-year-buddhist.js",
+    "test/intl402/Temporal/PlainDateTime/prototype/with/mutually-exclusive-fields-buddhist.js",
+    "test/intl402/Temporal/PlainDateTime/prototype/add/leap-year-buddhist.js",
+    "test/intl402/Temporal/ZonedDateTime/from/calendar-invalid-era-with-era-year.js",
+    "test/intl402/Temporal/ZonedDateTime/from/canonicalize-era-codes.js",
+    "test/intl402/Temporal/ZonedDateTime/from/era-boundary-gregory.js",
+    "test/intl402/Temporal/ZonedDateTime/prototype/era/basic.js",
+    "test/intl402/Temporal/ZonedDateTime/prototype/eraYear/basic.js",
+    "test/intl402/Temporal/ZonedDateTime/prototype/inLeapYear/basic-buddhist.js",
+    "test/intl402/Temporal/ZonedDateTime/prototype/daysInYear/basic-buddhist.js",
 ];
 
 #[cfg(feature = "system-icu")]
