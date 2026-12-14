@@ -383,7 +383,7 @@ def modes_for(meta: dict) -> list[str]:
 
 
 def unsupported_reason(meta: dict, excluded_features: set[str] | None = None) -> str | None:
-    if meta["raw"] and meta["negative"]:
+    if meta["raw"] and meta["negative"] and meta["negative"].get("phase") not in ("parse", "early"):
         return "cannot instrument a raw negative for phase"
     for feature in meta["features"]:
         if feature in (excluded_features or set()):

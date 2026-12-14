@@ -103,8 +103,17 @@ def test_unsupported() -> None:
     check(runner.unsupported_reason(unknown) is None, "unknown feature is attempted")
     module = runner.parse_metadata(source("flags: [module]"))
     check(runner.unsupported_reason(module) is None, "module mode is attempted")
-    raw = runner.parse_metadata(source("flags: [raw]\nnegative:\n  phase: parse\n  type: SyntaxError"))
-    check("raw negative" in (runner.unsupported_reason(raw) or ""), "raw negative unsupported")
+    raw_parse = runner.parse_metadata(
+        source("flags: [raw]\nnegative:\n  phase: parse\n  type: SyntaxError")
+    )
+    check(runner.unsupported_reason(raw_parse) is None, "raw parse negative is runnable")
+    raw_runtime = runner.parse_metadata(
+        source("flags: [raw]\nnegative:\n  phase: runtime\n  type: EvalError")
+    )
+    check(
+        "raw negative" in (runner.unsupported_reason(raw_runtime) or ""),
+        "raw runtime negative remains unsupported",
+    )
 
 
 def result(exit_code: int, stdout: str = "", stderr: str = "") -> dict:
