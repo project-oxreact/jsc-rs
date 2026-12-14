@@ -25,6 +25,7 @@ pub(super) struct LocaleSlots {
     numbers: RefCell<HashMap<Value, Rc<number::Formatter>>>,
     collators: RefCell<HashMap<Value, Rc<collator::Instance>>>,
     dates: RefCell<HashMap<Value, Rc<date::Formatter>>>,
+    date_cache: RefCell<date::Cache>,
 }
 
 impl LocaleSlots {

@@ -1,0 +1,12 @@
+1/5/2026 1/5/2026 – 1/7/2026
+[{"type":"month","value":"1"},{"type":"literal","value":"/"},{"type":"day","value":"5"},{"type":"literal","value":"/"},{"type":"year","value":"2026"}]
+[{"type":"month","value":"1","source":"startRange"},{"type":"literal","value":"/","source":"startRange"},{"type":"day","value":"5","source":"startRange"},{"type":"literal","value":"/","source":"startRange"},{"type":"year","value":"2026","source":"startRange"},{"type":"literal","value":" – ","source":"shared"},{"type":"month","value":"1","source":"endRange"},{"type":"literal","value":"/","source":"endRange"},{"type":"day","value":"7","source":"endRange"},{"type":"literal","value":"/","source":"endRange"},{"type":"year","value":"2026","source":"endRange"}]
+TypeError
+1/5/2026 1/5/2026 – 1/7/2026
+[{"type":"month","value":"1"},{"type":"literal","value":"/"},{"type":"day","value":"5"},{"type":"literal","value":"/"},{"type":"year","value":"2026"}]
+[{"type":"month","value":"1","source":"startRange"},{"type":"literal","value":"/","source":"startRange"},{"type":"day","value":"5","source":"startRange"},{"type":"literal","value":"/","source":"startRange"},{"type":"year","value":"2026","source":"startRange"},{"type":"literal","value":" – ","source":"shared"},{"type":"month","value":"1","source":"endRange"},{"type":"literal","value":"/","source":"endRange"},{"type":"day","value":"7","source":"endRange"},{"type":"literal","value":"/","source":"endRange"},{"type":"year","value":"2026","source":"endRange"}]
+TypeError
+2
+59.999
+TypeError
+RangeError

@@ -172,7 +172,7 @@ pub enum FormatError {
 }
 
 /// Option values after the compiler frame read them from the options object.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Options<'a> {
     /// `calendar`
     pub calendar: Option<&'a str>,
@@ -402,9 +402,22 @@ fn negotiate(
     (locale, matched.locale, calendar, digits, cycle)
 }
 
-impl DateTimeFormat {
-    /// Construct from canonical locale tags and converted options.
-    pub fn new(locales: &[String], mut o: Options) -> Result<Self, FormatError> {
+/// Fully resolved inputs for immutable formatter data. No caller string or
+/// object is retained. Keep explicit fields separate from injected defaults.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DateKey {
+    locale: String,
+    base: String,
+    calendar: &'static str,
+    numbering_system: &'static str,
+    cycle: Option<&'static str>,
+    time_zone: String,
+    offset: Option<i32>,
+    options: Options<'static>,
+}
+
+impl DateKey {
+    pub(crate) fn resolve(locales: &[String], o: Options) -> Result<Self, FormatError> {
         if let Some(name) = o.unsupported.first() {
             return Err(FormatError::Unsupported(name));
         }
@@ -427,6 +440,116 @@ impl DateTimeFormat {
         }
         let (locale, base, calendar, numbering_system, cycle) = negotiate(locales, o);
         let (time_zone, _offset) = resolve_time_zone(o.time_zone)?;
+        let known = |name: Option<&str>| {
+            [
+                "short",
+                "medium",
+                "full",
+                "long",
+                "shortGeneric",
+                "longGeneric",
+                "shortOffset",
+                "longOffset",
+            ]
+            .into_iter()
+            .find(|s| Some(*s) == name)
+        };
+        let options = Options {
+            date_style: known(o.date_style),
+            time_style: known(o.time_style),
+            zone_name: known(o.zone_name),
+            hour_cycle: cycle,
+            calendar: Some(calendar),
+            numbering_system: Some(numbering_system),
+            time_zone: None,
+            unsupported: &[],
+            ..o
+        };
+        Ok(Self {
+            locale,
+            base,
+            calendar,
+            numbering_system,
+            cycle,
+            time_zone,
+            offset: _offset,
+            options,
+        })
+    }
+
+    pub(crate) fn plain_date(&self) -> Option<Self> {
+        let mut key = self.clone();
+        let o = &mut key.options;
+        let has_date = o.weekday.is_some()
+            || o.year.is_some()
+            || o.month.is_some()
+            || o.day.is_some()
+            || o.date_style.is_some();
+        if !has_date && o.has_time() {
+            return None;
+        }
+        o.time_style = None;
+        o.day_period = None;
+        o.hour = None;
+        o.minute = None;
+        o.second = None;
+        o.fractional_digits = None;
+        o.zone_name = None;
+        key.time_zone = "UTC".to_owned();
+        key.offset = Some(0);
+        Some(key)
+    }
+
+    pub(crate) fn instant(&self) -> Self {
+        let mut key = self.clone();
+        let o = &mut key.options;
+        if !o.has_time()
+            && o.weekday.is_none()
+            && o.year.is_none()
+            && o.month.is_none()
+            && o.day.is_none()
+            && o.date_style.is_none()
+        {
+            o.year = Some(Numeric::Numeric);
+            o.month = Some(Month::Numeric);
+            o.day = Some(Numeric::Numeric);
+            o.hour = Some(Numeric::Numeric);
+            o.minute = Some(Numeric::Numeric);
+            o.second = Some(Numeric::Numeric);
+        }
+        key
+    }
+}
+
+impl Options<'_> {
+    fn has_time(&self) -> bool {
+        self.day_period.is_some()
+            || self.hour.is_some()
+            || self.minute.is_some()
+            || self.second.is_some()
+            || self.fractional_digits.is_some()
+            || self.time_style.is_some()
+    }
+}
+
+impl DateTimeFormat {
+    /// Construct from canonical locale tags and converted options.
+    pub fn new(locales: &[String], o: Options) -> Result<Self, FormatError> {
+        Self::from_key(&DateKey::resolve(locales, o)?)
+    }
+
+    pub(crate) fn from_key(key: &DateKey) -> Result<Self, FormatError> {
+        let DateKey {
+            locale,
+            base,
+            calendar,
+            numbering_system,
+            cycle,
+            time_zone,
+            offset: _offset,
+            options,
+        } = key.clone();
+        let mut o = options;
         let style = o.date_style.is_some() || o.time_style.is_some();
         if !style
             && o.weekday.is_none()
@@ -457,7 +580,10 @@ impl DateTimeFormat {
             calendar,
             numbering_system,
             _offset.unwrap_or(0),
-            o,
+            Options {
+                time_zone: Some(time_zone.as_str()),
+                ..o
+            },
             cycle,
         )?;
         let mut fmt = Self {
@@ -632,6 +758,22 @@ impl DateTimeFormat {
                         y.to_string()
                     };
                 }
+            } else if self.fields.iter().any(|(key, _)| *key == "era") {
+                if parts
+                    .last()
+                    .is_none_or(|part| !part.value.ends_with(char::is_whitespace))
+                {
+                    parts.push(Part {
+                        kind: "literal",
+                        value: " ".into(),
+                        source: "shared",
+                    });
+                }
+                parts.push(Part {
+                    kind: "era",
+                    value: era.into(),
+                    source: "shared",
+                });
             }
             Some(parts)
         }

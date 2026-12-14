@@ -70,3 +70,24 @@ fn locale_info_and_supported_values() {
         include_str!("parity2_06_datetime/locale.txt"),
     );
 }
+
+#[test]
+fn temporal_slots_and_warm_reads() {
+    compare(
+        include_str!("parity2_06_datetime/temporal.js"),
+        include_str!("parity2_06_datetime/temporal.txt"),
+    );
+}
+
+#[test]
+#[cfg(feature = "system-icu")]
+fn pre_epoch_calendar_eras() {
+    compare(
+        r#"for(let calendar of ["coptic","islamic-tbla"]) {
+        let d=new Date(0);d.setFullYear(250,5,15);
+        let f=new Intl.DateTimeFormat("en",{calendar,year:"numeric",era:"long"});
+        print(f.format(d),f.formatToParts(d).find(p=>p.type==="era").value);
+    }"#,
+        include_str!("parity2_06_datetime/era.txt"),
+    );
+}
