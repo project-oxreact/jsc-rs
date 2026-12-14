@@ -9,8 +9,8 @@ use crate::temporal::parse::{
 use crate::temporal::plain_date_time::PlainDateTime;
 use crate::temporal::zoned_date_time::{
     Disambiguation, MatchBehaviour, OffsetBehaviour, OffsetDisambiguation, ShowOffset,
-    ShowTimeZoneName, StartOfDayMode, TimeZoneId, TransitionDir, ZonedDateTime,
-    format_offset_nanoseconds, get_epoch_nanoseconds_for, get_start_of_day,
+    ShowTimeZoneName, StartOfDayMode, TimeZoneId, TransitionDir, ZdtDiffOp, ZdtDifferenceResult,
+    ZonedDateTime, format_offset_nanoseconds, get_epoch_nanoseconds_for, get_start_of_day,
     get_time_zone_transition, interpret_iso_date_time_offset,
 };
 
@@ -44,6 +44,8 @@ const ZONED_DATE_TIME_METHODS: &[&str] = &[
     "toPlainDate",
     "toPlainTime",
     "toPlainDateTime",
+    "until",
+    "since",
     "equals",
     "toString",
     "toJSON",
@@ -435,6 +437,46 @@ impl Runtime<'_> {
                     .zoned_date_time_slot(&argument(args, 1))
                     .ok_or(Error::Heap)?;
                 Ok(Word::from_bool(one.equals(two)).into())
+            }
+            ZdtOp::CheckCalendarMatch => {
+                let one = self
+                    .zoned_date_time_slot(&argument(args, 0))
+                    .ok_or(Error::Heap)?;
+                let two = self
+                    .zoned_date_time_slot(&argument(args, 1))
+                    .ok_or(Error::Heap)?;
+                if one.calendar != two.calendar {
+                    return Err(
+                        self.throw_range_error("Temporal.ZonedDateTime calendars must match", site)
+                    );
+                }
+                Ok(Word::UNDEFINED.into())
+            }
+            ZdtOp::Difference(diff_op) => {
+                let one = self
+                    .zoned_date_time_slot(&argument(args, 0))
+                    .ok_or(Error::Heap)?;
+                let two = self
+                    .zoned_date_time_slot(&argument(args, 1))
+                    .ok_or(Error::Heap)?;
+                let settings = self.extract_difference_settings(
+                    &args[2..6],
+                    UnitGroup::DateTime,
+                    TemporalUnit::Nanosecond,
+                    TemporalUnit::Hour,
+                    diff_op == ZdtDiffOp::Since,
+                    site,
+                )?;
+                match one
+                    .difference(two, settings, diff_op)
+                    .map_err(|err| self.throw_temporal_error(err, site))?
+                {
+                    ZdtDifferenceResult::Duration(dur) => self.create_duration_intrinsic(dur),
+                    ZdtDifferenceResult::CalendarArithmeticUnsupported => Err(Error::Unsupported {
+                        offset: site.offset,
+                        opcode: "Temporal.ZonedDateTime calendar difference",
+                    }),
+                }
             }
             ZdtOp::WithTimeZone => {
                 let zdt = self.require_zoned_date_time(&first, "withTimeZone", site)?;

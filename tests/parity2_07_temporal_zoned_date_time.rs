@@ -82,7 +82,7 @@ for (let name of ["calendarId","timeZoneId","era","eraYear","year","month","mont
   let desc = Object.getOwnPropertyDescriptor(Temporal.ZonedDateTime.prototype, name);
   print("getter " + name + ":", desc.enumerable, desc.configurable, typeof desc.get, desc.set === undefined, desc.get.name, desc.get.length);
 }
-for (let name of ["toInstant","toPlainDate","toPlainTime","toPlainDateTime","equals",
+for (let name of ["toInstant","toPlainDate","toPlainTime","toPlainDateTime","until","since","equals",
                   "toString","toJSON","valueOf","withTimeZone","withCalendar",
                   "startOfDay","getTimeZoneTransition"]) {
   let desc = Object.getOwnPropertyDescriptor(Temporal.ZonedDateTime.prototype, name);
@@ -362,6 +362,57 @@ check("zdt buddhist inconsistent year", () => Temporal.ZonedDateTime.from({ cale
 check("zdt buddhist wrong era", () => Temporal.ZonedDateTime.from({ calendar: "buddhist", era: "ce", eraYear: 2024, month: 2, day: 28, timeZone: "UTC" }));
 check("zdt buddhist nonleap reject", () => Temporal.ZonedDateTime.from({ calendar: "buddhist", year: 2566, month: 2, day: 29, timeZone: "UTC" }, { overflow: "reject" }));
 check("zdt gregory missing eraYear", () => Temporal.ZonedDateTime.from({ calendar: "gregory", era: "ce", month: 2, day: 28, timeZone: "UTC" }));
+
+// 9. ZonedDateTime.prototype.until & since (elapsed time, pre-epoch, rounding, error order)
+let z0 = new Temporal.ZonedDateTime(0n, "UTC");
+let z1 = new Temporal.ZonedDateTime(3661_002_003_004n, "UTC");
+let zNeg = new Temporal.ZonedDateTime(-13849764_999_999_999n, "UTC");
+print("until basic:", z0.until(z1).toString(), z1.until(z0).toString());
+print("since basic:", z1.since(z0).toString(), z0.since(z1).toString());
+print("pre-epoch until/since:", zNeg.until(z0).toString(), z0.since(zNeg).toString(), z0.until(zNeg).toString());
+print("cross-tz hour:", z0.until(new Temporal.ZonedDateTime(3600_000_000_000n, "+02:00")).toString());
+print("rounding until:",
+  z0.until(z1, { smallestUnit: "second", roundingMode: "halfExpand" }).toString(),
+  z0.until(z1, { smallestUnit: "minute", roundingIncrement: 15, roundingMode: "ceil" }).toString(),
+  z1.until(z0, { smallestUnit: "second", roundingMode: "floor" }).toString());
+print("rounding since:",
+  z1.since(z0, { smallestUnit: "second", roundingMode: "floor" }).toString(),
+  z0.since(z1, { smallestUnit: "second", roundingMode: "floor" }).toString());
+print("largestUnit minute:", z0.until(z1, { largestUnit: "minute" }).toString());
+print("zero date unit:", z0.until(new Temporal.ZonedDateTime(0n, "Etc/UTC"), { largestUnit: "day" }).toString());
+check("invalid increment 24h", () => z0.until(z1, { smallestUnit: "hour", roundingIncrement: 24 }));
+check("invalid increment 11h", () => z0.until(z1, { smallestUnit: "hour", roundingIncrement: 11 }));
+check("smallest > largest", () => z0.until(z1, { largestUnit: "minute", smallestUnit: "hour" }));
+check("until branding", () => Temporal.ZonedDateTime.prototype.until.call({}, z0));
+check("since branding", () => Temporal.ZonedDateTime.prototype.since.call({}, z0));
+{
+  let optsRead = false;
+  let opts = { get largestUnit() { optsRead = true; return "day"; } };
+  try { z0.until(new Temporal.ZonedDateTime(0n, "UTC", "gregory"), opts); } catch (e) {
+    print("cal mismatch before opts:", e.name, optsRead);
+  }
+  optsRead = false;
+  try { z0.until(new Temporal.ZonedDateTime(0n, "+01:00"), opts); } catch (e) {
+    print("tz mismatch after opts:", e.name, optsRead);
+  }
+}
+{
+  let order = [];
+  let opts = {};
+  for (let k of ["smallestUnit","roundingMode","roundingIncrement","largestUnit"]) {
+    Object.defineProperty(opts, k, {
+      get() {
+        order.push(k);
+        if (k === "roundingIncrement") return 1;
+        if (k === "roundingMode") return "trunc";
+        if (k === "largestUnit") return "hour";
+        return "nanosecond";
+      }
+    });
+  }
+  z0.until(z1, opts);
+  print("until option order:", order.join(","));
+}
 "#;
 
 #[cfg(feature = "system-icu")]
@@ -448,6 +499,17 @@ check("pdt fold reject", () => foldDt.toZonedDateTime("America/New_York", { disa
 let spDate = new Temporal.PlainDate(2018, 11, 4);
 print("pd sao paulo startOfDay:", spDate.toZonedDateTime("America/Sao_Paulo").toString());
 print("pd ny gap time:", new Temporal.PlainDate(2020, 3, 8).toZonedDateTime({ timeZone: "America/New_York", plainTime: "02:30" }).toString());
+
+// ZonedDateTime.prototype.until/since across DST transitions
+let torontoStart = new Temporal.PlainDate(1919, 3, 31).toZonedDateTime("America/Toronto");
+let torontoMid = new Temporal.PlainDate(1919, 3, 31).toZonedDateTime({ timeZone: "America/Toronto", plainTime: new Temporal.PlainTime() });
+print("toronto cross-midnight gap:", torontoStart.until(torontoMid).toString(), torontoMid.since(torontoStart).toString(), torontoStart.since(torontoMid).toString());
+let nySpring0 = Temporal.ZonedDateTime.from("2020-03-08T00:00:00[America/New_York]");
+let nySpring1 = Temporal.ZonedDateTime.from("2020-03-09T00:00:00[America/New_York]");
+let nyFall0 = Temporal.ZonedDateTime.from("2020-11-01T00:00:00[America/New_York]");
+let nyFall1 = Temporal.ZonedDateTime.from("2020-11-02T00:00:00[America/New_York]");
+print("ny dst elapsed:", nySpring0.until(nySpring1).toString(), nyFall0.until(nyFall1).toString());
+print("alias date zero:", calcutta.until(kolkata, { largestUnit: "day" }).toString());
 "#;
 
 #[test]
@@ -501,9 +563,27 @@ fn temporal_zoned_date_time_survives_gc_and_has_no_placeholders() {
     assert_eq!(
         out,
         [
-            "unimplemented methods absent: undefined undefined undefined undefined undefined undefined false",
+            "unimplemented methods absent: undefined undefined undefined function function undefined false",
             "gc survivor: 2024-02-29T18:04:56.789123456+05:30[+05:30][u-ca=gregory] 1709210096789123456 ce 2024 +05:30",
         ]
+    );
+}
+
+#[test]
+fn zoned_date_time_calendar_difference_is_explicitly_unsupported() {
+    let err = script(
+        r#"
+        const a = new Temporal.ZonedDateTime(0n, "UTC");
+        const b = new Temporal.ZonedDateTime(86400_000_000_000n, "UTC");
+        a.until(b, { largestUnit: "day" });
+        "#,
+    )
+    .execute_value_with_output(1_000_000, |_| {})
+    .expect_err("non-zero date-unit ZonedDateTime.until must remain explicitly unsupported");
+    let msg = format!("{err:?}");
+    assert!(
+        msg.contains("Unsupported") && msg.contains("Temporal.ZonedDateTime calendar difference"),
+        "expected explicit Unsupported error, got: {msg}"
     );
 }
 
@@ -588,6 +668,18 @@ const FOCUSED_ZDT_TEST262_CASES: &[&str] = &[
     "test/intl402/Temporal/ZonedDateTime/prototype/eraYear/basic.js",
     "test/intl402/Temporal/ZonedDateTime/prototype/inLeapYear/basic-buddhist.js",
     "test/intl402/Temporal/ZonedDateTime/prototype/daysInYear/basic-buddhist.js",
+    "test/intl402/Temporal/PlainDate/prototype/toZonedDateTime/dst-skipped-cross-midnight.js",
+    "test/intl402/Temporal/ZonedDateTime/from/dst-skipped-cross-midnight.js",
+    "test/built-ins/Temporal/ZonedDateTime/prototype/until/zoneddatetime-string.js",
+    "test/built-ins/Temporal/ZonedDateTime/prototype/until/invalid-increments.js",
+    "test/built-ins/Temporal/ZonedDateTime/prototype/until/float64-representable-integer.js",
+    "test/built-ins/Temporal/ZonedDateTime/prototype/until/defaults-to-returning-hours.js",
+    "test/built-ins/Temporal/ZonedDateTime/prototype/until/branding.js",
+    "test/built-ins/Temporal/ZonedDateTime/prototype/since/zoneddatetime-string.js",
+    "test/built-ins/Temporal/ZonedDateTime/prototype/since/roundingincrement-out-of-range.js",
+    "test/built-ins/Temporal/ZonedDateTime/prototype/since/float64-representable-integer.js",
+    "test/built-ins/Temporal/ZonedDateTime/prototype/since/defaults-to-returning-hours.js",
+    "test/built-ins/Temporal/ZonedDateTime/prototype/since/branding.js",
 ];
 
 #[cfg(feature = "system-icu")]
