@@ -255,6 +255,15 @@ impl Compiler<'_> {
         Ok((locales, options))
     }
 
+    pub(in crate::compiler) fn intl_number_call(&mut self) -> Result<(i32, usize)> {
+        let (instance, length) = self.intl_number_construct(false)?;
+        let receiver = FIRST_ARGUMENT as i32 - 1;
+        Ok((
+            self.intl_legacy(Host::IntlNumberMethod, receiver, Some(instance))?,
+            length,
+        ))
+    }
+
     pub(in crate::compiler) fn intl_number_construct(
         &mut self,
         construct: bool,
@@ -388,6 +397,11 @@ impl Compiler<'_> {
             return Ok((self.intl_host(Host::IntlNumberMethod(name), &[locales])?, 2));
         }
         let receiver = first - 1;
+        let receiver = if matches!(name, "get format" | "resolvedOptions") {
+            self.intl_legacy(Host::IntlNumberMethod, receiver, None)?
+        } else {
+            receiver
+        };
         if matches!(name, "formatRange" | "formatRangeToParts") {
             // Both arguments must be present before either can run user code.
             let check = if name == "formatRange" {
@@ -433,13 +447,21 @@ impl Compiler<'_> {
         }
         let empty = self.constant(Word::UNDEFINED)?;
         let (instance, length) = self.datetime_options(empty, empty, None)?;
-        Ok((self.datetime_legacy(receiver, Some(instance))?, length))
+        Ok((
+            self.intl_legacy(Host::IntlDateTimeMethod, receiver, Some(instance))?,
+            length,
+        ))
     }
 
-    // ChainDateTimeFormat and UnwrapDateTimeFormat use the intrinsic
+    // NumberFormat and DateTimeFormat legacy receivers use the intrinsic
     // prototype even if the global Intl binding or @@hasInstance changed.
     // Walk and fetch the symbol in the VM so Proxy traps can reenter.
-    fn datetime_legacy(&mut self, receiver: i32, instance: Option<i32>) -> Result<i32> {
+    fn intl_legacy(
+        &mut self,
+        method: fn(&'static str) -> Host,
+        receiver: i32,
+        instance: Option<i32>,
+    ) -> Result<i32> {
         use crate::interpreter::ReflectMethod;
         let result = self.snapshot(instance.unwrap_or(receiver))?;
         let done = self.out.new_label();
@@ -447,11 +469,11 @@ impl Compiler<'_> {
         self.out
             .branch(opcode("op_jfalse"), &[Register(object)], done)?;
         if instance.is_none() {
-            let branded = self.intl_host(Host::IntlDateTimeMethod("isFormatter"), &[receiver])?;
+            let branded = self.intl_host(method("isFormatter"), &[receiver])?;
             self.out
                 .branch(opcode("op_jtrue"), &[Register(branded)], done)?;
         }
-        let prototype = self.intl_host(Host::IntlDateTimeMethod("prototype"), &[receiver])?;
+        let prototype = self.intl_host(method("prototype"), &[receiver])?;
         let current = self.snapshot(receiver)?;
         let walk = self.out.new_label();
         self.out.bind(walk)?;
@@ -539,7 +561,7 @@ impl Compiler<'_> {
         }
         let receiver = first - 1;
         let receiver = if matches!(name, "get format" | "resolvedOptions") {
-            self.datetime_legacy(receiver, None)?
+            self.intl_legacy(Host::IntlDateTimeMethod, receiver, None)?
         } else {
             receiver
         };

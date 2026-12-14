@@ -8,10 +8,14 @@
 //! `IntlObject.cpp`, `IntlLocale.cpp`, `IntlLocaleConstructor.cpp` and
 //! `IntlLocalePrototype.cpp` at the pinned revision; the notices are in `src/intl.rs`.
 
+mod cache;
+use cache::Cache;
 mod collator;
 mod date;
 mod display_names;
 mod duration;
+#[cfg(feature = "system-icu")]
+mod icu;
 mod list;
 mod number;
 mod plural;
@@ -31,15 +35,33 @@ pub(super) struct LocaleSlots {
     plurals: RefCell<HashMap<Value, Rc<plural::Rules>>>,
     relatives: RefCell<HashMap<Value, Rc<relative::Formatter>>>,
     lists: RefCell<HashMap<Value, list::Formatter>>,
-    display_names: RefCell<HashMap<Value, display_names::Names>>,
-    numbers: RefCell<HashMap<Value, Rc<number::Formatter>>>,
+    display_names: RefCell<HashMap<Value, Rc<display_names::Formatter>>>,
+    plural_cache: Cache<plural::Key, plural::Rules>,
+    relative_cache: Cache<relative::Key, relative::Formatter>,
+    display_cache: Cache<display_names::Names, display_names::Formatter>,
+    numbers: RefCell<HashMap<Value, Rc<number::Instance>>>,
     collators: RefCell<HashMap<Value, Rc<collator::Instance>>>,
     dates: RefCell<HashMap<Value, Rc<date::Formatter>>>,
     date_cache: RefCell<date::Cache>,
+    duration_cache: Cache<duration::Key, duration::Formatter>,
+    number_cache: Cache<number::Key, number::Formatter>,
+    collator_cache: Cache<(String, crate::collator::Attributes), crate::collator::Collator>,
+    #[cfg(feature = "system-icu")]
+    segment_cache: Cache<segmenter::Settings, segmenter::Settings>,
     // Weak symbol identity per global. Live property keys trace their cells.
     legacy_symbols: RefCell<HashMap<usize, crate::property::SymbolId>>,
     #[cfg(feature = "system-icu")]
     segments: RefCell<HashMap<Value, segmenter::Slot>>,
+}
+
+fn retain_live<T>(slots: &mut HashMap<Value, T>, live: &mut impl FnMut(Value) -> bool) {
+    slots.retain(|id, _| live(*id));
+    // HashMap::retain visits empty buckets too. Reclaim a large peak after a
+    // burst of temporary formatters or cursors, leaving room for normal allocation churn.
+    let len = slots.len();
+    if slots.capacity() > 64 && len < slots.capacity() / 4 {
+        slots.shrink_to(len.saturating_mul(2));
+    }
 }
 
 impl LocaleSlots {
@@ -52,17 +74,17 @@ impl LocaleSlots {
     }
 
     pub(super) fn retain(&self, mut live: impl FnMut(Value) -> bool) {
-        self.collators.borrow_mut().retain(|id, _| live(*id));
-        self.durations.borrow_mut().retain(|id, _| live(*id));
-        self.plurals.borrow_mut().retain(|id, _| live(*id));
+        retain_live(&mut self.collators.borrow_mut(), &mut live);
+        retain_live(&mut self.durations.borrow_mut(), &mut live);
+        retain_live(&mut self.plurals.borrow_mut(), &mut live);
         #[cfg(feature = "system-icu")]
-        segmenter::retain_live(&mut self.segments.borrow_mut(), &mut live);
-        self.relatives.borrow_mut().retain(|id, _| live(*id));
-        self.lists.borrow_mut().retain(|id, _| live(*id));
-        self.display_names.borrow_mut().retain(|id, _| live(*id));
-        self.dates.borrow_mut().retain(|id, _| live(*id));
-        self.numbers.borrow_mut().retain(|id, _| live(*id));
-        self.locales.borrow_mut().retain(|id, _| live(*id));
+        retain_live(&mut self.segments.borrow_mut(), &mut live);
+        retain_live(&mut self.relatives.borrow_mut(), &mut live);
+        retain_live(&mut self.lists.borrow_mut(), &mut live);
+        retain_live(&mut self.display_names.borrow_mut(), &mut live);
+        retain_live(&mut self.dates.borrow_mut(), &mut live);
+        retain_live(&mut self.numbers.borrow_mut(), &mut live);
+        retain_live(&mut self.locales.borrow_mut(), &mut live);
     }
 }
 

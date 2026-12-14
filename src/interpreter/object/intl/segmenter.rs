@@ -90,6 +90,7 @@ impl Realm {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct Settings {
     locale: String,
     granularity: &'static str,
@@ -125,16 +126,6 @@ impl SegmentIterator {
             self.cursor = None;
         }
         result
-    }
-}
-
-pub(super) fn retain_live(slots: &mut HashMap<Value, Slot>, live: &mut impl FnMut(Value) -> bool) {
-    slots.retain(|id, _| live(*id));
-    // HashMap::retain visits empty buckets too. Reclaim a large peak after a
-    // burst of ephemeral cursors, leaving room for normal allocation churn.
-    let len = slots.len();
-    if slots.capacity() > 64 && len < slots.capacity() / 4 {
-        slots.shrink_to(len.saturating_mul(2));
     }
 }
 
@@ -175,14 +166,16 @@ impl Runtime<'_> {
                 R::Object(o) => o.identity(),
                 _ => realm.constructor_roots(first)?.services.segmenter.segmenter,
             };
-            return realm.segment_object(
-                parent,
-                Slot::Segmenter(Rc::new(Settings {
+            let settings = realm.locales.segment_cache.resolve(
+                realm.current_global(),
+                Settings {
                     locale,
                     granularity,
                     kind,
-                })),
-            );
+                },
+                |key| Ok::<_, Error>(key.clone()),
+            )?;
+            return realm.segment_object(parent, Slot::Segmenter(settings));
         }
         let slot = match first {
             R::Object(o) => realm.locales.segments.borrow().get(&o.identity()).cloned(),

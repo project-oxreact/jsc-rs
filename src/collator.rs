@@ -55,7 +55,7 @@ pub(crate) enum CaseFirst {
 }
 
 /// The settings `IntlCollator::initializeCollator` passes to `ucol_setAttribute`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Attributes {
     pub(crate) sensitivity: Sensitivity,
     pub(crate) case_first: CaseFirst,

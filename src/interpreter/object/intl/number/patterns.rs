@@ -27,13 +27,15 @@ pub(super) fn resolve(
     resolve_digits(options, digits, currency, options.unit.clone())
 }
 
+#[cfg(not(feature = "system-icu"))]
 pub(super) struct Patterns {
-    style: Option<&'static str>,
+    style: Option<std::borrow::Cow<'static, str>>,
     currency: Option<CurrencyLayout>,
     scales: Vec<(i32, &'static str)>,
     plural: &'static str,
 }
 
+#[cfg(not(feature = "system-icu"))]
 struct CurrencyLayout {
     label: String,
     layouts: &'static str,
@@ -43,6 +45,7 @@ struct CurrencyLayout {
     decimal: String,
 }
 
+#[cfg(not(feature = "system-icu"))]
 impl CurrencyLayout {
     fn apply(
         &self,
@@ -64,6 +67,7 @@ impl CurrencyLayout {
     }
 }
 
+#[cfg(not(feature = "system-icu"))]
 impl Patterns {
     pub(super) fn new(locale: &str, r: &ResolvedNumberFormat) -> Result<Self, NumberFormatError> {
         let language = locale.split('-').next().unwrap();
@@ -118,12 +122,20 @@ impl Patterns {
                 group,
                 decimal,
             });
-            (r.currency_display == CurrencyDisplay::Name).then_some(record)
+            (r.currency_display == CurrencyDisplay::Name)
+                .then_some(std::borrow::Cow::Borrowed(record))
         } else if let Some(unit) = &r.unit {
-            Some(
-                get(&format!("{}/{unit}", unit_display(r.unit_display)))
-                    .ok_or(NumberFormatError::Unsupported("unit pattern unavailable"))?,
-            )
+            let display = unit_display(r.unit_display);
+            Some(if unit.contains("-per-") {
+                std::borrow::Cow::Owned(compound::pattern(locale, display, unit).ok_or(
+                    NumberFormatError::Unsupported("compound unit pattern unavailable"),
+                )?)
+            } else {
+                std::borrow::Cow::Borrowed(
+                    get(&format!("{display}/{unit}"))
+                        .ok_or(NumberFormatError::Unsupported("unit pattern unavailable"))?,
+                )
+            })
         } else {
             None
         };
@@ -157,40 +169,40 @@ impl Patterns {
     // of 100 after the small integers. Separate tables cover visible zeros
     // and nonzero fractions. Never convert a large coefficient to f64.
     fn category(&self, coefficient: Option<&str>) -> Result<u8, Error> {
-        Self::category_for(self.plural, coefficient)
+        category_for(self.plural, coefficient)
     }
+}
 
-    fn category_for(plural: &str, coefficient: Option<&str>) -> Result<u8, Error> {
-        let Some(text) = coefficient else {
-            return Ok(b'x');
-        };
-        let (integer, fraction) = text.split_once('.').unwrap_or((text, ""));
-        let integer = integer.trim_start_matches('0');
-        // Only the final two decimal digits are needed for the repeating
-        // portion. A malformed coefficient must not panic in a host call.
-        let tail = integer.as_bytes();
-        let mut index = if tail.len() > 2 { 100 } else { 0 };
-        let mut place = 1;
-        for &digit in tail.iter().rev().take(2) {
-            if !digit.is_ascii_digit() {
-                return Err(Error::Heap);
-            }
-            index += usize::from(digit - b'0') * place;
-            place *= 10;
+fn category_for(plural: &str, coefficient: Option<&str>) -> Result<u8, Error> {
+    let Some(text) = coefficient else {
+        return Ok(b'x');
+    };
+    let (integer, fraction) = text.split_once('.').unwrap_or((text, ""));
+    let integer = integer.trim_start_matches('0');
+    // Only the final two decimal digits are needed for the repeating
+    // portion. A malformed coefficient must not panic in a host call.
+    let tail = integer.as_bytes();
+    let mut index = if tail.len() > 2 { 100 } else { 0 };
+    let mut place = 1;
+    for &digit in tail.iter().rev().take(2) {
+        if !digit.is_ascii_digit() {
+            return Err(Error::Heap);
         }
-        let table = if fraction.is_empty() {
-            0
-        } else if fraction.bytes().all(|d| d == b'0') {
-            1
-        } else {
-            2
-        };
-        plural
-            .as_bytes()
-            .get(table * 201 + index)
-            .copied()
-            .ok_or(Error::Heap)
+        index += usize::from(digit - b'0') * place;
+        place *= 10;
     }
+    let table = if fraction.is_empty() {
+        0
+    } else if fraction.bytes().all(|d| d == b'0') {
+        1
+    } else {
+        2
+    };
+    plural
+        .as_bytes()
+        .get(table * 201 + index)
+        .copied()
+        .ok_or(Error::Heap)
 }
 
 pub(super) fn unit_display(display: UnitDisplay) -> &'static str {
@@ -287,13 +299,14 @@ pub(in crate::interpreter::object::intl) fn duration_unit(
 ) -> Result<Vec<Part>, Error> {
     Ok(apply(
         pattern,
-        Patterns::category_for(plural, coefficient)?,
+        category_for(plural, coefficient)?,
         false,
         None,
         parts,
     ))
 }
 
+#[cfg(not(feature = "system-icu"))]
 fn literal(out: &mut Vec<Part>, text: &str) {
     if !text.is_empty() {
         out.push(Part {
@@ -303,6 +316,7 @@ fn literal(out: &mut Vec<Part>, text: &str) {
     }
 }
 
+#[cfg(not(feature = "system-icu"))]
 impl Formatter {
     // Use the same rounded coefficient for plural selection and rendering.
     pub(in crate::interpreter::object::intl) fn relative_parts(
@@ -387,7 +401,7 @@ impl Formatter {
             literal(&mut parts, &self.data.percent[1]);
         }
         if let Some(currency) = &self.patterns.currency {
-            if let Some(name) = self.patterns.style {
+            if let Some(name) = self.patterns.style.as_deref() {
                 parts = apply(
                     name,
                     category,
@@ -416,12 +430,19 @@ impl Formatter {
         result.extend(parts);
         // A unit pattern can surround the entire signed number (e.g. Korean).
         if r.unit.is_some() {
-            result = apply(self.patterns.style.unwrap(), category, false, None, result);
+            result = apply(
+                self.patterns.style.as_deref().unwrap(),
+                category,
+                false,
+                None,
+                result,
+            );
         }
         Ok(result)
     }
 }
 
+#[cfg(not(feature = "system-icu"))]
 impl Formatter {
     pub(in crate::interpreter::object::intl) fn plural_coefficient(
         &self,

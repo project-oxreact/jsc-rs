@@ -64,11 +64,11 @@ static DATA: LazyLock<Data> = LazyLock::new(|| {
     data
 });
 
-pub(super) fn available() -> &'static [String] {
+pub(in super::super) fn available() -> &'static [String] {
     &DATA.locales
 }
 
-struct Systems;
+pub(in super::super) struct Systems;
 impl LocaleData for Systems {
     fn supported_values(&mut self, locale: &str, _: &str) -> Vec<String> {
         let Some(default) = DATA.rows.get(locale).and_then(|s| s.split(',').next()) else {
@@ -235,16 +235,15 @@ fn style_index(style: &str) -> usize {
     }
 }
 
-pub(super) fn resolve(
+pub(in super::super) fn resolve(
     locales: &[String],
     system: Option<String>,
-    style: &str,
-) -> Result<(String, String, Profile), Error> {
+) -> intl::ResolvedLocale {
     let mut options = ResolveLocaleOptions::new();
     if let Some(s) = system {
         options.set("nu", s)
     }
-    let result = intl::resolve_locale(
+    intl::resolve_locale(
         available(),
         locales,
         "en-US",
@@ -252,7 +251,12 @@ pub(super) fn resolve(
         &options,
         &["nu"],
         &mut Systems,
-    );
+    )
+}
+pub(super) fn profile(
+    result: &intl::ResolvedLocale,
+    style: &str,
+) -> Result<(String, Profile), Error> {
     let row = DATA
         .rows
         .get(result.data_locale.as_str())
@@ -261,9 +265,8 @@ pub(super) fn resolve(
     let default = fields.next().ok_or(Error::Heap)?;
     let system = result
         .extensions
-        .into_iter()
-        .next()
-        .map_or_else(|| default.to_owned(), |pair| pair.1);
+        .first()
+        .map_or_else(|| default.to_owned(), |pair| pair.1.clone());
     let (operand, million) = DATA
         .operands
         .get(result.data_locale.as_str())
@@ -313,15 +316,7 @@ pub(super) fn resolve(
     };
     let grouping = (width, fields.next() == Some("0"));
     let mut symbol = || decode(fields.next().ok_or(Error::Heap)?);
-    let digits = DATA
-        .digits
-        .get(system.as_str())
-        .ok_or(Error::Heap)?
-        .chars()
-        .map(|c| c.to_string())
-        .collect::<Vec<_>>()
-        .try_into()
-        .map_err(|_| Error::Heap)?;
+    let digits = digits(&system)?;
     // Only finite decimal fields occur in a validated Temporal duration.
     let decimal = symbol()?;
     let group = symbol()?;
@@ -338,7 +333,6 @@ pub(super) fn resolve(
         ..NumberSymbols::en_us()
     };
     Ok((
-        result.locale,
         system,
         Profile {
             symbols,
@@ -355,4 +349,23 @@ pub(super) fn resolve(
             list,
         },
     ))
+}
+
+#[cfg(feature = "system-icu")]
+pub(in super::super) fn default_system(locale: &str) -> &'static str {
+    DATA.rows[locale]
+        .split(',')
+        .next()
+        .expect("numbering system column")
+}
+
+pub(in super::super) fn digits(system: &str) -> Result<[String; 10], Error> {
+    DATA.digits
+        .get(system)
+        .ok_or(Error::Heap)?
+        .chars()
+        .map(|c| c.to_string())
+        .collect::<Vec<_>>()
+        .try_into()
+        .map_err(|_| Error::Heap)
 }

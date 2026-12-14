@@ -35,7 +35,7 @@ pub(super) struct Instance {
     collation: String,
     attributes: Attributes,
     ignore_punctuation: bool,
-    collator: collator::Collator,
+    collator: Rc<collator::Collator>,
     bound: Value,
 }
 
@@ -141,9 +141,14 @@ impl Runtime<'_> {
             (false, Some(collation)) => format!("{}-u-co-{collation}", resolved.data_locale),
             (false, None) => resolved.data_locale.clone(),
         };
-        let Some(collator) = collator::Collator::open(&data_locale, attributes) else {
-            return Err(self.throw_type_error("failed to initialize Collator", site));
-        };
+        let collator = realm.locales.collator_cache.resolve(
+            realm.current_global(),
+            (data_locale, attributes),
+            |(locale, opts)| {
+                collator::Collator::open(locale, *opts)
+                    .ok_or_else(|| self.throw_type_error("failed to initialize Collator", site))
+            },
+        )?;
         realm.collect()?;
         let id = realm
             .space

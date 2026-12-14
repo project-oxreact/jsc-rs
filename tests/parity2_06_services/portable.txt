@@ -1,0 +1,36 @@
+adlm -𞥑,𞥒𞥓𞥔,𞥕𞥖𞥗,𞥘𞥙𞥐.𞥒𞥕 adlm 𞥑𞥒,𞥓𞥔𞥕 days ago
+arabext ‎-‎۱٬۲۳۴٬۵۶۷٬۸۹۰٫۲۵ arabext vor ۱۲٬۳۴۵ Tagen
+mathbold -𝟏 𝟐𝟑𝟒 𝟓𝟔𝟕 𝟖𝟗𝟎,𝟐𝟓 mathbold il y a 𝟏𝟐 𝟑𝟒𝟓 jours
+hanidec -一,二三四,五六七,八九〇.二五 hanidec 一二,三四五 日前
+en mile-per-second 1 mile per second/2 miles per second/5 miles per second
+en acre-per-day 1 acre per day/2 acres per day/5 acres per day
+en meter-per-second 1 meter per second/2 meters per second/5 meters per second
+en kilobyte-per-hour 1 kilobyte per hour/2 kilobytes per hour/5 kilobytes per hour
+ru mile-per-second 1 миля в секунду/2 мили в секунду/5 миль в секунду
+ru acre-per-day 1 акр в день/2 акра в день/5 акров в день
+ru meter-per-second 1 метр в секунду/2 метра в секунду/5 метров в секунду
+ru kilobyte-per-hour 1 килобайт в час/2 килобайта в час/5 килобайт в час
+ko mile-per-second 초당 1마일/초당 2마일/초당 5마일
+ko acre-per-day 일당 1에이커/일당 2에이커/일당 5에이커
+ko meter-per-second 초속 1미터/초속 2미터/초속 5미터
+ko kilobyte-per-hour 시간당 1킬로바이트/시간당 2킬로바이트/시간당 5킬로바이트
+bn mile-per-second ১ মাইল প্রতি সেকেন্ড/২ মাইল প্রতি সেকেন্ড/৫ মাইল প্রতি সেকেন্ড
+bn acre-per-day ১ একর/দিন/২ একর/দিন/৫ একর/দিন
+bn meter-per-second ১ মিটার প্রতি সেকেন্ড/২ মিটার প্রতি সেকেন্ড/৫ মিটার প্রতি সেকেন্ড
+bn kilobyte-per-hour ১ কিলোবাইট প্রতি ঘণ্টা/২ কিলোবাইট প্রতি ঘণ্টা/৫ কিলোবাইট প্রতি ঘণ্টা
+de mile-per-second 1 Meile pro Sekunde/2 Meilen pro Sekunde/5 Meilen pro Sekunde
+de acre-per-day 1 Acre pro Tag/2 Acres pro Tag/5 Acres pro Tag
+de meter-per-second 1 Meter pro Sekunde/2 Meter pro Sekunde/5 Meter pro Sekunde
+de kilobyte-per-hour 1 Kilobyte pro Stunde/2 Kilobyte pro Stunde/5 Kilobyte pro Stunde
+ar mile-per-second ميل في الثانية/ميلان في الثانية/5 أميال في الثانية
+ar acre-per-day فدان في اليوم/2 فدان في اليوم/5 فدان في اليوم
+ar meter-per-second 1 متر في الثانية/2 متر في الثانية/5 متر في الثانية
+ar kilobyte-per-hour 1 كيلوبايت في الساعة/2 كيلوبايت في الساعة/5 كيلوبايت في الساعة
+fr mile-per-second 1 mile par seconde/2 miles par seconde/5 miles par seconde
+fr acre-per-day 1 acre anglo-saxonne par jour/2 acres anglo-saxonnes par jour/5 acres anglo-saxonnes par jour
+fr meter-per-second 1 mètre par seconde/2 mètres par seconde/5 mètres par seconde
+fr kilobyte-per-hour 1 kilooctet par heure/2 kilooctets par heure/5 kilooctets par heure
+en Afghan Afghani Botswanan Pula undefined
+de Afghanischer Afghani Botswanischer Pula undefined
+fr afghani afghan pula botswanais undefined
+ja アフガニスタン アフガニー ボツワナ プラ undefined

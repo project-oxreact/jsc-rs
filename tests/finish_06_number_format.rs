@@ -298,12 +298,18 @@ fn snapshot_and_formatter_matrix() {
         }
     "#);
     let actual = run(OsStr::new(env!("CARGO_BIN_EXE_jsc")), &script);
-    assert_eq!(actual.lines().count(), 196 * 4);
+    assert_eq!(actual.lines().count(), 231 * 4);
     if let Some(shell) = std::env::var_os("NATIVE_JSC") {
-        let generated = run(
-            &shell,
-            include_str!("../src/interpreter/object/intl/number_data.js"),
+        let output = Command::new(&shell)
+            .current_dir("src/interpreter/object/intl")
+            .arg("number_data.js")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "{output:?}"
         );
+        let generated = String::from_utf8(output.stdout).unwrap();
         assert_eq!(
             generated, data,
             "regenerate number_data.tsv with the pinned JSCOnly shell"

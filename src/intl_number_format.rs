@@ -1843,13 +1843,11 @@ fn sub_small(digits: &str, subtrahend: u32) -> String {
     let mut index = bytes.len();
     while index > 0 && borrow != 0 {
         index -= 1;
-        let mut value = i64::from(bytes[index] - b'0') - borrow;
-        if value < 0 {
-            value += 10;
-            borrow = 1;
-        } else {
-            borrow = 0;
-        }
+        // Carry the unconsumed decimal digits as well as a possible
+        // borrow from this position. Increments can be as large as 5000.
+        let value = i64::from(bytes[index] - b'0') - borrow % 10;
+        borrow = borrow / 10 + i64::from(value < 0);
+        let value = value.rem_euclid(10);
         bytes[index] = b'0' + value as u8;
     }
     normalize_digits(std::str::from_utf8(&bytes).expect("decimal digits"))
