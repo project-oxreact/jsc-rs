@@ -43,6 +43,21 @@ def fail(message: str, code: int = 2) -> "NoReturn":
     raise SystemExit(code)
 
 
+def repository_revision(root: pathlib.Path) -> str | None:
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        if result.returncode == 0:
+            return result.stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return None
+
+
 def candidate_path() -> pathlib.Path:
     target = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", HERE.parent.parent / "target"))
     profile = os.environ.get("PARITY_PROFILE", "release")
@@ -91,6 +106,7 @@ def main() -> int:
     parser.add_argument("--out", default=str(HERE / "results/tier-entries.tsv"))
     parser.add_argument("--json", default=str(HERE / "results/tier-entries.json"))
     parser.add_argument("--timeout", type=int, default=60)
+    parser.add_argument("--root", default=str(HERE.parent.parent))
     options = parser.parse_args()
 
     candidate = pathlib.Path(options.candidate)
@@ -165,6 +181,9 @@ def main() -> int:
                 "kind": "tier-entries",
                 "tier_version": TIER_VERSION,
                 "candidate": str(candidate),
+                "repository_revision": repository_revision(
+                    pathlib.Path(options.root)
+                ),
                 "records": records,
                 "ok": not red,
             },
