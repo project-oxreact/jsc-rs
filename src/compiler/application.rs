@@ -339,3 +339,91 @@ impl<H: FnMut(usize, &[RuntimeValue]) -> Result<Primitive, Primitive>> Context<H
         }
     }
 }
+
+#[cfg(test)]
+#[test]
+fn recursive_host_requests_preserve_thrown_closures_and_waiting_frames() {
+    let mut app = Context::new(&[("down", 1)], &[], |_, _| unreachable!()).unwrap();
+    let source = r#"(function dive(a, b, c) {
+        "use strict";
+        const n = arguments.length;
+        const local = {sum: n + (a || 0) + (b || 0) + (c || 0)};
+        if (!n) throw () => local.sum + 40;
+        try { return down(n); }
+        catch (read) {
+            if (n === 3) return read() + local.sum;
+            throw () => read() + local.sum;
+        }
+    })"#;
+    let dive = app
+        .evaluate(&source.encode_utf16().collect::<Vec<_>>(), 5000)
+        .unwrap();
+    let args = [
+        Primitive::Undefined.to_value(),
+        Primitive::Number(1.).to_value(),
+        Primitive::Number(2.).to_value(),
+        Primitive::Number(3.).to_value(),
+    ];
+    // Drive the host protocol explicitly. Only Persistent accepts nested
+    // requests, and they must use the outer budget even when passed zero.
+    let mut step = app
+        .session
+        .call_application(dive.value().clone(), &args, 5000)
+        .unwrap();
+    let until_host = 5000 - app.remaining_instructions();
+    for n in (1..=3).rev() {
+        let Step::Host(call) = step else {
+            panic!("missing host call")
+        };
+        assert_eq!(
+            call.args[0].as_scalar().unwrap().as_number(),
+            Some(n as f64)
+        );
+        assert!(matches!(
+            app.call(&dive, &[], 5000),
+            Err(Error::Engine(interpreter::Error::Heap))
+        ));
+        app.session.collect(&[]).unwrap();
+        step = app
+            .session
+            .call_application(dive.value().clone(), &args[..n], 0)
+            .unwrap();
+    }
+    for _ in 0..3 {
+        let Err(Error::Thrown(read)) = app.finish(step) else {
+            panic!("expected thrown closure")
+        };
+        app.session.collect(&[]).unwrap();
+        step = app.session.resume(Err(read.value().clone())).unwrap();
+    }
+    let result = app.finish(step).unwrap();
+    app.collect().unwrap();
+    assert_eq!(result.value().as_scalar().unwrap().as_number(), Some(56.));
+    // Stop exactly at the first host call. Reentry must not refill the
+    // shared budget, and the pending answer must see the same failure.
+    let step = app
+        .session
+        .call_application(dive.value().clone(), &args, until_host)
+        .unwrap();
+    assert!(matches!(step, Step::Host(_)));
+    assert_eq!(app.remaining_instructions(), 0);
+    let nested = app
+        .session
+        .call_application(dive.value().clone(), &args[..1], 5000);
+    assert!(matches!(nested, Err(interpreter::Error::BudgetExceeded(_))));
+    assert!(matches!(
+        app.session.resume(Ok(result.value().clone())),
+        Err(interpreter::Error::BudgetExceeded(_))
+    ));
+    app.collect().unwrap();
+    let Err(Error::Thrown(read)) = app.call(&dive, &[], 5000) else {
+        panic!("missing closure after recovery")
+    };
+    app.collect().unwrap();
+    let recovered = app.call(&read, &[], 5000).unwrap();
+    assert_eq!(
+        recovered.value().as_scalar().unwrap().as_number(),
+        Some(40.)
+    );
+    assert_eq!(result.value().as_scalar().unwrap().as_number(), Some(56.));
+}

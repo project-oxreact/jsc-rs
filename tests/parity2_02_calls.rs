@@ -159,3 +159,69 @@ fn warm_calls_charge_the_full_budget_across_the_inline_argument_boundary() {
         assert_eq!(result.value().as_scalar().unwrap().as_number(), Some(1.));
     }
 }
+
+#[test]
+fn recursive_throws_charge_host_dispatch_and_unwind_once() {
+    let seen = std::cell::Cell::new(None);
+    let mut app = Context::new(&[("fail", 1)], &[], |_, args| {
+        let value = args[0].as_scalar().unwrap().as_number().unwrap();
+        assert_eq!(seen.replace(Some(value)), None, "replayed host effect");
+        Err(Primitive::Number(value + 40.))
+    })
+    .unwrap();
+    let source = r#"(function run(a, b, c) {
+        "use strict";
+        const n = arguments.length;
+        function descend(k) {
+            if (!k) return fail(n + (a || 0) + (b || 0) + (c || 0));
+            try { return descend(k - 1); }
+            catch (e) { throw e + 1; }
+        }
+        try { return descend(2); }
+        catch (e) { if (n % 2) throw e; return e; }
+    })"#;
+    let run = app
+        .evaluate(&source.encode_utf16().collect::<Vec<_>>(), 5000)
+        .unwrap();
+    let args = [
+        Primitive::Number(1.),
+        Primitive::Number(2.),
+        Primitive::Number(3.),
+    ];
+    // Interpreter thresholds for the first observable effect and completion.
+    let boundaries = [(76, 88, 0.), (78, 89, 2.), (80, 92, 5.), (82, 93, 9.)];
+    let mut saved = Vec::new();
+    for (n, (dispatch, done, input)) in boundaries.into_iter().enumerate() {
+        for budget in [dispatch - 1, dispatch, done - 1, done, done + 1] {
+            let result = app.call(&run, &args[..n], budget);
+            assert_eq!(seen.take(), (budget >= dispatch).then_some(input));
+            assert_eq!(app.remaining_instructions(), budget.saturating_sub(done));
+            if budget < done {
+                assert!(matches!(
+                    result,
+                    Err(Error::Engine(jsc_rs::interpreter::Error::BudgetExceeded(_)))
+                ));
+            } else {
+                let handle = match result {
+                    Ok(value) if n % 2 == 0 => value,
+                    Err(Error::Thrown(value)) if n % 2 == 1 => value,
+                    other => panic!("arity {n}, budget {budget}: {other:?}"),
+                };
+                assert_eq!(
+                    handle.value().as_scalar().unwrap().as_number(),
+                    Some(input + 42.)
+                );
+                if budget == done {
+                    saved.push(handle);
+                }
+            }
+            app.collect().unwrap();
+        }
+    }
+    for (handle, expected) in saved.iter().zip([42., 44., 47., 51.]) {
+        assert_eq!(
+            handle.value().as_scalar().unwrap().as_number(),
+            Some(expected)
+        );
+    }
+}
