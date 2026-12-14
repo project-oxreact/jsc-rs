@@ -356,9 +356,9 @@ pub(crate) fn call(
             {
                 return Ok(boolean(stored));
             }
-            if !object.is_array().map_err(|_| Error::Heap)?
-                && !object.is_typed()
-                && !object.is_arguments()
+            if !object.is_typed()
+                && (space.has_proxies()
+                    || !object.is_array().map_err(|_| Error::Heap)? && !object.is_arguments())
                 && space
                     .get_own_property(object.0.id, &property)
                     .map_err(|_| Error::Heap)?

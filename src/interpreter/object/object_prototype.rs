@@ -284,6 +284,15 @@ impl Runtime<'_> {
         home: Option<PrototypeKind>,
         site: Site<'_>,
     ) -> Result<bool, Error> {
+        // A proxy that the lookup would reach on the prototype chain sees the
+        // read, so no stand-in may skip it.
+        if let R::Object(object) = receiver
+            && self.realm.space.has_proxies()
+            && !object.is_proxy()
+            && object.prototype_proxy_before(&key.key()?)?.is_some()
+        {
+            return Ok(true);
+        }
         // `sort`, `toSorted`, `reverse`, `toReversed`, `fill` and `copyWithin` are functions of
         // `Array.prototype` like any other: a call finds
         // them by [[Get]] on the receiver, so an override, a deletion and a proxy trap are

@@ -965,7 +965,14 @@ impl ObjectSpace {
     /// the prototype would change, or if the change would make a prototype cycle.
     pub fn set_prototype_of(&self, object: Value, proto: Option<Value>) -> Result<bool, ObjError> {
         let handle = self.object(object)?;
-        let proto = proto.map(|value| self.object(value)).transpose()?;
+        // A proxy is a valid prototype. Its cell has no prototype of its own,
+        // so the cycle walk ends there, as the specification's does.
+        let proto = proto
+            .map(|value| match value.handle() {
+                Some(cell) if self.proxy_slots(value)?.is_some() => Ok(cell),
+                _ => self.object(value),
+            })
+            .transpose()?;
         if let Some(proto) = proto {
             self.require_live(Value::Cell(proto))?;
         }

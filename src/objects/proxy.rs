@@ -65,6 +65,11 @@ impl ObjectSpace {
         Ok(())
     }
 
+    /// Whether any proxy was ever allocated in this space.
+    pub(crate) fn has_proxies(&self) -> bool {
+        self.has_proxies.get()
+    }
+
     pub(crate) fn live_proxy(&self, id: Value) -> Result<Slots, ObjError> {
         let slots = self.proxy_slots(id)?.ok_or(ObjError::NotAnObject)?;
         if slots.handler == Value::NULL {

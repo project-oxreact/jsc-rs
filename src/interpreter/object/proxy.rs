@@ -348,6 +348,11 @@ impl ObjectRef {
                 other => Ok(Word::from_bool(other.map_err(error)?).into()),
             };
         }
+        if space.has_proxies()
+            && let Some(proxy) = self.prototype_proxy_before(&key)?
+        {
+            return proxy.access(key, realm.load(this)?, None, false, reflect);
+        }
         if let Some(units) = key.as_string()
             && self.is_typed_array()
             && super::typed::canonical_numeric(units).is_some()

@@ -260,9 +260,6 @@ impl Trap {
             Kind::IsExtensible => reflect(Reflect::IsExtensible)?,
             Kind::SetPrototype { object, ref result } => {
                 let outer = result.as_deref().cloned();
-                if matches!(&self.args[0],R::Object(obj) if obj.is_proxy()) {
-                    return Err(unsupported());
-                }
                 let refusal = object.then_some("Cannot set prototype of a non-extensible object");
                 let value = object.then(|| outer.unwrap_or_else(|| R::Object(self.proxy.clone())));
                 return self.resolve_after(reflect(Reflect::SetPrototypeOf), value, refusal);

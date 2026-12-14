@@ -222,6 +222,14 @@ impl Runtime<'_> {
         let space = &self.realm.space;
         let mut cursor = Some(array.identity());
         while let Some(step) = cursor {
+            // A proxy on the chain must see the read.
+            if space
+                .proxy_slots(step)
+                .map_err(|_| Error::Property)?
+                .is_some()
+            {
+                return Ok(false);
+            }
             if let Some(property) = space
                 .get_own_property(step, &key)
                 .map_err(|_| Error::Property)?
@@ -280,6 +288,14 @@ impl Runtime<'_> {
         let space = &self.realm.space;
         let mut cursor = Some(array.identity());
         while let Some(step) = cursor {
+            // A proxy on the chain must see the read.
+            if space
+                .proxy_slots(step)
+                .map_err(|_| Error::Property)?
+                .is_some()
+            {
+                return Ok(false);
+            }
             if let Some(property) = space
                 .get_own_property(step, &key)
                 .map_err(|_| Error::Property)?

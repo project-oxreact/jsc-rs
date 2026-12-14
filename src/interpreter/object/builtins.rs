@@ -498,10 +498,12 @@ impl Runtime<'_> {
         {
             return proxy.proxy_object_method(method, args, site);
         }
+        // A proxy may be installed as another object's prototype.
         if method != ObjectMethod::Is
-            && args
-                .iter()
-                .any(|v| matches!(v, R::Object(o) if o.is_proxy()))
+            && args.iter().enumerate().any(|(index, v)| {
+                !(method == ObjectMethod::SetPrototypeOf && index == 1)
+                    && matches!(v, R::Object(o) if o.is_proxy())
+            })
         {
             return Err(self.unsupported(site));
         }
