@@ -4,8 +4,8 @@
 //! Reuses Gregorian calendar primitives from [`crate::calendar`].
 
 use super::{
-    CalendarFields, CalendarId, Duration, Overflow, ParsedMonthCode, PlainDate, ShowCalendarName,
-    TemporalError,
+    CalendarFields, CalendarId, Duration, InternalDuration, Overflow, ParsedMonthCode, PlainDate,
+    PlainTime, ShowCalendarName, TemporalError, TemporalUnit,
 };
 use crate::calendar;
 
@@ -56,11 +56,13 @@ pub(crate) const fn days_in_month(year: i32, month: u8) -> u8 {
     DAYS_IN_MONTHS[calendar::is_leap_year(year) as usize][(month - 1) as usize]
 }
 
-/// `ISODateWithinLimits(year, month, day)` via `isDateTimeWithinLimits(..., 12, 0, 0, 0, 0, 0)`.
-///
-/// Matches WebKit's `ISO8601::isDateTimeWithinLimits`: valid dates span
-/// `-271821-04-19` through `+275760-09-13` inclusive.
-pub(crate) fn is_iso_date_within_limits(year: i32, month: u8, day: u8) -> bool {
+/// `ISODateTimeWithinLimits(year, month, day, hour, minute, second, ms, us, ns)`.
+pub(crate) fn is_iso_date_time_within_limits(
+    year: i32,
+    month: u8,
+    day: u8,
+    time: PlainTime,
+) -> bool {
     if !is_year_within_limits(year) {
         return false;
     }
@@ -68,8 +70,71 @@ pub(crate) fn is_iso_date_within_limits(year: i32, month: u8, day: u8) -> bool {
         return true;
     }
     let date_days = calendar::date_to_days_from_1970(year, i32::from(month) - 1, i32::from(day));
-    let ns = (date_days as i128) * NS_PER_DAY + 12 * NS_PER_HOUR;
+    let ns = (date_days as i128) * NS_PER_DAY + time.total_nanoseconds();
     ns > (MIN_EXACT_TIME_NS - NS_PER_DAY) && ns < (MAX_EXACT_TIME_NS + NS_PER_DAY)
+}
+
+/// `ISODateWithinLimits(year, month, day)` via `isDateTimeWithinLimits(..., 12, 0, 0, 0, 0, 0)`.
+///
+/// Matches WebKit's `ISO8601::isDateTimeWithinLimits`: valid dates span
+/// `-271821-04-19` through `+275760-09-13` inclusive.
+pub(crate) fn is_iso_date_within_limits(year: i32, month: u8, day: u8) -> bool {
+    is_iso_date_time_within_limits(
+        year,
+        month,
+        day,
+        PlainTime::new_unchecked(12, 0, 0, 0, 0, 0),
+    )
+}
+
+/// `GetUTCEpochNanoseconds(isoDateTime)` (`DurationArithmetic.cpp:313-322`).
+pub(crate) fn get_utc_epoch_nanoseconds(date: PlainDate, time: PlainTime) -> i128 {
+    let days =
+        calendar::date_to_days_from_1970(date.year, i32::from(date.month) - 1, i32::from(date.day));
+    (days as i128) * NS_PER_DAY + time.total_nanoseconds()
+}
+
+/// `RegulateTime(hour, minute, second, millisecond, microsecond, nanosecond, overflow)`.
+pub(crate) fn regulate_iso_time(
+    hour: i64,
+    minute: i64,
+    second: i64,
+    millisecond: i64,
+    microsecond: i64,
+    nanosecond: i64,
+    overflow: Overflow,
+) -> Result<PlainTime, TemporalError> {
+    match overflow {
+        Overflow::Constrain => Ok(PlainTime::new_unchecked(
+            hour.clamp(0, 23) as u8,
+            minute.clamp(0, 59) as u8,
+            second.clamp(0, 59) as u8,
+            millisecond.clamp(0, 999) as u16,
+            microsecond.clamp(0, 999) as u16,
+            nanosecond.clamp(0, 999) as u16,
+        )),
+        Overflow::Reject => {
+            if !(0..=23).contains(&hour)
+                || !(0..=59).contains(&minute)
+                || !(0..=59).contains(&second)
+                || !(0..=999).contains(&millisecond)
+                || !(0..=999).contains(&microsecond)
+                || !(0..=999).contains(&nanosecond)
+            {
+                return Err(TemporalError::range(
+                    "time is out of range for Temporal.PlainTime",
+                ));
+            }
+            Ok(PlainTime::new_unchecked(
+                hour as u8,
+                minute as u8,
+                second as u8,
+                millisecond as u16,
+                microsecond as u16,
+                nanosecond as u16,
+            ))
+        }
+    }
 }
 
 /// Validates constructor components (`year`, `month`, `day`) and range limits.
@@ -236,6 +301,156 @@ pub(crate) const fn iso_date_compare(d1: PlainDate, d2: PlainDate) -> i32 {
         return if d1.day > d2.day { 1 } else { -1 };
     }
     0
+}
+
+fn iso_date_surpasses(sign: i32, y1: i64, m1: u8, d1: u8, two: PlainDate) -> bool {
+    let sign = i64::from(sign);
+    if y1 != i64::from(two.year) {
+        return sign * (y1 - i64::from(two.year)) > 0;
+    }
+    if m1 != two.month {
+        return sign * (i64::from(m1) - i64::from(two.month)) > 0;
+    }
+    if d1 != two.day {
+        return sign * (i64::from(d1) - i64::from(two.day)) > 0;
+    }
+    false
+}
+
+/// `DiffISODate` (`ISOArithmetic.cpp:200-271`) — `CalendarDateUntil` for ISO 8601.
+pub(crate) fn diff_iso_date(
+    one: PlainDate,
+    two: PlainDate,
+    largest_unit: TemporalUnit,
+) -> Duration {
+    let sign = -iso_date_compare(one, two);
+    if sign == 0 {
+        return Duration::default();
+    }
+    let sign64 = i64::from(sign);
+    let mut years: i64 = 0;
+    let mut months: i64 = 0;
+
+    if matches!(largest_unit, TemporalUnit::Year | TemporalUnit::Month) {
+        let mut candidate_years = i64::from(two.year) - i64::from(one.year);
+        if candidate_years != 0 {
+            candidate_years -= sign64;
+        }
+        while !iso_date_surpasses(
+            sign,
+            i64::from(one.year) + candidate_years,
+            one.month,
+            one.day,
+            two,
+        ) {
+            years = candidate_years;
+            candidate_years += sign64;
+        }
+
+        let mut candidate_months = sign64;
+        let (mut int_year, mut int_month) = balance_iso_year_month(
+            i64::from(one.year) + years,
+            i64::from(one.month) + candidate_months,
+        );
+        while !iso_date_surpasses(sign, int_year, int_month, one.day, two) {
+            months = candidate_months;
+            candidate_months += sign64;
+            let next = balance_iso_year_month(int_year, i64::from(int_month) + sign64);
+            int_year = next.0;
+            int_month = next.1;
+        }
+
+        if largest_unit == TemporalUnit::Month {
+            months += years * 12;
+            years = 0;
+        }
+    }
+
+    let (int_year, int_month) =
+        balance_iso_year_month(i64::from(one.year) + years, i64::from(one.month) + months);
+    let constrained = regulate_iso_date(
+        int_year as i32,
+        i64::from(int_month),
+        i64::from(one.day),
+        Overflow::Constrain,
+        one.calendar,
+    )
+    .expect("constrain cannot fail");
+
+    let mut weeks: i64 = 0;
+    let two_days =
+        calendar::date_to_days_from_1970(two.year, i32::from(two.month) - 1, i32::from(two.day))
+            as i64;
+    let constrained_days = calendar::date_to_days_from_1970(
+        constrained.year,
+        i32::from(constrained.month) - 1,
+        i32::from(constrained.day),
+    ) as i64;
+    let mut days = two_days - constrained_days;
+
+    if largest_unit == TemporalUnit::Week {
+        weeks = days / 7;
+        days %= 7;
+    }
+
+    Duration {
+        years,
+        months,
+        weeks,
+        days,
+        ..Duration::default()
+    }
+}
+
+/// `DiffISODateTime` (`ISOArithmetic.cpp:276-330`) — `DifferenceISODateTime` for ISO 8601.
+pub(crate) fn diff_iso_date_time(
+    d1: PlainDate,
+    t1: PlainTime,
+    d2: PlainDate,
+    t2: PlainTime,
+    largest_unit: TemporalUnit,
+) -> InternalDuration {
+    let mut time_diff = t2.total_nanoseconds() - t1.total_nanoseconds();
+    let time_sign = if time_diff < 0 {
+        -1
+    } else if time_diff > 0 {
+        1
+    } else {
+        0
+    };
+    let date_sign = iso_date_compare(d1, d2);
+    let mut adjusted_d2 = d2;
+
+    if date_sign != 0 && time_sign != 0 && date_sign == time_sign {
+        adjusted_d2 = add_days_to_iso_date(adjusted_d2, i64::from(time_sign))
+            .expect("adjusted date within limits");
+        time_diff -= i128::from(time_sign) * NS_PER_DAY;
+    }
+
+    let date_largest_unit = if largest_unit > TemporalUnit::Day {
+        TemporalUnit::Day
+    } else {
+        largest_unit
+    };
+
+    let date_diff = diff_iso_date(d1, adjusted_d2, date_largest_unit);
+    let mut remaining_days = date_diff.days;
+    let mut time_duration = time_diff;
+    if largest_unit != date_largest_unit {
+        time_duration += i128::from(date_diff.days) * NS_PER_DAY;
+        remaining_days = 0;
+    }
+
+    InternalDuration::combine(
+        Duration {
+            years: date_diff.years,
+            months: date_diff.months,
+            weeks: date_diff.weeks,
+            days: remaining_days,
+            ..Duration::default()
+        },
+        time_duration,
+    )
 }
 
 /// `ISO8601::dayOfWeek`: Monday = 1 .. Sunday = 7.

@@ -432,8 +432,8 @@ fn temporal_plain_date_matches_pinned_native_jsc() {
 fn temporal_exposes_no_placeholder_constructors_and_survives_gc() {
     let out = run_rust(
         r#"
+        print("implemented constructors:", typeof Temporal.Duration);
         print("absent constructors:",
-          typeof Temporal.Duration,
           typeof Temporal.PlainTime,
           typeof Temporal.PlainDateTime,
           typeof Temporal.PlainYearMonth,
@@ -460,7 +460,8 @@ fn temporal_exposes_no_placeholder_constructors_and_survives_gc() {
     assert_eq!(
         out,
         [
-            "absent constructors: undefined undefined undefined undefined undefined undefined undefined",
+            "implemented constructors: function",
+            "absent constructors: undefined undefined undefined undefined undefined undefined",
             "absent cross-type methods: undefined undefined undefined undefined undefined undefined undefined",
             "gc survivor: 2024-02-29 2024 2 29 true",
         ]

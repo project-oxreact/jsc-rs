@@ -8,9 +8,11 @@
 use super::instant::ExactTime;
 use super::iso::{
     NS_PER_DAY, NS_PER_HOUR, NS_PER_MICROSECOND, NS_PER_MILLISECOND, NS_PER_MINUTE, NS_PER_SECOND,
-    days_in_month, is_iso_date_within_limits, is_year_within_limits,
+    days_in_month, get_utc_epoch_nanoseconds, is_iso_date_within_limits, is_year_within_limits,
 };
-use super::{CalendarId, Duration, ParsedMonthCode, PlainDate, TemporalError};
+use super::{
+    CalendarId, Duration, ParsedMonthCode, PlainDate, PlainTime, RelativeTo, TemporalError,
+};
 use crate::calendar;
 
 struct Cursor<'a> {
@@ -1189,6 +1191,160 @@ pub(crate) fn parse_time_zone_offset_or_utc(input: &str) -> Result<i64, Temporal
                 return resolve_tz(tz, false, offset).unwrap_or_else(|| Err(invalid()));
             }
         }
+    }
+
+    Err(invalid())
+}
+
+/// Parses an ISO UTC offset string (`±HH[:MM[:SS[.fffffffff]]]`) for `offset` fields.
+pub(crate) fn parse_offset_string(input: &str) -> Result<(i64, bool), TemporalError> {
+    let invalid = || TemporalError::range(format!("'{input}' is not a valid UTC offset string"));
+    let mut cur = Cursor::new(input).ok_or_else(invalid)?;
+    let res = parse_utc_offset(&mut cur, true).ok_or_else(invalid)?;
+    if !cur.at_end() {
+        return Err(invalid());
+    }
+    Ok(res)
+}
+
+/// Parses `relativeTo` string (`TemporalDateTimeString[+Zoned]` or `TemporalDateTimeString[~Zoned]`).
+pub(crate) fn parse_relative_to_string(input: &str) -> Result<RelativeTo, TemporalError> {
+    let invalid = || {
+        TemporalError::range(format!(
+            "'{input}' is not a valid date or ZonedDateTime string"
+        ))
+    };
+    let mut cur = Cursor::new(input).ok_or_else(invalid)?;
+    let start = cur.checkpoint();
+
+    for zoned in [true, false] {
+        cur.restore(start);
+        let Some(date) = parse_date(&mut cur) else {
+            continue;
+        };
+        let mut ok = true;
+        let mut time: Option<PlainTime> = None;
+        let mut has_z = false;
+        let mut offset: Option<(i64, bool)> = None;
+
+        if matches!(cur.peek(), Some(b'T' | b't' | b' ')) {
+            cur.advance();
+            let Some(t) = parse_time_spec(&mut cur, true, true) else {
+                continue;
+            };
+            time = Some(PlainTime::new_unchecked(
+                t.hour,
+                t.minute,
+                t.second,
+                t.millisecond,
+                t.microsecond,
+                t.nanosecond,
+            ));
+            match cur.peek() {
+                Some(b'Z' | b'z') => {
+                    if zoned {
+                        cur.advance();
+                        has_z = true;
+                    } else {
+                        ok = false;
+                    }
+                }
+                Some(b'+' | b'-') => {
+                    if let Some(off) = parse_utc_offset(&mut cur, true) {
+                        offset = Some(off);
+                    } else {
+                        ok = false;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !ok {
+            continue;
+        }
+        let Some((tz_ann, cal_opt)) = parse_trailing_tokens_with_tz(&mut cur, zoned) else {
+            continue;
+        };
+        if !cur.at_end() {
+            continue;
+        }
+
+        // Validate calendar identifier.
+        let calendar = match cal_opt {
+            None => CalendarId::Iso8601,
+            Some(c) => CalendarId::from_builtin_str(c).ok_or_else(|| {
+                TemporalError::range(format!("'{c}' is not a valid calendar identifier"))
+            })?,
+        };
+
+        if zoned {
+            let tz_offset_ns = match tz_ann {
+                Some(ParsedTzAnnotation::OffsetNs(ns)) => ns,
+                Some(ParsedTzAnnotation::Name(name)) => {
+                    if is_utc_iana_alias(name) {
+                        0
+                    } else {
+                        return Err(TemporalError::range(format!(
+                            "'{input}' contains an invalid time zone identifier"
+                        )));
+                    }
+                }
+                None => return Err(invalid()),
+            };
+
+            if !date.in_year_limits {
+                return Err(TemporalError::range(format!(
+                    "'{input}' is outside the representable range for a relativeTo parameter"
+                )));
+            }
+            let plain_date = PlainDate::new_unchecked(date.year, date.month, date.day, calendar);
+            let plain_time = time.unwrap_or(PlainTime::MIDNIGHT);
+            let wall_ns = get_utc_epoch_nanoseconds(plain_date, plain_time);
+
+            let exact = if has_z {
+                ExactTime::from_epoch_nanoseconds(wall_ns)?
+            } else if let Some((off_ns, has_sub_min)) = offset {
+                let matches = if has_sub_min {
+                    off_ns == tz_offset_ns
+                } else {
+                    let ns_per_min = NS_PER_MINUTE as i64;
+                    let rounded_tz = if tz_offset_ns < 0 {
+                        -(((tz_offset_ns.unsigned_abs() + (ns_per_min as u64) / 2)
+                            / (ns_per_min as u64)) as i64)
+                            * ns_per_min
+                    } else {
+                        (((tz_offset_ns.unsigned_abs() + (ns_per_min as u64) / 2)
+                            / (ns_per_min as u64)) as i64)
+                            * ns_per_min
+                    };
+                    off_ns == rounded_tz
+                };
+                if !matches {
+                    return Err(TemporalError::range(
+                        "offset does not match time zone for relativeTo",
+                    ));
+                }
+                ExactTime::from_epoch_nanoseconds(wall_ns - i128::from(off_ns))?
+            } else {
+                ExactTime::from_epoch_nanoseconds(wall_ns - i128::from(tz_offset_ns))?
+            };
+
+            return Ok(RelativeTo::ZonedFixed {
+                exact,
+                offset_ns: tz_offset_ns,
+                calendar,
+            });
+        }
+
+        // Unzoned path -> PlainDate relativeTo.
+        if !date.in_year_limits || !is_iso_date_within_limits(date.year, date.month, date.day) {
+            return Err(TemporalError::range(format!(
+                "'{input}' is outside the representable range for a relativeTo parameter"
+            )));
+        }
+        return Ok(RelativeTo::Plain(PlainDate::new_unchecked(
+            date.year, date.month, date.day, calendar,
+        )));
     }
 
     Err(invalid())

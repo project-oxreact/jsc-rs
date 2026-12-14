@@ -1103,6 +1103,7 @@ impl<'a, B: Copy> Stack<'a, B> {
                             | HostConstructor::IntlCollator
                             | HostConstructor::TemporalPlainDate
                             | HostConstructor::TemporalInstant
+                            | HostConstructor::Temporal(_)
                             | HostConstructor::Wasm(_),
                         )
                         | None => BuiltinFrame::for_call(

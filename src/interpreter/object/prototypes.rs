@@ -69,13 +69,9 @@ pub(super) struct Prototypes {
     pub(super) list_format: Value,
     pub(super) number_format: Value,
     pub(super) number_format_target: Value,
-    pub(super) temporal: Value,
-    pub(super) temporal_plain_date: Value,
-    temporal_plain_date_constructor: Value,
+    pub(super) temporal_roots: temporal::TemporalRoots,
     pub(super) date_time_format: Value,
     pub(super) date_time_format_target: Value,
-    pub(super) temporal_instant: Value,
-    temporal_instant_constructor: Value,
     object_constructor: Value,
     // Compare original identities when taking a data-only context snapshot.
     proto_accessors: (Value, Value),
@@ -209,13 +205,8 @@ impl Prototypes {
             self.list_format,
             self.number_format,
             self.number_format_target,
-            self.temporal,
-            self.temporal_plain_date,
-            self.temporal_plain_date_constructor,
             self.date_time_format,
             self.date_time_format_target,
-            self.temporal_instant,
-            self.temporal_instant_constructor,
             self.lookup_getter,
             self.lookup_setter,
             self.reflect,
@@ -274,6 +265,7 @@ impl Prototypes {
         .chain([self.weak_ref, self.registry])
         .chain(self.disposable_prototypes)
         .chain(self.iterator.values())
+        .chain(self.temporal_roots.values())
         .chain([self.weak_map, self.weak_set])
         .chain(self.collection_constructors)
         .chain(self.errors)
@@ -367,6 +359,7 @@ impl Realm {
         };
         let length = match kind {
             HostConstructor::Builtin(frame) => f64::from(frame.length()),
+            HostConstructor::Temporal(ctor) => ctor.length(),
             HostConstructor::Error(AGGREGATE_ERROR) => 2.0,
             HostConstructor::Error(SUPPRESSED_ERROR)
             | HostConstructor::TypedArray(Some(_))
@@ -1639,13 +1632,9 @@ impl Realm {
             list_format: intl.list_format,
             number_format: intl.number_format,
             number_format_target: intl.number_format_target,
-            temporal: temporal.namespace,
-            temporal_plain_date: temporal.plain_date_prototype,
-            temporal_plain_date_constructor: temporal.plain_date_constructor,
+            temporal_roots: temporal,
             date_time_format: intl.date_time_format,
             date_time_format_target: intl.date_time_format_target,
-            temporal_instant: temporal.instant_prototype,
-            temporal_instant_constructor: temporal.instant_constructor,
             proto_accessors: (getter, setter),
             object_queries,
             define_getter,

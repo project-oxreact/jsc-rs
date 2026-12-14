@@ -144,6 +144,7 @@ pub(crate) enum BuiltinFrame {
     TemporalInstantFromEpochNanoseconds,
     TemporalInstantCompare,
     TemporalInstantMethod(&'static str),
+    Temporal(crate::temporal::TemporalFrame),
     TypedConstruct,
     /// `new DataView(...)` through a function object, with the number of
     /// arguments the call made (at most three).
@@ -341,6 +342,7 @@ impl BuiltinFrame {
             | Self::TemporalInstantFromEpochNanoseconds => 1,
             Self::TemporalInstantCompare => 2,
             Self::TemporalInstantMethod(name) => temporal::instant_method_arity(name),
+            Self::Temporal(frame) => frame.length(),
             Self::Atomic(method) => method.length(),
             Self::Agent(method) => method.length(),
             Self::Buffer(method) => method.length(),
@@ -480,6 +482,9 @@ impl BuiltinFrame {
                 } else {
                     Self::TemporalInstantCall
                 });
+            }
+            Some(HostConstructor::Temporal(ctor)) => {
+                return Some(Self::Temporal(ctor.frame(construct, args.len())));
             }
             Some(HostConstructor::Builtin(Self::DateMethod(name, _))) if !construct => {
                 return Some(Self::DateMethod(
@@ -1123,6 +1128,7 @@ impl HostConstructor {
                 | Self::IntlCollator
                 | Self::TemporalPlainDate
                 | Self::TemporalInstant
+                | Self::Temporal(_)
                 | Self::Builtin(
                     JsonParse
                         | JsonStringify
@@ -1196,6 +1202,7 @@ impl HostConstructor {
                         | TemporalInstantFromEpochNanoseconds
                         | TemporalInstantCompare
                         | TemporalInstantMethod(_)
+                        | Temporal(_)
                 )
         ) || self.dynamic_function_prefix().is_some()
             || matches!(self, Self::Wasm(function) if function.is_accessor())
@@ -1269,6 +1276,9 @@ impl HostConstructor {
                 .throw_type_error("calling PlainDate constructor without new is invalid", site)),
             Self::TemporalInstant if !construct => Err(runtime
                 .throw_type_error("calling Instant constructor without new is invalid", site)),
+            Self::Temporal(ctor) if !construct => {
+                Err(runtime.throw_type_error(ctor.call_error(), site))
+            }
             Self::Date
             | Self::IntlLocale
             | Self::IntlListFormat
@@ -1277,6 +1287,7 @@ impl HostConstructor {
             | Self::TemporalPlainDate
             | Self::IntlDateTimeFormat
             | Self::TemporalInstant
+            | Self::Temporal(_)
             | Self::Function
             | Self::GeneratorFunction
             | Self::AsyncFunction

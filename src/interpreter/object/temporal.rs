@@ -9,22 +9,26 @@
 use super::*;
 use crate::calendar;
 use crate::property::Descriptor;
+use crate::temporal::duration::{DurationRoundOptions, PartialDuration};
 use crate::temporal::instant::{
     ExactTime, Precision, RoundingMode, TimeUnit, format_instant, parse_rounding_increment,
     to_seconds_string_precision,
 };
 use crate::temporal::iso::{
-    day_of_week, day_of_year, days_in_month, format_plain_date, is_valid_duration, iso_date_add,
-    iso_date_compare, month_code, plain_date_with, to_date_duration_record_without_time,
-    validate_and_create_plain_date, week_of_year, year_of_week,
+    day_of_week, day_of_year, days_in_month, format_plain_date, get_utc_epoch_nanoseconds,
+    is_valid_duration, iso_date_add, iso_date_compare, month_code, plain_date_with,
+    regulate_iso_time, to_date_duration_record_without_time, validate_and_create_plain_date,
+    week_of_year, year_of_week,
 };
 use crate::temporal::parse::{
     parse_calendar_identifier, parse_duration, parse_instant_string, parse_month_code,
-    parse_plain_date_string, parse_time_zone_offset_or_utc, plain_date_from_string,
+    parse_offset_string, parse_plain_date_string, parse_relative_to_string,
+    parse_time_zone_offset_or_utc, plain_date_from_string,
 };
 use crate::temporal::{
-    CalendarFields, CalendarId, Duration, ErrorKind, Overflow, PlainDate, ShowCalendarName,
-    TemporalError, double_to_i64_saturating, double_to_i128_saturating,
+    CalendarFields, CalendarId, Duration, ErrorKind, Overflow, PlainDate, RelativeTo,
+    ShowCalendarName, TemporalCtor, TemporalError, TemporalFrame, TemporalUnit,
+    double_to_i64_saturating, double_to_i128_saturating,
 };
 use std::rc::Rc;
 
@@ -74,14 +78,110 @@ impl InstantSlots {
     }
 }
 
+/// Branded `Temporal.Duration` slots for one realm.
+#[derive(Default)]
+pub(super) struct DurationSlots(std::cell::RefCell<std::collections::HashMap<Value, Duration>>);
+
+impl DurationSlots {
+    pub(super) fn get(&self, id: Value) -> Option<Duration> {
+        self.0.borrow().get(&id).copied()
+    }
+
+    pub(super) fn set(&self, id: Value, duration: Duration) {
+        self.0.borrow_mut().insert(id, duration);
+    }
+
+    pub(super) fn retain(&self, mut live: impl FnMut(Value) -> bool) {
+        self.0.borrow_mut().retain(|id, _| live(*id));
+    }
+
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.0.borrow().len()
+    }
+}
+
+/// Internal transient `relativeTo` anchor slots (never exposed to script, GC-pruned).
+#[derive(Default)]
+pub(super) struct RelativeToSlots(std::cell::RefCell<std::collections::HashMap<Value, RelativeTo>>);
+
+impl RelativeToSlots {
+    pub(super) fn get(&self, id: Value) -> Option<RelativeTo> {
+        self.0.borrow().get(&id).copied()
+    }
+
+    pub(super) fn set(&self, id: Value, rel: RelativeTo) {
+        self.0.borrow_mut().insert(id, rel);
+    }
+
+    pub(super) fn retain(&self, mut live: impl FnMut(Value) -> bool) {
+        self.0.borrow_mut().retain(|id, _| live(*id));
+    }
+}
+
+/// Unified per-realm slot tables for all branded Temporal types.
+#[derive(Default)]
+pub(super) struct TemporalSlots {
+    pub(super) plain_dates: PlainDateSlots,
+    pub(super) instants: InstantSlots,
+    pub(super) durations: DurationSlots,
+    pub(super) relative_to: RelativeToSlots,
+}
+
+impl TemporalSlots {
+    pub(super) fn retain(&self, mut live: impl FnMut(Value) -> bool) {
+        self.plain_dates.retain(&mut live);
+        self.instants.retain(&mut live);
+        self.durations.retain(&mut live);
+        self.relative_to.retain(&mut live);
+    }
+}
+
 /// The realm roots the `Temporal` namespace owns.
+#[derive(Clone, Copy)]
 pub(super) struct TemporalRoots {
     pub(super) namespace: Value,
     pub(super) plain_date_prototype: Value,
     pub(super) plain_date_constructor: Value,
     pub(super) instant_prototype: Value,
     pub(super) instant_constructor: Value,
+    pub(super) duration_prototype: Value,
+    pub(super) duration_constructor: Value,
 }
+
+impl TemporalRoots {
+    pub(super) fn values(self) -> impl Iterator<Item = Value> {
+        [
+            self.namespace,
+            self.plain_date_prototype,
+            self.plain_date_constructor,
+            self.instant_prototype,
+            self.instant_constructor,
+            self.duration_prototype,
+            self.duration_constructor,
+        ]
+        .into_iter()
+    }
+}
+
+const DURATION_METHODS: &[&str] = &[
+    "with", "negated", "abs", "add", "subtract", "round", "total", "toString", "toJSON", "valueOf",
+];
+
+const DURATION_GETTERS: &[&str] = &[
+    "years",
+    "months",
+    "weeks",
+    "days",
+    "hours",
+    "minutes",
+    "seconds",
+    "milliseconds",
+    "microseconds",
+    "nanoseconds",
+    "sign",
+    "blank",
+];
 
 const PLAIN_DATE_METHODS: &[&str] = &[
     "withCalendar",
@@ -245,12 +345,70 @@ impl Realm {
         define(instant_prototype, "constructor", instant_constructor, true)?;
         self.define_tag(instant_prototype, "Temporal.Instant")?;
 
+        let duration_prototype = self.space.new_object(Some(object))?;
+        let duration_constructor = self.dynamic_intrinsic(
+            function,
+            "Duration",
+            HostConstructor::Temporal(TemporalCtor::Duration),
+        )?;
+        define(namespace, "Duration", duration_constructor, true)?;
+        define(duration_constructor, "prototype", duration_prototype, false)?;
+
+        for (name, frame) in [
+            ("from", TemporalFrame::DurationFrom),
+            ("compare", TemporalFrame::DurationCompare),
+        ] {
+            let f = self.dynamic_intrinsic(
+                function,
+                name,
+                HostConstructor::Builtin(BuiltinFrame::Temporal(frame)),
+            )?;
+            define(duration_constructor, name, f, true)?;
+        }
+
+        for &name in DURATION_METHODS {
+            let method = self.dynamic_intrinsic(
+                function,
+                name,
+                HostConstructor::Builtin(BuiltinFrame::Temporal(TemporalFrame::DurationMethod(
+                    name,
+                ))),
+            )?;
+            define(duration_prototype, name, method, true)?;
+        }
+
+        for &name in DURATION_GETTERS {
+            let label = format!("get {name}");
+            let getter = self.dynamic_intrinsic(
+                function,
+                &label,
+                HostConstructor::Builtin(BuiltinFrame::Temporal(TemporalFrame::DurationMethod(
+                    name,
+                ))),
+            )?;
+            self.space.define_own_property(
+                duration_prototype,
+                &name.into(),
+                &Descriptor::accessor(Some(getter), None, Some(false), Some(true)),
+            )?;
+        }
+
+        define(
+            duration_prototype,
+            "constructor",
+            duration_constructor,
+            true,
+        )?;
+        self.define_tag(duration_prototype, "Temporal.Duration")?;
+
         Ok(TemporalRoots {
             namespace,
             plain_date_prototype: prototype,
             plain_date_constructor: constructor,
             instant_prototype,
             instant_constructor,
+            duration_prototype,
+            duration_constructor,
         })
     }
 }
@@ -280,7 +438,7 @@ impl Runtime<'_> {
 
     fn plain_date_slot(&self, value: &R) -> Option<PlainDate> {
         match value {
-            R::Object(object) => self.realm.plain_dates.get(object.identity()),
+            R::Object(object) => self.realm.temporal_slots.plain_dates.get(object.identity()),
             _ => None,
         }
     }
@@ -303,7 +461,7 @@ impl Runtime<'_> {
 
     fn instant_slot(&self, value: &R) -> Option<ExactTime> {
         match value {
-            R::Object(object) => self.realm.instants.get(object.identity()),
+            R::Object(object) => self.realm.temporal_slots.instants.get(object.identity()),
             _ => None,
         }
     }
@@ -319,15 +477,97 @@ impl Runtime<'_> {
         })
     }
 
-    fn create_instant_intrinsic(&self, exact: ExactTime) -> Result<R, Error> {
-        let prototype = self.realm.prototypes()?.temporal_instant;
+    fn duration_slot(&self, value: &R) -> Option<Duration> {
+        match value {
+            R::Object(object) => self.realm.temporal_slots.durations.get(object.identity()),
+            _ => None,
+        }
+    }
+
+    fn require_duration(&self, value: &R, member: &str, site: Site<'_>) -> Result<Duration, Error> {
+        self.duration_slot(value).ok_or_else(|| {
+            self.throw_type_error(
+                &format!(
+                    "Temporal.Duration.prototype.{member} called on value that's not a Duration"
+                ),
+                site,
+            )
+        })
+    }
+
+    fn is_any_temporal_object(&self, value: &R) -> bool {
+        self.plain_date_slot(value).is_some()
+            || self.instant_slot(value).is_some()
+            || self.duration_slot(value).is_some()
+    }
+
+    fn create_duration_intrinsic(&self, duration: Duration) -> Result<R, Error> {
+        let prototype = self.realm.prototypes()?.temporal_roots.duration_prototype;
         self.realm.collect()?;
         let id = self
             .realm
             .space
             .new_object(Some(prototype))
             .map_err(|_| Error::Heap)?;
-        self.realm.instants.set(id, exact);
+        self.realm.temporal_slots.durations.set(id, duration);
+        Ok(R::Object(self.realm.root(id)?))
+    }
+
+    fn create_duration_derived(
+        &self,
+        target: &R,
+        prototype: &R,
+        duration: Duration,
+    ) -> Result<R, Error> {
+        let parent = match prototype {
+            R::Object(object) if object.is_proxy() => return Err(proxy::unsupported()),
+            R::Object(object) => object.identity(),
+            _ => {
+                self.realm
+                    .constructor_roots(target)?
+                    .temporal_roots
+                    .duration_prototype
+            }
+        };
+        self.realm.collect()?;
+        let id = self
+            .realm
+            .space
+            .new_object(Some(parent))
+            .map_err(|_| Error::Heap)?;
+        self.realm.temporal_slots.durations.set(id, duration);
+        Ok(R::Object(self.realm.root(id)?))
+    }
+
+    fn create_relative_to_handle(&self, rel: RelativeTo) -> Result<R, Error> {
+        self.realm.collect()?;
+        let id = self.realm.space.new_object(None).map_err(|_| Error::Heap)?;
+        self.realm.temporal_slots.relative_to.set(id, rel);
+        Ok(R::Object(self.realm.root(id)?))
+    }
+
+    fn decode_relative_to(&self, value: &R) -> Option<RelativeTo> {
+        if is_undefined(value) {
+            return None;
+        }
+        if let Some(pd) = self.plain_date_slot(value) {
+            return Some(RelativeTo::Plain(pd));
+        }
+        match value {
+            R::Object(object) => self.realm.temporal_slots.relative_to.get(object.identity()),
+            _ => None,
+        }
+    }
+
+    fn create_instant_intrinsic(&self, exact: ExactTime) -> Result<R, Error> {
+        let prototype = self.realm.prototypes()?.temporal_roots.instant_prototype;
+        self.realm.collect()?;
+        let id = self
+            .realm
+            .space
+            .new_object(Some(prototype))
+            .map_err(|_| Error::Heap)?;
+        self.realm.temporal_slots.instants.set(id, exact);
         Ok(R::Object(self.realm.root(id)?))
     }
 
@@ -340,7 +580,12 @@ impl Runtime<'_> {
         let parent = match prototype {
             R::Object(object) if object.is_proxy() => return Err(proxy::unsupported()),
             R::Object(object) => object.identity(),
-            _ => self.realm.constructor_roots(target)?.temporal_instant,
+            _ => {
+                self.realm
+                    .constructor_roots(target)?
+                    .temporal_roots
+                    .instant_prototype
+            }
         };
         self.realm.collect()?;
         let id = self
@@ -348,7 +593,7 @@ impl Runtime<'_> {
             .space
             .new_object(Some(parent))
             .map_err(|_| Error::Heap)?;
-        self.realm.instants.set(id, exact);
+        self.realm.temporal_slots.instants.set(id, exact);
         Ok(R::Object(self.realm.root(id)?))
     }
 
@@ -381,14 +626,14 @@ impl Runtime<'_> {
     }
 
     fn create_plain_date_intrinsic(&self, date: PlainDate) -> Result<R, Error> {
-        let prototype = self.realm.prototypes()?.temporal_plain_date;
+        let prototype = self.realm.prototypes()?.temporal_roots.plain_date_prototype;
         self.realm.collect()?;
         let id = self
             .realm
             .space
             .new_object(Some(prototype))
             .map_err(|_| Error::Heap)?;
-        self.realm.plain_dates.set(id, date);
+        self.realm.temporal_slots.plain_dates.set(id, date);
         Ok(R::Object(self.realm.root(id)?))
     }
 
@@ -401,7 +646,12 @@ impl Runtime<'_> {
         let parent = match prototype {
             R::Object(object) if object.is_proxy() => return Err(proxy::unsupported()),
             R::Object(object) => object.identity(),
-            _ => self.realm.constructor_roots(target)?.temporal_plain_date,
+            _ => {
+                self.realm
+                    .constructor_roots(target)?
+                    .temporal_roots
+                    .plain_date_prototype
+            }
         };
         self.realm.collect()?;
         let id = self
@@ -409,7 +659,7 @@ impl Runtime<'_> {
             .space
             .new_object(Some(parent))
             .map_err(|_| Error::Heap)?;
-        self.realm.plain_dates.set(id, date);
+        self.realm.temporal_slots.plain_dates.set(id, date);
         Ok(R::Object(self.realm.root(id)?))
     }
 
@@ -494,6 +744,74 @@ impl Runtime<'_> {
         })
     }
 
+    fn extract_duration_ctor_fields(&self, args: &[R]) -> Result<Duration, Error> {
+        // Constructor positional order:
+        // 0: years, 1: months, 2: weeks, 3: days, 4: hours,
+        // 5: minutes, 6: seconds, 7: milliseconds, 8: microseconds, 9: nanoseconds.
+        let i64_field = |idx: usize| -> Result<i64, Error> {
+            let v = argument(args, idx);
+            if is_undefined(&v) {
+                Ok(0)
+            } else {
+                Ok(double_to_i64_saturating(v.try_to_number()?))
+            }
+        };
+        let i128_field = |idx: usize| -> Result<i128, Error> {
+            let v = argument(args, idx);
+            if is_undefined(&v) {
+                Ok(0)
+            } else {
+                Ok(double_to_i128_saturating(v.try_to_number()?))
+            }
+        };
+        Ok(Duration {
+            years: i64_field(0)?,
+            months: i64_field(1)?,
+            weeks: i64_field(2)?,
+            days: i64_field(3)?,
+            hours: i64_field(4)?,
+            minutes: i64_field(5)?,
+            seconds: i64_field(6)?,
+            milliseconds: i64_field(7)?,
+            microseconds: i128_field(8)?,
+            nanoseconds: i128_field(9)?,
+        })
+    }
+
+    fn extract_partial_duration_fields(&self, args: &[R]) -> Result<PartialDuration, Error> {
+        // Alphabetical order:
+        // 0: days, 1: hours, 2: microseconds, 3: milliseconds, 4: minutes,
+        // 5: months, 6: nanoseconds, 7: seconds, 8: weeks, 9: years.
+        let opt_i64 = |idx: usize| -> Result<Option<i64>, Error> {
+            let v = argument(args, idx);
+            if is_undefined(&v) {
+                Ok(None)
+            } else {
+                Ok(Some(double_to_i64_saturating(v.try_to_number()?)))
+            }
+        };
+        let opt_i128 = |idx: usize| -> Result<Option<i128>, Error> {
+            let v = argument(args, idx);
+            if is_undefined(&v) {
+                Ok(None)
+            } else {
+                Ok(Some(double_to_i128_saturating(v.try_to_number()?)))
+            }
+        };
+        Ok(PartialDuration {
+            days: opt_i64(0)?,
+            hours: opt_i64(1)?,
+            microseconds: opt_i128(2)?,
+            milliseconds: opt_i64(3)?,
+            minutes: opt_i64(4)?,
+            months: opt_i64(5)?,
+            nanoseconds: opt_i128(6)?,
+            seconds: opt_i64(7)?,
+            weeks: opt_i64(8)?,
+            years: opt_i64(9)?,
+        })
+    }
+
     pub(crate) fn temporal_op(
         &self,
         op: crate::compiler::temporal::TemporalOp,
@@ -505,6 +823,12 @@ impl Runtime<'_> {
         match op {
             TemporalOp::IsPlainDate => {
                 Ok(Word::from_bool(self.plain_date_slot(&first).is_some()).into())
+            }
+            TemporalOp::IsDuration => {
+                Ok(Word::from_bool(self.duration_slot(&first).is_some()).into())
+            }
+            TemporalOp::IsTemporalObject => {
+                Ok(Word::from_bool(self.is_any_temporal_object(&first)).into())
             }
             TemporalOp::IsObject => {
                 Ok(Word::from_bool(matches!(first, R::Object(_) | R::RegExp { .. })).into())
@@ -804,6 +1128,21 @@ impl Runtime<'_> {
                     .map_err(|err| self.throw_temporal_error(err, site))?;
                 self.create_plain_date_intrinsic(next)
             }
+            TemporalOp::PlainDateAddDuration { subtract } => {
+                let date = self
+                    .plain_date_slot(&argument(args, 0))
+                    .ok_or(Error::Heap)?;
+                let mut dur = self.duration_slot(&argument(args, 1)).ok_or(Error::Heap)?;
+                let overflow = self.parse_overflow_arg(&argument(args, 2), site)?;
+                if subtract {
+                    dur = dur.negated();
+                }
+                let date_dur = to_date_duration_record_without_time(dur)
+                    .map_err(|err| self.throw_temporal_error(err, site))?;
+                let next = iso_date_add(date, date_dur, overflow)
+                    .map_err(|err| self.throw_temporal_error(err, site))?;
+                self.create_plain_date_intrinsic(next)
+            }
             TemporalOp::IsInstant => {
                 Ok(Word::from_bool(self.instant_slot(&first).is_some()).into())
             }
@@ -913,6 +1252,14 @@ impl Runtime<'_> {
                         site,
                     ));
                 }
+                let next = exact
+                    .add_duration(dur, subtract)
+                    .map_err(|err| self.throw_temporal_error(err, site))?;
+                self.create_instant_intrinsic(next)
+            }
+            TemporalOp::InstantAddDuration { subtract } => {
+                let exact = self.instant_slot(&argument(args, 0)).ok_or(Error::Heap)?;
+                let dur = self.duration_slot(&argument(args, 1)).ok_or(Error::Heap)?;
                 let next = exact
                     .add_duration(dur, subtract)
                     .map_err(|err| self.throw_temporal_error(err, site))?;
@@ -1070,16 +1417,366 @@ impl Runtime<'_> {
                 };
                 Ok(R::text(&format_instant(rounded, offset_ns, prec.precision)))
             }
+            TemporalOp::RequireDuration(name) => {
+                self.require_duration(&first, name, site)?;
+                Ok(Word::UNDEFINED.into())
+            }
+            TemporalOp::ValidateDurationComponents => {
+                let dur = self.extract_duration_ctor_fields(args)?;
+                if !is_valid_duration(dur) {
+                    return Err(self.throw_range_error(
+                        "Temporal.Duration properties must be finite and of consistent sign",
+                        site,
+                    ));
+                }
+                Ok(Word::UNDEFINED.into())
+            }
+            TemporalOp::DurationCreate => {
+                let target = argument(args, 0);
+                let prototype = argument(args, 1);
+                let dur = self.extract_duration_ctor_fields(&args[2..12])?;
+                if !is_valid_duration(dur) {
+                    return Err(self.throw_range_error(
+                        "Temporal.Duration properties must be finite and of consistent sign",
+                        site,
+                    ));
+                }
+                self.create_duration_derived(&target, &prototype, dur)
+            }
+            TemporalOp::DurationClone => {
+                let dur = self.duration_slot(&first).ok_or(Error::Heap)?;
+                self.create_duration_intrinsic(dur)
+            }
+            TemporalOp::DurationFromString => {
+                let text = value_to_string(&first)?;
+                let dur = parse_duration(&text).ok_or_else(|| {
+                    self.throw_range_error(
+                        &format!("'{text}' is not a valid Duration string"),
+                        site,
+                    )
+                })?;
+                if !is_valid_duration(dur) {
+                    return Err(self.throw_range_error(
+                        "Temporal.Duration properties must be finite and of consistent sign",
+                        site,
+                    ));
+                }
+                self.create_duration_intrinsic(dur)
+            }
+            TemporalOp::DurationFromFields => {
+                let dur = self.extract_duration_fields(args)?;
+                if !is_valid_duration(dur) {
+                    return Err(self.throw_range_error(
+                        "Temporal.Duration properties must be finite and of consistent sign",
+                        site,
+                    ));
+                }
+                self.create_duration_intrinsic(dur)
+            }
+            TemporalOp::DurationGet(name) => {
+                if name == "valueOf" {
+                    return Err(self.throw_type_error(
+                        "Temporal.Duration.prototype.valueOf must not be called. To compare Duration values, use Temporal.Duration.compare",
+                        site,
+                    ));
+                }
+                let dur = self.require_duration(&first, name, site)?;
+                match name {
+                    "years" => Ok(Word::from_number_purified(dur.years as f64).into()),
+                    "months" => Ok(Word::from_number_purified(dur.months as f64).into()),
+                    "weeks" => Ok(Word::from_number_purified(dur.weeks as f64).into()),
+                    "days" => Ok(Word::from_number_purified(dur.days as f64).into()),
+                    "hours" => Ok(Word::from_number_purified(dur.hours as f64).into()),
+                    "minutes" => Ok(Word::from_number_purified(dur.minutes as f64).into()),
+                    "seconds" => Ok(Word::from_number_purified(dur.seconds as f64).into()),
+                    "milliseconds" => {
+                        Ok(Word::from_number_purified(dur.milliseconds as f64).into())
+                    }
+                    "microseconds" => {
+                        Ok(Word::from_number_purified(dur.microseconds as f64).into())
+                    }
+                    "nanoseconds" => Ok(Word::from_number_purified(dur.nanoseconds as f64).into()),
+                    "sign" => Ok(Word::from_i32(dur.sign()).into()),
+                    "blank" => Ok(Word::from_bool(dur.is_blank()).into()),
+                    "negated" => self.create_duration_intrinsic(dur.negated()),
+                    "abs" => self.create_duration_intrinsic(dur.abs()),
+                    "toJSON" => Ok(R::text(&dur.format_direct(Precision::Auto))),
+                    _ => Err(Error::Unsupported {
+                        offset: site.offset,
+                        opcode: "Temporal.Duration method",
+                    }),
+                }
+            }
+            TemporalOp::DurationWith => {
+                let dur = self.duration_slot(&argument(args, 0)).ok_or(Error::Heap)?;
+                let partial = self.extract_partial_duration_fields(&args[1..11])?;
+                let next = dur
+                    .with_partial(partial)
+                    .map_err(|err| self.throw_temporal_error(err, site))?;
+                self.create_duration_intrinsic(next)
+            }
+            TemporalOp::DurationAdd { subtract } => {
+                let dur = self.duration_slot(&argument(args, 0)).ok_or(Error::Heap)?;
+                let other = self.duration_slot(&argument(args, 1)).ok_or(Error::Heap)?;
+                let next = dur
+                    .add_duration(other, subtract)
+                    .map_err(|err| self.throw_temporal_error(err, site))?;
+                self.create_duration_intrinsic(next)
+            }
+            TemporalOp::DurationCompare => {
+                let one = self.duration_slot(&argument(args, 0)).ok_or(Error::Heap)?;
+                let two = self.duration_slot(&argument(args, 1)).ok_or(Error::Heap)?;
+                let rel = self.decode_relative_to(&argument(args, 2));
+                let cmp = Duration::compare(one, two, rel)
+                    .map_err(|err| self.throw_temporal_error(err, site))?;
+                Ok(Word::from_i32(cmp).into())
+            }
+            TemporalOp::DurationRound => {
+                let dur = self.duration_slot(&argument(args, 0)).ok_or(Error::Heap)?;
+                let largest_arg = argument(args, 1);
+                let rel_arg = argument(args, 2);
+                let inc_arg = argument(args, 3);
+                let mode_arg = argument(args, 4);
+                let smallest_arg = argument(args, 5);
+
+                let (largest_unit, largest_unit_auto) = if is_undefined(&largest_arg) {
+                    (None, false)
+                } else {
+                    let text = value_to_string(&largest_arg)?;
+                    if text == "auto" {
+                        (None, true)
+                    } else {
+                        let u = TemporalUnit::parse(&text)
+                            .map_err(|err| self.throw_temporal_error(err, site))?;
+                        (Some(u), false)
+                    }
+                };
+                let smallest_unit = if is_undefined(&smallest_arg) {
+                    None
+                } else {
+                    let text = value_to_string(&smallest_arg)?;
+                    if text == "auto" {
+                        return Err(self.throw_range_error("smallestUnit cannot be \"auto\"", site));
+                    }
+                    Some(
+                        TemporalUnit::parse(&text)
+                            .map_err(|err| self.throw_temporal_error(err, site))?,
+                    )
+                };
+                let rounding_increment = if is_undefined(&inc_arg) {
+                    1_u64
+                } else {
+                    inc_arg.try_to_number()? as u64
+                };
+                let rounding_mode = if is_undefined(&mode_arg) {
+                    RoundingMode::HalfExpand
+                } else {
+                    let text = value_to_string(&mode_arg)?;
+                    RoundingMode::parse(&text)
+                        .map_err(|err| self.throw_temporal_error(err, site))?
+                };
+                let relative_to = self.decode_relative_to(&rel_arg);
+
+                let rounded = dur
+                    .round(DurationRoundOptions {
+                        largest_unit,
+                        largest_unit_auto,
+                        smallest_unit,
+                        rounding_increment,
+                        rounding_mode,
+                        relative_to,
+                    })
+                    .map_err(|err| self.throw_temporal_error(err, site))?;
+                self.create_duration_intrinsic(rounded)
+            }
+            TemporalOp::DurationTotal => {
+                let dur = self.duration_slot(&argument(args, 0)).ok_or(Error::Heap)?;
+                let rel = self.decode_relative_to(&argument(args, 1));
+                let unit_arg = argument(args, 2);
+                if is_undefined(&unit_arg) {
+                    return Err(self.throw_range_error("'unit' option is required", site));
+                }
+                let unit_text = value_to_string(&unit_arg)?;
+                let unit = TemporalUnit::parse(&unit_text)
+                    .map_err(|err| self.throw_temporal_error(err, site))?;
+                let total = dur
+                    .total(unit, rel)
+                    .map_err(|err| self.throw_temporal_error(err, site))?;
+                Ok(Word::from_number_purified(total).into())
+            }
+            TemporalOp::DurationToString => {
+                let dur = self.duration_slot(&argument(args, 0)).ok_or(Error::Heap)?;
+                let digits_arg = argument(args, 1);
+                let mode_arg = argument(args, 2);
+                let unit_arg = argument(args, 3);
+
+                let digits = if is_undefined(&digits_arg) {
+                    None
+                } else {
+                    Some(digits_arg.try_to_number()? as u8)
+                };
+                let mode = if is_undefined(&mode_arg) {
+                    RoundingMode::Trunc
+                } else {
+                    let text = value_to_string(&mode_arg)?;
+                    RoundingMode::parse(&text)
+                        .map_err(|err| self.throw_temporal_error(err, site))?
+                };
+                let smallest_unit = if is_undefined(&unit_arg) {
+                    None
+                } else {
+                    let text = value_to_string(&unit_arg)?;
+                    let unit = TimeUnit::parse_time_unit(&text)
+                        .map_err(|err| self.throw_temporal_error(err, site))?;
+                    if matches!(unit, TimeUnit::Hour | TimeUnit::Minute) {
+                        return Err(self.throw_range_error(
+                            "smallestUnit must not be \"minute\" or larger",
+                            site,
+                        ));
+                    }
+                    Some(unit)
+                };
+
+                let prec = to_seconds_string_precision(smallest_unit, digits);
+                let temporal_unit = match prec.unit {
+                    TimeUnit::Hour => TemporalUnit::Hour,
+                    TimeUnit::Minute => TemporalUnit::Minute,
+                    TimeUnit::Second => TemporalUnit::Second,
+                    TimeUnit::Millisecond => TemporalUnit::Millisecond,
+                    TimeUnit::Microsecond => TemporalUnit::Microsecond,
+                    TimeUnit::Nanosecond => TemporalUnit::Nanosecond,
+                };
+                let formatted = dur
+                    .to_string_with_options(prec.precision, prec.increment, temporal_unit, mode)
+                    .map_err(|err| self.throw_temporal_error(err, site))?;
+                Ok(R::text(&formatted))
+            }
+            TemporalOp::ValidateOffsetString => {
+                if !first.is_string_like() {
+                    return Err(self.throw_type_error("offset must be a string", site));
+                }
+                let text = value_to_string(&first)?;
+                parse_offset_string(&text).map_err(|err| self.throw_temporal_error(err, site))?;
+                Ok(first)
+            }
+            TemporalOp::ValidateTimeZoneIdentifier => {
+                if !first.is_string_like() {
+                    return Err(
+                        self.throw_type_error("timeZone must be a string or ZonedDateTime", site)
+                    );
+                }
+                let text = value_to_string(&first)?;
+                parse_time_zone_offset_or_utc(&text)
+                    .map_err(|err| self.throw_temporal_error(err, site))?;
+                Ok(first)
+            }
+            TemporalOp::ResolveRelativeToString => {
+                let text = value_to_string(&first)?;
+                let rel = parse_relative_to_string(&text)
+                    .map_err(|err| self.throw_temporal_error(err, site))?;
+                self.create_relative_to_handle(rel)
+            }
+            TemporalOp::ResolveRelativeToFields => {
+                // 0: day, 1: hour, 2: us, 3: ms, 4: min, 5: month,
+                // 6: monthCode, 7: ns, 8: offset, 9: sec, 10: timeZone, 11: year.
+                let fields = self.extract_calendar_fields(
+                    &argument(args, 0),
+                    &argument(args, 5),
+                    &argument(args, 6),
+                    &argument(args, 11),
+                    site,
+                )?;
+                let plain_date = crate::temporal::iso::date_from_fields(
+                    fields,
+                    Overflow::Constrain,
+                    CalendarId::Iso8601,
+                )
+                .map_err(|err| self.throw_temporal_error(err, site))?;
+
+                let time_field = |idx: usize| -> Result<i64, Error> {
+                    let v = argument(args, idx);
+                    if is_undefined(&v) {
+                        Ok(0)
+                    } else {
+                        Ok(double_to_i64_saturating(v.try_to_number()?))
+                    }
+                };
+                let plain_time = regulate_iso_time(
+                    time_field(1)?,
+                    time_field(4)?,
+                    time_field(9)?,
+                    time_field(3)?,
+                    time_field(2)?,
+                    time_field(7)?,
+                    Overflow::Constrain,
+                )
+                .map_err(|err| self.throw_temporal_error(err, site))?;
+
+                let tz_arg = argument(args, 10);
+                if is_undefined(&tz_arg) {
+                    return self.create_relative_to_handle(RelativeTo::Plain(plain_date));
+                }
+                let tz_text = value_to_string(&tz_arg)?;
+                let tz_offset_ns = parse_time_zone_offset_or_utc(&tz_text)
+                    .map_err(|err| self.throw_temporal_error(err, site))?;
+
+                let wall_ns = get_utc_epoch_nanoseconds(plain_date, plain_time);
+                let off_arg = argument(args, 8);
+                let exact = if !is_undefined(&off_arg) {
+                    let off_text = value_to_string(&off_arg)?;
+                    let (off_ns, _) = parse_offset_string(&off_text)
+                        .map_err(|err| self.throw_temporal_error(err, site))?;
+                    if off_ns != tz_offset_ns {
+                        return Err(self.throw_range_error(
+                            "offset does not match time zone for relativeTo",
+                            site,
+                        ));
+                    }
+                    ExactTime::from_epoch_nanoseconds(wall_ns - i128::from(off_ns))
+                        .map_err(|err| self.throw_temporal_error(err, site))?
+                } else {
+                    ExactTime::from_epoch_nanoseconds(wall_ns - i128::from(tz_offset_ns))
+                        .map_err(|err| self.throw_temporal_error(err, site))?
+                };
+
+                self.create_relative_to_handle(RelativeTo::ZonedFixed {
+                    exact,
+                    offset_ns: tz_offset_ns,
+                    calendar: CalendarId::Iso8601,
+                })
+            }
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{InstantSlots, PlainDateSlots};
+    use super::{DurationSlots, InstantSlots, PlainDateSlots};
     use crate::objects::{ObjectSpace, Value};
     use crate::temporal::instant::ExactTime;
-    use crate::temporal::{CalendarId, PlainDate};
+    use crate::temporal::{CalendarId, Duration, PlainDate};
+
+    #[test]
+    fn duration_slots_release_dead_entries() {
+        let space = ObjectSpace::new();
+        let slots = DurationSlots::default();
+        let keep = space.new_object(None).unwrap();
+        let drop_id = space.new_object(None).unwrap();
+        let dur = Duration {
+            years: 1,
+            days: 2,
+            nanoseconds: 3,
+            ..Duration::default()
+        };
+        slots.set(keep, dur);
+        slots.set(drop_id, dur);
+        assert_eq!(slots.len(), 2);
+
+        slots.retain(|id: Value| id == keep);
+        assert_eq!(slots.len(), 1);
+        assert_eq!(slots.get(keep), Some(dur));
+        assert_eq!(slots.get(drop_id), None);
+    }
 
     #[test]
     fn plain_date_slots_release_dead_entries() {

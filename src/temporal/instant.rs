@@ -267,7 +267,7 @@ impl RoundingMode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum UnsignedRoundingMode {
+pub(crate) enum UnsignedRoundingMode {
     Zero,
     Infinity,
     HalfZero,
@@ -275,18 +275,33 @@ enum UnsignedRoundingMode {
     HalfEven,
 }
 
-const fn get_unsigned_rounding_mode_positive(mode: RoundingMode) -> UnsignedRoundingMode {
-    match mode {
-        RoundingMode::Ceil | RoundingMode::Expand => UnsignedRoundingMode::Infinity,
-        RoundingMode::Floor | RoundingMode::Trunc => UnsignedRoundingMode::Zero,
-        RoundingMode::HalfCeil | RoundingMode::HalfExpand => UnsignedRoundingMode::HalfInfinity,
-        RoundingMode::HalfFloor | RoundingMode::HalfTrunc => UnsignedRoundingMode::HalfZero,
-        RoundingMode::HalfEven => UnsignedRoundingMode::HalfEven,
+pub(crate) const fn get_unsigned_rounding_mode(
+    mode: RoundingMode,
+    is_negative: bool,
+) -> UnsignedRoundingMode {
+    if is_negative {
+        match mode {
+            RoundingMode::Ceil | RoundingMode::Trunc => UnsignedRoundingMode::Zero,
+            RoundingMode::Floor | RoundingMode::Expand => UnsignedRoundingMode::Infinity,
+            RoundingMode::HalfCeil | RoundingMode::HalfTrunc => UnsignedRoundingMode::HalfZero,
+            RoundingMode::HalfFloor | RoundingMode::HalfExpand => {
+                UnsignedRoundingMode::HalfInfinity
+            }
+            RoundingMode::HalfEven => UnsignedRoundingMode::HalfEven,
+        }
+    } else {
+        match mode {
+            RoundingMode::Ceil | RoundingMode::Expand => UnsignedRoundingMode::Infinity,
+            RoundingMode::Floor | RoundingMode::Trunc => UnsignedRoundingMode::Zero,
+            RoundingMode::HalfCeil | RoundingMode::HalfExpand => UnsignedRoundingMode::HalfInfinity,
+            RoundingMode::HalfFloor | RoundingMode::HalfTrunc => UnsignedRoundingMode::HalfZero,
+            RoundingMode::HalfEven => UnsignedRoundingMode::HalfEven,
+        }
     }
 }
 
 /// `ApplyUnsignedRoundingMode` (`Rounding.cpp:54-87`).
-fn apply_unsigned_rounding_mode(
+pub(crate) fn apply_unsigned_rounding_mode(
     x_num: i128,
     x_den: i128,
     r1: i128,
@@ -337,13 +352,54 @@ pub(crate) fn round_number_to_increment_as_if_positive(
     if remainder == 0 {
         return x;
     }
-    let unsigned_mode = get_unsigned_rounding_mode_positive(mode);
+    let unsigned_mode = get_unsigned_rounding_mode(mode, false);
     let (r1, r2) = if x < 0 {
         (quotient - 1, quotient)
     } else {
         (quotient, quotient + 1)
     };
     apply_unsigned_rounding_mode(x, increment, r1, r2, unsigned_mode) * increment
+}
+
+/// `RoundNumberToIncrement` (`Rounding.cpp:176-198`).
+pub(crate) fn round_number_to_increment_i128(x: i128, increment: i128, mode: RoundingMode) -> i128 {
+    let quotient = x / increment;
+    let remainder = x % increment;
+    if remainder == 0 {
+        return x;
+    }
+    let is_negative = x < 0;
+    let unsigned_mode = get_unsigned_rounding_mode(mode, is_negative);
+    let r1 = quotient.abs();
+    let r2 = r1 + 1;
+    let rounded = apply_unsigned_rounding_mode(x.abs(), increment, r1, r2, unsigned_mode);
+    let signed = if is_negative { -rounded } else { rounded };
+    signed * increment
+}
+
+/// `ValidateTemporalRoundingIncrement(increment, dividend, inclusive)` (`Rounding.cpp:204-227`).
+pub(crate) fn validate_rounding_increment(
+    increment: u64,
+    dividend: Option<u64>,
+    inclusive: bool,
+) -> Result<(), TemporalError> {
+    let max = match dividend {
+        None => 1_000_000_000_u64,
+        Some(d) if inclusive => d,
+        Some(d) if d > 1 => d - 1,
+        Some(_) => 1,
+    };
+    if increment < 1 || increment > max {
+        return Err(TemporalError::range("rounding increment is out of range"));
+    }
+    if let Some(d) = dividend
+        && !d.is_multiple_of(increment)
+    {
+        return Err(TemporalError::range(
+            "roundingIncrement does not divide evenly",
+        ));
+    }
+    Ok(())
 }
 
 /// Validates `roundingIncrement` option value (1..=10^9) before unit division checks.
