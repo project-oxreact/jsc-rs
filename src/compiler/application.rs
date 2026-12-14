@@ -88,6 +88,26 @@ pub struct Context<H> {
     manual: bool,
 }
 
+impl Persistent {
+    // Keep the interpreter and host adapter inside the library. Calling the
+    // generic interpreter from Context<H> can generate another copy of the
+    // VM loop in each application binary.
+    fn call_application(
+        &mut self,
+        function: RuntimeValue,
+        forwarded: &[RuntimeValue],
+        budget: usize,
+    ) -> Result<Step, interpreter::Error> {
+        self.inner.call_forwarded(
+            function,
+            forwarded,
+            budget,
+            super::shell_print(),
+            super::host_call(&mut self.zone),
+        )
+    }
+}
+
 impl<H: FnMut(usize, &[RuntimeValue]) -> Result<Primitive, Primitive>> Context<H> {
     /// Install non-constructible host globals by (name, length). The host
     /// receives the index in this list and the actual arguments. Returning
@@ -243,13 +263,9 @@ impl<H: FnMut(usize, &[RuntimeValue]) -> Result<Primitive, Primitive>> Context<H
                 &many
             }
         };
-        let step = self.session.inner.call_forwarded(
-            function.value().clone(),
-            forwarded,
-            budget,
-            super::shell_print(),
-            super::host_call(&mut self.session.zone),
-        )?;
+        let step = self
+            .session
+            .call_application(function.value().clone(), forwarded, budget)?;
         self.finish(step)
     }
 
