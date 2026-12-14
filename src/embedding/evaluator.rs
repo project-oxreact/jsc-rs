@@ -141,7 +141,8 @@ impl Evaluator {
                 let mut session = catch_unwind(|| {
                     let session = Persistent::new()?;
                     #[cfg(not(feature = "system-icu"))]
-                    let session = session.with_date_formatter(super::context::OpaqueJSContext::portable_date_text);
+                    let session = session
+                        .with_date_formatter(super::context::OpaqueJSContext::portable_date_text);
                     let super::RuntimeValue::Object(global) = session.global_this().ok()? else {
                         return None;
                     };

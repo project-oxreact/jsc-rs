@@ -600,3 +600,97 @@ fn portable_live_date_uses_current_time_and_respects_custom_conversion() {
     assert_eq!(text(), units("symbol"));
     OpaqueJSContext::release(id);
 }
+
+#[test]
+fn intermediate_builtin_conversions_do_not_publish_temporary_strings() {
+    let id = OpaqueJSContext::create().unwrap();
+    let ctx = OpaqueJSContext::lookup(id).unwrap();
+    let date = eval(&ctx, "var d=new Date(17); d");
+    let err = eval(&ctx, "var e=new Error('x'); e");
+    let re = eval(&ctx, "var r=/x/g; r");
+    let exercise = || {
+        assert_eq!(ctx.to_number(date), Ok(17.));
+        assert_eq!(
+            ctx.stringify_json(date, 0).unwrap().as_deref(),
+            Some("\"1970-01-01T00:00:00.017Z\"")
+        );
+        for (id, expected) in [(err, "Error: x"), (re, "/x/g")] {
+            assert_eq!(
+                ctx.string_input(id).unwrap().text().unwrap().as_ref(),
+                units(expected)
+            );
+        }
+    };
+    exercise();
+    let before = ctx.values.lock().unwrap().len();
+    for _ in 0..64 {
+        exercise();
+    }
+    assert_eq!(ctx.values.lock().unwrap().len(), before);
+    OpaqueJSContext::release(id);
+}
+
+#[test]
+fn live_numeric_writes_convert_once_and_recheck_the_backing() {
+    let id = OpaqueJSContext::create().unwrap();
+    let ctx = OpaqueJSContext::lookup(id).unwrap();
+    let view = eval(
+        &ctx,
+        "var buf=new ArrayBuffer(4,{maxByteLength:8}), v=new Uint8Array(buf,1,2); v",
+    );
+    let d = eval(&ctx, "var d=new Date(0); d");
+    eval(&ctx, "d.setTime(123)");
+    ctx.set_property(view, &units("0"), d, 0).unwrap();
+    assert_eq!(eval(&ctx, "v[0]"), eval(&ctx, "123"));
+    let n = eval(
+        &ctx,
+        "var calls=0; d.valueOf=()=>{calls++;buf.resize(2);return 77}; d",
+    );
+    ctx.set_for_key(view, eval(&ctx, "'0'"), n, 0).unwrap();
+    assert_eq!(eval(&ctx, "calls"), eval(&ctx, "1"));
+    assert_eq!(eval(&ctx, "buf.resize(4); v[0]"), eval(&ctx, "123"));
+    let array = ctx.make_object(Some(&[d, d, d])).unwrap();
+    eval(&ctx, "d.valueOf=()=>{calls++;return 1}; 0");
+    ctx.set_property(array, &units("length"), d, 0).unwrap();
+    assert_eq!(
+        ctx.get_property(array, &units("length")),
+        Ok(eval(&ctx, "1"))
+    );
+    assert_eq!(eval(&ctx, "calls"), eval(&ctx, "2"));
+    OpaqueJSContext::release(id);
+}
+
+#[test]
+fn live_builtin_default_hints_and_getter_failures_preserve_identity() {
+    let id = OpaqueJSContext::create().unwrap();
+    let ctx = OpaqueJSContext::lookup(id).unwrap();
+    let reason = eval(&ctx, "var why={}; why");
+    let e = eval(
+        &ctx,
+        "var e=new Error('x'), hints=[]; e[Symbol.toPrimitive]=h=>{hints.push(h);return 9}; e",
+    );
+    let nine = eval(&ctx, "9");
+    assert_eq!(ctx.equal(e, e), Ok(true));
+    assert_eq!(ctx.equal(e, eval(&ctx, "null")), Ok(false));
+    assert_eq!(ctx.equal(e, nine), Ok(true));
+    assert_eq!(ctx.to_number(e), Ok(9.));
+    let map = ctx.make_object(None).unwrap();
+    ctx.set_for_key(map, e, reason, 0).unwrap();
+    assert_eq!(ctx.get_property(map, &units("9")), Ok(reason));
+    assert_eq!(
+        eval(&ctx, "hints.join(',')==='default,number,string'"),
+        eval(&ctx, "true")
+    );
+    let options = eval(&ctx, "({get cause(){throw why}})");
+    assert_eq!(
+        ctx.make_error(&[nine, options]),
+        Err(Failure::Thrown(reason))
+    );
+    let pattern = eval(&ctx, "({get [Symbol.match](){throw why}})");
+    assert_eq!(ctx.make_regexp(&[pattern]), Err(Failure::Thrown(reason)));
+    eval(&ctx, "e[Symbol.toPrimitive]=()=>{throw why}; 0");
+    assert_eq!(ctx.make_date(&[e]), Err(Failure::Thrown(reason)));
+    assert_eq!(ctx.equal(e, nine), Err(Failure::Thrown(reason)));
+    assert_eq!(eval(&ctx, "why"), reason);
+    OpaqueJSContext::release(id);
+}

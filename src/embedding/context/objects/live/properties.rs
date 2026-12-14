@@ -105,70 +105,89 @@ impl OpaqueJSContext {
         input: usize,
         flags: u32,
     ) -> Result<(), Failure> {
+        self.operation(owner, id, Operation::Set(key, input, flags))
+            .map(drop)
+    }
+
+    pub(super) fn put_live(
+        &self,
+        session: &mut Persistent,
+        object: &ObjectRef,
+        id: usize,
+        key: &OwnedKey,
+        input: usize,
+        flags: u32,
+    ) -> Result<Started, Failure> {
         let slot = Slot::from_flags(input, flags)?;
         if key.borrowed().name().is_some_and(|n| n.len() > MAX_UNITS) {
             return Err(Failure::Unsupported);
         }
-        self.on_object(owner, id, move |ctx, session, object| {
-            {
-                let mut values = ctx.values.lock().map_err(|_| Failure::Execution)?;
-                if foreign(&values, owner, input) {
-                    return ctx.assign(&mut values, id, key.borrowed(), input, flags);
-                }
+        {
+            let mut values = self.values.lock().map_err(|_| Failure::Execution)?;
+            if foreign(&values, self.id, input) {
+                self.assign(&mut values, id, key.borrowed(), input, flags)?;
+                return Ok(Started::Value(id));
             }
-            // Reject an over-budget replacement before mutating the VM
-            // (notably RegExp.lastIndex and Error.message/cause).
+        }
+        // Reject an over-budget replacement before mutating the VM
+        // (notably RegExp.lastIndex and Error.message/cause).
+        {
+            let values = self.values.lock().map_err(|_| Failure::Execution)?;
+            if let Some((_, p)) = mutation::data(values.get(&id))
+                && let Some(old) = key.borrowed().slot(p)
+                && old.id != input
             {
-                let values = ctx.values.lock().map_err(|_| Failure::Execution)?;
-                if let Some((_, p)) = mutation::data(values.get(&id))
-                    && let Some(old) = key.borrowed().slot(p)
-                    && old.id != input
+                mutation::Cost {
+                    units: mutation::payload_units(Some(value(&values, input)?)),
+                    ..Default::default()
+                }
+                .check(&values, vec![input, id], Some((id, old.id)))?;
+            }
+        }
+        let prop = key.resolve(self, session)?;
+        let value = if key.borrowed().name() == Some(mutation::LENGTH)
+            && object.is_array().map_err(|_| Failure::Execution)?
+        {
+            let values = self.values.lock().map_err(|_| Failure::Execution)?;
+            ValueBits::from_number_purified(date::number(&values, input)?).into()
+        } else {
+            self.import(session, input)?
+        };
+        let result =
+            match object.embedding_put(prop, value, (flags != 0).then(|| slot.attributes())) {
+                // Integer-indexed writes have already coerced and stored
+                // the value in the shared backing. Never convert twice.
+                Ok(())
+                    if object.is_typed()
+                        && key.borrowed().name().is_some_and(|n| {
+                            self.typed(id).is_some_and(|t| t.key(n).is_some())
+                        }) =>
                 {
-                    mutation::Cost {
-                        units: mutation::payload_units(Some(value(&values, input)?)),
-                        ..Default::default()
-                    }
-                    .check(&values, vec![input, id], Some((id, old.id)))?;
-                }
-            }
-            let prop = key.resolve(ctx, session)?;
-            let value = if key.borrowed().name() == Some(mutation::LENGTH)
-                && object.is_array().map_err(|_| Failure::Execution)?
-            {
-                let values = ctx.values.lock().map_err(|_| Failure::Execution)?;
-                ValueBits::from_number_purified(date::number(&values, input)?).into()
-            } else {
-                ctx.import(session, input)?
-            };
-            let result =
-                match object.embedding_put(prop, value, (flags != 0).then(|| slot.attributes())) {
-                    // Integer-indexed writes have already coerced and stored
-                    // the value in the shared backing. Never convert twice.
                     Ok(())
-                        if object.is_typed()
-                            && key.borrowed().name().is_some_and(|n| {
-                                ctx.typed(id).is_some_and(|t| t.key(n).is_some())
-                            }) =>
-                    {
-                        Ok(())
-                    }
-                    Ok(()) => {
-                        // Keep the view used by C prototypes coherent with writes.
-                        let mut values = ctx.values.lock().map_err(|_| Failure::Execution)?;
-                        ctx.assign(&mut values, id, key.borrowed(), input, flags)
-                    }
-                    Err(crate::interpreter::Error::Accessor(call)) => {
-                        accessor(session, *call).map(drop)
-                    }
-                    Err(_) => Err(Failure::Execution),
-                };
-            let symbol = match key {
-                OwnedKey::Symbol(token) => token,
-                OwnedKey::Name(_) => 0,
+                }
+                Ok(()) => {
+                    // Keep the view used by C prototypes coherent with writes.
+                    let mut values = self.values.lock().map_err(|_| Failure::Execution)?;
+                    self.assign(&mut values, id, key.borrowed(), input, flags)
+                }
+                Err(crate::interpreter::Error::Accessor(call)) => {
+                    let (function, receiver, arg) =
+                        call.embedding_call().map_err(|_| Failure::Unsupported)?;
+                    return Ok(Started::Step(session.call(
+                        function,
+                        receiver,
+                        arg.as_slice(),
+                        crate::embedding::INSTRUCTION_BUDGET,
+                    )));
+                }
+                Err(_) => Err(Failure::Execution),
             };
-            ctx.sweep_if_needed(session, [id, input, symbol])?;
-            result
-        })
+        let symbol = match key {
+            OwnedKey::Symbol(token) => *token,
+            OwnedKey::Name(_) => 0,
+        };
+        self.sweep_if_needed(session, [id, input, symbol])?;
+        result.map(|_| Started::Value(id))
     }
 
     pub(in crate::embedding::context::objects) fn live_delete(
@@ -278,45 +297,6 @@ impl OpaqueJSContext {
     }
 }
 
-// Property calls run only after the heap and group borrows have ended.
-// These operations have no C dispatch channel. Refuse nested host requests
-// and finish unwinding the inner request before returning to the caller.
-fn invoke(
-    session: &mut Persistent,
-    function: RuntimeValue,
-    receiver: RuntimeValue,
-    args: &[RuntimeValue],
-) -> Result<RuntimeValue, Failure> {
-    use crate::compiler::{PersistentOutcome, PersistentStep};
-    let mut step = session
-        .call(
-            function,
-            receiver,
-            args,
-            crate::embedding::INSTRUCTION_BUDGET,
-        )
-        .map_err(|_| Failure::Execution)?;
-    let mut refused = false;
-    while let PersistentStep::Host(_) = step {
-        refused = true;
-        step = session
-            .resume(Err(RuntimeValue::text("host function unavailable")))
-            .map_err(|_| Failure::Execution)?;
-    }
-    match step {
-        PersistentStep::Done(PersistentOutcome::Value(value)) if !refused => Ok(value),
-        _ => Err(Failure::Execution),
-    }
-}
-
-fn accessor(
-    session: &mut Persistent,
-    call: crate::interpreter::AccessorCall,
-) -> Result<RuntimeValue, Failure> {
-    let (function, receiver, argument) = call.embedding_call().map_err(|_| Failure::Unsupported)?;
-    invoke(session, function, receiver, argument.as_slice())
-}
-
 impl OpaqueJSContext {
     pub(in crate::embedding::context::objects) fn live_json(
         &self,
@@ -325,44 +305,23 @@ impl OpaqueJSContext {
         indent: u32,
         limit: usize,
     ) -> Result<Option<String>, Failure> {
-        let function = self.is_live_function(id);
-        self.on_object(owner, id, move |_, session, object| {
-            if function
-                && !object
-                    .has("toJSON".into())
-                    .map_err(|_| Failure::Execution)?
-            {
-                return Ok(None);
+        use crate::embedding::context::dispatch::Action;
+        let context = OpaqueJSContextGroup::realm(owner)
+            .filter(|ctx| ctx.group_id == self.group_id)
+            .ok_or(Failure::Unsupported)?;
+        match context.drive_primitive(Action::Object(id, Operation::Json(indent)), limit)? {
+            Some(Value::Undefined) => Ok(None),
+            Some(Value::String(units)) => {
+                let text = String::from_utf16(&units).map_err(|_| Failure::Execution)?;
+                if text.len() > limit {
+                    return Err(Failure::Execution);
+                }
+                Ok(Some(text))
             }
-            let intrinsic = object
-                .embedding_stringify()
-                .map_err(|_| Failure::Execution)?;
-            let result = invoke(
-                session,
-                intrinsic,
-                ValueBits::UNDEFINED.into(),
-                &[
-                    RuntimeValue::Object(object),
-                    ValueBits::UNDEFINED.into(),
-                    ValueBits::from_u32(indent.min(10)).into(),
-                ],
-            )?;
-            if matches!(result,RuntimeValue::Scalar(word) if word.is_undefined()) {
-                return Ok(None);
-            }
-            let units = result
-                .try_string_units(limit)
-                .map_err(|_| Failure::Execution)?;
-            let text = String::from_utf16(&units).map_err(|_| Failure::Execution)?;
-            if text.len() > limit {
-                return Err(Failure::Execution);
-            }
-            Ok(Some(text))
-        })
+            _ => Err(Failure::Execution),
+        }
     }
-}
 
-impl OpaqueJSContext {
     pub(in crate::embedding::context::objects) fn live_regexp_slot(
         &self,
         owner: usize,

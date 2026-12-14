@@ -12,6 +12,8 @@ use date::Hint;
 
 pub(in crate::embedding::context) enum Operation {
     Get(OwnedKey),
+    Set(OwnedKey, usize, u32),
+    Json(u32),
     Symbol(WellKnown),
     Method(usize, Option<&'static str>),
 }
@@ -34,6 +36,25 @@ impl Operation {
         };
         let key = match &self {
             Self::Get(key) => key.resolve(ctx, session)?,
+            Self::Set(key, input, flags) => {
+                return ctx.put_live(session, object, id, key, *input, *flags);
+            }
+            Self::Json(indent) => {
+                let function = object
+                    .embedding_stringify()
+                    .map_err(|_| Failure::Execution)?;
+                let args = [
+                    receiver,
+                    ValueBits::UNDEFINED.into(),
+                    ValueBits::from_u32((*indent).min(10)).into(),
+                ];
+                return Ok(Started::Step(session.call(
+                    function,
+                    ValueBits::UNDEFINED.into(),
+                    &args,
+                    INSTRUCTION_BUDGET,
+                )));
+            }
             Self::Symbol(symbol) => object
                 .embedding_well_known(*symbol)
                 .map_err(|_| Failure::Execution)?,
@@ -74,6 +95,28 @@ impl Operation {
 }
 
 impl OpaqueJSContext {
+    // None means OrdinaryToPrimitive should try the next method.
+    pub(in crate::embedding::context) fn primitive_result(
+        &self,
+        session: &mut Persistent,
+        result: RuntimeValue,
+        limit: usize,
+    ) -> Result<Option<Value>, Failure> {
+        Ok(Some(match result {
+            RuntimeValue::Object(_) | RuntimeValue::RegExp { .. } => return Ok(None),
+            RuntimeValue::Scalar(word) => Value::scalar(word).ok_or(Failure::Unsupported)?,
+            RuntimeValue::BigInt(n) => Value::BigInt(n),
+            RuntimeValue::String(s) if s.len() <= limit => Value::String(s),
+            RuntimeValue::String(_) => return Err(Failure::Execution),
+            RuntimeValue::Rope(r) => {
+                Value::String(r.flatten(limit).map_err(|_| Failure::Execution)?.into())
+            }
+            RuntimeValue::Symbol(_) => self
+                .decode(self.export(session, result)?)
+                .ok_or(Failure::Execution)?,
+        }))
+    }
+
     pub(super) fn operation(
         &self,
         owner: usize,
@@ -113,8 +156,10 @@ impl OpaqueJSContext {
         let _request = context.worker()?.request()?;
         let callable = |method| self.is_live_function(method) || self.call_target(method).is_some();
         let call = |method, hint| {
-            let result = self.operation(owner, id, Operation::Method(method, hint))?;
-            self.decode(result).ok_or(Failure::Execution)
+            context.drive_primitive(
+                Action::Object(id, Operation::Method(method, hint)),
+                MAX_UNITS,
+            )
         };
         let exotic = self.live_symbol(owner, id, WellKnown::ToPrimitive)?;
         if !matches!(self.decode(exotic), Some(Value::Undefined | Value::Null)) {
@@ -126,11 +171,7 @@ impl OpaqueJSContext {
                 Hint::Number => "number",
                 Hint::String => "string",
             };
-            let result = call(exotic, Some(name))?;
-            if matches!(result, Value::Object(_)) {
-                return Err(Failure::Unsupported);
-            }
-            return Ok(result);
+            return call(exotic, Some(name))?.ok_or(Failure::Unsupported);
         }
         let names = match hint {
             Hint::String => ["toString", "valueOf"],
@@ -138,11 +179,10 @@ impl OpaqueJSContext {
         };
         for name in names {
             let method = self.get_property(id, &name.encode_utf16().collect::<Vec<_>>())?;
-            if callable(method) {
-                let result = call(method, None)?;
-                if !matches!(result, Value::Object(_)) {
-                    return Ok(result);
-                }
+            if callable(method)
+                && let Some(result) = call(method, None)?
+            {
+                return Ok(result);
             }
         }
         Err(Failure::Unsupported)

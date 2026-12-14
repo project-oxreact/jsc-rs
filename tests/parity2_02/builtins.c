@@ -140,7 +140,15 @@ int main(void)
     ex = NULL;
     run(c, "e.valueOf=nested; 0");
     assert(!JSValueIsEqual(c, error, zero, &ex) && ex == reason);
-    assert(calls == 4 && JSValueToNumber(c, run(c, "reason[0]"), NULL) == 42);
+    ex = NULL;
+    run(c, "Object.defineProperty(e,'message',{set(){nested()}}); d.toJSON=()=>nested(); 0");
+    JSStringRef message = JSStringCreateWithUTF8CString("message");
+    JSObjectSetProperty(c, error, message, zero, 0, &ex);
+    JSStringRelease(message);
+    assert(ex == reason);
+    ex = NULL;
+    assert(!JSValueCreateJSONString(c, d, 0, &ex) && ex == reason);
+    assert(calls == 6 && JSValueToNumber(c, run(c, "reason[0]"), NULL) == 42);
     printf("nested throws=%u identity=1\n", calls);
     JSValueUnprotect(c, error);
     JSValueUnprotect(c, r);
