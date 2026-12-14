@@ -47,13 +47,13 @@ pub enum Primitive {
 }
 
 impl Primitive {
-    fn into_value(self) -> RuntimeValue {
+    fn to_value(&self) -> RuntimeValue {
         match self {
             Self::Undefined => ValueBits::UNDEFINED,
             Self::Null => ValueBits::NULL,
-            Self::Boolean(b) => ValueBits::from_bool(b),
-            Self::Number(n) => ValueBits::from_number_purified(n),
-            Self::Text(s) => return RuntimeValue::text(&s),
+            Self::Boolean(b) => ValueBits::from_bool(*b),
+            Self::Number(n) => ValueBits::from_number_purified(*n),
+            Self::Text(s) => return RuntimeValue::text(s),
         }
         .into()
     }
@@ -228,27 +228,27 @@ impl<H: FnMut(usize, &[RuntimeValue]) -> Result<Primitive, Primitive>> Context<H
             return Err(Error::ForeignHandle);
         }
         self.check_ready()?;
-        // Keep the common event signatures on the stack. Both paths
-        // enter the same retained function and drain the same checkpoint.
-        let many;
-        let args: &[RuntimeValue] = match args {
-            [] => &[],
-            [a] => &[a.clone().into_value()],
-            [a, b] => &[a.clone().into_value(), b.clone().into_value()],
+        // ForwardBound takes the receiver as its first argument. Build that
+        // layout once, on the stack for common signatures.
+        let receiver = ValueBits::UNDEFINED.into();
+        let mut many;
+        let forwarded: &[RuntimeValue] = match args {
+            [] => &[receiver],
+            [a] => &[receiver, a.to_value()],
+            [a, b] => &[receiver, a.to_value(), b.to_value()],
             _ => {
-                many = args
-                    .iter()
-                    .cloned()
-                    .map(Primitive::into_value)
-                    .collect::<Vec<_>>();
+                many = Vec::with_capacity(args.len() + 1);
+                many.push(receiver);
+                many.extend(args.iter().map(Primitive::to_value));
                 &many
             }
         };
-        let step = self.session.call(
+        let step = self.session.inner.call_forwarded(
             function.value().clone(),
-            ValueBits::UNDEFINED.into(),
-            args,
+            forwarded,
             budget,
+            super::shell_print(),
+            super::host_call(&mut self.session.zone),
         )?;
         self.finish(step)
     }
@@ -299,8 +299,9 @@ impl<H: FnMut(usize, &[RuntimeValue]) -> Result<Primitive, Primitive>> Context<H
                     let answer = (self.host)(index as usize, &call.args);
                     step = self.session.resume(
                         answer
-                            .map(Primitive::into_value)
-                            .map_err(Primitive::into_value),
+                            .as_ref()
+                            .map(Primitive::to_value)
+                            .map_err(Primitive::to_value),
                     )?;
                 }
             }

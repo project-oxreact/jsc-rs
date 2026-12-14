@@ -36,3 +36,48 @@ fn retained_arity_paths_preserve_checkpoint_and_throw_order() {
     drop(app);
     assert_eq!(log, [0, 10, 1, 11, 2, 12, 3, 13, 1, 11]);
 }
+
+#[test]
+fn cloned_scalar_and_closure_handles_survive_collection() {
+    let mut app = Context::new(&[], &[], |_, _| unreachable!()).unwrap();
+    let source = "(function(label, n, flag) { 'use strict'; if (this !== undefined || arguments.length !== 3 || !flag) throw 'receiver'; return function(x){ if(x===null) throw n; return x===undefined ? label : n+x } })";
+    let make = app
+        .evaluate(&source.encode_utf16().collect::<Vec<_>>(), 20_000)
+        .unwrap();
+    let args = [
+        Primitive::Text("a\0λ".into()),
+        Primitive::Number(40.),
+        Primitive::Boolean(true),
+    ];
+    let first = app.call(&make, &args, 20_000).unwrap();
+    let callback = first.clone();
+    drop(first);
+    drop(make);
+    drop(args);
+    app.collect().unwrap();
+    let value = app
+        .call(&callback, &[Primitive::Number(2.)], 20_000)
+        .unwrap();
+    let copy = value.clone();
+    drop(value);
+    let Err(Error::Thrown(thrown)) = app.call(&callback, &[Primitive::Null], 20_000) else {
+        panic!("expected captured number")
+    };
+    app.collect().unwrap();
+    assert_eq!(copy.value().as_scalar().unwrap().as_number(), Some(42.));
+    assert_eq!(thrown.value().as_scalar().unwrap().as_number(), Some(40.));
+    assert_eq!(
+        app.call(&callback, &[], 20_000)
+            .unwrap()
+            .value()
+            .to_string(),
+        "a\0λ"
+    );
+    let mut other = Context::new(&[], &[], |_, _| unreachable!()).unwrap();
+    assert!(matches!(
+        other.call(&copy, &[], 20_000),
+        Err(Error::ForeignHandle)
+    ));
+    #[cfg(feature = "baseline-jit")]
+    assert_eq!(app.scalar_tier_stats(), Default::default());
+}
