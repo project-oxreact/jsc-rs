@@ -10,7 +10,6 @@
 //! ```
 
 use jsc_rs::compiler::{Script, compile};
-use jsc_rs::interpreter::Error;
 use std::process::Command;
 
 /// RFC 4648 vectors and both alphabets, read back through `toHex`.
@@ -211,20 +210,16 @@ fn static_behavior_matches_the_pinned_shell() {
     assert_eq!(lines(STATIC), ["4d616e", "undefined", "9"]);
 }
 
-/// A getter in the options object needs a script call this engine refuses,
-/// never a stand-in.
 #[test]
-fn option_getters_are_refused() {
-    for source in [
-        "(Uint8Array.fromBase64)('TQ==', {get alphabet() { return 'base64' }})",
-        "(Uint8Array.fromBase64)('TQ==', {get lastChunkHandling() { return 'loose' }})",
-    ] {
-        let result = script(source).execute_value(10_000);
-        assert!(
-            matches!(result, Err(Error::Unsupported { .. })),
-            "{source}: {result:?}"
-        );
-    }
+fn option_getters_run() {
+    // Outputs recorded from the native shell.
+    assert_eq!(
+        lines(
+            "print(Uint8Array.fromBase64('TQ==', {get alphabet() { return 'base64' }}).join());
+             print(Uint8Array.fromBase64('TQ==', {get lastChunkHandling() { return 'loose' }}).join())"
+        ),
+        ["77", "77"]
+    );
 }
 
 /// Read as a value the static is a function that needs no receiver.

@@ -461,6 +461,11 @@ pub(super) enum Host {
     TypedSubarray,
     /// The body of a `Uint8Array` base64 or hex function, receiver first.
     Uint8Call(crate::interpreter::Uint8Function),
+    /// A step of the bytecode that reads a base64 options object.
+    Uint8Option(
+        crate::interpreter::Uint8Function,
+        crate::interpreter::Uint8Step,
+    ),
     /// A step of the loop `forEach`, `map` and `filter` run on a typed array.
     TypedIteration(TypedStep),
     Typed(crate::interpreter::TypedOp),
@@ -1965,6 +1970,9 @@ impl Builtin {
             }
             _ => args,
         };
+        if let Host::Uint8Option(function, step) = self.host {
+            return runtime.uint8_option_step(function, step, args, site);
+        }
         if let Host::Uint8Call(function) = self.host {
             use crate::interpreter::Uint8Function as F;
             let rest = &args[1..];
@@ -3225,7 +3233,9 @@ impl Builtin {
                 }
                 return Err(number_receiver_error(first, &runtime, site));
             }
-            Host::Uint8Call(_) => unreachable!("handled before the argument checks"),
+            Host::Uint8Call(_) | Host::Uint8Option(..) => {
+                unreachable!("handled before the argument checks")
+            }
             Host::BufferResize => {
                 // Only an ArrayBuffer has the method; elsewhere it is not a function.
                 let RuntimeValue::Object(buffer) = first else {

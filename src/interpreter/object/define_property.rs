@@ -249,8 +249,12 @@ impl Runtime<'_> {
         // instance when script defines them, so the target check only refuses
         // other typed objects' exotic paths. Typed array index rules are
         // applied by `define_one` after descriptor conversion.
-        let target_refused = matches!(target,R::Object(o)
-            if o.is_typed() && !o.is_typed_array() && !o.is_data_view() && !o.is_shared_buffer());
+        // A buffer whose members are prototype accessors takes ordinary
+        // properties. Without those prototypes its cell answers for them.
+        let bare_buffers = self.realm().prototypes()?.buffers.is_none();
+        let target_refused = bare_buffers
+            && matches!(target,R::Object(o)
+                if o.is_typed() && !o.is_typed_array() && !o.is_data_view() && !o.is_shared_buffer());
         if !reflect && (typed(descriptor) || target_refused) {
             return Err(self.unsupported(site));
         }
@@ -412,8 +416,10 @@ impl Runtime<'_> {
         properties: &R,
         site: Site<'_>,
     ) -> Result<R, Error> {
+        let bare_buffers = self.realm().prototypes()?.buffers.is_none();
         if matches!(properties, R::Object(object) if object.is_typed())
-            || matches!(target, R::Object(object) if object.is_typed() && !object.is_typed_array())
+            || bare_buffers
+                && matches!(target, R::Object(object) if object.is_typed() && !object.is_typed_array())
         {
             return Err(self.unsupported(site));
         }

@@ -32,7 +32,7 @@ mod iterator_helpers;
 pub(crate) use iterator_helpers::{IteratorBuiltin, IteratorOp};
 mod iteration;
 pub(super) use generator::GeneratorState;
-pub(crate) use intrinsics::{BuiltinFrame, Uint8Function};
+pub(crate) use intrinsics::{BuiltinFrame, Uint8Function, Uint8Step};
 mod object_assign;
 mod object_enumerable;
 mod object_prototype;
@@ -863,7 +863,10 @@ impl ObjectRef {
         }
     }
 
-    pub(super) fn prototype_proxy_before(&self, key: &PropertyKey) -> Result<Option<ObjectRef>, Error> {
+    pub(super) fn prototype_proxy_before(
+        &self,
+        key: &PropertyKey,
+    ) -> Result<Option<ObjectRef>, Error> {
         if self.is_proxy() {
             return Ok(None);
         }

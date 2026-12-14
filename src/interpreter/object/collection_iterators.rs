@@ -173,6 +173,13 @@ impl ObjectRef {
 
         let length;
         let value;
+        // A proxy of an array is observable, like any accessor target.
+        if object.is_proxy() {
+            return Err(Error::Unsupported {
+                offset: offset.unwrap_or(0),
+                opcode: "array iterator accessor in direct next",
+            });
+        }
         if object.is_array()? {
             length = u64::from(object.array_length()?);
             if u64::from(index) >= length {

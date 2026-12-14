@@ -1,0 +1,26 @@
+toBase64 plain => +/++Bw==,+/++Bw==,+/++Bw==,-_--Bw | 
+toBase64 getters => -_--Bw | get alphabet,get omitPadding
+toBase64 bad alphabet stops => THROW TypeError: Uint8Array.prototype.toBase64 requires that alphabet be "base64" or "base64url" | get alphabet
+toBase64 alphabet object => THROW TypeError: Uint8Array.prototype.toBase64 requires that alphabet be "base64" or "base64url" | 
+toBase64 bad receiver => THROW TypeError: Uint8Array.prototype.toBase64 requires that |this| be a Uint8Array | 
+toBase64 bad options => THROW TypeError: Uint8Array.prototype.toBase64 requires that options be an object | 
+toBase64 detached in getter => THROW TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds | transfer
+toBase64 getter throws => THROW URIError: no | 
+toBase64 proxy => +/++Bw== | trap alphabet,trap omitPadding
+fromBase64 plain => 0,1;0,1 | 
+fromBase64 getters => 251,255 | get alphabet,get lastChunkHandling
+fromBase64 strict => THROW SyntaxError: Uint8Array.fromBase64 requires a valid base64 string | get alphabet,get lastChunkHandling
+fromBase64 bad handling => THROW TypeError: Uint8Array.fromBase64 requires that lastChunkHandling be "loose", "strict", or "stop-before-partial" | get alphabet,get lastChunkHandling
+fromBase64 non string => THROW TypeError: Uint8Array.fromBase64 requires a string | 
+fromBase64 bad options => THROW TypeError: Uint8Array.fromBase64 requires that options be an object | 
+fromBase64 no arguments => THROW TypeError: Uint8Array.fromBase64 requires a string | 
+setFromBase64 getters => 4,3,1,2,3,0 | get alphabet,get lastChunkHandling
+setFromBase64 detached in getter => THROW TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds | transfer
+setFromBase64 bad receiver => THROW TypeError: Uint8Array.prototype.setFromBase64 requires that |this| be a Uint8Array | 
+setFromBase64 non string => THROW TypeError: Uint8Array.prototype.setFromBase64 requires a string | 
+polluted => -_--Bw== | 
+hex => fbffbe07,0,255 | 
+buffer define => 1,2,4,y,x,y | 
+shared define => own,4 | 
+buffer brand => THROW TypeError: Receiver must be SharedArrayBuffer | 
+buffer accessor over prototype => 99,4 | 

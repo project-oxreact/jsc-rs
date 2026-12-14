@@ -317,6 +317,44 @@ impl Compiler<'_> {
         Ok(result)
     }
 
+    /// The options of a base64 function: each property is read here, so a
+    /// getter runs, and checked before the next one is read. The register
+    /// returned holds `undefined` or a plain record of the two values.
+    fn uint8_options_frame(
+        &mut self,
+        function: crate::interpreter::Uint8Function,
+        inputs: &[i32],
+        options: i32,
+        call: (usize, usize),
+    ) -> Result<i32> {
+        use crate::interpreter::{Uint8Function as F, Uint8Step as S};
+        let step = |step| Callee::Host(Host::Uint8Option(function, step));
+        let result = self.local()?;
+        self.mov(result, options)?;
+        let done = self.out.new_label();
+        let present = self.emit_call(step(S::Check), inputs, call, false)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(present)], done)?;
+        let second = if function == F::ToBase64 {
+            "omitPadding"
+        } else {
+            "lastChunkHandling"
+        };
+        let mut values = [0; 2];
+        for (slot, (name, check)) in [("alphabet", S::Alphabet), (second, S::Second)]
+            .into_iter()
+            .enumerate()
+        {
+            let key = self.constant(RuntimeValue::text(name))?;
+            let value = self.get_member((options, key))?;
+            values[slot] = self.emit_call(step(check), &[value], call, false)?;
+        }
+        let record = self.emit_call(step(S::Pack), &values, call, false)?;
+        self.mov(result, record)?;
+        self.out.bind(done)?;
+        Ok(result)
+    }
+
     /// `TypedArray.prototype.set` with a typed-array source and object offset.
     /// The offset converts first, then the target and source are validated and
     /// the range check uses their lengths at that point, before the overlap-safe
@@ -1194,7 +1232,17 @@ impl Compiler<'_> {
             }
             RegExpTest => return Ok((self.regexp_test(&[first - 1, first], call)?, 1)),
             Uint8(function) => {
-                let inputs = [first - 1, first, first + 1];
+                let mut inputs = [first - 1, first, first + 1];
+                use crate::interpreter::Uint8Function as F;
+                let options = match function {
+                    F::FromBase64 | F::SetFromBase64 => Some(2),
+                    F::ToBase64 => Some(1),
+                    F::FromHex | F::SetFromHex | F::ToHex => None,
+                };
+                if let Some(position) = options {
+                    inputs[position] =
+                        self.uint8_options_frame(function, &inputs, inputs[position], call)?;
+                }
                 let host = Host::Uint8Call(function);
                 return Ok((self.emit_call(Callee::Host(host), &inputs, call, false)?, 2));
             }

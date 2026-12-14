@@ -10,7 +10,6 @@
 //! ```
 
 use jsc_rs::compiler::{Script, compile};
-use jsc_rs::interpreter::Error;
 use std::process::Command;
 
 /// Basic writes, read/written counts, empty inputs, and the result object shape.
@@ -203,20 +202,18 @@ fn errors_and_wrong_receivers_match_the_pinned_shell() {
     );
 }
 
-/// A getter in the options object needs a script call this engine refuses,
-/// never a stand-in.
 #[test]
-fn option_getters_are_refused() {
-    for source in [
-        "new Uint8Array(2).setFromBase64('TQ==', {get alphabet() { return 'base64' }})",
-        "new Uint8Array(2).setFromBase64('TQ==', {get lastChunkHandling() { return 'loose' }})",
-    ] {
-        let result = script(source).execute_value(10_000);
-        assert!(
-            matches!(result, Err(Error::Unsupported { .. })),
-            "{source}: {result:?}"
-        );
-    }
+fn option_getters_run() {
+    // Outputs recorded from the native shell.
+    assert_eq!(
+        lines(
+            "let a = new Uint8Array(2).setFromBase64('TQ==', {get alphabet() { return 'base64' }});
+             print(a.read, a.written);
+             let b = new Uint8Array(2).setFromBase64('TQ==', {get lastChunkHandling() { return 'loose' }});
+             print(b.read, b.written)"
+        ),
+        ["4 1", "4 1"]
+    );
 }
 
 /// Read as a value the method is a function; called bare it has no receiver.

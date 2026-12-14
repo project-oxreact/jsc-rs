@@ -8,6 +8,15 @@ use crate::{compiler::temporal::PartialFrame, temporal::partial_date::PartialKin
 use primitive_objects::NumberStatic;
 use prototypes::Prototypes;
 
+/// The steps that read a base64 options object in bytecode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Uint8Step {
+    Check,
+    Alphabet,
+    /// `lastChunkHandling`, or `omitPadding` for `toBase64`.
+    Second,
+    Pack,
+}
 /// The `Uint8Array` base64 and hex functions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Uint8Function {
