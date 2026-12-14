@@ -336,13 +336,16 @@ enum Deferred {
 }
 
 struct Protected {
+    generation: u32,
     count: usize,
     root: RootId,
 }
 
 struct State<T: Trace> {
     heap: Heap<T>,
-    protected: HashMap<Handle, Protected>,
+    protected: Vec<Option<Protected>>,
+    protected_cells: usize,
+    protected_refs: usize,
     strong_by_cell: HashMap<Handle, usize>,
     strong_slots: usize,
     strong_scalars: usize,
@@ -423,6 +426,13 @@ impl<T: Trace> State<T> {
             Value::Cell(handle) => self.heap.get(handle).map(|_| ()).map_err(VmError::from),
         }
     }
+
+    fn protected_entry(&self, handle: Handle) -> Option<&Protected> {
+        self.protected
+            .get(handle.index() as usize)
+            .and_then(Option::as_ref)
+            .filter(|entry| entry.generation == handle.generation())
+    }
 }
 
 const fn reg(value: Option<Value>, root: Option<RootId>) -> Reg {
@@ -433,6 +443,7 @@ const fn reg(value: Option<Value>, root: Option<RootId>) -> Reg {
 pub struct Vm<T: Trace> {
     state: RefCell<State<T>>,
     deferred: RefCell<Vec<Deferred>>,
+    has_deferred: Cell<bool>,
     depth: Cell<usize>,
     _single_thread: PhantomData<Rc<()>>,
 }
@@ -456,7 +467,9 @@ impl<T: Trace> Vm<T> {
         Self {
             state: RefCell::new(State {
                 heap: Heap::with_config(config),
-                protected: HashMap::new(),
+                protected: Vec::new(),
+                protected_cells: 0,
+                protected_refs: 0,
                 strong_by_cell: HashMap::new(),
                 strong_slots: 0,
                 strong_scalars: 0,
@@ -469,17 +482,22 @@ impl<T: Trace> Vm<T> {
                 exception: None,
             }),
             deferred: RefCell::new(Vec::new()),
+            has_deferred: Cell::new(false),
             depth: Cell::new(0),
             _single_thread: PhantomData,
         }
     }
 
     // Borrows the state, first applying releases that were queued while it was busy.
+    #[inline]
     fn st(&self) -> Result<RefMut<'_, State<T>>, VmError> {
         let mut state = self.state.try_borrow_mut().map_err(|_| VmError::Busy)?;
-        let queued = core::mem::take(&mut *self.deferred.borrow_mut());
-        for item in queued {
-            state.apply(item);
+        if self.has_deferred.get() {
+            self.has_deferred.set(false);
+            let queued = core::mem::take(&mut *self.deferred.borrow_mut());
+            for item in queued {
+                state.apply(item);
+            }
         }
         Ok(state)
     }
@@ -487,7 +505,10 @@ impl<T: Trace> Vm<T> {
     fn release(&self, deferred: Deferred) {
         match self.state.try_borrow_mut() {
             Ok(mut state) => state.apply(deferred),
-            Err(_) => self.deferred.borrow_mut().push(deferred),
+            Err(_) => {
+                self.deferred.borrow_mut().push(deferred);
+                self.has_deferred.set(true);
+            }
         }
     }
 
@@ -509,9 +530,7 @@ impl<T: Trace> Vm<T> {
     pub fn write<R>(&self, cell: Value, f: impl FnOnce(&mut T) -> R) -> Result<R, VmError> {
         let mut state = self.st()?;
         let handle = cell.handle().ok_or(VmError::NotACell)?;
-        let result = f(state.heap.get_mut(handle)?);
-        state.heap.finish_write();
-        Ok(result)
+        Ok(state.heap.write(handle, f)?)
     }
 
     /// Whether `value` is a scalar or a live cell of this VM.
@@ -530,12 +549,25 @@ impl<T: Trace> Vm<T> {
         let Value::Cell(handle) = value else {
             return Ok(());
         };
-        if let Some(entry) = state.protected.get_mut(&handle) {
+        let index = handle.index() as usize;
+        if let Some(Some(entry)) = state.protected.get_mut(index)
+            && entry.generation == handle.generation()
+        {
             entry.count += 1;
-        } else {
-            let root = state.heap.add_root(handle)?;
-            state.protected.insert(handle, Protected { count: 1, root });
+            state.protected_refs += 1;
+            return Ok(());
         }
+        let root = state.heap.add_root(handle)?;
+        if index >= state.protected.len() {
+            state.protected.resize_with(index + 1, || None);
+        }
+        state.protected[index] = Some(Protected {
+            generation: handle.generation(),
+            count: 1,
+            root,
+        });
+        state.protected_cells += 1;
+        state.protected_refs += 1;
         Ok(())
     }
 
@@ -549,15 +581,25 @@ impl<T: Trace> Vm<T> {
         let Value::Cell(handle) = value else {
             return Ok(false);
         };
-        let Some(entry) = state.protected.get_mut(&handle) else {
+        let index = handle.index() as usize;
+        let Some(slot) = state.protected.get_mut(index) else {
+            return Ok(false);
+        };
+        let Some(entry) = slot
+            .as_mut()
+            .filter(|e| e.generation == handle.generation())
+        else {
             return Ok(false);
         };
         if entry.count > 1 {
             entry.count -= 1;
+            state.protected_refs -= 1;
             return Ok(false);
         }
         let root = entry.root;
-        state.protected.remove(&handle);
+        *slot = None;
+        state.protected_cells -= 1;
+        state.protected_refs -= 1;
         state.heap.remove_root(root)?;
         Ok(true)
     }
@@ -568,7 +610,7 @@ impl<T: Trace> Vm<T> {
         state.check(value)?;
         let count = value
             .handle()
-            .and_then(|handle| state.protected.get(&handle))
+            .and_then(|handle| state.protected_entry(handle))
             .map_or(0, |entry| entry.count);
         Ok(count)
     }
@@ -959,7 +1001,7 @@ impl<T: Trace> Vm<T> {
         let strong_unprotected: usize = state
             .strong_by_cell
             .iter()
-            .filter(|(handle, _)| !state.protected.contains_key(handle))
+            .filter(|(handle, _)| state.protected_entry(**handle).is_none())
             .map(|(_, &count)| count)
             .sum();
         Ok(Stats {
@@ -970,9 +1012,9 @@ impl<T: Trace> Vm<T> {
             strong_scalars: state.strong_scalars,
             scoped_cells: state.scoped_cells,
             scoped_scalars: state.scoped_scalars,
-            protected_cells: state.protected.len(),
-            protected_refs: state.protected.values().map(|p| p.count).sum(),
-            protected_object_count: state.protected.len() + strong_unprotected,
+            protected_cells: state.protected_cells,
+            protected_refs: state.protected_refs,
+            protected_object_count: state.protected_cells + strong_unprotected,
             weaks: state.heap.weak_count(),
             leased_cells: state.leased_cells,
             active_resumes: state.active_resumes.len(),
@@ -987,9 +1029,21 @@ impl<T: Trace> Vm<T> {
     pub fn verify(&self) -> Result<(), &'static str> {
         let state = self.st().map_err(|_| "the VM is busy")?;
         state.heap.verify()?;
+        let actual_protected_cells = state.protected.iter().filter(|e| e.is_some()).count();
+        let actual_protected_refs: usize = state
+            .protected
+            .iter()
+            .flatten()
+            .map(|entry| entry.count)
+            .sum();
+        if actual_protected_cells != state.protected_cells
+            || actual_protected_refs != state.protected_refs
+        {
+            return Err("protected table counters disagree with protected slots");
+        }
         let strong_cells: usize = state.strong_by_cell.values().sum();
         let pending = usize::from(state.exception.is_some_and(|e| e.root.is_some()));
-        let expected = state.protected.len()
+        let expected = state.protected_cells
             + strong_cells
             + state.scoped_cells
             + state.leased_cells

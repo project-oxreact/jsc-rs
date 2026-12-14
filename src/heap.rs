@@ -260,19 +260,6 @@ impl<V> Slab<V> {
             .filter_map(|(i, e)| Some((i as u32, e.generation, e.value.as_mut()?)))
     }
 
-    // Drops every occupied slot for which `keep` is false.
-    fn retain(&mut self, mut keep: impl FnMut(u32, &V) -> bool) {
-        for index in 0..self.entries.len() {
-            let drop_it = match &self.entries[index].value {
-                Some(value) => !keep(index as u32, value),
-                None => false,
-            };
-            if drop_it {
-                self.take(index as u32);
-            }
-        }
-    }
-
     fn retired(&self) -> usize {
         self.entries.len() - self.len - self.free.len()
     }
@@ -664,6 +651,8 @@ pub struct Heap<T: Trace> {
     // Between collections the marks are exactly the old generation.
     // Eden only adds marks. Full clears the marks and starts from roots.
     marks: Vec<u32>,
+    // Reusable mark stack across collections to avoid per-GC reallocation.
+    work: Vec<u32>,
     // Slots cannot be recycled until sweep. Each non-clean slot is on
     // exactly one list, rebuilt on promotion or a full trace.
     young: Vec<u32>,
@@ -716,6 +705,7 @@ impl<T: Trace> Heap<T> {
             sweep: Sweeper::default(),
             slot_limit,
             marks: Vec::new(),
+            work: Vec::new(),
             young: Vec::new(),
             remembered: Vec::new(),
             conservative: Vec::new(),
@@ -770,7 +760,9 @@ impl<T: Trace> Heap<T> {
             self.sweep.reused = self.sweep.reused.saturating_add(1);
         }
         self.young.push(index);
-        self.marks.resize(self.cells.entries.len(), 0);
+        if self.marks.len() < self.cells.entries.len() {
+            self.marks.push(0);
+        }
         self.costs.update(&mut self.live_bytes, 0, cost);
         self.metrics.total_allocated_cells = self.metrics.total_allocated_cells.saturating_add(1);
         self.metrics.peak_live_cells = self.metrics.peak_live_cells.max(self.len());
@@ -814,12 +806,51 @@ impl<T: Trace> Heap<T> {
         cell.map(|c| &mut c.value).ok_or(HeapError::StaleHandle)
     }
 
+    /// Runs `f` with mutable access to a live cell in a single lookup,
+    /// recording the generational write barrier and settling cost updates.
+    /// If `f` unwinds, `pending_cost` remains armed so the next operation
+    /// reconciles the cell's cost identically to [`Self::get_mut`].
+    pub(crate) fn write<R>(
+        &mut self,
+        handle: Handle,
+        f: impl FnOnce(&mut T) -> R,
+    ) -> Result<R, HeapError> {
+        let key = handle.0;
+        if key.heap != self.id {
+            return Err(HeapError::WrongHeap);
+        }
+        if self.pending_cost.is_some() {
+            self.finish_write();
+        }
+        let cell = self
+            .cells
+            .get_mut(key.index, key.generation)
+            .filter(|c| c.age != Age::Pending)
+            .ok_or(HeapError::StaleHandle)?;
+        if cell.age == Age::Clean {
+            self.remembered.push(key.index);
+            cell.age = Age::Remembered;
+        }
+        self.pending_cost = Some(key.index);
+        let result = f(&mut cell.value);
+        let new_cost = cell.value.cost();
+        let old_cost = cell.cost;
+        cell.cost = new_cost;
+        self.pending_cost = None;
+        if new_cost != old_cost {
+            self.costs.update(&mut self.live_bytes, old_cost, new_cost);
+        }
+        Ok(result)
+    }
+
     // get_mut returns a plain &mut T. Only one such borrow can be
     // outstanding. Settle it before another write or any sweep, including
     // after an unwinding VM writer. Shared queries preview the same delta.
     pub(crate) fn finish_write(&mut self) {
-        if let Some(index) = self.pending_cost.take() {
-            let cell = self.cells.entries[index as usize].value.as_mut().unwrap();
+        if let Some(index) = self.pending_cost.take()
+            && let Some(entry) = self.cells.entries.get_mut(index as usize)
+            && let Some(cell) = entry.value.as_mut()
+        {
             self.costs.refresh(&mut self.live_bytes, cell);
         }
     }
@@ -969,7 +1000,8 @@ impl<T: Trace> Heap<T> {
             }
         }
         let mut report = Collection::default();
-        let mut work = Vec::new();
+        let mut work = std::mem::take(&mut self.work);
+        work.clear();
         match scope {
             CollectionScope::Full => self.marks.fill(0),
             CollectionScope::Eden => {
@@ -1001,7 +1033,7 @@ impl<T: Trace> Heap<T> {
             CollectionScope::Eden => {
                 for &index in &self.young {
                     let entry = &self.cells.entries[index as usize];
-                    if entry.value.as_ref().unwrap().roots != 0 {
+                    if entry.value.as_ref().is_some_and(|cell| cell.roots != 0) {
                         report.root_seeds += 1;
                         tracer.visit_slot(index, entry.generation);
                     }
@@ -1012,7 +1044,9 @@ impl<T: Trace> Heap<T> {
         let mut invalid = std::collections::HashSet::new();
         while let Some(index) = tracer.work.pop() {
             // A key being processed releases the ephemeron values that waited on it.
-            if let Some(values) = tracer.waiting.remove(&index) {
+            if !tracer.waiting.is_empty()
+                && let Some(values) = tracer.waiting.remove(&index)
+            {
                 for value in values {
                     tracer.ephemeron_marks += usize::from(tracer.mark(value));
                 }
@@ -1031,6 +1065,7 @@ impl<T: Trace> Heap<T> {
             }
         }
         let (stale_edges, ephemeron_marks) = (tracer.stale_edges, tracer.ephemeron_marks);
+        self.work = work;
 
         // Weak processing, after marking has reached its fixpoint.
         let marks = &self.marks;
@@ -1064,6 +1099,7 @@ impl<T: Trace> Heap<T> {
         // Prune only after the ephemeron fixed point, before dropping any
         // payloads. A survivor that acquired a shared edge provider must
         // join the conservative list even if it was previously clean.
+        let has_invalid = !invalid.is_empty();
         let mut freed = 0u128;
         let mut prune = |index: u32, cell: &mut Cell<T>| {
             if marks[index as usize] == 0 {
@@ -1072,7 +1108,8 @@ impl<T: Trace> Heap<T> {
             report.promoted_cells += usize::from(cell.age == Age::Young);
             cell.value.prune(&live);
             self.costs.refresh(&mut self.live_bytes, cell);
-            cell.age = if cell.value.can_skip_eden() && !invalid.contains(&index) {
+            cell.age = if cell.value.can_skip_eden() && (!has_invalid || !invalid.contains(&index))
+            {
                 Age::Clean
             } else {
                 Age::Conservative
@@ -1082,25 +1119,37 @@ impl<T: Trace> Heap<T> {
         match scope {
             CollectionScope::Full => {
                 self.conservative.clear();
-                for (index, _, cell) in self.cells.iter_mut() {
-                    if cell.age == Age::Pending {
-                        continue;
-                    }
-                    if defer && marks[index as usize] == 0 {
-                        freed += self.sweep.enqueue(index, cell);
-                    } else if prune(index, cell) {
-                        self.conservative.push(index);
-                    }
-                }
-                // Preserve the eager full sweep as an independent reference.
-                if !defer {
-                    self.cells.retain(|index, cell| {
-                        if marks[index as usize] == 0 {
-                            freed += cell.cost as u128;
-                            return false;
+                if defer {
+                    for (index, _, cell) in self.cells.iter_mut() {
+                        if cell.age == Age::Pending {
+                            continue;
                         }
-                        true
-                    });
+                        if marks[index as usize] == 0 {
+                            freed += self.sweep.enqueue(index, cell);
+                        } else if prune(index, cell) {
+                            self.conservative.push(index);
+                        }
+                    }
+                } else {
+                    for (index, &mark) in marks.iter().enumerate() {
+                        let dead = match self.cells.entries[index].value.as_mut() {
+                            None => false,
+                            Some(cell) if cell.age == Age::Pending => false,
+                            Some(cell) if mark == 0 => {
+                                freed += cell.cost as u128;
+                                true
+                            }
+                            Some(cell) => {
+                                if prune(index as u32, cell) {
+                                    self.conservative.push(index as u32);
+                                }
+                                false
+                            }
+                        };
+                        if dead {
+                            self.cells.take(index as u32);
+                        }
+                    }
                 }
             }
             CollectionScope::Eden => {
