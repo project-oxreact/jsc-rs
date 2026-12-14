@@ -201,3 +201,5 @@ uri ok => ["1%2C2","65%2C66"]
 proto join replaced !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
 toString deleted => ["[object Uint8Array]","[object Uint8Array]"]
 getOwnPropertyNames => []
+hasOwnProperty arg !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+toString non-callable => "TypeErrorNo default value"

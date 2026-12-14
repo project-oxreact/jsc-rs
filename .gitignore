@@ -1,1 +1,3 @@
 /target/
+/tools/parity/evidence/
+__pycache__/

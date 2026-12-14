@@ -64,6 +64,18 @@ pub(super) struct Prototypes {
     pub(super) intl: Value,
     pub(super) intl_locale: Value,
     intl_locale_constructor: Value,
+    pub(super) collator: Value,
+    pub(super) collator_compare: Value,
+    pub(super) list_format: Value,
+    pub(super) number_format: Value,
+    pub(super) number_format_target: Value,
+    pub(super) temporal: Value,
+    pub(super) temporal_plain_date: Value,
+    temporal_plain_date_constructor: Value,
+    pub(super) date_time_format: Value,
+    pub(super) date_time_format_target: Value,
+    pub(super) temporal_instant: Value,
+    temporal_instant_constructor: Value,
     object_constructor: Value,
     // Compare original identities when taking a data-only context snapshot.
     proto_accessors: (Value, Value),
@@ -143,6 +155,8 @@ pub(super) struct Prototypes {
     pub(super) set_iterator: Value,
     pub(super) array_iterator: Value,
     pub(super) array_values: Value,
+    /// `%ThrowTypeError%`.
+    pub(super) throw_type_error: Value,
     pub(super) typed_iterator_prototype: Value,
     pub(super) buffers: Option<typed::BufferPrototypes>,
     /// The prototypes of the `WebAssembly` constructors, where the global has
@@ -190,6 +204,18 @@ impl Prototypes {
             self.intl,
             self.intl_locale,
             self.intl_locale_constructor,
+            self.collator,
+            self.collator_compare,
+            self.list_format,
+            self.number_format,
+            self.number_format_target,
+            self.temporal,
+            self.temporal_plain_date,
+            self.temporal_plain_date_constructor,
+            self.date_time_format,
+            self.date_time_format_target,
+            self.temporal_instant,
+            self.temporal_instant_constructor,
             self.lookup_getter,
             self.lookup_setter,
             self.reflect,
@@ -230,6 +256,7 @@ impl Prototypes {
             self.set_iterator,
             self.array_iterator,
             self.array_values,
+            self.throw_type_error,
             self.typed_iterator_prototype,
             self.string_iterator,
             self.regexp_string_iterator,
@@ -341,9 +368,15 @@ impl Realm {
         let length = match kind {
             HostConstructor::Builtin(frame) => f64::from(frame.length()),
             HostConstructor::Error(AGGREGATE_ERROR) => 2.0,
-            HostConstructor::Error(SUPPRESSED_ERROR) | HostConstructor::TypedArray(Some(_)) => 3.0,
+            HostConstructor::Error(SUPPRESSED_ERROR)
+            | HostConstructor::TypedArray(Some(_))
+            | HostConstructor::TemporalPlainDate => 3.0,
             HostConstructor::Date => 7.0,
-            HostConstructor::TypedArray(None)
+            HostConstructor::IntlListFormat
+            | HostConstructor::IntlNumberFormat
+            | HostConstructor::IntlDateTimeFormat
+            | HostConstructor::IntlCollator
+            | HostConstructor::TypedArray(None)
             | HostConstructor::FunctionPrototype
             | HostConstructor::Disposable(_)
             | HostConstructor::Iterator
@@ -555,7 +588,16 @@ impl Realm {
             }),
             vec![],
         )?;
-        for (function, name) in [(getter, "get __proto__"), (setter, "set __proto__")] {
+        // Keep the object-space callbacks for ordinary inherited property
+        // access. Extracted accessors also need callable VM frames so that
+        // .call and .apply preserve primitive and nullish receivers.
+        for (function, name, frame) in [
+            (getter, "get __proto__", BuiltinFrame::ObjectGetProto),
+            (setter, "set __proto__", BuiltinFrame::ObjectSetProto),
+        ] {
+            self.host_constructors
+                .borrow_mut()
+                .insert(function, HostConstructor::Builtin(frame));
             self.register_owner(function);
             space.set_prototype_of(function, Some(function_prototype))?;
             for (key, value) in [
@@ -1073,6 +1115,16 @@ impl Realm {
             (CollectionKind::Map, CollectionFunction::RegExpProtoFlags),
         );
         let owner = self.globals.roots.borrow().len();
+        let register_legacy = |callee, setter| {
+            self.register_owner(callee);
+            self.collection_functions.borrow_mut().insert(
+                callee,
+                (
+                    CollectionKind::Map,
+                    CollectionFunction::RegExpLegacyAccessor { callee, setter },
+                ),
+            );
+        };
         for (name, field, writable) in [
             ("input", LegacyField::Input, true),
             ("$_", LegacyField::Input, true),
@@ -1096,7 +1148,29 @@ impl Realm {
         ] {
             let getter_weak = weak.clone();
             let getter = space.new_function(
-                Rc::new(move |_space, _call| {
+                Rc::new(move |_space, call| {
+                    if call.this != regexp_constructor {
+                        return Err(ObjError::TypeError(match field {
+                            LegacyField::Input => {
+                                "RegExp.input getter requires RegExp constructor as |this|"
+                            }
+                            LegacyField::LastMatch => {
+                                "RegExp.lastMatch getter require RegExp constructor as |this|"
+                            }
+                            LegacyField::LastParen => {
+                                "RegExp.lastParen getter require RegExp constructor as |this|"
+                            }
+                            LegacyField::LeftContext => {
+                                "RegExp.leftContext getter require RegExp constructor as |this|"
+                            }
+                            LegacyField::RightContext => {
+                                "RegExp.rightContext getter require RegExp constructor as |this|"
+                            }
+                            LegacyField::Capture(_) => {
+                                "RegExp.$N getters require RegExp constructor as |this|"
+                            }
+                        }));
+                    }
                     let realm = getter_weak.upgrade().ok_or(ObjError::NotAnObject)?;
                     let caller = realm.current_global();
                     realm.enter_global(owner);
@@ -1110,6 +1184,11 @@ impl Realm {
                 let setter_weak = weak.clone();
                 Some(space.new_function(
                     Rc::new(move |_space, call| {
+                        if call.this != regexp_constructor {
+                            return Err(ObjError::TypeError(
+                                "RegExp.input setters require RegExp constructor as |this|",
+                            ));
+                        }
                         let realm = setter_weak.upgrade().ok_or(ObjError::NotAnObject)?;
                         let value = call.args.first().copied().unwrap_or(Value::UNDEFINED);
                         let value = realm.load(value).map_err(|_| ObjError::NotAnObject)?;
@@ -1130,10 +1209,10 @@ impl Realm {
             };
             // JSC uses the legacy property name for both accessors.
             self.name_intrinsic(getter, function_prototype, name, 0.)?;
-            self.register_owner(getter);
+            register_legacy(getter, false);
             if let Some(setter) = setter {
                 self.name_intrinsic(setter, function_prototype, name, 1.)?;
-                self.register_owner(setter);
+                register_legacy(setter, true);
             }
             space.define_own_property(
                 regexp_constructor,
@@ -1188,8 +1267,8 @@ impl Realm {
         };
         self.name_intrinsic(multiline_getter, function_prototype, "multiline", 0.)?;
         self.name_intrinsic(multiline_setter, function_prototype, "multiline", 1.)?;
-        self.register_owner(multiline_getter);
-        self.register_owner(multiline_setter);
+        register_legacy(multiline_getter, false);
+        register_legacy(multiline_setter, true);
         space.define_own_property(
             regexp_constructor,
             &"multiline".into(),
@@ -1237,6 +1316,7 @@ impl Realm {
             &Descriptor::data(array_values, Some(true), Some(false), Some(true)),
         )?;
         self.install_bind(function_prototype)?;
+        let throw_type_error = self.install_restricted_properties(function_prototype)?;
         let query = |name: &'static str, frame| -> Result<Value, ObjError> {
             let function =
                 self.dynamic_intrinsic(function_prototype, name, HostConstructor::Builtin(frame))?;
@@ -1354,6 +1434,18 @@ impl Realm {
             space.define_own_property(
                 string,
                 &name.into(),
+                &Descriptor::data(Some(method), Some(true), Some(false), Some(true)),
+            )?;
+        }
+        for html in crate::strings::HtmlMethod::ALL {
+            let method = self.dynamic_intrinsic(
+                function_prototype,
+                html.name(),
+                HostConstructor::Builtin(BuiltinFrame::StringHtml(html)),
+            )?;
+            space.define_own_property(
+                string,
+                &html.name().into(),
                 &Descriptor::data(Some(method), Some(true), Some(false), Some(true)),
             )?;
         }
@@ -1534,6 +1626,7 @@ impl Realm {
         let reflect = self.install_reflect(global, object, function_prototype)?;
         let (date, date_constructor) = self.install_date(global, object, function_prototype)?;
         let intl = self.install_intl(global, object, function_prototype)?;
+        let temporal = self.install_temporal(global, object, function_prototype)?;
         let mut roots = Prototypes {
             script_lexicals: None,
             date,
@@ -1541,6 +1634,18 @@ impl Realm {
             intl: intl.namespace,
             intl_locale: intl.locale_prototype,
             intl_locale_constructor: intl.locale_constructor,
+            collator: intl.collator,
+            collator_compare: intl.collator_compare,
+            list_format: intl.list_format,
+            number_format: intl.number_format,
+            number_format_target: intl.number_format_target,
+            temporal: temporal.namespace,
+            temporal_plain_date: temporal.plain_date_prototype,
+            temporal_plain_date_constructor: temporal.plain_date_constructor,
+            date_time_format: intl.date_time_format,
+            date_time_format_target: intl.date_time_format_target,
+            temporal_instant: temporal.instant_prototype,
+            temporal_instant_constructor: temporal.instant_constructor,
             proto_accessors: (getter, setter),
             object_queries,
             define_getter,
@@ -1617,6 +1722,7 @@ impl Realm {
             set_iterator,
             array_iterator,
             array_values: array_values.ok_or(ObjError::NotAnObject)?,
+            throw_type_error,
             typed_iterator_prototype,
             buffers: None,
             wasm: None,

@@ -368,6 +368,7 @@ impl Runtime<'_> {
             Some(R::Symbol(_)) if construct => {
                 return Err(crate::interpreter::symbol_string_error());
             }
+            Some(R::Symbol(symbol)) => symbol.symbol_text()?,
             Some(value @ R::Object(object)) => {
                 // The compiler converts an argument that is written at the
                 // call, hooks and all. An object that arrives here came through

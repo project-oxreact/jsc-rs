@@ -3,7 +3,7 @@
 // See src/embedding/NOTICE for paths and original terms.
 
 use super::{OpaqueJSContext, Values, fresh_id};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::sync::atomic::AtomicPtr;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -21,14 +21,14 @@ struct Registry {
     private: HashMap<usize, AtomicPtr<c_void>>,
 }
 
-// Group storage already keeps every published object until group teardown.
-// Keep its creating realm for exactly that lifetime, without a Membership
+// Keep the creating realm until group teardown, without a Membership
 // (which would keep the group alive). Only a reverse lookup issues a
 // borrowed context handle independently of the explicit retain count.
 struct Realm {
     context: Arc<OpaqueJSContext>,
     borrowed: bool,
-    objects: Vec<usize>,
+    objects: HashSet<usize>,
+    survivors: usize,
 }
 
 static REGISTRY: LazyLock<Mutex<Registry>> = LazyLock::new(Mutex::default);
@@ -40,6 +40,9 @@ pub struct OpaqueJSContextGroup {
     members: usize,
     values: Arc<Mutex<Values>>,
     realms: Vec<usize>,
+    // Each evaluator that materializes the same symbol has a distinct VM
+    // cell. Its group token survives until the last binding is retired.
+    symbol_bindings: HashMap<usize, usize>,
 }
 
 /// One membership per registered context, independent of its retain count.
@@ -60,6 +63,7 @@ impl OpaqueJSContextGroup {
             members: 0,
             values: Arc::default(),
             realms: Vec::new(),
+            symbol_bindings: HashMap::new(),
         }
     }
 
@@ -106,6 +110,11 @@ impl OpaqueJSContextGroup {
         Some(id)
     }
 
+    // Routing via a live value is not a public borrow of its context token.
+    pub(super) fn realm(id: usize) -> Option<Arc<OpaqueJSContext>> {
+        Some(REGISTRY.lock().ok()?.realms.get(&id)?.context.clone())
+    }
+
     pub(super) fn borrowed(id: usize) -> Option<Arc<OpaqueJSContext>> {
         let registry = REGISTRY.lock().ok()?;
         let realm = registry.realms.get(&id)?;
@@ -137,8 +146,10 @@ impl OpaqueJSContextGroup {
         *count = next;
         if group.references == 0 && group.members == 0 {
             let retired = registry.groups.remove(&id).expect("registered group");
+            let mut contexts = Vec::new();
             for id in &retired.realms {
                 if let Some(realm) = registry.realms.remove(id) {
+                    contexts.push(realm.context);
                     for object in realm.objects {
                         registry.owners.remove(&object);
                         registry.private.remove(&object);
@@ -148,6 +159,7 @@ impl OpaqueJSContextGroup {
             // A final release may drop the entire heap. Keep that work
             // outside the registry lock used by unrelated groups.
             drop(registry);
+            drop(contexts);
             drop(retired);
         }
     }
@@ -172,7 +184,7 @@ impl OpaqueJSContext {
         objects: impl IntoIterator<Item = usize>,
         slots: &[(usize, *mut c_void)],
     ) -> Option<()> {
-        let context = Self::lookup(self.id)?;
+        let context = OpaqueJSContextGroup::realm(self.id).or_else(|| Self::lookup(self.id))?;
         let mut registry = REGISTRY.lock().ok()?;
         let Registry {
             groups,
@@ -183,23 +195,69 @@ impl OpaqueJSContext {
         let group = groups.get_mut(&self.group_id)?;
         let realm = realms.entry(self.id).or_insert_with(|| {
             group.realms.push(self.id);
-            let objects: Vec<_> = self.prototypes.ids().chain(self.failures).collect();
+            let objects: HashSet<_> = self.prototypes.ids().chain(self.failures).collect();
             for &token in &objects {
                 owners.insert(token, self.id);
             }
             Realm {
                 context,
                 borrowed: false,
+                survivors: 0,
                 objects,
             }
         });
         for object in objects {
             owners.insert(object, self.id);
-            realm.objects.push(object);
+            realm.objects.insert(object);
         }
         for &(object, data) in slots {
             registry.private.insert(object, AtomicPtr::new(data));
         }
         Some(())
+    }
+}
+
+impl OpaqueJSContext {
+    pub(super) fn bind_symbol(&self, id: usize) {
+        if let Ok(mut registry) = REGISTRY.lock()
+            && let Some(group) = registry.groups.get_mut(&self.group_id)
+        {
+            *group.symbol_bindings.entry(id).or_default() += 1;
+        }
+    }
+
+    pub(super) fn last_live_count(&self) -> Option<usize> {
+        Some(REGISTRY.lock().ok()?.realms.get(&self.id)?.survivors)
+    }
+
+    pub(super) fn retire_objects(&self, dead: &mut HashSet<usize>, survivors: usize) {
+        let Ok(mut registry) = REGISTRY.lock() else {
+            return;
+        };
+        if let Some(group) = registry.groups.get_mut(&self.group_id) {
+            dead.retain(|id| {
+                let Some(count) = group.symbol_bindings.get_mut(id) else {
+                    return true;
+                };
+                *count -= 1;
+                if *count != 0 {
+                    return false;
+                }
+                group.symbol_bindings.remove(id);
+                true
+            });
+        }
+        if let Some(realm) = registry.realms.get_mut(&self.id) {
+            realm.survivors = survivors;
+        }
+        // The context that created a C object may differ from the one
+        // that first promoted it into a VM.
+        for id in dead.iter() {
+            if let Some(creator) = registry.owners.remove(id)
+                && let Some(realm) = registry.realms.get_mut(&creator)
+            {
+                realm.objects.remove(id);
+            }
+        }
     }
 }

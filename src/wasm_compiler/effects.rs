@@ -77,7 +77,7 @@ pub(super) fn call(ctx: &Context<'_>, op: Op, layout: &mut Vec<Slot>) -> Option<
     let sig = ctx.types.get(ty)?;
     let split = layout.len().checked_sub(count as usize)?;
     for (i, &actual) in layout[split..].iter().enumerate() {
-        if actual != slot(sig.slot(false, i)?.coarse()) {
+        if actual != slot(sig.slot(false, i)?.coarse()?) {
             return None;
         }
     }
@@ -90,7 +90,7 @@ pub(super) fn call(ctx: &Context<'_>, op: Op, layout: &mut Vec<Slot>) -> Option<
         let Some(result) = sig.slot(true, i) else {
             return Some((tail, roots));
         };
-        layout.push(slot(result.coarse()));
+        layout.push(slot(result.coarse()?));
     }
     None
 }

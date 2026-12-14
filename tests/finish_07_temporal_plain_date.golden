@@ -1,0 +1,240 @@
+typeof Temporal: object
+tag Temporal: [object Temporal]
+Temporal proto: true
+global Temporal desc: true false true
+Temporal.PlainDate desc: true false true
+PlainDate.prototype desc: false false false
+PlainDate meta: 3 PlainDate 1 2 true [object Temporal.PlainDate]
+getter calendarId: false true function true get calendarId 0
+getter year: false true function true get year 0
+getter month: false true function true get month 0
+getter monthCode: false true function true get monthCode 0
+getter day: false true function true get day 0
+getter dayOfWeek: false true function true get dayOfWeek 0
+getter dayOfYear: false true function true get dayOfYear 0
+getter weekOfYear: false true function true get weekOfYear 0
+getter yearOfWeek: false true function true get yearOfWeek 0
+getter daysInWeek: false true function true get daysInWeek 0
+getter daysInMonth: false true function true get daysInMonth 0
+getter daysInYear: false true function true get daysInYear 0
+getter monthsInYear: false true function true get monthsInYear 0
+getter inLeapYear: false true function true get inLeapYear 0
+getter era: false true function true get era 0
+getter eraYear: false true function true get eraYear 0
+method withCalendar: true false true 1 withCalendar
+method add: true false true 1 add
+method subtract: true false true 1 subtract
+method with: true false true 1 with
+method equals: true false true 1 equals
+method toString: true false true 0 toString
+method toJSON: true false true 0 toJSON
+method valueOf: true false true 0 valueOf
+ctor valid: 2024-02-29
+ctor leap 2000: 2000-02-29
+ctor nonleap 1900: RangeError
+ctor nonleap 2100: RangeError
+ctor leap 0: 0000-02-29
+ctor leap -4: -000004-02-29
+ctor nonleap -100: RangeError
+ctor leap -400: -000400-02-29
+ctor min: -271821-04-19
+ctor below min: RangeError
+ctor max: +275760-09-13
+ctor above max: RangeError
+ctor trunc: 2024-02-29
+ctor -0: 0000-01-01
+ctor null year: 0000-01-01
+ctor year 10000: +010000-01-01
+ctor year -1: -000001-01-01
+ctor NaN: RangeError
+ctor Infinity: RangeError
+ctor -Infinity: RangeError
+ctor undef year: RangeError
+ctor 0 args: RangeError
+ctor 1 arg: RangeError
+ctor 2 args: RangeError
+ctor cal undef: 2024-01-01
+ctor cal iso8601: 2024-01-01
+ctor cal ISO8601: 2024-01-01
+ctor cal null: TypeError
+ctor cal num: TypeError
+ctor cal obj: TypeError
+ctor cal bad: RangeError
+ctor without new: TypeError
+ctor order ok: 2024-02-29 y,m,d
+ctor order NaN: RangeError y
+ctor order bad cal: TypeError y,m,d
+subclass: true true true 2024-02-29
+Reflect.construct: true true [object Object]
+bound ctor: true 2024-04-05
+fields 2024-02-29: iso8601 2024 2 M02 29 4 60 9 2024 7 29 366 12 true undefined undefined
+fields 1900-02-28: iso8601 1900 2 M02 28 3 59 9 1900 7 28 365 12 false undefined undefined
+fields 2000-02-29: iso8601 2000 2 M02 29 2 60 9 2000 7 29 366 12 true undefined undefined
+fields 2020-12-31: iso8601 2020 12 M12 31 4 366 53 2020 7 31 366 12 true undefined undefined
+fields 2021-01-01: iso8601 2021 1 M01 1 5 1 53 2020 7 31 365 12 false undefined undefined
+fields 2024-12-30: iso8601 2024 12 M12 30 1 365 1 2025 7 31 366 12 true undefined undefined
+fields 0000-01-01: iso8601 0 1 M01 1 6 1 52 -1 7 31 366 12 true undefined undefined
+fields -000001-12-31: iso8601 -1 12 M12 31 5 365 52 -1 7 31 365 12 false undefined undefined
+fields +010000-01-01: iso8601 10000 1 M01 1 6 1 52 9999 7 31 366 12 true undefined undefined
+from PlainDate: false 2024-02-29
+from PlainDate bad opts: RangeError
+from bag order: 2024-02-29 calendar,day,month,monthCode,year,overflow
+from bag bad opts after fields: TypeError day,month,year
+from constrain feb 31: 2023-02-28
+from reject feb 31: RangeError
+from constrain leap 1900: 1900-02-28
+from reject leap 1900: RangeError
+from constrain month 15: 2023-12-31
+from reject month 13: RangeError
+from huge day constrain: 2024-02-29
+from huge day reject: RangeError
+from huge year: RangeError
+from missing year: TypeError
+from missing day: TypeError
+from missing month: TypeError
+from day 0: RangeError
+from day 0.9: RangeError
+from day 1.9: 2024-01-01
+from month 0: RangeError
+from monthCode obj: 2024-02-01
+from monthCode num: TypeError
+from monthCode M00: RangeError
+from monthCode M00L: RangeError
+from monthCode M02L: RangeError
+from monthCode M13: RangeError
+from monthCode mismatch: RangeError
+from cal date str: 2024-02-29
+from cal PlainDate: 2024-02-29
+from prim num: TypeError
+from prim null: TypeError
+from prim undef: TypeError
+from str basic: 2024-02-29
+from str compact: 2024-02-29
+from str ext +: 2024-02-29
+from str ext -: -000400-02-29
+from str dt: 2024-02-29
+from str dt space: 2024-02-29
+from str multi cal: 2024-01-01
+from str Z: RangeError
+from str -000000: RangeError
+from str mixed sep: RangeError
+from str crit unknown: RangeError
+from str crit multi cal: RangeError
+from str nonleap 1900: RangeError
+from str unicode minus: RangeError
+from str bad opts: RangeError
+from bad str before opts: RangeError
+add getter order: 2024-02-29 days,hours,microseconds,milliseconds,minutes,months,nanoseconds,seconds,weeks,years,overflow
+add constrain jan31+1m: 2024-02-29
+add reject jan31+1m: RangeError
+add constrain feb29+1y: 2025-02-28
+add reject feb29+1y: RangeError
+add century 1900: 1900-03-01
+add century 2000: 2000-02-29
+add century 2100: 2100-03-01
+add 24h: 2024-02-29
+add 47h: 2024-02-29
+add -24h: 2024-02-29
+add -23h: 2024-03-01
+add str full: 2025-03-08
+add str lower: 2024-01-02
+add str P0D: 2024-03-01
+add str -PT24H: 2024-02-29
+add str PT24,5H: 2024-01-02
+add empty: TypeError
+add mixed sign: RangeError
+add non-int: RangeError
+add years 2^32: RangeError
+add bad opts: TypeError
+add overflow max: RangeError
+subtract 1m: 2024-02-29
+subtract 1m reject: RangeError
+subtract -P1D: 2024-02-29
+with getter order: 2025-03-15 calendar,timeZone,day,month,monthCode,year,overflow
+with constrain: 2024-02-29
+with reject: RangeError
+with monthCode: 2024-04-30
+with conflict: RangeError
+with PlainDate: TypeError
+with calendar: TypeError
+with timeZone: TypeError
+with empty: TypeError
+equals: true false
+compare: -1 0 1
+withCalendar iso: 2024-02-29
+withCalendar PlainDate: 2024-02-29
+withCalendar num: TypeError
+toString default: 2024-03-05
+toString auto: 2024-03-05
+toString always: 2024-03-05[u-ca=iso8601]
+toString never: 2024-03-05
+toString critical: 2024-03-05[!u-ca=iso8601]
+toString obj opt: 2024-03-05[u-ca=iso8601]
+toString undef opt: 2024-03-05
+toString bad opt: RangeError
+toString null opts: TypeError
+toString num opts: TypeError
+toJSON: 2024-03-05
+valueOf: TypeError
+bad receiver year: TypeError
+bad receiver add: TypeError
+bad receiver subtract: TypeError
+bad receiver with: TypeError
+bad receiver equals: TypeError
+bad receiver toString: TypeError
+bad receiver toJSON: TypeError
+bad receiver withCalendar: TypeError
+bad receiver year: TypeError
+bad receiver add: TypeError
+bad receiver subtract: TypeError
+bad receiver with: TypeError
+bad receiver equals: TypeError
+bad receiver toString: TypeError
+bad receiver toJSON: TypeError
+bad receiver withCalendar: TypeError
+bad receiver year: TypeError
+bad receiver add: TypeError
+bad receiver subtract: TypeError
+bad receiver with: TypeError
+bad receiver equals: TypeError
+bad receiver toString: TypeError
+bad receiver toJSON: TypeError
+bad receiver withCalendar: TypeError
+bad receiver year: TypeError
+bad receiver add: TypeError
+bad receiver subtract: TypeError
+bad receiver with: TypeError
+bad receiver equals: TypeError
+bad receiver toString: TypeError
+bad receiver toJSON: TypeError
+bad receiver withCalendar: TypeError
+bad receiver year: TypeError
+bad receiver add: TypeError
+bad receiver subtract: TypeError
+bad receiver with: TypeError
+bad receiver equals: TypeError
+bad receiver toString: TypeError
+bad receiver toJSON: TypeError
+bad receiver withCalendar: TypeError
+bad receiver year: TypeError
+bad receiver add: TypeError
+bad receiver subtract: TypeError
+bad receiver with: TypeError
+bad receiver equals: TypeError
+bad receiver toString: TypeError
+bad receiver toJSON: TypeError
+bad receiver withCalendar: TypeError
+proxy from: 2024-02-29 calendar,day,month,monthCode,year,opt:overflow
+throw getter from calendar: SyntaxError
+throw getter from day: URIError
+throw getter from overflow: EvalError
+throw getter add days: SyntaxError
+throw getter toString: URIError
+ctor symbol: TypeError
+ctor bigint: TypeError
+from symbol day: TypeError
+add bigint days: TypeError
+invalid ctor skips newTarget.prototype: RangeError false
+non-object newTarget.prototype fallback: true 2024-02-29
+shadow toString: shadowed
+cross-realm identity: true true true true false 2024-02-29 true true

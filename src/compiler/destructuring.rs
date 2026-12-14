@@ -260,9 +260,9 @@ impl Compiler<'_> {
                 }
                 Some(ObjectKey::Numeric(id) | ObjectKey::Computed(id)) => {
                     let raw = self.expr(p, *id, depth)?;
-                    let key = self.local()?;
-                    self.emit("op_to_property_key", &[Register(key), Register(raw)])?;
-                    key
+                    // Use the converted key for both Get and rest exclusion.
+                    let span = p.expr(*id).span;
+                    self.property_key_with_hooks(raw, (span.start.offset, span.end.offset))?
                 }
             };
             let value = self.get_member((source, key))?;

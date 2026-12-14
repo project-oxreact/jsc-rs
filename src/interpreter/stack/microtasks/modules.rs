@@ -123,15 +123,8 @@ impl Modules {
                 .collect();
             for dep in &module.dependencies {
                 let target = self.registry.instances[dep].body;
-                let root = self.bodies[target].cycle_root;
-                let wait = if self.bodies[id].cycle_root == root {
-                    target
-                } else {
-                    root
-                };
-                // A DFS back edge within an unfinished component is not a wait.
-                if wait < id {
-                    self.bodies[id].dependencies.push(wait);
+                if !self.bodies[id].dependencies.contains(&target) {
+                    self.bodies[id].dependencies.push(target);
                 }
             }
         }
@@ -229,14 +222,29 @@ impl Modules {
     }
 
     fn observe(&mut self, id: usize, target: R, namespace: R, queue: &mut VecDeque<Job>) {
-        let root = self.bodies[id].cycle_root;
+        let on_walk = self.walk.iter().any(|&(node, _)| node == id);
+        let root = match &self.bodies[id].state {
+            State::Fresh => id,
+            State::Failed(_) => id,
+            State::Pending | State::Done => {
+                let cycle_root = self.bodies[id].cycle_root;
+                if matches!(
+                    self.bodies[cycle_root].state,
+                    State::Pending | State::Failed(_)
+                ) {
+                    cycle_root
+                } else {
+                    id
+                }
+            }
+        };
         let body = &mut self.bodies[root];
         let result = match &body.state {
             State::Done => Ok(namespace),
             State::Failed(reason) => Err(reason.clone()),
             State::Fresh | State::Pending => {
                 body.observers.push((target, namespace));
-                if matches!(body.state, State::Fresh) {
+                if matches!(body.state, State::Fresh) && !on_walk {
                     self.walk.push((root, 0));
                 }
                 return;
@@ -323,13 +331,29 @@ impl Modules {
     ) -> Result<Option<usize>, Error> {
         while let Some(&(id, next)) = self.walk.last() {
             if let Some(&dep) = self.bodies[id].dependencies.get(next) {
-                match &self.bodies[dep].state {
+                if self.walk.iter().any(|&(node, _)| node == dep) {
+                    self.walk.last_mut().unwrap().1 += 1;
+                    continue;
+                }
+                let target = if matches!(self.bodies[dep].state, State::Fresh)
+                    || self.bodies[dep].cycle_root == self.bodies[id].cycle_root
+                {
+                    dep
+                } else {
+                    let root = self.bodies[dep].cycle_root;
+                    if matches!(self.bodies[root].state, State::Pending | State::Failed(_)) {
+                        root
+                    } else {
+                        dep
+                    }
+                };
+                match &self.bodies[target].state {
                     State::Fresh => {
-                        self.walk.push((dep, 0));
+                        self.walk.push((target, 0));
                         continue;
                     }
                     State::Pending => {
-                        self.bodies[dep].parents.push(id);
+                        self.bodies[target].parents.push(id);
                         self.bodies[id].pending += 1;
                     }
                     State::Failed(reason) => {
@@ -502,15 +526,15 @@ impl Modules {
     // Find one runnable synchronous predecessor. Dispatch it on the current
     // stack, then retry the original observation. No job checkpoint occurs.
     pub(in crate::interpreter::stack) fn inline_body(
-        &self,
-        mut id: usize,
+        &mut self,
+        root: usize,
         realm: &Rc<Realm>,
         budget: &mut usize,
-    ) -> Result<(usize, R), Error> {
+    ) -> Result<(Vec<usize>, R), Error> {
         // Readiness includes deferred and cyclic back edges. The scheduler
-        // intentionally drops both from its wait list, so using that list
-        // here would allow a suspended ancestor to be entered again.
-        let mut stack = vec![id];
+        // intentionally skips cyclic back edges while walking, so checking
+        // requested edges here catches any suspended ancestor before entering.
+        let mut stack = vec![root];
         let mut seen = std::collections::HashSet::new();
         while let Some(node) = stack.pop() {
             *budget = budget
@@ -537,37 +561,55 @@ impl Modules {
             }
             stack.extend(body.requested.iter().rev());
         }
+        let mut id = root;
+        let mut chain = vec![id];
+        let mut on_stack = std::collections::HashSet::from([id]);
         'walk: loop {
             let body = &self.bodies[id];
             *budget = budget
                 .checked_sub(1 + body.dependencies.len())
                 .ok_or(Error::BudgetExceeded(0))?;
             if let State::Failed(reason) = &body.state {
+                let reason = reason.clone();
+                for &node in &chain {
+                    if !matches!(self.bodies[node].state, State::Failed(_)) {
+                        self.bodies[node].state = State::Failed(reason.clone());
+                    }
+                }
                 return Err(Error::Thrown {
                     offset: 0,
-                    value: reason.clone(),
+                    value: reason,
                 });
             }
             if !matches!(body.state, State::Fresh) || body.has_await {
                 return Err(Error::Heap);
             }
             for &dep in &body.dependencies {
-                if !matches!(self.bodies[dep].state, State::Done) {
+                if !matches!(self.bodies[dep].state, State::Done) && on_stack.insert(dep) {
+                    chain.push(dep);
                     id = dep;
                     continue 'walk;
                 }
             }
-            return Ok((id, body.function.clone().ok_or(Error::Heap)?));
+            return Ok((chain, body.function.clone().ok_or(Error::Heap)?));
         }
     }
     pub(in crate::interpreter::stack) fn begin_inline(&mut self, id: usize) {
         self.bodies[id].state = State::Pending;
     }
-    pub(in crate::interpreter::stack) fn finish_inline(&mut self, id: usize, error: Option<R>) {
-        let body = &mut self.bodies[id];
+    pub(in crate::interpreter::stack) fn finish_inline(
+        &mut self,
+        chain: &[usize],
+        error: Option<R>,
+    ) {
         if let Some(error) = error {
-            body.state = State::Failed(error)
-        } else {
+            for &id in chain {
+                if !matches!(self.bodies[id].state, State::Failed(_)) {
+                    self.bodies[id].state = State::Failed(error.clone());
+                }
+            }
+        } else if let Some(&id) = chain.last() {
+            let body = &mut self.bodies[id];
             body.state = State::Done;
             if let Some(handle) = body.deferred {
                 self.deferred.0.remove(&handle);
@@ -598,7 +640,9 @@ impl Modules {
             }
             let body = &self.bodies[id];
             if body.has_await {
-                dependencies.push(body.cycle_root);
+                if !dependencies.contains(&body.cycle_root) {
+                    dependencies.push(body.cycle_root);
+                }
             } else {
                 stack.extend(body.requested.iter().rev());
             }

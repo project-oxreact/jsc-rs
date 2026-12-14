@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
-//! Realm-owned `Intl` namespace and `Intl.Locale`.
+//! Realm-owned Intl namespace, Locale, NumberFormat, ListFormat, Collator and DateTimeFormat.
 //!
 //! The namespace and the `Locale` constructor/prototype are installed per realm, so their
 //! identity, `new.target` handling and branding are realm-local. The locale itself is a
@@ -8,32 +8,53 @@
 //! `IntlObject.cpp`, `IntlLocale.cpp`, `IntlLocaleConstructor.cpp` and
 //! `IntlLocalePrototype.cpp` at the pinned revision; the notices are in `src/intl.rs`.
 
+mod collator;
+mod date;
+mod list;
+mod number;
 use super::*;
 use crate::intl::{Locale, LocaleOptions};
 use crate::property::Descriptor;
 use std::rc::Rc;
 
-/// The `Intl.Locale` data behind each branded object.
+/// Realm-owned branded slots. These tables do not root their keys.
 #[derive(Default)]
-pub(super) struct LocaleSlots(std::cell::RefCell<std::collections::HashMap<Value, Rc<Locale>>>);
+pub(super) struct LocaleSlots {
+    locales: RefCell<HashMap<Value, Rc<Locale>>>,
+    lists: RefCell<HashMap<Value, list::Formatter>>,
+    numbers: RefCell<HashMap<Value, Rc<number::Formatter>>>,
+    collators: RefCell<HashMap<Value, Rc<collator::Instance>>>,
+    dates: RefCell<HashMap<Value, Rc<date::Formatter>>>,
+}
 
 impl LocaleSlots {
     pub(super) fn get(&self, id: Value) -> Option<Rc<Locale>> {
-        self.0.borrow().get(&id).cloned()
+        self.locales.borrow().get(&id).cloned()
     }
 
     pub(super) fn set(&self, id: Value, locale: Rc<Locale>) {
-        self.0.borrow_mut().insert(id, locale);
+        self.locales.borrow_mut().insert(id, locale);
     }
 
     pub(super) fn retain(&self, mut live: impl FnMut(Value) -> bool) {
-        self.0.borrow_mut().retain(|id, _| live(*id));
+        self.collators.borrow_mut().retain(|id, _| live(*id));
+        self.lists.borrow_mut().retain(|id, _| live(*id));
+        self.dates.borrow_mut().retain(|id, _| live(*id));
+        self.numbers.borrow_mut().retain(|id, _| live(*id));
+        self.locales.borrow_mut().retain(|id, _| live(*id));
     }
 }
 
 /// The realm roots the `Intl` namespace owns.
 pub(super) struct IntlRoots {
     pub(super) namespace: Value,
+    pub(super) collator: Value,
+    pub(super) collator_compare: Value,
+    pub(super) list_format: Value,
+    pub(super) number_format: Value,
+    pub(super) number_format_target: Value,
+    pub(super) date_time_format: Value,
+    pub(super) date_time_format_target: Value,
     pub(super) locale_prototype: Value,
     pub(super) locale_constructor: Value,
 }
@@ -107,7 +128,140 @@ impl Realm {
             )?;
         }
 
+        let number_format = self.space.new_object(Some(object))?;
+        // The native constructor exposes its static method before length,
+        // name and prototype in own-property order.
+        let ctor = self.vm_function(function)?;
+        let method = |name| {
+            self.dynamic_intrinsic(
+                function,
+                name,
+                HostConstructor::Builtin(BuiltinFrame::IntlNumberMethod(name)),
+            )
+        };
+        define(
+            ctor,
+            "supportedLocalesOf",
+            method("supportedLocalesOf")?,
+            true,
+        )?;
+        self.name_intrinsic(ctor, function, "NumberFormat", 0.)?;
+        self.host_constructors
+            .borrow_mut()
+            .insert(ctor, HostConstructor::IntlNumberFormat);
+        define(namespace, "NumberFormat", ctor, true)?;
+        define(ctor, "prototype", number_format, false)?;
+        self.define_tag(number_format, "Intl.NumberFormat")?;
+        self.space.define_own_property(
+            number_format,
+            &"format".into(),
+            &Descriptor::accessor(Some(method("get format")?), None, Some(false), Some(true)),
+        )?;
+        for name in ["formatRange", "formatRangeToParts"] {
+            let range = method(name)?;
+            self.space.define_own_property(
+                range,
+                &"length".into(),
+                &Descriptor::data(Some(Value::number(2.)), None, None, None),
+            )?;
+            define(number_format, name, range, true)?;
+        }
+        for name in ["formatToParts", "resolvedOptions"] {
+            define(number_format, name, method(name)?, true)?;
+        }
+        define(number_format, "constructor", ctor, true)?;
+        let list_format = self.install_list_format(namespace, object, function)?;
+        // Without ICU there is no constructor, and these roots are unused.
+        let collator = self.space.new_object(Some(object))?;
+        let ctor = self.vm_function(function)?;
+        let collator_method = |name| {
+            self.dynamic_intrinsic(
+                function,
+                name,
+                HostConstructor::Builtin(BuiltinFrame::IntlCollatorMethod(name)),
+            )
+        };
+        let collator_compare = collator_method("compare")?;
+        if crate::collator::AVAILABLE {
+            define(
+                ctor,
+                "supportedLocalesOf",
+                collator_method("supportedLocalesOf")?,
+                true,
+            )?;
+            self.name_intrinsic(ctor, function, "Collator", 0.)?;
+            self.host_constructors
+                .borrow_mut()
+                .insert(ctor, HostConstructor::IntlCollator);
+            define(namespace, "Collator", ctor, true)?;
+            define(ctor, "prototype", collator, false)?;
+            self.define_tag(collator, "Intl.Collator")?;
+            self.space.define_own_property(
+                collator,
+                &"compare".into(),
+                &Descriptor::accessor(
+                    Some(collator_method("get compare")?),
+                    None,
+                    Some(false),
+                    Some(true),
+                ),
+            )?;
+            define(
+                collator,
+                "resolvedOptions",
+                collator_method("resolvedOptions")?,
+                true,
+            )?;
+            define(collator, "constructor", ctor, true)?;
+        }
+
+        let date_time_format = self.space.new_object(Some(object))?;
+        let datetime_method = |name| {
+            self.dynamic_intrinsic(
+                function,
+                name,
+                HostConstructor::Builtin(BuiltinFrame::IntlDateTimeMethod(name)),
+            )
+        };
+        let datetime = self.vm_function(function)?;
+        define(
+            datetime,
+            "supportedLocalesOf",
+            datetime_method("supportedLocalesOf")?,
+            true,
+        )?;
+        self.name_intrinsic(datetime, function, "DateTimeFormat", 0.)?;
+        self.host_constructors
+            .borrow_mut()
+            .insert(datetime, HostConstructor::IntlDateTimeFormat);
+        define(namespace, "DateTimeFormat", datetime, true)?;
+        define(datetime, "prototype", date_time_format, false)?;
+        self.define_tag(date_time_format, "Intl.DateTimeFormat")?;
+        self.space.define_own_property(
+            date_time_format,
+            &"format".into(),
+            &Descriptor::accessor(
+                Some(datetime_method("get format")?),
+                None,
+                Some(false),
+                Some(true),
+            ),
+        )?;
+        define(
+            date_time_format,
+            "resolvedOptions",
+            datetime_method("resolvedOptions")?,
+            true,
+        )?;
+        define(date_time_format, "constructor", datetime, true)?;
         Ok(IntlRoots {
+            collator,
+            collator_compare,
+            list_format,
+            number_format,
+            number_format_target: method("")?,
+            date_time_format,
+            date_time_format_target: datetime_method("")?,
             namespace,
             locale_prototype: prototype,
             locale_constructor: constructor,

@@ -43,7 +43,9 @@
 //! * Not modelled: weak finalizers and owners, `MarkedArgumentBuffer`, the
 //!   global object, microtasks, and any exception type beyond a [`Value`].
 
-use crate::heap::{Collection, Config, Handle, Heap, HeapError, RootId, Trace, Tracer, WeakId};
+use crate::heap::{
+    Collection, Config, Handle, Heap, HeapError, RootId, Telemetry, Trace, Tracer, WeakId,
+};
 use crate::values::{Kind, ValueBits};
 use core::fmt;
 use core::marker::PhantomData;
@@ -182,6 +184,16 @@ impl Value {
 #[must_use = "a thrown token must be propagated or passed to Vm::catch"]
 pub struct Thrown(());
 
+/// An owned, generation-checked strong root token issued by [`Vm::acquire_lease`].
+///
+/// Unlike [`Strong`] and [`Scope`], a lease does not borrow `&Vm`, so a
+/// worker-local embedding table can root protected handles, pending arguments,
+/// receivers, exceptions and return values without making every issued token an
+/// immortal root. Releasing a lease invalidates its generation immediately; a
+/// second release or lookup with a stale or foreign lease returns [`VmError`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct RootLease(RootId);
+
 /// Counters for the VM's reference bookkeeping.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Stats {
@@ -207,6 +219,8 @@ pub struct Stats {
     pub protected_object_count: usize,
     /// Registered weak handles, live or dead.
     pub weaks: usize,
+    /// Active owned [`RootLease`] tokens.
+    pub leased_cells: usize,
     /// Whether an exception is pending.
     pub exception_pending: bool,
     /// Live cells in the heap.
@@ -247,6 +261,7 @@ struct State<T: Trace> {
     scopes: usize,
     scoped_cells: usize,
     scoped_scalars: usize,
+    leased_cells: usize,
     exception: Option<Reg>,
 }
 
@@ -358,6 +373,7 @@ impl<T: Trace> Vm<T> {
                 scopes: 0,
                 scoped_cells: 0,
                 scoped_scalars: 0,
+                leased_cells: 0,
                 exception: None,
             }),
             deferred: RefCell::new(Vec::new()),
@@ -463,6 +479,39 @@ impl<T: Trace> Vm<T> {
             .and_then(|handle| state.protected.get(&handle))
             .map_or(0, |entry| entry.count);
         Ok(count)
+    }
+
+    /// Acquires an owned, generation-checked [`RootLease`] for a live cell.
+    /// Each call produces an independent lease that must be released with
+    /// [`Vm::release_lease`]. Scalars are refused with [`VmError::NotACell`].
+    pub fn acquire_lease(&self, value: Value) -> Result<RootLease, VmError> {
+        let handle = value.handle().ok_or(VmError::NotACell)?;
+        let mut state = self.st()?;
+        let root = state.heap.add_root(handle)?;
+        state.leased_cells += 1;
+        Ok(RootLease(root))
+    }
+
+    /// Returns the cell protected by `lease`, or fails if `lease` is stale or
+    /// belongs to another VM.
+    pub fn lease_value(&self, lease: RootLease) -> Result<Value, VmError> {
+        let state = self.st()?;
+        Ok(Value::Cell(state.heap.root_target(lease.0)?))
+    }
+
+    /// Releases a [`RootLease`] once and returns the cell it protected.
+    /// Releasing the same lease twice or releasing a foreign lease fails.
+    pub fn release_lease(&self, lease: RootLease) -> Result<Value, VmError> {
+        let mut state = self.st()?;
+        let handle = state.heap.root_target(lease.0)?;
+        state.heap.remove_root(lease.0)?;
+        state.leased_cells -= 1;
+        Ok(Value::Cell(handle))
+    }
+
+    /// Managed live counts and cumulative reclamation telemetry for this VM's heap.
+    pub fn telemetry(&self) -> Result<Telemetry, VmError> {
+        Ok(self.st()?.heap.telemetry())
     }
 
     /// Sets the pending exception, rooting it until it is cleared or caught.
@@ -620,6 +669,7 @@ impl<T: Trace> Vm<T> {
             protected_refs: state.protected.values().map(|p| p.count).sum(),
             protected_object_count: state.protected.len() + strong_unprotected,
             weaks: state.heap.weak_count(),
+            leased_cells: state.leased_cells,
             exception_pending: state.exception.is_some(),
             heap_cells: state.heap.len(),
             heap_roots: state.heap.root_count(),
@@ -633,7 +683,11 @@ impl<T: Trace> Vm<T> {
         state.heap.verify()?;
         let strong_cells: usize = state.strong_by_cell.values().sum();
         let pending = usize::from(state.exception.is_some_and(|e| e.root.is_some()));
-        let expected = state.protected.len() + strong_cells + state.scoped_cells + pending;
+        let expected = state.protected.len()
+            + strong_cells
+            + state.scoped_cells
+            + state.leased_cells
+            + pending;
         if expected != state.heap.root_count() {
             return Err("heap roots do not match the guards that own them");
         }

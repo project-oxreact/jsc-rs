@@ -285,13 +285,14 @@ impl Rope {
             return Ok(Self::empty());
         }
         Ok(Self {
+            // Preserve the seed of a one-unit repeat without scanning a shared buffer.
+            repeated: (len == 1).then(|| units[0]),
             root: Some(Rc::new(Node::Slice {
                 units,
                 start: 0,
                 len,
             })),
             length: len,
-            repeated: None,
         })
     }
 
@@ -311,9 +312,10 @@ impl Rope {
             return Some(Self::empty());
         }
         Some(Self {
+            // Preserve the seed of a one-unit repeat without scanning a shared buffer.
+            repeated: (len == 1).then(|| units[start]),
             root: Some(Rc::new(Node::Slice { units, start, len })),
             length: len,
-            repeated: None,
         })
     }
 
@@ -1585,6 +1587,17 @@ mod tests {
     #[test]
     fn a_rope_of_one_unit_says_which() {
         let unit = |units: &[u16]| Rope::from_units(units).unwrap();
+        let shared: std::sync::Arc<[u16]> = [7, 9].into();
+        assert_eq!(
+            Rope::from_shared_slice(shared, 1, 2)
+                .unwrap()
+                .repeated_unit(),
+            Some(9)
+        );
+        assert_eq!(
+            Rope::from_shared_units([7].into()).unwrap().repeated_unit(),
+            Some(7)
+        );
         assert_eq!(unit(&[]).repeated_unit(), None);
         assert_eq!(unit(&[7]).repeated_unit(), Some(7));
         assert_eq!(unit(&[7; 200]).repeated_unit(), Some(7));

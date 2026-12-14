@@ -10,6 +10,7 @@ mod generator;
 mod inline_activation;
 mod microtasks;
 mod pending;
+mod reflection;
 use super::object::{Direct, GeneratorState, HostSetup};
 pub(crate) use pending::Session;
 
@@ -261,6 +262,7 @@ struct Origin {
     label: bool,
     entry: bool,
     script: bool,
+    builtin: Option<BuiltinFrame>,
 }
 type OwnedBlock<B> = Rc<(Block<B>, Rc<[u16]>, Origin)>;
 
@@ -285,6 +287,12 @@ impl<B> Code<'_, B> {
     }
     fn loaded_entry(&self) -> bool {
         matches!(self, Self::Eval(unit) if unit.2.entry)
+    }
+    fn expression_text<'s>(&'s self, pc: usize, script: &'s [u16]) -> &'s [u16] {
+        self.expression_spans
+            .get(&pc)
+            .and_then(|&(start, end)| self.source(script).get(start..end))
+            .unwrap_or_default()
     }
     fn source<'s>(&'s self, script: &'s [u16]) -> &'s [u16] {
         match self {
@@ -537,6 +545,9 @@ struct Activation<'a, B> {
     #[cfg(feature = "dfg-tier")]
     dfg_entry_attempted: bool,
     global: usize,
+    // Direct calls can omit the callee object until reflection needs it.
+    direct_callee: Option<usize>,
+    direct_forwarder: bool,
     // Stack index of the lexical parent, which can differ from the caller.
     parent: Option<Link>,
     last_capture: Option<usize>,
@@ -555,7 +566,7 @@ struct Activation<'a, B> {
     trap: Option<Box<super::object::proxy::Trap>>,
     job_callback: bool,
     wasm: Option<WasmWork>,
-    deferred_body: Option<usize>,
+    deferred_body: Option<Vec<usize>>,
     // The first frame of a persistent embedding request. Its return or an
     // uncaught throw completes that request instead of resuming a caller,
     // which for a nested request is a suspended host call.
@@ -595,10 +606,7 @@ impl<'a, B> Activation<'a, B> {
             Some((code, pc)) => (code, *pc),
             None => (&self.block, offset),
         };
-        code.expression_spans
-            .get(&pc)
-            .and_then(|&(start, end)| code.source(script).get(start..end))
-            .unwrap_or_default()
+        code.expression_text(pc, script)
     }
 
     fn new(
@@ -634,6 +642,8 @@ impl<'a, B> Activation<'a, B> {
             dfg_entry_attempted: false,
             global: 0,
             builtin_origin: None,
+            direct_callee: None,
+            direct_forwarder: false,
             parent,
             last_capture: None,
             version: 0,
@@ -1087,6 +1097,12 @@ impl<'a, B: Copy> Stack<'a, B> {
                             | HostConstructor::WeakReference(_)
                             | HostConstructor::Disposable(_)
                             | HostConstructor::IntlLocale
+                            | HostConstructor::IntlListFormat
+                            | HostConstructor::IntlNumberFormat
+                            | HostConstructor::IntlDateTimeFormat
+                            | HostConstructor::IntlCollator
+                            | HostConstructor::TemporalPlainDate
+                            | HostConstructor::TemporalInstant
                             | HostConstructor::Wasm(_),
                         )
                         | None => BuiltinFrame::for_call(
@@ -1156,6 +1172,7 @@ impl<'a, B: Copy> Stack<'a, B> {
                     &call.receiver,
                     args,
                     site,
+                    || self.reflected_caller(&call.receiver, realm),
                 ),
             };
             return match result {
@@ -1335,6 +1352,13 @@ impl<'a, B: Copy> Stack<'a, B> {
         if let Some(Ok(value) | Err(Error::Thrown { value, .. })) = &self.completion {
             objects.register(value);
         }
+        if let Some(call) = &self.yielded {
+            objects.register(&call.function);
+            objects.register(&call.receiver);
+            for arg in &call.args {
+                objects.register(arg);
+            }
+        }
         self.tasks.trace(&mut objects, &mut pending);
         objects.follow(&mut pending)?;
         // A handler getter may have just returned a closure. The caller
@@ -1449,17 +1473,23 @@ impl<'a, B: Copy> Stack<'a, B> {
         realm: &Rc<Realm>,
         available: &mut usize,
     ) -> Result<(), Error> {
-        match answer {
+        let result = match answer {
             Ok(value) => {
                 let caller = self.last_mut().ok_or(Error::Heap)?;
                 realm.enter_global(caller.global);
                 caller.receive(value, realm)
             }
             Err(value) => {
-                let offset = self.last_mut().ok_or(Error::Heap)?.call_site;
+                let caller = self.last_mut().ok_or(Error::Heap)?;
+                let offset = caller.call_site;
+                realm.enter_global(caller.global);
                 self.raise(available, offset, value)
             }
+        };
+        if result.is_ok() {
+            self.tasks.suspended_hosts.pop();
         }
+        result
     }
 
     fn enter_builtin(
@@ -1478,6 +1508,17 @@ impl<'a, B: Copy> Stack<'a, B> {
         let parent = self.ancestor(0).ok_or(Error::Heap)?;
         if let Some(mut child) = self.activate(code, args, parent, None, realm, available)? {
             let caller = self.last_mut().ok_or(Error::Heap)?;
+            // Direct apply/construct calls expose their script caller while
+            // reading array-like arguments. A borrowed or bound invocation
+            // goes through a separate builtin or a different callee cell.
+            if matches!(
+                method,
+                BuiltinFrame::FunctionApply | BuiltinFrame::ReflectConstruct { .. }
+            ) && !matches!(&caller.block, Code::Eval(code) if code.2.builtin.is_some())
+                && let Some(&(_, Callee::Register(reg))) = caller.block.calls.get(&caller.call_site)
+            {
+                child.direct_forwarder = Some(caller.frame().0.read(reg)?) == function;
+            }
             child.builtin_origin = Some(caller.call_origin(caller.call_site));
             child.registers[child.block.locals + FIRST_ARGUMENT - 1] = receiver;
             if let Some(function) = function {
@@ -1496,7 +1537,6 @@ impl<'a, B: Copy> Stack<'a, B> {
         index: usize,
         parent: Link,
         code: &Code<'a, B>,
-        script_source: &[u16],
         declaration: bool,
     ) -> Result<RuntimeValue, Error> {
         Ok(
@@ -1513,11 +1553,12 @@ impl<'a, B: Copy> Stack<'a, B> {
                     index,
                     parent,
                     &code.kind,
+                    code.strict,
                     code.function_info.as_ref(),
                     || match code {
                         Code::Script(_) | Code::Owned(_) => realm
                             .script_text
-                            .get_or_init(|| Rc::from(script_source))
+                            .get_or_init(|| Rc::from(self.traces.script.as_ref()))
                             .clone(),
                         Code::Eval(unit) => unit.1.clone(),
                     },
@@ -2005,13 +2046,17 @@ fn builtin_code<'a, B: ScriptHost>(
     cache: &mut HashMap<BuiltinFrame, Code<'a, B>>,
     method: BuiltinFrame,
 ) -> Result<Code<'a, B>, Error> {
-    let code =
-        match cache.entry(method) {
-            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-            std::collections::hash_map::Entry::Vacant(entry) => entry.insert(Code::Eval(Rc::new(
-                (B::compile_builtin(method)?, Rc::from([]), Origin::default()),
-            ))),
-        };
+    let code = match cache.entry(method) {
+        std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+        std::collections::hash_map::Entry::Vacant(entry) => entry.insert(Code::Eval(Rc::new((
+            B::compile_builtin(method)?,
+            Rc::from([]),
+            Origin {
+                builtin: Some(method),
+                ..Origin::default()
+            },
+        )))),
+    };
     Ok(code.clone())
 }
 
@@ -2470,6 +2515,8 @@ fn try_baseline_call_fast_path<'a, B: ScriptHost>(
         }
         if let Some(identity) = callee_val {
             child.registers[callee.locals + CALLEE] = identity;
+        } else {
+            child.direct_callee = Some(callee_index);
         }
         if let Some(proto_root) = construct_proto {
             child.constructing = true;
@@ -3824,14 +3871,8 @@ fn drive_in_place<B: ScriptHost>(
                             "op_new_func_exp"
                         },
                     })?;
-                let callback = stack.callback(
-                    &realm,
-                    index,
-                    parent,
-                    &functions[index],
-                    script_source,
-                    declaration,
-                )?;
+                let callback =
+                    stack.callback(&realm, index, parent, &functions[index], declaration)?;
                 stack.last_mut().unwrap().frame().0.write(dst, callback)?;
             }
             Exit::Return(value) => {
@@ -3878,13 +3919,13 @@ fn drive_in_place<B: ScriptHost>(
                 } else {
                     value
                 };
-                if let Some(id) = active.deferred_body.take() {
+                if let Some(chain) = active.deferred_body.take() {
                     stack
                         .tasks
                         .modules
                         .as_mut()
                         .ok_or(Error::Heap)?
-                        .finish_inline(id, None);
+                        .finish_inline(&chain, None);
                 }
                 if let Some(ModulePlan::Graph { bodies, .. }) = block.module_plan.as_deref() {
                     let importing = stack.tasks.installing.take();
@@ -4418,9 +4459,15 @@ fn drive_in_place<B: ScriptHost>(
                     }
                     active.call_site = offset;
                     active.dst = Destination::Register(dst);
+                    let function = function.ok_or(Error::Heap)?;
+                    let mut roots = Vec::with_capacity(args.len() + 2);
+                    roots.push(function.clone());
+                    roots.push(receiver.clone());
+                    roots.extend(args.iter().cloned());
+                    stack.tasks.suspended_hosts.push(roots);
                     stack.yielded = Some(HostCall {
                         id,
-                        function: function.ok_or(Error::Heap)?,
+                        function,
                         receiver,
                         args,
                         construct,
@@ -4743,7 +4790,6 @@ fn drive_in_place<B: ScriptHost>(
                                             index,
                                             parent,
                                             callee,
-                                            script_source,
                                             // Immediately invoked anonymous expressions are fresh.
                                             info.is_some_and(|info| info.name.is_some()),
                                         )?)
@@ -4859,14 +4905,18 @@ fn drive_in_place<B: ScriptHost>(
                                         )?;
                                         continue;
                                     }
-                                    let text = active.call_text(offset, script_source);
+                                    let (origin, pc) = active.call_origin(offset);
+                                    let text = origin.expression_text(pc, script_source);
                                     match Runtime::new(&realm).call_collection_function(
                                         method,
                                         &receiver,
                                         &args,
                                         Site { offset, text },
+                                        || stack.reflected_caller(&receiver, &realm),
                                     ) {
-                                        Ok(result) => active.frame().0.write(dst, result)?,
+                                        Ok(result) => {
+                                            stack.frame(id).frame().0.write(dst, result)?
+                                        }
                                         Err(error) => stack.raise(
                                             &mut available,
                                             offset,
@@ -4975,6 +5025,8 @@ fn drive_in_place<B: ScriptHost>(
                                 )?;
                                 continue;
                             }
+                        } else {
+                            child.direct_callee = Some(index);
                         }
                         child.registers[callee.locals + FIRST_ARGUMENT - 1] = receiver;
                         stack.push(child);
@@ -5072,13 +5124,13 @@ fn unwind<B: Copy>(
             return Ok(None);
         }
         let request = frame.request;
-        if let Some(id) = frame.deferred_body.take() {
+        if let Some(chain) = frame.deferred_body.take() {
             stack
                 .tasks
                 .modules
                 .as_mut()
                 .ok_or(Error::Heap)?
-                .finish_inline(id, Some(value.clone()));
+                .finish_inline(&chain, Some(value.clone()));
         } else if frame.job_callback {
             let promise = frame.async_promise.take();
             stack.pop(available);
@@ -5102,4 +5154,199 @@ fn unwind<B: Copy>(
         }
     }
     Ok(Some(value))
+}
+
+#[cfg(test)]
+mod suspended_host_root_tests {
+    use crate::compiler::{Persistent, PersistentOutcome as Outcome, PersistentStep as Step};
+    use crate::interpreter::{Error, RuntimeValue, Word};
+
+    const BUDGET: usize = 200_000;
+
+    fn units(s: &str) -> Vec<u16> {
+        s.encode_utf16().collect()
+    }
+
+    fn install_host(session: &Persistent, id: u32, name: &str) {
+        let f = session
+            .embedded_function(id, &units(name), 1.0, false)
+            .unwrap();
+        session.define_global(&units(name), &f).unwrap();
+    }
+
+    #[test]
+    fn suspended_host_call_keeps_applied_and_bound_closures_alive_through_gc_and_reclaims_after_resume()
+     {
+        let mut session = Persistent::new().unwrap();
+        install_host(&session, 1, "host");
+
+        let baseline = session.collect(&[]).unwrap();
+
+        // Closure is expanded into HostCall.args via Function.prototype.apply;
+        // nested script drops the source array before a full GC runs.
+        let Step::Host(call) = session
+            .begin(
+                &units(
+                    "var arr = [(function(x) { return () => ++x; })(40)]; \
+                     var res = host.apply(null, arr); res()",
+                ),
+                BUDGET,
+            )
+            .unwrap()
+        else {
+            panic!("expected suspended host call");
+        };
+        assert_eq!(call.id, 1);
+        assert_eq!(call.args.len(), 1);
+
+        // Drop the array element in nested JS and force full GC while suspended.
+        let Step::Done(Outcome::Value(_)) =
+            session.begin(&units("arr.length = 0;"), BUDGET).unwrap()
+        else {
+            panic!("expected nested script completion");
+        };
+        session.collect(&[]).unwrap();
+
+        // Invoke the closure received in call.args[0] during suspension.
+        let Step::Done(Outcome::Value(first)) = session
+            .call(call.args[0].clone(), Word::UNDEFINED.into(), &[], BUDGET)
+            .unwrap()
+        else {
+            panic!("expected closure call to succeed while suspended");
+        };
+        assert_eq!(first.to_string(), "41");
+
+        // Second GC while still suspended, then resume returning the closure to JS.
+        session.collect(&[]).unwrap();
+        let Step::Done(Outcome::Value(second)) = session.resume(Ok(call.args[0].clone())).unwrap()
+        else {
+            panic!("expected resumed script completion");
+        };
+        assert_eq!(second.to_string(), "42");
+        drop(call);
+
+        // Clear globals and confirm suspended-host roots were popped on resume.
+        let Step::Done(Outcome::Value(_)) = session
+            .begin(&units("arr = null; res = null;"), BUDGET)
+            .unwrap()
+        else {
+            panic!("expected cleanup completion");
+        };
+        let after = session.collect(&[]).unwrap();
+        assert!(
+            after <= baseline + 4096,
+            "expected reclaimed bytes ({after}) near baseline ({baseline})"
+        );
+    }
+
+    #[test]
+    fn nested_suspended_host_calls_thrown_closures_and_abort_clean_up_roots() {
+        let mut session = Persistent::new().unwrap();
+        install_host(&session, 1, "outerHost");
+        install_host(&session, 2, "innerHost");
+
+        let baseline = session.collect(&[]).unwrap();
+
+        // Outer call suspends with a bound closure receiver and argument.
+        let Step::Host(outer) = session
+            .begin(
+                &units(
+                    "var b = outerHost.bind({ tag: 'recv' }, (function(s) { return () => s; })('outer')); \
+                     var out = ''; \
+                     try { b(); } catch (e) { out = e(); } \
+                     out",
+                ),
+                BUDGET,
+            )
+            .unwrap()
+        else {
+            panic!("expected outer host call");
+        };
+        assert_eq!(outer.id, 1);
+
+        // Clear the bound function global and trigger a nested host call + GC.
+        let Step::Host(inner) = session
+            .begin(
+                &units(
+                    "b = null; \
+                     var a = [(function(s) { return () => s; })('inner')]; \
+                     innerHost.apply(null, a)",
+                ),
+                BUDGET,
+            )
+            .unwrap()
+        else {
+            panic!("expected inner host call");
+        };
+        assert_eq!(inner.id, 2);
+
+        let Step::Done(Outcome::Value(_)) = session.begin(&units("a.length = 0;"), BUDGET).unwrap()
+        else {
+            panic!();
+        };
+        session.collect(&[]).unwrap();
+
+        // Both inner and outer closures must still have intact lexical frames.
+        let Step::Done(Outcome::Value(inner_res)) = session
+            .call(inner.args[0].clone(), Word::UNDEFINED.into(), &[], BUDGET)
+            .unwrap()
+        else {
+            panic!();
+        };
+        assert_eq!(inner_res.to_string(), "inner");
+
+        let Step::Done(Outcome::Value(outer_res)) = session
+            .call(outer.args[0].clone(), Word::UNDEFINED.into(), &[], BUDGET)
+            .unwrap()
+        else {
+            panic!();
+        };
+        assert_eq!(outer_res.to_string(), "outer");
+
+        // Resume inner normally, then resume outer by throwing the outer closure to JS catch.
+        let Step::Done(Outcome::Value(_)) = session.resume(Ok(Word::UNDEFINED.into())).unwrap()
+        else {
+            panic!();
+        };
+        session.collect(&[]).unwrap();
+        let Step::Done(Outcome::Value(caught)) =
+            session.resume(Err(outer.args[0].clone())).unwrap()
+        else {
+            panic!("expected outer catch to evaluate thrown closure");
+        };
+        assert_eq!(caught.to_string(), "outer");
+        drop(inner);
+        drop(outer);
+
+        // Exercise budget abort during suspension so suspended_hosts is cleared cleanly.
+        let Step::Host(aborted_call) = session
+            .begin(
+                &units("var tmp = [(function(x) { return () => x; })('abort')]; outerHost.apply(null, tmp)"),
+                BUDGET,
+            )
+            .unwrap()
+        else {
+            panic!();
+        };
+        assert!(matches!(
+            session.begin(&units("for (let i = 0; i < 100000; i++) {}"), 500),
+            Err(Error::BudgetExceeded(_))
+        ));
+        assert!(matches!(
+            session.resume(Ok(RuntimeValue::from(Word::UNDEFINED))),
+            Err(Error::BudgetExceeded(_))
+        ));
+        drop(aborted_call);
+        let Step::Done(Outcome::Value(_)) = session
+            .begin(&units("a = null; tmp = null; out = '';"), BUDGET)
+            .unwrap()
+        else {
+            panic!();
+        };
+        let after = session.collect(&[]).unwrap();
+        assert!(
+            after <= baseline + 4096,
+            "expected reclaimed bytes ({after}) near baseline ({baseline})"
+        );
+    }
 }

@@ -4024,6 +4024,12 @@ impl Program {
         if count >= spec.max {
             return false;
         }
+        // Past the minimum an empty iteration is rejected, so one that cannot
+        // consume input can only fail. Trying it anyway walks every inner
+        // level again, which is cubic in the depth of the chain.
+        if count >= spec.min && !self.can_consume(body, context, position, direction) {
+            return false;
+        }
         let snapshot = context.captures.clone();
         if !clear_captures(context, spec.captures) {
             return false;
@@ -4073,6 +4079,24 @@ impl Program {
         }
         context.captures = snapshot;
         false
+    }
+
+    /// Whether `body` might consume input at `position`. Only the end of the
+    /// input and a mismatching single-code-point atom answer no.
+    fn can_consume(
+        &self,
+        body: &Node,
+        context: &mut Context<'_>,
+        position: usize,
+        direction: Direction,
+    ) -> bool {
+        let at_end = match direction {
+            Direction::Forward => position >= context.input.len(),
+            Direction::Backward => position == 0,
+        };
+        !at_end
+            && (!matches!(body, Node::Char(_) | Node::Any | Node::Class(_))
+                || self.match_node(body, context, position, direction, &mut |_, _| true))
     }
 
     fn match_backreference(

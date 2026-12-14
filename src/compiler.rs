@@ -145,6 +145,7 @@ mod intl;
 mod intrinsics;
 mod iterator_helpers;
 mod set_superset;
+pub(crate) mod temporal;
 mod typed;
 pub use hot_blocks::{BaselineCandidate, DfgCandidate, LoopLivenessError};
 mod atomics;
@@ -1155,6 +1156,7 @@ pub mod application;
 /// It has no shell globals and one realm, owned by whoever holds the session.
 pub(crate) struct Persistent {
     inner: interpreter::Persistent<Builtin>,
+    pub(crate) handles: PersistentHandles,
     zone: date::Zone,
 }
 
@@ -1171,18 +1173,39 @@ mod host_call_tests;
 #[cfg(test)]
 mod persistent_tests;
 
+/// The embedding worker owns the only strong VM references behind opaque
+/// tokens. Heap identities include the heap, slot and generation.
+#[derive(Default)]
+pub(crate) struct PersistentHandles {
+    pub(crate) ids: std::collections::HashMap<crate::handles::Value, usize>,
+    pub(crate) roots: std::collections::HashMap<usize, std::rc::Rc<RuntimeValue>>,
+    pub(crate) hosts: std::collections::HashMap<u32, usize>,
+    pub(crate) next_host: u32,
+}
+
 impl Persistent {
+    pub(crate) fn global_this(&self) -> std::result::Result<RuntimeValue, interpreter::Error> {
+        self.inner.global_this()
+    }
+
+    pub(crate) fn root_handle(&mut self, token: usize, value: RuntimeValue) {
+        let value = std::rc::Rc::new(value);
+        self.inner.track_handle(&value);
+        self.handles.roots.insert(token, value);
+    }
+
     pub(crate) fn new() -> Option<Self> {
         let mut root = compile_with_shell(&[], false).ok()?.main;
-        root.global_eval = Some(eval::session_compiler());
+        root.global_eval = Some(eval::session_compiler(false));
         let inner = interpreter::Persistent::new(
             root,
-            eval::session_compiler(),
+            eval::session_compiler(false),
             interpreter::Agent::default(),
         )
         .ok()?;
         Some(Self {
             inner,
+            handles: PersistentHandles::default(),
             zone: date::Zone::default(),
         })
     }
@@ -1274,7 +1297,22 @@ impl Persistent {
     ) -> std::result::Result<PersistentStep, interpreter::Error> {
         let zone = &mut self.zone;
         self.inner
-            .begin(source, budget, shell_print(), host_call(zone))
+            .begin(source, None, budget, shell_print(), host_call(zone))
+    }
+
+    pub(crate) fn begin_with_receiver(
+        &mut self,
+        source: &[u16],
+        receiver: RuntimeValue,
+        budget: usize,
+    ) -> std::result::Result<PersistentStep, interpreter::Error> {
+        self.inner.begin(
+            source,
+            Some((eval::session_compiler(true), receiver)),
+            budget,
+            shell_print(),
+            host_call(&mut self.zone),
+        )
     }
 
     #[allow(dead_code)] // Used by the tests until the embedding layer calls it.
@@ -1365,6 +1403,7 @@ impl Persistent {
         self.inner.is_suspended()
     }
 
+    #[cfg(test)]
     /// Run one top-level script to its end. A call of an embedder function
     /// is refused with a TypeError the script can catch.
     pub(crate) fn evaluate(
@@ -2044,6 +2083,7 @@ impl<'a> Compiler<'a> {
                 "Proxy"
                     | "JSON"
                     | "Intl"
+                    | "Temporal"
                     | "encodeURI"
                     | "encodeURIComponent"
                     | "decodeURI"
@@ -2338,9 +2378,8 @@ impl<'a> Compiler<'a> {
                         Some(_) => None,
                         None if self.builtin(name).is_some() => Some("function"),
                         None => match name.as_str() {
-                            "Math" | "globalThis" | "WebAssembly" | "JSON" | "Intl" => {
-                                Some("object")
-                            }
+                            "Math" | "globalThis" | "WebAssembly" | "JSON" | "Intl"
+                            | "Temporal" => Some("object"),
                             "Date" | "Promise" => Some("function"),
                             "drainMicrotasks" | "createGlobalObject" | "runString"
                             | "checkModuleSyntax" | "checkScriptSyntax" | "setTimeout" | "quit"

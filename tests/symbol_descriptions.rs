@@ -223,6 +223,7 @@ fn the_symbol_text_is_an_out_of_memory_error_when_it_is_too_long() {
     );
     for text in [
         "String(s)",
+        "Reflect.apply(String, null, [s])",
         "s.toString()",
         "Symbol.prototype.toString.call(s)",
         "[s].toLocaleString()",

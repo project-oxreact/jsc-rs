@@ -411,8 +411,12 @@ impl Runtime<'_> {
         receiver: &R,
         args: &[R],
         site: Site<'_>,
+        caller: impl FnOnce() -> Result<R, Error>,
     ) -> Result<R, Error> {
         let offset = site.offset;
+        if let CollectionFunction::FunctionReflection { key, setter } = function.1 {
+            return self.function_reflection(receiver, key, setter, site, caller);
+        }
         if let CollectionFunction::TypedMethod(method) = function.1 {
             let R::Object(view) = receiver else {
                 return Err(self.throw_type_error("Receiver should be a typed array view", site));
@@ -444,8 +448,13 @@ impl Runtime<'_> {
         offset: usize,
     ) -> Result<R, Error> {
         match method {
-            CollectionFunction::TypedMethod(_) => unreachable!(),
+            CollectionFunction::TypedMethod(_) | CollectionFunction::FunctionReflection { .. } => {
+                unreachable!()
+            }
             CollectionFunction::Identity => return Ok(receiver.clone()),
+            CollectionFunction::ThrowTypeError => {
+                return Err(self.throw_restricted(Site { offset, text: &[] }));
+            }
             CollectionFunction::Symbol(method) => {
                 return self.symbol_method(method, args, Site { offset, text: &[] });
             }
@@ -466,6 +475,25 @@ impl Runtime<'_> {
                     .regexp_proto_source_value(receiver)
                     .map_err(|error| self.fail(error, Site { offset, text: &[] }))?;
                 return self.realm().load(value).map_err(|_| Error::Heap);
+            }
+            CollectionFunction::RegExpLegacyAccessor { callee, setter } => {
+                // Only the constructor itself can be the receiver. No primitive
+                // has that identity, so avoid materializing primitive wrappers.
+                let this = match receiver {
+                    R::Object(object) => object.identity(),
+                    _ => Value::UNDEFINED,
+                };
+                let argument = args
+                    .first()
+                    .filter(|_| setter)
+                    .map(|value| self.realm().store(value.clone()))
+                    .transpose()?;
+                let result = self
+                    .realm()
+                    .space
+                    .call(callee, this, argument.as_slice())
+                    .map_err(|error| self.fail(error, Site { offset, text: &[] }))?;
+                return self.realm().load(result);
             }
             CollectionFunction::RegExpProtoFlags => {
                 let value = self
@@ -640,13 +668,16 @@ impl Runtime<'_> {
             | CollectionFunction::RegExpProtoFlag(_, _)
             | CollectionFunction::RegExpProtoSource
             | CollectionFunction::RegExpProtoFlags
+            | CollectionFunction::RegExpLegacyAccessor { .. }
             | CollectionFunction::SymbolPrototype(_)
             | CollectionFunction::SymbolDescription
             | CollectionFunction::PrimitivePrototype(_)
             | CollectionFunction::NumberStatic(_)
             | CollectionFunction::BigIntStatic(_)
             | CollectionFunction::StringNext
-            | CollectionFunction::StringIterator => unreachable!(),
+            | CollectionFunction::StringIterator
+            | CollectionFunction::FunctionReflection { .. }
+            | CollectionFunction::ThrowTypeError => unreachable!(),
             CollectionFunction::Size => {
                 let size = self
                     .realm()

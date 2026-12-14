@@ -1,0 +1,6 @@
+{"expr": "new Proxy({}, {}) + 1", "source": "print(new Proxy({}, {}) + 1)", "status": 0, "stdout": "[object Object]1\n", "stderr": ""}
+{"expr": "2 / new Proxy({}, {})", "source": "print(2 / new Proxy({}, {}))", "status": 0, "stdout": "NaN\n", "stderr": ""}
+{"expr": "2 & new Proxy({}, {})", "source": "print(2 & new Proxy({}, {}))", "status": 0, "stdout": "0\n", "stderr": ""}
+{"expr": "new Proxy({}, {}) == 'x'", "source": "print(new Proxy({}, {}) == 'x')", "status": 0, "stdout": "false\n", "stderr": ""}
+{"expr": "'x' > new Proxy({}, {})", "source": "print('x' > new Proxy({}, {}))", "status": 0, "stdout": "true\n", "stderr": ""}
+{"expr": "-new Proxy({}, {})", "source": "print(-new Proxy({}, {}))", "status": 0, "stdout": "NaN\n", "stderr": ""}

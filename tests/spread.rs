@@ -11,6 +11,10 @@ fn script(source: &str) -> Script {
 
 const CASES: &[(&str, &str)] = &[
     (
+        "print(({}).hasOwnProperty(...['x']),({x:1}).hasOwnProperty(...['x']))",
+        "false true",
+    ),
+    (
         "function f(){return arguments.length} print(f.call(null,...[]))",
         "0",
     ),
@@ -379,11 +383,7 @@ fn unsupported_spreads() {
     ));
     // These keys may resolve to script shadows. Reject virtual builtins
     // at lookup, before a missing value can silently short-circuit.
-    for source in [
-        "let k='push'; [][k](...[1])",
-        "[].push?.(...[1])",
-        "({}).hasOwnProperty(...['x'])",
-    ] {
+    for source in ["let k='push'; [][k](...[1])", "[].push?.(...[1])"] {
         assert!(
             matches!(
                 script(source).execute_value(1000),

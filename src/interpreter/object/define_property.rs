@@ -179,6 +179,58 @@ fn descriptor_from_args(
 }
 
 impl Runtime<'_> {
+    /// Only use the synchronous descriptor converter when every observable
+    /// field is ordinary data. Inherited fields, proxies and typed stores
+    /// stay on the resumable path. A decline has no side effects.
+    pub(crate) fn define_data_fields(
+        &self,
+        args: &[R],
+        reflect: bool,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        let [R::Object(target), _, R::Object(desc)] = args else {
+            return Ok(UNDEFINED);
+        };
+        if !target.ordinary_for_proxy() || !desc.ordinary_for_proxy() {
+            return Ok(UNDEFINED);
+        }
+        let realm = self.realm();
+        let space = &realm.space;
+        let parent = space
+            .get_prototype_of(desc.0.id)
+            .map_err(|e| fail(self, e, site))?;
+        if let Some(id) = parent
+            && realm.prototypes.get().is_none_or(|p| p.object != id)
+        {
+            return Ok(UNDEFINED);
+        }
+        for name in [
+            "enumerable",
+            "configurable",
+            "value",
+            "writable",
+            "get",
+            "set",
+        ] {
+            let key = PropertyKey::from(name);
+            match space
+                .get_own_property(desc.0.id, &key)
+                .map_err(|e| fail(self, e, site))?
+            {
+                Some(Property::Data { .. }) => (),
+                None if !space
+                    .has_property(desc.0.id, &key)
+                    .map_err(|e| fail(self, e, site))? => {}
+                _ => return Ok(UNDEFINED),
+            }
+        }
+        if reflect {
+            define_reflect(self, args, site)
+        } else {
+            define(self, args, site)
+        }
+    }
+
     /// Validate the target before the property key or descriptor is touched.
     pub(crate) fn define_property_target(
         &self,

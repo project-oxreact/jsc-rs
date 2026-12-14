@@ -863,15 +863,13 @@ fn unsupported_paths_fail_explicitly() {
             other => panic!("{source}: {other:?}"),
         }
     }
-    {
-        // The typed array prototypes have functions this engine cannot hold.
-        let source = "new Uint8Array(2).hasOwnProperty";
-        let result = script(source).execute_value(10_000);
-        assert!(
-            matches!(result, Err(Error::Unsupported { .. })),
-            "{source}: {result:?}"
-        );
-    }
+    assert_eq!(
+        lines(
+            "let a=new Uint8Array(2),h=a.hasOwnProperty;
+            print(h===Object.prototype.hasOwnProperty,h.call(a,0),h.call(a,2),h.call(a,'length'))"
+        ),
+        ["true true false false"]
+    );
     // A string longer than a join may build is a limit, not a string.
     let result = script("String(new Uint8Array(1 << 17))").execute_value(10_000);
     assert!(matches!(result, Err(Error::StringLimit)), "{result:?}");

@@ -174,6 +174,78 @@ const CASES: &[(&str, &str)] = &[
          function f(Object){return new Object(2)}print(f(O) instanceof Number)",
         "true 3 true\ntrue true\ntrue",
     ),
+    (
+        r#"let p=Object.prototype, f=p.valueOf, d=Object.getOwnPropertyDescriptor(p,'valueOf');
+print(f.name,f.length,d.value===f,d.writable,d.enumerable,d.configurable,'prototype' in f);
+try { new f() } catch(e) { print(e.name) }
+for (let x of [null,undefined]) {
+    try { f.call(x) } catch(e) { print(e.name,e.message) }
+}
+try { f() } catch(e) { print(e.name,e.message) }
+let obj=new Object();
+print(obj.valueOf()===obj,obj.valueOf().toString(),p.valueOf()===p);
+for (let x of [Object.create(null),[],function(){},new Number(3),new Date(0),/x/,new Uint8Array(2),f]) {
+    if (f.call(x,42)!==x) throw 'identity';
+}
+let r=Proxy.revocable({},{get(){throw 1},getPrototypeOf(){throw 2}});
+print(f.call(r.proxy)===r.proxy);
+r.revoke();
+print(f.call(r.proxy)===r.proxy);
+Object.defineProperty(obj,'self',{get:f});
+print(obj.self===obj,[1].map(f,obj)[0]===obj,new Proxy(f,{}).call(obj)===obj);"#,
+        "valueOf 0 true true false true false\nTypeError\nTypeError null is not an object (evaluating 'f.call(x)')\nTypeError undefined is not an object (evaluating 'f.call(x)')\nTypeError undefined is not an object (evaluating 'f()')\ntrue [object Object] true\ntrue\ntrue\ntrue true true",
+    ),
+    (
+        r#"const f=Object.prototype.valueOf, g=createGlobalObject(), other=g.Object.prototype.valueOf;
+let obj=new g.Object();
+print(f!==other,Object.getPrototypeOf(other)===g.Function.prototype,f.call(obj)===obj,obj.valueOf()===obj);
+function check(x,local,foreign) {
+    const a=f.call(x), b=other.call(x);
+    if (typeof a!=='object' || a===f.call(x) || !Object.is(a.valueOf(),x) ||
+        Object.getPrototypeOf(a)!==local || Object.getPrototypeOf(b)!==foreign ||
+        !Object.is(b.valueOf(),x) || f.call(b)!==b) throw 'incorrect wrapper';
+    print(typeof x,typeof a);
+}
+check(true,Boolean.prototype,g.Boolean.prototype);
+check(-0,Number.prototype,g.Number.prototype);
+check("abc",String.prototype,g.String.prototype);
+check(42n,BigInt.prototype,g.BigInt.prototype);
+check(Symbol("s"),Symbol.prototype,g.Symbol.prototype);
+try { other.call(null) } catch(e) { print(e instanceof g.TypeError,e instanceof TypeError) }
+let s=Reflect.apply(f,"abc",[]);
+print(s[1],s.length,f.bind(42)().valueOf());
+let proto=g.Number.prototype;
+g.Number=null;
+delete g.Object.prototype.valueOf;
+gc();
+print(Object.getPrototypeOf(other.call(42))===proto);"#,
+        "true true true true\nboolean object\nnumber object\nstring object\nbigint object\nsymbol object\ntrue false\nb 3 42\ntrue",
+    ),
+    (
+        r#"let p=Object.prototype, f=p.valueOf, a=new Uint8Array([3]);
+print(+{},String({}),[]+1,+a,isNaN({}),new Uint8Array([{}])[0]);
+let n=0;
+Object.defineProperty(p,'valueOf',{configurable:true,get(){
+    ++n;
+    return function(){return this.x};
+}});
+let o={x:7};
+a.x=5;
+print(String(o),n);
+print(+o,o+2,o.valueOf(),+a,n);
+delete p.valueOf;
+print(typeof o.valueOf,+o);
+try { o.valueOf() } catch(e) { print(e.name) }
+p.valueOf=f;
+print(o.valueOf()===o,+o);
+delete Number.prototype.valueOf;
+print(typeof (1).valueOf(),(1).valueOf() instanceof Number);
+let w=Object(Symbol('k'));
+delete Symbol.prototype[Symbol.toPrimitive];
+delete Symbol.prototype.valueOf;
+print(w.valueOf()===w,String(w),w+1);"#,
+        "NaN [object Object] 1 3 true 0\n[object Object] 0\n7 9 7 5 4\nundefined NaN\nTypeError\ntrue NaN\nobject true\ntrue Symbol(k) Symbol(k)1",
+    ),
 ];
 
 fn script(source: &str) -> compiler::Script {
@@ -201,6 +273,21 @@ fn object_intrinsics() {
     for &(source, expected) in CASES {
         assert_eq!(output(source), expected, "{source}");
     }
+}
+
+#[test]
+fn value_of_charges_for_string_indices_but_preserves_object_identity() {
+    use jsc_rs::interpreter::Error;
+    let boxed = script(
+        "let s='a'.repeat(1024); try { Object.prototype.valueOf.call(s).length } catch(e) { 0 }",
+    );
+    assert!(matches!(
+        boxed.execute_value(512),
+        Err(Error::BudgetExceeded(_))
+    ));
+    assert_eq!(boxed.execute_value(5_000).unwrap().to_string(), "1024");
+    let object = script("let o={length:1e9}; Object.prototype.valueOf.call(o)===o");
+    assert_eq!(object.execute_value(512).unwrap().to_string(), "true");
 }
 
 #[test]

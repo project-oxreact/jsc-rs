@@ -295,6 +295,12 @@ impl Method {
             }
             Self::Set { field, utc } => {
                 let args = numbers(args, field.arity()).ok_or_else(unsupported)?;
+                // The frame captured [[DateValue]] before ToNumber. On an invalid
+                // base, only the year setters may replace it. Other setters must
+                // preserve any writes made by the argument conversion hooks.
+                if time.is_nan() && !matches!(field, SetField::Year | SetField::FullYear) {
+                    return number(f64::NAN);
+                }
                 let mut stored = time;
                 let result = if utc {
                     let mut date = date;

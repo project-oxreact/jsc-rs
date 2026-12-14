@@ -4,10 +4,15 @@
 use super::*;
 use crate::{interpreter::WellKnown, property::Descriptor};
 
+mod windows;
+mod zip;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum IteratorBuiltin {
     Construct,
     From,
+    Zip,
+    Windows,
     WrapperNext,
     WrapperReturn,
     ToArray,
@@ -37,6 +42,8 @@ impl IteratorBuiltin {
             | Self::Take
             | Self::Drop
             | Self::From
+            | Self::Zip
+            | Self::Windows
             | Self::ForEach
             | Self::Reduce
             | Self::SomeMatch
@@ -52,7 +59,9 @@ pub(crate) enum IteratorOp {
     Constructor,
     Prototype,
     Instance,
-    Flattenable { reject_strings: bool },
+    Flattenable {
+        reject_strings: bool,
+    },
     Inner,
     InnerNext,
     SetInner,
@@ -65,7 +74,9 @@ pub(crate) enum IteratorOp {
     WrappedNext,
     CheckLimit(IteratorBuiltin),
     Lazy(IteratorBuiltin),
-    Enter { closing: bool },
+    Enter {
+        closing: bool,
+    },
     Is(IteratorBuiltin),
     Next,
     Callback,
@@ -73,6 +84,26 @@ pub(crate) enum IteratorOp {
     Consume,
     Suspend,
     Complete,
+    /// From the arrays of iterators, `next` methods and padding, and the mode.
+    ZipCreate,
+    ZipMode,
+    ZipCount,
+    ZipOpenCount,
+    /// The iterator at an index, or null once it has finished.
+    ZipIterator,
+    ZipNext,
+    ZipPadding,
+    /// `openIters`, in the order in which closing walks it backwards.
+    ZipOpen,
+    /// Drop the iterator at an index after it finished or failed.
+    ZipRetire,
+    /// Validate the size and the undersized mode.
+    WindowCheck,
+    WindowCreate,
+    WindowPush,
+    /// The undersized window left when the iterator ends, if wanted.
+    WindowRest,
+    WindowSpent,
 }
 
 #[derive(Clone, Copy)]
@@ -94,6 +125,8 @@ enum State {
     Initial,
     Running,
     Suspended,
+    /// Returning a zip that never ran: finished to script, still closing.
+    Closing,
 }
 
 pub(super) struct Helper {
@@ -105,6 +138,8 @@ pub(super) struct Helper {
     // The current callback index or the remaining take/drop count.
     count: f64,
     inner: Option<(Value, Value)>,
+    zip: Option<Box<zip::Zip>>,
+    window: Option<Box<windows::Window>>,
 }
 
 pub(super) enum Slot {
@@ -124,6 +159,12 @@ impl Slot {
                 if let Some((iter, next)) = h.inner {
                     visit(iter);
                     visit(next);
+                }
+                if let Some(window) = &h.window {
+                    window.visit(visit);
+                }
+                if let Some(zip) = &h.zip {
+                    zip.visit(visit);
                 }
             }
             Self::Wrapper { iterator, next } | Self::AsyncFromSync { iterator, next } => {
@@ -243,6 +284,7 @@ impl Realm {
         }
         for (owner, name, method) in [
             (constructor, "from", From),
+            (constructor, "zip", Zip),
             (wrapper, "next", WrapperNext),
             (wrapper, "return", WrapperReturn),
             (proto, "toArray", ToArray),
@@ -256,6 +298,7 @@ impl Realm {
             (proto, "take", Take),
             (proto, "drop", Drop),
             (proto, "flatMap", FlatMap),
+            (proto, "windows", Windows),
             (helper, "next", HelperNext),
             (helper, "return", HelperReturn),
         ] {
@@ -424,6 +467,8 @@ impl Runtime<'_> {
                     next: realm.store_with(args[1].clone(), false)?,
                     callback,
                     count,
+                    zip: None,
+                    window: None,
                 };
                 realm.iterator_object(roots.iterator.helper, Slot::Lazy(h))
             }
@@ -438,6 +483,12 @@ impl Runtime<'_> {
             | Consume
             | Suspend
             | Complete => self.helper_state(op, args, site),
+            ZipCreate => self.create_zip(args),
+            WindowCheck | WindowCreate | WindowPush | WindowRest | WindowSpent => {
+                self.window_op(op, args, site)
+            }
+            ZipMode | ZipCount | ZipOpenCount | ZipIterator | ZipNext | ZipPadding | ZipOpen
+            | ZipRetire => self.zip_op(op, args, site),
             SyncIterator | SyncNext => {
                 let value = args[0]
                     .object()
@@ -514,8 +565,13 @@ impl Slot {
                 if h.state == State::Running {
                     return Err("Generator is executing");
                 }
+                if h.state == State::Closing {
+                    return Ok(Value::UNDEFINED);
+                }
                 let iterator = h.iterator;
-                if closing && h.state == State::Initial {
+                if closing && h.state == State::Initial && h.zip.is_some() {
+                    h.state = State::Closing;
+                } else if closing && h.state == State::Initial {
                     // A return before the first next completes the helper
                     // before looking up the underlying return method.
                     *self = Self::Done;
@@ -567,13 +623,10 @@ impl ObjectRef {
         }
         let realm = &self.0.realm;
         let named = |name: &str| key.iter().copied().eq(name.encode_utf16());
-        let reserved = if ["join", "includes", "chunks", "windows"]
-            .into_iter()
-            .any(named)
-        {
+        let reserved = if ["join", "includes", "chunks"].into_iter().any(named) {
             realm.inherits_iterator(self.identity())?
         } else {
-            ["concat", "zip", "zipKeyed"].into_iter().any(named)
+            ["concat", "zipKeyed"].into_iter().any(named)
                 && self.host_constructor() == Some(HostConstructor::Iterator)
         };
         if reserved && !self.has(PropertyKey::string(key))? {

@@ -395,4 +395,62 @@ mod tests {
             Some(Value::UNDEFINED)
         );
     }
+
+    #[test]
+    fn leases_with_finalization_and_weak_ref_return_to_baseline() {
+        let space = ObjectSpace::new();
+        let vm = space.vm();
+        let anchor = space.new_object(None).unwrap();
+        let anchor_lease = vm.acquire_lease(anchor).unwrap();
+        let cb = space.new_object(None).unwrap();
+        let registry = space.new_registry(anchor, cb).unwrap();
+        let registry_lease = vm.acquire_lease(registry).unwrap();
+        vm.collect().unwrap();
+        let baseline = vm.telemetry().unwrap().live_cells;
+        assert_eq!(baseline, 3);
+
+        let target = space.new_object(None).unwrap();
+        let holding = space.new_object(None).unwrap();
+        let token = space.new_object(None).unwrap();
+        let weak_ref = space
+            .new_weak_ref(anchor, target.handle().unwrap())
+            .unwrap();
+        let weak_lease = vm.acquire_lease(weak_ref).unwrap();
+        let target_lease = vm.acquire_lease(target).unwrap();
+        assert!(
+            space
+                .register_finalizer(registry, target.handle().unwrap(), holding, token.handle())
+                .unwrap()
+        );
+
+        // Eden collects dead token without cancelling live registration.
+        vm.collect_scope(CollectionScope::Eden).unwrap();
+        assert!(!vm.is_live(token).unwrap());
+        assert!(vm.is_live(target).unwrap());
+        assert_eq!(space.weak_ref_target(weak_ref).unwrap(), Some(target));
+        assert_eq!(space.registry_counts(registry).unwrap(), Some((1, 0)));
+
+        // Release target lease -> full GC clears WeakRef and queues holding.
+        vm.release_lease(target_lease).unwrap();
+        vm.collect().unwrap();
+        assert!(!vm.is_live(target).unwrap());
+        assert_eq!(
+            space.weak_ref_target(weak_ref).unwrap(),
+            Some(Value::UNDEFINED)
+        );
+        assert_eq!(space.registry_counts(registry).unwrap(), Some((0, 1)));
+        assert_eq!(space.take_finalizer(registry).unwrap(), Some((cb, holding)));
+
+        // Releasing weak_ref lease + full GC returns to exact baseline.
+        vm.release_lease(weak_lease).unwrap();
+        let after = vm.collect().unwrap();
+        assert_eq!(after.live_cells, baseline);
+        assert_eq!(after.stale_edges, 0);
+        vm.verify().unwrap();
+
+        vm.release_lease(registry_lease).unwrap();
+        vm.release_lease(anchor_lease).unwrap();
+        assert_eq!(vm.collect().unwrap().live_cells, 0);
+        vm.verify().unwrap();
+    }
 }

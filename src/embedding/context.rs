@@ -6,10 +6,13 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
+pub(super) mod dispatch;
 mod group;
 mod objects;
 pub use group::OpaqueJSContextGroup;
-pub(super) use objects::{MAX_PROPERTIES, Object, PropertyNames, function, private, typed};
+pub(super) use objects::{
+    MAX_PROPERTIES, MAX_UNITS, Object, PropertyNames, constructor, function, private, typed,
+};
 
 // Reserve cell-shaped words outside the immediate scalar encodings. Never
 // recycle an ID, even after the owning group has been released.
@@ -149,33 +152,22 @@ impl OpaqueJSContext {
         source: &[u16],
         keep_thrown: bool,
     ) -> Result<Evaluated, Failure> {
-        let evaluator = self
-            .evaluator
-            .get_or_init(super::evaluator::Evaluator::spawn)
-            .as_ref()
-            .ok_or(Failure::Execution)?;
-        let context = Arc::clone(self);
-        let source = source.to_vec();
-        evaluator.call(move |session| {
-            let session = session.as_mut().ok_or(Failure::Execution)?;
-            match session.evaluate(&source, super::INSTRUCTION_BUDGET) {
-                Ok(crate::compiler::PersistentOutcome::Value(value)) => {
-                    context.store_result(value).map(Evaluated::Normal)
-                }
-                Ok(crate::compiler::PersistentOutcome::Thrown(value)) => {
-                    if keep_thrown {
-                        context.store_result(value).map(Evaluated::Thrown)
-                    } else {
-                        Ok(Evaluated::Discarded)
-                    }
-                }
-                Err(
-                    crate::interpreter::Error::Unsupported { .. }
-                    | crate::interpreter::Error::NonScalar,
-                ) => Err(Failure::Unsupported),
-                Err(_) => Err(Failure::Execution),
-            }
-        })?
+        self.drive(dispatch::Action::Begin(source.to_vec(), None), keep_thrown)
+    }
+
+    pub(super) fn evaluate_with_receiver(
+        self: &Arc<Self>,
+        source: &[u16],
+        receiver: usize,
+        keep_thrown: bool,
+    ) -> Result<Evaluated, Failure> {
+        if receiver == 0 || self.global.get() == Some(&receiver) {
+            return self.evaluate(source, keep_thrown);
+        }
+        self.drive(
+            dispatch::Action::Begin(source.to_vec(), Some(receiver)),
+            keep_thrown,
+        )
     }
 
     pub(super) fn group(id: usize) -> Option<usize> {

@@ -13,6 +13,7 @@ pub mod bigint;
 pub mod buffers;
 pub mod bytecode;
 pub mod calendar;
+mod collator;
 pub mod collections;
 pub mod comparator_sort;
 pub mod compiler;
@@ -33,6 +34,7 @@ pub mod heap;
 pub mod inline_cache;
 pub mod interpreter;
 pub mod intl;
+pub mod intl_date_time_format;
 pub mod intl_number_format;
 pub mod jobs;
 pub mod json;
@@ -54,6 +56,7 @@ pub mod shapes;
 pub mod string_normalize;
 pub mod string_replace;
 pub mod strings;
+pub(crate) mod temporal;
 #[cfg(feature = "baseline-jit")]
 pub mod tier_profile;
 #[cfg(feature = "baseline-jit")]

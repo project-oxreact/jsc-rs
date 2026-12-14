@@ -285,6 +285,8 @@ fn named_expression_scope_is_private_and_shadowed_by_locals() {
         "(function name(){return typeof name})() === 'function' && typeof name === 'undefined'",
         "const f=function priv(){return typeof priv}; f()==='function' && typeof priv==='undefined'",
         "(function f(f){return f})(3)===3",
+        "(function f(){let old=f;return (f=42)===42 && f===old})()",
+        "try{(function f(){'use strict';f=42})()}catch(e){e instanceof TypeError}",
         "(function f(){var f;return typeof f})()==='undefined'",
         "(function f(){let f=3;return f})()===3",
         "let f=3; (function f(x){return typeof f+x})(f)==='function3'",
@@ -403,11 +405,7 @@ fn retain_function_expressions_and_respect_lexical_shadowing() {
 
 #[test]
 fn reject_unsupported_function_values() {
-    for source in [
-        "const f=()=>1; f=2",
-        "(function f(){'use strict';f=42})()",
-        "const f=function inner(){};inner()",
-    ] {
+    for source in ["const f=()=>1; f=2", "const f=function inner(){};inner()"] {
         assert!(
             matches!(
                 compile(&source.encode_utf16().collect::<Vec<_>>()),

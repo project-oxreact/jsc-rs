@@ -134,6 +134,10 @@ impl<B: ScriptHost + Copy + 'static> Persistent<B> {
         Ok(())
     }
 
+    pub(crate) fn global_this(&self) -> Result<RuntimeValue, Error> {
+        self.realm.global_this()
+    }
+
     pub(crate) fn track_handle(&mut self, value: &Rc<RuntimeValue>) {
         if let Some(machine) = &mut self.machine {
             let handles = &mut machine.stack.tasks.handles;
@@ -229,6 +233,7 @@ impl<B: ScriptHost + Copy + 'static> Persistent<B> {
     pub(crate) fn begin(
         &mut self,
         source: &[u16],
+        receiver: Option<(EvalCompiler<B>, RuntimeValue)>,
         budget: usize,
         print: B,
         host: impl FnMut(B, &[RuntimeValue], Runtime<'_>, &[u16]) -> Result<RuntimeValue, Error>,
@@ -242,7 +247,12 @@ impl<B: ScriptHost + Copy + 'static> Persistent<B> {
         self.start(budget)?;
         let entered = (|| {
             let machine = self.machine.as_mut().ok_or(Error::Heap)?;
-            Self::enter(machine, &self.realm, &self.compiler, source)
+            match receiver {
+                None => Self::enter(machine, &self.realm, &self.compiler, source, None),
+                Some((compiler, value)) => {
+                    Self::enter(machine, &self.realm, &compiler, source, Some(value))
+                }
+            }
         })();
         match entered {
             Ok(None) => self.run(print, host),
@@ -457,6 +467,7 @@ impl<B: ScriptHost + Copy + 'static> Persistent<B> {
         realm: &Rc<Realm>,
         compiler: &EvalCompiler<B>,
         source: &[u16],
+        receiver: Option<RuntimeValue>,
     ) -> Result<Option<RuntimeValue>, Error> {
         let Machine {
             functions,
@@ -483,6 +494,9 @@ impl<B: ScriptHost + Copy + 'static> Persistent<B> {
         };
         match stack.activate(code, &[], parent, None, realm, available)? {
             Some(mut child) => {
+                if let Some(receiver) = receiver {
+                    child.registers[child.block.locals + FIRST_ARGUMENT - 1] = receiver;
+                }
                 child.request = true;
                 stack.push(child);
                 Ok(None)

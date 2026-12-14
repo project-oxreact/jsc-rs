@@ -271,3 +271,28 @@ static MEMORY: [MemoryOp; 23] = [
     access(0x3d, "I64Store16", Num::I64, 1, true),
     access(0x3e, "I64Store32", Num::I64, 2, true),
 ];
+
+/// The `v128.const` sub-opcode of the `0xfd` prefix.
+pub(super) const V128_CONST: u32 = 0x0c;
+
+/// Whether the engine has a `0xfd` instruction with this sub-opcode, relaxed
+/// ones included: the values listed in `WasmSIMDOpcodes.h` of the same
+/// revision.
+pub(super) fn is_simd(opcode: u32) -> bool {
+    matches!(
+        opcode,
+        0x00..=0x99
+            | 0x9b..=0xa1
+            | 0xa3..=0xa4
+            | 0xa7..=0xae
+            | 0xb1
+            | 0xb5..=0xba
+            | 0xbc..=0xc1
+            | 0xc3..=0xc4
+            | 0xc7..=0xce
+            | 0xd1
+            | 0xd5..=0xe1
+            | 0xe3..=0xed
+            | 0xef..=0x113
+    )
+}

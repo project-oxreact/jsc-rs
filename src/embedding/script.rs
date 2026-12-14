@@ -2,8 +2,10 @@
 // Adapted from WebKit Source/JavaScriptCore/API/JSScriptRef.cpp.
 // See src/embedding/NOTICE for the original terms and notices.
 
-use super::{Completion, Failure, INSTRUCTION_BUDGET, context::fresh_id, execute};
-use crate::{compiler, parser};
+use super::context::fresh_id;
+#[cfg(test)]
+use super::{Completion, Failure, INSTRUCTION_BUDGET};
+use crate::parser;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -14,8 +16,7 @@ pub(super) use diagnostic::Diagnostic;
 /// even after retirement and does not keep a group or its objects alive.
 pub struct OpaqueJSScript {
     group: usize,
-    source: Arc<[u16]>,
-    program: parser::Program,
+    pub(super) source: Arc<[u16]>,
 }
 
 struct Retained {
@@ -32,16 +33,11 @@ impl OpaqueJSScript {
         source: Arc<[u16]>,
         line: i32,
     ) -> Result<Option<usize>, Diagnostic> {
-        let program =
-            parser::parse(&source).map_err(|error| Diagnostic::new(&source, error, line))?;
+        parser::parse(&source).map_err(|error| Diagnostic::new(&source, error, line))?;
         let Some(id) = fresh_id() else {
             return Ok(None);
         };
-        let script = Arc::new(Self {
-            group,
-            source,
-            program,
-        });
+        let script = Arc::new(Self { group, source });
         let Ok(mut scripts) = SCRIPTS.lock() else {
             return Ok(None);
         };
@@ -82,13 +78,9 @@ impl OpaqueJSScript {
         (script.group == group).then(|| script.clone())
     }
 
+    #[cfg(test)]
     pub(super) fn evaluate(&self) -> Result<Completion, Failure> {
-        // Compiled constants can carry thread-local interpreter handles.
-        // Only immutable syntax and UTF-16 text survive between evaluations.
-        execute(
-            compiler::compile_parsed(&self.program, self.source.clone(), false),
-            INSTRUCTION_BUDGET,
-        )
+        super::evaluate(&self.source, INSTRUCTION_BUDGET)
     }
 }
 

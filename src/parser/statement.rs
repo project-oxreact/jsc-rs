@@ -49,7 +49,7 @@ impl Parser<'_> {
 
     // All consecutive labels share a target. In particular, continue may
     // name any label immediately enclosing the same iteration statement.
-    fn labelled_statement(&mut self) -> Parsed<StmtId> {
+    fn labelled_statement(&mut self, list_item: bool) -> Parsed<StmtId> {
         let base = self.labels.len();
         let depth = self.depth - 1;
         loop {
@@ -71,15 +71,18 @@ impl Parser<'_> {
         }
         let iteration = self.word("for") || self.word("while") || self.word("do");
         if !iteration {
-            if !self.strict() && self.word("function") {
-                return Err(self.error("labelled function declarations are unsupported"));
-            }
             let target = LabelTarget::Statement(self.token.span.start.offset);
             for (_, _, label) in &mut self.labels[base..] {
                 *label = target;
             }
         }
-        let body = self.statement(false)?;
+        // Annex B.3.1 permits an ordinary function after labels only
+        // where the outermost label itself is a statement list item.
+        let declaration = list_item && !self.strict() && self.word("function");
+        if declaration {
+            self.check_statement_function()?;
+        }
+        let body = self.statement(declaration)?;
         if !iteration {
             self.program.labelled_statements.insert(body);
         }
@@ -91,7 +94,7 @@ impl Parser<'_> {
     pub(super) fn statement(&mut self, list_item: bool) -> Parsed<StmtId> {
         self.enter()?;
         if self.starts_label() {
-            return self.labelled_statement();
+            return self.labelled_statement(list_item);
         }
         if self.at("{") {
             let block = self.required_block(None)?;
@@ -99,6 +102,19 @@ impl Parser<'_> {
             return Ok(block);
         }
         let start = self.token.span.start;
+        if let Some(kind) = self.non_expression_statement(list_item)? {
+            return Ok(self.finish_statement(start, kind));
+        }
+        // An expression statement needs only the expression's nesting
+        // level. Drop the declaration/control-flow frame before descending
+        // into a potentially nested function expression.
+        self.depth -= 1;
+        let expr = self.expression(COMMA, true)?;
+        self.semicolon()?;
+        Ok(self.push_statement(start, StmtKind::Expression(expr)))
+    }
+
+    fn non_expression_statement(&mut self, list_item: bool) -> Parsed<Option<StmtKind>> {
         let kind = if self.eat(";") {
             StmtKind::Empty
         } else if self.word("class") {
@@ -113,6 +129,15 @@ impl Parser<'_> {
             StmtKind::Function(self.function(true)?)
         } else if let Some(kind) = self
             .declaration_kind()
+            // In a single-statement context sloppy `let` can be an
+            // expression terminated by ASI. `let [` is still prohibited.
+            .filter(|kind| {
+                if list_item || *kind != DeclKind::Let || self.strict() {
+                    return true;
+                }
+                let next = self.lexer.clone().next_token();
+                !next.line_break_before || next.kind == TokenKind::Punctuator("[")
+            })
             .or_else(|| self.resource_kind(false))
         {
             if kind.is_resource() {
@@ -277,11 +302,9 @@ impl Parser<'_> {
             self.semicolon()?;
             StmtKind::Return(value)
         } else {
-            let expr = self.expression(COMMA, true)?;
-            self.semicolon()?;
-            StmtKind::Expression(expr)
+            return Ok(None);
         };
-        Ok(self.finish_statement(start, kind))
+        Ok(Some(kind))
     }
 
     fn finish_statement(&mut self, start: Position, kind: StmtKind) -> StmtId {
@@ -298,12 +321,20 @@ impl Parser<'_> {
         id
     }
 
+    fn check_statement_function(&self) -> Parsed<()> {
+        if self.lexer.clone().next_token().kind == TokenKind::Punctuator("*") {
+            return Err(self.error("generator declaration requires a statement list"));
+        }
+        Ok(())
+    }
+
     // Annex B treats a function in a sloppy if arm as a singleton
     // block. This exception does not apply to a bare loop body.
     fn if_arm(&mut self) -> Parsed<StmtId> {
         if self.strict() || !self.word("function") {
             return self.statement(false);
         }
+        self.check_statement_function()?;
         self.enter()?;
         let start = self.token.span.start;
         self.scopes.push(Scope::default());
@@ -486,10 +517,7 @@ impl Parser<'_> {
                     {
                         return Err(self.error("invalid left side of for-of"));
                     }
-                    // JSC defers the reference error for sloppy call targets.
-                    if self.strict() || !matches!(target, ExprKind::Call { .. }) {
-                        self.check_assignment_target(*id)?;
-                    }
+                    self.check_assignment_target(*id)?;
                 }
             }
             self.bump();

@@ -204,8 +204,15 @@ fn b3_to_air_end_to_end_differential_loop_switch_variables_and_air_register_allo
         .collect();
 
     // Optimize B3 and lower multi-case Switch to balanced Branches.
-    optimize_procedure(&mut proc, PipelineConfig::o2()).unwrap();
-    assert!(lower_switches_to_branches(&mut proc).unwrap());
+    let report = optimize_procedure(&mut proc, PipelineConfig::o2()).unwrap();
+    assert!(
+        report
+            .passes
+            .iter()
+            .any(|pass| pass.name == "lower_switches_to_branches" && pass.changed)
+    );
+    // The integrated pass must have covered every live switch.
+    assert!(!lower_switches_to_branches(&mut proc).unwrap());
     optimize_procedure(&mut proc, PipelineConfig::o2()).unwrap();
 
     // Select to pure Air IR and verify via public `jsc_rs::air`!

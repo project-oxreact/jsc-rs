@@ -9,8 +9,7 @@
 //!     cargo test --test wasm_global_vm -- --include-ignored
 //! ```
 
-use jsc_rs::compiler::{Error as CompileError, compile};
-use jsc_rs::interpreter::Error;
+use jsc_rs::compiler::compile;
 use std::process::Command;
 
 /// The programs both shells run: the modules, then one independent statement per line, and what
@@ -44,17 +43,6 @@ fn lines(source: &str) -> Vec<String> {
     out
 }
 
-fn refused(source: &str) -> bool {
-    match compile(&source.encode_utf16().collect::<Vec<_>>()) {
-        Err(CompileError::Unsupported { .. } | CompileError::Binding { .. }) => true,
-        Err(other) => panic!("{source}: {other:?}"),
-        Ok(script) => matches!(
-            script.execute_value(100_000_000),
-            Err(Error::Unsupported { .. })
-        ),
-    }
-}
-
 #[test]
 fn the_corpus_prints_what_the_native_shell_printed() {
     let printed = lines(CORPUS).join("\n");
@@ -69,6 +57,13 @@ fn the_corpus_prints_what_the_native_shell_printed() {
 
 /// Programs over the corpus modules and what the native shell printed for each.
 const PROGRAMS: &[(&str, &[&str])] = &[
+    (
+        "let g=new WebAssembly.Global({value:'i64'},65n);
+         try {print(String.fromCharCode(g))} catch(e) {print(e.name,e.message)}
+         try {print('abc'.charAt(new WebAssembly.Global({value:'i64'},1n)))} catch(e) {print(e.name,e.message)}",
+        &["TypeError Conversion from 'BigInt' to 'number' is not allowed.",
+          "TypeError Conversion from 'BigInt' to 'number' is not allowed."],
+    ),
     (
         r#"var e = inst(GEXP).exports; e.mi.value = 42; print(e.get_mi());
 e.set_mi(-3); print(e.mi.value);
@@ -256,20 +251,6 @@ fn globals_and_instances_keep_each_other_alive_and_are_collected() {
     check(5);
 }
 
-/// Programs that run natively and require an unsupported interface here.
-const REFUSED: &[&str] = &[
-    // A BigInt where a builtin wants a number, which it cannot read as one.
-    "print(String.fromCharCode(new WebAssembly.Global({ value: 'i64' }, 65n)))",
-    "print('abc'.charAt(new WebAssembly.Global({ value: 'i64' }, 1n)))",
-];
-
-#[test]
-fn unsupported_paths_fail_explicitly() {
-    for &body in REFUSED {
-        assert!(refused(&program(body)), "{body}");
-    }
-}
-
 #[test]
 fn a_global_the_script_gave_a_member_still_calls_it() {
     // The script's own method is the callee, and the engine runs it.
@@ -389,21 +370,5 @@ fn native_programs() {
         "var g = new WebAssembly.Global({ value: 'i32', mutable: true }, 1); Object.freeze(g); g.value = 4; print(g.value, Object.isExtensible(g));",
     ] {
         compare_with_native(&program(body));
-    }
-}
-
-/// What this engine refuses is what the native shell runs, so each refusal marks a real gap.
-#[test]
-#[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
-fn native_runs_what_this_engine_refuses() {
-    let (native, library) = live_binaries();
-    for &body in REFUSED {
-        // The native shell runs the program to its end, whatever it throws.
-        let wrapped =
-            format!("try {{ {body} }} catch (e) {{ print('threw', e.name) }}\nprint('done')");
-        let file = program_file(&program(&wrapped));
-        let output = run_program(&native, Some(&library), &file, &[]);
-        std::fs::remove_file(&file).expect("remove the program");
-        assert!(output.ends_with("done\n"), "{body}: {output}");
     }
 }

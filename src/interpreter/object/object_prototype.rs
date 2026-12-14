@@ -369,6 +369,14 @@ impl Runtime<'_> {
             // before any arguments run, even for a virtual method name.
             return Ok(true);
         }
+        // Shell realms have real valueOf properties. Deleting the last
+        // one must leave a missing method, even on primitive receivers.
+        if home == Some(PrototypeKind::Object)
+            && self.realm.globals.shell.get()
+            && key.key()? == PropertyKey::from("valueOf")
+        {
+            return Ok(true);
+        }
         // A trap requires an ordinary Get. With no trap we may inspect
         // the target's descriptors, but the receiver remains the proxy:
         // it cannot use an ordinary object's default conversion shortcut.
@@ -665,19 +673,37 @@ impl ObjectRef {
     // The ordinary intrinsic is safe for existing native conversion
     // paths. Inspect the descriptor, never invoke a getter speculatively.
     pub(super) fn has_custom_to_string(&self) -> Result<bool, Error> {
+        self.has_custom_conversion("toString")
+    }
+
+    pub(crate) fn has_custom_value_of(&self) -> Result<bool, Error> {
+        self.has_custom_conversion("valueOf")
+    }
+
+    fn has_custom_conversion(&self, name: &str) -> Result<bool, Error> {
         if self.is_proxy() {
             return Err(proxy::unsupported());
         }
         let realm = &self.0.realm;
         let mut cursor = Some(self.identity());
-        let key = PropertyKey::from("toString");
+        let key = PropertyKey::from(name);
         while let Some(id) = cursor {
+            // An inherited proxy can intercept Get even if the target
+            // would have resolved to the intrinsic.
+            if realm
+                .space
+                .proxy_slots(id)
+                .map_err(|_| Error::Heap)?
+                .is_some()
+            {
+                return Ok(true);
+            }
             if let Some(property) = realm
                 .space
                 .get_own_property(id, &key)
                 .map_err(|_| Error::Heap)?
             {
-                return Ok(!realm.default_object_string(id, &property));
+                return Ok(!realm.default_object_conversion(id, name, &property));
             }
             cursor = realm.space.get_prototype_of(id).map_err(|_| Error::Heap)?;
         }
@@ -686,10 +712,19 @@ impl ObjectRef {
 }
 
 impl Realm {
-    pub(super) fn default_object_string(&self, id: Value, property: &Property<Value>) -> bool {
+    pub(super) fn default_object_conversion(
+        &self,
+        id: Value,
+        name: &str,
+        property: &Property<Value>,
+    ) -> bool {
+        let frame = match name {
+            "toString" => BuiltinFrame::ObjectToString,
+            "valueOf" => BuiltinFrame::ObjectValueOf,
+            _ => return false,
+        };
         property.value().is_some_and(|value| {
-            self.host_constructors.borrow().get(value)
-                == Some(&HostConstructor::Builtin(BuiltinFrame::ObjectToString))
+            self.host_constructors.borrow().get(value) == Some(&HostConstructor::Builtin(frame))
                 && self.globals.roots.borrow().iter().any(|p| p.object == id)
         })
     }

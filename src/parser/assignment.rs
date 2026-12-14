@@ -52,6 +52,9 @@ impl Program {
 
 impl Parser<'_> {
     pub(super) fn check_assignment_target(&mut self, id: ExprId) -> Parsed<()> {
+        if !self.program.expr(id).kind.is_pattern() {
+            return self.check_simple_target(id);
+        }
         // Only descend through pattern positions. In particular a computed
         // key, member base or initializer may contain an ordinary literal.
         let mut patterns = Vec::new();

@@ -199,7 +199,9 @@ impl Parser<'_> {
                         is_async = true;
                         self.bump();
                     }
-                } else {
+                } else if !(next.line_break_before && next.kind == TokenKind::Punctuator("*")) {
+                    // A generator cannot be an accessor. A line break here
+                    // ends a field named "get" or "set" by ASI.
                     kind = if self.contextual("get") {
                         MethodKind::Getter
                     } else {

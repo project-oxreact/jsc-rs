@@ -1,0 +1,417 @@
+// SPDX-License-Identifier: BSD-3-Clause
+use super::*;
+use crate::compiler::{PersistentOutcome, PersistentStep};
+use crate::embedding::context::Evaluated;
+
+fn units(text: &str) -> Vec<u16> {
+    text.encode_utf16().collect()
+}
+
+fn eval(ctx: &Arc<OpaqueJSContext>, text: &str) -> usize {
+    let Evaluated::Normal(id) = ctx.evaluate(&units(text), true).unwrap() else {
+        panic!("script threw: {text}");
+    };
+    id
+}
+
+fn collect(ctx: &Arc<OpaqueJSContext>) {
+    let worker = ctx.evaluator.get().unwrap().as_ref().unwrap();
+    let ctx = ctx.clone();
+    worker
+        .call(move |session| ctx.collect_live(session.as_mut().unwrap()))
+        .unwrap()
+        .unwrap();
+}
+
+#[test]
+fn persistent_global_and_cyclic_aliases_across_group_members() {
+    let id = OpaqueJSContext::create().unwrap();
+    let a = OpaqueJSContext::lookup(id).unwrap();
+    let peer = OpaqueJSContext::create_in_group(a.group_id).unwrap();
+    let b = OpaqueJSContext::lookup(peer).unwrap();
+    let global = a.global_object().unwrap();
+    let x = units("x");
+    let n = b.immediate(ValueBits::from_i32(33)).unwrap();
+    b.set_property(global, &x, n, 0).unwrap();
+    assert_eq!(eval(&a, "globalThis.x"), n);
+    assert_eq!(eval(&a, "globalThis"), global);
+    assert_ne!(eval(&b, "globalThis"), global);
+    assert_eq!(
+        eval(&b, "globalThis.x"),
+        b.immediate(ValueBits::UNDEFINED).unwrap()
+    );
+    let obj = eval(&a, "var c={n:1}, o={a:c,b:c}; c.parent=o; o");
+    let child = b.get_property(obj, &units("a")).unwrap();
+    assert_eq!(a.get_property(obj, &units("b")).unwrap(), child);
+    assert_eq!(eval(&a, "o"), obj);
+    assert_eq!(eval(&a, "c"), child);
+    assert_eq!(b.get_property(child, &units("parent")).unwrap(), obj);
+    b.set_property(child, &units("n"), n, 0).unwrap();
+    assert_eq!(eval(&a, "o.b.n"), n);
+    eval(&a, "o.a.n=77");
+    assert_eq!(b.get_property(child, &units("n")).unwrap(), eval(&a, "77"));
+    assert_eq!(b.protect(obj, true), Some(1));
+    collect(&a);
+    assert_eq!(eval(&a, "o.a"), child);
+    OpaqueJSContext::release(id);
+    drop(a);
+    assert_eq!(b.get_property(obj, &units("b")).unwrap(), child);
+    assert!(OpaqueJSContext::lookup(id).is_none());
+    assert_eq!(b.protect(obj, false), Some(0));
+    OpaqueJSContext::release(peer);
+}
+
+#[test]
+fn persistent_roots_reclaim_stale_tokens_and_keep_protected_closures() {
+    let id = OpaqueJSContext::create().unwrap();
+    let ctx = OpaqueJSContext::lookup(id).unwrap();
+    let obj = eval(&ctx, "({x:42})");
+    let f = eval(&ctx, "((n)=>()=>++n)(41)");
+    assert!(ctx.is_live_function(f));
+    assert_eq!(ctx.protect(obj, true), Some(1));
+    assert_eq!(ctx.protect(obj, true), Some(2));
+    ctx.protect(f, true).unwrap();
+    assert_eq!(ctx.protect(obj, false), Some(1));
+    collect(&ctx);
+    assert_eq!(
+        ctx.get_property(obj, &units("x")).unwrap(),
+        eval(&ctx, "42")
+    );
+    let owner = ctx.clone();
+    ctx.evaluator
+        .get()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .call(move |session| {
+            let session = session.as_mut().unwrap();
+            let function = owner.import(session, f).unwrap();
+            let PersistentStep::Done(PersistentOutcome::Value(RuntimeValue::Scalar(result))) =
+                session
+                    .call(function, ValueBits::UNDEFINED.into(), &[], 10000)
+                    .unwrap()
+            else {
+                panic!("closure did not return")
+            };
+            assert_eq!(result.as_number(), Some(42.));
+        })
+        .unwrap();
+    ctx.protect(obj, false).unwrap();
+    ctx.protect(f, false).unwrap();
+    collect(&ctx);
+    assert!(ctx.decode(obj).is_none());
+    assert!(OpaqueJSContextGroup::owner(obj).is_none());
+    assert!(!ctx.is_live_function(f));
+    for _ in 0..20 {
+        assert_ne!(eval(&ctx, "({x:1})"), obj);
+        collect(&ctx);
+    }
+    assert!(ctx.get_property(obj, &units("x")).is_err());
+    assert!(ctx.protect(obj, true).is_none());
+    assert_eq!(
+        ctx.evaluator
+            .get()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .call(|s| s
+                .as_ref()
+                .unwrap()
+                .handles
+                .roots
+                .keys()
+                .copied()
+                .collect::<HashSet<_>>())
+            .unwrap(),
+        HashSet::from([
+            ctx.global_object().unwrap(),
+            ctx.prototypes.array,
+            ctx.prototypes.object,
+            ctx.prototypes.function
+        ])
+    );
+    OpaqueJSContext::release(id);
+}
+
+#[test]
+fn persistent_host_mapping_and_collection_during_suspension() {
+    let id = OpaqueJSContext::create().unwrap();
+    let ctx = OpaqueJSContext::lookup(id).unwrap();
+    let host = ctx.make_function(Some(&units("host")), None).unwrap();
+    ctx.set_property(ctx.global_object().unwrap(), &units("host"), host, 0)
+        .unwrap();
+    let temp = eval(&ctx, "({x:1})");
+    let worker = ctx.evaluator.get().unwrap().as_ref().unwrap();
+    let owner = ctx.clone();
+    let arg = worker
+        .call(move |s| {
+            let s = s.as_mut().unwrap();
+            let PersistentStep::Host(call) = s.begin(&units("host({n:1}).n"), 10000).unwrap()
+            else {
+                panic!("missing callback")
+            };
+            assert_eq!(owner.host_id(s, call.id), Some(host));
+            assert_eq!(owner.export(s, call.function).unwrap(), host);
+            owner.export(s, call.args[0].clone()).unwrap()
+        })
+        .unwrap();
+    let peer_id = OpaqueJSContext::create_in_group(ctx.group_id).unwrap();
+    let peer = OpaqueJSContext::lookup(peer_id).unwrap();
+    let weak = Arc::downgrade(&ctx);
+    OpaqueJSContext::release(id);
+    assert!(OpaqueJSContext::lookup(id).is_none());
+    collect(&ctx);
+    assert!(ctx.decode(temp).is_some());
+    peer.set_property(
+        arg,
+        &units("n"),
+        ctx.immediate(ValueBits::from_i32(42)).unwrap(),
+        0,
+    )
+    .unwrap();
+    let owner = ctx.clone();
+    worker
+        .call(move |s| {
+            let s = s.as_mut().unwrap();
+            let answer = owner.import(s, arg).unwrap();
+            let PersistentStep::Done(PersistentOutcome::Value(RuntimeValue::Scalar(result))) =
+                s.resume(Ok(answer)).unwrap()
+            else {
+                panic!("resume failed")
+            };
+            assert_eq!(result.as_number(), Some(42.));
+        })
+        .unwrap();
+    collect(&ctx);
+    assert!(ctx.decode(temp).is_none());
+    drop(ctx);
+    OpaqueJSContext::release(peer_id);
+    assert!(weak.upgrade().is_none());
+}
+
+#[test]
+fn persistent_imports_c_graphs_and_symbol_keys_without_copying_aliases() {
+    let id = OpaqueJSContext::create().unwrap();
+    let ctx = OpaqueJSContext::lookup(id).unwrap();
+    let global = ctx.global_object().unwrap();
+    let child = ctx.make_object(None).unwrap();
+    let pair = ctx.make_object(Some(&[child, child])).unwrap();
+    let key = ctx.allocate(Value::Symbol(Arc::new(None))).unwrap();
+    let boxed = ctx.to_object(key).unwrap();
+    ctx.set_for_key(child, boxed, pair, 0).unwrap();
+    ctx.set_property(global, &units("key"), key, 0).unwrap();
+    ctx.set_property(global, &units("pair"), pair, 0).unwrap();
+    assert_eq!(eval(&ctx, "pair[1][key][0]"), child);
+    assert_eq!(eval(&ctx, "key"), key);
+    let local = eval(&ctx, "var local = Symbol('z'); pair[0][local]=42; local");
+    assert_eq!(eval(&ctx, "local"), local);
+    assert_ne!(eval(&ctx, "Symbol('z')"), local);
+    assert_eq!(ctx.get_for_key(child, local).unwrap(), eval(&ctx, "42"));
+    assert_eq!(ctx.get_for_key(child, key).unwrap(), pair);
+    assert!(ctx.delete_for_key(child, boxed).unwrap());
+    assert!(!ctx.has_for_key(child, key).unwrap());
+    assert_eq!(
+        eval(&ctx, "pair[1][key]"),
+        ctx.immediate(ValueBits::UNDEFINED).unwrap()
+    );
+    ctx.set_for_key(child, local, child, 0).unwrap();
+    collect(&ctx);
+    assert_eq!(eval(&ctx, "pair[1][local]"), child);
+    assert_eq!(eval(&ctx, "local"), local);
+    OpaqueJSContext::release(id);
+}
+
+#[test]
+fn persistent_json_and_accessors_follow_current_properties() {
+    let id = OpaqueJSContext::create().unwrap();
+    let ctx = OpaqueJSContext::lookup(id).unwrap();
+    let obj = eval(
+        &ctx,
+        "var reads=0, base={get x(){++reads; return this.child},set x(v){this.child=v}}, obj=Object.create(base); obj.child={n:1}; obj",
+    );
+    let x = units("x");
+    assert!(ctx.has_property(obj, &x));
+    assert_eq!(ctx.property_names(obj).unwrap().len(), 2);
+    assert_eq!(eval(&ctx, "reads"), eval(&ctx, "0"));
+    let old = ctx.get_property(obj, &x).unwrap();
+    assert_eq!(eval(&ctx, "reads"), eval(&ctx, "1"));
+    let new = eval(&ctx, "({n:2})");
+    ctx.set_property(obj, &x, new, 0).unwrap();
+    assert_eq!(eval(&ctx, "obj.child"), new);
+    assert_ne!(old, new);
+    let pair = ctx.make_object(Some(&[obj, obj])).unwrap();
+    eval(&ctx, "obj.child.n=3; obj.f=()=>1; JSON.stringify=()=>42");
+    assert_eq!(
+        ctx.stringify_json(obj, 0).unwrap().unwrap(),
+        r#"{"child":{"n":3}}"#
+    );
+    assert_eq!(
+        ctx.stringify_json(pair, 0).unwrap().unwrap(),
+        r#"[{"child":{"n":3}},{"child":{"n":3}}]"#
+    );
+    eval(&ctx, "obj.child.loop=obj");
+    assert!(ctx.stringify_json(pair, 0).is_err());
+    let getter = eval(&ctx, "({get n(){return ++reads},get bad(){throw 1}})");
+    assert!(ctx.get_property(getter, &units("bad")).is_err());
+    assert!(ctx.delete_property(getter, &units("bad")).unwrap());
+    assert_eq!(
+        ctx.stringify_json(getter, 0).unwrap().unwrap(),
+        r#"{"n":2}"#
+    );
+    assert_eq!(eval(&ctx, "reads"), eval(&ctx, "2"));
+    OpaqueJSContext::release(id);
+}
+
+#[test]
+fn persistent_temporary_exports_are_bounded_without_an_explicit_gc() {
+    let id = OpaqueJSContext::create().unwrap();
+    let ctx = OpaqueJSContext::lookup(id).unwrap();
+    let saved = eval(&ctx, "({child:{n:42}})");
+    ctx.protect(saved, true).unwrap();
+    let child = ctx.get_property(saved, &units("child")).unwrap();
+    let baseline = ctx.values.lock().unwrap().len();
+    let owner = ctx.clone();
+    let (first, last, count) = ctx
+        .evaluator
+        .get()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .call(move |s| {
+            let s = s.as_mut().unwrap();
+            let RuntimeValue::Object(global) = s.global_this().unwrap() else {
+                panic!("missing global")
+            };
+            let mut first = None;
+            let mut last = 0;
+            for _ in 0..(2 * MAX_OBJECTS + 10) {
+                let RuntimeValue::Object(cell) = global.embedding_object(false).unwrap() else {
+                    panic!("missing object")
+                };
+                cell.embedding_put("tag".into(), RuntimeValue::text("temporary string"), None)
+                    .unwrap();
+                last = owner.export(s, RuntimeValue::Object(cell)).unwrap();
+                first.get_or_insert(last);
+                assert!(s.handles.roots.contains_key(&last));
+            }
+            (first.unwrap(), last, s.handles.roots.len())
+        })
+        .unwrap();
+    assert!(ctx.decode(first).is_none());
+    assert!(OpaqueJSContextGroup::owner(first).is_none());
+    assert!(ctx.decode(last).is_some());
+    assert!(count < 32, "{count} roots after repeated sweeps");
+    assert!(ctx.values.lock().unwrap().len() < baseline + 32);
+    assert_eq!(ctx.get_property(saved, &units("child")).unwrap(), child);
+    ctx.protect(saved, false).unwrap();
+    collect(&ctx);
+    assert!(ctx.decode(child).is_none());
+    assert!(ctx.decode(saved).is_none());
+    OpaqueJSContext::release(id);
+}
+
+#[test]
+fn persistent_shared_symbol_outlives_collection_in_one_vm() {
+    let first = OpaqueJSContext::create().unwrap();
+    let a = OpaqueJSContext::lookup(first).unwrap();
+    let second = OpaqueJSContext::create_in_group(a.group_id).unwrap();
+    let b = OpaqueJSContext::lookup(second).unwrap();
+    let symbol = eval(&a, "Symbol('shared')");
+    b.set_property(b.global_object().unwrap(), &units("shared"), symbol, 0)
+        .unwrap();
+    collect(&a);
+    assert!(matches!(b.decode(symbol), Some(Value::Symbol(_))));
+    assert_eq!(eval(&b, "shared"), symbol);
+    assert_eq!(b.protect(symbol, true), Some(1));
+    eval(&b, "delete globalThis.shared");
+    collect(&b);
+    assert_eq!(a.protect(symbol, false), Some(0));
+    collect(&b);
+    assert!(b.decode(symbol).is_none());
+    OpaqueJSContext::release(first);
+    OpaqueJSContext::release(second);
+}
+
+#[test]
+fn persistent_repeated_c_writes_retire_replaced_handles() {
+    let id = OpaqueJSContext::create().unwrap();
+    let ctx = OpaqueJSContext::lookup(id).unwrap();
+    let global = ctx.global_object().unwrap();
+    let key = units("current");
+    let baseline = ctx.values.lock().unwrap().len();
+    let first = ctx.make_object(None).unwrap();
+    ctx.set_property(global, &key, first, 0).unwrap();
+    let mut last = first;
+    for _ in 0..(2 * MAX_OBJECTS + 10) {
+        last = ctx.make_object(None).unwrap();
+        ctx.set_property(global, &key, last, 0).unwrap();
+    }
+    assert!(ctx.decode(first).is_none());
+    assert!(OpaqueJSContextGroup::owner(first).is_none());
+    assert!(ctx.values.lock().unwrap().len() < baseline + 32);
+    assert_eq!(ctx.get_property(global, &key).unwrap(), last);
+    assert_eq!(eval(&ctx, "current"), last);
+    OpaqueJSContext::release(id);
+}
+
+#[test]
+fn persistent_caller_identity_survives_reentry_and_collection() {
+    let id = OpaqueJSContext::create().unwrap();
+    let ctx = OpaqueJSContext::lookup(id).unwrap();
+    let host = ctx.make_function(Some(&units("host")), None).unwrap();
+    ctx.set_property(ctx.global_object().unwrap(), &units("host"), host, 0)
+        .unwrap();
+    let outer = eval(
+        &ctx,
+        "function inner(){return inner.caller}
+         function nested(){return inner()}
+         function leaf(){var before=host(leaf.caller);return before===leaf.caller}
+         function outer(){return leaf()} outer",
+    );
+    let worker = ctx.evaluator.get().unwrap().as_ref().unwrap();
+    let owner = ctx.clone();
+    let caller = worker
+        .call(move |session| {
+            let session = session.as_mut().unwrap();
+            let PersistentStep::Host(call) = session.begin(&units("outer()"), 10000).unwrap()
+            else {
+                panic!("missing callback")
+            };
+            owner.export(session, call.args[0].clone()).unwrap()
+        })
+        .unwrap();
+    assert_eq!(caller, outer);
+    collect(&ctx);
+    assert_eq!(eval(&ctx, "leaf.caller"), outer);
+    assert_eq!(eval(&ctx, "nested()"), eval(&ctx, "nested"));
+    let inner = eval(&ctx, "inner");
+    let owner = ctx.clone();
+    worker
+        .call(move |session| {
+            let session = session.as_mut().unwrap();
+            let function = owner.import(session, inner).unwrap();
+            // The host enters through a forwarding frame. It must hide the
+            // suspended JS activation from this fresh call.
+            let result = session
+                .call(function, ValueBits::UNDEFINED.into(), &[], 10000)
+                .unwrap();
+            assert!(matches!(
+                result,
+                PersistentStep::Done(PersistentOutcome::Value(RuntimeValue::Scalar(
+                    ValueBits::NULL
+                )))
+            ));
+            owner.collect_live(session).unwrap();
+            let answer = owner.import(session, caller).unwrap();
+            assert!(matches!(
+                session.resume(Ok(answer)).unwrap(),
+                PersistentStep::Done(PersistentOutcome::Value(RuntimeValue::Scalar(
+                    ValueBits::TRUE
+                )))
+            ));
+        })
+        .unwrap();
+    collect(&ctx);
+    assert_eq!(eval(&ctx, "leaf.caller"), eval(&ctx, "null"));
+    OpaqueJSContext::release(id);
+}

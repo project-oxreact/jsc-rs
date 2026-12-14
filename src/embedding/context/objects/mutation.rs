@@ -2,6 +2,7 @@
 // JSObjectRef.h and JSObjectRef.cpp in WebKit Source/JavaScriptCore/API.
 // See src/embedding/NOTICE for the original terms and paths.
 
+use super::live;
 use super::prototypes::{Field, Setter, legacy_name};
 use super::{
     Chain, Entry, Failure, Key, MAX_OBJECTS, MAX_PROPERTIES, MAX_UNITS, Object, OpaqueJSContext,
@@ -24,6 +25,21 @@ pub(super) struct Slot {
 }
 
 impl Slot {
+    pub(super) fn attributes(self) -> (bool, bool, bool) {
+        (
+            self.flags & READ_ONLY == 0,
+            self.enumerable(),
+            self.flags & DONT_DELETE == 0,
+        )
+    }
+
+    pub(super) fn from_flags(id: usize, flags: u32) -> Result<Self, Failure> {
+        if flags & !(READ_ONLY | DONT_ENUM | DONT_DELETE) != 0 {
+            return Err(Failure::Unsupported);
+        }
+        Ok(Self { id, flags })
+    }
+
     pub(super) fn plain(id: usize) -> Self {
         Self { id, flags: 0 }
     }
@@ -326,6 +342,15 @@ impl OpaqueJSContext {
         input: usize,
         flags: u32,
     ) -> Result<(), Failure> {
+        if let Some(realm) = self.live_owner(owner) {
+            return self.live_set(
+                realm,
+                owner,
+                live::OwnedKey::Name(key.to_vec()),
+                input,
+                flags,
+            );
+        }
         let mut values = self.values.lock().map_err(|_| Failure::Execution)?;
         self.assign(&mut values, owner, Key::Name(key), input, flags)
     }
@@ -337,12 +362,16 @@ impl OpaqueJSContext {
         input: usize,
         flags: u32,
     ) -> Result<(), Failure> {
+        if let Some(realm) = self.live_owner(owner) {
+            let key = self.with_key(key, |_, key| Ok(live::OwnedKey::from(key)))?;
+            return self.live_set(realm, owner, key, input, flags);
+        }
         self.with_key(key, |values, key| {
             self.assign(values, owner, key, input, flags)
         })
     }
 
-    fn assign(
+    pub(super) fn assign(
         &self,
         values: &mut Values,
         owner: usize,
@@ -441,6 +470,9 @@ impl OpaqueJSContext {
         owner: usize,
         key: &[u16],
     ) -> Result<bool, Failure> {
+        if let Some(realm) = self.live_owner(owner) {
+            return self.live_delete(realm, owner, live::OwnedKey::Name(key.to_vec()));
+        }
         let mut values = self.values.lock().map_err(|_| Failure::Execution)?;
         Self::delete(&mut values, owner, Key::Name(key))
     }
@@ -450,10 +482,14 @@ impl OpaqueJSContext {
         owner: usize,
         key: usize,
     ) -> Result<bool, Failure> {
+        if let Some(realm) = self.live_owner(owner) {
+            let key = self.with_key(key, |_, key| Ok(live::OwnedKey::from(key)))?;
+            return self.live_delete(realm, owner, key);
+        }
         self.with_key(key, |values, key| Self::delete(values, owner, key))
     }
 
-    fn delete(values: &mut Values, owner: usize, key: Key<'_>) -> Result<bool, Failure> {
+    pub(super) fn delete(values: &mut Values, owner: usize, key: Key<'_>) -> Result<bool, Failure> {
         let (array, props) = data(values.get(&owner)).ok_or(Failure::Unsupported)?;
         if let Key::Name(name) = key
             && let Some(field) = props.typed.as_ref().and_then(|t| t.key(name))

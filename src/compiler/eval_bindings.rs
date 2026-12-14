@@ -125,9 +125,10 @@ impl Compiler<'_> {
     }
 
     pub(super) fn prepare_vars(&mut self, p: &Program, body: &[StmtId]) -> Result<()> {
+        // The write scan also sees block locals and parameters. A candidate
+        // alone doesn't require a global object in the entry block.
         if !self.eval
-            && ((self.base == 0
-                && (self.functions.dynamic_globals || !self.block_names.mutable_names.is_empty()))
+            && ((self.base == 0 && self.functions.dynamic_globals)
                 || (!self.strict && self.argument_references.direct_eval))
         {
             self.enter_var_object()?;
@@ -456,13 +457,18 @@ impl Compiler<'_> {
         if !self.is_script() && self.scopes[self.base].contains_key(name) && !self.has_with(name) {
             return false;
         }
+        // For a possible implicit global, wait for lexical resolution at
+        // the use site. resolve_reference can fetch the global object
+        // directly when no variable environment was needed at entry.
+        let mutable = self.block_names.mutable_names.contains(name);
         (self.functions.base.is_some()
             || self.functions.dynamic_globals
             || self.argument_references.dynamic
-            || self.block_names.mutable_names.contains(name))
+            || mutable)
             && name != "this"
             && !name.contains('.')
-            && self.environments_for(name).next().is_some()
+            && (self.environments_for(name).next().is_some()
+                || (mutable && self.binding(name).is_none()))
             && (self.shell
                 || name != "WebAssembly"
                     && (self.functions.loadable || !builtins::is_buffer_constructor(name)))
@@ -606,9 +612,10 @@ impl Compiler<'_> {
         let key = self.constant(RuntimeValue::text(name))?;
         self.out
             .branch(opcode("op_jfalse"), &[Register(object)], fallback)?;
-        if self.has_with(name) {
-            // SetMutableBinding checks existence again after RHS effects,
-            // without re-running Symbol.unscopables or changing the base.
+        if self.strict || self.has_with(name) {
+            // SetMutableBinding rechecks the captured object after RHS
+            // effects. A getter can delete a global just as it can delete
+            // a with binding. Do not resolve again or reread unscopables.
             let present = self.local()?;
             self.emit(
                 "op_in_by_val",

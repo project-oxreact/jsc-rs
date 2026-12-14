@@ -1,0 +1,1008 @@
+en	conjunction	long	 and 	, 	, 	, and 	 and 	, and 	.
+en	conjunction	short	 & 	, 	, 	, & 	 & 	, & 	.
+en	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+en	disjunction	long	 or 	, 	, 	, or 	 or 	, or 	.
+en	disjunction	short	 or 	, 	, 	, or 	 or 	, or 	.
+en	disjunction	narrow	 or 	, 	, 	, or 	 or 	, or 	.
+en	unit	long	, 	, 	, 	, 	, 	, 	.
+en	unit	short	, 	, 	, 	, 	, 	, 	.
+en	unit	narrow	 	 	 	 	 	 	.
+en-US	conjunction	long	 and 	, 	, 	, and 	 and 	, and 	.
+en-US	conjunction	short	 & 	, 	, 	, & 	 & 	, & 	.
+en-US	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+en-US	disjunction	long	 or 	, 	, 	, or 	 or 	, or 	.
+en-US	disjunction	short	 or 	, 	, 	, or 	 or 	, or 	.
+en-US	disjunction	narrow	 or 	, 	, 	, or 	 or 	, or 	.
+en-US	unit	long	, 	, 	, 	, 	, 	, 	.
+en-US	unit	short	, 	, 	, 	, 	, 	, 	.
+en-US	unit	narrow	 	 	 	 	 	 	.
+en-GB	conjunction	long	 and 	, 	, 	 and 	 and 	 and 	.
+en-GB	conjunction	short	 and 	, 	, 	 and 	 and 	 and 	.
+en-GB	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+en-GB	disjunction	long	 or 	, 	, 	 or 	 or 	 or 	.
+en-GB	disjunction	short	 or 	, 	, 	 or 	 or 	 or 	.
+en-GB	disjunction	narrow	 or 	, 	, 	 or 	 or 	 or 	.
+en-GB	unit	long	, 	, 	, 	, 	, 	, 	.
+en-GB	unit	short	, 	, 	, 	, 	, 	, 	.
+en-GB	unit	narrow	 	 	 	 	 	 	.
+en-CA	conjunction	long	 and 	, 	, 	 and 	 and 	 and 	.
+en-CA	conjunction	short	 and 	, 	, 	 and 	 and 	 and 	.
+en-CA	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+en-CA	disjunction	long	 or 	, 	, 	 or 	 or 	 or 	.
+en-CA	disjunction	short	 or 	, 	, 	 or 	 or 	 or 	.
+en-CA	disjunction	narrow	 or 	, 	, 	 or 	 or 	 or 	.
+en-CA	unit	long	, 	, 	, 	, 	, 	, 	.
+en-CA	unit	short	, 	, 	, 	, 	, 	, 	.
+en-CA	unit	narrow	 	 	 	 	 	 	.
+en-AU	conjunction	long	 and 	, 	, 	 and 	 and 	 and 	.
+en-AU	conjunction	short	 and 	, 	, 	 and 	 and 	 and 	.
+en-AU	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+en-AU	disjunction	long	 or 	, 	, 	 or 	 or 	 or 	.
+en-AU	disjunction	short	 or 	, 	, 	 or 	 or 	 or 	.
+en-AU	disjunction	narrow	 or 	, 	, 	 or 	 or 	 or 	.
+en-AU	unit	long	, 	, 	, 	, 	, 	, 	.
+en-AU	unit	short	, 	, 	, 	, 	, 	, 	.
+en-AU	unit	narrow	 	 	 	 	 	 	.
+en-IN	conjunction	long	 and 	, 	, 	 and 	 and 	 and 	.
+en-IN	conjunction	short	 and 	, 	, 	 and 	 and 	 and 	.
+en-IN	conjunction	narrow	, 	, 	, 	, and 	, 	, and 	.
+en-IN	disjunction	long	 or 	, 	, 	 or 	 or 	 or 	.
+en-IN	disjunction	short	 or 	, 	, 	 or 	 or 	 or 	.
+en-IN	disjunction	narrow	 or 	, 	, 	 or 	 or 	 or 	.
+en-IN	unit	long	, 	, 	, 	, 	, 	, 	.
+en-IN	unit	short	, 	, 	, 	, 	, 	, 	.
+en-IN	unit	narrow	 	 	 	 	 	 	.
+de	conjunction	long	 und 	, 	, 	 und 	 und 	 und 	.
+de	conjunction	short	 und 	, 	, 	 und 	 und 	 und 	.
+de	conjunction	narrow	 und 	, 	, 	 und 	 und 	 und 	.
+de	disjunction	long	 oder 	, 	, 	 oder 	 oder 	 oder 	.
+de	disjunction	short	 oder 	, 	, 	 oder 	 oder 	 oder 	.
+de	disjunction	narrow	 oder 	, 	, 	 oder 	 oder 	 oder 	.
+de	unit	long	, 	, 	, 	 und 	, 	 und 	.
+de	unit	short	, 	, 	, 	 und 	, 	 und 	.
+de	unit	narrow	, 	, 	, 	 und 	, 	 und 	.
+de-DE	conjunction	long	 und 	, 	, 	 und 	 und 	 und 	.
+de-DE	conjunction	short	 und 	, 	, 	 und 	 und 	 und 	.
+de-DE	conjunction	narrow	 und 	, 	, 	 und 	 und 	 und 	.
+de-DE	disjunction	long	 oder 	, 	, 	 oder 	 oder 	 oder 	.
+de-DE	disjunction	short	 oder 	, 	, 	 oder 	 oder 	 oder 	.
+de-DE	disjunction	narrow	 oder 	, 	, 	 oder 	 oder 	 oder 	.
+de-DE	unit	long	, 	, 	, 	 und 	, 	 und 	.
+de-DE	unit	short	, 	, 	, 	 und 	, 	 und 	.
+de-DE	unit	narrow	, 	, 	, 	 und 	, 	 und 	.
+de-AT	conjunction	long	 und 	, 	, 	 und 	 und 	 und 	.
+de-AT	conjunction	short	 und 	, 	, 	 und 	 und 	 und 	.
+de-AT	conjunction	narrow	 und 	, 	, 	 und 	 und 	 und 	.
+de-AT	disjunction	long	 oder 	, 	, 	 oder 	 oder 	 oder 	.
+de-AT	disjunction	short	 oder 	, 	, 	 oder 	 oder 	 oder 	.
+de-AT	disjunction	narrow	 oder 	, 	, 	 oder 	 oder 	 oder 	.
+de-AT	unit	long	, 	, 	, 	 und 	, 	 und 	.
+de-AT	unit	short	, 	, 	, 	 und 	, 	 und 	.
+de-AT	unit	narrow	, 	, 	, 	 und 	, 	 und 	.
+de-CH	conjunction	long	 und 	, 	, 	 und 	 und 	 und 	.
+de-CH	conjunction	short	 und 	, 	, 	 und 	 und 	 und 	.
+de-CH	conjunction	narrow	 und 	, 	, 	 und 	 und 	 und 	.
+de-CH	disjunction	long	 oder 	, 	, 	 oder 	 oder 	 oder 	.
+de-CH	disjunction	short	 oder 	, 	, 	 oder 	 oder 	 oder 	.
+de-CH	disjunction	narrow	 oder 	, 	, 	 oder 	 oder 	 oder 	.
+de-CH	unit	long	, 	, 	, 	 und 	, 	 und 	.
+de-CH	unit	short	, 	, 	, 	 und 	, 	 und 	.
+de-CH	unit	narrow	, 	, 	, 	 und 	, 	 und 	.
+fr	conjunction	long	 et 	, 	, 	 et 	 et 	 et 	.
+fr	conjunction	short	 et 	, 	, 	 et 	 et 	 et 	.
+fr	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+fr	disjunction	long	 ou 	, 	, 	 ou 	 ou 	 ou 	.
+fr	disjunction	short	 ou 	, 	, 	 ou 	 ou 	 ou 	.
+fr	disjunction	narrow	 ou 	, 	, 	 ou 	 ou 	 ou 	.
+fr	unit	long	 et 	, 	, 	 et 	 et 	 et 	.
+fr	unit	short	 et 	, 	, 	 et 	 et 	 et 	.
+fr	unit	narrow	 	 	 	 	 	 	.
+fr-FR	conjunction	long	 et 	, 	, 	 et 	 et 	 et 	.
+fr-FR	conjunction	short	 et 	, 	, 	 et 	 et 	 et 	.
+fr-FR	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+fr-FR	disjunction	long	 ou 	, 	, 	 ou 	 ou 	 ou 	.
+fr-FR	disjunction	short	 ou 	, 	, 	 ou 	 ou 	 ou 	.
+fr-FR	disjunction	narrow	 ou 	, 	, 	 ou 	 ou 	 ou 	.
+fr-FR	unit	long	 et 	, 	, 	 et 	 et 	 et 	.
+fr-FR	unit	short	 et 	, 	, 	 et 	 et 	 et 	.
+fr-FR	unit	narrow	 	 	 	 	 	 	.
+fr-CA	conjunction	long	 et 	, 	, 	 et 	 et 	 et 	.
+fr-CA	conjunction	short	 et 	, 	, 	 et 	 et 	 et 	.
+fr-CA	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+fr-CA	disjunction	long	 ou 	, 	, 	 ou 	 ou 	 ou 	.
+fr-CA	disjunction	short	 ou 	, 	, 	 ou 	 ou 	 ou 	.
+fr-CA	disjunction	narrow	 ou 	, 	, 	 ou 	 ou 	 ou 	.
+fr-CA	unit	long	 et 	, 	, 	 et 	 et 	 et 	.
+fr-CA	unit	short	 et 	, 	, 	 et 	 et 	 et 	.
+fr-CA	unit	narrow	 	 	 	 	 	 	.
+fr-CH	conjunction	long	 et 	, 	, 	 et 	 et 	 et 	.
+fr-CH	conjunction	short	 et 	, 	, 	 et 	 et 	 et 	.
+fr-CH	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+fr-CH	disjunction	long	 ou 	, 	, 	 ou 	 ou 	 ou 	.
+fr-CH	disjunction	short	 ou 	, 	, 	 ou 	 ou 	 ou 	.
+fr-CH	disjunction	narrow	 ou 	, 	, 	 ou 	 ou 	 ou 	.
+fr-CH	unit	long	 et 	, 	, 	 et 	 et 	 et 	.
+fr-CH	unit	short	 et 	, 	, 	 et 	 et 	 et 	.
+fr-CH	unit	narrow	 	 	 	 	 	 	.
+es	conjunction	long	 y 	, 	, 	 y 	 e 	 e 	.
+es	conjunction	short	 y 	, 	, 	 y 	 e 	 e 	.
+es	conjunction	narrow	 y 	, 	, 	 y 	 e 	 e 	.
+es	disjunction	long	 o 	, 	, 	 o 	 u 	 u 	.
+es	disjunction	short	 o 	, 	, 	 o 	 u 	 u 	.
+es	disjunction	narrow	 o 	, 	, 	 o 	 u 	 u 	.
+es	unit	long	 y 	, 	, 	 y 	 e 	 e 	.
+es	unit	short	 y 	, 	, 	, 	 e 	, 	.
+es	unit	narrow	 	 	 	 	 	 	.
+es-ES	conjunction	long	 y 	, 	, 	 y 	 e 	 e 	.
+es-ES	conjunction	short	 y 	, 	, 	 y 	 e 	 e 	.
+es-ES	conjunction	narrow	 y 	, 	, 	 y 	 e 	 e 	.
+es-ES	disjunction	long	 o 	, 	, 	 o 	 u 	 u 	.
+es-ES	disjunction	short	 o 	, 	, 	 o 	 u 	 u 	.
+es-ES	disjunction	narrow	 o 	, 	, 	 o 	 u 	 u 	.
+es-ES	unit	long	 y 	, 	, 	 y 	 e 	 e 	.
+es-ES	unit	short	 y 	, 	, 	, 	 e 	, 	.
+es-ES	unit	narrow	 	 	 	 	 	 	.
+es-MX	conjunction	long	 y 	, 	, 	 y 	 e 	 e 	.
+es-MX	conjunction	short	 y 	, 	, 	 y 	 e 	 e 	.
+es-MX	conjunction	narrow	 y 	, 	, 	 y 	 e 	 e 	.
+es-MX	disjunction	long	 o 	, 	, 	 o 	 u 	 u 	.
+es-MX	disjunction	short	 o 	, 	, 	 o 	 u 	 u 	.
+es-MX	disjunction	narrow	 o 	, 	, 	 o 	 u 	 u 	.
+es-MX	unit	long	 y 	, 	, 	 y 	 e 	 e 	.
+es-MX	unit	short	 y 	, 	, 	, 	 e 	, 	.
+es-MX	unit	narrow	 	 	 	 	 	 	.
+it	conjunction	long	 e 	, 	, 	 e 	 e 	 e 	.
+it	conjunction	short	 e 	, 	, 	 e 	 e 	 e 	.
+it	conjunction	narrow	 e 	, 	, 	 e 	 e 	 e 	.
+it	disjunction	long	 o 	, 	, 	 o 	 o 	 o 	.
+it	disjunction	short	 o 	, 	, 	 o 	 o 	 o 	.
+it	disjunction	narrow	 o 	, 	, 	 o 	 o 	 o 	.
+it	unit	long	 e 	, 	, 	 e 	 e 	 e 	.
+it	unit	short	 e 	, 	, 	 e 	 e 	 e 	.
+it	unit	narrow	 	 	 	 	 	 	.
+it-IT	conjunction	long	 e 	, 	, 	 e 	 e 	 e 	.
+it-IT	conjunction	short	 e 	, 	, 	 e 	 e 	 e 	.
+it-IT	conjunction	narrow	 e 	, 	, 	 e 	 e 	 e 	.
+it-IT	disjunction	long	 o 	, 	, 	 o 	 o 	 o 	.
+it-IT	disjunction	short	 o 	, 	, 	 o 	 o 	 o 	.
+it-IT	disjunction	narrow	 o 	, 	, 	 o 	 o 	 o 	.
+it-IT	unit	long	 e 	, 	, 	 e 	 e 	 e 	.
+it-IT	unit	short	 e 	, 	, 	 e 	 e 	 e 	.
+it-IT	unit	narrow	 	 	 	 	 	 	.
+pt	conjunction	long	 e 	, 	, 	 e 	 e 	 e 	.
+pt	conjunction	short	 e 	, 	, 	 e 	 e 	 e 	.
+pt	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+pt	disjunction	long	 ou 	, 	, 	 ou 	 ou 	 ou 	.
+pt	disjunction	short	 ou 	, 	, 	 ou 	 ou 	 ou 	.
+pt	disjunction	narrow	 ou 	, 	, 	 ou 	 ou 	 ou 	.
+pt	unit	long	 e 	, 	, 	 e 	 e 	 e 	.
+pt	unit	short	 e 	, 	, 	 e 	 e 	 e 	.
+pt	unit	narrow	 	 	 	 	 	 	.
+pt-BR	conjunction	long	 e 	, 	, 	 e 	 e 	 e 	.
+pt-BR	conjunction	short	 e 	, 	, 	 e 	 e 	 e 	.
+pt-BR	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+pt-BR	disjunction	long	 ou 	, 	, 	 ou 	 ou 	 ou 	.
+pt-BR	disjunction	short	 ou 	, 	, 	 ou 	 ou 	 ou 	.
+pt-BR	disjunction	narrow	 ou 	, 	, 	 ou 	 ou 	 ou 	.
+pt-BR	unit	long	 e 	, 	, 	 e 	 e 	 e 	.
+pt-BR	unit	short	 e 	, 	, 	 e 	 e 	 e 	.
+pt-BR	unit	narrow	 	 	 	 	 	 	.
+pt-PT	conjunction	long	 e 	, 	, 	 e 	 e 	 e 	.
+pt-PT	conjunction	short	 e 	, 	, 	 e 	 e 	 e 	.
+pt-PT	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+pt-PT	disjunction	long	 ou 	, 	, 	 ou 	 ou 	 ou 	.
+pt-PT	disjunction	short	 ou 	, 	, 	 ou 	 ou 	 ou 	.
+pt-PT	disjunction	narrow	 ou 	, 	, 	 ou 	 ou 	 ou 	.
+pt-PT	unit	long	 e 	, 	, 	 e 	 e 	 e 	.
+pt-PT	unit	short	 e 	, 	, 	 e 	 e 	 e 	.
+pt-PT	unit	narrow	 e 	, 	, 	 e 	 e 	 e 	.
+nl	conjunction	long	 en 	, 	, 	 en 	 en 	 en 	.
+nl	conjunction	short	 & 	, 	, 	 & 	 & 	 & 	.
+nl	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+nl	disjunction	long	 of 	, 	, 	 of 	 of 	 of 	.
+nl	disjunction	short	 of 	, 	, 	 of 	 of 	 of 	.
+nl	disjunction	narrow	 of 	, 	, 	 of 	 of 	 of 	.
+nl	unit	long	 en 	, 	, 	 en 	 en 	 en 	.
+nl	unit	short	, 	, 	, 	, 	, 	, 	.
+nl	unit	narrow	, 	, 	, 	, 	, 	, 	.
+nl-NL	conjunction	long	 en 	, 	, 	 en 	 en 	 en 	.
+nl-NL	conjunction	short	 & 	, 	, 	 & 	 & 	 & 	.
+nl-NL	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+nl-NL	disjunction	long	 of 	, 	, 	 of 	 of 	 of 	.
+nl-NL	disjunction	short	 of 	, 	, 	 of 	 of 	 of 	.
+nl-NL	disjunction	narrow	 of 	, 	, 	 of 	 of 	 of 	.
+nl-NL	unit	long	 en 	, 	, 	 en 	 en 	 en 	.
+nl-NL	unit	short	, 	, 	, 	, 	, 	, 	.
+nl-NL	unit	narrow	, 	, 	, 	, 	, 	, 	.
+ru	conjunction	long	 и 	, 	, 	 и 	 и 	 и 	.
+ru	conjunction	short	 и 	, 	, 	 и 	 и 	 и 	.
+ru	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+ru	disjunction	long	 или 	, 	, 	 или 	 или 	 или 	.
+ru	disjunction	short	 или 	, 	, 	 или 	 или 	 или 	.
+ru	disjunction	narrow	 или 	, 	, 	 или 	 или 	 или 	.
+ru	unit	long	 	 	 	 	 	 	.
+ru	unit	short	 	 	 	 	 	 	.
+ru	unit	narrow	 	 	 	 	 	 	.
+ru-RU	conjunction	long	 и 	, 	, 	 и 	 и 	 и 	.
+ru-RU	conjunction	short	 и 	, 	, 	 и 	 и 	 и 	.
+ru-RU	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+ru-RU	disjunction	long	 или 	, 	, 	 или 	 или 	 или 	.
+ru-RU	disjunction	short	 или 	, 	, 	 или 	 или 	 или 	.
+ru-RU	disjunction	narrow	 или 	, 	, 	 или 	 или 	 или 	.
+ru-RU	unit	long	 	 	 	 	 	 	.
+ru-RU	unit	short	 	 	 	 	 	 	.
+ru-RU	unit	narrow	 	 	 	 	 	 	.
+pl	conjunction	long	 i 	, 	, 	 i 	 i 	 i 	.
+pl	conjunction	short	 i 	, 	, 	 i 	 i 	 i 	.
+pl	conjunction	narrow	 i 	, 	, 	 i 	 i 	 i 	.
+pl	disjunction	long	 lub 	, 	, 	 lub 	 lub 	 lub 	.
+pl	disjunction	short	 lub 	, 	, 	 lub 	 lub 	 lub 	.
+pl	disjunction	narrow	 lub 	, 	, 	 lub 	 lub 	 lub 	.
+pl	unit	long	 i 	, 	, 	 i 	 i 	 i 	.
+pl	unit	short	 i 	, 	, 	 i 	 i 	 i 	.
+pl	unit	narrow	 i 	, 	, 	 i 	 i 	 i 	.
+pl-PL	conjunction	long	 i 	, 	, 	 i 	 i 	 i 	.
+pl-PL	conjunction	short	 i 	, 	, 	 i 	 i 	 i 	.
+pl-PL	conjunction	narrow	 i 	, 	, 	 i 	 i 	 i 	.
+pl-PL	disjunction	long	 lub 	, 	, 	 lub 	 lub 	 lub 	.
+pl-PL	disjunction	short	 lub 	, 	, 	 lub 	 lub 	 lub 	.
+pl-PL	disjunction	narrow	 lub 	, 	, 	 lub 	 lub 	 lub 	.
+pl-PL	unit	long	 i 	, 	, 	 i 	 i 	 i 	.
+pl-PL	unit	short	 i 	, 	, 	 i 	 i 	 i 	.
+pl-PL	unit	narrow	 i 	, 	, 	 i 	 i 	 i 	.
+sv	conjunction	long	 och 	, 	, 	 och 	 och 	 och 	.
+sv	conjunction	short	 och 	, 	, 	 och 	 och 	 och 	.
+sv	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+sv	disjunction	long	 eller 	, 	, 	 eller 	 eller 	 eller 	.
+sv	disjunction	short	 eller 	, 	, 	 eller 	 eller 	 eller 	.
+sv	disjunction	narrow	 eller 	, 	, 	 eller 	 eller 	 eller 	.
+sv	unit	long	, 	, 	, 	, 	, 	, 	.
+sv	unit	short	, 	, 	, 	, 	, 	, 	.
+sv	unit	narrow	 	 	 	 	 	 	.
+sv-SE	conjunction	long	 och 	, 	, 	 och 	 och 	 och 	.
+sv-SE	conjunction	short	 och 	, 	, 	 och 	 och 	 och 	.
+sv-SE	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+sv-SE	disjunction	long	 eller 	, 	, 	 eller 	 eller 	 eller 	.
+sv-SE	disjunction	short	 eller 	, 	, 	 eller 	 eller 	 eller 	.
+sv-SE	disjunction	narrow	 eller 	, 	, 	 eller 	 eller 	 eller 	.
+sv-SE	unit	long	, 	, 	, 	, 	, 	, 	.
+sv-SE	unit	short	, 	, 	, 	, 	, 	, 	.
+sv-SE	unit	narrow	 	 	 	 	 	 	.
+hi	conjunction	long	 और 	, 	, 	, और 	 और 	, और 	.
+hi	conjunction	short	 और 	, 	, 	 और 	 और 	 और 	.
+hi	conjunction	narrow	 और 	, 	, 	 और 	 और 	 और 	.
+hi	disjunction	long	 या 	, 	, 	 या 	 या 	 या 	.
+hi	disjunction	short	 या 	, 	, 	 या 	 या 	 या 	.
+hi	disjunction	narrow	 या 	, 	, 	 या 	 या 	 या 	.
+hi	unit	long	 और 	, 	, 	, और 	 और 	, और 	.
+hi	unit	short	, 	, 	, 	, 	, 	, 	.
+hi	unit	narrow	 	, 	, 	 	 	 	.
+hi-IN	conjunction	long	 और 	, 	, 	, और 	 और 	, और 	.
+hi-IN	conjunction	short	 और 	, 	, 	 और 	 और 	 और 	.
+hi-IN	conjunction	narrow	 और 	, 	, 	 और 	 और 	 और 	.
+hi-IN	disjunction	long	 या 	, 	, 	 या 	 या 	 या 	.
+hi-IN	disjunction	short	 या 	, 	, 	 या 	 या 	 या 	.
+hi-IN	disjunction	narrow	 या 	, 	, 	 या 	 या 	 या 	.
+hi-IN	unit	long	 और 	, 	, 	, और 	 और 	, और 	.
+hi-IN	unit	short	, 	, 	, 	, 	, 	, 	.
+hi-IN	unit	narrow	 	, 	, 	 	 	 	.
+bn	conjunction	long	 এবং 	, 	, 	 এবং 	 এবং 	 এবং 	.
+bn	conjunction	short	 এবং 	, 	, 	 এবং 	 এবং 	 এবং 	.
+bn	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+bn	disjunction	long	 বা 	, 	, 	, বা 	 বা 	, বা 	.
+bn	disjunction	short	 বা 	, 	, 	, বা 	 বা 	, বা 	.
+bn	disjunction	narrow	 বা 	, 	, 	, বা 	 বা 	, বা 	.
+bn	unit	long	, 	, 	, 	, 	, 	, 	.
+bn	unit	short	, 	, 	, 	, 	, 	, 	.
+bn	unit	narrow	, 	, 	, 	, 	, 	, 	.
+bn-BD	conjunction	long	 এবং 	, 	, 	 এবং 	 এবং 	 এবং 	.
+bn-BD	conjunction	short	 এবং 	, 	, 	 এবং 	 এবং 	 এবং 	.
+bn-BD	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+bn-BD	disjunction	long	 বা 	, 	, 	, বা 	 বা 	, বা 	.
+bn-BD	disjunction	short	 বা 	, 	, 	, বা 	 বা 	, বা 	.
+bn-BD	disjunction	narrow	 বা 	, 	, 	, বা 	 বা 	, বা 	.
+bn-BD	unit	long	, 	, 	, 	, 	, 	, 	.
+bn-BD	unit	short	, 	, 	, 	, 	, 	, 	.
+bn-BD	unit	narrow	, 	, 	, 	, 	, 	, 	.
+bn-IN	conjunction	long	 এবং 	, 	, 	 এবং 	 এবং 	 এবং 	.
+bn-IN	conjunction	short	 এবং 	, 	, 	 এবং 	 এবং 	 এবং 	.
+bn-IN	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+bn-IN	disjunction	long	 বা 	, 	, 	, বা 	 বা 	, বা 	.
+bn-IN	disjunction	short	 বা 	, 	, 	, বা 	 বা 	, বা 	.
+bn-IN	disjunction	narrow	 বা 	, 	, 	, বা 	 বা 	, বা 	.
+bn-IN	unit	long	, 	, 	, 	, 	, 	, 	.
+bn-IN	unit	short	, 	, 	, 	, 	, 	, 	.
+bn-IN	unit	narrow	, 	, 	, 	, 	, 	, 	.
+ar	conjunction	long	 و	 و	 و	 و	 و	 و	.
+ar	conjunction	short	 و	 و	 و	 و	 و	 و	.
+ar	conjunction	narrow	 و	 و	 و	 و	 و	 و	.
+ar	disjunction	long	 أو 	 أو 	 أو 	 أو 	 أو 	 أو 	.
+ar	disjunction	short	 أو 	 أو 	 أو 	 أو 	 أو 	 أو 	.
+ar	disjunction	narrow	 أو 	 أو 	 أو 	 أو 	 أو 	 أو 	.
+ar	unit	long	 و	، و	، و	، و	 و	، و	.
+ar	unit	short	 و	، و	، و	، و	 و	، و	.
+ar	unit	narrow	 و	 و	 و	 و	 و	 و	.
+ar-EG	conjunction	long	 و	 و	 و	 و	 و	 و	.
+ar-EG	conjunction	short	 و	 و	 و	 و	 و	 و	.
+ar-EG	conjunction	narrow	 و	 و	 و	 و	 و	 و	.
+ar-EG	disjunction	long	 أو 	 أو 	 أو 	 أو 	 أو 	 أو 	.
+ar-EG	disjunction	short	 أو 	 أو 	 أو 	 أو 	 أو 	 أو 	.
+ar-EG	disjunction	narrow	 أو 	 أو 	 أو 	 أو 	 أو 	 أو 	.
+ar-EG	unit	long	 و	، و	، و	، و	 و	، و	.
+ar-EG	unit	short	 و	، و	، و	، و	 و	، و	.
+ar-EG	unit	narrow	 و	 و	 و	 و	 و	 و	.
+ar-SA	conjunction	long	 و	 و	 و	 و	 و	 و	.
+ar-SA	conjunction	short	 و	 و	 و	 و	 و	 و	.
+ar-SA	conjunction	narrow	 و	 و	 و	 و	 و	 و	.
+ar-SA	disjunction	long	 أو 	 أو 	 أو 	 أو 	 أو 	 أو 	.
+ar-SA	disjunction	short	 أو 	 أو 	 أو 	 أو 	 أو 	 أو 	.
+ar-SA	disjunction	narrow	 أو 	 أو 	 أو 	 أو 	 أو 	 أو 	.
+ar-SA	unit	long	 و	، و	، و	، و	 و	، و	.
+ar-SA	unit	short	 و	، و	، و	، و	 و	، و	.
+ar-SA	unit	narrow	 و	 و	 و	 و	 و	 و	.
+fa	conjunction	long	 و 	،‏ 	،‏ 	، و 	 و 	، و 	.
+fa	conjunction	short	 و 	،‏ 	،‏ 	، و 	 و 	، و 	.
+fa	conjunction	narrow	،‏ 	،‏ 	،‏ 	،‏ 	،‏ 	،‏ 	.
+fa	disjunction	long	 یا 	،‏ 	،‏ 	، یا 	 یا 	، یا 	.
+fa	disjunction	short	 یا 	،‏ 	،‏ 	، یا 	 یا 	، یا 	.
+fa	disjunction	narrow	 یا 	،‏ 	،‏ 	، یا 	 یا 	، یا 	.
+fa	unit	long	 و 	،‏ 	،‏ 	، و 	 و 	، و 	.
+fa	unit	short	،‏ 	،‏ 	،‏ 	، و 	،‏ 	، و 	.
+fa	unit	narrow	 	 	 	 	 	 	.
+fa-IR	conjunction	long	 و 	،‏ 	،‏ 	، و 	 و 	، و 	.
+fa-IR	conjunction	short	 و 	،‏ 	،‏ 	، و 	 و 	، و 	.
+fa-IR	conjunction	narrow	،‏ 	،‏ 	،‏ 	،‏ 	،‏ 	،‏ 	.
+fa-IR	disjunction	long	 یا 	،‏ 	،‏ 	، یا 	 یا 	، یا 	.
+fa-IR	disjunction	short	 یا 	،‏ 	،‏ 	، یا 	 یا 	، یا 	.
+fa-IR	disjunction	narrow	 یا 	،‏ 	،‏ 	، یا 	 یا 	، یا 	.
+fa-IR	unit	long	 و 	،‏ 	،‏ 	، و 	 و 	، و 	.
+fa-IR	unit	short	،‏ 	،‏ 	،‏ 	، و 	،‏ 	، و 	.
+fa-IR	unit	narrow	 	 	 	 	 	 	.
+he	conjunction	long	 ו-	, 	, 	 ו-	 ו	 ו	.
+he	conjunction	short	 ו-	, 	, 	 ו-	 ו	 ו	.
+he	conjunction	narrow	 ו-	, 	, 	 ו-	 ו	 ו	.
+he	disjunction	long	 או 	, 	, 	 או 	 או 	 או 	.
+he	disjunction	short	 או 	, 	, 	 או 	 או 	 או 	.
+he	disjunction	narrow	 או 	, 	, 	 או 	 או 	 או 	.
+he	unit	long	, 	, 	, 	 ו-	, 	 ו-	.
+he	unit	short	, 	, 	, 	, 	, 	, 	.
+he	unit	narrow	 	 	 	 	 	 	.
+he-IL	conjunction	long	 ו-	, 	, 	 ו-	 ו	 ו	.
+he-IL	conjunction	short	 ו-	, 	, 	 ו-	 ו	 ו	.
+he-IL	conjunction	narrow	 ו-	, 	, 	 ו-	 ו	 ו	.
+he-IL	disjunction	long	 או 	, 	, 	 או 	 או 	 או 	.
+he-IL	disjunction	short	 או 	, 	, 	 או 	 או 	 או 	.
+he-IL	disjunction	narrow	 או 	, 	, 	 או 	 או 	 או 	.
+he-IL	unit	long	, 	, 	, 	 ו-	, 	 ו-	.
+he-IL	unit	short	, 	, 	, 	, 	, 	, 	.
+he-IL	unit	narrow	 	 	 	 	 	 	.
+zh	conjunction	long	和	、	、	和	和	和	.
+zh	conjunction	short	和	、	、	和	和	和	.
+zh	conjunction	narrow	、	、	、	、	、	、	.
+zh	disjunction	long	或	、	、	或	或	或	.
+zh	disjunction	short	或	、	、	或	或	或	.
+zh	disjunction	narrow	或	、	、	或	或	或	.
+zh	unit	long							.
+zh	unit	short							.
+zh	unit	narrow							.
+zh-CN	conjunction	long	和	、	、	和	和	和	.
+zh-CN	conjunction	short	和	、	、	和	和	和	.
+zh-CN	conjunction	narrow	、	、	、	、	、	、	.
+zh-CN	disjunction	long	或	、	、	或	或	或	.
+zh-CN	disjunction	short	或	、	、	或	或	或	.
+zh-CN	disjunction	narrow	或	、	、	或	或	或	.
+zh-CN	unit	long							.
+zh-CN	unit	short							.
+zh-CN	unit	narrow							.
+zh-TW	conjunction	long	和	、	、	和	和	和	.
+zh-TW	conjunction	short	和	、	、	和	和	和	.
+zh-TW	conjunction	narrow	、	、	、	和	、	和	.
+zh-TW	disjunction	long	或	、	、	或	或	或	.
+zh-TW	disjunction	short	或	、	、	或	或	或	.
+zh-TW	disjunction	narrow	或	、	、	或	或	或	.
+zh-TW	unit	long	 	 	 	 	 	 	.
+zh-TW	unit	short	 	 	 	 	 	 	.
+zh-TW	unit	narrow							.
+zh-Hans	conjunction	long	和	、	、	和	和	和	.
+zh-Hans	conjunction	short	和	、	、	和	和	和	.
+zh-Hans	conjunction	narrow	、	、	、	、	、	、	.
+zh-Hans	disjunction	long	或	、	、	或	或	或	.
+zh-Hans	disjunction	short	或	、	、	或	或	或	.
+zh-Hans	disjunction	narrow	或	、	、	或	或	或	.
+zh-Hans	unit	long							.
+zh-Hans	unit	short							.
+zh-Hans	unit	narrow							.
+zh-Hant	conjunction	long	和	、	、	和	和	和	.
+zh-Hant	conjunction	short	和	、	、	和	和	和	.
+zh-Hant	conjunction	narrow	、	、	、	和	、	和	.
+zh-Hant	disjunction	long	或	、	、	或	或	或	.
+zh-Hant	disjunction	short	或	、	、	或	或	或	.
+zh-Hant	disjunction	narrow	或	、	、	或	或	或	.
+zh-Hant	unit	long	 	 	 	 	 	 	.
+zh-Hant	unit	short	 	 	 	 	 	 	.
+zh-Hant	unit	narrow							.
+ja	conjunction	long	、	、	、	、	、	、	.
+ja	conjunction	short	、	、	、	、	、	、	.
+ja	conjunction	narrow	、	、	、	、	、	、	.
+ja	disjunction	long	または	、	、	、または	または	、または	.
+ja	disjunction	short	または	、	、	、または	または	、または	.
+ja	disjunction	narrow	または	、	、	、または	または	、または	.
+ja	unit	long	 	 	 	 	 	 	.
+ja	unit	short	 	 	 	 	 	 	.
+ja	unit	narrow							.
+ja-JP	conjunction	long	、	、	、	、	、	、	.
+ja-JP	conjunction	short	、	、	、	、	、	、	.
+ja-JP	conjunction	narrow	、	、	、	、	、	、	.
+ja-JP	disjunction	long	または	、	、	、または	または	、または	.
+ja-JP	disjunction	short	または	、	、	、または	または	、または	.
+ja-JP	disjunction	narrow	または	、	、	、または	または	、または	.
+ja-JP	unit	long	 	 	 	 	 	 	.
+ja-JP	unit	short	 	 	 	 	 	 	.
+ja-JP	unit	narrow							.
+ko	conjunction	long	 및 	, 	, 	 및 	 및 	 및 	.
+ko	conjunction	short	 및 	, 	, 	 및 	 및 	 및 	.
+ko	conjunction	narrow	 및 	, 	, 	 및 	 및 	 및 	.
+ko	disjunction	long	 또는 	, 	, 	 또는 	 또는 	 또는 	.
+ko	disjunction	short	 또는 	, 	, 	 또는 	 또는 	 또는 	.
+ko	disjunction	narrow	 또는 	, 	, 	 또는 	 또는 	 또는 	.
+ko	unit	long	 	 	 	 	 	 	.
+ko	unit	short	 	 	 	 	 	 	.
+ko	unit	narrow	 	 	 	 	 	 	.
+ko-KR	conjunction	long	 및 	, 	, 	 및 	 및 	 및 	.
+ko-KR	conjunction	short	 및 	, 	, 	 및 	 및 	 및 	.
+ko-KR	conjunction	narrow	 및 	, 	, 	 및 	 및 	 및 	.
+ko-KR	disjunction	long	 또는 	, 	, 	 또는 	 또는 	 또는 	.
+ko-KR	disjunction	short	 또는 	, 	, 	 또는 	 또는 	 또는 	.
+ko-KR	disjunction	narrow	 또는 	, 	, 	 또는 	 또는 	 또는 	.
+ko-KR	unit	long	 	 	 	 	 	 	.
+ko-KR	unit	short	 	 	 	 	 	 	.
+ko-KR	unit	narrow	 	 	 	 	 	 	.
+th	conjunction	long	และ	 	 	 และ	และ	 และ	.
+th	conjunction	short	และ	 	 	 และ	และ	 และ	.
+th	conjunction	narrow	และ	 	 	 และ	และ	 และ	.
+th	disjunction	long	 หรือ 	, 	, 	 หรือ 	 หรือ 	 หรือ 	.
+th	disjunction	short	หรือ	, 	, 	 หรือ 	หรือ	 หรือ 	.
+th	disjunction	narrow	หรือ	, 	, 	 หรือ 	หรือ	 หรือ 	.
+th	unit	long	 และ 	 	 	 และ 	 และ 	 และ 	.
+th	unit	short	 	 	 	 และ 	 	 และ 	.
+th	unit	narrow	 	 	 	 	 	 	.
+th-TH	conjunction	long	และ	 	 	 และ	และ	 และ	.
+th-TH	conjunction	short	และ	 	 	 และ	และ	 และ	.
+th-TH	conjunction	narrow	และ	 	 	 และ	และ	 และ	.
+th-TH	disjunction	long	 หรือ 	, 	, 	 หรือ 	 หรือ 	 หรือ 	.
+th-TH	disjunction	short	หรือ	, 	, 	 หรือ 	หรือ	 หรือ 	.
+th-TH	disjunction	narrow	หรือ	, 	, 	 หรือ 	หรือ	 หรือ 	.
+th-TH	unit	long	 และ 	 	 	 และ 	 และ 	 และ 	.
+th-TH	unit	short	 	 	 	 และ 	 	 และ 	.
+th-TH	unit	narrow	 	 	 	 	 	 	.
+af	conjunction	long	 en 	, 	, 	 en 	 en 	 en 	.
+af	conjunction	short	 en 	, 	, 	 en 	 en 	 en 	.
+af	conjunction	narrow	 en 	, 	, 	, 	 en 	, 	.
+af	disjunction	long	 of 	, 	, 	 of 	 of 	 of 	.
+af	disjunction	short	 of 	, 	, 	 of 	 of 	 of 	.
+af	disjunction	narrow	 of 	, 	, 	 of 	 of 	 of 	.
+af	unit	long	, 	, 	, 	, 	, 	, 	.
+af	unit	short	, 	, 	, 	, 	, 	, 	.
+af	unit	narrow	 	 	 	 	 	 	.
+am	conjunction	long	 እና 	፣ 	፣ 	 እና 	 እና 	 እና 	.
+am	conjunction	short	 እና 	፣ 	፣ 	 እና 	 እና 	 እና 	.
+am	conjunction	narrow	 እና 	፣ 	፣ 	 እና 	 እና 	 እና 	.
+am	disjunction	long	 ወይም 	፣ 	፣ 	 ወይም 	 ወይም 	 ወይም 	.
+am	disjunction	short	 ወይም 	፣ 	፣ 	 ወይም 	 ወይም 	 ወይም 	.
+am	disjunction	narrow	 ወይም 	፣ 	፣ 	 ወይም 	 ወይም 	 ወይም 	.
+am	unit	long	 እና 	፣ 	፣ 	 እና 	 እና 	 እና 	.
+am	unit	short	 እና 	፣ 	፣ 	 እና 	 እና 	 እና 	.
+am	unit	narrow	 እና 	፣ 	፣ 	 እና 	 እና 	 እና 	.
+az	conjunction	long	 və 	, 	, 	 və 	 və 	 və 	.
+az	conjunction	short	 və 	, 	, 	 və 	 və 	 və 	.
+az	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+az	disjunction	long	 yaxud 	, 	, 	, yaxud 	 yaxud 	, yaxud 	.
+az	disjunction	short	, yaxud 	, 	, 	, yaxud 	, yaxud 	, yaxud 	.
+az	disjunction	narrow	, yaxud 	, 	, 	, yaxud 	, yaxud 	, yaxud 	.
+az	unit	long	, 	, 	, 	, 	, 	, 	.
+az	unit	short	, 	, 	, 	, 	, 	, 	.
+az	unit	narrow	, 	, 	, 	, 	, 	, 	.
+bg	conjunction	long	 и 	, 	, 	 и 	 и 	 и 	.
+bg	conjunction	short	 и 	, 	, 	 и 	 и 	 и 	.
+bg	conjunction	narrow	, 	, 	, 	 и 	, 	 и 	.
+bg	disjunction	long	 или 	, 	, 	 или 	 или 	 или 	.
+bg	disjunction	short	 или 	, 	, 	 или 	 или 	 или 	.
+bg	disjunction	narrow	 или 	, 	, 	 или 	 или 	 или 	.
+bg	unit	long	 и 	, 	, 	 и 	 и 	 и 	.
+bg	unit	short	 и 	, 	, 	, 	 и 	, 	.
+bg	unit	narrow	 и 	, 	, 	, 	 и 	, 	.
+ca	conjunction	long	 i 	, 	, 	 i 	 i 	 i 	.
+ca	conjunction	short	 i 	, 	, 	 i 	 i 	 i 	.
+ca	conjunction	narrow	 i 	, 	, 	 i 	 i 	 i 	.
+ca	disjunction	long	 o 	, 	, 	 o 	 o 	 o 	.
+ca	disjunction	short	 o 	, 	, 	 o 	 o 	 o 	.
+ca	disjunction	narrow	 o 	, 	, 	 o 	 o 	 o 	.
+ca	unit	long	 i 	, 	, 	 i 	 i 	 i 	.
+ca	unit	short	 i 	, 	, 	 i 	 i 	 i 	.
+ca	unit	narrow	 i 	, 	, 	 i 	 i 	 i 	.
+cs	conjunction	long	 a 	, 	, 	 a 	 a 	 a 	.
+cs	conjunction	short	 a 	, 	, 	 a 	 a 	 a 	.
+cs	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+cs	disjunction	long	 nebo 	, 	, 	 nebo 	 nebo 	 nebo 	.
+cs	disjunction	short	 nebo 	, 	, 	 nebo 	 nebo 	 nebo 	.
+cs	disjunction	narrow	 nebo 	, 	, 	 nebo 	 nebo 	 nebo 	.
+cs	unit	long	 a 	, 	, 	 a 	 a 	 a 	.
+cs	unit	short	, 	, 	, 	 a 	, 	 a 	.
+cs	unit	narrow	 	 	 	 	 	 	.
+cy	conjunction	long	 a(c) 	, 	, 	, a(c) 	 a(c) 	, a(c) 	.
+cy	conjunction	short	 a(c) 	, 	, 	, a(c) 	 a(c) 	, a(c) 	.
+cy	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+cy	disjunction	long	 neu 	, 	, 	 neu 	 neu 	 neu 	.
+cy	disjunction	short	 neu 	, 	, 	 neu 	 neu 	 neu 	.
+cy	disjunction	narrow	 neu 	, 	, 	 neu 	 neu 	 neu 	.
+cy	unit	long	, 	, 	, 	, 	, 	, 	.
+cy	unit	short	, 	, 	, 	, 	, 	, 	.
+cy	unit	narrow	, 	, 	, 	, 	, 	, 	.
+da	conjunction	long	 og 	, 	, 	 og 	 og 	 og 	.
+da	conjunction	short	 og 	, 	, 	 og 	 og 	 og 	.
+da	conjunction	narrow	 og 	, 	, 	 og 	 og 	 og 	.
+da	disjunction	long	 eller 	, 	, 	 eller 	 eller 	 eller 	.
+da	disjunction	short	 el. 	, 	, 	 el. 	 el. 	 el. 	.
+da	disjunction	narrow	 el. 	, 	, 	 el. 	 el. 	 el. 	.
+da	unit	long	 og 	, 	, 	 og 	 og 	 og 	.
+da	unit	short	 og 	, 	, 	 og 	 og 	 og 	.
+da	unit	narrow	 og 	, 	, 	 og 	 og 	 og 	.
+el	conjunction	long	 και 	, 	, 	 και 	 και 	 και 	.
+el	conjunction	short	 και 	, 	, 	 και 	 και 	 και 	.
+el	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+el	disjunction	long	 ή 	, 	, 	 ή 	 ή 	 ή 	.
+el	disjunction	short	 ή 	, 	, 	 ή 	 ή 	 ή 	.
+el	disjunction	narrow	 ή 	, 	, 	 ή 	 ή 	 ή 	.
+el	unit	long	, 	, 	, 	, 	, 	, 	.
+el	unit	short	, 	, 	, 	, 	, 	, 	.
+el	unit	narrow	 	 	 	 	 	 	.
+et	conjunction	long	 ja 	, 	, 	 ja 	 ja 	 ja 	.
+et	conjunction	short	 ja 	, 	, 	 ja 	 ja 	 ja 	.
+et	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+et	disjunction	long	 või 	, 	, 	 või 	 või 	 või 	.
+et	disjunction	short	 või 	, 	, 	 või 	 või 	 või 	.
+et	disjunction	narrow	 või 	, 	, 	 või 	 või 	 või 	.
+et	unit	long	, 	, 	, 	, 	, 	, 	.
+et	unit	short	, 	, 	, 	, 	, 	, 	.
+et	unit	narrow	 	 	 	 	 	 	.
+eu	conjunction	long	 eta 	, 	, 	 eta 	 eta 	 eta 	.
+eu	conjunction	short	 eta 	, 	, 	 eta 	 eta 	 eta 	.
+eu	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+eu	disjunction	long	 edo 	, 	, 	 edo 	 edo 	 edo 	.
+eu	disjunction	short	 edo 	, 	, 	 edo 	 edo 	 edo 	.
+eu	disjunction	narrow	 edo 	, 	, 	 edo 	 edo 	 edo 	.
+eu	unit	long	 eta 	, 	, 	 eta 	 eta 	 eta 	.
+eu	unit	short	 eta 	, 	, 	 eta 	 eta 	 eta 	.
+eu	unit	narrow	 eta 	, 	, 	 eta 	 eta 	 eta 	.
+fi	conjunction	long	 ja 	, 	, 	 ja 	 ja 	 ja 	.
+fi	conjunction	short	 ja 	, 	, 	 ja 	 ja 	 ja 	.
+fi	conjunction	narrow	 ja 	, 	, 	 ja 	 ja 	 ja 	.
+fi	disjunction	long	 tai 	, 	, 	 tai 	 tai 	 tai 	.
+fi	disjunction	short	 tai 	, 	, 	 tai 	 tai 	 tai 	.
+fi	disjunction	narrow	 tai 	, 	, 	 tai 	 tai 	 tai 	.
+fi	unit	long	 ja 	, 	, 	 ja 	 ja 	 ja 	.
+fi	unit	short	, 	, 	, 	, 	, 	, 	.
+fi	unit	narrow	 	 	 	 	 	 	.
+fil	conjunction	long	 at 	, 	, 	, at 	 at 	, at 	.
+fil	conjunction	short	 at 	, 	, 	, at 	 at 	, at 	.
+fil	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+fil	disjunction	long	 o 	, 	, 	, o 	 o 	, o 	.
+fil	disjunction	short	 o 	, 	, 	, o 	 o 	, o 	.
+fil	disjunction	narrow	 o 	, 	, 	, o 	 o 	, o 	.
+fil	unit	long	, 	, 	, 	, 	, 	, 	.
+fil	unit	short	, 	, 	, 	, 	, 	, 	.
+fil	unit	narrow	 	 	 	 	 	 	.
+gl	conjunction	long	 e 	, 	, 	 e 	 e 	 e 	.
+gl	conjunction	short	 e 	, 	, 	 e 	 e 	 e 	.
+gl	conjunction	narrow	 e 	, 	, 	 e 	 e 	 e 	.
+gl	disjunction	long	 ou 	, 	, 	 ou 	 ou 	 ou 	.
+gl	disjunction	short	 ou 	, 	, 	 ou 	 ou 	 ou 	.
+gl	disjunction	narrow	 ou 	, 	, 	 ou 	 ou 	 ou 	.
+gl	unit	long	 e 	, 	, 	 e 	 e 	 e 	.
+gl	unit	short	, 	, 	, 	, 	, 	, 	.
+gl	unit	narrow	, 	, 	, 	, 	, 	, 	.
+hr	conjunction	long	 i 	, 	, 	 i 	 i 	 i 	.
+hr	conjunction	short	 i 	, 	, 	 i 	 i 	 i 	.
+hr	conjunction	narrow	 i 	, 	, 	 i 	 i 	 i 	.
+hr	disjunction	long	 ili 	, 	, 	 ili 	 ili 	 ili 	.
+hr	disjunction	short	 ili 	, 	, 	 ili 	 ili 	 ili 	.
+hr	disjunction	narrow	 ili 	, 	, 	 ili 	 ili 	 ili 	.
+hr	unit	long	 i 	, 	, 	 i 	 i 	 i 	.
+hr	unit	short	 i 	, 	, 	 i 	 i 	 i 	.
+hr	unit	narrow	 	 	 	 	 	 	.
+hu	conjunction	long	 és 	, 	, 	 és 	 és 	 és 	.
+hu	conjunction	short	 és 	, 	, 	 és 	 és 	 és 	.
+hu	conjunction	narrow	 és 	, 	, 	 és 	 és 	 és 	.
+hu	disjunction	long	 vagy 	, 	, 	 vagy 	 vagy 	 vagy 	.
+hu	disjunction	short	 vagy 	, 	, 	 vagy 	 vagy 	 vagy 	.
+hu	disjunction	narrow	 vagy 	, 	, 	 vagy 	 vagy 	 vagy 	.
+hu	unit	long	 és 	, 	, 	 és 	 és 	 és 	.
+hu	unit	short	 és 	, 	, 	 és 	 és 	 és 	.
+hu	unit	narrow	 és 	, 	, 	 és 	 és 	 és 	.
+id	conjunction	long	 dan 	, 	, 	, dan 	 dan 	, dan 	.
+id	conjunction	short	 dan 	, 	, 	, dan 	 dan 	, dan 	.
+id	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+id	disjunction	long	 atau 	, 	, 	, atau 	 atau 	, atau 	.
+id	disjunction	short	 atau 	, 	, 	, atau 	 atau 	, atau 	.
+id	disjunction	narrow	 atau 	, 	, 	, atau 	 atau 	, atau 	.
+id	unit	long	, 	, 	, 	, 	, 	, 	.
+id	unit	short	, 	, 	, 	, 	, 	, 	.
+id	unit	narrow	, 	, 	, 	, 	, 	, 	.
+is	conjunction	long	 og 	, 	, 	 og 	 og 	 og 	.
+is	conjunction	short	 og 	, 	, 	 og 	 og 	 og 	.
+is	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+is	disjunction	long	 eða 	, 	, 	 eða 	 eða 	 eða 	.
+is	disjunction	short	 eða 	, 	, 	 eða 	 eða 	 eða 	.
+is	disjunction	narrow	 eða 	, 	, 	 eða 	 eða 	 eða 	.
+is	unit	long	 og 	, 	, 	 og 	 og 	 og 	.
+is	unit	short	 og 	, 	, 	 og 	 og 	 og 	.
+is	unit	narrow	 og 	 	 	 og 	 og 	 og 	.
+ka	conjunction	long	 და 	, 	, 	 და 	 და 	 და 	.
+ka	conjunction	short	 და 	, 	, 	 და 	 და 	 და 	.
+ka	conjunction	narrow	 და 	, 	, 	 და 	 და 	 და 	.
+ka	disjunction	long	 ან 	, 	, 	 ან 	 ან 	 ან 	.
+ka	disjunction	short	 ან 	, 	, 	 ან 	 ან 	 ან 	.
+ka	disjunction	narrow	 ან 	, 	, 	 ან 	 ან 	 ან 	.
+ka	unit	long	, 	, 	, 	, 	, 	, 	.
+ka	unit	short	, 	, 	, 	, 	, 	, 	.
+ka	unit	narrow	, 	, 	, 	, 	, 	, 	.
+kk	conjunction	long	 және 	, 	, 	, 	 және 	, 	.
+kk	conjunction	short	 және 	, 	, 	, 	 және 	, 	.
+kk	conjunction	narrow	 және 	, 	, 	, 	 және 	, 	.
+kk	disjunction	long	 не 	, 	, 	, не болмаса 	 не 	, не болмаса 	.
+kk	disjunction	short	 не 	, 	, 	, не болмаса 	 не 	, не болмаса 	.
+kk	disjunction	narrow	 не 	, 	, 	, не болмаса 	 не 	, не болмаса 	.
+kk	unit	long	 	 	 	 	 	 	.
+kk	unit	short	 	 	 	 	 	 	.
+kk	unit	narrow	 	 	 	 	 	 	.
+km	conjunction	long	 និង​	, 	, 	 និង 	 និង​	 និង 	.
+km	conjunction	short	 និង 	, 	, 	 និង 	 និង 	 និង 	.
+km	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+km	disjunction	long	 ឬ 	, 	, 	 ឬ 	 ឬ 	 ឬ 	.
+km	disjunction	short	 ឬ 	, 	, 	 ឬ 	 ឬ 	 ឬ 	.
+km	disjunction	narrow	 ឬ 	, 	, 	 ឬ 	 ឬ 	 ឬ 	.
+km	unit	long	 	 	 	 	 	 	.
+km	unit	short	 	 	 	 	 	 	.
+km	unit	narrow	 	 	 	 	 	 	.
+kn	conjunction	long	 ಮತ್ತು 	, 	, 	, ಮತ್ತು 	 ಮತ್ತು 	, ಮತ್ತು 	.
+kn	conjunction	short	 ಮತ್ತು 	, 	, 	, ಮತ್ತು 	 ಮತ್ತು 	, ಮತ್ತು 	.
+kn	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+kn	disjunction	long	 ಅಥವಾ 	, 	, 	, ಅಥವಾ 	 ಅಥವಾ 	, ಅಥವಾ 	.
+kn	disjunction	short	 ಅಥವಾ 	, 	, 	, ಅಥವಾ 	 ಅಥವಾ 	, ಅಥವಾ 	.
+kn	disjunction	narrow	 ಅಥವಾ 	, 	, 	, ಅಥವಾ 	 ಅಥವಾ 	, ಅಥವಾ 	.
+kn	unit	long	, 	, 	, 	, 	, 	, 	.
+kn	unit	short	, 	, 	, 	, 	, 	, 	.
+kn	unit	narrow	 	, 	, 	, 	 	, 	.
+lo	conjunction	long	 ແລະ 	, 	, 	, 	 ແລະ 	, 	.
+lo	conjunction	short	 ແລະ 	, 	, 	 ແລະ 	 ແລະ 	 ແລະ 	.
+lo	conjunction	narrow	 ແລະ 	, 	, 	, 	 ແລະ 	, 	.
+lo	disjunction	long	 ຫຼື 	, 	, 	 ຫຼື 	 ຫຼື 	 ຫຼື 	.
+lo	disjunction	short	 ຫຼື 	, 	, 	 ຫຼື 	 ຫຼື 	 ຫຼື 	.
+lo	disjunction	narrow	 ຫຼື 	, 	, 	 ຫຼື 	 ຫຼື 	 ຫຼື 	.
+lo	unit	long	, 	, 	, 	, 	, 	, 	.
+lo	unit	short	, 	, 	, 	, 	, 	, 	.
+lo	unit	narrow	 	 	 	 	 	 	.
+lt	conjunction	long	 ir 	, 	, 	 ir 	 ir 	 ir 	.
+lt	conjunction	short	 ir 	, 	, 	 ir 	 ir 	 ir 	.
+lt	conjunction	narrow	 ir 	, 	, 	 ir 	 ir 	 ir 	.
+lt	disjunction	long	 ar 	, 	, 	 ar 	 ar 	 ar 	.
+lt	disjunction	short	 ar 	, 	, 	 ar 	 ar 	 ar 	.
+lt	disjunction	narrow	 ar 	, 	, 	 ar 	 ar 	 ar 	.
+lt	unit	long	 ir 	 	 	 ir 	 ir 	 ir 	.
+lt	unit	short	 	 	 	 	 	 	.
+lt	unit	narrow	 	 	 	 	 	 	.
+lv	conjunction	long	 un 	, 	, 	 un 	 un 	 un 	.
+lv	conjunction	short	 un 	, 	, 	 un 	 un 	 un 	.
+lv	conjunction	narrow	 un 	, 	, 	 un 	 un 	 un 	.
+lv	disjunction	long	 vai 	, 	, 	 vai 	 vai 	 vai 	.
+lv	disjunction	short	 vai 	, 	, 	 vai 	 vai 	 vai 	.
+lv	disjunction	narrow	 vai 	, 	, 	 vai 	 vai 	 vai 	.
+lv	unit	long	 un 	, 	, 	 un 	 un 	 un 	.
+lv	unit	short	 un 	, 	, 	 un 	 un 	 un 	.
+lv	unit	narrow	 	 	 	 	 	 	.
+ml	conjunction	long	, 	, 	, 	, 	, 	, 	.
+ml	conjunction	short	, 	, 	, 	, 	, 	, 	.
+ml	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+ml	disjunction	long	 അല്ലെങ്കിൽ 	, 	, 	, അല്ലെങ്കിൽ 	 അല്ലെങ്കിൽ 	, അല്ലെങ്കിൽ 	.
+ml	disjunction	short	 അല്ലെങ്കിൽ 	, 	, 	, അല്ലെങ്കിൽ 	 അല്ലെങ്കിൽ 	, അല്ലെങ്കിൽ 	.
+ml	disjunction	narrow	 അല്ലെങ്കിൽ 	, 	, 	, അല്ലെങ്കിൽ 	 അല്ലെങ്കിൽ 	, അല്ലെങ്കിൽ 	.
+ml	unit	long	, 	, 	, 	, 	, 	, 	.
+ml	unit	short	, 	, 	, 	, 	, 	, 	.
+ml	unit	narrow	, 	 	 	 	, 	 	.
+mr	conjunction	long	 आणि 	, 	, 	 आणि 	 आणि 	 आणि 	.
+mr	conjunction	short	 आणि 	, 	, 	 आणि 	 आणि 	 आणि 	.
+mr	conjunction	narrow	 आणि 	, 	, 	 आणि 	 आणि 	 आणि 	.
+mr	disjunction	long	 किंवा 	, 	, 	, किंवा 	 किंवा 	, किंवा 	.
+mr	disjunction	short	 किंवा 	, 	, 	 किंवा 	 किंवा 	 किंवा 	.
+mr	disjunction	narrow	 किंवा 	, 	, 	 किंवा 	 किंवा 	 किंवा 	.
+mr	unit	long	, 	, 	, 	, 	, 	, 	.
+mr	unit	short	, 	, 	, 	, 	, 	, 	.
+mr	unit	narrow	 	 	 	 	 	 	.
+ms	conjunction	long	 dan 	, 	, 	 dan 	 dan 	 dan 	.
+ms	conjunction	short	 dan 	, 	, 	 dan 	 dan 	 dan 	.
+ms	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+ms	disjunction	long	 atau 	, 	, 	, atau 	 atau 	, atau 	.
+ms	disjunction	short	 atau 	, 	, 	, atau 	 atau 	, atau 	.
+ms	disjunction	narrow	 atau 	, 	, 	, atau 	 atau 	, atau 	.
+ms	unit	long	, 	, 	, 	, 	, 	, 	.
+ms	unit	short	 dan 	, 	, 	 dan 	 dan 	 dan 	.
+ms	unit	narrow	 	 	 	 	 	 	.
+my	conjunction	long	နှင့် 	 - 	 - 	နှင့် 	နှင့် 	နှင့် 	.
+my	conjunction	short	နှင့် 	 - 	 - 	နှင့် 	နှင့် 	နှင့် 	.
+my	conjunction	narrow	နှင့် 	 - 	 - 	နှင့် 	နှင့် 	နှင့် 	.
+my	disjunction	long	 သို့မဟုတ် 	 - 	 - 	 သို့မဟုတ် 	 သို့မဟုတ် 	 သို့မဟုတ် 	.
+my	disjunction	short	 သို့မဟုတ် 	 - 	 - 	 သို့မဟုတ် 	 သို့မဟုတ် 	 သို့မဟုတ် 	.
+my	disjunction	narrow	 သို့မဟုတ် 	 - 	 - 	 သို့မဟုတ် 	 သို့မဟုတ် 	 သို့မဟုတ် 	.
+my	unit	long	နှင့် 	- 	- 	နှင့် 	နှင့် 	နှင့် 	.
+my	unit	short	နှင့် 	 - 	 - 	နှင့် 	နှင့် 	နှင့် 	.
+my	unit	narrow	နှင့် 	 	 	နှင့် 	နှင့် 	နှင့် 	.
+nb	conjunction	long	 og 	, 	, 	 og 	 og 	 og 	.
+nb	conjunction	short	 og 	, 	, 	 og 	 og 	 og 	.
+nb	conjunction	narrow	 og 	, 	, 	 og 	 og 	 og 	.
+nb	disjunction	long	 eller 	, 	, 	 eller 	 eller 	 eller 	.
+nb	disjunction	short	 eller 	, 	, 	 eller 	 eller 	 eller 	.
+nb	disjunction	narrow	 eller 	, 	, 	 eller 	 eller 	 eller 	.
+nb	unit	long	 og 	, 	, 	 og 	 og 	 og 	.
+nb	unit	short	, 	, 	, 	, 	, 	, 	.
+nb	unit	narrow	, 	, 	, 	, 	, 	, 	.
+ne	conjunction	long	 र 	, 	, 	 र 	 र 	 र 	.
+ne	conjunction	short	 र 	, 	, 	 र 	 र 	 र 	.
+ne	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+ne	disjunction	long	 वा 	, 	, 	, वा 	 वा 	, वा 	.
+ne	disjunction	short	 वा 	, 	, 	, वा 	 वा 	, वा 	.
+ne	disjunction	narrow	 वा 	, 	, 	, वा 	 वा 	, वा 	.
+ne	unit	long	, 	, 	, 	, 	, 	, 	.
+ne	unit	short	 	, 	, 	, 	 	, 	.
+ne	unit	narrow	 	 	 	 	 	 	.
+nn	conjunction	long	 og 	, 	, 	 og 	 og 	 og 	.
+nn	conjunction	short	 og 	, 	, 	 og 	 og 	 og 	.
+nn	conjunction	narrow	 og 	, 	, 	 og 	 og 	 og 	.
+nn	disjunction	long	 eller 	, 	, 	 eller 	 eller 	 eller 	.
+nn	disjunction	short	 eller 	, 	, 	 eller 	 eller 	 eller 	.
+nn	disjunction	narrow	 eller 	, 	, 	 eller 	 eller 	 eller 	.
+nn	unit	long	, 	, 	, 	, 	, 	, 	.
+nn	unit	short	, 	, 	, 	, 	, 	, 	.
+nn	unit	narrow	 	 	 	 	 	 	.
+pa	conjunction	long	 ਅਤੇ 	, 	, 	 ਅਤੇ 	 ਅਤੇ 	 ਅਤੇ 	.
+pa	conjunction	short	 ਅਤੇ 	, 	, 	 ਅਤੇ 	 ਅਤੇ 	 ਅਤੇ 	.
+pa	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+pa	disjunction	long	 ਜਾਂ 	, 	, 	 ਜਾਂ 	 ਜਾਂ 	 ਜਾਂ 	.
+pa	disjunction	short	 ਜਾਂ 	, 	, 	, ਜਾਂ 	 ਜਾਂ 	, ਜਾਂ 	.
+pa	disjunction	narrow	 ਜਾਂ 	, 	, 	, ਜਾਂ 	 ਜਾਂ 	, ਜਾਂ 	.
+pa	unit	long	, 	, 	, 	, 	, 	, 	.
+pa	unit	short	, 	, 	, 	, 	, 	, 	.
+pa	unit	narrow	 	 	 	 	 	 	.
+ro	conjunction	long	 și 	, 	, 	 și 	 și 	 și 	.
+ro	conjunction	short	 și 	, 	, 	 și 	 și 	 și 	.
+ro	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+ro	disjunction	long	 sau 	, 	, 	 sau 	 sau 	 sau 	.
+ro	disjunction	short	 sau 	, 	, 	 sau 	 sau 	 sau 	.
+ro	disjunction	narrow	 sau 	, 	, 	 sau 	 sau 	 sau 	.
+ro	unit	long	 și 	, 	, 	, 	 și 	, 	.
+ro	unit	short	, 	, 	, 	, 	, 	, 	.
+ro	unit	narrow	, 	, 	, 	, 	, 	, 	.
+sk	conjunction	long	 a 	, 	, 	 a 	 a 	 a 	.
+sk	conjunction	short	 a 	, 	, 	 a 	 a 	 a 	.
+sk	conjunction	narrow	 a 	, 	, 	 a 	 a 	 a 	.
+sk	disjunction	long	 alebo 	, 	, 	 alebo 	 alebo 	 alebo 	.
+sk	disjunction	short	 alebo 	, 	, 	 alebo 	 alebo 	 alebo 	.
+sk	disjunction	narrow	 alebo 	, 	, 	 alebo 	 alebo 	 alebo 	.
+sk	unit	long	, 	, 	, 	, 	, 	, 	.
+sk	unit	short	, 	, 	, 	, 	, 	, 	.
+sk	unit	narrow	, 	, 	, 	, 	, 	, 	.
+sl	conjunction	long	 in 	, 	, 	 in 	 in 	 in 	.
+sl	conjunction	short	 in 	, 	, 	 in 	 in 	 in 	.
+sl	conjunction	narrow	 in 	, 	, 	 in 	 in 	 in 	.
+sl	disjunction	long	 ali 	, 	, 	 ali 	 ali 	 ali 	.
+sl	disjunction	short	 ali 	, 	, 	 ali 	 ali 	 ali 	.
+sl	disjunction	narrow	 ali 	, 	, 	 ali 	 ali 	 ali 	.
+sl	unit	long	 in 	, 	, 	 in 	 in 	 in 	.
+sl	unit	short	 in 	, 	, 	 in 	 in 	 in 	.
+sl	unit	narrow	 in 	, 	, 	 in 	 in 	 in 	.
+sq	conjunction	long	 dhe 	, 	, 	 dhe 	 dhe 	 dhe 	.
+sq	conjunction	short	 dhe 	, 	, 	 dhe 	 dhe 	 dhe 	.
+sq	conjunction	narrow	 dhe 	, 	, 	 dhe 	 dhe 	 dhe 	.
+sq	disjunction	long	 ose 	, 	, 	 ose 	 ose 	 ose 	.
+sq	disjunction	short	 ose 	, 	, 	 ose 	 ose 	 ose 	.
+sq	disjunction	narrow	 ose 	, 	, 	 ose 	 ose 	 ose 	.
+sq	unit	long	 e 	, 	, 	 e 	 e 	 e 	.
+sq	unit	short	 e 	, 	, 	 e 	 e 	 e 	.
+sq	unit	narrow	 e 	, 	, 	 e 	 e 	 e 	.
+sr	conjunction	long	 и 	, 	, 	 и 	 и 	 и 	.
+sr	conjunction	short	 и 	, 	, 	 и 	 и 	 и 	.
+sr	conjunction	narrow	 и 	, 	, 	 и 	 и 	 и 	.
+sr	disjunction	long	 или 	, 	, 	 или 	 или 	 или 	.
+sr	disjunction	short	 или 	, 	, 	 или 	 или 	 или 	.
+sr	disjunction	narrow	 или 	, 	, 	 или 	 или 	 или 	.
+sr	unit	long	 и 	, 	, 	 и 	 и 	 и 	.
+sr	unit	short	 и 	, 	, 	 и 	 и 	 и 	.
+sr	unit	narrow	 и 	, 	, 	 и 	 и 	 и 	.
+sw	conjunction	long	 na 	, 	, 	 na 	 na 	 na 	.
+sw	conjunction	short	 na 	, 	, 	 na 	 na 	 na 	.
+sw	conjunction	narrow	, 	, 	, 	 na 	, 	 na 	.
+sw	disjunction	long	 au 	, 	, 	 au 	 au 	 au 	.
+sw	disjunction	short	 au 	, 	, 	, au 	 au 	, au 	.
+sw	disjunction	narrow	 au 	, 	, 	, au 	 au 	, au 	.
+sw	unit	long	 na 	, 	, 	 na 	 na 	 na 	.
+sw	unit	short	 na 	, 	, 	 na 	 na 	 na 	.
+sw	unit	narrow	 na 	, 	, 	 na 	 na 	 na 	.
+ta	conjunction	long	 மற்றும் 	, 	, 	 மற்றும் 	 மற்றும் 	 மற்றும் 	.
+ta	conjunction	short	 மற்றும் 	, 	, 	 மற்றும் 	 மற்றும் 	 மற்றும் 	.
+ta	conjunction	narrow	 மற்றும் 	, 	, 	 மற்றும் 	 மற்றும் 	 மற்றும் 	.
+ta	disjunction	long	 அல்லது 	, 	, 	 அல்லது 	 அல்லது 	 அல்லது 	.
+ta	disjunction	short	 அல்லது 	, 	, 	 அல்லது 	 அல்லது 	 அல்லது 	.
+ta	disjunction	narrow	 அல்லது 	, 	, 	 அல்லது 	 அல்லது 	 அல்லது 	.
+ta	unit	long	, 	, 	, 	, 	, 	, 	.
+ta	unit	short	, 	, 	, 	, 	, 	, 	.
+ta	unit	narrow	 	 	 	 	 	 	.
+te	conjunction	long	 మరియు 	, 	, 	 మరియు 	 మరియు 	 మరియు 	.
+te	conjunction	short	 మరియు 	, 	, 	 మరియు 	 మరియు 	 మరియు 	.
+te	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+te	disjunction	long	 లేదా 	, 	, 	 లేదా 	 లేదా 	 లేదా 	.
+te	disjunction	short	 లేదా 	, 	, 	 లేదా 	 లేదా 	 లేదా 	.
+te	disjunction	narrow	 లేదా 	, 	, 	 లేదా 	 లేదా 	 లేదా 	.
+te	unit	long	, 	, 	, 	, 	, 	, 	.
+te	unit	short	, 	, 	, 	, 	, 	, 	.
+te	unit	narrow	, 	, 	, 	, 	, 	, 	.
+tr	conjunction	long	 ve 	, 	, 	 ve 	 ve 	 ve 	.
+tr	conjunction	short	 ve 	, 	, 	 ve 	 ve 	 ve 	.
+tr	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+tr	disjunction	long	 veya 	, 	, 	 veya 	 veya 	 veya 	.
+tr	disjunction	short	 veya 	, 	, 	 veya 	 veya 	 veya 	.
+tr	disjunction	narrow	 veya 	, 	, 	 veya 	 veya 	 veya 	.
+tr	unit	long	 	 	 	 	 	 	.
+tr	unit	short	 	 	 	 	 	 	.
+tr	unit	narrow	 	 	 	 	 	 	.
+uk	conjunction	long	 і 	, 	, 	 і 	 і 	 і 	.
+uk	conjunction	short	 і 	, 	, 	 і 	 і 	 і 	.
+uk	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+uk	disjunction	long	 або 	, 	, 	 або 	 або 	 або 	.
+uk	disjunction	short	 або 	, 	, 	 або 	 або 	 або 	.
+uk	disjunction	narrow	 або 	, 	, 	 або 	 або 	 або 	.
+uk	unit	long	 і 	, 	, 	 і 	 і 	 і 	.
+uk	unit	short	 і 	, 	, 	 і 	 і 	 і 	.
+uk	unit	narrow	 і 	, 	, 	 і 	 і 	 і 	.
+ur	conjunction	long	 اور 	، 	، 	، اور 	 اور 	، اور 	.
+ur	conjunction	short	 اور 	، 	، 	، اور 	 اور 	، اور 	.
+ur	conjunction	narrow	، 	، 	، 	، 	، 	، 	.
+ur	disjunction	long	 یا 	، 	، 	، یا 	 یا 	، یا 	.
+ur	disjunction	short	 یا 	، 	، 	، یا 	 یا 	، یا 	.
+ur	disjunction	narrow	 یا 	، 	، 	، یا 	 یا 	، یا 	.
+ur	unit	long	، 	, 	, 	، اور 	، 	، اور 	.
+ur	unit	short	 اور 	، 	، 	، اور 	 اور 	، اور 	.
+ur	unit	narrow	 اور 	، 	، 	، اور 	 اور 	، اور 	.
+vi	conjunction	long	 và 	, 	, 	 và 	 và 	 và 	.
+vi	conjunction	short	 và 	, 	, 	 và 	 và 	 và 	.
+vi	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+vi	disjunction	long	 hoặc 	, 	, 	 hoặc 	 hoặc 	 hoặc 	.
+vi	disjunction	short	 hoặc 	, 	, 	 hoặc 	 hoặc 	 hoặc 	.
+vi	disjunction	narrow	 hoặc 	, 	, 	 hoặc 	 hoặc 	 hoặc 	.
+vi	unit	long	, 	, 	, 	, 	, 	, 	.
+vi	unit	short	, 	, 	, 	, 	, 	, 	.
+vi	unit	narrow	 	 	 	 	 	 	.
+zu	conjunction	long	 ne-	, 	, 	, ne-	 ne-	, ne-	.
+zu	conjunction	short	 ne-	, 	, 	, ne-	 ne-	, ne-	.
+zu	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+zu	disjunction	long	 or 	, 	, 	, or 	 or 	, or 	.
+zu	disjunction	short	 or 	, 	, 	, or 	 or 	, or 	.
+zu	disjunction	narrow	 or 	, 	, 	, or 	 or 	, or 	.
+zu	unit	long	, 	, 	, 	, 	, 	, 	.
+zu	unit	short	, 	, 	, 	, 	, 	, 	.
+zu	unit	narrow	, 	, 	, 	 	, 	 	.
+cs-CZ	conjunction	long	 a 	, 	, 	 a 	 a 	 a 	.
+cs-CZ	conjunction	short	 a 	, 	, 	 a 	 a 	 a 	.
+cs-CZ	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+cs-CZ	disjunction	long	 nebo 	, 	, 	 nebo 	 nebo 	 nebo 	.
+cs-CZ	disjunction	short	 nebo 	, 	, 	 nebo 	 nebo 	 nebo 	.
+cs-CZ	disjunction	narrow	 nebo 	, 	, 	 nebo 	 nebo 	 nebo 	.
+cs-CZ	unit	long	 a 	, 	, 	 a 	 a 	 a 	.
+cs-CZ	unit	short	, 	, 	, 	 a 	, 	 a 	.
+cs-CZ	unit	narrow	 	 	 	 	 	 	.
+da-DK	conjunction	long	 og 	, 	, 	 og 	 og 	 og 	.
+da-DK	conjunction	short	 og 	, 	, 	 og 	 og 	 og 	.
+da-DK	conjunction	narrow	 og 	, 	, 	 og 	 og 	 og 	.
+da-DK	disjunction	long	 eller 	, 	, 	 eller 	 eller 	 eller 	.
+da-DK	disjunction	short	 el. 	, 	, 	 el. 	 el. 	 el. 	.
+da-DK	disjunction	narrow	 el. 	, 	, 	 el. 	 el. 	 el. 	.
+da-DK	unit	long	 og 	, 	, 	 og 	 og 	 og 	.
+da-DK	unit	short	 og 	, 	, 	 og 	 og 	 og 	.
+da-DK	unit	narrow	 og 	, 	, 	 og 	 og 	 og 	.
+el-GR	conjunction	long	 και 	, 	, 	 και 	 και 	 και 	.
+el-GR	conjunction	short	 και 	, 	, 	 και 	 και 	 και 	.
+el-GR	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+el-GR	disjunction	long	 ή 	, 	, 	 ή 	 ή 	 ή 	.
+el-GR	disjunction	short	 ή 	, 	, 	 ή 	 ή 	 ή 	.
+el-GR	disjunction	narrow	 ή 	, 	, 	 ή 	 ή 	 ή 	.
+el-GR	unit	long	, 	, 	, 	, 	, 	, 	.
+el-GR	unit	short	, 	, 	, 	, 	, 	, 	.
+el-GR	unit	narrow	 	 	 	 	 	 	.
+fi-FI	conjunction	long	 ja 	, 	, 	 ja 	 ja 	 ja 	.
+fi-FI	conjunction	short	 ja 	, 	, 	 ja 	 ja 	 ja 	.
+fi-FI	conjunction	narrow	 ja 	, 	, 	 ja 	 ja 	 ja 	.
+fi-FI	disjunction	long	 tai 	, 	, 	 tai 	 tai 	 tai 	.
+fi-FI	disjunction	short	 tai 	, 	, 	 tai 	 tai 	 tai 	.
+fi-FI	disjunction	narrow	 tai 	, 	, 	 tai 	 tai 	 tai 	.
+fi-FI	unit	long	 ja 	, 	, 	 ja 	 ja 	 ja 	.
+fi-FI	unit	short	, 	, 	, 	, 	, 	, 	.
+fi-FI	unit	narrow	 	 	 	 	 	 	.
+id-ID	conjunction	long	 dan 	, 	, 	, dan 	 dan 	, dan 	.
+id-ID	conjunction	short	 dan 	, 	, 	, dan 	 dan 	, dan 	.
+id-ID	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+id-ID	disjunction	long	 atau 	, 	, 	, atau 	 atau 	, atau 	.
+id-ID	disjunction	short	 atau 	, 	, 	, atau 	 atau 	, atau 	.
+id-ID	disjunction	narrow	 atau 	, 	, 	, atau 	 atau 	, atau 	.
+id-ID	unit	long	, 	, 	, 	, 	, 	, 	.
+id-ID	unit	short	, 	, 	, 	, 	, 	, 	.
+id-ID	unit	narrow	, 	, 	, 	, 	, 	, 	.
+nb-NO	conjunction	long	 og 	, 	, 	 og 	 og 	 og 	.
+nb-NO	conjunction	short	 og 	, 	, 	 og 	 og 	 og 	.
+nb-NO	conjunction	narrow	 og 	, 	, 	 og 	 og 	 og 	.
+nb-NO	disjunction	long	 eller 	, 	, 	 eller 	 eller 	 eller 	.
+nb-NO	disjunction	short	 eller 	, 	, 	 eller 	 eller 	 eller 	.
+nb-NO	disjunction	narrow	 eller 	, 	, 	 eller 	 eller 	 eller 	.
+nb-NO	unit	long	 og 	, 	, 	 og 	 og 	 og 	.
+nb-NO	unit	short	, 	, 	, 	, 	, 	, 	.
+nb-NO	unit	narrow	, 	, 	, 	, 	, 	, 	.
+tr-TR	conjunction	long	 ve 	, 	, 	 ve 	 ve 	 ve 	.
+tr-TR	conjunction	short	 ve 	, 	, 	 ve 	 ve 	 ve 	.
+tr-TR	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+tr-TR	disjunction	long	 veya 	, 	, 	 veya 	 veya 	 veya 	.
+tr-TR	disjunction	short	 veya 	, 	, 	 veya 	 veya 	 veya 	.
+tr-TR	disjunction	narrow	 veya 	, 	, 	 veya 	 veya 	 veya 	.
+tr-TR	unit	long	 	 	 	 	 	 	.
+tr-TR	unit	short	 	 	 	 	 	 	.
+tr-TR	unit	narrow	 	 	 	 	 	 	.
+uk-UA	conjunction	long	 і 	, 	, 	 і 	 і 	 і 	.
+uk-UA	conjunction	short	 і 	, 	, 	 і 	 і 	 і 	.
+uk-UA	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+uk-UA	disjunction	long	 або 	, 	, 	 або 	 або 	 або 	.
+uk-UA	disjunction	short	 або 	, 	, 	 або 	 або 	 або 	.
+uk-UA	disjunction	narrow	 або 	, 	, 	 або 	 або 	 або 	.
+uk-UA	unit	long	 і 	, 	, 	 і 	 і 	 і 	.
+uk-UA	unit	short	 і 	, 	, 	 і 	 і 	 і 	.
+uk-UA	unit	narrow	 і 	, 	, 	 і 	 і 	 і 	.
+zh-HK	conjunction	long	及	、	、	及	及	及	.
+zh-HK	conjunction	short	及	、	、	及	及	及	.
+zh-HK	conjunction	narrow	及	、	、	及	及	及	.
+zh-HK	disjunction	long	或	、	、	或	或	或	.
+zh-HK	disjunction	short	或	、	、	或	或	或	.
+zh-HK	disjunction	narrow	或	、	、	或	或	或	.
+zh-HK	unit	long	 	 	 	 	 	 	.
+zh-HK	unit	short	 	 	 	 	 	 	.
+zh-HK	unit	narrow							.
+es-AR	conjunction	long	 y 	, 	, 	 y 	 e 	 e 	.
+es-AR	conjunction	short	 y 	, 	, 	 y 	 e 	 e 	.
+es-AR	conjunction	narrow	 y 	, 	, 	 y 	 e 	 e 	.
+es-AR	disjunction	long	 o 	, 	, 	 o 	 u 	 u 	.
+es-AR	disjunction	short	 o 	, 	, 	 o 	 u 	 u 	.
+es-AR	disjunction	narrow	 o 	, 	, 	 o 	 u 	 u 	.
+es-AR	unit	long	 y 	, 	, 	 y 	 e 	 e 	.
+es-AR	unit	short	 y 	, 	, 	, 	 e 	, 	.
+es-AR	unit	narrow	 	 	 	 	 	 	.
+es-419	conjunction	long	 y 	, 	, 	 y 	 e 	 e 	.
+es-419	conjunction	short	 y 	, 	, 	 y 	 e 	 e 	.
+es-419	conjunction	narrow	 y 	, 	, 	 y 	 e 	 e 	.
+es-419	disjunction	long	 o 	, 	, 	 o 	 u 	 u 	.
+es-419	disjunction	short	 o 	, 	, 	 o 	 u 	 u 	.
+es-419	disjunction	narrow	 o 	, 	, 	 o 	 u 	 u 	.
+es-419	unit	long	 y 	, 	, 	 y 	 e 	 e 	.
+es-419	unit	short	 y 	, 	, 	, 	 e 	, 	.
+es-419	unit	narrow	 	 	 	 	 	 	.
+en-NZ	conjunction	long	 and 	, 	, 	 and 	 and 	 and 	.
+en-NZ	conjunction	short	 and 	, 	, 	 and 	 and 	 and 	.
+en-NZ	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+en-NZ	disjunction	long	 or 	, 	, 	 or 	 or 	 or 	.
+en-NZ	disjunction	short	 or 	, 	, 	 or 	 or 	 or 	.
+en-NZ	disjunction	narrow	 or 	, 	, 	 or 	 or 	 or 	.
+en-NZ	unit	long	, 	, 	, 	, 	, 	, 	.
+en-NZ	unit	short	, 	, 	, 	, 	, 	, 	.
+en-NZ	unit	narrow	 	 	 	 	 	 	.
+en-ZA	conjunction	long	 and 	, 	, 	 and 	 and 	 and 	.
+en-ZA	conjunction	short	 and 	, 	, 	 and 	 and 	 and 	.
+en-ZA	conjunction	narrow	, 	, 	, 	, 	, 	, 	.
+en-ZA	disjunction	long	 or 	, 	, 	 or 	 or 	 or 	.
+en-ZA	disjunction	short	 or 	, 	, 	 or 	 or 	 or 	.
+en-ZA	disjunction	narrow	 or 	, 	, 	 or 	 or 	 or 	.
+en-ZA	unit	long	, 	, 	, 	, 	, 	, 	.
+en-ZA	unit	short	, 	, 	, 	, 	, 	, 	.
+en-ZA	unit	narrow	 	 	 	 	 	 	.

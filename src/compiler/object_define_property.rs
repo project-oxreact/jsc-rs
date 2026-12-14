@@ -78,14 +78,23 @@ impl Compiler<'_> {
             false,
         )?;
 
+        // A descriptor with only data fields needs no script calls. A
+        // declined fast path returns undefined before reading any getter.
+        let result = self.emit_call(
+            Callee::Host(Host::DefineDataFields(reflect)),
+            &[target, property, descriptor],
+            call,
+            false,
+        )?;
+        let done = self.out.new_label();
+        self.out
+            .branch(opcode("op_jnundefined_or_null"), &[Register(result)], done)?;
         let mut finish = vec![target, property];
         finish.extend(self.descriptor_fields(descriptor, call)?);
         // An object value stored into a typed array element converts in script, after the
         // checks that precede it, and the store then ignores an index the conversion broke.
-        let result = self.local()?;
         let converts = self.typed_step(TypedOp::DefineCheck, &finish)?;
         let plain = self.out.new_label();
-        let done = self.out.new_label();
         self.out
             .branch(opcode("op_jfalse"), &[Register(converts)], plain)?;
         // The field list is the target, the key, then each value with its presence flag.

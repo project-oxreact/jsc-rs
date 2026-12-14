@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Translation between the strict JSON parser and context handles.
-//! No interpreter realm or script execution is needed for either direction.
+//! Live roots use the VM intrinsic. Detached data uses the bounded writer.
 
 use super::{Failure, MAX_PROPERTIES, Object, OpaqueJSContext, Slot, Snapshot, Value, ValueBits};
 use crate::json::{self, Value as Json};
@@ -74,9 +74,12 @@ impl OpaqueJSContext {
         id: usize,
         indent: u32,
     ) -> Result<Option<String>, Failure> {
-        // Keep the graph coherent for the entire traversal, including aliases.
-        // No script or callback runs while holding this lock.
-        let values = self.values.lock().map_err(|_| Failure::Execution)?;
+        if let Some(owner) = self.live_owner(id) {
+            return self.live_json(owner, id, indent, MAX_OUTPUT_BYTES);
+        }
+        // Copy just the reachable C entries under their group lock. Holding
+        // it while a live child runs a getter would deadlock its evaluator.
+        let values = self.json_view(id)?;
         let value = if id == 0 {
             &Value::Null
         } else {
@@ -86,6 +89,7 @@ impl OpaqueJSContext {
             return Ok(None);
         }
         let mut writer = Writer {
+            context: self,
             values: &values,
             output: String::new(),
             indent: indent.min(10) as usize,
@@ -97,9 +101,35 @@ impl OpaqueJSContext {
         writer.write(id, value)?;
         writer.finish().map(Some)
     }
+
+    fn json_view(&self, root: usize) -> Result<super::Values, Failure> {
+        let values = self.values.lock().map_err(|_| Failure::Execution)?;
+        let mut view = super::Values::default();
+        let mut pending = vec![root];
+        while let Some(id) = pending.pop() {
+            if id == 0 || view.contains_key(&id) {
+                continue;
+            }
+            let entry = values.get(&id).ok_or(Failure::Unsupported)?;
+            if let Some((_, p)) = super::mutation::data(Some(entry)) {
+                pending.extend(p.prototype);
+                if p.live_owner.is_none() || p.intrinsic.is_some() {
+                    pending.extend(p.lookup.values().map(|s| s.id));
+                }
+            }
+            view.insert(
+                id,
+                super::Entry {
+                    value: entry.value.clone(),
+                    protections: 0,
+                },
+            );
+        }
+        Ok(view)
+    }
 }
 
-impl Snapshot {
+impl Snapshot<'_> {
     fn import(&mut self, value: Json, pending: &mut Vec<(usize, Json)>) -> Result<usize, Failure> {
         let word = match value {
             Json::Null => ValueBits::NULL,
@@ -123,6 +153,7 @@ fn omitted(value: &Value) -> bool {
 // Only the active path is cyclic. A sibling alias must serialize again and
 // consume its own budget. Array holes count even though they have no handle.
 struct Writer<'a> {
+    context: &'a OpaqueJSContext,
     values: &'a super::Values,
     output: String,
     indent: usize,
@@ -217,9 +248,10 @@ impl Writer<'_> {
                             .remaining
                             .checked_sub(view.length)
                             .ok_or(Failure::Execution)?;
+                        // The group lock also serializes backing storage reads.
+                        let values = self.context.values.lock().map_err(|_| Failure::Execution)?;
                         for i in 0..view.length {
-                            let crate::buffers::Value::Number(n) = view.read(self.values, i)?
-                            else {
+                            let crate::buffers::Value::Number(n) = view.read(&values, i)? else {
                                 return Err(Failure::Unsupported);
                             };
                             if i != 0 {
@@ -289,7 +321,27 @@ impl Writer<'_> {
                 None => &Value::Undefined,
                 Some(id) => &self.values.get(&id).ok_or(Failure::Unsupported)?.value,
             };
-            if key.is_some() && omitted(value) {
+            let live = if let Some(id) = token
+                && let Some((_, p)) = super::mutation::data(self.values.get(&id))
+                && let Some(owner) = p.live_owner
+            {
+                match self.context.live_json(
+                    owner,
+                    id,
+                    self.indent as u32,
+                    MAX_OUTPUT_BYTES - self.output.len(),
+                )? {
+                    Some(text) => Some(text),
+                    None if key.is_some() => {
+                        self.stack.push(frame);
+                        continue;
+                    }
+                    None => Some("null".into()),
+                }
+            } else {
+                None
+            };
+            if live.is_none() && key.is_some() && omitted(value) {
                 self.stack.push(frame);
                 continue;
             }
@@ -303,7 +355,17 @@ impl Writer<'_> {
                     .push_str(if self.indent == 0 { ":" } else { ": " });
             }
             self.stack.push(frame);
-            self.write(token.unwrap_or_default(), value)?;
+            if let Some(text) = live {
+                for (index, line) in text.split('\n').enumerate() {
+                    if index != 0 {
+                        self.newline()?;
+                    }
+                    self.output.push_str(line);
+                    self.check_size()?;
+                }
+            } else {
+                self.write(token.unwrap_or_default(), value)?;
+            }
         }
         Ok(self.output)
     }

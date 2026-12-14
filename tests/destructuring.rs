@@ -11,6 +11,10 @@ fn script(source: &str) -> Script {
 
 const CASES: &[(&str, &str)] = &[
     (
+        "let count=0,k={[Symbol.toPrimitive](hint){count++;return hint}};let {[k]:x,...r}={string:7,y:9};print(count,x,Object.keys(r).join(','))",
+        "1 7 y",
+    ),
+    (
         "let calls=0;let {x,...r}={get x(){return ++calls},get y(){return ++calls}};
          print(x,r.y,calls,Object.getOwnPropertyDescriptor(r,'y').writable)",
         "1 2 2 true",
@@ -249,14 +253,18 @@ fn unsupported_protocols_do_not_fall_back_to_plain_data() {
             .unwrap()
             .is_undefined()
     );
-    let bad = script("let k={};let {[k]:v,...r}={}");
-    assert!(matches!(
-        bad.execute_value(100),
-        Err(Error::Unsupported {
-            opcode: "op_to_property_key",
-            ..
-        })
-    ));
+    let key = script("let k={};let {[k]:v,...r}={};v");
+    assert!(
+        key.execute_value(100)
+            .unwrap()
+            .as_scalar()
+            .unwrap()
+            .is_undefined()
+    );
+    let abrupt = script("let k={toString(){throw 42}}; let {[k]:v,...r}={}");
+    assert!(
+        matches!(abrupt.execute_value(1000), Err(Error::Thrown { value, .. }) if value.to_number() == 42.)
+    );
 }
 
 fn compare(args: &[&OsStr]) {

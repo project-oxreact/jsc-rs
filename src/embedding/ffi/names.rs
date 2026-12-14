@@ -9,6 +9,99 @@ use std::collections::HashMap;
 use std::ptr;
 use std::sync::{Arc, LazyLock, Mutex};
 
+pub type JSPropertyNameAccumulatorRef = *mut std::ffi::c_void;
+pub type Enumerator = unsafe extern "C" fn(JSContextRef, JSObjectRef, JSPropertyNameAccumulatorRef);
+pub type JSObjectGetPropertyNamesCallback = Option<Enumerator>;
+
+type ExtraNames = HashMap<usize, Vec<Arc<[u16]>>>;
+
+#[derive(Default)]
+struct Accumulator {
+    names: Vec<Arc<[u16]>>,
+    seen: std::collections::HashSet<Arc<[u16]>>,
+    units: usize,
+    failed: bool,
+}
+
+thread_local! {
+    // A nested JSObjectCopyPropertyNames must not overwrite the outer callback's state.
+    static ACTIVE: std::cell::RefCell<HashMap<usize, Accumulator>> = std::cell::RefCell::default();
+}
+
+/// Add a copied UTF-16 key once, retaining the order of first occurrence.
+///
+/// # Safety
+/// The caller must keep the non-null string and its character storage
+/// immutable and live for this call. Use the accumulator only during its
+/// callback, on the calling thread.
+// SAFETY: Unique pinned JSObjectRef.h export.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn JSPropertyNameAccumulatorAddName(
+    accumulator: JSPropertyNameAccumulatorRef,
+    name: JSStringRef,
+) {
+    use crate::embedding::context::{MAX_PROPERTIES, MAX_UNITS};
+    ACTIVE.with_borrow_mut(|active| {
+        let Some(target) = active.get_mut(&accumulator.addr()) else {
+            return;
+        };
+        // SAFETY: The caller supplies a valid JSStringRef for this borrow.
+        let Some(key) = (unsafe { name.as_ref() }).and_then(|s| s.nullable_units()) else {
+            return;
+        };
+        if target.failed || target.seen.contains(key) {
+            return;
+        }
+        if target.seen.len() >= MAX_PROPERTIES || key.len() > MAX_UNITS - target.units {
+            target.failed = true;
+            return;
+        }
+        let copy: Arc<[u16]> = Arc::from(key);
+        target.units += copy.len();
+        target.seen.insert(copy.clone());
+        target.names.push(copy);
+    })
+}
+
+pub(in crate::embedding) fn enumerate(
+    ctx: usize,
+    callbacks: Vec<(usize, Enumerator)>,
+) -> Option<ExtraNames> {
+    let mut result = ExtraNames::new();
+    if callbacks.is_empty() {
+        return Some(result);
+    }
+    let token = fresh_id()?;
+    ACTIVE.with_borrow_mut(|active| {
+        if active.len() >= 64 {
+            return None;
+        }
+        active.insert(token, Accumulator::default());
+        Some(())
+    })?;
+    for (object, callback) in callbacks {
+        // SAFETY: JSClassCreate requires callbacks to remain callable throughout
+        // all instances' lifetimes. No group lock or TLS borrow spans the call.
+        unsafe {
+            callback(
+                ptr::without_provenance(ctx),
+                ptr::without_provenance_mut(object),
+                ptr::without_provenance_mut(token),
+            )
+        };
+        let failed = ACTIVE.with_borrow_mut(|active| {
+            let acc = active.get_mut(&token).expect("active enumeration");
+            result.entry(object).or_default().append(&mut acc.names);
+            acc.failed
+        });
+        if failed {
+            break;
+        }
+    }
+    let finished = ACTIVE.with_borrow_mut(|active| active.remove(&token))?;
+    (!finished.failed).then_some(result)
+}
+
 pub type JSPropertyNameArrayRef = *mut OpaqueJSPropertyNameArray;
 
 /// The C handle is a unique token, independent of the source context.

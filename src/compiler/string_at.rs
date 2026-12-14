@@ -58,6 +58,7 @@ use super::builtins::StringMethod;
 use super::conversion::Hint;
 use super::*;
 use crate::interpreter::WellKnown;
+use crate::strings::HtmlMethod;
 
 impl Compiler<'_> {
     /// Frame of `String.prototype.at`, `charAt`, `charCodeAt`, and
@@ -227,6 +228,37 @@ impl Compiler<'_> {
             if pad_start { "padStart" } else { "padEnd" },
         ));
         Ok((result, 2))
+    }
+
+    /// Frame of the Annex B HTML methods, matching `createHTML`: reject a
+    /// nullish receiver with the method's own message, then ToString `this`
+    /// and, for a method with an attribute, ToString its argument.
+    pub(super) fn string_html_frame(&mut self, method: HtmlMethod) -> Result<(i32, usize)> {
+        let call = (0, 0);
+        let first = FIRST_ARGUMENT as i32;
+        let start_of_region = self.out.position();
+        let receiver = self.emit_call(
+            Callee::Host(Host::HtmlReceiver(method)),
+            &[first - 1],
+            call,
+            false,
+        )?;
+        let receiver = self.string_coerce(receiver, call)?;
+        let receiver = self.snapshot(receiver)?;
+        let value = if method.attribute().is_some() {
+            self.string_coerce(first, call)?
+        } else {
+            self.constant(RuntimeValue::text(""))?
+        };
+        let result = self.emit_call(
+            Callee::Host(Host::StringMethod(StringMethod::Html(method))),
+            &[receiver, value],
+            call,
+            false,
+        )?;
+        self.native_frames
+            .push((start_of_region..self.out.position(), method.name()));
+        Ok((result, usize::from(method.attribute().is_some())))
     }
 
     /// Frame of `String.prototype.concat`, matching `stringProtoFuncConcat`:

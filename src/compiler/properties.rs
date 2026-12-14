@@ -74,6 +74,20 @@ impl Compiler<'_> {
         depth: u16,
         span: (usize, usize),
     ) -> Result<i32> {
+        // DeleteBracketNode evaluates the subscript but never converts it
+        // or reads the property before rejecting a super reference.
+        if let ExprKind::Member {
+            object, property, ..
+        } = &p.expr(id).kind
+            && matches!(p.expr(*object).kind, ExprKind::Super)
+        {
+            if let Property::Computed(key) = property {
+                self.expr(p, *key, depth)?;
+            }
+            self.expression_spans.insert(self.out.position(), span);
+            self.throw_error("ReferenceError", "Cannot delete a super property")?;
+            return self.constant(Word::UNDEFINED);
+        }
         let (base, key) = self.member(p, id, depth)?;
         let key = if matches!(
             p.expr(id).kind,

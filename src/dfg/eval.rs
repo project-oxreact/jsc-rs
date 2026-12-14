@@ -130,7 +130,7 @@ impl EvalValue {
                     None
                 }
             }
-            RuntimeValue::String(text) => Some(Self::String(String::from_utf16_lossy(text))),
+            RuntimeValue::String(text) => String::from_utf16(text).ok().map(Self::String),
             RuntimeValue::BigInt(bi) => bi.to_i64().map(Self::BigInt),
             RuntimeValue::Object(_)
             | RuntimeValue::Rope(_)
@@ -222,18 +222,7 @@ impl EvalValue {
             Self::Boolean(b) => Ok(if *b { 1.0 } else { 0.0 }),
             Self::Null => Ok(0.0),
             Self::Undefined => Ok(f64::NAN),
-            Self::String(s) => {
-                let trimmed = s.trim();
-                if trimmed.is_empty() {
-                    Ok(0.0)
-                } else if trimmed == "Infinity" || trimmed == "+Infinity" {
-                    Ok(f64::INFINITY)
-                } else if trimmed == "-Infinity" {
-                    Ok(f64::NEG_INFINITY)
-                } else {
-                    Ok(trimmed.parse::<f64>().unwrap_or(f64::NAN))
-                }
-            }
+            Self::String(s) => Ok(RuntimeValue::text(s).to_number()),
             Self::BigInt(_) => Err("Cannot convert a BigInt value to a number"),
             Self::Symbol => Err("Cannot convert a Symbol value to a number"),
             Self::Object(_) | Self::Array(_) | Self::Function(_) | Self::Hole | Self::Other => {
@@ -265,22 +254,10 @@ impl EvalValue {
     pub fn to_js_string(&self) -> Result<String, &'static str> {
         match self {
             Self::Int32(i) => Ok(i.to_string()),
-            Self::Double(bits) => {
-                let d = f64::from_bits(*bits);
-                if d.is_nan() {
-                    Ok("NaN".to_string())
-                } else if d == 0.0 {
-                    Ok("0".to_string())
-                } else if d.is_infinite() {
-                    Ok(if d.is_sign_negative() {
-                        "-Infinity".to_string()
-                    } else {
-                        "Infinity".to_string()
-                    })
-                } else {
-                    Ok(d.to_string())
-                }
-            }
+            Self::Double(bits) => Ok(RuntimeValue::Scalar(Word::from_number_purified(
+                f64::from_bits(*bits),
+            ))
+            .to_string()),
             Self::Boolean(b) => Ok(if *b { "true" } else { "false" }.to_string()),
             Self::Null => Ok("null".to_string()),
             Self::Undefined | Self::Hole => Ok("undefined".to_string()),
@@ -585,30 +562,47 @@ fn evaluate_inner(
         for (vreg, value) in registers {
             seeds.insert(vreg.offset(), value);
         }
-        for (index, node) in graph.nodes.iter().enumerate() {
+        // Seed entry Phis in `start_block` directly from the live interpreter
+        // register for each Phi's `def_vreg`.
+        for &nid in &graph.blocks[start_block.index()].nodes {
+            let node = graph.node(nid);
             if !node.alive {
                 continue;
             }
-            let Some(vreg) = node.def_vreg else {
+            if matches!(node.op, IrOp::Phi { .. })
+                && let Some(vreg) = node.def_vreg
+                && let Some(value) = seeds.get(&vreg.offset())
+            {
+                phi_pending.insert(node.id, (*value).clone());
+            }
+        }
+        // Seed strictly dominating SSA nodes from the exact live VReg
+        // availability map at `start_block` entry (honoring `mov_aliases` and
+        // later overwrites), never from a stale overwritten `def_vreg`.
+        let entry_avail = super::osr::availability_at_block_entry(graph, start_block);
+        for &(vreg, rec) in entry_avail.values() {
+            let ValueRecovery::NodeValue(nid) = rec else {
                 continue;
             };
             let Some(value) = seeds.get(&vreg.offset()) else {
                 continue;
             };
-            if matches!(node.op, IrOp::Phi { .. }) {
-                if node.block == start_block {
-                    phi_pending.insert(node.id, (*value).clone());
-                } else if graph
-                    .dominators
-                    .dominates(node.block.index(), start_block.index())
-                {
-                    // A loop body can start after its header. Seed header phis
-                    // that dominate the entry block so the body reads the
-                    // interpreter's current loop-carried values.
-                    node_values[index] = Some((*value).clone());
+            let mut cur = nid;
+            for _ in 0..16 {
+                let node = graph.node(cur);
+                if !node.alive {
+                    break;
                 }
-            } else {
-                node_values[index] = Some((*value).clone());
+                if !matches!(node.op, IrOp::JSConstant(_) | IrOp::GetArgument { .. })
+                    && node_values[cur.index()].is_none()
+                {
+                    node_values[cur.index()] = Some((*value).clone());
+                }
+                if let IrOp::Identity(edge) = node.op {
+                    cur = edge.node;
+                } else {
+                    break;
+                }
             }
         }
     }
@@ -714,6 +708,25 @@ fn evaluate_inner(
             }
 
             // 1. Check all operand edge UseKind speculations before executing.
+            if start_block != BlockId(0) {
+                let mut missing_osr_operand = false;
+                node.op.for_each_edge(|edge| {
+                    if node_values[edge.node.index()].is_none() {
+                        missing_osr_operand = true;
+                    }
+                });
+                if missing_osr_operand {
+                    return EvalTrace {
+                        blocks_visited,
+                        steps,
+                        vm_fuel,
+                        budget_exceeded_pc,
+                        checks_passed,
+                        effects,
+                        outcome: EvalOutcome::RuntimeError("unseeded dominating node at OSR entry"),
+                    };
+                }
+            }
             let mut failed_edge: Option<Edge> = None;
             node.op.for_each_edge(|edge| {
                 if failed_edge.is_some() {
@@ -946,8 +959,34 @@ fn evaluate_inner(
                         };
                     }
                 },
-                IrOp::ValueMod(l, r) | IrOp::ArithMod(l, r) => match eval_value_mod(get(l), get(r))
-                {
+                IrOp::ArithMod(l, r) => {
+                    match eval_arith_mod(get(l), get(r), l.use_kind, node.arith_mode) {
+                        Ok(v) => Some(v),
+                        Err((kind, guard)) => {
+                            let ev = build_exit_event(
+                                nid,
+                                current_block,
+                                node.origin,
+                                kind,
+                                guard,
+                                osr_table,
+                                &node_values,
+                                receiver,
+                                args,
+                            );
+                            return EvalTrace {
+                                blocks_visited,
+                                steps,
+                                vm_fuel,
+                                budget_exceeded_pc,
+                                checks_passed,
+                                effects,
+                                outcome: EvalOutcome::OsrExit(ev),
+                            };
+                        }
+                    }
+                }
+                IrOp::ValueMod(l, r) => match eval_value_mod(get(l), get(r)) {
                     Ok(v) => Some(v),
                     Err(msg) => {
                         return EvalTrace {
@@ -2943,17 +2982,14 @@ fn seed_dominating_hoisted_nodes(
                         }
                     }
                 }
-                IrOp::ArithMod(l, r) => match eval_value_mod(get(l), get(r)) {
-                    Ok(v) => Some(v),
-                    Err(_) => {
-                        return Err(make_exit(
-                            nid,
-                            node.origin.semantic,
-                            ExitKind::BadType,
-                            SpeculationGuardKind::ExceptionOrReentry { node: nid },
-                        ));
+                IrOp::ArithMod(l, r) => {
+                    match eval_arith_mod(get(l), get(r), l.use_kind, node.arith_mode) {
+                        Ok(v) => Some(v),
+                        Err((kind, guard)) => {
+                            return Err(make_exit(nid, node.origin.semantic, kind, guard));
+                        }
                     }
-                },
+                }
                 IrOp::ArithNegate(e) => {
                     match eval_arith_negate(get(e), e.use_kind, node.arith_mode) {
                         Ok(v) => Some(v),
@@ -3366,6 +3402,52 @@ fn eval_value_div(l: &EvalValue, r: &EvalValue) -> Result<EvalValue, &'static st
             Err("Cannot mix BigInt and other types")
         }
         _ => Ok(EvalValue::from_js_number(l.to_number()? / r.to_number()?)),
+    }
+}
+
+fn eval_arith_mod(
+    l: &EvalValue,
+    r: &EvalValue,
+    use_kind: UseKind,
+    mode: super::arith_mode::ArithMode,
+) -> Result<EvalValue, (ExitKind, SpeculationGuardKind)> {
+    match use_kind {
+        UseKind::Int32 | UseKind::KnownInt32 => {
+            let (EvalValue::Int32(a), EvalValue::Int32(b)) = (l, r) else {
+                return Err((ExitKind::BadType, SpeculationGuardKind::Int32Overflow));
+            };
+            if *b == 0 {
+                return Err((ExitKind::Overflow, SpeculationGuardKind::Int32Overflow));
+            }
+            let rem = if *a == i32::MIN && *b == -1 { 0 } else { a % b };
+            if *a < 0 && rem == 0 {
+                if should_check_negative_zero(mode) {
+                    return Err((ExitKind::NegativeZero, SpeculationGuardKind::NegativeZero));
+                }
+                return Ok(EvalValue::Int32(0));
+            }
+            Ok(EvalValue::Int32(rem))
+        }
+        UseKind::Int52Rep => {
+            let a = l.as_number().unwrap_or(0.0) as i64;
+            let b = r.as_number().unwrap_or(0.0) as i64;
+            if b == 0 {
+                return Err((ExitKind::Overflow, SpeculationGuardKind::Int32Overflow));
+            }
+            let rem = if a == i64::MIN && b == -1 { 0 } else { a % b };
+            if a < 0 && rem == 0 {
+                if should_check_negative_zero(mode) {
+                    return Err((ExitKind::NegativeZero, SpeculationGuardKind::NegativeZero));
+                }
+                return Ok(EvalValue::Int32(0));
+            }
+            Ok(EvalValue::from_js_number(rem as f64))
+        }
+        _ => {
+            let a = l.as_number().unwrap_or(f64::NAN);
+            let b = r.as_number().unwrap_or(f64::NAN);
+            Ok(EvalValue::from_js_number(a % b))
+        }
     }
 }
 

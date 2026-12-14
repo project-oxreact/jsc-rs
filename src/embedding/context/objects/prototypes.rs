@@ -26,7 +26,7 @@ pub(super) enum Intrinsic {
 #[derive(Clone, Copy)]
 pub(in crate::embedding::context) struct Prototypes {
     pub(super) object: usize,
-    array: usize,
+    pub(super) array: usize,
     pub(super) typed_array: usize,
     pub(super) function: usize,
     pub(super) function_to_string: usize,
@@ -194,7 +194,7 @@ impl Properties {
     }
 }
 
-impl Snapshot {
+impl Snapshot<'_> {
     // Only alias pristine interpreter intrinsics to the shared context
     // objects. Importing a modified one would overwrite live C-side state.
     pub(super) fn intrinsic(
@@ -403,6 +403,7 @@ impl OpaqueJSContext {
         let id = fresh_id()?;
         let mut props = self.prototypes.properties(false);
         props.global = true;
+        props.live_owner = Some(self.id);
         props.add(
             &"globalThis".encode_utf16().collect::<Vec<_>>(),
             Slot::data(id, true, false, true),
@@ -425,6 +426,9 @@ impl OpaqueJSContext {
     }
 
     pub(in crate::embedding) fn prototype(&self, owner: usize) -> Option<usize> {
+        if let Some(realm) = self.live_owner(owner) {
+            return self.live_prototype(realm, owner).ok();
+        }
         let mut values = self.values.lock().ok()?;
         match data(values.get(&owner))?.1.prototype {
             Some(id) => Some(id),
@@ -437,6 +441,9 @@ impl OpaqueJSContext {
         owner: usize,
         value: usize,
     ) -> Result<(), Failure> {
+        if let Some(realm) = self.live_owner(owner) {
+            return self.live_set_prototype(realm, owner, value);
+        }
         let mut values = self.values.lock().map_err(|_| Failure::Execution)?;
         self.change_prototype(&mut values, owner, value, Setter::Direct)
     }

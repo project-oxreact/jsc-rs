@@ -231,7 +231,10 @@
 //!   `WebAssembly.Global` of its type and mutability and shares it; an
 //!   immutable numeric global also takes a Number (a BigInt for `i64`), which
 //!   the instance copies. Anything else is the engine's `LinkError`.
-//! * `v128` remains unsupported. Function references cross instance
+//! * `v128` values are made by `v128.const` and leave the stack by `drop` and
+//!   `select`, in the interpreter only. Every other SIMD instruction, and a
+//!   `v128` in a signature, local, global or block type, is refused; so there is
+//!   no switch that turns SIMD off. Function references cross instance
 //!   boundaries using the destination instance's function indices. An
 //!   `i64` parameter given a number is the engine's `TypeError`.
 //! * Memories: `address: 'i64'` memories, memories of more than
@@ -792,7 +795,10 @@ impl ObjectRef {
     /// engine has no function value for. `constructor` is a plain property
     /// of the prototypes of the constructors, where the global has them.
     fn wasm_shared_name(&self, name: &str) -> bool {
+        // Object query and legacy accessor methods now live on the real
+        // prototype. Follow the chain for reads, shadowing, and deletion.
         SHARED_NAMES.contains(&name)
+            && ObjectPrototypeMethod::from_name(name).is_none()
             && !(name == "constructor"
                 && self
                     .0
@@ -1733,7 +1739,7 @@ impl Runtime<'_> {
         let text = match value {
             R::Object(object) => match value.intrinsic_string()? {
                 Some(text) => text,
-                None if !object.has_custom_to_string()? && !object.has("valueOf".into())? => {
+                None if !object.has_custom_to_string()? && !object.has_custom_value_of()? => {
                     return Ok(None);
                 }
                 None => {

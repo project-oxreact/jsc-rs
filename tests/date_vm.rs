@@ -171,6 +171,43 @@ fn constructor_forms_and_clipping() {
 }
 
 #[test]
+fn invalid_date_does_not_overwrite_writes_from_setter_arguments() {
+    for field in [
+        "Milliseconds",
+        "Seconds",
+        "Minutes",
+        "Hours",
+        "Date",
+        "Month",
+    ] {
+        for prefix in ["setUTC", "set"] {
+            if prefix == "set" && !cfg!(feature = "system-icu") {
+                continue;
+            }
+            let input = format!(
+                r#"
+                let d = new Date(NaN), calls = 0;
+                let arg = {{ valueOf() {{ d.setTime(42); ++calls; return 1 }} }};
+                print(d.{prefix}{field}(arg), calls, d.getTime());
+            "#
+            );
+            assert_eq!(lines(&input), ["NaN 1 42"], "{prefix}{field}");
+        }
+    }
+    assert_eq!(
+        lines(
+            r#"
+        let d = new Date(NaN), log = "";
+        function value(s) { return {valueOf(){log+=s;d.setTime(log.length);return 1}} }
+        print(d.setUTCMinutes(value("m"),value("s"),value("f")),log,d.getTime());
+        print(new Date(NaN).setUTCFullYear(1970));
+    "#
+        ),
+        ["NaN msf 3", "0"]
+    );
+}
+
+#[test]
 fn copies_are_independent_and_mutation_is_stored() {
     let out = lines(
         r"let a = new Date(1000); let b = new Date(a);
@@ -325,6 +362,7 @@ fn unsupported_paths_fail_explicitly() {
         "new Date(0).toTemporalInstant()",
         "new Date(0).toLocaleString()",
         "let d=new Date(0);d.toString=()=>1;print(d)",
+        #[cfg(not(feature = "system-icu"))]
         "'abc'.indexOf(new Date(0))",
     ] {
         let result = script(source).execute_value(10_000);
@@ -376,6 +414,30 @@ fn implicit_date_conversions_use_the_local_zone() {
             );
         }
     }
+}
+
+const INDEX_OF_HOOKS: &str = r#"let d = new Date(0);
+d.toString = () => { print("key"); return "bc" };
+print("abc".indexOf(d, { valueOf() { print("start"); return 1 } }));
+d.toString = () => { throw "stop" };
+try {
+    "abc".indexOf(d, { valueOf() { print("unexpected"); return 0 } });
+} catch (e) { print(e) }"#;
+
+#[test]
+fn index_of_converts_the_date_before_the_start_position() {
+    assert_eq!(lines(INDEX_OF_HOOKS), ["key", "start", "1", "stop"]);
+}
+
+#[cfg(feature = "system-icu")]
+const INDEX_OF_DATE: &str = r#"let d = new Date(0);
+let text = "x" + d.toString();
+print("abc".indexOf(new Date(0)), text.indexOf(d), text.indexOf(d, 2));"#;
+
+#[cfg(feature = "system-icu")]
+#[test]
+fn index_of_searches_for_the_local_date_string() {
+    assert_eq!(lines(INDEX_OF_DATE), ["-1 1 -1"]);
 }
 
 /// Date methods on other receivers, as the native shell throws them.
@@ -873,6 +935,15 @@ fn native_parse_of_zoned_strings() {
     let zones = ["UTC", "Asia/Jerusalem"];
     let lines = compare_with_native(&parse_program(ZONED_STRINGS), &zones, ZONED_STRINGS.len());
     assert_eq!(lines, zones.len() * ZONED_STRINGS.len());
+}
+
+#[test]
+#[ignore = "requires NATIVE_JSC, WEBKIT_RELEASE and a timeout"]
+fn native_index_of_date() {
+    let zones = ["UTC", "America/New_York", "Asia/Kathmandu"];
+    compare_with_native(INDEX_OF_HOOKS, &zones, 4);
+    #[cfg(feature = "system-icu")]
+    compare_with_native(INDEX_OF_DATE, &zones, 1);
 }
 
 #[test]

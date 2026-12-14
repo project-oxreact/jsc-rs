@@ -11,6 +11,8 @@ pub(in crate::interpreter) struct Callback {
     pub parent: Link,
     pub(super) class_member: bool,
     pub(in crate::interpreter) constructible: bool,
+    /// A sloppy ordinary function, which alone has `caller` and `arguments`.
+    pub(super) legacy_reflection: bool,
 }
 
 use super::function_source::Source;
@@ -21,6 +23,7 @@ impl Realm {
         index: usize,
         parent: Link,
         kind: &FunctionKind,
+        strict: bool,
         info: Option<&crate::interpreter::FunctionInfo>,
         source: impl FnOnce() -> Rc<[u16]>,
     ) -> Result<R, Error> {
@@ -90,6 +93,7 @@ impl Realm {
                 parent,
                 class_member: kind.is_class_member(),
                 constructible: kind.constructible(),
+                legacy_reflection: !strict && matches!(kind, FunctionKind::Ordinary),
             },
         );
         Ok(value)

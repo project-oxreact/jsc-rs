@@ -779,6 +779,49 @@ impl Compiler<'_> {
                 return Ok((self.borrowed_is_prototype_of(&[first - 1, first], call)?, 1));
             }
             ObjectToString => return Ok((self.borrowed_object_to_string(&[first - 1], call)?, 0)),
+            ObjectGetProto => {
+                let get = Host::Object(crate::interpreter::ObjectMethod::GetPrototypeOf);
+                return Ok((
+                    self.emit_call(Callee::Host(get), &[first - 1], call, false)?,
+                    0,
+                ));
+            }
+            ObjectSetProto => {
+                // RequireObjectCoercible precedes the check for an invalid prototype.
+                self.emit_call(
+                    Callee::Host(Host::ObjectHasOwnTarget),
+                    &[first - 1],
+                    call,
+                    false,
+                )?;
+                self.emit_call(
+                    Callee::Host(Host::LiteralPrototype),
+                    &[first - 1, first],
+                    call,
+                    false,
+                )?;
+                return Ok((self.constant(Word::UNDEFINED)?, 1));
+            }
+            ObjectValueOf => {
+                // ToObject uses the callee's realm. Reject nullish receivers before
+                // op_to_this, which otherwise substitutes the global object. Its
+                // string boxing charges the shared budget before materialization.
+                let receiver = first - 1;
+                let valid = self.out.new_label();
+                self.out.branch(
+                    opcode("op_jnundefined_or_null"),
+                    &[Register(receiver)],
+                    valid,
+                )?;
+                self.emit_call(
+                    Callee::Host(Host::ObjectHasOwnTarget),
+                    &[receiver],
+                    call,
+                    false,
+                )?;
+                self.out.bind(valid)?;
+                return Ok((self.sloppy_receiver(receiver)?, 0));
+            }
             FunctionToString => (Host::FunctionToString, vec![first - 1]),
             FunctionCall => return self.forward_bound_frame(false),
             FunctionApply => {
@@ -915,10 +958,46 @@ impl Compiler<'_> {
             IntlGetCanonicalLocales => {
                 return self.intl_get_canonical_locales(FIRST_ARGUMENT as i32);
             }
+            IntlCollatorConstruct(construct) => return self.intl_collator_construct(construct),
+            IntlCollatorMethod(name) => return self.intl_collator_method(name),
+            IntlListConstruct(construct) => return self.intl_list_construct(construct),
+            IntlListMethod(name) => return self.intl_list_method(name),
+            IntlNumberConstruct(construct) => return self.intl_number_construct(construct),
+            IntlNumberMethod(name) => return self.intl_number_method(name),
+            IntlDateTimeConstruct => return self.intl_datetime_construct(),
+            IntlDateTimeMethod(name) => return self.intl_datetime_method(name),
             IntlLocaleConstruct => return self.intl_locale_construct(),
             IntlLocaleCall => return self.intl_locale_call(),
             IntlLocaleMethod(name) => {
                 return self.intl_locale_method(name, FIRST_ARGUMENT as i32);
+            }
+            TemporalPlainDateConstruct(n) => return self.temporal_plain_date_construct(n),
+            TemporalPlainDateCall => return self.temporal_plain_date_call(),
+            TemporalPlainDateFrom => {
+                return self.temporal_plain_date_from(FIRST_ARGUMENT as i32);
+            }
+            TemporalPlainDateCompare => {
+                return self.temporal_plain_date_compare(FIRST_ARGUMENT as i32);
+            }
+            TemporalPlainDateMethod(name) => {
+                return self.temporal_plain_date_method(name, FIRST_ARGUMENT as i32);
+            }
+            TemporalInstantConstruct => return self.temporal_instant_construct(),
+            TemporalInstantCall => return self.temporal_instant_call(),
+            TemporalInstantFrom => {
+                return self.temporal_instant_from(FIRST_ARGUMENT as i32);
+            }
+            TemporalInstantFromEpochMilliseconds => {
+                return self.temporal_instant_from_epoch_ms(FIRST_ARGUMENT as i32);
+            }
+            TemporalInstantFromEpochNanoseconds => {
+                return self.temporal_instant_from_epoch_ns(FIRST_ARGUMENT as i32);
+            }
+            TemporalInstantCompare => {
+                return self.temporal_instant_compare(FIRST_ARGUMENT as i32);
+            }
+            TemporalInstantMethod(name) => {
+                return self.temporal_instant_method(name, FIRST_ARGUMENT as i32);
             }
             TypedConstruct => return Ok((self.typed_construct()?, 3)),
             DataViewConstruct(count) => return Ok((self.data_view_construct(count)?, 3)),
@@ -1141,6 +1220,7 @@ impl Compiler<'_> {
             StringConcat(arity) => return self.string_concat_frame(arity),
             StringPadStart => return self.string_pad_frame(StringMethod::PadStart),
             StringPadEnd => return self.string_pad_frame(StringMethod::PadEnd),
+            StringHtml(method) => return self.string_html_frame(method),
             StringRepeat => return self.string_repeat_frame(),
             StringSlice => return self.string_slice_frame(StringMethod::Slice),
             StringSubstring => return self.string_slice_frame(StringMethod::Substring),

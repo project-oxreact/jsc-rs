@@ -63,7 +63,13 @@ pub(super) fn block_names(p: &Program) -> BlockNames<'_> {
         }
     }
     let mut mutable_names = bindings::pattern_writes(p);
-    mutable_names.extend(writes.intersection(&callable_names).copied());
+    // Unresolved sloppy writes create globals even when the new binding
+    // is only read as a value. Declared script variables keep local slots.
+    if !writes.is_empty() {
+        let declared = arguments::body_names(p, &p.body, None);
+        mutable_names.extend(writes.difference(&declared).copied());
+        mutable_names.extend(writes.intersection(&callable_names).copied());
+    }
     BlockNames {
         hidden: names,
         mutable_names,
@@ -73,7 +79,10 @@ pub(super) fn block_names(p: &Program) -> BlockNames<'_> {
 
 impl Compiler<'_> {
     pub(super) fn is_hidden_name(&self, name: &str) -> bool {
-        self.hidden_in_default(name)
+        // In a sloppy single-statement body, ASI can leave a bare
+        // 'let' reference. Throw only if that body actually executes.
+        (!self.strict && name == "let")
+            || self.hidden_in_default(name)
             || ((self.functions.base.is_some()
                 || self.in_static_block
                 || self.block_names.hidden.contains(name))
@@ -95,6 +104,7 @@ impl Compiler<'_> {
                     | "Reflect"
                     | "Symbol"
                     | "Intl"
+                    | "Temporal"
                     | "eval"
                     | "globalThis"
                     | "Function"

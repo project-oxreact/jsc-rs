@@ -87,6 +87,9 @@ pub(crate) enum BuiltinFrame {
     FunctionArguments,
     LoadArguments,
     ObjectToString,
+    ObjectValueOf,
+    ObjectGetProto,
+    ObjectSetProto,
     ObjectHasOwnProperty,
     ObjectPropertyIsEnumerable,
     ObjectIsPrototypeOf,
@@ -118,9 +121,29 @@ pub(crate) enum BuiltinFrame {
     DateCall,
     DateMethod(&'static str, u8),
     IntlGetCanonicalLocales,
+    IntlCollatorConstruct(bool),
+    IntlCollatorMethod(&'static str),
+    IntlListConstruct(bool),
+    IntlListMethod(&'static str),
+    IntlNumberConstruct(bool),
+    IntlNumberMethod(&'static str),
+    IntlDateTimeConstruct,
+    IntlDateTimeMethod(&'static str),
     IntlLocaleConstruct,
     IntlLocaleCall,
     IntlLocaleMethod(&'static str),
+    TemporalPlainDateConstruct(u8),
+    TemporalPlainDateCall,
+    TemporalPlainDateFrom,
+    TemporalPlainDateCompare,
+    TemporalPlainDateMethod(&'static str),
+    TemporalInstantConstruct,
+    TemporalInstantCall,
+    TemporalInstantFrom,
+    TemporalInstantFromEpochMilliseconds,
+    TemporalInstantFromEpochNanoseconds,
+    TemporalInstantCompare,
+    TemporalInstantMethod(&'static str),
     TypedConstruct,
     /// `new DataView(...)` through a function object, with the number of
     /// arguments the call made (at most three).
@@ -227,6 +250,7 @@ pub(crate) enum BuiltinFrame {
     StringConcat(u8),
     StringPadStart,
     StringPadEnd,
+    StringHtml(crate::strings::HtmlMethod),
     StringRepeat,
     StringSlice,
     StringSubstring,
@@ -297,7 +321,26 @@ impl BuiltinFrame {
             Self::RegExpStringNext | Self::AsyncIteratorIdentity | Self::AsyncDispose => 0,
             Self::DateMethod(name, _) => dates::arity(name),
             Self::IntlGetCanonicalLocales | Self::IntlLocaleConstruct | Self::IntlLocaleCall => 1,
+            Self::IntlCollatorMethod("compare") => 2,
+            Self::IntlCollatorConstruct(_)
+            | Self::IntlCollatorMethod("get compare" | "resolvedOptions") => 0,
+            Self::IntlListConstruct(_) | Self::IntlListMethod("resolvedOptions") => 0,
+            Self::IntlNumberConstruct(_)
+            | Self::IntlNumberMethod("get format" | "resolvedOptions")
+            | Self::IntlDateTimeConstruct
+            | Self::IntlDateTimeMethod("get format" | "resolvedOptions") => 0,
             Self::IntlLocaleMethod(_) => 0,
+            Self::TemporalPlainDateConstruct(_) | Self::TemporalPlainDateCall => 3,
+            Self::TemporalPlainDateFrom => 1,
+            Self::TemporalPlainDateCompare => 2,
+            Self::TemporalPlainDateMethod(name) => temporal::plain_date_method_arity(name),
+            Self::TemporalInstantConstruct
+            | Self::TemporalInstantCall
+            | Self::TemporalInstantFrom
+            | Self::TemporalInstantFromEpochMilliseconds
+            | Self::TemporalInstantFromEpochNanoseconds => 1,
+            Self::TemporalInstantCompare => 2,
+            Self::TemporalInstantMethod(name) => temporal::instant_method_arity(name),
             Self::Atomic(method) => method.length(),
             Self::Agent(method) => method.length(),
             Self::Buffer(method) => method.length(),
@@ -352,10 +395,14 @@ impl BuiltinFrame {
             | Self::CaptureStackTrace
             | Self::RegExpToString
             | Self::ObjectToString
+            | Self::ObjectValueOf
+            | Self::ObjectGetProto
+            | Self::ObjectSetProto
             | Self::FunctionToString
             | Self::ErrorToString
             | Self::TypedOf
             | Self::Math("random") => 0,
+            Self::StringHtml(method) => u32::from(method.attribute().is_some()),
             Self::ObjectDefineGetter
             | Self::ObjectDefineSetter
             | Self::StringSlice
@@ -401,11 +448,37 @@ impl BuiltinFrame {
                     Self::DateCall
                 });
             }
+            Some(HostConstructor::IntlCollator) => {
+                return Some(Self::IntlCollatorConstruct(construct));
+            }
+            Some(HostConstructor::IntlListFormat) => {
+                return Some(Self::IntlListConstruct(construct));
+            }
+            Some(HostConstructor::IntlNumberFormat) => {
+                return Some(Self::IntlNumberConstruct(construct));
+            }
+            Some(HostConstructor::IntlDateTimeFormat) => {
+                return Some(Self::IntlDateTimeConstruct);
+            }
             Some(HostConstructor::IntlLocale) => {
                 return Some(if construct {
                     Self::IntlLocaleConstruct
                 } else {
                     Self::IntlLocaleCall
+                });
+            }
+            Some(HostConstructor::TemporalPlainDate) => {
+                return Some(if construct {
+                    Self::TemporalPlainDateConstruct(args.len().min(4) as u8)
+                } else {
+                    Self::TemporalPlainDateCall
+                });
+            }
+            Some(HostConstructor::TemporalInstant) => {
+                return Some(if construct {
+                    Self::TemporalInstantConstruct
+                } else {
+                    Self::TemporalInstantCall
                 });
             }
             Some(HostConstructor::Builtin(Self::DateMethod(name, _))) if !construct => {
@@ -767,6 +840,7 @@ impl Realm {
         // Embedding snapshots still represent these as virtual methods.
         if self.globals.shell.get() {
             method(roots.object, "toString", BuiltinFrame::ObjectToString)?;
+            method(roots.object, "valueOf", BuiltinFrame::ObjectValueOf)?;
             method(roots.regexp, "toString", BuiltinFrame::RegExpToString)?;
         }
         method(
@@ -946,6 +1020,7 @@ impl HostConstructor {
             Self::Builtin(BuiltinFrame::StringCodePointAt) => "codePointAt",
             Self::Builtin(BuiltinFrame::StringConcat(_)) => "concat",
             Self::Builtin(BuiltinFrame::StringPadStart) => "padStart",
+            Self::Builtin(BuiltinFrame::StringHtml(method)) => method.name(),
             Self::Builtin(BuiltinFrame::StringPadEnd) => "padEnd",
             Self::Builtin(BuiltinFrame::StringRepeat) => "repeat",
             Self::Builtin(BuiltinFrame::StringSlice) => "slice",
@@ -1002,6 +1077,10 @@ impl HostConstructor {
         matches!(
             self,
             Self::Date
+                | Self::IntlListFormat
+                | Self::IntlNumberFormat
+                | Self::IntlDateTimeFormat
+                | Self::IntlCollator
                 | Self::Array
                 | Self::ArrayBuffer
                 | Self::SharedArrayBuffer
@@ -1038,6 +1117,12 @@ impl HostConstructor {
                 | Self::WeakReference(_)
                 | Self::Disposable(_)
                 | Self::IntlLocale
+                | Self::IntlListFormat
+                | Self::IntlNumberFormat
+                | Self::IntlDateTimeFormat
+                | Self::IntlCollator
+                | Self::TemporalPlainDate
+                | Self::TemporalInstant
                 | Self::Builtin(
                     JsonParse
                         | JsonStringify
@@ -1064,6 +1149,9 @@ impl HostConstructor {
                         | StringRaw
                         | RegExpToString
                         | ObjectToString
+                        | ObjectValueOf
+                        | ObjectGetProto
+                        | ObjectSetProto
                         | ObjectHasOwnProperty
                         | ObjectPropertyIsEnumerable
                         | ObjectIsPrototypeOf
@@ -1085,9 +1173,29 @@ impl HostConstructor {
                         | ParseInt
                         | ParseFloat
                         | IntlGetCanonicalLocales
+                        | IntlCollatorConstruct(_)
+                        | IntlCollatorMethod(_)
+                        | IntlListConstruct(_)
+                        | IntlListMethod(_)
+                        | IntlNumberConstruct(_)
+                        | IntlNumberMethod(_)
+                        | IntlDateTimeConstruct
+                        | IntlDateTimeMethod(_)
                         | IntlLocaleConstruct
                         | IntlLocaleCall
                         | IntlLocaleMethod(_)
+                        | TemporalPlainDateConstruct(_)
+                        | TemporalPlainDateCall
+                        | TemporalPlainDateFrom
+                        | TemporalPlainDateCompare
+                        | TemporalPlainDateMethod(_)
+                        | TemporalInstantConstruct
+                        | TemporalInstantCall
+                        | TemporalInstantFrom
+                        | TemporalInstantFromEpochMilliseconds
+                        | TemporalInstantFromEpochNanoseconds
+                        | TemporalInstantCompare
+                        | TemporalInstantMethod(_)
                 )
         ) || self.dynamic_function_prefix().is_some()
             || matches!(self, Self::Wasm(function) if function.is_accessor())
@@ -1157,8 +1265,18 @@ impl HostConstructor {
             }
             Self::IntlLocale if !construct => Err(runtime
                 .throw_type_error("Intl.Locale constructor can't be called without new", site)),
+            Self::TemporalPlainDate if !construct => Err(runtime
+                .throw_type_error("calling PlainDate constructor without new is invalid", site)),
+            Self::TemporalInstant if !construct => Err(runtime
+                .throw_type_error("calling Instant constructor without new is invalid", site)),
             Self::Date
             | Self::IntlLocale
+            | Self::IntlListFormat
+            | Self::IntlNumberFormat
+            | Self::IntlCollator
+            | Self::TemporalPlainDate
+            | Self::IntlDateTimeFormat
+            | Self::TemporalInstant
             | Self::Function
             | Self::GeneratorFunction
             | Self::AsyncFunction

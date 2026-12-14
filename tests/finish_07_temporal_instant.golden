@@ -1,0 +1,198 @@
+Temporal.Instant desc: true false true
+Instant.prototype desc: false false false
+Instant meta: 1 Instant 1 1 1 2 true [object Temporal.Instant]
+getter epochMilliseconds: false true function true get epochMilliseconds 0
+getter epochNanoseconds: false true function true get epochNanoseconds 0
+method add: true false true 1 add
+method subtract: true false true 1 subtract
+method round: true false true 1 round
+method equals: true false true 1 equals
+method toString: true false true 0 toString
+method toJSON: true false true 0 toJSON
+method valueOf: true false true 0 valueOf
+ctor 0n: 1970-01-01T00:00:00Z
+ctor min: -271821-04-20T00:00:00Z
+ctor max: +275760-09-13T00:00:00Z
+ctor below min: RangeError
+ctor above max: RangeError
+ctor huge pos: RangeError
+ctor huge neg: RangeError
+ctor string: 1970-01-01T00:00:01Z
+ctor bool true: 1970-01-01T00:00:00.000000001Z
+ctor bool false: 1970-01-01T00:00:00Z
+ctor obj valueOf: 1970-01-01T00:00:00.000000042Z
+ctor num throws: TypeError
+ctor null throws: TypeError
+ctor undef throws: TypeError
+ctor sym throws: TypeError
+ctor bad str throws: SyntaxError
+ctor without new: TypeError
+subclass: true true true 1969-12-31T23:59:59.999999999Z
+Reflect.construct: true true [object Object]
+bound ctor: true 500
+invalid ctor skips newTarget.prototype: RangeError false
+non-object newTarget.prototype fallback: true 1970-01-01T00:00:00Z
+subsec -8640000000000000000000: -8640000000000000 -8640000000000000000000 -271821-04-20T00:00:00Z -271821-04-20T00:00:00Z
+subsec -1000000001: -1001 -1000000001 1969-12-31T23:59:58.999999999Z 1969-12-31T23:59:58.999999999Z
+subsec -1000000000: -1000 -1000000000 1969-12-31T23:59:59Z 1969-12-31T23:59:59Z
+subsec -999999999: -1000 -999999999 1969-12-31T23:59:59.000000001Z 1969-12-31T23:59:59.000000001Z
+subsec -1000001: -2 -1000001 1969-12-31T23:59:59.998999999Z 1969-12-31T23:59:59.998999999Z
+subsec -1000000: -1 -1000000 1969-12-31T23:59:59.999Z 1969-12-31T23:59:59.999Z
+subsec -999999: -1 -999999 1969-12-31T23:59:59.999000001Z 1969-12-31T23:59:59.999000001Z
+subsec -1: -1 -1 1969-12-31T23:59:59.999999999Z 1969-12-31T23:59:59.999999999Z
+subsec 0: 0 0 1970-01-01T00:00:00Z 1970-01-01T00:00:00Z
+subsec 1: 0 1 1970-01-01T00:00:00.000000001Z 1970-01-01T00:00:00.000000001Z
+subsec 999999: 0 999999 1970-01-01T00:00:00.000999999Z 1970-01-01T00:00:00.000999999Z
+subsec 1000000: 1 1000000 1970-01-01T00:00:00.001Z 1970-01-01T00:00:00.001Z
+subsec 1000001: 1 1000001 1970-01-01T00:00:00.001000001Z 1970-01-01T00:00:00.001000001Z
+subsec 999999999: 999 999999999 1970-01-01T00:00:00.999999999Z 1970-01-01T00:00:00.999999999Z
+subsec 1000000000: 1000 1000000000 1970-01-01T00:00:01Z 1970-01-01T00:00:01Z
+subsec 8640000000000000000000: 8640000000000000 8640000000000000000000 +275760-09-13T00:00:00Z +275760-09-13T00:00:00Z
+from Instant clone: false -1
+from Z: 1969-12-31T23:59:59.999999999Z
+from lower z: 1970-01-01T00:00:00Z
+from space offset: 1970-01-01T00:00:00Z
+from submin offset: 1970-01-01T00:00:00Z
+from leap second 60: 2016-12-31T23:59:59Z
+from comma frac: 1970-01-01T00:00:00.5Z
+from tz + annot: 1970-01-01T00:00:00Z
+from crit unknown: RangeError
+from obj toString: 1970-01-01T00:00:01Z
+from no offset: RangeError
+from bare date: RangeError
+from below min str: RangeError
+from above max str: RangeError
+from num: TypeError
+from null: TypeError
+from undef: TypeError
+from bigint: TypeError
+fromEpochMs 0: 1970-01-01T00:00:00Z
+fromEpochMs -1: 1969-12-31T23:59:59.999Z
+fromEpochMs min: -271821-04-20T00:00:00Z
+fromEpochMs max: +275760-09-13T00:00:00Z
+fromEpochMs below min: RangeError
+fromEpochMs above max: RangeError
+fromEpochMs frac: RangeError
+fromEpochMs NaN: RangeError
+fromEpochMs Inf: RangeError
+fromEpochMs huge: RangeError
+fromEpochMs bigint: TypeError
+fromEpochNs -1n: 1969-12-31T23:59:59.999999999Z
+fromEpochNs str: 1969-12-31T23:59:59.999999999Z
+fromEpochNs oob: RangeError
+fromEpochNs num: TypeError
+compare: -1 0 1
+equals: true false
+add getter order: 0 days,hours,microseconds,milliseconds,minutes,months,nanoseconds,seconds,weeks,years
+add across 0: 1
+sub across 0: -1
+add large ns: 88215123456789
+add max safe ns: 9007199254740991
+sub max safe us: -9007199254740991000
+add dur str: 3723004005006
+sub dur str: -1
+add years rejected: RangeError
+add months rejected: RangeError
+add weeks rejected: RangeError
+add days rejected: RangeError
+add zero days ok: 1000000000
+add mixed sign: RangeError
+add non-int: RangeError
+add empty: TypeError
+add overflow max: RangeError
+sub overflow min: RangeError
+round getter order: 0 roundingIncrement,roundingMode,smallestUnit
+round str: 2000000000
+round str plural: 2000000000
+round ceil: 2000000000 -1000000000
+round floor: 1000000000 -2000000000
+round expand: 2000000000 -1000000000
+round trunc: 1000000000 -2000000000
+round halfCeil: 2000000000 -1000000000
+round halfFloor: 1000000000 -2000000000
+round halfExpand: 2000000000 -1000000000
+round halfTrunc: 1000000000 -2000000000
+round halfEven: 2000000000 -2000000000
+round undef: TypeError
+round null: TypeError
+round missing unit: RangeError
+round day rejected: RangeError
+round auto rejected: RangeError
+round bad inc: RangeError
+round bad mode: RangeError
+toString getter order: 1970-01-01T02:30:01.235+02:30 fractionalSecondDigits,roundingMode,smallestUnit,timeZone
+toString frac auto: 1970-01-01T00:00:01.2Z
+toString frac 0: 1970-01-01T00:00:01Z
+toString frac 6: 1969-12-31T23:59:59.999999Z
+toString frac 9: 1970-01-01T00:00:00.000000000Z
+toString frac obj: 1970-01-01T00:00:01.2Z
+toString frac 10: RangeError
+toString frac -1: RangeError
+toString unit min: 1970-01-01T00:00Z
+toString unit sec ceil: 1969-12-31T23:59:59Z
+toString unit hour rejected: RangeError
+toString tz UTC: 1970-01-01T00:00:00+00:00
+toString tz +00:00: 1970-01-01T00:00:00+00:00
+toString tz -00:00: 1970-01-01T00:00:00+00:00
+toString tz -05:45: 1969-12-31T18:15:00-05:45
+toString tz year zero: 1970-01-01T00:00:00+00:00
+toString tz num: TypeError
+toString null opts: TypeError
+valueOf: TypeError
+bad receiver epochMs: TypeError
+bad receiver epochNs: TypeError
+bad receiver add: TypeError
+bad receiver subtract: TypeError
+bad receiver round: TypeError
+bad receiver equals: TypeError
+bad receiver toString: TypeError
+bad receiver toJSON: TypeError
+bad receiver epochMs: TypeError
+bad receiver epochNs: TypeError
+bad receiver add: TypeError
+bad receiver subtract: TypeError
+bad receiver round: TypeError
+bad receiver equals: TypeError
+bad receiver toString: TypeError
+bad receiver toJSON: TypeError
+bad receiver epochMs: TypeError
+bad receiver epochNs: TypeError
+bad receiver add: TypeError
+bad receiver subtract: TypeError
+bad receiver round: TypeError
+bad receiver equals: TypeError
+bad receiver toString: TypeError
+bad receiver toJSON: TypeError
+bad receiver epochMs: TypeError
+bad receiver epochNs: TypeError
+bad receiver add: TypeError
+bad receiver subtract: TypeError
+bad receiver round: TypeError
+bad receiver equals: TypeError
+bad receiver toString: TypeError
+bad receiver toJSON: TypeError
+bad receiver epochMs: TypeError
+bad receiver epochNs: TypeError
+bad receiver add: TypeError
+bad receiver subtract: TypeError
+bad receiver round: TypeError
+bad receiver equals: TypeError
+bad receiver toString: TypeError
+bad receiver toJSON: TypeError
+bad receiver epochMs: TypeError
+bad receiver epochNs: TypeError
+bad receiver add: TypeError
+bad receiver subtract: TypeError
+bad receiver round: TypeError
+bad receiver equals: TypeError
+bad receiver toString: TypeError
+bad receiver toJSON: TypeError
+bad receiver epochMs: TypeError
+bad receiver epochNs: TypeError
+bad receiver add: TypeError
+bad receiver subtract: TypeError
+bad receiver round: TypeError
+bad receiver equals: TypeError
+bad receiver toString: TypeError
+bad receiver toJSON: TypeError
+cross-realm instant: true true true false 1969-12-31T23:59:59.999999999Z true true

@@ -92,8 +92,6 @@ static void reuse(JSContextGroupRef group, JSGlobalContextRef peer)
     JSValueRef ex = NULL;
     assert(!JSScriptEvaluate(other, script, NULL, &ex) && ex && JSValueIsObject(other, ex));
     JSGlobalContextRelease(other);
-    ex = NULL;
-    assert(!JSScriptEvaluate(peer, script, result, &ex) && ex && JSValueIsObject(peer, ex));
 #endif
     JSScriptRelease(script);
     JSStringRef key = JSStringCreateWithUTF8CString("answer");
@@ -168,6 +166,24 @@ static void failures(JSContextGroupRef group, JSGlobalContextRef ctx)
     JSScriptRelease(script);
 }
 
+static void persistent(JSContextGroupRef group, JSGlobalContextRef ctx)
+{
+    static const char input[] = "counter += 1";
+    JSStringRef init = JSStringCreateWithUTF8CString("var counter = 40");
+    assert(JSEvaluateScript(ctx, init, NULL, NULL, 1, NULL));
+    JSStringRelease(init);
+    JSScriptRef script = JSScriptCreateReferencingImmortalASCIIText(group, NULL, 1,
+        input, sizeof input - 1, NULL, NULL);
+    assert(script);
+    assert(JSValueToNumber(ctx, run(ctx, script, NULL), NULL) == 41);
+    assert(JSValueToNumber(ctx, run(ctx, script, NULL), NULL) == 42);
+    JSScriptRelease(script);
+    JSStringRef read = JSStringCreateWithUTF8CString("counter");
+    JSValueRef answer = JSEvaluateScript(ctx, read, NULL, NULL, 1, NULL);
+    assert(answer && JSValueToNumber(ctx, answer, NULL) == 42);
+    JSStringRelease(read);
+}
+
 int main(void)
 {
     JSContextGroupRef group = JSContextGroupCreate();
@@ -176,6 +192,25 @@ int main(void)
     JSGlobalContextRef ctx = JSGlobalContextCreateInGroup(group, NULL);
     assert(ctx);
     reuse(group, ctx);
+    persistent(group, ctx);
+    static const char self[] = "'use strict'; (() => this)()";
+    JSScriptRef identity = JSScriptCreateReferencingImmortalASCIIText(group, NULL, 1,
+        self, sizeof self - 1, NULL, NULL);
+    assert(identity);
+    JSObjectRef receiver = JSObjectMake(ctx, NULL, NULL);
+    JSValueProtect(ctx, receiver);
+    assert(JSValueIsStrictEqual(ctx, receiver, run(ctx, identity, receiver)));
+    assert(JSValueIsStrictEqual(ctx, JSContextGetGlobalObject(ctx),
+        run(ctx, identity, JSValueMakeNull(ctx))));
+    JSValueUnprotect(ctx, receiver);
+    JSScriptRelease(identity);
+    static const char unbox[] = "'use strict'; typeof this === 'object' && this.valueOf()";
+    JSScriptRef boxed = JSScriptCreateReferencingImmortalASCIIText(group, NULL, 1,
+        unbox, sizeof unbox - 1, NULL, NULL);
+    assert(boxed);
+    JSValueRef number = JSValueMakeNumber(ctx, 42);
+    assert(JSValueIsStrictEqual(ctx, number, run(ctx, boxed, number)));
+    JSScriptRelease(boxed);
     utf16(group, ctx);
     failures(group, ctx);
     JSScriptRef empty = JSScriptCreateReferencingImmortalASCIIText(group, NULL, 1, "", 0, NULL, NULL);

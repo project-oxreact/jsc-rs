@@ -296,12 +296,24 @@ fn recursion_is_bounded_and_flat_chains_do_not_recurse() {
         "[...",
         "function f(){",
         "var a=function(){",
+        "(function(){",
+        "x=>{",
     ] {
         let error = script(&format!("{}x", prefix.repeat(2000))).unwrap_err();
         assert!(error.message.contains("nesting limit"), "{prefix}: {error}");
     }
     let p = script(&format!("x{}{}", ".x".repeat(5000), "+x".repeat(5000))).unwrap();
     assert_eq!(p.expressions.len(), 15001);
+    // Grouping and the function expression each use a level. The
+    // surrounding expression statement shares the first of those levels.
+    let nested = |n| format!("{}{}", "(function(){".repeat(n), "})()".repeat(n));
+    assert_eq!(script(&nested(32)).unwrap().functions.len(), 32);
+    assert!(
+        script(&nested(33))
+            .unwrap_err()
+            .message
+            .contains("nesting limit")
+    );
 }
 
 #[test]
@@ -340,6 +352,10 @@ fn switch_clause_spans_and_tests() {
 
 const VALID: &[&str] = &[
     "label: while (true) break label;",
+    "f()=1",
+    "++f()",
+    "(f()) -= 2",
+    "async()--",
     "with(x){}",
     "with (o) if (x) with (p) y(); else z()",
     "with (o) var x = 1;",
@@ -359,6 +375,8 @@ const VALID: &[&str] = &[
     "'use strict';{f();function f(){}}",
     "{function f(){} function f(){}}",
     "if(1)function f(){}else function f(){}",
+    "outer: inner: function f() {}",
+    "{ l: function g() {} }",
     "function g(f){{function f(){}}}",
     "{function f(){}}let f;",
     "try{}catch(f){{function f(){}}}",
@@ -398,6 +416,8 @@ const VALID: &[&str] = &[
     "class C { ; static; static = 1; static(){} static static(){} static static; }",
     "class C { get(){} set(){} async(){} async\nm(){} }",
     "class C { get x(){return this.v} set x(v){this.v = v} }",
+    "class C { get\n*m(){} static set\n*n(){} }",
+    "class C { get\nx(){} set\ny(v){} }",
     "class C { get [x](){} static set 3n(v){} 's'(){} 1.2(){} default(){} }",
     "class C { x\ny = 2\nz = /a/.test(s)\nstatic a = super.x; [k] = 3 }",
     "class C { x = new.target; y = () => super.m(); z = function(){return arguments} }",
@@ -602,6 +622,12 @@ const INVALID: &[&str] = &[
     "'use strict'; {function f(){} function f(){}}",
     "'use strict'; if(1)function f(){}",
     "while(false)function f(){}",
+    "'use strict'; l: function f(){}",
+    "l: function* f(){}",
+    "l: async function f(){}",
+    "if(0) l: function f(){}",
+    "if(0) function* f(){}",
+    "while(0) l: function f(){}",
     "{var f;function f(){}}",
     "{function f(){} {var f}}",
     "{let f;function f(){}}",
@@ -675,6 +701,8 @@ const INVALID: &[&str] = &[
     "class C { set x(){} }",
     "class C { get x(a){} }",
     "class C { get x; }",
+    "class C { set *m(){} }",
+    "class C { static get *m(){} }",
     "class C { static { return; } }",
     "function f(){class C { static { return 1 } }}",
     "while (x) {class C { static { continue } }}",
@@ -785,6 +813,16 @@ const INVALID: &[&str] = &[
     "try x; finally {}",
     "new ;",
     "new f() = 1",
+    "'use strict';f()=1",
+    "'use strict';++f()",
+    "'use strict';f()--",
+    "'use strict';f()+=2",
+    "f() &&= 1",
+    "f() ||= 1",
+    "f() ??= 1",
+    "f?.() = 1",
+    "[f()] = []",
+    "({a:f()} = {})",
     "do {}",
     "x\n=>x",
     "(x)/*\n*/=>x",
@@ -945,13 +983,7 @@ const INVALID: &[&str] = &[
     "[1 2]",
 ];
 
-const UNSUPPORTED: &[&str] = &[
-    "@dec class C{}",
-    "import x from 'm'",
-    "export const x=1",
-    "f()=1",
-    "++f()",
-];
+const UNSUPPORTED: &[&str] = &["@dec class C{}", "import x from 'm'", "export const x=1"];
 
 #[test]
 fn script_syntax_corpus() {

@@ -13,14 +13,17 @@ use std::{
 };
 
 mod compare;
+pub(in crate::embedding) mod constructor;
 mod date;
 mod error;
 pub(in crate::embedding) mod function;
 mod json;
+mod live;
 mod mutation;
 pub(in crate::embedding) mod private;
 mod prototypes;
 mod regexp;
+mod script_function;
 pub(in crate::embedding) mod typed;
 use mutation::Slot;
 pub(super) use prototypes::Prototypes;
@@ -28,7 +31,7 @@ use prototypes::{Chain, Field};
 
 const MAX_OBJECTS: usize = 4096;
 pub(in crate::embedding) const MAX_PROPERTIES: usize = 16_384;
-const MAX_UNITS: usize = 1 << 20;
+pub(in crate::embedding) const MAX_UNITS: usize = 1 << 20;
 
 /// Keep the order supplied by own_keys or the JSON parser. Hash iteration
 /// cannot reproduce the creation order of non-index keys.
@@ -36,7 +39,10 @@ const MAX_UNITS: usize = 1 << 20;
 pub(in crate::embedding) struct Properties {
     prototype: Option<usize>,
     global: bool,
+    live_owner: Option<usize>,
+    script_function: bool,
     function: Option<function::Function>,
+    constructor: Option<constructor::Constructor>,
     intrinsic: Option<prototypes::Intrinsic>,
     date: Option<crate::date_utc::UtcDate>,
     regexp: Option<Arc<regexp::Pattern>>,
@@ -132,7 +138,11 @@ impl Object {
 
 // Never put this builder in a context. ObjectRef contains an Rc and a
 // protected heap handle, both released before the C call returns.
-struct Snapshot {
+struct Snapshot<'a> {
+    // Only persistent evaluations have a worker registry. Independent
+    // scripts and C builders continue to publish detached data.
+    live: Option<(usize, &'a HashMap<handles::Value, usize>)>,
+    bindings: Vec<(usize, RuntimeValue)>,
     prototypes: Prototypes,
     ids: HashMap<handles::Value, usize>,
     pending: Vec<(usize, ObjectRef, Option<ObjectRef>, bool)>,
@@ -142,10 +152,12 @@ struct Snapshot {
     units: usize,
 }
 
-impl Snapshot {
+impl Snapshot<'_> {
     fn new(prototypes: Prototypes) -> Self {
         Self {
             prototypes,
+            live: None,
+            bindings: Vec::new(),
             ids: HashMap::new(),
             pending: Vec::new(),
             entries: HashMap::new(),
@@ -159,6 +171,38 @@ impl Snapshot {
         if object.pristine_function_to_string() {
             return Ok(self.prototypes.function_to_string);
         }
+        let key = object.identity();
+        if let Some(id) = self.ids.get(&key).or_else(|| self.live?.1.get(&key)) {
+            return Ok(*id);
+        }
+        let callable =
+            self.live.is_some() && object.is_callable().map_err(|_| Failure::Execution)?;
+        if let Some((owner, _)) = self.live
+            && (callable || object.is_promise() || object.embedding_buffer_intrinsic())
+        {
+            let id = self.object_id()?;
+            self.ids.insert(key, id);
+            self.bindings.push((id, RuntimeValue::Object(object)));
+            let properties = Properties {
+                prototype: Some(if callable {
+                    self.prototypes.function
+                } else {
+                    self.prototypes.object
+                }),
+                live_owner: Some(owner),
+                script_function: callable,
+                ..Properties::default()
+            };
+            self.entries.insert(
+                id,
+                Value::Object(Arc::new(Object::Data {
+                    id,
+                    array: false,
+                    properties: Box::new(properties),
+                })),
+            );
+            return Ok(id);
+        }
         // A snapshot of data properties would lose these internal slots.
         if object.is_callback()
             || object.is_wasm()
@@ -170,10 +214,6 @@ impl Snapshot {
             || object.is_primitive_wrapper()
         {
             return Err(Failure::Unsupported);
-        }
-        let key = object.identity();
-        if let Some(id) = self.ids.get(&key) {
-            return Ok(*id);
         }
         let (parent, intrinsic, frozen) =
             object.prototype_info().map_err(|_| Failure::Unsupported)?;
@@ -249,6 +289,19 @@ impl Snapshot {
                 self.charge(mutation::payload_units(Some(&value)))?;
                 (fresh_id().ok_or(Failure::Execution)?, value)
             }
+            RuntimeValue::Symbol(symbol) if self.live.is_some() => {
+                let key = symbol.identity();
+                if let Some(id) = self.ids.get(&key).or_else(|| self.live?.1.get(&key)) {
+                    return Ok(*id);
+                }
+                let id = fresh_id().ok_or(Failure::Execution)?;
+                let text = symbol
+                    .symbol_description()
+                    .map_err(|_| Failure::Execution)?;
+                self.ids.insert(key, id);
+                self.bindings.push((id, RuntimeValue::Symbol(symbol)));
+                (id, Value::Symbol(Arc::new(text.as_deref().map(Into::into))))
+            }
             RuntimeValue::Symbol(_) | RuntimeValue::RegExp { .. } => {
                 return Err(Failure::Unsupported);
             }
@@ -260,8 +313,24 @@ impl Snapshot {
     fn visit(&mut self) -> Result<(), Failure> {
         while let Some((id, object, parent, frozen)) = self.pending.pop() {
             let array = object.is_array().map_err(|_| Failure::Execution)?;
-            // Enumerate present keys only. A sparse array may have length 2^32-1.
-            let mut keys = object.own_keys().map_err(|_| Failure::Execution)?;
+            // Plain objects have a single source of truth. Export children
+            // lazily so a temporary parent cannot permanently publish its
+            // strings and other payloads. The detached array writer still
+            // needs length metadata for its index accounting.
+            let live = self.live.is_some()
+                && !object.is_typed()
+                && object.date_value().is_none()
+                && object.regex_parts().is_none()
+                && !object.is_error();
+            let mut keys = if live {
+                if array {
+                    vec![PropertyKey::string(mutation::LENGTH)]
+                } else {
+                    Vec::new()
+                }
+            } else {
+                object.own_keys().map_err(|_| Failure::Execution)?
+            };
             let typed = self.snapshot_typed(&object, &mut keys)?;
             if keys.len() > MAX_PROPERTIES - self.properties {
                 return Err(Failure::Execution);
@@ -274,6 +343,15 @@ impl Snapshot {
                 self.prototypes
                     .snapshot_properties(prototype, object.date_value(), frozen);
             properties.typed = typed;
+            if let Some((owner, _)) = self.live {
+                // Slot-bearing exotic objects keep their snapshot operations,
+                // but still reuse the same token across property reads.
+                if live {
+                    properties.live_owner = Some(owner);
+                }
+                self.bindings
+                    .push((id, RuntimeValue::Object(object.clone())));
+            }
             if let Some((source, flags)) = object.regex_parts() {
                 self.attach_regexp(&mut properties, source.into(), flags)?;
             }
@@ -314,6 +392,30 @@ impl Snapshot {
 
 impl OpaqueJSContext {
     pub(in crate::embedding) fn property_names(&self, id: usize) -> Option<PropertyNames> {
+        if let Some(owner) = self.live_owner(id) {
+            return self.live_names(owner, id).ok();
+        }
+        // Get the class callbacks under the lock, then release it before
+        // entering C. Callbacks can install ordinary keys and reenter us.
+        let mut callbacks = Vec::new();
+        {
+            let values = self.values.lock().ok()?;
+            if matches!(&values.get(&id)?.value, Value::Object(o) if matches!(o.as_ref(), Object::Data { .. }))
+            {
+                for level in Chain::new(&values, Some(id)) {
+                    let (receiver, _, props) = level.ok()?;
+                    if let Some(private) = &props.private {
+                        for callback in private.enumerators() {
+                            if callbacks.len() >= MAX_PROPERTIES {
+                                return None;
+                            }
+                            callbacks.push((receiver, callback));
+                        }
+                    }
+                }
+            }
+        }
+        let mut extra = crate::embedding::ffi::enumerate(self.id, callbacks)?;
         // Hold one view of the whole chain while collecting the snapshot.
         let values = self.values.lock().ok()?;
         let object = match &values.get(&id)?.value {
@@ -337,7 +439,16 @@ impl OpaqueJSContext {
                     }
                 }
                 for level in Chain::new(&values, Some(id)) {
-                    let (_, array, props) = level.ok()?;
+                    let (receiver, array, props) = level.ok()?;
+                    for key in extra.remove(&receiver).unwrap_or_default() {
+                        if seen.insert(key.clone()) {
+                            units += key.len();
+                            if keys.len() >= MAX_PROPERTIES || units > MAX_UNITS {
+                                return None;
+                            }
+                            keys.push(key);
+                        }
+                    }
                     for key in &props.ordered {
                         // JSObjectCopyPropertyNames skips non-enumerable keys
                         // before de-duplicating, unlike for-in.
@@ -347,7 +458,7 @@ impl OpaqueJSContext {
                             .is_some_and(|t| t.key(key).is_some())
                             || (array && key.as_ref() == mutation::LENGTH)
                             || !props.lookup.get(key)?.enumerable()
-                            || !seen.insert(key.as_ref())
+                            || !seen.insert(key.clone())
                         {
                             continue;
                         }
@@ -372,7 +483,7 @@ impl OpaqueJSContext {
         self.publish(graph, root)
     }
 
-    fn publish(&self, graph: Snapshot, root: usize) -> Result<usize, Failure> {
+    fn publish(&self, graph: Snapshot<'_>, root: usize) -> Result<usize, Failure> {
         // Publish all nodes together, preserving existing immediate handles.
         let mut values = self.values.lock().map_err(|_| Failure::Execution)?;
         values
@@ -464,14 +575,28 @@ impl OpaqueJSContext {
             other => other,
         };
         if let Value::Symbol(identity) = primitive {
-            // Boxed and direct symbols share the same allocation. Every issued
-            // symbol stays live until its group's entire property store retires.
-            return action(&mut values, Key::Symbol(Arc::as_ptr(identity).addr()));
+            // A boxed symbol and its primitive use the same canonical token.
+            let symbol = if matches!(value(&values, id)?, Value::Symbol(_)) {
+                id
+            } else {
+                values
+                    .iter()
+                    .find_map(|(&id, e)| match &e.value {
+                        Value::Symbol(s) if Arc::ptr_eq(s, identity) => Some(id),
+                        _ => None,
+                    })
+                    .ok_or(Failure::Unsupported)?
+            };
+            return action(&mut values, Key::Symbol(symbol));
         }
         action(&mut values, Key::Name(&primitive.text()?))
     }
 
     pub(in crate::embedding) fn has_for_key(&self, id: usize, key: usize) -> Result<bool, Failure> {
+        if let Some(realm) = self.live_owner(id) {
+            let key = self.with_key(key, |_, key| Ok(live::OwnedKey::from(key)))?;
+            return self.live_has(realm, id, key);
+        }
         self.with_key(key, |values, key| {
             Ok(Self::property(values, id, key)?.is_some())
         })
@@ -482,6 +607,10 @@ impl OpaqueJSContext {
         id: usize,
         key: usize,
     ) -> Result<usize, Failure> {
+        if let Some(realm) = self.live_owner(id) {
+            let key = self.with_key(key, |_, key| Ok(live::OwnedKey::from(key)))?;
+            return self.live_get(realm, id, key);
+        }
         let property = self.with_key(key, |values, key| Self::property(values, id, key))?;
         self.property_value(property)
     }
@@ -536,6 +665,11 @@ impl OpaqueJSContext {
     }
 
     pub(in crate::embedding) fn has_property(&self, id: usize, key: &[u16]) -> bool {
+        if let Some(realm) = self.live_owner(id) {
+            return self
+                .live_has(realm, id, live::OwnedKey::Name(key.to_vec()))
+                .unwrap_or(false);
+        }
         self.values
             .lock()
             .is_ok_and(|values| matches!(Self::property(&values, id, Key::Name(key)), Ok(Some(_))))
@@ -546,6 +680,9 @@ impl OpaqueJSContext {
         id: usize,
         key: &[u16],
     ) -> Result<usize, Failure> {
+        if let Some(realm) = self.live_owner(id) {
+            return self.live_get(realm, id, live::OwnedKey::Name(key.to_vec()));
+        }
         let property = {
             let values = self.values.lock().map_err(|_| Failure::Execution)?;
             Self::property(&values, id, Key::Name(key))?

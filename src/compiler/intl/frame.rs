@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
 //! `Intl` intrinsic frames use the caller's stack, budget and exception handlers.
 
+mod list;
+
 use crate::compiler::builtins::Host;
 use crate::compiler::conversion::Hint;
 use crate::compiler::*;
@@ -13,7 +15,7 @@ impl Compiler<'_> {
     }
 
     /// Reads `Get(options, name)` and, when it is not undefined, `ToString`s it.
-    fn intl_option_text(&mut self, options: i32, name: &str) -> Result<i32> {
+    pub(super) fn intl_option_text(&mut self, options: i32, name: &str) -> Result<i32> {
         let key = self.constant(RuntimeValue::text(name))?;
         let raw = self.get_member((options, key))?;
         let undefined = self.intl_host(Host::IsUndefined, &[raw])?;
@@ -251,5 +253,211 @@ impl Compiler<'_> {
         let receiver = first - 1;
         let value = self.intl_host(Host::IntlLocaleGet(name), &[receiver])?;
         Ok((value, 0))
+    }
+}
+
+impl Compiler<'_> {
+    fn intl_locales_and_options(&mut self) -> Result<(i32, i32)> {
+        let first = FIRST_ARGUMENT as i32;
+        let (locales, _) = self.intl_get_canonical_locales(first)?;
+        let options = self.intl_host(Host::IntlNumberMethod("options"), &[first + 1])?;
+        let matcher = self.intl_option_text(options, "localeMatcher")?;
+        self.intl_host(Host::IntlNumberMethod("localeMatcher"), &[matcher])?;
+        Ok((locales, options))
+    }
+
+    pub(in crate::compiler) fn intl_number_construct(
+        &mut self,
+        construct: bool,
+    ) -> Result<(i32, usize)> {
+        use crate::intl_number_format::{NUMBER_OPTIONS, OptionKey::*};
+        let target = if construct {
+            FIRST_ARGUMENT as i32 - 1
+        } else {
+            self.constant(Word::UNDEFINED)?
+        };
+        let prototype = if construct {
+            self.iterator_member(target, "prototype")?
+        } else {
+            target
+        };
+        let (locales, options) = self.intl_locales_and_options()?;
+        let system = self.intl_option_text(options, "numberingSystem")?;
+        self.intl_host(Host::IntlNumberMethod("numberingSystem"), &[system])?;
+        let mut args = vec![target, prototype, locales, system];
+        let mut digits = Vec::new();
+        for &(key, name) in NUMBER_OPTIONS {
+            let value = match key {
+                MinimumFractionDigits
+                | MaximumFractionDigits
+                | MinimumSignificantDigits
+                | MaximumSignificantDigits => {
+                    let raw = self.iterator_member(options, name)?;
+                    digits.push((args.len(), key));
+                    args.push(raw);
+                    continue;
+                }
+                MinimumIntegerDigits | RoundingIncrement => {
+                    let raw = self.iterator_member(options, name)?;
+                    self.primitive(raw, (0, 0), Hint::Number)?
+                }
+                UseGrouping => {
+                    let raw = self.iterator_member(options, name)?;
+                    let primitive = self.primitive(raw, (0, 0), Hint::String)?;
+                    // Boolean shortcuts apply to the original value, before ToString.
+                    args.push(self.intl_host(Host::IntlNumberOption(key), &[primitive, raw])?);
+                    continue;
+                }
+                _ => self.intl_option_text(options, name)?,
+            };
+            let option = if matches!(key, Currency | Unit) {
+                self.intl_host(Host::IntlNumberOption(key), &[value, args[4]])?
+            } else {
+                self.intl_host(Host::IntlNumberOption(key), &[value])?
+            };
+            args.push(option);
+            if key == TrailingZeroDisplay {
+                // Digit getters precede rounding options. Conversion happens later,
+                // significant digits first, skipping ignored fraction options.
+                let need_fraction =
+                    self.intl_host(Host::IntlNumberMethod("needFraction"), &args[4..])?;
+                for &(index, digit) in digits[2..].iter().chain(&digits[..2]) {
+                    let raw = args[index];
+                    let result = self.local()?;
+                    let undefined = self.constant(Word::UNDEFINED)?;
+                    self.mov(result, undefined)?;
+                    let skip = self.out.new_label();
+                    if matches!(digit, MinimumFractionDigits | MaximumFractionDigits) {
+                        self.out
+                            .branch(opcode("op_jfalse"), &[Register(need_fraction)], skip)?;
+                    }
+                    let primitive = self.primitive(raw, (0, 0), Hint::Number)?;
+                    // maximumSignificantDigits is checked against the converted
+                    // minimum before any fraction value can run user code.
+                    let number = if digit == MaximumSignificantDigits {
+                        self.intl_host(
+                            Host::IntlNumberOption(digit),
+                            &[primitive, args[digits[2].0]],
+                        )?
+                    } else {
+                        self.intl_host(Host::IntlNumberOption(digit), &[primitive])?
+                    };
+                    self.mov(result, number)?;
+                    self.out.bind(skip)?;
+                    args[index] = result;
+                }
+                self.intl_host(Host::IntlNumberMethod("validateDigits"), &args[4..])?;
+            }
+        }
+        Ok((self.intl_host(Host::IntlNumberCreate, &args)?, 2))
+    }
+
+    pub(in crate::compiler) fn intl_number_method(
+        &mut self,
+        name: &'static str,
+    ) -> Result<(i32, usize)> {
+        let first = FIRST_ARGUMENT as i32;
+        if name == "supportedLocalesOf" {
+            let (locales, _) = self.intl_locales_and_options()?;
+            return Ok((self.intl_host(Host::IntlNumberMethod(name), &[locales])?, 2));
+        }
+        let receiver = first - 1;
+        if matches!(name, "formatRange" | "formatRangeToParts") {
+            // Both arguments must be present before either can run user code.
+            let check = if name == "formatRange" {
+                "checkRange"
+            } else {
+                "checkRangeParts"
+            };
+            self.intl_host(Host::IntlNumberMethod(check), &[receiver, first, first + 1])?;
+            let start = self.primitive(first, (0, 0), Hint::Number)?;
+            self.intl_host(Host::IntlNumberMethod("rangeStart"), &[start])?;
+            let end = self.primitive(first + 1, (0, 0), Hint::Number)?;
+            return Ok((
+                self.intl_host(Host::IntlNumberMethod(name), &[receiver, start, end])?,
+                2,
+            ));
+        }
+        if matches!(name, "" | "formatToParts") {
+            self.intl_host(Host::IntlNumberMethod("brand"), &[receiver])?;
+            let numeric = self.primitive(first, (0, 0), Hint::Number)?;
+            return Ok((
+                self.intl_host(Host::IntlNumberMethod(name), &[receiver, numeric])?,
+                1,
+            ));
+        }
+        Ok((
+            self.intl_host(Host::IntlNumberMethod(name), &[receiver])?,
+            0,
+        ))
+    }
+}
+
+impl Compiler<'_> {
+    /// `new Intl.DateTimeFormat(locales, options)` and a plain call. Options are
+    /// read and converted in spec order before any object is allocated.
+    pub(in crate::compiler) fn intl_datetime_construct(&mut self) -> Result<(i32, usize)> {
+        let first = FIRST_ARGUMENT as i32;
+        let target = first - 1;
+        let prototype = self.iterator_member(target, "prototype")?;
+        let (locales, _) = self.intl_get_canonical_locales(first)?;
+        let options = self.intl_host(Host::IntlDateTimeMethod("options"), &[first + 1])?;
+        let matcher = self.intl_option_text(options, "localeMatcher")?;
+        self.intl_host(Host::IntlDateTimeMethod("localeMatcher"), &[matcher])?;
+        let calendar = self.intl_option_text(options, "calendar")?;
+        let numbering = self.intl_option_text(options, "numberingSystem")?;
+        let hour12 = self.iterator_member(options, "hour12")?;
+        let hour_cycle = self.intl_option_text(options, "hourCycle")?;
+        let time_zone = self.intl_option_text(options, "timeZone")?;
+        let weekday = self.intl_option_text(options, "weekday")?;
+        let year = self.intl_option_text(options, "year")?;
+        let month = self.intl_option_text(options, "month")?;
+        let day = self.intl_option_text(options, "day")?;
+        let hour = self.intl_option_text(options, "hour")?;
+        let minute = self.intl_option_text(options, "minute")?;
+        let second = self.intl_option_text(options, "second")?;
+        let mut args = vec![
+            target, prototype, locales, calendar, numbering, time_zone, hour12, hour_cycle,
+            weekday, year, month, day, hour, minute, second,
+        ];
+        for name in [
+            "era",
+            "dayPeriod",
+            "fractionalSecondDigits",
+            "timeZoneName",
+            "dateStyle",
+            "timeStyle",
+        ] {
+            args.push(self.iterator_member(options, name)?);
+        }
+        Ok((self.intl_host(Host::IntlDateTimeCreate, &args)?, 2))
+    }
+
+    /// `Intl.DateTimeFormat.prototype.format`, `resolvedOptions` and
+    /// `supportedLocalesOf`.
+    pub(in crate::compiler) fn intl_datetime_method(
+        &mut self,
+        name: &'static str,
+    ) -> Result<(i32, usize)> {
+        let first = FIRST_ARGUMENT as i32;
+        if name == "supportedLocalesOf" {
+            let (locales, _) = self.intl_get_canonical_locales(first)?;
+            return Ok((
+                self.intl_host(Host::IntlDateTimeMethod(name), &[locales])?,
+                2,
+            ));
+        }
+        let receiver = first - 1;
+        if name.is_empty() {
+            self.intl_host(Host::IntlDateTimeMethod("brand"), &[receiver])?;
+            return Ok((
+                self.intl_host(Host::IntlDateTimeMethod(name), &[receiver, first])?,
+                1,
+            ));
+        }
+        Ok((
+            self.intl_host(Host::IntlDateTimeMethod(name), &[receiver])?,
+            0,
+        ))
     }
 }

@@ -213,7 +213,11 @@ impl Compiler<'_> {
             && self.prototype_kind(p, *object, property).is_none()
         {
             let (base, key) = self.member(p, id, depth + 1)?;
-            let key = self.property_key(key)?;
+            let key = self.computed_member_key(
+                base,
+                key,
+                (expr.span.start.offset, expr.span.end.offset),
+            )?;
             // Only check for an unrepresented native constructor here.
             // Let the VM invoke a getter in a normal frame before arguments.
             self.emit_call(

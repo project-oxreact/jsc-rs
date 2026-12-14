@@ -11,7 +11,7 @@ use super::Failure;
 use crate::compiler::Persistent;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc;
+use std::sync::{Condvar, Mutex, mpsc};
 use std::thread::{Builder, JoinHandle, ThreadId};
 
 /// The most evaluator threads alive at once, across all contexts.
@@ -46,6 +46,10 @@ type Job = Box<dyn FnOnce(&mut Option<Persistent>) + Send>;
 pub(super) struct Evaluator {
     sender: Option<mpsc::Sender<Job>>,
     worker: ThreadId,
+    // A suspended script may be resumed only after all its nested requests.
+    // Callers on other threads wait here, never on the worker's channel.
+    owner: Mutex<Option<(ThreadId, usize)>>,
+    available: Condvar,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -57,7 +61,38 @@ impl Drop for Slot {
     }
 }
 
+pub(super) struct Request<'a>(&'a Evaluator);
+
+impl Drop for Request<'_> {
+    fn drop(&mut self) {
+        let mut owner = self.0.owner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, depth)) = owner.as_mut() {
+            *depth -= 1;
+            if *depth == 0 {
+                *owner = None;
+                self.0.available.notify_one();
+            }
+        }
+    }
+}
+
 impl Evaluator {
+    /// Reserve the realm across a sequence of jobs. The mutex is released
+    /// before running either JavaScript or an embedder callback.
+    pub(super) fn request(&self) -> Result<Request<'_>, Failure> {
+        let caller = std::thread::current().id();
+        if caller == self.worker {
+            return Err(Failure::Unsupported);
+        }
+        let owner = self.owner.lock().map_err(|_| Failure::Execution)?;
+        let mut owner = self
+            .available
+            .wait_while(owner, |slot| slot.is_some_and(|(id, _)| id != caller))
+            .map_err(|_| Failure::Execution)?;
+        owner.get_or_insert((caller, 0)).1 += 1;
+        Ok(Request(self))
+    }
+
     pub(super) fn spawn() -> Option<Self> {
         Self::spawn_in(&EVALUATORS)
     }
@@ -86,6 +121,8 @@ impl Evaluator {
         Some(Self {
             sender: Some(sender),
             worker: handle.thread().id(),
+            owner: Mutex::default(),
+            available: Condvar::new(),
             handle: Some(handle),
         })
     }
@@ -96,9 +133,7 @@ impl Evaluator {
         &self,
         action: impl FnOnce(&mut Option<Persistent>) -> R + Send + 'static,
     ) -> Result<R, Failure> {
-        if std::thread::current().id() == self.worker {
-            return Err(Failure::Unsupported);
-        }
+        let _request = self.request()?;
         let (reply, answer) = mpsc::sync_channel(1);
         let job: Job = Box::new(move |session| {
             let result = catch_unwind(AssertUnwindSafe(|| action(session)));

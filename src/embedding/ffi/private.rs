@@ -13,15 +13,16 @@ use std::ptr;
 /// Layout of the pinned Linux x86-64 JSClassDefinition. The four data
 /// pointers and eleven callback pointers all have the size and alignment
 /// of usize and use all-zero bits for null. The parent is a library-issued
-/// integer token. All other pointer words must be zero. No member is
-/// dereferenced or called.
+/// integer token. Only the enumeration callback may be non-null.
 #[repr(C)]
 pub struct JSClassDefinition {
     version: c_int,
     attributes: c_uint,
     class_name: usize,
     parent_class: usize,
-    members: [usize; 13],
+    before_names: [usize; 8],
+    get_property_names: super::JSObjectGetPropertyNamesCallback,
+    after_names: [usize; 4],
 }
 
 const NO_AUTOMATIC_PROTOTYPE: c_uint = 1 << 1;
@@ -34,32 +35,44 @@ pub static kJSClassDefinitionEmpty: JSClassDefinition = JSClassDefinition {
     attributes: 0,
     class_name: 0,
     parent_class: 0,
-    members: [0; 13],
+    before_names: [0; 8],
+    get_property_names: None,
+    after_names: [0; 4],
 };
 
-/// Create a callback-free class, optionally with a live parent and/or
+/// Create a class with optional getPropertyNames, live parent and/or
 /// kJSClassAttributeNoAutomaticPrototype. Named classes and static members
 /// are unsupported.
 ///
 /// # Safety
 /// A non-null definition must point to one aligned, fully initialized
 /// JSClassDefinition of the pinned ABI, readable and immutable for the call.
+/// The callback must remain callable until all classes, subclasses, objects
+/// and pending calls have retired. It must synchronize its state, handle
+/// reentry, never unwind or longjmp across Rust, and use the accumulator
+/// only on the calling thread during the callback.
 // SAFETY: This is the unique JSObjectRef.h export with this signature.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn JSClassCreate(definition: *const JSClassDefinition) -> JSClassRef {
-    // SAFETY: The caller supplies a live definition or null. No field escapes.
+    // SAFETY: The caller supplies a live definition or null. The callback is copied.
     let Some(definition) = (unsafe { definition.as_ref() }) else {
         return ptr::null_mut();
     };
     if definition.version != 0
         || definition.attributes & !NO_AUTOMATIC_PROTOTYPE != 0
         || definition.class_name != 0
-        || definition.members != [0; 13]
+        || definition.before_names != [0; 8]
+        || definition.after_names != [0; 4]
     {
         return ptr::null_mut();
     }
     ptr::without_provenance_mut(
-        private::create(definition.attributes == 0, definition.parent_class).unwrap_or(0),
+        private::create(
+            definition.attributes == 0,
+            definition.parent_class,
+            definition.get_property_names,
+        )
+        .unwrap_or(0),
     )
 }
 

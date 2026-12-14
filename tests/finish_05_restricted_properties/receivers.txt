@@ -1,0 +1,48 @@
+FP own length,name,toString,apply,call,bind,arguments,caller,constructor,Symbol(Symbol.hasInstance)
+callee keys get,set,enumerable,configurable false false true 0
+callee get THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+callee set THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+FP desc caller function|function|false|false|get caller|0|set caller|1|function caller() {
+    [native code]
+}|length,name|true|true
+FP desc args false|false|false
+cg undef THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+cg arrow THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+cg obj THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+cg strict THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+cg bound THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+cg num THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+cg FP THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+cg native THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+cg klass THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+cs undef THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+cs sloppy undefined
+cs arrow THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+cs obj THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+cs strict THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+cs bound THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+cs num THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+cs FP THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+cs native THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+cs klass THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+cs ctorF undefined
+ag undef THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+ag arrow THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+ag obj THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+ag strict THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+ag bound THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+ag num THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+ag FP THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+ag native THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+ag klass THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+as undef THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+as sloppy undefined
+as arrow THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+as obj THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+as strict THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+as bound THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+as num THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+as FP THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+as native THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+as klass THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+as ctorF undefined

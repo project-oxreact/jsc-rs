@@ -23,6 +23,7 @@ use super::{
     uri::{self, UriBuiltin},
 };
 use crate::objects::CollectionKind;
+use crate::strings::HtmlMethod;
 use crate::{
     buffers::ElementType,
     interpreter::{
@@ -218,6 +219,8 @@ pub(super) enum Host {
     StringMethodReceiver,
     /// Like StringMethodReceiver but with the pad methods' nullish message.
     PadReceiver(bool),
+    /// The HTML methods name themselves in their nullish-receiver message.
+    HtmlReceiver(HtmlMethod),
     /// `repeat` has its own nullish-receiver message.
     StringRepeatReceiver,
     /// ToNumber for an already-primitive search position.
@@ -355,8 +358,16 @@ pub(super) enum Host {
     IntlListLength,
     IntlCanonicalize,
     IntlIsStringOrObject,
+    IntlCollator(&'static str),
+    IntlListFormat(&'static str),
+    IntlNumberCreate,
+    IntlNumberMethod(&'static str),
+    IntlDateTimeCreate,
+    IntlDateTimeMethod(&'static str),
+    IntlNumberOption(crate::intl_number_format::OptionKey),
     IntlLocaleCreate,
     IntlLocaleGet(&'static str),
+    Temporal(crate::compiler::temporal::TemporalOp),
     ArrayBuffer,
     IsView,
     BufferResize,
@@ -415,6 +426,7 @@ pub(super) enum Host {
     /// The ordered `ToPropertyDescriptor` steps and final definition for
     /// `Object.defineProperty` and `Reflect.defineProperty`.
     DefinePropertyTarget(bool),
+    DefineDataFields(bool),
     DescriptorPrepare,
     DescriptorHasField,
     DescriptorCheckGetter,
@@ -587,6 +599,7 @@ pub(super) enum StringMethod {
     IsWellFormed,
     ToWellFormed,
     Concat,
+    Html(HtmlMethod),
 }
 
 impl StringMethod {
@@ -1399,6 +1412,16 @@ impl Builtin {
             }
             return Ok(first.clone());
         }
+        if let Host::HtmlReceiver(method) = self.host {
+            if first.as_scalar().is_some_and(Word::is_undefined_or_null) {
+                let message = format!(
+                    "String.prototype.{} requires that |this| not be null or undefined",
+                    method.name()
+                );
+                return Err(runtime.throw_type_error(&message, site));
+            }
+            return Ok(first.clone());
+        }
         if let Host::StringMethodReceiver = self.host {
             if first.as_scalar().is_some_and(Word::is_undefined_or_null) {
                 return Err(runtime.throw_type_error("Type error", site));
@@ -1851,6 +1874,7 @@ impl Builtin {
                     | Host::PredicateCallbackCheck(_)
                     | Host::StringMethodReceiver
                     | Host::PadReceiver(_)
+                    | Host::HtmlReceiver(_)
                     | Host::ConcatReceiver
                     | Host::DerivedString
                     | Host::CreateStringIterator
@@ -1884,8 +1908,16 @@ impl Builtin {
                     | Host::IntlListLength
                     | Host::IntlCanonicalize
                     | Host::IntlIsStringOrObject
+                    | Host::IntlCollator(_)
+                    | Host::IntlListFormat(_)
+                    | Host::IntlNumberCreate
+                    | Host::IntlNumberMethod(_)
+                    | Host::IntlDateTimeCreate
+                    | Host::IntlDateTimeMethod(_)
+                    | Host::IntlNumberOption(_)
                     | Host::IntlLocaleCreate
                     | Host::IntlLocaleGet(_)
+                    | Host::Temporal(_)
             )
             && args.iter().any(RuntimeValue::is_rope)
         {
@@ -2290,8 +2322,18 @@ impl Builtin {
             Host::IntlListLength => return runtime.intl_list_length(first, site),
             Host::IntlCanonicalize => return runtime.intl_canonicalize(first, site),
             Host::IntlIsStringOrObject => Word::from_bool(runtime.intl_is_string_or_object(first)),
+            Host::IntlCollator(name) => return runtime.intl_collator_method(name, args, site),
+            Host::IntlListFormat(name) => return runtime.intl_list_format(name, args, site),
+            Host::IntlNumberCreate => return runtime.intl_number_create(args, site),
+            Host::IntlNumberOption(name) => return runtime.intl_number_option(name, args, site),
+            Host::IntlNumberMethod(name) => return runtime.intl_number_method(name, args, site),
+            Host::IntlDateTimeCreate => return runtime.intl_datetime_create(args, site),
+            Host::IntlDateTimeMethod(name) => {
+                return runtime.intl_datetime_method(name, args, site);
+            }
             Host::IntlLocaleCreate => return runtime.intl_locale_create(args, site),
             Host::IntlLocaleGet(name) => return runtime.intl_locale_get(name, first, site),
+            Host::Temporal(op) => return runtime.temporal_op(op, args, site),
             Host::DerivedObject => return runtime.derived_object(first, argument(args, 1)),
             Host::DerivedString => {
                 return runtime.derived_string(
@@ -2420,6 +2462,7 @@ impl Builtin {
             | Host::CheckVirtualMethod
             | Host::StringMethodReceiver
             | Host::PadReceiver(_)
+            | Host::HtmlReceiver(_)
             | Host::ConcatReceiver
             | Host::StringRepeatReceiver
             | Host::ToNumber
@@ -3407,6 +3450,9 @@ impl Builtin {
                     site,
                 );
             }
+            Host::DefineDataFields(reflect) => {
+                return runtime.define_data_fields(args, reflect, site);
+            }
             Host::DescriptorPrepare => {
                 return runtime.descriptor_prepare(argument(args, 0), site);
             }
@@ -3952,6 +3998,7 @@ fn stringifies_arguments(host: Host) -> bool {
                     | StringMethod::IsWellFormed
                     | StringMethod::ToWellFormed
                     | StringMethod::Concat
+                    | StringMethod::Html(_)
             )
             | Host::ArrayMethod(ArrayMethod::Join)
     )
@@ -4114,6 +4161,10 @@ impl StringMethod {
             Self::Trim => string(strings::trim(s)),
             Self::TrimStart => string(strings::trim_start(s)),
             Self::TrimEnd => string(strings::trim_end(s)),
+            Self::Html(method) => string(
+                strings::create_html(method, s, &text(first), MAX_UNITS)
+                    .ok_or(Error::StringLimit)?,
+            ),
             Self::Repeat => {
                 let count = to_integer_or_infinity(first.try_to_number()?);
                 if count < 0.0 || !count.is_finite() {

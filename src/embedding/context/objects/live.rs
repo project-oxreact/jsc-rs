@@ -1,0 +1,245 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Only the evaluator thread touches VM cells. C operations resolve the
+//! receiver in the group first and wait for its owner without holding locks.
+
+use super::*;
+mod import;
+mod properties;
+use crate::compiler::Persistent;
+use crate::embedding::context::OpaqueJSContextGroup;
+pub(super) use properties::OwnedKey;
+use properties::symbol_key;
+
+impl OpaqueJSContext {
+    fn bind(&self, session: &mut Persistent, id: usize, value: RuntimeValue) {
+        if matches!(value, RuntimeValue::Symbol(_)) {
+            self.bind_symbol(id);
+        }
+        if let RuntimeValue::Object(cell) | RuntimeValue::Symbol(cell) = &value {
+            session.handles.ids.insert(cell.identity(), id);
+            session.root_handle(id, value);
+        }
+    }
+
+    fn bind_global(&self, session: &mut Persistent) -> Result<usize, Failure> {
+        let id = self.global_object().ok_or(Failure::Execution)?;
+        if !session.handles.roots.contains_key(&id) {
+            let global = session.global_this().map_err(|_| Failure::Execution)?;
+            let RuntimeValue::Object(ref object) = global else {
+                return Err(Failure::Execution);
+            };
+            let [base, array, function] = object
+                .embedding_defaults()
+                .map_err(|_| Failure::Execution)?;
+            let mut values = self.values.lock().map_err(|_| Failure::Execution)?;
+            for (token, cell) in [
+                (self.prototypes.object, base),
+                (self.prototypes.array, array),
+                (self.prototypes.function, function),
+            ] {
+                if token != self.prototypes.function {
+                    mutation::edit(&mut values, token)
+                        .ok_or(Failure::Execution)?
+                        .live_owner = Some(self.id);
+                }
+                self.bind(session, token, RuntimeValue::Object(cell));
+            }
+            self.bind(session, id, global);
+        }
+        Ok(id)
+    }
+
+    pub(in crate::embedding) fn export(
+        &self,
+        session: &mut Persistent,
+        value: RuntimeValue,
+    ) -> Result<usize, Failure> {
+        let (RuntimeValue::Object(cell) | RuntimeValue::Symbol(cell)) = &value else {
+            return self.store_result(value);
+        };
+        self.bind_global(session)?;
+        if let Some(host) = cell.embedded_id() {
+            return self.host_id(session, host).ok_or(Failure::Unsupported);
+        }
+        if let Some(id) = session.handles.ids.get(&cell.identity()) {
+            return Ok(*id);
+        }
+        let mut graph = Snapshot::new(self.prototypes);
+        graph.live = Some((self.id, &session.handles.ids));
+        let root = graph.value(value)?;
+        graph.visit()?;
+        let bindings = std::mem::take(&mut graph.bindings);
+        self.publish(graph, root)?;
+        for (id, value) in bindings {
+            self.bind(session, id, value);
+        }
+        self.sweep_if_needed(session, [root])?;
+        Ok(root)
+    }
+
+    // Both exports and C writes can grow the table without an explicit GC.
+    // Sweep after a full graph's worth of growth above the last live set.
+    // Pin the current API operands or result, including their closure traces.
+    fn sweep_if_needed<const N: usize>(
+        &self,
+        session: &mut Persistent,
+        pins: [usize; N],
+    ) -> Result<(), Failure> {
+        let count = session.handles.roots.len();
+        if count >= MAX_OBJECTS
+            && !session.is_suspended()
+            && self
+                .last_live_count()
+                .is_some_and(|n| count.saturating_sub(n) >= MAX_OBJECTS)
+        {
+            let _pins = pins.map(|id| session.handles.roots.get(&id).cloned());
+            self.collect_live(session)?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::embedding) fn host_id(&self, session: &Persistent, id: u32) -> Option<usize> {
+        session.handles.hosts.get(&id).copied()
+    }
+
+    pub(in crate::embedding) fn is_live_function(&self, id: usize) -> bool {
+        self.values.lock().is_ok_and(|values| {
+            mutation::data(values.get(&id)).is_some_and(|(_, p)| p.script_function)
+        })
+    }
+
+    pub(super) fn live_owner(&self, id: usize) -> Option<usize> {
+        let values = self.values.lock().ok()?;
+        mutation::data(values.get(&id))?.1.live_owner
+    }
+
+    fn on_object<T: Send + 'static>(
+        &self,
+        owner: usize,
+        id: usize,
+        action: impl FnOnce(&Self, &mut Persistent, ObjectRef) -> Result<T, Failure> + Send + 'static,
+    ) -> Result<T, Failure> {
+        let context = OpaqueJSContextGroup::realm(owner)
+            .filter(|c| c.group_id == self.group_id)
+            .ok_or(Failure::Unsupported)?;
+        let evaluator = context
+            .evaluator
+            .get_or_init(crate::embedding::evaluator::Evaluator::spawn)
+            .as_ref()
+            .ok_or(Failure::Execution)?;
+        let ctx = context.clone();
+        evaluator.call(move |session| {
+            let session = session.as_mut().ok_or(Failure::Execution)?;
+            let RuntimeValue::Object(object) = ctx.import(session, id)? else {
+                return Err(Failure::Unsupported);
+            };
+            action(&ctx, session, object)
+        })?
+    }
+
+    /// Drop only the embedding's temporary roots. The VM traces script
+    /// reachability, including captured lexical environments and queued jobs.
+    /// A suspended caller can still be using any of the handles it received.
+    pub(in crate::embedding) fn collect_live(
+        &self,
+        session: &mut Persistent,
+    ) -> Result<usize, Failure> {
+        if session.is_suspended() || session.handles.roots.is_empty() {
+            return session.collect(&[]).map_err(|_| Failure::Execution);
+        }
+        let global = self.bind_global(session)?;
+        let RuntimeValue::Object(realm) = session.global_this().map_err(|_| Failure::Execution)?
+        else {
+            return Err(Failure::Execution);
+        };
+        // Serialize with protect/unprotect. No script or host call runs in
+        // this section. Detached C containers are not traced by the VM.
+        let mut values = self.values.lock().map_err(|_| Failure::Execution)?;
+        let mut keep = HashSet::from([global]);
+        for (&id, entry) in values.iter() {
+            if entry.protections != 0
+                || matches!(&entry.value, Value::Symbol(s) if Arc::strong_count(s)>1)
+            {
+                keep.insert(id);
+            }
+            if let Some((_, props)) = mutation::data(Some(entry)) {
+                if let Some(owner) = props.live_owner {
+                    // Only cross-realm C object edges are outside both
+                    // heaps. Each VM traces its own symbol cells.
+                    if owner != self.id {
+                        keep.extend(
+                            props
+                                .lookup
+                                .values()
+                                .chain(props.symbols.values())
+                                .filter_map(|s| {
+                                    mutation::data(values.get(&s.id))
+                                        .filter(|(_, p)| p.live_owner == Some(self.id))
+                                        .map(|_| s.id)
+                                }),
+                        );
+                    }
+                    continue;
+                }
+                keep.extend(props.prototype);
+                keep.extend(props.symbols.keys().copied());
+                keep.extend(
+                    props
+                        .lookup
+                        .values()
+                        .chain(props.symbols.values())
+                        .map(|s| s.id),
+                );
+                if let Some(private) = &props.private {
+                    keep.extend(private.entries.values().copied());
+                }
+            }
+        }
+        session
+            .handles
+            .roots
+            .retain(|id, value| keep.contains(id) || std::rc::Rc::strong_count(value) > 1);
+        let result = session.collect(&[]);
+        // A cell can survive through JS even when it has no C protections.
+        // Reacquire by full heap/slot/generation, never by slot alone.
+        let mut dead = HashSet::new();
+        let mut retained = Vec::new();
+        for (&cell, &id) in &session.handles.ids {
+            if !session.handles.roots.contains_key(&id) {
+                match realm.live_cell(cell).map_err(|_| Failure::Execution)? {
+                    Some(value) => retained.push((id, value)),
+                    None => {
+                        dead.insert(id);
+                    }
+                }
+            }
+        }
+        for (id, value) in retained {
+            session.root_handle(id, value);
+        }
+        session.handles.ids.retain(|_, id| !dead.contains(id));
+        session.handles.hosts.retain(|_, id| !dead.contains(id));
+        // Detached objects have an independent lifetime in the C store.
+        // The group also tracks symbol bindings held by sibling VMs.
+        dead.retain(|id| {
+            mutation::data(values.get(id)).is_some_and(|(_, p)| p.live_owner == Some(self.id))
+                || matches!(values.get(id).map(|e| &e.value), Some(Value::Symbol(_)))
+        });
+        self.retire_objects(&mut dead, session.handles.roots.len());
+        for id in &dead {
+            if let Some(entry) = values.remove(id)
+                && let Some((_, props)) = mutation::data(Some(&entry))
+            {
+                for other in props.links.keys() {
+                    if let Some(peer) = mutation::edit(&mut values, *other) {
+                        peer.links.remove(id);
+                    }
+                }
+            }
+        }
+        result.map_err(|_| Failure::Execution)
+    }
+}
+
+#[cfg(test)]
+mod tests;

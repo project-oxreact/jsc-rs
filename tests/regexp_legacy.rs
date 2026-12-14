@@ -196,6 +196,38 @@ fn regexp_statics_handle_high_overlap_unicode_and_lookbehind() {
     );
 }
 
+const EXTRACTED: &str = r#"
+class Derived extends RegExp {}
+/(a)(b)/.test('xaby');
+let results = [];
+for (let name of ['input','$_','lastMatch','$&','lastParen','$+','leftContext','rightContext','$1','$9','multiline']) {
+    let d = Object.getOwnPropertyDescriptor(RegExp, name);
+    let errors = 0;
+    for (let other of [undefined, null, 0, 's', {}, Derived, /a/]) {
+        try { d.get.call(other); } catch (e) { if (e instanceof TypeError) errors++; }
+    }
+    try { Derived[name]; } catch (e) { if (e instanceof TypeError) errors++; }
+    if (d.set) {
+        try { d.set.call(Derived, 'bad'); } catch (e) { if (e instanceof TypeError) errors++; }
+    }
+    results.push([name, typeof d.get, d.get.call(RegExp), errors].join(':'));
+}
+let set = Object.getOwnPropertyDescriptor(RegExp,'$_').set;
+set.call(RegExp,'new');
+results.push(typeof set,RegExp.input);
+results.join('|')
+"#;
+
+#[test]
+fn legacy_regexp_accessors_require_the_owning_constructor() {
+    assert_eq!(
+        text(EXTRACTED),
+        utf16(
+            "input:function:xaby:9|$_:function:xaby:9|lastMatch:function:ab:8|$&:function:ab:8|lastParen:function:b:8|$+:function:b:8|leftContext:function:x:8|rightContext:function:y:8|$1:function:a:8|$9:function::8|multiline:function:false:9|function|new"
+        )
+    );
+}
+
 fn native_jsc(source: &str) -> String {
     let native =
         std::env::var_os("NATIVE_JSC").expect("NATIVE_JSC must name the bounded jsc shell");
@@ -223,6 +255,9 @@ fn native_jsc(source: &str) -> String {
 #[test]
 #[ignore = "needs NATIVE_JSC (bounded) and WEBKIT_RELEASE"]
 fn regexp_legacy_statics_match_native_jsc() {
+    let (setup, result) = EXTRACTED.trim_end().rsplit_once('\n').unwrap();
+    let printed = native_jsc(&format!("{setup}\nprint({result});"));
+    assert_eq!(text(EXTRACTED), utf16(printed.trim_end()));
     let source = r#"
     function show(label, thunk) {
         try { print(label + '=' + String(thunk())); }

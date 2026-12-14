@@ -14,10 +14,13 @@ use std::sync::{Arc, LazyLock, Mutex};
 struct Class {
     id: usize,
     automatic_prototype: bool,
+    names: crate::embedding::JSObjectGetPropertyNamesCallback,
 }
 
-// A callback-free class is completely described by its immutable identity
-// and prototype flag. Keep the full lineage, derived first, independently
+// Uncached prototypes by their (Object.prototype, class) cache key.
+type Staged = Vec<((usize, usize), usize)>;
+
+// Keep the full lineage, derived first, independently
 // of the external handle counts. Flat storage avoids recursive destruction.
 type ClassChain = Arc<[Class]>;
 
@@ -31,12 +34,17 @@ struct Retained {
 static CLASSES: LazyLock<Mutex<HashMap<usize, Retained>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-pub(in crate::embedding) fn create(automatic_prototype: bool, parent: usize) -> Option<usize> {
+pub(in crate::embedding) fn create(
+    automatic_prototype: bool,
+    parent: usize,
+    names: crate::embedding::JSObjectGetPropertyNamesCallback,
+) -> Option<usize> {
     let mut classes = CLASSES.lock().ok()?;
     let id = fresh_id()?;
     let mut chain = vec![Class {
         id,
         automatic_prototype,
+        names,
     }];
     if parent != 0 {
         let parent = &classes.get(&parent)?.class;
@@ -83,6 +91,16 @@ pub(super) struct PrivateProperties {
     pub(super) entries: HashMap<Arc<[u16]>, usize>,
 }
 
+impl PrivateProperties {
+    pub(super) fn enumerators(
+        &self,
+    ) -> impl Iterator<Item = crate::embedding::ffi::Enumerator> + '_ {
+        self.class
+            .iter()
+            .flat_map(|chain| chain.iter().filter_map(|class| class.names))
+    }
+}
+
 impl OpaqueJSContext {
     pub(in crate::embedding) fn is_object_of_class(&self, object: usize, class: usize) -> bool {
         let Ok(values) = self.values.lock() else {
@@ -104,23 +122,7 @@ impl OpaqueJSContext {
         let mut values = self.values.lock().ok()?;
         let id = fresh_id()?;
         let mut slots = vec![(id, initial)];
-        let mut pending = Vec::new();
-        let mut parent = None;
-        // Stage uncached prototypes before publishing anything. A class
-        // without an automatic prototype ends prototype construction only,
-        // leaving the full class chain available for identity queries.
-        for entry in chain.iter().take_while(|c| c.automatic_prototype) {
-            let key = (self.prototypes.object, entry.id);
-            if let Some(&cached) = values.class_prototypes.get(&key) {
-                parent = Some(cached);
-                break;
-            }
-            let prototype = fresh_id()?;
-            pending.push((key, prototype));
-            // Native JSC stores a per-global class context pointer here.
-            // Represent it by a distinct opaque token, never a Rust address.
-            slots.push((prototype, ptr::without_provenance_mut(fresh_id()?)));
-        }
+        let (mut parent, pending) = self.stage_prototypes(&values, &chain, &mut slots)?;
         if slots.len() > MAX_OBJECTS {
             return None;
         }
@@ -140,6 +142,59 @@ impl OpaqueJSContext {
         }
         self.publish_class_object(&mut values, id, Some(chain), parent);
         Some(id)
+    }
+
+    // Stage uncached prototypes before publishing anything. A class
+    // without an automatic prototype ends prototype construction only,
+    // leaving the full class chain available for identity queries.
+    fn stage_prototypes(
+        &self,
+        values: &Values,
+        chain: &[Class],
+        slots: &mut Vec<(usize, *mut c_void)>,
+    ) -> Option<(Option<usize>, Staged)> {
+        let mut pending = Vec::new();
+        for entry in chain.iter().take_while(|c| c.automatic_prototype) {
+            let key = (self.prototypes.object, entry.id);
+            if let Some(&cached) = values.class_prototypes.get(&key) {
+                return Some((Some(cached), pending));
+            }
+            let prototype = fresh_id()?;
+            pending.push((key, prototype));
+            // Native JSC stores a per-global class context pointer here.
+            // Represent it by a distinct opaque token, never a Rust address.
+            slots.push((prototype, ptr::without_provenance_mut(fresh_id()?)));
+        }
+        Some((None, pending))
+    }
+
+    /// The prototype shared by this context's instances of `class`, creating
+    /// it on first use. The inner value is empty for a class without one.
+    pub(super) fn class_prototype(&self, class: usize) -> Option<Option<usize>> {
+        let chain = CLASSES.lock().ok()?.get(&class)?.class.clone();
+        let mut values = self.values.lock().ok()?;
+        let mut slots = Vec::new();
+        let (mut parent, pending) = self.stage_prototypes(&values, &chain, &mut slots)?;
+        if slots.len() > MAX_OBJECTS {
+            return None;
+        }
+        if !slots.is_empty() {
+            if let Some(cached) = parent {
+                Cost {
+                    objects: slots.len(),
+                    ..Cost::default()
+                }
+                .check(&values, vec![cached], None)
+                .ok()?;
+            }
+            self.register_private(&slots)?;
+            for (key, prototype) in pending.into_iter().rev() {
+                values.class_prototypes.insert(key, prototype);
+                self.publish_class_object(&mut values, prototype, None, parent);
+                parent = Some(prototype);
+            }
+        }
+        Some(parent)
     }
 
     fn publish_class_object(
@@ -246,12 +301,12 @@ mod tests {
     fn retained_class_identity_is_independent_of_prototypes_and_handles() {
         let id = OpaqueJSContext::create().unwrap();
         let ctx = OpaqueJSContext::lookup(id).unwrap();
-        let base = create(true, 0).unwrap();
-        let parent = create(false, base).unwrap();
-        let child = create(true, parent).unwrap();
+        let base = create(true, 0, None).unwrap();
+        let parent = create(false, base, None).unwrap();
+        let child = create(true, parent, None).unwrap();
         release(base);
         release(parent);
-        assert!(create(true, parent).is_none());
+        assert!(create(true, parent, None).is_none());
         let obj = ctx.make_class_object(child, ptr::null_mut()).unwrap();
         let proto = ctx.prototype(obj).unwrap();
         // NoAutomaticPrototype on the middle class cuts off the JS
@@ -273,7 +328,7 @@ mod tests {
         let group = OpaqueJSContextGroup::create().unwrap();
         let id = OpaqueJSContext::create_in_group(group).unwrap();
         let ctx = OpaqueJSContext::lookup(id).unwrap();
-        let class = create(true, 0).unwrap();
+        let class = create(true, 0, None).unwrap();
         let mut bytes = [0u8; 3];
         let initial = ptr::from_mut(&mut bytes[1]).cast();
         let obj = ctx.make_class_object(class, initial).unwrap();
@@ -307,7 +362,7 @@ mod tests {
     fn concurrent_slots_and_group_retirement_are_serialized() {
         let id = OpaqueJSContext::create().unwrap();
         let ctx = OpaqueJSContext::lookup(id).unwrap();
-        let class = create(false, 0).unwrap();
+        let class = create(false, 0, None).unwrap();
         let obj = ctx.make_class_object(class, ptr::null_mut()).unwrap();
         let bytes = [1u8, 2];
         let barrier = std::sync::Barrier::new(3);
@@ -353,7 +408,7 @@ mod tests {
 
     #[test]
     fn private_cycles_follow_group_lifetime_without_protection_counts() {
-        let class = create(true, 0).unwrap();
+        let class = create(true, 0, None).unwrap();
         let weak_class = Arc::downgrade(&CLASSES.lock().unwrap()[&class].class);
         let group = OpaqueJSContextGroup::create().unwrap();
         let first = OpaqueJSContext::create_in_group(group).unwrap();
@@ -395,7 +450,7 @@ mod tests {
     fn rejected_writes_preserve_links_and_private_payload_budget() {
         let id = OpaqueJSContext::create().unwrap();
         let ctx = OpaqueJSContext::lookup(id).unwrap();
-        let class = create(false, 0).unwrap();
+        let class = create(false, 0, None).unwrap();
         let owner = ctx.make_class_object(class, ptr::null_mut()).unwrap();
         release(class);
         let child = ctx.make_object(None).unwrap();
@@ -434,7 +489,7 @@ mod tests {
         let other = OpaqueJSContext::create().unwrap();
         let ctx = OpaqueJSContext::lookup(id).unwrap();
         let foreign = OpaqueJSContext::lookup(other).unwrap();
-        let class = create(true, 0).unwrap();
+        let class = create(true, 0, None).unwrap();
         let a = ctx.make_class_object(class, ptr::null_mut()).unwrap();
         let b = foreign.make_class_object(class, ptr::null_mut()).unwrap();
         release(class);

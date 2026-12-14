@@ -71,7 +71,7 @@ impl<B> Dynamic<B> {
                 file: Some(file.clone()),
                 label: true,
                 entry: false,
-                script: false,
+                ..Origin::default()
             },
             _ => Origin {
                 file: inherited,

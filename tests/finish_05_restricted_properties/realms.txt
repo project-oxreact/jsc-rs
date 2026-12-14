@@ -1,0 +1,19 @@
+same across calls true,true,true
+values 0
+get.caller THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+sloppy set length,name,prototype
+sloppy strict set ok
+strict nested in sloppy THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+class-body function THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+eval strict THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+generator method THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+cross realm true,false,true,true,false,true
+thrower true|0|true|length,name|true|function () { [native code] }|{"value":0,"writable":false,"enumerable":false,"configurable":false}
+thrower call THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+new getter THROW TypeError function is not a constructor (evaluating 'new (Object.getOwnPropertyDescriptor(F, "caller").get)()')
+accessor strings function caller() { [native code] }/function caller() { [native code] };function arguments() { [native code] }/function arguments() { [native code] }
+class extends THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+Object.create(fn) THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+Function.__proto__ THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+Array.caller THROW TypeError 'arguments', 'callee', and 'caller' cannot be accessed in this context.
+key order length,name,toString,apply,call,bind,arguments,caller,constructor,Symbol(Symbol.hasInstance)

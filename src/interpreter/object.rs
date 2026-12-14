@@ -54,6 +54,7 @@ mod regex_protocol;
 mod regex_replace;
 pub(crate) use regex_protocol::RegexStep;
 mod regexp_escape;
+mod restricted;
 mod script_lexicals;
 mod set_algebra;
 mod shell;
@@ -63,6 +64,7 @@ mod sum_precise;
 mod symbol_objects;
 mod symbols;
 pub(super) mod templates;
+mod temporal;
 mod typed;
 #[cfg(feature = "baseline-jit")]
 pub(crate) use typed::baseline as typed_access;
@@ -135,6 +137,11 @@ pub(in crate::interpreter) enum CollectionFunction {
     RegExpProtoFlag(Flags, &'static str),
     RegExpProtoSource,
     RegExpProtoFlags,
+    /// Reuse the native accessor body when extracted from a descriptor.
+    RegExpLegacyAccessor {
+        callee: Value,
+        setter: bool,
+    },
     /// `toString`, `valueOf` and `[Symbol.toPrimitive]` of `Symbol.prototype`.
     SymbolPrototype(symbol_objects::SymbolPrototypeMethod),
     /// `Symbol.prototype.description` as an accessor getter.
@@ -147,6 +154,13 @@ pub(in crate::interpreter) enum CollectionFunction {
     BigIntStatic(bigint_objects::BigIntStatic),
     StringNext,
     StringIterator,
+    /// The `caller` and `arguments` accessors of `Function.prototype`.
+    FunctionReflection {
+        key: &'static str,
+        setter: bool,
+    },
+    /// `%ThrowTypeError%`, the `callee` accessor of unmapped arguments.
+    ThrowTypeError,
 }
 pub(crate) use json::JsonMethod;
 pub(crate) use object_prototype::ObjectPrototypeMethod;
@@ -221,6 +235,9 @@ pub(crate) struct Realm {
     dates: DateSlots,
     // The parsed locale behind each branded Intl.Locale object.
     locales: intl::LocaleSlots,
+    // Branded Temporal.PlainDate and Temporal.Instant slots.
+    plain_dates: temporal::PlainDateSlots,
+    instants: temporal::InstantSlots,
     // The last successful match's legacy RegExp static values.
     legacy_regexp: RefCell<regex_legacy::LegacyRegExpState>,
     weak_random: Cell<Option<weak_random::WeakRandom>>,
@@ -516,6 +533,8 @@ impl Realm {
         self.regex_match_all.retain_live(&self.space);
         self.dates.retain(|id| vm.is_live(id).unwrap_or(true));
         self.locales.retain(|id| vm.is_live(id).unwrap_or(true));
+        self.plain_dates.retain(|id| vm.is_live(id).unwrap_or(true));
+        self.instants.retain(|id| vm.is_live(id).unwrap_or(true));
         self.typed.retain_live(&self.space);
         self.wasm.retain_live(self);
     }
@@ -768,30 +787,15 @@ impl ObjectRef {
 
     /// Read a string-keyed property of a result, preserving object identity.
     pub fn get(&self, key: &[u16]) -> Result<R, Error> {
-        if self.is_bound()
-            && ["arguments", "caller"]
+        if self.is_callback()
+            && !self.is_bound()
+            && !self.callback_info().is_some_and(|info| info.class_member)
+            && self.host_constructor().is_none()
+            && ["name", "length"]
                 .iter()
                 .any(|name| key.iter().copied().eq(name.encode_utf16()))
-            && !self.has(PropertyKey::string(key))?
-            && self.inherits_function_prototype()?
-        {
-            self.0.realm.refuse(
-                "TypeError",
-                "'arguments', 'callee', and 'caller' cannot be accessed in this context.",
-            );
-            return Err(Error::Property);
-        }
-        if self.is_callback() && !self.is_bound()
-            && (["arguments", "caller"]
-                .iter()
-                .any(|name| key.iter().copied().eq(name.encode_utf16()))
-                || (!self.callback_info().is_some_and(|info| info.class_member)
-                    && self.host_constructor().is_none()
-                    && ["name", "length"]
-                        .iter()
-                        .any(|name| key.iter().copied().eq(name.encode_utf16()))))
-            // Static fields can shadow restricted names, and function
-            // literals in fields have explicit name and length descriptors.
+            // Function literals in fields have explicit name and length
+            // descriptors.
             && !self.has(PropertyKey::string(key))?
         {
             return Err(Error::Unsupported {
@@ -1028,12 +1032,11 @@ impl ObjectRef {
         }
     }
 
-    /// Whether this object, or a prototype, has a `toString`, `valueOf` or
-    /// `Symbol.toPrimitive` member. Converting such an object to a primitive
-    /// would run script, which the intrinsic conversions cannot do.
+    /// Whether conversion could run script. The ordinary Object.prototype
+    /// conversion methods are safe on host paths that cannot enter script.
     pub(crate) fn has_conversion_hook(&self) -> Result<bool, Error> {
         Ok(self.has_custom_to_string()?
-            || self.has("valueOf".into())?
+            || self.has_custom_value_of()?
             || self.has_to_primitive()?)
     }
 

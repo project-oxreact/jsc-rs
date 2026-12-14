@@ -6,6 +6,9 @@
 use super::*;
 use crate::interpreter::{IteratorBuiltin, IteratorOp, ReflectMethod};
 
+mod windows;
+mod zip;
+
 impl Compiler<'_> {
     pub(super) fn helper_op(&mut self, op: IteratorOp, args: &[i32]) -> Result<i32> {
         self.emit_call(Callee::Host(Host::IteratorOp(op)), args, (0, 0), false)
@@ -97,6 +100,8 @@ impl Compiler<'_> {
                 let proto = self.iterator_member(this, "prototype")?;
                 self.helper_op(Instance, &[proto])?
             }
+            Zip => self.zip_frame(first)?,
+            Windows => self.windows_frame(this, first)?,
             From => {
                 let (iter, next) = self.flattenable(first, false)?;
                 // OrdinaryHasInstance uses the intrinsic prototype even if
@@ -348,6 +353,14 @@ impl Compiler<'_> {
         let start = self.out.position();
         let finish = self.out.new_label();
         if closing {
+            let single = self.out.new_label();
+            let closed = self.out.new_label();
+            let zip = self.helper_op(Is(IteratorBuiltin::Zip), &[owner])?;
+            self.out
+                .branch(opcode("op_jfalse"), &[Register(zip)], single)?;
+            self.zip_return(owner)?;
+            self.out.branch(opcode("op_jmp"), &[], closed)?;
+            self.out.bind(single)?;
             // Explicit return closes both records, innermost first. A
             // failure closing the inner wins over a secondary failure.
             let inner = self.helper_op(Inner, &[owner])?;
@@ -358,7 +371,12 @@ impl Compiler<'_> {
             self.close_iterator(inner, (0, 0))?;
             self.close_on_error(close, iter)?;
             self.out.bind(outer)?;
+            // An undersized window means the iterator already ended.
+            let spent = self.helper_op(WindowSpent, &[owner])?;
+            self.out
+                .branch(opcode("op_jtrue"), &[Register(spent)], closed)?;
             self.close_iterator(iter, (0, 0))?;
+            self.out.bind(closed)?;
         } else {
             self.helper_body(owner, iter, finish)?;
         }
@@ -376,6 +394,18 @@ impl Compiler<'_> {
     fn helper_body(&mut self, owner: i32, iter: i32, finish: Label) -> Result<()> {
         use IteratorBuiltin::*;
         use IteratorOp::*;
+        let single = self.out.new_label();
+        let zip = self.helper_op(Is(IteratorBuiltin::Zip), &[owner])?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(zip)], single)?;
+        self.zip_step(owner, finish)?;
+        self.out.bind(single)?;
+        let single = self.out.new_label();
+        let windows = self.helper_op(Is(IteratorBuiltin::Windows), &[owner])?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(windows)], single)?;
+        self.windows_step(owner, iter, finish)?;
+        self.out.bind(single)?;
         let next = self.helper_op(Next, &[owner])?;
         let regs = self.direct_iterator(iter, next)?;
         let take = self.helper_op(Is(Take), &[owner])?;
