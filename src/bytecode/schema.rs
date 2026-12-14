@@ -31,6 +31,18 @@ pub const WIDE32: u8 = 134;
 pub const GET_BY_ID: u8 = 22;
 pub const METADATA_COUNT: usize = 52;
 
+pub(super) static CHECKPOINT_NAMES: [&[&str]; 9] = [
+    &["determiningArgCount", "makeCall"],
+    &["determiningArgCount", "makeCall"],
+    &["determiningArgCount", "makeCall"],
+    &["computeNext", "getDone", "getValue"],
+    &["determiningArgCount", "makeCall"],
+    &["determiningArgCount", "makeCall"],
+    &["symbolCall", "getNext"],
+    &["symbolCall", "getNext"],
+    &["getHasInstance", "getPrototype", "instanceof"],
+];
+
 #[rustfmt::skip]
 pub static OPCODES: [Opcode; 195] = [
     opcode!(0, op_tail_call_varargs, 2, dst: VirtualRegister, callee: VirtualRegister, thisValue: VirtualRegister, arguments: VirtualRegister, firstFree: VirtualRegister, firstVarArg: Int, metadataID: Unsigned),
