@@ -1026,6 +1026,16 @@ impl Compiler<'_> {
             {
                 false
             }
+            // The HTML methods are real functions of the prototype.
+            ExprKind::String(_)
+                if Self::spelled_key(p, property).is_some_and(|key| {
+                    crate::strings::HtmlMethod::ALL
+                        .iter()
+                        .any(|method| method.name() == key)
+                }) =>
+            {
+                false
+            }
             ExprKind::String(_) => match property {
                 Property::Computed(key) => {
                     matches!(p.expr(*key).kind, ExprKind::String(_))

@@ -551,6 +551,140 @@ pub fn slice(string: &[u16], start: f64, end: Option<f64>) -> Vec<u16> {
     string[from..to].to_vec()
 }
 
+/// The Annex B `String.prototype` methods that wrap the receiver in an HTML
+/// element, as `createHTML` in the pinned `StringPrototype.cpp` does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HtmlMethod {
+    Anchor,
+    Big,
+    Blink,
+    Bold,
+    Fixed,
+    Fontcolor,
+    Fontsize,
+    Italics,
+    Link,
+    Small,
+    Strike,
+    Sub,
+    Sup,
+}
+
+impl HtmlMethod {
+    /// Every method, in the order of the engine's property table.
+    pub const ALL: [Self; 13] = [
+        Self::Anchor,
+        Self::Big,
+        Self::Bold,
+        Self::Blink,
+        Self::Fixed,
+        Self::Fontcolor,
+        Self::Fontsize,
+        Self::Italics,
+        Self::Link,
+        Self::Small,
+        Self::Strike,
+        Self::Sub,
+        Self::Sup,
+    ];
+
+    /// The property and function name.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Anchor => "anchor",
+            Self::Big => "big",
+            Self::Blink => "blink",
+            Self::Bold => "bold",
+            Self::Fixed => "fixed",
+            Self::Fontcolor => "fontcolor",
+            Self::Fontsize => "fontsize",
+            Self::Italics => "italics",
+            Self::Link => "link",
+            Self::Small => "small",
+            Self::Strike => "strike",
+            Self::Sub => "sub",
+            Self::Sup => "sup",
+        }
+    }
+
+    /// The element's tag name, which is not always the method's name.
+    const fn tag(self) -> &'static str {
+        match self {
+            Self::Anchor | Self::Link => "a",
+            Self::Bold => "b",
+            Self::Fixed => "tt",
+            Self::Fontcolor | Self::Fontsize => "font",
+            Self::Italics => "i",
+            Self::Big => "big",
+            Self::Blink => "blink",
+            Self::Small => "small",
+            Self::Strike => "strike",
+            Self::Sub => "sub",
+            Self::Sup => "sup",
+        }
+    }
+
+    /// The attribute the method's one argument sets, if it takes one.
+    pub const fn attribute(self) -> Option<&'static str> {
+        match self {
+            Self::Anchor => Some("name"),
+            Self::Fontcolor => Some("color"),
+            Self::Fontsize => Some("size"),
+            Self::Link => Some("href"),
+            _ => None,
+        }
+    }
+}
+
+/// `<tag attribute="value">string</tag>`. Only `"` is escaped, and only in the
+/// value. `None` when the result would pass `limit` code units, which is known
+/// before anything is allocated.
+pub fn create_html(
+    method: HtmlMethod,
+    string: &[u16],
+    value: &[u16],
+    limit: usize,
+) -> Option<Vec<u16>> {
+    const QUOTE: u16 = b'"' as u16;
+    let tag = method.tag();
+    let attribute = method.attribute();
+    // `<`, `>`, `</`, `>` and the tag twice.
+    let mut length = string.len().checked_add(2 * tag.len() + 5)?;
+    if let Some(name) = attribute {
+        // A space, the name, `="`, the value and `"`; `&quot;` is five longer.
+        let quotes = value.iter().filter(|&&unit| unit == QUOTE).count();
+        length = length
+            .checked_add(name.len() + 4)?
+            .checked_add(value.len())?
+            .checked_add(quotes.checked_mul(5)?)?;
+    }
+    if length > limit {
+        return None;
+    }
+    let mut out = Vec::with_capacity(length);
+    out.push(u16::from(b'<'));
+    out.extend(tag.encode_utf16());
+    if let Some(name) = attribute {
+        out.push(u16::from(b' '));
+        out.extend(name.encode_utf16());
+        out.extend("=\"".encode_utf16());
+        for &unit in value {
+            if unit == QUOTE {
+                out.extend("&quot;".encode_utf16());
+            } else {
+                out.push(unit);
+            }
+        }
+        out.push(QUOTE);
+    }
+    out.push(u16::from(b'>'));
+    out.extend_from_slice(string);
+    out.extend("</".encode_utf16());
+    out.extend(tag.encode_utf16());
+    out.push(u16::from(b'>'));
+    Some(out)
+}
+
 /// Computes the clamped UTF-16 code-unit range for `String.prototype.substr`.
 pub fn substr_range(string_length: usize, start: f64, length: Option<f64>) -> (usize, usize) {
     let string_length = string_length as f64;

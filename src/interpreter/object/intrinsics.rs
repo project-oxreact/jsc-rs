@@ -227,6 +227,7 @@ pub(crate) enum BuiltinFrame {
     StringConcat(u8),
     StringPadStart,
     StringPadEnd,
+    StringHtml(crate::strings::HtmlMethod),
     StringRepeat,
     StringSlice,
     StringSubstring,
@@ -356,6 +357,7 @@ impl BuiltinFrame {
             | Self::ErrorToString
             | Self::TypedOf
             | Self::Math("random") => 0,
+            Self::StringHtml(method) => u32::from(method.attribute().is_some()),
             Self::ObjectDefineGetter
             | Self::ObjectDefineSetter
             | Self::StringSlice
@@ -946,6 +948,7 @@ impl HostConstructor {
             Self::Builtin(BuiltinFrame::StringCodePointAt) => "codePointAt",
             Self::Builtin(BuiltinFrame::StringConcat(_)) => "concat",
             Self::Builtin(BuiltinFrame::StringPadStart) => "padStart",
+            Self::Builtin(BuiltinFrame::StringHtml(method)) => method.name(),
             Self::Builtin(BuiltinFrame::StringPadEnd) => "padEnd",
             Self::Builtin(BuiltinFrame::StringRepeat) => "repeat",
             Self::Builtin(BuiltinFrame::StringSlice) => "slice",

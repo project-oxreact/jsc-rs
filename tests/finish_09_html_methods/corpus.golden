@@ -1,0 +1,71 @@
+anchor anchor 1 true false true false
+<a name="x&quot;y&quot;<>&'">a"b<>&</a> <a name="undefined">s</a> <a name="null">12</a>
+<a name="V">S</a> this,value
+TypeError: String.prototype.anchor requires that |this| not be null or undefined
+TypeError: String.prototype.anchor requires that |this| not be null or undefined
+big big 0 true false true false
+<big>a"b<>&</big> <big>s</big> <big>12</big>
+<big>S</big> this
+TypeError: String.prototype.big requires that |this| not be null or undefined
+TypeError: String.prototype.big requires that |this| not be null or undefined
+blink blink 0 true false true false
+<blink>a"b<>&</blink> <blink>s</blink> <blink>12</blink>
+<blink>S</blink> this
+TypeError: String.prototype.blink requires that |this| not be null or undefined
+TypeError: String.prototype.blink requires that |this| not be null or undefined
+bold bold 0 true false true false
+<b>a"b<>&</b> <b>s</b> <b>12</b>
+<b>S</b> this
+TypeError: String.prototype.bold requires that |this| not be null or undefined
+TypeError: String.prototype.bold requires that |this| not be null or undefined
+fixed fixed 0 true false true false
+<tt>a"b<>&</tt> <tt>s</tt> <tt>12</tt>
+<tt>S</tt> this
+TypeError: String.prototype.fixed requires that |this| not be null or undefined
+TypeError: String.prototype.fixed requires that |this| not be null or undefined
+fontcolor fontcolor 1 true false true false
+<font color="x&quot;y&quot;<>&'">a"b<>&</font> <font color="undefined">s</font> <font color="null">12</font>
+<font color="V">S</font> this,value
+TypeError: String.prototype.fontcolor requires that |this| not be null or undefined
+TypeError: String.prototype.fontcolor requires that |this| not be null or undefined
+fontsize fontsize 1 true false true false
+<font size="x&quot;y&quot;<>&'">a"b<>&</font> <font size="undefined">s</font> <font size="null">12</font>
+<font size="V">S</font> this,value
+TypeError: String.prototype.fontsize requires that |this| not be null or undefined
+TypeError: String.prototype.fontsize requires that |this| not be null or undefined
+italics italics 0 true false true false
+<i>a"b<>&</i> <i>s</i> <i>12</i>
+<i>S</i> this
+TypeError: String.prototype.italics requires that |this| not be null or undefined
+TypeError: String.prototype.italics requires that |this| not be null or undefined
+link link 1 true false true false
+<a href="x&quot;y&quot;<>&'">a"b<>&</a> <a href="undefined">s</a> <a href="null">12</a>
+<a href="V">S</a> this,value
+TypeError: String.prototype.link requires that |this| not be null or undefined
+TypeError: String.prototype.link requires that |this| not be null or undefined
+small small 0 true false true false
+<small>a"b<>&</small> <small>s</small> <small>12</small>
+<small>S</small> this
+TypeError: String.prototype.small requires that |this| not be null or undefined
+TypeError: String.prototype.small requires that |this| not be null or undefined
+strike strike 0 true false true false
+<strike>a"b<>&</strike> <strike>s</strike> <strike>12</strike>
+<strike>S</strike> this
+TypeError: String.prototype.strike requires that |this| not be null or undefined
+TypeError: String.prototype.strike requires that |this| not be null or undefined
+sub sub 0 true false true false
+<sub>a"b<>&</sub> <sub>s</sub> <sub>12</sub>
+<sub>S</sub> this
+TypeError: String.prototype.sub requires that |this| not be null or undefined
+TypeError: String.prototype.sub requires that |this| not be null or undefined
+sup sup 0 true false true false
+<sup>a"b<>&</sup> <sup>s</sup> <sup>12</sup>
+<sup>S</sup> this
+TypeError: String.prototype.sup requires that |this| not be null or undefined
+TypeError: String.prototype.sup requires that |this| not be null or undefined
+from this this
+from value
+TypeError: Cannot convert a symbol to a string
+TypeError: Cannot convert a symbol to a string
+<big>a</big>
+30 <font color="&quot;&quot;&quot;">"""</font>
