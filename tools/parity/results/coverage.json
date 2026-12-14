@@ -1,0 +1,116 @@
+{
+  "kind": "coverage",
+  "report_version": "1.0",
+  "gate": {
+    "kind": "summary",
+    "gate_version": "2.0",
+    "normalization": "identity-v1",
+    "mode": "native",
+    "modes": [
+      "interpreter",
+      "baseline",
+      "dfg",
+      "ftl",
+      "auto"
+    ],
+    "cases": 11,
+    "pairs_per_case": 5,
+    "webkit_revision": "6468bf53e0a3a1fb364fc0bd894b35dbc50af01b",
+    "total": 55,
+    "green": 55,
+    "red": 0,
+    "red_cases": [],
+    "reference_failures": [],
+    "same_reference_and_candidate_binary": false,
+    "binaries": {
+      "native_wrapper": {
+        "exists": true,
+        "sha256": "d3c87a64393af47185437a0d84f8e31b10afd3ae61b1c0c91202a554cf4a15ae",
+        "size": 131
+      },
+      "native_binary": {
+        "exists": true,
+        "sha256": "2e8f9bb94a1877455baf72005265005db237ac7d001d605c3684b9d29f0910b1",
+        "size": 742528
+      },
+      "native_library": {
+        "exists": true,
+        "sha256": "0a796085301083dc5755048c80b9f8303251e3edc6843eaae3b8de604bdab094",
+        "size": 45794480
+      },
+      "candidate": {
+        "exists": true,
+        "sha256": "ae139cdd5b88f957075e896bed36fba1afcc44d3111a73357eb8ea765a0bb06f",
+        "size": 13698432
+      },
+      "candidate_library": {
+        "exists": true,
+        "sha256": "6848b2b7e984c01fe4364e2f2056dfad8ed482d54161c018fcf69a165d8fd708",
+        "size": 11386368
+      }
+    },
+    "environment": {
+      "TZ": "UTC",
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "LANGUAGE": ""
+    },
+    "native_binary": "$WEBKIT_RELEASE/bin/jsc",
+    "native_library": "$WEBKIT_RELEASE/lib/libJavaScriptCore.so.1",
+    "candidate_library": "$CARGO_TARGET_DIR/$PARITY_PROFILE/libjsc_rs.so"
+  },
+  "pairs": 55,
+  "red": 0,
+  "modes": {
+    "interpreter": {
+      "green": 11,
+      "red": 0
+    },
+    "baseline": {
+      "green": 11,
+      "red": 0
+    },
+    "dfg": {
+      "green": 11,
+      "red": 0
+    },
+    "ftl": {
+      "green": 11,
+      "red": 0
+    },
+    "auto": {
+      "green": 11,
+      "red": 0
+    }
+  },
+  "clients": 13,
+  "test262": {
+    "open": 387,
+    "gained": 0,
+    "lost": 0,
+    "families": {
+      "language": {
+        "rows": 11,
+        "gained": 0,
+        "lost": 0
+      },
+      "temporal": {
+        "rows": 290,
+        "gained": 0,
+        "lost": 0
+      },
+      "intl": {
+        "rows": 81,
+        "gained": 0,
+        "lost": 0
+      },
+      "annexb": {
+        "rows": 5,
+        "gained": 0,
+        "lost": 0
+      }
+    },
+    "unclassified": []
+  },
+  "ok": true
+}

@@ -272,6 +272,107 @@ def main() -> int:
         )
         expect(partial.returncode == 2, "missing expectation rows exit 2")
         expect("missing cases" in partial.stderr, "missing expected cases are named")
+
+        # A recorded source that differs from the executed -e argument must be
+        # unusable input, not a green case for the wrong program.
+        mismatched = work / "mismatched-source.jsonl"
+        rows = [json.loads(line) for line in synthetic.read_text().splitlines() if line.strip()]
+        rows[0]["source"] = "print(999)"
+        mismatched.write_text(
+            "\n".join(json.dumps(row) for row in rows) + "\n"
+        )
+        source_check = run_gate(
+            [
+                "--cases",
+                str(mismatched),
+                "--native",
+                shell,
+                "--candidate",
+                shell,
+                "--no-pin",
+            ]
+        )
+        expect(source_check.returncode == 2, "source/argv disagreement exits 2")
+        expect(
+            "source does not match" in source_check.stderr,
+            "source/argv disagreement is named",
+        )
+
+        # A candidate library outside the shell's profile directory is
+        # unusable input, even when it exists.
+        foreign = work / "libjsc_rs.so"
+        foreign.write_bytes(b"not the engine")
+        foreign_check = run_gate(
+            [
+                "--cases",
+                options.cases,
+                "--native",
+                shell,
+                "--candidate",
+                shell,
+                "--candidate-binary",
+                shell,
+                "--candidate-library",
+                str(foreign),
+                "--no-pin",
+            ]
+        )
+        expect(foreign_check.returncode == 2, "foreign library exits 2")
+        expect(
+            "different profiles" in foreign_check.stderr,
+            "foreign library is named",
+        )
+
+        # When the build carries the tier features, the matrix records 55
+        # pairs and a replay missing one mode row is unusable input.
+        probe = subprocess.run(
+            [shell, "--auto-jit", "-e", "print(1)"],
+            capture_output=True,
+            timeout=60,
+        )
+        if probe.returncode == 0:
+            matrix = run_gate(
+                [
+                    "--cases",
+                    options.cases,
+                    "--native",
+                    shell,
+                    "--candidate",
+                    shell,
+                    "--no-pin",
+                    "--modes",
+                    "matrix",
+                ]
+            )
+            expect(matrix.returncode == 0, "matrix replay is green")
+            matrix_rows = [
+                line
+                for line in matrix.stdout.splitlines()
+                if line.strip()
+            ]
+            expect(len(matrix_rows) == 55, "matrix records 55 pairs")
+            truncated_matrix = work / "matrix-truncated.jsonl"
+            truncated_matrix.write_text("\n".join(matrix_rows[:54]) + "\n")
+            matrix_replay = run_gate(
+                [
+                    "--cases",
+                    options.cases,
+                    "--native",
+                    shell,
+                    "--candidate",
+                    shell,
+                    "--no-pin",
+                    "--modes",
+                    "matrix",
+                    "--expected",
+                    str(truncated_matrix),
+                ]
+            )
+            expect(matrix_replay.returncode == 2, "truncated matrix replay exits 2")
+            expect(
+                "missing cases" in matrix_replay.stderr,
+                "truncated matrix replay names the missing mode row",
+            )
     finally:
         if not options.work:
             shutil.rmtree(work, ignore_errors=True)
