@@ -113,7 +113,7 @@ metadata!(JSObjectGetTypedArrayLength, usize, Typed::View(v) => v.length);
 metadata!(JSObjectGetTypedArrayByteLength, usize, Typed::View(v) => v.byte_length());
 metadata!(JSObjectGetTypedArrayByteOffset, usize, Typed::View(v) => v.offset);
 metadata!(JSObjectGetTypedArrayBuffer, JSObjectRef, Typed::View(v) => ptr::without_provenance_mut(v.buffer));
-metadata!(JSObjectGetArrayBufferByteLength, usize, Typed::Buffer(b) => b.length);
+metadata!(JSObjectGetArrayBufferByteLength, usize, Typed::Buffer(b) => b.length());
 
 /// Temporary buffer base, including for an offset view. Add byteOffset for
 /// the view's first element. Reacquire after any JSC call. Keep the context

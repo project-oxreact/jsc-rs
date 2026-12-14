@@ -245,3 +245,50 @@ impl ObjectRef {
         realm.load(function)
     }
 }
+
+impl ObjectRef {
+    pub(crate) fn embedding_buffer(&self) -> Option<Arc<crate::buffers::host::HostBuffer>> {
+        let typed::Slot::Buffer { buffer, .. } = self.typed_slot()? else {
+            return None;
+        };
+        buffer.host_backing()
+    }
+
+    pub(crate) fn embedding_view(&self) -> Option<(crate::buffers::TypedArray, ObjectRef)> {
+        let typed::Slot::View(view) = self.typed_slot()? else {
+            return None;
+        };
+        let R::Object(parent) = self.0.realm.buffer_object_of(self.identity()).ok()? else {
+            return None;
+        };
+        Some((view, parent))
+    }
+
+    pub(crate) fn embedding_new_buffer(
+        &self,
+        host: Arc<crate::buffers::host::HostBuffer>,
+    ) -> Result<R, Error> {
+        let realm = &self.0.realm;
+        let size = host.capacity;
+        if !realm.reserve(size)? {
+            return Err(Error::Heap);
+        }
+        realm
+            .new_buffer_object(crate::buffers::ArrayBuffer::from_host(host), size)
+            .map(R::Object)
+    }
+
+    pub(crate) fn embedding_new_view(
+        &self,
+        kind: crate::buffers::ElementType,
+        offset: usize,
+        length: Option<usize>,
+    ) -> Result<R, Error> {
+        let Some(typed::Slot::Buffer { buffer, .. }) = self.typed_slot() else {
+            return Err(Error::Property);
+        };
+        let view = crate::buffers::TypedArray::new(&buffer, kind, offset, length)
+            .map_err(|_| Error::Property)?;
+        self.0.realm.new_view_object(self, view)
+    }
+}

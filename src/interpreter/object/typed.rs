@@ -835,7 +835,7 @@ impl Realm {
     }
 
     /// A view object over `buffer_object`.
-    fn new_view_object(
+    pub(super) fn new_view_object(
         self: &Rc<Self>,
         buffer_object: &ObjectRef,
         view: TypedArray,
@@ -858,7 +858,7 @@ impl Realm {
         Ok(R::Object(object))
     }
 
-    fn buffer_object_of(self: &Rc<Self>, view: Value) -> Result<R, Error> {
+    pub(super) fn buffer_object_of(self: &Rc<Self>, view: Value) -> Result<R, Error> {
         let property = self
             .space
             .get_own_property(view, &self.edge_key())
@@ -1868,7 +1868,9 @@ impl Runtime<'_> {
             })?;
         let fresh = self.realm().new_buffer_object(moved, reserved)?;
         buffer.detach();
-        self.realm().release_buffer(object.0.id);
+        if buffer.is_detached() {
+            self.realm().release_buffer(object.0.id);
+        }
         Ok(R::Object(fresh))
     }
 

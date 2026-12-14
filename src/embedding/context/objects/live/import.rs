@@ -45,14 +45,30 @@ impl Import<'_> {
             if p.live_owner.is_some()
                 || p.intrinsic.is_some()
                 || p.private.is_some()
-                || p.typed.is_some()
                 || p.date.is_some()
                 || p.regexp.is_some()
                 || p.frozen
             {
                 return Err(Failure::Unsupported);
             }
-            let result = if let Some(f) = &p.function {
+            let result = if let Some(t) = &p.typed {
+                match t {
+                    typed::Typed::Buffer(storage) => {
+                        self.global.embedding_new_buffer(storage.clone())
+                    }
+                    typed::Typed::View(view) => {
+                        let RuntimeValue::Object(parent) = self.resolve(values, view.buffer)?
+                        else {
+                            return Err(Failure::Unsupported);
+                        };
+                        parent.embedding_new_view(
+                            view.kind,
+                            view.offset,
+                            (!view.tracking).then_some(view.length),
+                        )
+                    }
+                }
+            } else if let Some(f) = &p.function {
                 if !matches!(f.target, function::Target::Callback(_)) {
                     return Err(Failure::Unsupported);
                 }
@@ -78,7 +94,9 @@ impl Import<'_> {
     fn populate(&mut self, values: &Values) -> Result<(), Failure> {
         while let Some((id, object)) = self.pending.pop() {
             let (array, p) = mutation::data(values.get(&id)).ok_or(Failure::Execution)?;
-            let default = if p.function.is_some() {
+            let default = if matches!(p.typed, Some(typed::Typed::View(_))) {
+                self.prototypes.typed_array
+            } else if p.function.is_some() {
                 self.prototypes.function
             } else if array {
                 self.prototypes.array

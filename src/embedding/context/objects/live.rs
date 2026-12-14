@@ -181,6 +181,12 @@ impl OpaqueJSContext {
                     }
                     continue;
                 }
+                // A C-created view may be the only remaining owner of a
+                // buffer exported from JavaScript. Until promotion there
+                // is no hidden VM edge for the collector to trace.
+                if let Some(typed::Typed::View(view)) = props.typed {
+                    keep.insert(view.buffer);
+                }
                 keep.extend(props.prototype);
                 keep.extend(props.symbols.keys().copied());
                 keep.extend(
@@ -226,10 +232,18 @@ impl OpaqueJSContext {
                 || matches!(values.get(id).map(|e| &e.value), Some(Value::Symbol(_)))
         });
         self.retire_objects(&mut dead, session.handles.roots.len());
+        let mut retired = Vec::new();
         for id in &dead {
             if let Some(entry) = values.remove(id)
                 && let Some((_, props)) = mutation::data(Some(&entry))
             {
+                if let Some(t) = &props.typed {
+                    values.typed_objects -= 1;
+                    if let typed::Typed::Buffer(storage) = t {
+                        values.buffer_bytes -= storage.capacity.div_ceil(8).max(1) * 8;
+                        retired.push(storage.clone());
+                    }
+                }
                 for other in props.links.keys() {
                     if let Some(peer) = mutation::edit(&mut values, *other) {
                         peer.links.remove(id);
@@ -237,6 +251,9 @@ impl OpaqueJSContext {
                 }
             }
         }
+        // An external deallocator can reenter a group API.
+        drop(values);
+        drop(retired);
         result.map_err(|_| Failure::Execution)
     }
 }
