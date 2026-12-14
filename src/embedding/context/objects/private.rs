@@ -17,6 +17,9 @@ struct Class {
     names: crate::embedding::JSObjectGetPropertyNamesCallback,
 }
 
+// Uncached prototypes by their (Object.prototype, class) cache key.
+type Staged = Vec<((usize, usize), usize)>;
+
 // Keep the full lineage, derived first, independently
 // of the external handle counts. Flat storage avoids recursive destruction.
 type ClassChain = Arc<[Class]>;
@@ -119,23 +122,7 @@ impl OpaqueJSContext {
         let mut values = self.values.lock().ok()?;
         let id = fresh_id()?;
         let mut slots = vec![(id, initial)];
-        let mut pending = Vec::new();
-        let mut parent = None;
-        // Stage uncached prototypes before publishing anything. A class
-        // without an automatic prototype ends prototype construction only,
-        // leaving the full class chain available for identity queries.
-        for entry in chain.iter().take_while(|c| c.automatic_prototype) {
-            let key = (self.prototypes.object, entry.id);
-            if let Some(&cached) = values.class_prototypes.get(&key) {
-                parent = Some(cached);
-                break;
-            }
-            let prototype = fresh_id()?;
-            pending.push((key, prototype));
-            // Native JSC stores a per-global class context pointer here.
-            // Represent it by a distinct opaque token, never a Rust address.
-            slots.push((prototype, ptr::without_provenance_mut(fresh_id()?)));
-        }
+        let (mut parent, pending) = self.stage_prototypes(&values, &chain, &mut slots)?;
         if slots.len() > MAX_OBJECTS {
             return None;
         }
@@ -155,6 +142,59 @@ impl OpaqueJSContext {
         }
         self.publish_class_object(&mut values, id, Some(chain), parent);
         Some(id)
+    }
+
+    // Stage uncached prototypes before publishing anything. A class
+    // without an automatic prototype ends prototype construction only,
+    // leaving the full class chain available for identity queries.
+    fn stage_prototypes(
+        &self,
+        values: &Values,
+        chain: &[Class],
+        slots: &mut Vec<(usize, *mut c_void)>,
+    ) -> Option<(Option<usize>, Staged)> {
+        let mut pending = Vec::new();
+        for entry in chain.iter().take_while(|c| c.automatic_prototype) {
+            let key = (self.prototypes.object, entry.id);
+            if let Some(&cached) = values.class_prototypes.get(&key) {
+                return Some((Some(cached), pending));
+            }
+            let prototype = fresh_id()?;
+            pending.push((key, prototype));
+            // Native JSC stores a per-global class context pointer here.
+            // Represent it by a distinct opaque token, never a Rust address.
+            slots.push((prototype, ptr::without_provenance_mut(fresh_id()?)));
+        }
+        Some((None, pending))
+    }
+
+    /// The prototype shared by this context's instances of `class`, creating
+    /// it on first use. The inner value is empty for a class without one.
+    pub(super) fn class_prototype(&self, class: usize) -> Option<Option<usize>> {
+        let chain = CLASSES.lock().ok()?.get(&class)?.class.clone();
+        let mut values = self.values.lock().ok()?;
+        let mut slots = Vec::new();
+        let (mut parent, pending) = self.stage_prototypes(&values, &chain, &mut slots)?;
+        if slots.len() > MAX_OBJECTS {
+            return None;
+        }
+        if !slots.is_empty() {
+            if let Some(cached) = parent {
+                Cost {
+                    objects: slots.len(),
+                    ..Cost::default()
+                }
+                .check(&values, vec![cached], None)
+                .ok()?;
+            }
+            self.register_private(&slots)?;
+            for (key, prototype) in pending.into_iter().rev() {
+                values.class_prototypes.insert(key, prototype);
+                self.publish_class_object(&mut values, prototype, None, parent);
+                parent = Some(prototype);
+            }
+        }
+        Some(parent)
     }
 
     fn publish_class_object(

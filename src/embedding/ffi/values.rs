@@ -3,8 +3,8 @@
 // Full original terms and notices are in src/embedding/NOTICE.
 
 use super::{
-    JSContextRef, JSStringRef, JSType, JSValueRef, OpaqueJSContext, Value, decode, finish,
-    value_ref,
+    Evaluated, JSContextRef, JSStringRef, JSType, JSValueRef, OpaqueJSContext, Value, decode,
+    finish, value_ref,
 };
 use crate::embedding::{Failure, JSRelationCondition, bigint};
 use crate::{api_string::JSStringCreateWithCharacters, bigint::BigInt, values::ValueBits};
@@ -294,9 +294,23 @@ pub unsafe extern "C" fn JSValueToStringCopy(
     let Some(ctx) = OpaqueJSContext::lookup(ctx.addr()) else {
         return ptr::null_mut();
     };
-    let result = ctx
-        .string_input(value.addr())
-        .and_then(|v| v.text().map(|units| copy_units(&units)));
+    let primitive = if ctx.is_live_function(value.addr()) {
+        match ctx.function_to_string(value.addr()) {
+            Ok(Evaluated::Normal(text)) => ctx.string_input(text),
+            Ok(Evaluated::Thrown(thrown)) => {
+                if !exception.is_null() {
+                    // SAFETY: The caller guarantees exclusive slot access.
+                    unsafe { exception.write(value_ref(Some(thrown))) };
+                }
+                return ptr::null_mut();
+            }
+            Ok(Evaluated::Discarded) => return ptr::null_mut(),
+            Err(failure) => Err(failure),
+        }
+    } else {
+        ctx.string_input(value.addr())
+    };
+    let result = primitive.and_then(|v| v.text().map(|units| copy_units(&units)));
     // SAFETY: The caller guarantees exclusive slot access or null.
     unsafe { finish(&ctx, exception, result) }.unwrap_or(ptr::null_mut())
 }

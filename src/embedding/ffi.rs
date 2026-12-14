@@ -11,6 +11,7 @@ use std::ffi::{c_int, c_void};
 use std::ptr;
 use std::sync::Arc;
 
+mod construct;
 mod functions;
 mod names;
 mod objects;
@@ -18,6 +19,7 @@ mod private;
 mod scripts;
 mod typed;
 mod values;
+pub use construct::*;
 pub use functions::*;
 pub use names::*;
 pub use objects::*;

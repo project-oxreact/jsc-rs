@@ -13,6 +13,7 @@ use std::{
 };
 
 mod compare;
+pub(in crate::embedding) mod constructor;
 mod date;
 mod error;
 pub(in crate::embedding) mod function;
@@ -22,6 +23,7 @@ mod mutation;
 pub(in crate::embedding) mod private;
 mod prototypes;
 mod regexp;
+mod script_function;
 pub(in crate::embedding) mod typed;
 use mutation::Slot;
 pub(super) use prototypes::Prototypes;
@@ -40,6 +42,7 @@ pub(in crate::embedding) struct Properties {
     live_owner: Option<usize>,
     script_function: bool,
     function: Option<function::Function>,
+    constructor: Option<constructor::Constructor>,
     intrinsic: Option<prototypes::Intrinsic>,
     date: Option<crate::date_utc::UtcDate>,
     regexp: Option<Arc<regexp::Pattern>>,
