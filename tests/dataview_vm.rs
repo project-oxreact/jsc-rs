@@ -8,7 +8,7 @@
 //!     cargo test --test dataview_vm -- --include-ignored
 //! ```
 
-use jsc_rs::compiler::{Error as CompileError, Script, compile};
+use jsc_rs::compiler::{Script, compile};
 use jsc_rs::interpreter::Error;
 use std::process::Command;
 
@@ -404,28 +404,25 @@ fn native_method_values() {
     }
 }
 
-/// Programs that run natively and that this engine must refuse, not answer. Each prints
-/// something natively.
-const REFUSED: [&str; 1] = ["print(typeof new DataView(new ArrayBuffer(8)).hasOwnProperty)"];
+const INHERITED_PROPERTIES: &str = r#"print(typeof new DataView(new ArrayBuffer(8)).hasOwnProperty);
+let d = new DataView(new ArrayBuffer(8));
+print(d.hasOwnProperty === Object.prototype.hasOwnProperty, d.hasOwnProperty("byteLength"), d.hasOwnProperty("hasOwnProperty"));
+d.extra = 42;
+print(d.hasOwnProperty("extra"), d.extra);"#;
 
 #[test]
-fn unsupported_paths_fail_explicitly() {
-    for source in REFUSED {
-        // Either the compiler or the run refuses it, never a wrong answer.
-        let refused = match compile(&source.encode_utf16().collect::<Vec<_>>()) {
-            Err(CompileError::Unsupported { .. } | CompileError::Binding { .. }) => true,
-            Err(other) => panic!("{source}: {other:?}"),
-            Ok(script) => matches!(
-                script.execute_value(100_000),
-                Err(Error::Unsupported { .. })
-            ),
-        };
-        assert!(refused, "{source}");
-    }
+fn views_inherit_has_own_property() {
     assert_eq!(
-        lines("print(new DataView(new SharedArrayBuffer(8)).byteLength)"),
-        ["8"]
+        lines(INHERITED_PROPERTIES),
+        ["function", "true false false", "true 42"]
     );
+}
+
+const SHARED_VIEW: &str = "print(new DataView(new SharedArrayBuffer(8)).byteLength)";
+
+#[test]
+fn views_report_shared_buffer_length() {
+    assert_eq!(lines(SHARED_VIEW), ["8"]);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -519,21 +516,10 @@ fn native_programs() {
         CONSTRUCTOR,
         RESIZABLE,
         PROPERTIES,
+        INHERITED_PROPERTIES,
+        SHARED_VIEW,
         BUDGET,
     ] {
         assert!(!compare_with_native(program).is_empty(), "{program}");
-    }
-}
-
-/// What this engine refuses is what the native shell runs, so each refusal marks a real gap.
-#[test]
-#[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
-fn native_runs_what_this_engine_refuses() {
-    let (native, library) = live_binaries();
-    for source in REFUSED {
-        let file = program_file(source);
-        let output = run_program(&native, Some(&library), &file);
-        std::fs::remove_file(&file).expect("remove the program");
-        assert!(!output.is_empty(), "{source}");
     }
 }
