@@ -948,26 +948,99 @@ fn dense_protect_sparse_high_index_footprint_and_tail_reclamation() {
     assert_eq!(vm.state.borrow().protected.len(), 4096);
     vm.verify().unwrap();
 
-    // Unprotecting the high-index sparse cell trims trailing Nones and shrinks capacity.
+    // Unprotecting releases the heap root immediately in O(1); tail compaction
+    // is amortized to the next collection.
     assert_eq!(vm.unprotect(high), Ok(true));
+    assert_eq!(vm.stats().unwrap().protected_cells, 1);
+    assert_eq!(vm.stats().unwrap().heap_roots, 1);
+    assert_eq!(vm.state.borrow().protected.len(), 4096);
+    assert_eq!(collect(&vm).freed_cells, 1);
     {
         let st = vm.state.borrow();
         assert_eq!(st.protected.len(), 1);
         assert!(st.protected.capacity() <= 8);
     }
-    assert_eq!(collect(&vm).freed_cells, 1);
     assert!(alive(&vm, low));
     assert!(!alive(&vm, high));
     vm.verify().unwrap();
 
-    // Releasing the final protected cell reclaims the table to zero capacity.
+    // Releasing the final protected cell releases its root immediately and
+    // reclaims the table to zero capacity on collection.
     assert_eq!(vm.unprotect(low), Ok(true));
+    assert_eq!(vm.stats().unwrap().heap_roots, 0);
+    assert_eq!(collect(&vm).freed_cells, 1);
     {
         let st = vm.state.borrow();
         assert!(st.protected.is_empty());
         assert_eq!(st.protected.capacity(), 0);
     }
-    assert_eq!(collect(&vm).freed_cells, 1);
+    assert_eq!(vm.stats().unwrap().heap_roots, 0);
+    vm.verify().unwrap();
+}
+
+#[test]
+fn dense_protect_high_index_sparse_churn_avoids_tail_thrashing() {
+    let vm = TestVm::new();
+    let low = obj(&vm, 0);
+    vm.protect(low).unwrap();
+    for i in 1..=4096u32 {
+        let _ = obj(&vm, i);
+    }
+    let tip = obj(&vm, 4097);
+    assert_eq!(tip.handle().unwrap().index(), 4097);
+
+    // First protect grows the table once to fit `tip`.
+    vm.protect(tip).unwrap();
+    assert_eq!(vm.unprotect(tip), Ok(true));
+    let (stable_len, stable_cap, stable_ptr) = {
+        let st = vm.state.borrow();
+        (
+            st.protected.len(),
+            st.protected.capacity(),
+            st.protected.as_ptr(),
+        )
+    };
+    assert_eq!(stable_len, 4098);
+
+    // Repeated protect/unprotect at a sparse high index must stay O(1): no
+    // tail trimming, no resize, no reallocation, and prompt root release.
+    for _ in 0..2000 {
+        vm.protect(tip).unwrap();
+        assert_eq!(vm.protect_count(tip), Ok(1));
+        assert_eq!(vm.unprotect(tip), Ok(true));
+        assert_eq!(vm.protect_count(tip), Ok(0));
+    }
+    assert_eq!(vm.stats().unwrap().heap_roots, 1);
+    {
+        let st = vm.state.borrow();
+        assert_eq!(st.protected.len(), stable_len);
+        assert_eq!(st.protected.capacity(), stable_cap);
+        assert_eq!(st.protected.as_ptr(), stable_ptr);
+    }
+    vm.verify().unwrap();
+
+    // Collection frees the gap + unrooted tip and compacts the sparse tail.
+    assert_eq!(collect(&vm).freed_cells, 4097);
+    assert_eq!(vm.protect(tip), Err(VmError::Stale));
+    assert_eq!(vm.unprotect(tip), Err(VmError::Stale));
+    {
+        let st = vm.state.borrow();
+        assert_eq!(st.protected.len(), 1);
+        assert!(st.protected.capacity() <= 8);
+    }
+
+    // Reusing freed slots with bumped generations works cleanly after compaction.
+    let reused = obj(&vm, 5000);
+    vm.protect(reused).unwrap();
+    assert_eq!(vm.protect_count(reused), Ok(1));
+    assert_eq!(vm.unprotect(reused), Ok(true));
+    assert_eq!(vm.unprotect(low), Ok(true));
+    assert_eq!(collect(&vm).freed_cells, 2);
+    {
+        let st = vm.state.borrow();
+        assert!(st.protected.is_empty());
+        assert_eq!(st.protected.capacity(), 0);
+    }
     assert_eq!(vm.stats().unwrap().heap_roots, 0);
     vm.verify().unwrap();
 }
