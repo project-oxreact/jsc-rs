@@ -247,8 +247,14 @@ fn floats_and_bits() -> Program {
         ]
         .concat()
     };
-    // Mixes one i32 into local 3.
-    let mix = |value: Vec<u8>| [get(3), c32(31), vec![0x6c], value, vec![0x73], set(3)].concat();
+    // Mixes one i32 into local 3. The branch out of an empty block is never
+    // taken; it ends the compiled block, because the native emitter refuses
+    // one of more than 512 values.
+    let mix = |value: Vec<u8>| {
+        let split = [vec![0x02, 0x40], get(0), vec![0x45, 0x0d, 0, 0x0b]].concat();
+        let mixed = [get(3), c32(31), vec![0x6c], value, vec![0x73], set(3)].concat();
+        [mixed, split].concat()
+    };
     let mut body = Vec::new();
     for op in 0x61..=0x66u8 {
         body.extend(mix([pick64(0), pick64(1), vec![op]].concat()));
@@ -797,6 +803,21 @@ fn compiled_functions_agree_with_the_interpreter_at_every_fuel_value() {
                 program.name,
                 check.functions
             );
+            // With a native backend, the emitter took every block: otherwise
+            // its instruction forms are not what is being compared.
+            if cfg!(all(
+                feature = "baseline-jit",
+                target_arch = "x86_64",
+                target_os = "linux"
+            )) && !matches!(mode, Mode::Eager)
+            {
+                assert!(
+                    check.functions.iter().all(|f| f.ends_with("evaluated=-")),
+                    "{} {mode:?}: blocks left to the evaluator: {:#?}",
+                    program.name,
+                    check.functions
+                );
+            }
             assert!(
                 check.entered > 0,
                 "{} {mode:?}: never entered",
