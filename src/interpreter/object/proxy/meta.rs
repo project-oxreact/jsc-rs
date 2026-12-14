@@ -70,11 +70,6 @@ impl ObjectRef {
             let Some(proto) = args.get(1).filter(|v| prototype(v)) else {
                 return Err(runtime.throw_type_error(if object.is_some(){"Prototype value can only be an object or null"}else{"Reflect.setPrototypeOf requires the second argument be either an object or null"},site));
             };
-            // Installing another proxy on an ordinary prototype chain needs
-            // proxy dispatch inside the ordinary lookup loop.
-            if matches!(proto,R::Object(o) if o.is_proxy()) {
-                return Err(unsupported());
-            }
             let outer = object.map(|_| R::Object(self.clone()));
             let mut current = self.clone();
             for _ in 0..super::MAX_PROXY_CHAIN {
@@ -200,6 +195,11 @@ impl Trap {
     }
 
     fn same_prototype(&self, value: &R) -> Result<bool, Error> {
+        if self.target.is_proxy() {
+            let proto = self.target_prototype()?;
+            return Ok(proto.object().ok().map(ObjectRef::identity)
+                == value.object().ok().map(ObjectRef::identity));
+        }
         let proto = self
             .target
             .0

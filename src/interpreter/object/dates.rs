@@ -123,7 +123,6 @@ impl Realm {
 impl Runtime<'_> {
     pub(crate) fn create_date(&self, target: &R, prototype: &R, time: f64) -> Result<R, Error> {
         let parent = match prototype {
-            R::Object(o) if o.is_proxy() => return Err(proxy::unsupported()),
             R::Object(o) => o.identity(),
             _ => self.realm.constructor_roots(target)?.date,
         };

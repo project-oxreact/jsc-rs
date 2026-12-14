@@ -537,18 +537,20 @@ impl Runtime<'_> {
                     self.store_list(view, offset, length, site, |index| list_item(source, index))
                 }
             },
-            // Each character of the text is an item, and a BigInt view converts a character
-            // as a string, which this does not do yet.
-            text if text.is_string_like() && view.element_type().is_bigint() => {
-                Err(self.unsupported(site))
-            }
+            // Each character of the text is an item, which a BigInt view converts as a
+            // string and the other views as a number.
             text if text.is_string_like() => {
                 let units = text.try_string_units(crate::interpreter::HOST_STRING_LIMIT)?;
-                let digit = |index: u64| -> Result<R, Error> {
+                let bigint = view.element_type().is_bigint();
+                let character = |index: u64| -> Result<R, Error> {
                     let unit = units[index as usize];
-                    Ok(Word::from_number_purified(crate::number::to_number(&[unit])).into())
+                    Ok(if bigint {
+                        R::String(vec![unit].into())
+                    } else {
+                        Word::from_number_purified(crate::number::to_number(&[unit])).into()
+                    })
                 };
-                self.store_list(view, offset, units.len() as u64, site, digit)
+                self.store_list(view, offset, units.len() as u64, site, character)
             }
             scalar
                 if scalar

@@ -205,7 +205,6 @@ impl Runtime<'_> {
                     Some(maximum.try_to_number()? as u64)
                 };
                 let parent = match prototype {
-                    R::Object(o) if o.is_proxy() => return Err(self.unsupported(site)),
                     R::Object(o) => o.identity(),
                     _ => {
                         let mut target = target.clone();

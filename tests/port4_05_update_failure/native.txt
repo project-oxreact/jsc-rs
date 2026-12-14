@@ -1,0 +1,38 @@
+postfix inc RangeError,object,true,unset
+prefix inc RangeError,object,true,unset
+postfix dec RangeError,object,true,unset
+prefix dec RangeError,object,true,unset
+statement RangeError,object,true
+let and block RangeError,true
+finally sees original true
+for update RangeError,1,true
+for let update RangeError,1,true
+converts once per attempt 2,object
+order before,valueOf,catch,object
+valueOf reassigns then fails RangeError,true
+valueOf reassigns then succeeds 1,2,bigint
+valueOf throws RangeError,true
+valueOf gives symbol TypeError,true
+no primitive TypeError,true
+toPrimitive RangeError,true,number
+toString number,4,5
+reentry succeeds 20,21,2
+reentry inner fails RangeError,true,5,6,2
+reentry outer fails RangeError,3,bigint,2
+captured read in valueOf true,true
+captured written by closure RangeError,true
+captured success 7,8,bigint
+parameter RangeError,true
+strict parameter RangeError,true,true
+mapped arguments RangeError,true,true
+function name RangeError,function,true
+class name RangeError,function,true
+member RangeError,true,RangeError,true
+private field RangeError,true
+with RangeError,true
+eval RangeError,true
+generator RangeError,true,true
+script var RangeError true
+script let RangeError true
+script block RangeError true
+success values number:3,number:4,bigint:4,bigint:4,number:4,number:3,number:0,number:1

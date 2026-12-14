@@ -765,7 +765,6 @@ impl Runtime<'_> {
         time: PlainTime,
     ) -> Result<R, Error> {
         let parent = match prototype {
-            R::Object(object) if object.is_proxy() => return Err(proxy::unsupported()),
             R::Object(object) => object.identity(),
             _ => {
                 self.realm
@@ -803,7 +802,6 @@ impl Runtime<'_> {
         duration: Duration,
     ) -> Result<R, Error> {
         let parent = match prototype {
-            R::Object(object) if object.is_proxy() => return Err(proxy::unsupported()),
             R::Object(object) => object.identity(),
             _ => {
                 self.realm
@@ -867,7 +865,6 @@ impl Runtime<'_> {
         exact: ExactTime,
     ) -> Result<R, Error> {
         let parent = match prototype {
-            R::Object(object) if object.is_proxy() => return Err(proxy::unsupported()),
             R::Object(object) => object.identity(),
             _ => {
                 self.realm
@@ -933,7 +930,6 @@ impl Runtime<'_> {
         date: PlainDate,
     ) -> Result<R, Error> {
         let parent = match prototype {
-            R::Object(object) if object.is_proxy() => return Err(proxy::unsupported()),
             R::Object(object) => object.identity(),
             _ => {
                 self.realm

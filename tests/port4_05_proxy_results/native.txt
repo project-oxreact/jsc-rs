@@ -1,0 +1,24 @@
+proxy descriptor {"value":1,"writable":true,"enumerable":true,"configurable":true} d has enumerable,d get enumerable,d has configurable,d get configurable,d has value,d get value,d has writable,d get writable,d has get,d has set |
+getter descriptor {"value":2,"writable":false,"enumerable":false,"configurable":true} value |
+inherited getter {"writable":false,"enumerable":true,"configurable":true} enumerable |
+proxy prototype {"value":3,"writable":false,"enumerable":false,"configurable":true} p has enumerable,p has configurable,p get configurable,p has value,p get value,p has writable,p has get,p has set |
+throwing getter threw RangeError boom  |
+mixed descriptor threw TypeError Invalid property.  'value' present on property with getter or setter. m has enumerable,m has configurable,m has value,m get value,m has writable,m has get,m get get,m has set |
+bad getter threw TypeError Getter must be a function. g has enumerable,g has configurable,g has value,g has writable,g has get,g get get |
+invariant threw TypeError Result from 'getOwnPropertyDescriptor' can't be non-configurable when the 'target' doesn't have it as an own property or if it is a configurable own property on 'target' i has enumerable,i has configurable,i get configurable,i has value,i has writable,i has get,i has set |
+accessor result ["function",true,true,false] a has enumerable,a has configurable,a get configurable,a has value,a has writable,a has get,a get get,a has set |
+keys filter ["a"] k has enumerable,k get enumerable,k has configurable,k get configurable,k has value,k get value,k has writable,k get writable,k has get,k has set |
+nested target {"value":1,"writable":true,"enumerable":true,"configurable":true} t has enumerable,t get enumerable,t has configurable,t get configurable,t has value,t get value,t has writable,t get writable,t has get,t has set,outer |
+set through 5 s has enumerable,s get enumerable,s has configurable,s get configurable,s has value,s get value,s has writable,s get writable,s has get,s has set |
+getter element ["a"] 0 |
+getter length ["x"] length |
+object length ["x"] valueOf |
+proxy list ["x","y"] l get length,l get 0,l get 1 |
+function list ["m","n"]  |
+non-string element threw TypeError Proxy handler's 'ownKeys' method must return an array-like object containing only Strings and Symbols  |
+duplicate threw TypeError Proxy handler's 'ownKeys' trap result must not contain any duplicate names u get length,u get 0,u get 1 |
+huge missing threw TypeError Proxy handler's 'ownKeys' method must return an array-like object containing only Strings and Symbols  |
+array getter ["z"]  |
+wrapping handler [{"value":1,"writable":true,"enumerable":true,"configurable":true},["a","b"]] getOwnPropertyDescriptor,has,get,has,get,has,get,has,get,has,has,ownKeys,get,get,get,getOwnPropertyDescriptor,has,get,has,get,has,get,has,get,has,has,getOwnPropertyDescriptor,has,get,has,get,has,get,has,get,has,has |
+target order {"value":1,"writable":true,"enumerable":true,"configurable":true} trap,target gOPD,target isExtensible,o has enumerable,o get enumerable,o has configurable,o get configurable,o has value,o get value,o has writable,o get writable,o has get,o has set |
+many 300  |

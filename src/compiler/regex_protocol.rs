@@ -76,6 +76,15 @@
 use super::*;
 use interpreter::{ObjectMethod, RegexStep, WellKnown};
 
+/// How `RegExp` was reached, which decides the identity check and whether
+/// new.target chooses the prototype.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RegExpForm {
+    Call,
+    Construct,
+    Derived,
+}
+
 impl Compiler<'_> {
     fn regex_step(&mut self, step: RegexStep, args: &[i32]) -> Result<i32> {
         self.emit_call(Callee::Host(Host::RegexStep(step)), args, (0, 0), false)
@@ -484,28 +493,68 @@ impl Compiler<'_> {
         Ok(text)
     }
 
-    // A subclass used as its own species must receive a branded object
-    // whose prototype supplies the subclass exec. For a branded pattern
-    // JSC snapshots its matcher before looking up new.target.prototype.
-    pub(super) fn derived_regexp(&mut self, first: i32) -> Result<i32> {
+    /// `RegExp` with an object argument, or a new.target of its own, in JSC's
+    /// `constructRegExp` order: IsRegExp, then for a plain call the
+    /// `constructor` check, then the matcher or `source` and `flags`.
+    ///
+    /// A subclass used as its own species must receive a branded object
+    /// whose prototype supplies the subclass exec. For a branded pattern
+    /// JSC snapshots its matcher before looking up new.target.prototype.
+    pub(super) fn regexp_constructor_frame(&mut self, first: i32, form: RegExpForm) -> Result<i32> {
         let target = first - 1;
         let source = self.snapshot(first)?;
         let flags = self.snapshot(first + 1)?;
+        let result = self.local()?;
+        let prototype = self.local()?;
         let ordinary = self.out.new_label();
         let fake = self.out.new_label();
         let install = self.out.new_label();
+        let done = self.out.new_label();
         let missing = self.constant(Word::UNDEFINED)?;
         let object = self.conversion_test("op_is_object", first)?;
         self.out
             .branch(opcode("op_jfalse"), &[Register(object)], ordinary)?;
-        let is_regex = self.protocol_member(first, WellKnown::Match)?;
+        let matcher = self.protocol_member(first, WellKnown::Match)?;
         let branded =
             self.emit_call(Callee::Host(Host::IsBuiltInRegExp), &[first], (0, 0), false)?;
+        if form == RegExpForm::Call {
+            let construct = self.out.new_label();
+            let decided = self.out.new_label();
+            self.out.branch(
+                opcode("op_jnstricteq"),
+                &[Register(flags), Register(missing)],
+                construct,
+            )?;
+            // IsRegExp: a defined @@match decides, else the matcher does.
+            let is_regexp = self.snapshot(matcher)?;
+            self.out.branch(
+                opcode("op_jnstricteq"),
+                &[Register(matcher), Register(missing)],
+                decided,
+            )?;
+            self.mov(is_regexp, branded)?;
+            self.out.bind(decided)?;
+            self.out
+                .branch(opcode("op_jfalse"), &[Register(is_regexp)], construct)?;
+            let constructor = self.iterator_member(first, "constructor")?;
+            let callee = self.snapshot(interpreter::CALLEE as i32)?;
+            self.out.branch(
+                opcode("op_jnstricteq"),
+                &[Register(constructor), Register(callee)],
+                construct,
+            )?;
+            self.mov(result, first)?;
+            self.out.branch(opcode("op_jmp"), &[], done)?;
+            self.out.bind(construct)?;
+        }
         self.out
             .branch(opcode("op_jfalse"), &[Register(branded)], fake)?;
         let snapshot = self.regex_step(RegexStep::Construct, &[first, missing])?;
-        let prototype = self.iterator_member(target, "prototype")?;
-        let result = self.snapshot(snapshot)?;
+        if form == RegExpForm::Derived {
+            let parent = self.iterator_member(target, "prototype")?;
+            self.mov(prototype, parent)?;
+        }
+        self.mov(result, snapshot)?;
         self.out.branch(
             opcode("op_jstricteq"),
             &[Register(flags), Register(missing)],
@@ -517,7 +566,7 @@ impl Compiler<'_> {
         self.out.branch(opcode("op_jmp"), &[], install)?;
         self.out.bind(fake)?;
         self.out
-            .branch(opcode("op_jfalse"), &[Register(is_regex)], ordinary)?;
+            .branch(opcode("op_jfalse"), &[Register(matcher)], ordinary)?;
         let value = self.iterator_member(first, "source")?;
         self.mov(source, value)?;
         self.out.branch(
@@ -533,10 +582,18 @@ impl Compiler<'_> {
         let options = self.optional_regexp_text(flags)?;
         let fresh = self.regex_step(RegexStep::Construct, &[pattern, options])?;
         self.mov(result, fresh)?;
-        let parent = self.iterator_member(target, "prototype")?;
-        self.mov(prototype, parent)?;
+        if form == RegExpForm::Derived {
+            let parent = self.iterator_member(target, "prototype")?;
+            self.mov(prototype, parent)?;
+        }
         self.out.bind(install)?;
-        self.regex_step(RegexStep::SetPrototype, &[result, target, prototype])
+        if form == RegExpForm::Derived {
+            let installed =
+                self.regex_step(RegexStep::SetPrototype, &[result, target, prototype])?;
+            self.mov(result, installed)?;
+        }
+        self.out.bind(done)?;
+        Ok(result)
     }
 
     fn protocol_species(&mut self, rx: i32, intrinsic: i32) -> Result<i32> {

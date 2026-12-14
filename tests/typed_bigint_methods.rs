@@ -13,8 +13,7 @@
 //!     cargo test --test typed_bigint_methods -- --include-ignored
 //! ```
 
-use jsc_rs::compiler::{Error as CompileError, Script, compile};
-use jsc_rs::interpreter::Error;
+use jsc_rs::compiler::{Script, compile};
 use std::process::Command;
 
 /// The programs both shells run, one independent statement per line, and what the pinned native
@@ -213,18 +212,6 @@ fn lines(source: &str) -> Vec<String> {
     out
 }
 
-/// Whether this engine refuses `source` outright, as opposed to running it.
-fn refused(source: &str) -> bool {
-    match compile(&source.encode_utf16().collect::<Vec<_>>()) {
-        Err(CompileError::Unsupported { .. } | CompileError::Binding { .. }) => true,
-        Err(other) => panic!("{source}: {other:?}"),
-        Ok(script) => matches!(
-            script.execute_value(10_000_000),
-            Err(Error::Unsupported { .. })
-        ),
-    }
-}
-
 #[test]
 fn the_corpus_prints_what_the_native_shell_printed() {
     let out = lines(CORPUS);
@@ -276,13 +263,11 @@ fn inherited_typed_methods() {
     }
 }
 
-const REFUSED: [&str; 1] = ["var a = new BigInt64Array(5); a.set('12'); print(a + '')"];
-
+/// `set` reads a string source as an array-like of one-character strings.
 #[test]
-fn unsupported_paths_fail_explicitly() {
-    for source in REFUSED {
-        assert!(refused(source), "{source}");
-    }
+fn set_converts_the_characters_of_a_string() {
+    let source = "var a = new BigInt64Array(5); a.set('12'); print(a + '')";
+    assert_eq!(lines(source), ["1,2,0,0,0"]);
 }
 
 /// The scan of a large array is bounded by its length, which the storage limits bound: 2 Mi
@@ -386,21 +371,12 @@ fn native_programs() {
         (ALIAS, &ALIAS_OUT[..]),
         (RESIZE, &RESIZE_OUT[..]),
         (LARGE, &LARGE_OUT[..]),
+        (
+            "var a = new BigInt64Array(5); a.set('12'); print(a + '')",
+            &["1,2,0,0,0"][..],
+        ),
     ] {
         let output = compare_with_native(program);
         assert_eq!(output.lines().collect::<Vec<_>>(), expected, "{program}");
-    }
-}
-
-/// What this engine refuses is what the native shell runs, so each refusal marks a real gap.
-#[test]
-#[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
-fn native_runs_what_this_engine_refuses() {
-    let (native, library) = live_binaries();
-    for source in REFUSED {
-        let file = program_file(source);
-        let output = run_program(&native, Some(&library), &file);
-        std::fs::remove_file(&file).expect("remove the program");
-        assert!(!output.is_empty(), "{source}");
     }
 }

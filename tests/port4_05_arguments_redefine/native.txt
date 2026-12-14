@@ -1,0 +1,14 @@
+accessor => 1,7,function,,,true,true
+accessor then write formal => 9,7
+accessor then data => 9,3,9,4
+setter => 1,5,
+readonly => 9,1,undefined,1,false,true,true
+readonly with value => 3,9,3
+readonly configurable redefine => 3,4
+value keeps alias => 3,9
+refused redefine keeps alias => false,9
+accessor then delete => true,9,2
+defineProperties => 8,9,7,2
+over proxy => 1,7
+unsupplied => 3,7
+escaped closure => 5

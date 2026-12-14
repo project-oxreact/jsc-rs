@@ -471,6 +471,14 @@ impl ObjectRef {
             .get_prototype_of(self.0.id)
             .map_err(|_| Error::Property)?;
         while let Some(id) = current {
+            // A proxy on the chain can answer for any index.
+            if space
+                .proxy_slots(id)
+                .map_err(|_| Error::Property)?
+                .is_some()
+            {
+                return Ok(true);
+            }
             if let Some(indices) = space.array_own_indices(id).map_err(|_| Error::Property)? {
                 if !indices.is_empty() {
                     return Ok(true);

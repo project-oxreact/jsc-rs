@@ -84,7 +84,7 @@ pub(super) struct Prototypes {
     array_slice: Value,
     array_splice: Value,
     array_concat: Value,
-    array_to_string: Value,
+    pub(super) array_to_string: Value,
     array_join: Value,
     array_push: Value,
     array_pop: Value,
@@ -564,16 +564,39 @@ impl Realm {
             error_constructors[kind] = constructor;
         }
         self.define_tag(bigint, "BigInt")?;
+        // A proxy receiver runs traps, so its access goes back to the VM frame
+        // of the same function. Each body learns its own id once allocated.
+        let getter_id = Rc::new(std::cell::Cell::new(Value::UNDEFINED));
+        let setter_id = Rc::new(std::cell::Cell::new(Value::UNDEFINED));
+        let own = getter_id.clone();
         let getter = space.new_function(
-            Rc::new(|space, call| Ok(space.get_prototype_of(call.this)?.unwrap_or(Value::NULL))),
+            Rc::new(move |space, call| {
+                if space.proxy_slots(call.this)?.is_some() {
+                    return Err(ObjError::ScriptAccessor {
+                        callee: own.get(),
+                        receiver: call.this,
+                        argument: None,
+                    });
+                }
+                Ok(space.get_prototype_of(call.this)?.unwrap_or(Value::NULL))
+            }),
             vec![],
         )?;
+        getter_id.set(getter);
+        let own = setter_id.clone();
         let weak = Rc::downgrade(self);
         let setter = space.new_function(
-            Rc::new(move |_space, call| {
+            Rc::new(move |space, call| {
                 let Some(&value) = call.args.first() else {
                     return Ok(Value::UNDEFINED);
                 };
+                if space.proxy_slots(call.this)?.is_some() {
+                    return Err(ObjError::ScriptAccessor {
+                        callee: own.get(),
+                        receiver: call.this,
+                        argument: Some(value),
+                    });
+                }
                 let realm = weak.upgrade().ok_or(ObjError::NotAnObject)?;
                 let proto = if value == Value::NULL {
                     None
@@ -589,6 +612,7 @@ impl Realm {
             }),
             vec![],
         )?;
+        setter_id.set(setter);
         // Keep the object-space callbacks for ordinary inherited property
         // access. Extracted accessors also need callable VM frames so that
         // .call and .apply preserve primitive and nullish receivers.

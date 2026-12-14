@@ -10,7 +10,6 @@
 //! ```
 
 use jsc_rs::compiler::{Script, compile};
-use jsc_rs::interpreter::Error;
 use std::process::Command;
 
 /// RFC 4648 vectors, both alphabets, padding on and off, and an empty view.
@@ -191,20 +190,16 @@ fn other_views_do_not_inherit_the_uint8_method() {
     assert_eq!(lines(OTHER_VIEW), ["undefined", "false"]);
 }
 
-/// A getter in the options object needs a script call this engine refuses,
-/// never a stand-in.
 #[test]
-fn option_getters_are_refused() {
-    for source in [
-        "new Uint8Array(2).toBase64({get alphabet() { return 'base64' }})",
-        "new Uint8Array(2).toBase64({get omitPadding() { return true }})",
-    ] {
-        let result = script(source).execute_value(10_000);
-        assert!(
-            matches!(result, Err(Error::Unsupported { .. })),
-            "{source}: {result:?}"
-        );
-    }
+fn option_getters_run() {
+    // Outputs recorded from the native shell.
+    assert_eq!(
+        lines(
+            "print(new Uint8Array(2).toBase64({get alphabet() { return 'base64' }}));
+             print(new Uint8Array(2).toBase64({get omitPadding() { return true }}))"
+        ),
+        ["AAA=", "AAA"]
+    );
 }
 
 /// Read as a value the method is a function; called bare it has no receiver.

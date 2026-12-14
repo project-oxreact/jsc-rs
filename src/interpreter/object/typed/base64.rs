@@ -50,16 +50,15 @@
 //! length is bounded by the pinned encoder input maximum, so no path panics
 //! or allocates without a bound.
 //!
-//! Conversions here run no user code: a getter, a `valueOf` on `omitPadding`
-//! or a non-primitive `alphabet` that would need script is refused as
-//! `Unsupported`, as everywhere else in this engine.
+//! Calls from script read an options object in bytecode, so its getters run.
+//! A host call without that frame refuses a getter as `Unsupported`.
 
 use super::*;
 use crate::buffers::{
     ArrayBuffer, Base64DecodeOptions, Base64EncodeOptions, ElementType, LastChunkHandling,
     TypedArray,
 };
-use crate::interpreter::HOST_STRING_LIMIT;
+use crate::interpreter::{HOST_STRING_LIMIT, Uint8Function, Uint8Step};
 use crate::objects::ObjError;
 
 /// The pinned context of every `toBase64` error message.
@@ -117,22 +116,7 @@ impl Runtime<'_> {
         };
         let mut options = Base64EncodeOptions::default();
         let alphabet = self.intrinsic_option(object, "alphabet", site)?;
-        if !alphabet.as_scalar().is_some_and(Word::is_undefined) {
-            let Some(units) = alphabet.as_utf16() else {
-                return Err(self.throw_type_error(
-                    &format!("{CONTEXT} requires that alphabet be \"base64\" or \"base64url\""),
-                    site,
-                ));
-            };
-            if units == "base64url".encode_utf16().collect::<Vec<_>>() {
-                options.url = true;
-            } else if units != "base64".encode_utf16().collect::<Vec<_>>() {
-                return Err(self.throw_type_error(
-                    &format!("{CONTEXT} requires that alphabet be \"base64\" or \"base64url\""),
-                    site,
-                ));
-            }
-        }
+        options.url = self.base64_alphabet(&alphabet, CONTEXT, site)?;
         let omit_padding = self.intrinsic_option(object, "omitPadding", site)?;
         // ToBoolean of the value. An object whose conversion would run user
         // code is refused instead of reading a wrong truth value.
@@ -207,37 +191,10 @@ impl Runtime<'_> {
         };
         let mut options = Base64DecodeOptions::default();
         let alphabet = self.intrinsic_option(object, "alphabet", site)?;
-        if !alphabet.as_scalar().is_some_and(Word::is_undefined) {
-            let Some(units) = alphabet.as_utf16() else {
-                return Err(self.throw_type_error(
-                    &format!("{context} requires that alphabet be \"base64\" or \"base64url\""),
-                    site,
-                ));
-            };
-            if units == "base64url".encode_utf16().collect::<Vec<_>>() {
-                options.url = true;
-            } else if units != "base64".encode_utf16().collect::<Vec<_>>() {
-                return Err(self.throw_type_error(
-                    &format!("{context} requires that alphabet be \"base64\" or \"base64url\""),
-                    site,
-                ));
-            }
-        }
+        options.url = self.base64_alphabet(&alphabet, context, site)?;
         let handling = self.intrinsic_option(object, "lastChunkHandling", site)?;
-        if !handling.as_scalar().is_some_and(Word::is_undefined) {
-            let Some(units) = handling.as_utf16() else {
-                return Err(self.throw_type_error(&lch_message(context), site));
-            };
-            let wanted = lch_message(context);
-            let text = String::from_utf16_lossy(units);
-            options.last_chunk_handling = match text.as_str() {
-                "strict" => LastChunkHandling::Strict,
-                "stop-before-partial" => LastChunkHandling::StopBeforePartial,
-                "loose" => LastChunkHandling::Loose,
-                _ => {
-                    return Err(self.throw_type_error(&wanted, site));
-                }
-            };
+        if let Some(handling) = self.base64_chunk_handling(&handling, context, site)? {
+            options.last_chunk_handling = handling;
         }
         Ok(options)
     }
@@ -288,6 +245,108 @@ impl Runtime<'_> {
         object.put("read".into(), number(outcome.read), true, false)?;
         object.put("written".into(), number(outcome.written), true, false)?;
         Ok(result)
+    }
+
+    /// Whether `alphabet` selects base64url, or the pinned `TypeError`.
+    fn base64_alphabet(&self, value: &R, context: &str, site: Site<'_>) -> Result<bool, Error> {
+        if value.as_scalar().is_some_and(Word::is_undefined) {
+            return Ok(false);
+        }
+        match value.as_utf16().map(String::from_utf16_lossy).as_deref() {
+            Some("base64") => Ok(false),
+            Some("base64url") => Ok(true),
+            _ => Err(self.throw_type_error(
+                &format!("{context} requires that alphabet be \"base64\" or \"base64url\""),
+                site,
+            )),
+        }
+    }
+
+    fn base64_chunk_handling(
+        &self,
+        value: &R,
+        context: &str,
+        site: Site<'_>,
+    ) -> Result<Option<LastChunkHandling>, Error> {
+        if value.as_scalar().is_some_and(Word::is_undefined) {
+            return Ok(None);
+        }
+        Ok(Some(
+            match value.as_utf16().map(String::from_utf16_lossy).as_deref() {
+                Some("strict") => LastChunkHandling::Strict,
+                Some("stop-before-partial") => LastChunkHandling::StopBeforePartial,
+                Some("loose") => LastChunkHandling::Loose,
+                _ => return Err(self.throw_type_error(&lch_message(context), site)),
+            },
+        ))
+    }
+
+    /// The bytecode steps that read an options object, so that its getters
+    /// run in the pinned order between the other checks. The values they
+    /// return are packed into a plain record for the body to read.
+    pub(crate) fn uint8_option_step(
+        &self,
+        function: Uint8Function,
+        step: Uint8Step,
+        args: &[R],
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        let encode = function == Uint8Function::ToBase64;
+        let context = match function {
+            Uint8Function::ToBase64 => CONTEXT,
+            Uint8Function::FromBase64 => FROM_CONTEXT,
+            _ => "Uint8Array.prototype.setFromBase64",
+        };
+        let argument = |index| args.get(index).unwrap_or(&UNDEFINED);
+        match step {
+            // The checks that precede the first `Get`; the answer is whether
+            // there is an options object to read.
+            Uint8Step::Check => {
+                if function != Uint8Function::FromBase64
+                    && !matches!(argument(0), R::Object(view) if view.is_uint8_array())
+                {
+                    let message = format!("{context} requires that |this| be a Uint8Array");
+                    return Err(self.throw_type_error(&message, site));
+                }
+                if !encode && !argument(1).is_string_like() {
+                    return Err(
+                        self.throw_type_error(&format!("{context} requires a string"), site)
+                    );
+                }
+                let options = argument(if encode { 1 } else { 2 });
+                if options.as_scalar().is_some_and(Word::is_undefined) {
+                    return Ok(Word::FALSE.into());
+                }
+                if !matches!(options, R::Object(_)) {
+                    let message = format!("{context} requires that options be an object");
+                    return Err(self.throw_type_error(&message, site));
+                }
+                Ok(Word::TRUE.into())
+            }
+            Uint8Step::Alphabet => {
+                self.base64_alphabet(argument(0), context, site)?;
+                Ok(argument(0).clone())
+            }
+            Uint8Step::Second if encode => Ok(Word::from_bool(argument(0).truthy()).into()),
+            Uint8Step::Second => {
+                self.base64_chunk_handling(argument(0), context, site)?;
+                Ok(argument(0).clone())
+            }
+            Uint8Step::Pack => {
+                let record = self.realm().create(None)?;
+                let R::Object(object) = &record else {
+                    return Err(Error::Heap);
+                };
+                let second = if encode {
+                    "omitPadding"
+                } else {
+                    "lastChunkHandling"
+                };
+                object.put("alphabet".into(), argument(0).clone(), true, true)?;
+                object.put(second.into(), argument(1).clone(), true, true)?;
+                Ok(record)
+            }
+        }
     }
 
     /// `[[Get]]` of an options property that refuses a getter (which would

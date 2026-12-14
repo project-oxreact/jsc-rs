@@ -2,7 +2,7 @@
 //! Own-key enumeration through nested proxies. An absent intermediate
 //! `ownKeys` trap forwards to the inner trap, preserving string/symbol
 //! filtering, revocation order and own-key invariants. Outer-trap validation
-//! that would need a nested key lookup stays explicitly unsupported.
+//! that would need a nested key lookup runs the target's own trap.
 
 use std::ffi::OsStr;
 use std::path::PathBuf;
@@ -103,23 +103,36 @@ fn nested_proxy_own_keys_match_native() {
 }
 
 #[test]
-fn outer_trap_validation_over_a_proxy_target_is_explicitly_unsupported() {
-    for source in [
-        r#"
+fn outer_trap_validation_runs_over_a_proxy_target() {
+    // Recorded from the pinned native shell.
+    for (source, expected) in [
+        (
+            r#"
         var inner = new Proxy({x:1}, { ownKeys(t) { return Reflect.ownKeys(t); } });
         var outer = new Proxy(inner, { ownKeys(t) { return Reflect.ownKeys(t); } });
-        Object.keys(outer);
+        print(show(Object.keys(outer)));
         "#,
-        r#"
+            "[\"x\"]\n",
+        ),
+        (
+            r#"
         var inner = new Proxy({x:1}, { ownKeys(t) { return Reflect.ownKeys(t); } });
         var outer = new Proxy(inner, { ownKeys(t) { return Reflect.ownKeys(t); } });
-        Reflect.ownKeys(outer);
+        print(show(Reflect.ownKeys(outer)));
         "#,
+            "[\"x\"]\n",
+        ),
     ] {
-        let output = run_script(OsStr::new(env!("CARGO_BIN_EXE_jsc")), None, source);
-        assert!(!output.status.success(), "{output:?}");
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.contains("Unsupported"), "{stderr}");
-        assert!(!stderr.contains("Heap"), "{stderr}");
+        let program = format!("{SHOW}{source}");
+        let output = run_script(OsStr::new(env!("CARGO_BIN_EXE_jsc")), None, &program);
+        assert_success("rust nested proxy target", &output);
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            expected,
+            "{source}"
+        );
     }
 }
+
+const SHOW: &str = r#"function show(v) { return typeof v === "object" && v ? JSON.stringify(v) : String(v); }
+"#;

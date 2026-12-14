@@ -309,97 +309,7 @@ impl Realm {
     }
 
     fn syntax_error(self: &Rc<Self>, error: CompileError, offset: usize) -> Error {
-        let message = match error {
-            CompileError::PatternTooLarge => {
-                "Invalid regular expression: regular expression too large".to_owned()
-            }
-            CompileError::QuantifierOutOfOrder => {
-                "Invalid regular expression: numbers out of order in {} quantifier".to_owned()
-            }
-            CompileError::QuantifierWithoutAtom => {
-                "Invalid regular expression: nothing to repeat".to_owned()
-            }
-            CompileError::QuantifierTooLarge => {
-                "Invalid regular expression: number too large in {} quantifier".to_owned()
-            }
-            CompileError::MissingParentheses => "Invalid regular expression: missing )".to_owned(),
-            CompileError::ParenthesesUnmatched => {
-                "Invalid regular expression: unmatched parentheses".to_owned()
-            }
-            CompileError::ParenthesesTypeInvalid => {
-                "Invalid regular expression: invalid group specifier name".to_owned()
-            }
-            CompileError::CharacterClassUnmatched => {
-                "Invalid regular expression: missing terminating ] for character class".to_owned()
-            }
-            CompileError::CharacterClassRangeOutOfOrder => {
-                "Invalid regular expression: range out of order in character class".to_owned()
-            }
-            CompileError::EscapeUnterminated => {
-                "Invalid regular expression: \\ at end of pattern".to_owned()
-            }
-            CompileError::InvalidRegularExpressionFlags => {
-                "Invalid flags supplied to RegExp constructor.".to_owned()
-            }
-            CompileError::InvalidUnicodeEscape => {
-                "Invalid regular expression: invalid escaped character for Unicode pattern"
-                    .to_owned()
-            }
-            CompileError::InvalidUnicodeEscapeSequence => {
-                "Invalid regular expression: invalid Unicode \\u escape".to_owned()
-            }
-            CompileError::InvalidUnicodeCodePointEscape => {
-                "Invalid regular expression: invalid Unicode code point \\u{} escape".to_owned()
-            }
-            CompileError::InvalidUnicodePropertyExpression => {
-                "Invalid regular expression: invalid property expression".to_owned()
-            }
-            CompileError::InvalidControlEscape => {
-                "Invalid regular expression: invalid \\c escape for Unicode pattern".to_owned()
-            }
-            CompileError::InvalidBackreference => {
-                "Invalid regular expression: invalid backreference for Unicode pattern".to_owned()
-            }
-            CompileError::InvalidOctalEscape => {
-                "Invalid regular expression: invalid octal escape for Unicode pattern".to_owned()
-            }
-            CompileError::InvalidClassSetCharacter
-            | CompileError::InvalidClassSetOperation
-            | CompileError::ClassStringDisjunctionUnmatched
-            | CompileError::NegatedClassSetMayContainStrings => {
-                format!("Invalid regular expression: {error}")
-            }
-            CompileError::InvalidRange => {
-                "Invalid regular expression: invalid range in character class for Unicode pattern"
-                    .to_owned()
-            }
-            CompileError::InvalidQuantifier => {
-                "Invalid regular expression: invalid quantifier".to_owned()
-            }
-            CompileError::InvalidModifier => {
-                "Invalid regular expression: invalid regular expression modifier".to_owned()
-            }
-            CompileError::UnrecognizedGroup => {
-                "Invalid regular expression: unrecognized character after (?".to_owned()
-            }
-            CompileError::DuplicateGroupName => {
-                "Invalid regular expression: duplicate group specifier name".to_owned()
-            }
-            CompileError::InvalidNamedBackreference => {
-                "Invalid regular expression: invalid \\k<> named backreference".to_owned()
-            }
-            CompileError::IncompleteQuantifier => {
-                "Invalid regular expression: incomplete {} quantifier for Unicode pattern"
-                    .to_owned()
-            }
-            CompileError::UnmatchedBracket => {
-                "Invalid regular expression: unmatched ] or } bracket for Unicode pattern"
-                    .to_owned()
-            }
-            CompileError::Unsupported(feature) => {
-                format!("Unsupported regular expression feature: {feature}")
-            }
-        };
+        let message = error.syntax_message();
         match self.exception("SyntaxError", R::text(&message)) {
             Ok(value) => Error::Thrown { offset, value },
             Err(error) => error,
@@ -727,6 +637,12 @@ impl Realm {
             false,
         )?;
         array.put(property(INPUT), R::String(input.clone()), true, false)?;
+        if named_groups.is_empty() {
+            array.put(property(GROUPS), Word::UNDEFINED.into(), true, false)?;
+        } else {
+            let groups = self.regex_named_groups_object(matched, input, named_groups, false)?;
+            array.put(property(GROUPS), R::Object(groups), true, false)?;
+        }
         if let Some(indices) = &matched.indices {
             let count = u32::try_from(indices.len()).map_err(|_| unsupported(offset))?;
             let R::Object(indices_array) = self.create(Some(count))? else {
@@ -756,17 +672,13 @@ impl Realm {
                 };
                 indices_array.put(PropertyKey::from(index.to_string()), value, true, false)?;
             }
-            if !named_groups.is_empty() {
-                let groups = self.regex_named_groups_object(matched, input, named_groups, true)?;
-                indices_array.put(property(GROUPS), R::Object(groups), true, false)?;
-            }
+            let groups = if named_groups.is_empty() {
+                Word::UNDEFINED.into()
+            } else {
+                R::Object(self.regex_named_groups_object(matched, input, named_groups, true)?)
+            };
+            indices_array.put(property(GROUPS), groups, true, false)?;
             array.put(property(INDICES), R::Object(indices_array), true, false)?;
-        }
-        if named_groups.is_empty() {
-            array.put(property(GROUPS), Word::UNDEFINED.into(), true, false)?;
-        } else {
-            let groups = self.regex_named_groups_object(matched, input, named_groups, false)?;
-            array.put(property(GROUPS), R::Object(groups), true, false)?;
         }
         Ok(R::Object(array))
     }

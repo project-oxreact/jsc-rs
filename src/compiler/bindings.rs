@@ -1114,6 +1114,9 @@ impl Compiler<'_> {
             );
         }
         let target = self.target(p, id, depth)?;
+        // `read_target` gives a copy, even of a local, and it must stay one:
+        // `to_numeric` writes the primitive of an object back to its operand,
+        // and the target keeps the object unless the whole update succeeds.
         let (target, dst) = self.read_target(target)?;
         let old = self.local()?;
         self.emit(

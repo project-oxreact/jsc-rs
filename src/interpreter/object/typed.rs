@@ -541,6 +541,12 @@ impl Realm {
             } else {
                 self.dynamic_intrinsic(function, name, HostConstructor::Builtin(frame))?
             };
+            // %TypedArray%.prototype.toString is %Array.prototype.toString%.
+            let value = if name == "toString" {
+                roots.array_to_string
+            } else {
+                value
+            };
             define(shared, name, value, true)?;
         }
         let mut constructors = [Value::NULL; ElementType::ALL.len()];
@@ -1186,6 +1192,49 @@ impl ObjectRef {
         self.typed_slot().is_some()
     }
 
+    /// Whether `Reflect.set` of an object value under `key` will convert it for a typed
+    /// array element, on the path from `self` with `receiver`.
+    pub(super) fn reflect_set_converts(
+        &self,
+        key: &PropertyKey,
+        receiver: &ObjectRef,
+    ) -> Result<bool, Error> {
+        let Some(number) = key.as_string().and_then(canonical_numeric) else {
+            return Ok(false);
+        };
+        let mut current = self.clone();
+        loop {
+            if let Some(view) = current.typed_array_view() {
+                if current.identity() == receiver.identity() {
+                    return Ok(true);
+                }
+                return Ok(valid_index(number, view.length()).is_some()
+                    && receiver
+                        .typed_array_view()
+                        .is_some_and(|view| valid_index(number, view.length()).is_some()));
+            }
+            // An own property answers before the chain; a proxy runs its trap.
+            let realm = &self.0.realm;
+            if current.is_proxy()
+                || realm
+                    .space
+                    .get_own_property(current.identity(), key)
+                    .map_err(|_| Error::Heap)?
+                    .is_some()
+            {
+                return Ok(false);
+            }
+            let Some(prototype) = realm
+                .space
+                .get_prototype_of(current.identity())
+                .map_err(|_| Error::Heap)?
+            else {
+                return Ok(false);
+            };
+            current = realm.root(prototype)?;
+        }
+    }
+
     /// Whether this is an `ArrayBuffer`.
     pub(crate) fn is_array_buffer(&self) -> bool {
         matches!(self.typed_slot(), Some(Slot::Buffer { .. }))
@@ -1335,14 +1384,16 @@ impl ObjectRef {
                     Some(crate::property::Property::Data { value, .. })
                         if Some(holder) == shared && name != "valueOf" =>
                     {
-                        let native = matches!(
-                            realm.load(value)?,
-                            R::Object(function) if matches!(
-                                function.host_constructor(),
-                                Some(HostConstructor::Builtin(BuiltinFrame::TypedPrototype(n, _)))
-                                    if n == name
-                            )
-                        );
+                        let native = (name == "toString"
+                            && value == realm.prototypes()?.array_to_string)
+                            || matches!(
+                                realm.load(value)?,
+                                R::Object(function) if matches!(
+                                    function.host_constructor(),
+                                    Some(HostConstructor::Builtin(BuiltinFrame::TypedPrototype(n, _)))
+                                        if n == name
+                                )
+                            );
                         if !native {
                             return Ok(false);
                         }
@@ -2076,7 +2127,6 @@ impl Runtime<'_> {
                     return Err(Error::Heap);
                 };
                 let parent = match prototype {
-                    R::Object(object) if object.is_proxy() => return Err(self.unsupported(site)),
                     R::Object(object) => object.identity(),
                     _ => {
                         // Not an object: the prototype of the realm of

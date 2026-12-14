@@ -498,10 +498,12 @@ impl Runtime<'_> {
         {
             return proxy.proxy_object_method(method, args, site);
         }
+        // A proxy may be installed as another object's prototype.
         if method != ObjectMethod::Is
-            && args
-                .iter()
-                .any(|v| matches!(v, R::Object(o) if o.is_proxy()))
+            && args.iter().enumerate().any(|(index, v)| {
+                !(method == ObjectMethod::SetPrototypeOf && index == 1)
+                    && matches!(v, R::Object(o) if o.is_proxy())
+            })
         {
             return Err(self.unsupported(site));
         }
@@ -538,10 +540,16 @@ impl Runtime<'_> {
             && !args
                 .iter()
                 .any(|value| matches!(value, R::Object(object) if object.is_data_view()));
+        // With its members on the prototype, a buffer's own keys are ordinary
+        // properties, like those of a shared one.
+        let ordinary_buffers = self.realm.prototypes()?.buffers.is_some();
         if typed_guard
-            && args
-                .iter()
-                .any(|value| matches!(value, R::Object(object) if object.is_typed() && !object.is_shared_buffer()))
+            && args.iter().any(|value| {
+                matches!(value, R::Object(object)
+                    if object.is_typed()
+                        && !object.is_shared_buffer()
+                        && !(ordinary_buffers && object.is_array_buffer()))
+            })
         {
             return Err(self.unsupported(site));
         }

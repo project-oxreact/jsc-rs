@@ -409,7 +409,6 @@ impl Runtime<'_> {
         offset: usize,
     ) -> Result<R, Error> {
         let derived = match prototype {
-            R::Object(object) if object.is_proxy() => return Err(super::proxy::unsupported()),
             R::Object(object) => object.clone(),
             _ => self
                 .realm()

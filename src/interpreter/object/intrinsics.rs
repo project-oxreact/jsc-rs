@@ -8,6 +8,15 @@ use crate::{compiler::temporal::PartialFrame, temporal::partial_date::PartialKin
 use primitive_objects::NumberStatic;
 use prototypes::Prototypes;
 
+/// The steps that read a base64 options object in bytecode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Uint8Step {
+    Check,
+    Alphabet,
+    /// `lastChunkHandling`, or `omitPadding` for `toBase64`.
+    Second,
+    Pack,
+}
 /// The `Uint8Array` base64 and hex functions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Uint8Function {
@@ -197,6 +206,7 @@ pub(crate) enum BuiltinFrame {
     /// `TypedArray.prototype.at` with an observable index: the index is
     /// relative to the length captured before its conversion.
     TypedAtObservable,
+    ArrayNextObservable,
     /// `TypedArray.prototype.includes` with an object fromIndex, converted
     /// against the length captured before the conversion.
     TypedIncludesObservable,
@@ -252,9 +262,9 @@ pub(crate) enum BuiltinFrame {
     Uint8(Uint8Function),
     RegExpFlagsGetter,
     DerivedRegExp,
+    /// `RegExp` with an object argument; `construct` is `new RegExp`.
     RegExp {
-        pattern: bool,
-        flags: bool,
+        construct: bool,
     },
     BigInt,
     BigIntAsN {
@@ -400,6 +410,7 @@ impl BuiltinFrame {
             Self::DataViewAccess(_, set) => 1 + u32::from(set),
             Self::TypedFillObservable | Self::TypedCopyWithinObservable => 3,
             Self::TypedAtObservable => 1,
+            Self::ArrayNextObservable => 0,
             Self::TypedIncludesObservable
             | Self::TypedIndexOfObservable
             | Self::TypedLastIndexOfObservable
@@ -616,15 +627,10 @@ impl BuiltinFrame {
             {
                 return Some(Self::DerivedRegExp);
             }
+            // An object argument has hooks to run; primitives stay with the host.
             Some(HostConstructor::RegExp) => {
-                // Branded patterns use their internal matcher. Ordinary
-                // patterns and flags use ToString, in that order.
-                let pattern = args.first().is_some_and(|v| {
-                    !v.is_regexp() && !v.as_scalar().is_some_and(Word::is_undefined)
-                });
-                let flags = matches!(args.get(1), Some(R::Object(_)));
-                return ((input_object && pattern) || flags)
-                    .then_some(Self::RegExp { pattern, flags });
+                return (input_object || matches!(args.get(1), Some(R::Object(_))))
+                    .then_some(Self::RegExp { construct });
             }
             Some(HostConstructor::Wasm(WasmFunction::ModuleCustomSections))
                 if !construct && matches!(args.get(1), Some(R::Object(_))) =>

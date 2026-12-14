@@ -227,6 +227,104 @@ pub enum CompileError {
     Unsupported(&'static str),
 }
 
+impl CompileError {
+    /// The message of the `SyntaxError` for a rejected pattern or flags,
+    /// shared by literals (an early error) and the constructor.
+    pub(crate) fn syntax_message(&self) -> String {
+        match self {
+            CompileError::PatternTooLarge => {
+                "Invalid regular expression: regular expression too large".to_owned()
+            }
+            CompileError::QuantifierOutOfOrder => {
+                "Invalid regular expression: numbers out of order in {} quantifier".to_owned()
+            }
+            CompileError::QuantifierWithoutAtom => {
+                "Invalid regular expression: nothing to repeat".to_owned()
+            }
+            CompileError::QuantifierTooLarge => {
+                "Invalid regular expression: number too large in {} quantifier".to_owned()
+            }
+            CompileError::MissingParentheses => "Invalid regular expression: missing )".to_owned(),
+            CompileError::ParenthesesUnmatched => {
+                "Invalid regular expression: unmatched parentheses".to_owned()
+            }
+            CompileError::ParenthesesTypeInvalid => {
+                "Invalid regular expression: invalid group specifier name".to_owned()
+            }
+            CompileError::CharacterClassUnmatched => {
+                "Invalid regular expression: missing terminating ] for character class".to_owned()
+            }
+            CompileError::CharacterClassRangeOutOfOrder => {
+                "Invalid regular expression: range out of order in character class".to_owned()
+            }
+            CompileError::EscapeUnterminated => {
+                "Invalid regular expression: \\ at end of pattern".to_owned()
+            }
+            CompileError::InvalidRegularExpressionFlags => {
+                "Invalid flags supplied to RegExp constructor.".to_owned()
+            }
+            CompileError::InvalidUnicodeEscape => {
+                "Invalid regular expression: invalid escaped character for Unicode pattern"
+                    .to_owned()
+            }
+            CompileError::InvalidUnicodeEscapeSequence => {
+                "Invalid regular expression: invalid Unicode \\u escape".to_owned()
+            }
+            CompileError::InvalidUnicodeCodePointEscape => {
+                "Invalid regular expression: invalid Unicode code point \\u{} escape".to_owned()
+            }
+            CompileError::InvalidUnicodePropertyExpression => {
+                "Invalid regular expression: invalid property expression".to_owned()
+            }
+            CompileError::InvalidControlEscape => {
+                "Invalid regular expression: invalid \\c escape for Unicode pattern".to_owned()
+            }
+            CompileError::InvalidBackreference => {
+                "Invalid regular expression: invalid backreference for Unicode pattern".to_owned()
+            }
+            CompileError::InvalidOctalEscape => {
+                "Invalid regular expression: invalid octal escape for Unicode pattern".to_owned()
+            }
+            CompileError::InvalidClassSetCharacter
+            | CompileError::InvalidClassSetOperation
+            | CompileError::ClassStringDisjunctionUnmatched
+            | CompileError::NegatedClassSetMayContainStrings => {
+                format!("Invalid regular expression: {self}")
+            }
+            CompileError::InvalidRange => {
+                "Invalid regular expression: invalid range in character class for Unicode pattern"
+                    .to_owned()
+            }
+            CompileError::InvalidQuantifier => {
+                "Invalid regular expression: invalid quantifier".to_owned()
+            }
+            CompileError::InvalidModifier => {
+                "Invalid regular expression: invalid regular expression modifier".to_owned()
+            }
+            CompileError::UnrecognizedGroup => {
+                "Invalid regular expression: unrecognized character after (?".to_owned()
+            }
+            CompileError::DuplicateGroupName => {
+                "Invalid regular expression: duplicate group specifier name".to_owned()
+            }
+            CompileError::InvalidNamedBackreference => {
+                "Invalid regular expression: invalid \\k<> named backreference".to_owned()
+            }
+            CompileError::IncompleteQuantifier => {
+                "Invalid regular expression: incomplete {} quantifier for Unicode pattern"
+                    .to_owned()
+            }
+            CompileError::UnmatchedBracket => {
+                "Invalid regular expression: unmatched ] or } bracket for Unicode pattern"
+                    .to_owned()
+            }
+            CompileError::Unsupported(feature) => {
+                format!("Unsupported regular expression feature: {feature}")
+            }
+        }
+    }
+}
+
 impl Display for CompileError {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
@@ -575,6 +673,18 @@ impl BuiltInClass {
     }
 }
 
+/// The ranges of `\d`, `\s`, `\w` and their complements. With `u` and
+/// `ignoreCase`, U+017F and U+212A are word characters because they fold to
+/// `s` and `k`, so `\W` leaves them out.
+fn builtin_ranges(class: BuiltInClass, ignore_case: bool, flags: Flags) -> Vec<(u32, u32)> {
+    if class == BuiltInClass::NotWord && ignore_case && flags.unicode {
+        let mut word = WORD_RANGES.to_vec();
+        word.extend([(0x017f, 0x017f), (0x212a, 0x212a)]);
+        return complement_ranges(&word);
+    }
+    class.ranges()
+}
+
 const MAX_CODE_POINT: u32 = 0x10_ffff;
 
 const DIGIT_RANGES: [(u32, u32); 1] = [(b'0' as u32, b'9' as u32)];
@@ -689,28 +799,10 @@ fn canonicalize(ch: u32) -> u32 {
     mapped
 }
 
+/// In Unicode mode `Canonicalize` is simple case folding (CaseFolding.txt
+/// statuses C and S), the mapping the `v` flag uses as well.
 fn canonicalize_unicode(ch: u32) -> u32 {
-    if (0xd800..=0xdfff).contains(&ch) || matches!(ch, 0x0130 | 0x0131) {
-        return ch;
-    }
-    let Some(character) = char::from_u32(ch) else {
-        return ch;
-    };
-    let mut upper = character.to_uppercase();
-    let Some(first) = upper.next() else {
-        return ch;
-    };
-    if upper.next().is_some() {
-        return ch;
-    }
-    let mut lower = first.to_lowercase();
-    let Some(first) = lower.next() else {
-        return ch;
-    };
-    if lower.next().is_some() {
-        return ch;
-    }
-    first as u32
+    sets::fold(ch)
 }
 
 fn canonicalize_with(ch: u32, unicode: bool) -> u32 {
@@ -1114,11 +1206,6 @@ impl ClassBuilder {
         Ok(())
     }
 
-    fn push_class(&mut self, class: BuiltInClass) -> Result<(), CompileError> {
-        let ranges = class.ranges();
-        self.push_ranges(&ranges)
-    }
-
     fn push_ranges(&mut self, ranges: &[(u32, u32)]) -> Result<(), CompileError> {
         match self.state {
             ClassState::Cached => {
@@ -1321,7 +1408,7 @@ impl<'a> Parser<'a> {
                             Node::Class(CharacterClass {
                                 strings: None,
                                 ranges: normalize_ranges(
-                                    class.ranges(),
+                                    builtin_ranges(class, self.ignore_case, self.flags),
                                     self.ignore_case,
                                     self.flags.unicode,
                                 ),
@@ -1548,7 +1635,8 @@ impl<'a> Parser<'a> {
                         positive,
                         body: Box::new(body),
                     },
-                    false,
+                    // Only Annex B lets a lookahead take a quantifier.
+                    self.flags.unicode || self.flags.unicode_sets,
                 ))
             }
             Some(b'<') => {
@@ -1715,7 +1803,11 @@ impl<'a> Parser<'a> {
                         Escaped::Literal(character) => {
                             builder.push_character(character, false)?;
                         }
-                        Escaped::BuiltIn(class) => builder.push_class(class)?,
+                        Escaped::BuiltIn(class) => builder.push_ranges(&builtin_ranges(
+                            class,
+                            self.ignore_case,
+                            self.flags,
+                        ))?,
                         Escaped::Property { ranges, negated } => {
                             if negated {
                                 let complement = complement_ranges(&ranges);
@@ -3613,7 +3705,8 @@ impl Program {
             Node::WordBoundary(invert) => {
                 let word = |unit: u16| {
                     let ch = u32::from(unit);
-                    is_word_character(if self.flags.unicode_sets && context.ignore_case {
+                    let unicode = self.flags.unicode || self.flags.unicode_sets;
+                    is_word_character(if unicode && context.ignore_case {
                         sets::fold(ch)
                     } else {
                         ch

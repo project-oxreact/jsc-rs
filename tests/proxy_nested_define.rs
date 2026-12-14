@@ -108,23 +108,36 @@ fn nested_proxy_define_matches_native() {
 }
 
 #[test]
-fn outer_trap_validation_over_a_proxy_target_is_explicitly_unsupported() {
-    for source in [
-        r#"
+fn outer_trap_validation_runs_over_a_proxy_target() {
+    // Recorded from the pinned native shell.
+    for (source, expected) in [
+        (
+            r#"
         var inner = new Proxy({}, { defineProperty(t,k,d) { return Reflect.defineProperty(t,k,d); } });
         var outer = new Proxy(inner, { defineProperty(t,k,d) { return Reflect.defineProperty(t,k,d); } });
-        Object.defineProperty(outer, "x", {value:1,configurable:true});
+        print(show(Object.defineProperty(outer, "x", {value:1,configurable:true})));
         "#,
-        r#"
+            "{}\n",
+        ),
+        (
+            r#"
         var inner = new Proxy({}, { defineProperty(t,k,d) { return Reflect.defineProperty(t,k,d); } });
         var outer = new Proxy(inner, { defineProperty(t,k,d) { return Reflect.defineProperty(t,k,d); } });
-        Reflect.defineProperty(outer, "x", {value:1,configurable:true});
+        print(show(Reflect.defineProperty(outer, "x", {value:1,configurable:true})));
         "#,
+            "true\n",
+        ),
     ] {
-        let output = run_script(OsStr::new(env!("CARGO_BIN_EXE_jsc")), None, source);
-        assert!(!output.status.success(), "{output:?}");
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.contains("Unsupported"), "{stderr}");
-        assert!(!stderr.contains("Heap"), "{stderr}");
+        let program = format!("{SHOW}{source}");
+        let output = run_script(OsStr::new(env!("CARGO_BIN_EXE_jsc")), None, &program);
+        assert_success("rust nested proxy target", &output);
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            expected,
+            "{source}"
+        );
     }
 }
+
+const SHOW: &str = r#"function show(v) { return typeof v === "object" && v ? JSON.stringify(v) : String(v); }
+"#;

@@ -257,6 +257,120 @@ impl Compiler<'_> {
         Ok((undefined, 2))
     }
 
+    /// `__lookupGetter__` and `__lookupSetter__`. With a proxy on the chain
+    /// each step runs `getOwnPropertyDescriptor` and `getPrototypeOf` here, so
+    /// that their traps can.
+    fn lookup_accessor_frame(
+        &mut self,
+        method: ObjectPrototypeMethod,
+        half: ObjectPrototypeMethod,
+        receiver: i32,
+        key: i32,
+        call: (usize, usize),
+    ) -> Result<i32> {
+        use crate::interpreter::ReflectMethod;
+        let result = self.local()?;
+        let plain = self.out.new_label();
+        let done = self.out.new_label();
+        let traps = self.emit_call(
+            Callee::Host(Host::ObjectPrototype(
+                ObjectPrototypeMethod::LookupNeedsTraps,
+            )),
+            &[receiver, key],
+            call,
+            false,
+        )?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(traps)], plain)?;
+
+        let cursor = self.local()?;
+        self.mov(cursor, receiver)?;
+        let step = self.out.new_label();
+        let next = self.out.new_label();
+        self.out.bind(step)?;
+        let descriptor = self.emit_call(
+            Callee::Host(Host::Reflect(ReflectMethod::GetOwnPropertyDescriptor)),
+            &[cursor, key],
+            call,
+            false,
+        )?;
+        self.out.branch(
+            opcode("op_jundefined_or_null"),
+            &[Register(descriptor)],
+            next,
+        )?;
+        let found = self.emit_call(
+            Callee::Host(Host::ObjectPrototype(half)),
+            &[descriptor],
+            call,
+            false,
+        )?;
+        self.mov(result, found)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(next)?;
+        let prototype = self.emit_call(
+            Callee::Host(Host::Reflect(ReflectMethod::GetPrototypeOf)),
+            &[cursor],
+            call,
+            false,
+        )?;
+        self.mov(cursor, prototype)?;
+        self.out
+            .branch(opcode("op_jnundefined_or_null"), &[Register(cursor)], step)?;
+        let undefined = self.constant(Word::UNDEFINED)?;
+        self.mov(result, undefined)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+
+        self.out.bind(plain)?;
+        let answer = self.emit_call(
+            Callee::Host(Host::ObjectPrototype(method)),
+            &[receiver, key],
+            call,
+            false,
+        )?;
+        self.mov(result, answer)?;
+        self.out.bind(done)?;
+        Ok(result)
+    }
+
+    /// The options of a base64 function: each property is read here, so a
+    /// getter runs, and checked before the next one is read. The register
+    /// returned holds `undefined` or a plain record of the two values.
+    fn uint8_options_frame(
+        &mut self,
+        function: crate::interpreter::Uint8Function,
+        inputs: &[i32],
+        options: i32,
+        call: (usize, usize),
+    ) -> Result<i32> {
+        use crate::interpreter::{Uint8Function as F, Uint8Step as S};
+        let step = |step| Callee::Host(Host::Uint8Option(function, step));
+        let result = self.local()?;
+        self.mov(result, options)?;
+        let done = self.out.new_label();
+        let present = self.emit_call(step(S::Check), inputs, call, false)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(present)], done)?;
+        let second = if function == F::ToBase64 {
+            "omitPadding"
+        } else {
+            "lastChunkHandling"
+        };
+        let mut values = [0; 2];
+        for (slot, (name, check)) in [("alphabet", S::Alphabet), (second, S::Second)]
+            .into_iter()
+            .enumerate()
+        {
+            let key = self.constant(RuntimeValue::text(name))?;
+            let value = self.get_member((options, key))?;
+            values[slot] = self.emit_call(step(check), &[value], call, false)?;
+        }
+        let record = self.emit_call(step(S::Pack), &values, call, false)?;
+        self.mov(result, record)?;
+        self.out.bind(done)?;
+        Ok(result)
+    }
+
     /// `TypedArray.prototype.set` with a typed-array source and object offset.
     /// The offset converts first, then the target and source are validated and
     /// the range check uses their lengths at that point, before the overlap-safe
@@ -347,6 +461,58 @@ impl Compiler<'_> {
         let end = self.slice_step(Step::End, &[end, length, raw_end], (0, 0))?;
         self.typed_step(TypedOp::CopyWithinTyped, &[target, to, start, end, length])?;
         Ok((target, 3))
+    }
+
+    /// `%ArrayIteratorPrototype%.next` on a proxy or a target with getters.
+    /// The index is read before the length, and advances before the element.
+    fn array_next_frame(&mut self) -> Result<(i32, usize)> {
+        use super::builtins::ArrayNextStep as Step;
+        let iterator = FIRST_ARGUMENT as i32 - 1;
+        let step = |step| Callee::Host(Host::ArrayNext(step));
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let zero = self.constant(Word::from_i32(0))?;
+        let one = self.constant(Word::from_i32(1))?;
+        let two = self.constant(Word::from_i32(2))?;
+        let value = self.snapshot(undefined)?;
+        let done = self.constant(Word::TRUE)?;
+        let finished = self.snapshot(done)?;
+        let end = self.out.new_label();
+        let close = self.out.new_label();
+        let state = self.emit_call(step(Step::State), &[iterator], (0, 0), false)?;
+        self.out
+            .branch(opcode("op_jundefined_or_null"), &[Register(state)], end)?;
+        let target = self.get_member((state, zero))?;
+        let index = self.get_member((state, one))?;
+        let kind = self.get_member((state, two))?;
+        let name = self.constant(RuntimeValue::text("length"))?;
+        let length = self.get_member((target, name))?;
+        let primitive = self.primitive(length, (0, 0), Hint::Number)?;
+        let number = self.emit_call(Callee::Host(Host::ToNumber), &[primitive], (0, 0), false)?;
+        // `index < ToLength(number)`, which is false for NaN.
+        let following = self.binary(BinaryOp::Add, index, one, 0)?;
+        let inside = self.binary(BinaryOp::Ge, number, following, 0)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(inside)], close)?;
+        self.emit_call(step(Step::Advance), &[iterator], (0, 0), false)?;
+        let no = self.constant(Word::FALSE)?;
+        self.mov(finished, no)?;
+        self.mov(value, index)?;
+        let keys = self.binary(BinaryOp::StrictEq, kind, zero, 0)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(keys)], end)?;
+        let element = self.get_member((target, index))?;
+        self.mov(value, element)?;
+        let values = self.binary(BinaryOp::StrictEq, kind, one, 0)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(values)], end)?;
+        let entry = self.emit_call(step(Step::Entry), &[index, element], (0, 0), false)?;
+        self.mov(value, entry)?;
+        self.out.branch(opcode("op_jmp"), &[], end)?;
+        self.out.bind(close)?;
+        self.emit_call(step(Step::Close), &[iterator], (0, 0), false)?;
+        self.out.bind(end)?;
+        let result = self.emit_call(step(Step::Result), &[value, finished], (0, 0), false)?;
+        Ok((result, 0))
     }
 
     /// `TypedArray.prototype.at` with an observable index. The view length is
@@ -1010,6 +1176,7 @@ impl Compiler<'_> {
             TypedFillObservable => return self.typed_fill_observable_frame(),
             TypedCopyWithinObservable => return self.typed_copy_within_observable_frame(),
             TypedAtObservable => return self.typed_at_observable_frame(),
+            ArrayNextObservable => return self.array_next_frame(),
             TypedIncludesObservable => return self.typed_includes_observable_frame(),
             TypedIndexOfObservable => return self.typed_index_of_observable_frame(),
             TypedLastIndexOfObservable => {
@@ -1118,28 +1285,18 @@ impl Compiler<'_> {
             SymbolFor => return Ok((self.symbol_for(&[first], call)?, 1)),
             FromCharCode => return Ok((self.numeric_list(Host::StringFromCharCode)?, 0)),
             FromCodePoint => return Ok((self.numeric_list(Host::StringFromCodePoint)?, 0)),
-            RegExp { pattern, flags } => {
-                let source = if pattern {
-                    self.emit_call(
-                        Callee::Host(Host::CheckRegExpPattern),
-                        &[first],
-                        call,
-                        false,
-                    )?;
-                    self.regexp_argument(first, call)?
+            RegExp { construct } => {
+                let form = if construct {
+                    regex_protocol::RegExpForm::Construct
                 } else {
-                    first
+                    regex_protocol::RegExpForm::Call
                 };
-                let flags = if flags {
-                    self.regexp_argument(first + 1, call)?
-                } else {
-                    first + 1
-                };
-                // After conversion both inputs are primitive. Call and new
-                // have identical behavior on these inputs.
-                (Host::RegExpConstructor, vec![source, flags])
+                return Ok((self.regexp_constructor_frame(first, form)?, 2));
             }
-            DerivedRegExp => return Ok((self.derived_regexp(first)?, 2)),
+            DerivedRegExp => {
+                let form = regex_protocol::RegExpForm::Derived;
+                return Ok((self.regexp_constructor_frame(first, form)?, 2));
+            }
             RegExpFlagsGetter => {
                 return Ok((self.regexp_flags_getter(&[first - 1], call)?, 0));
             }
@@ -1179,7 +1336,17 @@ impl Compiler<'_> {
             }
             RegExpTest => return Ok((self.regexp_test(&[first - 1, first], call)?, 1)),
             Uint8(function) => {
-                let inputs = [first - 1, first, first + 1];
+                let mut inputs = [first - 1, first, first + 1];
+                use crate::interpreter::Uint8Function as F;
+                let options = match function {
+                    F::FromBase64 | F::SetFromBase64 => Some(2),
+                    F::ToBase64 => Some(1),
+                    F::FromHex | F::SetFromHex | F::ToHex => None,
+                };
+                if let Some(position) = options {
+                    inputs[position] =
+                        self.uint8_options_frame(function, &inputs, inputs[position], call)?;
+                }
                 let host = Host::Uint8Call(function);
                 return Ok((self.emit_call(Callee::Host(host), &inputs, call, false)?, 2));
             }
@@ -1362,21 +1529,28 @@ impl Compiler<'_> {
                 self.throw_error("TypeError", message)?;
                 self.out.bind(valid)?;
                 let key = self.property_key_with_hooks(first, call)?;
-                let value = self.emit_call(
+                self.emit_call(
                     Callee::Host(Host::ObjectPrototype(method)),
                     &[receiver, key, function],
                     call,
                     false,
                 )?;
-                return Ok((value, 2));
+                // A trap's answer is not the method's.
+                return Ok((self.constant(Word::UNDEFINED)?, 2));
             }
             ObjectLookupGetter | ObjectLookupSetter => {
                 // ToObject runs before ToPropertyKey, so a nullish receiver
                 // rejects without touching a key object's conversion hooks.
-                let method = if method == ObjectLookupGetter {
-                    ObjectPrototypeMethod::LookupGetter
+                let (method, half) = if method == ObjectLookupGetter {
+                    (
+                        ObjectPrototypeMethod::LookupGetter,
+                        ObjectPrototypeMethod::DescriptorGetter,
+                    )
                 } else {
-                    ObjectPrototypeMethod::LookupSetter
+                    (
+                        ObjectPrototypeMethod::LookupSetter,
+                        ObjectPrototypeMethod::DescriptorSetter,
+                    )
                 };
                 let receiver = first - 1;
                 self.emit_call(
@@ -1386,13 +1560,10 @@ impl Compiler<'_> {
                     false,
                 )?;
                 let key = self.property_key_with_hooks(first, call)?;
-                let value = self.emit_call(
-                    Callee::Host(Host::ObjectPrototype(method)),
-                    &[receiver, key],
-                    call,
-                    false,
-                )?;
-                return Ok((value, 1));
+                return Ok((
+                    self.lookup_accessor_frame(method, half, receiver, key, call)?,
+                    1,
+                ));
             }
             WasmGet => return Ok((self.get_member((first, first + 1))?, 2)),
             WasmDrive => return Ok((first, 1)),

@@ -129,6 +129,7 @@ impl Runtime<'_> {
         &self,
         prototype: &R,
         items: &R,
+        new_target: &R,
         offset: usize,
     ) -> Result<R, Error> {
         let array = items.object()?;
@@ -142,24 +143,30 @@ impl Runtime<'_> {
         } else {
             items.clone()
         };
-        self.apply_array_prototype(result, prototype.object().ok())
+        // Without an object the default is newTarget's realm's, which a
+        // revoked newTarget cannot name.
+        let fallback = match (prototype, new_target) {
+            (R::Object(_), _) | (_, R::Scalar(_)) => None,
+            _ => Some(
+                self.realm
+                    .root(self.realm.constructor_roots(new_target)?.array)?,
+            ),
+        };
+        self.apply_array_prototype(result, prototype.object().ok().or(fallback.as_ref()))
     }
 
     fn apply_array_prototype(&self, result: R, derived: Option<&ObjectRef>) -> Result<R, Error> {
-        if let Some(prototype) = derived {
-            if prototype.is_proxy() {
-                return Err(super::proxy::unsupported());
-            }
-            if prototype.identity() != self.realm.prototypes()?.array {
-                let id = result.object()?.identity();
-                if !self
-                    .realm
-                    .space
-                    .set_prototype_of(id, Some(prototype.identity()))
-                    .map_err(|_| Error::Heap)?
-                {
-                    return Err(Error::Heap);
-                }
+        if let Some(prototype) = derived
+            && prototype.identity() != self.realm.prototypes()?.array
+        {
+            let id = result.object()?.identity();
+            if !self
+                .realm
+                .space
+                .set_prototype_of(id, Some(prototype.identity()))
+                .map_err(|_| Error::Heap)?
+            {
+                return Err(Error::Heap);
             }
         }
         Ok(result)
@@ -222,6 +229,14 @@ impl Runtime<'_> {
         let space = &self.realm.space;
         let mut cursor = Some(array.identity());
         while let Some(step) = cursor {
+            // A proxy on the chain must see the read.
+            if space
+                .proxy_slots(step)
+                .map_err(|_| Error::Property)?
+                .is_some()
+            {
+                return Ok(false);
+            }
             if let Some(property) = space
                 .get_own_property(step, &key)
                 .map_err(|_| Error::Property)?
@@ -280,6 +295,14 @@ impl Runtime<'_> {
         let space = &self.realm.space;
         let mut cursor = Some(array.identity());
         while let Some(step) = cursor {
+            // A proxy on the chain must see the read.
+            if space
+                .proxy_slots(step)
+                .map_err(|_| Error::Property)?
+                .is_some()
+            {
+                return Ok(false);
+            }
             if let Some(property) = space
                 .get_own_property(step, &key)
                 .map_err(|_| Error::Property)?

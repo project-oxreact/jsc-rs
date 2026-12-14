@@ -1,0 +1,23 @@
+bigint [object BigInt],[object BigInt],2 |
+tag undefined [object Object],[object Object] |
+tag null [object Object],[object Object] |
+tag 86 [object Object],[object Object] |
+tag x [object x],[object x] |
+tag [object Object] [object Object],[object Object] |
+indices 0,groups {"writable":true,"enumerable":true,"configurable":true} true  |
+named indices 0,1,index,input,groups,indices 0,1,groups 0,1 |
+deleted toString literal threw TypeError ({}).toString is not a function. (In '({}).toString()', '({}).toString' is undefined) |
+deleted toString home threw TypeError Object.prototype.toString is not a function. (In 'Object.prototype.toString()', 'Object.prototype.toString' is undefined) |
+deleted toString alias threw TypeError o.toString is not a function. (In 'o.toString()', 'o.toString' is undefined) |
+deleted has threw TypeError Object.prototype.hasOwnProperty is not a function. (In 'Object.prototype.hasOwnProperty('x')', 'Object.prototype.hasOwnProperty' is undefined) |
+deleted has literal threw TypeError ({x: 1}).hasOwnProperty is not a function. (In '({x: 1}).hasOwnProperty('x')', '({x: 1}).hasOwnProperty' is undefined) |
+deleted has string threw TypeError 'ab'.hasOwnProperty is not a function. (In ''ab'.hasOwnProperty('length')', ''ab'.hasOwnProperty' is undefined) |
+deleted isPrototypeOf threw TypeError ({}).isPrototypeOf is not a function. (In '({}).isPrototypeOf({})', '({}).isPrototypeOf' is undefined) |
+deleted propertyIsEnumerable threw TypeError ({a: 1}).propertyIsEnumerable is not a function. (In '({a: 1}).propertyIsEnumerable('a')', '({a: 1}).propertyIsEnumerable' is undefined) |
+deleted valueOf threw TypeError ({}).valueOf is not a function. (In '({}).valueOf()', '({}).valueOf' is undefined) |
+deleted defineGetter threw TypeError ({}).__defineGetter__ is not a function. (In '({}).__defineGetter__('x', () => 1)', '({}).__defineGetter__' is undefined) |
+deleted lookupGetter threw TypeError ({}).__lookupGetter__ is not a function. (In '({}).__lookupGetter__('x')', '({}).__lookupGetter__' is undefined) |
+restored true,[object Object] |
+own override mine |
+null proto threw TypeError Object.create(null).hasOwnProperty is not a function. (In 'Object.create(null).hasOwnProperty('x')', 'Object.create(null).hasOwnProperty' is undefined) |
+null proto toString threw TypeError Object.create(null).toString is not a function. (In 'Object.create(null).toString()', 'Object.create(null).toString' is undefined) |

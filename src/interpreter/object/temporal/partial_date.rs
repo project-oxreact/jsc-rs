@@ -128,7 +128,6 @@ impl Runtime<'_> {
             MonthDay => 2,
         };
         let parent = match derived {
-            Some((_, R::Object(o))) if o.is_proxy() => return Err(proxy::unsupported()),
             Some((_, R::Object(o))) => o.identity(),
             Some((target, _)) => {
                 self.realm.constructor_roots(target)?.temporal_roots.partial[index]
