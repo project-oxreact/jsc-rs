@@ -371,6 +371,53 @@ impl Leaf {
                         _ => return None,
                     }
                 }
+                Sqrt => {
+                    use super::x86_64::Xmm::Xmm0;
+                    load(&mut enc, 0, Rax)?;
+                    enc.movq_gpr_xmm(Rax, Xmm0);
+                    match v.ty() {
+                        Type::Float => {
+                            // sqrtss xmm0, xmm0 (SSE baseline on all x86-64).
+                            enc.append_raw_verified_fast_path(&[0xf3, 0x0f, 0x51, 0xc0]);
+                        }
+                        Type::Double => enc.sqrtsd_rr(Xmm0, Xmm0),
+                        _ => return None,
+                    }
+                    enc.movq_xmm_gpr(Xmm0, Rax);
+                    if v.ty() == Type::Float {
+                        enc.movl_rr(Rax, Rax);
+                    }
+                }
+                Ceil | Floor | FTrunc => {
+                    if !std::arch::is_x86_feature_detected!("sse4.1") {
+                        return None;
+                    }
+                    use super::x86_64::Xmm::Xmm0;
+                    // SSE4.1 imm8 rounding modes with precision-exception suppression (bit 3):
+                    // 0x09 = floor (-Inf), 0x0a = ceil (+Inf), 0x0b = trunc (toward zero).
+                    let mode: u8 = match v.opcode() {
+                        Floor => 0x09,
+                        Ceil => 0x0a,
+                        FTrunc => 0x0b,
+                        _ => return None,
+                    };
+                    load(&mut enc, 0, Rax)?;
+                    enc.movq_gpr_xmm(Rax, Xmm0);
+                    match v.ty() {
+                        Type::Float => {
+                            // roundss xmm0, xmm0, imm8 (SSE4.1, gated above).
+                            enc.append_raw_verified_fast_path(&[
+                                0x66, 0x0f, 0x3a, 0x0a, 0xc0, mode,
+                            ]);
+                        }
+                        Type::Double => enc.roundsd_rri(Xmm0, Xmm0, mode),
+                        _ => return None,
+                    }
+                    enc.movq_xmm_gpr(Xmm0, Rax);
+                    if v.ty() == Type::Float {
+                        enc.movl_rr(Rax, Rax);
+                    }
+                }
                 Select => {
                     load(&mut enc, 0, Rax)?;
                     enc.testl_rr(Rax, Rax);
