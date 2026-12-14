@@ -415,6 +415,7 @@ pub(super) enum Host {
     /// The ordered `ToPropertyDescriptor` steps and final definition for
     /// `Object.defineProperty` and `Reflect.defineProperty`.
     DefinePropertyTarget(bool),
+    DefineDataFields(bool),
     DescriptorPrepare,
     DescriptorHasField,
     DescriptorCheckGetter,
@@ -3406,6 +3407,9 @@ impl Builtin {
                     reflect,
                     site,
                 );
+            }
+            Host::DefineDataFields(reflect) => {
+                return runtime.define_data_fields(args, reflect, site);
             }
             Host::DescriptorPrepare => {
                 return runtime.descriptor_prepare(argument(args, 0), site);
