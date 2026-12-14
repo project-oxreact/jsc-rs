@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Agent 10 task 10-3 (Target 4): Wasm B3/x86-64 native backend expansion (`src/wasm_compiler/x86.rs`)
-//! for `f32`/`f64` `sqrt`, `ceil`, `floor`, and `trunc`, kept separate from Owner 09's 09-2 feature
-//! semantics. Includes positive controls (real native compilation & entry counters, numerical and
-//! exceptional FP edge cases, linear memory + FP loops, JS WebAssembly bridge) and negative controls
-//! (div-by-zero, OOB memory, fuel limit, and unlowered `f64.nearest` fallback preservation).
+//! Native x86-64 Wasm floating-point operations, memory effects and fuel limits.
+//! Check fallback execution with i32.popcnt and compare the JS bridge to C++ JSC.
 
 #![cfg(all(
     feature = "wasm-b3",
@@ -85,6 +82,9 @@ fn wasm_fp_mem_module() -> Vec<u8> {
     ]);
     out.extend([0x0a, body.len() as u8 + 2, 1, body.len() as u8]);
     out.extend(body);
+    // Active data segment at byte zero. The result is stored at byte eight.
+    out.extend([0x0b, 14, 1, 0, 0x41, 0, 0x0b, 8]);
+    out.extend(15.75_f64.to_le_bytes());
     out
 }
 
@@ -301,22 +301,27 @@ fn wasm_x86_native_fp_memory_and_fuel_controls_match_interpreter() {
     let mut comp_m = Instance::new(&mem_bytes).unwrap();
     comp_m.enable_native_b3();
 
-    // Seed mem[0..8] with 15.75_f64 (sqrt ≈ 3.9686 -> floor = 3.0) via a helper data write:
-    // Use an initial call on 0.0 (mem starts zeroed -> sqrt(0.0) = 0.0 -> floor = 0.0).
+    // floor(sqrt(15.75)) is 3. The zero-filled destination must change.
     for _ in 0..8 {
         let exp = interp_m.call("f", &[Value::I32(0)]).unwrap();
         let got = comp_m.call("f", &[Value::I32(0)]).unwrap();
         assert!(same_f64_value(&got, &exp));
+        assert_eq!(got, [Value::F64(3.0)]);
+        assert_eq!(&comp_m.memory("m").unwrap()[8..16], &3.0_f64.to_le_bytes());
     }
     assert_eq!(
         &*comp_m.memory("m").unwrap(),
         &*interp_m.memory("m").unwrap()
     );
     let mem_report = comp_m.b3_report();
-    assert!(
-        mem_report.native_entries + mem_report.region_entries > 0,
-        "expected native FP+memory entries: {mem_report:?}"
-    );
+    if std::arch::is_x86_feature_detected!("sse4.1") {
+        assert!(
+            mem_report.native_entries + mem_report.region_entries > 0,
+            "expected native FP+memory entries: {mem_report:?}"
+        );
+    } else {
+        assert!(mem_report.ir_entries > 0, "{mem_report:?}");
+    }
     // OOB memory access traps identically and leaves memory untouched.
     assert_eq!(
         comp_m.call("f", &[Value::I32(65536)]),
@@ -361,10 +366,12 @@ fn wasm_x86_native_fp_memory_and_fuel_controls_match_interpreter() {
     let mut comp_f = Instance::with_limits(&loop_bytes, tight).unwrap();
     comp_f.enable_hot_b3(1);
     comp_f.enable_native_b3();
-    assert_eq!(
-        comp_f.call("sqrt_loop", &[Value::I32(1000), Value::F64(9.0)]),
-        interp_f.call("sqrt_loop", &[Value::I32(1000), Value::F64(9.0)])
-    );
+    for engine in [&mut interp_f, &mut comp_f] {
+        assert_eq!(
+            engine.call("sqrt_loop", &[Value::I32(1000), Value::F64(9.0)]),
+            Err(CallError::Trap(Trap::OutOfFuel))
+        );
+    }
 }
 
 #[test]
