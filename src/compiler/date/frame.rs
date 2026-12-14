@@ -49,6 +49,18 @@ impl Compiler<'_> {
         let op = match name {
             "[Symbol.toPrimitive]" => return self.date_primitive(receiver, first, count),
             "toJSON" => return Ok((self.date_json(receiver)?, 0)),
+            "toTemporalInstant" => {
+                let time = self.date_step(Date::ReadTime, &[receiver])?;
+                let instant = self.emit_call(
+                    Callee::Host(Host::Temporal(
+                        crate::compiler::temporal::TemporalOp::InstantFromEpochMilliseconds,
+                    )),
+                    &[time],
+                    (0, 0),
+                    false,
+                )?;
+                return Ok((instant, 0));
+            }
             "now" => Date::Now,
             "parse" => {
                 let primitive = self.primitive(first, (0, 0), Hint::Join)?;

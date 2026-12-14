@@ -98,3 +98,37 @@ print(tag.call(new Set),tag.call(new Map));
         "[object Function] [object Set] [object Map]\n[object Object] [object Object]\n",
     );
 }
+
+#[test]
+fn numeric_locale_and_date_instant_methods_use_intrinsic_slots() {
+    compare(
+        r#"
+let instant=Date.prototype.toTemporalInstant;
+print(instant.name,instant.length,instant.call(new Date(-1)).epochNanoseconds);
+let d=new Date(1);
+d.valueOf=()=>{throw 1}; print(d.toTemporalInstant().toString());
+for(let bad of [new Date(NaN),{},new Proxy(d,{}),null]) try{instant.call(bad)}catch(e){print(e.name)}
+let f=BigInt.prototype.toLocaleString;
+print(f.call(Object(9007199254740993123456789n),"de-DE"));
+print((12345.6).toLocaleString("en-US",{minimumFractionDigits:2}));
+let log=[];
+try{f.call(2,{get length(){log.push("bad")}})}catch(e){print(e.name)}
+Intl.NumberFormat=()=>{throw "wrong constructor"};
+let opts={get style(){log.push("style");return "percent"}};
+print(f.call(12n,{get length(){log.push("length");return 0}},opts), log.join(","));
+try{f.call(1n,"en",{get style(){throw "style getter"}})}catch(e){print(e)}
+"#,
+        r#"toTemporalInstant 0 -1000000
+1970-01-01T00:00:00.001Z
+RangeError
+TypeError
+TypeError
+TypeError
+9.007.199.254.740.993.123.456.789
+12,345.60
+TypeError
+1,200% length,style
+style getter
+"#,
+    );
+}

@@ -232,6 +232,9 @@ pub(crate) enum BuiltinFrame {
         signed: bool,
     },
     BigIntToString,
+    NumericLocaleString {
+        bigint: bool,
+    },
     NumberToString,
     NumberToFixed,
     NumberToExponential,
@@ -652,6 +655,21 @@ impl BuiltinFrame {
             {
                 Some(Self::BigIntAsN {
                     signed: method == bigint_objects::BigIntStatic::AsIntN,
+                })
+            }
+            // Preserve the no-options shortcut. A supplied locale or
+            // options object requires the full Intl conversion frame.
+            CollectionFunction::PrimitivePrototype(
+                method @ (PrimitiveMethod::NumberToLocaleString
+                | PrimitiveMethod::BigIntToLocaleString),
+            ) if !construct
+                && args
+                    .iter()
+                    .take(2)
+                    .any(|v| v.as_scalar() != Some(Word::UNDEFINED)) =>
+            {
+                Some(Self::NumericLocaleString {
+                    bigint: method == PrimitiveMethod::BigIntToLocaleString,
                 })
             }
             CollectionFunction::PrimitivePrototype(PrimitiveMethod::BigIntToString)

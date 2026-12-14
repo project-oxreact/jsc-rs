@@ -1148,6 +1148,24 @@ impl Compiler<'_> {
                 };
                 return Ok((self.bigint_as_n(host, &[first, first + 1], call)?, 2));
             }
+            NumericLocaleString { bigint } => {
+                // Unbox before consulting user locale getters. Construct the
+                // intrinsic formatter even if global Intl has been replaced.
+                let unbox = if bigint {
+                    Host::BigIntReceiver
+                } else {
+                    Host::NumberReceiver
+                };
+                let value = self.emit_call(Callee::Host(unbox), &[first - 1], call, false)?;
+                let (formatter, arity) = self.intl_number_construct(false)?;
+                let text = self.emit_call(
+                    Callee::Host(Host::IntlNumberMethod("")),
+                    &[formatter, value],
+                    call,
+                    false,
+                )?;
+                return Ok((text, arity));
+            }
             BigIntToString => {
                 return Ok((self.bigint_to_string_call(&[first - 1, first], call)?, 1));
             }

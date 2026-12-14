@@ -336,6 +336,7 @@ pub(super) enum Host {
     /// Steps used by the bytecode lowering of `BigInt.prototype.toString`.
     IsPrimordialBigIntToString,
     BigIntToStringReceiver,
+    BigIntReceiver,
     BigIntToString,
     /// Steps used by the bytecode lowering of the `RegExp.prototype.flags` getter.
     HasPrimordialFlagsGetter,
@@ -3058,6 +3059,9 @@ impl Builtin {
             Host::IsPrimordialBigIntToString => {
                 let is = runtime.is_primordial_bigint_to_string(first)?;
                 return Ok(Word::from_bool(is).into());
+            }
+            Host::BigIntReceiver => {
+                return runtime.bigint_method(PrimitiveMethod::BigIntValueOf, first, &[], site);
             }
             Host::BigIntToStringReceiver => {
                 return runtime.check_bigint_receiver(first, site);

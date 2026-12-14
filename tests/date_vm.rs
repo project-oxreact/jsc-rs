@@ -359,7 +359,6 @@ fn unsupported_paths_fail_explicitly() {
     for source in [
         "new Date(0).toLocaleDateString()",
         "new Date(0).toLocaleTimeString()",
-        "new Date(0).toTemporalInstant()",
         "new Date(0).toLocaleString()",
         "let d=new Date(0);d.toString=()=>1;print(d)",
         #[cfg(not(feature = "system-icu"))]
