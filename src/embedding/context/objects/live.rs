@@ -164,6 +164,9 @@ impl OpaqueJSContext {
             }
             if let Some((_, props)) = mutation::data(Some(entry)) {
                 if let Some(owner) = props.live_owner {
+                    if owner == self.id && values.typed_peers.contains_key(&id) {
+                        keep.insert(id);
+                    }
                     // Only cross-realm C object edges are outside both
                     // heaps. Each VM traces its own symbol cells.
                     if owner != self.id {
@@ -174,7 +177,9 @@ impl OpaqueJSContext {
                                 .chain(props.symbols.values())
                                 .filter_map(|s| {
                                     mutation::data(values.get(&s.id))
-                                        .filter(|(_, p)| p.live_owner == Some(self.id))
+                                        .filter(|(_, p)| {
+                                            p.typed.is_none() && p.live_owner == Some(self.id)
+                                        })
                                         .map(|_| s.id)
                                 }),
                         );
@@ -228,8 +233,19 @@ impl OpaqueJSContext {
         // Detached objects have an independent lifetime in the C store.
         // The group also tracks symbol bindings held by sibling VMs.
         dead.retain(|id| {
-            mutation::data(values.get(id)).is_some_and(|(_, p)| p.live_owner == Some(self.id))
-                || matches!(values.get(id).map(|e| &e.value), Some(Value::Symbol(_)))
+            if let Some((_, p)) = mutation::data(values.get(id)) {
+                if p.typed.is_some() && p.live_owner != Some(self.id) {
+                    if let Some(count) = values.typed_peers.get_mut(id) {
+                        *count -= 1;
+                        if *count == 0 {
+                            values.typed_peers.remove(id);
+                        }
+                    }
+                    return false;
+                }
+                return p.live_owner == Some(self.id);
+            }
+            matches!(values.get(id).map(|e| &e.value), Some(Value::Symbol(_)))
         });
         self.retire_objects(&mut dead, session.handles.roots.len());
         let mut retired = Vec::new();

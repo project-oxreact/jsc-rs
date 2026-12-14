@@ -42,7 +42,7 @@ impl Import<'_> {
                 .map_err(|_| Failure::Execution)?
         } else {
             let (array, p) = mutation::data(values.get(&id)).ok_or(Failure::Unsupported)?;
-            if p.live_owner.is_some()
+            if (p.live_owner.is_some() && p.typed.is_none())
                 || p.intrinsic.is_some()
                 || p.private.is_some()
                 || p.date.is_some()
@@ -84,7 +84,11 @@ impl Import<'_> {
             let RuntimeValue::Object(object) = &result else {
                 return Err(Failure::Execution);
             };
-            self.pending.push((id, object.clone()));
+            // A sibling wrapper has its own realm's built-ins. Only its
+            // storage and token are shared, never another VM's prototype.
+            if p.live_owner.is_none() {
+                self.pending.push((id, object.clone()));
+            }
             result
         };
         self.cells.insert(id, v.clone());
@@ -103,7 +107,16 @@ impl Import<'_> {
             } else {
                 self.prototypes.object
             };
-            if p.prototype != Some(default) {
+            let typed_default = p.typed.is_some()
+                && p.prototype.is_some_and(|token| {
+                    mutation::data(values.get(&token)).is_some_and(|(_, parent)| {
+                        matches!(
+                            parent.intrinsic,
+                            Some(prototypes::Intrinsic::TypedArray | prototypes::Intrinsic::Object)
+                        )
+                    })
+                });
+            if p.prototype != Some(default) && !typed_default {
                 let parent = match p.prototype {
                     None => None,
                     Some(token) => {
@@ -173,7 +186,12 @@ impl OpaqueJSContext {
         graph.session.handles.hosts.extend(graph.hosts);
         for (id, v) in graph.cells {
             if let Some(props) = mutation::edit(&mut values, id) {
-                props.live_owner = Some(self.id);
+                if props.live_owner.is_some_and(|owner| owner != self.id) {
+                    debug_assert!(props.typed.is_some());
+                    *values.typed_peers.entry(id).or_default() += 1;
+                } else {
+                    props.live_owner = Some(self.id);
+                }
             }
             self.bind(graph.session, id, v);
         }
