@@ -220,10 +220,7 @@ impl Runtime<'_> {
                 Some(Property::Data { .. }) => (),
                 None if !space
                     .has_property(desc.0.id, &key)
-                    .map_err(|e| fail(self, e, site))? =>
-                {
-                    ()
-                }
+                    .map_err(|e| fail(self, e, site))? => {}
                 _ => return Ok(UNDEFINED),
             }
         }

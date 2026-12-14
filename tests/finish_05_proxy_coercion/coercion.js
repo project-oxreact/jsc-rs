@@ -1,5 +1,5 @@
 var log = [];
-function show(label, f) { log = []; var r; try { var v = f(); r = typeof v + " " + String(v); } catch (e) { r = "THROW " + e.constructor.name + ": " + e.message; } print(label, "=>", r, log.length ? "[" + log.join() + "]" : ""); }
+function show(label, f) { log = []; var r; try { var v = f(); r = typeof v + " " + String(v); } catch (e) { r = "THROW " + e.constructor.name + ": " + e.message; } print(label, "=>", r + (log.length ? " [" + log.join() + "]" : "")); }
 var handler = {};
 for (let trap of ["get", "set", "has", "getPrototypeOf", "ownKeys", "getOwnPropertyDescriptor", "defineProperty"]) handler[trap] = function (...a) { log.push(trap + (typeof a[1] === "symbol" || typeof a[1] === "string" ? ":" + String(a[1]) : "")); return Reflect[trap](...a); };
 function logged(target) { return new Proxy(target, handler); }
