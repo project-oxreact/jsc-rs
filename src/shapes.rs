@@ -177,6 +177,10 @@ struct Node {
     positions: HashMap<PropertyKey, usize>,
     deleted_offsets: Vec<PropertyOffset>,
     dictionary: DictionaryKind,
+    /// The addition this shape last took from the transition cache, compared
+    /// without copying or hashing the key. Only a shape that is not a
+    /// dictionary records one, and its cached transitions never change.
+    last_add: Option<(PropertyKey, Attributes, ShapeId, PropertyOffset)>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -241,6 +245,7 @@ impl ShapeGraph {
             positions: HashMap::new(),
             deleted_offsets: Vec::new(),
             dictionary: DictionaryKind::None,
+            last_add: None,
         });
         self.roots.insert(prototype, shape);
         shape
@@ -345,11 +350,20 @@ impl ShapeGraph {
         if node.find(&key).is_some() {
             return Err(ShapeError::DuplicateProperty);
         }
+        if let Some((last, kind, new_shape, offset)) = &node.last_add
+            && *kind == attributes
+            && *last == key
+        {
+            return Ok(self.transition(*new_shape, *offset, false));
+        }
         let dictionary = node.dictionary;
         let depth = node.entries.len() as u32;
         let cacheable = dictionary == DictionaryKind::None;
         let cache_key = (shape, Change::Add, Some(key.clone()), attributes, None);
         if cacheable && let Some(&(new_shape, offset)) = self.cache.get(&cache_key) {
+            // The key copied for the lookup becomes the memo.
+            self.nodes[shape.0 as usize].last_add =
+                cache_key.2.map(|key| (key, attributes, new_shape, offset));
             return Ok(self.transition(new_shape, offset, false));
         }
         if dictionary != DictionaryKind::None {
@@ -468,6 +482,7 @@ impl ShapeGraph {
     ) -> Result<ShapeId, ShapeError> {
         let mut node = self.node(parent)?.clone();
         node.token = self.fresh_token();
+        node.last_add = None;
         change(&mut node);
         let shape = self.push(node);
         let token = self.fresh_token();
@@ -605,6 +620,9 @@ fn attributes_after<V>(
     }
     Ok(target)
 }
+
+#[cfg(test)]
+mod memo_tests;
 
 #[cfg(test)]
 #[rustfmt::skip]

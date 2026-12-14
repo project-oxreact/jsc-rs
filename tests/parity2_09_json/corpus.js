@@ -63,6 +63,28 @@ var cyclic = JSON.parse('[{"s":"loop"},{"s":"loop"},"loop"]', function (k, v) {
 });
 churn();
 print(cyclic[1].back === cyclic, cyclic[0].s, cyclic[1].s, cyclic[2]);
+// Objects that share, extend and diverge from one member sequence, then stop
+// sharing through deletion, redefinition and new members.
+var text = '[{"a":1,"b":2,"c":3},{"a":4,"b":5,"c":6},{"a":7,"c":8,"b":9},{"b":0,"a":1},' +
+    '{"a":2,"b":3,"d":4},{"a":5,"b":6,"c":7,"a":8},{"__proto__":1,"a":2},{"__proto__":{"a":3},"a":4}]';
+var shared = JSON.parse(text);
+print(show(shared));
+delete shared[0].b;
+Object.defineProperty(shared[1], "a", { writable: false, enumerable: false });
+shared[2].z = 1;
+Object.setPrototypeOf(shared[3], null);
+churn();
+print(show(shared));
+print(show(JSON.parse(text)));
+print(Object.keys(shared[1]).join(), Object.getOwnPropertyDescriptor(shared[4], "a").writable);
+var order = [];
+print(show(JSON.parse(text, function (k, v) {
+    order.push(k);
+    if (k === "a") churn();
+    if (k === "b" && v === 2) return undefined;
+    return v;
+})));
+print(order.join());
 // The only holder of a shared string is overwritten at once, and the text
 // comes back after thousands of allocations inside the same parse.
 var ghost = JSON.parse('[{"a":"ghost","a":0},' + Array(3000).fill('{"n":1}').join(",") + ',"ghost",{"g":"ghost"}]');
