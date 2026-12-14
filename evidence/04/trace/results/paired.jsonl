@@ -1,0 +1,424 @@
+{"case": "new-symbol-with-super-throws", "engine": "native", "exit": 0, "goal": "script", "stderr": "", "stdout": ""}
+{"case": "new-symbol-with-super-throws", "engine": "uncached-native", "exit": 0, "goal": "script", "stderr": "", "stdout": ""}
+{"case": "new-symbol-with-super-throws", "engine": "rust", "exit": 0, "goal": "script", "stderr": "", "stdout": ""}
+{"case": "new-symbol-with-super-throws", "engine": "reparse", "exit": 0, "goal": "script", "stderr": "script\t21\tlinked=true\n", "stdout": ""}
+{"case": "new-symbol-with-super-throws", "engine": "native", "exit": 0, "goal": "module", "stderr": "", "stdout": ""}
+{"case": "new-symbol-with-super-throws", "engine": "uncached-native", "exit": 0, "goal": "module", "stderr": "", "stdout": ""}
+{"case": "new-symbol-with-super-throws", "engine": "rust", "exit": 0, "goal": "module", "stderr": "", "stdout": ""}
+{"case": "new-symbol-with-super-throws", "engine": "reparse", "exit": 0, "goal": "module", "stderr": "module\t21\n", "stdout": ""}
+{"case": "value-await-non-module", "engine": "native", "exit": 0, "goal": "script", "stderr": "", "stdout": ""}
+{"case": "value-await-non-module", "engine": "uncached-native", "exit": 0, "goal": "script", "stderr": "", "stdout": ""}
+{"case": "value-await-non-module", "engine": "rust", "exit": 0, "goal": "script", "stderr": "", "stdout": ""}
+{"case": "value-await-non-module", "engine": "reparse", "exit": 0, "goal": "script", "stderr": "script\t17\tlinked=false\n", "stdout": ""}
+{"case": "value-yield-non-strict-escaped", "engine": "native", "exit": 0, "goal": "script", "stderr": "", "stdout": ""}
+{"case": "value-yield-non-strict-escaped", "engine": "uncached-native", "exit": 0, "goal": "script", "stderr": "", "stdout": ""}
+{"case": "value-yield-non-strict-escaped", "engine": "rust", "exit": 0, "goal": "script", "stderr": "", "stdout": ""}
+{"case": "value-yield-non-strict-escaped", "engine": "reparse", "exit": 0, "goal": "script", "stderr": "script\t17\tlinked=false\n", "stdout": ""}
+{"case": "value-yield-non-strict", "engine": "native", "exit": 0, "goal": "script", "stderr": "", "stdout": ""}
+{"case": "value-yield-non-strict", "engine": "uncached-native", "exit": 0, "goal": "script", "stderr": "", "stdout": ""}
+{"case": "value-yield-non-strict", "engine": "rust", "exit": 0, "goal": "script", "stderr": "", "stdout": ""}
+{"case": "value-yield-non-strict", "engine": "reparse", "exit": 0, "goal": "script", "stderr": "script\t17\tlinked=false\n", "stdout": ""}
+{"case": "scope-catch-block-lex-open", "engine": "native", "exit": 0, "goal": "script", "stderr": "", "stdout": ""}
+{"case": "scope-catch-block-lex-open", "engine": "uncached-native", "exit": 0, "goal": "script", "stderr": "", "stdout": ""}
+{"case": "scope-catch-block-lex-open", "engine": "rust", "exit": 0, "goal": "script", "stderr": "", "stdout": ""}
+{"case": "scope-catch-block-lex-open", "engine": "reparse", "exit": 0, "goal": "script", "stderr": "script\t19\tlinked=true\n", "stdout": ""}
+{"case": "scope-catch-param-lex-open", "engine": "native", "exit": 0, "goal": "script", "stderr": "", "stdout": ""}
+{"case": "scope-catch-param-lex-open", "engine": "uncached-native", "exit": 0, "goal": "script", "stderr": "", "stdout": ""}
+{"case": "scope-catch-param-lex-open", "engine": "rust", "exit": 0, "goal": "script", "stderr": "", "stdout": ""}
+{"case": "scope-catch-param-lex-open", "engine": "reparse", "exit": 0, "goal": "script", "stderr": "script\t20\tlinked=true\n", "stdout": ""}
+{"case": "symbol-valid-as-extends-value", "engine": "native", "exit": 0, "goal": "script", "stderr": "", "stdout": ""}
+{"case": "symbol-valid-as-extends-value", "engine": "uncached-native", "exit": 0, "goal": "script", "stderr": "", "stdout": ""}
+{"case": "symbol-valid-as-extends-value", "engine": "rust", "exit": 0, "goal": "script", "stderr": "", "stdout": ""}
+{"case": "symbol-valid-as-extends-value", "engine": "reparse", "exit": 0, "goal": "script", "stderr": "script\t18\tlinked=false\n", "stdout": ""}
+{"case": "symbol-valid-as-extends-value", "engine": "native", "exit": 0, "goal": "module", "stderr": "", "stdout": ""}
+{"case": "symbol-valid-as-extends-value", "engine": "uncached-native", "exit": 0, "goal": "module", "stderr": "", "stdout": ""}
+{"case": "symbol-valid-as-extends-value", "engine": "rust", "exit": 0, "goal": "module", "stderr": "", "stdout": ""}
+{"case": "symbol-valid-as-extends-value", "engine": "reparse", "exit": 0, "goal": "module", "stderr": "module\t18\n", "stdout": ""}
+{"case": "symbol", "engine": "native", "exit": 0, "goal": "script", "stderr": "", "stdout": "true true\ndefault threw TypeError 1 28  function is not a constructor (evaluating 'super(...args)')\nexplicit threw TypeError 6 48 before,argument,finally function is not a constructor (evaluating 'super(arg())')\nreturn ok object 42 \ncatch ok object TypeError \nabrupt threw sentinel undefined undefined  undefined\nspread threw TypeError 11 44 argument function is not a constructor (evaluating 'super(...[arg()])')\nconstruct threw TypeError 24 33 argument function is not a constructor (evaluating 'new Symbol(arg())')\ncall ok symbol undefined argument,coerce\nreflect threw TypeError 26 38 argument function is not a constructor (evaluating 'Reflect.construct(Symbol,[arg()])')\nnewTarget ok object undefined \nheritage threw TypeError 28 40  The superclass is not a constructor.\nordinary ok function undefined \n"}
+{"case": "symbol", "engine": "uncached-native", "exit": 0, "goal": "script", "stderr": "", "stdout": "true true\ndefault threw TypeError 1 28  function is not a constructor (evaluating 'super(...args)')\nexplicit threw TypeError 6 48 before,argument,finally function is not a constructor (evaluating 'super(arg())')\nreturn ok object 42 \ncatch ok object TypeError \nabrupt threw sentinel undefined undefined  undefined\nspread threw TypeError 11 44 argument function is not a constructor (evaluating 'super(...[arg()])')\nconstruct threw TypeError 24 33 argument function is not a constructor (evaluating 'new Symbol(arg())')\ncall ok symbol undefined argument,coerce\nreflect threw TypeError 26 38 argument function is not a constructor (evaluating 'Reflect.construct(Symbol,[arg()])')\nnewTarget ok object undefined \nheritage threw TypeError 28 40  The superclass is not a constructor.\nordinary ok function undefined \n"}
+{"case": "symbol", "engine": "rust", "exit": 0, "goal": "script", "stderr": "", "stdout": "true true\ndefault threw TypeError 1 28  function is not a constructor (evaluating 'super(...args)')\nexplicit threw TypeError 6 48 before,argument,finally function is not a constructor (evaluating 'super(arg())')\nreturn ok object 42 \ncatch ok object TypeError \nabrupt threw sentinel undefined undefined  undefined\nspread threw TypeError 11 44 argument function is not a constructor (evaluating 'super(...[arg()])')\nconstruct threw TypeError 24 33 argument function is not a constructor (evaluating 'new Symbol(arg())')\ncall ok symbol undefined argument,coerce\nreflect threw TypeError 26 38 argument function is not a constructor (evaluating 'Reflect.construct(Symbol,[arg()])')\nnewTarget ok object undefined \nheritage threw TypeError 28 40  The superclass is not a constructor.\nordinary ok function undefined \n"}
+{"case": "symbol", "engine": "reparse", "exit": 0, "goal": "script", "stderr": "script\t26\tlinked=true\n", "stdout": "true true\ndefault threw TypeError 1 28  function is not a constructor (evaluating 'super(...args)')\nexplicit threw TypeError 6 48 before,argument,finally function is not a constructor (evaluating 'super(arg())')\nreturn ok object 42 \ncatch ok object TypeError \nabrupt threw sentinel undefined undefined  undefined\nspread threw TypeError 11 44 argument function is not a constructor (evaluating 'super(...[arg()])')\nconstruct threw TypeError 24 33 argument function is not a constructor (evaluating 'new Symbol(arg())')\ncall ok symbol undefined argument,coerce\nreflect threw TypeError 26 38 argument function is not a constructor (evaluating 'Reflect.construct(Symbol,[arg()])')\nnewTarget ok object undefined \nheritage threw TypeError 28 40  The superclass is not a constructor.\nordinary ok function undefined \n"}
+{"case": "symbol", "engine": "native", "exit": 0, "goal": "module", "stderr": "", "stdout": "true true\ndefault threw TypeError 1 28  function is not a constructor (evaluating 'super(...args)')\nexplicit threw TypeError 6 48 before,argument,finally function is not a constructor (evaluating 'super(arg())')\nreturn ok object 42 \ncatch ok object TypeError \nabrupt threw sentinel undefined undefined  undefined\nspread threw TypeError 11 44 argument function is not a constructor (evaluating 'super(...[arg()])')\nconstruct threw TypeError 24 33 argument function is not a constructor (evaluating 'new Symbol(arg())')\ncall ok symbol undefined argument,coerce\nreflect threw TypeError 26 38 argument function is not a constructor (evaluating 'Reflect.construct(Symbol,[arg()])')\nnewTarget ok object undefined \nheritage threw TypeError 28 40  The superclass is not a constructor.\nordinary ok function undefined \n"}
+{"case": "symbol", "engine": "uncached-native", "exit": 0, "goal": "module", "stderr": "", "stdout": "true true\ndefault threw TypeError 1 28  function is not a constructor (evaluating 'super(...args)')\nexplicit threw TypeError 6 48 before,argument,finally function is not a constructor (evaluating 'super(arg())')\nreturn ok object 42 \ncatch ok object TypeError \nabrupt threw sentinel undefined undefined  undefined\nspread threw TypeError 11 44 argument function is not a constructor (evaluating 'super(...[arg()])')\nconstruct threw TypeError 24 33 argument function is not a constructor (evaluating 'new Symbol(arg())')\ncall ok symbol undefined argument,coerce\nreflect threw TypeError 26 38 argument function is not a constructor (evaluating 'Reflect.construct(Symbol,[arg()])')\nnewTarget ok object undefined \nheritage threw TypeError 28 40  The superclass is not a constructor.\nordinary ok function undefined \n"}
+{"case": "symbol", "engine": "rust", "exit": 0, "goal": "module", "stderr": "", "stdout": "true true\ndefault threw TypeError 1 28  function is not a constructor (evaluating 'super(...args)')\nexplicit threw TypeError 6 48 before,argument,finally function is not a constructor (evaluating 'super(arg())')\nreturn ok object 42 \ncatch ok object TypeError \nabrupt threw sentinel undefined undefined  undefined\nspread threw TypeError 11 44 argument function is not a constructor (evaluating 'super(...[arg()])')\nconstruct threw TypeError 24 33 argument function is not a constructor (evaluating 'new Symbol(arg())')\ncall ok symbol undefined argument,coerce\nreflect threw TypeError 26 38 argument function is not a constructor (evaluating 'Reflect.construct(Symbol,[arg()])')\nnewTarget ok object undefined \nheritage threw TypeError 28 40  The superclass is not a constructor.\nordinary ok function undefined \n"}
+{"case": "symbol", "engine": "reparse", "exit": 0, "goal": "module", "stderr": "module\t26\n", "stdout": "true true\ndefault threw TypeError 1 28  function is not a constructor (evaluating 'super(...args)')\nexplicit threw TypeError 6 48 before,argument,finally function is not a constructor (evaluating 'super(arg())')\nreturn ok object 42 \ncatch ok object TypeError \nabrupt threw sentinel undefined undefined  undefined\nspread threw TypeError 11 44 argument function is not a constructor (evaluating 'super(...[arg()])')\nconstruct threw TypeError 24 33 argument function is not a constructor (evaluating 'new Symbol(arg())')\ncall ok symbol undefined argument,coerce\nreflect threw TypeError 26 38 argument function is not a constructor (evaluating 'Reflect.construct(Symbol,[arg()])')\nnewTarget ok object undefined \nheritage threw TypeError 28 40  The superclass is not a constructor.\nordinary ok function undefined \n"}
+{"case": "operations", "engine": "native", "exit": 0, "goal": "script", "stderr": "", "stdout": "spread 42 42 true false\nhook true hook\nbad-rhs TypeError\nprototype TypeError\niterate 8 hook,read,a,b\nabrupt 42 hook,read,a,b,iterator,next,done,value\nprivate 3\nproperty 5 hook,read,a,b,iterator,next,done,value,key,rhs\nkeys x,y true\nnumeric -671087022 0 -335543511 false number object true\nborrowed length,index,42,length\n"}
+{"case": "operations", "engine": "uncached-native", "exit": 0, "goal": "script", "stderr": "", "stdout": "spread 42 42 true false\nhook true hook\nbad-rhs TypeError\nprototype TypeError\niterate 8 hook,read,a,b\nabrupt 42 hook,read,a,b,iterator,next,done,value\nprivate 3\nproperty 5 hook,read,a,b,iterator,next,done,value,key,rhs\nkeys x,y true\nnumeric -671087022 0 -335543511 false number object true\nborrowed length,index,42,length\n"}
+{"case": "operations", "engine": "rust", "exit": 0, "goal": "script", "stderr": "", "stdout": "spread 42 42 true false\nhook true hook\nbad-rhs TypeError\nprototype TypeError\niterate 8 hook,read,a,b\nabrupt 42 hook,read,a,b,iterator,next,done,value\nprivate 3\nproperty 5 hook,read,a,b,iterator,next,done,value,key,rhs\nkeys x,y true\nnumeric -671087022 0 -335543511 false number object true\nborrowed length,index,42,length\n"}
+{"case": "operations", "engine": "reparse", "exit": 0, "goal": "script", "stderr": "script\t21\tlinked=true\n", "stdout": "spread 42 42 true false\nhook true hook\nbad-rhs TypeError\nprototype TypeError\niterate 8 hook,read,a,b\nabrupt 42 hook,read,a,b,iterator,next,done,value\nprivate 3\nproperty 5 hook,read,a,b,iterator,next,done,value,key,rhs\nkeys x,y true\nnumeric -671087022 0 -335543511 false number object true\nborrowed length,index,42,length\n"}
+{"case": "deferred", "engine": "native", "exit": 0, "goal": "script", "stderr": "", "stdout": "values 1,-1,true,true,true,true,1 3 42,7\npattern TypeError\ntdz ReferenceError\nprivate true false 42\ngenerator 6\ncompare 1 2 3 4 5\n"}
+{"case": "deferred", "engine": "uncached-native", "exit": 0, "goal": "script", "stderr": "", "stdout": "values 1,-1,true,true,true,true,1 3 42,7\npattern TypeError\ntdz ReferenceError\nprivate true false 42\ngenerator 6\ncompare 1 2 3 4 5\n"}
+{"case": "deferred", "engine": "rust", "exit": 0, "goal": "script", "stderr": "", "stdout": "values 1,-1,true,true,true,true,1 3 42,7\npattern TypeError\ntdz ReferenceError\nprivate true false 42\ngenerator 6\ncompare 1 2 3 4 5\n"}
+{"case": "deferred", "engine": "reparse", "exit": 0, "goal": "script", "stderr": "script\t15\tlinked=true\n", "stdout": "values 1,-1,true,true,true,true,1 3 42,7\npattern TypeError\ntdz ReferenceError\nprivate true false 42\ngenerator 6\ncompare 1 2 3 4 5\n"}
+{"case": "spread-call", "engine": "native", "exit": 0, "goal": "script", "stderr": "", "stdout": "42\n"}
+{"case": "spread-call", "engine": "uncached-native", "exit": 0, "goal": "script", "stderr": "", "stdout": "42\n"}
+{"case": "spread-call", "engine": "rust", "exit": 0, "goal": "script", "stderr": "", "stdout": "42\n"}
+{"case": "spread-call", "engine": "reparse", "exit": 0, "goal": "script", "stderr": "script\t2\tlinked=true\n", "stdout": "42\n"}
+{"case": "spread-new", "engine": "native", "exit": 0, "goal": "script", "stderr": "", "stdout": "42\n"}
+{"case": "spread-new", "engine": "uncached-native", "exit": 0, "goal": "script", "stderr": "", "stdout": "42\n"}
+{"case": "spread-new", "engine": "rust", "exit": 0, "goal": "script", "stderr": "", "stdout": "42\n"}
+{"case": "spread-new", "engine": "reparse", "exit": 0, "goal": "script", "stderr": "script\t2\tlinked=true\n", "stdout": "42\n"}
+{"case": "instance", "engine": "native", "exit": 0, "goal": "script", "stderr": "", "stdout": "true\n"}
+{"case": "instance", "engine": "uncached-native", "exit": 0, "goal": "script", "stderr": "", "stdout": "true\n"}
+{"case": "instance", "engine": "rust", "exit": 0, "goal": "script", "stderr": "", "stdout": "true\n"}
+{"case": "instance", "engine": "reparse", "exit": 0, "goal": "script", "stderr": "script\t2\tlinked=true\n", "stdout": "true\n"}
+{"case": "keys", "engine": "native", "exit": 0, "goal": "script", "stderr": "", "stdout": ""}
+{"case": "keys", "engine": "uncached-native", "exit": 0, "goal": "script", "stderr": "", "stdout": ""}
+{"case": "keys", "engine": "rust", "exit": 0, "goal": "script", "stderr": "", "stdout": ""}
+{"case": "keys", "engine": "reparse", "exit": 0, "goal": "script", "stderr": "script\t4\tlinked=true\n", "stdout": ""}
+{"case": "wide", "engine": "native", "exit": 0, "goal": "script", "stderr": "", "stdout": ""}
+{"case": "wide", "engine": "rust", "exit": 0, "goal": "script", "stderr": "", "stdout": ""}
+{"case": "class-error-0", "engine": "native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: Cannot declare multiple constructors in a single class.\nat <case.js>:5\n"}
+{"case": "class-error-0", "engine": "uncached-native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: Cannot declare multiple constructors in a single class.\nat <case.js>:5\n"}
+{"case": "class-error-0", "engine": "rust", "exit": 1, "goal": "script", "stderr": "SyntaxError at 3:1: Cannot declare multiple constructors in a single class.\n", "stdout": ""}
+{"case": "class-error-0", "engine": "reparse", "exit": 0, "goal": "script", "stderr": "parse\t3\t1\t75\t86\tCannot declare multiple constructors in a single class.\n", "stdout": ""}
+{"case": "class-error-0", "engine": "syntax-native", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: Cannot declare multiple constructors in a single class.:5\n"}
+{"case": "class-error-0", "engine": "syntax-rust", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: Cannot declare multiple constructors in a single class.:5\n"}
+{"case": "class-error-0", "engine": "native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: Cannot declare multiple constructors in a single class.\nat <case.js>:5\n"}
+{"case": "class-error-0", "engine": "uncached-native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: Cannot declare multiple constructors in a single class.\nat <case.js>:5\n"}
+{"case": "class-error-0", "engine": "rust", "exit": 1, "goal": "module", "stderr": "Module error: cannot parse \"case.js\" (Cannot declare multiple constructors in a single class. at 3:1)\n", "stdout": ""}
+{"case": "class-error-0", "engine": "reparse", "exit": 0, "goal": "module", "stderr": "parse\t3\t1\t75\t86\tCannot declare multiple constructors in a single class.\n", "stdout": ""}
+{"case": "class-error-0", "engine": "syntax-native", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: Cannot declare multiple constructors in a single class.:5\n"}
+{"case": "class-error-0", "engine": "syntax-rust", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: Cannot declare multiple constructors in a single class.:5\n"}
+{"case": "class-error-1", "engine": "native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: Cannot declare a parameter named 'a' in strict mode as it has already been declared.\nat <case.js>:4\n"}
+{"case": "class-error-1", "engine": "uncached-native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: Cannot declare a parameter named 'a' in strict mode as it has already been declared.\nat <case.js>:4\n"}
+{"case": "class-error-1", "engine": "rust", "exit": 1, "goal": "script", "stderr": "SyntaxError at 3:1: Cannot declare a parameter named 'a' in strict mode as it has already been declared.\n", "stdout": ""}
+{"case": "class-error-1", "engine": "reparse", "exit": 0, "goal": "script", "stderr": "parse\t3\t1\t74\t75\tCannot declare a parameter named 'a' in strict mode as it has already been declared.\n", "stdout": ""}
+{"case": "class-error-1", "engine": "syntax-native", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: Cannot declare a parameter named 'a' in strict mode as it has already been declared.:4\n"}
+{"case": "class-error-1", "engine": "syntax-rust", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: Cannot declare a parameter named 'a' in strict mode as it has already been declared.:4\n"}
+{"case": "class-error-1", "engine": "native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: Cannot declare a parameter named 'a' in strict mode as it has already been declared.\nat <case.js>:4\n"}
+{"case": "class-error-1", "engine": "uncached-native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: Cannot declare a parameter named 'a' in strict mode as it has already been declared.\nat <case.js>:4\n"}
+{"case": "class-error-1", "engine": "rust", "exit": 1, "goal": "module", "stderr": "Module error: cannot parse \"case.js\" (Cannot declare a parameter named 'a' in strict mode as it has already been declared. at 3:1)\n", "stdout": ""}
+{"case": "class-error-1", "engine": "reparse", "exit": 0, "goal": "module", "stderr": "parse\t3\t1\t74\t75\tCannot declare a parameter named 'a' in strict mode as it has already been declared.\n", "stdout": ""}
+{"case": "class-error-1", "engine": "syntax-native", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: Cannot declare a parameter named 'a' in strict mode as it has already been declared.:4\n"}
+{"case": "class-error-1", "engine": "syntax-rust", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: Cannot declare a parameter named 'a' in strict mode as it has already been declared.:4\n"}
+{"case": "class-error-2", "engine": "native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: Cannot declare a parameter named 'a' in strict mode as it has already been declared.\nat <case.js>:3\n"}
+{"case": "class-error-2", "engine": "uncached-native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: Cannot declare a parameter named 'a' in strict mode as it has already been declared.\nat <case.js>:3\n"}
+{"case": "class-error-2", "engine": "rust", "exit": 1, "goal": "script", "stderr": "SyntaxError at 3:1: Cannot declare a parameter named 'a' in strict mode as it has already been declared.\n", "stdout": ""}
+{"case": "class-error-2", "engine": "reparse", "exit": 0, "goal": "script", "stderr": "parse\t3\t1\t74\t77\tCannot declare a parameter named 'a' in strict mode as it has already been declared.\n", "stdout": ""}
+{"case": "class-error-2", "engine": "syntax-native", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: Cannot declare a parameter named 'a' in strict mode as it has already been declared.:3\n"}
+{"case": "class-error-2", "engine": "syntax-rust", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: Cannot declare a parameter named 'a' in strict mode as it has already been declared.:3\n"}
+{"case": "class-error-2", "engine": "native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: Cannot declare a parameter named 'a' in strict mode as it has already been declared.\nat <case.js>:3\n"}
+{"case": "class-error-2", "engine": "uncached-native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: Cannot declare a parameter named 'a' in strict mode as it has already been declared.\nat <case.js>:3\n"}
+{"case": "class-error-2", "engine": "rust", "exit": 1, "goal": "module", "stderr": "Module error: cannot parse \"case.js\" (Cannot declare a parameter named 'a' in strict mode as it has already been declared. at 3:1)\n", "stdout": ""}
+{"case": "class-error-2", "engine": "reparse", "exit": 0, "goal": "module", "stderr": "parse\t3\t1\t74\t77\tCannot declare a parameter named 'a' in strict mode as it has already been declared.\n", "stdout": ""}
+{"case": "class-error-2", "engine": "syntax-native", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: Cannot declare a parameter named 'a' in strict mode as it has already been declared.:3\n"}
+{"case": "class-error-2", "engine": "syntax-rust", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: Cannot declare a parameter named 'a' in strict mode as it has already been declared.:3\n"}
+{"case": "class-error-3", "engine": "native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: super is not valid in this context.\nat <case.js>:3\n"}
+{"case": "class-error-3", "engine": "uncached-native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: super is not valid in this context.\nat <case.js>:3\n"}
+{"case": "class-error-3", "engine": "rust", "exit": 1, "goal": "script", "stderr": "SyntaxError at 3:1: super is not valid in this context.\n", "stdout": ""}
+{"case": "class-error-3", "engine": "reparse", "exit": 0, "goal": "script", "stderr": "parse\t3\t1\t79\t80\tsuper is not valid in this context.\n", "stdout": ""}
+{"case": "class-error-3", "engine": "syntax-native", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: super is not valid in this context.:3\n"}
+{"case": "class-error-3", "engine": "syntax-rust", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: super is not valid in this context.:3\n"}
+{"case": "class-error-3", "engine": "native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: super is not valid in this context.\nat <case.js>:3\n"}
+{"case": "class-error-3", "engine": "uncached-native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: super is not valid in this context.\nat <case.js>:3\n"}
+{"case": "class-error-3", "engine": "rust", "exit": 1, "goal": "module", "stderr": "Module error: cannot parse \"case.js\" (super is not valid in this context. at 3:1)\n", "stdout": ""}
+{"case": "class-error-3", "engine": "reparse", "exit": 0, "goal": "module", "stderr": "parse\t3\t1\t79\t80\tsuper is not valid in this context.\n", "stdout": ""}
+{"case": "class-error-3", "engine": "syntax-native", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: super is not valid in this context.:3\n"}
+{"case": "class-error-3", "engine": "syntax-rust", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: super is not valid in this context.:3\n"}
+{"case": "class-error-4", "engine": "native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: Unexpected private name #hello. Cannot access private names from super.\nat <case.js>:3\n"}
+{"case": "class-error-4", "engine": "uncached-native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: Unexpected private name #hello. Cannot access private names from super.\nat <case.js>:3\n"}
+{"case": "class-error-4", "engine": "rust", "exit": 1, "goal": "script", "stderr": "SyntaxError at 3:1: Unexpected private name #hello. Cannot access private names from super.\n", "stdout": ""}
+{"case": "class-error-4", "engine": "reparse", "exit": 0, "goal": "script", "stderr": "parse\t3\t1\t80\t86\tUnexpected private name #hello. Cannot access private names from super.\n", "stdout": ""}
+{"case": "class-error-4", "engine": "syntax-native", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: Unexpected private name #hello. Cannot access private names from super.:3\n"}
+{"case": "class-error-4", "engine": "syntax-rust", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: Unexpected private name #hello. Cannot access private names from super.:3\n"}
+{"case": "class-error-4", "engine": "native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: Unexpected private name #hello. Cannot access private names from super.\nat <case.js>:3\n"}
+{"case": "class-error-4", "engine": "uncached-native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: Unexpected private name #hello. Cannot access private names from super.\nat <case.js>:3\n"}
+{"case": "class-error-4", "engine": "rust", "exit": 1, "goal": "module", "stderr": "Module error: cannot parse \"case.js\" (Unexpected private name #hello. Cannot access private names from super. at 3:1)\n", "stdout": ""}
+{"case": "class-error-4", "engine": "reparse", "exit": 0, "goal": "module", "stderr": "parse\t3\t1\t80\t86\tUnexpected private name #hello. Cannot access private names from super.\n", "stdout": ""}
+{"case": "class-error-4", "engine": "syntax-native", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: Unexpected private name #hello. Cannot access private names from super.:3\n"}
+{"case": "class-error-4", "engine": "syntax-rust", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: Unexpected private name #hello. Cannot access private names from super.:3\n"}
+{"case": "class-error-5", "engine": "native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: Cannot use super as the base of an optional chain.\nat <case.js>:2\n"}
+{"case": "class-error-5", "engine": "uncached-native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: Cannot use super as the base of an optional chain.\nat <case.js>:2\n"}
+{"case": "class-error-5", "engine": "rust", "exit": 1, "goal": "script", "stderr": "SyntaxError at 2:61: Cannot use super as the base of an optional chain.\n", "stdout": ""}
+{"case": "class-error-5", "engine": "reparse", "exit": 0, "goal": "script", "stderr": "parse\t2\t61\t78\t80\tCannot use super as the base of an optional chain.\n", "stdout": ""}
+{"case": "class-error-5", "engine": "syntax-native", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: Cannot use super as the base of an optional chain.:2\n"}
+{"case": "class-error-5", "engine": "syntax-rust", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: Cannot use super as the base of an optional chain.:2\n"}
+{"case": "class-error-5", "engine": "native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: Cannot use super as the base of an optional chain.\nat <case.js>:2\n"}
+{"case": "class-error-5", "engine": "uncached-native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: Cannot use super as the base of an optional chain.\nat <case.js>:2\n"}
+{"case": "class-error-5", "engine": "rust", "exit": 1, "goal": "module", "stderr": "Module error: cannot parse \"case.js\" (Cannot use super as the base of an optional chain. at 2:61)\n", "stdout": ""}
+{"case": "class-error-5", "engine": "reparse", "exit": 0, "goal": "module", "stderr": "parse\t2\t61\t78\t80\tCannot use super as the base of an optional chain.\n", "stdout": ""}
+{"case": "class-error-5", "engine": "syntax-native", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: Cannot use super as the base of an optional chain.:2\n"}
+{"case": "class-error-5", "engine": "syntax-rust", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: Cannot use super as the base of an optional chain.:2\n"}
+{"case": "class-error-6", "engine": "native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: Cannot declare a getter or setter named 'constructor'.\nat <case.js>:2\n"}
+{"case": "class-error-6", "engine": "uncached-native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: Cannot declare a getter or setter named 'constructor'.\nat <case.js>:2\n"}
+{"case": "class-error-6", "engine": "rust", "exit": 1, "goal": "script", "stderr": "SyntaxError at 2:57: Cannot declare a getter or setter named 'constructor'.\n", "stdout": ""}
+{"case": "class-error-6", "engine": "reparse", "exit": 0, "goal": "script", "stderr": "parse\t2\t57\t74\t75\tCannot declare a getter or setter named 'constructor'.\n", "stdout": ""}
+{"case": "class-error-6", "engine": "syntax-native", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: Cannot declare a getter or setter named 'constructor'.:2\n"}
+{"case": "class-error-6", "engine": "syntax-rust", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: Cannot declare a getter or setter named 'constructor'.:2\n"}
+{"case": "class-error-6", "engine": "native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: Cannot declare a getter or setter named 'constructor'.\nat <case.js>:2\n"}
+{"case": "class-error-6", "engine": "uncached-native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: Cannot declare a getter or setter named 'constructor'.\nat <case.js>:2\n"}
+{"case": "class-error-6", "engine": "rust", "exit": 1, "goal": "module", "stderr": "Module error: cannot parse \"case.js\" (Cannot declare a getter or setter named 'constructor'. at 2:57)\n", "stdout": ""}
+{"case": "class-error-6", "engine": "reparse", "exit": 0, "goal": "module", "stderr": "parse\t2\t57\t74\t75\tCannot declare a getter or setter named 'constructor'.\n", "stdout": ""}
+{"case": "class-error-6", "engine": "syntax-native", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: Cannot declare a getter or setter named 'constructor'.:2\n"}
+{"case": "class-error-6", "engine": "syntax-rust", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: Cannot declare a getter or setter named 'constructor'.:2\n"}
+{"case": "class-error-7", "engine": "native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: Cannot declare a getter or setter named 'constructor'.\nat <case.js>:2\n"}
+{"case": "class-error-7", "engine": "uncached-native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: Cannot declare a getter or setter named 'constructor'.\nat <case.js>:2\n"}
+{"case": "class-error-7", "engine": "rust", "exit": 1, "goal": "script", "stderr": "SyntaxError at 2:57: Cannot declare a getter or setter named 'constructor'.\n", "stdout": ""}
+{"case": "class-error-7", "engine": "reparse", "exit": 0, "goal": "script", "stderr": "parse\t2\t57\t74\t75\tCannot declare a getter or setter named 'constructor'.\n", "stdout": ""}
+{"case": "class-error-7", "engine": "syntax-native", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: Cannot declare a getter or setter named 'constructor'.:2\n"}
+{"case": "class-error-7", "engine": "syntax-rust", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: Cannot declare a getter or setter named 'constructor'.:2\n"}
+{"case": "class-error-7", "engine": "native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: Cannot declare a getter or setter named 'constructor'.\nat <case.js>:2\n"}
+{"case": "class-error-7", "engine": "uncached-native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: Cannot declare a getter or setter named 'constructor'.\nat <case.js>:2\n"}
+{"case": "class-error-7", "engine": "rust", "exit": 1, "goal": "module", "stderr": "Module error: cannot parse \"case.js\" (Cannot declare a getter or setter named 'constructor'. at 2:57)\n", "stdout": ""}
+{"case": "class-error-7", "engine": "reparse", "exit": 0, "goal": "module", "stderr": "parse\t2\t57\t74\t75\tCannot declare a getter or setter named 'constructor'.\n", "stdout": ""}
+{"case": "class-error-7", "engine": "syntax-native", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: Cannot declare a getter or setter named 'constructor'.:2\n"}
+{"case": "class-error-7", "engine": "syntax-rust", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: Cannot declare a getter or setter named 'constructor'.:2\n"}
+{"case": "class-error-8", "engine": "native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: Cannot declare an async method named 'constructor'.\nat <case.js>:2\n"}
+{"case": "class-error-8", "engine": "uncached-native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: Cannot declare an async method named 'constructor'.\nat <case.js>:2\n"}
+{"case": "class-error-8", "engine": "rust", "exit": 1, "goal": "script", "stderr": "SyntaxError at 2:59: Cannot declare an async method named 'constructor'.\n", "stdout": ""}
+{"case": "class-error-8", "engine": "reparse", "exit": 0, "goal": "script", "stderr": "parse\t2\t59\t76\t77\tCannot declare an async method named 'constructor'.\n", "stdout": ""}
+{"case": "class-error-8", "engine": "syntax-native", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: Cannot declare an async method named 'constructor'.:2\n"}
+{"case": "class-error-8", "engine": "syntax-rust", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: Cannot declare an async method named 'constructor'.:2\n"}
+{"case": "class-error-8", "engine": "native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: Cannot declare an async method named 'constructor'.\nat <case.js>:2\n"}
+{"case": "class-error-8", "engine": "uncached-native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: Cannot declare an async method named 'constructor'.\nat <case.js>:2\n"}
+{"case": "class-error-8", "engine": "rust", "exit": 1, "goal": "module", "stderr": "Module error: cannot parse \"case.js\" (Cannot declare an async method named 'constructor'. at 2:59)\n", "stdout": ""}
+{"case": "class-error-8", "engine": "reparse", "exit": 0, "goal": "module", "stderr": "parse\t2\t59\t76\t77\tCannot declare an async method named 'constructor'.\n", "stdout": ""}
+{"case": "class-error-8", "engine": "syntax-native", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: Cannot declare an async method named 'constructor'.:2\n"}
+{"case": "class-error-8", "engine": "syntax-rust", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: Cannot declare an async method named 'constructor'.:2\n"}
+{"case": "class-error-9", "engine": "native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: Cannot declare a generator method named 'constructor'.\nat <case.js>:2\n"}
+{"case": "class-error-9", "engine": "uncached-native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: Cannot declare a generator method named 'constructor'.\nat <case.js>:2\n"}
+{"case": "class-error-9", "engine": "rust", "exit": 1, "goal": "script", "stderr": "SyntaxError at 2:54: Cannot declare a generator method named 'constructor'.\n", "stdout": ""}
+{"case": "class-error-9", "engine": "reparse", "exit": 0, "goal": "script", "stderr": "parse\t2\t54\t71\t72\tCannot declare a generator method named 'constructor'.\n", "stdout": ""}
+{"case": "class-error-9", "engine": "syntax-native", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: Cannot declare a generator method named 'constructor'.:2\n"}
+{"case": "class-error-9", "engine": "syntax-rust", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: Cannot declare a generator method named 'constructor'.:2\n"}
+{"case": "class-error-9", "engine": "native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: Cannot declare a generator method named 'constructor'.\nat <case.js>:2\n"}
+{"case": "class-error-9", "engine": "uncached-native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: Cannot declare a generator method named 'constructor'.\nat <case.js>:2\n"}
+{"case": "class-error-9", "engine": "rust", "exit": 1, "goal": "module", "stderr": "Module error: cannot parse \"case.js\" (Cannot declare a generator method named 'constructor'. at 2:54)\n", "stdout": ""}
+{"case": "class-error-9", "engine": "reparse", "exit": 0, "goal": "module", "stderr": "parse\t2\t54\t71\t72\tCannot declare a generator method named 'constructor'.\n", "stdout": ""}
+{"case": "class-error-9", "engine": "syntax-native", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: Cannot declare a generator method named 'constructor'.:2\n"}
+{"case": "class-error-9", "engine": "syntax-rust", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: Cannot declare a generator method named 'constructor'.:2\n"}
+{"case": "class-error-10", "engine": "native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: Cannot declare an async generator method named 'constructor'.\nat <case.js>:2\n"}
+{"case": "class-error-10", "engine": "uncached-native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: Cannot declare an async generator method named 'constructor'.\nat <case.js>:2\n"}
+{"case": "class-error-10", "engine": "rust", "exit": 1, "goal": "script", "stderr": "SyntaxError at 2:60: Cannot declare an async generator method named 'constructor'.\n", "stdout": ""}
+{"case": "class-error-10", "engine": "reparse", "exit": 0, "goal": "script", "stderr": "parse\t2\t60\t77\t78\tCannot declare an async generator method named 'constructor'.\n", "stdout": ""}
+{"case": "class-error-10", "engine": "syntax-native", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: Cannot declare an async generator method named 'constructor'.:2\n"}
+{"case": "class-error-10", "engine": "syntax-rust", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: Cannot declare an async generator method named 'constructor'.:2\n"}
+{"case": "class-error-10", "engine": "native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: Cannot declare an async generator method named 'constructor'.\nat <case.js>:2\n"}
+{"case": "class-error-10", "engine": "uncached-native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: Cannot declare an async generator method named 'constructor'.\nat <case.js>:2\n"}
+{"case": "class-error-10", "engine": "rust", "exit": 1, "goal": "module", "stderr": "Module error: cannot parse \"case.js\" (Cannot declare an async generator method named 'constructor'. at 2:60)\n", "stdout": ""}
+{"case": "class-error-10", "engine": "reparse", "exit": 0, "goal": "module", "stderr": "parse\t2\t60\t77\t78\tCannot declare an async generator method named 'constructor'.\n", "stdout": ""}
+{"case": "class-error-10", "engine": "syntax-native", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: Cannot declare an async generator method named 'constructor'.:2\n"}
+{"case": "class-error-10", "engine": "syntax-rust", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: Cannot declare an async generator method named 'constructor'.:2\n"}
+{"case": "class-error-11", "engine": "native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: Cannot declare class field named 'constructor'.\nat <case.js>:2\n"}
+{"case": "class-error-11", "engine": "uncached-native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: Cannot declare class field named 'constructor'.\nat <case.js>:2\n"}
+{"case": "class-error-11", "engine": "rust", "exit": 1, "goal": "script", "stderr": "SyntaxError at 2:53: Cannot declare class field named 'constructor'.\n", "stdout": ""}
+{"case": "class-error-11", "engine": "reparse", "exit": 0, "goal": "script", "stderr": "parse\t2\t53\t70\t71\tCannot declare class field named 'constructor'.\n", "stdout": ""}
+{"case": "class-error-11", "engine": "syntax-native", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: Cannot declare class field named 'constructor'.:2\n"}
+{"case": "class-error-11", "engine": "syntax-rust", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: Cannot declare class field named 'constructor'.:2\n"}
+{"case": "class-error-11", "engine": "native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: Cannot declare class field named 'constructor'.\nat <case.js>:2\n"}
+{"case": "class-error-11", "engine": "uncached-native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: Cannot declare class field named 'constructor'.\nat <case.js>:2\n"}
+{"case": "class-error-11", "engine": "rust", "exit": 1, "goal": "module", "stderr": "Module error: cannot parse \"case.js\" (Cannot declare class field named 'constructor'. at 2:53)\n", "stdout": ""}
+{"case": "class-error-11", "engine": "reparse", "exit": 0, "goal": "module", "stderr": "parse\t2\t53\t70\t71\tCannot declare class field named 'constructor'.\n", "stdout": ""}
+{"case": "class-error-11", "engine": "syntax-native", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: Cannot declare class field named 'constructor'.:2\n"}
+{"case": "class-error-11", "engine": "syntax-rust", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: Cannot declare class field named 'constructor'.:2\n"}
+{"case": "class-error-12", "engine": "native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: Cannot declare a static method named 'prototype'.\nat <case.js>:2\n"}
+{"case": "class-error-12", "engine": "uncached-native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: Cannot declare a static method named 'prototype'.\nat <case.js>:2\n"}
+{"case": "class-error-12", "engine": "rust", "exit": 1, "goal": "script", "stderr": "SyntaxError at 2:49: Cannot declare a static method named 'prototype'.\n", "stdout": ""}
+{"case": "class-error-12", "engine": "reparse", "exit": 0, "goal": "script", "stderr": "parse\t2\t49\t66\t75\tCannot declare a static method named 'prototype'.\n", "stdout": ""}
+{"case": "class-error-12", "engine": "syntax-native", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: Cannot declare a static method named 'prototype'.:2\n"}
+{"case": "class-error-12", "engine": "syntax-rust", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: Cannot declare a static method named 'prototype'.:2\n"}
+{"case": "class-error-12", "engine": "native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: Cannot declare a static method named 'prototype'.\nat <case.js>:2\n"}
+{"case": "class-error-12", "engine": "uncached-native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: Cannot declare a static method named 'prototype'.\nat <case.js>:2\n"}
+{"case": "class-error-12", "engine": "rust", "exit": 1, "goal": "module", "stderr": "Module error: cannot parse \"case.js\" (Cannot declare a static method named 'prototype'. at 2:49)\n", "stdout": ""}
+{"case": "class-error-12", "engine": "reparse", "exit": 0, "goal": "module", "stderr": "parse\t2\t49\t66\t75\tCannot declare a static method named 'prototype'.\n", "stdout": ""}
+{"case": "class-error-12", "engine": "syntax-native", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: Cannot declare a static method named 'prototype'.:2\n"}
+{"case": "class-error-12", "engine": "syntax-rust", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: Cannot declare a static method named 'prototype'.:2\n"}
+{"case": "class-error-13", "engine": "native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: Cannot declare a static field named 'prototype'.\nat <case.js>:2\n"}
+{"case": "class-error-13", "engine": "uncached-native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: Cannot declare a static field named 'prototype'.\nat <case.js>:2\n"}
+{"case": "class-error-13", "engine": "rust", "exit": 1, "goal": "script", "stderr": "SyntaxError at 2:58: Cannot declare a static field named 'prototype'.\n", "stdout": ""}
+{"case": "class-error-13", "engine": "reparse", "exit": 0, "goal": "script", "stderr": "parse\t2\t58\t75\t76\tCannot declare a static field named 'prototype'.\n", "stdout": ""}
+{"case": "class-error-13", "engine": "syntax-native", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: Cannot declare a static field named 'prototype'.:2\n"}
+{"case": "class-error-13", "engine": "syntax-rust", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: Cannot declare a static field named 'prototype'.:2\n"}
+{"case": "class-error-13", "engine": "native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: Cannot declare a static field named 'prototype'.\nat <case.js>:2\n"}
+{"case": "class-error-13", "engine": "uncached-native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: Cannot declare a static field named 'prototype'.\nat <case.js>:2\n"}
+{"case": "class-error-13", "engine": "rust", "exit": 1, "goal": "module", "stderr": "Module error: cannot parse \"case.js\" (Cannot declare a static field named 'prototype'. at 2:58)\n", "stdout": ""}
+{"case": "class-error-13", "engine": "reparse", "exit": 0, "goal": "module", "stderr": "parse\t2\t58\t75\t76\tCannot declare a static field named 'prototype'.\n", "stdout": ""}
+{"case": "class-error-13", "engine": "syntax-native", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: Cannot declare a static field named 'prototype'.:2\n"}
+{"case": "class-error-13", "engine": "syntax-rust", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: Cannot declare a static field named 'prototype'.:2\n"}
+{"case": "class-error-14", "engine": "native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: super is not valid in this context.\nat <case.js>:3\n"}
+{"case": "class-error-14", "engine": "uncached-native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: super is not valid in this context.\nat <case.js>:3\n"}
+{"case": "class-error-14", "engine": "rust", "exit": 1, "goal": "script", "stderr": "SyntaxError at 3:1: super is not valid in this context.\n", "stdout": ""}
+{"case": "class-error-14", "engine": "reparse", "exit": 0, "goal": "script", "stderr": "parse\t3\t1\t69\t70\tsuper is not valid in this context.\n", "stdout": ""}
+{"case": "class-error-14", "engine": "syntax-native", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: super is not valid in this context.:3\n"}
+{"case": "class-error-14", "engine": "syntax-rust", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: super is not valid in this context.:3\n"}
+{"case": "class-error-14", "engine": "native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: super is not valid in this context.\nat <case.js>:3\n"}
+{"case": "class-error-14", "engine": "uncached-native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: super is not valid in this context.\nat <case.js>:3\n"}
+{"case": "class-error-14", "engine": "rust", "exit": 1, "goal": "module", "stderr": "Module error: cannot parse \"case.js\" (super is not valid in this context. at 3:1)\n", "stdout": ""}
+{"case": "class-error-14", "engine": "reparse", "exit": 0, "goal": "module", "stderr": "parse\t3\t1\t69\t70\tsuper is not valid in this context.\n", "stdout": ""}
+{"case": "class-error-14", "engine": "syntax-native", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: super is not valid in this context.:3\n"}
+{"case": "class-error-14", "engine": "syntax-rust", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: super is not valid in this context.:3\n"}
+{"case": "class-error-15", "engine": "native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: super is not valid in this context.\nat <case.js>:2\n"}
+{"case": "class-error-15", "engine": "uncached-native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: super is not valid in this context.\nat <case.js>:2\n"}
+{"case": "class-error-15", "engine": "rust", "exit": 1, "goal": "script", "stderr": "SyntaxError at 2:55: super is not valid in this context.\n", "stdout": ""}
+{"case": "class-error-15", "engine": "reparse", "exit": 0, "goal": "script", "stderr": "parse\t2\t55\t72\t73\tsuper is not valid in this context.\n", "stdout": ""}
+{"case": "class-error-15", "engine": "syntax-native", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: super is not valid in this context.:2\n"}
+{"case": "class-error-15", "engine": "syntax-rust", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: super is not valid in this context.:2\n"}
+{"case": "class-error-15", "engine": "native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: super is not valid in this context.\nat <case.js>:2\n"}
+{"case": "class-error-15", "engine": "uncached-native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: super is not valid in this context.\nat <case.js>:2\n"}
+{"case": "class-error-15", "engine": "rust", "exit": 1, "goal": "module", "stderr": "Module error: cannot parse \"case.js\" (super is not valid in this context. at 2:55)\n", "stdout": ""}
+{"case": "class-error-15", "engine": "reparse", "exit": 0, "goal": "module", "stderr": "parse\t2\t55\t72\t73\tsuper is not valid in this context.\n", "stdout": ""}
+{"case": "class-error-15", "engine": "syntax-native", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: super is not valid in this context.:2\n"}
+{"case": "class-error-15", "engine": "syntax-rust", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: super is not valid in this context.:2\n"}
+{"case": "nested-super", "engine": "native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: super is not valid in this context.\nat <case.js>:2\n"}
+{"case": "nested-super", "engine": "uncached-native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: super is not valid in this context.\nat <case.js>:2\n"}
+{"case": "nested-super", "engine": "rust", "exit": 1, "goal": "script", "stderr": "SyntaxError at 2:57: super is not valid in this context.\n", "stdout": ""}
+{"case": "nested-super", "engine": "reparse", "exit": 0, "goal": "script", "stderr": "parse\t2\t57\t74\t79\tsuper is not valid in this context.\n", "stdout": ""}
+{"case": "nested-super", "engine": "syntax-native", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: super is not valid in this context.:2\n"}
+{"case": "nested-super", "engine": "syntax-rust", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: super is not valid in this context.:2\n"}
+{"case": "nested-super", "engine": "native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: super is not valid in this context.\nat <case.js>:2\n"}
+{"case": "nested-super", "engine": "uncached-native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: super is not valid in this context.\nat <case.js>:2\n"}
+{"case": "nested-super", "engine": "rust", "exit": 1, "goal": "module", "stderr": "Module error: cannot parse \"case.js\" (super is not valid in this context. at 2:57)\n", "stdout": ""}
+{"case": "nested-super", "engine": "reparse", "exit": 0, "goal": "module", "stderr": "parse\t2\t57\t74\t79\tsuper is not valid in this context.\n", "stdout": ""}
+{"case": "nested-super", "engine": "syntax-native", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: super is not valid in this context.:2\n"}
+{"case": "nested-super", "engine": "syntax-rust", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: super is not valid in this context.:2\n"}
+{"case": "base-super", "engine": "native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: super is not valid in this context.\nat <case.js>:2\n"}
+{"case": "base-super", "engine": "uncached-native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: super is not valid in this context.\nat <case.js>:2\n"}
+{"case": "base-super", "engine": "rust", "exit": 1, "goal": "script", "stderr": "SyntaxError at 2:29: super is not valid in this context.\n", "stdout": ""}
+{"case": "base-super", "engine": "reparse", "exit": 0, "goal": "script", "stderr": "parse\t2\t29\t46\t47\tsuper is not valid in this context.\n", "stdout": ""}
+{"case": "base-super", "engine": "syntax-native", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: super is not valid in this context.:2\n"}
+{"case": "base-super", "engine": "syntax-rust", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: super is not valid in this context.:2\n"}
+{"case": "base-super", "engine": "native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: super is not valid in this context.\nat <case.js>:2\n"}
+{"case": "base-super", "engine": "uncached-native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: super is not valid in this context.\nat <case.js>:2\n"}
+{"case": "base-super", "engine": "rust", "exit": 1, "goal": "module", "stderr": "Module error: cannot parse \"case.js\" (super is not valid in this context. at 2:29)\n", "stdout": ""}
+{"case": "base-super", "engine": "reparse", "exit": 0, "goal": "module", "stderr": "parse\t2\t29\t46\t47\tsuper is not valid in this context.\n", "stdout": ""}
+{"case": "base-super", "engine": "syntax-native", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: super is not valid in this context.:2\n"}
+{"case": "base-super", "engine": "syntax-rust", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: super is not valid in this context.:2\n"}
+{"case": "duplicate-catch", "engine": "native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: Unexpected identifier 'x'. Cannot declare a lexical variable twice: 'x'.\nat <case.js>:4\n"}
+{"case": "duplicate-catch", "engine": "uncached-native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: Unexpected identifier 'x'. Cannot declare a lexical variable twice: 'x'.\nat <case.js>:4\n"}
+{"case": "duplicate-catch", "engine": "rust", "exit": 1, "goal": "script", "stderr": "SyntaxError at 3:4: Unexpected identifier 'x'. Cannot declare a lexical variable twice: 'x'.\n", "stdout": ""}
+{"case": "duplicate-catch", "engine": "reparse", "exit": 0, "goal": "script", "stderr": "parse\t3\t4\t54\t55\tUnexpected identifier 'x'. Cannot declare a lexical variable twice: 'x'.\n", "stdout": ""}
+{"case": "duplicate-catch", "engine": "syntax-native", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: Unexpected identifier 'x'. Cannot declare a lexical variable twice: 'x'.:4\n"}
+{"case": "duplicate-catch", "engine": "syntax-rust", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: Unexpected identifier 'x'. Cannot declare a lexical variable twice: 'x'.:4\n"}
+{"case": "duplicate-catch", "engine": "native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: Unexpected identifier 'x'. Cannot declare a lexical variable twice: 'x'.\nat <case.js>:4\n"}
+{"case": "duplicate-catch", "engine": "uncached-native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: Unexpected identifier 'x'. Cannot declare a lexical variable twice: 'x'.\nat <case.js>:4\n"}
+{"case": "duplicate-catch", "engine": "rust", "exit": 1, "goal": "module", "stderr": "Module error: cannot parse \"case.js\" (Unexpected identifier 'x'. Cannot declare a lexical variable twice: 'x'. at 3:4)\n", "stdout": ""}
+{"case": "duplicate-catch", "engine": "reparse", "exit": 0, "goal": "module", "stderr": "parse\t3\t4\t54\t55\tUnexpected identifier 'x'. Cannot declare a lexical variable twice: 'x'.\n", "stdout": ""}
+{"case": "duplicate-catch", "engine": "syntax-native", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: Unexpected identifier 'x'. Cannot declare a lexical variable twice: 'x'.:4\n"}
+{"case": "duplicate-catch", "engine": "syntax-rust", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: Unexpected identifier 'x'. Cannot declare a lexical variable twice: 'x'.:4\n"}
+{"case": "unknown-label", "engine": "native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: Cannot use the undeclared label 'missing'.\nat <case.js>:2\n"}
+{"case": "unknown-label", "engine": "uncached-native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: Cannot use the undeclared label 'missing'.\nat <case.js>:2\n"}
+{"case": "unknown-label", "engine": "rust", "exit": 1, "goal": "script", "stderr": "SyntaxError at 2:25: Cannot use the undeclared label 'missing'.\n", "stdout": ""}
+{"case": "unknown-label", "engine": "reparse", "exit": 0, "goal": "script", "stderr": "parse\t2\t25\t42\t49\tCannot use the undeclared label 'missing'.\n", "stdout": ""}
+{"case": "unknown-label", "engine": "syntax-native", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: Cannot use the undeclared label 'missing'.:2\n"}
+{"case": "unknown-label", "engine": "syntax-rust", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: Cannot use the undeclared label 'missing'.:2\n"}
+{"case": "unknown-label", "engine": "native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: Cannot use the undeclared label 'missing'.\nat <case.js>:2\n"}
+{"case": "unknown-label", "engine": "uncached-native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: Cannot use the undeclared label 'missing'.\nat <case.js>:2\n"}
+{"case": "unknown-label", "engine": "rust", "exit": 1, "goal": "module", "stderr": "Module error: cannot parse \"case.js\" (Cannot use the undeclared label 'missing'. at 2:25)\n", "stdout": ""}
+{"case": "unknown-label", "engine": "reparse", "exit": 0, "goal": "module", "stderr": "parse\t2\t25\t42\t49\tCannot use the undeclared label 'missing'.\n", "stdout": ""}
+{"case": "unknown-label", "engine": "syntax-native", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: Cannot use the undeclared label 'missing'.:2\n"}
+{"case": "unknown-label", "engine": "syntax-rust", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: Cannot use the undeclared label 'missing'.:2\n"}
+{"case": "generator-label", "engine": "native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: Unexpected escaped characters in keyword token: 'yi\\u0065ld'\nat <case.js>:2\n"}
+{"case": "generator-label", "engine": "uncached-native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: Unexpected escaped characters in keyword token: 'yi\\u0065ld'\nat <case.js>:2\n"}
+{"case": "generator-label", "engine": "rust", "exit": 1, "goal": "script", "stderr": "SyntaxError at 2:20: Unexpected escaped characters in keyword token: 'yi\\u0065ld'\n", "stdout": ""}
+{"case": "generator-label", "engine": "reparse", "exit": 0, "goal": "script", "stderr": "parse\t2\t20\t37\t47\tUnexpected escaped characters in keyword token: 'yi\\u0065ld'\n", "stdout": ""}
+{"case": "generator-label", "engine": "syntax-native", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: Unexpected escaped characters in keyword token: 'yi\\u0065ld':2\n"}
+{"case": "generator-label", "engine": "syntax-rust", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: Unexpected escaped characters in keyword token: 'yi\\u0065ld':2\n"}
+{"case": "generator-label", "engine": "native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: Unexpected escaped characters in keyword token: 'yi\\u0065ld'\nat <case.js>:2\n"}
+{"case": "generator-label", "engine": "uncached-native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: Unexpected escaped characters in keyword token: 'yi\\u0065ld'\nat <case.js>:2\n"}
+{"case": "generator-label", "engine": "rust", "exit": 1, "goal": "module", "stderr": "Module error: cannot parse \"case.js\" (Unexpected escaped characters in keyword token: 'yi\\u0065ld' at 2:20)\n", "stdout": ""}
+{"case": "generator-label", "engine": "reparse", "exit": 0, "goal": "module", "stderr": "parse\t2\t20\t37\t47\tUnexpected escaped characters in keyword token: 'yi\\u0065ld'\n", "stdout": ""}
+{"case": "generator-label", "engine": "syntax-native", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: Unexpected escaped characters in keyword token: 'yi\\u0065ld':2\n"}
+{"case": "generator-label", "engine": "syntax-rust", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: Unexpected escaped characters in keyword token: 'yi\\u0065ld':2\n"}
+{"case": "async-label", "engine": "native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: Unexpected escaped characters in keyword token: 'aw\\u0061it'\nat <case.js>:2\n"}
+{"case": "async-label", "engine": "uncached-native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: Unexpected escaped characters in keyword token: 'aw\\u0061it'\nat <case.js>:2\n"}
+{"case": "async-label", "engine": "rust", "exit": 1, "goal": "script", "stderr": "SyntaxError at 2:25: Unexpected escaped characters in keyword token: 'aw\\u0061it'\n", "stdout": ""}
+{"case": "async-label", "engine": "reparse", "exit": 0, "goal": "script", "stderr": "parse\t2\t25\t42\t52\tUnexpected escaped characters in keyword token: 'aw\\u0061it'\n", "stdout": ""}
+{"case": "async-label", "engine": "syntax-native", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: Unexpected escaped characters in keyword token: 'aw\\u0061it':2\n"}
+{"case": "async-label", "engine": "syntax-rust", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: Unexpected escaped characters in keyword token: 'aw\\u0061it':2\n"}
+{"case": "async-label", "engine": "native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: Unexpected escaped characters in keyword token: 'aw\\u0061it'\nat <case.js>:2\n"}
+{"case": "async-label", "engine": "uncached-native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: Unexpected escaped characters in keyword token: 'aw\\u0061it'\nat <case.js>:2\n"}
+{"case": "async-label", "engine": "rust", "exit": 1, "goal": "module", "stderr": "Module error: cannot parse \"case.js\" (Unexpected escaped characters in keyword token: 'aw\\u0061it' at 2:25)\n", "stdout": ""}
+{"case": "async-label", "engine": "reparse", "exit": 0, "goal": "module", "stderr": "parse\t2\t25\t42\t52\tUnexpected escaped characters in keyword token: 'aw\\u0061it'\n", "stdout": ""}
+{"case": "async-label", "engine": "syntax-native", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: Unexpected escaped characters in keyword token: 'aw\\u0061it':2\n"}
+{"case": "async-label", "engine": "syntax-rust", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: Unexpected escaped characters in keyword token: 'aw\\u0061it':2\n"}
+{"case": "unused", "engine": "native", "exit": 0, "goal": "script", "stderr": "", "stdout": "loaded\n"}
+{"case": "unused", "engine": "uncached-native", "exit": 0, "goal": "script", "stderr": "", "stdout": "loaded\n"}
+{"case": "unused", "engine": "rust", "exit": 0, "goal": "script", "stderr": "", "stdout": "loaded\n"}
+{"case": "unused", "engine": "reparse", "exit": 0, "goal": "script", "stderr": "script\t3\tlinked=false\n", "stdout": "loaded\n"}
+{"case": "unused", "engine": "parse-native", "exit": 0, "goal": "script", "stderr": "Parsed #CVO8Qr/#CVO8Qq in 0.083842 ms.\nCompiled #CVO8Qr into bytecode 54 instructions in 0.044536 ms.\n", "stdout": "loaded\n"}
+{"case": "unused", "engine": "parse-uncached-native", "exit": 0, "goal": "script", "stderr": "Parsed #CVO8Qr/#CVO8Qq in 0.082781 ms.\nCompiled #CVO8Qr into bytecode 54 instructions in 0.044222 ms.\n", "stdout": "loaded\n"}
+{"case": "unused", "engine": "native", "exit": 0, "goal": "module", "stderr": "", "stdout": "loaded\n"}
+{"case": "unused", "engine": "uncached-native", "exit": 0, "goal": "module", "stderr": "", "stdout": "loaded\n"}
+{"case": "unused", "engine": "rust", "exit": 0, "goal": "module", "stderr": "", "stdout": "loaded\n"}
+{"case": "unused", "engine": "reparse", "exit": 0, "goal": "module", "stderr": "module\t3\n", "stdout": "loaded\n"}
+{"case": "nested", "engine": "native", "exit": 0, "goal": "script", "stderr": "", "stdout": "TypeError|2|49|function is not a constructor (evaluating 'super(1)')\nTypeError|2|49|function is not a constructor (evaluating 'super(1)')\n"}
+{"case": "nested", "engine": "uncached-native", "exit": 0, "goal": "script", "stderr": "", "stdout": "TypeError|2|49|function is not a constructor (evaluating 'super(1)')\nTypeError|2|49|function is not a constructor (evaluating 'super(1)')\n"}
+{"case": "nested", "engine": "rust", "exit": 0, "goal": "script", "stderr": "", "stdout": "TypeError|2|49|function is not a constructor (evaluating 'super(1)')\nTypeError|2|49|function is not a constructor (evaluating 'super(1)')\n"}
+{"case": "nested", "engine": "reparse", "exit": 0, "goal": "script", "stderr": "script\t3\tlinked=true\n", "stdout": "TypeError|2|49|function is not a constructor (evaluating 'super(1)')\nTypeError|2|49|function is not a constructor (evaluating 'super(1)')\n"}
+{"case": "nested", "engine": "parse-native", "exit": 0, "goal": "script", "stderr": "Parsed #DhSNXl/#DhSNXk in 0.093700 ms.\nCompiled #DhSNXl into bytecode 146 instructions in 0.043768 ms.\nParsed #B70oHG/#B70oHH in 0.027825 ms.\nCompiled #B70oHG into bytecode 168 instructions in 0.055703 ms.\nParsed #BdIuPs/#BdIuPt in 0.004810 ms.\nCompiled #BdIuPt into bytecode 40 instructions in 0.008302 ms.\n", "stdout": "TypeError|2|49|function is not a constructor (evaluating 'super(1)')\nTypeError|2|49|function is not a constructor (evaluating 'super(1)')\n"}
+{"case": "nested", "engine": "parse-uncached-native", "exit": 0, "goal": "script", "stderr": "Parsed #DhSNXl/#DhSNXk in 0.087075 ms.\nCompiled #DhSNXl into bytecode 146 instructions in 0.039993 ms.\nParsed #B70oHG/#B70oHH in 0.022705 ms.\nCompiled #B70oHG into bytecode 168 instructions in 0.054406 ms.\nParsed #BdIuPs/#BdIuPt in 0.005428 ms.\nCompiled #BdIuPt into bytecode 40 instructions in 0.008378 ms.\n", "stdout": "TypeError|2|49|function is not a constructor (evaluating 'super(1)')\nTypeError|2|49|function is not a constructor (evaluating 'super(1)')\n"}
+{"case": "nested", "engine": "native", "exit": 0, "goal": "module", "stderr": "", "stdout": "TypeError|2|49|function is not a constructor (evaluating 'super(1)')\nTypeError|2|49|function is not a constructor (evaluating 'super(1)')\n"}
+{"case": "nested", "engine": "uncached-native", "exit": 0, "goal": "module", "stderr": "", "stdout": "TypeError|2|49|function is not a constructor (evaluating 'super(1)')\nTypeError|2|49|function is not a constructor (evaluating 'super(1)')\n"}
+{"case": "nested", "engine": "rust", "exit": 0, "goal": "module", "stderr": "", "stdout": "TypeError|2|49|function is not a constructor (evaluating 'super(1)')\nTypeError|2|49|function is not a constructor (evaluating 'super(1)')\n"}
+{"case": "nested", "engine": "reparse", "exit": 0, "goal": "module", "stderr": "module\t3\n", "stdout": "TypeError|2|49|function is not a constructor (evaluating 'super(1)')\nTypeError|2|49|function is not a constructor (evaluating 'super(1)')\n"}
+{"case": "return", "engine": "native", "exit": 0, "goal": "script", "stderr": "", "stdout": "42\n"}
+{"case": "return", "engine": "uncached-native", "exit": 0, "goal": "script", "stderr": "", "stdout": "42\n"}
+{"case": "return", "engine": "rust", "exit": 0, "goal": "script", "stderr": "", "stdout": "42\n"}
+{"case": "return", "engine": "reparse", "exit": 0, "goal": "script", "stderr": "script\t2\tlinked=true\n", "stdout": "42\n"}
+{"case": "return", "engine": "native", "exit": 0, "goal": "module", "stderr": "", "stdout": "42\n"}
+{"case": "return", "engine": "uncached-native", "exit": 0, "goal": "module", "stderr": "", "stdout": "42\n"}
+{"case": "return", "engine": "rust", "exit": 0, "goal": "module", "stderr": "", "stdout": "42\n"}
+{"case": "return", "engine": "reparse", "exit": 0, "goal": "module", "stderr": "module\t2\n", "stdout": "42\n"}
+{"case": "class-binding", "engine": "native", "exit": 0, "goal": "script", "stderr": "", "stdout": "function\n"}
+{"case": "class-binding", "engine": "uncached-native", "exit": 0, "goal": "script", "stderr": "", "stdout": "function\n"}
+{"case": "class-binding", "engine": "rust", "exit": 0, "goal": "script", "stderr": "", "stdout": "function\n"}
+{"case": "class-binding", "engine": "reparse", "exit": 0, "goal": "script", "stderr": "script\t3\tlinked=false\n", "stdout": "function\n"}
+{"case": "class-binding", "engine": "native", "exit": 0, "goal": "module", "stderr": "", "stdout": "function\n"}
+{"case": "class-binding", "engine": "uncached-native", "exit": 0, "goal": "module", "stderr": "", "stdout": "function\n"}
+{"case": "class-binding", "engine": "rust", "exit": 0, "goal": "module", "stderr": "", "stdout": "function\n"}
+{"case": "class-binding", "engine": "reparse", "exit": 0, "goal": "module", "stderr": "module\t3\n", "stdout": "function\n"}
+{"case": "await", "engine": "native", "exit": 0, "goal": "script", "stderr": "", "stdout": "42\n"}
+{"case": "await", "engine": "uncached-native", "exit": 0, "goal": "script", "stderr": "", "stdout": "42\n"}
+{"case": "await", "engine": "rust", "exit": 0, "goal": "script", "stderr": "", "stdout": "42\n"}
+{"case": "await", "engine": "reparse", "exit": 0, "goal": "script", "stderr": "script\t2\tlinked=true\n", "stdout": "42\n"}
+{"case": "await", "engine": "native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: Cannot use 'await' as a label in a module.\nat <case.js>:1\n"}
+{"case": "await", "engine": "uncached-native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: Cannot use 'await' as a label in a module.\nat <case.js>:1\n"}
+{"case": "await", "engine": "rust", "exit": 1, "goal": "module", "stderr": "Module error: cannot parse \"case.js\" (Cannot use 'await' as a label in a module. at 1:14)\n", "stdout": ""}
+{"case": "await", "engine": "reparse", "exit": 0, "goal": "module", "stderr": "parse\t1\t14\t13\t18\tCannot use 'await' as a label in a module.\n", "stdout": ""}
+{"case": "await", "engine": "syntax-native", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: Cannot use 'await' as a label in a module.:1\n"}
+{"case": "await", "engine": "syntax-rust", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: Cannot use 'await' as a label in a module.:1\n"}
+{"case": "yield", "engine": "native", "exit": 0, "goal": "script", "stderr": "", "stdout": "42\n"}
+{"case": "yield", "engine": "uncached-native", "exit": 0, "goal": "script", "stderr": "", "stdout": "42\n"}
+{"case": "yield", "engine": "rust", "exit": 0, "goal": "script", "stderr": "", "stdout": "42\n"}
+{"case": "yield", "engine": "reparse", "exit": 0, "goal": "script", "stderr": "script\t2\tlinked=true\n", "stdout": "42\n"}
+{"case": "yield", "engine": "native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: Unexpected escaped characters in keyword token: 'yi\\u0065ld'\nat <case.js>:1\n"}
+{"case": "yield", "engine": "uncached-native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: Unexpected escaped characters in keyword token: 'yi\\u0065ld'\nat <case.js>:1\n"}
+{"case": "yield", "engine": "rust", "exit": 1, "goal": "module", "stderr": "Module error: cannot parse \"case.js\" (Unexpected escaped characters in keyword token: 'yi\\u0065ld' at 1:14)\n", "stdout": ""}
+{"case": "yield", "engine": "reparse", "exit": 0, "goal": "module", "stderr": "parse\t1\t14\t13\t23\tUnexpected escaped characters in keyword token: 'yi\\u0065ld'\n", "stdout": ""}
+{"case": "yield", "engine": "syntax-native", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: Unexpected escaped characters in keyword token: 'yi\\u0065ld':1\n"}
+{"case": "yield", "engine": "syntax-rust", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: Unexpected escaped characters in keyword token: 'yi\\u0065ld':1\n"}
+{"case": "module-export", "engine": "native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: Unexpected keyword 'export'\nat <case.js>:1\n"}
+{"case": "module-export", "engine": "uncached-native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: Unexpected keyword 'export'\nat <case.js>:1\n"}
+{"case": "module-export", "engine": "rust", "exit": 1, "goal": "script", "stderr": "SyntaxError at 1:1: expected a supported expression\n", "stdout": ""}
+{"case": "module-export", "engine": "reparse", "exit": 0, "goal": "script", "stderr": "parse\t1\t1\t0\t6\texpected a supported expression\n", "stdout": ""}
+{"case": "module-export", "engine": "syntax-native", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: Unexpected keyword 'export':1\n"}
+{"case": "module-export", "engine": "syntax-rust", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: Unexpected keyword 'export':1\n"}
+{"case": "module-export", "engine": "native", "exit": 0, "goal": "module", "stderr": "", "stdout": "TypeError\n"}
+{"case": "module-export", "engine": "uncached-native", "exit": 0, "goal": "module", "stderr": "", "stdout": "TypeError\n"}
+{"case": "module-export", "engine": "rust", "exit": 0, "goal": "module", "stderr": "", "stdout": "TypeError\n"}
+{"case": "module-export", "engine": "reparse", "exit": 0, "goal": "module", "stderr": "module\t2\n", "stdout": "TypeError\n"}
+{"case": "duplicate-export", "engine": "native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: Unexpected keyword 'export'\nat <case.js>:1\n"}
+{"case": "duplicate-export", "engine": "uncached-native", "exit": 3, "goal": "script", "stderr": "", "stdout": "Exception: SyntaxError: Unexpected keyword 'export'\nat <case.js>:1\n"}
+{"case": "duplicate-export", "engine": "rust", "exit": 1, "goal": "script", "stderr": "SyntaxError at 1:27: expected a supported expression\n", "stdout": ""}
+{"case": "duplicate-export", "engine": "reparse", "exit": 0, "goal": "script", "stderr": "parse\t1\t27\t26\t32\texpected a supported expression\n", "stdout": ""}
+{"case": "duplicate-export", "engine": "syntax-native", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: Unexpected keyword 'export':1\n"}
+{"case": "duplicate-export", "engine": "syntax-rust", "exit": 0, "goal": "script", "stderr": "", "stdout": "SyntaxError: Unexpected keyword 'export':1\n"}
+{"case": "duplicate-export", "engine": "native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: Cannot export a duplicate name 'X'.\nat <case.js>:1\n"}
+{"case": "duplicate-export", "engine": "uncached-native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: Cannot export a duplicate name 'X'.\nat <case.js>:1\n"}
+{"case": "duplicate-export", "engine": "rust", "exit": 1, "goal": "module", "stderr": "Module error: cannot parse \"case.js\" (duplicate export 'X' at 1:38)\n", "stdout": ""}
+{"case": "duplicate-export", "engine": "reparse", "exit": 0, "goal": "module", "stderr": "parse\t1\t38\t37\t38\tduplicate export 'X'\n", "stdout": ""}
+{"case": "duplicate-export", "engine": "syntax-native", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: Cannot export a duplicate name 'X'.:1\n"}
+{"case": "duplicate-export", "engine": "syntax-rust", "exit": 0, "goal": "module", "stderr": "", "stdout": "SyntaxError: Cannot export a duplicate name 'X'.:1\n"}
+{"case": "import-parse", "engine": "native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: Cannot declare multiple constructors in a single class.\nat <lib.js>:2\n"}
+{"case": "import-parse", "engine": "uncached-native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: Cannot declare multiple constructors in a single class.\nat <lib.js>:2\n"}
+{"case": "import-parse", "engine": "rust", "exit": 1, "goal": "module", "stderr": "Module error: cannot parse \"lib.js\" (Cannot declare multiple constructors in a single class. at 2:63)\n", "stdout": ""}
+{"case": "import-link", "engine": "native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: Importing binding name 'make' is not found.\n"}
+{"case": "import-link", "engine": "uncached-native", "exit": 3, "goal": "module", "stderr": "", "stdout": "Exception: SyntaxError: Importing binding name 'make' is not found.\n"}
+{"case": "import-link", "engine": "rust", "exit": 1, "goal": "module", "stderr": "Module error: module \"lib.js\" has no export \"make\"\n", "stdout": ""}
+{"case": "import-heritage", "engine": "native", "exit": 0, "goal": "module", "stderr": "", "stdout": "dependency\nentry\nTypeError 3 4 The superclass is not a constructor.\n"}
+{"case": "import-heritage", "engine": "uncached-native", "exit": 0, "goal": "module", "stderr": "", "stdout": "dependency\nentry\nTypeError 3 4 The superclass is not a constructor.\n"}
+{"case": "import-heritage", "engine": "rust", "exit": 0, "goal": "module", "stderr": "", "stdout": "dependency\nentry\nTypeError 3 4 The superclass is not a constructor.\n"}
+{"case": "import-super", "engine": "native", "exit": 0, "goal": "module", "stderr": "", "stdout": "dependency\nentry\nTypeError 2 66 function is not a constructor (evaluating 'super(1)')\n"}
+{"case": "import-super", "engine": "uncached-native", "exit": 0, "goal": "module", "stderr": "", "stdout": "dependency\nentry\nTypeError 2 66 function is not a constructor (evaluating 'super(1)')\n"}
+{"case": "import-super", "engine": "rust", "exit": 0, "goal": "module", "stderr": "", "stdout": "dependency\nentry\nTypeError 2 66 function is not a constructor (evaluating 'super(1)')\n"}

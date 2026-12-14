@@ -1,0 +1,24 @@
+[ 100] is_constructor     dst:loc12, operand:loc8
+[ 106] throw_static_error message:String (atomic),8Bit:(1),length:(36): The superclass is not a constructor., StructureID: 16777856(const3), errorType:TypeError
+[ 199] is_constructor     dst:loc12, operand:loc8
+[ 205] throw_static_error message:String (atomic),8Bit:(1),length:(36): The superclass is not a constructor., StructureID: 16777856(const3), errorType:TypeError
+[ 320] is_constructor     dst:loc12, operand:loc8
+[ 326] throw_static_error message:String (atomic),8Bit:(1),length:(36): The superclass is not a constructor., StructureID: 16777856(const3), errorType:TypeError
+[ 425] is_constructor     dst:loc12, operand:loc8
+[ 431] throw_static_error message:String (atomic),8Bit:(1),length:(36): The superclass is not a constructor., StructureID: 16777856(const3), errorType:TypeError
+[ 530] is_constructor     dst:loc12, operand:loc8
+[ 536] throw_static_error message:String (atomic),8Bit:(1),length:(36): The superclass is not a constructor., StructureID: 16777856(const3), errorType:TypeError
+[ 635] is_constructor     dst:loc12, operand:loc8
+[ 641] throw_static_error message:String (atomic),8Bit:(1),length:(36): The superclass is not a constructor., StructureID: 16777856(const3), errorType:TypeError
+[  26] super_construct_varargs dst:loc8, callee:loc8, thisValue:loc12, arguments:loc11, firstFree:loc13, firstVarArg:0, valueProfile:2
+[  73] super_construct    dst:loc8, callee:loc8, argc:2, argv:18, valueProfile:6
+[  14] super_construct    dst:loc6, callee:loc6, argc:1, argv:14, valueProfile:2
+[  28] super_construct    dst:loc6, callee:loc6, argc:2, argv:16, valueProfile:3
+[  46] super_construct_varargs dst:loc6, callee:loc6, thisValue:loc10, arguments:loc9, firstFree:loc11, firstVarArg:0, valueProfile:4
+[  67] is_constructor     dst:loc13, operand:loc7
+[  60] is_constructor     dst:loc13, operand:loc9
+[  66] is_constructor     dst:loc13, operand:loc7
+[  41] is_constructor     dst:loc10, operand:loc6
+[  47] throw_static_error message:String (atomic),8Bit:(1),length:(36): The superclass is not a constructor., StructureID: 16777856(const2), errorType:TypeError
+[  35] is_constructor     dst:loc10, operand:loc6
+[  41] throw_static_error message:String (atomic),8Bit:(1),length:(36): The superclass is not a constructor., StructureID: 16777856(const2), errorType:TypeError

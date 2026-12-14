@@ -1,0 +1,20 @@
+heritage accepted	Symbol
+heritage accepted	Symbol
+heritage accepted	Symbol
+heritage accepted	Symbol
+heritage accepted	Symbol
+heritage accepted	Symbol
+construct Symbol	pc=553	argc=0
+not_constructor	super=true	super(...args)
+construct Symbol	pc=721	argc=1
+not_constructor	super=true	super(arg())
+construct Symbol	pc=29	argc=0
+not_constructor	super=true	super()
+construct Symbol	pc=1500	argc=1
+not_constructor	super=true	super(...[arg()])
+direct Symbol	construct=true	new Symbol(arg())
+direct Symbol	construct=false	Symbol(arg())
+construct Symbol	pc=277	argc=1
+not_constructor	super=false	Reflect.construct(Symbol,[arg()])
+heritage rejected	Symbol.for
+heritage accepted	Object
