@@ -257,7 +257,7 @@ impl Runtime<'_> {
                         argument(args, 9).try_to_number()?,
                         argument(args, 10).try_to_number()?,
                     ],
-                    CalendarId::Iso8601,
+                    validated_calendar(&argument(args, 11))?,
                 )
                 .map_err(|err| self.throw_temporal_error(err, site))?;
                 self.create_plain_date_time_derived(&target, &prototype, dt)
@@ -299,38 +299,16 @@ impl Runtime<'_> {
                 self.create_plain_date_time_intrinsic(dt)
             }
             PdtOp::FromFields => {
-                // 0: day, 1: hour, 2: us, 3: ms, 4: min, 5: month, 6: monthCode, 7: ns, 8: sec, 9: year, 10: overflow.
-                let date_fields = self.extract_calendar_fields(
-                    &argument(args, 0),
-                    &argument(args, 5),
-                    &argument(args, 6),
-                    &argument(args, 9),
-                    site,
-                )?;
-                let field_or_zero = |idx: usize| -> Result<i64, Error> {
-                    let v = argument(args, idx);
-                    if is_undefined(&v) {
-                        Ok(0)
-                    } else {
-                        Ok(double_to_i64_saturating(v.try_to_number()?))
+                let (time, date) = args.split_at(6);
+                let (date_fields, overflow, calendar) = self.date_fields(date, None, site)?;
+                let mut time_fields = [0; 6];
+                for (field, value) in time_fields.iter_mut().zip(time) {
+                    if !is_undefined(value) {
+                        *field = double_to_i64_saturating(value.try_to_number()?);
                     }
-                };
-                let time_fields = [
-                    field_or_zero(1)?,
-                    field_or_zero(4)?,
-                    field_or_zero(8)?,
-                    field_or_zero(3)?,
-                    field_or_zero(2)?,
-                    field_or_zero(7)?,
-                ];
-                let overflow = self.parse_overflow_arg(&argument(args, 10), site)?;
-                let dt = PlainDateTime::from_fields(
-                    date_fields,
-                    time_fields,
-                    overflow,
-                    CalendarId::Iso8601,
-                )
-                .map_err(|err| self.throw_temporal_error(err, site))?;
+                }
+                let dt = PlainDateTime::from_fields(date_fields, time_fields, overflow, calendar)
+                    .map_err(|err| self.throw_temporal_error(err, site))?;
                 self.create_plain_date_time_intrinsic(dt)
             }
             PdtOp::Compare => {
@@ -354,18 +332,10 @@ impl Runtime<'_> {
             PdtOp::WithCalendar => {
                 let dt = self.require_plain_date_time(&first, "withCalendar", site)?;
                 let cal_arg = argument(args, 1);
-                let cal_id = if let Some(other) = self.plain_date_slot(&cal_arg) {
-                    other.calendar
-                } else if let Some(other) = self.plain_date_time_slot(&cal_arg) {
-                    other.date.calendar
-                } else if cal_arg.is_string_like() {
-                    let text = value_to_string(&cal_arg)?;
-                    parse_calendar_identifier(&text)
-                        .map_err(|err| self.throw_temporal_error(err, site))?
+                let cal_id = if let Some(zoned) = self.zoned_date_time_slot(&cal_arg) {
+                    zoned.calendar
                 } else {
-                    return Err(
-                        self.throw_type_error("calendar must be a string or Temporal object", site)
-                    );
+                    self.calendar_identifier(&cal_arg, site)?
                 };
                 self.create_plain_date_time_intrinsic(dt.with_calendar(cal_id))
             }
@@ -409,6 +379,9 @@ impl Runtime<'_> {
                     "nanosecond" => Word::from_i32(i32::from(t.nanosecond)).into(),
                     "dayOfWeek" => Word::from_i32(i32::from(day_of_week(d))).into(),
                     "dayOfYear" => Word::from_i32(i32::from(day_of_year(d))).into(),
+                    "weekOfYear" | "yearOfWeek" if d.calendar != CalendarId::Iso8601 => {
+                        Word::UNDEFINED.into()
+                    }
                     "weekOfYear" => Word::from_i32(i32::from(week_of_year(d))).into(),
                     "yearOfWeek" => Word::from_i32(year_of_week(d)).into(),
                     "daysInWeek" => Word::from_i32(7).into(),
@@ -418,7 +391,7 @@ impl Runtime<'_> {
                     "daysInYear" => Word::from_i32(calendar::days_in_year(d.year)).into(),
                     "monthsInYear" => Word::from_i32(12).into(),
                     "inLeapYear" => Word::from_bool(calendar::is_leap_year(d.year)).into(),
-                    "era" | "eraYear" => Word::UNDEFINED.into(),
+                    "era" | "eraYear" => era_field(d, name),
                     _ => {
                         return Err(Error::Unsupported {
                             offset: site.offset,
@@ -429,31 +402,23 @@ impl Runtime<'_> {
             }
             PdtOp::With => {
                 let dt = self.plain_date_time_slot(&first).ok_or(Error::Heap)?;
-                // 1: day, 2: hour, 3: us, 4: ms, 5: min, 6: month, 7: monthCode, 8: ns, 9: sec, 10: year, 11: overflow.
-                let date_partial = self.extract_calendar_fields(
-                    &argument(args, 1),
-                    &argument(args, 6),
-                    &argument(args, 7),
-                    &argument(args, 10),
-                    site,
-                )?;
-                let opt_field = |idx: usize| -> Result<Option<i64>, Error> {
-                    let v = argument(args, idx);
-                    if is_undefined(&v) {
+                let (time, date) = args[1..].split_at(6);
+                let (date_partial, overflow, _) = self.date_fields(date, None, site)?;
+                let opt_field = |v: &R| -> Result<Option<i64>, Error> {
+                    if is_undefined(v) {
                         Ok(None)
                     } else {
                         Ok(Some(double_to_i64_saturating(v.try_to_number()?)))
                     }
                 };
                 let time_partial = PartialTime {
-                    hour: opt_field(2)?,
-                    microsecond: opt_field(3)?,
-                    millisecond: opt_field(4)?,
-                    minute: opt_field(5)?,
-                    nanosecond: opt_field(8)?,
-                    second: opt_field(9)?,
+                    hour: opt_field(&time[0])?,
+                    minute: opt_field(&time[1])?,
+                    second: opt_field(&time[2])?,
+                    millisecond: opt_field(&time[3])?,
+                    microsecond: opt_field(&time[4])?,
+                    nanosecond: opt_field(&time[5])?,
                 };
-                let overflow = self.parse_overflow_arg(&argument(args, 11), site)?;
                 let next = dt
                     .with_partial(date_partial, time_partial, overflow)
                     .map_err(|err| self.throw_temporal_error(err, site))?;
