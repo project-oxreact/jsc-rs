@@ -102,7 +102,7 @@ def test_unsupported() -> None:
     unknown = runner.parse_metadata(source("features: [FutureProposal]"))
     check(runner.unsupported_reason(unknown) is None, "unknown feature is attempted")
     module = runner.parse_metadata(source("flags: [module]"))
-    check("module" in (runner.unsupported_reason(module) or ""), "module unsupported")
+    check(runner.unsupported_reason(module) is None, "module mode is attempted")
     raw = runner.parse_metadata(source("flags: [raw]\nnegative:\n  phase: parse\n  type: SyntaxError"))
     check("raw negative" in (runner.unsupported_reason(raw) or ""), "raw negative unsupported")
 
@@ -171,6 +171,12 @@ def make_repo(root: pathlib.Path) -> str:
         ),
         "test/one.js": "/*---\n---*/\nvar one = 1;\n",
         "test/two.js": "/*---\n---*/\nvar two = 2;\n",
+        "test/mod/entry.js": 'import { value } from "./dep.js";\nexport const seen = value;\n',
+        "test/mod/dep.js": "export const value = 42;\n",
+        "test/mod/bare.js": 'import value from "pkg";\n',
+        "test/mod/outside.js": 'import value from "../dep.js";\n',
+        "test/mod/missing.js": 'import value from "./nope.js";\n',
+        "test/dep.js": "export const value = 1;\n",
     }
     for relative, text in files.items():
         path = repo / "JSTests" / "test262" / relative
@@ -213,6 +219,26 @@ def test_blob_store() -> None:
             "missing include remains named on a repeated prefetch",
         )
         check("--no-lazy-fetch" in runner.BlobStore.GIT_FLAGS, "lazy fetch disabled")
+
+        entry = store.read("test/mod/entry.js")
+        links = runner.module_links(store, entry, "test/mod/entry.js")
+        check(sorted(links) == ["dep.js"], "module link id")
+        check(links["dep.js"] == b"export const value = 42;\n", "module link content")
+        try:
+            runner.module_links(store, store.read("test/mod/bare.js"), "test/mod/bare.js")
+            check(False, "bare module specifier rejected")
+        except runner.ModuleLinkError as error:
+            check(error.kind == "unsupported", "bare specifier host gap")
+        try:
+            runner.module_links(store, store.read("test/mod/outside.js"), "test/mod/outside.js")
+            check(False, "outside module dependency rejected")
+        except runner.ModuleLinkError as error:
+            check(error.kind == "unsupported", "outside dependency host gap")
+        try:
+            runner.module_links(store, store.read("test/mod/missing.js"), "test/mod/missing.js")
+            check(False, "missing module dependency rejected")
+        except runner.ModuleLinkError as error:
+            check(error.kind == "missing-blob", "missing module dependency")
         source = store.read("test/missing-include.js")
         code, failure = runner.assemble(store, source, runner.parse_metadata(source), "sloppy")
         check(code == b"" and failure == "harness/not-there.js", "assemble reports missing include")
