@@ -1,0 +1,10 @@
+abc 👨‍👧
+👨‍👧 👨‍👧
+8 42 true true
+{"segment":"abc","index":0,"input":"abc👨‍👧42","isWordLike":true} {"segment":"42","index":8,"input":"abc👨‍👧42","isWordLike":true}
+42 true
+true undefined
+a127é
+true true
+x
+🇫🇷

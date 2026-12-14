@@ -105,7 +105,37 @@ pub(super) struct Sequence {
 pub(super) enum Slot {
     Segmenter(Rc<Settings>),
     Segments(Rc<Sequence>),
-    Iterator(Rc<Sequence>),
+    Iterator(Rc<RefCell<SegmentIterator>>),
+}
+
+// A completed iterator is still a valid receiver, but must no longer pin
+// its ICU cursor or the backing string. Returned records own their input.
+pub(super) struct SegmentIterator {
+    cursor: Option<Cursor>,
+    granularity: &'static str,
+}
+
+impl SegmentIterator {
+    fn step(&mut self) -> Option<(Arc<[u16]>, Span)> {
+        let cursor = self.cursor.as_mut()?;
+        let span = cursor.advance();
+        let done = span.as_ref().is_none_or(|s| s.end == cursor.input().len());
+        let result = span.map(|s| (Arc::clone(cursor.input()), s));
+        if done {
+            self.cursor = None;
+        }
+        result
+    }
+}
+
+pub(super) fn retain_live(slots: &mut HashMap<Value, Slot>, live: &mut impl FnMut(Value) -> bool) {
+    slots.retain(|id, _| live(*id));
+    // HashMap::retain visits empty buckets too. Reclaim a large peak after a
+    // burst of ephemeral cursors, leaving room for normal allocation churn.
+    let len = slots.len();
+    if slots.capacity() > 64 && len < slots.capacity() / 4 {
+        slots.shrink_to(len.saturating_mul(2));
+    }
 }
 
 impl Runtime<'_> {
@@ -158,13 +188,8 @@ impl Runtime<'_> {
             R::Object(o) => realm.locales.segments.borrow().get(&o.identity()).cloned(),
             _ => None,
         };
-        let sequence = |settings: Rc<Settings>, input| -> Result<_, Error> {
-            let cursor =
-                Cursor::new(&settings.locale, settings.kind, input).ok_or_else(unavailable)?;
-            Ok(Rc::new(Sequence {
-                settings,
-                cursor: RefCell::new(cursor),
-            }))
+        let open = |settings: &Settings, input| {
+            Cursor::new(&settings.locale, settings.kind, input).ok_or_else(unavailable)
         };
         match (name, slot) {
             ("resolvedOptions", Some(Slot::Segmenter(s))) => {
@@ -185,12 +210,23 @@ impl Runtime<'_> {
                     value => Arc::from(value.try_string_units(HOST_STRING_LIMIT)?.as_ref()),
                 };
                 let proto = realm.prototypes()?.services.segmenter.segments;
-                realm.segment_object(proto, Slot::Segments(sequence(s, input)?))
+                let cursor = RefCell::new(open(&s, input)?);
+                realm.segment_object(
+                    proto,
+                    Slot::Segments(Rc::new(Sequence {
+                        settings: s,
+                        cursor,
+                    })),
+                )
             }
             ("containing", Some(Slot::Segments(s))) => {
                 let span = s.cursor.borrow_mut().containing(args[1].try_to_number()?);
                 match span {
-                    Some(span) => self.segment_data(&s, span),
+                    Some(span) => self.segment_data(
+                        Arc::clone(s.cursor.borrow().input()),
+                        span,
+                        s.settings.granularity,
+                    ),
                     None => Ok(Word::UNDEFINED.into()),
                 }
             }
@@ -199,13 +235,21 @@ impl Runtime<'_> {
                 let proto = realm.prototypes()?.services.segmenter.iterator;
                 realm.segment_object(
                     proto,
-                    Slot::Iterator(sequence(Rc::clone(&s.settings), input)?),
+                    Slot::Iterator(Rc::new(RefCell::new(SegmentIterator {
+                        cursor: Some(open(&s.settings, input)?),
+                        granularity: s.settings.granularity,
+                    }))),
                 )
             }
             ("next", Some(Slot::Iterator(s))) => {
-                let span = s.cursor.borrow_mut().advance();
-                match span {
-                    Some(span) => realm.iterator_result(self.segment_data(&s, span)?, false),
+                let (item, granularity) = {
+                    let mut iter = s.borrow_mut();
+                    (iter.step(), iter.granularity)
+                };
+                match item {
+                    Some((input, span)) => {
+                        realm.iterator_result(self.segment_data(input, span, granularity)?, false)
+                    }
                     None => realm.iterator_result(Word::UNDEFINED.into(), true),
                 }
             }
@@ -216,8 +260,7 @@ impl Runtime<'_> {
         }
     }
 
-    fn segment_data(&self, sequence: &Sequence, span: Span) -> Result<R, Error> {
-        let input = Arc::clone(sequence.cursor.borrow().input());
+    fn segment_data(&self, input: Arc<[u16]>, span: Span, granularity: &str) -> Result<R, Error> {
         let obj = self.realm().create(None)?;
         self.number_field(
             &obj,
@@ -226,9 +269,44 @@ impl Runtime<'_> {
         )?;
         self.number_field(&obj, "index", Word::from_u32(span.start as u32).into())?;
         self.number_field(&obj, "input", R::String(input))?;
-        if sequence.settings.granularity == "word" {
+        if granularity == "word" {
             self.number_field(&obj, "isWordLike", Word::from_bool(span.word).into())?;
         }
         Ok(obj)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn segment_iterator_releases_input_and_sparse_storage() {
+        let input: Arc<[u16]> = "e\u{301}🇫🇷".encode_utf16().collect();
+        let weak = Arc::downgrade(&input);
+        let mut iter = SegmentIterator {
+            cursor: Some(Cursor::new("fr", 0, input).expect("ICU break cursor")),
+            granularity: "grapheme",
+        };
+        let first = iter.step().expect("combining sequence");
+        assert_eq!(first.1.end, 2);
+        drop(first);
+        assert_eq!(weak.strong_count(), 1);
+        let last = iter.step().expect("flag");
+        assert_eq!(last.1.end, 6);
+        assert_eq!(weak.strong_count(), 1);
+        drop(last);
+        assert!(weak.upgrade().is_none());
+        assert!(iter.step().is_none());
+
+        let mut slots = HashMap::new();
+        let slot = Slot::Iterator(Rc::new(RefCell::new(iter)));
+        for id in 0..512 {
+            slots.insert(Value::number(f64::from(id)), slot.clone());
+        }
+        let peak = slots.capacity();
+        retain_live(&mut slots, &mut |id| id == Value::number(3.));
+        assert_eq!(slots.len(), 1);
+        assert!(slots.capacity() < peak / 4);
     }
 }

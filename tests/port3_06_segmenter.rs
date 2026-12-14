@@ -39,3 +39,11 @@ fn realm_brand_and_conversion_order() -> Result<(), std::io::Error> {
         include_str!("port3_06_segmenter/observable.txt"),
     )
 }
+
+#[test]
+fn cursor_lifetime_and_sparse_survivors() -> Result<(), std::io::Error> {
+    paired(
+        include_str!("port3_06_segmenter/lifetime.js"),
+        include_str!("port3_06_segmenter/lifetime.txt"),
+    )
+}
