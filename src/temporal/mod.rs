@@ -205,7 +205,7 @@ impl TemporalFrame {
             },
             Self::PlainDateTimeMethod(name) => match name {
                 "with" | "withCalendar" | "add" | "subtract" | "until" | "since" | "round"
-                | "equals" => 1,
+                | "equals" | "toZonedDateTime" => 1,
                 _ => 0,
             },
             Self::ZonedDateTimeMethod(name) => match name {

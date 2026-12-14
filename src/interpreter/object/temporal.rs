@@ -265,6 +265,7 @@ const PLAIN_DATE_METHODS: &[&str] = &[
     "toPlainDateTime",
     "toPlainYearMonth",
     "toPlainMonthDay",
+    "toZonedDateTime",
     "withCalendar",
     "add",
     "subtract",
@@ -313,7 +314,8 @@ const INSTANT_GETTERS: &[&str] = &["epochMilliseconds", "epochNanoseconds"];
 
 pub(super) fn plain_date_method_arity(name: &str) -> u32 {
     match name {
-        "withCalendar" | "add" | "subtract" | "until" | "since" | "with" | "equals" => 1,
+        "toZonedDateTime" | "withCalendar" | "add" | "subtract" | "until" | "since" | "with"
+        | "equals" => 1,
         _ => 0,
     }
 }

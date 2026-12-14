@@ -6,10 +6,12 @@ use crate::compiler::temporal::ZdtOp;
 use crate::temporal::parse::{
     parse_time_zone_identifier, parse_time_zone_identifier_direct, parse_zoned_date_time_string,
 };
+use crate::temporal::plain_date_time::PlainDateTime;
 use crate::temporal::zoned_date_time::{
     Disambiguation, MatchBehaviour, OffsetBehaviour, OffsetDisambiguation, ShowOffset,
     ShowTimeZoneName, StartOfDayMode, TimeZoneId, TransitionDir, ZonedDateTime,
-    format_offset_nanoseconds, get_time_zone_transition, interpret_iso_date_time_offset,
+    format_offset_nanoseconds, get_epoch_nanoseconds_for, get_start_of_day,
+    get_time_zone_transition, interpret_iso_date_time_offset,
 };
 
 /// Branded `Temporal.ZonedDateTime` slots for one realm.
@@ -578,6 +580,51 @@ impl Runtime<'_> {
                     exact,
                     time_zone: tz,
                     calendar: CalendarId::Iso8601,
+                })
+            }
+            ZdtOp::FromPlainDateTime => {
+                let dt = self
+                    .plain_date_time_slot(&argument(args, 0))
+                    .ok_or(Error::Heap)?;
+                let tz_text = value_to_string(&argument(args, 1))?;
+                let time_zone = parse_time_zone_identifier_direct(&tz_text)
+                    .map_err(|err| self.throw_temporal_error(err, site))?;
+                let disamb = self.parse_disambiguation_arg(&argument(args, 2), site)?;
+                let exact = get_epoch_nanoseconds_for(time_zone, dt.date, dt.time, disamb)
+                    .map_err(|err| self.throw_temporal_error(err, site))?;
+                self.create_zoned_date_time_intrinsic(ZonedDateTime {
+                    exact,
+                    time_zone,
+                    calendar: dt.date.calendar,
+                })
+            }
+            ZdtOp::FromPlainDate => {
+                let date = self
+                    .plain_date_slot(&argument(args, 0))
+                    .ok_or(Error::Heap)?;
+                let tz_text = value_to_string(&argument(args, 1))?;
+                let time_zone = parse_time_zone_identifier_direct(&tz_text)
+                    .map_err(|err| self.throw_temporal_error(err, site))?;
+                let time_arg = argument(args, 2);
+                let exact = if is_undefined(&time_arg) {
+                    get_start_of_day(time_zone, date)
+                        .map_err(|err| self.throw_temporal_error(err, site))?
+                } else {
+                    let time = self.plain_time_slot(&time_arg).ok_or(Error::Heap)?;
+                    let dt = PlainDateTime::from_date_time(date, time)
+                        .map_err(|err| self.throw_temporal_error(err, site))?;
+                    get_epoch_nanoseconds_for(
+                        time_zone,
+                        dt.date,
+                        dt.time,
+                        Disambiguation::Compatible,
+                    )
+                    .map_err(|err| self.throw_temporal_error(err, site))?
+                };
+                self.create_zoned_date_time_intrinsic(ZonedDateTime {
+                    exact,
+                    time_zone,
+                    calendar: date.calendar,
                 })
             }
             ZdtOp::Get(name) => {
