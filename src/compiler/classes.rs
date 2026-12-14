@@ -85,7 +85,7 @@ impl Compiler<'_> {
             self.fresh_environment()?;
         }
         if let Some(name) = name {
-            self.reserve_class_name(name, false)?;
+            self.reserve_local_lexical(name, false)?;
         }
 
         let heritage = if let Some(id) = class.extends {
@@ -104,6 +104,7 @@ impl Compiler<'_> {
                         | "Number"
                         | "String"
                         | "Boolean"
+                        | "Symbol"
                         | "Promise"
                         | "Array"
                         | "Object"

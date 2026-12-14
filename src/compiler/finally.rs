@@ -93,7 +93,7 @@ impl Compiler<'_> {
         &mut self,
         p: &Program,
         body: StmtId,
-        handler: Option<&(Option<String>, StmtId)>,
+        handler: Option<&(Option<Box<parser::BindingElement>>, StmtId)>,
         finalizer: Option<StmtId>,
         depth: u16,
     ) -> Result<()> {
@@ -292,10 +292,10 @@ impl Compiler<'_> {
         &mut self,
         p: &Program,
         body: StmtId,
-        handler: Option<&(Option<String>, StmtId)>,
+        handler: Option<&(Option<Box<parser::BindingElement>>, StmtId)>,
         depth: u16,
     ) -> Result<()> {
-        let Some((name, block)) = handler else {
+        let Some((parameter, block)) = handler else {
             return self.block(p, body, depth);
         };
         let start = self.out.position();
@@ -314,19 +314,32 @@ impl Compiler<'_> {
         });
         self.reset_completion()?;
         self.scopes.push(Scope::new());
-        if let Some(name) = name {
-            // Unwinding writes a temporary before the catch scope
-            // can preserve its previous iteration's binding.
-            let reg = if self.controls.is_empty() {
-                binding
-            } else {
+        if let Some(parameter) = parameter {
+            if !self.controls.is_empty() {
                 self.fresh_environment()?;
-                self.snapshot(binding)?
-            };
-            self.scopes
-                .last_mut()
-                .unwrap()
-                .insert(name.clone(), Entry::local(self.level, reg, true));
+            }
+            if let parser::BindingPattern::Identifier(name) = &parameter.pattern {
+                // Unwinding writes a temporary before the catch scope
+                // can preserve its previous iteration's binding.
+                let reg = if self.controls.is_empty() {
+                    binding
+                } else {
+                    self.snapshot(binding)?
+                };
+                self.scopes
+                    .last_mut()
+                    .unwrap()
+                    .insert(name.clone(), Entry::local(self.level, reg, true));
+            } else {
+                // All names start in TDZ. Defaults see earlier bindings and
+                // the enclosing scope, never lexical declarations in the body.
+                let mut names = Vec::new();
+                parameter.names(&mut names);
+                for (name, _) in names {
+                    self.reserve_local_lexical(name, true)?;
+                }
+                self.bind_pattern(p, DeclKind::Let, parameter, binding, depth)?;
+            }
         }
         self.block(p, *block, depth)?;
         self.leave_scope();

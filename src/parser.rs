@@ -20,8 +20,8 @@
 //! but do not implement the full Yarr grammar.
 //!
 //! Block functions are lexical, with Annex B aliases in sloppy code.
-//! Excludes dynamic import options, import attributes, decorators,
-//! and catch patterns.
+//! Catch bindings support identifiers and destructuring patterns.
+//! Excludes dynamic import options, import attributes and decorators.
 //! Sloppy scripts defer errors for call targets to runtime except in logical
 //! assignment and destructuring, which require ordinary assignment targets.
 //! Names and control flow are checked within a script, without a host global

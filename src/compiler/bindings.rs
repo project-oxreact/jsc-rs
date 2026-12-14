@@ -215,7 +215,7 @@ impl Compiler<'_> {
         for &id in body {
             match &p.stmt(id).kind {
                 StmtKind::Class(class) => {
-                    self.reserve_class_name(class.name.as_deref().unwrap(), true)?
+                    self.reserve_local_lexical(class.name.as_deref().unwrap(), true)?
                 }
                 StmtKind::Declaration(decl) => self.reserve(p, decl)?,
                 StmtKind::PatternDeclaration(pattern) => {
@@ -262,7 +262,7 @@ impl Compiler<'_> {
         Ok(())
     }
 
-    pub(super) fn reserve_class_name(&mut self, name: &str, mutable: bool) -> Result<()> {
+    pub(super) fn reserve_local_lexical(&mut self, name: &str, mutable: bool) -> Result<()> {
         let entry = Entry::local(self.level, self.local()?, mutable);
         self.reserve_lexical(name, entry)
     }

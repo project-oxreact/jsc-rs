@@ -218,6 +218,9 @@ impl Runtime<'_> {
             // Derived host constructors allocate their instance using new.target.
             let Some(function) = base.object().ok().filter(|o| {
                 o.bound_constructor()
+                    // Symbol has a throwing [[Construct]] entry. Heritage
+                    // succeeds, and only invoking super() reaches that entry.
+                    || matches!(o.collection_function(), Some((_, CollectionFunction::Symbol(SymbolMethod::Create))))
                     || o.is_array_constructor()
                     || o.host_constructor().and_then(HostConstructor::dynamic_function_prefix).is_some()
                     || matches!(

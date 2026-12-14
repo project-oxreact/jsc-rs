@@ -15,6 +15,7 @@ enum Site {
     List,
     // A setter parameter or the binding after a property colon.
     Single,
+    Catch,
     Shorthand,
     ObjectRest,
 }
@@ -129,6 +130,10 @@ impl<'a> Parser<'a> {
         result
     }
 
+    pub(super) fn catch_parameter(&mut self) -> Parsed<BindingElement> {
+        self.binding_element(Site::Catch)
+    }
+
     // A rest element in an array or parameter list can itself be a pattern.
     // In an object it must be an identifier. No rest position allows a
     // default or a following comma.
@@ -183,7 +188,7 @@ impl<'a> Parser<'a> {
         } else {
             BindingPattern::Identifier(self.identifier()?)
         };
-        let init = if !rest && self.eat("=") {
+        let init = if !rest && !matches!(site, Site::Catch) && self.eat("=") {
             Some(self.expression(ASSIGN, allow_in)?)
         } else {
             None

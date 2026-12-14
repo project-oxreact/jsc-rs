@@ -409,7 +409,7 @@ pub enum StmtKind {
     Throw(ExprId),
     Try {
         body: StmtId,
-        handler: Option<(Option<String>, StmtId)>,
+        handler: Option<(Option<Box<BindingElement>>, StmtId)>,
         finalizer: Option<StmtId>,
     },
     DoWhile {
