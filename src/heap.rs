@@ -286,6 +286,7 @@ impl<V> Slab<V> {
 pub struct Liveness<'a> {
     heap: u32,
     marks: &'a [u32],
+    weak_refs_cleared: std::cell::Cell<usize>,
 }
 
 impl Liveness<'_> {
@@ -294,6 +295,14 @@ impl Liveness<'_> {
     pub fn is_live(&self, handle: Handle) -> bool {
         let key = handle.0;
         key.heap == self.heap && self.marks.get(key.index as usize) == Some(&key.generation)
+    }
+
+    /// Records that a surviving payload cleared one object-layer weak reference
+    /// during [`Trace::prune`]. Tracked separately from [`Heap::new_weak`]
+    /// handles so payload weak references are neither dropped nor duplicated.
+    pub fn record_weak_ref_cleared(&self) {
+        self.weak_refs_cleared
+            .set(self.weak_refs_cleared.get().saturating_add(1));
     }
 }
 
@@ -424,6 +433,8 @@ pub struct Collection {
     pub live_bytes: usize,
     /// Weak handles that went dead.
     pub weaks_cleared: usize,
+    /// Object-layer weak references cleared during [`Trace::prune`].
+    pub weak_refs_cleared: usize,
     /// Cells first marked by an ephemeron whose key was marked.
     pub ephemeron_marks: usize,
     /// Edges that named a collected or foreign cell. Nonzero means a payload kept
@@ -590,6 +601,8 @@ pub struct Telemetry {
     pub total_promoted_cells: u64,
     /// Total weak handles cleared across all collections.
     pub total_weaks_cleared: u64,
+    /// Total object-layer weak references cleared during [`Trace::prune`].
+    pub total_weak_refs_cleared: u64,
     /// Total ephemeron value marks across all collections.
     pub total_ephemeron_marks: u64,
     /// Total stale edges encountered during tracing.
@@ -643,6 +656,9 @@ impl Telemetry {
         self.total_weaks_cleared = self
             .total_weaks_cleared
             .saturating_add(other.total_weaks_cleared);
+        self.total_weak_refs_cleared = self
+            .total_weak_refs_cleared
+            .saturating_add(other.total_weak_refs_cleared);
         self.total_ephemeron_marks = self
             .total_ephemeron_marks
             .saturating_add(other.total_ephemeron_marks);
@@ -741,6 +757,7 @@ struct HeapMetrics {
     total_freed_bytes: u64,
     total_promoted_cells: u64,
     total_weaks_cleared: u64,
+    total_weak_refs_cleared: u64,
     total_ephemeron_marks: u64,
     total_stale_edges: u64,
     last_pause_ns: u64,
@@ -1238,6 +1255,7 @@ impl<T: Trace> Heap<T> {
         let live = Liveness {
             heap: self.id,
             marks: &self.marks,
+            weak_refs_cleared: std::cell::Cell::new(0),
         };
         // Prune only after the ephemeron fixed point, before dropping any
         // payloads. A survivor that acquired a shared edge provider must
@@ -1331,6 +1349,7 @@ impl<T: Trace> Heap<T> {
                 }
             }
         }
+        let weak_refs_cleared = live.weak_refs_cleared.get();
         if defer {
             // Reserve during the stop-the-world phase, never while ticking
             // a slice. No other path publishes free cells while pending.
@@ -1359,6 +1378,7 @@ impl<T: Trace> Heap<T> {
             freed_bytes: bytes(freed),
             live_cells: self.len(),
             live_bytes: bytes(self.live_bytes),
+            weak_refs_cleared,
             ephemeron_marks,
             stale_edges,
             ..report
@@ -1398,6 +1418,10 @@ impl<T: Trace> Heap<T> {
             .metrics
             .total_weaks_cleared
             .saturating_add(summary.weaks_cleared as u64);
+        self.metrics.total_weak_refs_cleared = self
+            .metrics
+            .total_weak_refs_cleared
+            .saturating_add(summary.weak_refs_cleared as u64);
         self.metrics.total_ephemeron_marks = self
             .metrics
             .total_ephemeron_marks
@@ -1498,6 +1522,7 @@ impl<T: Trace> Heap<T> {
             total_freed_bytes: self.metrics.total_freed_bytes,
             total_promoted_cells: self.metrics.total_promoted_cells,
             total_weaks_cleared: self.metrics.total_weaks_cleared,
+            total_weak_refs_cleared: self.metrics.total_weak_refs_cleared,
             total_ephemeron_marks: self.metrics.total_ephemeron_marks,
             total_stale_edges: self.metrics.total_stale_edges,
             last_pause_ns: self.metrics.last_pause_ns,

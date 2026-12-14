@@ -299,4 +299,113 @@ mod tests {
             assert!(!alive(&space, v));
         }
     }
+
+    #[test]
+    fn weak_ref_clearing_telemetry_tracks_forced_gc_weakmap_and_survivors_without_duplication() {
+        let space = ObjectSpace::new();
+        {
+            let scope = space.vm().scope().unwrap();
+            let proto = space.new_object(None).unwrap();
+            scope.root(proto).unwrap();
+            let map = space
+                .new_weak_collection(Some(proto), CollectionKind::Map)
+                .unwrap();
+            scope.root(map).unwrap();
+
+            // 1. Live WeakMap key keeps value alive -> WeakRef to that value must survive.
+            let live_key = space.new_object(None).unwrap();
+            let live_val = space.new_object(None).unwrap();
+            scope.root(live_key).unwrap();
+            insert(&space, map, live_key, live_val);
+            let live_val_ref = space
+                .new_weak_ref(proto, live_val.handle().unwrap())
+                .unwrap();
+            scope.root(live_val_ref).unwrap();
+
+            // Forced Eden + Full GC keep live_val alive via ephemeron; 0 weak refs cleared.
+            let eden_r = space.vm().collect_scope(CollectionScope::Eden).unwrap();
+            assert_eq!((eden_r.weaks_cleared, eden_r.weak_refs_cleared), (0, 0));
+            let full_r = collect(&space);
+            assert_eq!((full_r.weaks_cleared, full_r.weak_refs_cleared), (0, 0));
+            assert!(full_r.ephemeron_marks >= 1);
+            assert_eq!(space.weak_ref_target(live_val_ref).unwrap(), Some(live_val));
+
+            // 2. WeakMap key + value dropped together with a Heap Weak handle on the key
+            //    and an object-layer WeakRef on the value -> separate, non-duplicated counts.
+            let dead_key = space.new_object(None).unwrap();
+            let dead_val = space.new_object(None).unwrap();
+            insert(&space, map, dead_key, dead_val);
+            let heap_weak_key = crate::handles::Weak::new(space.vm(), dead_key).unwrap();
+            let dead_val_ref = space
+                .new_weak_ref(proto, dead_val.handle().unwrap())
+                .unwrap();
+            scope.root(dead_val_ref).unwrap();
+
+            let clear_full = collect(&space);
+            assert_eq!(clear_full.weaks_cleared, 1);
+            assert_eq!(clear_full.weak_refs_cleared, 1);
+            assert_eq!(heap_weak_key.get().unwrap(), None);
+            assert_eq!(
+                space.weak_ref_target(dead_val_ref).unwrap(),
+                Some(Value::UNDEFINED)
+            );
+            assert_eq!(space.weak_ref_target(live_val_ref).unwrap(), Some(live_val));
+            assert_eq!(len(&space, map), 1);
+
+            // Second forced Full GC must not double-count already-cleared weak refs.
+            let repeat_full = collect(&space);
+            assert_eq!(
+                (repeat_full.weaks_cleared, repeat_full.weak_refs_cleared),
+                (0, 0)
+            );
+
+            // 3. Two distinct young WeakRefs targeting the same dead young cell clear on Eden GC.
+            let young_target = space.new_object(None).unwrap();
+            let young_ref_1 = space
+                .new_weak_ref(proto, young_target.handle().unwrap())
+                .unwrap();
+            let young_ref_2 = space
+                .new_weak_ref(proto, young_target.handle().unwrap())
+                .unwrap();
+            scope.root(young_ref_1).unwrap();
+            scope.root(young_ref_2).unwrap();
+
+            let clear_eden = space.vm().collect_scope(CollectionScope::Eden).unwrap();
+            assert_eq!(clear_eden.weaks_cleared, 0);
+            assert_eq!(clear_eden.weak_refs_cleared, 2);
+            assert_eq!(
+                space.weak_ref_target(young_ref_1).unwrap(),
+                Some(Value::UNDEFINED)
+            );
+            assert_eq!(
+                space.weak_ref_target(young_ref_2).unwrap(),
+                Some(Value::UNDEFINED)
+            );
+
+            // Following Eden + Full GCs add zero duplicate weak_refs_cleared.
+            assert_eq!(
+                space
+                    .vm()
+                    .collect_scope(CollectionScope::Eden)
+                    .unwrap()
+                    .weak_refs_cleared,
+                0
+            );
+            assert_eq!(collect(&space).weak_refs_cleared, 0);
+            assert_eq!(space.weak_ref_target(live_val_ref).unwrap(), Some(live_val));
+
+            let t = space.vm().telemetry().unwrap();
+            assert_eq!(t.total_weaks_cleared, 1);
+            assert_eq!(t.total_weak_refs_cleared, 3);
+            drop(heap_weak_key);
+        }
+
+        // Releasing all roots reclaims every object cleanly (no retained roots).
+        let final_r = collect(&space);
+        assert_eq!(final_r.live_cells, 0);
+        assert_eq!(space.vm().stats().unwrap().heap_roots, 0);
+        let final_t = space.vm().telemetry().unwrap();
+        assert_eq!(final_t.total_weaks_cleared, 1);
+        assert_eq!(final_t.total_weak_refs_cleared, 3);
+    }
 }

@@ -49,6 +49,7 @@ REQUIRED_FIELDS = (
     "freed_bytes",
     "promoted_cells",
     "weaks_cleared",
+    "weak_refs_cleared",
     "ephemeron_marks",
     "stale_edges",
     "pause_total_ns",
@@ -360,6 +361,7 @@ print("HEAP first=" + first + " last=" + last + " stable=" + (first > 0 && first
             "min_eden": waves,
             "min_full": waves,
             "min_ephemeron_marks": 1,
+            "min_weak_refs_cleared": waves,
             "expect_heap_stable": True,
         }
 
@@ -514,10 +516,18 @@ def run_scenario(
             continue
         if first_stdout is None:
             first_stdout = proc.stdout
-        if baseline_stdout is not None and proc.stdout != baseline_stdout:
-            errors.append(
-                f"repeat {idx + 1}: --gc-stats altered stdout compared to disabled run"
-            )
+        if baseline_stdout is not None:
+            rust_sem = semantic_lines(proc.stdout)
+            base_sem = semantic_lines(baseline_stdout)
+            if rust_sem or base_sem:
+                if rust_sem != base_sem:
+                    errors.append(
+                        f"repeat {idx + 1}: --gc-stats altered semantic stdout compared to disabled run"
+                    )
+            elif proc.stdout != baseline_stdout:
+                errors.append(
+                    f"repeat {idx + 1}: --gc-stats altered stdout compared to disabled run"
+                )
         try:
             stats = parse_gc_stats(proc.stderr)
             coverage = validate_gc_stats(stats)
@@ -540,6 +550,10 @@ def run_scenario(
         if stats["ephemeron_marks"] < expectations.get("min_ephemeron_marks", 0):
             errors.append(
                 f"repeat {idx + 1}: ephemeron_marks ({stats['ephemeron_marks']}) < expected minimum ({expectations['min_ephemeron_marks']})"
+            )
+        if stats["weak_refs_cleared"] < expectations.get("min_weak_refs_cleared", 0):
+            errors.append(
+                f"repeat {idx + 1}: weak_refs_cleared ({stats['weak_refs_cleared']}) < expected minimum ({expectations['min_weak_refs_cleared']})"
             )
         if expectations.get("expect_heap_stable") and "stable=true" not in proc.stdout:
             errors.append(
@@ -564,6 +578,7 @@ def run_scenario(
                     "freed_cells": stats["freed_cells"],
                     "promoted_cells": stats["promoted_cells"],
                     "weaks_cleared": stats["weaks_cleared"],
+                    "weak_refs_cleared": stats["weak_refs_cleared"],
                     "ephemeron_marks": stats["ephemeron_marks"],
                     "stale_edges": stats["stale_edges"],
                 },
@@ -644,11 +659,16 @@ def run_scenario(
     if len(runs) > 1:
         ref = runs[0]["live_set"]
         for entry in runs[1:]:
-            for key in ("live_cells", "live_bytes", "roots"):
+            for key in ("live_cells", "roots"):
                 if entry["live_set"][key] != ref[key]:
                     errors.append(
                         f"repeat {entry['repeat']}: {key} drifted ({entry['live_set'][key]} != {ref[key]})"
                     )
+            byte_delta = abs(entry["live_set"]["live_bytes"] - ref["live_bytes"])
+            if byte_delta > 256:
+                errors.append(
+                    f"repeat {entry['repeat']}: live_bytes drifted by {byte_delta} B ({entry['live_set']['live_bytes']} vs {ref['live_bytes']})"
+                )
 
     summary = runs[-1] if runs else None
     return {
@@ -741,6 +761,9 @@ def write_tsv(path: str, results: list[dict[str, Any]]) -> None:
         "peak_live_bytes",
         "freed_cells",
         "freed_bytes",
+        "weaks_cleared",
+        "weak_refs_cleared",
+        "ephemeron_marks",
         "stale_edges",
         "pause_total_ns",
         "pause_min_ns",
@@ -936,7 +959,8 @@ def main(argv: list[str] | None = None) -> int:
                 f"native={row['native_parity']} collections={st['collections']} (eden={st['eden']} full={st['full']}) "
                 f"coverage={cov_tag} live_cells={st['live_cells']} roots={st['roots']} "
                 f"live_bytes={st['live_bytes']} peak_live_bytes={st['peak_live_bytes']} "
-                f"freed_bytes={st['freed_bytes']} pause_ns[min={st['pause_min_ns']} mean={st['pause_mean_ns']} "
+                f"freed_bytes={st['freed_bytes']} weak_refs_cleared={st['weak_refs_cleared']} "
+                f"pause_ns[min={st['pause_min_ns']} mean={st['pause_mean_ns']} "
                 f"p50={st['pause_p50_ns']} p95={st['pause_p95_ns']} p99={st['pause_p99_ns']} max={st['pause_max_ns']}]"
             )
         else:

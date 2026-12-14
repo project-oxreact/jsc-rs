@@ -58,6 +58,8 @@ fn assert_gc_stats_invariants(stats: &HashMap<String, u64>) {
     let allocated_bytes = stats["allocated_bytes"];
     let freed_cells = stats["freed_cells"];
     let freed_bytes = stats["freed_bytes"];
+    let _weaks_cleared = stats["weaks_cleared"];
+    let _weak_refs_cleared = stats["weak_refs_cleared"];
     assert!(peak_live_cells >= live_cells);
     assert!(peak_live_bytes >= live_bytes);
     assert!(allocated_cells >= freed_cells);
@@ -269,6 +271,14 @@ fn gc_stats_covers_json_reviver_replacer_and_scoped_reclamation() {
         stats["ephemeron_marks"] >= 1,
         "expected WeakMap ephemeron marks: {stats:?}"
     );
+    assert_eq!(
+        stats["weak_refs_cleared"], 1,
+        "expected exact JS WeakRef clearing count: {stats:?}"
+    );
+    assert_eq!(
+        stats["weaks_cleared"], 0,
+        "JS WeakRef clearing must stay separate from Heap weak handles: {stats:?}"
+    );
     assert!(
         stats["freed_cells"] >= 400,
         "expected >=400 freed cells after scoped drop: {stats:?}"
@@ -405,4 +415,113 @@ fn gc_stats_measures_repeated_collection_and_retained_live_set_stability_under_c
     assert_eq!(stats3["peak_live_bytes"], stats1["peak_live_bytes"]);
     assert_eq!(stats3["roots"], stats1["roots"]);
     assert!(stats3["peak_live_bytes"] > stats3["live_bytes"]);
+}
+
+#[test]
+fn gc_stats_tracks_js_weak_ref_clearing_controls_weakmap_and_survivors() {
+    // Control 1: surviving WeakRef across forced edenGC/releaseWeakRefs/fullGC -> 0 cleared.
+    let surviving_script = r#"
+        const liveTarget = { keep: 123 };
+        const wr = new WeakRef(liveTarget);
+        edenGC();
+        releaseWeakRefs();
+        fullGC();
+        fullGC();
+        print("survived=" + (wr.deref() === liveTarget));
+    "#;
+    let surviving = run_jsc(&["--gc-stats", "-e", surviving_script]);
+    assert!(
+        surviving.status.success(),
+        "surviving WeakRef control failed: {}",
+        String::from_utf8_lossy(&surviving.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&surviving.stdout),
+        "survived=true\n"
+    );
+    let surviving_stats = parse_gc_stats(&String::from_utf8_lossy(&surviving.stderr));
+    assert_gc_stats_invariants(&surviving_stats);
+    assert_eq!(surviving_stats["weak_refs_cleared"], 0);
+    assert_eq!(surviving_stats["weaks_cleared"], 0);
+
+    // Control 2: forced fullGC *before* releaseWeakRefs keeps WeakRef alive; after releaseWeakRefs,
+    // repeated fullGCs clear it exactly once with zero duplication.
+    let turn_pinned_script = r#"
+        let wr = (function() {
+            let tmp = { tag: "turn-pinned" };
+            return new WeakRef(tmp);
+        })();
+        fullGC();
+        let beforeRelease = wr.deref() !== undefined;
+        releaseWeakRefs();
+        fullGC();
+        let afterFirst = wr.deref() === undefined;
+        fullGC();
+        let afterSecond = wr.deref() === undefined;
+        print("before=" + beforeRelease + " first=" + afterFirst + " second=" + afterSecond);
+    "#;
+    let pinned_plain = run_jsc(&["-e", turn_pinned_script]);
+    assert!(pinned_plain.status.success());
+    assert!(pinned_plain.stderr.is_empty());
+    let pinned_stats_out = run_jsc(&["--gc-stats", "-e", turn_pinned_script]);
+    assert!(pinned_stats_out.status.success());
+    assert_eq!(pinned_plain.stdout, pinned_stats_out.stdout);
+    assert_eq!(
+        String::from_utf8_lossy(&pinned_stats_out.stdout),
+        "before=true first=true second=true\n"
+    );
+    let pinned_stats = parse_gc_stats(&String::from_utf8_lossy(&pinned_stats_out.stderr));
+    assert_gc_stats_invariants(&pinned_stats);
+    assert_eq!(pinned_stats["weak_refs_cleared"], 1);
+    assert_eq!(pinned_stats["weaks_cleared"], 0);
+
+    // Control 3: WeakMap ephemerons keep live-key value WeakRef alive while clearing
+    // dead-key WeakRef + two WeakRefs on dead-key value (total 3), with no double-counting.
+    let weakmap_script = r#"
+        const wm = new WeakMap();
+        const liveKey = { id: "live-key" };
+        const wrLiveVal = (function() {
+            const liveVal = { payload: 77 };
+            wm.set(liveKey, liveVal);
+            return new WeakRef(liveVal);
+        })();
+        const deadRefs = (function() {
+            const deadKey = { id: "dead-key" };
+            const deadVal = { payload: 99 };
+            wm.set(deadKey, deadVal);
+            return [new WeakRef(deadKey), new WeakRef(deadVal), new WeakRef(deadVal)];
+        })();
+        edenGC();
+        releaseWeakRefs();
+        fullGC();
+        fullGC();
+        print(
+            "live_kept=" + (wrLiveVal.deref() === wm.get(liveKey)) +
+            " live_payload=" + wrLiveVal.deref().payload +
+            " dead_cleared=" + (
+                deadRefs[0].deref() === undefined &&
+                deadRefs[1].deref() === undefined &&
+                deadRefs[2].deref() === undefined
+            )
+        );
+    "#;
+    let wm_plain = run_jsc(&["-e", weakmap_script]);
+    assert!(wm_plain.status.success());
+    assert!(wm_plain.stderr.is_empty());
+    let wm_out = run_jsc(&["--gc-stats", "-e", weakmap_script]);
+    assert!(
+        wm_out.status.success(),
+        "WeakMap WeakRef control failed: {}",
+        String::from_utf8_lossy(&wm_out.stderr)
+    );
+    assert_eq!(wm_plain.stdout, wm_out.stdout);
+    assert_eq!(
+        String::from_utf8_lossy(&wm_out.stdout),
+        "live_kept=true live_payload=77 dead_cleared=true\n"
+    );
+    let wm_stats = parse_gc_stats(&String::from_utf8_lossy(&wm_out.stderr));
+    assert_gc_stats_invariants(&wm_stats);
+    assert_eq!(wm_stats["weak_refs_cleared"], 3);
+    assert_eq!(wm_stats["weaks_cleared"], 0);
+    assert!(wm_stats["ephemeron_marks"] >= 1);
 }

@@ -47,6 +47,7 @@ def valid_stats_dict(**overrides: int) -> dict[str, int]:
         "freed_bytes": 1_400_000,
         "promoted_cells": 2200,
         "weaks_cleared": 0,
+        "weak_refs_cleared": 0,
         "ephemeron_marks": 5,
         "stale_edges": 0,
         "pause_total_ns": 50_000_000,
@@ -92,6 +93,11 @@ class GcTelemetrySelfTest(unittest.TestCase):
         self.assertEqual(cov["collections"], 1000)
         self.assertEqual(cov["pause_samples"], 1000)
         self.assertEqual(cov["coverage_ratio"], 1.0)
+
+        separated = valid_stats_dict(weaks_cleared=2, weak_refs_cleared=7)
+        parsed_sep = gc_telemetry.parse_gc_stats(format_stats_line(separated))
+        self.assertEqual(parsed_sep["weaks_cleared"], 2)
+        self.assertEqual(parsed_sep["weak_refs_cleared"], 7)
 
     def test_rejects_malformed_and_missing_gc_stats(self) -> None:
         good = format_stats_line(valid_stats_dict())
