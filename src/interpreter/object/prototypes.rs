@@ -84,7 +84,7 @@ pub(super) struct Prototypes {
     array_slice: Value,
     array_splice: Value,
     array_concat: Value,
-    array_to_string: Value,
+    pub(super) array_to_string: Value,
     array_join: Value,
     array_push: Value,
     array_pop: Value,

@@ -126,6 +126,8 @@ pub(super) enum Host {
     ObjectPrototype(ObjectPrototypeMethod),
     Reflect(ReflectMethod),
     ReflectSetNeedsNumber,
+    /// Whether that value is converted for a typed array element.
+    ReflectSetNeedsElement,
     /// Validate the target before observable key conversion.
     ReflectKeyTarget(ReflectMethod),
     ReflectConstruct,
@@ -2398,6 +2400,7 @@ impl Builtin {
             }
             Host::Reflect(method) => return reflect_call(method, args, &runtime, site),
             Host::ReflectSetNeedsNumber => return runtime.reflect_set_needs_number(args),
+            Host::ReflectSetNeedsElement => return runtime.reflect_set_needs_element(args),
             Host::ReflectKeyTarget(method) => {
                 return runtime.reflect_key_target(method, first, site);
             }

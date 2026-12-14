@@ -510,6 +510,21 @@ impl Runtime<'_> {
     /// Whether `Reflect.set` must convert an object value before an array
     /// length write. The compiler runs that ToNumber in the VM so valueOf and
     /// toString hooks and their side effects remain observable.
+    pub(crate) fn reflect_set_needs_element(&self, args: &[R]) -> Result<R, Error> {
+        let (Some(R::Object(target)), Some(key), Some(R::Object(_))) =
+            (args.first(), args.get(1), args.get(2))
+        else {
+            return Ok(Word::FALSE.into());
+        };
+        let receiver = match args.get(3) {
+            Some(R::Object(receiver)) => receiver,
+            Some(_) => return Ok(Word::FALSE.into()),
+            None => target,
+        };
+        Ok(Word::from_bool(target.reflect_set_converts(&key.key()?, receiver)?).into())
+    }
+
+    /// Whether `Reflect.set` writes an array `length` from an object value.
     pub(crate) fn reflect_set_needs_number(&self, args: &[R]) -> Result<R, Error> {
         let Some(R::Object(target)) = args.first() else {
             return Ok(Word::FALSE.into());

@@ -1,0 +1,23 @@
+function run(label, f) { var out; try { out = String(f()); } catch (e) { out = 'THROW ' + e.constructor.name + ': ' + e.message; } print(label, '=>', out, '|', log.join()); log = []; }
+var log = [];
+var v = (n, name) => ({ valueOf() { log.push(name || 'valueOf'); return n; } });
+run('same receiver', () => { var a = new Int32Array(3); return [Reflect.set(a, 1, v(8)), a[1]]; });
+run('out of range', () => { var a = new Int32Array(3); return [Reflect.set(a, 100, v(8)), a.join()]; });
+run('inherited receiver', () => { var a = new Int32Array(3); var o = Object.create(a); return [Reflect.set(o, 1, v(8), a), a[1], Object.keys(o).length]; });
+run('receiver on chain out of range', () => { var a = new Int32Array(10); var o = Object.create(a); return Reflect.set(o, 100, v(1), a); });
+run('other typed receiver', () => { var a = new Int32Array(1), b = new Int32Array(1); return [Reflect.set(a, 0, v(9), b), a[0], b[0]]; });
+run('other typed receiver short', () => { var a = new Int32Array(2), b = new Int32Array(1); return [Reflect.set(a, 1, v(9), b), a[1], b.length]; });
+run('plain receiver keeps object', () => { var a = new Int32Array(1), r = {}; var x = v(9); return [Reflect.set(a, 0, x, r), r[0] === x, a[0]]; });
+run('bigint', () => { var a = new BigInt64Array(1); return [Reflect.set(a, 0, v(5n)), a[0]]; });
+run('bigint bad', () => { var a = new BigInt64Array(1); return Reflect.set(a, 0, v(5)); });
+run('number bad', () => { var a = new Int8Array(1); return Reflect.set(a, 0, v(5n)); });
+run('hook throws', () => { var a = new Int8Array(1); return Reflect.set(a, 0, { valueOf() { throw new URIError('h'); } }); });
+run('hook detaches', () => { var a = new Int8Array(1); return [Reflect.set(a, 0, { valueOf() { a.buffer.transfer(); return 1; } }), a.length]; });
+run('string key', () => { var a = new Int32Array(1); return [Reflect.set(a, '-0', v(1)), Reflect.set(a, 'x', v(2)), typeof a.x]; });
+run('array length twice', () => { var a = [1, 2, 3]; return [Reflect.set(a, 'length', v(1)), a.length]; });
+run('plain target', () => { var o = {}; var x = v(3); return [Reflect.set(o, 0, x), o[0] === x]; });
+run('toString identity', () => Object.getPrototypeOf(Int8Array.prototype).toString === Array.prototype.toString);
+run('toString forms', () => { var u = new Uint8Array([1, 2]); return [u.toString(), '' + u, String(u), `${u}`, u + 1, [u] + '']; });
+run('toString own join', () => { var u = new Uint8Array(2); u.join = () => 'j'; return [u.toString(), u + '', String(u)]; });
+run('toString detached', () => { var u = new Uint8Array(2); u.buffer.transfer(); return u + ''; });
+run('toString names', () => [Uint8Array.prototype.toString.name, Uint8Array.prototype.toString.length, Object.getOwnPropertyNames(Object.getPrototypeOf(Uint8Array.prototype)).indexOf('toString') >= 0]);
