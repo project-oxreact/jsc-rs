@@ -12,6 +12,7 @@
 //! exception is thrown. Literal accessors run with the supplied receiver.
 
 use super::define_property;
+use super::wasm::gc_object;
 use super::{ObjectRef, Runtime, Site};
 use crate::interpreter::{Error, RuntimeValue as R, Word};
 use crate::objects::Value;
@@ -326,6 +327,9 @@ pub(crate) fn call(
             Ok(boolean(found))
         }
         ReflectMethod::Set => {
+            if object.is_wasm_gc() {
+                return Err(runtime.throw_type_error(gc_object::SET, site));
+            }
             let property = key(argument(args, 1), site)?;
             let value_arg = argument(args, 2).clone();
             // The stored argument may still be an unrooted string cell.
@@ -459,6 +463,9 @@ pub(crate) fn call(
             }
         }
         ReflectMethod::DeleteProperty => {
+            if object.is_wasm_gc() {
+                return Err(runtime.throw_type_error(gc_object::DELETE, site));
+            }
             let property = key(argument(args, 1), site)?;
             let result = space
                 .delete(object.0.id, &property)
@@ -485,6 +492,9 @@ pub(crate) fn call(
                     ));
                 }
             };
+            if object.is_wasm_gc() {
+                return Ok(boolean(false));
+            }
             // `Object.prototype` has an immutable prototype.
             let refusal = runtime
                 .realm()
@@ -499,6 +509,9 @@ pub(crate) fn call(
             Ok(boolean(result))
         }
         ReflectMethod::PreventExtensions => {
+            if object.is_wasm_gc() {
+                return Err(runtime.throw_type_error(gc_object::PREVENT, site));
+            }
             if object.typed_cannot_prevent_extensions() {
                 return Ok(boolean(false));
             }

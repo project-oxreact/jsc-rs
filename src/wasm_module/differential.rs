@@ -181,7 +181,6 @@ fn check_corpus_case(case: &Case, native: &Native) -> Option<String> {
         {
             None
         }
-        (Expect::Unclaimed, Err(error), _) if error.kind == ErrorKind::Unsupported => None,
         (Expect::Malformed(_), Err(error), Native::Structural { offset, message })
             if error.kind == ErrorKind::Malformed
                 && error.offset == *offset
@@ -363,6 +362,12 @@ fn check_mutant(bytes: &[u8], native: &Native, tally: &mut Tally, problems: &mut
             tally.unsupported_native_valid += 1;
         }
         (Err(error), _) if error.kind == ErrorKind::Unsupported => tally.unsupported += 1,
+        // A constant expression that does not type-check.
+        (Err(error), Native::Other(message))
+            if error.kind == ErrorKind::Invalid && error.to_string() == *message =>
+        {
+            tally.malformed_agreeing += 1;
+        }
         (Err(error), Native::Structural { offset, message }) => {
             if error.offset != *offset {
                 problems.push(format!(

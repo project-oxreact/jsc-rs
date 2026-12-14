@@ -1,0 +1,30 @@
+field = 21
+setfield = 40
+nullfield ! RuntimeError: call_ref to a null reference
+arrayfn = 41
+elemfn = 40
+fill = 40
+initelem = 40
+cast0 = 5
+cast1 = 7
+castfail0 = 5
+castfail1 = 7
+test0 = 0
+test1 = 1
+overlap0 = -9323
+overlap1 = -5149
+s0 = -128
+u0 = 128
+s2 = -1
+u2 = 255
+s4 ! RuntimeError: Out of bounds array.get
+u4 ! RuntimeError: Out of bounds array.get
+words0 ! RuntimeError: Out of bounds array.get
+words1 = 2147418496
+words2 ! RuntimeError: Out of bounds or failed to allocate in array.new_data
+initdata4 = 128
+initdata5 ! RuntimeError: Out of bounds array.init_data
+initdata6 ! RuntimeError: Out of bounds array.init_data
+dropped0 = 0
+dropped1 ! RuntimeError: Out of bounds or failed to allocate in array.new_data
+dropped then words ! RuntimeError: Out of bounds or failed to allocate in array.new_data

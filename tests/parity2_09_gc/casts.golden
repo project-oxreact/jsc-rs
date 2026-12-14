@@ -1,0 +1,8 @@
+cast_null ! RuntimeError: access to a null reference
+cast_null_abs ! RuntimeError: ref.cast failed to cast reference to target heap type
+test_null = 0
+testn_null = 1
+cast_extern ! RuntimeError: ref.cast failed to cast reference to target heap type
+asnn_extern ! RuntimeError: ref.as_non_null to a null reference
+cast_arg null ! RuntimeError: access to a null reference
+cast_arg f = 0

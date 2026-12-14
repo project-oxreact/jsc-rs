@@ -125,6 +125,12 @@ use std::{
 pub(crate) const MAX_BUFFER_BYTES: usize = 1 << 24;
 /// The most bytes all live buffers of a realm may reserve together.
 pub(crate) const MAX_LIVE_BYTES: usize = 1 << 27;
+/// Above this much reserved storage, a call first drops the retired closure
+/// scopes that nothing can reach, so that what only they hold can be collected
+/// when a reservation runs out. `gc()` does the same for any amount.
+const RECLAIM_FLOOR: usize = MAX_LIVE_BYTES / 2;
+/// How much must be reserved anew before the scopes are looked through again.
+const RECLAIM_STEP: usize = 1 << 20;
 /// Largest typed array whose elements are joined into a string.
 pub(crate) const MAX_STRING_ELEMENTS: usize = 1 << 16;
 /// JavaScriptCore's `MAX_ARRAY_BUFFER_SIZE` on 64-bit targets.
@@ -226,6 +232,8 @@ pub(super) enum Slot {
 pub(super) struct TypedStore {
     slots: RefCell<HashMap<Value, Slot>>,
     reserved: Cell<usize>,
+    /// What was reserved when the closure scopes were last looked through.
+    scanned: Cell<usize>,
     edge: Cell<Option<SymbolId>>,
 }
 
@@ -788,6 +796,8 @@ impl Realm {
         }
         let used = self.typed.reserved.get();
         if used + bytes > MAX_LIVE_BYTES {
+            // A script that catches this and tries again gets a fresh look.
+            self.typed.scanned.set(0);
             return Ok(false);
         }
         self.typed.reserved.set(used + bytes);
@@ -815,9 +825,21 @@ impl Realm {
     }
 
     pub(super) fn unreserve(&self, bytes: usize) {
-        self.typed
-            .reserved
-            .set(self.typed.reserved.get().saturating_sub(bytes));
+        let used = self.typed.reserved.get().saturating_sub(bytes);
+        self.typed.reserved.set(used);
+        self.typed.scanned.set(self.typed.scanned.get().min(used));
+    }
+
+    /// Whether the interpreter should drop unreachable closure scopes before
+    /// its next call. True once for each [`RECLAIM_STEP`] reserved above
+    /// [`RECLAIM_FLOOR`].
+    pub(crate) fn scopes_due(&self) -> bool {
+        let used = self.typed.reserved.get();
+        let due = used >= RECLAIM_FLOOR && used >= self.typed.scanned.get() + RECLAIM_STEP;
+        if due {
+            self.typed.scanned.set(used);
+        }
+        due
     }
 
     fn new_cell(self: &Rc<Self>, slot: Slot) -> Result<ObjectRef, Error> {
@@ -1841,15 +1863,34 @@ impl Runtime<'_> {
         // The shared message omits the length that this one reports.
         let limit = buffer.max_byte_length().unwrap_or(0);
         let length = usize::try_from(length).unwrap_or(usize::MAX);
+        if buffer.is_memory() {
+            if length < buffer.byte_length() {
+                return Err(self.throw_range_error("Cannot shrink WebAssembly memory", site));
+            }
+            if !length.is_multiple_of(65536) {
+                return Err(self.throw_range_error(
+                    &format!(
+                        "WebAssembly memory cannot be resized to new byte length {length} because it is not a multiple of 65536"
+                    ),
+                    site,
+                ));
+            }
+        }
         if length > limit {
             return Err(self.throw_range_error(
                 &format!("ArrayBuffer resize failed with new byte length {length}"),
                 site,
             ));
         }
-        buffer
-            .resize(length)
-            .map_err(|error| self.buffer_error(error, site))?;
+        buffer.resize(length).map_err(|error| {
+            // Every other refusal was checked above: the engine could grow
+            // this memory and this one cannot hold it.
+            if buffer.is_memory() {
+                self.unsupported(site)
+            } else {
+                self.buffer_error(error, site)
+            }
+        })?;
         Ok(UNDEFINED)
     }
 

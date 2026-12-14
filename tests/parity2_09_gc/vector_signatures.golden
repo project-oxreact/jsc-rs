@@ -1,0 +1,17 @@
+call = 14
+dropv = 3
+drop_id = 11
+locals = 16
+block = 4
+loop = 4
+ifelse = 4
+br = 4
+throwc = 13
+select = 7
+indirect = 3
+callref = 9
+mix ! TypeError: an exported wasm function cannot contain an invalid parameter or return value
+id ! TypeError: an exported wasm function cannot contain an invalid parameter or return value
+import ! TypeError: an exported wasm function cannot contain an invalid parameter or return value
+import_result ! TypeError: an exported wasm function cannot contain an invalid parameter or return value
+import_wasm = 21

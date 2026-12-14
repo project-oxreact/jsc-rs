@@ -1029,10 +1029,11 @@ fn what_the_validator_does_not_model_is_refused() {
     let mut m = Module::new();
     m.export_func("f", &[0x7b], &[], &[], Code::new());
     assert!(!refused(m.build()).is_empty());
-    // Atomics are unmodeled.
+    // Atomics are modeled.
     let mut m = Module::new();
     m.export_func("f", &[], &[], &[], Code::new().raw(&[0xfe, 0x03, 0x00]));
-    assert!(!refused(m.build()).is_empty());
+    let mut instance = Instance::new(&m.build()).unwrap();
+    assert_eq!(call(&mut instance, "f", &[]), Ok(vec![]));
     // A `v128.const` cut short is malformed, not merely unmodeled.
     let mut m = Module::new();
     m.export_func("f", &[], &[], &[], Code::new().raw(&[0xfd, 0x0c]));

@@ -44,6 +44,8 @@ pub(in crate::interpreter) struct Invocation {
     returning: Option<wasm_exec::Signature>,
     inputs: Vec<R>,
     converted: Vec<W>,
+    // Positions of `inputs` that are non-null exception references.
+    references: Vec<usize>,
     // A rethrow must use the original JS value, including its identity.
     caught: HashMap<(usize, usize, usize), R>,
     call: Option<Box<Suspension>>,
@@ -130,6 +132,7 @@ impl Invocation {
             returning: None,
             inputs: args,
             converted: vec![],
+            references: vec![],
             caught: HashMap::new(),
             call: None,
             pins: vec![],
@@ -235,6 +238,53 @@ impl Invocation {
         use wasm_exec::RefAccess::*;
         let realm = &self.realm;
         let runtime = Runtime::new(realm);
+        let data = &self.function.instance;
+        match access {
+            Allocate {
+                layout,
+                slots,
+                functions,
+            } => {
+                let handle =
+                    runtime.gc_allocate(data, &self.instance, layout, slots, &functions, site)?;
+                return Ok(AccessOutcome::Resume(vec![W::ExternRef(Some(handle))]));
+            }
+            Load(bits) => {
+                let handle = wasm_exec::gc::handle(bits).ok_or(Error::Heap)?;
+                let value = realm.extern_value(handle)?;
+                let value = runtime.encode_function(&value, data, &self.instance, site)?;
+                return Ok(AccessOutcome::Resume(vec![value]));
+            }
+            Write {
+                object,
+                start,
+                items,
+            } => {
+                runtime.gc_write(data, &self.instance, &object, start, items, site)?;
+                return Ok(AccessOutcome::Resume(vec![]));
+            }
+            Notify { address, count } => {
+                let waiters = data.instance.try_borrow().map_err(|_| Error::Heap)?;
+                let woken = waiters.notify(address, count);
+                return Ok(AccessOutcome::Resume(vec![W::I32(woken)]));
+            }
+            Wait {
+                address,
+                expected,
+                wide,
+                timeout,
+            } => {
+                let registration = {
+                    let instance = data.instance.try_borrow().map_err(|_| Error::Heap)?;
+                    instance
+                        .register_wait(address, expected, wide, timeout == 0)
+                        .ok_or(Error::Heap)?
+                };
+                let outcome = runtime.wasm_wait(registration, timeout, site)?;
+                return Ok(AccessOutcome::Resume(vec![W::I32(outcome)]));
+            }
+            _ => {}
+        }
         let imported = |index: u32| {
             realm
                 .held_at(self.instance.identity(), EDGE_TABLES + index as usize)?
@@ -290,6 +340,9 @@ impl Invocation {
                 call.publish_table(start, &items).map_err(|_| Error::Heap)?;
                 return Ok(AccessOutcome::Resume(vec![]));
             }
+            Allocate { .. } | Load(_) | Write { .. } | Notify { .. } | Wait { .. } => {
+                return Err(Error::Heap);
+            }
             other => (other, imported(call.request.slot)?),
         };
         let cell = &cell;
@@ -311,7 +364,13 @@ impl Invocation {
         };
         let bounds = || runtime.wasm_trap(Trap::OutOfBoundsTable, site);
         Ok(AccessOutcome::Resume(match access {
-            Global(_) | Bulk { .. } => return Err(Error::Heap),
+            Global(_)
+            | Bulk { .. }
+            | Allocate { .. }
+            | Load(_)
+            | Write { .. }
+            | Notify { .. }
+            | Wait { .. } => return Err(Error::Heap),
             Call { index, ty } => {
                 let value = read(index, Trap::OutOfBoundsCallIndirect)?;
                 let Some(function) = value.object().ok().and_then(ObjectRef::wasm_function) else {
@@ -466,7 +525,8 @@ impl Invocation {
                 ValueType::Ref(RefType::ExternRef) => {
                     // A thrown JS null is a non-null exception reference.
                     let exception = matches!(self.phase, Phase::CaughtRef)
-                        && self.converted.len() + 1 == self.inputs.len();
+                        && self.converted.len() + 1 == self.inputs.len()
+                        || self.references.contains(&self.converted.len());
                     let handle = if !exception && input.as_scalar().is_some_and(Word::is_null) {
                         None
                     } else {
@@ -502,6 +562,7 @@ impl Invocation {
         self.returning = None;
         let mut args = std::mem::take(&mut self.converted);
         self.inputs.clear();
+        self.references.clear();
         loop {
             realm.enter_global(self.global());
             let turn = {
@@ -581,8 +642,20 @@ impl Invocation {
                                 let payload = bits
                                     .into_iter()
                                     .zip(&tag.params)
-                                    .map(|(bits, &ty)| {
-                                        self.decode(W::from_bits(ty, bits).ok_or(Error::Heap)?)
+                                    .enumerate()
+                                    .map(|(slot, (bits, &ty))| {
+                                        let value = W::from_bits(ty, bits).ok_or(Error::Heap)?;
+                                        let decoded = self.decode(value)?;
+                                        // As natively, a foreign value held
+                                        // by an exception reference is an
+                                        // exception of the `JSTag`.
+                                        if matches!(value, W::ExternRef(Some(_)))
+                                            && tag.holds_exception(slot)
+                                            && !runtime.is_wasm_exception(&decoded)
+                                        {
+                                            return runtime.js_exception(decoded);
+                                        }
+                                        Ok(decoded)
                                     })
                                     .collect::<Result<Vec<_>, _>>()?;
                                 if tag.js {
@@ -602,6 +675,19 @@ impl Invocation {
                             offset: site.offset,
                             value,
                         });
+                    }
+                    if matches!(
+                        call.request.access,
+                        Some(
+                            wasm_exec::RefAccess::Allocate { .. }
+                                | wasm_exec::RefAccess::Write { .. }
+                        )
+                    ) {
+                        // The operands keep their handles pinned; what was
+                        // made for conversions before this may go, so that a
+                        // loop that allocates can be collected.
+                        self.pin_call(&call)?;
+                        realm.extern_settle();
                     }
                     let cell = if let Some(access) = call.request.access.take() {
                         match self.reference_access(&mut call, access, site)? {
@@ -698,6 +784,7 @@ impl Invocation {
             };
             if let Some(handler) = handler {
                 self.inputs.clear();
+                self.references.clear();
                 self.converted.clear();
                 call.request.results.clear();
                 if let Some(index) = handler.tag {
@@ -707,9 +794,20 @@ impl Invocation {
                         self.inputs.push(value.clone());
                     } else {
                         let array = self.realm.held(value.object()?.identity())?;
-                        self.inputs = (0..matched.params.len())
-                            .map(|i| array.object()?.array_get(i as u32))
-                            .collect::<Result<_, _>>()?;
+                        for i in 0..matched.params.len() {
+                            let mut item = array.object()?.array_get(i as u32)?;
+                            if matched.holds_exception(i)
+                                && !item.as_scalar().is_some_and(Word::is_null)
+                            {
+                                self.references.push(i);
+                                if let Some(value) =
+                                    Runtime::new(&self.realm).js_exception_value(&item)?
+                                {
+                                    item = value;
+                                }
+                            }
+                            self.inputs.push(item);
+                        }
                     }
                 }
                 // Only arms containing a rethrow need a JS root. Sibling
@@ -772,6 +870,18 @@ impl Runtime<'_> {
         site: Site<'_>,
     ) -> Result<(), Error> {
         let expected = signature.slot(result, index).ok_or(Error::Heap)?;
+        // A struct or array reference, or one of their abstract types.
+        if matches!(expected, wasm_module::ValType::Gc(..)) && !expected.is_func() {
+            if !self.realm().gc_admits(expected, input) {
+                let message = if result && input.as_scalar().is_some_and(Word::is_null) {
+                    wasm_exec::NULL_HOST_RESULT
+                } else {
+                    MISMATCH
+                };
+                return Err(self.throw_type_error(message, site));
+            }
+            return Ok(());
+        }
         if input.as_scalar().is_some_and(Word::is_null) {
             if !expected.is_nullable() {
                 let message = if result {

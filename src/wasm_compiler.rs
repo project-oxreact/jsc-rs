@@ -403,7 +403,7 @@ fn lower(f: &Func, ctx: &Context<'_>) -> Option<Plan> {
     {
         return None;
     }
-    let sig = ctx.types.get(f.type_id)?;
+    let sig = ctx.types.of(f.type_id)?;
     let mut input = Vec::new();
     for i in 0..f.params as usize {
         input.push(slot(sig.slot(false, i)?.coarse()?));

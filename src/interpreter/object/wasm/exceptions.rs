@@ -32,17 +32,46 @@
 //! edge so it participates in the same trace as other JS properties.
 
 use super::*;
+use crate::wasm_module::ValType;
 
 const MAX_PARAMS: usize = 1000;
 pub(in crate::interpreter::object) struct TagData {
     pub(super) signature: Option<wasm_exec::Signature>,
+    /// The slots of the payload: a `v128` takes two.
     pub(super) params: Vec<ValueType>,
+    /// The declared parameter types.
+    pub(super) declared: Vec<ValType>,
     pub(super) js: bool,
 }
 
 impl TagData {
     pub(super) fn same(a: &Rc<Self>, b: &Rc<Self>) -> bool {
         Rc::ptr_eq(a, b) || (a.js && b.js)
+    }
+
+    /// Whether the payload slot `slot` holds an exception reference.
+    pub(super) fn holds_exception(&self, slot: usize) -> bool {
+        self.declared
+            .iter()
+            .flat_map(|&ty| {
+                std::iter::repeat_n(ty.is_exception(), if ty == ValType::V128 { 2 } else { 1 })
+            })
+            .nth(slot)
+            == Some(true)
+    }
+
+    /// Where each declared parameter lies in the payload, or `None` for a
+    /// `v128`, which script cannot read.
+    fn arguments(&self) -> Vec<Option<usize>> {
+        let mut next = 0;
+        self.declared
+            .iter()
+            .map(|&ty| {
+                let slot = next;
+                next += if ty == ValType::V128 { 2 } else { 1 };
+                (ty != ValType::V128).then_some(slot)
+            })
+            .collect()
     }
 }
 
@@ -165,6 +194,33 @@ impl Runtime<'_> {
         Ok(UNDEFINED)
     }
 
+    pub(super) fn is_wasm_exception(&self, value: &R) -> bool {
+        matches!(
+            value.object().ok().and_then(ObjectRef::wasm_slot),
+            Some(Slot::Exception(_))
+        )
+    }
+
+    /// An exception of the `JSTag` that holds `value`.
+    pub(super) fn js_exception(&self, value: R) -> Result<R, Error> {
+        let realm = self.realm();
+        let js_tag = realm.prototypes()?.wasm.ok_or(Error::Heap)?.js_tag;
+        let tag = realm.load(js_tag)?.object()?.tag().ok_or(Error::Heap)?;
+        Ok(R::Object(self.exception_cell(tag, vec![value])?))
+    }
+
+    /// What `value` holds, if it is an exception of the `JSTag`.
+    pub(super) fn js_exception_value(&self, value: &R) -> Result<Option<R>, Error> {
+        let Some(object) = value.object().ok() else {
+            return Ok(None);
+        };
+        if !matches!(object.wasm_slot(), Some(Slot::Exception(tag)) if tag.js) {
+            return Ok(None);
+        }
+        let payload = self.realm().held(object.identity())?;
+        Ok(Some(payload.object()?.array_get(0)?))
+    }
+
     pub(super) fn exception_cell(
         &self,
         tag: Rc<TagData>,
@@ -182,13 +238,21 @@ impl Runtime<'_> {
 
     pub(super) fn tag_cell(
         &self,
-        params: Vec<ValueType>,
+        declared: Vec<ValType>,
         signature: Option<wasm_exec::Signature>,
     ) -> Result<ObjectRef, Error> {
+        let params = declared
+            .iter()
+            .flat_map(|&ty| match ty.coarse() {
+                Some(ty) => vec![ty],
+                None => vec![ValueType::I64; if ty == ValType::V128 { 2 } else { 1 }],
+            })
+            .collect();
         let realm = self.realm();
         realm.new_wasm_cell(
             Some(Slot::Tag(Rc::new(TagData {
                 params,
+                declared,
                 signature,
                 js: false,
             }))),
@@ -196,15 +260,15 @@ impl Runtime<'_> {
         )
     }
 
-    pub(super) fn tag_type(&self, value: &R, site: Site<'_>) -> Result<ValueType, Error> {
+    pub(super) fn tag_type(&self, value: &R, site: Site<'_>) -> Result<ValType, Error> {
         match self.wasm_type_text(value)?.as_deref(){
-            Some("i32")=>Ok(ValueType::I32),
-            Some("i64")=>Ok(ValueType::I64),
-            Some("f32")=>Ok(ValueType::F32),
-            Some("f64")=>Ok(ValueType::F64),
-            Some("externref")=>Ok(ValueType::Ref(RefType::ExternRef)),
-            Some("funcref"|"anyfunc")=>Ok(ValueType::Ref(RefType::FuncRef)),
-            Some("v128")=>Err(self.wasm_refuse(site)),
+            Some("i32")=>Ok(ValType::I32),
+            Some("i64")=>Ok(ValType::I64),
+            Some("f32")=>Ok(ValType::F32),
+            Some("f64")=>Ok(ValType::F64),
+            Some("externref")=>Ok(ValType::ExternRef),
+            Some("funcref"|"anyfunc")=>Ok(ValType::FuncRef),
+            Some("v128")=>Ok(ValType::V128),
             _=>Err(self.throw_type_error("WebAssembly.Tag constructor expects the 'parameters' field of the first argument to be a sequence of WebAssembly value types.",site)),
         }
     }
@@ -260,10 +324,10 @@ impl ExceptionWork {
                 if len as usize > MAX_PARAMS {
                     return Err(runtime.wasm_refuse(site));
                 }
-                let params = (0..len)
+                let declared = (0..len)
                     .map(|i| runtime.tag_type(&array.array_get(i)?, site))
-                    .collect::<Result<_, _>>()?;
-                return self.finish(runtime.tag_cell(params, None)?);
+                    .collect::<Result<Vec<_>, _>>()?;
+                return self.finish(runtime.tag_cell(declared, None)?);
             }
             Operation::Collect => {
                 let limit = self.tag.as_ref().ok_or(Error::Heap)?.params.len() + 1;
@@ -292,22 +356,38 @@ impl ExceptionWork {
                 if !TagData::same(&actual, self.tag.as_ref().ok_or(Error::Heap)?) {
                     return Err(runtime.throw_type_error("WebAssembly.Exception.getArg(): First argument does not match the exception tag",site));
                 }
-                if index as usize >= actual.params.len() {
+                let Some(&slot) = actual.arguments().get(index as usize) else {
                     return Err(runtime.throw_range_error(
                         "WebAssembly.Exception.getArg(): Index out of range",
                         site,
                     ));
-                }
+                };
+                let Some(slot) = slot else {
+                    return Err(
+                        runtime.throw_type_error("argument type cannot be a V128 or exnref", site)
+                    );
+                };
                 let payload = self.realm.held(object.identity())?;
-                return Ok(WasmStep::Done(payload.object()?.array_get(index as u32)?));
+                return Ok(WasmStep::Done(payload.object()?.array_get(slot as u32)?));
             }
             Operation::Convert => {
                 let tag = self.tag.as_ref().ok_or(Error::Heap)?;
                 if self.items.is_empty() {
                     let list = value.object()?;
                     let count = list.array_length()?;
-                    if count as usize != tag.params.len() {
+                    if count as usize != tag.declared.len() {
                         return Err(runtime.throw_type_error("WebAssembly.Exception constructor expects the number of paremeters in WebAssembly.Tag to match the tags parameter count.",site));
+                    }
+                    // Script reads an exception reference but cannot give one.
+                    if tag
+                        .declared
+                        .iter()
+                        .any(|&ty| ty == ValType::V128 || ty.is_exception())
+                    {
+                        return Err(runtime.throw_type_error(
+                            "WebAssembly.Exception constructor expects payload includes neither v128 nor exnref.",
+                            site,
+                        ));
                     }
                     self.items = (0..count)
                         .map(|i| list.array_get(i))

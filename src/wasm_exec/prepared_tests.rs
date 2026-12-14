@@ -113,14 +113,14 @@ fn vm_preparation_rejects_stale_or_erased_import_contracts() {
     };
     for plan in [Signatures::default(), valid] {
         assert!(matches!(
-            Instance::prepare_vm(&bytes, make_imports(), limits(), plan),
+            Instance::prepare_vm(&bytes, make_imports(), limits(), plan, Default::default()),
             Err(InstantiateError::Unsupported(_))
         ));
     }
 }
 
 #[test]
-fn exception_handles_cannot_escape_through_untyped_tag_payloads() {
+fn exception_handles_in_tag_payloads_do_not_reach_rust_hosts() {
     let bytes = [
         b"\0asm\x01\0\0\0".as_slice(),
         &[1, 5, 1, 96, 1, 105, 0, 13, 3, 1, 0, 0],
@@ -128,8 +128,10 @@ fn exception_handles_cannot_escape_through_untyped_tag_payloads() {
     .concat();
     wasm_validate::validate(&bytes).unwrap();
     let module = wasm_module::parse(&bytes).unwrap();
+    // The interpreter's payloads keep them, and tags link by precise type.
+    assert!(check_boundary(&module, true).is_ok());
     assert!(matches!(
-        check_boundary(&module, true),
+        check_boundary(&module, false),
         Err(InstantiateError::Unsupported(_))
     ));
     assert!(matches!(

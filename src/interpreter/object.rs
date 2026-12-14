@@ -85,6 +85,7 @@ use std::{
     rc::Rc,
     sync::Arc,
 };
+use wasm::gc_object;
 
 mod agents;
 pub(crate) use agents::{Agent, Method as AgentMethod};
@@ -978,6 +979,7 @@ impl ObjectRef {
         receiver: Value,
         strict: bool,
     ) -> Result<(), Error> {
+        self.refuse_gc_object(gc_object::SET)?;
         let Root { realm, id, .. } = &*self.0;
         if receiver == *id
             && self
@@ -1010,6 +1012,7 @@ impl ObjectRef {
                         strict,
                     );
                 }
+                prototype.refuse_gc_object(gc_object::SET)?;
                 if realm
                     .space
                     .get_own_property(step, &key)
@@ -1096,6 +1099,7 @@ impl ObjectRef {
         if self.is_proxy() {
             return Err(proxy::unsupported());
         }
+        self.refuse_gc_object(gc_object::DELETE)?;
         self.before_argument_delete(&key)?;
         if let Some(removed) = self.typed_delete(&key) {
             return Ok(removed);
@@ -1310,7 +1314,18 @@ impl Realm {
             R::Scalar(w) if w.is_undefined() => None,
             other => Some(other.to_js_string()),
         };
-        self.error_object(kind, message, None)
+        // As natively, no WebAssembly handler catches the engine's stack
+        // overflow and out of memory errors.
+        let fatal = name == "RangeError"
+            && message.as_ref().is_some_and(|text| {
+                let text = text.to_string();
+                text == "Maximum call stack size exceeded." || text.starts_with("Out of memory")
+            });
+        let value = self.error_object(kind, message, None)?;
+        if fatal {
+            self.wasm.bypass_handlers(value.object()?.identity());
+        }
+        Ok(value)
     }
 
     /// Creates an Error instance with the shared prototype for `kind`.

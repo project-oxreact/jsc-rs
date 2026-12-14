@@ -309,7 +309,8 @@ impl Imports {
                 linker.link_memory(module, name, ty)?;
             }
             ImportDesc::Global(ty) => {
-                linker.link_global(module, name, ty)?;
+                // A preview without identities: the instantiation checks them.
+                linker.link_global(module, name, ty, None)?;
             }
             ImportDesc::Table(ty) => {
                 linker.link_table(module, name, ty)?;
@@ -494,6 +495,8 @@ pub(super) struct Linked {
     pub type_ids: Vec<u32>,
     /// The cells of the imported globals, in import order.
     pub globals: Vec<Rc<Cell<u64>>>,
+    /// The high halves of the imported `v128` globals, in step with `globals`.
+    pub global_highs: Vec<Option<Rc<Cell<u64>>>>,
     /// The cells of the imported `funcref` globals that hold a function of
     /// another instance, with the function: each cell is given the function's
     /// index once the instance's own functions are counted.
@@ -535,6 +538,7 @@ impl Linked {
             slots: Vec::new(),
             type_ids: Vec::new(),
             globals: Vec::new(),
+            global_highs: Vec::new(),
             func_globals: Vec::new(),
             memory: None,
             tables: Vec::new(),
@@ -680,6 +684,15 @@ impl Linker {
         })
     }
 
+    /// The high half of the `v128` global the import `module.name` names, for
+    /// [`Linker::link_global`] to go with.
+    pub(super) fn vector_high(&self, module: &str, name: &str) -> Option<Rc<Cell<u64>>> {
+        match self.imports.get(module, name) {
+            Some(Entry::Global(GlobalSource::Object(global))) => global.high().cloned(),
+            _ => None,
+        }
+    }
+
     /// Links the global import `module.name` of type `ty` and returns the
     /// cell that holds it, and the function an immutable `funcref` import
     /// holds, which the instance has to give an index. The checks and their
@@ -689,8 +702,30 @@ impl Linker {
         module: &str,
         name: &str,
         ty: GlobalType,
+        // The declared type, with type identities, where they are known.
+        declared: Option<crate::wasm_module::ValType>,
     ) -> Result<(Rc<Cell<u64>>, Option<HostFunction>), LinkError> {
         self.module_exists(module, name)?;
+        let vector = ty.precise == crate::wasm_module::ValType::V128;
+        // The slot type does not tell one struct reference from another, or a
+        // `v128` from the `i64` halves that hold it.
+        let fits = |global: &Global| {
+            use crate::wasm_module::{ValType, types};
+            if global.is_vector() != vector {
+                return false;
+            }
+            let Some(declared) = declared else {
+                return true;
+            };
+            let actual = global
+                .exact()
+                .unwrap_or_else(|| ValType::from_value(global.ty()));
+            if ty.mutable {
+                actual == declared
+            } else {
+                types::global_matches(actual, declared)
+            }
+        };
         let entry = self.imports.get(module, name);
         let funcref = ty.value == ValueType::Ref(RefType::FuncRef);
         if ty.mutable {
@@ -707,7 +742,7 @@ impl Linker {
                     ));
                 }
             };
-            if global.ty() != ty.value {
+            if global.ty() != ty.value || !fits(global) {
                 return Err(global_error(module, name, "must be a same type"));
             }
             if !global.is_mutable() {
@@ -717,7 +752,7 @@ impl Linker {
         }
         match entry {
             Some(Entry::Global(GlobalSource::Object(global))) => {
-                if global.ty() != ty.value {
+                if global.ty() != ty.value || !fits(global) {
                     return Err(global_error(module, name, "must be a same type"));
                 }
                 if global.is_mutable() {
@@ -726,7 +761,7 @@ impl Linker {
                 Ok((Rc::clone(global.cell()), None))
             }
             Some(Entry::Global(GlobalSource::Function(global, function))) => {
-                if global.ty() != ty.value {
+                if global.ty() != ty.value || vector {
                     return Err(global_error(module, name, "must be a same type"));
                 }
                 if global.is_mutable() {
@@ -745,11 +780,23 @@ impl Linker {
                 }
                 Ok((Rc::new(Cell::new(value.bits())), None))
             }
+            // A value that is not of the struct, array, `eq` or `i31` type
+            // was left unbound.
+            _ if matches!(ty.precise, crate::wasm_module::ValType::Gc(..)) => Err(global_error(
+                module,
+                name,
+                "Argument value did not match the reference type",
+            )),
             _ if funcref => Err(global_error(
                 module,
                 name,
                 "must be a wasm exported function or null",
             )),
+            // No value is a vector; a number is told so.
+            Some(Entry::Global(GlobalSource::Value(value))) if vector && is_number(*value) => {
+                Err(global_error(module, name, "cannot be v128"))
+            }
+            _ if vector => Err(global_error(module, name, "must be a number")),
             Some(Entry::Global(GlobalSource::Value(value))) => {
                 let wants_bigint = ty.value == ValueType::I64;
                 let is_bigint = matches!(value, Value::I64(_));

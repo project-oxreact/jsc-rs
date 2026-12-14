@@ -1,4 +1,4 @@
-# WebAssembly feature table (agent 09, task 09-1)
+# WebAssembly feature table (agent 09, tasks 09-1 and 09-2)
 
 Native is WebKit 6468bf53 `jsc`.
 
@@ -40,16 +40,16 @@ measured.
 | load alignment exponent 5 | same | rejects | - | - | `CompileError` same | - |
 | `v128.const` cut short, opcode 154 | rejects | - | - | - | `CompileError` same | - |
 | `i32x4.add` with one operand | rejects (native reports it as a parse error) | - | - | - | `CompileError` same | - |
-| `v128` parameter or result | refused | - | - | - | refused; native throws `TypeError` at the call | - |
-| `v128` global | refused | - | - | - | refused; native throws `TypeError` on `.value` | - |
-| `v128.const` in a constant expression | refused | - | - | - | refused; native compiles a `v128` global, rejects the other uses | - |
+| `v128` parameter or result | same | same | same | same between wasm functions | `TypeError` same at the call | interpreted |
+| `v128` global | same | same | same | same | `.value` `TypeError` same; import checks same | interpreted |
+| `v128.const` in a constant expression, extended constants | same | same, or `CompileError` same | same | same | - | n/a |
+| `v128` in struct fields, arrays and exception payloads | same | same | same | same | `getArg` and `new Exception` `TypeError` same | interpreted |
 | `new WebAssembly.Global({value: "v128"})` | n/a | n/a | n/a | n/a | `TypeError` same | n/a |
 
 ### Malformed bytes against the disabled proposal
 
 `--useWasmSIMD=false` (both shells) switches SIMD off. `disabled.js` prints the
-same lines in both shells with it off, and with it on up to the first refused
-row.
+same lines in both shells with it off and with it on.
 
 | Bytes | SIMD on | SIMD off |
 |---|---|---|
@@ -59,8 +59,8 @@ row.
 | `v128` local | valid | `can't get Function local's type in group 0` |
 | `v128` block type | valid | `can't get block's signature` |
 | `select` annotated `v128` | valid | `select can't parse annotations` |
-| `v128` parameter, result, global | refused (native: valid) | the type message native gives |
-| `0xfd` in a constant expression | refused (native: valid, or an error) | `SIMD must be enabled` |
+| `v128` parameter, result, global | valid | the type message native gives |
+| `0xfd` in a constant expression | valid, or native's error | `SIMD must be enabled` |
 | bad magic, truncated section, unknown type or opcode, type error | rejects | rejects, same message |
 
 So with SIMD off, the disabled message replaces the immediate errors, and the
@@ -68,41 +68,59 @@ non-vector errors do not change.
 
 ## Other features
 
-One program each in `../parity2_09_features/features.js`.
+One program each in `../parity2_09_features/features.js`, and the native-recorded
+programs of `../parity2_09_gc/`.
 
 | Feature | Decode | Validation | Instantiation | Execution | JS crossing | Compiled entry |
 |---|---|---|---|---|---|---|
-| sign extension | same | same | same | same | i32 same | enters |
-| saturating truncation | same | same | same | same | i32 same | enters |
-| multi-value block | same | same | same | same | i32 same | enters |
-| bulk memory (`memory.fill`) | same | same | same | same | i32 same | enters |
-| reference types (`ref.null`, `ref.is_null`) | same | same | same | same | i32 same | enters |
-| `call`, `call_ref` | same | same | same | same | i32 same | enters |
-| self-referential function type, `(ref null t)` global | refused | - | - | - | refused | - |
-| `call_ref` of the wrong type | same | rejects | - | - | `CompileError` same | - |
-| tail call (`return_call`) | same | same | same | same | i32 same | enters |
-| exceptions (`try_table`, legacy `try`, `throw`) | same | same | same | same | i32 same | interpreted |
-| custom page size flag | rejects | - | - | - | `CompileError` same | - |
-| undefined `0xfc` opcode | rejects | - | - | - | `CompileError` same | - |
-| atomics (fence, load, add on shared memory) | refused | - | - | - | refused | - |
-| undefined atomic or GC opcode | refused (native rejects) | - | - | - | refused | - |
-| GC (`i31`, `ref.eq`, struct, array) | refused | - | - | - | refused | - |
+| sign extension, saturating truncation, multi-value, bulk memory | same | same | same | same | i32 same | enters |
+| reference types, `call`, `call_ref`, tail calls | same | same | same | same | same | enters |
+| `call_ref` of the wrong type, custom page size, undefined opcodes under `0xfc`, `0xfe`, `0xfb` | same | rejects | - | - | `CompileError` same | - |
+| typed references, self-referential types, recursion groups, subtypes | same | same | same | same | same | not measured |
+| exceptions (`try_table`, legacy `try`, `throw`, `rethrow`, `throw_ref`, `exnref` payloads) | same | same | same | same | same | interpreted |
+| `atomic.fence` | same | same | same | same | - | enters |
+| atomic load, store, read-modify-write, `wait`, `notify` | same | same | same | same | `Atomics` on the same memory same | interpreted |
+| `i31`, `ref.eq`, `ref.test`, `ref.cast`, `br_on_cast` | same | same, also in unreachable code | same | same | same | interpreted |
+| struct and array, all `0xfb` instructions, allocating constant expressions | same | same | same | same, to the bounds below | opaque objects same | interpreted |
+| wide arithmetic | same | same | same | same | - | interpreted |
+| `memory.grow` | same | same | same | same | fixed buffers detach, same | enters |
+| resizable buffer of a memory (`toResizableBuffer`, `resize`) | n/a | n/a | n/a | n/a | same | n/a |
 | memory64, table64, multi-memory | refused | - | - | - | refused | - |
-| wide arithmetic, extended const | refused | - | - | - | refused | - |
 
-Native runs the atomics, GC, 64-bit, multi-memory, wide arithmetic and extended
-const rows by default, so those refusals are missing features, not disabled
-proposals. The refusal does not tell malformed bytes under the `0xfe` and
-`0xfb` prefixes from valid ones.
+`atomics.js`, `casts.js`, `dispatch.js` and the rest each say what they cover.
+
+## By enabled flag
+
+Every row is compared with native (`../parity2_09_features/disabled.js` and
+`disabled.golden`). On is the default in both shells.
+
+| Option | Switched off |
+|---|---|
+| `useWasm` | no `WebAssembly` global |
+| `useWasmSIMD` | `wasm-simd is not enabled` |
+| `useWasmRelaxedSIMD` | `relaxed simd instructions not supported` |
+| `useWasmTailCalls` | `wasm tail calls are not enabled` |
+| `useWasmWideArithmetic` | `wasm wide arithmetic is not enabled` |
+| `useWasmMultiMemory` | a second memory is a `CompileError` |
+| `useWasmMemory64` | `Memory64 is not enabled`, also for the JS descriptors |
+| `useWasmMemoryToBufferAPIs` | no `toResizableBuffer` or `toFixedLengthBuffer` |
+| `useWasmJSStringBuiltins` | the compile options are not read |
+| `useJSPI` | no `Suspending` or `promising` |
+
+Atomics, GC, typed references and exceptions have no option in the reference.
+Switched on, the memory64, multi-memory and promise integration rows are still
+refused here.
 
 ## Values and the JavaScript interface
 
 | Item | Result |
 |---|---|
 | i64 (BigInt), f32, f64, `externref`, `funcref` across the boundary | same |
+| struct, array, `i31`, `eq`, `any` references across the boundary | same, with the type checks |
 | `WebAssembly.Tag`, `Exception`, `JSTag` | same |
-| `Memory` with `shared: true` | same |
+| `Memory` with `shared: true`, growable shared buffers | same |
 | `compileStreaming`, `instantiateStreaming` | absent in both |
+| chunked decoding (`jsc_rs::wasm_stream`) | the one-shot verdict at every split |
 | `Memory` with `address: "i64"` | refused |
 | `WebAssembly.Suspending`, `promising` | refused on access |
 
@@ -112,23 +130,34 @@ functions, namespaces, async compilation).
 
 ## Bounds of this engine
 
-A memory with no declared maximum reserves 16 MiB of the realm's 128 MiB buffer
-budget, so only a few such instances can be live at once. Instances that are
-garbage are reclaimed when the budget runs out, but not one whose export was
-captured by a closure: `features.js` runs twelve of those in turn, and this
-engine refuses where native prints 12. The retention is in the engine's scopes
-and collector and was not changed here.
+Where native goes on, these end the script with an uncatchable `Unsupported`
+error unless said otherwise. None was raised for this work.
+
+| Bound | Value |
+|---|---|
+| struct and array references live at once | 131,072 |
+| elements of one array | 2,097,152 |
+| pages of one memory | 256 (16 MiB) |
+| the realm's buffer budget | 128 MiB; a memory with no maximum reserves 16 MiB |
+| nested calls from wasm into script and back | 32, then a catchable `RangeError` as native throws at its greater depth |
+
+Instances whose exports were captured by a closure were once retained: the
+engine now drops unreachable closure scopes when the buffer budget runs short
+(`features.js` runs those programs).
 
 ## Controls
 
 | Files | What they pin |
 |---|---|
-| `corpus.js` / `.golden` | every instruction, traps and the bytes left after them, rejected encodings |
+| `corpus.js` / `.golden` | every SIMD instruction, traps and the bytes left after them, rejected encodings |
 | `locals.js` / `.golden` | `v128` locals and block types, the 50,000 local limit, type errors |
 | `stages.js` / `.golden` | the SIMD probes above, stage by stage |
 | `disabled.js`, `disabled.golden`, `malformed.golden` | SIMD off and on |
 | `../parity2_09_features/features.js` / `.golden` | the other rows, and which are refused |
-| `tests/parity2_09_simd.rs`, `tests/parity2_09_features.rs` | run all of the above; `--ignored` checks the goldens against `NATIVE_JSC` |
+| `../parity2_09_features/disabled.js` / `.golden` | each option switched off |
+| `../parity2_09_gc/*.js` / `.golden` | atomics, GC, exceptions, `v128`, growth, detachment, re-entry, suspended roots, memory pressure |
+| `tests/parity2_09_streaming.rs`, `../parity2_09_gc/modules.hex` | the chunked decoder against the one-shot validator at every split of those programs' modules |
+| `tests/parity2_09_{simd,features,gc}.rs` | run all of the above; `--ignored` checks the goldens against `NATIVE_JSC`, which must be uncapped for `parity2_09_gc` |
 | `src/interpreter/object/wasm/tier_tests.rs` | the compiled entry column |
 
 The goldens are native output with `--useJIT=0` for `corpus.js`. Default native

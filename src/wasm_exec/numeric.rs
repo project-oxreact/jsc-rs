@@ -393,3 +393,29 @@ pub(super) fn operands(op: u8) -> Option<u32> {
         _ => None,
     }
 }
+/// `i64.add128` (19), `i64.sub128`, `i64.mul_wide_s` and `i64.mul_wide_u`
+/// (22). A 128-bit value is its low half, then its high half.
+pub(super) fn wide(op: u8, stack: &mut Vec<u64>) -> Result<(), Trap> {
+    let result = if op < 21 {
+        let (high, low) = (pop(stack)?, pop(stack)?);
+        let right = u128::from(low) | u128::from(high) << 64;
+        let (high, low) = (pop(stack)?, pop(stack)?);
+        let left = u128::from(low) | u128::from(high) << 64;
+        if op == 19 {
+            left.wrapping_add(right)
+        } else {
+            left.wrapping_sub(right)
+        }
+    } else {
+        let (right, left) = (pop(stack)?, pop(stack)?);
+        if op == 21 {
+            // Two 64-bit factors cannot overflow 128 bits.
+            i128::from(left as i64).wrapping_mul(i128::from(right as i64)) as u128
+        } else {
+            u128::from(left).wrapping_mul(u128::from(right))
+        }
+    };
+    stack.push(result as u64);
+    stack.push((result >> 64) as u64);
+    Ok(())
+}

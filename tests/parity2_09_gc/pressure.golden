@@ -1,0 +1,8 @@
+arrays = 77
+cycles = 44850000
+arrays again = 77
+kept from script = 0,10000,20000,30000,40000,50000,60000,70000,80000,90000
+suspended = 41
+suspended twice = 61
+unwound ! Error: unwound
+after unwinding = 77

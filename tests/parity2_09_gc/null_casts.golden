@@ -1,0 +1,6 @@
+cast_struct ! RuntimeError: access to a null reference
+cast_array ! RuntimeError: access to a null reference
+cast_structref ! RuntimeError: ref.cast failed to cast reference to target heap type
+cast_wrong ! RuntimeError: ref.cast failed to cast reference to target heap type
+test_struct = 0
+eq_null = 1

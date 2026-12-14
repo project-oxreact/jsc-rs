@@ -163,7 +163,6 @@ pub(super) enum Expect {
     /// A parse failure at the offset, counted from the start of the body.
     Parse(usize, String),
     Invalid(String),
-    Unsupported,
 }
 
 #[derive(Clone, Debug)]
@@ -794,7 +793,7 @@ fn control_cases() -> Vec<Case> {
         void(
             "typed block type anyref",
             &[0x02, 0x63, 0x6e],
-            Expect::Unsupported,
+            invalid(" block with type: () -> [RefNull] returns: 1 but stack has: 0 values"),
         ),
         void("deep nesting", &deep_nesting(2000), Expect::Ok),
     ]
@@ -1909,7 +1908,7 @@ fn reference_cases() -> Vec<Case> {
             ),
         ),
         void("ref.null typed", &[0xd0, 0x00, 0x1a], Expect::Ok),
-        void("ref.null eq", &[0xd0, 0x6d, 0x1a], Expect::Unsupported),
+        void("ref.null eq", &[0xd0, 0x6d, 0x1a], Expect::Ok),
         void(
             "ref.null typed heap out of range",
             &[0xd0, 0x63, 0x1a],
@@ -1921,7 +1920,7 @@ fn reference_cases() -> Vec<Case> {
         void(
             "ref.null typed heap anyref",
             &[0xd0, 0x6e, 0x1a],
-            Expect::Unsupported,
+            Expect::Ok,
         ),
         open(
             "ref.null truncated",
@@ -2244,9 +2243,17 @@ fn unsupported_cases() -> Vec<Case> {
             &[0x08, 0],
             invalid("exception index 0 is invalid, limit is 0"),
         ),
-        void("ref.eq", &[0xd3], Expect::Unsupported),
+        void(
+            "ref.eq",
+            &[0xd3],
+            parse_error(2, "can't pop empty stack in ref.eq"),
+        ),
         void("br_on_null", &[0xd0, 0x70, 0xd5, 0, 0x1a], Expect::Ok),
-        void("gc prefix", &[0xfb, 0], Expect::Unsupported),
+        void(
+            "gc prefix",
+            &[0xfb, 0],
+            invalid("struct.new index 11 is out of bound"),
+        ),
         void(
             "simd opcode the engine lacks",
             &[0xfd, 0x9a, 0x01],
@@ -2257,8 +2264,19 @@ fn unsupported_cases() -> Vec<Case> {
             &[0xfd, 0x11],
             parse_error(3, "can't pop empty stack in select condition"),
         ),
-        void("atomic prefix", &[0xfe, 0], Expect::Unsupported),
-        void("wide arithmetic", &[0xfc, 19], Expect::Unsupported),
+        void(
+            "atomic prefix",
+            &[0xfe, 0],
+            parse_error(
+                4,
+                "byte alignment 2048 does not match against atomic op's natural alignment 4",
+            ),
+        ),
+        void(
+            "wide arithmetic",
+            &[0xfc, 19],
+            parse_error(3, "can't pop empty stack in i64.add128/sub128"),
+        ),
         case("v128 local", T_VOID, &[1, 1, 0x7b], &[], Expect::Ok),
         case(
             "typed reference local",
@@ -2273,7 +2291,14 @@ fn unsupported_cases() -> Vec<Case> {
             invalid(" block with type: () -> [V128] returns: 1 but stack has: 0 values"),
         ),
         void("unreachable try", &[0x00, 0x06, 0x40, 0x0b], Expect::Ok),
-        void("unreachable gc prefix", &[0x00, 0xfb], Expect::Unsupported),
+        void(
+            "unreachable gc prefix",
+            &[0x00, 0xfb],
+            parse_error(
+                4,
+                "can't get type index immediate for array.get in unreachable context",
+            ),
+        ),
     ];
     // Unsupported does not hide an earlier failure.
     cases.push(void(
@@ -2411,7 +2436,7 @@ fn locals_cases() -> Vec<Case> {
             T_VOID,
             &[1, 1, 0x63, 0x6e],
             &[],
-            Expect::Unsupported,
+            parse_error(4, "can't decode opcode"),
         ),
     ]
 }
@@ -2435,7 +2460,6 @@ fn matches_expectation(result: &Result<(), Error>, expect: &Expect) -> bool {
         (Err(error), Expect::Invalid(message)) => {
             error.kind == ErrorKind::Validation && error.message == *message
         }
-        (Err(error), Expect::Unsupported) => error.kind == ErrorKind::Unsupported,
         _ => false,
     }
 }
@@ -2840,7 +2864,7 @@ fn the_first_failing_function_is_reported() {
     bytes[helper.start + 1] = 0xd3;
     let module = parse(&bytes).unwrap();
     let error = validate_bodies(&module, &bytes).unwrap_err();
-    assert_eq!(error.kind, ErrorKind::Unsupported);
+    assert_eq!(error.kind, ErrorKind::Parse);
     assert_eq!(error.function, 1);
 }
 

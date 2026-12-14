@@ -3,6 +3,7 @@
 //! of the failures follow `FunctionParser::simd` in `WasmFunctionParser.h` of
 //! WebKit revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b.
 
+use crate::wasm::Feature;
 use crate::wasm::simd::{Scalar, Shape, shape};
 
 use super::{Res, Ty, Validator};
@@ -27,6 +28,9 @@ impl Validator<'_, '_, '_> {
         let Some(shape) = shape(op) else {
             return Err(self.malformed(format!("invalid extended simd op {op}")));
         };
+        if op >= 0x100 && !Feature::RelaxedSimd.enabled() {
+            return Err(self.malformed("relaxed simd instructions not supported"));
+        }
         match shape {
             Shape::Const => {
                 if self.reader.parse_imm_byte_array16().is_none() {

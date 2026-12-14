@@ -377,7 +377,7 @@ fn corpus_matches_the_native_engine() {
         }
         // The pinned expectation must also agree with the engine.
         let pinned = match (&case.expect, &native[index]) {
-            (Expect::Ok, Native::Valid) | (Expect::Unsupported, _) => true,
+            (Expect::Ok, Native::Valid) => true,
             (
                 Expect::Parse(offset, message),
                 Native::Parse {

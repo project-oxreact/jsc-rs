@@ -162,6 +162,10 @@
 //! the text of the engine's `CompileError`.
 
 mod section_parser;
+pub mod types;
+
+use types::Heap;
+pub use types::{Composite, Field, GcHeap, Storage, TypeDef};
 
 #[cfg(test)]
 mod differential;
@@ -216,6 +220,8 @@ pub enum ErrorKind {
     /// The module uses a form that this parser does not implement. The engine
     /// may accept it; nothing is claimed about its validity.
     Unsupported,
+    /// A constant expression does not type-check.
+    Invalid,
 }
 
 /// A rejected module.
@@ -243,6 +249,9 @@ impl fmt::Display for Error {
                 "unsupported WebAssembly feature at byte {}: {}",
                 self.offset, self.message
             ),
+            ErrorKind::Invalid => {
+                write!(f, "WebAssembly.Module doesn't validate: {}", self.message)
+            }
         }
     }
 }
@@ -418,15 +427,16 @@ pub enum ValType {
     NonNullExnRef,
     /// The null-only bottom of the exception hierarchy.
     NoExnRef,
-    /// `v128`. Only function body operands have this type so far: the section
-    /// parser still declines it in signatures, locals and globals.
+    /// `v128`. A signature holds it as two slots; no reference has it.
     V128,
+    /// A reference of the garbage collection hierarchy, nullable or not.
+    Gc(bool, GcHeap),
 }
 
 impl ValType {
     /// Exception handles use opaque slots internal to Wasm.
     pub fn is_exception(self) -> bool {
-        matches!(self, Self::ExnRef | Self::NonNullExnRef | Self::NoExnRef)
+        matches!(self.heap(), Some((_, Heap::Exn | Heap::NoExn)))
     }
 
     /// The type of a coarse [`ValueType`].
@@ -446,10 +456,46 @@ impl ValType {
         ValType::from_value(ValueType::Ref(reference))
     }
 
-    /// The coarse type used by consumers that predate typed references.
-    /// Typed references become nullable or non-null (coarse) funcref; the
-    /// precise type is retained separately for validation. `v128` has no
-    /// coarse type: it cannot yet leave a function body.
+    /// The reference type to `heap`.
+    pub(crate) fn reference(nullable: bool, heap: Heap) -> ValType {
+        match (heap, nullable) {
+            (Heap::Func, true) => ValType::FuncRef,
+            (Heap::Func, false) => ValType::NonNullAbstractFuncRef,
+            (Heap::FuncType(index), true) => ValType::NullableFuncRef(index),
+            (Heap::FuncType(index), false) => ValType::NonNullFuncRef(index),
+            (Heap::Extern, true) => ValType::ExternRef,
+            (Heap::Extern, false) => ValType::NonNullExternRef,
+            (Heap::Exn, true) => ValType::ExnRef,
+            (Heap::Exn, false) => ValType::NonNullExnRef,
+            (Heap::NoExn, true) => ValType::NoExnRef,
+            (Heap::NoExn, false) => ValType::Gc(false, GcHeap::NoExn),
+            (Heap::Gc(heap), nullable) => ValType::Gc(nullable, heap),
+        }
+    }
+
+    /// A reference type's nullability and heap type.
+    pub(crate) fn heap(self) -> Option<(bool, Heap)> {
+        Some(match self {
+            ValType::I32 | ValType::I64 | ValType::F32 | ValType::F64 | ValType::V128 => {
+                return None;
+            }
+            ValType::FuncRef => (true, Heap::Func),
+            ValType::NonNullAbstractFuncRef => (false, Heap::Func),
+            ValType::NullableFuncRef(index) => (true, Heap::FuncType(index)),
+            ValType::NonNullFuncRef(index) => (false, Heap::FuncType(index)),
+            ValType::ExternRef => (true, Heap::Extern),
+            ValType::NonNullExternRef => (false, Heap::Extern),
+            ValType::ExnRef => (true, Heap::Exn),
+            ValType::NonNullExnRef => (false, Heap::Exn),
+            ValType::NoExnRef => (true, Heap::NoExn),
+            ValType::Gc(nullable, GcHeap::NoExn) => (nullable, Heap::NoExn),
+            ValType::Gc(nullable, heap) => (nullable, Heap::Gc(heap)),
+        })
+    }
+
+    /// The coarse type used by consumers that predate typed references: every
+    /// function reference is a `funcref`, and every other reference has the
+    /// slot encoding of an `externref`. `v128` has no coarse type.
     pub fn coarse(self) -> Option<ValueType> {
         Some(match self {
             ValType::V128 => return None,
@@ -457,54 +503,26 @@ impl ValType {
             ValType::I64 => ValueType::I64,
             ValType::F32 => ValueType::F32,
             ValType::F64 => ValueType::F64,
-            ValType::FuncRef
-            | ValType::NonNullFuncRef(_)
-            | ValType::NullableFuncRef(_)
-            | ValType::NonNullAbstractFuncRef => ValueType::Ref(RefType::FuncRef),
-            ValType::ExnRef
-            | ValType::NonNullExnRef
-            | ValType::NoExnRef
-            | ValType::ExternRef
-            | ValType::NonNullExternRef => ValueType::Ref(RefType::ExternRef),
+            _ if self.is_func() => ValueType::Ref(RefType::FuncRef),
+            _ => ValueType::Ref(RefType::ExternRef),
         })
     }
 
     /// Whether this is a reference type.
     pub fn is_ref(self) -> bool {
-        matches!(
-            self,
-            ValType::ExnRef
-                | ValType::NonNullExnRef
-                | ValType::NoExnRef
-                | ValType::FuncRef
-                | ValType::ExternRef
-                | ValType::NonNullFuncRef(_)
-                | ValType::NullableFuncRef(_)
-                | ValType::NonNullAbstractFuncRef
-                | ValType::NonNullExternRef
-        )
+        self.heap().is_some()
     }
 
     /// Whether this is a nullable reference.
     pub fn is_nullable(self) -> bool {
-        matches!(
-            self,
-            ValType::ExnRef
-                | ValType::NoExnRef
-                | ValType::FuncRef
-                | ValType::ExternRef
-                | ValType::NullableFuncRef(_)
-        )
+        self.heap().is_some_and(|(nullable, _)| nullable)
     }
 
-    /// Whether this is a function reference (any nullability).
+    /// Whether this is a reference in the function hierarchy.
     pub fn is_func(self) -> bool {
         matches!(
-            self,
-            ValType::FuncRef
-                | ValType::NonNullFuncRef(_)
-                | ValType::NullableFuncRef(_)
-                | ValType::NonNullAbstractFuncRef
+            self.heap(),
+            Some((_, Heap::Func | Heap::FuncType(_) | Heap::Gc(GcHeap::NoFunc)))
         )
     }
 
@@ -514,56 +532,44 @@ impl ValType {
         !self.is_ref() || self.is_nullable()
     }
 
-    /// Whether a value of type `self` may be used where `other` is expected.
-    ///
-    /// This is the engine's reference lattice without declared supertypes:
-    /// a concrete reference is a subtype of the abstract `func` heap type,
-    /// non-null is a subtype of nullable of the same heap type, and nothing
-    /// else. Every type this parser accepts is a function type, so a concrete
-    /// reference is never a subtype of `extern`.
-    pub fn is_subtype_of(self, other: ValType) -> bool {
-        if self == other {
-            return true;
-        }
-        let sub_nullable = self.is_nullable();
-        let parent_nullable = other.is_nullable();
-        if sub_nullable && !parent_nullable {
-            return false;
-        }
-        match (self, other) {
-            (ValType::NonNullExnRef | ValType::NoExnRef, ValType::ExnRef) => true,
-            (ValType::NonNullFuncRef(a), ValType::NullableFuncRef(b)) => a == b,
-            (ValType::NonNullFuncRef(_) | ValType::NullableFuncRef(_), ValType::FuncRef)
-            | (ValType::NonNullAbstractFuncRef, ValType::FuncRef)
-            | (
-                ValType::NonNullFuncRef(_) | ValType::NullableFuncRef(_),
-                ValType::NonNullAbstractFuncRef,
-            )
-            | (ValType::NonNullAbstractFuncRef, ValType::NonNullAbstractFuncRef)
-            | (ValType::NonNullExternRef, ValType::ExternRef) => true,
-            _ => false,
+    /// Whether a value of type `self` may be used where `other` is expected,
+    /// in the module that defines `types`.
+    pub fn is_subtype_of(self, other: ValType, types: &[TypeDef]) -> bool {
+        match (self.heap(), other.heap()) {
+            (Some((nullable, sub)), Some((accepts_null, sup))) => {
+                (accepts_null || !nullable) && types::heap_matches(sub, sup, types)
+            }
+            _ => self == other,
         }
     }
 
     /// The type as the function-body validator prints it
     /// (`typeToStringModuleRelative`).
     pub fn describe(self) -> String {
-        match self {
-            ValType::ExnRef => "(ref null exn)".into(),
-            ValType::NonNullExnRef => "(ref exn)".into(),
-            ValType::NoExnRef => "(ref null noexnref)".into(),
-            ValType::I32 => "I32".into(),
-            ValType::I64 => "I64".into(),
-            ValType::F32 => "F32".into(),
-            ValType::F64 => "F64".into(),
-            ValType::FuncRef => "(ref null func)".into(),
-            ValType::ExternRef => "(ref null extern)".into(),
-            ValType::NonNullFuncRef(index) => format!("(ref <func:{index}>)"),
-            ValType::NullableFuncRef(index) => format!("(ref null <func:{index}>)"),
-            ValType::NonNullAbstractFuncRef => "(ref func)".into(),
-            ValType::NonNullExternRef => "(ref extern)".into(),
-            ValType::V128 => "V128".into(),
-        }
+        let Some((nullable, heap)) = self.heap() else {
+            return self.kind().into();
+        };
+        let heap = match heap {
+            Heap::Func => "func".into(),
+            Heap::FuncType(index) => format!("<func:{index}>"),
+            Heap::Extern => "extern".into(),
+            Heap::Exn => "exn".into(),
+            Heap::NoExn => "noexnref".into(),
+            Heap::Gc(gc) => match gc {
+                GcHeap::Any => "any".into(),
+                GcHeap::Eq => "eq".into(),
+                GcHeap::I31 => "i31".into(),
+                GcHeap::Struct => "struct".into(),
+                GcHeap::Array => "array".into(),
+                GcHeap::None => "none".into(),
+                GcHeap::NoFunc => "nofunc".into(),
+                GcHeap::NoExtern => "noextern".into(),
+                GcHeap::NoExn => "noexnref".into(),
+                GcHeap::StructType(index) => format!("<struct:{index}>"),
+                GcHeap::ArrayType(index) => format!("<array:{index}>"),
+            },
+        };
+        format!("(ref {}{heap})", if nullable { "null " } else { "" })
     }
 
     /// The type's `TypeKind`, as the engine prints it.
@@ -574,15 +580,8 @@ impl ValType {
             ValType::F32 => "F32",
             ValType::F64 => "F64",
             ValType::V128 => "V128",
-            ValType::ExnRef
-            | ValType::NoExnRef
-            | ValType::FuncRef
-            | ValType::ExternRef
-            | ValType::NullableFuncRef(_) => "RefNull",
-            ValType::NonNullExnRef
-            | ValType::NonNullFuncRef(_)
-            | ValType::NonNullAbstractFuncRef
-            | ValType::NonNullExternRef => "Ref",
+            _ if self.is_nullable() => "RefNull",
+            _ => "Ref",
         }
     }
 }
@@ -634,8 +633,10 @@ pub struct TableType {
 /// A global type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GlobalType {
-    /// Value type.
+    /// Value type, widened for consumers that predate typed references.
     pub value: ValueType,
+    /// The declared value type.
+    pub precise: ValType,
     /// Whether the global is mutable.
     pub mutable: bool,
 }
@@ -710,6 +711,8 @@ pub enum ConstExpr {
     RefNull(RefType),
     /// `ref.func`.
     RefFunc(u32),
+    /// Instructions that need a stack, in [`Module::const_exprs`].
+    Extended(u32),
 }
 
 /// A global in the global index space.
@@ -749,6 +752,33 @@ pub struct ElementSegment {
     pub element_type: ValType,
     /// Items; function-index forms are normalised to `ConstExpr::RefFunc`.
     pub items: Vec<ConstExpr>,
+}
+
+/// An instruction of an extended constant expression.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConstOp {
+    I32(i32),
+    I64(i64),
+    F32(u32),
+    F64(u64),
+    /// The low and high halves of a `v128.const`.
+    V128(u64, u64),
+    GlobalGet(u32),
+    RefNull(RefType),
+    RefFunc(u32),
+    I32Add,
+    I32Sub,
+    I32Mul,
+    I64Add,
+    I64Sub,
+    I64Mul,
+    /// The struct and array instructions name a canonical type index.
+    StructNew(u32),
+    StructNewDefault(u32),
+    ArrayNew(u32),
+    ArrayNewDefault(u32),
+    ArrayNewFixed(u32, u32),
+    RefI31,
 }
 
 /// How a data segment is used.
@@ -807,6 +837,11 @@ pub struct Module<'a> {
     /// Maps each type index to the first type index with the same precise
     /// structure, the engine's canonical RTT.
     pub canonical_types: Vec<u32>,
+    /// What each type index defines, same order and length.
+    pub type_defs: Vec<TypeDef>,
+    /// The process-wide identity of each type: equal for two types, of any
+    /// modules, exactly when their recursion groups are.
+    pub type_ids: Vec<u32>,
     /// Imports in order.
     pub imports: Vec<Import<'a>>,
     /// Type index of every function in the function index space: imported
@@ -839,12 +874,34 @@ pub struct Module<'a> {
     pub start: Option<u32>,
     /// Element segments.
     pub elements: Vec<ElementSegment>,
+    /// The extended constant expressions of the module.
+    pub const_exprs: Vec<Vec<ConstOp>>,
     /// Declared data segment count, if a data count section is present.
     pub data_count: Option<u32>,
     /// Data segments.
     pub data: Vec<DataSegment>,
     /// Custom sections in order.
     pub custom_sections: Vec<CustomSection<'a>>,
+}
+
+impl Module<'_> {
+    /// The heap type a reference to type `index` has.
+    pub(crate) fn heap_type(&self, index: u32) -> Option<Heap> {
+        let ty = self.type_defs.get(index as usize)?;
+        let index = *self.canonical_types.get(index as usize)?;
+        Some(match ty.composite {
+            Composite::Func => Heap::FuncType(index),
+            Composite::Struct(_) => Heap::Gc(GcHeap::StructType(index)),
+            Composite::Array(_) => Heap::Gc(GcHeap::ArrayType(index)),
+        })
+    }
+
+    /// Whether type `index` is a function type.
+    pub(crate) fn is_func_type(&self, index: u32) -> bool {
+        self.type_defs
+            .get(index as usize)
+            .is_some_and(TypeDef::is_func)
+    }
 }
 
 /// Parses and structurally validates a module. See the module documentation

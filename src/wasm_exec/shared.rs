@@ -298,6 +298,12 @@ pub struct Global {
     /// host's handle whatever the type.
     host: bool,
     cell: Rc<Cell<u64>>,
+    /// The declared type, with type identities, of a reference whose slot type
+    /// does not say it all.
+    exact: Option<crate::wasm_module::ValType>,
+    /// The high half of a `v128` global; `cell` is the low one. No [`Value`]
+    /// holds a vector.
+    high: Option<Rc<Cell<u64>>>,
 }
 
 impl Global {
@@ -309,6 +315,8 @@ impl Global {
             mutable,
             host: true,
             cell: Rc::new(Cell::new(value.bits())),
+            exact: None,
+            high: None,
         }
     }
 
@@ -318,7 +326,33 @@ impl Global {
             mutable,
             host: false,
             cell,
+            exact: None,
+            high: None,
         }
+    }
+
+    /// The same global as a `v128` one, whose high half `high` holds.
+    pub(super) fn with_high(mut self, high: Option<Rc<Cell<u64>>>) -> Global {
+        self.high = high;
+        self
+    }
+
+    pub(super) fn high(&self) -> Option<&Rc<Cell<u64>>> {
+        self.high.as_ref()
+    }
+
+    /// Whether the global holds a `v128`, which [`Global::get`] cannot give.
+    pub fn is_vector(&self) -> bool {
+        self.high.is_some()
+    }
+
+    pub(crate) fn with_exact(mut self, exact: Option<crate::wasm_module::ValType>) -> Global {
+        self.exact = exact;
+        self
+    }
+
+    pub(crate) fn exact(&self) -> Option<crate::wasm_module::ValType> {
+        self.exact
     }
 
     /// Calls `visit` with the handle the global holds, if it is a non-null
@@ -368,7 +402,7 @@ impl Global {
         if !self.mutable {
             return Err(GlobalError::Immutable);
         }
-        if value.ty() != self.ty {
+        if value.ty() != self.ty || self.is_vector() {
             return Err(GlobalError::Type);
         }
         self.cell.set(value.bits());
@@ -485,6 +519,23 @@ pub struct Table {
     /// handles whatever the element type.
     host: bool,
     cell: Rc<RefCell<TableData>>,
+    /// The declared element type, with type identities, where the slot type
+    /// does not say it all.
+    exact: Option<crate::wasm_module::ValType>,
+}
+
+/// `ty` where a slot type and nullability do not already say it.
+fn exact_element(ty: crate::wasm_module::ValType) -> Option<crate::wasm_module::ValType> {
+    use crate::wasm_module::ValType;
+    match ty {
+        ValType::FuncRef
+        | ValType::ExternRef
+        | ValType::NonNullExternRef
+        | ValType::NonNullAbstractFuncRef
+        | ValType::NullableFuncRef(_)
+        | ValType::NonNullFuncRef(_) => None,
+        other => Some(other),
+    }
 }
 
 impl Table {
@@ -526,7 +577,16 @@ impl Table {
         )?;
         table.contract = contract;
         table.nullable = nullable;
+        table.exact = None;
         Ok(table)
+    }
+
+    pub(crate) fn set_exact(&mut self, ty: crate::wasm_module::ValType) {
+        self.exact = exact_element(ty);
+    }
+
+    pub(crate) fn exact(&self) -> Option<crate::wasm_module::ValType> {
+        self.exact
     }
 
     pub(crate) fn nullable(&self) -> bool {
@@ -552,9 +612,11 @@ impl Table {
                 .get(i)
                 .is_some_and(|expected| expected.matches(actual)),
             (None, ty) => {
+                let expected = crate::wasm_module::types::rename(ty, |i| types.id(i));
                 ty.coarse() == Some(ValueType::Ref(self.element))
                     && !matches!(ty, ValType::NullableFuncRef(_) | ValType::NonNullFuncRef(_))
                     && !ty.is_exception()
+                    && exact_element(expected) == self.exact
             }
             _ => false,
         }
@@ -581,6 +643,7 @@ impl Table {
             contract: None,
             element,
             host,
+            exact: None,
             cell: Rc::new(RefCell::new(TableData {
                 version: 0,
                 #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]

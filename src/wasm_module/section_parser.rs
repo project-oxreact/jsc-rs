@@ -95,18 +95,21 @@
 //! does not implement return [`ErrorKind::Unsupported`] at the point the
 //! engine would start to parse them.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::ops::Range;
 
+use super::types::{self, GcHeap, Heap};
 use super::{
-    ConstExpr, CustomSection, DataMode, DataSegment, ElementMode, ElementSegment, Error, ErrorKind,
-    Export, ExternalKind, FuncType, FuncTypePrecise, Global, GlobalType, Import, ImportDesc,
-    Limits, MAX_DATA_SEGMENTS, MAX_EXPORTS, MAX_FUNCTION_PARAMS, MAX_FUNCTION_RETURNS,
-    MAX_FUNCTIONS, MAX_GLOBALS, MAX_IMPORTS, MAX_MEMORY32_PAGES, MAX_MODULE_SIZE,
-    MAX_TABLE_ENTRIES, MAX_TABLES, MAX_TYPES, Module, ParseResult, RefType, Section, TableType,
-    ValType, ValueType, error,
+    ConstExpr, ConstOp, CustomSection, DataMode, DataSegment, ElementMode, ElementSegment, Error,
+    ErrorKind, Export, ExternalKind, Global, GlobalType, Import, ImportDesc, Limits,
+    MAX_DATA_SEGMENTS, MAX_EXPORTS, MAX_FUNCTIONS, MAX_GLOBALS, MAX_IMPORTS, MAX_MEMORY32_PAGES,
+    MAX_MODULE_SIZE, MAX_TABLE_ENTRIES, MAX_TABLES, MAX_TYPES, Module, ParseResult, RefType,
+    Section, TableType, ValType, ValueType, error,
 };
-use crate::wasm::Reader;
+use crate::wasm::{Feature, Reader};
+
+mod const_expr;
+mod type_section;
 
 /// Parses the payload of a non-code section into `module`, returning how many
 /// payload bytes were consumed.
@@ -120,7 +123,6 @@ pub(super) fn parse_section<'a>(
         reader: Reader::new(&bytes[payload.clone()]),
         window_start: payload.start,
         module,
-        defining: None,
     };
     match section {
         Section::Type => parser.parse_type()?,
@@ -143,50 +145,6 @@ pub(super) fn parse_section<'a>(
     Ok(parser.position() - payload.start)
 }
 
-/// A value type byte, classified.
-enum TypeByte {
-    /// A supported value type.
-    Value(ValType),
-    /// `v128`: valid in the engine, not a reference, not supported here.
-    Vector,
-    /// Another valid reference or heap type that this port does not model.
-    UnsupportedReference,
-    /// Not a value type at all.
-    Invalid,
-}
-
-/// The static type of a constant expression.
-#[derive(Clone, Copy)]
-enum ExprType {
-    Value(ValType),
-    /// The result of `ref.func`, a non-null function reference to the
-    /// function's canonical type index.
-    NonNullFuncRef(u32),
-}
-
-impl ExprType {
-    /// The engine's `Type::kind()` name.
-    fn kind_name(self) -> &'static str {
-        match self {
-            ExprType::Value(value) => value_kind_name(value),
-            ExprType::NonNullFuncRef(_) => "Ref",
-        }
-    }
-
-    fn is_subtype_of(self, expected: ValType) -> bool {
-        match self {
-            ExprType::Value(value) => value.is_subtype_of(expected),
-            ExprType::NonNullFuncRef(index) => {
-                ValType::NonNullFuncRef(index).is_subtype_of(expected)
-            }
-        }
-    }
-}
-
-fn value_kind_name(value: ValType) -> &'static str {
-    value.kind()
-}
-
 /// How the engine's `Type::dump` spells a reference type in section parser
 /// messages: abstract heap types print their kind, a typed reference prints
 /// its function signature (approximated here by the type descriptor).
@@ -194,7 +152,23 @@ fn ref_type_name(value: ValType) -> String {
     match value {
         ValType::FuncRef | ValType::NonNullAbstractFuncRef => "Funcref".into(),
         ValType::ExternRef | ValType::NonNullExternRef => "Externref".into(),
-        other => other.describe(),
+        other => match other.heap() {
+            Some((_, Heap::Exn)) => "Exnref".into(),
+            Some((_, Heap::NoExn)) => "Noexnref".into(),
+            Some((_, Heap::Gc(heap))) => match heap {
+                GcHeap::Any => "Anyref".into(),
+                GcHeap::Eq => "Eqref".into(),
+                GcHeap::I31 => "I31ref".into(),
+                GcHeap::Struct => "Structref".into(),
+                GcHeap::Array => "Arrayref".into(),
+                GcHeap::None => "Noneref".into(),
+                GcHeap::NoFunc => "Nofuncref".into(),
+                GcHeap::NoExtern => "Noexternref".into(),
+                GcHeap::NoExn => "Noexnref".into(),
+                GcHeap::StructType(_) | GcHeap::ArrayType(_) => other.describe(),
+            },
+            _ => other.describe(),
+        },
     }
 }
 
@@ -219,8 +193,6 @@ struct SectionParser<'m, 'a> {
     /// Module offset of the first byte of `reader`'s source.
     window_start: usize,
     module: &'m mut Module<'a>,
-    /// The index of the type whose definition is being read.
-    defining: Option<i32>,
 }
 
 impl<'a> SectionParser<'_, 'a> {
@@ -260,177 +232,15 @@ impl<'a> SectionParser<'_, 'a> {
 
     // --- Types ------------------------------------------------------------
 
-    fn read_type_byte(&mut self) -> Option<TypeByte> {
-        let kind = self.reader.parse_int7()?;
-        Some(match kind as u8 & 0x7f {
-            0x7f => TypeByte::Value(ValType::I32),
-            0x7e => TypeByte::Value(ValType::I64),
-            0x7d => TypeByte::Value(ValType::F32),
-            0x7c => TypeByte::Value(ValType::F64),
-            0x70 => TypeByte::Value(ValType::FuncRef),
-            0x6f => TypeByte::Value(ValType::ExternRef),
-            0x69 => TypeByte::Value(ValType::ExnRef),
-            0x74 => TypeByte::Value(ValType::NoExnRef),
-            0x7b if crate::wasm::simd_enabled() => TypeByte::Vector,
-            // `(ref null ...)` and `(ref ...)`, followed by a heap type.
-            0x63 | 0x64 => {
-                let nullable = kind == -29;
-                match self.reader.parse_var_int32() {
-                    None => TypeByte::Invalid,
-                    Some(-23) if nullable => TypeByte::Value(ValType::ExnRef),
-                    Some(-23) => TypeByte::Value(ValType::NonNullExnRef),
-                    Some(-12) if nullable => TypeByte::Value(ValType::NoExnRef),
-                    Some(-16) if nullable => TypeByte::Value(ValType::FuncRef),
-                    Some(-16) => TypeByte::Value(ValType::NonNullAbstractFuncRef),
-                    Some(-17) if nullable => TypeByte::Value(ValType::ExternRef),
-                    Some(-17) => TypeByte::Value(ValType::NonNullExternRef),
-                    Some(index) if index >= 0 => match self.reader_index(index) {
-                        Some(type_index) if nullable => {
-                            TypeByte::Value(ValType::NullableFuncRef(type_index))
-                        }
-                        Some(type_index) => TypeByte::Value(ValType::NonNullFuncRef(type_index)),
-                        // A type naming itself is valid; recursive
-                        // types are not modelled here.
-                        None if self.defining == Some(index) => TypeByte::UnsupportedReference,
-                        None => TypeByte::Invalid,
-                    },
-                    // The remaining abstract heap types of the GC and typed
-                    // function reference proposals.
-                    Some(-23..=-12) => TypeByte::UnsupportedReference,
-                    Some(_) => TypeByte::Invalid,
-                }
-            }
-            // exnref, i31ref, structref, arrayref, eqref, anyref, nullref
-            // family.
-            0x6a..=0x6e | 0x71..=0x73 => TypeByte::UnsupportedReference,
-            _ => TypeByte::Invalid,
-        })
+    /// Reads a value type, `None` when the bytes are not one.
+    fn read_type(&mut self) -> Option<ValType> {
+        let module = &*self.module;
+        types::read_value_type(&mut self.reader, |index| module.heap_type(index))
     }
 
-    /// The canonical type index for a parsed heap type index, or `None` when
-    /// it is outside the types parsed so far.
-    fn reader_index(&self, index: i32) -> Option<u32> {
-        let index = usize::try_from(index).ok()?;
-        self.module.canonical_types.get(index).copied()
-    }
-
-    /// The type a signature shows its callers. `value_type` declines `v128`,
-    /// the one type without it.
-    fn coarse(&self, ty: ValType) -> ParseResult<ValueType> {
-        ty.coarse()
-            .ok_or_else(|| self.unsupported("v128 is not supported"))
-    }
-
-    /// Reads a value type, mapping every failure to an error with `message`
-    /// (or an unsupported-form error).
+    /// Reads a value type, failing with `message`.
     fn value_type(&mut self, message: impl FnOnce() -> String) -> ParseResult<ValType> {
-        match self.read_type_byte() {
-            Some(TypeByte::Value(value)) => Ok(value),
-            Some(TypeByte::Vector) => Err(self.unsupported("v128 is not supported")),
-            Some(TypeByte::UnsupportedReference) => {
-                Err(self.unsupported("this reference type is not supported"))
-            }
-            Some(TypeByte::Invalid) | None => Err(self.malformed(message())),
-        }
-    }
-
-    /// Reads a value type that a consumer which predates typed references can
-    /// represent, rejecting the rest as unsupported.
-    fn coarse_value_type(&mut self, message: impl FnOnce() -> String) -> ParseResult<ValueType> {
-        let ty = self.value_type(message)?;
-        match ty {
-            ValType::I32 => Ok(ValueType::I32),
-            ValType::I64 => Ok(ValueType::I64),
-            ValType::F32 => Ok(ValueType::F32),
-            ValType::F64 => Ok(ValueType::F64),
-            ValType::FuncRef => Ok(ValueType::Ref(RefType::FuncRef)),
-            ValType::ExternRef => Ok(ValueType::Ref(RefType::ExternRef)),
-            _ => Err(self.unsupported("typed and non-null reference types are not supported")),
-        }
-    }
-
-    fn parse_type(&mut self) -> ParseResult<()> {
-        let count = self.var_u32(|| "can't get Type section's count".into())?;
-        if count as usize > MAX_TYPES {
-            return Err(self.malformed(format!(
-                "Type section's count is too big {count} maximum {MAX_TYPES}"
-            )));
-        }
-        self.module.types.reserve(self.capacity_for(count));
-        self.module
-            .type_signatures
-            .reserve(self.capacity_for(count));
-        self.module
-            .canonical_types
-            .reserve(self.capacity_for(count));
-        // Structurally identical function types share the first index, as the
-        // engine's canonical RTTs do. Typed references inside them already
-        // name canonical indices, so equality of the precise signature is
-        // enough.
-        let mut seen: HashMap<FuncTypePrecise, u32> = HashMap::new();
-        for i in 0..count {
-            let Some(kind) = self.reader.parse_int7() else {
-                return Err(self.malformed(format!("can't get {i}th Type's type")));
-            };
-            match kind {
-                -0x20 => {
-                    self.defining = i32::try_from(i).ok();
-                    let (function_type, precise) = self.parse_function_type(i)?;
-                    let canonical = *seen.entry(precise.clone()).or_insert(i);
-                    self.module.types.push(function_type);
-                    self.module.type_signatures.push(precise);
-                    self.module.canonical_types.push(canonical);
-                }
-                // struct, array, rec, sub, sub final
-                -0x21 | -0x22 | -0x32 | -0x30 | -0x31 => {
-                    return Err(self.unsupported("GC type definitions are not supported"));
-                }
-                _ => {
-                    return Err(self.malformed(format!(
-                        "{i}th Type is non-Func, non-Struct, and non-Array {kind}"
-                    )));
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn parse_function_type(&mut self, position: u32) -> ParseResult<(FuncType, FuncTypePrecise)> {
-        let argument_count =
-            self.var_u32(|| format!("can't get Type's argument count at index {position}"))?;
-        if argument_count as usize > MAX_FUNCTION_PARAMS {
-            return Err(self.malformed(format!(
-                "argument count of Type at index {position} is too big {argument_count} maximum {MAX_FUNCTION_PARAMS}"
-            )));
-        }
-        let mut params = Vec::with_capacity(self.capacity_for(argument_count));
-        let mut precise_params = Vec::with_capacity(self.capacity_for(argument_count));
-        for i in 0..argument_count {
-            let ty = self.value_type(|| format!("can't get {i}th argument Type"))?;
-            params.push(self.coarse(ty)?);
-            precise_params.push(ty);
-        }
-        let return_count =
-            self.var_u32(|| format!("can't get Type's return count at index {position}"))?;
-        if return_count as usize > MAX_FUNCTION_RETURNS {
-            return Err(self.malformed(format!(
-                "return count of Type at index {position} is too big {return_count} maximum {MAX_FUNCTION_RETURNS}"
-            )));
-        }
-        let mut results = Vec::with_capacity(self.capacity_for(return_count));
-        let mut precise_results = Vec::with_capacity(self.capacity_for(return_count));
-        for i in 0..return_count {
-            let ty = self.value_type(|| format!("can't get {i}th Type's return value"))?;
-            results.push(self.coarse(ty)?);
-            precise_results.push(ty);
-        }
-        Ok((
-            FuncType { params, results },
-            FuncTypePrecise {
-                params: precise_params,
-                results: precise_results,
-            },
-        ))
+        self.read_type().ok_or_else(|| self.malformed(message()))
     }
 
     // --- Imports ----------------------------------------------------------
@@ -497,6 +307,11 @@ impl<'a> SectionParser<'_, 'a> {
                             self.module.types.len()
                         )));
                     }
+                    if !self.module.is_func_type(type_index) {
+                        return Err(self.malformed(format!(
+                            "{import_number}th Function type {type_index} doesn't have a function signature"
+                        )));
+                    }
                     self.module.function_types.push(type_index);
                     self.module.imported_function_count += 1;
                     ImportDesc::Func(type_index)
@@ -551,6 +366,11 @@ impl<'a> SectionParser<'_, 'a> {
                     "{i}th Function type number is invalid {type_number}"
                 )));
             }
+            if !self.module.is_func_type(type_number) {
+                return Err(self.malformed(format!(
+                    "{i}th Function type {type_number} doesn't have a function signature"
+                )));
+            }
             self.module.function_types.push(type_number);
         }
         Ok(())
@@ -571,6 +391,9 @@ impl<'a> SectionParser<'_, 'a> {
             return Err(self.malformed("can't use shared limits for non memory"));
         }
         let shared = flags & IS_SHARED != 0;
+        if flags & IS_64_BIT != 0 && !Feature::Memory64.enabled() {
+            return Err(self.malformed("Memory64 is not enabled"));
+        }
         if flags & IS_64_BIT != 0 {
             return Err(self.unsupported("64-bit memories and tables are not supported"));
         }
@@ -616,26 +439,18 @@ impl<'a> SectionParser<'_, 'a> {
             }
             Some(_) => false,
         };
-        let element_type = match self.read_type_byte() {
-            Some(TypeByte::Value(ty)) if ty.is_exception() => {
+        let element_type = match self.read_type() {
+            Some(ty) if ty.is_exception() => {
                 return Err(self.unsupported("exception tables"));
             }
-            Some(TypeByte::Value(ty)) if ty.is_ref() => ty,
-            Some(TypeByte::UnsupportedReference) => {
-                return Err(self.unsupported("this reference type is not supported"));
-            }
-            Some(TypeByte::Value(other)) => {
+            Some(ty) if ty.is_ref() => ty,
+            Some(other) => {
                 return Err(self.malformed(format!(
                     "Table type should be a ref type, got {}",
-                    value_kind_name(other)
+                    other.kind()
                 )));
             }
-            Some(TypeByte::Vector) => {
-                return Err(self.malformed("Table type should be a ref type, got V128"));
-            }
-            Some(TypeByte::Invalid) | None => {
-                return Err(self.malformed("can't parse Table type"));
-            }
+            None => return Err(self.malformed("can't parse Table type")),
         };
         if !explicit && !is_import && !element_type.is_defaultable() {
             return Err(self.malformed("Table's type must be defaultable"));
@@ -643,11 +458,11 @@ impl<'a> SectionParser<'_, 'a> {
         let element = coarse_ref(element_type);
         let limits = self.parse_resizable_limits(LimitsKind::Table)?;
         let init = if explicit {
-            let (expr, actual) = self.parse_init_expr()?;
-            if !actual.is_subtype_of(element_type) {
+            let (expr, actual) = self.parse_init_expr(element_type)?;
+            if !actual.is_subtype_of(element_type, &self.module.type_defs) {
                 return Err(self.malformed(format!(
                     "Table init_expr opcode of type {} doesn't match table's type {}",
-                    actual.kind_name(),
+                    actual.kind(),
                     element_type.kind()
                 )));
             }
@@ -674,6 +489,9 @@ impl<'a> SectionParser<'_, 'a> {
     }
 
     fn parse_memory_helper(&mut self) -> ParseResult<Limits> {
+        if !self.module.memories.is_empty() && !Feature::MultiMemory.enabled() {
+            return Err(self.malformed("there can at most be one Memory section for now"));
+        }
         if !self.module.memories.is_empty() {
             return Err(self.unsupported("more than one memory is not supported"));
         }
@@ -700,6 +518,11 @@ impl<'a> SectionParser<'_, 'a> {
         if count == 0 {
             return Ok(());
         }
+        if count != 1 && !Feature::MultiMemory.enabled() {
+            return Err(self.malformed(
+                "Memory section has more than one memory, WebAssembly currently only allows zero or one",
+            ));
+        }
         for _ in 0..count {
             self.parse_memory_helper()?;
         }
@@ -709,7 +532,12 @@ impl<'a> SectionParser<'_, 'a> {
     // --- Globals and constant expressions -----------------------------------
 
     fn parse_global_type(&mut self) -> ParseResult<GlobalType> {
-        let value = self.coarse_value_type(|| "can't get Global's value type".into())?;
+        let precise = self.value_type(|| "can't get Global's value type".into())?;
+        if precise.is_exception() {
+            return Err(self.unsupported("exception globals are not supported"));
+        }
+        // A vector is held in two `i64` halves; `precise` says which this is.
+        let value = precise.coarse().unwrap_or(ValueType::I64);
         let Some(mutability) = self.reader.parse_uint8() else {
             return Err(self.malformed("can't get Global type's mutability"));
         };
@@ -718,154 +546,9 @@ impl<'a> SectionParser<'_, 'a> {
         }
         Ok(GlobalType {
             value,
+            precise,
             mutable: mutability == 1,
         })
-    }
-
-    /// Parses a constant expression of the single-instruction forms
-    /// (`parseInitExpr`). Anything the engine would hand to its extended
-    /// constant expression parser is unsupported or malformed.
-    fn parse_init_expr(&mut self) -> ParseResult<(ConstExpr, ExprType)> {
-        const END: u8 = 0x0b;
-        let Some(opcode) = self.reader.parse_uint8() else {
-            return Err(self.malformed("can't get init_expr's opcode"));
-        };
-        let (expr, ty) = match opcode {
-            0x41 => {
-                let Some(constant) = self.reader.parse_var_int32() else {
-                    return Err(
-                        self.malformed("can't get constant value for init_expr's i32.const")
-                    );
-                };
-                (ConstExpr::I32(constant), ExprType::Value(ValType::I32))
-            }
-            0x42 => {
-                let Some(constant) = self.reader.parse_var_int64() else {
-                    return Err(
-                        self.malformed("can't get constant value for init_expr's i64.const")
-                    );
-                };
-                (ConstExpr::I64(constant), ExprType::Value(ValType::I64))
-            }
-            0x43 => {
-                let Some(constant) = self.reader.parse_uint32() else {
-                    return Err(
-                        self.malformed("can't get constant value for init_expr's f32.const")
-                    );
-                };
-                (ConstExpr::F32(constant), ExprType::Value(ValType::F32))
-            }
-            0x44 => {
-                let Some(constant) = self.reader.parse_uint64() else {
-                    return Err(
-                        self.malformed("can't get constant value for init_expr's f64.const")
-                    );
-                };
-                (ConstExpr::F64(constant), ExprType::Value(ValType::F64))
-            }
-            0xfd if !crate::wasm::simd_enabled() => {
-                return Err(self.malformed("SIMD must be enabled"));
-            }
-            // v128.const and GC constants.
-            0xfd | 0xfb => {
-                return Err(self.unsupported("SIMD and GC constant expressions are not supported"));
-            }
-            0x23 => {
-                let Some(index) = self.reader.parse_var_uint32() else {
-                    return Err(self.malformed("can't get get_global's index"));
-                };
-                let Some(global) = self.module.globals.get(index as usize) else {
-                    return Err(self.malformed(format!(
-                        "get_global's index {index} exceeds the number of globals {}",
-                        self.module.globals.len()
-                    )));
-                };
-                if global.ty.mutable {
-                    return Err(
-                        self.malformed(format!("get_global import kind index {index} is mutable "))
-                    );
-                }
-                (
-                    ConstExpr::GlobalGet(index),
-                    ExprType::Value(ValType::from_value(global.ty.value)),
-                )
-            }
-            0xd0 => {
-                let Some(heap_type) = self.reader.parse_var_int32() else {
-                    return Err(
-                        self.malformed("ref.null heaptype must be funcref, externref or type_idx")
-                    );
-                };
-                let ref_type = match heap_type {
-                    -16 => ValType::FuncRef,
-                    -17 => ValType::ExternRef,
-                    index if index >= 0 => {
-                        ValType::NullableFuncRef(self.reader_index(index).ok_or_else(|| {
-                            self.malformed(
-                                "ref.null heaptype must be funcref, externref or type_idx",
-                            )
-                        })?)
-                    }
-                    // Other abstract heap types.
-                    other if self.is_known_heap_type(other) => {
-                        return Err(self.unsupported("this heap type is not supported"));
-                    }
-                    _ => {
-                        return Err(self.malformed(
-                            "ref.null heaptype must be funcref, externref or type_idx",
-                        ));
-                    }
-                };
-                (
-                    ConstExpr::RefNull(coarse_ref(ref_type)),
-                    ExprType::Value(ref_type),
-                )
-            }
-            0xd2 => {
-                let Some(index) = self.reader.parse_var_uint32() else {
-                    return Err(self.malformed("can't get ref.func index"));
-                };
-                let Some(&raw_type) = self.module.function_types.get(index as usize) else {
-                    return Err(self.malformed(format!(
-                        "ref.func index {index} exceeds the number of functions {}",
-                        self.module.function_types.len()
-                    )));
-                };
-                let canonical = self
-                    .module
-                    .canonical_types
-                    .get(raw_type as usize)
-                    .copied()
-                    .unwrap_or(0);
-                (
-                    ConstExpr::RefFunc(index),
-                    ExprType::NonNullFuncRef(canonical),
-                )
-            }
-            _ => return Err(self.malformed(format!("unknown init_expr opcode {opcode}"))),
-        };
-
-        let Some(end_opcode) = self.reader.peek_uint8() else {
-            return Err(self.malformed("can't get init_expr's end opcode"));
-        };
-        if end_opcode == END {
-            let _ = self.reader.parse_uint8();
-            return Ok((expr, ty));
-        }
-        // Anything but `end` sends the engine to its extended constant
-        // expression parser, a general expression decoder whose accepted
-        // language and error offsets are not modelled here.
-        Err(self.unsupported("extended constant expressions are not supported"))
-    }
-
-    /// Whether a non-`funcref`, non-`externref` heap type immediate names a
-    /// valid heap type: an abstract one or a defined type index.
-    fn is_known_heap_type(&self, heap_type: i32) -> bool {
-        match heap_type {
-            -23..=-12 => true,
-            0.. => (heap_type as usize) < self.module.types.len(),
-            _ => false,
-        }
     }
 
     fn tag_signature(&mut self, n: u32, import: Option<(&str, &str)>) -> ParseResult<u32> {
@@ -900,6 +583,11 @@ impl<'a> SectionParser<'_, 'a> {
                 None=>format!("{n}th Exception type number is invalid {index}"),
             }));
         };
+        if !self.module.is_func_type(index) {
+            return Err(self.malformed(format!(
+                "{n}th Exception type {index} doesn't have a function signature"
+            )));
+        }
         if !ty.results.is_empty() {
             return Err(self.malformed(format!(
                 "{n}th Exception type cannot have a non-void return type {index}"
@@ -932,13 +620,12 @@ impl<'a> SectionParser<'_, 'a> {
         self.module.globals.reserve(self.capacity_for(global_count));
         for _ in 0..global_count {
             let ty = self.parse_global_type()?;
-            let (init, init_type) = self.parse_init_expr()?;
-            let expected = ValType::from_value(ty.value);
-            if !init_type.is_subtype_of(expected) {
+            let (init, init_type) = self.parse_init_expr(ty.precise)?;
+            if !init_type.is_subtype_of(ty.precise, &self.module.type_defs) {
                 return Err(self.malformed(format!(
                     "Global init_expr opcode of type {} doesn't match global's type {}",
-                    init_type.kind_name(),
-                    value_kind_name(expected)
+                    init_type.kind(),
+                    ty.precise.kind()
                 )));
             }
             self.module.globals.push(Global {
@@ -1055,7 +742,7 @@ impl<'a> SectionParser<'_, 'a> {
                 self.module.tables.len()
             )));
         };
-        if !element.is_subtype_of(table_type.element_type) {
+        if !element.is_subtype_of(table_type.element_type, &self.module.type_defs) {
             return Err(self.malformed(format!(
                 "Table {table} must have type '{}' to have an element section",
                 ref_type_name(element)
@@ -1066,8 +753,8 @@ impl<'a> SectionParser<'_, 'a> {
 
     /// An `i32` constant expression, for segment offsets.
     fn parse_i32_init_expr(&mut self, message: &str) -> ParseResult<ConstExpr> {
-        let (expr, ty) = self.parse_init_expr()?;
-        if !matches!(ty, ExprType::Value(ValType::I32)) {
+        let (expr, ty) = self.parse_init_expr(ValType::I32)?;
+        if ty != ValType::I32 {
             return Err(self.malformed(message));
         }
         Ok(expr)
@@ -1123,12 +810,12 @@ impl<'a> SectionParser<'_, 'a> {
     ) -> ParseResult<Vec<ConstExpr>> {
         let mut items = Vec::with_capacity(self.capacity_for(count));
         for _ in 0..count {
-            let (expr, ty) = self.parse_init_expr()?;
-            if !ty.is_subtype_of(element) {
+            let (expr, ty) = self.parse_init_expr(element)?;
+            if !ty.is_subtype_of(element, &self.module.type_defs) {
                 return Err(self.malformed(format!(
                     "Element section's {element_number}th element's init_expr opcode of type {} doesn't match element's type {}",
-                    ty.kind_name(),
-                    value_kind_name(element)
+                    ty.kind(),
+                    element.kind()
                 )));
             }
             items.push(expr);
@@ -1138,15 +825,9 @@ impl<'a> SectionParser<'_, 'a> {
 
     /// A reference type for an element segment (`parseRefType`).
     fn parse_element_ref_type(&mut self) -> ParseResult<ValType> {
-        match self.read_type_byte() {
-            Some(TypeByte::Value(ty)) if ty.is_exception() => {
-                Err(self.unsupported("exception element segments"))
-            }
-            Some(TypeByte::Value(ty)) if ty.is_ref() => Ok(ty),
-            Some(TypeByte::Value(_)) => Err(self.malformed("can't parse reftype in elem section")),
-            Some(TypeByte::UnsupportedReference) => {
-                Err(self.unsupported("this reference type is not supported"))
-            }
+        match self.read_type() {
+            Some(ty) if ty.is_exception() => Err(self.unsupported("exception element segments")),
+            Some(ty) if ty.is_ref() => Ok(ty),
             _ => Err(self.malformed("can't parse reftype in elem section")),
         }
     }

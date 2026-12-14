@@ -1,0 +1,19 @@
+init = 5,6,7,8,3
+set = 9,10,7,8,3
+typeof = object
+value ! TypeError: Cannot get value of v128 global
+set value ! TypeError: Cannot set value of v128 global
+set h ! TypeError: WebAssembly.Global.prototype.value attempts to modify immutable global value
+valueOf ! TypeError: Cannot get value of v128 global
+toString = [object WebAssembly.Global]
+new v128 ! TypeError: WebAssembly.Global expects its 'value' field to be the string 'i32', 'i64', 'f32', 'f64', 'anyfunc', 'funcref', or 'externref'
+new v128 init ! TypeError: WebAssembly.Global expects its 'value' field to be the string 'i32', 'i64', 'f32', 'f64', 'anyfunc', 'funcref', or 'externref'
+import same = 9n
+import shared = 9n
+import const = 7n
+import mutability ! LinkError: imported global m:g must be a same mutability
+import number ! LinkError: imported global m:g cannot be v128
+import bigint ! LinkError: imported global m:g must be a number
+import i64 global ! LinkError: imported global m:g must be a same type
+import mutable v128 as i64 ! LinkError: imported global m:g must be a same type
+init from import = 8n

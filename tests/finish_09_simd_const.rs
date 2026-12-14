@@ -9,7 +9,6 @@
 //! ```
 
 use jsc_rs::compiler::{Script, compile};
-use jsc_rs::interpreter::Error;
 use jsc_rs::wasm_exec::{CallError, Instance, Trap, Value};
 use jsc_rs::wasm_validate::{ErrorKind, ValidateError, validate};
 
@@ -247,32 +246,15 @@ fn body(locals: &[u8], code: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Instructions an earlier stage refused without a verdict.
 #[test]
-fn what_is_not_implemented_is_refused_without_a_verdict() {
+fn atomics_and_i31_are_valid() {
     let cases = [
         ("atomic fence", body(&[0], &[0xfe, 0x03, 0x00, 0x0b])),
         ("ref.i31", body(&[0], &[0x41, 0x00, 0xfb, 0x1c, 0x1a, 0x0b])),
     ];
     for (name, bytes) in cases {
-        match validate(&bytes) {
-            Err(ValidateError::Function(error)) => {
-                assert_eq!(error.kind, ErrorKind::Unsupported, "{name}: {error}")
-            }
-            other => panic!("{name}: {other:?}"),
-        }
-        let list = bytes
-            .iter()
-            .map(u8::to_string)
-            .collect::<Vec<_>>()
-            .join(",");
-        for call in ["WebAssembly.validate(b)", "new WebAssembly.Module(b)"] {
-            let source = format!("var b = new Uint8Array([{list}]); {call}");
-            let result = script(&source).execute_value(1_000_000);
-            assert!(
-                matches!(result, Err(Error::Unsupported { .. })),
-                "{name}, {call}"
-            );
-        }
+        assert!(validate(&bytes).is_ok(), "{name}");
     }
 }
 

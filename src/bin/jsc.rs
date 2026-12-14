@@ -34,6 +34,9 @@ const HELP: &str =
   --auto-jit      Select Baseline or FTL automatically (Linux x86-64 Baseline JIT build)
   --auto-jit-stats  Print automatic tier selection stats on stderr (requires --auto-jit)
   --useWasmSIMD=false  Reject v128 and the SIMD instructions while decoding WebAssembly
+                       Also: useWasmRelaxedSIMD, useWasmTailCalls, useWasmWideArithmetic,
+                       useWasmMultiMemory, useWasmMemory64, useWasmMemoryToBufferAPIs,
+                       useWasmJSStringBuiltins, useJSPI
   -               Read UTF-8 source from stdin";
 
 fn validate_tier_options(
@@ -571,8 +574,11 @@ fn run() -> Result<(), String> {
             Some("--baseline-report") => baseline_report = true,
             Some("--dfg-tier") => dfg_tier = true,
             Some("--dfg-tier-stats") => dfg_stats = true,
-            Some("--useWasmSIMD=true") => jsc_rs::wasm::set_simd_enabled(true),
-            Some("--useWasmSIMD=false") => jsc_rs::wasm::set_simd_enabled(false),
+            Some(option) if wasm_option(option).is_some() => {
+                if let Some((feature, enabled)) = wasm_option(option) {
+                    feature.set(enabled);
+                }
+            }
             Some("--auto-jit") => auto_jit = true,
             Some("--auto-jit-stats") => auto_stats = true,
             Some("--baseline-profile") => baseline_profile = true,
@@ -868,6 +874,17 @@ fn run() -> Result<(), String> {
         }
     }
     status.map_err(|e| e.to_string())
+}
+
+/// `--<name>=true|false` for one of the reference's WebAssembly options.
+fn wasm_option(argument: &str) -> Option<(jsc_rs::wasm::Feature, bool)> {
+    let (name, value) = argument.strip_prefix("--")?.split_once('=')?;
+    let enabled = match value {
+        "true" => true,
+        "false" => false,
+        _ => return None,
+    };
+    Some((jsc_rs::wasm::Feature::from_option(name)?, enabled))
 }
 
 fn main() -> ExitCode {

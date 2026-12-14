@@ -26,6 +26,7 @@
 //! layout accessors stay read-only. String subjects expose indexed properties
 //! and length. Prototype objects lack general methods.
 
+use super::wasm::gc_object;
 use super::{ObjectRef, Realm};
 use crate::interpreter::{Error, PrototypeKind, RuntimeValue as R, Word};
 use crate::objects::ObjError;
@@ -615,6 +616,9 @@ impl Runtime<'_> {
                     // A view that can change length cannot stop being extensible, and a freeze
                     // or seal of one that has elements fails on the first, which is a property
                     // that cannot be made non-configurable.
+                    if object.is_wasm_gc() {
+                        return Err(self.throw_type_error(gc_object::PREVENT, site));
+                    }
                     if object.typed_cannot_prevent_extensions() {
                         return Err(self.throw_type_error(
                             &format!("Unable to prevent extension in Object.{name}"),

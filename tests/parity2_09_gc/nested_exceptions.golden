@@ -1,0 +1,24 @@
+unwrap = 12
+unwrap again = 13
+null payload = 1
+is = false,true
+getArg = object
+construct ! TypeError: WebAssembly.Exception constructor expects payload includes neither v128 nor exnref.
+construct null ! TypeError: WebAssembly.Exception constructor expects payload includes neither v128 nor exnref.
+still running = 14
+carried null = same
+carried undefined = same
+carried number = same
+carried string = same
+carried error = same
+read null = true,false,true
+read undefined = true,false,true
+read number = true,false,true
+read object = true,false,true
+read an exception = true,5,true
+read null = null
+construct a non-null ! TypeError: WebAssembly.Exception constructor expects payload includes neither v128 nor exnref.
+import the tag as exnref = linked
+import the tag as externref ! LinkError: imported Tag m:t signature doesn't match the imported WebAssembly Tag's signature
+import the tag as i64 ! LinkError: imported Tag m:t signature doesn't match the imported WebAssembly Tag's signature
+import a script tag as exnref ! LinkError: imported Tag m:t signature doesn't match the imported WebAssembly Tag's signature

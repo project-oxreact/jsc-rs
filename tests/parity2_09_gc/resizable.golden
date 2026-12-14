@@ -1,0 +1,29 @@
+switch = true,0,true,65536,327680,true,true
+views = made
+out of range view = 6
+data = 65536 9
+through = 5 6
+instruction grow = 1 131072,131072,6,131072,false,true,9
+method grow = 2 196608,196608
+new pages = 4
+grow zero = 3 196608,false
+resize same = 196608
+resize up = 262144,262144,4,4
+resize partial page ! RangeError: WebAssembly memory cannot be resized to new byte length 262145 because it is not a multiple of 65536
+resize down ! RangeError: Cannot shrink WebAssembly memory
+resize past maximum ! RangeError: ArrayBuffer resize failed with new byte length 393216
+resize negative ! RangeError: newLength cannot be negative
+after failed resizes = 262144
+transfer ! TypeError: Receiver cannot be detached because it is WebAssembly.Memory
+transfer length ! TypeError: Receiver cannot be detached because it is WebAssembly.Memory
+transferToFixedLength ! TypeError: Receiver cannot be detached because it is WebAssembly.Memory
+slice = false 9,5,6
+Atomics = 7 65536
+iteration with growth = 327680
+grow to maximum = 5 327680 -1 327680
+fixed = true,true,0,0,0,false,327680,true
+resize detached ! TypeError: Receiver is detached
+again = false,327680,4
+exported twice = true
+no maximum ! TypeError: WebAssembly.Memory.prototype.toResizableBuffer requires a memory with a maximum
+constructed = 131072,131072

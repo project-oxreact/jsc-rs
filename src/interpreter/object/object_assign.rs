@@ -20,6 +20,7 @@
 //! `TypeError` at the point the native algorithm reports it. Named and symbol
 //! keys use the ordinary write path.
 
+use super::wasm::gc_object;
 use super::*;
 
 impl Runtime<'_> {
@@ -90,6 +91,9 @@ impl Runtime<'_> {
             // revocation `TypeError` here, as its first write is also the
             // first operation the target sees after the source key is read.
             return target.proxy_set_reflect(key.clone(), value.clone(), true);
+        }
+        if target.is_wasm_gc() {
+            return Err(self.throw_type_error(gc_object::SET, site));
         }
         if target.typed_put(key, value, true)? {
             return Ok(());
