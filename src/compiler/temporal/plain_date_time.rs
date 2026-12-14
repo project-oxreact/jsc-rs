@@ -608,6 +608,10 @@ impl Compiler<'_> {
     ) -> Result<(i32, usize)> {
         let receiver = first - 1;
         match name {
+            "toLocaleString" => {
+                self.pdt_host(PdtOp::Require(name), &[receiver])?;
+                self.temporal_locale(receiver)
+            }
             "add" => {
                 self.pdt_host(PdtOp::Require("add"), &[receiver])?;
                 let dur = self.temporal_to_duration(first)?;

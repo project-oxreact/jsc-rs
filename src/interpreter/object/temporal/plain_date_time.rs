@@ -42,6 +42,7 @@ const PLAIN_DATE_TIME_METHODS: &[&str] = &[
     "round",
     "equals",
     "toString",
+    "toLocaleString",
     "toJSON",
     "valueOf",
     "toPlainDate",

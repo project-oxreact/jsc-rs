@@ -324,6 +324,12 @@ impl Runtime<'_> {
                 Ok(first.clone())
             }
             PartialOp::LocaleFormat => {
+                if !self
+                    .partial_slot(first)
+                    .is_some_and(|p| p.iso.calendar == CalendarId::Iso8601)
+                {
+                    return self.temporal_format_locale(args, site);
+                }
                 // Unlike DateTimeFormat.format, Temporal.toLocaleString
                 // requires a date-only style. Check conflicts after all reads
                 // but before looking for a matching calendar.
@@ -344,9 +350,6 @@ impl Runtime<'_> {
                         "timeStyle is specified while formatting date is requested",
                         site,
                     ));
-                }
-                if slot(0)?.iso.calendar != CalendarId::Iso8601 {
-                    return self.intl_datetime_method("partialLocale", args, site);
                 }
                 let locales = args[1].object()?;
                 let tag = if locales.array_length()? == 0 {

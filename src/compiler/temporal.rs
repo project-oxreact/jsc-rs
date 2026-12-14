@@ -805,6 +805,10 @@ impl Compiler<'_> {
     ) -> Result<(i32, usize)> {
         let receiver = first - 1;
         match name {
+            "toLocaleString" => {
+                self.temporal_host(TemporalOp::RequirePlainDate(name), &[receiver])?;
+                self.temporal_locale(receiver)
+            }
             "add" => self.temporal_plain_date_add_or_subtract("add", false, first),
             "subtract" => self.temporal_plain_date_add_or_subtract("subtract", true, first),
             "until" => self.temporal_plain_date_diff("until", false, first),
@@ -1259,6 +1263,10 @@ impl Compiler<'_> {
     ) -> Result<(i32, usize)> {
         let receiver = first - 1;
         match name {
+            "toLocaleString" => {
+                self.temporal_host(TemporalOp::RequireInstant(name), &[receiver])?;
+                self.temporal_locale(receiver)
+            }
             "add" => self.temporal_instant_add_or_subtract("add", false, first),
             "subtract" => self.temporal_instant_add_or_subtract("subtract", true, first),
             "until" => self.temporal_instant_diff("until", false, first),
@@ -2417,6 +2425,10 @@ impl Compiler<'_> {
     ) -> Result<(i32, usize)> {
         let receiver = first - 1;
         match name {
+            "toLocaleString" => {
+                self.temporal_host(TemporalOp::RequirePlainTime(name), &[receiver])?;
+                self.temporal_locale(receiver)
+            }
             "add" => {
                 self.temporal_host(TemporalOp::RequirePlainTime("add"), &[receiver])?;
                 let dur = self.temporal_to_duration(first)?;

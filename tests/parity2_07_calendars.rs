@@ -43,3 +43,9 @@ fn calendar_year_starts_and_aliases() {
 fn calendar_month_arithmetic_and_reference_dates() {
     paired(include_str!("../evidence/07/calendars/months.js"));
 }
+
+#[cfg(feature = "system-icu")]
+#[test]
+fn temporal_locale_projection_and_conflicts() {
+    paired(include_str!("../evidence/07/calendars/locale.js"));
+}

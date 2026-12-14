@@ -607,6 +607,10 @@ impl Compiler<'_> {
     ) -> Result<(i32, usize)> {
         let receiver = first - 1;
         match name {
+            "toLocaleString" => {
+                self.zdt_host(ZdtOp::Require(name), &[receiver])?;
+                self.temporal_locale(receiver)
+            }
             "equals" => {
                 self.zdt_host(ZdtOp::Require("equals"), &[receiver])?;
                 let other = self.temporal_to_zoned_date_time(first, None)?;

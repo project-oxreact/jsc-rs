@@ -9,6 +9,7 @@
 mod calendars;
 mod now;
 use calendars::{DateFieldMode, calendar_field, validated_calendar};
+mod locale;
 mod partial_date;
 mod plain_date_time;
 mod zoned_date_time;
@@ -219,7 +220,17 @@ impl TemporalRoots {
 }
 
 const PLAIN_TIME_METHODS: &[&str] = &[
-    "add", "subtract", "with", "until", "since", "round", "equals", "toString", "toJSON", "valueOf",
+    "add",
+    "subtract",
+    "with",
+    "until",
+    "since",
+    "round",
+    "equals",
+    "toString",
+    "toLocaleString",
+    "toJSON",
+    "valueOf",
 ];
 
 const PLAIN_TIME_GETTERS: &[&str] = &[
@@ -273,6 +284,7 @@ const PLAIN_DATE_METHODS: &[&str] = &[
     "with",
     "equals",
     "toString",
+    "toLocaleString",
     "toJSON",
     "valueOf",
 ];
@@ -304,6 +316,7 @@ const INSTANT_METHODS: &[&str] = &[
     "round",
     "equals",
     "toString",
+    "toLocaleString",
     "toJSON",
     "valueOf",
     "toZonedDateTimeISO",

@@ -48,6 +48,7 @@ const ZONED_DATE_TIME_METHODS: &[&str] = &[
     "since",
     "equals",
     "toString",
+    "toLocaleString",
     "toJSON",
     "valueOf",
     "withTimeZone",
