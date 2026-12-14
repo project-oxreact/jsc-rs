@@ -354,7 +354,15 @@ impl<'a> AutoTier<'a> {
     }
 
     fn note_ftl_failure(&mut self, id: Option<usize>, entries: usize) {
-        self.stats.promotion_failures = self.stats.promotion_failures.saturating_add(1);
+        let was_trial = self
+            .sites
+            .get(&id)
+            .is_some_and(|site| site.promotion_attempted);
+        if was_trial {
+            self.stats.promotion_failures = self.stats.promotion_failures.saturating_add(1);
+        } else {
+            self.stats.demotions = self.stats.demotions.saturating_add(1);
+        }
         let refused = self
             .ftl
             .refusal(id.expect("FTL only admits a function index"))
@@ -446,7 +454,8 @@ impl<'a> AutoTier<'a> {
             crate::ftl::inline_cache::Action::Completed(NativeExecution::Return { .. }) => {
                 site.ftl_deopts = 0;
             }
-            crate::ftl::inline_cache::Action::Completed(NativeExecution::SlowExit { .. }) => {
+            crate::ftl::inline_cache::Action::Completed(NativeExecution::SlowExit { .. })
+            | crate::ftl::inline_cache::Action::Resume { .. } => {
                 site.ftl_deopts = site.ftl_deopts.saturating_add(1);
             }
             _ => {}
@@ -490,9 +499,30 @@ impl BaselineHook for AutoTier<'_> {
         if self.owner(id) != Owner::Ftl {
             return self.baseline.try_inline(input);
         }
+        let deopts = self.sites.get(&id).map_or(0, |site| site.ftl_deopts);
+        if self.policy.max_deopts != 0 && deopts >= self.policy.max_deopts {
+            let entries = self
+                .baseline_counters(id)
+                .map_or(0, |(entries, ..)| entries);
+            self.owners.remove(&id);
+            self.stats.demotions = self.stats.demotions.saturating_add(1);
+            self.open_backoff(id, entries);
+            self.reject(PromotionRejection::Backoff);
+            return self.baseline.try_inline(input);
+        }
         let action = self.ftl.try_inline(input)?;
         self.note_inline_action(id, &action);
         Some(action)
+    }
+
+    fn math_global_scope_slots(
+        &self,
+        block_id: Option<usize>,
+    ) -> &[(u32, usize, crate::baseline::ScopeProvenance)] {
+        match self.owner(block_id) {
+            Owner::Ftl => self.ftl.math_global_scope_slots(block_id),
+            Owner::Baseline => self.baseline.math_global_scope_slots(block_id),
+        }
     }
 
     fn bind_script_call(
@@ -512,6 +542,10 @@ impl BaselineHook for AutoTier<'_> {
 
     fn host_functions(&self) -> Vec<crate::domjit::HostFunction> {
         self.baseline.host_functions()
+    }
+
+    fn numeric_kernels(&self) -> Vec<crate::domjit::NumericKernel> {
+        self.baseline.numeric_kernels()
     }
 
     fn record_direct_stats(&mut self, stats: crate::domjit::DirectStats) {
