@@ -294,6 +294,40 @@ impl Import<'_> {
 }
 
 impl OpaqueJSContext {
+    /// Resolve one small retained call in its owning VM. The roots table
+    /// holds the current generations, including after a full collection.
+    /// Speculation only reads handles. Promotion and all observable effects
+    /// stay on the ordinary path when any operand misses.
+    pub(in crate::embedding::context) fn retained_call(
+        &self,
+        session: &Persistent,
+        function: usize,
+        receiver: usize,
+        args: &[usize],
+    ) -> Option<(RuntimeValue, [RuntimeValue; 4])> {
+        if args.len() > 3 {
+            return None;
+        }
+        let roots = &session.handles.roots;
+        let function = roots.get(&function)?.as_ref();
+        let receiver = roots.get(&receiver)?.as_ref();
+        let mut frame = [
+            receiver.clone(),
+            ValueBits::UNDEFINED.into(),
+            ValueBits::UNDEFINED.into(),
+            ValueBits::UNDEFINED.into(),
+        ];
+        if !args.is_empty() {
+            // A single authenticated group lookup for the entire span.
+            // Never decode an arbitrary pointer as a NaN-boxed scalar.
+            let values = self.values.lock().ok()?;
+            for (&id, slot) in args.iter().zip(&mut frame[1..]) {
+                *slot = primitive(value(&values, id).ok()?)?;
+            }
+        }
+        Some((function.clone(), frame))
+    }
+
     pub(in crate::embedding) fn import(
         &self,
         session: &mut Persistent,

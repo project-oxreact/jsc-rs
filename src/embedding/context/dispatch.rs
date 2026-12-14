@@ -57,6 +57,7 @@ pub(in crate::embedding) struct Script {
 pub(in crate::embedding) struct ScriptStats {
     calls: usize,
     arguments: usize,
+    direct: usize,
     queue: Duration,
     imports: Duration,
     execution: Duration,
@@ -81,6 +82,11 @@ impl ScriptStats {
             self.imports.as_nanos(),
             self.execution.as_nanos(),
             self.completion.as_nanos()
+        );
+        eprintln!(
+            "jsc-rs direct={} fallback={}",
+            self.direct,
+            self.calls - self.direct
         );
     }
 }
@@ -192,20 +198,26 @@ impl OpaqueJSContext {
                 receiver,
                 args,
             } => {
-                let function = self.import(session, function)?;
-                let receiver = self.import(session, receiver)?;
-                let many;
-                let args: &[RuntimeValue] = match args.as_slice() {
-                    [] => &[],
-                    [a] => &[self.import(session, *a)?],
-                    [a, b] => &[self.import(session, *a)?, self.import(session, *b)?],
-                    _ => {
-                        many = args
-                            .into_iter()
-                            .map(|id| self.import(session, id))
-                            .collect::<Result<Vec<_>, _>>()?;
-                        &many
+                // Both paths enter the same cached forwarding frame. Do not
+                // skip the persistent request, its FIFO drain or host yields.
+                let frame;
+                let mut many;
+                let (function, forwarded): (_, &[RuntimeValue]) = if let Some((callee, inline)) =
+                    self.retained_call(session, function, receiver, &args)
+                {
+                    if start.is_some() {
+                        stats.direct += 1;
                     }
+                    frame = inline;
+                    (callee, &frame[..=args.len()])
+                } else {
+                    let callee = self.import(session, function)?;
+                    many = Vec::with_capacity(args.len() + 1);
+                    many.push(self.import(session, receiver)?);
+                    for &id in &args {
+                        many.push(self.import(session, id)?);
+                    }
+                    (callee, &many)
                 };
                 let entered = start.map(|start| {
                     let now = Instant::now();
@@ -213,7 +225,7 @@ impl OpaqueJSContext {
                     stats.imports += now - start;
                     now
                 });
-                let result = session.call(function, receiver, args, INSTRUCTION_BUDGET);
+                let result = session.call_forwarded(function, forwarded, INSTRUCTION_BUDGET);
                 if let Some(entered) = entered {
                     stats.execution += entered.elapsed();
                 }

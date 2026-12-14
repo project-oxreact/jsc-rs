@@ -110,7 +110,7 @@ impl Persistent {
     // Keep the interpreter and host adapter inside the library. Calling the
     // generic interpreter from Context<H> can generate another copy of the
     // VM loop in each application binary.
-    fn call_application(
+    pub(crate) fn call_forwarded(
         &mut self,
         function: RuntimeValue,
         forwarded: &[RuntimeValue],
@@ -296,7 +296,7 @@ impl<H: FnMut(usize, &[RuntimeValue]) -> Result<Primitive, Primitive>> Context<H
         };
         let step = self
             .session
-            .call_application(function.value().clone(), forwarded, budget)?;
+            .call_forwarded(function.value().clone(), forwarded, budget)?;
         self.finish(step)
     }
 
@@ -401,7 +401,7 @@ fn recursive_host_requests_preserve_thrown_closures_and_waiting_frames() {
     // requests, and they must use the outer budget even when passed zero.
     let mut step = app
         .session
-        .call_application(dive.value().clone(), &args, 5000)
+        .call_forwarded(dive.value().clone(), &args, 5000)
         .unwrap();
     let until_host = 5000 - app.remaining_instructions();
     for n in (1..=3).rev() {
@@ -419,7 +419,7 @@ fn recursive_host_requests_preserve_thrown_closures_and_waiting_frames() {
         app.session.collect(&[]).unwrap();
         step = app
             .session
-            .call_application(dive.value().clone(), &args[..n], 0)
+            .call_forwarded(dive.value().clone(), &args[..n], 0)
             .unwrap();
     }
     for _ in 0..3 {
@@ -436,13 +436,13 @@ fn recursive_host_requests_preserve_thrown_closures_and_waiting_frames() {
     // shared budget, and the pending answer must see the same failure.
     let step = app
         .session
-        .call_application(dive.value().clone(), &args, until_host)
+        .call_forwarded(dive.value().clone(), &args, until_host)
         .unwrap();
     assert!(matches!(step, Step::Host(_)));
     assert_eq!(app.remaining_instructions(), 0);
     let nested = app
         .session
-        .call_application(dive.value().clone(), &args[..1], 5000);
+        .call_forwarded(dive.value().clone(), &args[..1], 5000);
     assert!(matches!(nested, Err(interpreter::Error::BudgetExceeded(_))));
     assert!(matches!(
         app.session.resume(Ok(result.value().clone())),
