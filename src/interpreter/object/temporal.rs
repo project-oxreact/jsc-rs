@@ -7,7 +7,7 @@
 //! keyed by heap object identity and pruned alongside the other realm slot tables.
 
 mod calendars;
-use calendars::{era_field, validated_calendar};
+use calendars::{DateFieldMode, era_field, validated_calendar};
 mod partial_date;
 mod plain_date_time;
 mod zoned_date_time;
@@ -1180,9 +1180,7 @@ impl Runtime<'_> {
                 .calendar_slot(&first)
                 .or_else(|| self.zoned_date_time_slot(&first).map(|z| z.calendar))
                 .map_or_else(|| Word::UNDEFINED.into(), |id| R::text(id.as_str()))),
-            TemporalOp::HasEra => {
-                Ok(Word::from_bool(validated_calendar(&first)? == CalendarId::Gregory).into())
-            }
+            TemporalOp::HasEra => Ok(Word::from_bool(validated_calendar(&first)?.has_era()).into()),
             TemporalOp::ValidateCalendarIdentifier => {
                 if is_undefined(&first) {
                     return Ok(first);
@@ -1239,7 +1237,8 @@ impl Runtime<'_> {
                 self.create_plain_date_intrinsic(date)
             }
             TemporalOp::PlainDateFromFields => {
-                let (fields, overflow, id) = self.date_fields(args, None, site)?;
+                let (fields, overflow, id) =
+                    self.resolve_date_fields(args, None, DateFieldMode::Complete, site)?;
                 let date = crate::temporal::iso::date_from_fields(fields, overflow, id)
                     .map_err(|err| self.throw_temporal_error(err, site))?;
                 self.create_plain_date_intrinsic(date)
@@ -1293,7 +1292,7 @@ impl Runtime<'_> {
                 Ok(match name {
                     "toJSON" => R::text(&format_plain_date(date, ShowCalendarName::Auto)),
                     "calendarId" => R::text(date.calendar.as_str()),
-                    "year" => Word::from_i32(date.year).into(),
+                    "year" => Word::from_i32(date.calendar_year()).into(),
                     "month" => Word::from_i32(i32::from(date.month)).into(),
                     "monthCode" => R::text(&month_code(date.month)),
                     "day" => Word::from_i32(i32::from(date.day)).into(),

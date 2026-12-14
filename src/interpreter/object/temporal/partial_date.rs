@@ -271,11 +271,12 @@ impl Runtime<'_> {
             }
             PartialOp::Clone => self.create_partial(slot(0)?, None),
             PartialOp::Fields(_) | PartialOp::With => {
-                let (kind, fields) = match op {
-                    PartialOp::Fields(kind) => (kind, args),
-                    _ => (slot(0)?.kind, &args[1..]),
+                let (kind, fields, mode) = match op {
+                    PartialOp::Fields(kind) => (kind, args, DateFieldMode::Complete),
+                    _ => (slot(0)?.kind, &args[1..], DateFieldMode::Partial),
                 };
-                let (bag, overflow, id) = self.date_fields(fields, Some(kind), site)?;
+                let (bag, overflow, id) =
+                    self.resolve_date_fields(fields, Some(kind), mode, site)?;
                 if kind == MonthDay
                     && id != CalendarId::Iso8601
                     && bag.month.is_some()
@@ -291,8 +292,9 @@ impl Runtime<'_> {
                         .year
                         .is_some_and(|year| !crate::temporal::iso::is_year_within_limits_i64(year))
                 {
-                    return Err(self
-                        .throw_range_error("calendar year is outside the supported range", site));
+                    return Err(
+                        self.throw_range_error("Date is not within representable range", site)
+                    );
                 }
                 let value = if let PartialOp::Fields(kind) = op {
                     kind.resolve_fields(bag, overflow)
@@ -311,7 +313,7 @@ impl Runtime<'_> {
                 Ok(match name {
                     "toJSON" => R::text(&value.format(ShowCalendarName::Auto)),
                     "calendarId" => R::text(date.calendar.as_str()),
-                    "year" => Word::from_i32(date.year).into(),
+                    "year" => Word::from_i32(date.calendar_year()).into(),
                     "month" => Word::from_i32(date.month.into()).into(),
                     "monthCode" => R::text(&month_code(date.month)),
                     "day" => Word::from_i32(date.day.into()).into(),
@@ -363,7 +365,7 @@ impl Runtime<'_> {
                         site,
                     ));
                 }
-                if slot(0)?.iso.calendar == CalendarId::Gregory {
+                if slot(0)?.iso.calendar != CalendarId::Iso8601 {
                     return self.intl_datetime_method("partialLocale", args, site);
                 }
                 let locales = args[1].object()?;
