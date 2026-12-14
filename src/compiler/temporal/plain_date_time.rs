@@ -165,8 +165,24 @@ impl Compiler<'_> {
         self.mov(result, cloned)?;
         self.out.branch(opcode("op_jmp"), &[], done)?;
 
-        // Fast path: branded PlainDate -> midnight.
+        // Fast path: branded ZonedDateTime.
         self.out.bind(not_pdt)?;
+        let not_zdt = self.out.new_label();
+        let is_zdt = self.temporal_host(TemporalOp::ZonedDateTime(ZdtOp::Is), &[item])?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(is_zdt)], not_zdt)?;
+        if let Some(opts) = options {
+            self.temporal_read_overflow(opts, "options argument is not an object or undefined")?;
+        }
+        let from_zdt = self.temporal_host(
+            TemporalOp::ZonedDateTime(ZdtOp::Get("toPlainDateTime")),
+            &[item],
+        )?;
+        self.mov(result, from_zdt)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+
+        // Fast path: branded PlainDate -> midnight.
+        self.out.bind(not_zdt)?;
         let is_pd = self.temporal_host(TemporalOp::IsPlainDate, &[item])?;
         self.out
             .branch(opcode("op_jfalse"), &[Register(is_pd)], not_pd)?;

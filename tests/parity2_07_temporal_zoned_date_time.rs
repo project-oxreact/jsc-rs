@@ -281,6 +281,46 @@ print("pd toZDT bag zdt time:", pd.toZonedDateTime({ timeZone: "UTC", plainTime:
 print("pd toZDT gregory:", new Temporal.PlainDate(2024, 2, 29, "gregory").toZonedDateTime("+01:00").toString());
 check("pd toZDT empty bag", () => pd.toZonedDateTime({}));
 check("pd toZDT bad receiver", () => Temporal.PlainDate.prototype.toZonedDateTime.call({}, "UTC"));
+
+// 7. Reverse conversions from ZonedDateTime into PlainDateTime / PlainDate / PlainTime + negative epoch ns
+let negZ = new Temporal.ZonedDateTime(-13849764999999999n, "UTC");
+print("negZ reverse:",
+  negZ.toPlainDateTime().toString(),
+  Temporal.PlainDateTime.from(negZ).toString(),
+  Temporal.PlainDate.from(negZ).toString(),
+  Temporal.PlainTime.from(negZ).toString(),
+  Temporal.PlainDateTime.compare(negZ, "1969-07-24T16:50:35.000000001"),
+  Temporal.PlainDate.compare(negZ, "1969-07-24"));
+
+let balZ = new Temporal.ZonedDateTime(1001n, "-00:02");
+print("balZ reverse:", balZ.toPlainDateTime().toString(), Temporal.PlainDateTime.from(balZ).toString());
+
+let minZ = new Temporal.ZonedDateTime(-8640000000000000000000n, "-23:59");
+let maxZ = new Temporal.ZonedDateTime(8640000000000000000000n, "+23:59");
+print("limit reverse:", minZ.toPlainDateTime().toString(), maxZ.toPlainDateTime().toString());
+
+let gregZ = new Temporal.ZonedDateTime(0n, "UTC", "gregory");
+print("greg reverse:",
+  Temporal.PlainDateTime.from(gregZ).calendarId,
+  Temporal.PlainDate.from(gregZ).calendarId,
+  Temporal.PlainDateTime.from(gregZ).toString());
+
+{
+  let touched = false;
+  let origGet = Object.getOwnPropertyDescriptor(Temporal.ZonedDateTime.prototype, "year").get;
+  Object.defineProperty(Temporal.ZonedDateTime.prototype, "year", {
+    get() { touched = true; return origGet.call(this); },
+    configurable: true,
+  });
+  Temporal.PlainDateTime.from(negZ);
+  Temporal.PlainDate.from(negZ);
+  Temporal.PlainTime.from(negZ);
+  Object.defineProperty(Temporal.ZonedDateTime.prototype, "year", {
+    get: origGet,
+    configurable: true,
+  });
+  print("reverse slots skip getters:", !touched);
+}
 "#;
 
 #[cfg(feature = "system-icu")]
@@ -479,6 +519,16 @@ const FOCUSED_ZDT_TEST262_CASES: &[&str] = &[
     "test/built-ins/Temporal/PlainDate/prototype/toZonedDateTime/throws-if-combined-date-time-outside-valid-iso-range.js",
     "test/intl402/Temporal/PlainDateTime/prototype/toZonedDateTime/dst-disambiguation.js",
     "test/intl402/Temporal/PlainDateTime/prototype/toZonedDateTime/multiple-instants.js",
+    "test/built-ins/Temporal/PlainDateTime/compare/argument-zoneddatetime-negative-epochnanoseconds.js",
+    "test/built-ins/Temporal/PlainDateTime/from/argument-zoneddatetime-balance-negative-time-units.js",
+    "test/built-ins/Temporal/PlainDateTime/from/argument-zoneddatetime-negative-epochnanoseconds.js",
+    "test/built-ins/Temporal/PlainDate/from/argument-zoneddatetime-slots.js",
+    "test/built-ins/Temporal/PlainDate/compare/argument-zoneddatetime-slots.js",
+    "test/built-ins/Temporal/ZonedDateTime/prototype/toPlainDateTime/limits.js",
+    "test/built-ins/Temporal/ZonedDateTime/prototype/toPlainDateTime/negative-epochnanoseconds.js",
+    "test/built-ins/Temporal/ZonedDateTime/prototype/toPlainDateTime/balance-negative-time-units.js",
+    "test/intl402/Temporal/ZonedDateTime/prototype/toPlainDateTime/dst.js",
+    "test/intl402/Temporal/ZonedDateTime/prototype/toPlainDate/preserves-calendar.js",
 ];
 
 #[cfg(feature = "system-icu")]

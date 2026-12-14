@@ -279,7 +279,12 @@ impl PlainDateTime {
             self.time.format_time(precision)
         );
         match show_calendar {
-            ShowCalendarName::Auto | ShowCalendarName::Never => {}
+            ShowCalendarName::Auto => {
+                if self.date.calendar != CalendarId::Iso8601 {
+                    out.push_str(&format!("[u-ca={}]", self.date.calendar.as_str()));
+                }
+            }
+            ShowCalendarName::Never => {}
             ShowCalendarName::Always => {
                 out.push_str(&format!("[u-ca={}]", self.date.calendar.as_str()));
             }
