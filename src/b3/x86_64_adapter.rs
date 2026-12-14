@@ -2660,6 +2660,108 @@ pub fn lower_compiled_air_to_x86_64_with_options(
                             dst: Place::Reg(r_dst),
                         }));
                     }
+                    (Opcode::SExt8, AirScalarType::Int32, AirScalarType::Int32)
+                    | (Opcode::SExt16, AirScalarType::Int32, AirScalarType::Int32) => {
+                        let shift = if unary_op == Opcode::SExt8 { 24 } else { 16 };
+                        let r_src = use_gpr(inst_spill, src, block.air_index, op_idx)?;
+                        let r_dst = def_gpr(inst_spill, dst, block.air_index, op_idx)?;
+                        if r_dst != r_src {
+                            steps.push(LowerStep::Alloc(AllocatedInst::Move {
+                                width: GprWidth::W32,
+                                dst: Place::Reg(r_dst),
+                                src: Place::Reg(r_src),
+                            }));
+                        }
+                        steps.push(LowerStep::Alloc(AllocatedInst::Shift {
+                            width: GprWidth::W32,
+                            kind: ShiftKind::Left,
+                            count: ShiftCount::Imm(shift),
+                            dst: Place::Reg(r_dst),
+                        }));
+                        steps.push(LowerStep::Alloc(AllocatedInst::Shift {
+                            width: GprWidth::W32,
+                            kind: ShiftKind::RightArithmetic,
+                            count: ShiftCount::Imm(shift),
+                            dst: Place::Reg(r_dst),
+                        }));
+                    }
+                    (Opcode::SExt8To64, AirScalarType::Int32, AirScalarType::Int64)
+                    | (Opcode::SExt16To64, AirScalarType::Int32, AirScalarType::Int64)
+                    | (Opcode::SExt32, AirScalarType::Int32, AirScalarType::Int64) => {
+                        let shift = match unary_op {
+                            Opcode::SExt8To64 => 56,
+                            Opcode::SExt16To64 => 48,
+                            _ => 32,
+                        };
+                        let r_src = use_gpr(inst_spill, src, block.air_index, op_idx)?;
+                        let r_dst = def_gpr(inst_spill, dst, block.air_index, op_idx)?;
+                        steps.push(LowerStep::Alloc(AllocatedInst::Move {
+                            width: GprWidth::W32,
+                            dst: Place::Reg(r_dst),
+                            src: Place::Reg(r_src),
+                        }));
+                        steps.push(LowerStep::Alloc(AllocatedInst::Shift {
+                            width: GprWidth::W64,
+                            kind: ShiftKind::Left,
+                            count: ShiftCount::Imm(shift),
+                            dst: Place::Reg(r_dst),
+                        }));
+                        steps.push(LowerStep::Alloc(AllocatedInst::Shift {
+                            width: GprWidth::W64,
+                            kind: ShiftKind::RightArithmetic,
+                            count: ShiftCount::Imm(shift),
+                            dst: Place::Reg(r_dst),
+                        }));
+                    }
+                    (Opcode::Neg, AirScalarType::Double, AirScalarType::Double)
+                    | (Opcode::Abs, AirScalarType::Double, AirScalarType::Double) => {
+                        let x_src = use_xmm(inst_spill, src, block.air_index, op_idx)?;
+                        let x_dst = def_xmm(inst_spill, dst, block.air_index, op_idx)?;
+                        // Preserve both scratch GPRs across the bit-exact IEEE-754 sign operation.
+                        steps.push(LowerStep::Raw(GprInst::Push(Gpr::Rax)));
+                        steps.push(LowerStep::Raw(GprInst::Push(Gpr::Rcx)));
+                        steps.push(LowerStep::Raw(GprInst::Push(Gpr::Rax)));
+                        steps.push(LowerStep::Raw(GprInst::FpStore {
+                            src: x_src,
+                            base: Gpr::Rsp,
+                            disp: 0,
+                        }));
+                        steps.push(LowerStep::Raw(GprInst::Pop(Gpr::Rax)));
+                        if unary_op == Opcode::Neg {
+                            steps.push(LowerStep::Raw(GprInst::Move {
+                                width: GprWidth::W64,
+                                dst: Gpr::Rcx,
+                                src: GprOperand::Imm(i64::MIN),
+                            }));
+                            steps.push(LowerStep::Raw(GprInst::Xor {
+                                width: GprWidth::W64,
+                                dst: Gpr::Rax,
+                                src: GprOperand::Reg(Gpr::Rcx),
+                            }));
+                        } else {
+                            steps.push(LowerStep::Raw(GprInst::Move {
+                                width: GprWidth::W64,
+                                dst: Gpr::Rcx,
+                                src: GprOperand::Imm(i64::MAX),
+                            }));
+                            steps.push(LowerStep::Raw(GprInst::And {
+                                width: GprWidth::W64,
+                                dst: Gpr::Rax,
+                                src: GprOperand::Reg(Gpr::Rcx),
+                            }));
+                        }
+                        steps.push(LowerStep::Raw(GprInst::Push(Gpr::Rax)));
+                        steps.push(LowerStep::Raw(GprInst::FpMove {
+                            dst: x_dst,
+                            src: FpOperand::Memory {
+                                base: Gpr::Rsp,
+                                disp: 0,
+                            },
+                        }));
+                        steps.push(LowerStep::Raw(GprInst::Pop(Gpr::Rax)));
+                        steps.push(LowerStep::Raw(GprInst::Pop(Gpr::Rcx)));
+                        steps.push(LowerStep::Raw(GprInst::Pop(Gpr::Rax)));
+                    }
                     (Opcode::BitwiseCast, AirScalarType::Int64, AirScalarType::Double) => {
                         let r_src = use_gpr(inst_spill, src, block.air_index, op_idx)?;
                         let x_dst = def_xmm(inst_spill, dst, block.air_index, op_idx)?;
