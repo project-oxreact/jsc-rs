@@ -27,6 +27,7 @@ import concurrent.futures
 import json
 import os
 import pathlib
+import posixpath
 import re
 import subprocess
 import sys
@@ -39,6 +40,9 @@ HERE = pathlib.Path(__file__).resolve().parent
 FRONTMATTER = re.compile(rb"/\*---(.*?)---\*/", re.S)
 CLASS_RE = re.compile(r"(?:Exception:\s*)?([A-Za-z][A-Za-z0-9_]*Error)\b")
 UNSUPPORTED_RE = re.compile(r"\bUnsupported\b|\bnot implemented\b", re.I)
+IMPORT_RE = re.compile(r"""(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]""")
+DYNAMIC_IMPORT_RE = re.compile(r"""import\s*\(\s*['"]([^'"]+)['"]\s*\)""")
+MODULE_PARSE_RE = re.compile(r"Module error: (?:cannot parse|.*duplicate export|.*lexical error)", re.I)
 FAILURE_MARKERS = ("Test262Error", "Test262:AsyncTestFailure", "Test262: This statement")
 STARTED = "Test262:Port3EnteredRuntime"
 ASYNC_OK = "Test262:AsyncTestComplete"
@@ -100,6 +104,13 @@ SAMPLE = (
 
 class BlobError(RuntimeError):
     pass
+
+
+class ModuleLinkError(RuntimeError):
+    def __init__(self, kind: str, detail: str):
+        super().__init__(detail)
+        self.kind = kind
+        self.detail = detail
 
 
 class BlobStore:
@@ -362,8 +373,6 @@ def modes_for(meta: dict) -> list[str]:
 def unsupported_reason(meta: dict, excluded_features: set[str] | None = None) -> str | None:
     if meta["raw"] and meta["negative"]:
         return "cannot instrument a raw negative for phase"
-    if meta["module"]:
-        return "module mode is not implemented in this slice"
     for feature in meta["features"]:
         if feature in (excluded_features or set()):
             return f"excluded feature {feature}"
@@ -374,32 +383,38 @@ def exclusion_status(reason: str) -> str:
     return "excluded" if reason.startswith("excluded feature ") else "unsupported"
 
 
+def harness_prefix(store: BlobStore, meta: dict, started: bool = False) -> bytes:
+    parts = []
+    # SyntaxError is also a valid runtime exception. A marker in the
+    # same script distinguishes evaluation from early/parse rejection.
+    if started:
+        parts.append(f'print("{STARTED}");\n'.encode())
+    parts.append(store.read("harness/sta.js"))
+    parts.append(b"\n")
+    parts.append(store.read("harness/assert.js"))
+    parts.append(b"\n")
+    names = list(meta["includes"])
+    if meta["async"]:
+        names.append("doneprintHandle.js")
+    seen = {"sta.js", "assert.js"}
+    for name in names:
+        name = name.removeprefix("harness/")
+        if name in seen:
+            continue
+        seen.add(name)
+        parts.append(store.read(f"harness/{name}"))
+        parts.append(b"\n")
+    return b"".join(parts)
+
+
 def assemble(store: BlobStore, source: bytes, meta: dict, mode: str) -> tuple[bytes, str | None]:
     if meta["raw"]:
         return source, None
     parts = []
     if mode == "strict":
         parts.append(b'"use strict";\n')
-    # SyntaxError is also a valid runtime exception. A marker in the
-    # same script distinguishes evaluation from early/parse rejection.
-    if meta["negative"]:
-        parts.append(f'print("{STARTED}");\n'.encode())
     try:
-        parts.append(store.read("harness/sta.js"))
-        parts.append(b"\n")
-        parts.append(store.read("harness/assert.js"))
-        parts.append(b"\n")
-        names = list(meta["includes"])
-        if meta["async"]:
-            names.append("doneprintHandle.js")
-        seen = {"sta.js", "assert.js"}
-        for name in names:
-            name = name.removeprefix("harness/")
-            if name in seen:
-                continue
-            seen.add(name)
-            parts.append(store.read(f"harness/{name}"))
-            parts.append(b"\n")
+        parts.append(harness_prefix(store, meta, started=bool(meta["negative"])))
     except BlobError as error:
         return b"", str(error)
     parts.append(source)
@@ -407,7 +422,62 @@ def assemble(store: BlobStore, source: bytes, meta: dict, mode: str) -> tuple[by
     return b"".join(parts), None
 
 
+def module_links(store: BlobStore, source: bytes, entry_path: str, harness: bytes = b"") -> dict[str, bytes]:
+    """Load relative module dependencies from the pinned tree.
+
+    IDs are relative to the entry directory. Dependencies outside that
+    directory or bare specifiers are host gaps; missing files are missing
+    blobs. Harness files are assembled separately, not linked here.
+    """
+    base = posixpath.dirname(entry_path)
+    pending: list[tuple[str, bytes]] = [(base, source)]
+    found: dict[str, bytes] = {}
+    while pending:
+        directory, data = pending.pop()
+        text = data.decode("utf-8", "replace")
+        specifiers = set(IMPORT_RE.findall(text)) | set(DYNAMIC_IMPORT_RE.findall(text))
+        for specifier in sorted(specifiers):
+            if not (specifier.startswith("./") or specifier.startswith("../")):
+                raise ModuleLinkError(
+                    "unsupported", f"module specifier {specifier} has no offline fixture"
+                )
+            resolved = posixpath.normpath(posixpath.join(directory, specifier))
+            if resolved == ".." or resolved.startswith("../"):
+                raise ModuleLinkError(
+                    "unsupported", f"module dependency outside entry directory: {specifier}"
+                )
+            if resolved in found:
+                continue
+            candidates = [resolved]
+            if not resolved.endswith(".js"):
+                candidates.append(resolved + ".js")
+            blob = None
+            chosen = None
+            for candidate in candidates:
+                try:
+                    blob = store.read(candidate)
+                    chosen = candidate
+                    break
+                except BlobError:
+                    continue
+            if blob is None:
+                raise ModuleLinkError("missing-blob", f"module dependency {resolved}")
+            found[chosen] = (harness + b"\n" + blob) if harness else blob
+            pending.append((posixpath.dirname(chosen), blob))
+    links = {}
+    for path, blob in found.items():
+        relative = posixpath.relpath(path, base)
+        if relative == ".." or relative.startswith("../"):
+            raise ModuleLinkError(
+                "unsupported", f"module dependency outside entry directory: {path}"
+            )
+        links[relative] = blob
+    return links
+
+
 def error_class(text: str) -> str | None:
+    if MODULE_PARSE_RE.search(text):
+        return "SyntaxError"
     match = CLASS_RE.search(text)
     return match.group(1) if match else None
 
@@ -416,16 +486,46 @@ def has_failure(text: str) -> bool:
     return any(marker in text for marker in FAILURE_MARKERS)
 
 
-def run_engine(engine: str, code: bytes, mode: str, async_case: bool, work: pathlib.Path, timeout: int) -> dict:
+def run_engine(
+    engine: str,
+    code: bytes,
+    mode: str,
+    async_case: bool,
+    work: pathlib.Path,
+    timeout: int,
+    links: dict[str, bytes] | None = None,
+    native_engine: bool = False,
+) -> dict:
     safe = re.sub(r"[^A-Za-z0-9_.-]", "_", pathlib.Path(engine).name)
-    path = work / f"{safe}-{os.getpid()}-{uuid.uuid4().hex}.js"
-    path.write_bytes(code)
-    # doneprintHandle.js reports async completion to stdout on both shells.
-    argv = [f"--module-file={path}"] if mode == "module" else [str(path)]
+    input_data = None
+    if mode == "module":
+        module_dir = work / f"{safe}-modules-{uuid.uuid4().hex}"
+        module_dir.mkdir()
+        entry = module_dir / "entry.js"
+        entry.write_bytes(code)
+        for relative, blob in (links or {}).items():
+            target = module_dir / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(blob)
+        if native_engine:
+            argv = [f"--module-file={entry}"]
+            stdin = subprocess.DEVNULL
+        else:
+            argv = ["-m"]
+            for relative in sorted(links or {}):
+                argv.extend(["--module-source", f"{relative}={module_dir / relative}"])
+            stdin = None
+            input_data = code
+    else:
+        path = work / f"{safe}-{os.getpid()}-{uuid.uuid4().hex}.js"
+        path.write_bytes(code)
+        argv = [str(path)]
+        stdin = subprocess.DEVNULL
     try:
         process = subprocess.run(
             [engine, *argv],
-            stdin=subprocess.DEVNULL,
+            stdin=stdin,
+            input=input_data,
             capture_output=True,
             timeout=timeout,
             env={
@@ -530,10 +630,14 @@ def harness_control(engine: str, native_engine: str, store: BlobStore, work: pat
     assert_js = store.read("harness/assert.js")
     good = sta + b"\n" + assert_js + b"\nassert.sameValue(1, 1);\n"
     bad = sta + b"\n" + assert_js + b"\nassert.sameValue(1, 2);\n"
-    first = run_engine(engine, good, "sloppy", False, work, timeout)
+    first = run_engine(
+        engine, good, "sloppy", False, work, timeout, native_engine=engine == native_engine
+    )
     if first["timeout"] or first["exit"] != 0:
         return f"{engine} harness control failed to pass: exit={first['exit']} {first['stderr'][:160]}"
-    second = run_engine(engine, bad, "sloppy", False, work, timeout)
+    second = run_engine(
+        engine, bad, "sloppy", False, work, timeout, native_engine=engine == native_engine
+    )
     combined = second["stdout"] + second["stderr"]
     if second["timeout"] or second["exit"] == 0:
         return f"{engine} harness control failed to fail: exit={second['exit']} {combined[:160]}"
@@ -592,8 +696,39 @@ def run_case(store: BlobStore, relative: str, native: str, rust: str, work: path
             row.update(status="missing-blob", detail=f"include {missing}")
             rows.append(row)
             continue
-        native_result = run_engine(native, code, mode, meta["async"], work, timeout)
-        rust_result = run_engine(rust, code, mode, meta["async"], work, timeout)
+        links: dict[str, bytes] = {}
+        if mode == "module":
+            try:
+                links = module_links(
+                    store,
+                    source,
+                    relative,
+                    harness=harness_prefix(store, meta),
+                )
+            except ModuleLinkError as error:
+                row.update(status=error.kind, detail=error.detail)
+                rows.append(row)
+                continue
+        native_result = run_engine(
+            native,
+            code,
+            mode,
+            meta["async"],
+            work,
+            timeout,
+            links=links,
+            native_engine=True,
+        )
+        rust_result = run_engine(
+            rust,
+            code,
+            mode,
+            meta["async"],
+            work,
+            timeout,
+            links=links,
+            native_engine=False,
+        )
         result = classify(meta, mode, native_result, rust_result)
         row.update(**result)
         if result["status"] != "pass":
