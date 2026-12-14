@@ -685,6 +685,23 @@ impl Runtime<'_> {
         })
     }
 
+    /// Copy only genuine date/time slots for Intl. This never invokes
+    /// conversion hooks, delegates through a Proxy or retains a JS value.
+    pub(super) fn temporal_input(
+        &self,
+        value: &R,
+    ) -> Option<crate::intl_date_time_format::temporal::TemporalInput> {
+        use crate::intl_date_time_format::temporal::TemporalInput as Input;
+        let R::Object(_) = value else { return None };
+        self.instant_slot(value)
+            .map(|t| Input::Instant(t.0))
+            .or_else(|| self.plain_date_slot(value).map(Input::Date))
+            .or_else(|| self.plain_time_slot(value).map(Input::Time))
+            .or_else(|| self.plain_date_time_slot(value).map(Input::DateTime))
+            .or_else(|| self.partial_slot(value).map(Input::Partial))
+            .or_else(|| self.zoned_date_time_slot(value).map(|_| Input::ZonedDateTime))
+    }
+
     fn is_any_temporal_object(&self, value: &R) -> bool {
         self.plain_date_slot(value).is_some()
             || self.instant_slot(value).is_some()

@@ -116,3 +116,19 @@ fn implicit_and_explicit_calendar_data_locales() {
         include_str!("parity2_06_datetime/calendars.txt"),
     );
 }
+
+#[test]
+fn temporal_brands_and_calendar_projection() {
+    compare(
+        include_str!("parity2_06_datetime/brands.js"),
+        include_str!("parity2_06_datetime/brands.txt"),
+    );
+}
+
+#[test]
+fn option_read_order_including_supported_locales() {
+    compare(
+        include_str!("parity2_06_datetime/effects.js"),
+        include_str!("parity2_06_datetime/effects.txt"),
+    );
+}

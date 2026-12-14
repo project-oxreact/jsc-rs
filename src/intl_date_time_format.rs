@@ -34,6 +34,7 @@ mod icu;
 mod partial;
 #[cfg(not(feature = "system-icu"))]
 mod portable;
+pub(crate) mod temporal;
 
 /// Locales with portable Gregorian data.
 pub const SUPPORTED_LOCALES: &[&str] = &[
@@ -440,6 +441,8 @@ pub(crate) struct DateKey {
     time_zone: String,
     offset: Option<i32>,
     options: Options<'static>,
+    #[cfg(feature = "system-icu")]
+    style_projection: Option<temporal::Kind>,
 }
 
 /// Component requirements of the three Date.prototype locale methods.
@@ -508,6 +511,8 @@ impl DateKey {
             time_zone,
             offset: _offset,
             options,
+            #[cfg(feature = "system-icu")]
+            style_projection: None,
         })
     }
 
@@ -582,6 +587,8 @@ impl DateTimeFormat {
             time_zone,
             offset: _offset,
             options,
+            #[cfg(feature = "system-icu")]
+            style_projection,
         } = key.clone();
         let mut o = options;
         let style = o.date_style.is_some() || o.time_style.is_some();
@@ -601,7 +608,7 @@ impl DateTimeFormat {
             o.day = Some(Numeric::Numeric);
         }
         #[cfg(feature = "system-icu")]
-        let (backend, pattern) = icu::Format::new(base, &time_zone, o, cycle)
+        let (backend, pattern) = icu::Format::new(base, &time_zone, o, cycle, style_projection)
             .ok_or(FormatError::Unsupported("ICU date pattern"))?;
         #[cfg(not(feature = "system-icu"))]
         let (backend, pattern) = portable::Format::new(

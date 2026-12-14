@@ -488,7 +488,7 @@ impl Compiler<'_> {
     ) -> Result<(i32, usize)> {
         let first = FIRST_ARGUMENT as i32;
         if name == "supportedLocalesOf" {
-            let (locales, _) = self.intl_get_canonical_locales(first)?;
+            let (locales, _) = self.intl_locales_and_options()?;
             return Ok((
                 self.intl_host(Host::IntlDateTimeMethod(name), &[locales])?,
                 2,
