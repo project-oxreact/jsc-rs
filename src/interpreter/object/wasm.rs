@@ -1739,7 +1739,7 @@ impl Runtime<'_> {
         let text = match value {
             R::Object(object) => match value.intrinsic_string()? {
                 Some(text) => text,
-                None if !object.has_custom_to_string()? && !object.has("valueOf".into())? => {
+                None if !object.has_custom_to_string()? && !object.has_custom_value_of()? => {
                     return Ok(None);
                 }
                 None => {

@@ -55,7 +55,7 @@ pub(crate) enum SymbolPrototypeMethod {
 enum WrapperMethod {
     /// The intrinsic `Symbol.prototype` method of that name.
     Intrinsic,
-    /// The virtual `Object.prototype` method of that name.
+    /// The default `Object.prototype` method of that name.
     ObjectDefault,
     /// Missing, nullish or not callable.
     Absent,
@@ -368,9 +368,7 @@ impl ObjectRef {
                 .get_own_property(step, &key)
                 .map_err(|_| Error::Heap)?
             {
-                Some(ref property)
-                    if name == "toString" && realm.default_object_string(step, property) =>
-                {
+                Some(ref property) if realm.default_object_conversion(step, name, property) => {
                     return Ok(WrapperMethod::ObjectDefault);
                 }
                 Some(Property::Data { value, .. }) => {

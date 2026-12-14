@@ -779,6 +779,26 @@ impl Compiler<'_> {
                 return Ok((self.borrowed_is_prototype_of(&[first - 1, first], call)?, 1));
             }
             ObjectToString => return Ok((self.borrowed_object_to_string(&[first - 1], call)?, 0)),
+            ObjectValueOf => {
+                // ToObject uses the callee's realm. Reject nullish receivers before
+                // op_to_this, which otherwise substitutes the global object. Its
+                // string boxing charges the shared budget before materialization.
+                let receiver = first - 1;
+                let valid = self.out.new_label();
+                self.out.branch(
+                    opcode("op_jnundefined_or_null"),
+                    &[Register(receiver)],
+                    valid,
+                )?;
+                self.emit_call(
+                    Callee::Host(Host::ObjectHasOwnTarget),
+                    &[receiver],
+                    call,
+                    false,
+                )?;
+                self.out.bind(valid)?;
+                return Ok((self.sloppy_receiver(receiver)?, 0));
+            }
             FunctionToString => (Host::FunctionToString, vec![first - 1]),
             FunctionCall => return self.forward_bound_frame(false),
             FunctionApply => {
