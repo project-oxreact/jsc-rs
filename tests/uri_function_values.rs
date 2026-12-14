@@ -71,8 +71,8 @@ const CASES: [(&str, &str); 3] = [
     ),
 ];
 
-/// Programs this engine refuses, one per line. Each prints something natively.
-const REFUSED: &str = include_str!("uri_function_values/refused.cases");
+const PROXY: &str = "print(encodeURI(new Proxy({}, {})))";
+const DATE: &str = "print(typeof escape(new Date(0)))";
 
 fn output(source: &str, budget: usize) -> String {
     let script =
@@ -132,10 +132,6 @@ fn temporary(name: &str, source: &str) -> PathBuf {
     ));
     std::fs::write(&file, source).expect("write the program");
     file
-}
-
-fn refused() -> impl Iterator<Item = &'static str> {
-    REFUSED.lines().filter(|line| !line.is_empty())
 }
 
 #[test]
@@ -227,27 +223,23 @@ fn a_bare_name_without_a_loader_is_the_global_function() {
     );
 }
 
-/// What this engine cannot yet do is refused, never answered.
 #[test]
-fn unsupported_paths_fail_explicitly() {
-    assert!(refused().count() >= 2);
-    for source in refused() {
-        let file = temporary("refusal", source);
+fn uri_coercion_uses_the_proxy_and_local_date_string() {
+    assert_eq!(output(PROXY, 100_000).trim_end(), "%5Bobject%20Object%5D");
+    if cfg!(feature = "system-icu") {
+        assert_eq!(output(DATE, 100_000).trim_end(), "string");
+    } else {
+        // Local Date formatting requires the optional zone provider.
+        let file = temporary("date", DATE);
         let run = Command::new("timeout")
-            .arg("120s")
+            .arg("30s")
             .arg(env!("CARGO_BIN_EXE_jsc"))
-            .args(["--max-instructions", "100000000"])
             .arg(&file)
             .output()
-            .expect("run the shell");
-        std::fs::remove_file(&file).unwrap();
-        let stderr = String::from_utf8_lossy(&run.stderr);
-        assert!(!run.status.success(), "{source}");
-        assert!(
-            stderr.starts_with("Execution error: Unsupported")
-                || stderr.starts_with("Unsupported "),
-            "{stderr}\n{source}"
-        );
+            .unwrap();
+        std::fs::remove_file(file).unwrap();
+        assert!(!run.status.success());
+        assert!(String::from_utf8_lossy(&run.stderr).starts_with("Execution error: Unsupported"));
     }
 }
 
@@ -280,15 +272,14 @@ fn native_corpora() {
     }
 }
 
-/// What this engine refuses is what the native shell runs, so each refusal marks a real gap.
 #[test]
 #[ignore = "requires bounded NATIVE_JSC, WEBKIT_RELEASE and timeout"]
-fn native_runs_what_this_engine_refuses() {
-    for source in refused() {
-        let file = temporary("refused", source);
+fn native_proxy_and_date_coercion() {
+    for (source, expected) in [(PROXY, "%5Bobject%20Object%5D"), (DATE, "string")] {
+        let file = temporary("coercion", source);
         let printed = native(&file);
         std::fs::remove_file(&file).unwrap();
-        assert!(!printed.is_empty(), "{source}");
+        assert_eq!(printed.trim_end(), expected);
     }
 }
 

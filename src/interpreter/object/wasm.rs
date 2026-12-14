@@ -795,7 +795,10 @@ impl ObjectRef {
     /// engine has no function value for. `constructor` is a plain property
     /// of the prototypes of the constructors, where the global has them.
     fn wasm_shared_name(&self, name: &str) -> bool {
+        // Object query and legacy accessor methods now live on the real
+        // prototype. Follow the chain for reads, shadowing, and deletion.
         SHARED_NAMES.contains(&name)
+            && ObjectPrototypeMethod::from_name(name).is_none()
             && !(name == "constructor"
                 && self
                     .0
