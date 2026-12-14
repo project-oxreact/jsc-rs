@@ -1,0 +1,37 @@
+get length
+get 0
+get 1
+proxy array AB
+get length
+get 0
+get 1
+proxy array-like CD
+proxy of proxy E
+get length
+get 0
+proxy trap throws throws RangeError trap
+revoked throws TypeError Proxy has already been revoked. No more operations are allowed to be performed on it
+g0
+getter throws throws TypeError g1
+length throws throws TypeError len
+length
+length once FG
+getter shrinks throws RangeError Arguments contain a value that is out of range of code points
+getter grows A
+cleared
+coercion shrinks ABC,0
+coercion rewrites AB,90
+inherited setters ABC,DE,FG
+inherited object setter H
+spread IJ
+spread hole throws RangeError Arguments contain a value that is out of range of code points
+reflect KL
+bound MN
+call OP
+mixed late ABC
+bigint late throws TypeError Conversion from 'BigInt' to 'number' is not allowed.
+undefined late throws RangeError Arguments contain a value that is out of range of code points
+get length
+get 0
+get 1
+max proxy 9
