@@ -7,6 +7,7 @@
 //! order. Pure time-zone and offset logic lives in [`crate::temporal::zoned_date_time`].
 
 use super::*;
+use crate::temporal::zoned_date_time::ZdtDiffOp;
 
 /// Host operations invoked by `Temporal.ZonedDateTime` intrinsic frames.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,6 +22,8 @@ pub(crate) enum ZdtOp {
     FromFields,
     Compare,
     Equals,
+    CheckCalendarMatch,
+    Difference(ZdtDiffOp),
     Get(&'static str),
     WithTimeZone,
     WithCalendar,
@@ -578,6 +581,24 @@ impl Compiler<'_> {
         Ok((result, 1))
     }
 
+    fn temporal_zdt_diff(
+        &mut self,
+        name: &'static str,
+        diff_op: ZdtDiffOp,
+        first: i32,
+    ) -> Result<(i32, usize)> {
+        let receiver = first - 1;
+        self.zdt_host(ZdtOp::Require(name), &[receiver])?;
+        let other = self.temporal_to_zoned_date_time(first, None)?;
+        self.zdt_host(ZdtOp::CheckCalendarMatch, &[receiver, other])?;
+        let [largest, inc, mode, smallest] = self.temporal_read_difference_options(first + 1)?;
+        let dur = self.zdt_host(
+            ZdtOp::Difference(diff_op),
+            &[receiver, other, largest, inc, mode, smallest],
+        )?;
+        Ok((dur, 2))
+    }
+
     /// One `Temporal.ZonedDateTime.prototype` method or getter.
     pub(super) fn temporal_zoned_date_time_method(
         &mut self,
@@ -592,6 +613,8 @@ impl Compiler<'_> {
                 let eq = self.zdt_host(ZdtOp::Equals, &[receiver, other])?;
                 Ok((eq, 1))
             }
+            "until" => self.temporal_zdt_diff("until", ZdtDiffOp::Until, first),
+            "since" => self.temporal_zdt_diff("since", ZdtDiffOp::Since, first),
             "withTimeZone" => {
                 let res = self.zdt_host(ZdtOp::WithTimeZone, &[receiver, first])?;
                 Ok((res, 1))

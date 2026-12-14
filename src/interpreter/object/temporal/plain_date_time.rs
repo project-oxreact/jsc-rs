@@ -301,7 +301,8 @@ impl Runtime<'_> {
             }
             PdtOp::FromFields => {
                 let (time, date) = args.split_at(6);
-                let (date_fields, overflow, calendar) = self.date_fields(date, None, site)?;
+                let (date_fields, overflow, calendar) =
+                    self.resolve_date_fields(date, None, DateFieldMode::Complete, site)?;
                 let mut time_fields = [0; 6];
                 for (field, value) in time_fields.iter_mut().zip(time) {
                     if !is_undefined(value) {
@@ -368,7 +369,7 @@ impl Runtime<'_> {
                 Ok(match name {
                     "toJSON" => R::text(&dt.format(Precision::Auto, ShowCalendarName::Auto)),
                     "calendarId" => R::text(d.calendar.as_str()),
-                    "year" => Word::from_i32(d.year).into(),
+                    "year" => Word::from_i32(d.calendar_year()).into(),
                     "month" => Word::from_i32(i32::from(d.month)).into(),
                     "monthCode" => R::text(&month_code(d.month)),
                     "day" => Word::from_i32(i32::from(d.day)).into(),

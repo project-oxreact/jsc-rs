@@ -40,6 +40,7 @@
 // THE POSSIBILITY OF SUCH DAMAGE.
 // ===== end of retained notices =====
 
+use super::duration::DifferenceSettings;
 use super::instant::{ExactTime, Precision, RoundingMode, TimeUnit};
 #[cfg(feature = "system-icu")]
 use super::iso::NS_PER_MILLISECOND;
@@ -48,7 +49,9 @@ use super::iso::{
     get_utc_epoch_nanoseconds,
 };
 use super::plain_date_time::PlainDateTime;
-use super::{CalendarId, PlainDate, PlainTime, ShowCalendarName, TemporalError};
+use super::{
+    CalendarId, Duration, PlainDate, PlainTime, ShowCalendarName, TemporalError, TemporalUnit,
+};
 use crate::calendar;
 use crate::intl::services::{NamedZone, named_zone};
 
@@ -213,6 +216,20 @@ impl TransitionDir {
             )),
         }
     }
+}
+
+/// Direction for `Temporal.ZonedDateTime.prototype.until` vs `since`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ZdtDiffOp {
+    Until,
+    Since,
+}
+
+/// Result of `ZonedDateTime::difference`, keeping unsupported calendar-unit arithmetic explicit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ZdtDifferenceResult {
+    Duration(Duration),
+    CalendarArithmeticUnsupported,
 }
 
 /// Validated `Temporal.ZonedDateTime` (`[[EpochNanoseconds]]`, `[[TimeZone]]`, `[[Calendar]]`).
@@ -586,9 +603,27 @@ pub(crate) fn get_time_zone_transition(
                     if rem > 0 { floor_ms + 1 } else { floor_ms }
                 };
                 let trans_ms = with_zone_cache(zone.primary, |cache| {
-                    cache.transition(epoch_ms, next).map_err(|err| {
-                        TemporalError::range(format!("time zone transition lookup failed: {err}"))
-                    })
+                    let mut cursor = epoch_ms;
+                    for _ in 0..64 {
+                        let Some(candidate) = cache.transition(cursor, next).map_err(|err| {
+                            TemporalError::range(format!(
+                                "time zone transition lookup failed: {err}"
+                            ))
+                        })?
+                        else {
+                            return Ok(None);
+                        };
+                        let before = candidate.checked_sub(1).and_then(|t| cache.offset_at(t));
+                        let after = cache.offset_at(candidate);
+                        if before != after {
+                            return Ok(Some(candidate));
+                        }
+                        if candidate == cursor {
+                            return Ok(None);
+                        }
+                        cursor = candidate;
+                    }
+                    Ok(None)
                 })?;
                 let Some(ms) = trans_ms else {
                     return Ok(None);
@@ -649,6 +684,45 @@ impl ZonedDateTime {
         self.exact == other.exact
             && self.time_zone.equals(other.time_zone)
             && self.calendar == other.calendar
+    }
+
+    /// `DifferenceTemporalZonedDateTime` for exact elapsed-time units (`hour`..`nanosecond`),
+    /// validating calendar and time-zone preconditions and keeping calendar-date arithmetic explicit.
+    pub(crate) fn difference(
+        self,
+        other: Self,
+        settings: DifferenceSettings,
+        diff_op: ZdtDiffOp,
+    ) -> Result<ZdtDifferenceResult, TemporalError> {
+        if self.calendar != other.calendar {
+            return Err(TemporalError::range(
+                "Temporal.ZonedDateTime calendars must match",
+            ));
+        }
+        let is_time_unit = matches!(
+            settings.largest_unit,
+            TemporalUnit::Hour
+                | TemporalUnit::Minute
+                | TemporalUnit::Second
+                | TemporalUnit::Millisecond
+                | TemporalUnit::Microsecond
+                | TemporalUnit::Nanosecond
+        );
+        if is_time_unit {
+            let dur = self
+                .exact
+                .difference(other.exact, settings, diff_op == ZdtDiffOp::Since)?;
+            return Ok(ZdtDifferenceResult::Duration(dur));
+        }
+        if !self.time_zone.equals(other.time_zone) {
+            return Err(TemporalError::range(
+                "Temporal.ZonedDateTime time zones must match when largestUnit is a date unit",
+            ));
+        }
+        if self.exact == other.exact {
+            return Ok(ZdtDifferenceResult::Duration(Duration::default()));
+        }
+        Ok(ZdtDifferenceResult::CalendarArithmeticUnsupported)
     }
 
     /// `TemporalZonedDateTimeToString`.

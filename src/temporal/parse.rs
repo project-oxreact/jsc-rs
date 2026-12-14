@@ -1327,11 +1327,28 @@ pub(crate) fn parse_relative_to_string(input: &str) -> Result<RelativeTo, Tempor
             }
             let plain_date = PlainDate::new_unchecked(date.year, date.month, date.day, calendar);
             let plain_time = time.unwrap_or(PlainTime::MIDNIGHT);
+            if time.is_some() {
+                PlainDateTime::from_date_time(plain_date, plain_time)?;
+            } else if !is_iso_date_within_limits(date.year, date.month, date.day) {
+                return Err(TemporalError::range(format!(
+                    "'{input}' is outside the representable range for a relativeTo parameter"
+                )));
+            }
             let wall_ns = get_utc_epoch_nanoseconds(plain_date, plain_time);
 
             let exact = if has_z {
                 ExactTime::from_epoch_nanoseconds(wall_ns)?
             } else if let Some((off_ns, has_sub_min)) = offset {
+                let epoch_days = calendar::date_to_days_from_1970(
+                    date.year,
+                    i32::from(date.month) - 1,
+                    i32::from(date.day),
+                ) as i64;
+                if epoch_days.abs() > 100_000_000 {
+                    return Err(TemporalError::range(format!(
+                        "'{input}' is outside the representable range for a relativeTo parameter"
+                    )));
+                }
                 let matches = if has_sub_min {
                     off_ns == tz_offset_ns
                 } else {

@@ -209,7 +209,12 @@ impl TemporalFrame {
                 _ => 0,
             },
             Self::ZonedDateTimeMethod(name) => match name {
-                "equals" | "withTimeZone" | "withCalendar" | "getTimeZoneTransition" => 1,
+                "equals"
+                | "until"
+                | "since"
+                | "withTimeZone"
+                | "withCalendar"
+                | "getTimeZoneTransition" => 1,
                 _ => 0,
             },
         }

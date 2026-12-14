@@ -879,6 +879,50 @@ fn bubble_relative_duration(
     Ok(duration)
 }
 
+/// `NudgeToZonedTime` for fixed-offset zoned `relativeTo`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Direct port of TC39 NudgeToZonedTime"
+)]
+fn nudge_to_zoned_time(
+    sign: i32,
+    duration: InternalDuration,
+    iso_date: PlainDate,
+    iso_time: PlainTime,
+    increment: u64,
+    unit: TemporalUnit,
+    rounding_mode: RoundingMode,
+    offset_ns: i64,
+) -> Result<NudgeResult, TemporalError> {
+    let start = iso_date_add(iso_date, duration.date, Overflow::Constrain)?;
+    let start_epoch_ns = epoch_ns_for_date_time(start, iso_time, Some(offset_ns))?;
+    let end_date = add_days_to_iso_date(start, i64::from(sign))
+        .ok_or_else(|| TemporalError::range("date is outside the representable range"))?;
+    let end_epoch_ns = epoch_ns_for_date_time(end_date, iso_time, Some(offset_ns))?;
+    let day_span = (end_epoch_ns - start_epoch_ns).abs();
+    let rounded_time = round_time_duration(duration.time, increment, unit, rounding_mode)?;
+    let (result_duration, did_expand) = if rounded_time.abs() >= day_span {
+        let new_date = adjust_date_duration_record(
+            duration.date,
+            duration.date.days + i64::from(sign),
+            None,
+            None,
+        )?;
+        let rem_time = rounded_time - i128::from(sign) * day_span;
+        (InternalDuration::combine(new_date, rem_time), true)
+    } else {
+        (
+            InternalDuration::combine(duration.date, rounded_time),
+            false,
+        )
+    };
+    Ok(NudgeResult {
+        duration: result_duration,
+        nudged_epoch_ns: start_epoch_ns + rounded_time,
+        did_expand_calendar_unit: did_expand,
+    })
+}
+
 /// `RoundRelativeDuration` (`DurationArithmetic.cpp:845-896`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn round_relative_duration(
@@ -911,6 +955,17 @@ pub(crate) fn round_relative_duration(
             fixed_offset_ns,
         )?
         .nudge_result
+    } else if let Some(offset_ns) = fixed_offset_ns {
+        nudge_to_zoned_time(
+            sign,
+            duration,
+            iso_date,
+            iso_time,
+            increment,
+            smallest_unit,
+            rounding_mode,
+            offset_ns,
+        )?
     } else {
         nudge_to_day_or_time(
             duration,
