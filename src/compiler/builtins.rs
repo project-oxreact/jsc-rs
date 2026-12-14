@@ -23,6 +23,7 @@ use super::{
     uri::{self, UriBuiltin},
 };
 use crate::objects::CollectionKind;
+use crate::strings::HtmlMethod;
 use crate::{
     buffers::ElementType,
     interpreter::{
@@ -218,6 +219,8 @@ pub(super) enum Host {
     StringMethodReceiver,
     /// Like StringMethodReceiver but with the pad methods' nullish message.
     PadReceiver(bool),
+    /// The HTML methods name themselves in their nullish-receiver message.
+    HtmlReceiver(HtmlMethod),
     /// `repeat` has its own nullish-receiver message.
     StringRepeatReceiver,
     /// ToNumber for an already-primitive search position.
@@ -593,6 +596,7 @@ pub(super) enum StringMethod {
     IsWellFormed,
     ToWellFormed,
     Concat,
+    Html(HtmlMethod),
 }
 
 impl StringMethod {
@@ -1405,6 +1409,16 @@ impl Builtin {
             }
             return Ok(first.clone());
         }
+        if let Host::HtmlReceiver(method) = self.host {
+            if first.as_scalar().is_some_and(Word::is_undefined_or_null) {
+                let message = format!(
+                    "String.prototype.{} requires that |this| not be null or undefined",
+                    method.name()
+                );
+                return Err(runtime.throw_type_error(&message, site));
+            }
+            return Ok(first.clone());
+        }
         if let Host::StringMethodReceiver = self.host {
             if first.as_scalar().is_some_and(Word::is_undefined_or_null) {
                 return Err(runtime.throw_type_error("Type error", site));
@@ -1857,6 +1871,7 @@ impl Builtin {
                     | Host::PredicateCallbackCheck(_)
                     | Host::StringMethodReceiver
                     | Host::PadReceiver(_)
+                    | Host::HtmlReceiver(_)
                     | Host::ConcatReceiver
                     | Host::DerivedString
                     | Host::CreateStringIterator
@@ -2436,6 +2451,7 @@ impl Builtin {
             | Host::CheckVirtualMethod
             | Host::StringMethodReceiver
             | Host::PadReceiver(_)
+            | Host::HtmlReceiver(_)
             | Host::ConcatReceiver
             | Host::StringRepeatReceiver
             | Host::ToNumber
@@ -3971,6 +3987,7 @@ fn stringifies_arguments(host: Host) -> bool {
                     | StringMethod::IsWellFormed
                     | StringMethod::ToWellFormed
                     | StringMethod::Concat
+                    | StringMethod::Html(_)
             )
             | Host::ArrayMethod(ArrayMethod::Join)
     )
@@ -4133,6 +4150,10 @@ impl StringMethod {
             Self::Trim => string(strings::trim(s)),
             Self::TrimStart => string(strings::trim_start(s)),
             Self::TrimEnd => string(strings::trim_end(s)),
+            Self::Html(method) => string(
+                strings::create_html(method, s, &text(first), MAX_UNITS)
+                    .ok_or(Error::StringLimit)?,
+            ),
             Self::Repeat => {
                 let count = to_integer_or_infinity(first.try_to_number()?);
                 if count < 0.0 || !count.is_finite() {

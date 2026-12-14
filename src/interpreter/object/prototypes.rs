@@ -1379,6 +1379,18 @@ impl Realm {
                 &Descriptor::data(Some(method), Some(true), Some(false), Some(true)),
             )?;
         }
+        for html in crate::strings::HtmlMethod::ALL {
+            let method = self.dynamic_intrinsic(
+                function_prototype,
+                html.name(),
+                HostConstructor::Builtin(BuiltinFrame::StringHtml(html)),
+            )?;
+            space.define_own_property(
+                string,
+                &html.name().into(),
+                &Descriptor::data(Some(method), Some(true), Some(false), Some(true)),
+            )?;
+        }
         // Annex B requires trimLeft === trimStart and trimRight === trimEnd.
         for (name, alias, frame) in [
             ("trimStart", "trimLeft", BuiltinFrame::StringTrimStart),
