@@ -93,3 +93,21 @@ for (const text of ['{"a":1,"a":2}', '{"a":1.0,"a":1}', '{"a":1,"a":1.0}', '{"a"
 sources('[1,2,3]', function (k) { if (k === "0") { this[1] = 2; this[2] = 9; } });
 sources('{"a":1,"b":"s","c":true}', function (k) { if (k === "a") { this.b = "t"; delete this.c; this.c = true; } });
 sources('{"a":0,"b":{"x":1},"c":[1]}', function (k) { if (k === "a") { this.b = { x: 1 }; this.c.push(2); } });
+
+// Numbers on both sides of the 32-unit parse buffer, against invalid ones.
+for (const size of [30, 31, 32, 33, 34, 80]) {
+    var digits = "1234567890".repeat(9).slice(0, size - 2);
+    var texts = ["0." + digits, digits + ".5", "-" + digits.slice(0, -1) + ".5", "-0." + "0".repeat(size - 3), "1e" + "0".repeat(size - 2)];
+    var values = JSON.parse("[" + texts.join() + "]");
+    print(size, values.map((v, i) => Object.is(v, Number(texts[i])) + ":" + (Object.is(v, -0) ? "-0" : v)).join(" "));
+    for (const bad of ["0" + digits + ".5", digits + ".", digits + ".e1", digits + "e", digits + "x", "[" + digits + ".5,]"]) {
+        try { print("accepted", JSON.parse(bad)); } catch (e) { print(e.name, e.message); }
+    }
+}
+// Element names across digit boundaries and nesting, in one parse.
+var nested = JSON.parse("[[0,1],2,[3,[4,5],6],[" + range(1001, i => i).join() + "],7]");
+print(Object.keys(nested).join(), Object.keys(nested[2]).join(), Object.keys(nested[2][1]).join());
+print(Object.keys(nested[3]).join() === range(1001, i => String(i)).join(), nested[3][9], nested[3][10], nested[3][99], nested[3][100], nested[3][999], nested[3][1000], nested[4]);
+var names = [];
+JSON.parse("[[1,2],[3],4,5,6,7,8,9,10,11,12]", function (k, v) { names.push(k); return v; });
+print(names.join());

@@ -327,11 +327,26 @@ impl<'a> Lexer<'a> {
         if let Some(number) = small_integer(&input[start..end]) {
             return Token::Number(number);
         }
-        let text: String = input[start..end]
-            .iter()
-            .map(|&u| char::from(u as u8))
-            .collect();
-        Token::Number(text.parse().expect("a JSON number is a float literal"))
+        // The scan above admits only ASCII, so each unit is one byte.
+        let units = &input[start..end];
+        let mut short = [0_u8; 32];
+        let long;
+        let bytes: &[u8] = match short.get_mut(..units.len()) {
+            Some(short) => {
+                for (byte, &unit) in short.iter_mut().zip(units) {
+                    *byte = unit as u8;
+                }
+                short
+            }
+            None => {
+                long = units.iter().map(|&unit| unit as u8).collect::<Vec<_>>();
+                &long
+            }
+        };
+        let number = std::str::from_utf8(bytes)
+            .ok()
+            .and_then(|text| text.parse().ok());
+        Token::Number(number.expect("a JSON number is a float literal"))
     }
 }
 
