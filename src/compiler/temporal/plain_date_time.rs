@@ -39,11 +39,12 @@ impl Compiler<'_> {
         self.temporal_host(TemporalOp::PlainDateTime(op), args)
     }
 
-    /// Reads the 10 ISO date-time fields in spec alphabetical order:
-    /// `day`, `hour`, `microsecond`, `millisecond`, `minute`, `month`,
-    /// `monthCode`, `nanosecond`, `second`, `year`.
-    /// Returns `(fields, any_present)`.
-    fn temporal_read_date_time_fields(&mut self, obj: i32) -> Result<([i32; 10], i32)> {
+    /// Read calendar and time fields in observable alphabetical order.
+    fn temporal_read_date_time_fields(
+        &mut self,
+        obj: i32,
+        calendar: i32,
+    ) -> Result<([i32; 10], [i32; 2], i32)> {
         let undefined = self.constant(Word::UNDEFINED)?;
         let flag_false = self.constant(Word::from_bool(false))?;
         let flag_true = self.constant(Word::from_bool(true))?;
@@ -85,6 +86,7 @@ impl Compiler<'_> {
         };
 
         read_pos(self, "day", regs[0], "day must be positive and finite")?;
+        let era = self.read_date_era(obj, calendar, any_present)?;
         read_int(
             self,
             "hour",
@@ -136,7 +138,7 @@ impl Compiler<'_> {
         )?;
         read_int(self, "year", regs[9], "year must be finite")?;
 
-        Ok((regs, any_present))
+        Ok((regs, era, any_present))
     }
 
     /// `ToTemporalDateTime(item, options?)`.
@@ -181,27 +183,17 @@ impl Compiler<'_> {
         self.out
             .branch(opcode("op_jfalse"), &[Register(is_obj)], not_object)?;
 
-        {
-            let cal_key = self.constant(RuntimeValue::text("calendar"))?;
-            let cal_raw = self.get_member((item, cal_key))?;
-            let cal_undef =
-                self.emit_call(Callee::Host(Host::IsUndefined), &[cal_raw], (0, 0), false)?;
-            let cal_done = self.out.new_label();
-            self.out
-                .branch(opcode("op_jtrue"), &[Register(cal_undef)], cal_done)?;
-            self.temporal_host(TemporalOp::ValidateCalendarIdentifier, &[cal_raw])?;
-            self.out.bind(cal_done)?;
-        }
-
-        let (fields, _) = self.temporal_read_date_time_fields(item)?;
+        let calendar = self.calendar_for_bag(item)?;
+        let (fields, [era, era_year], _) = self.temporal_read_date_time_fields(item, calendar)?;
         let overflow = if let Some(opts) = options {
             self.temporal_read_overflow(opts, "options must be an object")?
         } else {
             self.constant(Word::UNDEFINED)?
         };
         let call_args = [
-            fields[0], fields[1], fields[2], fields[3], fields[4], fields[5], fields[6], fields[7],
-            fields[8], fields[9], overflow,
+            // Time components followed by the shared date_fields arguments.
+            fields[1], fields[4], fields[8], fields[3], fields[2], fields[7], fields[0], fields[5],
+            fields[6], fields[9], overflow, calendar, era, era_year,
         ];
         let from_fields = self.pdt_host(PdtOp::FromFields, &call_args)?;
         self.mov(result, from_fields)?;
@@ -275,14 +267,16 @@ impl Compiler<'_> {
             }
         }
 
-        if count > 9 {
-            self.temporal_host(TemporalOp::ValidateConstructorCalendar, &[first + 9])?;
-        }
+        let calendar = if count > 9 {
+            self.temporal_host(TemporalOp::ValidateConstructorCalendar, &[first + 9])?
+        } else {
+            self.constant(Word::UNDEFINED)?
+        };
         self.pdt_host(PdtOp::ValidateComponents, &regs)?;
         let prototype = self.iterator_member(target, "prototype")?;
         let call_args = [
             target, prototype, regs[0], regs[1], regs[2], regs[3], regs[4], regs[5], regs[6],
-            regs[7], regs[8],
+            regs[7], regs[8], calendar,
         ];
         let object = self.pdt_host(PdtOp::Create, &call_args)?;
         Ok((object, usize::from(count)))
@@ -372,7 +366,9 @@ impl Compiler<'_> {
         )?;
 
         self.out.bind(partial_ok)?;
-        let (fields, any_present) = self.temporal_read_date_time_fields(bag)?;
+        let calendar = self.temporal_host(TemporalOp::CalendarSlot, &[receiver])?;
+        let (fields, [era, era_year], any_present) =
+            self.temporal_read_date_time_fields(bag, calendar)?;
         let has_any = self.out.new_label();
         self.out
             .branch(opcode("op_jtrue"), &[Register(any_present)], has_any)?;
@@ -385,8 +381,8 @@ impl Compiler<'_> {
         let overflow = self
             .temporal_read_overflow(opts_arg, "options argument is not an object or undefined")?;
         let call_args = [
-            receiver, fields[0], fields[1], fields[2], fields[3], fields[4], fields[5], fields[6],
-            fields[7], fields[8], fields[9], overflow,
+            receiver, fields[1], fields[4], fields[8], fields[3], fields[2], fields[7], fields[0],
+            fields[5], fields[6], fields[9], overflow, calendar, era, era_year,
         ];
         let result = self.pdt_host(PdtOp::With, &call_args)?;
         Ok((result, 2))
