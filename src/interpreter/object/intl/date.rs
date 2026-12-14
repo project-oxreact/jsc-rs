@@ -241,10 +241,10 @@ impl<'a> Runtime<'a> {
             return None;
         };
         let id = object.identity();
-        if let Some(instant) = self.realm.instants.get(id) {
+        if let Some(instant) = self.realm.temporal_slots.instants.get(id) {
             return Some((InputKind::Instant, (instant.0 / 1_000_000) as f64));
         }
-        let date = self.realm.plain_dates.get(id)?;
+        let date = self.realm.temporal_slots.plain_dates.get(id)?;
         let days = crate::calendar::date_to_days_from_1970(
             date.year,
             i32::from(date.month) - 1,
