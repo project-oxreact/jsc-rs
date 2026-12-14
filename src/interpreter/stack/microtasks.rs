@@ -119,6 +119,42 @@ enum Job {
     Thenable { target: R, object: R, then: R },
 }
 
+enum CallArgs {
+    Empty,
+    One(R),
+    Many(Vec<R>),
+}
+
+impl CallArgs {
+    fn from_vec(mut args: Vec<R>) -> Self {
+        match args.len() {
+            0 => Self::Empty,
+            1 => Self::One(args.pop().expect("len == 1")),
+            _ => Self::Many(args),
+        }
+    }
+
+    fn as_slice(&self) -> &[R] {
+        match self {
+            Self::Empty => &[],
+            Self::One(value) => core::slice::from_ref(value),
+            Self::Many(values) => values.as_slice(),
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.as_slice().len()
+    }
+
+    fn push_into(self, dst: &mut Vec<R>) {
+        match self {
+            Self::Empty => {}
+            Self::One(value) => dst.push(value),
+            Self::Many(values) => dst.extend(values),
+        }
+    }
+}
+
 enum Step {
     Pump(R, Option<Outcome>),
     CompleteRequest(R, Outcome),
@@ -127,7 +163,7 @@ enum Step {
     Call {
         function: R,
         receiver: R,
-        args: Vec<R>,
+        args: CallArgs,
         construct: bool,
     },
     Complete(Outcome),
@@ -433,7 +469,7 @@ impl Tasks {
             }) => {
                 mark(function);
                 mark(receiver);
-                args.iter().for_each(mark)
+                args.as_slice().iter().for_each(mark)
             }
             Some(Step::Complete(Ok(value) | Err(value))) => mark(value),
             _ => {}
@@ -454,7 +490,7 @@ impl Tasks {
         self.next = Some(Step::Call {
             function,
             receiver,
-            args,
+            args: CallArgs::from_vec(args),
             construct,
         });
     }
@@ -464,7 +500,27 @@ impl Tasks {
         self.next = Some(Step::Call {
             function,
             receiver,
-            args,
+            args: CallArgs::from_vec(args),
+            construct: false,
+        });
+    }
+
+    fn call_empty(&mut self, function: R, receiver: R, after: After) {
+        self.after.push(after);
+        self.next = Some(Step::Call {
+            function,
+            receiver,
+            args: CallArgs::Empty,
+            construct: false,
+        });
+    }
+
+    fn call_one(&mut self, function: R, receiver: R, arg: R, after: After) {
+        self.after.push(after);
+        self.next = Some(Step::Call {
+            function,
+            receiver,
+            args: CallArgs::One(arg),
             construct: false,
         });
     }
@@ -475,8 +531,11 @@ impl Tasks {
         }
         let construct = call.proxy.as_ref().is_some_and(|t| t.forwards_construct());
         let args = match &call.proxy {
-            Some(trap) => trap.arguments(),
-            None => call.argument.into_iter().collect(),
+            Some(trap) => CallArgs::from_vec(trap.arguments()),
+            None => match call.argument {
+                Some(arg) => CallArgs::One(arg),
+                None => CallArgs::Empty,
+            },
         };
         if let Some(trap) = call.proxy {
             self.after.push(After::Trap(trap));
@@ -973,6 +1032,19 @@ impl Tasks {
     }
 
     fn run_job(&mut self, realm: &Rc<Realm>, job: Job) -> Result<(), Error> {
+        if crate::observability::is_jobs_enabled() {
+            let kind = match &job {
+                Job::Callback(_) => "callback",
+                Job::Import(_, _) => "import",
+                Job::Publish(_, _) => "publish",
+                Job::Reaction(_) => "reaction",
+                Job::Thenable { .. } => "thenable",
+            };
+            crate::observability::emit(crate::observability::Event::Job {
+                kind,
+                queue_depth: self.queue.len(),
+            });
+        }
         let origin = match &job {
             Job::Thenable { target, .. } | Job::Reaction(target) => {
                 realm.intrinsic_global(target.object()?).unwrap_or(0)
@@ -985,7 +1057,7 @@ impl Tasks {
                 self.next = Some(Step::Call {
                     function,
                     receiver: UNDEFINED,
-                    args: Vec::new(),
+                    args: CallArgs::Empty,
                     construct: false,
                 });
                 return Ok(());
@@ -1045,20 +1117,14 @@ impl Tasks {
                         if rejected { Err(value) } else { Ok(value) },
                     );
                 }
-                self.call(
-                    realm.promise_value(callback)?,
-                    UNDEFINED,
-                    vec![value],
-                    after,
-                );
+                self.call_one(realm.promise_value(callback)?, UNDEFINED, value, after);
                 Ok(())
             }
             Reaction::Finally { target, callback } => {
                 let original = if rejected { Err(value) } else { Ok(value) };
-                self.call(
+                self.call_empty(
                     realm.promise_value(callback)?,
                     UNDEFINED,
-                    vec![],
                     After::Finally {
                         target: realm.promise_value(target)?,
                         original,
@@ -1095,10 +1161,10 @@ impl Tasks {
     pub(super) fn cleanup(&mut self, realm: &Rc<Realm>, registry: R) -> Result<(), Error> {
         if let Some((function, holding)) = realm.take_finalizer(&registry)? {
             // The pinned shell calls the callback with itself as this.
-            self.call(
+            self.call_one(
                 function.clone(),
                 function,
-                vec![holding],
+                holding,
                 After::Cleanup(registry),
             );
         }
@@ -1137,7 +1203,7 @@ impl Tasks {
             }
             After::RejectOnError(reject) => {
                 if let Err(reason) = result {
-                    self.call(reject, UNDEFINED, vec![reason], After::Return(UNDEFINED));
+                    self.call_one(reject, UNDEFINED, reason, After::Return(UNDEFINED));
                 } else {
                     self.finish(Ok(UNDEFINED));
                 }
@@ -1224,17 +1290,33 @@ impl<'a, B: ScriptHost> Stack<'a, B> {
         print: impl FnOnce(&[R]) -> Result<R, Error>,
     ) -> Result<(), Error> {
         let Some(step) = self.tasks.next.take() else {
+            // Hot path: drain queued microtasks before checking empty-queue host turns.
+            if let Some(job) = self.tasks.queue.pop_front() {
+                self.tasks.after.push(if matches!(job, Job::Callback(_)) {
+                    After::Callback
+                } else {
+                    After::Job
+                });
+                return self.tasks.run_job(realm, job);
+            }
             // Start a FIFO batch of host requests after the current JS
             // reactions drain. A request made by a body joins the next batch.
-            if self.tasks.queue.is_empty() {
+            if !self.tasks.imports.is_empty() {
                 std::mem::swap(&mut self.tasks.queue, &mut self.tasks.imports);
+                if let Some(job) = self.tasks.queue.pop_front() {
+                    self.tasks.after.push(if matches!(job, Job::Callback(_)) {
+                        After::Callback
+                    } else {
+                        After::Job
+                    });
+                    return self.tasks.run_job(realm, job);
+                }
             }
             // Ready cleanup jobs precede timers, even zero-delay timers
             // registered before the collection. Already-notified waitAsync
             // completions signaled before the collection retain FIFO order
             // ahead of that cleanup turn.
-            if self.tasks.queue.is_empty()
-                && self.tasks.wasm.is_empty()
+            if self.tasks.wasm.is_empty()
                 && let Some(cutoff) = realm.registry_ready_serial()?
             {
                 if !self.tasks.waits.is_empty()
@@ -1249,59 +1331,54 @@ impl<'a, B: ScriptHost> Stack<'a, B> {
             }
             // An atomic wakeup is a host turn, not a microtask. Each
             // settlement gets a checkpoint before the next wakeup.
-            if self.tasks.queue.is_empty()
-                && self.tasks.wasm.is_empty()
+            if self.tasks.wasm.is_empty()
                 && !self.tasks.waits.is_empty()
                 && self.tasks.wait_turn(realm)?
             {
                 return Ok(());
             }
-            let job = self.tasks.queue.pop_front();
-            self.tasks
-                .after
-                .push(if matches!(job, Some(Job::Callback(_))) {
-                    After::Callback
-                } else {
-                    After::Job
-                });
-            let Some(job) = job else {
-                // A task of the event loop starts once the microtasks and the
-                // requests of modules have drained, and drains them in turn
-                // before the next one.
-                realm.clear_kept_objects()?;
-                if let Some(task) = self.tasks.wasm.pop_front() {
-                    let (promise, outcome) = task.run()?;
-                    if let Some(work) = realm.take_wasm_work()
-                        && outcome.is_ok()
-                    {
-                        let code = builtin_code(&mut self.builtins, BuiltinFrame::WasmDrive)?;
-                        let mut child = Activation::new(code, &[], *available, None)?;
-                        *available -= child.registers.len();
-                        child.global = work.global();
-                        child.wasm = Some(work);
-                        child.job_callback = true;
-                        self.tasks.after.push(After::Handler(promise));
-                        self.push(child);
-                        return Ok(());
-                    }
-                    return self.tasks.complete(realm, After::Handler(promise), outcome);
+            self.tasks.after.push(After::Job);
+            // A task of the event loop starts once the microtasks and the
+            // requests of modules have drained, and drains them in turn
+            // before the next one.
+            realm.clear_kept_objects()?;
+            if let Some(task) = self.tasks.wasm.pop_front() {
+                let (promise, outcome) = task.run()?;
+                if let Some(work) = realm.take_wasm_work()
+                    && outcome.is_ok()
+                {
+                    let code = builtin_code(&mut self.builtins, BuiltinFrame::WasmDrive)?;
+                    let mut child = Activation::new_pooled(
+                        &mut self.free_registers,
+                        code,
+                        &[],
+                        *available,
+                        None,
+                    )?;
+                    *available -= child.registers.len();
+                    child.global = work.global();
+                    child.wasm = Some(work);
+                    child.job_callback = true;
+                    self.tasks.after.push(After::Handler(promise));
+                    self.push(child);
+                    return Ok(());
                 }
-                // The timer that is due first runs next, and the clock moves
-                // to its time with no wait.
-                let Reverse(timer) = self.tasks.timers.pop().ok_or(Error::Heap)?;
-                if !timer.late {
-                    self.tasks.clock = self.tasks.clock.max(timer.due);
-                }
-                self.tasks.after.push(After::Timer);
-                self.tasks.next = Some(Step::Call {
-                    function: timer.callback,
-                    receiver: UNDEFINED,
-                    args: Vec::new(),
-                    construct: false,
-                });
-                return Ok(());
-            };
-            return self.tasks.run_job(realm, job);
+                return self.tasks.complete(realm, After::Handler(promise), outcome);
+            }
+            // The timer that is due first runs next, and the clock moves
+            // to its time with no wait.
+            let Reverse(timer) = self.tasks.timers.pop().ok_or(Error::Heap)?;
+            if !timer.late {
+                self.tasks.clock = self.tasks.clock.max(timer.due);
+            }
+            self.tasks.after.push(After::Timer);
+            self.tasks.next = Some(Step::Call {
+                function: timer.callback,
+                receiver: UNDEFINED,
+                args: CallArgs::Empty,
+                construct: false,
+            });
+            return Ok(());
         };
         match step {
             Step::Pump(iterator, resumed) => {
@@ -1440,36 +1517,41 @@ impl<'a, B: ScriptHost> Stack<'a, B> {
                     if !construct && matches!(kind, Function::Print) {
                         // A typed array with a hook of its own converts in a frame
                         // of the script, which prints the converted arguments.
-                        print_frame = BuiltinFrame::print(&args)?;
+                        print_frame = BuiltinFrame::print(args.as_slice())?;
                     }
                     if !construct && matches!(kind, Function::Print) && print_frame.is_none() {
                         // A conversion can throw while formatting a shell argument.
                         // Pass that exception to the caller or promise reaction.
-                        self.tasks.finish(match print(&args) {
+                        self.tasks.finish(match print(args.as_slice()) {
                             Ok(value) => Ok(value),
                             Err(error) => Err(realm.builtin_exception(error)?),
                         });
                         return Ok(());
                     }
                     if print_frame.is_none() {
-                        return self
-                            .tasks
-                            .intrinsic(realm, kind, receiver, &args, construct);
+                        return self.tasks.intrinsic(
+                            realm,
+                            kind,
+                            receiver,
+                            args.as_slice(),
+                            construct,
+                        );
                     }
                 }
                 let (receiver, args, construct, forward) = if needs_forwarding {
                     let mut forwarded = Vec::with_capacity(args.len() + 1);
                     forwarded.push(receiver);
-                    forwarded.extend(args);
+                    args.push_into(&mut forwarded);
                     (
                         function.clone(),
-                        forwarded,
+                        CallArgs::Many(forwarded),
                         false,
                         Some(BuiltinFrame::ForwardBound { construct }),
                     )
                 } else {
                     (receiver, args, construct, None)
                 };
+                let arg_slice = args.as_slice();
                 let mut callback_index = None;
                 let (block, parent) = if let Some(method) = forward {
                     (builtin_code(&mut self.builtins, method)?, None)
@@ -1482,7 +1564,7 @@ impl<'a, B: ScriptHost> Stack<'a, B> {
                 } else if let Some(method) = print_frame {
                     (builtin_code(&mut self.builtins, method)?, None)
                 } else if !construct
-                    && let Some(method) = BuiltinFrame::for_call(object, &args, None)
+                    && let Some(method) = BuiltinFrame::for_call(object, arg_slice, None)
                 {
                     // A job can run after the outermost script returned.
                     // Builtin frames capture no script lexical environment.
@@ -1494,13 +1576,20 @@ impl<'a, B: ScriptHost> Stack<'a, B> {
                         text: &[],
                     };
                     let result = if let Some(method) = object.collection_function() {
-                        runtime.call_collection_function(method, &receiver, &args, site, || {
+                        runtime.call_collection_function(method, &receiver, arg_slice, site, || {
                             self.reflected_caller(&receiver, realm)
                         })
                     } else if !construct && object.is_revoker() {
                         object.revoke().map(|()| UNDEFINED)
                     } else if !construct && let Some(builtin) = object.host_constructor() {
-                        builtin.invoke(runtime, &function, &receiver, &args, CallKind::Call, site)
+                        builtin.invoke(
+                            runtime,
+                            &function,
+                            &receiver,
+                            arg_slice,
+                            CallKind::Call,
+                            site,
+                        )
                     } else {
                         return Err(Error::Unsupported {
                             offset: 0,
@@ -1532,7 +1621,13 @@ impl<'a, B: ScriptHost> Stack<'a, B> {
                 let child = if self.live.len() > MAX_CALLS {
                     Err(Error::StackOverflow)
                 } else {
-                    Activation::new(block.clone(), &args, *available, parent)
+                    Activation::new_pooled(
+                        &mut self.free_registers,
+                        block.clone(),
+                        arg_slice,
+                        *available,
+                        parent,
+                    )
                 };
                 let mut child = match child {
                     Ok(frame) => frame,

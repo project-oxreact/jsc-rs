@@ -130,6 +130,13 @@ pub trait Trace: Sized {
         false
     }
 
+    /// Returns `false` when [`Self::prune`] is guaranteed to be a no-op for
+    /// this payload, allowing the collector to skip both pruning and post-prune
+    /// cost remeasurement on survivors. Defaults to `true` for safety.
+    fn needs_prune(&self) -> bool {
+        true
+    }
+
     /// Called once per scanned survivor after marking and before sweeping, so the
     /// payload can drop edges to cells that are about to be freed. Must not
     /// make a dead cell reachable (it can only read liveness).
@@ -1267,8 +1274,10 @@ impl<T: Trace> Heap<T> {
                 return false;
             }
             report.promoted_cells += usize::from(cell.age == Age::Young);
-            cell.value.prune(&live);
-            self.costs.refresh(&mut self.live_bytes, cell);
+            if cell.value.needs_prune() {
+                cell.value.prune(&live);
+                self.costs.refresh(&mut self.live_bytes, cell);
+            }
             cell.age = if cell.value.can_skip_eden() && (!has_invalid || !invalid.contains(&index))
             {
                 Age::Clean
@@ -1431,6 +1440,19 @@ impl<T: Trace> Heap<T> {
             .total_stale_edges
             .saturating_add(summary.stale_edges as u64);
         self.metrics.last_collection = Some(summary);
+        if crate::observability::is_gc_enabled() {
+            crate::observability::emit(crate::observability::Event::Gc {
+                scope,
+                pause_ns,
+                live_cells: summary.live_cells,
+                live_bytes: summary.live_bytes,
+                freed_cells: summary.freed_cells,
+                freed_bytes: summary.freed_bytes,
+                weaks_cleared: summary.weaks_cleared,
+                weak_refs_cleared: summary.weak_refs_cleared,
+                ephemeron_marks: summary.ephemeron_marks,
+            });
+        }
         summary
     }
 

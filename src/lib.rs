@@ -45,6 +45,7 @@ pub mod number;
 pub mod number_format;
 pub mod numeric;
 pub mod objects;
+pub mod observability;
 pub mod parser;
 pub mod precise_sum;
 pub mod property;

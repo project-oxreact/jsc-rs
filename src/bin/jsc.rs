@@ -12,7 +12,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 const HELP: &str =
-    "Usage: jsc [-d] [-m] [--print-result] [--max-instructions N] [--gc-stats] [--baseline-jit] [--baseline-jit-stats] [--baseline-report] [--baseline-profile] [--baseline-request=entry|fnN] [--dfg-tier [--dfg-tier-stats]] [--ftl-jit [--ftl-jit-stats]] [-e SCRIPT | FILE | -]
+    "Usage: jsc [-d] [-m] [--print-result] [--max-instructions N] [--gc-stats] [--observe-out=PATH] [--baseline-jit] [--baseline-jit-stats] [--baseline-report] [--baseline-profile] [--baseline-request=entry|fnN] [--dfg-tier [--dfg-tier-stats]] [--ftl-jit [--ftl-jit-stats]] [-e SCRIPT | FILE | -]
   -e SCRIPT       Execute JavaScript source
   -m              Execute the input as an ECMAScript module
   --module-file=FILE  Execute FILE as the entry module
@@ -21,6 +21,7 @@ const HELP: &str =
   --print-result  Print the completion value
   --max-instructions N  Set the instruction budget (default 10000000)
   --gc-stats      Print GC collection counts, live bytes, and pause durations on stderr
+  --observe-out=PATH  Write offline JSONL debugger/exception/GC/job events to PATH (or - for stderr)
   --baseline-jit  Execute eligible hot blocks with the Linux x86-64 Baseline JIT
   --baseline-jit-stats  Print Baseline JIT execution stats on stderr (requires --baseline-jit)
   --baseline-report  Print bounded per-function tier diagnostics on stderr (requires --baseline-jit)
@@ -481,12 +482,50 @@ fn write_gc_stats(stats: &jsc_rs::heap::Telemetry) {
     );
 }
 
-struct GcStatsGuard(Option<jsc_rs::heap::TelemetryScope>);
+struct GcStatsGuard {
+    emit_gc_stats: bool,
+    gc_scope: Option<jsc_rs::heap::TelemetryScope>,
+    observe_scope: Option<jsc_rs::observability::ObservabilityScope>,
+    observe_out: Option<String>,
+}
+
+impl GcStatsGuard {
+    fn enter(gc_stats: bool, observe_out: Option<String>) -> Self {
+        let capture_gc = gc_stats || observe_out.is_some();
+        let gc_scope = capture_gc.then(jsc_rs::heap::TelemetryScope::enter);
+        let observe_scope = observe_out.as_ref().map(|_| {
+            jsc_rs::observability::ObservabilityScope::enter(
+                jsc_rs::observability::ObservabilityConfig::default(),
+            )
+        });
+        Self {
+            emit_gc_stats: gc_stats,
+            gc_scope,
+            observe_scope,
+            observe_out,
+        }
+    }
+}
 
 impl Drop for GcStatsGuard {
     fn drop(&mut self) {
-        if let Some(scope) = self.0.take() {
-            write_gc_stats(&scope.finish().unwrap_or_default());
+        let telemetry = self
+            .gc_scope
+            .take()
+            .map(|scope| scope.finish().unwrap_or_default());
+        if self.emit_gc_stats
+            && let Some(stats) = telemetry.as_ref()
+        {
+            write_gc_stats(stats);
+        }
+        if let (Some(scope), Some(dest)) = (self.observe_scope.take(), self.observe_out.take()) {
+            let report = scope.finish();
+            let jsonl = report.to_jsonl(telemetry.as_ref());
+            if dest == "-" {
+                eprint!("{jsonl}");
+            } else if let Err(error) = std::fs::write(&dest, jsonl) {
+                eprintln!("observe-out {dest}: {error}");
+            }
         }
     }
 }
@@ -507,6 +546,7 @@ fn run() -> Result<(), String> {
     let mut dump = false;
     let mut result = false;
     let mut gc_stats = false;
+    let mut observe_out: Option<String> = None;
     let mut ftl = ftl::Options::default();
     let mut baseline_jit = false;
     let mut baseline_stats = false;
@@ -580,6 +620,20 @@ fn run() -> Result<(), String> {
             }
             Some("--print-result") => result = true,
             Some("--gc-stats") => gc_stats = true,
+            Some(arg) if arg.starts_with("--observe-out=") => {
+                let path = &arg["--observe-out=".len()..];
+                if path.is_empty() {
+                    return Err("--observe-out requires a non-empty path or '-'".into());
+                }
+                observe_out = Some(path.to_owned());
+            }
+            Some("--observe-out") => {
+                let path = args
+                    .next()
+                    .filter(|p| !p.is_empty())
+                    .ok_or("--observe-out requires a non-empty path or '-'")?;
+                observe_out = Some(path);
+            }
             Some("--max-instructions") => {
                 budget = args
                     .next()
@@ -713,7 +767,7 @@ fn run() -> Result<(), String> {
             dump_code(&graph.bytecode().bytes)?;
         }
         let requests = resolve_baseline_requests(graph.function_count(), &baseline_requests)?;
-        let _gc_stats_guard = GcStatsGuard(gc_stats.then(jsc_rs::heap::TelemetryScope::enter));
+        let _gc_stats_guard = GcStatsGuard::enter(gc_stats, observe_out.clone());
         let outcome = if auto_jit {
             auto_jit::Options {
                 enabled: auto_jit,
@@ -776,7 +830,7 @@ fn run() -> Result<(), String> {
         dump_code(&script.bytecode().bytes)?;
     }
     let requests = resolve_baseline_requests(script.function_count(), &baseline_requests)?;
-    let _gc_stats_guard = GcStatsGuard(gc_stats.then(jsc_rs::heap::TelemetryScope::enter));
+    let _gc_stats_guard = GcStatsGuard::enter(gc_stats, observe_out);
     let outcome = if auto_jit {
         auto_jit::Options {
             enabled: auto_jit,

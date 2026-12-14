@@ -108,7 +108,7 @@ impl Tasks {
         self.next = Some(Step::Call {
             function: constructor.clone(),
             receiver: constructor,
-            args: vec![executor],
+            args: CallArgs::One(executor),
             construct: true,
         });
         Ok(())

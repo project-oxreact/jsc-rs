@@ -2827,8 +2827,11 @@ impl<'a> Compiler<'a> {
         });
         let start = self.locals;
         match &stmt.kind {
-            // Without an attached debugger a debugger statement has no effect.
-            StmtKind::Empty | StmtKind::Debugger => {}
+            StmtKind::Empty => {}
+            // Without an attached observability observer op_debug is a no-op.
+            StmtKind::Debugger => {
+                self.emit("op_debug", &[Unsigned(3), Register(0)])?;
+            }
             StmtKind::PatternDeclaration(pattern) => self.pattern_declaration(p, pattern, next)?,
             StmtKind::Class(class) => self.class_declaration(p, class, offset, next)?,
             StmtKind::ForIn { left, right, body } => {

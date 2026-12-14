@@ -467,6 +467,10 @@ impl Trace for Object {
         self.visit_ephemerons(|key, value| tracer.ephemeron(key, value));
     }
 
+    fn needs_prune(&self) -> bool {
+        self.collection.is_some()
+    }
+
     fn prune(&mut self, live: &crate::heap::Liveness<'_>) {
         match self.collection.as_deref_mut() {
             Some(Collection::Registry(registry)) => registry.prune(live),

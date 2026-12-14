@@ -166,6 +166,7 @@ mod tests {
             frames: vec![Some(caller), Some(child)],
             live: vec![0, 1],
             free: vec![],
+            free_registers: Vec::new(),
             #[cfg(feature = "baseline-jit")]
             next_activation_id: 2,
             #[cfg(feature = "baseline-jit")]

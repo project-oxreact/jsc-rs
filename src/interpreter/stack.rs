@@ -619,13 +619,26 @@ impl<'a, B> Activation<'a, B> {
         available: usize,
         parent: Option<Link>,
     ) -> Result<Self, Error> {
+        let mut empty = Vec::new();
+        Self::new_pooled(&mut empty, block, args, available, parent)
+    }
+
+    fn new_pooled(
+        pool: &mut Vec<Vec<RuntimeValue>>,
+        block: Code<'a, B>,
+        args: &[RuntimeValue],
+        available: usize,
+        parent: Option<Link>,
+    ) -> Result<Self, Error> {
         let size = block
             .locals
             .checked_add(FIRST_ARGUMENT)
             .and_then(|n| n.checked_add(block.parameters.max(args.len())))
             .filter(|&n| n <= available)
             .ok_or(Error::StackOverflow)?;
-        let mut registers = vec![RuntimeValue::Scalar(Word::UNDEFINED); size];
+        let mut registers = pool.pop().unwrap_or_default();
+        registers.clear();
+        registers.resize(size, RuntimeValue::Scalar(Word::UNDEFINED));
         let formals = &mut registers[block.locals + FIRST_ARGUMENT..];
         // Retain surplus actuals and pad missing formals independently of
         // the observable argument count. Both consume the stack budget.
@@ -876,6 +889,8 @@ struct Stack<'a, B> {
     frames: Vec<Option<Activation<'a, B>>>,
     live: Vec<usize>,
     free: Vec<usize>,
+    // Bounded register-buffer pool reused across repeated non-capturing calls.
+    free_registers: Vec<Vec<RuntimeValue>>,
     #[cfg(feature = "baseline-jit")]
     next_activation_id: u64,
     #[cfg(feature = "baseline-jit")]
@@ -920,10 +935,22 @@ impl<'a, B: Copy> Stack<'a, B> {
         let child = if self.live.len() > MAX_CALLS {
             Err(Error::StackOverflow)
         } else {
-            match Activation::new(callee.clone(), args, *available, Some(parent)) {
+            match Activation::new_pooled(
+                &mut self.free_registers,
+                callee.clone(),
+                args,
+                *available,
+                Some(parent),
+            ) {
                 Err(Error::StackOverflow) => {
                     self.reclaim(realm, available, pending_call)?;
-                    Activation::new(callee, args, *available, Some(parent))
+                    Activation::new_pooled(
+                        &mut self.free_registers,
+                        callee,
+                        args,
+                        *available,
+                        Some(parent),
+                    )
                 }
                 result => result,
             }
@@ -1319,7 +1346,13 @@ impl<'a, B: Copy> Stack<'a, B> {
             frame.job_callback = false;
             self.retired_words = self.retired_words.saturating_add(frame.words());
         } else {
-            *available += slot.take().unwrap().words();
+            let mut dropped = slot.take().unwrap();
+            *available += dropped.words();
+            // Clear immediately so no RuntimeValue roots are ever retained in the pool.
+            if dropped.registers.capacity() <= 128 && self.free_registers.len() < 32 {
+                dropped.registers.clear();
+                self.free_registers.push(dropped.registers);
+            }
             self.free.push(id);
         }
     }
@@ -1436,7 +1469,27 @@ impl<'a, B: Copy> Stack<'a, B> {
         offset: usize,
         value: RuntimeValue,
     ) -> Result<(), Error> {
-        if let Some(value) = unwind(self, available, offset, value)? {
+        let observe = crate::observability::is_exceptions_enabled().then(|| {
+            if let Some(frame) = self.last_mut() {
+                frame.call_site = offset;
+            }
+            let location = self.active_location(offset);
+            let depth = self.live.len();
+            let description = value
+                .try_display(crate::interpreter::HOST_STRING_LIMIT)
+                .unwrap_or_else(|_| "<exception>".to_owned());
+            (location, depth, description)
+        });
+        let uncaught = unwind(self, available, offset, value)?;
+        if let Some((location, depth, description)) = observe {
+            crate::observability::emit(crate::observability::Event::Exception {
+                caught: uncaught.is_none(),
+                depth,
+                description,
+                location,
+            });
+        }
+        if let Some(value) = uncaught {
             self.completion = Some(Err(Error::Thrown { offset, value }));
         }
         Ok(())
@@ -2776,6 +2829,7 @@ impl<'a, B: ScriptHost> Machine<'a, B> {
             frames: vec![Some(entry)],
             live: vec![0],
             free: Vec::new(),
+            free_registers: Vec::new(),
             #[cfg(feature = "baseline-jit")]
             next_activation_id: 1,
             #[cfg(feature = "baseline-jit")]
@@ -5102,6 +5156,25 @@ fn drive_in_place<B: ScriptHost>(
             }
             #[cfg(any(feature = "baseline-jit", feature = "dfg-tier"))]
             Exit::LoopOsr { .. } => unreachable!("LoopOsr handled before exit dispatch"),
+            Exit::Debug {
+                offset,
+                resume,
+                hook,
+            } => {
+                active.call_site = offset;
+                active.pc = resume;
+                if crate::observability::is_debugger_enabled() {
+                    let location = stack.active_location(offset);
+                    let depth = stack.live.len();
+                    crate::observability::emit(crate::observability::Event::Debugger {
+                        hook: crate::observability::DebugHook::from_raw(hook)
+                            .unwrap_or(crate::observability::DebugHook::DidReachDebuggerStatement),
+                        depth,
+                        location,
+                    });
+                }
+                continue;
+            }
         }
     };
     Ok(idle)
