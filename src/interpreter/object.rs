@@ -790,18 +790,71 @@ impl ObjectRef {
         self.0.realm.dates.set(self.0.id, time);
     }
 
+    /// A present own data element of an array, read without forming its key.
+    /// `None` leaves holes, accessors, other objects and other keys to the
+    /// ordinary algorithm, before anything observable happens.
+    pub(super) fn own_element(&self, key: Word) -> Result<Option<R>, Error> {
+        let Some(index) = array_slot(key) else {
+            return Ok(None);
+        };
+        let Root { realm, id, .. } = &*self.0;
+        match realm
+            .space
+            .cached_array_element(*id, index)
+            .map_err(|_| Error::Heap)?
+        {
+            Some(Property::Data { value, .. }) => realm.load(value).map(Some),
+            _ => Ok(None),
+        }
+    }
+
+    /// Overwrites a present writable own element of an array. `false` leaves
+    /// the whole store to the ordinary algorithm.
+    pub(in crate::interpreter) fn set_own_element(
+        &self,
+        key: Word,
+        value: &R,
+    ) -> Result<bool, Error> {
+        let Some(index) = array_slot(key) else {
+            return Ok(false);
+        };
+        let Root { realm, id, .. } = &*self.0;
+        if !matches!(
+            realm
+                .space
+                .cached_array_element(*id, index)
+                .map_err(|_| Error::Heap)?,
+            Some(Property::Data { writable: true, .. })
+        ) {
+            return Ok(false);
+        }
+        let cell = realm.store(value.clone())?;
+        realm
+            .space
+            .cached_array_element_put(*id, index, cell)
+            .map_err(|_| Error::Heap)
+    }
+
     /// Read a string-keyed property of a result, preserving object identity.
     pub fn get(&self, key: &[u16]) -> Result<R, Error> {
-        if self.is_callback()
+        self.get_named(PropertyKey::string(key))
+    }
+
+    /// [`Self::get`] for a caller that already holds the key.
+    pub(super) fn get_named(&self, property: PropertyKey) -> Result<R, Error> {
+        let Some(key) = property.as_string() else {
+            return self.get_symbol(&property);
+        };
+        if ["name", "length"]
+            .iter()
+            .any(|name| key.iter().copied().eq(name.encode_utf16()))
+            && self.is_callback()
             && !self.is_bound()
             && !self.callback_info().is_some_and(|info| info.class_member)
             && self.host_constructor().is_none()
-            && ["name", "length"]
-                .iter()
-                .any(|name| key.iter().copied().eq(name.encode_utf16()))
             // Function literals in fields have explicit name and length
             // descriptors.
-            && !self.has(PropertyKey::string(key))?
+            && !self.has(property.clone())?
         {
             return Err(Error::Unsupported {
                 offset: 0,
@@ -814,14 +867,13 @@ impl ObjectRef {
         if let Some(value) = self.wasm_get(key)? {
             return Ok(value);
         }
-        let property = PropertyKey::string(key);
         if let Some(proxy) = self.prototype_proxy_before(&property)? {
             return proxy.proxy_get_with_receiver(property, R::Object(self.clone()));
         }
         let Root { realm, id, .. } = &*self.0;
         let value = realm
             .space
-            .get(*id, &PropertyKey::string(key), *id)
+            .get(*id, &property, *id)
             .map_err(|error| match error {
                 ObjError::UnsupportedProxy => proxy::unsupported(),
                 ObjError::ScriptAccessor { .. } => realm.accessor_call(error, false),
@@ -869,10 +921,10 @@ impl ObjectRef {
         &self,
         key: &PropertyKey,
     ) -> Result<Option<ObjectRef>, Error> {
-        if self.is_proxy() {
+        let realm = &self.0.realm;
+        if !realm.space.has_proxies() || self.is_proxy() {
             return Ok(None);
         }
-        let realm = &self.0.realm;
         let mut cursor = Some(self.0.id);
         while let Some(step) = cursor {
             if step != self.0.id
@@ -986,10 +1038,9 @@ impl ObjectRef {
         {
             return Ok(());
         }
-        // An absent element of an array or arguments object can only reach a
-        // `set` trap once a proxy exists, so skip their walk until then.
-        if !self.is_typed()
-            && (realm.space.has_proxies() || !self.is_array()? && !self.is_arguments())
+        // The walk only looks for a proxy that would observe the store.
+        if realm.space.has_proxies()
+            && !self.is_typed()
             && realm
                 .space
                 .get_own_property(*id, &key)
@@ -1147,6 +1198,7 @@ impl R {
                 let units = self.try_string_units(HOST_STRING_LIMIT)?;
                 Ok(PropertyKey::string(&*units))
             }
+            R::Scalar(word) if let Some(key) = index_key_of(*word) => Ok(key),
             R::Scalar(_) | R::BigInt(_) => Ok(PropertyKey::from(self.to_string())),
             R::Symbol(symbol) => symbol.symbol_id().map(PropertyKey::symbol),
             R::RegExp { .. } => Err(Error::Property),
@@ -1165,6 +1217,7 @@ impl R {
                 let units = self.try_string_units(HOST_STRING_LIMIT)?;
                 Ok(PropertyKey::string(units.into_owned()))
             }
+            R::Scalar(word) if let Some(key) = index_key_of(*word) => Ok(key),
             R::Scalar(_) | R::BigInt(_) => Ok(PropertyKey::from(self.to_string())),
             R::Symbol(symbol) => symbol.symbol_id().map(PropertyKey::symbol),
             R::Object(object) if let Some(symbol) = object.wrapper_primitive()? => {
@@ -1202,6 +1255,11 @@ impl R {
     }
 
     pub(super) fn get(&self, property: &R) -> Result<R, Error> {
+        if let (R::Object(object), R::Scalar(word)) = (self, property)
+            && let Some(value) = object.own_element(*word)?
+        {
+            return Ok(value);
+        }
         let key = property.key()?;
         // A symbol reads every member from `Symbol.prototype`, with itself as
         // the receiver of a getter.
@@ -1218,10 +1276,7 @@ impl R {
             return symbol.0.realm.read_primitive(self, &key);
         }
         match self {
-            R::Object(o) => match key.as_string() {
-                Some(name) => o.get(name),
-                None => o.get_symbol(&key),
-            },
+            R::Object(o) => o.get_named(key),
             R::Symbol(_) => unreachable!("a symbol is read through Symbol.prototype"),
             R::String(s) if key == PropertyKey::from("length") => {
                 Ok(Word::from_u32(s.len() as u32).into())
@@ -1256,6 +1311,29 @@ impl R {
             _ => Ok(true),
         }
     }
+}
+
+/// The array index a number names, when it names one.
+fn array_slot(key: Word) -> Option<u32> {
+    super::string_fast_path::scalar_array_index(key)
+        .and_then(|index| u32::try_from(index).ok())
+        .filter(|&index| index < u32::MAX)
+}
+
+/// The key of a number that is a `u32`: its decimal digits.
+fn index_key_of(key: Word) -> Option<PropertyKey> {
+    let mut rest = u32::try_from(super::string_fast_path::scalar_array_index(key)?).ok()?;
+    let mut digits = [0u16; 10];
+    let mut start = digits.len();
+    loop {
+        start -= 1;
+        digits[start] = u16::from(b'0') + (rest % 10) as u16;
+        rest /= 10;
+        if rest == 0 {
+            break;
+        }
+    }
+    Some(PropertyKey::string(&digits[start..]))
 }
 
 // Ordinals follow Source/JavaScriptCore/runtime/ErrorType.h at the pin.
@@ -1528,6 +1606,29 @@ impl Realm {
         Some(object)
     }
 
+    /// The receiver of a cached access of `key`, when its slots answer as the
+    /// ordinary algorithm would. A proxy, typed or WebAssembly object answers
+    /// outside its shape. Numeric keys, and the `name` and `length` of anything
+    /// but an array, keep the full list of exclusions above: functions,
+    /// arguments and primitive wrappers treat them specially. Probing those
+    /// side tables costs far more than the guarded slot read, so other names
+    /// skip it.
+    fn cacheable<'a>(base: &'a R, key: &crate::property::PropertyKey) -> Option<&'a ObjectRef> {
+        let R::Object(object) = base else {
+            return None;
+        };
+        let special = crate::objects::may_be_numeric(key)
+            || key.as_string().is_some_and(|units| {
+                ["name", "length"]
+                    .iter()
+                    .any(|name| units.iter().copied().eq(name.encode_utf16()))
+            }) && !object.has_array_storage();
+        if special {
+            return Self::ordinary_for_cache(base);
+        }
+        (!object.is_proxy() && object.typed_slot().is_none() && !object.is_wasm()).then_some(object)
+    }
+
     /// Revalidates any recorded own-data receiver case against `base` and
     /// returns the slot value for the one case whose shape is current.
     ///
@@ -1540,7 +1641,7 @@ impl Realm {
         base: &R,
         cache: &crate::inline_cache::PropertyInlineCache,
     ) -> Result<Option<R>, Error> {
-        if Self::ordinary_for_cache(base).is_none() {
+        if Self::cacheable(base, cache.key()).is_none() {
             return Ok(None);
         }
         for hit in cache.own_receiver_hits() {
@@ -1559,7 +1660,7 @@ impl Realm {
         base: &R,
         cache: &crate::inline_cache::PropertyInlineCache,
     ) -> Result<Option<crate::inline_cache::MonoReceiverHit>, Error> {
-        if Self::ordinary_for_cache(base).is_none() {
+        if Self::cacheable(base, cache.key()).is_none() {
             return Ok(None);
         }
         let R::Object(object) = base else {
@@ -1657,7 +1758,7 @@ impl Realm {
     ) -> Result<(CachedGet, bool), Error> {
         use crate::inline_cache::Decision;
 
-        let Some(object) = Self::ordinary_for_cache(base) else {
+        let Some(object) = Self::cacheable(base, key) else {
             return Ok((CachedGet::Ineligible, false));
         };
         if cache.key() == key {
@@ -1770,7 +1871,7 @@ impl Realm {
     ) -> Result<(CachedIn, bool), Error> {
         use crate::inline_cache::Decision;
 
-        let Some(object) = Self::ordinary_for_cache(base) else {
+        let Some(object) = Self::cacheable(base, key) else {
             return Ok((CachedIn::Ineligible, false));
         };
         if cache.key() == key {
@@ -1864,7 +1965,7 @@ impl Realm {
     ) -> Result<(CachedPut, bool), Error> {
         use crate::inline_cache::{Decision, Holder, SlowReason};
 
-        let Some(object) = Self::ordinary_for_cache(base) else {
+        let Some(object) = Self::cacheable(base, key) else {
             return Ok((CachedPut::Ineligible, false));
         };
         if cache.key() == key {

@@ -1400,6 +1400,13 @@ where
                                 } else {
                                     (read(1)?, op == "put_by_val_direct", strict())
                                 };
+                                if !direct
+                                    && let RuntimeValue::Object(object) = &base
+                                    && let RuntimeValue::Scalar(word) = &key_val
+                                    && object.set_own_element(*word, &read(2)?)?
+                                {
+                                    return Ok(None);
+                                }
                                 let key = key_val.key()?;
                                 let value = read(2)?;
                                 if !direct

@@ -313,7 +313,7 @@ pub trait IndexedElements {
 pub const MAX_INDEXED_KEYS: usize = 1 << 16;
 
 /// Whether `key` could be a canonical numeric string, which is cheap to rule out.
-fn may_be_numeric(key: &PropertyKey) -> bool {
+pub(crate) fn may_be_numeric(key: &PropertyKey) -> bool {
     key.as_string()
         .and_then(|units| units.first())
         .is_some_and(|&unit| matches!(unit, 0x30..=0x39 | 0x2D | 0x49 | 0x4E))
@@ -543,6 +543,18 @@ const fn prototype_id(handle: Handle) -> PrototypeId {
 impl Default for ObjectSpace {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl Object {
+    /// Whether the slot a guarded case names is this object's whole answer.
+    /// The shape and its token pin the key to the offset. A proxy traps every
+    /// access and a module namespace reads a binding, whatever their shape.
+    fn admits(&self, hit: MonoReceiverHit, shapes: &ShapeGraph) -> bool {
+        self.shape == hit.guard.shape()
+            && self.proxy.is_none()
+            && !self.module_namespace
+            && hit.guard.is_valid(shapes)
     }
 }
 
@@ -1499,12 +1511,12 @@ impl ObjectSpace {
 
     /// A present own array element for an indexed cache. `None` means a hole,
     /// an out-of-range index or a non-array, so the ordinary algorithm runs.
+    /// A proxy is a non-array here: it has no element storage of its own.
     pub(crate) fn cached_array_element(
         &self,
         object: Value,
         index: u32,
     ) -> Result<Option<Property<Value>>, ObjError> {
-        self.object(object)?;
         Ok(self.vm.read(object, |o| o.cached_element(index))?)
     }
 
@@ -1534,7 +1546,7 @@ impl ObjectSpace {
         self.object(object)?;
         let shapes = self.shapes.borrow();
         Ok(self.vm.read(object, |o| {
-            if o.shape != hit.guard.shape() || !hit.guard.is_valid(&shapes) {
+            if !o.admits(hit, &shapes) {
                 return None;
             }
             match o.props.get_by_offset(index) {
@@ -1557,7 +1569,7 @@ impl ObjectSpace {
         self.require_live(value)?;
         let shapes = self.shapes.borrow();
         Ok(self.vm.write(object, |o| {
-            if o.shape != hit.guard.shape() || !hit.guard.is_valid(&shapes) {
+            if !o.admits(hit, &shapes) {
                 return false;
             }
             o.props.write_data_by_offset(index, value)
@@ -1578,7 +1590,7 @@ impl ObjectSpace {
         self.object(object)?;
         let shapes = self.shapes.borrow();
         Ok(self.vm.read(object, |o| {
-            if o.shape != hit.guard.shape() || !hit.guard.is_valid(&shapes) {
+            if !o.admits(hit, &shapes) {
                 return None;
             }
             Some(matches!(
@@ -1600,7 +1612,7 @@ impl ObjectSpace {
         self.object(object)?;
         let shapes = self.shapes.borrow();
         Ok(self.vm.read(object, |o| {
-            if o.shape != hit.guard.shape() || !hit.guard.is_valid(&shapes) {
+            if !o.admits(hit, &shapes) {
                 return None;
             }
             Some(o.props.get_by_offset(index).is_some())

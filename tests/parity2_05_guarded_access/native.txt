@@ -1,0 +1,31 @@
+deleted  false
+restored 3 true
+accessor 4 4 2 4
+readonly 5 TypeError
+frozen 6 TypeError
+proto inherited inherited
+shadowed own
+swapped other
+alternating 12c12c12c
+function static fn 2 true
+bound bound bound fn 1
+class k K 0 k2 k2
+proxy trap trap false get x,set x,get x,has x
+proxy prototype trap false
+arguments  2 
+arguments own a
+typed typed 3 t2 
+wrapper wrapped 4 w2
+array array 3 
+primitive  3 
+element 10 10     
+hole proto proto 102 false
+hole after  y 5
+setter 5
+accessor element getter getter 104
+readonly element  TypeError
+frozen element 1 TypeError  1
+proxy array 7 8 string 0,set string 0,string 0
+stored 40 t0 t39
+keys 0,4294967295,1e+21,-1,2.5
+observed added,5 true true
