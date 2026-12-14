@@ -42,6 +42,7 @@ def make_repo(root: pathlib.Path) -> pathlib.Path:
         "test/status/timeout.js": "timeout\n",
         "test/status/unsupported.js": "unsupported\n",
         "test/status/excluded.js": "excluded\n",
+        "test/signals/signal.js": "signal\n",
         "harness/not-a-test.js": "harness\n",
     }
     for relative, text in files.items():
@@ -76,6 +77,8 @@ rows = []
 counts = {}
 for path in args.paths:
     name = path.rsplit('/', 1)[-1]
+    if 'signal' in name:
+        os.kill(os.getpid(), 15)
     status = ('missing-blob' if 'missing' in name else
               'timeout' if 'timeout' in name else
               'unsupported' if 'unsupported' in name else
@@ -117,6 +120,7 @@ def test_enumerate_and_shards(repo: pathlib.Path) -> None:
             "test/a/three.js",
             "test/a/two.js",
             "test/b/six.js",
+            "test/signals/signal.js",
             "test/status/excluded.js",
             "test/status/missing.js",
             "test/status/timeout.js",
@@ -127,8 +131,14 @@ def test_enumerate_and_shards(repo: pathlib.Path) -> None:
     filtered = suite_driver.enumerate_paths(str(repo), "HEAD", ["test/a"])
     check(filtered == ["test/a/one.js", "test/a/three.js", "test/a/two.js"], "prefix filter")
     parts = suite_driver.shards(paths, 2)
-    check(len(parts) == 4 and parts[0] == paths[:2] and parts[-1] == paths[-2:], "stable shards")
+    check(len(parts) == 5 and parts[0] == paths[:2] and parts[-1] == paths[8:], "stable shards")
     check(suite_driver.shards(paths, 10) == [paths], "single short shard")
+    suite_driver.validate_plan(paths, parts)
+    try:
+        suite_driver.validate_plan(paths + [paths[0]], suite_driver.shards(paths + [paths[0]], 2))
+        check(False, "duplicate plan rejected")
+    except SystemExit as error:
+        check(error.code == 2, "duplicate plan exits 2")
 
 
 def main() -> int:
@@ -164,6 +174,15 @@ def main() -> int:
         second = run_driver(*base, "--resume", env={"FAKE_LOG": str(log)})
         check(second.returncode == 0, f"resume: {second.stderr}")
         check(log.read_text().splitlines() == before, "resume reused completed shards")
+        check(len(before) == len(set(before)), "no path replayed across shards")
+
+        # Truncate a completed shard: resume must not reuse it.
+        truncated = out / "shard-0001.tsv"
+        header = truncated.read_text().splitlines()[0] + "\n"
+        truncated.write_text(header)
+        resumed_again = run_driver(*base, "--resume", env={"FAKE_LOG": str(log)})
+        check(resumed_again.returncode == 0, f"truncated resume: {resumed_again.stderr}")
+        check(len(log.read_text().splitlines()) > len(before), "truncated shard reruns")
 
         changed = root / "rust-changed.bin"
         changed.write_bytes(b"rust-changed")
@@ -201,6 +220,19 @@ def main() -> int:
             ]
         )
         check(refused_runner.returncode == 2, "changed runner refuses resume")
+
+        signal_out = root / "signal-out"
+        signal = run_driver(
+            *[
+                "--native", str(native), "--rust", str(rust), "--webkit", str(repo),
+                "--runner", str(faux), "--pin", "HEAD", "--prefix", "test/signals",
+                "--shard-size", "1", "--out-dir", str(signal_out),
+            ]
+        )
+        check(signal.returncode == 1, "signal shard is not a pass")
+        signal_summary = json.loads((signal_out / "summary.json").read_text())
+        check(signal_summary["complete"] is False, "signal summary incomplete")
+        check(signal_summary["status_counts"].get("driver:driver-error") == 1, "signal classified")
 
         dry = run_driver(
             "--native", str(native), "--rust", str(rust), "--webkit", str(repo),

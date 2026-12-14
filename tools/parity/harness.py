@@ -150,6 +150,16 @@ def load_suites(path: pathlib.Path) -> dict:
     suites = data.get("suites")
     if not isinstance(suites, dict) or not suites:
         fail("suite file needs a non-empty suites object")
+    for name, suite in suites.items():
+        if not isinstance(name, str) or not name:
+            fail("suite names must be non-empty strings")
+        command = suite.get("command")
+        if (
+            not isinstance(command, list)
+            or not command
+            or not all(isinstance(part, str) and part for part in command)
+        ):
+            fail(f"suite {name!r} needs a non-empty string command")
     return data
 
 
@@ -175,7 +185,7 @@ def run_suite(name: str, suite: dict, timeout: int) -> dict:
         )
         status = "pass" if process.returncode == 0 else "fail"
         stdout, stderr, code = process.stdout, process.stderr, process.returncode
-        state = "exit"
+        state = "exit" if code >= 0 else "signal"
     except subprocess.TimeoutExpired as expired:
         status = "fail"
         stdout = expired.stdout or b""
@@ -197,6 +207,7 @@ def run_suite(name: str, suite: dict, timeout: int) -> dict:
         "status": status,
         "state": state,
         "exit": code,
+        "signal": (-code) if isinstance(code, int) and code < 0 else None,
         "seconds": elapsed,
         "command": command,
         "description": suite.get("description"),
@@ -272,6 +283,9 @@ def main() -> int:
     unknown = [name for name in selected if name not in suites["suites"]]
     if unknown:
         fail("unknown suites: " + ", ".join(unknown))
+    duplicates = sorted({name for name in selected if selected.count(name) > 1})
+    if duplicates:
+        fail("duplicate suite requests: " + ", ".join(duplicates))
 
     records = []
     for name in selected:
