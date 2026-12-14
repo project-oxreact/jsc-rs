@@ -442,10 +442,7 @@ impl Compiler<'_> {
             .branch(opcode("op_jfalse"), &[Register(is_dur)], not_duration)?;
         let overflow = self
             .temporal_read_overflow(opts_arg, "options argument is not an object or undefined")?;
-        let added = self.temporal_host(
-            branded,
-            &[receiver, dur_arg, overflow],
-        )?;
+        let added = self.temporal_host(branded, &[receiver, dur_arg, overflow])?;
         self.mov(result, added)?;
         self.out.branch(opcode("op_jmp"), &[], done)?;
 

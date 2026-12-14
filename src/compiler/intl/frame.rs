@@ -479,3 +479,27 @@ impl Compiler<'_> {
         ))
     }
 }
+
+impl Compiler<'_> {
+    pub(in crate::compiler) fn intl_service_construct(
+        &mut self,
+        service: crate::intl::Service,
+        construct: bool,
+    ) -> Result<(i32, usize)> {
+        match service {
+            crate::intl::Service::List => self.intl_list_construct(construct),
+            crate::intl::Service::Relative => self.intl_relative_construct(construct),
+        }
+    }
+
+    pub(in crate::compiler) fn intl_service_method(
+        &mut self,
+        service: crate::intl::Service,
+        name: &'static str,
+    ) -> Result<(i32, usize)> {
+        match service {
+            crate::intl::Service::List => self.intl_list_method(name),
+            crate::intl::Service::Relative => self.intl_relative_method(name),
+        }
+    }
+}

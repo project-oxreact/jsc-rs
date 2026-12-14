@@ -975,10 +975,10 @@ impl Compiler<'_> {
             }
             IntlCollatorConstruct(construct) => return self.intl_collator_construct(construct),
             IntlCollatorMethod(name) => return self.intl_collator_method(name),
-            IntlListConstruct(construct) => return self.intl_list_construct(construct),
-            IntlRelativeConstruct(construct) => return self.intl_relative_construct(construct),
-            IntlListMethod(name) => return self.intl_list_method(name),
-            IntlRelativeMethod(name) => return self.intl_relative_method(name),
+            IntlServiceConstruct(service, construct) => {
+                return self.intl_service_construct(service, construct);
+            }
+            IntlServiceMethod(service, name) => return self.intl_service_method(service, name),
             IntlNumberConstruct(construct) => return self.intl_number_construct(construct),
             IntlNumberMethod(name) => return self.intl_number_method(name),
             IntlDateTimeConstruct => return self.intl_datetime_construct(),

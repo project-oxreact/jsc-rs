@@ -49,13 +49,38 @@ impl LocaleSlots {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct ServiceRoots {
+    list: Value,
+    relative: Value,
+}
+impl ServiceRoots {
+    pub(super) fn roots(self) -> impl Iterator<Item = Value> {
+        [self.list, self.relative].into_iter()
+    }
+}
+
+impl Runtime<'_> {
+    pub(crate) fn intl_service(
+        &self,
+        service: crate::intl::Service,
+        name: &str,
+        args: &[R],
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        match service {
+            crate::intl::Service::List => self.intl_list_format(name, args, site),
+            crate::intl::Service::Relative => self.intl_relative_time_format(name, args, site),
+        }
+    }
+}
+
 /// The realm roots the `Intl` namespace owns.
 pub(super) struct IntlRoots {
     pub(super) namespace: Value,
     pub(super) collator: Value,
     pub(super) collator_compare: Value,
-    pub(super) list_format: Value,
-    pub(super) relative_time_format: Value,
+    pub(super) services: ServiceRoots,
     pub(super) number_format: Value,
     pub(super) number_format_target: Value,
     pub(super) date_time_format: Value,
@@ -305,8 +330,10 @@ impl Realm {
         Ok(IntlRoots {
             collator,
             collator_compare,
-            list_format,
-            relative_time_format,
+            services: ServiceRoots {
+                list: list_format,
+                relative: relative_time_format,
+            },
             number_format,
             number_format_target: method("")?,
             date_time_format,

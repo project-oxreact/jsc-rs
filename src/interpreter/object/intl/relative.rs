@@ -43,7 +43,10 @@ impl Realm {
             self.dynamic_intrinsic(
                 function,
                 name,
-                HostConstructor::Builtin(BuiltinFrame::IntlRelativeMethod(name)),
+                HostConstructor::Builtin(BuiltinFrame::IntlServiceMethod(
+                    crate::intl::Service::Relative,
+                    name,
+                )),
             )
         };
         define(
@@ -53,9 +56,10 @@ impl Realm {
             true,
         )?;
         self.name_intrinsic(ctor, function, "RelativeTimeFormat", 0.)?;
-        self.host_constructors
-            .borrow_mut()
-            .insert(ctor, HostConstructor::IntlRelativeTimeFormat);
+        self.host_constructors.borrow_mut().insert(
+            ctor,
+            HostConstructor::IntlService(crate::intl::Service::Relative),
+        );
         define(namespace, "RelativeTimeFormat", ctor, true)?;
         define(ctor, "prototype", prototype, false)?;
         self.define_tag(prototype, "Intl.RelativeTimeFormat")?;
@@ -143,7 +147,7 @@ impl Runtime<'_> {
                         .map_err(|_| self.throw_range_error("invalid relative time locale", site))?;
                 let parent = match &args[1] {
                     R::Object(o) => o.identity(),
-                    _ => realm.constructor_roots(first)?.relative_time_format,
+                    _ => realm.constructor_roots(first)?.services.relative,
                 };
                 realm.collect()?;
                 let id = realm

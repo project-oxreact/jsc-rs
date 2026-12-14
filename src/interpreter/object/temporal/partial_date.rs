@@ -130,7 +130,9 @@ impl Runtime<'_> {
         let parent = match derived {
             Some((_, R::Object(o))) if o.is_proxy() => return Err(proxy::unsupported()),
             Some((_, R::Object(o))) => o.identity(),
-            Some((target, _)) => self.realm.constructor_roots(target)?.temporal_roots.partial[index],
+            Some((target, _)) => {
+                self.realm.constructor_roots(target)?.temporal_roots.partial[index]
+            }
             None => self.realm.prototypes()?.temporal_roots.partial[index],
         };
         self.realm.collect()?;
@@ -239,7 +241,9 @@ impl Runtime<'_> {
                 let duration = slot(0)?.difference(slot(1)?, options).map_err(error)?;
                 self.create_duration_intrinsic(duration)
             }
-            PartialOp::AddDuration(subtract) | PartialOp::AddFields(subtract) | PartialOp::AddString(subtract) => {
+            PartialOp::AddDuration(subtract)
+            | PartialOp::AddFields(subtract)
+            | PartialOp::AddString(subtract) => {
                 let duration = if matches!(op, PartialOp::AddDuration(_)) {
                     self.duration_slot(&args[1]).ok_or(Error::Heap)?
                 } else if matches!(op, PartialOp::AddString(_)) {

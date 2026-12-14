@@ -155,7 +155,10 @@ impl TemporalRoots {
     pub(super) fn values(self) -> impl Iterator<Item = Value> {
         [
             self.namespace,
-            self.partial[0], self.partial[1], self.partial[2], self.partial[3],
+            self.partial[0],
+            self.partial[1],
+            self.partial[2],
+            self.partial[3],
             self.plain_date_prototype,
             self.plain_date_constructor,
             self.instant_prototype,
