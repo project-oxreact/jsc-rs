@@ -22,6 +22,82 @@ pub const SUPPORTED_LOCALES: &[&str] = &["en-US"];
 /// Locale used when the requested list matches nothing.
 pub const DEFAULT_LOCALE: &str = "en-US";
 
+/// Observable read order after localeMatcher. Keep argument positions in
+/// intl_datetime_create in sync with this list.
+pub(crate) const OPTION_KEYS: [&str; 19] = [
+    "calendar",
+    "numberingSystem",
+    "hour12",
+    "hourCycle",
+    "timeZone",
+    "weekday",
+    "era",
+    "year",
+    "month",
+    "day",
+    "dayPeriod",
+    "hour",
+    "minute",
+    "second",
+    "fractionalSecondDigits",
+    "timeZoneName",
+    "formatMatcher",
+    "dateStyle",
+    "timeStyle",
+];
+
+pub(crate) fn validate_option(name: &str, value: &str) -> Result<(), FormatError> {
+    let choices = match name {
+        "calendar" | "numberingSystem" => {
+            if crate::intl::is_unicode_locale_identifier_type(value) {
+                return Ok(());
+            }
+            let label = if name == "calendar" {
+                "calendar"
+            } else {
+                "numbering system"
+            };
+            return Err(FormatError::Range(format!(
+                "{name} is not a well-formed {label} value"
+            )));
+        }
+        "timeZone" => return resolve_time_zone(Some(value)).map(|_| ()),
+        "hourCycle" => &["h11", "h12", "h23", "h24"][..],
+        "era" | "weekday" | "dayPeriod" => &["narrow", "short", "long"],
+        "month" => &["2-digit", "numeric", "narrow", "short", "long"],
+        "timeZoneName" => &[
+            "short",
+            "long",
+            "shortOffset",
+            "longOffset",
+            "shortGeneric",
+            "longGeneric",
+        ],
+        "formatMatcher" => &["basic", "best fit"],
+        "dateStyle" | "timeStyle" => &["full", "long", "medium", "short"],
+        _ => &["2-digit", "numeric"],
+    };
+    if choices.contains(&value) {
+        return Ok(());
+    }
+    let last = choices.len() - 1;
+    let prefix = if name == "formatMatcher" {
+        "either "
+    } else {
+        ""
+    };
+    let separator = if last == 1 { " or " } else { ", or " };
+    let list = choices[..last]
+        .iter()
+        .map(|v| format!("{v:?}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Err(FormatError::Range(format!(
+        "{name} must be {prefix}{list}{separator}{:?}",
+        choices[last]
+    )))
+}
+
 /// A numeric field width.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Numeric {
