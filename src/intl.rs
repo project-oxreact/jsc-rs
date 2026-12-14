@@ -247,12 +247,14 @@ mod data;
 pub(crate) enum Service {
     List,
     Relative,
+    #[cfg(feature = "system-icu")]
+    Segmenter,
 }
 
 impl Service {
     pub(crate) fn arity(self, name: &str) -> u32 {
         match name {
-            "resolvedOptions" => 0,
+            "resolvedOptions" | "[Symbol.iterator]" | "next" => 0,
             "format" | "formatToParts" if self == Self::Relative => 2,
             _ => 1,
         }

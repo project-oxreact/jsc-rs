@@ -13,6 +13,8 @@ mod date;
 mod list;
 mod number;
 mod relative;
+#[cfg(feature = "system-icu")]
+mod segmenter;
 use super::*;
 use crate::intl::{Locale, LocaleOptions};
 use crate::property::Descriptor;
@@ -28,6 +30,8 @@ pub(super) struct LocaleSlots {
     collators: RefCell<HashMap<Value, Rc<collator::Instance>>>,
     dates: RefCell<HashMap<Value, Rc<date::Formatter>>>,
     date_cache: RefCell<date::Cache>,
+    #[cfg(feature = "system-icu")]
+    segments: RefCell<HashMap<Value, segmenter::Slot>>,
 }
 
 impl LocaleSlots {
@@ -41,6 +45,8 @@ impl LocaleSlots {
 
     pub(super) fn retain(&self, mut live: impl FnMut(Value) -> bool) {
         self.collators.borrow_mut().retain(|id, _| live(*id));
+        #[cfg(feature = "system-icu")]
+        self.segments.borrow_mut().retain(|id, _| live(*id));
         self.relatives.borrow_mut().retain(|id, _| live(*id));
         self.lists.borrow_mut().retain(|id, _| live(*id));
         self.dates.borrow_mut().retain(|id, _| live(*id));
@@ -53,10 +59,15 @@ impl LocaleSlots {
 pub(super) struct ServiceRoots {
     list: Value,
     relative: Value,
+    #[cfg(feature = "system-icu")]
+    segmenter: segmenter::Roots,
 }
 impl ServiceRoots {
     pub(super) fn roots(self) -> impl Iterator<Item = Value> {
-        [self.list, self.relative].into_iter()
+        let roots = [self.list, self.relative].into_iter();
+        #[cfg(feature = "system-icu")]
+        let roots = roots.chain(self.segmenter.values());
+        roots
     }
 }
 
@@ -71,6 +82,8 @@ impl Runtime<'_> {
         match service {
             crate::intl::Service::List => self.intl_list_format(name, args, site),
             crate::intl::Service::Relative => self.intl_relative_time_format(name, args, site),
+            #[cfg(feature = "system-icu")]
+            crate::intl::Service::Segmenter => self.intl_segmenter(name, args, site),
         }
     }
 }
@@ -95,6 +108,7 @@ impl Realm {
         global: Value,
         object: Value,
         function: Value,
+        _iterator: Value,
     ) -> Result<IntlRoots, ObjError> {
         let namespace = self.space.new_object(Some(object))?;
         let define = |owner: Value, name: &str, value: Value, mutable: bool| {
@@ -333,6 +347,8 @@ impl Realm {
             services: ServiceRoots {
                 list: list_format,
                 relative: relative_time_format,
+                #[cfg(feature = "system-icu")]
+                segmenter: self.install_segmenter(namespace, object, function, _iterator)?,
             },
             number_format,
             number_format_target: method("")?,

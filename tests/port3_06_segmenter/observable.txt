@@ -1,0 +1,22 @@
+{"locale":"de-DE","granularity":"word"}
+{"locale":"de-DE","granularity":"word"}
+match,granularity,coerce,match,granularity,coerce
+supportedLocalesOf,length,name,prototype Segmenter 0 1
+[Symbol.iterator] 0 0 1
+fr-FR,de-DE-u-nu-arab
+TypeError
+TypeError
+RangeError
+RangeError
+stop
+TypeError
+string
+TypeError
+TypeError
+TypeError
+number
+TypeError
+TypeError
+TypeError
+true a
+true false true true
