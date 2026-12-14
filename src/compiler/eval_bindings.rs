@@ -193,6 +193,14 @@ impl Compiler<'_> {
                     "op_jtrue",
                 )
             };
+            // A true GlobalDeclaration result requires a fresh descriptor.
+            // Once the prologue succeeds GLOBAL_VAR_ATTRIBUTES makes that
+            // property non-configurable, so neither deletion nor a later
+            // script lexical can displace it. Existing var properties may
+            // be configurable and must still take the full lookup path.
+            if scope == 0 && !self.eval && self.functions.loadable && explicit.contains(name) {
+                self.global_guards.insert(name.into(), (object, condition));
+            }
             bindings.push((key, condition, skip));
         }
         let value = self.constant(Word::UNDEFINED)?;
@@ -474,6 +482,16 @@ impl Compiler<'_> {
                     && (self.functions.loadable || !builtins::is_buffer_constructor(name)))
     }
 
+    // Only the declaring compiler owns these registers. A nearer lexical,
+    // eval variable object or with environment always wins.
+    fn global_guard(&self, name: &str) -> Option<(i32, i32)> {
+        let guard = *self.global_guards.get(name)?;
+        match self.environments_for(name).next() {
+            Some((0, _, false)) => Some(guard),
+            _ => None,
+        }
+    }
+
     // Resolve before the RHS. A call on the RHS may itself add a closer
     // binding. An undefined register means continue with static resolution.
     pub(super) fn resolve_object(&mut self, name: &str) -> Result<i32> {
@@ -482,10 +500,15 @@ impl Compiler<'_> {
 
     fn resolve_reference(&mut self, name: &str, receiver: Option<i32>) -> Result<i32> {
         let result = self.local()?;
+        let done = self.out.new_label();
+        if let Some((global, guard)) = self.global_guard(name) {
+            self.mov(result, global)?;
+            self.out
+                .branch(opcode("op_jtrue"), &[Register(guard)], done)?;
+        }
         let undefined = self.constant(Word::UNDEFINED)?;
         self.mov(result, undefined)?;
         let key = self.constant(RuntimeValue::text(name))?;
-        let done = self.out.new_label();
         let slots: Vec<_> = self.environments_for(name).collect();
         for (index, slot, with) in slots {
             if with && index < self.base {
@@ -562,6 +585,11 @@ impl Compiler<'_> {
     ) -> Result<i32> {
         let fallback = self.out.new_label();
         let done = self.out.new_label();
+        let access = self.out.new_label();
+        if let Some((_, guard)) = self.global_guard(name) {
+            self.out
+                .branch(opcode("op_jtrue"), &[Register(guard)], access)?;
+        }
         self.out
             .branch(opcode("op_jfalse"), &[Register(object)], fallback)?;
         let key = self.constant(RuntimeValue::text(name))?;
@@ -592,6 +620,7 @@ impl Compiler<'_> {
                 false,
             )?;
         }
+        self.out.bind(access)?;
         let result = self.get_member((object, key))?;
         self.out.branch(opcode("op_jmp"), &[], done)?;
         self.out.bind(fallback)?;
@@ -611,6 +640,11 @@ impl Compiler<'_> {
         let fallback = self.out.new_label();
         let done = self.out.new_label();
         let key = self.constant(RuntimeValue::text(name))?;
+        let access = self.out.new_label();
+        if let Some((_, guard)) = self.global_guard(name) {
+            self.out
+                .branch(opcode("op_jtrue"), &[Register(guard)], access)?;
+        }
         self.out
             .branch(opcode("op_jfalse"), &[Register(object)], fallback)?;
         if self.strict || self.has_with(name) {
@@ -638,6 +672,7 @@ impl Compiler<'_> {
                 false,
             )?;
         }
+        self.out.bind(access)?;
         self.set_member((object, key), value, false)?;
         self.out.branch(opcode("op_jmp"), &[], done)?;
         self.out.bind(fallback)?;
