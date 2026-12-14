@@ -1,0 +1,24 @@
+test/language/statements/class/subclass/builtin-objects/Symbol/new-symbol-with-super-throws.js
+$NATIVE_JSC 0
+Exception: TypeError: The superclass is not a constructor.
+$CARGO_TARGET_DIR/base 1
+test/language/statements/labeled/value-await-non-module.js
+$NATIVE_JSC 0
+SyntaxError at 228:6: expected ';' or a line break
+$CARGO_TARGET_DIR/base 1
+test/language/statements/labeled/value-yield-non-strict-escaped.js
+$NATIVE_JSC 0
+SyntaxError at 225:11: expected ';' or a line break
+$CARGO_TARGET_DIR/base 1
+test/language/statements/labeled/value-yield-non-strict.js
+$NATIVE_JSC 0
+SyntaxError at 226:6: expected ';' or a line break
+$CARGO_TARGET_DIR/base 1
+test/language/statements/try/scope-catch-block-lex-open.js
+$NATIVE_JSC 0
+SyntaxError at 232:10: expected an identifier
+$CARGO_TARGET_DIR/base 1
+test/language/statements/try/scope-catch-param-lex-open.js
+$NATIVE_JSC 0
+SyntaxError at 230:10: expected an identifier
+$CARGO_TARGET_DIR/base 1
