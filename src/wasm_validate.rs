@@ -76,7 +76,8 @@
 //! does not model them. A body that reaches one of them fails with
 //! [`ErrorKind::Unsupported`], which says nothing about whether the body is
 //! valid: `ref.eq`, GC instructions other than tests and casts to indexed
-//! function types, SIMD (`0xfd` and `v128` values), threads (`0xfe`),
+//! function types, SIMD other than `v128.const` (with `drop` and `select` of its
+//! values; `v128` signatures, locals and block types are declined), threads (`0xfe`),
 //! and wide arithmetic (`0xfc 19` to `0xfc 22`).
 //! GC aggregate types remain unsupported.
 //!

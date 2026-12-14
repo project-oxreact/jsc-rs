@@ -418,6 +418,9 @@ pub enum ValType {
     NonNullExnRef,
     /// The null-only bottom of the exception hierarchy.
     NoExnRef,
+    /// `v128`. Only function body operands have this type so far: the section
+    /// parser still declines it in signatures, locals and globals.
+    V128,
 }
 
 impl ValType {
@@ -445,9 +448,11 @@ impl ValType {
 
     /// The coarse type used by consumers that predate typed references.
     /// Typed references become nullable or non-null (coarse) funcref; the
-    /// precise type is retained separately for validation.
-    pub fn coarse(self) -> ValueType {
-        match self {
+    /// precise type is retained separately for validation. `v128` has no
+    /// coarse type: it cannot yet leave a function body.
+    pub fn coarse(self) -> Option<ValueType> {
+        Some(match self {
+            ValType::V128 => return None,
             ValType::I32 => ValueType::I32,
             ValType::I64 => ValueType::I64,
             ValType::F32 => ValueType::F32,
@@ -461,7 +466,7 @@ impl ValType {
             | ValType::NoExnRef
             | ValType::ExternRef
             | ValType::NonNullExternRef => ValueType::Ref(RefType::ExternRef),
-        }
+        })
     }
 
     /// Whether this is a reference type.
@@ -557,6 +562,7 @@ impl ValType {
             ValType::NullableFuncRef(index) => format!("(ref null <func:{index}>)"),
             ValType::NonNullAbstractFuncRef => "(ref func)".into(),
             ValType::NonNullExternRef => "(ref extern)".into(),
+            ValType::V128 => "V128".into(),
         }
     }
 
@@ -567,6 +573,7 @@ impl ValType {
             ValType::I64 => "I64",
             ValType::F32 => "F32",
             ValType::F64 => "F64",
+            ValType::V128 => "V128",
             ValType::ExnRef
             | ValType::NoExnRef
             | ValType::FuncRef

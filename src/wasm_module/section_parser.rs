@@ -308,6 +308,13 @@ impl<'a> SectionParser<'_, 'a> {
         self.module.canonical_types.get(index).copied()
     }
 
+    /// The type a signature shows its callers. `value_type` declines `v128`,
+    /// the one type without it.
+    fn coarse(&self, ty: ValType) -> ParseResult<ValueType> {
+        ty.coarse()
+            .ok_or_else(|| self.unsupported("v128 is not supported"))
+    }
+
     /// Reads a value type, mapping every failure to an error with `message`
     /// (or an unsupported-form error).
     fn value_type(&mut self, message: impl FnOnce() -> String) -> ParseResult<ValType> {
@@ -393,7 +400,7 @@ impl<'a> SectionParser<'_, 'a> {
         let mut precise_params = Vec::with_capacity(self.capacity_for(argument_count));
         for i in 0..argument_count {
             let ty = self.value_type(|| format!("can't get {i}th argument Type"))?;
-            params.push(ty.coarse());
+            params.push(self.coarse(ty)?);
             precise_params.push(ty);
         }
         let return_count =
@@ -407,7 +414,7 @@ impl<'a> SectionParser<'_, 'a> {
         let mut precise_results = Vec::with_capacity(self.capacity_for(return_count));
         for i in 0..return_count {
             let ty = self.value_type(|| format!("can't get {i}th Type's return value"))?;
-            results.push(ty.coarse());
+            results.push(self.coarse(ty)?);
             precise_results.push(ty);
         }
         Ok((

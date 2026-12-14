@@ -532,6 +532,10 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
         if count != 1 {
             return Err(self.malformed("select invalid result arity for"));
         }
+        if self.reader.peek_int7() == Some(-5) {
+            let _ = self.reader.parse_int7();
+            return Ok(Ty::V128);
+        }
         match self.value_type() {
             Ok(ty) => Ok(ty),
             Err(TypeFailure::Malformed) => Err(self.malformed("select can't parse annotations")),
@@ -916,6 +920,10 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             0xd4..=0xd6 => self.refine_reference(op)?,
             0xfb => self.function_cast(false)?,
             0xfc => self.extended()?,
+            0xfd => {
+                self.simd()?;
+                self.push(Ty::V128);
+            }
             _ => {
                 if let Some(numeric) = opcodes::numeric(op) {
                     self.numeric(numeric)?;
@@ -927,6 +935,25 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             }
         }
         Ok(Flow::Next)
+    }
+
+    /// Decodes a `0xfd` instruction. `v128.const` is the only one modelled, so
+    /// returning means that one was read. An opcode the engine does not have
+    /// is malformed; one it has and this port lacks gets no verdict.
+    fn simd(&mut self) -> Res<()> {
+        let op = self.var_u32("can't parse wasm extended opcode")?;
+        if op == opcodes::V128_CONST {
+            if self.reader.parse_imm_byte_array16().is_none() {
+                return Err(self.malformed("can't parse 128-bit vector constant"));
+            }
+            return Ok(());
+        }
+        if opcodes::is_simd(op) {
+            return Err(
+                self.unsupported("SIMD instructions other than v128.const are not supported")
+            );
+        }
+        Err(self.malformed(format!("invalid extended simd op {op}")))
     }
 
     fn numeric(&mut self, op: &opcodes::NumericOp) -> Res<()> {
@@ -2165,6 +2192,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             }
             0xfb => self.function_cast(true)?,
             0xfc => self.extended_unreachable()?,
+            0xfd => self.simd()?,
             _ => {
                 if opcodes::numeric(op).is_some() {
                     // No immediates.
@@ -2297,13 +2325,12 @@ fn is_other_heap_kind(heap: i32) -> bool {
 
 /// Opcodes the engine decodes that this validator does not model.
 fn is_unsupported_opcode(op: u8) -> bool {
-    matches!(op, 0xd3 | 0xfd | 0xfe)
+    matches!(op, 0xd3 | 0xfe)
 }
 
 fn unsupported_message(op: u8) -> &'static str {
     match op {
         0xd3 => "ref.eq is not supported",
-        0xfd => "SIMD instructions are not supported",
         _ => "atomic instructions are not supported",
     }
 }

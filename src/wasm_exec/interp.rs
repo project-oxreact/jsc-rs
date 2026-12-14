@@ -1288,6 +1288,15 @@ fn dispatch(funcs: &[Func], linked: &Linked, state: &mut State) -> Result<Option
                 let first = state.pop()?;
                 state.push(if condition != 0 { first } else { second });
             }
+            Op::VectorHalf(bits) => state.push(bits),
+            Op::VectorSelect => {
+                let condition = state.pop()? as u32;
+                let second = [state.pop()?, state.pop()?];
+                let first = [state.pop()?, state.pop()?];
+                let [high, low] = if condition != 0 { first } else { second };
+                state.push(low);
+                state.push(high);
+            }
             Op::LocalGet(index) => {
                 let value = *state
                     .stack
