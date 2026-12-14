@@ -476,6 +476,25 @@ impl Runtime<'_> {
                     .map_err(|error| self.fail(error, Site { offset, text: &[] }))?;
                 return self.realm().load(value).map_err(|_| Error::Heap);
             }
+            CollectionFunction::RegExpLegacyAccessor { callee, setter } => {
+                // Only the constructor itself can be the receiver. No primitive
+                // has that identity, so avoid materializing primitive wrappers.
+                let this = match receiver {
+                    R::Object(object) => object.identity(),
+                    _ => Value::UNDEFINED,
+                };
+                let argument = args
+                    .first()
+                    .filter(|_| setter)
+                    .map(|value| self.realm().store(value.clone()))
+                    .transpose()?;
+                let result = self
+                    .realm()
+                    .space
+                    .call(callee, this, argument.as_slice())
+                    .map_err(|error| self.fail(error, Site { offset, text: &[] }))?;
+                return self.realm().load(result);
+            }
             CollectionFunction::RegExpProtoFlags => {
                 let value = self
                     .realm()
@@ -649,6 +668,7 @@ impl Runtime<'_> {
             | CollectionFunction::RegExpProtoFlag(_, _)
             | CollectionFunction::RegExpProtoSource
             | CollectionFunction::RegExpProtoFlags
+            | CollectionFunction::RegExpLegacyAccessor { .. }
             | CollectionFunction::SymbolPrototype(_)
             | CollectionFunction::SymbolDescription
             | CollectionFunction::PrimitivePrototype(_)

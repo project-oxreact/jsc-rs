@@ -1115,6 +1115,16 @@ impl Realm {
             (CollectionKind::Map, CollectionFunction::RegExpProtoFlags),
         );
         let owner = self.globals.roots.borrow().len();
+        let register_legacy = |callee, setter| {
+            self.register_owner(callee);
+            self.collection_functions.borrow_mut().insert(
+                callee,
+                (
+                    CollectionKind::Map,
+                    CollectionFunction::RegExpLegacyAccessor { callee, setter },
+                ),
+            );
+        };
         for (name, field, writable) in [
             ("input", LegacyField::Input, true),
             ("$_", LegacyField::Input, true),
@@ -1138,7 +1148,29 @@ impl Realm {
         ] {
             let getter_weak = weak.clone();
             let getter = space.new_function(
-                Rc::new(move |_space, _call| {
+                Rc::new(move |_space, call| {
+                    if call.this != regexp_constructor {
+                        return Err(ObjError::TypeError(match field {
+                            LegacyField::Input => {
+                                "RegExp.input getter requires RegExp constructor as |this|"
+                            }
+                            LegacyField::LastMatch => {
+                                "RegExp.lastMatch getter require RegExp constructor as |this|"
+                            }
+                            LegacyField::LastParen => {
+                                "RegExp.lastParen getter require RegExp constructor as |this|"
+                            }
+                            LegacyField::LeftContext => {
+                                "RegExp.leftContext getter require RegExp constructor as |this|"
+                            }
+                            LegacyField::RightContext => {
+                                "RegExp.rightContext getter require RegExp constructor as |this|"
+                            }
+                            LegacyField::Capture(_) => {
+                                "RegExp.$N getters require RegExp constructor as |this|"
+                            }
+                        }));
+                    }
                     let realm = getter_weak.upgrade().ok_or(ObjError::NotAnObject)?;
                     let caller = realm.current_global();
                     realm.enter_global(owner);
@@ -1152,6 +1184,11 @@ impl Realm {
                 let setter_weak = weak.clone();
                 Some(space.new_function(
                     Rc::new(move |_space, call| {
+                        if call.this != regexp_constructor {
+                            return Err(ObjError::TypeError(
+                                "RegExp.input setters require RegExp constructor as |this|",
+                            ));
+                        }
                         let realm = setter_weak.upgrade().ok_or(ObjError::NotAnObject)?;
                         let value = call.args.first().copied().unwrap_or(Value::UNDEFINED);
                         let value = realm.load(value).map_err(|_| ObjError::NotAnObject)?;
@@ -1172,10 +1209,10 @@ impl Realm {
             };
             // JSC uses the legacy property name for both accessors.
             self.name_intrinsic(getter, function_prototype, name, 0.)?;
-            self.register_owner(getter);
+            register_legacy(getter, false);
             if let Some(setter) = setter {
                 self.name_intrinsic(setter, function_prototype, name, 1.)?;
-                self.register_owner(setter);
+                register_legacy(setter, true);
             }
             space.define_own_property(
                 regexp_constructor,
@@ -1230,8 +1267,8 @@ impl Realm {
         };
         self.name_intrinsic(multiline_getter, function_prototype, "multiline", 0.)?;
         self.name_intrinsic(multiline_setter, function_prototype, "multiline", 1.)?;
-        self.register_owner(multiline_getter);
-        self.register_owner(multiline_setter);
+        register_legacy(multiline_getter, false);
+        register_legacy(multiline_setter, true);
         space.define_own_property(
             regexp_constructor,
             &"multiline".into(),

@@ -137,6 +137,11 @@ pub(in crate::interpreter) enum CollectionFunction {
     RegExpProtoFlag(Flags, &'static str),
     RegExpProtoSource,
     RegExpProtoFlags,
+    /// Reuse the native accessor body when extracted from a descriptor.
+    RegExpLegacyAccessor {
+        callee: Value,
+        setter: bool,
+    },
     /// `toString`, `valueOf` and `[Symbol.toPrimitive]` of `Symbol.prototype`.
     SymbolPrototype(symbol_objects::SymbolPrototypeMethod),
     /// `Symbol.prototype.description` as an accessor getter.
