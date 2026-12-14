@@ -122,5 +122,6 @@ impl<T: Trace> Heap<T> {
 impl<T: Trace> Drop for Heap<T> {
     fn drop(&mut self) {
         self.finish_sweep();
+        self.record_telemetry_on_drop();
     }
 }

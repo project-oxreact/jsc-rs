@@ -1000,3 +1000,97 @@ fn eden_death_batches_are_exact_or_explicitly_unavailable() {
     assert!(deaths.is_none());
     heap.verify().unwrap();
 }
+
+#[test]
+fn telemetry_scope_captures_dropped_heaps_nests_and_recovers_on_unwind() {
+    // Disabled path captures nothing and leaves no stale sink state.
+    {
+        let mut heap = TestHeap::new();
+        let _ = node(&mut heap, 1);
+        full_collect(&mut heap);
+    }
+    let empty_scope = TelemetryScope::enter();
+    assert!(empty_scope.finish().is_none());
+
+    // Active scope merges multiple dropped heaps and preserves pause histogram invariants.
+    let outer = TelemetryScope::enter();
+    {
+        let mut h1 = TestHeap::new();
+        let kept = node(&mut h1, 1);
+        h1.add_root(kept).unwrap();
+        let _ = node(&mut h1, 2);
+        h1.collect_eden();
+        h1.collect();
+    }
+    // Nested scope isolates its own capture and restores the outer scope on finish.
+    let inner = TelemetryScope::enter();
+    {
+        let mut h_inner = TestHeap::new();
+        let _ = node(&mut h_inner, 9);
+        h_inner.collect();
+    }
+    let inner_stats = inner.finish().expect("inner scope captured heap");
+    assert_eq!(inner_stats.total_collections(), 1);
+    assert_eq!(inner_stats.full_collections, 1);
+    assert_eq!(inner_stats.eden_collections, 0);
+    assert_eq!(inner_stats.total_freed_cells, 1);
+
+    // Unwinding inside a nested scope restores the outer scope cleanly.
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _nested = TelemetryScope::enter();
+        let mut h_panic = TestHeap::new();
+        let _ = node(&mut h_panic, 77);
+        h_panic.collect();
+        panic!("expected unwind");
+    }));
+    assert!(unwound.is_err());
+
+    {
+        let mut h2 = TestHeap::new();
+        let _ = node(&mut h2, 3);
+        let _ = node(&mut h2, 4);
+        h2.collect_eden();
+    }
+
+    let merged = outer.finish().expect("outer scope captured both heaps");
+    assert_eq!(merged.eden_collections, 2);
+    assert_eq!(merged.full_collections, 1);
+    assert_eq!(merged.total_collections(), 3);
+    assert_eq!(merged.live_cells, 1);
+    assert_eq!(merged.total_freed_cells, 3);
+    assert_eq!(merged.pauses.count, 3);
+    assert_eq!(merged.eden_pauses.count, 2);
+    assert_eq!(merged.full_pauses.count, 1);
+    assert_eq!(
+        merged.pauses.buckets.iter().sum::<u64>(),
+        merged.pauses.count
+    );
+    assert_eq!(
+        merged.eden_pauses.total_ns + merged.full_pauses.total_ns,
+        merged.pauses.total_ns
+    );
+    assert!(merged.pauses.min_ns <= merged.pauses.mean_ns());
+    assert!(merged.pauses.mean_ns() <= merged.pauses.max_ns);
+}
+
+#[test]
+fn pause_histogram_merge_handles_empty_and_disjoint_ranges() {
+    let mut empty = PauseHistogram::default();
+    let mut a = PauseHistogram::default();
+    a.record(50);
+    a.record(500);
+    empty.merge(&a);
+    assert_eq!(empty, a);
+
+    let mut b = PauseHistogram::default();
+    b.record(10_000);
+    b.record(20);
+    a.merge(&b);
+    assert_eq!(a.count, 4);
+    assert_eq!(a.min_ns, 20);
+    assert_eq!(a.max_ns, 10_000);
+    assert_eq!(a.total_ns, 10_570);
+    assert_eq!(a.buckets.iter().sum::<u64>(), 4);
+    assert!(a.percentile_upper_ns(50.0) <= a.percentile_upper_ns(95.0));
+    assert!(a.percentile_upper_ns(95.0) <= a.max_ns);
+}

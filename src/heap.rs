@@ -507,6 +507,24 @@ impl PauseHistogram {
         self.buckets[bucket] = self.buckets[bucket].saturating_add(1);
     }
 
+    /// Merges another pause histogram into `self`.
+    pub fn merge(&mut self, other: &Self) {
+        if other.count == 0 {
+            return;
+        }
+        if self.count == 0 {
+            *self = *other;
+            return;
+        }
+        self.min_ns = self.min_ns.min(other.min_ns);
+        self.max_ns = self.max_ns.max(other.max_ns);
+        self.count = self.count.saturating_add(other.count);
+        self.total_ns = self.total_ns.saturating_add(other.total_ns);
+        for (dst, &src) in self.buckets.iter_mut().zip(other.buckets.iter()) {
+            *dst = dst.saturating_add(src);
+        }
+    }
+
     /// Arithmetic mean pause in nanoseconds, or 0 if no pauses were recorded.
     #[must_use]
     pub const fn mean_ns(&self) -> u64 {
@@ -586,6 +604,129 @@ pub struct Telemetry {
     pub full_pauses: PauseHistogram,
     /// Summary of the most recent collection, if any.
     pub last_collection: Option<Collection>,
+}
+
+impl Telemetry {
+    /// Total completed collections (Eden plus full).
+    #[must_use]
+    pub const fn total_collections(&self) -> u64 {
+        self.eden_collections.saturating_add(self.full_collections)
+    }
+
+    /// Combines telemetry snapshots from multiple heaps into an aggregate summary.
+    pub fn merge(&mut self, other: &Self) {
+        self.live_cells = self.live_cells.saturating_add(other.live_cells);
+        self.live_bytes = self.live_bytes.saturating_add(other.live_bytes);
+        self.peak_live_cells = self.peak_live_cells.saturating_add(other.peak_live_cells);
+        self.peak_live_bytes = self.peak_live_bytes.saturating_add(other.peak_live_bytes);
+        self.young_cells = self.young_cells.saturating_add(other.young_cells);
+        self.old_cells = self.old_cells.saturating_add(other.old_cells);
+        self.root_count = self.root_count.saturating_add(other.root_count);
+        self.weak_count = self.weak_count.saturating_add(other.weak_count);
+        self.total_allocated_cells = self
+            .total_allocated_cells
+            .saturating_add(other.total_allocated_cells);
+        self.total_allocated_bytes = self
+            .total_allocated_bytes
+            .saturating_add(other.total_allocated_bytes);
+        self.eden_collections = self.eden_collections.saturating_add(other.eden_collections);
+        self.full_collections = self.full_collections.saturating_add(other.full_collections);
+        self.total_freed_cells = self
+            .total_freed_cells
+            .saturating_add(other.total_freed_cells);
+        self.total_freed_bytes = self
+            .total_freed_bytes
+            .saturating_add(other.total_freed_bytes);
+        self.total_promoted_cells = self
+            .total_promoted_cells
+            .saturating_add(other.total_promoted_cells);
+        self.total_weaks_cleared = self
+            .total_weaks_cleared
+            .saturating_add(other.total_weaks_cleared);
+        self.total_ephemeron_marks = self
+            .total_ephemeron_marks
+            .saturating_add(other.total_ephemeron_marks);
+        self.total_stale_edges = self
+            .total_stale_edges
+            .saturating_add(other.total_stale_edges);
+        if other.total_collections() > 0 {
+            self.last_pause_ns = other.last_pause_ns;
+            self.last_collection = other.last_collection;
+        }
+        self.pauses.merge(&other.pauses);
+        self.eden_pauses.merge(&other.eden_pauses);
+        self.full_pauses.merge(&other.full_pauses);
+    }
+}
+
+thread_local! {
+    static TELEMETRY_CAPTURE_ENABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static TELEMETRY_CAPTURE_SINK: std::cell::RefCell<Option<Telemetry>> = const { std::cell::RefCell::new(None) };
+}
+
+fn record_dropped_heap_telemetry(telemetry: Telemetry) {
+    let _ = TELEMETRY_CAPTURE_SINK.try_with(|sink| {
+        if let Ok(mut slot) = sink.try_borrow_mut() {
+            match slot.as_mut() {
+                Some(existing) => existing.merge(&telemetry),
+                None => *slot = Some(telemetry),
+            }
+        }
+    });
+}
+
+/// Opt-in thread-local scope that captures [`Telemetry`] from [`Heap`]
+/// instances dropped while the scope is active.
+///
+/// Disabled execution paths only check a thread-local flag on heap drop, adding
+/// no per-allocation or per-collection overhead.
+pub struct TelemetryScope {
+    prev_enabled: bool,
+    prev_sink: Option<Telemetry>,
+    finished: bool,
+    _local: core::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+impl TelemetryScope {
+    /// Begins capturing telemetry from heaps dropped on the current thread.
+    #[must_use]
+    pub fn enter() -> Self {
+        let prev_enabled = TELEMETRY_CAPTURE_ENABLED.with(|flag| flag.replace(true));
+        let prev_sink = TELEMETRY_CAPTURE_SINK
+            .with(|sink| sink.try_borrow_mut().ok().and_then(|mut slot| slot.take()));
+        Self {
+            prev_enabled,
+            prev_sink,
+            finished: false,
+            _local: core::marker::PhantomData,
+        }
+    }
+
+    /// Ends capture, restores any enclosing scope, and returns the aggregated
+    /// telemetry captured from heaps dropped within this scope.
+    #[must_use]
+    pub fn finish(mut self) -> Option<Telemetry> {
+        self.finished = true;
+        TELEMETRY_CAPTURE_ENABLED.with(|flag| flag.set(self.prev_enabled));
+        TELEMETRY_CAPTURE_SINK.with(|sink| {
+            sink.try_borrow_mut()
+                .ok()
+                .and_then(|mut slot| std::mem::replace(&mut *slot, self.prev_sink.take()))
+        })
+    }
+}
+
+impl Drop for TelemetryScope {
+    fn drop(&mut self) {
+        if !self.finished {
+            let _ = TELEMETRY_CAPTURE_ENABLED.try_with(|flag| flag.set(self.prev_enabled));
+            let _ = TELEMETRY_CAPTURE_SINK.try_with(|sink| {
+                if let Ok(mut slot) = sink.try_borrow_mut() {
+                    *slot = self.prev_sink.take();
+                }
+            });
+        }
+    }
 }
 
 #[derive(Default, Clone, Copy)]
@@ -1471,6 +1612,17 @@ impl<T: Trace> Heap<T> {
             return Err("young weak registration mismatch");
         }
         Ok(())
+    }
+}
+
+impl<T: Trace> Heap<T> {
+    fn record_telemetry_on_drop(&self) {
+        if TELEMETRY_CAPTURE_ENABLED
+            .try_with(std::cell::Cell::get)
+            .unwrap_or(false)
+        {
+            record_dropped_heap_telemetry(self.telemetry());
+        }
     }
 }
 
