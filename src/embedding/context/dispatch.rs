@@ -3,12 +3,14 @@
 //! calling C, leaving the worker free to service synchronous reentry.
 
 use super::{Arc, Evaluated, Failure, OpaqueJSContext, RuntimeValue};
-use crate::compiler::{Persistent, PersistentOutcome as Outcome, PersistentStep as Step};
+use crate::compiler::{
+    Persistent, PersistentOutcome as Outcome, PersistentStep as Step, SourceOrigin,
+};
 use crate::embedding::{INSTRUCTION_BUDGET, evaluator::Evaluator, ffi};
 use crate::interpreter::Error;
 
 pub(super) enum Action {
-    Begin(Vec<u16>, Option<usize>),
+    Begin(Vec<u16>, Option<usize>, SourceOrigin),
     Call {
         function: usize,
         receiver: usize,
@@ -79,9 +81,13 @@ impl OpaqueJSContext {
         keep_thrown: bool,
     ) -> Result<Reply, Failure> {
         let mut step = match action {
-            Action::Begin(source, None) => session.begin(&source, INSTRUCTION_BUDGET),
-            Action::Begin(source, Some(id)) => {
+            Action::Begin(source, None, origin) => {
+                session.set_request_origin(origin);
+                session.begin(&source, INSTRUCTION_BUDGET)
+            }
+            Action::Begin(source, Some(id), origin) => {
                 let receiver = self.import(session, id)?;
+                session.set_request_origin(origin);
                 session.begin_with_receiver(&source, receiver, INSTRUCTION_BUDGET)
             }
             Action::Call {

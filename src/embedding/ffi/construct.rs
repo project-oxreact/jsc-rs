@@ -4,7 +4,7 @@
 
 use super::{
     Evaluated, Failure, JSClassRef, JSContextRef, JSObjectRef, JSStringRef, JSValueRef,
-    OpaqueJSContext, OpaqueJSContextGroup, finish, value_ref,
+    OpaqueJSContext, OpaqueJSContextGroup, diagnostics, finish, value_ref,
 };
 use crate::embedding::{
     ValueBits,
@@ -12,7 +12,6 @@ use crate::embedding::{
         MAX_PROPERTIES,
         constructor::{Construct, InstanceOf},
     },
-    script::Diagnostic,
 };
 use std::{
     cell::Cell,
@@ -268,38 +267,14 @@ unsafe fn borrow<'a>(string: JSStringRef) -> Option<&'a [u16]> {
     unsafe { string.as_ref() }.map(|s| s.units())
 }
 
-fn syntax_error(
-    ctx: &OpaqueJSContext,
-    failure: &Diagnostic,
-    url: Option<&[u16]>,
-    starting_line: c_int,
-) -> Result<usize, Failure> {
-    let error = ctx.make_syntax_error(&failure.message)?;
-    let line = starting_line
-        .max(1)
-        .saturating_add(failure.line.saturating_sub(1));
-    let line = ctx
-        .immediate(ValueBits::from_i32(line))
-        .ok_or(Failure::Execution)?;
-    ctx.set_property(error, &"line".encode_utf16().collect::<Vec<_>>(), line, 0)?;
-    if let Some(url) = url {
-        let url = ctx
-            .allocate(crate::embedding::Value::String(url.into()))
-            .ok_or(Failure::Execution)?;
-        let key: Vec<_> = "sourceURL".encode_utf16().collect();
-        ctx.set_property(error, &key, url, 0)?;
-    }
-    Ok(error)
-}
-
 /// Compile a function from parameter names and a body, as `Function` does,
 /// with `name` as its name. It lives in the context's persistent realm, sees
 /// that realm's globals and binds no global of its own. It is a live handle:
 /// protect it to keep it across JSGarbageCollect.
 ///
-/// A syntax error returns null and supplies the SyntaxError. Its `line`
-/// counts from `starting_line_number`. Errors thrown when the function later
-/// runs carry no source position.
+/// A syntax error returns null and supplies the SyntaxError. Its `line`, and
+/// those of errors thrown when the function later runs, count from
+/// `starting_line_number` with the body on the third generated line.
 ///
 /// # Safety
 /// Non-null strings must be live immutable JSStringRefs from this library.
@@ -341,7 +316,9 @@ pub unsafe extern "C" fn JSObjectMakeFunction(
         let (name, body, url) = unsafe { (borrow(name), borrow(body), borrow(source_url)) };
         let anonymous: Vec<_> = "anonymous".encode_utf16().collect();
         let body = body.ok_or(Failure::Unsupported)?;
-        match ctx.compile_function(name.unwrap_or(&anonymous), &parameters, body)? {
+        let origin = diagnostics::origin_of(url, starting_line_number);
+        let name = name.unwrap_or(&anonymous);
+        match ctx.compile_function(name, &parameters, body, origin.clone())? {
             Ok(Evaluated::Normal(function)) => Ok(Some(function)),
             Ok(Evaluated::Thrown(value)) => {
                 // SAFETY: The caller provides the slot described above.
@@ -351,7 +328,7 @@ pub unsafe extern "C" fn JSObjectMakeFunction(
             Ok(Evaluated::Discarded) => Ok(None),
             Err(failure) => {
                 if !exception.is_null() {
-                    let error = syntax_error(&ctx, &failure, url, starting_line_number)?;
+                    let error = diagnostics::syntax_error(&ctx, &failure, &origin)?;
                     // SAFETY: As above.
                     unsafe { throw(exception, error) };
                 }

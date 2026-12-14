@@ -2,6 +2,7 @@
 //! Issue opaque handles without ever borrowing memory at a caller-provided address.
 
 use super::{Failure, RuntimeValue, Value, ValueBits};
+use crate::compiler::SourceOrigin;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
@@ -152,20 +153,19 @@ impl OpaqueJSContext {
         source: &[u16],
         keep_thrown: bool,
     ) -> Result<Evaluated, Failure> {
-        self.drive(dispatch::Action::Begin(source.to_vec(), None), keep_thrown)
+        self.evaluate_with_receiver(source, 0, SourceOrigin::default(), keep_thrown)
     }
 
     pub(super) fn evaluate_with_receiver(
         self: &Arc<Self>,
         source: &[u16],
         receiver: usize,
+        origin: SourceOrigin,
         keep_thrown: bool,
     ) -> Result<Evaluated, Failure> {
-        if receiver == 0 || self.global.get() == Some(&receiver) {
-            return self.evaluate(source, keep_thrown);
-        }
+        let receiver = Some(receiver).filter(|&id| id != 0 && self.global.get() != Some(&id));
         self.drive(
-            dispatch::Action::Begin(source.to_vec(), Some(receiver)),
+            dispatch::Action::Begin(source.to_vec(), receiver, origin),
             keep_thrown,
         )
     }

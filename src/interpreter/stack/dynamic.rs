@@ -73,6 +73,12 @@ impl<B> Dynamic<B> {
                 entry: false,
                 ..Origin::default()
             },
+            Input::Session(_, Some(source)) => Origin {
+                file: source.url.as_deref().map(Into::into),
+                label: source.url.is_some(),
+                line_offset: source.first_line.max(1).unsigned_abs() - 1,
+                ..Origin::default()
+            },
             _ => Origin {
                 file: inherited,
                 ..Origin::default()
@@ -117,7 +123,8 @@ impl<B> Dynamic<B> {
                     .map(|b| Code::Eval(Rc::new((b, source.clone(), origin.clone())))),
             );
         }
-        origin.entry = origin.label;
+        // A loaded file, not a labeled session request, counts as a load.
+        origin.entry = origin.label && matches!(input.goal, DynamicGoal::Load(_));
         origin.script = matches!(input.goal, DynamicGoal::Script);
         let block = Rc::new((unit.main, source, origin));
         if cacheable && retained <= 64 * 1024 {
@@ -227,7 +234,7 @@ pub(super) enum Input<'a> {
     Script(&'a RuntimeValue),
     /// The source of one top-level request of an embedding session. Its size is
     /// bounded by the session, not by the eval limit.
-    Session(Vec<u16>),
+    Session(Vec<u16>, Option<SourceOrigin>),
     Function {
         args: &'a [RuntimeValue],
         prefix: &'static str,
@@ -276,7 +283,7 @@ impl Input<'_> {
             Ok(())
         };
         let goal = match self {
-            Self::Session(text) => {
+            Self::Session(text, _) => {
                 // Charged like any other dynamic source, before the parser.
                 *budget = budget
                     .checked_sub(text.len())

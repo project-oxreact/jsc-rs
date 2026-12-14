@@ -16,6 +16,8 @@ pub(super) struct Globals {
     pub(super) shell: Cell<bool>,
     /// A long-lived embedding realm: global script lexicals, no shell globals.
     pub(super) session: Cell<bool>,
+    /// An embedder named its source, so errors record where they were made.
+    pub(super) located: Cell<bool>,
     current: Cell<usize>,
     suspended: RefCell<Vec<LocalState>>,
     pub(super) initializing: Cell<bool>,
@@ -62,6 +64,14 @@ impl Realm {
     /// shell global. Call before the realm's first use.
     pub(in crate::interpreter) fn enable_session(&self) {
         self.globals.session.set(true);
+    }
+
+    pub(in crate::interpreter) fn locate_errors(&self) {
+        self.globals.located.set(true);
+    }
+
+    pub(in crate::interpreter) fn traces_errors(&self) -> bool {
+        self.globals.shell.get() || self.globals.located.get()
     }
 
     pub(super) fn install_shell_globals(
