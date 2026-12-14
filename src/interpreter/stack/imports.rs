@@ -128,7 +128,7 @@ impl<'a, B: Copy> Stack<'a, B> {
         realm: &Rc<Realm>,
         available: &mut usize,
     ) -> Result<(), Error> {
-        let (id, function) = match self.tasks.modules.as_ref().ok_or(Error::Heap)?.inline_body(
+        let (chain, function) = match self.tasks.modules.as_mut().ok_or(Error::Heap)?.inline_body(
             body,
             realm,
             &mut self.budget,
@@ -137,6 +137,7 @@ impl<'a, B: Copy> Stack<'a, B> {
             Err(Error::Thrown { value, .. }) => return self.raise(available, offset, value),
             Err(error) => return Err(error),
         };
+        let id = *chain.last().ok_or(Error::Heap)?;
         let caller = self.last_mut().ok_or(Error::Heap)?;
         caller.pc = offset;
         caller.call_site = offset;
@@ -152,7 +153,7 @@ impl<'a, B: Copy> Stack<'a, B> {
                 .as_mut()
                 .ok_or(Error::Heap)?
                 .begin_inline(id);
-            child.deferred_body = Some(id);
+            child.deferred_body = Some(chain);
             child.registers[child.block.locals + CALLEE] = function;
             self.push(child);
         }

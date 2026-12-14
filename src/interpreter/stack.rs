@@ -559,7 +559,7 @@ struct Activation<'a, B> {
     trap: Option<Box<super::object::proxy::Trap>>,
     job_callback: bool,
     wasm: Option<WasmWork>,
-    deferred_body: Option<usize>,
+    deferred_body: Option<Vec<usize>>,
     // The first frame of a persistent embedding request. Its return or an
     // uncaught throw completes that request instead of resuming a caller,
     // which for a nested request is a suspended host call.
@@ -1345,6 +1345,13 @@ impl<'a, B: Copy> Stack<'a, B> {
         if let Some(Ok(value) | Err(Error::Thrown { value, .. })) = &self.completion {
             objects.register(value);
         }
+        if let Some(call) = &self.yielded {
+            objects.register(&call.function);
+            objects.register(&call.receiver);
+            for arg in &call.args {
+                objects.register(arg);
+            }
+        }
         self.tasks.trace(&mut objects, &mut pending);
         objects.follow(&mut pending)?;
         // A handler getter may have just returned a closure. The caller
@@ -1459,17 +1466,23 @@ impl<'a, B: Copy> Stack<'a, B> {
         realm: &Rc<Realm>,
         available: &mut usize,
     ) -> Result<(), Error> {
-        match answer {
+        let result = match answer {
             Ok(value) => {
                 let caller = self.last_mut().ok_or(Error::Heap)?;
                 realm.enter_global(caller.global);
                 caller.receive(value, realm)
             }
             Err(value) => {
-                let offset = self.last_mut().ok_or(Error::Heap)?.call_site;
+                let caller = self.last_mut().ok_or(Error::Heap)?;
+                let offset = caller.call_site;
+                realm.enter_global(caller.global);
                 self.raise(available, offset, value)
             }
+        };
+        if result.is_ok() {
+            self.tasks.suspended_hosts.pop();
         }
+        result
     }
 
     fn enter_builtin(
@@ -3895,13 +3908,13 @@ fn drive_in_place<B: ScriptHost>(
                 } else {
                     value
                 };
-                if let Some(id) = active.deferred_body.take() {
+                if let Some(chain) = active.deferred_body.take() {
                     stack
                         .tasks
                         .modules
                         .as_mut()
                         .ok_or(Error::Heap)?
-                        .finish_inline(id, None);
+                        .finish_inline(&chain, None);
                 }
                 if let Some(ModulePlan::Graph { bodies, .. }) = block.module_plan.as_deref() {
                     let importing = stack.tasks.installing.take();
@@ -4435,9 +4448,15 @@ fn drive_in_place<B: ScriptHost>(
                     }
                     active.call_site = offset;
                     active.dst = Destination::Register(dst);
+                    let function = function.ok_or(Error::Heap)?;
+                    let mut roots = Vec::with_capacity(args.len() + 2);
+                    roots.push(function.clone());
+                    roots.push(receiver.clone());
+                    roots.extend(args.iter().cloned());
+                    stack.tasks.suspended_hosts.push(roots);
                     stack.yielded = Some(HostCall {
                         id,
-                        function: function.ok_or(Error::Heap)?,
+                        function,
                         receiver,
                         args,
                         construct,
@@ -5100,13 +5119,13 @@ fn unwind<B: Copy>(
             return Ok(None);
         }
         let request = frame.request;
-        if let Some(id) = frame.deferred_body.take() {
+        if let Some(chain) = frame.deferred_body.take() {
             stack
                 .tasks
                 .modules
                 .as_mut()
                 .ok_or(Error::Heap)?
-                .finish_inline(id, Some(value.clone()));
+                .finish_inline(&chain, Some(value.clone()));
         } else if frame.job_callback {
             let promise = frame.async_promise.take();
             stack.pop(available);
@@ -5130,4 +5149,199 @@ fn unwind<B: Copy>(
         }
     }
     Ok(Some(value))
+}
+
+#[cfg(test)]
+mod suspended_host_root_tests {
+    use crate::compiler::{Persistent, PersistentOutcome as Outcome, PersistentStep as Step};
+    use crate::interpreter::{Error, RuntimeValue, Word};
+
+    const BUDGET: usize = 200_000;
+
+    fn units(s: &str) -> Vec<u16> {
+        s.encode_utf16().collect()
+    }
+
+    fn install_host(session: &Persistent, id: u32, name: &str) {
+        let f = session
+            .embedded_function(id, &units(name), 1.0, false)
+            .unwrap();
+        session.define_global(&units(name), &f).unwrap();
+    }
+
+    #[test]
+    fn suspended_host_call_keeps_applied_and_bound_closures_alive_through_gc_and_reclaims_after_resume()
+     {
+        let mut session = Persistent::new().unwrap();
+        install_host(&session, 1, "host");
+
+        let baseline = session.collect(&[]).unwrap();
+
+        // Closure is expanded into HostCall.args via Function.prototype.apply;
+        // nested script drops the source array before a full GC runs.
+        let Step::Host(call) = session
+            .begin(
+                &units(
+                    "var arr = [(function(x) { return () => ++x; })(40)]; \
+                     var res = host.apply(null, arr); res()",
+                ),
+                BUDGET,
+            )
+            .unwrap()
+        else {
+            panic!("expected suspended host call");
+        };
+        assert_eq!(call.id, 1);
+        assert_eq!(call.args.len(), 1);
+
+        // Drop the array element in nested JS and force full GC while suspended.
+        let Step::Done(Outcome::Value(_)) =
+            session.begin(&units("arr.length = 0;"), BUDGET).unwrap()
+        else {
+            panic!("expected nested script completion");
+        };
+        session.collect(&[]).unwrap();
+
+        // Invoke the closure received in call.args[0] during suspension.
+        let Step::Done(Outcome::Value(first)) = session
+            .call(call.args[0].clone(), Word::UNDEFINED.into(), &[], BUDGET)
+            .unwrap()
+        else {
+            panic!("expected closure call to succeed while suspended");
+        };
+        assert_eq!(first.to_string(), "41");
+
+        // Second GC while still suspended, then resume returning the closure to JS.
+        session.collect(&[]).unwrap();
+        let Step::Done(Outcome::Value(second)) = session.resume(Ok(call.args[0].clone())).unwrap()
+        else {
+            panic!("expected resumed script completion");
+        };
+        assert_eq!(second.to_string(), "42");
+        drop(call);
+
+        // Clear globals and confirm suspended-host roots were popped on resume.
+        let Step::Done(Outcome::Value(_)) = session
+            .begin(&units("arr = null; res = null;"), BUDGET)
+            .unwrap()
+        else {
+            panic!("expected cleanup completion");
+        };
+        let after = session.collect(&[]).unwrap();
+        assert!(
+            after <= baseline + 4096,
+            "expected reclaimed bytes ({after}) near baseline ({baseline})"
+        );
+    }
+
+    #[test]
+    fn nested_suspended_host_calls_thrown_closures_and_abort_clean_up_roots() {
+        let mut session = Persistent::new().unwrap();
+        install_host(&session, 1, "outerHost");
+        install_host(&session, 2, "innerHost");
+
+        let baseline = session.collect(&[]).unwrap();
+
+        // Outer call suspends with a bound closure receiver and argument.
+        let Step::Host(outer) = session
+            .begin(
+                &units(
+                    "var b = outerHost.bind({ tag: 'recv' }, (function(s) { return () => s; })('outer')); \
+                     var out = ''; \
+                     try { b(); } catch (e) { out = e(); } \
+                     out",
+                ),
+                BUDGET,
+            )
+            .unwrap()
+        else {
+            panic!("expected outer host call");
+        };
+        assert_eq!(outer.id, 1);
+
+        // Clear the bound function global and trigger a nested host call + GC.
+        let Step::Host(inner) = session
+            .begin(
+                &units(
+                    "b = null; \
+                     var a = [(function(s) { return () => s; })('inner')]; \
+                     innerHost.apply(null, a)",
+                ),
+                BUDGET,
+            )
+            .unwrap()
+        else {
+            panic!("expected inner host call");
+        };
+        assert_eq!(inner.id, 2);
+
+        let Step::Done(Outcome::Value(_)) = session.begin(&units("a.length = 0;"), BUDGET).unwrap()
+        else {
+            panic!();
+        };
+        session.collect(&[]).unwrap();
+
+        // Both inner and outer closures must still have intact lexical frames.
+        let Step::Done(Outcome::Value(inner_res)) = session
+            .call(inner.args[0].clone(), Word::UNDEFINED.into(), &[], BUDGET)
+            .unwrap()
+        else {
+            panic!();
+        };
+        assert_eq!(inner_res.to_string(), "inner");
+
+        let Step::Done(Outcome::Value(outer_res)) = session
+            .call(outer.args[0].clone(), Word::UNDEFINED.into(), &[], BUDGET)
+            .unwrap()
+        else {
+            panic!();
+        };
+        assert_eq!(outer_res.to_string(), "outer");
+
+        // Resume inner normally, then resume outer by throwing the outer closure to JS catch.
+        let Step::Done(Outcome::Value(_)) = session.resume(Ok(Word::UNDEFINED.into())).unwrap()
+        else {
+            panic!();
+        };
+        session.collect(&[]).unwrap();
+        let Step::Done(Outcome::Value(caught)) =
+            session.resume(Err(outer.args[0].clone())).unwrap()
+        else {
+            panic!("expected outer catch to evaluate thrown closure");
+        };
+        assert_eq!(caught.to_string(), "outer");
+        drop(inner);
+        drop(outer);
+
+        // Exercise budget abort during suspension so suspended_hosts is cleared cleanly.
+        let Step::Host(aborted_call) = session
+            .begin(
+                &units("var tmp = [(function(x) { return () => x; })('abort')]; outerHost.apply(null, tmp)"),
+                BUDGET,
+            )
+            .unwrap()
+        else {
+            panic!();
+        };
+        assert!(matches!(
+            session.begin(&units("for (let i = 0; i < 100000; i++) {}"), 500),
+            Err(Error::BudgetExceeded(_))
+        ));
+        assert!(matches!(
+            session.resume(Ok(RuntimeValue::from(Word::UNDEFINED))),
+            Err(Error::BudgetExceeded(_))
+        ));
+        drop(aborted_call);
+        let Step::Done(Outcome::Value(_)) = session
+            .begin(&units("a = null; tmp = null; out = '';"), BUDGET)
+            .unwrap()
+        else {
+            panic!();
+        };
+        let after = session.collect(&[]).unwrap();
+        assert!(
+            after <= baseline + 4096,
+            "expected reclaimed bytes ({after}) near baseline ({baseline})"
+        );
+    }
 }
