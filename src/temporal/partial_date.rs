@@ -162,22 +162,7 @@ impl PartialKind {
         id: CalendarId,
     ) -> Result<PartialDate, TemporalError> {
         let (year, day) = match self {
-            Self::YearMonth => {
-                let year = fields
-                    .year
-                    .ok_or_else(|| TemporalError::type_error("year property must be present"))?;
-                // Non-ISO bag years were checked before conversion. A valid
-                // Buddhist input can shift outside that arithmetic guard.
-                if id == CalendarId::Iso8601 && !iso::SAFE_YEARS.contains(&year) {
-                    return Err(TemporalError::range(
-                        "Date is not within representable range",
-                    ));
-                }
-                let year = i32::try_from(year).map_err(|_| {
-                    TemporalError::range("YearMonth is not within representable range")
-                })?;
-                (year, 1)
-            }
+            Self::YearMonth => (id.required_iso_year(fields.year)?, 1),
             Self::MonthDay => {
                 let day = fields
                     .day
