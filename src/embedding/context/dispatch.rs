@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 pub(super) enum Action {
     Begin(Vec<u16>, Option<usize>, SourceOrigin),
+    Operator(Vec<u16>),
     Call {
         function: usize,
         receiver: usize,
@@ -176,6 +177,7 @@ impl OpaqueJSContext {
         start: Option<Instant>,
     ) -> Result<Reply, Failure> {
         let mut step = match action {
+            Action::Operator(source) => session.begin_operator(&source, INSTRUCTION_BUDGET),
             Action::Begin(source, None, origin) => {
                 session.set_request_origin(origin);
                 session.begin(&source, INSTRUCTION_BUDGET)

@@ -172,6 +172,10 @@ impl Evaluator {
                 }
                 if profile {
                     stats.report();
+                    if let Some(session) = session {
+                        let (entries, hits) = session.operator_stats();
+                        eprintln!("jsc-rs operator_entries={entries} operator_hits={hits}");
+                    }
                 }
             })
             .ok()?;

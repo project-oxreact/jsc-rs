@@ -90,6 +90,23 @@ pub struct Context<H> {
 }
 
 impl Persistent {
+    pub(crate) fn begin_operator(
+        &mut self,
+        source: &[u16],
+        budget: usize,
+    ) -> Result<Step, interpreter::Error> {
+        self.inner.begin_operator(
+            source,
+            budget,
+            super::shell_print(),
+            super::host_call(&mut self.zone),
+        )
+    }
+
+    pub(crate) fn operator_stats(&self) -> (usize, usize) {
+        self.inner.operator_stats()
+    }
+
     // Keep the interpreter and host adapter inside the library. Calling the
     // generic interpreter from Context<H> can generate another copy of the
     // VM loop in each application binary.

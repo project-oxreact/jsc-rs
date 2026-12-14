@@ -229,3 +229,34 @@ fn function_declarations_are_limited_for_the_life_of_the_session() {
     // Earlier functions and plain evaluations keep working.
     assert_eq!(text(&mut s, "String(f0() + f1())"), "1");
 }
+
+#[test]
+fn bridge_operators_reuse_bytecode_only_and_pay_the_original_budget() {
+    let mut s = session();
+    let source = units("(function(v,f){return v instanceof f})");
+    let function = |step| match step {
+        PersistentStep::Done(Outcome::Value(RuntimeValue::Object(f))) => f,
+        other => panic!("missing function: {other:?}"),
+    };
+    let first = function(s.begin_operator(&source, BUDGET).unwrap());
+    let cost = BUDGET - s.remaining_instructions();
+    assert_eq!(s.operator_stats(), (1, 0));
+    let second = function(s.begin_operator(&source, cost).unwrap());
+    assert_eq!(s.remaining_instructions(), 0);
+    assert_ne!(first.identity(), second.identity());
+    assert_eq!(s.operator_stats(), (1, 1));
+    for limit in [0, source.len(), cost - 1] {
+        let mut cold = session();
+        let err = cold.begin_operator(&source, limit).unwrap_err();
+        assert!(matches!(err, interpreter::Error::BudgetExceeded(_)));
+        let hot = s.begin_operator(&source, limit).unwrap_err();
+        assert!(matches!(hot, interpreter::Error::BudgetExceeded(_)));
+        assert_eq!(s.remaining_instructions(), cold.remaining_instructions());
+    }
+    let stats = s.operator_stats();
+    function(s.begin(&source, BUDGET).unwrap());
+    assert_eq!(s.operator_stats(), stats);
+    s.collect(&[]).unwrap();
+    function(s.begin_operator(&source, cost).unwrap());
+    assert_eq!(s.operator_stats(), (1, stats.1 + 1));
+}
