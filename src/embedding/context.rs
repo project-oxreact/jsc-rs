@@ -109,14 +109,9 @@ impl OpaqueJSContext {
         let (group, storage) = OpaqueJSContextGroup::join(group)?;
         let mut values = storage.lock().ok()?;
         let mut failures = [0; 4];
-        for failure in [
-            Failure::Syntax,
-            Failure::Unsupported,
-            Failure::Binding,
-            Failure::Execution,
-        ] {
+        for failure in &mut failures {
             let token = fresh_id()?;
-            failures[failure as usize] = token;
+            *failure = token;
             values.insert(
                 token,
                 Entry {
@@ -235,9 +230,22 @@ impl OpaqueJSContext {
     }
 
     pub(super) fn exception(&self, failure: Failure) -> usize {
+        if let Failure::Thrown(id) = failure {
+            return id;
+        }
+        let markers = [
+            Failure::Syntax,
+            Failure::Unsupported,
+            Failure::Binding,
+            Failure::Execution,
+        ];
+        let index = markers
+            .iter()
+            .position(|&kind| kind == failure)
+            .expect("known marker");
         // Opaque exception markers are also issued as C objects.
         self.register_objects(std::iter::empty())
-            .map_or(0, |()| self.failures[failure as usize])
+            .map_or(0, |()| self.failures[index])
     }
 
     /// Share immutable strings and BigInts and detach objects from the local realm.

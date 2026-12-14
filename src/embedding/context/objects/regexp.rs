@@ -286,6 +286,36 @@ impl OpaqueJSContext {
             };
             (supplied(0), supplied(1))
         };
+        let mut flags_id = flags_id;
+        let mut input = input;
+        if let Some(id) = input
+            && let Some(owner) = self.live_owner(id)
+        {
+            // constructRegExp performs IsRegExp before reading private
+            // slots. Even the native C API observes these getters.
+            let branded = self.decode(id).is_some_and(|v| {
+                v.regexp_receiver()
+                    .is_some_and(|props| props.regexp.is_some())
+            });
+            let matcher = self.live_symbol(owner, id, crate::interpreter::WellKnown::Match)?;
+            let regexp = match self.decode(matcher).ok_or(Failure::Execution)? {
+                Value::Undefined => branded,
+                flag => flag.truthy(),
+            };
+            let read = |name: &str| self.get_property(id, &name.encode_utf16().collect::<Vec<_>>());
+            if regexp && flags_id.is_none() {
+                read("constructor")?;
+            }
+            if regexp && !branded {
+                let supplied = |token| {
+                    (!matches!(self.decode(token), Some(Value::Undefined))).then_some(token)
+                };
+                input = supplied(read("source")?);
+                if flags_id.is_none() {
+                    flags_id = supplied(read("flags")?);
+                }
+            }
+        }
         let (raw, original_flags) = match input {
             None => (Arc::from([]), Flags::EMPTY),
             Some(id) => {
@@ -326,7 +356,7 @@ impl OpaqueJSContext {
             properties: Box::new(properties),
         };
         graph.entries.insert(id, Value::Object(Arc::new(object)));
-        self.publish(graph, id)
+        self.promote_builtin(self.publish(graph, id)?)
     }
 }
 
@@ -391,8 +421,12 @@ mod tests {
         );
         assert!(!ctx.has_property(re, &global));
         assert!(ctx.has_property(re, &flags));
-        assert_eq!(ctx.get_property(re, &flags), Err(Failure::Unsupported));
-        assert!(matches!(ctx.string_input(re), Err(Failure::Unsupported)));
+        let current = ctx.get_property(re, &flags).unwrap();
+        assert!(ctx.decode(current).unwrap().text().unwrap().is_empty());
+        assert_eq!(
+            ctx.string_input(re).unwrap().text().unwrap().as_ref(),
+            "/g/".encode_utf16().collect::<Vec<_>>()
+        );
         OpaqueJSContext::release(id);
     }
 

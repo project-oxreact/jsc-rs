@@ -17,6 +17,7 @@ pub(super) enum Action {
         receiver: usize,
         args: Vec<usize>,
     },
+    Object(usize, super::objects::live::Operation),
     Resume(Result<usize, usize>),
 }
 
@@ -187,6 +188,13 @@ impl OpaqueJSContext {
                     stats.execution += entered.elapsed();
                 }
                 result
+            }
+            Action::Object(id, op) => {
+                use super::objects::live::Started;
+                match op.start(self, session, id)? {
+                    Started::Value(value) => return Ok(Reply::Done(Evaluated::Normal(value))),
+                    Started::Step(step) => step,
+                }
             }
             Action::Resume(answer) => {
                 let result = match answer {

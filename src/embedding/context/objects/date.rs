@@ -125,7 +125,8 @@ pub(super) fn uses_date_json(
 }
 
 #[derive(Clone, Copy)]
-enum Hint {
+pub(super) enum Hint {
+    Default,
     Number,
     String,
 }
@@ -214,65 +215,60 @@ fn error_text(values: &Values, id: usize) -> Result<Option<Value>, Failure> {
     Ok(Some(Value::String(text.into())))
 }
 
-pub(super) fn string_input(values: &Values, id: usize) -> Result<Value, Failure> {
-    primitive(values, id, Hint::String)
-}
-
 pub(super) fn number(values: &Values, id: usize) -> Result<f64, Failure> {
     primitive(values, id, Hint::Number)?.number()
 }
 
-fn construct(values: &Values, args: &[usize]) -> Result<UtcDate, Failure> {
-    // Validate even ignored arguments, without coercing any past the seventh.
-    for &id in args {
-        value(values, id)?;
-    }
-    match args {
-        [] => {
-            let ms = match SystemTime::now().duration_since(UNIX_EPOCH) {
-                Ok(elapsed) => elapsed.as_millis() as f64,
-                Err(before) => -(before.duration().as_secs_f64() * 1000.0).ceil(),
-            };
-            Ok(UtcDate::clipped(ms))
-        }
-        &[id] => {
-            let input = value(values, id)?;
-            // Copy the internal time directly, even when valueOf is shadowed.
-            if let Some(date) = input.date() {
-                return Ok(date);
-            }
-            let input = match input {
-                Value::Object(o) => o.unbox()?,
-                Value::Exception(_) => return Err(Failure::Unsupported),
-                other => other,
-            };
-            match input {
-                Value::String(text) => parse(text),
-                _ => Ok(UtcDate::clipped(input.number()?)),
-            }
-        }
-        _ => {
-            let mut fields = [0.0; 7];
-            for (field, &id) in fields.iter_mut().zip(args) {
-                *field = number(values, id)?;
-            }
-            components(&fields[..args.len().min(7)])
-        }
-    }
-}
-
 impl OpaqueJSContext {
+    fn construct_date(&self, args: &[usize]) -> Result<UtcDate, Failure> {
+        // Even ignored handles must be valid. Coercion may reenter, so
+        // release the group lock before the first observable operation.
+        {
+            let values = self.values.lock().map_err(|_| Failure::Execution)?;
+            for &id in args {
+                value(&values, id)?;
+            }
+        }
+        match args {
+            [] => {
+                let ms = match SystemTime::now().duration_since(UNIX_EPOCH) {
+                    Ok(elapsed) => elapsed.as_millis() as f64,
+                    Err(before) => -(before.duration().as_secs_f64() * 1000.0).ceil(),
+                };
+                Ok(UtcDate::clipped(ms))
+            }
+            &[id] => {
+                // Copy the internal time, bypassing shadowed conversions.
+                if let Some(time) = self.live_date_slot(id) {
+                    return time.map(UtcDate::new);
+                }
+                if let Some(date) = self.decode(id).and_then(|input| input.date()) {
+                    return Ok(date);
+                }
+                let input = self.primitive_input(id, Hint::Default)?;
+                let input = match &input {
+                    Value::Object(o) => o.unbox()?,
+                    Value::Exception(_) => return Err(Failure::Unsupported),
+                    other => other,
+                };
+                match input {
+                    Value::String(text) => parse(text),
+                    _ => Ok(UtcDate::clipped(input.number()?)),
+                }
+            }
+            _ => {
+                let mut fields = [0.0; 7];
+                for (field, &id) in fields.iter_mut().zip(args) {
+                    *field = self.numeric_input(id)?.number()?;
+                }
+                components(&fields[..args.len().min(7)])
+            }
+        }
+    }
+
     pub(in crate::embedding) fn make_date(&self, args: &[usize]) -> Result<usize, Failure> {
-        // Copying a Date reads its internal time even if valueOf is shadowed.
-        let live = match args {
-            [id] => self.live_date_slot(*id).transpose()?.map(UtcDate::new),
-            _ => None,
-        };
+        let date = self.construct_date(args)?;
         let mut values = self.values.lock().map_err(|_| Failure::Execution)?;
-        let date = match live {
-            Some(date) => date,
-            None => construct(&values, args)?,
-        };
         let id = fresh_id().ok_or(Failure::Execution)?;
         self.register_objects([id]).ok_or(Failure::Execution)?;
         let properties = Properties {
@@ -292,52 +288,41 @@ impl OpaqueJSContext {
                 protections: 0,
             },
         );
-        Ok(id)
+        drop(values);
+        self.promote_builtin(id)
+    }
+
+    fn primitive_input(&self, id: usize, hint: Hint) -> Result<Value, Failure> {
+        let values = self.values.lock().map_err(|_| Failure::Execution)?;
+        if let Some((_, p)) = super::mutation::data(values.get(&id))
+            && let Some(owner) = p.live_owner
+        {
+            drop(values);
+            return self.live_primitive(owner, id, hint);
+        }
+        primitive(&values, id, hint)
     }
 
     pub(in crate::embedding) fn numeric_input(&self, id: usize) -> Result<Value, Failure> {
-        let values = self.values.lock().map_err(|_| Failure::Execution)?;
-        if let Some(owner) = conversion_owner(&values, id) {
-            drop(values);
-            return self.live_conversion(owner, id, true);
-        }
-        numeric_input(&values, id)
+        self.primitive_input(id, Hint::Number)
     }
 
     pub(in crate::embedding) fn string_input(&self, id: usize) -> Result<Value, Failure> {
-        let values = self.values.lock().map_err(|_| Failure::Execution)?;
-        if let Some(owner) = conversion_owner(&values, id) {
-            drop(values);
-            return self.live_conversion(owner, id, false);
-        }
-        string_input(&values, id)
+        self.primitive_input(id, Hint::String)
     }
 
     pub(in crate::embedding) fn equal(&self, a: usize, b: usize) -> Result<bool, Failure> {
-        let values = self.values.lock().map_err(|_| Failure::Execution)?;
-        equal(&values, a, b)
+        {
+            let values = self.values.lock().map_err(|_| Failure::Execution)?;
+            let (left, right) = (value(&values, a)?, value(&values, b)?);
+            if left.ty() == right.ty()
+                || matches!(left, Value::Null | Value::Undefined)
+                || matches!(right, Value::Null | Value::Undefined)
+            {
+                return left.equal(right);
+            }
+        }
+        self.primitive_input(a, Hint::Default)?
+            .equal(&self.primitive_input(b, Hint::Default)?)
     }
-}
-
-fn conversion_owner(values: &Values, id: usize) -> Option<usize> {
-    let (_, p) = super::mutation::data(values.get(&id))?;
-    if p.date.is_some() || p.regexp.is_some() || p.error_kind.is_some() || p.typed.is_some() {
-        return p.live_owner;
-    }
-    None
-}
-
-pub(super) fn numeric_input(values: &Values, id: usize) -> Result<Value, Failure> {
-    primitive(values, id, Hint::Number)
-}
-
-pub(super) fn equal(values: &Values, a: usize, b: usize) -> Result<bool, Failure> {
-    let (left, right) = (value(values, a)?, value(values, b)?);
-    if left.ty() == right.ty()
-        || matches!(left, Value::Null | Value::Undefined)
-        || matches!(right, Value::Null | Value::Undefined)
-    {
-        return left.equal(right);
-    }
-    primitive(values, a, Hint::String)?.equal(&primitive(values, b, Hint::String)?)
 }

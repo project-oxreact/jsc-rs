@@ -565,10 +565,17 @@ fn constructors_read_live_messages_causes_and_regexp_slots() {
         };
         assert_eq!(ctx.has_property(err, &units("cause")), present);
     }
+    // A C-created Error is now a collectible realm object. Only this
+    // protection keeps it (and its otherwise unreachable cause) alive.
+    assert_eq!(ctx.protect(err, true), Some(1));
     eval(&ctx, "reason=null");
     collect(&ctx);
     assert_eq!(ctx.get_property(err, &units("cause")), Ok(reason));
     assert!(ctx.typed(reason).is_some());
+    assert_eq!(ctx.protect(err, false), Some(0));
+    collect(&ctx);
+    assert!(ctx.decode(err).is_none());
+    assert!(ctx.typed(reason).is_none());
     OpaqueJSContext::release(id);
 }
 

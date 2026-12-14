@@ -884,6 +884,33 @@ impl Realm {
         Ok(reflect)
     }
 
+    // Detached snapshots represent these as virtual methods. Both the
+    // shell and the persistent C evaluator need actual callable properties.
+    fn install_conversion_methods(self: &Rc<Self>, roots: &Prototypes) -> Result<(), ObjError> {
+        for (owner, name, frame) in [
+            (roots.object, "toString", BuiltinFrame::ObjectToString),
+            (roots.object, "valueOf", BuiltinFrame::ObjectValueOf),
+            (
+                roots.object,
+                "toLocaleString",
+                BuiltinFrame::ObjectToLocaleString,
+            ),
+            (roots.regexp, "toString", BuiltinFrame::RegExpToString),
+        ] {
+            let value = self.dynamic_intrinsic(
+                roots.function_prototype,
+                name,
+                HostConstructor::Builtin(frame),
+            )?;
+            self.space.define_own_property(
+                owner,
+                &name.into(),
+                &Descriptor::data(Some(value), Some(true), Some(false), Some(true)),
+            )?;
+        }
+        Ok(())
+    }
+
     pub(super) fn install_builtin_methods(
         self: &Rc<Self>,
         roots: &Prototypes,
@@ -903,16 +930,8 @@ impl Realm {
             )?;
             define(owner, name, value, true)
         };
-        // Embedding snapshots still represent these as virtual methods.
         if self.globals.shell.get() {
-            method(roots.object, "toString", BuiltinFrame::ObjectToString)?;
-            method(roots.object, "valueOf", BuiltinFrame::ObjectValueOf)?;
-            method(
-                roots.object,
-                "toLocaleString",
-                BuiltinFrame::ObjectToLocaleString,
-            )?;
-            method(roots.regexp, "toString", BuiltinFrame::RegExpToString)?;
+            self.install_conversion_methods(roots)?;
         }
         method(
             roots.string_constructor,
@@ -1442,5 +1461,14 @@ impl Realm {
             Error::StringOverflow => self.exception("RangeError", R::text("Out of memory")),
             other => Err(other),
         }
+    }
+}
+
+impl ObjectRef {
+    pub(crate) fn install_embedding_conversions(&self) -> Result<(), Error> {
+        let realm = &self.0.realm;
+        realm
+            .install_conversion_methods(&realm.prototypes()?)
+            .map_err(|_| Error::Heap)
     }
 }

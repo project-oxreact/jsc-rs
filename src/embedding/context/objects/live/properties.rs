@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 use super::*;
 
-pub(in crate::embedding::context::objects) enum OwnedKey {
+pub(in crate::embedding::context) enum OwnedKey {
     Name(Vec<u16>),
     Symbol(usize),
 }
@@ -25,14 +25,14 @@ pub(super) fn symbol_key(value: RuntimeValue) -> Result<PropertyKey, Failure> {
 }
 
 impl OwnedKey {
-    fn borrowed(&self) -> Key<'_> {
+    pub(super) fn borrowed(&self) -> Key<'_> {
         match self {
             Self::Name(name) => Key::Name(name),
             Self::Symbol(id) => Key::Symbol(*id),
         }
     }
 
-    fn resolve(
+    pub(super) fn resolve(
         &self,
         ctx: &OpaqueJSContext,
         session: &mut Persistent,
@@ -46,9 +46,14 @@ impl OwnedKey {
 
 // Cross-realm object edges cannot carry an Rc into the other VM. Preserve
 // the existing group-only C edge for these properties.
-fn foreign(values: &Values, owner: usize, input: usize) -> bool {
-    mutation::data(values.get(&input))
-        .is_some_and(|(_, p)| p.typed.is_none() && p.live_owner.is_some_and(|realm| realm != owner))
+pub(super) fn foreign(values: &Values, owner: usize, input: usize) -> bool {
+    mutation::data(values.get(&input)).is_some_and(|(_, p)| {
+        p.typed.is_none()
+            && (p.live_owner.is_none() && p.frozen
+                || p.live_owner
+                    .or_else(|| OpaqueJSContextGroup::owner_id(input))
+                    .is_some_and(|realm| realm != owner))
+    })
 }
 
 fn external(values: &Values, owner: usize, id: usize, key: Key<'_>) -> Option<usize> {
@@ -64,21 +69,13 @@ impl OpaqueJSContext {
         id: usize,
         key: OwnedKey,
     ) -> Result<usize, Failure> {
-        self.on_object(owner, id, move |ctx, session, object| {
-            {
-                let values = ctx.values.lock().map_err(|_| Failure::Execution)?;
-                if let Some(token) = external(&values, owner, id, key.borrowed()) {
-                    return Ok(token);
-                }
+        {
+            let values = self.values.lock().map_err(|_| Failure::Execution)?;
+            if let Some(token) = external(&values, owner, id, key.borrowed()) {
+                return Ok(token);
             }
-            let key = key.resolve(ctx, session)?;
-            let value = match object.embedding_get(key) {
-                Ok(value) => value,
-                Err(crate::interpreter::Error::Accessor(call)) => accessor(session, *call)?,
-                Err(_) => return Err(Failure::Unsupported),
-            };
-            ctx.export(session, value)
-        })
+        }
+        self.operation(owner, id, Operation::Get(key))
     }
 
     pub(in crate::embedding::context::objects) fn live_has(
@@ -117,6 +114,21 @@ impl OpaqueJSContext {
                 let mut values = ctx.values.lock().map_err(|_| Failure::Execution)?;
                 if foreign(&values, owner, input) {
                     return ctx.assign(&mut values, id, key.borrowed(), input, flags);
+                }
+            }
+            // Reject an over-budget replacement before mutating the VM
+            // (notably RegExp.lastIndex and Error.message/cause).
+            {
+                let values = ctx.values.lock().map_err(|_| Failure::Execution)?;
+                if let Some((_, p)) = mutation::data(values.get(&id))
+                    && let Some(old) = key.borrowed().slot(p)
+                    && old.id != input
+                {
+                    mutation::Cost {
+                        units: mutation::payload_units(Some(value(&values, input)?)),
+                        ..Default::default()
+                    }
+                    .check(&values, vec![input, id], Some((id, old.id)))?;
                 }
             }
             let prop = key.resolve(ctx, session)?;
@@ -351,51 +363,6 @@ impl OpaqueJSContext {
 }
 
 impl OpaqueJSContext {
-    // Use the realm's original conversion functions, even if the global
-    // bindings were overwritten. No VM or values borrow spans the call.
-    pub(in crate::embedding::context::objects) fn live_conversion(
-        &self,
-        owner: usize,
-        id: usize,
-        numeric: bool,
-    ) -> Result<Value, Failure> {
-        self.on_object(owner, id, move |_, session, object| {
-            // The portable C API formats dates in UTC. Read the current slot only
-            // when both conversion hooks are intrinsic. User hooks still run in JS.
-            #[cfg(not(feature = "system-icu"))]
-            if !numeric
-                && let Some(time) = object.date_value()
-                && object.can_format_date().map_err(|_| Failure::Execution)?
-            {
-                let text = date::format_date(crate::date_utc::UtcDate::new(time))?;
-                return Ok(Value::String(text.encode_utf16().collect()));
-            }
-            let function = object
-                .embedding_conversion(numeric)
-                .map_err(|_| Failure::Execution)?;
-            let result = invoke(
-                session,
-                function,
-                ValueBits::UNDEFINED.into(),
-                &[RuntimeValue::Object(object)],
-            )?;
-            if numeric {
-                let n = result
-                    .as_scalar()
-                    .and_then(ValueBits::as_number)
-                    .ok_or(Failure::Execution)?;
-                Ok(Value::Number(n))
-            } else {
-                Ok(Value::String(
-                    result
-                        .try_string_units(MAX_UNITS)
-                        .map_err(|_| Failure::Execution)?
-                        .into(),
-                ))
-            }
-        })
-    }
-
     pub(in crate::embedding::context::objects) fn live_regexp_slot(
         &self,
         owner: usize,

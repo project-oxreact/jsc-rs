@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Construct detached errors directly from group values. No script realm
-//! can represent an arbitrary C-owned cause without losing its identity.
+//! Stage the error and its original cause handle together before importing
+//! into the target realm. Group-only edges retain their C identity.
 
 use super::{
     Failure, Key, Object, OpaqueJSContext, Properties, Property, RuntimeValue, Slot, Snapshot,
@@ -45,7 +45,7 @@ impl OpaqueJSContext {
                 other => other,
             };
             match primitive {
-                Value::Undefined => None,
+                Value::Undefined if matches!(self.decode(first), Some(Value::Undefined)) => None,
                 Value::Symbol(_) => {
                     let crate::interpreter::Error::SymbolType(message) =
                         crate::interpreter::symbol_string_error()
@@ -146,7 +146,7 @@ impl OpaqueJSContext {
                 properties: Box::new(props),
             })),
         );
-        self.publish(graph, id)
+        self.promote_builtin(self.publish(graph, id)?)
     }
 }
 

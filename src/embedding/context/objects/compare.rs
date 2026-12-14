@@ -2,7 +2,7 @@
 // Adapted from WebKit Source/JavaScriptCore/API/JSValueRef.{h,cpp}.
 // See src/embedding/NOTICE for the original terms and notices.
 
-use super::{Failure, OpaqueJSContext, Value, date};
+use super::{Failure, OpaqueJSContext, Value};
 use crate::bigint::BigInt;
 use crate::embedding::{JSRelationCondition as Relation, bigint};
 use crate::interpreter::bigint::compare_magnitude;
@@ -69,16 +69,25 @@ fn order(left: &Value, right: &Value) -> Result<Option<Ordering>, Failure> {
 
 impl OpaqueJSContext {
     pub(in crate::embedding) fn compare(&self, a: usize, b: usize) -> Result<Relation, Failure> {
-        let values = self.values.lock().map_err(|_| Failure::Execution)?;
-        if date::equal(&values, a, b)? {
+        if self.equal(a, b)? {
             return Ok(Relation::Equal);
         }
-        let left = date::numeric_input(&values, a)?;
-        let right = date::numeric_input(&values, b)?;
-        // Neither < nor > holds for a tie after coercion. Only the original
-        // loose equality test can return Equal (e.g. null vs 0 is unordered).
-        let ordering = order(unbox(&left)?, unbox(&right)?)?;
-        Ok(relation(ordering.filter(|o| !o.is_eq())))
+        // JSValueCompare performs both less-than operations, including a
+        // second observable conversion in reverse order.
+        let less = |a, b| {
+            let left = self.numeric_input(a)?;
+            let right = self.numeric_input(b)?;
+            Ok::<_, Failure>(order(unbox(&left)?, unbox(&right)?)? == Some(Ordering::Less))
+        };
+        let ab = less(a, b)?;
+        let ba = less(b, a)?;
+        Ok(if ab {
+            Relation::LessThan
+        } else if ba {
+            Relation::GreaterThan
+        } else {
+            Relation::Undefined
+        })
     }
 
     fn compare_numeric(&self, id: usize, right: Numeric<'_>) -> Result<Relation, Failure> {

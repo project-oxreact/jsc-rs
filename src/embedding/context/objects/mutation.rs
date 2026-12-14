@@ -342,6 +342,29 @@ impl OpaqueJSContext {
         input: usize,
         flags: u32,
     ) -> Result<(), Failure> {
+        // Resolve an object-valued numeric write before borrowing either
+        // the group or the VM. The conversion may resize or detach a view.
+        // Both the real write and its C metadata then use the same primitive.
+        let numeric = {
+            let values = self.values.lock().map_err(|_| Failure::Execution)?;
+            data(values.get(&input)).is_some_and(|(_, p)| p.live_owner.is_some())
+                && data(values.get(&owner)).is_some_and(|(array, p)| {
+                    (array && key == LENGTH)
+                        || matches!(
+                            p.typed.as_ref().and_then(|t| t.key(key)),
+                            Some(super::typed::Key::Index(..))
+                        )
+                })
+        };
+        let input = if numeric {
+            match self.numeric_input(input)? {
+                Value::Number(n) => self.immediate(ValueBits::from_number_purified(n)),
+                primitive => self.allocate(primitive),
+            }
+            .ok_or(Failure::Execution)?
+        } else {
+            input
+        };
         if let Some(realm) = self.live_owner(owner) {
             return self.live_set(
                 realm,
@@ -362,13 +385,17 @@ impl OpaqueJSContext {
         input: usize,
         flags: u32,
     ) -> Result<(), Failure> {
-        if let Some(realm) = self.live_owner(owner) {
-            let key = self.with_key(key, |_, key| Ok(live::OwnedKey::from(key)))?;
-            return self.live_set(realm, owner, key, input, flags);
+        let key = self.with_key(key, |_, key| Ok(live::OwnedKey::from(key)))?;
+        match key {
+            live::OwnedKey::Name(name) => self.set_property(owner, &name, input, flags),
+            live::OwnedKey::Symbol(token) => {
+                if let Some(realm) = self.live_owner(owner) {
+                    return self.live_set(realm, owner, key, input, flags);
+                }
+                let mut values = self.values.lock().map_err(|_| Failure::Execution)?;
+                self.assign(&mut values, owner, Key::Symbol(token), input, flags)
+            }
         }
-        self.with_key(key, |values, key| {
-            self.assign(values, owner, key, input, flags)
-        })
     }
 
     pub(super) fn assign(
