@@ -1,0 +1,155 @@
+en-US	month	long	January	February	March	April	May	June	July	August	September	October	November	December
+en-US	weekday	long	Sunday	Monday	Tuesday	Wednesday	Thursday	Friday	Saturday
+en-US	format-month	long	January	February	March	April	May	June	July	August	September	October	November	December
+en-US	format-weekday	long	Sunday	Monday	Tuesday	Wednesday	Thursday	Friday	Saturday
+en-US	era	long	Before Christ	Anno Domini
+en-US	dayPeriod	long	in the morning	in the morning	in the morning	in the morning	in the morning	in the morning	in the morning	in the morning	in the morning	in the morning	in the morning	in the morning	noon	in the afternoon	in the afternoon	in the afternoon	in the afternoon	in the afternoon	in the evening	in the evening	in the evening	at night	at night	at night
+en-US	month	short	Jan	Feb	Mar	Apr	May	Jun	Jul	Aug	Sep	Oct	Nov	Dec
+en-US	weekday	short	Sun	Mon	Tue	Wed	Thu	Fri	Sat
+en-US	format-month	short	Jan	Feb	Mar	Apr	May	Jun	Jul	Aug	Sep	Oct	Nov	Dec
+en-US	format-weekday	short	Sun	Mon	Tue	Wed	Thu	Fri	Sat
+en-US	era	short	BC	AD
+en-US	dayPeriod	short	in the morning	in the morning	in the morning	in the morning	in the morning	in the morning	in the morning	in the morning	in the morning	in the morning	in the morning	in the morning	noon	in the afternoon	in the afternoon	in the afternoon	in the afternoon	in the afternoon	in the evening	in the evening	in the evening	at night	at night	at night
+en-US	month	narrow	J	F	M	A	M	J	J	A	S	O	N	D
+en-US	weekday	narrow	S	M	T	W	T	F	S
+en-US	format-month	narrow	J	F	M	A	M	J	J	A	S	O	N	D
+en-US	format-weekday	narrow	S	M	T	W	T	F	S
+en-US	era	narrow	B	A
+en-US	dayPeriod	narrow	in the morning	in the morning	in the morning	in the morning	in the morning	in the morning	in the morning	in the morning	in the morning	in the morning	in the morning	in the morning	n	in the afternoon	in the afternoon	in the afternoon	in the afternoon	in the afternoon	in the evening	in the evening	in the evening	at night	at night	at night
+en-US	dayPeriod	am	AM	PM
+en-US	timeZoneName	short	UTC
+en-US	gmt	short	GMT
+en-US	timeZoneName	long	Coordinated Universal Time
+en-US	gmt	long	Greenwich Mean Time
+en-US	timeZoneName	shortOffset	GMT+0
+en-US	gmt	shortOffset	GMT+0
+en-US	timeZoneName	longOffset	GMT+00:00
+en-US	gmt	longOffset	GMT+00:00
+en-US	timeZoneName	shortGeneric	GMT+0
+en-US	gmt	shortGeneric	GMT
+en-US	timeZoneName	longGeneric	GMT+00:00
+en-US	gmt	longGeneric	Greenwich Mean Time
+en-GB	month	long	January	February	March	April	May	June	July	August	September	October	November	December
+en-GB	weekday	long	Sunday	Monday	Tuesday	Wednesday	Thursday	Friday	Saturday
+en-GB	format-month	long	January	February	March	April	May	June	July	August	September	October	November	December
+en-GB	format-weekday	long	Sunday	Monday	Tuesday	Wednesday	Thursday	Friday	Saturday
+en-GB	era	long	Before Christ	Anno Domini
+en-GB	dayPeriod	long	in the morning	in the morning	in the morning	in the morning	in the morning	in the morning	in the morning	in the morning	in the morning	in the morning	in the morning	in the morning	noon	in the afternoon	in the afternoon	in the afternoon	in the afternoon	in the afternoon	in the evening	in the evening	in the evening	at night	at night	at night
+en-GB	month	short	Jan	Feb	Mar	Apr	May	Jun	Jul	Aug	Sept	Oct	Nov	Dec
+en-GB	weekday	short	Sun	Mon	Tue	Wed	Thu	Fri	Sat
+en-GB	format-month	short	Jan	Feb	Mar	Apr	May	Jun	Jul	Aug	Sept	Oct	Nov	Dec
+en-GB	format-weekday	short	Sun	Mon	Tue	Wed	Thu	Fri	Sat
+en-GB	era	short	BC	AD
+en-GB	dayPeriod	short	in the morning	in the morning	in the morning	in the morning	in the morning	in the morning	in the morning	in the morning	in the morning	in the morning	in the morning	in the morning	noon	in the afternoon	in the afternoon	in the afternoon	in the afternoon	in the afternoon	in the evening	in the evening	in the evening	at night	at night	at night
+en-GB	month	narrow	J	F	M	A	M	J	J	A	S	O	N	D
+en-GB	weekday	narrow	S	M	T	W	T	F	S
+en-GB	format-month	narrow	J	F	M	A	M	J	J	A	S	O	N	D
+en-GB	format-weekday	narrow	S	M	T	W	T	F	S
+en-GB	era	narrow	B	A
+en-GB	dayPeriod	narrow	in the morning	in the morning	in the morning	in the morning	in the morning	in the morning	in the morning	in the morning	in the morning	in the morning	in the morning	in the morning	n	in the afternoon	in the afternoon	in the afternoon	in the afternoon	in the afternoon	in the evening	in the evening	in the evening	at night	at night	at night
+en-GB	dayPeriod	am	am	pm
+en-GB	timeZoneName	short	UTC
+en-GB	gmt	short	GMT
+en-GB	timeZoneName	long	Coordinated Universal Time
+en-GB	gmt	long	Greenwich Mean Time
+en-GB	timeZoneName	shortOffset	GMT+0
+en-GB	gmt	shortOffset	GMT+0
+en-GB	timeZoneName	longOffset	GMT+00:00
+en-GB	gmt	longOffset	GMT+00:00
+en-GB	timeZoneName	shortGeneric	GMT+0
+en-GB	gmt	shortGeneric	GMT
+en-GB	timeZoneName	longGeneric	GMT+00:00
+en-GB	gmt	longGeneric	Greenwich Mean Time
+de-DE	month	long	Januar	Februar	März	April	Mai	Juni	Juli	August	September	Oktober	November	Dezember
+de-DE	weekday	long	Sonntag	Montag	Dienstag	Mittwoch	Donnerstag	Freitag	Samstag
+de-DE	format-month	long	Januar	Februar	März	April	Mai	Juni	Juli	August	September	Oktober	November	Dezember
+de-DE	format-weekday	long	Sonntag	Montag	Dienstag	Mittwoch	Donnerstag	Freitag	Samstag
+de-DE	era	long	v. Chr.	n. Chr.
+de-DE	dayPeriod	long	nachts	nachts	nachts	nachts	nachts	morgens	morgens	morgens	morgens	morgens	vormittags	vormittags	mittags	nachmittags	nachmittags	nachmittags	nachmittags	nachmittags	abends	abends	abends	abends	abends	abends
+de-DE	month	short	Jan	Feb	Mär	Apr	Mai	Jun	Jul	Aug	Sep	Okt	Nov	Dez
+de-DE	weekday	short	So	Mo	Di	Mi	Do	Fr	Sa
+de-DE	format-month	short	Jan.	Feb.	März	Apr.	Mai	Juni	Juli	Aug.	Sept.	Okt.	Nov.	Dez.
+de-DE	format-weekday	short	So.	Mo.	Di.	Mi.	Do.	Fr.	Sa.
+de-DE	era	short	v. Chr.	n. Chr.
+de-DE	dayPeriod	short	nachts	nachts	nachts	nachts	nachts	morgens	morgens	morgens	morgens	morgens	vorm.	vorm.	mittags	nachm.	nachm.	nachm.	nachm.	nachm.	abends	abends	abends	abends	abends	abends
+de-DE	month	narrow	J	F	M	A	M	J	J	A	S	O	N	D
+de-DE	weekday	narrow	S	M	D	M	D	F	S
+de-DE	format-month	narrow	J	F	M	A	M	J	J	A	S	O	N	D
+de-DE	format-weekday	narrow	S	M	D	M	D	F	S
+de-DE	era	narrow	v. Chr.	n. Chr.
+de-DE	dayPeriod	narrow	nachts	nachts	nachts	nachts	nachts	morgens	morgens	morgens	morgens	morgens	vorm.	vorm.	mittags	nachm.	nachm.	nachm.	nachm.	nachm.	abends	abends	abends	abends	abends	abends
+de-DE	dayPeriod	am	AM	PM
+de-DE	timeZoneName	short	UTC
+de-DE	gmt	short	GMT+0
+de-DE	timeZoneName	long	Koordinierte Weltzeit
+de-DE	gmt	long	Mittlere Greenwich-Zeit
+de-DE	timeZoneName	shortOffset	GMT+0
+de-DE	gmt	shortOffset	GMT+0
+de-DE	timeZoneName	longOffset	GMT+00:00
+de-DE	gmt	longOffset	GMT+00:00
+de-DE	timeZoneName	shortGeneric	GMT+0
+de-DE	gmt	shortGeneric	GMT+0
+de-DE	timeZoneName	longGeneric	GMT+00:00
+de-DE	gmt	longGeneric	Mittlere Greenwich-Zeit
+fr-FR	month	long	janvier	février	mars	avril	mai	juin	juillet	août	septembre	octobre	novembre	décembre
+fr-FR	weekday	long	dimanche	lundi	mardi	mercredi	jeudi	vendredi	samedi
+fr-FR	format-month	long	janvier	février	mars	avril	mai	juin	juillet	août	septembre	octobre	novembre	décembre
+fr-FR	format-weekday	long	dimanche	lundi	mardi	mercredi	jeudi	vendredi	samedi
+fr-FR	era	long	avant Jésus-Christ	après Jésus-Christ
+fr-FR	dayPeriod	long	du matin	du matin	du matin	du matin	du matin	du matin	du matin	du matin	du matin	du matin	du matin	du matin	midi	de l’après-midi	de l’après-midi	de l’après-midi	de l’après-midi	de l’après-midi	du soir	du soir	du soir	du soir	du soir	du soir
+fr-FR	month	short	janv.	févr.	mars	avr.	mai	juin	juil.	août	sept.	oct.	nov.	déc.
+fr-FR	weekday	short	dim.	lun.	mar.	mer.	jeu.	ven.	sam.
+fr-FR	format-month	short	janv.	févr.	mars	avr.	mai	juin	juil.	août	sept.	oct.	nov.	déc.
+fr-FR	format-weekday	short	dim.	lun.	mar.	mer.	jeu.	ven.	sam.
+fr-FR	era	short	av. J.-C.	ap. J.-C.
+fr-FR	dayPeriod	short	matin	matin	matin	matin	matin	matin	matin	matin	matin	matin	matin	matin	midi	après-midi	après-midi	après-midi	après-midi	après-midi	soir	soir	soir	soir	soir	soir
+fr-FR	month	narrow	J	F	M	A	M	J	J	A	S	O	N	D
+fr-FR	weekday	narrow	D	L	M	M	J	V	S
+fr-FR	format-month	narrow	J	F	M	A	M	J	J	A	S	O	N	D
+fr-FR	format-weekday	narrow	D	L	M	M	J	V	S
+fr-FR	era	narrow	av. J.-C.	ap. J.-C.
+fr-FR	dayPeriod	narrow	matin	matin	matin	matin	mat.	mat.	mat.	mat.	mat.	mat.	mat.	mat.	midi	ap.m.	ap.m.	ap.m.	ap.m.	ap.m.	soir	soir	soir	soir	soir	soir
+fr-FR	dayPeriod	am	AM	PM
+fr-FR	timeZoneName	short	UTC
+fr-FR	gmt	short	UTC+0
+fr-FR	timeZoneName	long	temps universel coordonné
+fr-FR	gmt	long	heure moyenne de Greenwich
+fr-FR	timeZoneName	shortOffset	UTC+0
+fr-FR	gmt	shortOffset	UTC+0
+fr-FR	timeZoneName	longOffset	UTC+00:00
+fr-FR	gmt	longOffset	UTC+00:00
+fr-FR	timeZoneName	shortGeneric	UTC+0
+fr-FR	gmt	shortGeneric	UTC+0
+fr-FR	timeZoneName	longGeneric	UTC+00:00
+fr-FR	gmt	longGeneric	heure moyenne de Greenwich
+ar-EG	month	long	يناير	فبراير	مارس	أبريل	مايو	يونيو	يوليو	أغسطس	سبتمبر	أكتوبر	نوفمبر	ديسمبر
+ar-EG	weekday	long	الأحد	الاثنين	الثلاثاء	الأربعاء	الخميس	الجمعة	السبت
+ar-EG	format-month	long	يناير	فبراير	مارس	أبريل	مايو	يونيو	يوليو	أغسطس	سبتمبر	أكتوبر	نوفمبر	ديسمبر
+ar-EG	format-weekday	long	الأحد	الاثنين	الثلاثاء	الأربعاء	الخميس	الجمعة	السبت
+ar-EG	era	long	قبل الميلاد	ميلادي
+ar-EG	dayPeriod	long	في المساء	ليلاً	ليلاً	في الصباح	في الصباح	في الصباح	صباحًا	صباحًا	صباحًا	صباحًا	صباحًا	صباحًا	ظهرًا	بعد الظهر	بعد الظهر	بعد الظهر	بعد الظهر	بعد الظهر	مساءً	مساءً	مساءً	مساءً	مساءً	مساءً
+ar-EG	month	short	يناير	فبراير	مارس	أبريل	مايو	يونيو	يوليو	أغسطس	سبتمبر	أكتوبر	نوفمبر	ديسمبر
+ar-EG	weekday	short	الأحد	الاثنين	الثلاثاء	الأربعاء	الخميس	الجمعة	السبت
+ar-EG	format-month	short	يناير	فبراير	مارس	أبريل	مايو	يونيو	يوليو	أغسطس	سبتمبر	أكتوبر	نوفمبر	ديسمبر
+ar-EG	format-weekday	short	الأحد	الاثنين	الثلاثاء	الأربعاء	الخميس	الجمعة	السبت
+ar-EG	era	short	ق.م	م
+ar-EG	dayPeriod	short	في المساء	ليلاً	ليلاً	فجرًا	فجرًا	فجرًا	ص	ص	ص	ص	ص	ص	ظهرًا	بعد الظهر	بعد الظهر	بعد الظهر	بعد الظهر	بعد الظهر	مساءً	مساءً	مساءً	مساءً	مساءً	مساءً
+ar-EG	month	narrow	ي	ف	م	أ	و	ن	ل	غ	س	ك	ب	د
+ar-EG	weekday	narrow	ح	ن	ث	ر	خ	ج	س
+ar-EG	format-month	narrow	ي	ف	م	أ	و	ن	ل	غ	س	ك	ب	د
+ar-EG	format-weekday	narrow	ح	ن	ث	ر	خ	ج	س
+ar-EG	era	narrow	ق.م	م
+ar-EG	dayPeriod	narrow	منتصف الليل	ليلاً	ليلاً	فجرًا	فجرًا	فجرًا	صباحًا	صباحًا	صباحًا	صباحًا	صباحًا	صباحًا	ظهرًا	بعد الظهر	بعد الظهر	بعد الظهر	بعد الظهر	بعد الظهر	مساءً	مساءً	مساءً	مساءً	مساءً	مساءً
+ar-EG	dayPeriod	am	ص	م
+ar-EG	timeZoneName	short	UTC
+ar-EG	gmt	short	غرينتش+٠
+ar-EG	timeZoneName	long	التوقيت العالمي المنسق
+ar-EG	gmt	long	توقيت غرينتش
+ar-EG	timeZoneName	shortOffset	غرينتش+٠
+ar-EG	gmt	shortOffset	غرينتش+٠
+ar-EG	timeZoneName	longOffset	غرينتش+٠٠:٠٠
+ar-EG	gmt	longOffset	غرينتش+٠٠:٠٠
+ar-EG	timeZoneName	shortGeneric	غرينتش+٠
+ar-EG	gmt	shortGeneric	غرينتش+٠
+ar-EG	timeZoneName	longGeneric	غرينتش+٠٠:٠٠
+ar-EG	gmt	longGeneric	توقيت غرينتش

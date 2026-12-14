@@ -74,3 +74,24 @@ pub fn calendar_id(name: &str) -> Option<&'static str> {
         .into_iter()
         .find(|id| *id == name)
 }
+
+/// Locale, calendar, digits, maximized, minimized, collations, direction.
+pub(crate) fn locales() -> &'static [[&'static str; 7]] {
+    static DATA: OnceLock<Vec<[&str; 7]>> = OnceLock::new();
+    DATA.get_or_init(|| {
+        include_str!("services/locales.tsv")
+            .lines()
+            .map(|line| {
+                let mut fields = line.split('\t');
+                std::array::from_fn(|_| fields.next().unwrap())
+            })
+            .collect()
+    })
+}
+
+pub(crate) fn locale(id: &str) -> Option<&'static [&'static str; 7]> {
+    let rows = locales();
+    rows.binary_search_by_key(&id, |row| row[0])
+        .ok()
+        .map(|idx| &rows[idx])
+}

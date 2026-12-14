@@ -249,6 +249,12 @@ impl Realm {
         )?;
         define(
             date_time_format,
+            "formatToParts",
+            datetime_method("formatToParts")?,
+            true,
+        )?;
+        define(
+            date_time_format,
             "resolvedOptions",
             datetime_method("resolvedOptions")?,
             true,

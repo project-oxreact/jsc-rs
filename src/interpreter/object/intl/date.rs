@@ -118,7 +118,21 @@ impl<'a> Runtime<'a> {
                 site,
             ));
         }
+        let zone_name = option(18)?;
+        let date_style = option(20)?;
+        let time_style = option(21)?;
         let options = Options {
+            era: text_style(option(9)?, "era").map_err(|msg| self.throw_range_error(&msg, site))?,
+            day_period: text_style(option(13)?, "dayPeriod")
+                .map_err(|msg| self.throw_range_error(&msg, site))?,
+            fractional_digits: if undefined(&args[17]) {
+                None
+            } else {
+                Some(args[17].try_to_number()? as u8)
+            },
+            zone_name: zone_name.as_deref(),
+            date_style: date_style.as_deref(),
+            time_style: time_style.as_deref(),
             calendar: calendar.as_deref(),
             numbering_system: numbering_system.as_deref(),
             time_zone: time_zone.as_deref(),
@@ -142,14 +156,6 @@ impl<'a> Runtime<'a> {
                 .map_err(|message| self.throw_range_error(&message, site))?,
             unsupported: &[],
         };
-        for index in [9, 13, 17, 18, 20, 21] {
-            if !undefined(&args[index]) {
-                return Err(self.datetime_error(
-                    FormatError::Unsupported(crate::intl_date_time_format::OPTION_KEYS[index - 3]),
-                    site,
-                ));
-            }
-        }
         let datetime = DateTimeFormat::new(&list(&args[2])?, options)
             .map_err(|error| self.datetime_error(error, site))?;
         realm.collect()?;
@@ -228,11 +234,8 @@ impl<'a> Runtime<'a> {
                 return Ok(first.clone());
             }
             "supportedLocalesOf" => {
-                let available = crate::intl_date_time_format::SUPPORTED_LOCALES
-                    .iter()
-                    .map(|locale| (*locale).to_owned())
-                    .collect::<Vec<_>>();
-                let locales = crate::intl::lookup_supported_locales(&available, &list(first)?);
+                let available = crate::intl_date_time_format::available();
+                let locales = crate::intl::lookup_supported_locales(available, &list(first)?);
                 return self.array(locales.iter().map(|s| R::text(s)).collect());
             }
             _ => {}
@@ -261,7 +264,7 @@ impl<'a> Runtime<'a> {
             "brand" => Ok(Word::UNDEFINED.into()),
             "get format" => self.realm().load(formatter.bound),
             "resolvedOptions" => self.datetime_resolved(&formatter),
-            "" => {
+            "" | "formatToParts" => {
                 let date = argument(args, 1);
                 let time = if undefined(&date) {
                     now_ms()
@@ -274,13 +277,41 @@ impl<'a> Runtime<'a> {
                         site,
                     ));
                 }
-                Ok(R::text(&formatter.core.format(time)))
+                let parts = formatter
+                    .core
+                    .parts(time)
+                    .ok_or_else(|| self.throw_type_error("failed to format date value", site))?;
+                self.datetime_output(parts, name == "formatToParts", false)
             }
             _ => Err(Error::Unsupported {
                 offset: site.offset,
                 opcode: "Intl.DateTimeFormat method",
             }),
         }
+    }
+
+    fn datetime_output(
+        &self,
+        parts: Vec<crate::intl_date_time_format::Part>,
+        as_parts: bool,
+        range: bool,
+    ) -> Result<R, Error> {
+        if !as_parts {
+            return Ok(R::text(
+                &parts.into_iter().map(|p| p.value).collect::<String>(),
+            ));
+        }
+        let mut values = Vec::with_capacity(parts.len());
+        for part in parts {
+            let object = self.realm().create(None)?;
+            self.datetime_field(&object, "type", R::text(part.kind))?;
+            self.datetime_field(&object, "value", R::text(&part.value))?;
+            if range {
+                self.datetime_field(&object, "source", R::text(part.source))?;
+            }
+            values.push(object);
+        }
+        self.array(values)
     }
 
     fn datetime_field(&self, object: &R, name: &str, value: R) -> Result<(), Error> {
@@ -298,6 +329,9 @@ impl<'a> Runtime<'a> {
         for (name, value) in formatter.core.resolved() {
             let value = match value {
                 crate::intl_date_time_format::ResolvedValue::Text(text) => R::text(&text),
+                crate::intl_date_time_format::ResolvedValue::Number(n) => {
+                    Word::from_i32(n.into()).into()
+                }
                 crate::intl_date_time_format::ResolvedValue::Bool(value) => {
                     Word::from_bool(value).into()
                 }
