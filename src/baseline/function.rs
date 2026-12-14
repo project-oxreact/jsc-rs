@@ -1318,7 +1318,9 @@ impl CompiledBaselineBlock {
         };
         // Typed array windows live exactly as long as the native run and are given back to
         // their buffers before anything else can look at them, on every exit.
-        let mut windows = self.typed.enter(locals, local_words, arguments, arg_words);
+        let mut windows = self
+            .typed
+            .enter(locals, local_words, arguments, arg_words, entry);
         if let Some(windows) = windows.as_mut() {
             ctx.typed_ptr = windows.table();
         }
@@ -1339,7 +1341,7 @@ impl CompiledBaselineBlock {
         // Whatever native code stored in a copy goes back to its array before anything else
         // can look at the array, on every exit.
         if let Some(admission) = &admission {
-            self.arrays.leave(scratch, admission)?;
+            self.arrays.leave(scratch, admission, entry)?;
         }
         scratch.inlined = ctx.inlined_calls as usize;
         scratch.math_intrinsic_hits = ctx.math_intrinsic_hits;

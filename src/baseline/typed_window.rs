@@ -33,6 +33,7 @@
 //! accesses (because it leaves at every call, say) stops getting windows for a while, backing off
 //! longer each time it is still not worth it.
 
+use super::function::EntryKind;
 use crate::buffers::{BlockShape, ElementType};
 use crate::interpreter::RuntimeValue;
 use crate::interpreter::typed_access::{
@@ -348,6 +349,8 @@ struct Health {
     backoff: Cell<u32>,
     /// Entries in a row that found no view to window.
     empty: Cell<u32>,
+    /// Whether this block has built at least one typed window.
+    seen_view: Cell<bool>,
 }
 
 /// The bytes of an image after its entry, as the buffer then held them, and the epoch the
@@ -658,6 +661,7 @@ impl TypedPlan {
         local_words: &[u64],
         arguments: &[RuntimeValue],
         argument_words: &[u64],
+        entry: EntryKind,
     ) -> Option<Windows> {
         if !self.sites {
             return None;
@@ -692,7 +696,9 @@ impl TypedPlan {
             }
         }
         if views.is_empty() {
-            self.found_nothing();
+            if !(self.health.seen_view.get() && matches!(entry, EntryKind::PropertyResume(_))) {
+                self.found_nothing();
+            }
             return None;
         }
 
@@ -1061,6 +1067,7 @@ impl TypedPlan {
             return None;
         }
         self.health.empty.set(0);
+        self.health.seen_view.set(true);
         table[3] = described.len() as u64;
         let image_bytes: usize = images
             .iter()

@@ -45,7 +45,7 @@
 //! number of entries.
 
 use super::VirtualRegister;
-use super::function::ExecError;
+use super::function::{EntryKind, ExecError};
 use super::runtime::FrameScratch;
 use crate::interpreter::{ObjectRef, RuntimeValue, Snapshot, WriteBack};
 use std::cell::Cell;
@@ -96,6 +96,9 @@ const SMALL: usize = 16;
 /// The longest the copies pause for, and the longest after entries that copied nothing.
 const MAX_BACKOFF: u32 = 1024;
 const MAX_REFUSED_BACKOFF: u32 = 32;
+/// Consecutive non-resume all-refused entries tolerated after a block has admitted a paying array,
+/// so interleaved typed arrays or non-arrays do not knock dense array admissions into backoff.
+const REFUSED_AFTER: u32 = 4;
 
 /// Why an array a register holds was not admitted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -176,11 +179,22 @@ impl NativeArrayStats {
     }
 }
 
+/// Outcome of one admitted entry's array scan, used by [`Policy`] to decide backoff.
+#[derive(Clone, Copy, Debug)]
+enum PolicySample {
+    Active { copied: usize, hits: u64 },
+    AllRefused(EntryKind),
+}
+
 /// How many entries to leave uncopied, and for how long.
 #[derive(Clone, Copy, Debug, Default)]
 struct Policy {
     skip: u32,
     backoff: u32,
+    /// Consecutive non-resume entries whose candidate arrays were all refused.
+    refused_streak: u32,
+    /// Whether this block has admitted at least one paying array copy.
+    seen_paid: bool,
 }
 
 impl Policy {
@@ -193,24 +207,53 @@ impl Policy {
         false
     }
 
-    /// Learn from an entry that copied `copied` words and answered `hits` reads natively. An
-    /// entry that copied nothing because every array it tried was refused paid nothing for the
-    /// scan it made, and counts as one that did not pay.
-    fn learn(&mut self, copied: usize, hits: u64, futile: bool) {
-        let pays = !futile && (copied <= SMALL || hits.saturating_mul(4) >= copied as u64);
-        if pays {
-            self.backoff = 0;
-        } else {
-            // A scan that found nothing to copy costs little and the next array may be one
-            // that can be, so it never pauses for as long as copies that were made and wasted.
-            let cap = if futile {
-                MAX_REFUSED_BACKOFF
-            } else {
-                MAX_BACKOFF
-            };
-            self.backoff = (self.backoff * 2 + 4).min(cap);
-            self.skip = self.backoff;
+    /// Learn from an entry that copied `copied` words and answered `hits` reads natively, or
+    /// found every candidate refused. Once a block has admitted a paying array, a short run of
+    /// refused entries (such as interleaved typed arrays) is tolerated before backing off, and
+    /// mid-call property resumes do not amplify one refused call into many.
+    fn learn_sample(&mut self, sample: PolicySample) {
+        match sample {
+            PolicySample::Active { copied, hits } => {
+                let pays = copied <= SMALL || hits.saturating_mul(4) >= copied as u64;
+                if pays {
+                    self.backoff = 0;
+                    self.refused_streak = 0;
+                    if copied > 0 {
+                        self.seen_paid = true;
+                    }
+                } else {
+                    self.refused_streak = 0;
+                    self.backoff = (self.backoff * 2 + 4).min(MAX_BACKOFF);
+                    self.skip = self.backoff;
+                }
+            }
+            PolicySample::AllRefused(entry) => {
+                if self.seen_paid {
+                    if matches!(entry, EntryKind::PropertyResume(_)) {
+                        return;
+                    }
+                    self.refused_streak = self.refused_streak.saturating_add(1);
+                    if self.refused_streak < REFUSED_AFTER {
+                        return;
+                    }
+                }
+                self.refused_streak = 0;
+                // A scan that found nothing to copy costs little and the next array may be one
+                // that can be, so it never pauses for as long as copies that were made and wasted.
+                self.backoff = (self.backoff * 2 + 4).min(MAX_REFUSED_BACKOFF);
+                self.skip = self.backoff;
+            }
         }
+    }
+
+    #[cfg(test)]
+    fn learn(&mut self, copied: usize, hits: u64, futile: bool) {
+        let sample = if futile {
+            PolicySample::AllRefused(EntryKind::FunctionEntry)
+        } else {
+            PolicySample::Active { copied, hits }
+        };
+        self.learn_sample(sample);
     }
 }
 
@@ -459,6 +502,7 @@ impl ArrayPlan {
         &self,
         scratch: &FrameScratch,
         admission: &Admission<'_>,
+        entry: EntryKind,
     ) -> Result<(), ExecError> {
         let words = &scratch.words;
         let at = admission.descriptor;
@@ -521,11 +565,16 @@ impl ArrayPlan {
         }
         if admission.admitted {
             let mut policy = self.policy.get();
-            policy.learn(
-                admission.copied,
-                (gets + lengths + stores + appends + shrinks + pushes + pops + checks) as u64,
-                admission.futile,
-            );
+            let sample = if admission.futile {
+                PolicySample::AllRefused(entry)
+            } else {
+                PolicySample::Active {
+                    copied: admission.copied,
+                    hits: (gets + lengths + stores + appends + shrinks + pushes + pops + checks)
+                        as u64,
+                }
+            };
+            policy.learn_sample(sample);
             self.policy.set(policy);
         }
         outcome
@@ -596,5 +645,31 @@ mod tests {
         plan.use_base(Local(2));
         plan.close(&[(Local(5), Argument(1)), (Local(2), Local(2))]);
         assert_eq!(plan.bases, [Local(2)]);
+    }
+
+    #[test]
+    fn interleaved_refusals_after_a_paying_array_stay_active_until_sustained() {
+        let mut policy = Policy::default();
+        // A paying dense array arms polymorphism tolerance.
+        policy.learn_sample(PolicySample::Active { copied: 4, hits: 4 });
+        assert!(policy.admits());
+        // Up to REFUSED_AFTER - 1 interleaved non-array calls do not skip the next dense array.
+        for _ in 0..(REFUSED_AFTER - 1) {
+            policy.learn_sample(PolicySample::AllRefused(EntryKind::FunctionEntry));
+            assert!(policy.admits());
+        }
+        // Mid-call property resumes on a refused receiver do not amplify the streak.
+        for _ in 0..8 {
+            policy.learn_sample(PolicySample::AllRefused(EntryKind::PropertyResume(7)));
+            assert!(policy.admits());
+        }
+        // A paying dense array resets the streak.
+        policy.learn_sample(PolicySample::Active { copied: 4, hits: 4 });
+        assert_eq!(policy.refused_streak, 0);
+        // Sustained non-resume refusals (REFUSED_AFTER in a row) still back off cleanly.
+        for _ in 0..REFUSED_AFTER {
+            policy.learn_sample(PolicySample::AllRefused(EntryKind::FunctionEntry));
+        }
+        assert!(policy.skip > 0);
     }
 }

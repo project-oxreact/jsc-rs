@@ -453,6 +453,216 @@ fn vm_helper_thrash_retires_outer_loop_while_keeping_polymorphic_array_callee_na
 }
 
 #[test]
+fn mixed_array_and_typed_array_avoids_invalidation_storm_and_stays_native() {
+    // Reproducer from round3/10-probe/poly_typed_and_array.js: alternating dense Array,
+    // Uint8Array, and Int16Array at one polymorphic leaf must stay native via ArrayPlan +
+    // TypedPlan instead of mutually backing off and triggering 1,801 typed_invalidations.
+    let source = r#"
+        function sum4(a) { return a[0] + a[1] + a[2] + a[3]; }
+        var arr = [1, 2, 3, 4];
+        var u8 = new Uint8Array([1, 2, 3, 4]);
+        var i16 = new Int16Array([10, 20, 30, 40]);
+        var total = 0;
+        for (var i = 0; i < 1500; ++i) {
+            var m = i % 3;
+            total += sum4(m === 0 ? arr : (m === 1 ? u8 : i16));
+        }
+        print(total);
+    "#;
+    let (out, stats, _, _) = assert_modes_match(source, 20_000_000);
+    assert_eq!(out, "60000\n");
+    assert!(
+        stats.typed_invalidations <= 16,
+        "expected bounded/zero typed_invalidations instead of storm: {stats:?}"
+    );
+    assert!(
+        stats.array_native.gets >= 1500 && stats.typed_native.loads >= 3000,
+        "expected both dense array and typed windows to stay native: {stats:?}"
+    );
+    assert!(
+        stats.direct_call_chain_returns >= 900 && stats.direct_call_chain_deopts <= 16,
+        "expected chained calls to return natively without property deopt storm: {stats:?}"
+    );
+    assert!(
+        stats.native_property_handoffs <= 40,
+        "expected minimal property handoffs on mixed Array + TypedArray: {stats:?}"
+    );
+
+    // Host-site mixed resizable TypedArray + non-view object (cannot be windowed by TypedPlan
+    // or admitted by ArrayPlan): TypedSiteCache must cap invalidations and transition cleanly
+    // to megamorphic instead of invalidating on every iteration.
+    let host_mixed = r#"
+        function read2(a) { return a[0] + a[1]; }
+        let rab = new ArrayBuffer(16, { maxByteLength: 32 });
+        let u8 = new Uint8Array(rab, 0, 4);
+        u8[0] = 3; u8[1] = 4;
+        let obj = { 0: 10, 1: 20 };
+        let sum = 0;
+        for (let i = 0; i < 600; i++) {
+            sum += read2((i & 1) === 0 ? u8 : obj);
+        }
+        print(sum);
+    "#;
+    let (hout, hstats, _, _) = assert_modes_match(host_mixed, 10_000_000);
+    assert_eq!(hout, "11100\n");
+    assert!(
+        hstats.typed_megamorphic_sites >= 2,
+        "expected host typed sites to go megamorphic on repeated NotView mix: {hstats:?}"
+    );
+    assert!(
+        hstats.typed_invalidations <= 16,
+        "expected host typed invalidations strictly bounded (was linear in loop count): {hstats:?}"
+    );
+}
+
+#[test]
+fn mixed_array_and_typed_array_preserves_mutations_detach_exceptions_and_exact_budget() {
+    // Verify mutations (array writes + typed writes), detach/resize invalidation, prototype
+    // getter side effects, and exceptions across mixed dense Array + TypedArray + holey/accessor
+    // calls produce identical results and side effects across interpreter, Baseline, and AutoTier.
+    let source = r#"
+        let log = "";
+        function touch(a, idx, delta) {
+            let v = a[idx];
+            a[idx] = v + delta;
+            return a[idx];
+        }
+        let arr = [1, 2, 3, 4];
+        let u8 = new Uint8Array([10, 20, 30, 40]);
+        let rab = new ArrayBuffer(8, { maxByteLength: 16 });
+        let r16 = new Int16Array(rab);
+        r16[0] = 5; r16[1] = 6; r16[2] = 7; r16[3] = 8;
+
+        let total = 0;
+        for (let i = 0; i < 180; i++) {
+            let m = i % 3;
+            let recv = m === 0 ? arr : (m === 1 ? u8 : r16);
+            total += touch(recv, i & 3, 1);
+        }
+
+        // Resize resizable buffer smaller, then larger, and detach a fixed buffer mid-stream.
+        rab.resize(4);
+        let shrunk = touch(r16, 2, 1);
+        rab.resize(12);
+        let grown = touch(r16, 4, 9);
+
+        let doomed = new Uint8Array([7, 8, 9, 10]);
+        let beforeDetach = touch(doomed, 1, 2);
+        doomed.buffer.transfer();
+        let afterDetach = touch(doomed, 1, 2);
+
+        // Holey array with prototype getter and throwing getter.
+        let holey = [1, , 3, 4];
+        Object.defineProperty(Array.prototype, 1, {
+            get() { log += "proto-get,"; return 50; },
+            set(v) { log += "proto-set:" + v + ","; },
+            configurable: true
+        });
+        let holeyRes = touch(holey, 1, 5);
+        delete Array.prototype[1];
+
+        let throwing = {
+            get 0() { log += "boom-get,"; throw new RangeError("mixed-boom"); }
+        };
+        let caught = "none";
+        try {
+            touch(throwing, 0, 1);
+        } catch (e) {
+            caught = e.name + ":" + e.message;
+        } finally {
+            log += "finally";
+        }
+
+        // Continue with healthy dense array + typed array after exception.
+        let afterArr = touch(arr, 0, 2);
+        let afterU8 = touch(u8, 0, 2);
+        print(
+            total,
+            arr.join(","),
+            Array.from(u8).join(","),
+            shrunk,
+            grown,
+            beforeDetach,
+            afterDetach,
+            holeyRes,
+            caught,
+            afterArr,
+            afterU8,
+            log
+        );
+    "#;
+    let (out, stats, _, _) = assert_modes_match(source, 5_000_000);
+    assert_eq!(
+        out,
+        "3480 18,17,18,19 27,35,45,55 undefined 9 10 undefined 50 RangeError:mixed-boom 18 27 proto-get,proto-set:55,proto-get,boom-get,finally\n"
+    );
+    assert!(
+        stats.array_native.stores > 0
+            && stats.typed_native.stores > 0
+            && stats.abrupt_completions >= 1,
+        "expected native array + typed stores and exception unwinding: {stats:?}"
+    );
+
+    // Exact instruction budget sweep on mixed Array + TypedArray + resizable TypedArray.
+    let budget_source = r#"
+        function sum4(a) { return a[0] + a[1] + a[2] + a[3]; }
+        let arr = [1, 2, 3, 4];
+        let u8 = new Uint8Array([2, 3, 4, 5]);
+        let rab = new ArrayBuffer(8, { maxByteLength: 16 });
+        let r8 = new Uint8Array(rab, 0, 4);
+        r8[0] = 3; r8[1] = 4; r8[2] = 5; r8[3] = 6;
+        let total = 0;
+        for (let i = 0; i < 120; i++) {
+            let m = i % 3;
+            total += sum4(m === 0 ? arr : (m === 1 ? u8 : r8));
+        }
+        total;
+    "#;
+    let script = compile(budget_source);
+    let mut lo = 0usize;
+    let mut hi = 200_000usize;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if script.execute_value(mid).is_ok() {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    let min_budget = lo;
+    assert!(min_budget > 500 && min_budget < 200_000);
+
+    let mut baseline = BaselineTier::new(&script);
+    let mut auto = AutoTier::new(&script);
+    let expected_ok = script.execute_value(min_budget).unwrap();
+    assert_eq!(baseline.execute_value(min_budget).unwrap(), expected_ok);
+    assert_eq!(auto.execute_value(min_budget).unwrap(), expected_ok);
+    assert!(
+        baseline.stats().typed_invalidations <= 16,
+        "{:?}",
+        baseline.stats()
+    );
+
+    let mut budgets: Vec<usize> = (min_budget.saturating_sub(30)..=min_budget + 2).collect();
+    budgets.extend([min_budget / 3, min_budget / 2, (min_budget * 2) / 3]);
+    for budget in budgets {
+        let interp = script.execute_value(budget);
+        let b = baseline.execute_value(budget);
+        let a = auto.execute_value(budget);
+        assert_eq!(
+            format!("{b:?}"),
+            format!("{interp:?}"),
+            "baseline budget mismatch at {budget} (min={min_budget})"
+        );
+        assert_eq!(
+            format!("{a:?}"),
+            format!("{interp:?}"),
+            "auto budget mismatch at {budget} (min={min_budget})"
+        );
+    }
+}
+
+#[test]
 #[ignore = "requires bounded NATIVE_JSC"]
 fn paired_native_jsc_polymorphic_and_mutable_property_matrix() {
     let native_jsc = std::env::var_os("NATIVE_JSC").expect("NATIVE_JSC");
@@ -484,6 +694,18 @@ fn paired_native_jsc_polymorphic_and_mutable_property_matrix() {
                 r += foo(a);
             }
             print(r);
+        "#,
+        r#"
+            function sum4(a) { return a[0] + a[1] + a[2] + a[3]; }
+            var arr = [1, 2, 3, 4];
+            var u8 = new Uint8Array([1, 2, 3, 4]);
+            var i16 = new Int16Array([10, 20, 30, 40]);
+            var total = 0;
+            for (var i = 0; i < 1500; ++i) {
+                var m = i % 3;
+                total += sum4(m === 0 ? arr : (m === 1 ? u8 : i16));
+            }
+            print(total);
         "#,
     ];
     for source in cases {
