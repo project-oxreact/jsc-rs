@@ -37,7 +37,7 @@ locales = [icu.udat_getAvailable_78(i).decode().replace("_","-")
 script = "const names=" + json.dumps(names) + ", locales=" + json.dumps(locales) + ";"
 script += Path("generate.js").read_text()
 output = subprocess.check_output([os.environ["NATIVE_JSC"], "-e", script], text=True)
-for file in ["zones", "values", "locales", "regions", "likely", "aliases"]:
+for file in ["zones", "values", "locales", "regions", "clocks", "likely", "aliases"]:
     rows = [s.split("\t",1)[1] for s in output.splitlines() if s.startswith(file+"\t")]
     if not rows or len(set(rows)) != len(rows):
         raise ValueError(file)

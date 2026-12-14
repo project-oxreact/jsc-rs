@@ -15,3 +15,5 @@ print(Object.prototype.toString.call(l),Intl.supportedValuesOf.length);
 for(let key of ["calendar","timeZone","currency","collation","unit","numberingSystem"]) {
  let a=Intl.supportedValuesOf(key);print(key,a.length,a[0],a[a.length-1]);
 }
+for (let tag of ["am","am-ET","am-001","en-001","und-001","fr-CA","en-CA","am-001-u-hc-h11"])
+  print(tag,new Intl.Locale(tag).getHourCycles().join(","));

@@ -218,7 +218,13 @@ impl super::Locale {
             .or_else(|| override_code("sd"))
             .or_else(|| self.likely_subtags(false).tag.region)
             .unwrap_or_default();
-        region(&code)
+        let mut defaults = region(&code);
+        static CLOCKS: OnceLock<Vec<(&str, &str)>> = OnceLock::new();
+        let clocks = CLOCKS.get_or_init(|| pairs(include_str!("services/clocks.tsv")));
+        if let Some(clock) = lookup(clocks, &format!("{}-{code}", self.language())) {
+            defaults.clock = clock;
+        }
+        defaults
     }
 
     pub(crate) fn profile(&self) -> &'static [&'static str; 7] {
