@@ -1,0 +1,33 @@
+{
+  "webkit_revision": "6468bf53e0a3a1fb364fc0bd894b35dbc50af01b",
+  "webkit_source_env": "WEBKIT_SOURCE",
+  "webkit_release_env": "WEBKIT_RELEASE",
+  "native_binary_sha256": "2e8f9bb94a1877455baf72005265005db237ac7d001d605c3684b9d29f0910b1",
+  "native_binary_note": "Default NATIVE_JSC_BIN is $WEBKIT_RELEASE/bin/jsc. A rebuilt shell changes the hash and requires a new baseline and pin update.",
+  "native_wrapper": "tools/parity/native-jsc.sh",
+  "rust_shell_wrapper": "tools/parity/rust-shell.sh",
+  "case_count": 11,
+  "case_set": [
+    "caller",
+    "computed",
+    "hot",
+    "key_order",
+    "key_reads",
+    "let",
+    "names",
+    "proxy",
+    "wasm_empty",
+    "wasm_simd",
+    "zip"
+  ],
+  "environment": {
+    "TZ": "UTC",
+    "LANG": "C.UTF-8",
+    "LC_ALL": "C.UTF-8"
+  },
+  "normalization": {
+    "id": "identity-v1",
+    "rule": "No bytes are rewritten. Status, stdout and stderr must match exactly."
+  },
+  "note": "Pin records the reference build used for the ledger. A rebuilt native shell requires an explicit pin update and a new baseline capture."
+}

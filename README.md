@@ -139,9 +139,13 @@ Compile against the reference JavaScriptCore headers and link with
 `-Ltarget/release -ljsc_rs`. Start with the [C client](src/embedding/client.c)
 and review the [API and lifetime limits](src/embedding.rs).
 
-Each script evaluation currently runs in an independent realm. The C API
-takes snapshots of supported objects returned by scripts. Changes to the
-C-side global object are not visible to subsequent scripts.
+Evaluations in one context share a realm for the context's lifetime: later
+scripts see earlier `var`, function, `let`, `const` and class declarations and
+global writes. Distinct contexts are isolated, even inside one context group.
+The C API still takes detached snapshots of supported objects returned by
+scripts, so object results are copies rather than live handles; writes made
+through the C-side snapshot of the global object are not visible to subsequent
+scripts.
 
 ## Testing
 
@@ -172,6 +176,11 @@ Other comparisons may require `WEBKIT_SOURCE` for the WebKit checkout and
 `WEBKIT_RELEASE` for the native build directory. Each test describes its
 requirements. Passing these comparisons establishes behavior for the
 cases exercised. Full compatibility and performance parity remain open.
+
+The [parity gate](tools/parity/README.md) records an eleven-case ledger
+against the pinned native shell and compares it with the Rust candidate in
+separate processes. It refuses an empty or truncated case set and keeps known
+failures red; `tools/parity/results/` holds the portable capture.
 
 ## Licensing
 

@@ -1,0 +1,45 @@
+{
+  "kind": "summary",
+  "gate_version": "1.0",
+  "normalization": "identity-v1",
+  "mode": "native",
+  "webkit_revision": "6468bf53e0a3a1fb364fc0bd894b35dbc50af01b",
+  "total": 11,
+  "green": 4,
+  "red": 7,
+  "red_cases": [
+    "computed",
+    "key_order",
+    "caller",
+    "let",
+    "names",
+    "zip",
+    "wasm_simd"
+  ],
+  "reference_failures": [],
+  "same_reference_and_candidate_binary": false,
+  "binaries": {
+    "native_wrapper": {
+      "exists": true,
+      "sha256": "d3c87a64393af47185437a0d84f8e31b10afd3ae61b1c0c91202a554cf4a15ae",
+      "size": 131
+    },
+    "native_binary": {
+      "exists": true,
+      "sha256": "2e8f9bb94a1877455baf72005265005db237ac7d001d605c3684b9d29f0910b1",
+      "size": 742528
+    },
+    "candidate": {
+      "exists": true,
+      "sha256": "fbacf675d8f5b90a9aa56142bf02034a73da43021c06184c4ce65f9dcc0e19d7",
+      "size": 34282640
+    }
+  },
+  "environment": {
+    "TZ": "UTC",
+    "LANG": "C.UTF-8",
+    "LC_ALL": "C.UTF-8",
+    "LANGUAGE": ""
+  },
+  "native_binary": "$WEBKIT_RELEASE/bin/jsc"
+}
