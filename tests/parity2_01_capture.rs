@@ -36,7 +36,10 @@ fn shell() -> &'static str {
 }
 
 fn library() -> PathBuf {
-    Path::new(shell()).parent().unwrap().join("libjsc_rs.so")
+    Path::new(shell())
+        .parent()
+        .unwrap()
+        .join("deps/libjsc_rs.so")
 }
 
 fn stderr(output: &Output) -> String {
@@ -71,16 +74,32 @@ fn write_cases(path: &Path, count: usize, slow: Option<usize>) {
 #[test]
 fn profile_audit_accepts_one_profile() {
     let dir = scratch("profile-ok");
+    // Cargo test emits the cdylib in deps. Stage the two artifacts
+    // from this test build together, even on a fresh target directory.
+    let exe = dir.join("jsc");
+    let lib = dir.join("libjsc_rs.so");
+    for (source, dest) in [(PathBuf::from(shell()), &exe), (library(), &lib)] {
+        if fs::hard_link(&source, dest).is_err() {
+            fs::copy(source, dest).unwrap();
+        }
+    }
+    let profile = Path::new(shell())
+        .parent()
+        .unwrap()
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap();
     let audit = dir.join("profile.json");
     let output = run_tool(
         "profile.py",
         &[
             "--profile",
-            "debug",
+            profile,
             "--shell",
-            shell(),
+            exe.to_str().unwrap(),
             "--library",
-            library().to_str().unwrap(),
+            lib.to_str().unwrap(),
             "--json",
             audit.to_str().unwrap(),
         ],
@@ -264,6 +283,11 @@ fn gate_records_timeout_as_red() {
 
 #[test]
 fn gate_replay_requires_every_mode_row() {
+    let (mode, total) = if cfg!(all(feature = "baseline-jit", feature = "dfg-tier")) {
+        ("matrix", 55)
+    } else {
+        ("single", 11)
+    };
     let dir = scratch("truncated-replay");
     let cases = dir.join("cases.jsonl");
     write_cases(&cases, 11, None);
@@ -278,7 +302,7 @@ fn gate_replay_requires_every_mode_row() {
             shell(),
             "--no-pin",
             "--modes",
-            "matrix",
+            mode,
         ],
     );
     assert!(capture.status.success(), "{}", stderr(&capture));
@@ -288,9 +312,9 @@ fn gate_replay_requires_every_mode_row() {
         .filter(|line| !line.trim().is_empty())
         .map(str::to_owned)
         .collect();
-    assert_eq!(lines.len(), 55);
+    assert_eq!(lines.len(), total);
     let expected = dir.join("expected.jsonl");
-    fs::write(&expected, lines[..54].join("\n") + "\n").unwrap();
+    fs::write(&expected, lines[..total - 1].join("\n") + "\n").unwrap();
     let replay = run_tool(
         "gate.py",
         &[
@@ -302,7 +326,7 @@ fn gate_replay_requires_every_mode_row() {
             shell(),
             "--no-pin",
             "--modes",
-            "matrix",
+            mode,
             "--expected",
             expected.to_str().unwrap(),
         ],
