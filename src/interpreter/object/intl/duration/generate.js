@@ -40,13 +40,18 @@ function symbols(locale,numberingSystem) {
     if (sign < 0) throw Error(locale);
     const literal = i => parts[i]?.type==="literal" ? parts[i].value : "";
     const group = parts.find(p=>p.type==="group")?.value ?? "";
-    const primary = Array.from(parts.filter(p=>p.type==="integer").at(-1).value).length;
-    const width = Array.from(parts.filter(p=>p.type==="integer").at(-2)?.value ?? "000").length;
-    const four = nf.formatToParts(1234).some(p=>p.type==="group");
+    const integers = parts.filter(p=>p.type==="integer");
+    const primary = group ? Array.from(integers.at(-1).value).length : 3;
+    const width = Array.from(integers.at(-2)?.value ?? "000").length;
+    const unsigned = nf.formatToParts(1234);
+    const four = unsigned.some(p=>p.type==="group");
     const clock = new Intl.DurationFormat(locale,{style:"digital",numberingSystem});
-    const separator = clock.formatToParts({hours:1}).find(p=>p.type==="literal").value;
+    // Number literals are unit-tagged. Only an untagged literal separates
+    // the clock fields, even when a decimal prefix precedes every number.
+    const separator = clock.formatToParts({hours:1}).find(p=>p.type==="literal" && !p.unit).value;
     const strings = [parts.find(p=>p.type==="decimal").value,group,literal(sign-1),
                      parts[sign].value,literal(sign+1),separator];
+    if (unsigned[0].type==="literal") strings.push(unsigned[0].value);
     return intern("symbols",[primary,width,+four,...strings.map(hex)].join("|"));
 }
 

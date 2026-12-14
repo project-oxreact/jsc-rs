@@ -91,6 +91,7 @@ pub(super) struct Profile {
     pub primary: usize,
     pub grouping: (usize, bool),
     pub minus: [String; 2],
+    pub unsigned_prefix: String,
     pub separator: String,
     pub plural: &'static str,
     patterns: &'static str,
@@ -202,6 +203,7 @@ pub(super) fn resolve(
     let minus_sign = symbol()?;
     let after = symbol()?;
     let separator = symbol()?;
+    let unsigned_prefix = decode(fields.next().unwrap_or_default())?;
     let symbols = NumberSymbols {
         decimal,
         group,
@@ -217,6 +219,7 @@ pub(super) fn resolve(
             primary,
             grouping,
             minus: [before, after],
+            unsigned_prefix,
             separator,
             plural,
             patterns,
