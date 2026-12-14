@@ -360,6 +360,22 @@ impl Compiler<'_> {
             return Ok((self.intl_host(Host::IntlNumberMethod(name), &[locales])?, 2));
         }
         let receiver = first - 1;
+        if matches!(name, "formatRange" | "formatRangeToParts") {
+            // Both arguments must be present before either can run user code.
+            let check = if name == "formatRange" {
+                "checkRange"
+            } else {
+                "checkRangeParts"
+            };
+            self.intl_host(Host::IntlNumberMethod(check), &[receiver, first, first + 1])?;
+            let start = self.primitive(first, (0, 0), Hint::Number)?;
+            self.intl_host(Host::IntlNumberMethod("rangeStart"), &[start])?;
+            let end = self.primitive(first + 1, (0, 0), Hint::Number)?;
+            return Ok((
+                self.intl_host(Host::IntlNumberMethod(name), &[receiver, start, end])?,
+                2,
+            ));
+        }
         if matches!(name, "" | "formatToParts") {
             self.intl_host(Host::IntlNumberMethod("brand"), &[receiver])?;
             let numeric = self.primitive(first, (0, 0), Hint::Number)?;

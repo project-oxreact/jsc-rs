@@ -35,6 +35,7 @@
  */
 
 mod patterns;
+mod range;
 use super::*;
 use crate::intl::{self, LocaleData, LocaleMatcher, ResolveLocaleOptions};
 use crate::intl_number_format::*;
@@ -99,8 +100,10 @@ static DATA: LazyLock<Data> = LazyLock::new(|| {
             after_percent,
             before_exponent,
             after_exponent,
+            approximately,
+            separator_range,
             ".",
-        ]: [&str; 25] = line
+        ]: [&str; 27] = line
             .split('\t')
             .collect::<Vec<_>>()
             .try_into()
@@ -141,9 +144,8 @@ static DATA: LazyLock<Data> = LazyLock::new(|| {
                 exponent_separator: decode(separator),
                 exponent_minus_sign: decode(exponent_minus),
                 digits,
-                // The range API is not installed.
-                approximately_sign: String::new(),
-                range_separator: String::new(),
+                approximately_sign: decode(approximately),
+                range_separator: decode(separator_range),
             },
             minus: [decode(before_sign), decode(after_sign)],
             plus: [decode(before_plus), decode(after_plus)],
@@ -489,6 +491,14 @@ impl Runtime<'_> {
     ) -> Result<R, Error> {
         let first = &args[0];
         match name {
+            "rangeStart" => {
+                // ToNumber(Symbol) throws before ToPrimitive(end). NaN is
+                // checked only after both arguments have been converted.
+                if first.is_symbol() {
+                    return Err(symbol_number_error());
+                }
+                Ok(Word::UNDEFINED.into())
+            }
             "options" if undefined(first) => {
                 // Absent options must not consult Object.prototype.
                 let realm = self.realm();
@@ -555,6 +565,8 @@ impl Runtime<'_> {
                 let Some(formatter) = formatter else {
                     let method = match name {
                         "brand" => "formatToParts",
+                        "checkRange" => "formatRange",
+                        "checkRangeParts" => "formatRangeToParts",
                         "get format" | "" => "format",
                         _ => name,
                     };
@@ -574,16 +586,33 @@ impl Runtime<'_> {
                             .map(|p| p.value)
                             .collect::<String>(),
                     )),
-                    "formatToParts" => {
-                        let parts = formatter.parts(&args[1])?;
-                        let mut items = Vec::with_capacity(parts.len());
-                        for part in parts {
-                            let item = self.realm().create(None)?;
-                            self.number_field(&item, "type", R::text(part_name(part.kind)))?;
-                            self.number_field(&item, "value", R::text(&part.value))?;
-                            items.push(item);
+                    "formatToParts" => self.number_parts_array(
+                        formatter.parts(&args[1])?.into_iter().map(|p| (p, None)),
+                    ),
+                    "checkRange" | "checkRangeParts" => {
+                        if undefined(&args[1]) || undefined(&args[2]) {
+                            return Err(self.throw_type_error("start or end is undefined", site));
                         }
-                        self.array(items)
+                        Ok(Word::UNDEFINED.into())
+                    }
+                    "formatRange" | "formatRangeToParts" => {
+                        let start = formatter.parts(&args[1])?;
+                        let end = formatter.parts(&args[2])?;
+                        if start.iter().chain(&end).any(|p| p.kind == PartType::Nan) {
+                            return Err(
+                                self.throw_range_error("Passed numbers are out of range", site)
+                            );
+                        }
+                        let parts = formatter.range(start, end);
+                        if name == "formatRange" {
+                            Ok(R::text(
+                                &parts.into_iter().map(|p| p.part.value).collect::<String>(),
+                            ))
+                        } else {
+                            self.number_parts_array(
+                                parts.into_iter().map(|p| (p.part, Some(p.source))),
+                            )
+                        }
                     }
                     _ => Err(Error::Unsupported {
                         offset: site.offset,
@@ -592,6 +621,31 @@ impl Runtime<'_> {
                 }
             }
         }
+    }
+
+    fn number_parts_array(
+        &self,
+        parts: impl ExactSizeIterator<Item = (Part, Option<RangeSource>)>,
+    ) -> Result<R, Error> {
+        let mut items = Vec::with_capacity(parts.len());
+        for (part, source) in parts {
+            let item = self.realm().create(None)?;
+            self.number_field(&item, "type", R::text(part_name(part.kind)))?;
+            self.number_field(&item, "value", R::text(&part.value))?;
+            if let Some(source) = source {
+                self.number_field(
+                    &item,
+                    "source",
+                    R::text(match source {
+                        RangeSource::StartRange => "startRange",
+                        RangeSource::EndRange => "endRange",
+                        RangeSource::Shared => "shared",
+                    }),
+                )?;
+            }
+            items.push(item);
+        }
+        self.array(items)
     }
 
     fn number_field(&self, object: &R, name: &str, value: R) -> Result<(), Error> {

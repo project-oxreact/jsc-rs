@@ -278,6 +278,10 @@ fn snapshot_and_formatter_matrix() {
     script.push_str(r#"];
         for (let row of rows) {
             let locale=row[0], numberingSystem=row[1];
+            const range=new Intl.NumberFormat(locale,{numberingSystem});
+            const pairs=[[1,2],[-1,-2],[-1,2],[1,-2],[0,-0],[-1,-1],[1,1],[Infinity,2],[-Infinity,3]];
+            print(row.join("/"),pairs.map(p=>range.formatRange(p[0],p[1])).join("|"),
+                  JSON.stringify(range.formatRangeToParts(1,-2)));
             for (let style of ["decimal","percent","scientific"]) {
                 let f=new Intl.NumberFormat(locale,{
                     numberingSystem,
@@ -294,7 +298,7 @@ fn snapshot_and_formatter_matrix() {
         }
     "#);
     let actual = run(OsStr::new(env!("CARGO_BIN_EXE_jsc")), &script);
-    assert_eq!(actual.lines().count(), 196 * 3);
+    assert_eq!(actual.lines().count(), 196 * 4);
     if let Some(shell) = std::env::var_os("NATIVE_JSC") {
         let generated = run(
             &shell,
@@ -510,4 +514,68 @@ fn style_matrix() {
             assert_eq!(rust, native);
         }
     }
+}
+
+#[test]
+fn range_endpoints_and_shared_parts() {
+    check(
+        r#"
+        const N=Intl.NumberFormat, n=N("en");
+        print(Object.getOwnPropertyNames(N.prototype).join());
+        print(n.formatRange.length,n.formatRangeToParts.length);
+        for(let pair of [[23,12],[23n,12n],[23,-Infinity],[23,-0],[0,-0],[Infinity,23],
+                         [Infinity,-Infinity],[Infinity,-0],[-0,-1],[-0,-Infinity]])
+            print(n.formatRange(pair[0],pair[1]));
+        print(JSON.stringify(n.formatRangeToParts(-1,2)));
+        print(JSON.stringify(N("ja-JP").formatRangeToParts(1,1.0002)));
+        const units=N("en",{style:"unit",unit:"meter",unitDisplay:"long"});
+        print(JSON.stringify(units.formatRangeToParts(1,2)));
+        print(units.formatRange(2,1),N("en",{style:"currency",currency:"USD"}).formatRange(1,2));
+    "#,
+        concat!(
+            "format,formatRange,formatRangeToParts,formatToParts,resolvedOptions,constructor\n",
+            "2 2\n23–12\n23–12\n23–-∞\n23–-0\n0–-0\n∞–23\n∞–-∞\n∞–-0\n-0 – -1\n-0 – -∞\n",
+            r#"[{"type":"minusSign","value":"-","source":"startRange"},"#,
+            r#"{"type":"integer","value":"1","source":"startRange"},"#,
+            r#"{"type":"literal","value":" – ","source":"shared"},"#,
+            r#"{"type":"integer","value":"2","source":"endRange"}]"#,
+            "\n",
+            r#"[{"type":"approximatelySign","value":"約","source":"shared"},"#,
+            r#"{"type":"integer","value":"1","source":"shared"}]"#,
+            "\n",
+            r#"[{"type":"integer","value":"1","source":"startRange"},"#,
+            r#"{"type":"literal","value":"–","source":"shared"},"#,
+            r#"{"type":"integer","value":"2","source":"endRange"},"#,
+            r#"{"type":"literal","value":" ","source":"shared"},"#,
+            r#"{"type":"unit","value":"meters","source":"shared"}]"#,
+            "\n",
+            "2–1 meters $1.00 – $2.00\n",
+        ),
+    );
+}
+
+#[test]
+fn range_brand_undefined_and_abrupt_conversions() {
+    check(
+        r#"
+        const n=new Intl.NumberFormat();
+        for (let method of [n.formatRange,n.formatRangeToParts]) {
+            let log=[], marker={};
+            const a={valueOf(){log.push("start");return NaN}};
+            const b={valueOf(){log.push("end");throw marker}};
+            try{method.call({},a,b)}catch(e){print(e.name,log.length)}
+            try{method.call(n,a,undefined)}catch(e){print(e.name,log.length)}
+            try{method.call(n,Symbol(),b)}catch(e){print(e.name,log.length)}
+            try{method.call(n,a,b)}catch(e){print(e===marker,log.join())}
+            for (let pair of [[NaN,1],[2,NaN],[NaN,NaN],["bad",3]]) {
+                try{method.call(n,pair[0],pair[1])}catch(e){print(e.name)}
+            }
+        }
+    "#,
+        &concat!(
+            "TypeError 0\nTypeError 0\nTypeError 0\ntrue start,end\n",
+            "RangeError\nRangeError\nRangeError\nRangeError\n"
+        )
+        .repeat(2),
+    );
 }
