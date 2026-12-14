@@ -103,6 +103,16 @@ impl<'a> Sources<'a> {
         budget: &mut usize,
         offset: usize,
     ) -> Result<Option<(&'s str, usize, usize)>, Error> {
+        // A default derived constructor executes the anonymous built-in
+        // from BuiltinExecutables.cpp. Its super call has an empty span
+        // in the user's script and a divot at '(' in the built-in source.
+        if matches!(frame.block.kind, FunctionKind::ClassConstructor(_))
+            && frame.block.derived_this.is_some()
+            && frame.block.expression_spans.get(&frame.call_site) == Some(&(0, 0))
+        {
+            const BEFORE_ARGUMENTS: &str = "(function (...args) { super";
+            return Ok(Some(("", 1, BEFORE_ARGUMENTS.len() + 1)));
+        }
         let locations = &frame.block.locations;
         let index = locations.partition_point(|&(pc, _)| pc <= frame.call_site);
         let Some(&(_, pos)) = locations[..index].last() else {

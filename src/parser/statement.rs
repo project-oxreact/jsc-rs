@@ -7,6 +7,8 @@
 use super::expression::{ASSIGN, COMMA};
 use super::*;
 
+mod label;
+
 enum Body {
     Ordinary,
     Method {
@@ -40,55 +42,6 @@ impl Parser<'_> {
         }
         self.eat(";");
         Ok(())
-    }
-
-    fn starts_label(&self) -> bool {
-        expression::possible_identifier(&self.token)
-            && self.lexer.clone().next_token().kind == TokenKind::Punctuator(":")
-    }
-
-    // All consecutive labels share a target. In particular, continue may
-    // name any label immediately enclosing the same iteration statement.
-    fn labelled_statement(&mut self, list_item: bool) -> Parsed<StmtId> {
-        let base = self.labels.len();
-        let depth = self.depth - 1;
-        loop {
-            let name = self.identifier()?;
-            self.expect(":")?;
-            if self
-                .labels
-                .iter()
-                .any(|(label, scope, _)| *scope == self.function_scope && *label == name)
-            {
-                return Err(self.error("duplicate label"));
-            }
-            self.labels
-                .push((name, self.function_scope, LabelTarget::Loop(self.loops)));
-            if !self.starts_label() {
-                break;
-            }
-            self.enter()?;
-        }
-        let iteration = self.word("for") || self.word("while") || self.word("do");
-        if !iteration {
-            let target = LabelTarget::Statement(self.token.span.start.offset);
-            for (_, _, label) in &mut self.labels[base..] {
-                *label = target;
-            }
-        }
-        // Annex B.3.1 permits an ordinary function after labels only
-        // where the outermost label itself is a statement list item.
-        let declaration = list_item && !self.strict() && self.word("function");
-        if declaration {
-            self.check_statement_function()?;
-        }
-        let body = self.statement(declaration)?;
-        if !iteration {
-            self.program.labelled_statements.insert(body);
-        }
-        self.labels.truncate(base);
-        self.depth = depth;
-        Ok(body)
     }
 
     pub(super) fn statement(&mut self, list_item: bool) -> Parsed<StmtId> {
@@ -151,6 +104,14 @@ impl Parser<'_> {
                 }
             }
             if !list_item && kind != DeclKind::Var {
+                if kind == DeclKind::Let && !self.strict() {
+                    self.bump();
+                    if self.at("[") {
+                        return Err(self.syntax_expected(
+                            "Cannot use lexical declaration in single-statement context.",
+                        ));
+                    }
+                }
                 return Err(self.error("lexical declaration requires a statement list"));
             }
             let decl = self.declaration(kind, true)?;
@@ -192,46 +153,7 @@ impl Parser<'_> {
         } else if self.word("for") {
             self.for_statement()?
         } else if self.word("break") || self.word("continue") {
-            let is_break = self.word("break");
-            self.bump();
-            if self.loops == 0 && self.can_end() {
-                if !is_break {
-                    return Err(self.error("continue requires an enclosing loop"));
-                }
-                if !self.scopes[self.function_scope..]
-                    .iter()
-                    .any(|s| s.is_switch)
-                {
-                    return Err(self.error("break requires an enclosing loop or switch"));
-                }
-            }
-            let jump = if !self.can_end() {
-                let name = self.identifier()?;
-                let (_, _, target) = self
-                    .labels
-                    .iter()
-                    .rev()
-                    .find(|(label, scope, _)| *scope == self.function_scope && *label == name)
-                    .ok_or_else(|| self.error("unknown label"))?;
-                Some(match target {
-                    LabelTarget::Loop(depth) => StmtKind::LoopJump {
-                        is_break,
-                        skip: self.loops - depth - 1,
-                    },
-                    LabelTarget::Statement(offset) if is_break => StmtKind::LabelledBreak(*offset),
-                    _ => return Err(self.error("continue requires a loop label")),
-                })
-            } else {
-                None
-            };
-            self.semicolon()?;
-            if let Some(jump) = jump {
-                jump
-            } else if is_break {
-                StmtKind::Break
-            } else {
-                StmtKind::Continue
-            }
+            self.jump_statement()?
         } else if self.word("throw") {
             self.bump();
             if self.token.line_break_before || self.token.kind == TokenKind::Eof {
@@ -317,9 +239,12 @@ impl Parser<'_> {
         id
     }
 
-    fn check_statement_function(&self) -> Parsed<()> {
+    fn check_statement_function(&mut self) -> Parsed<()> {
         if self.lexer.clone().next_token().kind == TokenKind::Punctuator("*") {
-            return Err(self.error("generator declaration requires a statement list"));
+            self.bump();
+            return Err(self.syntax_expected(
+                "Cannot use generator function declaration in single-statement context.",
+            ));
         }
         Ok(())
     }

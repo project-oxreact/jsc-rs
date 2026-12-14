@@ -48,3 +48,37 @@ fn relocated_module_origin_is_relative_to_its_own_source() {
             .all(|pos| pos <= src.len())
     );
 }
+
+#[test]
+fn reencode_contextual_jumps_and_computed_catch_writes() {
+    let source = r"function f() {
+        let log='', key={toString(){log+='K';return 'x'}}, obj={x:2};
+        aw\u0061it: yield: while (true) {
+            try {throw [3]} catch ([v]) {
+                obj[key]+=(log+='R',v);
+                obj[key]=(log+='S',obj.x+1);
+                break await;
+            }
+        }
+        return log+obj.x;
+    } f()";
+    let units: Vec<_> = source.encode_utf16().collect();
+    let lazy = ReparsableScript::new(&units).unwrap();
+    assert_eq!(lazy.execute_value(100000).unwrap().to_string(), "KRSK6");
+    let eager = compile(&units).unwrap();
+    let blocks = eager.layout();
+    assert_eq!(blocks, lazy.linked_layout().unwrap());
+    assert!(blocks.iter().any(|b| !b.handlers.is_empty()));
+    for block in blocks {
+        let mut bytes = Vec::new();
+        for instruction in jsc_rs::bytecode::instructions(block.bytes) {
+            let item = instruction.unwrap();
+            let values: Vec<_> = item.operands().map(|operand| operand.value).collect();
+            let encoded = jsc_rs::emitter::encode(item.opcode().id, &values, item.width()).unwrap();
+            bytes.extend(encoded);
+        }
+        assert_eq!(bytes, block.bytes);
+        jsc_rs::bytecode::validate_branches(&bytes, |pc| block.out_of_line.get(&pc).copied())
+            .unwrap();
+    }
+}

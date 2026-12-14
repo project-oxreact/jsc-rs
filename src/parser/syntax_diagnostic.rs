@@ -49,6 +49,13 @@ fn unexpected(token: &TokenKind) -> String {
 }
 
 impl Parser<'_> {
+    pub(super) fn escaped_keyword_error(&self) -> ParseError {
+        self.error(&format!(
+            "Unexpected escaped characters in keyword token: '{}'",
+            self.lexer.spelling(self.token.span)
+        ))
+    }
+
     pub(super) fn syntax_expected(&self, detail: &str) -> ParseError {
         let mut message = unexpected(&self.token.kind);
         if !detail.is_empty() && self.token.kind != TokenKind::Eof {

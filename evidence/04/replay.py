@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: BSD-3-Clause
 """Paired replay of all six routed language and 128 partial-date cases."""
+import argparse
 import csv
 import os
 from pathlib import Path
@@ -10,12 +11,19 @@ import tempfile
 pin = "6468bf53e0a3a1fb364fc0bd894b35dbc50af01b"
 root = Path(os.environ["KIT"])
 native = os.environ["NATIVE_JSC"]
-rust = sys.argv[1]
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("rust")
+parser.add_argument("--language-only", action="store_true")
+args = parser.parse_args()
+rust = args.rust
 with (root / "backlog.tsv").open() as f:
     rows = [r for r in csv.DictReader(f, delimiter="\t") if r["agent"] == "04" or (
         r["agent"] == "07" and any(f"/Temporal/{t}/" in r["path"]
                                    for t in ["PlainMonthDay", "PlainYearMonth"]))]
 assert len(rows) == 134 and len(set(r["path"] for r in rows)) == 134
+if args.language_only:
+    rows = [r for r in rows if r["agent"] == "04"]
+    assert len(rows) == 6
 
 
 def run(exe, script):
