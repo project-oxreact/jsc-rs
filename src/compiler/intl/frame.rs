@@ -253,3 +253,124 @@ impl Compiler<'_> {
         Ok((value, 0))
     }
 }
+
+impl Compiler<'_> {
+    fn number_locales(&mut self) -> Result<(i32, i32)> {
+        let first = FIRST_ARGUMENT as i32;
+        let (locales, _) = self.intl_get_canonical_locales(first)?;
+        let options = self.intl_host(Host::IntlNumberMethod("options"), &[first + 1])?;
+        let matcher = self.intl_option_text(options, "localeMatcher")?;
+        self.intl_host(Host::IntlNumberMethod("localeMatcher"), &[matcher])?;
+        Ok((locales, options))
+    }
+
+    pub(in crate::compiler) fn intl_number_construct(
+        &mut self,
+        construct: bool,
+    ) -> Result<(i32, usize)> {
+        use crate::intl_number_format::{NUMBER_OPTIONS, OptionKey::*};
+        let target = if construct {
+            FIRST_ARGUMENT as i32 - 1
+        } else {
+            self.constant(Word::UNDEFINED)?
+        };
+        let prototype = if construct {
+            self.iterator_member(target, "prototype")?
+        } else {
+            target
+        };
+        let (locales, options) = self.number_locales()?;
+        let system = self.intl_option_text(options, "numberingSystem")?;
+        self.intl_host(Host::IntlNumberMethod("numberingSystem"), &[system])?;
+        let mut args = vec![target, prototype, locales, system];
+        let mut digits = Vec::new();
+        for &(key, name) in NUMBER_OPTIONS {
+            let value = match key {
+                MinimumFractionDigits
+                | MaximumFractionDigits
+                | MinimumSignificantDigits
+                | MaximumSignificantDigits => {
+                    let raw = self.iterator_member(options, name)?;
+                    digits.push((args.len(), key));
+                    args.push(raw);
+                    continue;
+                }
+                MinimumIntegerDigits | RoundingIncrement => {
+                    let raw = self.iterator_member(options, name)?;
+                    self.primitive(raw, (0, 0), Hint::Number)?
+                }
+                UseGrouping => {
+                    let raw = self.iterator_member(options, name)?;
+                    let primitive = self.primitive(raw, (0, 0), Hint::String)?;
+                    // Boolean shortcuts apply to the original value, before ToString.
+                    args.push(self.intl_host(Host::IntlNumberOption(key), &[primitive, raw])?);
+                    continue;
+                }
+                _ => self.intl_option_text(options, name)?,
+            };
+            let option = if matches!(key, Currency | Unit) {
+                self.intl_host(Host::IntlNumberOption(key), &[value, args[4]])?
+            } else {
+                self.intl_host(Host::IntlNumberOption(key), &[value])?
+            };
+            args.push(option);
+            if key == TrailingZeroDisplay {
+                // Digit getters precede rounding options. Conversion happens later,
+                // significant digits first, skipping ignored fraction options.
+                let need_fraction =
+                    self.intl_host(Host::IntlNumberMethod("needFraction"), &args[4..])?;
+                for &(index, digit) in digits[2..].iter().chain(&digits[..2]) {
+                    let raw = args[index];
+                    let result = self.local()?;
+                    let undefined = self.constant(Word::UNDEFINED)?;
+                    self.mov(result, undefined)?;
+                    let skip = self.out.new_label();
+                    if matches!(digit, MinimumFractionDigits | MaximumFractionDigits) {
+                        self.out
+                            .branch(opcode("op_jfalse"), &[Register(need_fraction)], skip)?;
+                    }
+                    let primitive = self.primitive(raw, (0, 0), Hint::Number)?;
+                    // maximumSignificantDigits is checked against the converted
+                    // minimum before any fraction value can run user code.
+                    let number = if digit == MaximumSignificantDigits {
+                        self.intl_host(
+                            Host::IntlNumberOption(digit),
+                            &[primitive, args[digits[2].0]],
+                        )?
+                    } else {
+                        self.intl_host(Host::IntlNumberOption(digit), &[primitive])?
+                    };
+                    self.mov(result, number)?;
+                    self.out.bind(skip)?;
+                    args[index] = result;
+                }
+                self.intl_host(Host::IntlNumberMethod("validateDigits"), &args[4..])?;
+            }
+        }
+        Ok((self.intl_host(Host::IntlNumberCreate, &args)?, 2))
+    }
+
+    pub(in crate::compiler) fn intl_number_method(
+        &mut self,
+        name: &'static str,
+    ) -> Result<(i32, usize)> {
+        let first = FIRST_ARGUMENT as i32;
+        if name == "supportedLocalesOf" {
+            let (locales, _) = self.number_locales()?;
+            return Ok((self.intl_host(Host::IntlNumberMethod(name), &[locales])?, 2));
+        }
+        let receiver = first - 1;
+        if matches!(name, "" | "formatToParts") {
+            self.intl_host(Host::IntlNumberMethod("brand"), &[receiver])?;
+            let numeric = self.primitive(first, (0, 0), Hint::Number)?;
+            return Ok((
+                self.intl_host(Host::IntlNumberMethod(name), &[receiver, numeric])?,
+                1,
+            ));
+        }
+        Ok((
+            self.intl_host(Host::IntlNumberMethod(name), &[receiver])?,
+            0,
+        ))
+    }
+}

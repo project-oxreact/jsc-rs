@@ -915,6 +915,8 @@ impl Compiler<'_> {
             IntlGetCanonicalLocales => {
                 return self.intl_get_canonical_locales(FIRST_ARGUMENT as i32);
             }
+            IntlNumberConstruct(construct) => return self.intl_number_construct(construct),
+            IntlNumberMethod(name) => return self.intl_number_method(name),
             IntlLocaleConstruct => return self.intl_locale_construct(),
             IntlLocaleCall => return self.intl_locale_call(),
             IntlLocaleMethod(name) => {

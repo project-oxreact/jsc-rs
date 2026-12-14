@@ -64,6 +64,8 @@ pub(super) struct Prototypes {
     pub(super) intl: Value,
     pub(super) intl_locale: Value,
     intl_locale_constructor: Value,
+    pub(super) number_format: Value,
+    pub(super) number_format_target: Value,
     object_constructor: Value,
     // Compare original identities when taking a data-only context snapshot.
     proto_accessors: (Value, Value),
@@ -190,6 +192,8 @@ impl Prototypes {
             self.intl,
             self.intl_locale,
             self.intl_locale_constructor,
+            self.number_format,
+            self.number_format_target,
             self.lookup_getter,
             self.lookup_setter,
             self.reflect,
@@ -343,7 +347,8 @@ impl Realm {
             HostConstructor::Error(AGGREGATE_ERROR) => 2.0,
             HostConstructor::Error(SUPPRESSED_ERROR) | HostConstructor::TypedArray(Some(_)) => 3.0,
             HostConstructor::Date => 7.0,
-            HostConstructor::TypedArray(None)
+            HostConstructor::IntlNumberFormat
+            | HostConstructor::TypedArray(None)
             | HostConstructor::FunctionPrototype
             | HostConstructor::Disposable(_)
             | HostConstructor::Iterator
@@ -1541,6 +1546,8 @@ impl Realm {
             intl: intl.namespace,
             intl_locale: intl.locale_prototype,
             intl_locale_constructor: intl.locale_constructor,
+            number_format: intl.number_format,
+            number_format_target: intl.number_format_target,
             proto_accessors: (getter, setter),
             object_queries,
             define_getter,
