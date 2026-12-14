@@ -3,7 +3,8 @@
 //! when combining subsecond fields, including values above 2^53.
 use super::*;
 use crate::intl_number_format::{
-    NumberFormatOptions, RoundingMode, Style, UnitDisplay, UseGrouping,
+    NumberFormatOptions, NumberInput, Part, PartType, ResolvedNumberFormat, RoundingMode,
+    UseGrouping, resolve_options,
 };
 use crate::temporal::Duration;
 
@@ -24,42 +25,26 @@ impl Field {
 }
 
 impl Formatter {
-    fn number(&self, i: usize, scale: usize) -> Result<&number::Formatter, Error> {
+    fn number(&self, i: usize, scale: usize) -> Result<&ResolvedNumberFormat, Error> {
         let unit = &self.units[i];
         if let Some(f) = unit.number.get() {
             return Ok(f);
         }
         let mut options = NumberFormatOptions::default();
-        if numeric(&unit.style) {
+        if numeric(&unit.style) || self.data.primary != 3 || self.data.symbols.group.is_empty() {
             options.use_grouping = Some(UseGrouping::False);
+        }
+        if numeric(&unit.style) {
             if unit.style == "2-digit" {
                 options.minimum_integer_digits = Some(2)
             }
-        } else {
-            options.style = Some(Style::Unit);
-            options.unit = Some(DURATION_UNITS[i].trim_end_matches('s').to_owned());
-            options.unit_display = Some(match unit.style.as_str() {
-                "long" => UnitDisplay::Long,
-                "narrow" => UnitDisplay::Narrow,
-                _ => UnitDisplay::Short,
-            });
         }
         if scale != 0 {
             options.rounding_mode = Some(RoundingMode::Trunc);
             options.minimum_fraction_digits = Some(self.digits.unwrap_or(0));
             options.maximum_fraction_digits = Some(self.digits.unwrap_or(9));
         }
-        let mut f = number::Formatter::new(
-            std::slice::from_ref(&self.data.base),
-            Some(self.data.source.clone()),
-            options,
-            Value::UNDEFINED,
-        )
-        .map_err(|_| Error::Heap)?;
-        if f.locale() != self.data.base {
-            f.duration_patterns(&self.data.base)
-                .map_err(|_| Error::Heap)?;
-        }
+        let f = resolve_options(&options).map_err(|_| Error::Heap)?;
         Ok(unit.number.get_or_init(|| f))
     }
 
@@ -93,34 +78,101 @@ impl Formatter {
                 continue;
             }
             let scale = if i == last { 3 * (9 - last) } else { 0 };
-            let sign = if negative && groups.is_empty() {
-                "-"
-            } else {
-                ""
+            let digits = value.unsigned_abs().to_string();
+            let input = NumberInput::ExactDecimal {
+                negative: false,
+                digits: &digits,
+                exponent: -(scale as i32),
             };
-            let exact = format!("{sign}{}e-{scale}", value.unsigned_abs());
-            let parts = self.number(i, scale)?.parts(&R::text(&exact))?;
+            let numeric = self
+                .number(i, scale)?
+                .numeric_parts(input, &self.data.symbols, self.data.grouping, |_| 0)
+                .map_err(|_| Error::StringLimit)?;
+            let mut parts = Vec::new();
+            // The first visible field carries the sign even if its magnitude
+            // is zero. Affixes belong inside the locale's unit pattern.
+            if negative && groups.is_empty() {
+                let [before, after] = &self.data.minus;
+                if !before.is_empty() {
+                    parts.push(Part {
+                        kind: PartType::Literal,
+                        value: before.clone(),
+                    })
+                }
+                parts.push(Part {
+                    kind: PartType::MinusSign,
+                    value: self.data.symbols.minus_sign.clone(),
+                });
+                if !after.is_empty() {
+                    parts.push(Part {
+                        kind: PartType::Literal,
+                        value: after.clone(),
+                    })
+                }
+            }
+            // The shared decimal renderer assumes a three-digit final group.
+            // For other widths, split the ungrouped localized integer by digit.
+            for part in numeric.parts {
+                if digital
+                    || self.data.primary == 3
+                    || self.data.symbols.group.is_empty()
+                    || part.kind != PartType::Integer
+                {
+                    parts.push(part);
+                    continue;
+                }
+                let mut remaining = part.value.chars().count();
+                let mut start = 0;
+                for (offset, _) in part.value.char_indices() {
+                    if offset > 0
+                        && remaining >= self.data.primary
+                        && (remaining - self.data.primary).is_multiple_of(self.data.grouping.0)
+                    {
+                        parts.push(Part {
+                            kind: PartType::Integer,
+                            value: part.value[start..offset].to_owned(),
+                        });
+                        parts.push(Part {
+                            kind: PartType::Group,
+                            value: self.data.symbols.group.clone(),
+                        });
+                        start = offset;
+                    }
+                    remaining -= 1;
+                }
+                parts.push(Part {
+                    kind: PartType::Integer,
+                    value: part.value[start..].to_owned(),
+                });
+            }
+            if !digital {
+                parts = number::duration_unit(
+                    self.data.plural,
+                    self.data.unit(i, &self.units[i].style)?,
+                    numeric.coefficient.as_deref(),
+                    parts,
+                )?;
+            }
             let unit = DURATION_UNITS[i].trim_end_matches('s');
             if !digital || !clock {
                 groups.push(Vec::new())
             }
             let group = groups.last_mut().ok_or(Error::Heap)?;
             if digital && clock {
-                group.push(Field::literal(self.data.separator))
+                group.push(Field::literal(&self.data.separator))
             }
             clock = digital;
             group.extend(parts.into_iter().map(|part| Field {
-                value: self.data.localize(&part),
+                value: part.value,
                 kind: number::part_name(part.kind),
                 unit: Some(unit),
             }));
         }
         let mut result = Vec::new();
-        let count = groups.len() as u32;
+        let count = groups.len();
         for (i, group) in groups.into_iter().enumerate() {
             if i > 0 {
-                let text: Vec<u16> = group.iter().flat_map(|p| p.value.encode_utf16()).collect();
-                let separator = self.list.separator(i as u32, count, &text);
+                let separator = self.data.gap(i, count);
                 if !separator.is_empty() {
                     result.push(Field::literal(separator))
                 }

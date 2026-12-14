@@ -35,6 +35,7 @@
  */
 
 mod patterns;
+pub(super) use patterns::duration_unit;
 mod range;
 use super::*;
 use crate::intl::{self, LocaleData, LocaleMatcher, ResolveLocaleOptions};
@@ -239,11 +240,6 @@ impl Formatter {
             patterns,
             bound,
         })
-    }
-
-    pub(super) fn duration_patterns(&mut self, locale: &str) -> Result<(), NumberFormatError> {
-        self.patterns = patterns::Patterns::new(locale, &self.resolved)?;
-        Ok(())
     }
 
     // Preserve exact decimal strings. Zero uses the binary64 path because

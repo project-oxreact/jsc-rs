@@ -61,12 +61,11 @@ pub(super) struct Formatter {
     base: String,
     units: Vec<Unit>,
     digits: Option<u8>,
-    list: list::Formatter,
 }
 struct Unit {
     style: String,
     display: String,
-    number: OnceCell<number::Formatter>,
+    number: OnceCell<crate::intl_number_format::ResolvedNumberFormat>,
 }
 
 fn numeric(style: &str) -> bool {
@@ -137,11 +136,9 @@ impl Runtime<'_> {
                 Some(n as u8)
             }
         };
-        let (locale, system, data) =
-            data::resolve(&number::list(&args[0])?, number::text(&args[1])?)?;
         let base = args[2].try_display(HOST_STRING_LIMIT)?;
-        let list = list::Formatter::units(&locale, if base == "digital" { "short" } else { &base })
-            .ok_or(Error::Heap)?;
+        let (locale, system, data) =
+            data::resolve(&number::list(&args[0])?, number::text(&args[1])?, &base)?;
         let mut units = Vec::with_capacity(DURATION_UNITS.len());
         for pair in args[3..args.len() - 1].as_chunks::<2>().0 {
             units.push(Unit {
@@ -157,7 +154,6 @@ impl Runtime<'_> {
             base,
             units,
             digits,
-            list,
         })
     }
 
