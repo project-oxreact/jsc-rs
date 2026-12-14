@@ -273,10 +273,9 @@ fn wasm_x86_native_executes_f32_and_f64_sqrt_ceil_floor_trunc_with_numerical_and
         }
     }
 
-    // Negative fallback control: `i32.popcnt` (0x69 -> B3 `Opcode::Popcount`) compiles to B3
-    // (`compiled_functions == 1`) but is intentionally outside the x86-64 leaf backend, so it
-    // must stay out of native blocks (`native_blocks == 0`, `native_entries == 0`) while still
-    // executing accurately via B3 IR fallback (`ir_entries > 0`).
+    // `i32.popcnt` (0x69 -> B3 `Opcode::Popcount`) has machine code where the processor has
+    // the instruction, and otherwise runs in the B3 evaluator. The interpreting instance is
+    // the control for both counters.
     let popcnt_bytes = wasm_fp_unary_module(0x7f, 0x69);
     let mut interp_p = Instance::new(&popcnt_bytes).unwrap();
     let mut comp_p = Instance::new(&popcnt_bytes).unwrap();
@@ -288,9 +287,20 @@ fn wasm_x86_native_executes_f32_and_f64_sqrt_ceil_floor_trunc_with_numerical_and
     }
     let popcnt_report = comp_p.b3_report();
     assert_eq!(popcnt_report.compiled_functions, 1, "{popcnt_report:?}");
-    assert_eq!(popcnt_report.native_blocks, 0, "{popcnt_report:?}");
-    assert_eq!(popcnt_report.native_entries, 0, "{popcnt_report:?}");
-    assert!(popcnt_report.ir_entries >= 6, "{popcnt_report:?}");
+    #[cfg(target_arch = "x86_64")]
+    let has_popcnt = std::arch::is_x86_feature_detected!("popcnt");
+    #[cfg(not(target_arch = "x86_64"))]
+    let has_popcnt = false;
+    if has_popcnt {
+        assert_eq!(popcnt_report.native_blocks, 1, "{popcnt_report:?}");
+        assert_eq!(popcnt_report.native_entries, 6, "{popcnt_report:?}");
+        assert_eq!(popcnt_report.ir_entries, 0, "{popcnt_report:?}");
+    } else {
+        assert_eq!(popcnt_report.native_blocks, 0, "{popcnt_report:?}");
+        assert!(popcnt_report.ir_entries >= 6, "{popcnt_report:?}");
+    }
+    let control = interp_p.b3_report();
+    assert_eq!((control.native_entries, control.ir_entries), (0, 0));
 }
 
 #[test]

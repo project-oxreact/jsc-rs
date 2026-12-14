@@ -11,6 +11,7 @@
 //! ```
 
 use jsc_rs::compiler::{Script, compile};
+use jsc_rs::wasm_compiler::{Decline, FunctionTier};
 use jsc_rs::wasm_exec::{CallError, Instance, Trap, Value};
 use std::process::Command;
 
@@ -102,12 +103,13 @@ fn vector_locals_print_what_the_native_shell_printed() {
 /// Compiled entry is read from the tier's counters, not from its being enabled:
 /// a scalar loop is the control that shows the counter moving.
 #[test]
-fn a_vector_local_keeps_a_function_out_of_compiled_code() {
-    // `(i32) -> i32`: count the argument down to zero, with one local of the
-    // given type that is never read.
-    fn module(local: u8) -> Vec<u8> {
+fn a_vector_local_does_not_keep_a_function_out_of_compiled_code() {
+    // `(i32) -> i32`: count the argument down to zero, with locals of the
+    // given count and type that are never read.
+    fn module(count: u8, local: u8) -> Vec<u8> {
         let body = [
-            1, 1, local, 0x03, 0x40, 0x20, 0, 0x41, 1, 0x6b, 0x22, 0, 0x0d, 0, 0x0b, 0x20, 0, 0x0b,
+            1, count, local, 0x03, 0x40, 0x20, 0, 0x41, 1, 0x6b, 0x22, 0, 0x0d, 0, 0x0b, 0x20, 0,
+            0x0b,
         ];
         let mut out = b"\0asm\x01\0\0\0\x01\x06\x01\x60\x01\x7f\x01\x7f\x03\x02\x01\0".to_vec();
         out.extend([0x07, 5, 1, 1, b'f', 0, 0]);
@@ -115,8 +117,9 @@ fn a_vector_local_keeps_a_function_out_of_compiled_code() {
         out.extend(body);
         out
     }
-    for (local, compiled) in [(0x7f, true), (0x7b, false)] {
-        let mut instance = Instance::new(&module(local)).unwrap();
+    // The control is one slot more than a block passes on.
+    for (count, local, compiled) in [(1, 0x7f, true), (1, 0x7b, true), (64, 0x7f, false)] {
+        let mut instance = Instance::new(&module(count, local)).unwrap();
         instance.enable_hot_b3(2);
         for _ in 0..16 {
             assert_eq!(
@@ -131,7 +134,7 @@ fn a_vector_local_keeps_a_function_out_of_compiled_code() {
 
         #[cfg(feature = "baseline-jit")]
         {
-            let mut blocks = Instance::new(&module(local)).unwrap();
+            let mut blocks = Instance::new(&module(count, local)).unwrap();
             blocks.enable_native_b3();
             assert_eq!(
                 blocks.call("f", &[Value::I32(1000)]),
@@ -232,36 +235,43 @@ fn sum(instance: &mut Instance) {
 }
 
 #[test]
-fn compiled_tiers_decline_lane_instructions_and_agree() {
+fn compiled_tiers_take_lane_instructions_and_agree() {
     let bytes = module();
     sum(&mut Instance::new(&bytes).unwrap());
 
     let mut compiled = Instance::new(&bytes).unwrap();
     let report = compiled.enable_b3();
-    assert_eq!(report.compiled_functions, 0, "{report:?}");
+    assert_eq!(report.compiled_functions, 2, "{report:?}");
     sum(&mut compiled);
 
     let mut hot = Instance::new(&bytes).unwrap();
     hot.enable_hot_b3(2);
     sum(&mut hot);
-    let profile = hot.b3_profile(0).unwrap();
-    // `entries` counts calls; a declined function is never entered natively.
-    assert!(
-        profile.osr_entries == 0 && profile.rejections > 0,
-        "{profile:?}"
-    );
+    // Both functions are almost all lane instructions: the dispatcher would
+    // do the work, so a hot tier leaves them interpreted and says so.
+    for function in hot.b3_functions() {
+        assert_eq!(
+            function.tier,
+            FunctionTier::Declined(Decline::Steps),
+            "{function:?}"
+        );
+    }
 }
 
 #[cfg(feature = "baseline-jit")]
 #[test]
-fn native_blocks_leave_lane_instructions_to_the_interpreter() {
+fn native_blocks_leave_lane_instructions_to_the_dispatcher() {
     let mut native = Instance::new(&module()).unwrap();
     native.enable_native_b3();
     sum(&mut native);
-    let report = native.b3_report();
-    assert_eq!(
-        (report.native_entries, report.region_entries),
-        (0, 0),
-        "{report:?}"
-    );
+    assert!(native.b3_report().native_entries > 0);
+    for function in native.b3_functions() {
+        let FunctionTier::Compiled { steps, .. } = &function.tier else {
+            panic!("{function:?}");
+        };
+        assert!(
+            steps.keys().any(|name| name.starts_with("Simd")),
+            "{steps:?}"
+        );
+    }
 }
