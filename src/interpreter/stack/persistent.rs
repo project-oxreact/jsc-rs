@@ -378,6 +378,28 @@ impl<B: ScriptHost + Copy + 'static> Persistent<B> {
         self.realm.set_host_class(object, class)
     }
 
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) fn set_scalar_tier(&mut self, enabled: bool) {
+        if let Some(machine) = &mut self.machine {
+            if enabled {
+                machine
+                    .stack
+                    .retained
+                    .get_or_insert_with(|| Box::new(retained::Cache::new()));
+            } else {
+                machine.stack.retained = None;
+            }
+        }
+    }
+
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) fn scalar_tier_stats(&self) -> crate::compiler::application::ScalarTierStats {
+        self.machine
+            .as_ref()
+            .and_then(|m| m.stack.retained.as_ref())
+            .map_or_else(Default::default, |c| c.stats)
+    }
+
     /// What the calls to typed host functions came to.
     #[allow(dead_code)] // Used by the tests until the embedding layer calls it.
     pub(crate) fn direct_stats(&self) -> crate::domjit::DirectStats {

@@ -9331,3 +9331,10 @@ mod tests {
         assert!(!unary.contains_key(&2));
     }
 }
+
+#[cfg(feature = "baseline-jit")]
+pub(crate) fn compile_retained_scalar(
+    block: BlockView<'_>,
+) -> Result<CompiledBaselineBlock, CompileError> {
+    compile_validated_block(None, false, None, block, None, false, CpuFeatures::detect())
+}

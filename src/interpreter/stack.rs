@@ -248,6 +248,8 @@ fn typed_with_observable(
 mod dynamic;
 mod imports;
 mod persistent;
+#[cfg(feature = "baseline-jit")]
+mod retained;
 pub(crate) use dynamic::MAX_SOURCE as MAX_DYNAMIC_SOURCE;
 pub(crate) use dynamic::{DynamicCode, DynamicGoal, DynamicSource, EvalCompiler};
 #[cfg(test)]
@@ -876,6 +878,8 @@ struct Stack<'a, B> {
     free: Vec<usize>,
     #[cfg(feature = "baseline-jit")]
     next_activation_id: u64,
+    #[cfg(feature = "baseline-jit")]
+    retained: Option<Box<retained::Cache<B>>>,
     #[cfg(feature = "baseline-jit")]
     abrupt_events: Vec<(Option<usize>, usize, bool)>,
     retired_words: usize,
@@ -2766,6 +2770,8 @@ impl<'a, B: ScriptHost> Machine<'a, B> {
             #[cfg(feature = "baseline-jit")]
             next_activation_id: 1,
             #[cfg(feature = "baseline-jit")]
+            retained: None,
+            #[cfg(feature = "baseline-jit")]
             abrupt_events: Vec::new(),
             retired_words: 0,
             tasks: microtasks::Tasks::default(),
@@ -2984,7 +2990,9 @@ fn drive_in_place<B: ScriptHost>(
         let tier_profile = realm.tier_profile();
 
         #[cfg(feature = "baseline-jit")]
-        let native_result = {
+        let native_result = if let Some(cache) = &mut stack.retained {
+            cache.enter(active, &mut stack.budget)
+        } else {
             let active_global = active.global;
             let entry_kind = if let Some(pending) = active.baseline_resume {
                 if active.pc == pending.resume_pc {

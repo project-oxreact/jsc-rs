@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! A single-threaded application realm. A host can retain JS callbacks across
 //! events, answer synchronous calls, and install owned scalar kernels once.
-//! Requests run to completion on the interpreter with an instruction budget.
+//! Requests use the interpreter by default. Opt-in scalar entries share its budget.
 //! The trusted host is responsible for bounding its own work.
 
 use super::{Persistent, PersistentOutcome as Outcome, PersistentStep as Step};
@@ -9,6 +9,19 @@ use crate::domjit::{DirectStats, NumericKernel};
 use crate::interpreter::{self, RuntimeValue};
 use crate::values::ValueBits;
 use std::rc::Rc;
+
+/// Cumulative activity since the retained scalar tier was enabled.
+#[cfg(feature = "baseline-jit")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScalarTierStats {
+    pub compiled: usize,
+    pub declined: usize,
+    pub returns: usize,
+    pub exits: usize,
+    pub budget_exits: usize,
+    /// Total mapped bytes over successful compilations, including retired entries.
+    pub mapped_bytes: usize,
+}
 
 /// A result rooted in its original realm. Only its owner can invoke it.
 #[derive(Debug, Clone)]
@@ -179,6 +192,19 @@ impl<H: FnMut(usize, &[RuntimeValue]) -> Result<Primitive, Primitive>> Context<H
                 reason: self.root(e.reason),
             })
             .collect()
+    }
+
+    /// Opt into baseline compilation for repeated scalar callback bodies.
+    /// Disabling releases cached code and resets the counters.
+    #[cfg(feature = "baseline-jit")]
+    pub fn set_scalar_tier(&mut self, enabled: bool) {
+        self.session.inner.set_scalar_tier(enabled);
+    }
+
+    /// Counters are zero when execution is interpreter-only.
+    #[cfg(feature = "baseline-jit")]
+    pub fn scalar_tier_stats(&self) -> ScalarTierStats {
+        self.session.inner.scalar_tier_stats()
     }
 
     pub fn stats(&self) -> DirectStats {

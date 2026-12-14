@@ -127,8 +127,6 @@ pub use add::{
 #[cfg(feature = "baseline-jit")]
 pub use array_frame::{NativeArrayStats, Refusals};
 #[cfg(feature = "baseline-jit")]
-pub(crate) use function::EntryKind;
-#[cfg(feature = "baseline-jit")]
 pub use function::{
     BaselineSiteKind, CallSiteKind, CompileError, CompiledBaselineBlock, ExecError,
     NativeExecution, PropertyAccessKind, RefusalReason, ScopeAccessKind, ScopeProvenance,
@@ -136,6 +134,8 @@ pub use function::{
     compile_script_entry_with_features, compile_script_function,
     compile_script_function_with_features,
 };
+#[cfg(feature = "baseline-jit")]
+pub(crate) use function::{EntryKind, compile_retained_scalar};
 #[cfg(feature = "baseline-jit")]
 pub use numeric::math::CpuFeatures;
 #[cfg(feature = "baseline-jit")]
