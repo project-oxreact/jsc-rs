@@ -188,6 +188,10 @@ pub(super) struct Tasks {
     // Handles live outside the machine. Weak registrations let a dropped
     // handle release its JS value without waiting for another request.
     pub(super) handles: Vec<std::rc::Weak<R>>,
+    // Active embedded host calls whose HostCall structs are currently held
+    // by the embedder. Keep their function, receiver and argument closures'
+    // lexical environments alive across GC and frame reclamation until resumed.
+    pub(super) suspended_hosts: Vec<Vec<R>>,
     pub(super) modules: Option<Box<Modules>>,
     pub(super) loading: Option<(String, R)>,
     pub(super) installing: Option<(String, R)>,
@@ -267,6 +271,7 @@ impl Tasks {
     pub(super) fn abort_request(&mut self) {
         self.next = None;
         self.after.clear();
+        self.suspended_hosts.clear();
         self.loading = None;
         self.installing = None;
         self.uncaught = None;
@@ -304,10 +309,18 @@ impl Tasks {
         self.drop_timers();
     }
 
-    pub(super) fn trace(&self, trace: &mut ClosureTrace<'_>, frames: &mut Vec<usize>) {
+    pub(super) fn trace(&mut self, trace: &mut ClosureTrace<'_>, frames: &mut Vec<usize>) {
         let mut mark = |v: &R| trace.register(v);
-        for handle in self.handles.iter().filter_map(std::rc::Weak::upgrade) {
-            mark(&handle);
+        self.handles.retain(|handle| {
+            if let Some(value) = handle.upgrade() {
+                mark(&value);
+                true
+            } else {
+                false
+            }
+        });
+        for roots in &self.suspended_hosts {
+            roots.iter().for_each(&mut mark);
         }
         if let Some(tracker) = &self.tracker {
             tracker.trace(&mut mark);

@@ -444,6 +444,63 @@ pub struct Collection {
     pub stale_edges: usize,
 }
 
+/// Cumulative managed live-count and reclamation telemetry for a [`Heap`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Telemetry {
+    /// Current live cells (excluding logically dead pending-sweep slots).
+    pub live_cells: usize,
+    /// Current bytes charged to live cells.
+    pub live_bytes: usize,
+    /// Peak live cells observed after any allocation.
+    pub peak_live_cells: usize,
+    /// Peak live bytes observed after any allocation or collection.
+    pub peak_live_bytes: usize,
+    /// Live cells allocated since the previous collection.
+    pub young_cells: usize,
+    /// Live cells promoted to the old generation.
+    pub old_cells: usize,
+    /// Registered strong roots.
+    pub root_count: usize,
+    /// Registered weak handles, live or dead.
+    pub weak_count: usize,
+    /// Total cells allocated over the heap's lifetime.
+    pub total_allocated_cells: u64,
+    /// Completed Eden collections.
+    pub eden_collections: u64,
+    /// Completed full collections.
+    pub full_collections: u64,
+    /// Total cells declared dead across all collections.
+    pub total_freed_cells: u64,
+    /// Total bytes declared dead across all collections.
+    pub total_freed_bytes: u64,
+    /// Total young survivors promoted across all collections.
+    pub total_promoted_cells: u64,
+    /// Total weak handles cleared across all collections.
+    pub total_weaks_cleared: u64,
+    /// Total ephemeron value marks across all collections.
+    pub total_ephemeron_marks: u64,
+    /// Total stale edges encountered during tracing.
+    pub total_stale_edges: u64,
+    /// Summary of the most recent collection, if any.
+    pub last_collection: Option<Collection>,
+}
+
+#[derive(Default, Clone, Copy)]
+struct HeapMetrics {
+    peak_live_cells: usize,
+    peak_live_bytes: usize,
+    total_allocated_cells: u64,
+    eden_collections: u64,
+    full_collections: u64,
+    total_freed_cells: u64,
+    total_freed_bytes: u64,
+    total_promoted_cells: u64,
+    total_weaks_cleared: u64,
+    total_ephemeron_marks: u64,
+    total_stale_edges: u64,
+    last_collection: Option<Collection>,
+}
+
 fn bytes(total: u128) -> usize {
     total.try_into().unwrap_or(usize::MAX)
 }
@@ -505,6 +562,7 @@ pub struct Heap<T: Trace> {
     reported_bytes: usize,
     allowance: usize,
     collections: u64,
+    metrics: HeapMetrics,
 }
 
 impl<T: Trace> Default for Heap<T> {
@@ -549,6 +607,7 @@ impl<T: Trace> Heap<T> {
             reported_bytes: 0,
             allowance: config.min_bytes_per_cycle,
             collections: 0,
+            metrics: HeapMetrics::default(),
         }
     }
 
@@ -588,6 +647,9 @@ impl<T: Trace> Heap<T> {
         self.young.push(index);
         self.marks.resize(self.cells.entries.len(), 0);
         self.costs.update(&mut self.live_bytes, 0, cost);
+        self.metrics.total_allocated_cells = self.metrics.total_allocated_cells.saturating_add(1);
+        self.metrics.peak_live_cells = self.metrics.peak_live_cells.max(self.len());
+        self.metrics.peak_live_bytes = self.metrics.peak_live_bytes.max(bytes(self.live_bytes));
         Ok(Handle(Key {
             heap: self.id,
             index,
@@ -972,7 +1034,7 @@ impl<T: Trace> Heap<T> {
             self.costs.since_full = costs.since_full;
         }
         self.collections += 1;
-        Collection {
+        let summary = Collection {
             allocated_bytes: costs.allocated,
             released_bytes: costs.released,
             freed_cells: before - self.len(),
@@ -982,7 +1044,43 @@ impl<T: Trace> Heap<T> {
             ephemeron_marks,
             stale_edges,
             ..report
+        };
+        match scope {
+            CollectionScope::Eden => {
+                self.metrics.eden_collections = self.metrics.eden_collections.saturating_add(1);
+            }
+            CollectionScope::Full => {
+                self.metrics.full_collections = self.metrics.full_collections.saturating_add(1);
+            }
         }
+        self.metrics.peak_live_cells = self.metrics.peak_live_cells.max(summary.live_cells);
+        self.metrics.peak_live_bytes = self.metrics.peak_live_bytes.max(summary.live_bytes);
+        self.metrics.total_freed_cells = self
+            .metrics
+            .total_freed_cells
+            .saturating_add(summary.freed_cells as u64);
+        self.metrics.total_freed_bytes = self
+            .metrics
+            .total_freed_bytes
+            .saturating_add(summary.freed_bytes as u64);
+        self.metrics.total_promoted_cells = self
+            .metrics
+            .total_promoted_cells
+            .saturating_add(summary.promoted_cells as u64);
+        self.metrics.total_weaks_cleared = self
+            .metrics
+            .total_weaks_cleared
+            .saturating_add(summary.weaks_cleared as u64);
+        self.metrics.total_ephemeron_marks = self
+            .metrics
+            .total_ephemeron_marks
+            .saturating_add(summary.ephemeron_marks as u64);
+        self.metrics.total_stale_edges = self
+            .metrics
+            .total_stale_edges
+            .saturating_add(summary.stale_edges as u64);
+        self.metrics.last_collection = Some(summary);
+        summary
     }
 
     /// Number of live cells.
@@ -1044,6 +1142,34 @@ impl<T: Trace> Heap<T> {
     #[must_use]
     pub fn retired_slots(&self) -> usize {
         self.cells.retired()
+    }
+
+    /// Snapshot of managed live counts and cumulative reclamation telemetry.
+    #[must_use]
+    pub fn telemetry(&self) -> Telemetry {
+        let live_cells = self.len();
+        let live_bytes = self.live_bytes();
+        let young_cells = self.young.len();
+        Telemetry {
+            live_cells,
+            live_bytes,
+            peak_live_cells: self.metrics.peak_live_cells.max(live_cells),
+            peak_live_bytes: self.metrics.peak_live_bytes.max(live_bytes),
+            young_cells,
+            old_cells: live_cells.saturating_sub(young_cells),
+            root_count: self.roots.len,
+            weak_count: self.weaks.len,
+            total_allocated_cells: self.metrics.total_allocated_cells,
+            eden_collections: self.metrics.eden_collections,
+            full_collections: self.metrics.full_collections,
+            total_freed_cells: self.metrics.total_freed_cells,
+            total_freed_bytes: self.metrics.total_freed_bytes,
+            total_promoted_cells: self.metrics.total_promoted_cells,
+            total_weaks_cleared: self.metrics.total_weaks_cleared,
+            total_ephemeron_marks: self.metrics.total_ephemeron_marks,
+            total_stale_edges: self.metrics.total_stale_edges,
+            last_collection: self.metrics.last_collection,
+        }
     }
 
     /// Checks the structural invariants that must hold between collections.
