@@ -222,7 +222,16 @@ fn pinned_native_gate_keeps_baseline_green_cases() {
             "positive reference case must exit 0: {row}"
         );
     }
-    for name in ["key_reads", "wasm_empty", "hot", "proxy"] {
+    for name in [
+        "key_reads",
+        "wasm_empty",
+        "hot",
+        "proxy",
+        "computed",
+        "key_order",
+        "let",
+        "caller",
+    ] {
         let row = rows
             .iter()
             .find(|line| line.contains(&format!("\"case\": \"{name}\"")))
@@ -232,8 +241,9 @@ fn pinned_native_gate_keeps_baseline_green_cases() {
             "baseline-green case regressed: {row}"
         );
     }
-    assert!(
-        !output.status.success(),
-        "known red cases must keep the gate failing"
+    assert_eq!(
+        output.status.success(),
+        rows.iter().all(|row| row.contains("\"ok\": true")),
+        "the exit status must track every comparison"
     );
 }

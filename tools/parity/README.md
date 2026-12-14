@@ -32,7 +32,8 @@ export WEBKIT_SOURCE=/path/to/WebKit            # required
 # NATIVE_JSC_BIN defaults to $WEBKIT_RELEASE/bin/jsc
 export CARGO_TARGET_DIR=/tmp/jsc-parity
 cargo build --locked --all-features
-tools/parity/capture.sh            # exits 1 while the red list is non-empty
+tools/parity/clients.sh            # compares 11 C clients
+tools/parity/capture.sh            # exits nonzero on JS or C differences
 ```
 
 `capture.sh` writes raw evidence (absolute paths, local environment) to
@@ -75,12 +76,10 @@ a re-recorded baseline; silently editing expected bytes is not allowed.
 
 ## Baseline
 
-The first capture (the review kit's `before.jsonl`, kept outside the
-worktree) is the baseline; `results/pairs.jsonl` is the portable copy: eleven rows,
-four green (`key_reads`, `wasm_empty`, `hot`, `proxy`) and seven red. The gate
-keeps all eleven cases and the same `case`/`source`/`ref`/`got`/`ok` row shape,
-so a later capture still diffs against it. Those four cases must stay green;
-a regression there is a failure, not a new baseline.
+The first capture at commit `3821262d` recorded four matches out of eleven
+cases (`key_reads`, `wasm_empty`, `hot`, `proxy`). The current capture keeps the
+same cases and the same JSONL fields. Use `git show 3821262d:tools/parity/results/pairs.jsonl`
+to retrieve the original comparison.
 
 ## C and JS reference isolation
 

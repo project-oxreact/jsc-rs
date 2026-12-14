@@ -5,13 +5,9 @@
   "mode": "native",
   "webkit_revision": "6468bf53e0a3a1fb364fc0bd894b35dbc50af01b",
   "total": 11,
-  "green": 4,
-  "red": 7,
+  "green": 8,
+  "red": 3,
   "red_cases": [
-    "computed",
-    "key_order",
-    "caller",
-    "let",
     "names",
     "zip",
     "wasm_simd"
@@ -31,8 +27,8 @@
     },
     "candidate": {
       "exists": true,
-      "sha256": "fbacf675d8f5b90a9aa56142bf02034a73da43021c06184c4ce65f9dcc0e19d7",
-      "size": 34282640
+      "sha256": "00d1a4b2b05975b2c0ca4809d5291ae95e8ef0eb23500164f633c0e692929914",
+      "size": 34929168
     }
   },
   "environment": {

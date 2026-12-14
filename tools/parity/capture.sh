@@ -16,7 +16,7 @@
 # The native shell, the native C probe and the candidate each run in their own
 # process. A failing case is recorded as red; capture still writes every
 # artifact and then exits nonzero so a red list cannot be mistaken for a pass.
-set -u
+set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 PARITY=$ROOT/tools/parity
@@ -68,9 +68,9 @@ cc -std=c11 -I"$INCLUDE" "$PARITY/probes/live.c" \
 
 native_status=0
 rust_status=0
-LD_LIBRARY_PATH=$LIB "$WORK/live-native" >"$RESULTS/live-native.txt" 2>"$OUT/live-native.stderr" ||
+LD_LIBRARY_PATH=$LIB timeout -k 2 30 "$WORK/live-native" >"$RESULTS/live-native.txt" 2>"$OUT/live-native.stderr" ||
     native_status=$?
-LD_LIBRARY_PATH=$TARGET/debug "$WORK/live-rust" >"$RESULTS/live-rust.txt" 2>"$OUT/live-rust.stderr" ||
+LD_LIBRARY_PATH=$TARGET/debug timeout -k 2 30 "$WORK/live-rust" >"$RESULTS/live-rust.txt" 2>"$OUT/live-rust.stderr" ||
     rust_status=$?
 live_status=$((native_status || rust_status))
 if diff -u --label live-native.txt --label live-rust.txt \
@@ -198,7 +198,7 @@ PY
     echo
     echo "## live.c"
     echo
-    if [ "$live_diff" -eq 0 ]; then
+    if [ "$live_diff" -eq 0 ] && [ "$live_status" -eq 0 ]; then
         echo "Native and candidate output match."
     else
         echo "Native and candidate output differ; see results/live.diff."
@@ -217,7 +217,7 @@ PY
 
 echo "capture: raw evidence in $OUT; portable results in $RESULTS" >&2
 echo "capture: live diff=$live_diff gate=$gate_status live=$live_status" >&2
-if [ "$gate_status" -ne 0 ] || [ "$live_status" -ne 0 ]; then
+if [ "$gate_status" -ne 0 ] || [ "$live_status" -ne 0 ] || [ "$live_diff" -ne 0 ]; then
     exit 1
 fi
 exit 0

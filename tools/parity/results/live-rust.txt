@@ -1,13 +1,13 @@
 var x=40; x -> 40
 x+2 -> 42
 set viaC -> ok
-globalThis.viaC -> undefined
-this.viaC -> exception
+globalThis.viaC -> 33
+this.viaC -> 33
 var obj={n:1}; obj -> object
 obj -> object
-same object -> 0
+same object -> 1
 set n -> ok
-obj.n -> 1
+obj.n -> 77
 set host -> ok
-host() -> exception
-(function two(){return 2}) -> exception
+host() -> 42
+(function two(){return 2}) -> object
