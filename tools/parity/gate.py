@@ -13,6 +13,12 @@ number of recorded baseline cases; a truncated file, an empty file, duplicate
 names or a case whose expectation is missing makes the gate exit with status 2
 instead of reporting a vacuous pass.
 
+Version 2 adds the recorded tier matrix: every case runs through the
+interpreter, Baseline, DFG, FTL and automatic tier selectors, giving the
+recorded 55 pairs. The reference is recorded once per case without candidate
+tier flags; a flag alone never proves tier entry, so the matrix compares
+observable behaviour only.
+
 Exit status: 0 all cases green, 1 at least one red case, 2 unusable input.
 """
 
@@ -29,10 +35,19 @@ import sys
 import time
 
 HERE = pathlib.Path(__file__).resolve().parent
-GATE_VERSION = "1.0"
+GATE_VERSION = "2.0"
 NORMALIZATION = "identity-v1"
 REQUIRED_CASES = 11
 DEFAULT_TIMEOUT = 30
+# Recorded execution modes. The reference is always run without these flags.
+MODES = (
+    ("interpreter", ()),
+    ("baseline", ("--baseline-jit",)),
+    ("dfg", ("--dfg-tier",)),
+    ("ftl", ("--ftl-jit",)),
+    ("auto", ("--auto-jit",)),
+)
+MODE_IDS = tuple(name for name, _ in MODES)
 CHILD_ENV = {
     "TZ": "UTC",
     "LANG": "C.UTF-8",
@@ -57,7 +72,12 @@ def sha256(path: pathlib.Path) -> str:
 
 def identify(path: str | os.PathLike[str]) -> dict:
     resolved = pathlib.Path(path).resolve()
-    record = {"path": str(path), "resolved": str(resolved), "exists": resolved.is_file()}
+    record = {
+        "path": str(path),
+        "resolved": str(resolved),
+        "exists": resolved.is_file(),
+        "profile_dir": str(resolved.parent),
+    }
     if record["exists"]:
         record["sha256"] = sha256(resolved)
         record["size"] = resolved.stat().st_size
@@ -100,7 +120,20 @@ def load_cases(path: pathlib.Path) -> list[dict]:
             fail(f"{path}:{number}: case {name!r} needs a source string")
         if row.get("positive") is not True and row.get("positive") is not False:
             fail(f"{path}:{number}: case {name!r} needs a boolean positive flag")
-        row.setdefault("timeout", DEFAULT_TIMEOUT)
+        # Fail closed when the executed inline source differs from the recorded
+        # source. A typo in one field would otherwise certify the wrong program.
+        if "-e" in args:
+            index = args.index("-e")
+            if index + 1 >= len(args):
+                fail(f"{path}:{number}: case {name!r} has -e without a source")
+            if args[index + 1] != source:
+                fail(
+                    f"{path}:{number}: case {name!r} source does not match its "
+                    "-e argument"
+                )
+        timeout = row.setdefault("timeout", DEFAULT_TIMEOUT)
+        if not isinstance(timeout, int) or isinstance(timeout, bool) or timeout <= 0:
+            fail(f"{path}:{number}: case {name!r} needs a positive integer timeout")
         cases.append(row)
 
     # No vacuous pass: reject empty input, duplicate names, and a short set.
@@ -118,7 +151,7 @@ def load_cases(path: pathlib.Path) -> list[dict]:
     return cases
 
 
-def load_expected(path: pathlib.Path, cases: list[dict]) -> dict[str, list]:
+def load_expected(path: pathlib.Path, cases: list[dict], modes: str) -> dict:
     if not path.is_file():
         fail(f"expected file not found: {path}")
     expected = {}
@@ -130,19 +163,39 @@ def load_expected(path: pathlib.Path, cases: list[dict]) -> dict[str, list]:
         except json.JSONDecodeError as error:
             fail(f"{path}:{number}: invalid JSON: {error}")
         name = row.get("case", row.get("name"))
+        mode = row.get("mode", "interpreter")
         reference = row.get("ref")
         if not isinstance(name, str) or not isinstance(reference, list):
             fail(f"{path}:{number}: expected rows need case and ref")
         if len(reference) != 3:
             fail(f"{path}:{number}: ref must hold status, stdout hex, stderr hex")
-        if name in expected:
-            fail(f"{path}:{number}: duplicate expected case {name!r}")
-        expected[name] = reference
+        if mode not in MODE_IDS:
+            fail(f"{path}:{number}: unknown mode {mode!r}")
+        if modes == "single" and mode != "interpreter":
+            fail(f"{path}:{number}: single mode cannot carry mode {mode!r}")
+        key = (name, mode)
+        if key in expected:
+            fail(f"{path}:{number}: duplicate expected case {name!r} mode {mode!r}")
+        expected[key] = reference
     if not expected:
         fail(f"zero expected rows in {path}; refusing a vacuous replay")
-    missing = [case["name"] for case in cases if case["name"] not in expected]
+    required = (
+        [(case["name"], mode) for case in cases for mode in MODE_IDS]
+        if modes == "matrix"
+        else [(case["name"], "interpreter") for case in cases]
+    )
+    missing = [key for key in required if key not in expected]
     if missing:
-        fail(f"expected file is missing cases: {', '.join(missing)}")
+        fail(
+            "expected file is missing cases: "
+            + ", ".join(f"{name}[{mode}]" for name, mode in missing)
+        )
+    extras = sorted(set(expected) - set(required))
+    if extras:
+        fail(
+            "expected file has rows outside the case set: "
+            + ", ".join(f"{name}[{mode}]" for name, mode in extras)
+        )
     return expected
 
 
@@ -235,7 +288,7 @@ def uname() -> str:
     )
 
 
-def check_pin(pin: dict, native_binary: str | None) -> None:
+def check_pin(pin: dict, native_binary: str | None, native_library: str | None) -> None:
     if not native_binary:
         fail("--native-binary is required with a pin file")
     actual = identify(native_binary)
@@ -247,6 +300,16 @@ def check_pin(pin: dict, native_binary: str | None) -> None:
             f"{actual['sha256']} != {pin.get('native_binary_sha256')}; "
             "capture a new baseline before updating the pin"
         )
+    if native_library:
+        library = identify(native_library)
+        if not library["exists"]:
+            fail(f"native library is missing: {native_library}")
+        pinned_library = pin.get("native_library_sha256")
+        if pinned_library and library["sha256"] != pinned_library:
+            fail(
+                "native library does not match webkit-pin.json: "
+                f"{library['sha256']} != {pinned_library}"
+            )
     revision = pin.get("webkit_revision")
     source = os.environ.get(pin.get("webkit_source_env", "WEBKIT_SOURCE"))
     if revision and source:
@@ -263,6 +326,29 @@ def check_pin(pin: dict, native_binary: str | None) -> None:
                 )
         except (OSError, subprocess.TimeoutExpired):
             pass
+
+
+def verify_candidate_profile(candidate_binary: str, candidate_library: str | None) -> dict | None:
+    """Require the shell and engine library to come from one profile directory.
+
+    The recorded debug/release split allowed a release shell and a stale debug
+    library in one report. A missing or foreign library is unusable input, not
+    a red case.
+    """
+    shell = identify(candidate_binary)
+    if not shell["exists"]:
+        fail(f"candidate binary is missing: {candidate_binary}")
+    if not candidate_library:
+        return None
+    library = identify(candidate_library)
+    if not library["exists"]:
+        fail(f"candidate library is missing: {candidate_library}")
+    if library["profile_dir"] != shell["profile_dir"]:
+        fail(
+            "candidate shell and library come from different profiles: "
+            f"{shell['profile_dir']} != {library['profile_dir']}"
+        )
+    return library
 
 
 def case_flags(args: list[str]) -> list[str]:
@@ -283,11 +369,22 @@ def main() -> int:
     parser.add_argument("--cases", default=str(HERE / "cases.jsonl"))
     parser.add_argument("--native", required=True, help="bounded reference wrapper")
     parser.add_argument("--native-binary", help="reference jsc binary behind the wrapper")
+    parser.add_argument("--native-library", help="reference engine library to audit")
     parser.add_argument("--candidate", required=True, help="candidate jsc executable")
     parser.add_argument("--candidate-binary", help="binary behind a candidate wrapper")
+    parser.add_argument(
+        "--candidate-library",
+        help="candidate engine library; must share the binary's profile directory",
+    )
     parser.add_argument("--expected", help="replay against recorded ref rows")
     parser.add_argument("--pin", default=str(HERE / "webkit-pin.json"))
     parser.add_argument("--no-pin", action="store_true", help="skip the pin check")
+    parser.add_argument(
+        "--modes",
+        choices=("single", "matrix"),
+        default="single",
+        help="single runs each case once; matrix runs the five recorded tier modes",
+    )
     parser.add_argument("--ledger", help="write per-case records with full metadata")
     parser.add_argument("--summary", help="write the aggregate summary JSON")
     parser.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT)
@@ -297,6 +394,9 @@ def main() -> int:
         help="report red cases without failing the process (never use in CI)",
     )
     options = parser.parse_args()
+
+    if options.timeout <= 0:
+        fail("--timeout must be positive")
 
     cases_path = pathlib.Path(options.cases)
     cases = load_cases(cases_path)
@@ -308,7 +408,7 @@ def main() -> int:
         if not pin_path.is_file():
             fail(f"pin file not found: {pin_path}; pass --no-pin only for self-tests")
         pin = json.loads(pin_path.read_text(encoding="utf-8"))
-        check_pin(pin, native_binary)
+        check_pin(pin, native_binary, options.native_library)
         if pin.get("case_count") != len(cases) or sorted(
             pin.get("case_set", [])
         ) != sorted(case["name"] for case in cases):
@@ -316,18 +416,29 @@ def main() -> int:
 
     expected = None
     if options.expected:
-        expected = load_expected(pathlib.Path(options.expected), cases)
+        expected = load_expected(
+            pathlib.Path(options.expected), cases, options.modes
+        )
 
+    candidate_binary = options.candidate_binary or options.candidate
+    candidate_library = verify_candidate_profile(
+        candidate_binary, options.candidate_library
+    )
     binaries = {
         "native_wrapper": identify(options.native),
         "native_binary": identify(native_binary) if native_binary else None,
-        "candidate": identify(options.candidate_binary or options.candidate),
+        "native_library": identify(options.native_library)
+        if options.native_library
+        else None,
+        "candidate": identify(candidate_binary),
+        "candidate_library": candidate_library,
     }
     same_binary = bool(
         binaries["native_binary"]
         and binaries["native_binary"].get("sha256") == binaries["candidate"].get("sha256")
     )
 
+    modes = MODES if options.modes == "matrix" else (MODES[0],)
     meta = {
         "kind": "meta",
         "gate_version": GATE_VERSION,
@@ -338,6 +449,8 @@ def main() -> int:
         "required_cases": REQUIRED_CASES,
         "case_file": str(cases_path),
         "case_count": len(cases),
+        "modes": [name for name, _ in modes],
+        "pairs_per_case": len(modes),
         "mode": "replay" if expected is not None else "native",
         "webkit_revision": (pin or {}).get(
             "webkit_revision", os.environ.get("PARITY_WEBKIT_REVISION")
@@ -347,6 +460,7 @@ def main() -> int:
         "binaries": binaries,
         "same_reference_and_candidate_binary": same_binary,
         "icu": detect_icu(native_binary),
+        "candidate_icu": detect_icu(candidate_binary),
         "runtime": {
             "python": platform.python_version(),
             "rustc": rustc_version(),
@@ -370,85 +484,102 @@ def main() -> int:
                 reference_run["stderr"],
             )
         else:
-            reference = expected[case["name"]]
+            reference = expected[(case["name"], "interpreter")]
             reference_run = None
-        candidate_run = run([options.candidate, *case["args"]], timeout)
-        candidate = normalize(
-            candidate_run["status"],
-            candidate_run["stdout"],
-            candidate_run["stderr"],
-        )
-
         positive = bool(case.get("positive"))
         reference_ok = (not positive) or reference[0] == 0
-        ok = reference_ok and reference == candidate
         if not reference_ok:
             reference_failures.append(case["name"])
-        if not ok:
-            red.append(case["name"])
 
-        pairs.append(
-            {
-                "case": case["name"],
-                "source": case["source"],
-                "ref": reference,
-                "got": candidate,
-                "ok": ok,
-            }
-        )
-        if options.ledger:
-            ledger.append(
+        for mode, flags in modes:
+            if expected is not None:
+                reference = expected[(case["name"], mode)]
+                reference_ok = (not positive) or reference[0] == 0
+            candidate_run = run(
+                [options.candidate, *flags, *case["args"]], timeout
+            )
+            candidate = normalize(
+                candidate_run["status"],
+                candidate_run["stdout"],
+                candidate_run["stderr"],
+            )
+            ok = reference_ok and reference == candidate
+            label = case["name"] if len(modes) == 1 else f"{case['name']}[{mode}]"
+            if not ok:
+                red.append(label)
+
+            pairs.append(
                 {
-                    "kind": "case",
                     "case": case["name"],
-                    "positive": positive,
-                    "note": case.get("note"),
-                    "args": case["args"],
-                    "flags": case_flags(case["args"]),
+                    "mode": mode,
+                    "flags": list(flags),
                     "source": case["source"],
-                    "normalization": NORMALIZATION,
-                    "reference": reference,
-                    "candidate": candidate,
-                    "reference_run": None
-                    if reference_run is None
-                    else {
-                        "argv": reference_run["argv"],
-                        "state": reference_run["state"],
-                        "status": reference_run["status"],
-                        "exit": reference_run["status"]
-                        if isinstance(reference_run["status"], int)
-                        else None,
-                        "stdout_hex": reference_run["stdout"].hex(),
-                        "stdout": as_text(reference_run["stdout"]),
-                        "stderr_hex": reference_run["stderr"].hex(),
-                        "stderr": as_text(reference_run["stderr"]),
-                        "seconds": reference_run["seconds"],
-                    },
-                    "candidate_run": {
-                        "argv": candidate_run["argv"],
-                        "state": candidate_run["state"],
-                        "status": candidate_run["status"],
-                        "exit": candidate_run["status"]
-                        if isinstance(candidate_run["status"], int)
-                        else None,
-                        "stdout_hex": candidate_run["stdout"].hex(),
-                        "stdout": as_text(candidate_run["stdout"]),
-                        "stderr_hex": candidate_run["stderr"].hex(),
-                        "stderr": as_text(candidate_run["stderr"]),
-                        "seconds": candidate_run["seconds"],
-                    },
+                    "ref": reference,
+                    "got": candidate,
                     "ok": ok,
                 }
             )
+            if options.ledger:
+                ledger.append(
+                    {
+                        "kind": "case",
+                        "case": case["name"],
+                        "mode": mode,
+                        "positive": positive,
+                        "note": case.get("note"),
+                        "args": case["args"],
+                        "flags": list(flags) + case_flags(case["args"]),
+                        "source": case["source"],
+                        "normalization": NORMALIZATION,
+                        "reference": reference,
+                        "candidate": candidate,
+                        "reference_run": None
+                        if reference_run is None
+                        else {
+                            "argv": reference_run["argv"],
+                            "state": reference_run["state"],
+                            "status": reference_run["status"],
+                            "exit": reference_run["status"]
+                            if isinstance(reference_run["status"], int)
+                            else None,
+                            "stdout_hex": reference_run["stdout"].hex(),
+                            "stdout": as_text(reference_run["stdout"]),
+                            "stderr_hex": reference_run["stderr"].hex(),
+                            "stderr": as_text(reference_run["stderr"]),
+                            "seconds": reference_run["seconds"],
+                        },
+                        "candidate_run": {
+                            "argv": candidate_run["argv"],
+                            "state": candidate_run["state"],
+                            "status": candidate_run["status"],
+                            "exit": candidate_run["status"]
+                            if isinstance(candidate_run["status"], int)
+                            else None,
+                            "stdout_hex": candidate_run["stdout"].hex(),
+                            "stdout": as_text(candidate_run["stdout"]),
+                            "stderr_hex": candidate_run["stderr"].hex(),
+                            "stderr": as_text(candidate_run["stderr"]),
+                            "seconds": candidate_run["seconds"],
+                        },
+                        "ok": ok,
+                    }
+                )
 
-    if len(pairs) != len(cases) or not pairs:
-        fail("gate produced no case records; refusing to report parity")
+    required_pairs = len(cases) * len(modes)
+    if len(pairs) != required_pairs or not pairs:
+        fail(
+            f"gate produced {len(pairs)} pairs, expected {required_pairs}; "
+            "refusing to report parity"
+        )
 
     summary = {
         "kind": "summary",
         "gate_version": GATE_VERSION,
         "normalization": NORMALIZATION,
         "mode": meta["mode"],
+        "modes": meta["modes"],
+        "cases": len(cases),
+        "pairs_per_case": len(modes),
         "webkit_revision": meta["webkit_revision"],
         "total": len(pairs),
         "green": len(pairs) - len(red),
