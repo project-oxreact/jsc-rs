@@ -156,7 +156,7 @@ impl ObjectRef {
                 &key,
                 unlisted
                     .iter()
-                    .map(|name| PropertyKey::String(name.to_vec().into()))
+                    .map(|name| PropertyKey::String(name.to_vec()))
                     .collect(),
             )
             .map_err(|_| Error::Heap)

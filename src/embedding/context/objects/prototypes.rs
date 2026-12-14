@@ -265,8 +265,11 @@ impl Snapshot<'_> {
 
 fn pristine_regexp_prototype(object: &ObjectRef, keys: &[PropertyKey]) -> Result<bool, Failure> {
     // The eight flag accessors, source, flags, constructor, compile, exec, test,
-    // toString and five symbol methods.
-    if keys.len() != 20 {
+    // and five symbol methods. Detached scripts use a virtual toString.
+    let has_to_string = !object.uses_virtual_conversions();
+    if keys.len() != 19 + usize::from(has_to_string)
+        || keys.contains(&PropertyKey::from("toString")) != has_to_string
+    {
         return Ok(false);
     }
     for key in keys {
