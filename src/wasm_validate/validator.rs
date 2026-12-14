@@ -15,9 +15,12 @@
 
 use super::opcodes::{self, MemoryOp, Num};
 use super::{Error, ErrorKind};
-use crate::wasm::Reader;
-use crate::wasm_module::{ConstExpr, ExternalKind, Module, ValType as Ty};
+use crate::wasm::{Feature, Reader};
+use crate::wasm_module::types;
+use crate::wasm_module::{ConstExpr, ConstOp, ExternalKind, Module, ValType as Ty};
 
+mod atomics;
+mod gc;
 mod simd;
 
 /// The largest number of locals, parameters included, that the engine accepts
@@ -80,10 +83,31 @@ enum Flow {
     Done,
 }
 
-/// Why a block type or value type could not be read.
-enum TypeFailure {
-    Malformed,
-    Unsupported(&'static str),
+/// Why an extended constant expression was rejected.
+pub(crate) enum ConstantError {
+    /// The function parser's own failure; its offset counts from the start of
+    /// the expression.
+    Parser(Error),
+    /// An instruction the constant subset does not have, at an offset counted
+    /// from the start of the expression.
+    Instruction(usize, String),
+}
+
+/// Types the constant expression that starts `bytes`, of result type
+/// `expected`, as `parseExtendedConstExpr` does: with the function parser,
+/// then refusing what is not constant. Returns the expression's length.
+pub(crate) fn constant_expression(
+    module: &Module<'_>,
+    bytes: &[u8],
+    expected: Ty,
+) -> Result<usize, ConstantError> {
+    let context = Context {
+        module,
+        declared: Vec::new(),
+    };
+    let mut validator = Validator::new(&context, bytes, 0, Sig::Value(expected));
+    validator.constant = true;
+    validator.run_constant()
 }
 
 /// Module-wide facts the bodies depend on.
@@ -111,6 +135,11 @@ impl<'m, 'a> Context<'m, 'a> {
         }
         for global in &module.globals {
             if let Some(ConstExpr::RefFunc(index)) = global.init {
+                declare(index);
+            }
+        }
+        for op in module.const_exprs.iter().flatten() {
+            if let ConstOp::RefFunc(index) = *op {
                 declare(index);
             }
         }
@@ -151,7 +180,7 @@ impl<'m, 'a> Context<'m, 'a> {
             .map(|&index| index as usize)
             .filter(|&index| index < self.module.types.len())
             .ok_or_else(|| fail("the function has no type"))?;
-        Validator::new(self, body, index, type_index).run()
+        Validator::new(self, body, index, Sig::Type(type_index)).run()
     }
 }
 
@@ -172,15 +201,13 @@ struct Validator<'c, 'm, 'a> {
     /// Number of blocks opened since the code became unreachable, counting the
     /// one it became unreachable in.
     unreachable_blocks: u32,
+    /// Whether this is a constant expression, where `ref.func` declares the
+    /// function it names instead of requiring it to be declared.
+    constant: bool,
 }
 
 impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
-    fn new(
-        context: &'c Context<'m, 'a>,
-        body: &'c [u8],
-        function: usize,
-        type_index: usize,
-    ) -> Self {
+    fn new(context: &'c Context<'m, 'a>, body: &'c [u8], function: usize, sig: Sig) -> Self {
         let module = context.module;
         Validator {
             context,
@@ -194,11 +221,12 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             controls: vec![Control {
                 initialized_at_entry: 0,
                 kind: Kind::TopLevel,
-                sig: Sig::Type(type_index),
+                sig,
                 begin: 0,
             }],
             begin: 0,
             unreachable_blocks: 0,
+            constant: false,
         }
     }
 
@@ -221,10 +249,6 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
     /// A validation failure.
     fn invalid(&self, message: impl Into<String>) -> Error {
         self.error(ErrorKind::Validation, 0, message.into())
-    }
-
-    fn unsupported(&self, message: impl Into<String>) -> Error {
-        self.error(ErrorKind::Unsupported, self.reader.offset(), message.into())
     }
 
     // ----- signatures -----
@@ -461,6 +485,11 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                 "call_indirect's signature index {signature} exceeds known signatures {types}"
             )));
         }
+        if !self.module.is_func_type(signature) {
+            return Err(self.malformed(format!(
+                "call_indirect's signature index {signature} does not reference a function signature"
+            )));
+        }
         if !self.module.tables[table as usize].element_type.is_func() {
             return Err(self.malformed("call_indirect is only valid when a table has type funcref"));
         }
@@ -534,113 +563,45 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
         if count != 1 {
             return Err(self.malformed("select invalid result arity for"));
         }
-        if self.reader.peek_int7() == Some(-5) && crate::wasm::simd_enabled() {
-            let _ = self.reader.parse_int7();
-            return Ok(Ty::V128);
-        }
-        match self.value_type() {
-            Ok(ty) => Ok(ty),
-            Err(TypeFailure::Malformed) => Err(self.malformed("select can't parse annotations")),
-            Err(TypeFailure::Unsupported(what)) => Err(self.unsupported(what)),
-        }
+        self.value_type()
+            .ok_or_else(|| self.malformed("select can't parse annotations"))
     }
 
     // ----- types -----
 
     /// A value type, as in a local declaration or `select`'s annotation.
-    fn value_type(&mut self) -> Result<Ty, TypeFailure> {
-        let Some(kind) = self.reader.parse_int7() else {
-            return Err(TypeFailure::Malformed);
-        };
-        // The byte, as a signed 7 bit value, is a negative type kind.
-        match kind {
-            -1 => Ok(Ty::I32),
-            -2 => Ok(Ty::I64),
-            -3 => Ok(Ty::F32),
-            -4 => Ok(Ty::F64),
-            // Not a type at all with SIMD disabled.
-            -5 if !crate::wasm::simd_enabled() => Err(TypeFailure::Malformed),
-            -23 => Ok(Ty::ExnRef),
-            -12 => Ok(Ty::NoExnRef),
-            -16 => Ok(Ty::FuncRef),
-            -17 => Ok(Ty::ExternRef),
-            // `(ref ...)` and `(ref null ...)` take a heap type immediate.
-            -28 | -29 => {
-                let nullable = kind == -29;
-                let Some(heap) = self.reader.parse_var_int32() else {
-                    return Err(TypeFailure::Malformed);
-                };
-                match heap {
-                    -23 if nullable => Ok(Ty::ExnRef),
-                    -23 => Ok(Ty::NonNullExnRef),
-                    -12 if nullable => Ok(Ty::NoExnRef),
-                    -16 if nullable => Ok(Ty::FuncRef),
-                    -16 => Ok(Ty::NonNullAbstractFuncRef),
-                    -17 if nullable => Ok(Ty::ExternRef),
-                    -17 => Ok(Ty::NonNullExternRef),
-                    index if index >= 0 && (index as usize) < self.module.types.len() => {
-                        let canonical = self.canonical_type(index as usize);
-                        Ok(if nullable {
-                            Ty::NullableFuncRef(canonical)
-                        } else {
-                            Ty::NonNullFuncRef(canonical)
-                        })
-                    }
-                    heap if is_other_heap_kind(heap) => Err(TypeFailure::Unsupported(
-                        "v128, garbage collected and exception references are not supported",
-                    )),
-                    _ => Err(TypeFailure::Malformed),
-                }
-            }
-            kind if is_other_valid_kind(kind) => Err(TypeFailure::Unsupported(
-                "v128 and garbage collected references are not supported",
-            )),
-            _ => Err(TypeFailure::Malformed),
-        }
+    fn value_type(&mut self) -> Option<Ty> {
+        let module = self.module;
+        types::read_value_type(&mut self.reader, |index| module.heap_type(index))
     }
 
     /// A block type: nothing, one value type, or a function type index.
-    fn block_signature(&mut self) -> Result<Sig, TypeFailure> {
+    fn block_signature(&mut self) -> Option<Sig> {
         if let Some(kind) = self.reader.peek_int7() {
-            match kind {
-                -64 => {
-                    let _ = self.reader.parse_int7();
-                    return Ok(Sig::Void);
-                }
-                -1 | -2 | -3 | -4 | -16 | -17 | -28 | -29 | -23 | -12 => {
-                    return self.value_type().map(Sig::Value);
-                }
-                // Disabled, the byte is not consumed: the engine reports the
-                // offset before it.
-                -5 if !crate::wasm::simd_enabled() => return Err(TypeFailure::Malformed),
-                -5 => {
-                    let _ = self.reader.parse_int7();
-                    return Ok(Sig::Value(Ty::V128));
-                }
-                kind if is_other_valid_kind(kind) => {
-                    return Err(TypeFailure::Unsupported(
-                        "garbage collected references are not supported in block types",
-                    ));
-                }
-                _ => {}
+            if kind == -64 {
+                let _ = self.reader.parse_int7();
+                return Some(Sig::Void);
+            }
+            // Disabled, the byte of `v128` is not consumed: the engine
+            // reports the offset before it.
+            if kind == -5 && !crate::wasm::simd_enabled() {
+                return None;
+            }
+            if types::begins_value_type(kind) {
+                return self.value_type().map(Sig::Value);
             }
         }
-        let Some(index) = self.reader.parse_var_int64() else {
-            return Err(TypeFailure::Malformed);
-        };
-        if index < 0 || index as u64 >= self.module.types.len() as u64 {
-            return Err(TypeFailure::Malformed);
-        }
-        Ok(Sig::Type(index as usize))
+        let index = self.reader.parse_var_int64()?;
+        let index = usize::try_from(index).ok()?;
+        self.module
+            .is_func_type(u32::try_from(index).ok()?)
+            .then_some(Sig::Type(index))
     }
 
     /// Reads a block type, failing with `message` when it is malformed.
     fn block_type(&mut self, message: &str) -> Res<Sig> {
-        match self.block_signature() {
-            Ok(sig) => Ok(sig),
-            Err(TypeFailure::Malformed) => Err(self.malformed(message)),
-            Err(TypeFailure::Unsupported(what)) => Err(self.unsupported(what)),
-        }
+        self.block_signature()
+            .ok_or_else(|| self.malformed(message))
     }
 
     // ----- block checks -----
@@ -660,7 +621,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
         for i in 0..count {
             let expected = self.param(sig, i);
             let actual = self.stack[offset + i];
-            if !actual.is_subtype_of(expected) {
+            if !actual.is_subtype_of(expected, &self.module.type_defs) {
                 return Err(self.invalid(format!(
                     "Block expects the argument at index {i} to be {} but argument has type {}",
                     expected.describe(),
@@ -686,7 +647,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
         for i in 0..count {
             let expected = self.result(sig, i);
             let actual = self.stack[self.begin + i];
-            if !actual.is_subtype_of(expected) {
+            if !actual.is_subtype_of(expected, &self.module.type_defs) {
                 return Err(self.invalid(format!(
                     "control flow returns with unexpected type. {} is not a {}",
                     actual.describe(),
@@ -720,7 +681,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
         for i in 0..arity {
             let expected = self.branch_type(control, i);
             let actual = self.stack[offset + i];
-            if !actual.is_subtype_of(expected) {
+            if !actual.is_subtype_of(expected, &self.module.type_defs) {
                 return Err(self.invalid(format!(
                     "branch's stack type is not a subtype of block's type branch target type. Stack value has type {} but branch target expects a value of {} at index {i}",
                     actual.describe(),
@@ -766,6 +727,46 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
         Ok(())
     }
 
+    fn run_constant(mut self) -> Result<usize, ConstantError> {
+        const REFUSED: &str = "Invalid instruction for constant expression";
+        // `nop` reaches no handler, so it is only reported at the end.
+        let mut nop = false;
+        loop {
+            let mut ahead = self.reader;
+            let opcode = ahead.parse_uint8();
+            let immediate = ahead.parse_var_uint32();
+            self.step().map_err(ConstantError::Parser)?;
+            let at = self.reader.offset();
+            match (opcode, immediate) {
+                (Some(0x01), _) => nop = true,
+                (Some(0x23), Some(index))
+                    if self
+                        .module
+                        .globals
+                        .get(index as usize)
+                        .is_some_and(|global| global.ty.mutable) =>
+                {
+                    return Err(ConstantError::Instruction(
+                        at,
+                        format!("get_global import kind index {index} is mutable "),
+                    ));
+                }
+                (Some(0x0b | 0x23 | 0x41..=0x44 | 0x6a..=0x6c | 0x7c..=0x7e | 0xd0 | 0xd2), _)
+                | (Some(0xfb), Some(0 | 1 | 6..=8 | 0x1a..=0x1c))
+                | (Some(0xfd), Some(0x0c)) => {}
+                _ => return Err(ConstantError::Instruction(at, REFUSED.into())),
+            }
+            if self.controls.is_empty() {
+                break;
+            }
+        }
+        let length = self.reader.offset();
+        if nop {
+            return Err(ConstantError::Instruction(length, REFUSED.into()));
+        }
+        Ok(length)
+    }
+
     fn parse_locals(&mut self) -> Res<()> {
         let Some(signature) = self.signature(match self.controls[0].sig {
             Sig::Type(index) => index,
@@ -787,20 +788,10 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                     "Function's number of locals is too big {total} maximum {MAX_FUNCTION_LOCALS}"
                 )));
             }
-            // `v128` is a local type, though not yet a signature or global one.
-            let ty = if self.reader.peek_int7() == Some(-5) && crate::wasm::simd_enabled() {
-                let _ = self.reader.parse_int7();
-                Ty::V128
-            } else {
-                match self.value_type() {
-                    Ok(ty) => ty,
-                    Err(TypeFailure::Malformed) => {
-                        return Err(self.malformed(format!(
-                            "can't get Function local's type in group {group}"
-                        )));
-                    }
-                    Err(TypeFailure::Unsupported(what)) => return Err(self.unsupported(what)),
-                }
+            let Some(ty) = self.value_type() else {
+                return Err(
+                    self.malformed(format!("can't get Function local's type in group {group}"))
+                );
             };
             self.initialized.resize(total as usize, ty.is_defaultable());
             self.locals.extend(std::iter::repeat_n(ty, count as usize));
@@ -842,7 +833,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                 for i in 0..count {
                     let expected = self.param(sig, count - 1 - i);
                     let actual = self.stack[self.stack.len() - 1 - i];
-                    if !actual.is_subtype_of(expected) {
+                    if !actual.is_subtype_of(expected, &self.module.type_defs) {
                         return Err(self.invalid(format!("The exception being thrown expects the argument at index {i} to be {} but argument has type {}",expected.describe(),actual.describe())));
                     }
                 }
@@ -854,7 +845,10 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                 return Ok(Flow::Unreachable);
             }
             0x0a => {
-                if !self.pop("exception reference")?.is_subtype_of(Ty::ExnRef) {
+                if !self
+                    .pop("exception reference")?
+                    .is_subtype_of(Ty::ExnRef, &self.module.type_defs)
+                {
                     return Err(self.invalid("throw_ref expected an exception reference"));
                 }
                 return Ok(Flow::Unreachable);
@@ -893,7 +887,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             0x22 => self.tee_local()?,
             0x23 => {
                 let index = self.global_index()?;
-                self.push(Ty::from_value(self.module.globals[index as usize].ty.value));
+                self.push(self.module.globals[index as usize].ty.precise);
             }
             0x24 => self.set_global()?,
             0x25 => self.table_get()?,
@@ -929,14 +923,14 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             0xd1 => self.ref_is_null()?,
             0xd2 => self.ref_func()?,
             0xd4..=0xd6 => self.refine_reference(op)?,
-            0xfb => self.function_cast(false)?,
+            0xd3 => self.ref_eq()?,
+            0xfb => self.gc()?,
             0xfc => self.extended()?,
             0xfd => self.simd(true)?,
+            0xfe => self.atomic(true)?,
             _ => {
                 if let Some(numeric) = opcodes::numeric(op) {
                     self.numeric(numeric)?;
-                } else if is_unsupported_opcode(op) {
-                    return Err(self.unsupported(unsupported_message(op)));
                 } else {
                     return Err(self.malformed(format!("invalid opcode {op}")));
                 }
@@ -1058,12 +1052,18 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                 if payload + usize::from(by_ref) != self.branch_arity(dest) {
                     return Err(self.invalid("try_table target arity mismatch"));
                 }
-                if by_ref && !Ty::NonNullExnRef.is_subtype_of(self.branch_type(dest, payload)) {
+                if by_ref
+                    && !Ty::NonNullExnRef
+                        .is_subtype_of(self.branch_type(dest, payload), &self.module.type_defs)
+                {
                     return Err(self.invalid("try_table target type mismatch"));
                 }
                 if let Some(tag) = tag {
                     for n in 0..self.param_count(tag) {
-                        if !self.param(tag, n).is_subtype_of(self.branch_type(dest, n)) {
+                        if !self
+                            .param(tag, n)
+                            .is_subtype_of(self.branch_type(dest, n), &self.module.type_defs)
+                        {
                             return Err(self.invalid("try_table target type mismatch"));
                         }
                     }
@@ -1325,7 +1325,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
         for i in 0..params {
             let actual = self.stack[self.stack.len() - 1 - i];
             let expected = self.param(sig, params - i - 1);
-            if !actual.is_subtype_of(expected) {
+            if !actual.is_subtype_of(expected, &self.module.type_defs) {
                 return Err(self.invalid(format!(
                     "argument type mismatch in call, got {}, expected {}",
                     actual.describe(),
@@ -1346,6 +1346,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
     /// `m_signature`, not the innermost block's). No results are pushed and
     /// the following code is unreachable.
     fn return_call(&mut self) -> Res<Flow> {
+        self.require(Feature::TailCalls, "wasm tail calls are not enabled")?;
         let index = self.function_index()?;
         let callee = Sig::Type(self.module.function_types[index as usize] as usize);
         let params = self.param_count(callee);
@@ -1358,7 +1359,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
         for i in 0..params {
             let actual = self.stack[self.stack.len() - 1 - i];
             let expected = self.param(callee, params - i - 1);
-            if !actual.is_subtype_of(expected) {
+            if !actual.is_subtype_of(expected, &self.module.type_defs) {
                 return Err(self.invalid(format!(
                     "argument type mismatch in call, got {}, expected {}",
                     actual.describe(),
@@ -1379,7 +1380,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
         for i in 0..callee_returns {
             let expected = self.result(caller, i);
             let actual = self.result(callee, i);
-            if !actual.is_subtype_of(expected) {
+            if !actual.is_subtype_of(expected, &self.module.type_defs) {
                 return Err(self.invalid(format!(
                     "tail call function index {index} return type mismatch: expected {}, got {}",
                     expected.describe(),
@@ -1412,7 +1413,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
         for i in 1..arguments {
             let actual = self.stack[self.stack.len() - 1 - i];
             let expected = self.param(callee, arguments - i - 1);
-            if !actual.is_subtype_of(expected) {
+            if !actual.is_subtype_of(expected, &self.module.type_defs) {
                 return Err(self.invalid(format!(
                     "argument type mismatch in call_indirect, got {}, expected {}",
                     actual.describe(),
@@ -1440,6 +1441,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
     /// results must match the enclosing function's, no values are pushed and
     /// the following code is unreachable.
     fn return_call_indirect(&mut self) -> Res<Flow> {
+        self.require(Feature::TailCalls, "wasm tail calls are not enabled")?;
         let (signature, _table) = self.call_indirect_immediates()?;
         let callee = Sig::Type(signature as usize);
         self.check_indirect_arguments(callee)?;
@@ -1468,10 +1470,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
         // The operand type expected by the engine is `(ref null $t)`: a
         // non-null reference to that type is a subtype of it, and a nullable
         // one matches it (a null traps at run time).
-        if !matches!(
-            value,
-            Ty::NonNullFuncRef(index) | Ty::NullableFuncRef(index) if index == canonical
-        ) {
+        if !value.is_subtype_of(Ty::NullableFuncRef(canonical), &self.module.type_defs) {
             // The engine's `typeToStringModuleRelative` prints the expected
             // `(ref null <func:type>)`, naming the canonical type section index.
             return Err(self.invalid(format!(
@@ -1489,7 +1488,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
         for i in 1..arguments {
             let actual = self.stack[self.stack.len() - 1 - i];
             let expected = self.param(callee, arguments - i - 1);
-            if !actual.is_subtype_of(expected) {
+            if !actual.is_subtype_of(expected, &self.module.type_defs) {
                 return Err(self.invalid(format!(
                     "argument type mismatch in call_ref, got {}, expected {}",
                     actual.describe(),
@@ -1520,6 +1519,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
     /// enclosing function's. No values are pushed and the following code is
     /// unreachable.
     fn return_call_ref(&mut self) -> Res<Flow> {
+        self.require(Feature::TailCalls, "wasm tail calls are not enabled")?;
         let signature = self.ref_signature_index()?;
         let callee = self.check_ref_arguments(signature)?;
         self.check_tail_results(callee, "ref")?;
@@ -1530,8 +1530,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
     /// `return_call_ref`.
     fn ref_signature_index(&mut self) -> Res<u32> {
         let signature = self.var_u32("can't get call_ref's signature index")?;
-        let types = self.module.types.len();
-        if signature as usize >= types {
+        if !self.module.is_func_type(signature) {
             return Err(self.invalid(format!("call_ref index {signature} is out of bounds")));
         }
         Ok(signature)
@@ -1552,7 +1551,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
         for i in 0..callee_returns {
             let expected = self.result(caller, i);
             let actual = self.result(callee, i);
-            if !actual.is_subtype_of(expected) {
+            if !actual.is_subtype_of(expected, &self.module.type_defs) {
                 return Err(self.invalid(format!(
                     "tail call {what} return type mismatch: expected {}, got {}",
                     expected.describe(),
@@ -1600,7 +1599,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             )));
         }
         for value in [non_zero, zero] {
-            if !value.is_subtype_of(target) {
+            if !value.is_subtype_of(target, &self.module.type_defs) {
                 return Err(self.invalid(format!(
                     "select result types must match, got {} and {}",
                     value.describe(),
@@ -1630,7 +1629,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
         let index = self.local_index()?;
         let value = self.pop("set_local")?;
         let local = self.locals[index as usize];
-        if !value.is_subtype_of(local) {
+        if !value.is_subtype_of(local, &self.module.type_defs) {
             return Err(self.invalid(format!(
                 "set_local to type {} expected {}",
                 value.describe(),
@@ -1648,7 +1647,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
         }
         let value = self.stack.pop().unwrap_or(Ty::I32);
         let local = self.locals[index as usize];
-        if !value.is_subtype_of(local) {
+        if !value.is_subtype_of(local, &self.module.type_defs) {
             return Err(self.invalid(format!(
                 "set_local to type {} expected {}",
                 value.describe(),
@@ -1667,8 +1666,8 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             return Err(self.invalid(format!("set_global {index} is immutable")));
         }
         let value = self.pop("set_global value")?;
-        let ty = Ty::from_value(global.value);
-        if !value.is_subtype_of(ty) {
+        let ty = global.precise;
+        if !value.is_subtype_of(ty, &self.module.type_defs) {
             return Err(self.invalid(format!(
                 "set_global {index} with type {} with a variable of type {}",
                 ty.kind(),
@@ -1706,7 +1705,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             )));
         }
         let element = self.table_element(table);
-        if !value.is_subtype_of(element) {
+        if !value.is_subtype_of(element, &self.module.type_defs) {
             return Err(self.invalid(format!(
                 "table.set value to type {} expected {}",
                 value.describe(),
@@ -1770,38 +1769,19 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
         Ok(())
     }
 
-    /// The type operand of `ref.null`: an abstract `funcref`/`externref` or a
-    /// function type index.
-    fn ref_null_type(&mut self) -> Result<Ty, TypeFailure> {
-        let Some(heap_type) = self.reader.parse_var_int32() else {
-            return Err(TypeFailure::Malformed);
-        };
-        match heap_type {
-            -23 => Ok(Ty::ExnRef),
-            -12 => Ok(Ty::NoExnRef),
-            -16 => Ok(Ty::FuncRef),
-            -17 => Ok(Ty::ExternRef),
-            index if index >= 0 && (index as usize) < self.module.types.len() => {
-                Ok(Ty::NullableFuncRef(self.canonical_type(index as usize)))
-            }
-            heap if is_other_heap_kind(heap) => Err(TypeFailure::Unsupported(
-                "garbage collected and exception references are not supported",
-            )),
-            _ => Err(TypeFailure::Malformed),
-        }
+    /// The type operand of `ref.null`.
+    fn ref_null_type(&mut self) -> Option<Ty> {
+        let module = self.module;
+        let heap = types::read_heap_type(&mut self.reader, |index| module.heap_type(index))?;
+        Some(Ty::reference(true, heap))
     }
 
     fn ref_null(&mut self) -> Res<()> {
-        match self.ref_null_type() {
-            Ok(ty) => {
-                self.push(ty);
-                Ok(())
-            }
-            Err(TypeFailure::Malformed) => {
-                Err(self.malformed("ref.null heaptype must be funcref, externref or type_idx"))
-            }
-            Err(TypeFailure::Unsupported(what)) => Err(self.unsupported(what)),
-        }
+        let ty = self.ref_null_type().ok_or_else(|| {
+            self.malformed("ref.null heaptype must be funcref, externref or type_idx")
+        })?;
+        self.push(ty);
+        Ok(())
     }
 
     fn refine_reference(&mut self, op: u8) -> Res<()> {
@@ -1816,18 +1796,15 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             Some(self.controls.len() - 1 - self.branch_target(0)? as usize)
         };
         let original = self.pop(name)?;
+        let Some((_, heap)) = original.heap() else {
+            return Err(self.invalid(format!(
+                "{name} ref to type {} expected a reference type",
+                original.describe()
+            )));
+        };
         let refined = match original {
-            Ty::NullableFuncRef(i) => Ty::NonNullFuncRef(i),
-            Ty::FuncRef => Ty::NonNullAbstractFuncRef,
-            Ty::ExternRef => Ty::NonNullExternRef,
-            Ty::ExnRef | Ty::NoExnRef => Ty::NonNullExnRef,
-            other if other.is_ref() => other,
-            other => {
-                return Err(self.invalid(format!(
-                    "{name} ref to type {} expected a reference type",
-                    other.describe()
-                )));
-            }
+            Ty::NoExnRef => Ty::NonNullExnRef,
+            _ => Ty::reference(false, heap),
         };
         if let Some(target) = dest {
             // br_on_non_null carries the refined value only on the taken edge.
@@ -1841,39 +1818,6 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             }
         }
         self.push(refined);
-        Ok(())
-    }
-
-    fn function_cast(&mut self, dead: bool) -> Res<()> {
-        let sub = self.var_u32("can't parse extended GC opcode")?;
-        if !(20..=23).contains(&sub) {
-            return Err(self.unsupported("garbage collection instructions are not supported"));
-        }
-        let operation = if sub < 22 { "ref.test" } else { "ref.cast" };
-        let unreadable = format!("can't get heap type for {operation}");
-        let heap = self
-            .reader
-            .parse_var_int32()
-            .ok_or_else(|| self.malformed(unreadable.clone()))?;
-        let Ok(index) = usize::try_from(heap) else {
-            return Err(self.unsupported("abstract heap casts"));
-        };
-        if index >= self.module.types.len() {
-            return Err(self.malformed(unreadable));
-        }
-        if dead {
-            return Ok(());
-        }
-        let operand = self.pop("function reference cast")?;
-        if !operand.is_func() {
-            return Err(self.invalid("cast operand is not a function reference"));
-        }
-        let canonical = self.canonical_type(index);
-        self.push(match sub {
-            20 | 21 => Ty::I32,
-            22 => Ty::NonNullFuncRef(canonical),
-            _ => Ty::NullableFuncRef(canonical),
-        });
         Ok(())
     }
 
@@ -1895,7 +1839,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             Ok(index) => index,
             Err(_) => return Err(self.malformed("can't get index for ref.func")),
         };
-        if !self.context.is_declared(index) {
+        if !self.constant && !self.context.is_declared(index) {
             return Err(self.invalid(format!("ref.func index {index} isn't declared")));
         }
         let raw = self.module.function_types[index as usize] as usize;
@@ -1974,7 +1918,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                 let table = self.table_index()?;
                 let element_type = self.module.elements[element as usize].element_type;
                 let table_type = self.table_element(table);
-                if !element_type.is_subtype_of(table_type) {
+                if !element_type.is_subtype_of(table_type, &self.module.type_defs) {
                     return Err(self.invalid(format!(
                         "table.init requires table's type \"{}\" and element's type \"{}\" are the same",
                         table_type.describe(),
@@ -2001,7 +1945,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                 self.check_table(source)?;
                 let source_type = self.table_element(source);
                 let destination_type = self.table_element(destination);
-                if !source_type.is_subtype_of(destination_type) {
+                if !source_type.is_subtype_of(destination_type, &self.module.type_defs) {
                     return Err(self.invalid(format!(
                         "type mismatch at table.copy. got {} and {}",
                         source_type.describe(),
@@ -2023,7 +1967,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                 let delta = self.pop("table.grow")?;
                 let fill = self.pop("table.grow")?;
                 let element = self.table_element(table);
-                if !fill.is_subtype_of(element) {
+                if !fill.is_subtype_of(element, &self.module.type_defs) {
                     return Err(self.invalid(format!(
                         "table.grow expects fill value of type {} got {}",
                         element.describe(),
@@ -2049,7 +1993,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                 let fill = self.pop("table.fill")?;
                 let offset = self.pop("table.fill")?;
                 let element = self.table_element(table);
-                if !fill.is_subtype_of(element) {
+                if !fill.is_subtype_of(element, &self.module.type_defs) {
                     return Err(self.invalid(format!(
                         "table.fill expects fill value of type {} got {}",
                         element.describe(),
@@ -2069,11 +2013,51 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                     )));
                 }
             }
-            19..=22 => {
-                return Err(self.unsupported("wide arithmetic is not supported"));
-            }
+            19..=22 => self.wide_arithmetic(op)?,
             _ => return Err(self.malformed(format!("invalid 0xfc extended op {op}"))),
         }
+        Ok(())
+    }
+
+    /// Fails as the engine does when the option that gates an instruction is
+    /// off.
+    fn require(&self, feature: Feature, message: &str) -> Res<()> {
+        if feature.enabled() {
+            Ok(())
+        } else {
+            Err(self.malformed(message))
+        }
+    }
+
+    /// `i64.add128`, `i64.sub128`, `i64.mul_wide_s` and `i64.mul_wide_u`: two
+    /// `i64` results, low half first.
+    fn wide_arithmetic(&mut self, op: u32) -> Res<()> {
+        self.require(
+            Feature::WideArithmetic,
+            "wasm wide arithmetic is not enabled",
+        )?;
+        let (name, operands): (&str, &[&str]) = if op < 21 {
+            (
+                "i64.add128/sub128",
+                &["lhs_lo", "lhs_hi", "rhs_lo", "rhs_hi"],
+            )
+        } else {
+            ("i64.mul_wide", &["lhs", "rhs"])
+        };
+        let mut values = Vec::with_capacity(operands.len());
+        for _ in operands {
+            values.push(self.pop(name)?);
+        }
+        for (operand, value) in operands.iter().zip(values.iter().rev()) {
+            if *value != Ty::I64 {
+                return Err(self.invalid(format!(
+                    "{name} {operand} to type {} expected I64",
+                    value.describe()
+                )));
+            }
+        }
+        self.push(Ty::I64);
+        self.push(Ty::I64);
         Ok(())
     }
 
@@ -2127,13 +2111,10 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                 } else {
                     ["Block", "Loop", "If"][usize::from(op - 2)]
                 };
-                if let Err(failure) = self.block_signature() {
-                    return Err(match failure {
-                        TypeFailure::Malformed => self.malformed(format!(
-                            "can't get inline type for {name} in unreachable context"
-                        )),
-                        TypeFailure::Unsupported(what) => self.unsupported(what),
-                    });
+                if self.block_signature().is_none() {
+                    return Err(self.malformed(format!(
+                        "can't get inline type for {name} in unreachable context"
+                    )));
                 }
             }
             0x0c | 0x0d | 0xd5 | 0xd6 => {
@@ -2141,12 +2122,21 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             }
             0x0e => self.br_table_unreachable()?,
             0x10 | 0x12 => {
+                if op == 0x12 {
+                    self.require(Feature::TailCalls, "wasm tail calls are not enabled")?;
+                }
                 self.function_index()?;
             }
             0x11 | 0x13 => {
+                if op == 0x13 {
+                    self.require(Feature::TailCalls, "wasm tail calls are not enabled")?;
+                }
                 self.call_indirect_immediates()?;
             }
             0x14 | 0x15 => {
+                if op == 0x15 {
+                    self.require(Feature::TailCalls, "wasm tail calls are not enabled")?;
+                }
                 self.var_u32("can't call_ref's signature index in unreachable context")?;
             }
             0x1c => {
@@ -2200,13 +2190,10 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                 }
             }
             0xd0 => {
-                if let Err(failure) = self.ref_null_type() {
-                    return Err(match failure {
-                        TypeFailure::Malformed => {
-                            self.malformed("can't get heap type for RefNull in unreachable context")
-                        }
-                        TypeFailure::Unsupported(what) => self.unsupported(what),
-                    });
+                if self.ref_null_type().is_none() {
+                    return Err(
+                        self.malformed("can't get heap type for RefNull in unreachable context")
+                    );
                 }
             }
             0xd2 => {
@@ -2215,14 +2202,14 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                     return Err(self.invalid(format!("ref.func index {index} isn't declared")));
                 }
             }
-            0xfb => self.function_cast(true)?,
+            0xd3 => {}
+            0xfb => self.gc_unreachable()?,
             0xfc => self.extended_unreachable()?,
             0xfd => self.simd(false)?,
+            0xfe => self.atomic(false)?,
             _ => {
                 if opcodes::numeric(op).is_some() {
                     // No immediates.
-                } else if is_unsupported_opcode(op) {
-                    return Err(self.unsupported(unsupported_message(op)));
                 } else {
                     return Err(self.malformed(format!("invalid opcode {op}")));
                 }
@@ -2327,35 +2314,12 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             15..=17 => {
                 self.table_index()?;
             }
-            19..=22 => return Err(self.unsupported("wide arithmetic is not supported")),
+            19..=22 => self.require(
+                Feature::WideArithmetic,
+                "wasm wide arithmetic is not enabled",
+            )?,
             _ => return Err(self.malformed(format!("invalid extended 0xfc op {op}"))),
         }
         Ok(())
-    }
-}
-
-/// Whether the signed 7 bit value `kind` is a type kind this validator does
-/// not model but the engine knows: `v128` and the abstract heap types of the
-/// garbage collection and exception proposals.
-fn is_other_valid_kind(kind: i8) -> bool {
-    matches!(kind, -5 | -15..=-12 | -23..=-18)
-}
-
-/// Whether a heap type immediate names an abstract heap type this port does
-/// not model (the GC and exception families; `func` and `extern` are handled
-/// before this).
-fn is_other_heap_kind(heap: i32) -> bool {
-    matches!(heap, -23..=-12)
-}
-
-/// Opcodes the engine decodes that this validator does not model.
-fn is_unsupported_opcode(op: u8) -> bool {
-    matches!(op, 0xd3 | 0xfe)
-}
-
-fn unsupported_message(op: u8) -> &'static str {
-    match op {
-        0xd3 => "ref.eq is not supported",
-        _ => "atomic instructions are not supported",
     }
 }

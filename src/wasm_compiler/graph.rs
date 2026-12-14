@@ -206,7 +206,7 @@ impl Site {
                 return None;
             }
             let live = predicate.outputs.len().checked_sub(top.params as usize)?;
-            let sig = pool.types.get(top.type_id)?;
+            let sig = pool.types.of(top.type_id)?;
             for (result, count) in [(false, top.params), (true, top.results)] {
                 for n in 0..count {
                     if matches!(sig.slot(result, n as usize)?.coarse()?, ValueType::Ref(_)) {
@@ -316,7 +316,7 @@ impl Site {
             if std::ptr::eq(f, caller) || !eligible(f) {
                 return None;
             }
-            let sig = pool.types.get(f.type_id)?;
+            let sig = pool.types.of(f.type_id)?;
             for (result, count) in [(false, f.params), (true, f.results)] {
                 for n in 0..count {
                     if matches!(sig.slot(result, n as usize)?.coarse()?, ValueType::Ref(_)) {

@@ -12,29 +12,16 @@ const GOLDEN: &str = include_str!("parity2_09_features/features.golden");
 /// Features the native shell runs and this engine refuses with an error that
 /// script cannot catch.
 const REFUSED: &[&str] = &[
-    "atomic fence",
-    "atomic load",
-    "shared memory add",
-    "gc i31",
-    "gc ref.eq",
-    "gc struct",
-    "gc array",
     "memory64",
     "table64",
     "multi-memory",
-    "wide arithmetic",
-    "extended const",
-    "self-referential function type",
-    "nullable typed reference global",
-    // Malformed, but under a prefix that is refused whole.
-    "undefined atomic opcode",
-    "undefined gc opcode",
-    "v128 parameter",
-    "v128 result",
-    "v128 exported global",
     "Memory64 descriptor",
     "promise integration",
 ];
+
+/// The reference's options, each with the program that shows it switched off.
+const OPTIONS: &str = include_str!("parity2_09_features/disabled.js");
+const OPTIONS_GOLDEN: &str = include_str!("parity2_09_features/disabled.golden");
 
 /// The text above the first marker, and each feature's name and program.
 fn features() -> (&'static str, Vec<(&'static str, &'static str)>) {
@@ -99,6 +86,48 @@ fn each_feature_prints_what_native_printed_or_is_refused() {
             }
         },
     );
+}
+
+/// Runs the program of each option with that option off, under `shell`.
+fn run_switched_off(shell: &Path, arguments: &[&str]) {
+    let (prelude, _) = features();
+    let mut chunks = OPTIONS.split("//== ");
+    let helpers = chunks.next().expect("the helpers");
+    let mut printed = String::new();
+    for chunk in chunks {
+        let (option, program) = chunk.split_once('\n').expect("an option line");
+        let file = std::env::temp_dir().join(format!(
+            "jsc_rs_wasm_option_{}_{option}_{}.js",
+            std::process::id(),
+            arguments.len()
+        ));
+        std::fs::write(&file, format!("{prelude}{helpers}{program}")).expect("write the program");
+        let output = Command::new(shell)
+            .args(arguments)
+            .arg(format!("--{option}=false"))
+            .arg(&file)
+            .output()
+            .expect("run the shell");
+        std::fs::remove_file(&file).expect("remove the program");
+        assert!(output.status.success(), "{option}: {output:?}");
+        printed += &format!("== {option}\n{}", String::from_utf8_lossy(&output.stdout));
+    }
+    assert_eq!(printed, OPTIONS_GOLDEN);
+}
+
+#[test]
+fn a_switched_off_feature_is_refused_as_the_native_shell_refuses_it() {
+    run_switched_off(
+        env!("CARGO_BIN_EXE_jsc").as_ref(),
+        &["--max-instructions", "100000000"],
+    );
+}
+
+#[test]
+#[ignore = "requires NATIVE_JSC"]
+fn native_switched_off_features() {
+    let native = std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC");
+    run_switched_off(native.as_ref(), &[]);
 }
 
 /// Closures that stay reachable keep their memory, so the realm's buffer

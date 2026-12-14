@@ -1460,6 +1460,10 @@ fn lower_globals(module: &Module<'_>) -> Result<Vec<GlobalPlan>, LowerError> {
         .enumerate()
         .map(|(index, global)| {
             let imported = index < module.imported_global_count;
+            // The coarse type of a vector global is not its own.
+            if global.ty.precise == ValType::V128 {
+                return Err(LowerError::Unsupported("non-numeric value type"));
+            }
             let ty = lowerable(ValType::from_value(global.ty.value))?;
             let init = match global.init {
                 Some(

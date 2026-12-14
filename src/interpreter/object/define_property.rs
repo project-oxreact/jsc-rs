@@ -18,6 +18,7 @@
 //! descriptor reads include a typed array's virtual indices as ordinary
 //! writable, enumerable and configurable data properties.
 
+use super::wasm::gc_object;
 use super::{Runtime, Site};
 use crate::array::Error as ArrayError;
 use crate::interpreter::{Error, HOST_STRING_LIMIT, RuntimeValue as R, Word};
@@ -820,6 +821,9 @@ fn define_one(
     site: Site<'_>,
     reflect: bool,
 ) -> Result<bool, Error> {
+    if !reflect && runtime.realm().wasm.is_gc_object(target) {
+        return Err(runtime.throw_type_error(gc_object::DEFINE, site));
+    }
     let space = &runtime.realm().space;
     // A canonical numeric key of a typed array names an element, not a property of the object.
     if let Some(outcome) = runtime.realm().typed_define(target, property, descriptor)? {

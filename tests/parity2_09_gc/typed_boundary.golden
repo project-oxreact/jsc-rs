@@ -1,0 +1,122 @@
+structref global = null = same
+structref global = undefined ! TypeError: Argument value did not match the reference type
+structref global = number ! TypeError: Argument value did not match the reference type
+structref global = fraction ! TypeError: Argument value did not match the reference type
+structref global = wide ! TypeError: Argument value did not match the reference type
+structref global = string ! TypeError: Argument value did not match the reference type
+structref global = object ! TypeError: Argument value did not match the reference type
+structref global = struct = same
+structref global = other = same
+structref global = function ! TypeError: Argument value did not match the reference type
+typed global = null = same
+typed global = undefined ! TypeError: Argument value did not match the reference type
+typed global = number ! TypeError: Argument value did not match the reference type
+typed global = fraction ! TypeError: Argument value did not match the reference type
+typed global = wide ! TypeError: Argument value did not match the reference type
+typed global = string ! TypeError: Argument value did not match the reference type
+typed global = object ! TypeError: Argument value did not match the reference type
+typed global = struct = same
+typed global = other = same
+typed global = function ! TypeError: Argument value did not match the reference type
+i31ref global = null = same
+i31ref global = undefined ! TypeError: Argument value did not match the reference type
+i31ref global = number = same
+i31ref global = fraction ! TypeError: Argument value did not match the reference type
+i31ref global = wide ! TypeError: Argument value did not match the reference type
+i31ref global = string ! TypeError: Argument value did not match the reference type
+i31ref global = object ! TypeError: Argument value did not match the reference type
+i31ref global = struct ! TypeError: Argument value did not match the reference type
+i31ref global = other ! TypeError: Argument value did not match the reference type
+i31ref global = function ! TypeError: Argument value did not match the reference type
+nullref global = null ! TypeError: WebAssembly.Global.prototype.value attempts to modify immutable global value
+nullref global = undefined ! TypeError: WebAssembly.Global.prototype.value attempts to modify immutable global value
+nullref global = number ! TypeError: WebAssembly.Global.prototype.value attempts to modify immutable global value
+nullref global = fraction ! TypeError: WebAssembly.Global.prototype.value attempts to modify immutable global value
+nullref global = wide ! TypeError: WebAssembly.Global.prototype.value attempts to modify immutable global value
+nullref global = string ! TypeError: WebAssembly.Global.prototype.value attempts to modify immutable global value
+nullref global = object ! TypeError: WebAssembly.Global.prototype.value attempts to modify immutable global value
+nullref global = struct ! TypeError: WebAssembly.Global.prototype.value attempts to modify immutable global value
+nullref global = other ! TypeError: WebAssembly.Global.prototype.value attempts to modify immutable global value
+nullref global = function ! TypeError: WebAssembly.Global.prototype.value attempts to modify immutable global value
+eqref table set null = same
+eqref table set undefined ! TypeError: Argument value did not match the reference type
+eqref table set number = same
+eqref table set fraction ! TypeError: Argument value did not match the reference type
+eqref table set wide ! TypeError: Argument value did not match the reference type
+eqref table set string ! TypeError: Argument value did not match the reference type
+eqref table set object ! TypeError: Argument value did not match the reference type
+eqref table set struct = same
+eqref table set other = same
+eqref table set function ! TypeError: Argument value did not match the reference type
+eqref table grow = 2
+typed table set null = same
+typed table set undefined ! TypeError: Argument value did not match the reference type
+typed table set number ! TypeError: Argument value did not match the reference type
+typed table set fraction ! TypeError: Argument value did not match the reference type
+typed table set wide ! TypeError: Argument value did not match the reference type
+typed table set string ! TypeError: Argument value did not match the reference type
+typed table set object ! TypeError: Argument value did not match the reference type
+typed table set struct = same
+typed table set other = same
+typed table set function ! TypeError: Argument value did not match the reference type
+typed table grow = 1
+param structref null ! RuntimeError: access to a null reference
+param nonnull any null ! TypeError: Argument value did not match the reference type
+param i31ref null = null
+param structref undefined ! TypeError: Argument value did not match the reference type
+param nonnull any undefined = true
+param i31ref undefined ! TypeError: Argument value did not match the reference type
+param structref number ! TypeError: Argument value did not match the reference type
+param nonnull any number = true
+param i31ref number = 7
+param structref fraction ! TypeError: Argument value did not match the reference type
+param nonnull any fraction = true
+param i31ref fraction ! TypeError: Argument value did not match the reference type
+param structref wide ! TypeError: Argument value did not match the reference type
+param nonnull any wide = true
+param i31ref wide ! TypeError: Argument value did not match the reference type
+param structref string ! TypeError: Argument value did not match the reference type
+param nonnull any string = true
+param i31ref string ! TypeError: Argument value did not match the reference type
+param structref object ! TypeError: Argument value did not match the reference type
+param nonnull any object = true
+param i31ref object ! TypeError: Argument value did not match the reference type
+param structref struct = 3
+param nonnull any struct = true
+param i31ref struct ! TypeError: Argument value did not match the reference type
+param structref other = 4
+param nonnull any other = true
+param i31ref other ! TypeError: Argument value did not match the reference type
+param structref function ! TypeError: Argument value did not match the reference type
+param nonnull any function = true
+param i31ref function ! TypeError: Argument value did not match the reference type
+import structref value null = linked
+import structref value undefined ! LinkError: imported global m:g Argument value did not match the reference type
+import structref value number ! LinkError: imported global m:g Argument value did not match the reference type
+import structref value fraction ! LinkError: imported global m:g Argument value did not match the reference type
+import structref value wide ! LinkError: imported global m:g Argument value did not match the reference type
+import structref value string ! LinkError: imported global m:g Argument value did not match the reference type
+import structref value object ! LinkError: imported global m:g Argument value did not match the reference type
+import structref value struct = linked
+import structref value other = linked
+import structref value function ! LinkError: imported global m:g Argument value did not match the reference type
+import i31ref value null = linked
+import i31ref value undefined ! LinkError: imported global m:g Argument value did not match the reference type
+import i31ref value number = linked
+import i31ref value fraction ! LinkError: imported global m:g Argument value did not match the reference type
+import i31ref value wide ! LinkError: imported global m:g Argument value did not match the reference type
+import i31ref value string ! LinkError: imported global m:g Argument value did not match the reference type
+import i31ref value object ! LinkError: imported global m:g Argument value did not match the reference type
+import i31ref value struct ! LinkError: imported global m:g Argument value did not match the reference type
+import i31ref value other ! LinkError: imported global m:g Argument value did not match the reference type
+import i31ref value function ! LinkError: imported global m:g Argument value did not match the reference type
+import global 107 as 107 mut 0 = linked
+import global 107 as 109 mut 0 = linked
+import global 109 as 107 mut 0 ! LinkError: imported global m:g must be a same type
+import global 107 as 109 mut 1 ! LinkError: imported global m:g must be a same type
+import global 107 as 107 mut 1 = linked
+import global 112 as 110 mut 0 ! LinkError: imported global m:g must be a same type
+import global 113 as 107 mut 0 = linked
+Global eqref ! TypeError: WebAssembly.Global expects its 'value' field to be the string 'i32', 'i64', 'f32', 'f64', 'anyfunc', 'funcref', or 'externref'
+Global structref ! TypeError: WebAssembly.Global expects its 'value' field to be the string 'i32', 'i64', 'f32', 'f64', 'anyfunc', 'funcref', or 'externref'
+Table anyref ! TypeError: WebAssembly.Table expects its 'element' field to be the string 'funcref' or 'externref'

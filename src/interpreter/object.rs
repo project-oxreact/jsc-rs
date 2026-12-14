@@ -85,6 +85,7 @@ use std::{
     rc::Rc,
     sync::Arc,
 };
+use wasm::gc_object;
 
 mod agents;
 pub(crate) use agents::{Agent, Method as AgentMethod};
@@ -975,6 +976,7 @@ impl ObjectRef {
         receiver: Value,
         strict: bool,
     ) -> Result<(), Error> {
+        self.refuse_gc_object(gc_object::SET)?;
         let Root { realm, id, .. } = &*self.0;
         if receiver == *id
             && self
@@ -1006,6 +1008,7 @@ impl ObjectRef {
                         strict,
                     );
                 }
+                prototype.refuse_gc_object(gc_object::SET)?;
                 if realm
                     .space
                     .get_own_property(step, &key)
@@ -1092,6 +1095,7 @@ impl ObjectRef {
         if self.is_proxy() {
             return Err(proxy::unsupported());
         }
+        self.refuse_gc_object(gc_object::DELETE)?;
         self.before_argument_delete(&key)?;
         if let Some(removed) = self.typed_delete(&key) {
             return Ok(removed);

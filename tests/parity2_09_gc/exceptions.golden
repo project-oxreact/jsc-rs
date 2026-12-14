@@ -1,0 +1,13 @@
+caught = 9
+rethrown = 9
+small = 21
+legacy = 9
+is Exception = true
+is = true false
+getArg = object
+thrown back = 9
+constructed = 9
+null payload ! RuntimeError: access to a null reference
+wrong payload ! TypeError: Argument value did not match the reference type
+number payload ! TypeError: Argument value did not match the reference type
+i31 payload = 5

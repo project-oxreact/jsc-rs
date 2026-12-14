@@ -14,23 +14,25 @@
 //! failure the way the C++ code does: a decode that fails returns `None`, and
 //! the cursor still sits where the C++ error messages expect it.
 
+pub(crate) mod atomics;
+pub mod features;
 pub mod leb_decoder;
 pub mod leb_encoder;
 pub mod reader;
 pub(crate) mod simd;
 
+pub use features::Feature;
 pub use leb_decoder::{LebInteger, SignedLeb, UnsignedLeb};
 pub use leb_encoder::Append;
 pub use reader::Reader;
 
 /// Whether SIMD decodes: see [`set_simd_enabled`].
 pub(crate) fn simd_enabled() -> bool {
-    simd::enabled()
+    Feature::Simd.enabled()
 }
 
 /// The engine's `useWasmSIMD` option. Disabled, `v128` and the `0xfd`
-/// instructions fail to decode. It is process-wide, as the engine's options
-/// are: set it before any module is decoded.
+/// instructions fail to decode. See [`features`].
 pub fn set_simd_enabled(enabled: bool) {
-    simd::set_enabled(enabled);
+    Feature::Simd.set(enabled);
 }

@@ -151,7 +151,7 @@ impl Runtime<'_> {
         Ok(pair)
     }
 
-    fn blocking_wait(
+    pub(in crate::interpreter) fn blocking_wait(
         &self,
         ticket: buffers::WaitTicket,
         ms: f64,
@@ -187,6 +187,38 @@ impl Runtime<'_> {
                 return Ok("ok");
             }
         }
+    }
+
+    /// The result of `memory.atomic.wait`, whose timeout is in nanoseconds
+    /// and infinite when negative.
+    pub(in crate::interpreter) fn wasm_wait(
+        &self,
+        registration: buffers::Registration,
+        timeout: i64,
+        site: Site<'_>,
+    ) -> Result<i32, Error> {
+        let ms = if timeout < 0 {
+            f64::NAN
+        } else {
+            timeout as f64 / 1e6
+        };
+        Ok(match registration {
+            buffers::Registration::NotEqual => 1,
+            buffers::Registration::TimedOut => 2,
+            buffers::Registration::Full => {
+                return Err(Error::Unsupported {
+                    offset: site.offset,
+                    opcode: "Atomics waiter limit",
+                });
+            }
+            buffers::Registration::Queued(ticket) => {
+                if self.blocking_wait(ticket, ms, site.offset)? == "ok" {
+                    0
+                } else {
+                    2
+                }
+            }
+        })
     }
 
     pub(super) fn atomic_op(&self, op: AtomicOp, args: &[R], site: Site<'_>) -> Result<R, Error> {

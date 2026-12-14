@@ -235,6 +235,53 @@ impl Invocation {
         use wasm_exec::RefAccess::*;
         let realm = &self.realm;
         let runtime = Runtime::new(realm);
+        let data = &self.function.instance;
+        match access {
+            Allocate {
+                layout,
+                slots,
+                functions,
+            } => {
+                let handle =
+                    runtime.gc_allocate(data, &self.instance, layout, slots, &functions, site)?;
+                return Ok(AccessOutcome::Resume(vec![W::ExternRef(Some(handle))]));
+            }
+            Load(bits) => {
+                let handle = wasm_exec::gc::handle(bits).ok_or(Error::Heap)?;
+                let value = realm.extern_value(handle)?;
+                let value = runtime.encode_function(&value, data, &self.instance, site)?;
+                return Ok(AccessOutcome::Resume(vec![value]));
+            }
+            Write {
+                object,
+                start,
+                items,
+            } => {
+                runtime.gc_write(data, &self.instance, &object, start, items, site)?;
+                return Ok(AccessOutcome::Resume(vec![]));
+            }
+            Notify { address, count } => {
+                let waiters = data.instance.try_borrow().map_err(|_| Error::Heap)?;
+                let woken = waiters.notify(address, count);
+                return Ok(AccessOutcome::Resume(vec![W::I32(woken)]));
+            }
+            Wait {
+                address,
+                expected,
+                wide,
+                timeout,
+            } => {
+                let registration = {
+                    let instance = data.instance.try_borrow().map_err(|_| Error::Heap)?;
+                    instance
+                        .register_wait(address, expected, wide, timeout == 0)
+                        .ok_or(Error::Heap)?
+                };
+                let outcome = runtime.wasm_wait(registration, timeout, site)?;
+                return Ok(AccessOutcome::Resume(vec![W::I32(outcome)]));
+            }
+            _ => {}
+        }
         let imported = |index: u32| {
             realm
                 .held_at(self.instance.identity(), EDGE_TABLES + index as usize)?
@@ -290,6 +337,9 @@ impl Invocation {
                 call.publish_table(start, &items).map_err(|_| Error::Heap)?;
                 return Ok(AccessOutcome::Resume(vec![]));
             }
+            Allocate { .. } | Load(_) | Write { .. } | Notify { .. } | Wait { .. } => {
+                return Err(Error::Heap);
+            }
             other => (other, imported(call.request.slot)?),
         };
         let cell = &cell;
@@ -311,7 +361,13 @@ impl Invocation {
         };
         let bounds = || runtime.wasm_trap(Trap::OutOfBoundsTable, site);
         Ok(AccessOutcome::Resume(match access {
-            Global(_) | Bulk { .. } => return Err(Error::Heap),
+            Global(_)
+            | Bulk { .. }
+            | Allocate { .. }
+            | Load(_)
+            | Write { .. }
+            | Notify { .. }
+            | Wait { .. } => return Err(Error::Heap),
             Call { index, ty } => {
                 let value = read(index, Trap::OutOfBoundsCallIndirect)?;
                 let Some(function) = value.object().ok().and_then(ObjectRef::wasm_function) else {
@@ -603,6 +659,19 @@ impl Invocation {
                             value,
                         });
                     }
+                    if matches!(
+                        call.request.access,
+                        Some(
+                            wasm_exec::RefAccess::Allocate { .. }
+                                | wasm_exec::RefAccess::Write { .. }
+                        )
+                    ) {
+                        // The operands keep their handles pinned; what was
+                        // made for conversions before this may go, so that a
+                        // loop that allocates can be collected.
+                        self.pin_call(&call)?;
+                        realm.extern_settle();
+                    }
                     let cell = if let Some(access) = call.request.access.take() {
                         match self.reference_access(&mut call, access, site)? {
                             AccessOutcome::Resume(values) => {
@@ -772,6 +841,18 @@ impl Runtime<'_> {
         site: Site<'_>,
     ) -> Result<(), Error> {
         let expected = signature.slot(result, index).ok_or(Error::Heap)?;
+        // A struct or array reference, or one of their abstract types.
+        if matches!(expected, wasm_module::ValType::Gc(..)) && !expected.is_func() {
+            if !self.realm().gc_admits(expected, input) {
+                let message = if result && input.as_scalar().is_some_and(Word::is_null) {
+                    wasm_exec::NULL_HOST_RESULT
+                } else {
+                    MISMATCH
+                };
+                return Err(self.throw_type_error(message, site));
+            }
+            return Ok(());
+        }
         if input.as_scalar().is_some_and(Word::is_null) {
             if !expected.is_nullable() {
                 let message = if result {

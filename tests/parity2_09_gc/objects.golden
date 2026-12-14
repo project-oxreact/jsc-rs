@@ -1,0 +1,253 @@
+sget_null ! RuntimeError: access to a null reference
+sset_null ! RuntimeError: access to a null reference
+aget_null ! RuntimeError: access to a null reference
+alen_null ! RuntimeError: access to a null reference
+afill_null ! RuntimeError: access to a null reference
+i31null ! RuntimeError: i31.get_<sx> to a null reference
+cast_null ! RuntimeError: ref.cast failed to cast reference to target heap type
+cast_fail ! RuntimeError: ref.cast failed to cast reference to target heap type
+asnonnull ! RuntimeError: ref.as_non_null to a null reference
+aget 0 = 0
+aget 1 = 0
+aget 2 ! RuntimeError: Out of bounds array.get
+aget 3 ! RuntimeError: Out of bounds array.get
+aget -1 ! RuntimeError: Out of bounds array.get
+aset 0 = 0
+aset 1 = 0
+aset 2 ! RuntimeError: Out of bounds array.set
+aset 3 ! RuntimeError: Out of bounds array.set
+aset -1 ! RuntimeError: Out of bounds array.set
+afill 0 = 0
+afill 1 = 0
+afill 2 ! RuntimeError: Out of bounds array.fill
+afill 3 ! RuntimeError: Out of bounds array.fill
+afill -1 ! RuntimeError: Out of bounds array.fill
+acopy 0 = 0
+acopy 1 = 0
+acopy 2 ! RuntimeError: Out of bounds array.copy
+acopy 3 ! RuntimeError: Out of bounds array.copy
+acopy -1 ! RuntimeError: Out of bounds array.copy
+newdata 0 = 2
+newdata 1 ! RuntimeError: Out of bounds or failed to allocate in array.new_data
+newdata 2 ! RuntimeError: Out of bounds or failed to allocate in array.new_data
+newdata 3 ! RuntimeError: Out of bounds or failed to allocate in array.new_data
+newdata -1 ! RuntimeError: Out of bounds or failed to allocate in array.new_data
+newelem 0 = 0
+newelem 1 = 1
+newelem 2 ! RuntimeError: Out of bounds or failed to allocate in array.new_elem
+newelem 3 ! RuntimeError: Out of bounds or failed to allocate in array.new_elem
+newelem -1 ! RuntimeError: Out of bounds or failed to allocate in array.new_elem
+initdata_null 0 ! RuntimeError: array.init_data to a null reference
+initdata_null 1 ! RuntimeError: array.init_data to a null reference
+initdata_null 2 ! RuntimeError: array.init_data to a null reference
+initdata_null 3 ! RuntimeError: array.init_data to a null reference
+initdata_null -1 ! RuntimeError: array.init_data to a null reference
+initelem_null 0 ! RuntimeError: array.init_elem to a null reference
+initelem_null 1 ! RuntimeError: array.init_elem to a null reference
+initelem_null 2 ! RuntimeError: array.init_elem to a null reference
+initelem_null 3 ! RuntimeError: array.init_elem to a null reference
+initelem_null -1 ! RuntimeError: array.init_elem to a null reference
+initdata 0 = 0
+initdata 1 ! RuntimeError: Out of bounds array.init_data
+initdata 2 ! RuntimeError: Out of bounds array.init_data
+initdata 3 ! RuntimeError: Out of bounds array.init_data
+initdata -1 ! RuntimeError: Out of bounds array.init_data
+initelem 0 = 0
+initelem 1 = 0
+initelem 2 ! RuntimeError: Out of bounds array.init_elem
+initelem 3 ! RuntimeError: Out of bounds array.init_elem
+initelem -1 ! RuntimeError: Out of bounds array.init_elem
+anew -1 ! RuntimeError: Failed to allocate new array
+anew 1073741823 ! RuntimeError: Failed to allocate new array
+anew 1073741824 ! RuntimeError: Failed to allocate new array
+typeof = object
+proto = null
+keys = 0,0
+get x = undefined
+get 0 = undefined
+len = undefined
+set x ! TypeError: Cannot set property for WebAssembly GC object
+sloppy define ! TypeError: Cannot define property for WebAssembly GC object
+delete ! TypeError: Cannot delete property for WebAssembly GC object
+isExtensible = false
+prevent ! TypeError: Cannot run preventExtensions operation on WebAssembly GC object
+setproto ! TypeError: Cannot set prototype of WebAssembly GC object
+setproto null = false
+string ! TypeError: No default value
+toString = [object Object]
+json = {}
+in = false
+sym = undefined
+add ! TypeError: No default value
+num ! TypeError: No default value
+eq = true
+map = 1
+weak = 1
+same = true
+freeze ! TypeError: Cannot run preventExtensions operation on WebAssembly GC object
+isFrozen = true
+assign = object
+spread = 0
+forin = 0
+eqref(null) = 1
+i31(null) ! RuntimeError: i31.get_<sx> to a null reference
+any_i31(null) = 0
+any_eq(null) = 0
+structref(null) = 1
+nullref(null) = 1
+styped(null) ! RuntimeError: access to a null reference
+idany(null) = true
+eqref(undefined) ! TypeError: Argument value did not match the reference type
+i31(undefined) ! TypeError: Argument value did not match the reference type
+any_i31(undefined) = 0
+any_eq(undefined) = 0
+structref(undefined) ! TypeError: Argument value did not match the reference type
+nullref(undefined) ! TypeError: Argument value did not match the reference type
+styped(undefined) ! TypeError: Argument value did not match the reference type
+idany(undefined) = true
+eqref(0) = 0
+i31(0) = 0
+any_i31(0) = 1
+any_eq(0) = 1
+structref(0) ! TypeError: Argument value did not match the reference type
+nullref(0) ! TypeError: Argument value did not match the reference type
+styped(0) ! TypeError: Argument value did not match the reference type
+idany(0) = true
+eqref(5) = 0
+i31(5) = 5
+any_i31(5) = 1
+any_eq(5) = 1
+structref(5) ! TypeError: Argument value did not match the reference type
+nullref(5) ! TypeError: Argument value did not match the reference type
+styped(5) ! TypeError: Argument value did not match the reference type
+idany(5) = true
+eqref(-0) ! TypeError: Argument value did not match the reference type
+i31(-0) ! TypeError: Argument value did not match the reference type
+any_i31(-0) = 0
+any_eq(-0) = 0
+structref(-0) ! TypeError: Argument value did not match the reference type
+nullref(-0) ! TypeError: Argument value did not match the reference type
+styped(-0) ! TypeError: Argument value did not match the reference type
+idany(-0) = true
+eqref(5.5) ! TypeError: Argument value did not match the reference type
+i31(5.5) ! TypeError: Argument value did not match the reference type
+any_i31(5.5) = 0
+any_eq(5.5) = 0
+structref(5.5) ! TypeError: Argument value did not match the reference type
+nullref(5.5) ! TypeError: Argument value did not match the reference type
+styped(5.5) ! TypeError: Argument value did not match the reference type
+idany(5.5) = true
+eqref(1073741823) = 0
+i31(1073741823) = 1073741823
+any_i31(1073741823) = 1
+any_eq(1073741823) = 1
+structref(1073741823) ! TypeError: Argument value did not match the reference type
+nullref(1073741823) ! TypeError: Argument value did not match the reference type
+styped(1073741823) ! TypeError: Argument value did not match the reference type
+idany(1073741823) = true
+eqref(1073741824) ! TypeError: Argument value did not match the reference type
+i31(1073741824) ! TypeError: Argument value did not match the reference type
+any_i31(1073741824) = 0
+any_eq(1073741824) = 0
+structref(1073741824) ! TypeError: Argument value did not match the reference type
+nullref(1073741824) ! TypeError: Argument value did not match the reference type
+styped(1073741824) ! TypeError: Argument value did not match the reference type
+idany(1073741824) = true
+eqref(-1073741824) = 0
+i31(-1073741824) = -1073741824
+any_i31(-1073741824) = 1
+any_eq(-1073741824) = 1
+structref(-1073741824) ! TypeError: Argument value did not match the reference type
+nullref(-1073741824) ! TypeError: Argument value did not match the reference type
+styped(-1073741824) ! TypeError: Argument value did not match the reference type
+idany(-1073741824) = true
+eqref(-1073741825) ! TypeError: Argument value did not match the reference type
+i31(-1073741825) ! TypeError: Argument value did not match the reference type
+any_i31(-1073741825) = 0
+any_eq(-1073741825) = 0
+structref(-1073741825) ! TypeError: Argument value did not match the reference type
+nullref(-1073741825) ! TypeError: Argument value did not match the reference type
+styped(-1073741825) ! TypeError: Argument value did not match the reference type
+idany(-1073741825) = true
+eqref(NaN) ! TypeError: Argument value did not match the reference type
+i31(NaN) ! TypeError: Argument value did not match the reference type
+any_i31(NaN) = 0
+any_eq(NaN) = 0
+structref(NaN) ! TypeError: Argument value did not match the reference type
+nullref(NaN) ! TypeError: Argument value did not match the reference type
+styped(NaN) ! TypeError: Argument value did not match the reference type
+idany(NaN) = true
+eqref(x) ! TypeError: Argument value did not match the reference type
+i31(x) ! TypeError: Argument value did not match the reference type
+any_i31(x) = 0
+any_eq(x) = 0
+structref(x) ! TypeError: Argument value did not match the reference type
+nullref(x) ! TypeError: Argument value did not match the reference type
+styped(x) ! TypeError: Argument value did not match the reference type
+idany(x) = true
+eqref(obj) ! TypeError: Argument value did not match the reference type
+i31(obj) ! TypeError: Argument value did not match the reference type
+any_i31(obj) = 0
+any_eq(obj) = 0
+structref(obj) ! TypeError: Argument value did not match the reference type
+nullref(obj) ! TypeError: Argument value did not match the reference type
+styped(obj) ! TypeError: Argument value did not match the reference type
+idany(obj) = true
+eqref(struct) = 0
+i31(struct) ! TypeError: Argument value did not match the reference type
+any_i31(struct) = 0
+any_eq(struct) = 1
+structref(struct) = 0
+nullref(struct) ! TypeError: Argument value did not match the reference type
+styped(struct) = 5
+idany(struct) = true
+eqref(array) = 0
+i31(array) ! TypeError: Argument value did not match the reference type
+any_i31(array) = 0
+any_eq(array) = 1
+structref(array) ! TypeError: Argument value did not match the reference type
+nullref(array) ! TypeError: Argument value did not match the reference type
+styped(array) ! TypeError: Argument value did not match the reference type
+idany(array) = true
+eqref(-1) = 0
+i31(-1) = -1
+any_i31(-1) = 1
+any_eq(-1) = 1
+structref(-1) ! TypeError: Argument value did not match the reference type
+nullref(-1) ! TypeError: Argument value did not match the reference type
+styped(-1) ! TypeError: Argument value did not match the reference type
+idany(-1) = true
+eqref(fn) ! TypeError: Argument value did not match the reference type
+i31(fn) ! TypeError: Argument value did not match the reference type
+any_i31(fn) = 0
+any_eq(fn) = 0
+structref(fn) ! TypeError: Argument value did not match the reference type
+nullref(fn) ! TypeError: Argument value did not match the reference type
+styped(fn) ! TypeError: Argument value did not match the reference type
+idany(fn) = true
+eqref(fn) ! TypeError: Argument value did not match the reference type
+i31(fn) ! TypeError: Argument value did not match the reference type
+any_i31(fn) = 0
+any_eq(fn) = 0
+structref(fn) ! TypeError: Argument value did not match the reference type
+nullref(fn) ! TypeError: Argument value did not match the reference type
+styped(fn) ! TypeError: Argument value did not match the reference type
+idany(fn) = true
+eqref(sym) ! TypeError: Argument value did not match the reference type
+i31(sym) ! TypeError: Argument value did not match the reference type
+any_i31(sym) = 0
+any_eq(sym) = 0
+structref(sym) ! TypeError: Argument value did not match the reference type
+nullref(sym) ! TypeError: Argument value did not match the reference type
+styped(sym) ! TypeError: Argument value did not match the reference type
+idany(sym) = true
+eqref(1) ! TypeError: Argument value did not match the reference type
+i31(1) ! TypeError: Argument value did not match the reference type
+any_i31(1) = 0
+any_eq(1) = 0
+structref(1) ! TypeError: Argument value did not match the reference type
+nullref(1) ! TypeError: Argument value did not match the reference type
+styped(1) ! TypeError: Argument value did not match the reference type
+idany(1) = true
+mki = -1
+nonnull = object

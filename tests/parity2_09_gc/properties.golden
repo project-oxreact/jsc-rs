@@ -1,0 +1,34 @@
+set strict ! TypeError: Cannot set property for WebAssembly GC object
+set idx ! TypeError: Cannot set property for WebAssembly GC object
+set sym ! TypeError: Cannot set property for WebAssembly GC object
+set proto ! TypeError: Cannot set property for WebAssembly GC object
+Reflect.set ! TypeError: Cannot set property for WebAssembly GC object
+Reflect.set recv = false
+Reflect.define = false
+Reflect.delete ! TypeError: Cannot delete property for WebAssembly GC object
+Reflect.prevent ! TypeError: Cannot run preventExtensions operation on WebAssembly GC object
+Reflect.setProto = false
+Reflect.setProto null = false
+Object.setProto null ! TypeError: Cannot set prototype of WebAssembly GC object
+seal ! TypeError: Cannot run preventExtensions operation on WebAssembly GC object
+defineProperties ! TypeError: Cannot define property for WebAssembly GC object
+defineProperties empty = true
+assign ! TypeError: Cannot set property for WebAssembly GC object
+assign empty = true
+Reflect.get = undefined
+Reflect.has = false
+Reflect.ownKeys = 0
+gopd = undefined
+isSealed = true
+proto of = null
+create = object
+child set ! TypeError: Cannot set property for WebAssembly GC object
+child get = undefined
+child proto = true
+instanceof = false
+isArray = false
+push ! TypeError: Cannot set property for WebAssembly GC object
+length = 0
+template ! TypeError: No default value
+lt ! TypeError: No default value
+eq prim ! TypeError: No default value

@@ -99,6 +99,7 @@ use crate::wasm_module::{self, Module};
 
 mod opcodes;
 mod validator;
+pub(crate) use validator::{ConstantError, constant_expression};
 
 #[cfg(test)]
 mod differential;

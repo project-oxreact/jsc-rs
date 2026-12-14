@@ -1,0 +1,74 @@
+unshared load 0 = 0
+unshared load16 0 = 0
+unshared load 1 ! RuntimeError: Unaligned memory access
+unshared load16 1 ! RuntimeError: Unaligned memory access
+unshared load 2 ! RuntimeError: Unaligned memory access
+unshared load16 2 = 0
+unshared load 65532 = 0
+unshared load16 65532 = 0
+unshared load 65533 ! RuntimeError: Unaligned memory access
+unshared load16 65533 ! RuntimeError: Unaligned memory access
+unshared load 65535 ! RuntimeError: Unaligned memory access
+unshared load16 65535 ! RuntimeError: Unaligned memory access
+unshared load 65536 ! RuntimeError: Out of bounds memory access
+unshared load16 65536 ! RuntimeError: Out of bounds memory access
+unshared load -1 ! RuntimeError: Unaligned memory access
+unshared load16 -1 ! RuntimeError: Unaligned memory access
+unshared store 1 ! RuntimeError: Unaligned memory access
+unshared store 65537 ! RuntimeError: Unaligned memory access
+unshared add8 = 0
+unshared add8b = 44
+unshared xchg = 0
+unshared cas ok = 5
+unshared cas no = 9
+unshared load8 = 9
+unshared cas8 wrap = 0
+unshared load8 = 65289
+unshared notify 0 = 0
+unshared wait32 ne 0 ! RuntimeError: Out of bounds memory access
+unshared notify 1 ! RuntimeError: Out of bounds memory access
+unshared wait32 ne 1 ! RuntimeError: Out of bounds memory access
+unshared notify 65536 ! RuntimeError: Out of bounds memory access
+unshared wait32 ne 65536 ! RuntimeError: Out of bounds memory access
+unshared wait32 timeout ! RuntimeError: Out of bounds memory access
+unshared wait32 short ! RuntimeError: Out of bounds memory access
+unshared wait64 ne ! RuntimeError: Out of bounds memory access
+unshared wait64 to ! RuntimeError: Out of bounds memory access
+unshared wait64 unaligned ! RuntimeError: Out of bounds memory access
+shared load 0 = 0
+shared load16 0 = 0
+shared load 1 ! RuntimeError: Unaligned memory access
+shared load16 1 ! RuntimeError: Unaligned memory access
+shared load 2 ! RuntimeError: Unaligned memory access
+shared load16 2 = 0
+shared load 65532 = 0
+shared load16 65532 = 0
+shared load 65533 ! RuntimeError: Unaligned memory access
+shared load16 65533 ! RuntimeError: Unaligned memory access
+shared load 65535 ! RuntimeError: Unaligned memory access
+shared load16 65535 ! RuntimeError: Unaligned memory access
+shared load 65536 ! RuntimeError: Out of bounds memory access
+shared load16 65536 ! RuntimeError: Out of bounds memory access
+shared load -1 ! RuntimeError: Unaligned memory access
+shared load16 -1 ! RuntimeError: Unaligned memory access
+shared store 1 ! RuntimeError: Unaligned memory access
+shared store 65537 ! RuntimeError: Unaligned memory access
+shared add8 = 0
+shared add8b = 44
+shared xchg = 0
+shared cas ok = 5
+shared cas no = 9
+shared load8 = 9
+shared cas8 wrap = 0
+shared load8 = 65289
+shared notify 0 = 0
+shared wait32 ne 0 = 1
+shared notify 1 ! RuntimeError: Out of bounds memory access
+shared wait32 ne 1 ! RuntimeError: Out of bounds memory access
+shared notify 65536 ! RuntimeError: Out of bounds memory access
+shared wait32 ne 65536 ! RuntimeError: Out of bounds memory access
+shared wait32 timeout = 2
+shared wait32 short = 2
+shared wait64 ne = 1
+shared wait64 to = 2
+shared wait64 unaligned ! RuntimeError: Out of bounds memory access

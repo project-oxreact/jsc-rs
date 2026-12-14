@@ -125,13 +125,30 @@ impl TypedArray {
         signal: Option<Arc<WaitSignal>>,
     ) -> Option<Registration> {
         let (list, address) = self.wait_location(index)?;
+        list.register(address, expected, zero, signal, || {
+            Some(match self.atomic_access(index, AtomicAction::Load)? {
+                Value::BigInt64(n) => n as u64,
+                Value::Number(n) => n as i32 as u32 as u64,
+                _ => return None,
+            })
+        })
+    }
+}
+
+impl WaitList {
+    /// Queues a waiter on `address` if what `load` reads there is `expected`.
+    /// `None` when it cannot be read.
+    pub(crate) fn register(
+        self: &Arc<Self>,
+        address: usize,
+        expected: u64,
+        zero: bool,
+        signal: Option<Arc<WaitSignal>>,
+        load: impl FnOnce() -> Option<u64>,
+    ) -> Option<Registration> {
         // Notification cannot slip between the comparison and enqueue.
-        let mut queue = list.lock();
-        let bits = match self.atomic_access(index, AtomicAction::Load)? {
-            Value::BigInt64(n) => n as u64,
-            Value::Number(n) => n as i32 as u32 as u64,
-            _ => return None,
-        };
+        let mut queue = self.lock();
+        let bits = load()?;
         Some(if bits != expected {
             Registration::NotEqual
         } else if zero {
@@ -146,7 +163,7 @@ impl TypedArray {
             });
             queue.push_back(entry.clone());
             Registration::Queued(WaitTicket {
-                list: Arc::downgrade(&list),
+                list: Arc::downgrade(self),
                 entry,
                 timeout_order: None,
             })

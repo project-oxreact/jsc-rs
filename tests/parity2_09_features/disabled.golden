@@ -1,0 +1,34 @@
+== useWasmSIMD
+validate=false
+compile=CompileError: WebAssembly.Module doesn't parse at byte 2: wasm-simd is not enabled, in function at index 0
+== useWasmRelaxedSIMD
+validate=false
+compile=CompileError: WebAssembly.Module doesn't parse at byte 40: relaxed simd instructions not supported, in function at index 0
+validate=true
+compile=ok
+instantiate=ok
+call=0
+== useWasmTailCalls
+validate=false
+compile=CompileError: WebAssembly.Module doesn't parse at byte 2: wasm tail calls are not enabled, in function at index 0
+== useWasmWideArithmetic
+validate=false
+compile=CompileError: WebAssembly.Module doesn't parse at byte 11: wasm wide arithmetic is not enabled, in function at index 0
+== useWasmMultiMemory
+validate=false
+compile=CompileError: WebAssembly.Module doesn't parse at byte 22: Memory section has more than one memory, WebAssembly currently only allows zero or one
+== useWasmMemory64
+validate=false
+compile=CompileError: WebAssembly.Module doesn't parse at byte 23: Memory64 is not enabled
+validate=false
+compile=CompileError: WebAssembly.Module doesn't parse at byte 24: Memory64 is not enabled
+TypeError: WebAssembly.Memory 'address' of 'i64' requires Memory64 to be enabled
+TypeError: WebAssembly.Table 'address' of 'i64' requires Memory64 to be enabled
+== useWasmMemoryToBufferAPIs
+undefined undefined
+== useWasmJSStringBuiltins
+compiled
+== useJSPI
+undefined undefined undefined
+== useWasm
+undefined

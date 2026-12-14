@@ -60,16 +60,14 @@ fn disabled_simd_is_told_apart_from_malformed_bytes() {
         env!("CARGO_MANIFEST_DIR"),
         "/tests/parity2_09_simd/disabled.js"
     );
-    for (flag, golden, refused) in [
+    for (flag, golden) in [
         (
             "--useWasmSIMD=false",
             include_str!("parity2_09_simd/disabled.golden"),
-            0,
         ),
         (
             "--useWasmSIMD=true",
             include_str!("parity2_09_simd/malformed.golden"),
-            7,
         ),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_jsc"))
@@ -77,17 +75,13 @@ fn disabled_simd_is_told_apart_from_malformed_bytes() {
             .output()
             .expect("run the shell");
         let printed = String::from_utf8(output.stdout).unwrap();
-        let golden: Vec<_> = golden.lines().collect();
         assert_eq!(
             printed.lines().collect::<Vec<_>>(),
-            golden[..golden.len() - refused],
+            golden.lines().collect::<Vec<_>>(),
             "{flag}"
         );
         let errors = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(output.status.success(), refused == 0, "{flag}: {errors}");
-        if refused > 0 {
-            assert!(errors.contains("Unsupported"), "{errors}");
-        }
+        assert!(output.status.success(), "{flag}: {errors}");
     }
 }
 

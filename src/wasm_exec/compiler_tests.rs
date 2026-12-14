@@ -5665,6 +5665,7 @@ fn prepared_diamonds_wait_for_both_targets_at_embedding_heat() {
         Imports::new(),
         Limits::default(),
         Signatures::new(&module),
+        Default::default(),
     )
     .unwrap();
     let mut hot = prepared.finish(&bytes, 144).unwrap();

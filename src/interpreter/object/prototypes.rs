@@ -1756,6 +1756,9 @@ impl Realm {
         id: Value,
         proto: Option<Value>,
     ) -> Result<Option<&'static str>, ObjError> {
+        if self.wasm.is_gc_object(id) {
+            return Ok(Some(gc_object::PROTOTYPE));
+        }
         if proto.is_some() && self.globals.roots.borrow().iter().any(|p| p.object == id) {
             return Ok(Some("Cannot set prototype of immutable prototype object"));
         }

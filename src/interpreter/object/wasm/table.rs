@@ -87,6 +87,7 @@
 //! that is not null or an exported function is the engine's `TypeError`.
 
 use super::*;
+use crate::wasm::Feature;
 use crate::wasm_module::RefType;
 
 /// The most entries the engine lets a table have (`Wasm::maxTableEntries`).
@@ -136,6 +137,8 @@ pub(in crate::interpreter) type PoolValues = Rc<RefCell<Vec<Option<Value>>>>;
 #[derive(Default)]
 pub(in crate::interpreter) struct ExternPool {
     values: PoolValues,
+    /// The struct or array each handle of one names.
+    heap: wasm_exec::gc::Heap,
     /// Handles whose value was given back, to be made again.
     free: RefCell<Vec<u32>>,
     /// The handles made since the pool last looked for the ones in use.
@@ -153,6 +156,29 @@ pub(in crate::interpreter) struct ExternPool {
 }
 
 impl ExternPool {
+    pub(super) fn heap(&self) -> wasm_exec::gc::Heap {
+        self.heap.clone()
+    }
+
+    /// What the cell of a struct or array reports to the collector: the
+    /// values its fields refer to.
+    pub(super) fn object_edges(
+        &self,
+        object: Rc<wasm_exec::gc::Object>,
+    ) -> crate::objects::EdgeSource {
+        let values = Rc::clone(&self.values);
+        Rc::new(move |visit| {
+            let Ok(values) = values.try_borrow() else {
+                return;
+            };
+            object.visit_handles(&mut |handle| {
+                if let Some(Some(value)) = values.get(handle as usize) {
+                    visit(*value);
+                }
+            });
+        })
+    }
+
     /// How many handles are in use or waiting to be found unused.
     fn held(&self) -> usize {
         self.values
@@ -270,7 +296,31 @@ impl Realm {
     /// stays valid while a table or instance has it in a slot, and until the
     /// running call settles ([`Self::extern_settle`]).
     pub(super) fn extern_alloc(self: &Rc<Self>, value: R) -> Result<Option<u32>, Error> {
+        // A number that is an `i31` needs no handle.
+        if let Some(small) = super::gc::small_integer(&value) {
+            return Ok(Some(small));
+        }
         let pool = &self.wasm.externs;
+        // A struct or array has one handle at a time.
+        let object = match &value {
+            R::Object(object) => match object.wasm_slot() {
+                Some(Slot::Gc(object)) => Some(object),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let (Some(object), R::Object(cell)) = (&object, &value) {
+            let handle = object.handle.get();
+            let known = pool.values.borrow().get(handle as usize).copied().flatten();
+            if known == Some(cell.identity()) {
+                self.space
+                    .vm()
+                    .protect(cell.identity())
+                    .map_err(|_| Error::Heap)?;
+                pool.pending.borrow_mut().push((handle, cell.identity()));
+                return Ok(Some(handle));
+            }
+        }
         if pool.fresh.get() >= SWEEP_FLOOR.max(pool.scanned.get()) || pool.held() >= MAX_HANDLES {
             self.extern_sweep();
         }
@@ -293,6 +343,9 @@ impl Realm {
                 handle
             }
         };
+        if let Some(object) = object {
+            pool.heap.set(handle, object);
+        }
         pool.pending.borrow_mut().push((handle, stored));
         pool.fresh.set(pool.fresh.get() + 1);
         Ok(Some(handle))
@@ -381,6 +434,11 @@ impl Realm {
 
     /// The value behind `handle`.
     pub(super) fn extern_value(self: &Rc<Self>, handle: u32) -> Result<R, Error> {
+        if handle >= wasm_exec::gc::I31 {
+            // Sign extends the 31 bits.
+            let number = (handle << 1) as i32 >> 1;
+            return Ok(Word::from_number_purified(f64::from(number)).into());
+        }
         let value = self
             .wasm
             .externs
@@ -423,7 +481,10 @@ impl Realm {
             .borrow()
             .iter()
             .filter(|(_, slot)| {
-                matches!(slot, Slot::Table(_) | Slot::Instance(_) | Slot::Global(_))
+                matches!(
+                    slot,
+                    Slot::Table(_) | Slot::Instance(_) | Slot::Global(_) | Slot::Gc(_)
+                )
             })
             .map(|(id, slot)| (*id, slot.clone()))
             .collect();
@@ -432,6 +493,8 @@ impl Realm {
             if !vm.is_live(id).unwrap_or(true) {
                 continue;
             }
+            // Looking at an object costs as much as finding a handle.
+            scanned += 1;
             let mut mark = |handle: u32| {
                 scanned += 1;
                 if let Some(used) = used.get_mut(handle as usize) {
@@ -441,6 +504,7 @@ impl Realm {
             match slot {
                 Slot::Table(table) => table.table.visit_handles(&mut mark),
                 Slot::Global(global) => global.global.visit_handle(&mut mark),
+                Slot::Gc(object) => object.visit_handles(&mut mark),
                 Slot::Instance(instance) => match instance.instance.try_borrow() {
                     Ok(instance) => instance.visit_externrefs(&mut mark),
                     // Only while its code runs, which no script can be
@@ -454,6 +518,7 @@ impl Realm {
         let mut free = pool.free.borrow_mut();
         for (handle, value) in values.iter_mut().enumerate() {
             if !used[handle] && value.take().is_some() {
+                pool.heap.remove(handle as u32);
                 free.push(handle as u32);
             }
         }
@@ -619,6 +684,19 @@ impl Runtime<'_> {
         }
     }
 
+    /// The default of an existing table, which is null where the element
+    /// type is narrower than its slot type.
+    fn wasm_table_default_of(
+        &self,
+        table: &wasm_exec::Table,
+        site: Site<'_>,
+    ) -> Result<wasm_exec::Value, Error> {
+        if table.exact().is_some() && table.element() == RefType::ExternRef {
+            return Ok(wasm_exec::Value::ExternRef(None));
+        }
+        self.wasm_table_default(table.element(), site)
+    }
+
     /// `new WebAssembly.Table(descriptor, value)`.
     pub(crate) fn construct_wasm_table(
         &self,
@@ -652,7 +730,13 @@ impl Runtime<'_> {
         if !is_undefined(&address) {
             match self.wasm_table_text(&address, site)?.as_deref() {
                 Some("i32") => {}
-                Some("i64") => wide = true,
+                Some("i64") if Feature::Memory64.enabled() => wide = true,
+                Some("i64") => {
+                    return Err(self.throw_type_error(
+                        "WebAssembly.Table 'address' of 'i64' requires Memory64 to be enabled",
+                        site,
+                    ));
+                }
                 _ => {
                     return Err(self.throw_type_error(
                         "WebAssembly.Table 'address' must be a string of value 'i32' or 'i64'",
@@ -824,6 +908,9 @@ impl Runtime<'_> {
             if !table.nullable() && value.as_scalar().is_some_and(Word::is_null) {
                 return Err(self.throw_type_error(MISMATCH, site));
             }
+            if !realm.wasm_admits(table.exact(), value) {
+                return Err(self.throw_type_error(MISMATCH, site));
+            }
             // Check before assigning a foreign index or mutating the table.
             if let Some(expected) = table.contract()
                 && let Some(function) = self.wasm_func_value(value, site, MISMATCH)?
@@ -861,7 +948,7 @@ impl Runtime<'_> {
                 let value = match args.get(1) {
                     Some(value) => entry_value(value)?,
                     None if !table.nullable()=>return Err(self.throw_type_error("WebAssembly.Table.prototype.set requires the second argument for non-defaultable table type",site)),
-                    None => self.wasm_table_default(table.element(), site)?,
+                    None => self.wasm_table_default_of(table, site)?,
                 };
                 table.set(index, value).map_err(|_| Error::Heap)?;
                 Ok(UNDEFINED)
@@ -871,7 +958,7 @@ impl Runtime<'_> {
                 let fill = match args.get(1) {
                     Some(value) => entry_value(value)?,
                     None if !table.nullable()=>return Err(self.throw_type_error("WebAssembly.Table.prototype.grow requires the second argument for non-defaultable table type",site)),
-                    None => self.wasm_table_default(table.element(), site)?,
+                    None => self.wasm_table_default_of(table, site)?,
                 };
                 // The engine's ceiling is the table's own maximum or its own
                 // limit; this one's room is what was reserved.

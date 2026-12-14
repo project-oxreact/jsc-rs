@@ -1,0 +1,9 @@
+const e = inst({ types: [STRUCT([[I32, 1]]), FT([], [0x6e])], funcs: [{ type: 1, name: "mk", body: [0xfb, 1, 0] }] });
+const s = e.mk();
+t("set strict", () => { "use strict"; s.a = 1; }); t("set idx", () => { s[0] = 1; }); t("set sym", () => { s[Symbol.iterator] = 1; }); t("set proto", () => { s.__proto__ = null; return "ok"; });
+t("Reflect.set", () => Reflect.set(s, "a", 1)); t("Reflect.set recv", () => Reflect.set({}, "a", 1, s)); t("Reflect.define", () => Reflect.defineProperty(s, "a", { value: 1 })); t("Reflect.delete", () => Reflect.deleteProperty(s, "a"));
+t("Reflect.prevent", () => Reflect.preventExtensions(s)); t("Reflect.setProto", () => Reflect.setPrototypeOf(s, {})); t("Reflect.setProto null", () => Reflect.setPrototypeOf(s, null)); t("Object.setProto null", () => Object.setPrototypeOf(s, null) === s);
+t("seal", () => Object.seal(s)); t("defineProperties", () => Object.defineProperties(s, { a: { value: 1 } })); t("defineProperties empty", () => Object.defineProperties(s, {}) === s);
+t("assign", () => Object.assign(s, { a: 1 })); t("assign empty", () => Object.assign(s, {}) === s); t("Reflect.get", () => Reflect.get(s, "a")); t("Reflect.has", () => Reflect.has(s, "a")); t("Reflect.ownKeys", () => Reflect.ownKeys(s).length); t("gopd", () => Object.getOwnPropertyDescriptor(s, "a"));
+t("isSealed", () => Object.isSealed(s)); t("proto of", () => Reflect.getPrototypeOf(s)); t("create", () => typeof Object.create(s)); t("child set", () => { const c = Object.create(s); c.a = 1; return c.a; }); t("child get", () => Object.create(s).a); t("child proto", () => Object.getPrototypeOf(Object.create(s)) === s);
+t("instanceof", () => s instanceof Object); t("isArray", () => Array.isArray(s)); t("push", () => Array.prototype.push.call(s, 1)); t("length", () => Array.prototype.map.call(s, x => x).length); t("template", () => `${s}`); t("lt", () => s < 1); t("eq prim", () => s == "x");

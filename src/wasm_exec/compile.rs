@@ -19,11 +19,16 @@
 //! that contradicts that fails with [`InstantiateError::Inconsistent`] rather
 //! than panicking.
 
+use std::rc::Rc;
+
 use crate::wasm::Reader;
+use crate::wasm::atomics::{Atomic, Kind as AtomicKind};
 use crate::wasm::simd::{self, Shape};
-use crate::wasm_module::{Module, ValueType};
+use crate::wasm_module::types::{self, Heap};
+use crate::wasm_module::{GcHeap, Module, ValType, ValueType};
 use crate::wasm_validate::MAX_FUNCTION_LOCALS;
 
+use super::gc::{self, Access};
 use super::{InstantiateError, numeric};
 
 /// A branch: where to go, how many values to carry, and the operand height
@@ -111,6 +116,9 @@ pub(crate) enum Op {
     },
     GlobalGet(u32, ValueType),
     GlobalSet(u32, ValueType),
+    /// Both halves of a `v128` global, which every compiled tier declines.
+    VectorGlobalGet(u32),
+    VectorGlobalSet(u32),
     Load {
         op: u8,
         offset: u32,
@@ -143,10 +151,29 @@ pub(crate) enum Op {
     ElemDrop(u32),
     RefIsNull,
     RefNonNull,
-    FunctionCheck {
-        ty: u32,
+    /// `ref.test` and `ref.cast`. A concrete `heap` holds a type identity.
+    TypeCheck {
+        heap: Heap,
         nullable: bool,
         cast: bool,
+    },
+    /// `br_on_cast` and, with `fail`, `br_on_cast_fail`: the operand stays on
+    /// both paths.
+    BrOnCast {
+        branch: Branch,
+        heap: Heap,
+        nullable: bool,
+        fail: bool,
+    },
+    RefEq,
+    RefI31,
+    I31Get {
+        signed: bool,
+    },
+    Gc(gc::Op),
+    Atomic {
+        atomic: Atomic,
+        offset: u32,
     },
     BrOnNull {
         branch: Branch,
@@ -156,6 +183,8 @@ pub(crate) enum Op {
     Number(u64, ValueType),
     Numeric(u8),
     TruncSat(u8),
+    /// A wide arithmetic instruction, by its `0xfc` sub-opcode.
+    Wide(u8),
 }
 
 /// A protected range excludes every catch arm, including its siblings.
@@ -196,7 +225,9 @@ pub(crate) struct Func {
 pub(super) struct Env<'a> {
     pub module: &'a Module<'a>,
     /// Canonical type id of every type index.
-    pub canonical: &'a [u32],
+    pub ids: &'a [u32],
+    /// The layout of each struct and array type index.
+    pub layouts: &'a [Option<Rc<gc::Layout>>],
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -220,8 +251,8 @@ struct Control {
     height: u32,
     params: u32,
     results: u32,
-    /// Whether the one result is a `v128`, which `results` counts twice.
-    vector: bool,
+    /// Where the `v128` parameters and results sit; see [`marks`].
+    shape: Shape128,
     /// For a loop, the index of its first instruction.
     start: usize,
     fixups: Vec<Fixup>,
@@ -242,6 +273,27 @@ fn unsupported(what: &str) -> InstantiateError {
 
 type Res<T> = Result<T, InstantiateError>;
 
+/// The `v128` positions of a parameter list and a result list; see [`marks`].
+#[derive(Clone, Default)]
+struct Shape128 {
+    params: Vec<u32>,
+    results: Vec<u32>,
+}
+
+/// For each `v128` in `types`, the height just above it, counted in slots from
+/// the bottom of the list. A `v128` is two slots.
+fn marks(types: &[ValType]) -> Vec<u32> {
+    let mut height = 0;
+    let mut marks = Vec::new();
+    for &ty in types {
+        height += if ty == ValType::V128 { 2 } else { 1 };
+        if ty == ValType::V128 {
+            marks.push(height);
+        }
+    }
+    marks
+}
+
 struct Compiler<'a> {
     env: &'a Env<'a>,
     reader: Reader<'a>,
@@ -258,8 +310,8 @@ struct Compiler<'a> {
     /// The indices of the `v128` locals, ascending. Each takes two frame slots,
     /// low half first; every other local takes one.
     wide: Vec<u32>,
-    /// Whether the block type just read is `v128`, for [`Compiler::open`].
-    vector_block: bool,
+    /// The `v128` positions of the block type just read, for [`Compiler::open`].
+    block: Shape128,
     /// Whether the current position can be reached.
     live: bool,
     /// While not live, how many blocks opened since then are still open.
@@ -284,15 +336,19 @@ pub(super) fn compile(env: &Env<'_>, bytes: &[u8], index: usize) -> Res<Func> {
         .get(type_index)
         .ok_or_else(|| inconsistent("function type out of range"))?;
     let params = u32::try_from(ty.params.len()).map_err(|_| inconsistent("too many parameters"))?;
+    let precise = module
+        .type_signatures
+        .get(type_index)
+        .ok_or_else(|| inconsistent("function type out of range"))?;
     let results = u32::try_from(ty.results.len()).map_err(|_| inconsistent("too many results"))?;
     let type_id = env
-        .canonical
+        .ids
         .get(type_index)
         .copied()
         .ok_or_else(|| inconsistent("type id out of range"))?;
 
     let mut reader = Reader::new(body);
-    let (locals, local_types, wide) = read_locals(&mut reader, params)?;
+    let (locals, local_types, wide) = read_locals(&mut reader, &precise.params, module)?;
     let mut compiler = Compiler {
         env,
         reader,
@@ -304,7 +360,7 @@ pub(super) fn compile(env: &Env<'_>, bytes: &[u8], index: usize) -> Res<Func> {
             height: 0,
             params: 0,
             results,
-            vector: false,
+            shape: Shape128::default(),
             start: 0,
             fixups: Vec::new(),
             if_false: None,
@@ -316,7 +372,7 @@ pub(super) fn compile(env: &Env<'_>, bytes: &[u8], index: usize) -> Res<Func> {
         max_height: 0,
         vectors: Vec::new(),
         wide,
-        vector_block: false,
+        block: Shape128::default(),
         live: true,
         nested_dead: 0,
     };
@@ -337,28 +393,32 @@ pub(super) fn compile(env: &Env<'_>, bytes: &[u8], index: usize) -> Res<Func> {
     })
 }
 
-// A validated reference occupies a single slot, including the prefixed
-// (ref [null] heaptype) forms. Consume the heap type even in dead code.
-fn scalar_slot(reader: &mut Reader<'_>, ty: u8) -> Res<bool> {
-    Ok(match ty {
-        0x63 | 0x64 => matches!(
-            reader
-                .parse_var_int64()
-                .ok_or_else(|| inconsistent("heap type"))?,
-            -23 | -17 | -16 | -12 | 0..
-        ),
-        0x69 | 0x74 | 0x6f | 0x70 | 0x7c..=0x7f => true,
-        _ => false,
-    })
+/// Consumes a validated value type that occupies a single slot.
+fn scalar_slot(reader: &mut Reader<'_>, module: &Module<'_>) -> Res<()> {
+    types::read_value_type(reader, |index| module.heap_type(index))
+        .map(drop)
+        .ok_or_else(|| unsupported("values of this type"))
 }
 
 /// Reads the local declarations: the frame slots of the declared locals, the
 /// types of the first of those slots, and the indices of the `v128` locals,
 /// which follow `params` scalar locals.
-fn read_locals(reader: &mut Reader<'_>, params: u32) -> Res<(u32, Vec<u8>, Vec<u32>)> {
+fn read_locals(
+    reader: &mut Reader<'_>,
+    params: &[ValType],
+    module: &Module<'_>,
+) -> Res<(u32, Vec<u8>, Vec<u32>)> {
     let mut types = Vec::new();
     let mut wide = Vec::new();
-    let mut index = params;
+    let mut index = 0u32;
+    for &ty in params {
+        if ty == ValType::V128 {
+            wide.push(index);
+        }
+        index = index
+            .checked_add(1)
+            .ok_or_else(|| inconsistent("too many parameters"))?;
+    }
     let groups = reader
         .parse_var_uint32()
         .ok_or_else(|| inconsistent("local declarations"))?;
@@ -367,7 +427,9 @@ fn read_locals(reader: &mut Reader<'_>, params: u32) -> Res<(u32, Vec<u8>, Vec<u
         let count = reader
             .parse_var_uint32()
             .ok_or_else(|| inconsistent("local declarations"))?;
+        // The first byte, which the block ABI of the compiled tiers reads.
         let ty = reader
+            .clone()
             .parse_uint8()
             .ok_or_else(|| inconsistent("local declarations"))?;
         let next = index
@@ -379,11 +441,11 @@ fn read_locals(reader: &mut Reader<'_>, params: u32) -> Res<(u32, Vec<u8>, Vec<u
                 return Err(inconsistent("too many locals"));
             }
             wide.extend(index..next);
+            let _ = reader.parse_uint8();
             count.saturating_mul(2)
-        } else if scalar_slot(reader, ty)? {
-            count
         } else {
-            return Err(unsupported("locals of this type"));
+            scalar_slot(reader, module)?;
+            count
         };
         index = next;
         // Only retain the local prefix addressable by the B3 block ABI.
@@ -445,6 +507,24 @@ impl Compiler<'_> {
     fn forget_vectors(&mut self, height: u32) {
         while self.vectors.last().is_some_and(|&top| top > height) {
             self.vectors.pop();
+        }
+    }
+
+    /// Records the vectors of a list whose first slot is at `base`.
+    fn mark(&mut self, base: u32, marks: &[u32]) {
+        if self.live {
+            self.vectors.extend(marks.iter().map(|&top| base + top));
+        }
+    }
+
+    /// Records the vectors among the values a call of type `index` just left.
+    fn mark_results(&mut self, index: usize) {
+        let module = self.env.module;
+        if let Some(ty) = module.type_signatures.get(index) {
+            let marks = marks(&ty.results);
+            let slots = module.types.get(index).map_or(0, |ty| ty.results.len());
+            let base = self.height.saturating_sub(slots as u32);
+            self.mark(base, &marks);
         }
     }
 
@@ -632,44 +712,29 @@ impl Compiler<'_> {
     /// Reads a block type. In unreachable code only the encoding is skipped:
     /// nothing there is checked.
     fn block_type(&mut self) -> Res<(u32, u32)> {
-        if let Some(-29 | -28) = self.reader.peek_int7() {
-            let ty = self
-                .reader
-                .parse_uint8()
-                .ok_or_else(|| inconsistent("block ref"))?;
-            if !scalar_slot(&mut self.reader, ty)? {
-                return Err(unsupported("block ref"));
-            }
-            return Ok((0, 1));
-        }
-        if self.reader.peek_int7() == Some(-5) {
-            let _ = self.reader.parse_int7();
-            if !self.live {
+        self.block = Shape128::default();
+        match self.reader.peek_int7() {
+            Some(-64) => {
+                let _ = self.reader.parse_int7();
                 return Ok((0, 0));
             }
-            self.vector_block = true;
-            return Ok((0, 2));
-        }
-        if !self.live {
-            if let Some(-64 | -4..=-1 | -17 | -16) = self.reader.peek_int7() {
+            Some(-5) => {
                 let _ = self.reader.parse_int7();
-            } else {
-                let _ = self.reader.parse_var_int64();
-            }
-            return Ok((0, 0));
-        }
-        if let Some(kind) = self.reader.peek_int7() {
-            match kind {
-                -64 => {
-                    let _ = self.reader.parse_int7();
+                if !self.live {
                     return Ok((0, 0));
                 }
-                -4..=-1 | -17 | -16 | -23 | -12 => {
-                    let _ = self.reader.parse_int7();
-                    return Ok((0, 1));
-                }
-                _ => {}
+                self.block.results = vec![2];
+                return Ok((0, 2));
             }
+            Some(kind) if types::begins_value_type(kind) => {
+                scalar_slot(&mut self.reader, self.env.module)?;
+                return Ok((0, 1));
+            }
+            _ if !self.live => {
+                let _ = self.reader.parse_var_int64();
+                return Ok((0, 0));
+            }
+            _ => {}
         }
         let index = self
             .reader
@@ -682,6 +747,14 @@ impl Compiler<'_> {
             .types
             .get(index)
             .ok_or_else(|| inconsistent("block type index"))?;
+        if self.live
+            && let Some(precise) = self.env.module.type_signatures.get(index)
+        {
+            self.block = Shape128 {
+                params: marks(&precise.params),
+                results: marks(&precise.results),
+            };
+        }
         let count = |len: usize| u32::try_from(len).map_err(|_| inconsistent("block type size"));
         Ok((count(ty.params.len())?, count(ty.results.len())?))
     }
@@ -706,7 +779,7 @@ impl Compiler<'_> {
             height,
             params,
             results,
-            vector: std::mem::take(&mut self.vector_block),
+            shape: std::mem::take(&mut self.block),
             start,
             fixups: Vec::new(),
             if_false: None,
@@ -727,9 +800,12 @@ impl Compiler<'_> {
                         .target = target as usize
                 }
                 Fixup::Op(index) => match self.code.get_mut(index) {
-                    Some(Op::Br(branch) | Op::BrIf(branch) | Op::BrOnNull { branch, .. }) => {
-                        branch.target = target
-                    }
+                    Some(
+                        Op::Br(branch)
+                        | Op::BrIf(branch)
+                        | Op::BrOnNull { branch, .. }
+                        | Op::BrOnCast { branch, .. },
+                    ) => branch.target = target,
                     Some(Op::Jump(destination)) => *destination = target,
                     _ => return Err(inconsistent("fix-up of a non-branch")),
                 },
@@ -905,6 +981,10 @@ impl Compiler<'_> {
                     )?;
                     if tail {
                         self.become_dead();
+                    } else if let Some(&index) =
+                        self.env.module.function_types.get(function as usize)
+                    {
+                        self.mark_results(index as usize);
                     }
                 }
             }
@@ -927,7 +1007,7 @@ impl Compiler<'_> {
                     .ok_or_else(|| inconsistent("call_indirect type"))?;
                 let id = self
                     .env
-                    .canonical
+                    .ids
                     .get(type_index)
                     .copied()
                     .ok_or_else(|| inconsistent("call_indirect type id"))?;
@@ -948,6 +1028,8 @@ impl Compiler<'_> {
                 )?;
                 if tail {
                     self.become_dead();
+                } else {
+                    self.mark_results(type_index);
                 }
             }
             0x1a => self.drop_operand()?,
@@ -955,12 +1037,10 @@ impl Compiler<'_> {
             0x1c => {
                 let count = self.var_u32()?;
                 for _ in 0..count {
-                    let ty = self
-                        .reader
-                        .parse_uint8()
-                        .ok_or_else(|| inconsistent("select type"))?;
-                    if ty != 0x7b && !scalar_slot(&mut self.reader, ty)? {
-                        return Err(unsupported("select type"));
+                    if self.reader.peek_int7() == Some(-5) {
+                        let _ = self.reader.parse_int7();
+                    } else {
+                        scalar_slot(&mut self.reader, self.env.module)?;
                     }
                 }
                 self.select()?;
@@ -986,6 +1066,13 @@ impl Compiler<'_> {
                     .globals
                     .get(index as usize)
                     .ok_or_else(|| inconsistent("global index"))?;
+                if global.ty.precise == ValType::V128 {
+                    return if write {
+                        self.emit(Op::VectorGlobalSet(index), 2, 0)
+                    } else {
+                        self.emit_vector(Op::VectorGlobalGet(index), 0)
+                    };
+                }
                 let access = if global.init.is_none()
                     && global.ty.mutable
                     && global.ty.value == ValueType::Ref(crate::wasm_module::RefType::FuncRef)
@@ -1057,22 +1144,15 @@ impl Compiler<'_> {
                 self.emit(Op::Number(bits, ValueType::F64), 0, 1)?;
             }
             0xd0 => {
-                let heap_type = self
-                    .reader
-                    .parse_var_int32()
-                    .ok_or_else(|| inconsistent("ref.null type"))?;
-                if self.live {
-                    if !matches!(heap_type, -17 | -16 | -23 | -12 | 0..) {
-                        return Err(inconsistent("ref.null type"));
-                    }
-                    self.emit(Op::Const(super::NULL_REF), 0, 1)?;
-                }
+                self.heap_type()?;
+                self.emit(Op::Const(super::NULL_REF), 0, 1)?;
             }
             0xd1 => self.emit(Op::RefIsNull, 1, 1)?,
             0xd2 => {
                 let function = self.var_u32()?;
                 self.emit(Op::Const(super::function_reference(function)), 0, 1)?;
             }
+            0xd3 => self.emit(Op::RefEq, 2, 1)?,
             0xd4 => self.emit(Op::RefNonNull, 1, 1)?,
             0xd5 | 0xd6 => {
                 let depth = self.var_u32()?;
@@ -1082,34 +1162,10 @@ impl Compiler<'_> {
                     self.emit(Op::BrOnNull { branch, non_null }, 1, u32::from(!non_null))?;
                 }
             }
-            0xfb => {
-                let sub = self.var_u32()?;
-                if !(20..=23).contains(&sub) {
-                    return Err(unsupported("GC instruction"));
-                }
-                let heap = self
-                    .reader
-                    .parse_var_int64()
-                    .ok_or_else(|| inconsistent("cast heap type"))?;
-                let index =
-                    usize::try_from(heap).map_err(|_| unsupported("non-function heap type"))?;
-                let ty = *self
-                    .env
-                    .canonical
-                    .get(index)
-                    .ok_or_else(|| inconsistent("cast function index"))?;
-                self.emit(
-                    Op::FunctionCheck {
-                        ty,
-                        nullable: sub & 1 != 0,
-                        cast: sub >= 22,
-                    },
-                    1,
-                    1,
-                )?;
-            }
+            0xfb => self.gc()?,
             0xfc => self.extended()?,
             0xfd => self.simd()?,
+            0xfe => self.atomic()?,
             _ => match numeric::operands(op) {
                 Some(operands) => self.emit(Op::Numeric(op), operands, 1)?,
                 None => {
@@ -1118,6 +1174,192 @@ impl Compiler<'_> {
             },
         }
         Ok(())
+    }
+
+    /// Reads a heap type, a concrete one naming its identity.
+    fn heap_type(&mut self) -> Res<Heap> {
+        let module = self.env.module;
+        let heap = types::read_heap_type(&mut self.reader, |index| module.heap_type(index))
+            .ok_or_else(|| inconsistent("heap type"))?;
+        let identity = |index: u32| {
+            self.env
+                .ids
+                .get(index as usize)
+                .copied()
+                .unwrap_or(u32::MAX)
+        };
+        Ok(match heap {
+            Heap::FuncType(i) => Heap::FuncType(identity(i)),
+            Heap::Gc(GcHeap::StructType(i)) => Heap::Gc(GcHeap::StructType(identity(i))),
+            Heap::Gc(GcHeap::ArrayType(i)) => Heap::Gc(GcHeap::ArrayType(identity(i))),
+            heap => heap,
+        })
+    }
+
+    fn layout(&mut self) -> Res<(u32, Rc<gc::Layout>)> {
+        let ty = self.var_u32()?;
+        let layout = self
+            .env
+            .layouts
+            .get(ty as usize)
+            .and_then(Clone::clone)
+            .ok_or_else(|| inconsistent("struct or array type"))?;
+        Ok((ty, layout))
+    }
+
+    /// Appends an instruction whose one result takes the slots of `access`.
+    fn emit_value(&mut self, op: Op, pops: u32, access: Access) -> Res<()> {
+        if access == Access::Vector {
+            self.emit_vector(op, pops)
+        } else {
+            self.emit(op, pops, 1)
+        }
+    }
+
+    /// Translates the instruction behind the `0xfb` prefix.
+    fn gc(&mut self) -> Res<()> {
+        let sub = self.var_u32()?;
+        let slots = |access: Access| access.slots() as u32;
+        match sub {
+            0 | 1 => {
+                let (ty, layout) = self.layout()?;
+                let default = sub == 1;
+                let pops = if default { 0 } else { layout.width as u32 };
+                self.emit(Op::Gc(gc::Op::StructNew { ty, default }), pops, 1)
+            }
+            2..=5 => {
+                let (_, layout) = self.layout()?;
+                let field = self.var_u32()?;
+                let &(field, access) = layout
+                    .fields
+                    .get(field as usize)
+                    .ok_or_else(|| inconsistent("field index"))?;
+                if sub == 5 {
+                    let op = gc::Op::StructSet { field, access };
+                    self.emit(Op::Gc(op), 1 + slots(access), 0)
+                } else {
+                    let op = gc::Op::StructGet {
+                        field,
+                        access,
+                        signed: sub == 3,
+                    };
+                    self.emit_value(Op::Gc(op), 1, access)
+                }
+            }
+            6 | 7 => {
+                let (ty, layout) = self.layout()?;
+                let default = sub == 7;
+                let pops = 1 + if default { 0 } else { layout.width as u32 };
+                self.emit(Op::Gc(gc::Op::ArrayNew { ty, default }), pops, 1)
+            }
+            8 => {
+                let (ty, layout) = self.layout()?;
+                let count = self.var_u32()?;
+                let pops = count
+                    .checked_mul(layout.width as u32)
+                    .ok_or_else(|| inconsistent("array length"))?;
+                self.emit(Op::Gc(gc::Op::ArrayNewFixed { ty, count }), pops, 1)
+            }
+            9 | 10 => {
+                let (ty, _) = self.layout()?;
+                let segment = self.var_u32()?;
+                let op = if sub == 9 {
+                    gc::Op::ArrayNewData { ty, segment }
+                } else {
+                    gc::Op::ArrayNewElem { ty, segment }
+                };
+                self.emit(Op::Gc(op), 2, 1)
+            }
+            11..=14 | 16 | 17 => {
+                let (_, layout) = self.layout()?;
+                let (_, access) = layout.fields[0];
+                match sub {
+                    14 => self.emit(Op::Gc(gc::Op::ArraySet { access }), 2 + slots(access), 0),
+                    16 => self.emit(Op::Gc(gc::Op::ArrayFill { access }), 3 + slots(access), 0),
+                    17 => {
+                        self.var_u32()?;
+                        self.emit(Op::Gc(gc::Op::ArrayCopy { access }), 5, 0)
+                    }
+                    _ => {
+                        let signed = sub == 12;
+                        let op = gc::Op::ArrayGet { access, signed };
+                        self.emit_value(Op::Gc(op), 2, access)
+                    }
+                }
+            }
+            15 => self.emit(Op::Gc(gc::Op::ArrayLen), 1, 1),
+            18 | 19 => {
+                let (ty, layout) = self.layout()?;
+                let segment = self.var_u32()?;
+                let (_, access) = layout.fields[0];
+                let op = if sub == 18 {
+                    gc::Op::ArrayInitData { ty, segment }
+                } else {
+                    gc::Op::ArrayInitElem { segment, access }
+                };
+                self.emit(Op::Gc(op), 4, 0)
+            }
+            20..=23 => {
+                let heap = self.heap_type()?;
+                self.emit(
+                    Op::TypeCheck {
+                        heap,
+                        nullable: sub & 1 != 0,
+                        cast: sub >= 22,
+                    },
+                    1,
+                    1,
+                )
+            }
+            24 | 25 => {
+                let flags = self
+                    .reader
+                    .parse_uint8()
+                    .ok_or_else(|| inconsistent("cast flags"))?;
+                let depth = self.var_u32()?;
+                let _source = self.heap_type()?;
+                let heap = self.heap_type()?;
+                if !self.live {
+                    return Ok(());
+                }
+                let branch = self.branch(depth, Fixup::Op(self.code.len()))?;
+                self.emit(
+                    Op::BrOnCast {
+                        branch,
+                        heap,
+                        nullable: flags & 2 != 0,
+                        fail: sub == 25,
+                    },
+                    0,
+                    0,
+                )
+            }
+            // A reference has one representation in both hierarchies.
+            26 | 27 => Ok(()),
+            28 => self.emit(Op::RefI31, 1, 1),
+            29 | 30 => self.emit(Op::I31Get { signed: sub == 29 }, 1, 1),
+            _ => Err(unsupported("GC instruction")),
+        }
+    }
+
+    /// Translates the instruction behind the `0xfe` prefix.
+    fn atomic(&mut self) -> Res<()> {
+        let sub = self.var_u32()?;
+        let atomic = Atomic::decode(sub).ok_or_else(|| unsupported("atomic instruction"))?;
+        if atomic.kind == AtomicKind::Fence {
+            // One agent runs an instance, in program order.
+            let _ = self.reader.parse_uint8();
+            return Ok(());
+        }
+        let offset = self.memory_arg()?;
+        let (pops, pushes) = match atomic.kind {
+            AtomicKind::Load => (1, 1),
+            AtomicKind::Store => (2, 0),
+            AtomicKind::Rmw(_) | AtomicKind::Notify => (2, 1),
+            AtomicKind::CompareExchange | AtomicKind::Wait => (3, 1),
+            AtomicKind::Fence => (0, 0),
+        };
+        self.emit(Op::Atomic { atomic, offset }, pops, pushes)
     }
 
     fn function_arity(&self, function: u32) -> Res<(u32, u32)> {
@@ -1139,6 +1381,8 @@ impl Compiler<'_> {
         let sub = self.var_u32()?;
         match sub {
             0..=7 => self.emit(Op::TruncSat(sub as u8), 1, 1),
+            19 | 20 => self.emit(Op::Wide(sub as u8), 4, 2),
+            21 | 22 => self.emit(Op::Wide(sub as u8), 2, 2),
             8 => {
                 let segment = self.var_u32()?;
                 let memory = self
@@ -1274,6 +1518,12 @@ impl Compiler<'_> {
             .ok_or_else(|| inconsistent("catch height"))?;
         self.max_height = self.max_height.max(self.height);
         self.live = true;
+        let module = self.env.module;
+        let marked = tag
+            .and_then(|tag| module.tag_types.get(tag as usize))
+            .and_then(|&index| module.type_signatures.get(index as usize))
+            .map(|ty| marks(&ty.params));
+        self.mark(height, &marked.unwrap_or_default());
         Ok(())
     }
 
@@ -1298,11 +1548,13 @@ impl Compiler<'_> {
             control.fixups.push(Fixup::Op(jump_at));
         }
         let (base, params) = (control.height, control.params);
+        let marked = control.shape.params.clone();
         self.forget_vectors(base);
         self.height = base
             .checked_add(params)
             .ok_or_else(|| inconsistent("height"))?;
         self.live = true;
+        self.mark(base, &marked);
         match self.code.get_mut(if_false) {
             Some(Op::IfFalse(target)) => *target = here,
             _ => return Err(inconsistent("if without a condition")),
@@ -1350,11 +1602,9 @@ impl Compiler<'_> {
             .height
             .checked_add(control.results)
             .ok_or_else(|| inconsistent("height"))?;
-        if control.vector {
-            self.vectors.push(self.height);
-        }
         self.max_height = self.max_height.max(self.height);
         self.live = true;
+        self.mark(control.height, &control.shape.results);
         Ok(())
     }
 }

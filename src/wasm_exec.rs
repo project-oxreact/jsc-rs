@@ -349,15 +349,17 @@ use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
 
+use crate::wasm_module::types;
 use crate::wasm_module::{
-    self, ConstExpr, DataMode, ElementMode, ExternalKind, FuncType, GlobalType, ImportDesc,
-    RefType, ValueType,
+    self, ConstExpr, ConstOp, DataMode, ElementMode, ExternalKind, FuncType, GlobalType,
+    ImportDesc, RefType, ValueType,
 };
 use crate::wasm_validate::{self, ValidateError};
 
 pub(crate) mod compile;
 #[cfg(test)]
 mod compiler_tests;
+pub(crate) mod gc;
 mod host;
 mod signatures;
 pub(crate) use signatures::{Signature, Signatures};
@@ -551,6 +553,28 @@ pub enum Trap {
     NullCast,
     /// A function did not match the target heap type.
     CastFailure,
+    /// A struct or array instruction received null.
+    NullAccess,
+    /// `i31.get_s` or `i31.get_u` of null.
+    NullI31Get,
+    /// `array.init_elem` of a null array.
+    NullArrayInitElem,
+    /// `array.init_data` of a null array.
+    NullArrayInitData,
+    OutOfBoundsArrayGet,
+    OutOfBoundsArraySet,
+    OutOfBoundsArrayFill,
+    OutOfBoundsArrayCopy,
+    OutOfBoundsArrayInitElem,
+    OutOfBoundsArrayInitData,
+    /// An array larger than the engine makes.
+    BadArrayNew,
+    BadArrayNewInitElem,
+    BadArrayNewInitData,
+    /// More fields or elements than the realm may hold.
+    OutOfMemory,
+    /// An atomic access to an address that is not a multiple of its width.
+    UnalignedMemory,
     /// An integer division or remainder by zero.
     DivisionByZero,
     /// `i32.div_s` or `i64.div_s` of the minimum value by -1.
@@ -583,6 +607,21 @@ impl Trap {
             Trap::NullAssertion => "ref.as_non_null to a null reference",
             Trap::NullCast => "access to a null reference",
             Trap::CastFailure => "ref.cast failed to cast reference to target heap type",
+            Trap::NullAccess => "access to a null reference",
+            Trap::NullI31Get => "i31.get_<sx> to a null reference",
+            Trap::NullArrayInitElem => "array.init_elem to a null reference",
+            Trap::NullArrayInitData => "array.init_data to a null reference",
+            Trap::OutOfBoundsArrayGet => "Out of bounds array.get",
+            Trap::OutOfBoundsArraySet => "Out of bounds array.set",
+            Trap::OutOfBoundsArrayFill => "Out of bounds array.fill",
+            Trap::OutOfBoundsArrayCopy => "Out of bounds array.copy",
+            Trap::OutOfBoundsArrayInitElem => "Out of bounds array.init_elem",
+            Trap::OutOfBoundsArrayInitData => "Out of bounds array.init_data",
+            Trap::BadArrayNew => "Failed to allocate new array",
+            Trap::BadArrayNewInitElem => "Out of bounds or failed to allocate in array.new_elem",
+            Trap::BadArrayNewInitData => "Out of bounds or failed to allocate in array.new_data",
+            Trap::OutOfMemory => "Out of memory",
+            Trap::UnalignedMemory => "Unaligned memory access",
             Trap::NullFunction => "call_ref to a null reference",
             Trap::NullException => "throw_ref on a null reference",
             Trap::Unreachable => "Unreachable code should not be executed",
@@ -730,6 +769,11 @@ pub struct Instance {
     types: Vec<FuncType>,
     function_types: Vec<u32>,
     global_types: Vec<GlobalType>,
+    /// Which element segments hold references outside the function
+    /// hierarchy, which are handles.
+    reference_elements: Vec<bool>,
+    /// The identity of each type index.
+    type_ids: Vec<u32>,
     exports: Vec<ExportEntry>,
     export_index: HashMap<String, usize>,
     /// The fuel each call starts with unless the caller says.
@@ -810,7 +854,7 @@ fn add_foreign(linked: &Linked, own: usize, function: HostFunction) -> Option<u3
         return Some(index);
     }
     let id = match &function.signature {
-        Some(sig) => linked.signatures.resolve(sig),
+        Some(sig) => Some(sig.id()),
         None => linked
             .signatures
             .host_id(&function.params, &function.results),
@@ -828,38 +872,239 @@ fn add_foreign(linked: &Linked, own: usize, function: HostFunction) -> Option<u3
     Some(index)
 }
 
-/// The bits of a constant expression.
-fn evaluate(
+/// The most slots one struct or array of an instance may have.
+const MAX_OBJECT_SLOTS: usize = 1 << 21;
+
+/// Makes an object of a layout from its slots, of which those at the listed
+/// positions are function references of the instance, and returns the
+/// reference slot that names it.
+type Allocate<'a, E> = dyn FnMut(Rc<gc::Layout>, Vec<u64>, Vec<usize>) -> Result<u64, E> + 'a;
+
+fn no_allocation(_: Rc<gc::Layout>, _: Vec<u64>, _: Vec<usize>) -> Result<u64, InstantiateError> {
+    Err(inconsistent("a constant expression allocates too early"))
+}
+
+/// Whether `expr` makes an object.
+fn allocates(module: &wasm_module::Module<'_>, expr: ConstExpr) -> bool {
+    let ConstExpr::Extended(index) = expr else {
+        return false;
+    };
+    module.const_exprs.get(index as usize).is_some_and(|code| {
+        code.iter().any(|op| {
+            matches!(
+                op,
+                ConstOp::StructNew(_)
+                    | ConstOp::StructNewDefault(_)
+                    | ConstOp::ArrayNew(_)
+                    | ConstOp::ArrayNewDefault(_)
+                    | ConstOp::ArrayNewFixed(..)
+            )
+        })
+    })
+}
+
+/// The bits of a constant expression. `fail` makes the caller's error.
+fn evaluate<E>(
+    module: &wasm_module::Module<'_>,
     expr: ConstExpr,
     globals: &[Rc<Cell<u64>>],
     functions: usize,
-) -> Result<u64, InstantiateError> {
-    match expr {
-        ConstExpr::I32(v) => Ok(u64::from(v as u32)),
-        ConstExpr::I64(v) => Ok(v as u64),
-        ConstExpr::F32(bits) => Ok(u64::from(bits)),
-        ConstExpr::F64(bits) => Ok(bits),
-        ConstExpr::GlobalGet(index) => globals
+    fail: &dyn Fn(InstantiateError) -> E,
+    allocate: &mut Allocate<'_, E>,
+) -> Result<u64, E> {
+    let global = |index: u32| {
+        globals
             .get(index as usize)
             .map(|cell| cell.get())
-            .ok_or_else(|| inconsistent("constant expression names an unknown global")),
-        ConstExpr::RefNull(_) => Ok(NULL_REF),
-        ConstExpr::RefFunc(index) if (index as usize) < functions => Ok(function_reference(index)),
-        ConstExpr::RefFunc(_) => Err(inconsistent("ref.func of an unknown function")),
+            .ok_or_else(|| fail(inconsistent("constant expression names an unknown global")))
+    };
+    let function = |index: u32| {
+        if (index as usize) < functions {
+            Ok(function_reference(index))
+        } else {
+            Err(fail(inconsistent("ref.func of an unknown function")))
+        }
+    };
+    Ok(match expr {
+        ConstExpr::I32(v) => u64::from(v as u32),
+        ConstExpr::I64(v) => v as u64,
+        ConstExpr::F32(bits) => u64::from(bits),
+        ConstExpr::F64(bits) => bits,
+        ConstExpr::GlobalGet(index) => global(index)?,
+        ConstExpr::RefNull(_) => NULL_REF,
+        ConstExpr::RefFunc(index) => function(index)?,
+        ConstExpr::Extended(index) => {
+            let code = module
+                .const_exprs
+                .get(index as usize)
+                .ok_or_else(|| fail(inconsistent("unknown constant expression")))?;
+            let short = || fail(inconsistent("constant expression stack"));
+            let mut stack: Vec<u64> = Vec::new();
+            for &op in code {
+                let pop = |stack: &mut Vec<u64>| stack.pop().ok_or_else(short);
+                match op {
+                    ConstOp::I32(v) => stack.push(u64::from(v as u32)),
+                    ConstOp::I64(v) => stack.push(v as u64),
+                    ConstOp::F32(bits) => stack.push(u64::from(bits)),
+                    ConstOp::F64(bits) => stack.push(bits),
+                    ConstOp::V128(low, high) => stack.extend([low, high]),
+                    ConstOp::GlobalGet(index) => stack.push(global(index)?),
+                    ConstOp::RefNull(_) => stack.push(NULL_REF),
+                    ConstOp::RefFunc(index) => stack.push(function(index)?),
+                    ConstOp::I32Add | ConstOp::I32Sub | ConstOp::I32Mul => {
+                        let (b, a) = (pop(&mut stack)? as u32, pop(&mut stack)? as u32);
+                        stack.push(u64::from(match op {
+                            ConstOp::I32Add => a.wrapping_add(b),
+                            ConstOp::I32Sub => a.wrapping_sub(b),
+                            _ => a.wrapping_mul(b),
+                        }));
+                    }
+                    ConstOp::I64Add | ConstOp::I64Sub | ConstOp::I64Mul => {
+                        let (b, a) = (pop(&mut stack)?, pop(&mut stack)?);
+                        stack.push(match op {
+                            ConstOp::I64Add => a.wrapping_add(b),
+                            ConstOp::I64Sub => a.wrapping_sub(b),
+                            _ => a.wrapping_mul(b),
+                        });
+                    }
+                    ConstOp::RefI31 => {
+                        let value = pop(&mut stack)? as u32;
+                        stack.push(gc::i31_slot(value));
+                    }
+                    ConstOp::StructNew(ty)
+                    | ConstOp::StructNewDefault(ty)
+                    | ConstOp::ArrayNew(ty)
+                    | ConstOp::ArrayNewDefault(ty)
+                    | ConstOp::ArrayNewFixed(ty, _) => {
+                        let slot = const_object(module, ty, op, &mut stack, fail, allocate)?;
+                        stack.push(slot);
+                    }
+                }
+            }
+            stack.pop().ok_or_else(short)?
+        }
+    })
+}
+
+/// The object a `struct.new` or `array.new` of a constant expression makes
+/// from the operands on `stack`.
+fn const_object<E>(
+    module: &wasm_module::Module<'_>,
+    ty: u32,
+    op: ConstOp,
+    stack: &mut Vec<u64>,
+    fail: &dyn Fn(InstantiateError) -> E,
+    allocate: &mut Allocate<'_, E>,
+) -> Result<u64, E> {
+    let layout = gc::Layout::of(module)
+        .get(ty as usize)
+        .and_then(Clone::clone)
+        .ok_or_else(|| fail(inconsistent("constant struct or array type")))?;
+    let take = |stack: &mut Vec<u64>, count: usize| {
+        let at = stack
+            .len()
+            .checked_sub(count)
+            .ok_or_else(|| fail(inconsistent("constant expression stack")))?;
+        Ok::<_, E>(stack.split_off(at))
+    };
+    // `count` copies of one element.
+    let repeat = |element: Vec<u64>, count: u32| {
+        let length = (count as usize)
+            .checked_mul(element.len())
+            .filter(|&length| length <= MAX_OBJECT_SLOTS)
+            .ok_or_else(|| {
+                fail(InstantiateError::Limit(
+                    "a constant expression makes too large an array".to_string(),
+                ))
+            })?;
+        let mut slots = Vec::with_capacity(length);
+        for _ in 0..count {
+            slots.extend_from_slice(&element);
+        }
+        Ok::<_, E>(slots)
+    };
+    let mut slots = match op {
+        ConstOp::StructNew(_) => take(stack, layout.width)?,
+        ConstOp::StructNewDefault(_) => vec![NULL_REF; layout.width],
+        ConstOp::ArrayNew(_) => {
+            let count = take(stack, 1)?[0] as u32;
+            repeat(take(stack, layout.width)?, count)?
+        }
+        ConstOp::ArrayNewDefault(_) => {
+            let count = take(stack, 1)?[0] as u32;
+            repeat(vec![NULL_REF; layout.width], count)?
+        }
+        ConstOp::ArrayNewFixed(_, count) => take(stack, count as usize * layout.width)?,
+        _ => return Err(fail(inconsistent("not an allocation"))),
+    };
+    let packed = |slot: &mut u64, storage| match storage {
+        wasm_module::Storage::I8 => *slot &= 0xff,
+        wasm_module::Storage::I16 => *slot &= 0xffff,
+        _ => {}
+    };
+    let mut functions = Vec::new();
+    if layout.array {
+        for slot in &mut slots {
+            packed(slot, layout.storage[0]);
+        }
+        if layout.fields[0].1 == gc::Access::Func {
+            functions.extend(0..slots.len());
+        }
+    } else {
+        for (&(at, access), &storage) in layout.fields.iter().zip(&layout.storage) {
+            packed(&mut slots[at as usize], storage);
+            if access == gc::Access::Func {
+                functions.push(at as usize);
+            }
+        }
     }
+    allocate(layout, slots, functions)
+}
+
+/// The halves of a `v128` global's initialiser, which names a constant or
+/// another global: no constant instruction computes a vector.
+fn vector_constant(
+    module: &wasm_module::Module<'_>,
+    expr: ConstExpr,
+    state: &interp::State,
+) -> Result<(u64, u64), InstantiateError> {
+    let op = match expr {
+        ConstExpr::Extended(index) => module
+            .const_exprs
+            .get(index as usize)
+            .and_then(|code| code.last())
+            .copied(),
+        ConstExpr::GlobalGet(index) => Some(ConstOp::GlobalGet(index)),
+        _ => None,
+    };
+    match op {
+        Some(ConstOp::V128(low, high)) => Some((low, high)),
+        Some(ConstOp::GlobalGet(index)) => {
+            let index = index as usize;
+            let high = state.global_highs.get(index).and_then(Option::as_ref);
+            state
+                .globals
+                .get(index)
+                .zip(high)
+                .map(|(low, high)| (low.get(), high.get()))
+        }
+        _ => None,
+    }
+    .ok_or_else(|| inconsistent("v128 constant expression"))
 }
 
 /// Links every import of `module` against `imports`, in the module's order.
 fn link_imports(
     module: &wasm_module::Module<'_>,
     imports: Imports,
-    canonical: &[u32],
+    ids: &[u32],
     numeric_only: &[bool],
 ) -> Result<Linked, InstantiateError> {
     let mut linker = Linker::new(imports);
     let mut slots = Vec::new();
     let mut type_ids = Vec::new();
     let mut globals = Vec::new();
+    let mut global_highs = Vec::new();
     let mut func_globals = Vec::new();
     let mut memory = None;
     let mut tables = Vec::new();
@@ -888,9 +1133,14 @@ fn link_imports(
                 continue;
             }
             ImportDesc::Global(ty) => {
+                let declared = types::rename(ty.precise, |i| {
+                    module.type_ids.get(i as usize).copied().unwrap_or(u32::MAX)
+                });
+                let high = linker.vector_high(import.module, import.name);
                 let (cell, function) = linker
-                    .link_global(import.module, import.name, ty)
+                    .link_global(import.module, import.name, ty, Some(declared))
                     .map_err(InstantiateError::Link)?;
+                global_highs.push(high);
                 // The cell of a `funcref` global is an index into the
                 // functions of the instance that made it, which means
                 // nothing here, and a mutable one would have to change in
@@ -923,8 +1173,7 @@ fn link_imports(
             .map_err(InstantiateError::Link)?;
         slots.push(slot);
         type_ids.push(
-            canonical
-                .get(type_index)
+            ids.get(type_index)
                 .copied()
                 .ok_or_else(|| inconsistent("import type id"))?,
         );
@@ -934,6 +1183,7 @@ fn link_imports(
         slots,
         type_ids,
         globals,
+        global_highs,
         func_globals,
         memory,
         tables,
@@ -947,6 +1197,9 @@ impl Instance {
     /// entries and taken backedges. A zero threshold means first entry.
     /// With baseline-jit, eligible Linux x86-64 blocks promote to native code.
     pub fn enable_hot_b3(&mut self, threshold: u32) {
+        if self.linked.signatures.has_open_types() {
+            return;
+        }
         crate::wasm_compiler::configure(
             &mut self.funcs,
             &self.linked.signatures,
@@ -974,6 +1227,9 @@ impl Instance {
 
     /// Opt into the B3 tier. Unsupported functions retain their complete interpreter body.
     pub fn enable_b3(&mut self) -> crate::wasm_compiler::Report {
+        if self.linked.signatures.has_open_types() {
+            return self.b3_report();
+        }
         crate::wasm_compiler::install(
             &mut self.funcs,
             &self.linked.signatures,
@@ -1063,8 +1319,10 @@ impl Instance {
         imports: Imports,
         limits: Limits,
         signatures: Signatures,
+        heap: gc::Heap,
     ) -> Result<Prepared, InstantiateError> {
-        let prepared = Self::prepare_with(bytes, Some(imports), limits, Some(signatures))?;
+        let mut prepared = Self::prepare_with(bytes, Some(imports), limits, Some(signatures))?;
+        prepared.state.gc = heap;
         #[cfg(feature = "wasm-b3")]
         let prepared = {
             let mut prepared = prepared;
@@ -1084,7 +1342,7 @@ impl Instance {
     ) -> Result<Prepared, InstantiateError> {
         let module = wasm_module::parse(bytes).map_err(|error| match error.kind {
             wasm_module::ErrorKind::Unsupported => unsupported(&error.to_string()),
-            wasm_module::ErrorKind::Malformed => {
+            wasm_module::ErrorKind::Malformed | wasm_module::ErrorKind::Invalid => {
                 InstantiateError::Invalid(ValidateError::Module(error))
             }
         })?;
@@ -1103,9 +1361,16 @@ impl Instance {
         if module.memories.len() > 1 {
             return Err(unsupported("more than one memory"));
         }
+        let layouts = gc::Layout::of(&module);
+        // Only the embedding can make and keep the objects.
+        if vm.is_none() && layouts.iter().any(Option::is_some) {
+            return Err(unsupported(
+                "struct and array types need the JavaScript embedding",
+            ));
+        }
 
-        // Preserve the parser's canonical ids, including nested references.
-        let canonical = &module.canonical_types;
+        // Calls compare process-wide type identities.
+        let type_ids = &module.type_ids;
         let numeric_only: Vec<bool> = module
             .types
             .iter()
@@ -1118,7 +1383,7 @@ impl Instance {
             .collect();
 
         let mut linked = match imports {
-            Some(imports) => link_imports(&module, imports, canonical, &numeric_only)?,
+            Some(imports) => link_imports(&module, imports, type_ids, &numeric_only)?,
             None => Linked::none(),
         };
         let require_contract = vm.is_some();
@@ -1133,14 +1398,15 @@ impl Instance {
                 return Err(unsupported("missing function import contract"));
             }
             if let Some(sig) = &linked.hosts[slot].signature
-                && linked.signatures.resolve(sig) != Some(linked.type_ids[index])
+                && !crate::wasm_module::types::is_subtype_id(sig.id(), linked.type_ids[index])
             {
                 return Err(unsupported("function import contract changed"));
             }
         }
         let env = compile::Env {
             module: &module,
-            canonical,
+            ids: type_ids,
+            layouts: &layouts,
         };
         let mut funcs = Vec::with_capacity(module.function_bodies.len());
         for index in 0..module.function_bodies.len() {
@@ -1149,6 +1415,8 @@ impl Instance {
 
         let mut state = State::new(limits.max_call_depth, limits.max_stack_slots);
         state.fuel = limits.fuel;
+        state.layouts = Rc::new(layouts);
+        state.max_object_slots = MAX_OBJECT_SLOTS;
 
         // Globals, in order, so that an initialiser can read an earlier one.
         let function_count = linked.slots.len() + funcs.len();
@@ -1161,6 +1429,8 @@ impl Instance {
         }
         // The imported ones come first and are the host's objects.
         state.globals.extend(linked.globals.iter().cloned());
+        state.global_highs.clone_from(&linked.global_highs);
+        let mut allocating = false;
         let mut global_types = Vec::with_capacity(module.globals.len());
         for (index, global) in module.globals.iter().enumerate() {
             global_types.push(global.ty);
@@ -1170,8 +1440,29 @@ impl Instance {
             let init = global
                 .init
                 .ok_or_else(|| inconsistent("global without an initialiser"))?;
-            let value = evaluate(init, &state.globals, function_count)?;
+            if global.ty.precise == wasm_module::ValType::V128 {
+                let (low, high) = vector_constant(&module, init, &state)?;
+                state.globals.push(Rc::new(Cell::new(low)));
+                state.global_highs.push(Some(Rc::new(Cell::new(high))));
+                continue;
+            }
+            // One that makes an object gets its value with the segments, and
+            // so does every global after it, which may read it.
+            allocating |= allocates(&module, init);
+            let value = if allocating {
+                NULL_REF
+            } else {
+                evaluate(
+                    &module,
+                    init,
+                    &state.globals,
+                    function_count,
+                    &|error| error,
+                    &mut no_allocation,
+                )?
+            };
             state.globals.push(Rc::new(Cell::new(value)));
+            state.global_highs.push(None);
         }
 
         // Memory: the host's if it is imported, else a new one.
@@ -1216,30 +1507,38 @@ impl Instance {
                         .get(i)
                         .ok_or_else(|| inconsistent("table signature"))?,
                 ),
-                ty if ty == wasm_module::ValType::from_ref(table.element)
-                    || ty == wasm_module::ValType::NonNullAbstractFuncRef =>
-                {
-                    None
-                }
+                ty if ty.is_ref() && !ty.is_exception() => None,
                 _ => return Err(unsupported("non-defaultable table")),
             };
             let fill = match table.init {
-                Some(expr) => evaluate(expr, &state.globals, function_count)?,
+                // Filled with the segments: any value that is not null will
+                // do until then.
+                Some(expr) if allocating || allocates(&module, expr) => gc::i31_slot(0),
+                Some(expr) => evaluate(
+                    &module,
+                    expr,
+                    &state.globals,
+                    function_count,
+                    &|error| error,
+                    &mut no_allocation,
+                )?,
                 None => NULL_REF,
             };
-            state.tables.push(
-                Table::declared(
-                    table,
-                    contract,
-                    table_limit(
-                        table.limits.initial,
-                        table.limits.maximum,
-                        limits.max_table_entries,
-                    ),
-                    fill,
-                )
-                .map_err(|error| InstantiateError::Limit(error.to_string()))?,
-            );
+            let mut made = Table::declared(
+                table,
+                contract,
+                table_limit(
+                    table.limits.initial,
+                    table.limits.maximum,
+                    limits.max_table_entries,
+                ),
+                fill,
+            )
+            .map_err(|error| InstantiateError::Limit(error.to_string()))?;
+            made.set_exact(types::rename(table.element_type, |i| {
+                linked.signatures.id(i)
+            }));
+            state.tables.push(made);
         }
 
         Ok(Prepared {
@@ -1329,6 +1628,7 @@ impl Prepared {
             bytes,
             |error| error,
             |_, _| Err(inconsistent("VM table")),
+            &mut no_allocation,
         )?;
         if let Some(start) = module.start {
             instance
@@ -1380,6 +1680,12 @@ impl Prepared {
             types: module.types.clone(),
             function_types: module.function_types.clone(),
             global_types,
+            reference_elements: module
+                .elements
+                .iter()
+                .map(|segment| segment.element_type.is_ref() && !segment.element_type.is_func())
+                .collect(),
+            type_ids: module.type_ids.clone(),
             exports,
             export_index,
             fuel,
@@ -1404,26 +1710,87 @@ impl Segments {
         bytes: &[u8],
         fail: impl Fn(InstantiateError) -> E,
         mut translate: impl FnMut(u32, &mut [u64]) -> Result<(), E>,
+        allocate: &mut Allocate<'_, E>,
     ) -> Result<(), E> {
         let state = &self.state;
         let function_count = self.function_count;
+        // The globals and tables that had to wait for the objects they make.
+        let mut allocating = false;
+        for (index, global) in module.globals.iter().enumerate() {
+            let Some(init) = global.init else {
+                continue;
+            };
+            allocating |= allocates(module, init);
+            if allocating && index >= module.imported_global_count {
+                let value = evaluate(
+                    module,
+                    init,
+                    &state.globals,
+                    function_count,
+                    &fail,
+                    allocate,
+                )?;
+                state
+                    .globals
+                    .get(index)
+                    .ok_or_else(|| fail(inconsistent("global index")))?
+                    .set(value);
+            }
+        }
+        for (index, table) in module.tables.iter().enumerate() {
+            if index < module.imported_table_count {
+                continue;
+            }
+            if let Some(expr) = table.init
+                && (allocating || allocates(module, expr))
+            {
+                let value = evaluate(
+                    module,
+                    expr,
+                    &state.globals,
+                    function_count,
+                    &fail,
+                    allocate,
+                )?;
+                let target = state
+                    .tables
+                    .get(index)
+                    .ok_or_else(|| fail(inconsistent("table index")))?;
+                let mut entries = target
+                    .lock()
+                    .map_err(|_| fail(inconsistent("table is in use")))?;
+                entries.entries.fill(value);
+                let length = entries.entries.len();
+                entries.changed(0, length);
+            }
+        }
         // Element segments, then data segments, each checked as it is applied.
         // A segment's items are evaluated first, in order; an active segment
         // is then copied into its table and, like a declarative one, dropped.
         for segment in &module.elements {
-            let mut items = segment
-                .items
-                .iter()
-                .map(|&item| evaluate(item, &state.globals, function_count))
-                .collect::<Result<Vec<u64>, InstantiateError>>()
-                .map_err(&fail)?;
+            let mut items = Vec::with_capacity(segment.items.len());
+            for &item in &segment.items {
+                items.push(evaluate(
+                    module,
+                    item,
+                    &state.globals,
+                    function_count,
+                    &fail,
+                    allocate,
+                )?);
+            }
             match segment.mode {
                 ElementMode::Passive => state.elems.borrow_mut().push(items),
                 ElementMode::Declarative => state.elems.borrow_mut().push(Vec::new()),
                 ElementMode::Active { table, offset } => {
-                    let offset = u64::from(
-                        evaluate(offset, &state.globals, function_count).map_err(&fail)? as u32,
-                    );
+                    let offset = u64::from(evaluate(
+                        module,
+                        offset,
+                        &state.globals,
+                        function_count,
+                        &fail,
+                        allocate,
+                    )? as u32);
                     let target = state
                         .tables
                         .get(table as usize)
@@ -1457,9 +1824,14 @@ impl Segments {
             match segment.mode {
                 DataMode::Passive => state.data.borrow_mut().push(contents.to_vec()),
                 DataMode::Active { offset, .. } => {
-                    let offset = u64::from(
-                        evaluate(offset, &state.globals, function_count).map_err(&fail)? as u32,
-                    );
+                    let offset = u64::from(evaluate(
+                        module,
+                        offset,
+                        &state.globals,
+                        function_count,
+                        &fail,
+                        allocate,
+                    )? as u32);
                     let memory = state.memory.len() as u64;
                     let length = contents.len() as u64;
                     let describe = |reason: &str| {
@@ -1528,23 +1900,22 @@ impl Suspension {
         if !Rc::ptr_eq(&self.state.data, &instance.state.data) {
             return Err(Trap::Inconsistent);
         }
-        let sig = instance.types.get(ty as usize).ok_or(Trap::Inconsistent)?;
-        let params = &sig.params;
-        if instance.linked.signatures.resolve(target) != Some(ty) {
+        if !crate::wasm_module::types::is_subtype_id(target.id(), ty) {
             return Err(Trap::BadSignature);
         }
+        let params = target.coarse(false);
         let stack = &mut self.state.stack;
         let base = stack
             .len()
             .checked_sub(params.len())
             .ok_or(Trap::Inconsistent)?;
-        for (&bits, &param) in stack[base..].iter().zip(params) {
+        for (&bits, &param) in stack[base..].iter().zip(&params) {
             self.request
                 .args
                 .push(Value::from_bits(param, bits).ok_or(Trap::Inconsistent)?);
         }
         stack.truncate(base);
-        self.request.results.clone_from(&sig.results);
+        self.request.results = target.coarse(true);
         Ok(())
     }
 
@@ -1575,11 +1946,26 @@ impl Suspension {
             Some(Raise::Reference(handle)) => (&[], Some(*handle)),
             _ => (&[], None),
         };
+        // What an allocation or a write holds has left the operand stack.
+        let (slots, object): (&[u64], Option<u32>) = match &self.request.access {
+            Some(interp::RefAccess::Allocate { layout, slots, .. })
+                if layout
+                    .fields
+                    .iter()
+                    .any(|(_, access)| access.is_reference()) =>
+            {
+                (slots, None)
+            }
+            Some(interp::RefAccess::Write { object, .. }) => (&[], Some(object.handle.get())),
+            _ => (&[], None),
+        };
         self.state
             .roots()
             .chain(payload)
+            .chain(slots)
             .filter_map(|bits| u32::try_from(bits.checked_sub(1)?).ok())
             .chain(reference)
+            .chain(object)
     }
 }
 
@@ -1854,6 +2240,9 @@ impl Instance {
         }
         let ty = self.global_types.get(entry.index as usize)?;
         let bits = self.state.globals.get(entry.index as usize)?.get();
+        if ty.precise == wasm_module::ValType::V128 {
+            return None;
+        }
         Value::from_bits(ty.value, bits)
     }
 
@@ -1876,7 +2265,16 @@ impl Instance {
         }
         let ty = self.global_types.get(entry.index as usize)?;
         let cell = self.state.globals.get(entry.index as usize)?;
-        Some(Global::from_cell(ty.value, ty.mutable, Rc::clone(cell)))
+        let precise = types::rename(ty.precise, |i| {
+            self.type_ids.get(i as usize).copied().unwrap_or(u32::MAX)
+        });
+        let exact = (precise != wasm_module::ValType::from_value(ty.value)).then_some(precise);
+        let high = self.state.global_highs.get(entry.index as usize)?.clone();
+        Some(
+            Global::from_cell(ty.value, ty.mutable, Rc::clone(cell))
+                .with_exact(exact)
+                .with_high(high),
+        )
     }
 
     /// The exported memory `name` as a shared object: the instance and the
@@ -1934,6 +2332,35 @@ impl Instance {
     /// nothing else of the instance holds an `externref` once a call has
     /// returned (a passive element segment of `externref` items holds only
     /// nulls).
+    /// Wakes up to `count` waiters on a shared memory's `address`.
+    pub(crate) fn notify(&self, address: usize, count: u32) -> i32 {
+        self.state.memory.waiters.as_ref().map_or(0, |waiters| {
+            i32::try_from(waiters.notify(address, count as usize)).unwrap_or(i32::MAX)
+        })
+    }
+
+    /// Queues the calling agent on a shared memory's `address`, if it holds
+    /// `expected`.
+    pub(crate) fn register_wait(
+        &self,
+        address: usize,
+        expected: u64,
+        wide: bool,
+        zero: bool,
+    ) -> Option<crate::buffers::Registration> {
+        let memory = &self.state.memory;
+        let bytes = if wide { 8 } else { 4 };
+        memory
+            .waiters
+            .as_ref()?
+            .register(address, expected, zero, None, || {
+                let data = memory.bytes()?;
+                let mut word = [0; 8];
+                word[..bytes].copy_from_slice(data.get(address..address + bytes)?);
+                Some(u64::from_le_bytes(word))
+            })
+    }
+
     pub fn visit_externrefs(&self, visit: &mut dyn FnMut(u32)) {
         for table in &self.state.tables {
             table.visit_handles(visit);
@@ -1945,6 +2372,18 @@ impl Instance {
             if let Some(Value::ExternRef(Some(handle))) = Value::from_bits(global.value, cell.get())
             {
                 visit(handle);
+            }
+        }
+        // Only while its code runs is this borrowed, which no script can be
+        // doing then.
+        if let Ok(segments) = self.state.elems.try_borrow() {
+            for (items, &references) in segments.iter().zip(&self.reference_elements) {
+                if references {
+                    items
+                        .iter()
+                        .filter_map(|&bits| gc::handle(bits))
+                        .for_each(&mut *visit);
+                }
             }
         }
     }

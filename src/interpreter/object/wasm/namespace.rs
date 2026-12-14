@@ -71,6 +71,7 @@
 
 use super::*;
 use crate::interpreter::object::prototypes::Prototypes;
+use crate::wasm::Feature;
 
 /// A function of the namespace, as a function object's behavior.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -404,7 +405,10 @@ impl Realm {
             WasmFunction::MemoryToFixedLengthBuffer,
             WasmFunction::MemoryToResizableBuffer,
         ] {
-            define(memory_object, kind.name(), function(kind)?, true)?;
+            let method = function(kind)?;
+            if Feature::MemoryToBufferApis.enabled() {
+                define(memory_object, kind.name(), method, true)?;
+            }
         }
         let memory_prototype = prototype(memory, "WebAssembly.Memory", memory_object)?;
         let table = function(WasmFunction::Table)?;
@@ -568,8 +572,7 @@ impl ObjectRef {
     /// names the engine has there and this engine does not model are
     /// refused, unless the script defined a property of that name.
     pub(super) fn wasm_modelled_read(&self, slot: &Slot, name: &str) -> Result<bool, Error> {
-        let listed = matches!(slot, Slot::Namespace) && ABSENT.contains(&name);
-        if !listed || self.wasm_is_own(&PropertyKey::from(name))? {
+        if !Self::wasm_modelled_has(slot, name) || self.wasm_is_own(&PropertyKey::from(name))? {
             return Ok(false);
         }
         Ok(true)
@@ -577,7 +580,10 @@ impl ObjectRef {
 
     /// The names listed above, for `in`.
     pub(super) fn wasm_modelled_has(slot: &Slot, name: &str) -> bool {
-        matches!(slot, Slot::Namespace) && ABSENT.contains(&name)
+        // Switched off, the engine has no such names either.
+        Feature::PromiseIntegration.enabled()
+            && matches!(slot, Slot::Namespace)
+            && ABSENT.contains(&name)
     }
 
     /// Whether this is the namespace, whose list of own properties is

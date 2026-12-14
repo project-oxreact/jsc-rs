@@ -257,7 +257,9 @@ impl Realm {
             }
             roots.buffers = Some(self.install_buffers(roots)?);
             self.install_atomics(roots)?;
-            roots.wasm = Some(self.install_wasm_namespace(roots)?);
+            if crate::wasm::Feature::WebAssembly.enabled() {
+                roots.wasm = Some(self.install_wasm_namespace(roots)?);
+            }
             // Script-goal evaluation keeps global lexical declarations even
             // when the shell has no file loader.
             roots.script_lexicals = Some(self.space.new_object(None)?);

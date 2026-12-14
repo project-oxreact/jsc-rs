@@ -232,8 +232,9 @@
 //!   immutable numeric global also takes a Number (a BigInt for `i64`), which
 //!   the instance copies. Anything else is the engine's `LinkError`.
 //! * The SIMD instructions, relaxed ones included, work on `v128` operands, in
-//!   the interpreter only. A `v128` in a signature, local, global or block type
-//!   is refused. There is no switch that turns SIMD off. Function references cross instance
+//!   the interpreter only, as are `v128` locals, globals and block types. A
+//!   function with a `v128` in its signature, and a `v128` global, can be
+//!   used by WebAssembly and not by script, as in the engine. Function references cross instance
 //!   boundaries using the destination instance's function indices. An
 //!   `i64` parameter given a number is the engine's `TypeError`.
 //! * Memories: `address: 'i64'` memories, memories of more than
@@ -280,6 +281,8 @@
 //! `RuntimeError`, with its messages, including the call's source quoted the
 //! way it does where it does.
 
+mod gc;
+pub(super) use gc::gc_object;
 mod calls;
 mod construct;
 mod exceptions;
@@ -306,6 +309,7 @@ use super::typed::{MAX_BUFFER_BYTES, OUT_OF_BOUNDS_VIEW, SHARED_NAMES, Slot as T
 use super::*;
 use crate::buffers::{self, ArrayBuffer, ElementType};
 use crate::property::{Descriptor, SymbolId};
+use crate::wasm::Feature;
 use crate::wasm_exec::{
     self, CallError, HostFunction, Imports, InstantiateError, Limits, LinkErrorKind, Prepared, Trap,
 };
@@ -343,6 +347,8 @@ pub(super) enum Slot {
     Memory(Rc<MemoryData>),
     Global(Rc<GlobalData>),
     Table(Rc<TableData>),
+    /// A struct or array.
+    Gc(Rc<wasm_exec::gc::Object>),
 }
 
 /// A `WebAssembly.Global`: a handle on the executor's global, which the
@@ -477,6 +483,11 @@ impl WasmStore {
         self.slots.borrow().get(&id).cloned()
     }
 
+    /// Whether the cell `id` is a struct or array.
+    pub(super) fn is_gc_object(&self, id: Value) -> bool {
+        matches!(self.slots.borrow().get(&id), Some(Slot::Gc(_)))
+    }
+
     fn is_empty(&self) -> bool {
         self.slots.borrow().is_empty()
     }
@@ -513,6 +524,7 @@ impl WasmStore {
                     }
                     Slot::Memory(memory) => freed += memory.reserved,
                     Slot::Table(table) => freed += table.reserved,
+                    Slot::Gc(object) => freed += gc::reserved(object),
                     Slot::Tag(_)
                     | Slot::Exception(_)
                     | Slot::Namespace
@@ -931,7 +943,8 @@ impl ObjectRef {
             Slot::Memory(_) => "[object WebAssembly.Memory]".to_owned(),
             Slot::Global(_) => "[object WebAssembly.Global]".to_owned(),
             Slot::Table(_) => "[object WebAssembly.Table]".to_owned(),
-            Slot::Namespace | Slot::Exports => return None,
+            // An object without a prototype has no string conversion.
+            Slot::Namespace | Slot::Exports | Slot::Gc(_) => return None,
             Slot::Function(function) if function.wrapper => {
                 "function () {\n    [native code]\n}".to_string()
             }
@@ -1247,7 +1260,8 @@ impl Runtime<'_> {
     /// never reaches this does not read the options at all, as the engine does
     /// not (a getter there never runs).
     fn wasm_options_read(&self, options: Option<&ObjectRef>, site: Site<'_>) -> Result<(), Error> {
-        let Some(object) = options else {
+        // Switched off, the engine does not look at the options.
+        let Some(object) = options.filter(|_| Feature::JsStringBuiltins.enabled()) else {
             return Ok(());
         };
         for name in ["builtins", "importedStringConstants"] {
@@ -1625,7 +1639,13 @@ impl Runtime<'_> {
             let text = text.as_utf16().map(String::from_utf16_lossy);
             match text.as_deref() {
                 Some("i32") => {}
-                Some("i64") => wide = true,
+                Some("i64") if Feature::Memory64.enabled() => wide = true,
+                Some("i64") => {
+                    return Err(self.throw_type_error(
+                        "WebAssembly.Memory 'address' of 'i64' requires Memory64 to be enabled",
+                        site,
+                    ));
+                }
                 _ => {
                     return Err(self.throw_type_error(
                         "WebAssembly.Memory 'address' must be a string of value 'i32' or 'i64'",
@@ -1932,6 +1952,17 @@ impl Runtime<'_> {
             return Err(self.throw_type_error(IMMUTABLE_GLOBAL, site));
         }
         let ty = data.global.ty();
+        if data.global.is_vector() {
+            return Err(self.throw_type_error(
+                match function {
+                    WasmFunction::GlobalSetValue | WasmFunction::GlobalSetCheck => {
+                        "Cannot set value of v128 global"
+                    }
+                    _ => "Cannot get value of v128 global",
+                },
+                site,
+            ));
+        }
         match function {
             WasmFunction::GlobalSetCheck => Ok(Word::from_u32(match ty {
                 ValueType::Ref(_) => 0,
@@ -1941,6 +1972,9 @@ impl Runtime<'_> {
             .into()),
             WasmFunction::GlobalSetValue => {
                 let value = args.first().unwrap_or(&UNDEFINED);
+                if !realm.wasm_admits(data.global.exact(), value) {
+                    return Err(self.throw_type_error(MISMATCH, site));
+                }
                 let outcome = match ty {
                     ValueType::Ref(element) => realm.global_reference(
                         data.owner.as_ref().map(|owner| (owner, receiver)),
@@ -2162,7 +2196,12 @@ impl Runtime<'_> {
                     // value for an `externref`, null or an exported
                     // function for a `funcref`.
                     let realm = self.realm();
+                    let exact = wasm_module::types::rename(ty.precise, |i| plan.signatures.id(i));
+                    let exact =
+                        (exact != wasm_module::ValType::from_value(ty.value)).then_some(exact);
                     match (element, &value) {
+                        // Not of the declared type: left unbound.
+                        _ if !realm.wasm_admits(exact, &value) => {}
                         (RefType::ExternRef, _) => {
                             let handle = if value.as_scalar().is_some_and(Word::is_null) {
                                 None
@@ -2194,6 +2233,12 @@ impl Runtime<'_> {
                             }
                         }
                         _ => {}
+                    }
+                } else if ty.precise == wasm_module::ValType::V128 {
+                    // The executor refuses the import: a number is told that
+                    // it cannot be a vector.
+                    if let Some(number) = Self::wasm_import_number(&value, ValueType::F64) {
+                        imports.global_value(import.module, import.name, number);
                     }
                 } else if !ty.mutable
                     && let Some(number) = Self::wasm_import_number(&value, ty.value).or_else(|| {
@@ -2255,7 +2300,7 @@ impl Runtime<'_> {
     fn wasm_trap(&self, trap: Trap, site: Site<'_>) -> Error {
         match trap {
             Trap::OutOfFuel => Error::BudgetExceeded(site.offset),
-            Trap::Inconsistent => self.wasm_refuse(site),
+            Trap::Inconsistent | Trap::OutOfMemory => self.wasm_refuse(site),
             trap if trap.is_range_error() => self.throw_range_error(trap.message(), site),
             trap => {
                 let error = self.wasm_error("RuntimeError", trap.message(), site);
@@ -2410,6 +2455,10 @@ impl Runtime<'_> {
                 let cell = offered.tables.get(table as usize).ok_or(Error::Heap)?;
                 self.translate_table_entries(&data, instance, None, Some(cell), items, site)
             },
+            &mut |layout, slots, functions| {
+                self.gc_allocate(&data, instance, layout, slots, &functions, site)
+                    .map(|handle| u64::from(handle) + 1)
+            },
         );
         realm.extern_settle();
         applied?;
@@ -2439,6 +2488,7 @@ impl Runtime<'_> {
             imports,
             limits,
             module.plan.signatures.clone(),
+            realm.wasm.externs.heap(),
         )
         .map_err(|error| self.wasm_instantiate_error(error, offered, site))
     }

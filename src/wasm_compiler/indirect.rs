@@ -382,7 +382,7 @@ impl<'a> Dispatch<'a> {
         {
             return None;
         }
-        let sig = self.pool.types.get(site.ty)?;
+        let sig = self.pool.types.of(site.ty)?;
         for (result, count) in [(false, callee.params), (true, callee.results)] {
             for i in 0..count {
                 if matches!(sig.slot(result, i as usize)?.coarse()?, ValueType::Ref(_)) {

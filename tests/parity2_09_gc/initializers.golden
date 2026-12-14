@@ -1,0 +1,14 @@
+g0 = 11
+g1 = 3
+g1sum = 9
+g2 = 3
+g3 = 4
+g4 = 21
+packed = 65534
+vector = 4
+tab0 = 5
+tab1 = 5
+tab2 ! RuntimeError: Out of bounds table access
+arr0 = 11
+arr2 = 11
+arr3 ! RuntimeError: Out of bounds array.get

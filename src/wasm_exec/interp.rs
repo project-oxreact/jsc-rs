@@ -7,14 +7,20 @@
 //! `Vec<u64>` holding, for each frame, its parameters, its locals and then its
 //! operands.
 
+mod atomics;
+mod gc_ops;
+
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 
 use super::compile::{Branch, Func, Op};
+use super::gc;
 use super::host::{Caller, HostError, HostFunction, Linked};
 use super::shared::{Memory, Table};
 use super::{Trap, Value, numeric, simd};
+use crate::wasm_module::GcHeap;
+use crate::wasm_module::types::{self, Heap};
 
 // Test-only counts of dispatcher visits and physical stack slides.
 // They exclude native scratch traffic, reported by the compiler separately.
@@ -62,6 +68,31 @@ pub(crate) enum RefAccess {
         count: u32,
         value: Value,
     },
+    /// Makes a struct or array of these slots. The function references at the
+    /// positions of `functions` are still indices of this instance.
+    Allocate {
+        layout: Rc<gc::Layout>,
+        slots: Vec<u64>,
+        functions: Vec<usize>,
+    },
+    /// Turns a stored function reference into one of this instance.
+    Load(u64),
+    /// Stores function references of this instance into an object.
+    Write {
+        object: Rc<gc::Object>,
+        start: usize,
+        items: Vec<u64>,
+    },
+    Notify {
+        address: usize,
+        count: u32,
+    },
+    Wait {
+        address: usize,
+        expected: u64,
+        wide: bool,
+        timeout: i64,
+    },
 }
 
 pub(crate) enum Raise {
@@ -74,8 +105,13 @@ impl Request {
     fn access(slot: u32, access: RefAccess) -> Self {
         use crate::wasm_module::{RefType, ValueType};
         let results = match access {
-            RefAccess::Global(None) | RefAccess::Get(_) => vec![ValueType::Ref(RefType::FuncRef)],
-            RefAccess::Grow { .. } => vec![ValueType::I32],
+            RefAccess::Global(None) | RefAccess::Get(_) | RefAccess::Load(_) => {
+                vec![ValueType::Ref(RefType::FuncRef)]
+            }
+            RefAccess::Allocate { .. } => vec![ValueType::Ref(RefType::ExternRef)],
+            RefAccess::Grow { .. } | RefAccess::Notify { .. } | RefAccess::Wait { .. } => {
+                vec![ValueType::I32]
+            }
             _ => Vec::new(),
         };
         Self {
@@ -108,6 +144,27 @@ pub(crate) struct Request {
     pub slot: u32,
     pub args: Vec<Value>,
     pub results: Vec<crate::wasm_module::ValueType>,
+}
+
+/// Whether the reference in `bits` is a value of the reference type to `heap`,
+/// whose concrete index is a type identity.
+fn matches_heap(
+    funcs: &[Func],
+    linked: &Linked,
+    state: &State,
+    bits: u64,
+    heap: Heap,
+    nullable: bool,
+) -> Result<bool, Trap> {
+    let Some(index) = bits.checked_sub(1) else {
+        return Ok(nullable);
+    };
+    Ok(match heap {
+        Heap::Func => true,
+        Heap::FuncType(id) => types::is_subtype_id(signature(funcs, linked, index as usize)?, id),
+        Heap::Gc(GcHeap::NoFunc) => false,
+        other => state.reference_is(bits, other)?,
+    })
 }
 
 /// Why execution stopped before the function returned.
@@ -186,6 +243,8 @@ pub(super) struct State {
     pub page_limit: usize,
     /// Every global, imported ones first; a handle may be shared.
     pub globals: Vec<Rc<Cell<u64>>>,
+    /// The high halves of the `v128` globals, in step with `globals`.
+    pub global_highs: Vec<Option<Rc<Cell<u64>>>>,
     /// Every table, imported ones first; a handle may be shared. The entries
     /// are reference slots (see [`NULL_REF`](super::NULL_REF)).
     pub tables: Vec<Table>,
@@ -195,6 +254,12 @@ pub(super) struct State {
     /// Data segments by index; an active or dropped one is empty. Shared by
     /// every activation of the instance.
     pub data: Rc<RefCell<Vec<Vec<u8>>>>,
+    /// The structs and arrays of the realm, by handle.
+    pub gc: gc::Heap,
+    /// The layout of each struct and array type index.
+    pub layouts: Rc<Vec<Option<Rc<gc::Layout>>>>,
+    /// The most slots one new array may have.
+    pub max_object_slots: usize,
     /// Remaining budget of calls and backward branches.
     pub fuel: u64,
     pub max_depth: usize,
@@ -211,9 +276,13 @@ impl State {
             memory: Memory::none(),
             page_limit: 0,
             globals: Vec::new(),
+            global_highs: Vec::new(),
             tables: Vec::new(),
             elems: Rc::new(RefCell::new(Vec::new())),
             data: Rc::new(RefCell::new(Vec::new())),
+            gc: gc::Heap::default(),
+            layouts: Rc::default(),
+            max_object_slots: 0,
             fuel: u64::MAX,
             max_depth,
             max_slots,
@@ -234,9 +303,13 @@ impl State {
             memory: self.memory.clone(),
             page_limit: self.page_limit,
             globals: self.globals.clone(),
+            global_highs: self.global_highs.clone(),
             tables: self.tables.clone(),
             elems: Rc::clone(&self.elems),
             data: Rc::clone(&self.data),
+            gc: self.gc.clone(),
+            layouts: Rc::clone(&self.layouts),
+            max_object_slots: self.max_object_slots,
             fuel,
             max_depth: self.max_depth,
             max_slots: self.max_slots,
@@ -1375,7 +1448,8 @@ fn dispatch(funcs: &[Func], linked: &Linked, state: &mut State) -> Result<Option
                     None => operand,
                 };
                 let callee = entry.checked_sub(1).ok_or(Trap::BadSignature)? as usize;
-                if signature(funcs, linked, callee)? != ty {
+                let actual = signature(funcs, linked, callee)?;
+                if actual != ty && !types::is_subtype_id(actual, ty) {
                     return Err(Trap::BadSignature.into());
                 }
                 if tail {
@@ -1470,6 +1544,22 @@ fn dispatch(funcs: &[Func], linked: &Linked, state: &mut State) -> Result<Option
                     .ok_or(Trap::Inconsistent)?
                     .get();
                 state.push(value);
+            }
+            Op::VectorGlobalGet(index) => {
+                let index = index as usize;
+                let low = state.globals.get(index).ok_or(Trap::Inconsistent)?.get();
+                let high = state.global_highs.get(index).and_then(Option::as_ref);
+                let high = high.ok_or(Trap::Inconsistent)?.get();
+                state.push(low);
+                state.push(high);
+            }
+            Op::VectorGlobalSet(index) => {
+                let index = index as usize;
+                let high = state.pop()?;
+                let low = state.pop()?;
+                let cell = state.global_highs.get(index).and_then(Option::as_ref);
+                cell.ok_or(Trap::Inconsistent)?.set(high);
+                state.globals.get(index).ok_or(Trap::Inconsistent)?.set(low);
             }
             Op::GlobalSet(index, _) => {
                 let value = state.pop()?;
@@ -1576,21 +1666,65 @@ fn dispatch(funcs: &[Func], linked: &Linked, state: &mut State) -> Result<Option
                     return Err(Trap::NullAssertion.into());
                 }
             }
-            Op::FunctionCheck { ty, nullable, cast } => {
+            Op::TypeCheck {
+                heap,
+                nullable,
+                cast,
+            } => {
                 let value = state.pop()?;
-                let matches = match value.checked_sub(1) {
-                    None => nullable,
-                    Some(index) => signature(funcs, linked, index as usize)? == ty,
-                };
+                let matches = matches_heap(funcs, linked, state, value, heap, nullable)?;
                 if !cast {
                     state.push(u64::from(matches));
                 } else if matches {
                     state.push(value);
-                } else if value == super::NULL_REF {
+                } else if value == super::NULL_REF
+                    && matches!(
+                        heap,
+                        Heap::FuncType(_) | Heap::Gc(GcHeap::StructType(_) | GcHeap::ArrayType(_))
+                    )
+                {
+                    // The engine words a null cast to a defined type as an access.
                     return Err(Trap::NullCast.into());
                 } else {
                     return Err(Trap::CastFailure.into());
                 }
+            }
+            Op::BrOnCast {
+                branch,
+                heap,
+                nullable,
+                fail,
+            } => {
+                let value = *state.stack.last().ok_or(Trap::Inconsistent)?;
+                if matches_heap(funcs, linked, state, value, heap, nullable)? != fail {
+                    branch!(branch);
+                }
+            }
+            Op::RefEq => {
+                let (second, first) = (state.pop()?, state.pop()?);
+                state.push(u64::from(first == second));
+            }
+            Op::RefI31 => {
+                let value = state.pop()? as u32;
+                state.push(gc::i31_slot(value));
+            }
+            Op::I31Get { signed } => {
+                let bits = state.pop()?;
+                let handle = gc::handle(bits).ok_or(Trap::NullI31Get)?;
+                let value = handle & (gc::I31 - 1);
+                state.push(u64::from(if signed {
+                    ((value << 1) as i32 >> 1) as u32
+                } else {
+                    value
+                }));
+            }
+            Op::Gc(op) if op.needs_embedding() => {
+                state.tick()?;
+                host!(state.gc_request(op).map_err(Stop::from));
+            }
+            Op::Gc(op) => state.gc_op(op)?,
+            Op::Atomic { atomic, offset } => {
+                host!(state.atomic_op(atomic, offset).map_err(Stop::from));
             }
             Op::RefIsNull => {
                 let value = state.pop()?;
@@ -1599,6 +1733,7 @@ fn dispatch(funcs: &[Func], linked: &Linked, state: &mut State) -> Result<Option
             Op::Const(value) | Op::Number(value, _) => state.push(value),
             Op::Numeric(op) => numeric::execute(op, &mut state.stack)?,
             Op::TruncSat(op) => numeric::truncate_saturating(op, &mut state.stack)?,
+            Op::Wide(op) => numeric::wide(op, &mut state.stack)?,
         }
     }
 }

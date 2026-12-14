@@ -113,7 +113,7 @@ fn vm_preparation_rejects_stale_or_erased_import_contracts() {
     };
     for plan in [Signatures::default(), valid] {
         assert!(matches!(
-            Instance::prepare_vm(&bytes, make_imports(), limits(), plan),
+            Instance::prepare_vm(&bytes, make_imports(), limits(), plan, Default::default()),
             Err(InstantiateError::Unsupported(_))
         ));
     }

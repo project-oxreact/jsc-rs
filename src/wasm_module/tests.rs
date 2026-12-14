@@ -187,9 +187,6 @@ pub(super) enum Expect {
     Malformed(String),
     /// Unsupported; the engine accepts it.
     Unsupported,
-    /// Unsupported, and the engine may reject it: it goes through the
-    /// engine's extended constant expression parser, which is not modelled.
-    Unclaimed,
 }
 
 pub(super) struct Case {
@@ -203,14 +200,6 @@ fn ok(name: &str, bytes: Vec<u8>) -> Case {
         name: name.into(),
         bytes,
         expect: Expect::Ok,
-    }
-}
-
-fn unclaimed(name: &str, bytes: Vec<u8>) -> Case {
-    Case {
-        name: name.into(),
-        bytes,
-        expect: Expect::Unclaimed,
     }
 }
 
@@ -604,19 +593,10 @@ fn type_cases(cases: &mut Vec<Case>) {
         ("sub", vec![1, 0x50, 0, 0x5f, 0]),
         ("sub final", vec![1, 0x4f, 0, 0x5f, 0]),
     ] {
-        cases.push(unsupported(
-            &format!("gc type {label}"),
-            only(1, &definition),
-        ));
+        cases.push(ok(&format!("gc type {label}"), only(1, &definition)));
     }
-    cases.push(unsupported(
-        "v128 parameter",
-        only(1, &[1, 0x60, 1, 0x7b, 0]),
-    ));
-    cases.push(unsupported(
-        "anyref parameter",
-        only(1, &[1, 0x60, 1, 0x6e, 0]),
-    ));
+    cases.push(ok("v128 parameter", only(1, &[1, 0x60, 1, 0x7b, 0])));
+    cases.push(ok("anyref parameter", only(1, &[1, 0x60, 1, 0x6e, 0])));
     cases.push(ok("exnref result", only(1, &[1, 0x60, 0, 1, 0x69])));
     cases.push(ok(
         "typed reference parameter",
@@ -639,7 +619,7 @@ fn type_cases(cases: &mut Vec<Case>) {
         only(1, &[1, 0x60, 1, 0x63, 0x01, 0]),
         "can't get 0th argument Type",
     ));
-    cases.push(unsupported(
+    cases.push(ok(
         "self-referential typed heap type",
         only(1, &[1, 0x60, 1, 0x63, 0x00, 0]),
     ));
@@ -648,11 +628,11 @@ fn type_cases(cases: &mut Vec<Case>) {
         only(1, &[1, 0x60, 1, 0x63]),
         "can't get 0th argument Type",
     ));
-    cases.push(unsupported(
+    cases.push(ok(
         "anyref heap type",
         only(1, &[1, 0x60, 1, 0x63, 0x6e, 0]),
     ));
-    cases.push(unsupported(
+    cases.push(ok(
         "typed reference global",
         typed(&[section(
             6,
@@ -807,10 +787,7 @@ fn import_cases(cases: &mut Vec<Case>) {
             section(5, &[1, 0, 1]),
         ]),
     ));
-    cases.push(unsupported(
-        "import table of anyref",
-        import(&[1, 0x6e, 0, 1]),
-    ));
+    cases.push(ok("import table of anyref", import(&[1, 0x6e, 0, 1])));
 }
 
 fn function_table_memory_cases(cases: &mut Vec<Case>) {
@@ -905,7 +882,7 @@ fn function_table_memory_cases(cases: &mut Vec<Case>) {
         "table with initializer",
         only(4, &[1, 0x40, 0, FUNCREF, 0, 1, 0xd0, FUNCREF, 0x0b]),
     ));
-    cases.push(unsupported("table of eqref", only(4, &[1, 0x6d, 0, 1])));
+    cases.push(ok("table of eqref", only(4, &[1, 0x6d, 0, 1])));
 
     cases.push(ok("no memories", only(5, &[0])));
     cases.push(ok("memory", only(5, &[1, 0, 1])));
@@ -1065,13 +1042,15 @@ fn global_cases(cases: &mut Vec<Case>) {
         global(&[I32, 0, 0x41, 0]),
         "can't get init_expr's end opcode",
     ));
-    cases.push(unclaimed(
+    cases.push(bad(
         "global init followed by unreachable",
         global(&[I32, 0, 0x41, 0, 0x00, 0x0b]),
+        "Invalid instruction for constant expression",
     ));
-    cases.push(unclaimed(
+    cases.push(bad(
         "global init followed by i32.add",
         global(&[I32, 0, 0x41, 1, 0x6a, 0x0b]),
+        "can't pop empty stack in binary left",
     ));
     cases.push(bad(
         "global type mismatch",
@@ -1145,28 +1124,22 @@ fn global_cases(cases: &mut Vec<Case>) {
         global(&[FUNCREF, 0, 0xd2, 0, 0x0b]),
         "ref.func index 0 exceeds the number of functions 0",
     ));
-    cases.push(unsupported(
+    cases.push(ok(
         "global extended constant expression",
         global(&[I32, 0, 0x41, 1, 0x41, 2, 0x6a, 0x0b]),
     ));
-    cases.push(unsupported(
+    cases.push(ok(
         "global v128",
         global(&[
             0x7b, 0, 0xfd, 0x0c, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x0b,
         ]),
     ));
-    cases.push(unsupported(
-        "global anyref",
-        global(&[0x6e, 0, 0xd0, 0x6e, 0x0b]),
-    ));
+    cases.push(ok("global anyref", global(&[0x6e, 0, 0xd0, 0x6e, 0x0b])));
     cases.push(ok(
         "ref.null of a defined type",
         typed(&[section(6, &[1, FUNCREF, 0, 0xd0, 0, 0x0b])]),
     ));
-    cases.push(unsupported(
-        "ref.null of eq",
-        global(&[0x6d, 0, 0xd0, 0x6d, 0x0b]),
-    ));
+    cases.push(ok("ref.null of eq", global(&[0x6d, 0, 0xd0, 0x6d, 0x0b])));
 }
 
 fn export_start_cases(cases: &mut Vec<Case>) {
@@ -1527,14 +1500,14 @@ fn element_cases(cases: &mut Vec<Case>) {
         with(&funcref_table, &cat(&[&[1, 5, EXTERNREF], &[1, 0xd2, 0, 0x0b]])),
         "Element section's 0th element's init_expr opcode of type Ref doesn't match element's type RefNull",
     ));
-    cases.push(unsupported(
+    cases.push(ok(
         "element extended constant expression",
         with(
             &funcref_table,
             &cat(&[&[1, 0], &[0x41, 1, 0x41, 2, 0x6a, 0x0b], &[0]]),
         ),
     ));
-    cases.push(unsupported(
+    cases.push(ok(
         "element of anyref",
         with(&funcref_table, &[1, 5, 0x6e, 0]),
     ));
@@ -1706,7 +1679,7 @@ fn data_cases(cases: &mut Vec<Case>) {
         only(11, &[2, 1, 1, 7, 1, 5]),
         "can't get data bytes from 1th Data segment",
     ));
-    cases.push(unsupported(
+    cases.push(ok(
         "data extended constant expression",
         with_memory(&cat(&[&[1, 0], &[0x41, 1, 0x41, 2, 0x6a, 0x0b], &[0]])),
     ));
@@ -1788,9 +1761,7 @@ fn corpus_agrees_with_expectations() {
             (Expect::Malformed(message), Err(error)) => {
                 error.kind == ErrorKind::Malformed && error.message == *message
             }
-            (Expect::Unsupported | Expect::Unclaimed, Err(error)) => {
-                error.kind == ErrorKind::Unsupported
-            }
+            (Expect::Unsupported, Err(error)) => error.kind == ErrorKind::Unsupported,
             _ => false,
         };
         if !agrees {
@@ -2046,14 +2017,8 @@ fn display_matches_the_engine_wording() {
     let error = parse(&cat(&[&HEADER, &[13, 0]])).unwrap_err();
     assert_eq!(error.kind, ErrorKind::Malformed);
     assert!(error.to_string().contains("Exception section's count"));
-    // A v128 parameter still requires SIMD support.
-    let error = parse(&cat(&[&HEADER, &[1, 5, 1, 0x60, 1, 0x7b, 0]])).unwrap_err();
-    assert_eq!(error.kind, ErrorKind::Unsupported);
-    assert!(
-        error
-            .to_string()
-            .starts_with("unsupported WebAssembly feature at byte")
-    );
+    // A v128 parameter is part of a signature.
+    assert!(parse(&cat(&[&HEADER, &[1, 5, 1, 0x60, 1, 0x7b, 0]])).is_ok());
 }
 
 #[test]

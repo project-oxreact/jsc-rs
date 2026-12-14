@@ -4229,8 +4229,7 @@ fn drive_in_place<B: ScriptHost>(
                 let due = requested.is_none()
                     && realm.scopes_due()
                     && stack.frames.len() > stack.live.len() + stack.free.len();
-                if let Some(scope) =
-                    requested.or(due.then_some(crate::heap::CollectionScope::Full))
+                if let Some(scope) = requested.or(due.then_some(crate::heap::CollectionScope::Full))
                 {
                     // GC sees the heap's counted roots. Release expired
                     // scratch registers and unreachable lexical frames first.
