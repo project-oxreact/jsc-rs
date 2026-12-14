@@ -634,6 +634,12 @@ impl Realm {
             false,
         )?;
         array.put(property(INPUT), R::String(input.clone()), true, false)?;
+        if named_groups.is_empty() {
+            array.put(property(GROUPS), Word::UNDEFINED.into(), true, false)?;
+        } else {
+            let groups = self.regex_named_groups_object(matched, input, named_groups, false)?;
+            array.put(property(GROUPS), R::Object(groups), true, false)?;
+        }
         if let Some(indices) = &matched.indices {
             let count = u32::try_from(indices.len()).map_err(|_| unsupported(offset))?;
             let R::Object(indices_array) = self.create(Some(count))? else {
@@ -663,17 +669,13 @@ impl Realm {
                 };
                 indices_array.put(PropertyKey::from(index.to_string()), value, true, false)?;
             }
-            if !named_groups.is_empty() {
-                let groups = self.regex_named_groups_object(matched, input, named_groups, true)?;
-                indices_array.put(property(GROUPS), R::Object(groups), true, false)?;
-            }
+            let groups = if named_groups.is_empty() {
+                Word::UNDEFINED.into()
+            } else {
+                R::Object(self.regex_named_groups_object(matched, input, named_groups, true)?)
+            };
+            indices_array.put(property(GROUPS), groups, true, false)?;
             array.put(property(INDICES), R::Object(indices_array), true, false)?;
-        }
-        if named_groups.is_empty() {
-            array.put(property(GROUPS), Word::UNDEFINED.into(), true, false)?;
-        } else {
-            let groups = self.regex_named_groups_object(matched, input, named_groups, false)?;
-            array.put(property(GROUPS), R::Object(groups), true, false)?;
         }
         Ok(R::Object(array))
     }

@@ -159,6 +159,12 @@ enum After {
         action: ConstructorUse,
     },
     Script,
+    /// `new Promise` while its new.target's `prototype` is read by a trap or
+    /// a getter. The executor runs once the promise has that prototype.
+    Construct {
+        new_target: R,
+        executor: R,
+    },
     Callback,
     Job,
     /// A timer's callback, run by the event loop with nobody to catch it.
@@ -403,6 +409,13 @@ impl Tasks {
                 After::Finally { target, original } => {
                     mark(target);
                     mark(original.as_ref().unwrap_or_else(|v| v))
+                }
+                After::Construct {
+                    new_target,
+                    executor,
+                } => {
+                    mark(new_target);
+                    mark(executor);
                 }
                 After::Trap(_)
                 | After::RestoreGlobal(_)
@@ -791,6 +804,13 @@ impl Tasks {
                 if !callable(&first) {
                     return self.fail(realm, "Promise constructor takes a function argument");
                 }
+                if let Some(read) = realm.promise_prototype_read(&receiver) {
+                    let after = After::Construct {
+                        new_target: receiver,
+                        executor: first,
+                    };
+                    return self.read_property(realm, read, after);
+                }
                 let target = realm.construct_promise(&receiver)?;
                 self.after.push(After::Return(target.clone()));
                 self.executor(realm, target, first, UNDEFINED)
@@ -1107,6 +1127,27 @@ impl Tasks {
 
     fn complete(&mut self, realm: &Rc<Realm>, after: After, result: Outcome) -> Result<(), Error> {
         match after {
+            After::Construct {
+                new_target,
+                executor,
+            } => {
+                let made = result.map(|read| realm.promise_from_prototype(read, &new_target));
+                match made {
+                    Ok(Ok(target)) => {
+                        self.after.push(After::Return(target.clone()));
+                        self.executor(realm, target, executor, UNDEFINED)
+                    }
+                    Ok(Err(Error::Property)) => {
+                        self.finish(Err(realm.property_error()?));
+                        Ok(())
+                    }
+                    Ok(Err(error)) => Err(error),
+                    Err(reason) => {
+                        self.finish(Err(reason));
+                        Ok(())
+                    }
+                }
+            }
             After::Pump(iterator) => {
                 self.next = Some(Step::Pump(iterator, None));
                 Ok(())

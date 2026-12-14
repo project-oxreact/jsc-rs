@@ -187,7 +187,8 @@ impl Runtime<'_> {
     fn builtin_tag(receiver: &R) -> Result<String, Error> {
         Ok(match receiver {
             R::String(_) | R::Rope(_) => "String".to_owned(),
-            R::BigInt(_) => "BigInt".to_owned(),
+            // BigInt has no builtin tag: its name comes from @@toStringTag.
+            R::BigInt(_) => "Object".to_owned(),
             R::Scalar(word) if word.is_boolean() => "Boolean".to_owned(),
             R::Scalar(_) => "Number".to_owned(),
             R::Symbol(_) => "Object".to_owned(),
@@ -230,7 +231,7 @@ impl Runtime<'_> {
                         Primitive::Number => "Number".to_owned(),
                         Primitive::Boolean => "Boolean".to_owned(),
                         Primitive::String => "String".to_owned(),
-                        Primitive::BigInt => "BigInt".to_owned(),
+                        Primitive::BigInt => "Object".to_owned(),
                     }
                 } else if object.is_error() {
                     "Error".to_owned()
@@ -441,13 +442,31 @@ impl Runtime<'_> {
             // before any arguments run, even for a virtual method name.
             return Ok(true);
         }
-        // Shell realms have real valueOf properties. Deleting the last
-        // one must leave a missing method, even on primitive receivers.
-        if home == Some(PrototypeKind::Object)
-            && self.realm.globals.shell.get()
-            && key.key()? == PropertyKey::from("valueOf")
-        {
-            return Ok(true);
+        // Every realm has real Object.prototype queries, and shell realms real
+        // conversions too. Deleting the last one must leave a missing method,
+        // even on primitive receivers.
+        if home == Some(PrototypeKind::Object) {
+            let key = key.key()?;
+            let conversions: &[&str] = if self.realm.globals.shell.get() {
+                &["toString", "toLocaleString", "valueOf"]
+            } else {
+                &[]
+            };
+            if [
+                "hasOwnProperty",
+                "isPrototypeOf",
+                "propertyIsEnumerable",
+                "__defineGetter__",
+                "__defineSetter__",
+                "__lookupGetter__",
+                "__lookupSetter__",
+            ]
+            .iter()
+            .chain(conversions)
+            .any(|name| key == PropertyKey::from(*name))
+            {
+                return Ok(true);
+            }
         }
         // A proxy has no virtual join. Even a callable proxy without
         // a get trap must use Get and fall back to its own builtin tag.
