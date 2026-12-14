@@ -64,6 +64,7 @@ pub(super) struct Prototypes {
     pub(super) intl: Value,
     pub(super) intl_locale: Value,
     intl_locale_constructor: Value,
+    pub(super) list_format: Value,
     pub(super) number_format: Value,
     pub(super) number_format_target: Value,
     object_constructor: Value,
@@ -192,6 +193,7 @@ impl Prototypes {
             self.intl,
             self.intl_locale,
             self.intl_locale_constructor,
+            self.list_format,
             self.number_format,
             self.number_format_target,
             self.lookup_getter,
@@ -347,7 +349,8 @@ impl Realm {
             HostConstructor::Error(AGGREGATE_ERROR) => 2.0,
             HostConstructor::Error(SUPPRESSED_ERROR) | HostConstructor::TypedArray(Some(_)) => 3.0,
             HostConstructor::Date => 7.0,
-            HostConstructor::IntlNumberFormat
+            HostConstructor::IntlListFormat
+            | HostConstructor::IntlNumberFormat
             | HostConstructor::TypedArray(None)
             | HostConstructor::FunctionPrototype
             | HostConstructor::Disposable(_)
@@ -1546,6 +1549,7 @@ impl Realm {
             intl: intl.namespace,
             intl_locale: intl.locale_prototype,
             intl_locale_constructor: intl.locale_constructor,
+            list_format: intl.list_format,
             number_format: intl.number_format,
             number_format_target: intl.number_format_target,
             proto_accessors: (getter, setter),

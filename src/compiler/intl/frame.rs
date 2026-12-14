@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
 //! `Intl` intrinsic frames use the caller's stack, budget and exception handlers.
 
+mod list;
+
 use crate::compiler::builtins::Host;
 use crate::compiler::conversion::Hint;
 use crate::compiler::*;
@@ -255,7 +257,7 @@ impl Compiler<'_> {
 }
 
 impl Compiler<'_> {
-    fn number_locales(&mut self) -> Result<(i32, i32)> {
+    fn intl_locales_and_options(&mut self) -> Result<(i32, i32)> {
         let first = FIRST_ARGUMENT as i32;
         let (locales, _) = self.intl_get_canonical_locales(first)?;
         let options = self.intl_host(Host::IntlNumberMethod("options"), &[first + 1])?;
@@ -279,7 +281,7 @@ impl Compiler<'_> {
         } else {
             target
         };
-        let (locales, options) = self.number_locales()?;
+        let (locales, options) = self.intl_locales_and_options()?;
         let system = self.intl_option_text(options, "numberingSystem")?;
         self.intl_host(Host::IntlNumberMethod("numberingSystem"), &[system])?;
         let mut args = vec![target, prototype, locales, system];
@@ -356,7 +358,7 @@ impl Compiler<'_> {
     ) -> Result<(i32, usize)> {
         let first = FIRST_ARGUMENT as i32;
         if name == "supportedLocalesOf" {
-            let (locales, _) = self.number_locales()?;
+            let (locales, _) = self.intl_locales_and_options()?;
             return Ok((self.intl_host(Host::IntlNumberMethod(name), &[locales])?, 2));
         }
         let receiver = first - 1;

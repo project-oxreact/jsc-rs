@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
-//! Realm-owned `Intl` namespace, `Intl.Locale` and `Intl.NumberFormat`.
+//! Realm-owned `Intl` namespace, `Intl.Locale`, `Intl.NumberFormat` and `Intl.ListFormat`.
 //!
 //! The namespace and the `Locale` constructor/prototype are installed per realm, so their
 //! identity, `new.target` handling and branding are realm-local. The locale itself is a
@@ -8,16 +8,18 @@
 //! `IntlObject.cpp`, `IntlLocale.cpp`, `IntlLocaleConstructor.cpp` and
 //! `IntlLocalePrototype.cpp` at the pinned revision; the notices are in `src/intl.rs`.
 
+mod list;
 mod number;
 use super::*;
 use crate::intl::{Locale, LocaleOptions};
 use crate::property::Descriptor;
 use std::rc::Rc;
 
-/// Realm-owned branded slots. Neither table roots its keys.
+/// Realm-owned branded slots. These tables do not root their keys.
 #[derive(Default)]
 pub(super) struct LocaleSlots {
     locales: RefCell<HashMap<Value, Rc<Locale>>>,
+    lists: RefCell<HashMap<Value, list::Formatter>>,
     numbers: RefCell<HashMap<Value, Rc<number::Formatter>>>,
 }
 
@@ -31,6 +33,7 @@ impl LocaleSlots {
     }
 
     pub(super) fn retain(&self, mut live: impl FnMut(Value) -> bool) {
+        self.lists.borrow_mut().retain(|id, _| live(*id));
         self.numbers.borrow_mut().retain(|id, _| live(*id));
         self.locales.borrow_mut().retain(|id, _| live(*id));
     }
@@ -39,6 +42,7 @@ impl LocaleSlots {
 /// The realm roots the `Intl` namespace owns.
 pub(super) struct IntlRoots {
     pub(super) namespace: Value,
+    pub(super) list_format: Value,
     pub(super) number_format: Value,
     pub(super) number_format_target: Value,
     pub(super) locale_prototype: Value,
@@ -156,7 +160,9 @@ impl Realm {
             define(number_format, name, method(name)?, true)?;
         }
         define(number_format, "constructor", ctor, true)?;
+        let list_format = self.install_list_format(namespace, object, function)?;
         Ok(IntlRoots {
+            list_format,
             number_format,
             number_format_target: method("")?,
             namespace,
