@@ -1230,14 +1230,22 @@ impl<'a, B: ScriptHost> Stack<'a, B> {
                 std::mem::swap(&mut self.tasks.queue, &mut self.tasks.imports);
             }
             // Ready cleanup jobs precede timers, even zero-delay timers
-            // registered before the collection. Give cleanup its own
-            // continuation so its reactions drain before the next timer.
+            // registered before the collection. Already-notified waitAsync
+            // completions signaled before the collection retain FIFO order
+            // ahead of that cleanup turn.
             if self.tasks.queue.is_empty()
                 && self.tasks.wasm.is_empty()
-                && let Some(registry) = realm.next_registry()?
+                && let Some(cutoff) = realm.registry_ready_serial()?
             {
-                realm.clear_kept_objects()?;
-                return self.tasks.cleanup(realm, registry);
+                if !self.tasks.waits.is_empty()
+                    && self.tasks.deliver_ready_wait_before(realm, cutoff)?
+                {
+                    return Ok(());
+                }
+                if let Some(registry) = realm.next_registry()? {
+                    realm.clear_kept_objects()?;
+                    return self.tasks.cleanup(realm, registry);
+                }
             }
             // An atomic wakeup is a host turn, not a microtask. Each
             // settlement gets a checkpoint before the next wakeup.

@@ -1094,3 +1094,150 @@ fn pause_histogram_merge_handles_empty_and_disjoint_ranges() {
     assert!(a.percentile_upper_ns(50.0) <= a.percentile_upper_ns(95.0));
     assert!(a.percentile_upper_ns(95.0) <= a.max_ns);
 }
+
+#[test]
+fn peak_live_bytes_captures_untracked_interior_growth_before_reclamation() {
+    struct SharedGrowth(StdCell<usize>);
+    impl Trace for SharedGrowth {
+        fn trace(&self, _tracer: &mut Tracer<'_, Self>) {}
+        fn cost(&self) -> usize {
+            self.0.get()
+        }
+    }
+
+    let mut heap = Heap::<SharedGrowth>::new();
+    let h = heap.alloc(SharedGrowth(StdCell::new(64))).unwrap();
+    heap.get(h).unwrap().0.set(16_384);
+    let report = heap.collect();
+    assert_eq!(report.freed_cells, 1);
+    assert_eq!(report.freed_bytes, 16_384);
+    assert_eq!(report.live_bytes, 0);
+    let telemetry = heap.telemetry();
+    assert_eq!(telemetry.live_bytes, 0);
+    assert_eq!(telemetry.peak_live_bytes, 16_384);
+    assert_eq!(telemetry.total_freed_bytes, 16_384);
+}
+
+#[test]
+fn pause_histogram_is_fixed_size_and_deterministic_across_bucket_edges() {
+    assert_eq!(
+        size_of::<PauseHistogram>(),
+        4 * size_of::<u64>() + PauseHistogram::BUCKETS * size_of::<u64>()
+    );
+    let mut hist = PauseHistogram::default();
+    assert_eq!(hist.mean_ns(), 0);
+    assert_eq!(hist.percentile_upper_ns(50.0), 0);
+
+    // Deterministic synthetic samples spanning bucket edges and overflow.
+    let edges = [
+        0u64,
+        1,
+        127,
+        128,
+        255,
+        256,
+        1_024,
+        65_536,
+        1u64 << 37,
+        u64::MAX,
+    ];
+    for i in 0..10_000u64 {
+        let sample = edges[(i as usize) % edges.len()];
+        hist.record(sample);
+    }
+    assert_eq!(hist.count, 10_000);
+    assert_eq!(hist.min_ns, 0);
+    assert_eq!(hist.max_ns, u64::MAX);
+    assert_eq!(hist.buckets.iter().sum::<u64>(), 10_000);
+    // Bucket 0 receives 0, 1, 127 (3 of 10 samples -> 3000).
+    assert_eq!(hist.buckets[0], 3_000);
+    // Bucket 1 ([128, 256)) receives 128, 255 (2 of 10 -> 2000).
+    assert_eq!(hist.buckets[1], 2_000);
+    // Overflow bucket receives 2^37 and u64::MAX (2 of 10 -> 2000).
+    assert_eq!(hist.buckets[PauseHistogram::BUCKETS - 1], 2_000);
+    assert_eq!(hist.percentile_upper_ns(30.0), 128);
+    assert_eq!(hist.percentile_upper_ns(50.0), 256);
+    assert_eq!(hist.percentile_upper_ns(100.0), u64::MAX);
+}
+
+#[test]
+fn liveness_records_payload_weak_refs_separately_from_heap_weaks() {
+    #[derive(Default)]
+    struct WeakRefCell {
+        target: Option<Handle>,
+    }
+    impl Trace for WeakRefCell {
+        fn trace(&self, _tracer: &mut Tracer<'_, Self>) {}
+        fn prune(&mut self, live: &Liveness<'_>) {
+            if self.target.is_some_and(|h| !live.is_live(h)) {
+                self.target = None;
+                live.record_weak_ref_cleared();
+            }
+        }
+    }
+
+    let mut heap = Heap::<WeakRefCell>::new();
+    let live_target = heap.alloc(WeakRefCell::default()).unwrap();
+    let live_target_root = heap.add_root(live_target).unwrap();
+    let dead_target = heap.alloc(WeakRefCell::default()).unwrap();
+    let heap_weak = heap.new_weak(dead_target).unwrap();
+
+    let surviving_ref = heap
+        .alloc(WeakRefCell {
+            target: Some(live_target),
+        })
+        .unwrap();
+    let cleared_ref_a = heap
+        .alloc(WeakRefCell {
+            target: Some(dead_target),
+        })
+        .unwrap();
+    let cleared_ref_b = heap
+        .alloc(WeakRefCell {
+            target: Some(dead_target),
+        })
+        .unwrap();
+    let r1 = heap.add_root(surviving_ref).unwrap();
+    let r2 = heap.add_root(cleared_ref_a).unwrap();
+    let r3 = heap.add_root(cleared_ref_b).unwrap();
+
+    // First collection clears 1 Heap weak handle and 2 payload weak refs separately.
+    let first = heap.collect();
+    assert_eq!(first.weaks_cleared, 1);
+    assert_eq!(first.weak_refs_cleared, 2);
+    assert_eq!(heap.weak_get(heap_weak), Ok(None));
+    assert_eq!(heap.get(surviving_ref).unwrap().target, Some(live_target));
+    assert_eq!(heap.get(cleared_ref_a).unwrap().target, None);
+    assert_eq!(heap.get(cleared_ref_b).unwrap().target, None);
+
+    // Second collection must not duplicate counts or clear the surviving ref.
+    let second = heap.collect();
+    assert_eq!(second.weaks_cleared, 0);
+    assert_eq!(second.weak_refs_cleared, 0);
+    assert_eq!(heap.get(surviving_ref).unwrap().target, Some(live_target));
+
+    // Releasing the surviving target's root clears exactly 1 more payload weak ref.
+    heap.remove_root(live_target_root).unwrap();
+    let third = heap.collect();
+    assert_eq!(third.weaks_cleared, 0);
+    assert_eq!(third.weak_refs_cleared, 1);
+    assert_eq!(heap.get(surviving_ref).unwrap().target, None);
+
+    let telemetry = heap.telemetry();
+    assert_eq!(telemetry.total_weaks_cleared, 1);
+    assert_eq!(telemetry.total_weak_refs_cleared, 3);
+
+    // Telemetry::merge sums both counters independently.
+    let mut merged = Telemetry::default();
+    merged.merge(&telemetry);
+    merged.merge(&telemetry);
+    assert_eq!(merged.total_weaks_cleared, 2);
+    assert_eq!(merged.total_weak_refs_cleared, 6);
+
+    for root in [r1, r2, r3] {
+        heap.remove_root(root).unwrap();
+    }
+    heap.release_weak(heap_weak).unwrap();
+    assert_eq!(heap.collect().live_cells, 0);
+    heap.verify().unwrap();
+}

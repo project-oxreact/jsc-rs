@@ -472,7 +472,8 @@ impl Trace for Object {
             Some(Collection::Registry(registry)) => registry.prune(live),
             Some(Collection::Weak(table)) => table.entries.retain(|key, _| live.is_live(*key)),
             Some(Collection::WeakRef(slot)) if slot.is_some_and(|h| !live.is_live(h)) => {
-                *slot = None
+                *slot = None;
+                live.record_weak_ref_cleared();
             }
             _ => {}
         }

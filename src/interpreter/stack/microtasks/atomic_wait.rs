@@ -25,6 +25,33 @@ impl Tasks {
         Ok(())
     }
 
+    // Deliver an already-notified async wait that was signaled before `cutoff`
+    // without blocking, preserving FIFO host-task order relative to finalizers.
+    pub(super) fn deliver_ready_wait_before(
+        &mut self,
+        realm: &Rc<Realm>,
+        cutoff: u64,
+    ) -> Result<bool, Error> {
+        let serial = realm.wait_signal.snapshot().min(cutoff);
+        let Some((index, _)) = self
+            .waits
+            .iter()
+            .enumerate()
+            .filter_map(|(i, w)| {
+                let order = w.ticket.order().filter(|&n| n <= serial)?;
+                (!w.ticket.timed_out()).then_some((i, order))
+            })
+            .min_by_key(|&(_, order)| order)
+        else {
+            return Ok(false);
+        };
+        let wait = self.waits.remove(index);
+        realm.clear_kept_objects()?;
+        self.after.push(After::Job);
+        self.settle(realm, wait.promise, false, R::text("ok"))?;
+        Ok(true)
+    }
+
     // Return false when the next event is an ordinary shell timer.
     pub(super) fn wait_turn(&mut self, realm: &Rc<Realm>) -> Result<bool, Error> {
         let start = Instant::now();
