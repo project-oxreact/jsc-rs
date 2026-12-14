@@ -6,4 +6,5 @@
 //! `IntlObject.cpp` `CanonicalizeLocaleList` and `IntlLocale.cpp` `initializeLocale`. The
 //! canonicalization and validation themselves stay in [`crate::intl`].
 
+mod collator;
 mod frame;

@@ -265,7 +265,7 @@
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 compile_error!("the `system-icu` feature loads ICU with dlopen and supports Linux and macOS only");
 
-mod icu;
+pub(crate) mod icu;
 
 use crate::calendar::{
     self, GregorianDateTimeFields, Int64Milliseconds, LocalTimeOffset, MAX_ECMASCRIPT_TIME,

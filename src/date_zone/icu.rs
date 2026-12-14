@@ -166,7 +166,11 @@ fn symbol_named<F: Copy>(library: NonNull<c_void>, name: &CStr) -> Result<F, Str
 }
 
 /// Resolves the `ucal_*` symbol for this platform: versioned on Linux, plain on macOS.
-fn symbol<F: Copy>(library: NonNull<c_void>, name: &str, version: u32) -> Result<F, String> {
+pub(crate) fn symbol<F: Copy>(
+    library: NonNull<c_void>,
+    name: &str,
+    version: u32,
+) -> Result<F, String> {
     #[cfg(target_os = "linux")]
     let resolved = format!("{name}_{version}");
     #[cfg(target_os = "macos")]
@@ -180,7 +184,7 @@ fn symbol<F: Copy>(library: NonNull<c_void>, name: &str, version: u32) -> Result
 
 /// Opens the newest Linux ICU this code supports and returns it with its major version.
 #[cfg(target_os = "linux")]
-fn open_library() -> Result<(NonNull<c_void>, u32), String> {
+pub(crate) fn open_library() -> Result<(NonNull<c_void>, u32), String> {
     let mut tried = 0;
     for version in (ICU_VERSION_MIN..=ICU_VERSION_MAX).rev() {
         tried += 1;
@@ -203,7 +207,7 @@ fn open_library() -> Result<(NonNull<c_void>, u32), String> {
 /// The file is in the dyld shared cache on current macOS; opening it by its documented path
 /// works there. A missing library or a missing `u_getVersion` is reported, not worked around.
 #[cfg(target_os = "macos")]
-fn open_library() -> Result<(NonNull<c_void>, u32), String> {
+pub(crate) fn open_library() -> Result<(NonNull<c_void>, u32), String> {
     for file in ["/usr/lib/libicucore.dylib", "libicucore.dylib"] {
         let file = CString::new(file).map_err(|e| e.to_string())?;
         // SAFETY: `file` is a NUL-terminated string that outlives the call; `RTLD_NOW` is 0x2

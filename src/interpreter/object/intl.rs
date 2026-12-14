@@ -8,6 +8,7 @@
 //! `IntlObject.cpp`, `IntlLocale.cpp`, `IntlLocaleConstructor.cpp` and
 //! `IntlLocalePrototype.cpp` at the pinned revision; the notices are in `src/intl.rs`.
 
+mod collator;
 mod number;
 use super::*;
 use crate::intl::{Locale, LocaleOptions};
@@ -19,6 +20,7 @@ use std::rc::Rc;
 pub(super) struct LocaleSlots {
     locales: RefCell<HashMap<Value, Rc<Locale>>>,
     numbers: RefCell<HashMap<Value, Rc<number::Formatter>>>,
+    collators: RefCell<HashMap<Value, Rc<collator::Instance>>>,
 }
 
 impl LocaleSlots {
@@ -31,6 +33,7 @@ impl LocaleSlots {
     }
 
     pub(super) fn retain(&self, mut live: impl FnMut(Value) -> bool) {
+        self.collators.borrow_mut().retain(|id, _| live(*id));
         self.numbers.borrow_mut().retain(|id, _| live(*id));
         self.locales.borrow_mut().retain(|id, _| live(*id));
     }
@@ -39,6 +42,8 @@ impl LocaleSlots {
 /// The realm roots the `Intl` namespace owns.
 pub(super) struct IntlRoots {
     pub(super) namespace: Value,
+    pub(super) collator: Value,
+    pub(super) collator_compare: Value,
     pub(super) number_format: Value,
     pub(super) number_format_target: Value,
     pub(super) locale_prototype: Value,
@@ -147,7 +152,52 @@ impl Realm {
             define(number_format, name, method(name)?, true)?;
         }
         define(number_format, "constructor", ctor, true)?;
+        // Without ICU there is no constructor, and these roots are unused.
+        let collator = self.space.new_object(Some(object))?;
+        let ctor = self.vm_function(function)?;
+        let collator_method = |name| {
+            self.dynamic_intrinsic(
+                function,
+                name,
+                HostConstructor::Builtin(BuiltinFrame::IntlCollatorMethod(name)),
+            )
+        };
+        let collator_compare = collator_method("compare")?;
+        if crate::collator::AVAILABLE {
+            define(
+                ctor,
+                "supportedLocalesOf",
+                collator_method("supportedLocalesOf")?,
+                true,
+            )?;
+            self.name_intrinsic(ctor, function, "Collator", 0.)?;
+            self.host_constructors
+                .borrow_mut()
+                .insert(ctor, HostConstructor::IntlCollator);
+            define(namespace, "Collator", ctor, true)?;
+            define(ctor, "prototype", collator, false)?;
+            self.define_tag(collator, "Intl.Collator")?;
+            self.space.define_own_property(
+                collator,
+                &"compare".into(),
+                &Descriptor::accessor(
+                    Some(collator_method("get compare")?),
+                    None,
+                    Some(false),
+                    Some(true),
+                ),
+            )?;
+            define(
+                collator,
+                "resolvedOptions",
+                collator_method("resolvedOptions")?,
+                true,
+            )?;
+            define(collator, "constructor", ctor, true)?;
+        }
         Ok(IntlRoots {
+            collator,
+            collator_compare,
             number_format,
             number_format_target: method("")?,
             namespace,

@@ -13,6 +13,7 @@ pub mod bigint;
 pub mod buffers;
 pub mod bytecode;
 pub mod calendar;
+mod collator;
 pub mod collections;
 pub mod comparator_sort;
 pub mod compiler;
