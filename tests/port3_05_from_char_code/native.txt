@@ -1,0 +1,12 @@
+numbers 65,65,65535,65,0,0,0
+valueOf
+coercion B
+string C
+symbol throws TypeError Cannot convert a symbol to a number
+bigint throws TypeError Conversion from 'BigInt' to 'number' is not allowed.
+assigns D69
+override mine 1true
+replaced during argument E
+shadowed local 2
+not callable throws TypeError String.fromCharCode is not a function. (In 'String.fromCharCode(1)', 'String.fromCharCode' is 1)
+other realm F

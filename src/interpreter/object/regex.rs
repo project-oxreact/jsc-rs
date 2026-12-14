@@ -537,6 +537,11 @@ impl ObjectRef {
         )
     }
 
+    pub(crate) fn is_own_from_char_code(&self) -> bool {
+        self.host_constructor() == Some(HostConstructor::Builtin(BuiltinFrame::FromCharCode))
+            && self.0.realm.intrinsic_global(self) == Some(self.0.realm.current_global())
+    }
+
     /// Whether calling `exec` on this object could only be observed through its
     /// boolean result, so `test` can match without building the result array.
     pub(crate) fn exec_is_unobservable(&self, exec: &ObjectRef) -> Result<bool, Error> {
