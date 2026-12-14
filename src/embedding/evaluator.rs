@@ -16,6 +16,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, mpsc};
 use std::thread::{Builder, JoinHandle, ThreadId};
+use std::time::Instant;
 
 /// The most evaluator threads alive at once, across all contexts.
 pub(super) const MAX_EVALUATORS: usize = 256;
@@ -47,7 +48,7 @@ pub(super) static EVALUATORS: Pool = Pool::new(MAX_EVALUATORS);
 type Operation = Box<dyn FnOnce(&mut Option<Persistent>) + Send>;
 
 enum Job {
-    Operation(Operation),
+    Operation(Operation, Option<Instant>),
     Script(Script),
 }
 
@@ -155,7 +156,12 @@ impl Evaluator {
                 let mut stats = ScriptStats::default();
                 for job in receiver {
                     match job {
-                        Job::Operation(run) => run(&mut session),
+                        Job::Operation(run, queued) => {
+                            if let Some(queued) = queued {
+                                stats.operation(queued);
+                            }
+                            run(&mut session);
+                        }
                         Job::Script(script) => {
                             let reply = catch_unwind(AssertUnwindSafe(|| {
                                 script.run(session.as_mut().ok_or(Failure::Execution)?, &mut stats)
@@ -208,7 +214,7 @@ impl Evaluator {
         self.sender
             .as_ref()
             .ok_or(Failure::Execution)?
-            .send(Job::Operation(job))
+            .send(Job::Operation(job, self.profile.then(Instant::now)))
             .map_err(|_| Failure::Execution)?;
         answer
             .recv()

@@ -9,6 +9,7 @@ use crate::domjit::{DirectStats, NumericKernel};
 use crate::interpreter::{self, RuntimeValue};
 use crate::values::ValueBits;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 /// Cumulative activity since the retained scalar tier was enabled.
 #[cfg(feature = "baseline-jit")]
@@ -80,7 +81,51 @@ pub struct Rejection {
     pub reason: Handle,
 }
 
+// Optional per-realm telemetry. The host and its resumes are timed apart
+// from the first VM entry. No clock reads when profiling is disabled.
+#[derive(Default)]
+struct ApplicationStats {
+    calls: usize,
+    arguments: usize,
+    begins: usize,
+    callbacks: usize,
+    roots: usize,
+    reused: usize,
+    throws: usize,
+    begin: Duration,
+    convert: Duration,
+    enter: Duration,
+    host: Duration,
+    resume: Duration,
+    root: Duration,
+}
+
+impl Drop for ApplicationStats {
+    fn drop(&mut self) {
+        eprintln!(
+            "jsc-rs application=1 calls={} arguments={} begins={} callbacks={} roots={} reused={} throws={}",
+            self.calls,
+            self.arguments,
+            self.begins,
+            self.callbacks,
+            self.roots,
+            self.reused,
+            self.throws
+        );
+        eprintln!(
+            "jsc-rs begin_ns={} convert_ns={} execution_ns={} host_ns={} resume_ns={} root_ns={}",
+            self.begin.as_nanos(),
+            self.convert.as_nanos(),
+            self.enter.as_nanos(),
+            self.host.as_nanos(),
+            self.resume.as_nanos(),
+            self.root.as_nanos()
+        );
+    }
+}
+
 pub struct Context<H> {
+    profile: Option<Box<ApplicationStats>>,
     owner: Rc<()>,
     scalar_result: Option<Rc<RuntimeValue>>,
     session: Persistent,
@@ -183,6 +228,7 @@ impl<H: FnMut(usize, &[RuntimeValue]) -> Result<Primitive, Primitive>> Context<H
             session.define_global_builtin(&name, &function)?;
         }
         Ok(Self {
+            profile: std::env::var_os("JSCRS_HOST_STATS").map(|_| Box::default()),
             owner: Rc::new(()),
             scalar_result: None,
             session,
@@ -263,8 +309,13 @@ impl<H: FnMut(usize, &[RuntimeValue]) -> Result<Primitive, Primitive>> Context<H
 
     pub fn evaluate(&mut self, source: &[u16], budget: usize) -> Result<Handle, Error> {
         self.check_ready()?;
-        let step = self.session.begin(source, budget)?;
-        self.finish(step)
+        let start = self.profile.as_ref().map(|_| Instant::now());
+        let step = self.session.begin(source, budget);
+        if let (Some(stats), Some(start)) = (&mut self.profile, start) {
+            stats.begins += 1;
+            stats.begin += start.elapsed();
+        }
+        self.finish(step?)
     }
 
     /// Invoke an event callback with undefined as the receiver.
@@ -278,6 +329,7 @@ impl<H: FnMut(usize, &[RuntimeValue]) -> Result<Primitive, Primitive>> Context<H
             return Err(Error::ForeignHandle);
         }
         self.check_ready()?;
+        let start = self.profile.as_ref().map(|_| Instant::now());
         // ForwardBound takes the receiver as its first argument. Build that
         // layout once, on the stack for common signatures.
         let receiver = ValueBits::UNDEFINED.into();
@@ -294,10 +346,19 @@ impl<H: FnMut(usize, &[RuntimeValue]) -> Result<Primitive, Primitive>> Context<H
                 &many
             }
         };
-        let step = self
-            .session
-            .call_forwarded(function.value().clone(), forwarded, budget)?;
-        self.finish(step)
+        let function = function.value().clone();
+        let entered = self.profile.as_mut().zip(start).map(|(stats, start)| {
+            let now = Instant::now();
+            stats.calls += 1;
+            stats.arguments += args.len();
+            stats.convert += now - start;
+            now
+        });
+        let step = self.session.call_forwarded(function, forwarded, budget);
+        if let (Some(stats), Some(entered)) = (&mut self.profile, entered) {
+            stats.enter += entered.elapsed();
+        }
+        self.finish(step?)
     }
 
     fn check_ready(&self) -> Result<(), Error> {
@@ -309,6 +370,7 @@ impl<H: FnMut(usize, &[RuntimeValue]) -> Result<Primitive, Primitive>> Context<H
     }
 
     fn root(&mut self, value: RuntimeValue) -> Handle {
+        let start = self.profile.as_ref().map(|_| Instant::now());
         let owner = Rc::clone(&self.owner);
         // Reuse storage only after the last handle (including clones) is
         // dropped. The spare slot must never retain a heap cell.
@@ -317,16 +379,26 @@ impl<H: FnMut(usize, &[RuntimeValue]) -> Result<Primitive, Primitive>> Context<H
             && let Some(RuntimeValue::Scalar(previous)) = Rc::get_mut(slot)
         {
             *previous = bits;
-            return Handle {
+            let handle = Handle {
                 owner,
                 value: Rc::clone(slot),
             };
+            if let (Some(stats), Some(start)) = (&mut self.profile, start) {
+                stats.roots += 1;
+                stats.reused += 1;
+                stats.root += start.elapsed();
+            }
+            return handle;
         }
         let value = Rc::new(value);
         match *value {
             RuntimeValue::Scalar(_) => self.scalar_result = Some(Rc::clone(&value)),
             RuntimeValue::Object(_) => self.session.inner.track_handle(&value),
             _ => {}
+        }
+        if let (Some(stats), Some(start)) = (&mut self.profile, start) {
+            stats.roots += 1;
+            stats.root += start.elapsed();
         }
         Handle { owner, value }
     }
@@ -340,7 +412,12 @@ impl<H: FnMut(usize, &[RuntimeValue]) -> Result<Primitive, Primitive>> Context<H
         loop {
             match step {
                 Step::Done(Outcome::Value(value)) => return Ok(value),
-                Step::Done(Outcome::Thrown(value)) => return Err(Error::Thrown(self.root(value))),
+                Step::Done(Outcome::Thrown(value)) => {
+                    if let Some(stats) = &mut self.profile {
+                        stats.throws += 1;
+                    }
+                    return Err(Error::Thrown(self.root(value)));
+                }
                 Step::Host(call) if self.manual && call.id == u32::MAX => {
                     let undefined = RuntimeValue::from(ValueBits::UNDEFINED);
                     let callback = call
@@ -360,13 +437,23 @@ impl<H: FnMut(usize, &[RuntimeValue]) -> Result<Primitive, Primitive>> Context<H
                         .id
                         .checked_sub(self.first_host)
                         .ok_or(interpreter::Error::Heap)?;
+                    let start = self.profile.as_ref().map(|_| Instant::now());
                     let answer = (self.host)(index as usize, &call.args);
-                    step = self.session.resume(
-                        answer
-                            .as_ref()
-                            .map(Primitive::to_value)
-                            .map_err(Primitive::to_value),
-                    )?;
+                    let answer = answer
+                        .as_ref()
+                        .map(Primitive::to_value)
+                        .map_err(Primitive::to_value);
+                    let entered = self.profile.as_mut().zip(start).map(|(stats, start)| {
+                        let now = Instant::now();
+                        stats.callbacks += 1;
+                        stats.host += now - start;
+                        now
+                    });
+                    let next = self.session.resume(answer);
+                    if let (Some(stats), Some(entered)) = (&mut self.profile, entered) {
+                        stats.resume += entered.elapsed();
+                    }
+                    step = next?;
                 }
             }
         }
