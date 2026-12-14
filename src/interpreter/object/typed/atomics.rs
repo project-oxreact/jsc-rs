@@ -344,10 +344,28 @@ impl Runtime<'_> {
             Xor => Action::Xor(bits(2)?),
             _ => return Err(Error::Heap),
         };
+        let expected = match action {
+            Action::CompareExchange(expected, _) => Some(expected),
+            _ => None,
+        };
         let old = a
             .atomic_access(index, action)
             .ok_or_else(|| self.throw_type_error(OUT_OF_BOUNDS_VIEW, site))?;
-        if method == Load && a.buffer().is_shared() {
+        // A load and a refused exchange both leave the location as they found
+        // it, so a worker that keeps repeating either one is polling.
+        let polled = match expected {
+            Some(expected) => {
+                let found = match old {
+                    buffers::Value::BigInt64(n) => n as u64,
+                    buffers::Value::BigUint64(n) => n,
+                    buffers::Value::Number(n) => n as i64 as u64,
+                };
+                let unused = 64 - 8 * kind.size() as u32;
+                (found ^ expected) << unused != 0
+            }
+            None => method == Load,
+        };
+        if polled && a.buffer().is_shared() {
             self.realm
                 .agent
                 .shared_load(args[0].object()?.identity(), index, old);
