@@ -116,6 +116,53 @@ def shards(paths: list[str], size: int) -> list[list[str]]:
     return [paths[start : start + size] for start in range(0, len(paths), size)]
 
 
+def validate_plan(paths: list[str], batches: list[list[str]]) -> None:
+    if len(paths) != len(set(paths)):
+        die("selected paths contain duplicates")
+    seen: set[str] = set()
+    for batch in batches:
+        if not batch:
+            die("empty shard in plan")
+        if len(batch) != len(set(batch)):
+            die("duplicate path inside a shard")
+        if seen & set(batch):
+            die("path assigned to more than one shard")
+        seen.update(batch)
+    if seen != set(paths):
+        die("shards do not cover the selected paths exactly")
+
+
+def read_shard_paths(tsv: pathlib.Path) -> list[str] | None:
+    if not tsv.is_file():
+        return None
+    try:
+        import csv
+
+        with open(tsv, encoding="utf-8", newline="") as handle:
+            rows = list(csv.DictReader(handle, delimiter="\t"))
+    except (OSError, csv.Error):
+        return None
+    if not rows or "path" not in rows[0]:
+        return None
+    return [row["path"] for row in rows]
+
+
+def shard_rows_complete(
+    paths: list[str], tsv: pathlib.Path, expected_rows: int | None = None
+) -> str | None:
+    rows = read_shard_paths(tsv)
+    if rows is None:
+        return "missing or unreadable shard TSV"
+    if not rows:
+        return "shard TSV has no data rows"
+    if expected_rows is not None and len(rows) != expected_rows:
+        return f"shard TSV has {len(rows)} rows, expected {expected_rows}"
+    missing = sorted(set(paths) - set(rows))
+    if missing:
+        return "shard TSV missing paths: " + ", ".join(missing[:3])
+    return None
+
+
 def fingerprint(
     *,
     pin: str,
@@ -232,6 +279,7 @@ def run_shard(
         metadata.update(
             status="driver-error",
             exit=process.returncode,
+            signal=(-process.returncode) if process.returncode < 0 else None,
             stderr=process.stderr[-2000:],
             complete=True,
         )
@@ -244,6 +292,11 @@ def run_shard(
     report = read_json(json_path)
     if report is None or "rows" not in report:
         metadata.update(status="driver-error", detail="runner wrote no readable JSON", complete=True)
+        atomic_json(out_dir / f"{name}.json", metadata)
+        return metadata
+    row_error = shard_rows_complete(paths, tsv, len(report["rows"]))
+    if row_error:
+        metadata.update(status="driver-error", detail=row_error, complete=True)
         atomic_json(out_dir / f"{name}.json", metadata)
         return metadata
     metadata.update(
@@ -364,6 +417,7 @@ def main() -> int:
     if not paths:
         die("no non-fixture Test262 paths selected")
     batches = shards(paths, args.shard_size)
+    validate_plan(paths, batches)
     width = max(4, len(str(len(batches))))
     expected = fingerprint(
         pin=args.pin,
@@ -425,16 +479,18 @@ def main() -> int:
     for index, batch in enumerate(batches):
         name = shard_name(index, width)
         record = read_json(out_dir / f"{name}.json")
-        if (
-            args.resume
-            and record is not None
-            and record.get("status") == "complete"
-            and record.get("fingerprint") == expected
-            and record.get("path_hash") == sha256_text("\n".join(batch))
-            and (out_dir / f"{name}.tsv").is_file()
-        ):
-            records.append(record)
-            continue
+        if args.resume and record is not None:
+            same = (
+                record.get("status") == "complete"
+                and record.get("fingerprint") == expected
+                and record.get("path_hash") == sha256_text("\n".join(batch))
+                and shard_rows_complete(
+                    batch, out_dir / f"{name}.tsv", record.get("rows")
+                ) is None
+            )
+            if same:
+                records.append(record)
+                continue
         pending.append((index, batch))
 
     def work(item: tuple[int, list[str]]) -> dict:

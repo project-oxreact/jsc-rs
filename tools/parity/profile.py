@@ -86,6 +86,11 @@ def cpu_record() -> dict:
         flags = re.search(r"^flags\s*:\s*(.+)$", text, re.MULTILINE)
         if flags:
             record["flags"] = sorted(flags.group(1).split())
+        for field in ("cpu family", "model", "stepping", "microcode", "cpu MHz", "cache size"):
+            match = re.search(rf"^{re.escape(field)}\s*:\s*(.+)$", text, re.MULTILINE)
+            if match:
+                key = "model_number" if field == "model" else field.replace(" ", "_")
+                record[key] = match.group(1).strip()
     for governor in (
         pathlib.Path("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"),
         pathlib.Path("/sys/devices/system/cpu/cpufreq/policy0/scaling_governor"),
@@ -198,6 +203,148 @@ def resolve_library(directory: pathlib.Path, name: str) -> pathlib.Path | None:
     return None
 
 
+def file_sha(path: pathlib.Path) -> dict | None:
+    if not path.is_file():
+        return None
+    return {"path": str(path), "sha256": sha256(path), "size": path.stat().st_size}
+
+
+def git_tree(source: pathlib.Path | None) -> str | None:
+    if source is None:
+        return None
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(source), "rev-parse", "HEAD^{tree}"],
+            capture_output=True, text=True, timeout=20,
+        )
+        if result.returncode == 0:
+            return result.stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return None
+
+
+def source_record(repository: pathlib.Path | None, webkit: pathlib.Path | None, pin: pathlib.Path) -> dict:
+    def repo(path: pathlib.Path | None) -> dict | None:
+        if path is None:
+            return None
+        return {
+            "path": str(path),
+            "revision": git_revision(path),
+            "tree": git_tree(path),
+            "dirty": git_dirty(path),
+            "status_sha256": (
+                hashlib.sha256(
+                    subprocess.run(
+                        ["git", "-C", str(path), "status", "--porcelain", "-z"],
+                        capture_output=True, timeout=20,
+                    ).stdout
+                ).hexdigest()
+                if path.is_dir()
+                else None
+            ),
+        }
+
+    files = {}
+    if repository is not None:
+        for name in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml"):
+            record = file_sha(repository / name)
+            if record:
+                files[name] = record
+    return {
+        "repository": repo(repository),
+        "webkit": repo(webkit),
+        "files": files,
+        "pin": file_sha(pin),
+    }
+
+
+def artifact_record(path: pathlib.Path | None) -> dict | None:
+    if path is None or not path.is_file():
+        return None
+    record: dict = {"path": str(path), "sha256": sha256(path)}
+    for label, argv in (
+        ("elf_header", ["readelf", "-h", str(path)]),
+        ("notes", ["readelf", "-n", str(path)]),
+        ("comment", ["readelf", "-p", ".comment", str(path)]),
+    ):
+        try:
+            result = subprocess.run(argv, capture_output=True, text=True, timeout=20)
+            if result.returncode == 0:
+                record[label] = result.stdout.strip().splitlines()[:20]
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return record
+
+
+def compiler_record(shell: pathlib.Path, native: pathlib.Path | None, native_release: pathlib.Path | None) -> dict:
+    env_keys = (
+        "CC", "CXX", "CFLAGS", "CXXFLAGS", "LDFLAGS", "RUSTFLAGS",
+        "CARGO_ENCODED_RUSTFLAGS", "RUSTC_WRAPPER", "RUSTUP_TOOLCHAIN",
+        "CARGO_INCREMENTAL", "CARGO_BUILD_JOBS", "CARGO_PROFILE_DEV_DEBUG",
+        "CARGO_PROFILE_RELEASE_DEBUG", "CARGO_TARGET_DIR",
+    )
+    record: dict = {
+        "environment": {key: os.environ.get(key) for key in env_keys},
+        "rustc": rustc_record().get("rustc"),
+        "cargo": rustc_record().get("cargo"),
+        "candidate_artifact": artifact_record(shell),
+        "native_artifact": artifact_record(native),
+        "cc": None,
+        "cmake_cache": None,
+    }
+    try:
+        cc = subprocess.run(["cc", "--version"], capture_output=True, text=True, timeout=20)
+        if cc.returncode == 0:
+            machine = subprocess.run(["cc", "-dumpmachine"], capture_output=True, text=True, timeout=20).stdout.strip()
+            record["cc"] = {"version": cc.stdout.strip().splitlines()[:3], "target": machine}
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    if native_release:
+        cache = native_release / "CMakeCache.txt"
+        if cache.is_file():
+            keys = []
+            for line in cache.read_text(encoding="utf-8", errors="replace").splitlines():
+                if line.startswith("//") or "=" not in line:
+                    continue
+                if any(token in line for token in (
+                    "CMAKE_C_COMPILER:", "CMAKE_CXX_COMPILER:", "CMAKE_BUILD_TYPE:",
+                    "CMAKE_C_FLAGS", "CMAKE_CXX_FLAGS", "ENABLE_JIT:", "ENABLE_DFG_JIT:",
+                    "ENABLE_FTL_JIT:", "CMAKE_SYSTEM_PROCESSOR:",
+                )):
+                    keys.append(line)
+            record["cmake_cache"] = {
+                "path": str(cache), "sha256": sha256(cache), "entries": sorted(keys),
+            }
+    return record
+
+
+def linked_libraries(records: list[tuple[str, dict | None]]) -> list[dict]:
+    entries = []
+    for label, record in records:
+        if not record or not record.get("exists"):
+            continue
+        for line in record.get("ldd", []):
+            text = line.strip()
+            if "=>" in text:
+                name, rest = text.split("=>", 1)
+                resolved = rest.split("(")[0].strip()
+            else:
+                name, resolved = text.split(" ")[0], text.split("(")[0].strip()
+            if not resolved or resolved == "not" or name.startswith("linux-vdso"):
+                continue
+            path = pathlib.Path(resolved)
+            entry = {"owner": label, "name": name.strip(), "path": str(path)}
+            if path.is_file():
+                entry["resolved"] = str(path.resolve())
+                entry["sha256"] = sha256(path)
+                entry["size"] = path.stat().st_size
+            else:
+                entry["missing"] = True
+            entries.append(entry)
+    return entries
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", help="cargo target directory")
@@ -305,6 +452,14 @@ def main() -> int:
         "pin": str(pin_path) if pin is not None else None,
         "cpu": cpu_record(),
         "toolchain": rustc_record(),
+        "source": source_record(repository, pathlib.Path(options.source) if options.source else None, pin_path),
+        "compiler": compiler_record(shell, native_binary, pathlib.Path(options.native_release) if options.native_release else None),
+        "linked_libraries": linked_libraries([
+            ("candidate_shell", shell_record),
+            ("candidate_library", library_record),
+            ("native_shell", native_record),
+            ("native_library", native_library_record),
+        ]),
         "icu": icu_record(),
         "environment": {
             key: os.environ.get(key)

@@ -103,8 +103,17 @@ def test_unsupported() -> None:
     check(runner.unsupported_reason(unknown) is None, "unknown feature is attempted")
     module = runner.parse_metadata(source("flags: [module]"))
     check(runner.unsupported_reason(module) is None, "module mode is attempted")
-    raw = runner.parse_metadata(source("flags: [raw]\nnegative:\n  phase: parse\n  type: SyntaxError"))
-    check("raw negative" in (runner.unsupported_reason(raw) or ""), "raw negative unsupported")
+    raw_parse = runner.parse_metadata(
+        source("flags: [raw]\nnegative:\n  phase: parse\n  type: SyntaxError")
+    )
+    check(runner.unsupported_reason(raw_parse) is None, "raw parse negative is runnable")
+    raw_runtime = runner.parse_metadata(
+        source("flags: [raw]\nnegative:\n  phase: runtime\n  type: EvalError")
+    )
+    check(
+        "raw negative" in (runner.unsupported_reason(raw_runtime) or ""),
+        "raw runtime negative remains unsupported",
+    )
 
 
 def result(exit_code: int, stdout: str = "", stderr: str = "") -> dict:
@@ -196,6 +205,32 @@ def test_classification() -> None:
         )
         == "parse",
         "module path word does not change parse phase",
+    )
+    exponent = runner.observed_phase(
+        duplicate,
+        result(
+            3,
+            stdout="Exception: SyntaxError: Unexpected token '**'. Ambiguous unary expression in the left hand side of the exponentiation expression; parentheses must be used to disambiguate the expression.",
+        ),
+    )
+    check(exponent == "parse", "exponentiation SyntaxError stays parse")
+    missing_export = runner.parse_metadata(
+        source("flags: [module]\nnegative:\n  phase: resolution\n  type: SyntaxError\n")
+    )
+    missing_export_native = result(
+        3, stdout="Exception: SyntaxError: Indirectly exported binding name 'x' is not found."
+    )
+    missing_export_rust = result(
+        1, stderr='Module error: module "main.js" has no export "x"'
+    )
+    missing_export_result = runner.classify(
+        missing_export, "module", missing_export_native, missing_export_rust
+    )
+    check(missing_export_result["status"] == "pass", "missing export resolution passes")
+    check(
+        missing_export_result["native_phase"] == "resolution"
+        and missing_export_result["rust_phase"] == "resolution",
+        "missing export is resolution",
     )
     missing_link = runner.classify(
         duplicate, "module", missing_link_native, missing_link_rust
@@ -329,6 +364,21 @@ def test_blob_store() -> None:
         )
         self_links = runner.module_links(store, store.read("test/mod/self.js"), "test/mod/self.js")
         check(sorted(self_links) == ["self.js"], "self identity linked once")
+        rewritten = runner.rewrite_entry_refs(
+            b'import "./self.js";\n',
+            "test/mod/self.js",
+            "test/mod/self.js",
+            "self.js",
+        )
+        check(b'./main.js' in rewritten, "Rust entry self import rewritten")
+        nested_entry = b'import "../entry.js";\n'
+        nested_rewritten = runner.rewrite_entry_refs(
+            nested_entry,
+            "test/mod/nested/fixtures/leaf.js",
+            "test/mod/nested/entry.js",
+            "fixtures/leaf.js",
+        )
+        check(b'../main.js' in nested_rewritten, "Rust linked entry import rewritten")
         implicit = runner.module_links(
             store, store.read("test/mod/implicit-a.js"), "test/mod/implicit-a.js"
         )
@@ -368,13 +418,10 @@ def test_blob_store() -> None:
             check(False, "module depth bound enforced")
         except runner.ModuleLinkError as error:
             check(error.kind == "unsupported", "module depth host gap")
-        try:
-            runner.module_links(
-                store, store.read("test/mod/entry-collision.js"), "test/mod/entry-collision.js"
-            )
-            check(False, "entry name collision rejected")
-        except runner.ModuleLinkError as error:
-            check(error.kind == "unsupported", "entry name collision host gap")
+        collision = runner.module_links(
+            store, store.read("test/mod/entry-collision.js"), "test/mod/entry-collision.js"
+        )
+        check(sorted(collision) == ["__entry__.js"], "entry-like fixture is ordinary")
 
         rows = runner.run_case(
             store, "test/mod/missing.js", "/bin/true", "/bin/true", root, 2, set()

@@ -50,7 +50,8 @@ MODULE_PARSE_RE = re.compile(
 )
 MODULE_RESOLUTION_RE = re.compile(
     r"Module error:\s*(?:ambiguous export|cannot resolve|circular\b|unresolved|failed to resolve)"
-    r"|Indirectly exported binding.*(?:cannot be resolved|ambiguous)"
+    r"|Indirectly exported binding.*(?:cannot be resolved|ambiguous|not found)"
+    r"|Module error:.*has no export"
     r"|Cannot find module|module not found",
     re.I,
 )
@@ -382,7 +383,7 @@ def modes_for(meta: dict) -> list[str]:
 
 
 def unsupported_reason(meta: dict, excluded_features: set[str] | None = None) -> str | None:
-    if meta["raw"] and meta["negative"]:
+    if meta["raw"] and meta["negative"] and meta["negative"].get("phase") not in ("parse", "early"):
         return "cannot instrument a raw negative for phase"
     for feature in meta["features"]:
         if feature in (excluded_features or set()):
@@ -579,9 +580,6 @@ def module_specifiers(source: bytes) -> list[str]:
     return sorted(set(found))
 
 
-ENTRY_MODULE = "__entry__.js"
-
-
 def module_links(
     store: BlobStore,
     source: bytes,
@@ -637,10 +635,6 @@ def module_links(
             if blob is None:
                 raise ModuleLinkError("missing-blob", f"module dependency {resolved}")
             relative = posixpath.relpath(chosen, base)
-            if relative == ENTRY_MODULE:
-                raise ModuleLinkError(
-                    "unsupported", f"module dependency collides with entry name: {relative}"
-                )
             found[chosen] = (harness + b"\n" + blob) if harness else blob
             if chosen not in scanned:
                 scanned.add(chosen)
@@ -668,6 +662,27 @@ def has_failure(text: str) -> bool:
     return any(marker in text for marker in FAILURE_MARKERS)
 
 
+def rewrite_entry_refs(
+    data: bytes, file_path: str, entry_path: str, relative_id: str
+) -> bytes:
+    """Rust stdin entry is main.js; rewrite imports that target the entry."""
+    directory = posixpath.dirname(relative_id)
+    target = "main.js" if not directory else posixpath.relpath("main.js", directory)
+    replacement = f'"./{target}"'
+    try:
+        specifiers = module_specifiers(data)
+    except ModuleLinkError:
+        return data
+    for specifier in specifiers:
+        resolved = posixpath.normpath(
+            posixpath.join(posixpath.dirname(file_path), specifier)
+        )
+        if resolved == entry_path or resolved + ".js" == entry_path:
+            data = data.replace(f'"{specifier}"'.encode(), replacement.encode())
+            data = data.replace(f"'{specifier}'".encode(), replacement.encode())
+    return data
+
+
 def run_engine(
     engine: str,
     code: bytes,
@@ -677,27 +692,48 @@ def run_engine(
     timeout: int,
     links: dict[str, bytes] | None = None,
     native_engine: bool = False,
+    entry_path: str = "",
 ) -> dict:
     safe = re.sub(r"[^A-Za-z0-9_.-]", "_", pathlib.Path(engine).name)
     input_data = None
     if mode == "module":
         module_dir = work / f"{safe}-modules-{uuid.uuid4().hex}"
         module_dir.mkdir()
-        entry = module_dir / ENTRY_MODULE
+        base = posixpath.dirname(entry_path)
+        self_id = posixpath.basename(entry_path)
+        if native_engine:
+            entry = module_dir / entry_path
+        else:
+            entry = module_dir / self_id
+        entry.parent.mkdir(parents=True, exist_ok=True)
         entry.write_bytes(code)
+        rust_code = code
         for relative, blob in (links or {}).items():
-            target = module_dir / relative
+            if native_engine:
+                if relative == self_id:
+                    # The entry file already has this identity.
+                    continue
+                target = module_dir / base / relative
+            else:
+                target = module_dir / relative
+                blob = rewrite_entry_refs(
+                    blob, posixpath.join(base, relative), entry_path, relative
+                )
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(blob)
+        if not native_engine:
+            rust_code = rewrite_entry_refs(code, entry_path, entry_path, self_id)
         if native_engine:
             argv = [f"--module-file={entry}"]
             stdin = subprocess.DEVNULL
         else:
             argv = ["-m"]
             for relative in sorted(links or {}):
+                if relative == self_id:
+                    continue
                 argv.extend(["--module-source", f"{relative}={module_dir / relative}"])
             stdin = None
-            input_data = code
+            input_data = rust_code
     else:
         path = work / f"{safe}-{os.getpid()}-{uuid.uuid4().hex}.js"
         path.write_bytes(code)
@@ -920,6 +956,7 @@ def run_case(store: BlobStore, relative: str, native: str, rust: str, work: path
             timeout,
             links=links,
             native_engine=True,
+            entry_path=relative,
         )
         rust_result = run_engine(
             rust,
@@ -930,6 +967,7 @@ def run_case(store: BlobStore, relative: str, native: str, rust: str, work: path
             timeout,
             links=links,
             native_engine=False,
+            entry_path=relative,
         )
         result = classify(meta, mode, native_result, rust_result)
         row.update(**result)
