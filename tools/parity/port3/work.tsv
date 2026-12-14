@@ -1,0 +1,28 @@
+owner	id	needs	verified	deliverable
+01	phases		f34edeb3	Check negative phases using runtime entry and both shells
+01	batch	phases	b4927d99	Read pinned blobs offline in batches
+01	features	batch	8c2d8f81	Replace default feature exclusions with explicit triage
+02	call		60a3bd87	Prepare small Application calls and reuse forwarding code
+02	call-control	call	31052937	Remove duplicated interpreter loop and rerun arithmetic control
+03	names		1036afb7	Implement bounded DisplayNames snapshot
+03	compound	names	431df362	Compose compound language identifiers
+03	name-tests	compound	8b15ac96	Compare paired examples to native snapshots
+03	separators	name-tests	85a0a3fa	Preserve spaces in generated separator records
+04	gregorian		ebff1d40	Support Gregorian partial dates and era conversion
+04	partial	gregorian	b59df706	Project partial date slots into DateTimeFormat
+04	partial-locale	partial	fbd728e9	Connect Gregorian partial locale strings and guard option order
+05	regexp		aa83c416	Guard RegExp.test fast execution
+05	char-code	regexp	746ed2e4	Fast numeric String.fromCharCode for one and two arguments
+05	global-control	char-code	6bc92299	Reproduce sloppy global access through this in the budget workload
+06	segmenter		f48b737c	Implement Segmenter with system ICU
+06	cursors	segmenter	13c7d144	Release cursors and reclaim sparse slots after collection
+07	date-time		a4ace83b	Implement branded PlainDateTime
+07	calendar-slot	date-time gregorian	4537f114	Share calendar lookup across PlainDateTime and partial dates
+08	handles		2666c66e	Use generation-checked protection slots and simplify barriers
+08	reclaim	handles	7fe30eb3	Verify unwind behavior and reclaim sparse trailing slots
+09	json		e5b1d0fa	Bound short string and key reuse to one parse
+09	rooted	json handles	286668dd	Root repeated string cells until parse completion
+10	backoff		7b55dbd1	Back off repeated helper exits in automatic tiering
+10	guard-tests	backoff	cab1a4f0	Check guards after mutations, throws and budget exits
+integration	plurals		68b892ba	Implement PluralRules rounding and selection
+integration	plural-locales	plurals features	2b2e9692	Support Manx and Slovenian category order and ranges
