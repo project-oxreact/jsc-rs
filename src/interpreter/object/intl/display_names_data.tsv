@@ -1,107 +1,3 @@
-en	pattern	long	name	{0} ({1})
-en	pattern	long	separator	{0}, {1}
-en	variant	long	1901	Traditional German orthography
-en	variant	long	1996	German orthography of 1996
-en	variant	long	fonipa	IPA Phonetics
-en	variant	long	oxendict	Oxford English Dictionary spelling
-en	variant	long	posix	Computer
-en	variant	long	valencia	Valencian
-en-US	pattern	long	name	{0} ({1})
-en-US	pattern	long	separator	{0}, {1}
-en-US	variant	long	1901	Traditional German orthography
-en-US	variant	long	1996	German orthography of 1996
-en-US	variant	long	fonipa	IPA Phonetics
-en-US	variant	long	oxendict	Oxford English Dictionary spelling
-en-US	variant	long	posix	Computer
-en-US	variant	long	valencia	Valencian
-en-GB	pattern	long	name	{0} ({1})
-en-GB	pattern	long	separator	{0}, {1}
-en-GB	variant	long	1901	Traditional German orthography
-en-GB	variant	long	1996	German orthography of 1996
-en-GB	variant	long	fonipa	IPA Phonetics
-en-GB	variant	long	oxendict	Oxford English Dictionary spelling
-en-GB	variant	long	posix	Computer
-en-GB	variant	long	valencia	Valencian
-de	pattern	long	name	{0} ({1})
-de	pattern	long	separator	{0}, {1}
-de	variant	long	1901	Alte deutsche Rechtschreibung
-de	variant	long	1996	Neue deutsche Rechtschreibung
-de	variant	long	fonipa	IPA Phonetisch
-de	variant	long	posix	Posix
-de	variant	long	valencia	Valencianisch
-de-DE	pattern	long	name	{0} ({1})
-de-DE	pattern	long	separator	{0}, {1}
-de-DE	variant	long	1901	Alte deutsche Rechtschreibung
-de-DE	variant	long	1996	Neue deutsche Rechtschreibung
-de-DE	variant	long	fonipa	IPA Phonetisch
-de-DE	variant	long	posix	Posix
-de-DE	variant	long	valencia	Valencianisch
-es	pattern	long	name	{0} ({1})
-es	pattern	long	separator	{0}, {1}
-es	variant	long	1901	Ortografía alemana tradicional
-es	variant	long	1996	Ortografía alemana de 1996
-es	variant	long	fonipa	Alfabeto fonético internacional IPA
-es	variant	long	posix	Ordenador
-es	variant	long	valencia	Valenciano
-es-ES	pattern	long	name	{0} ({1})
-es-ES	pattern	long	separator	{0}, {1}
-es-ES	variant	long	1901	Ortografía alemana tradicional
-es-ES	variant	long	1996	Ortografía alemana de 1996
-es-ES	variant	long	fonipa	Alfabeto fonético internacional IPA
-es-ES	variant	long	posix	Ordenador
-es-ES	variant	long	valencia	Valenciano
-fr	pattern	long	name	{0} ({1})
-fr	pattern	long	separator	{0}, {1}
-fr	variant	long	1901	orthographe allemande traditionnelle
-fr	variant	long	1996	orthographe allemande de 1996
-fr	variant	long	fonipa	alphabet phonétique international
-fr	variant	long	posix	informatique
-fr	variant	long	valencia	valencien
-fr-FR	pattern	long	name	{0} ({1})
-fr-FR	pattern	long	separator	{0}, {1}
-fr-FR	variant	long	1901	orthographe allemande traditionnelle
-fr-FR	variant	long	1996	orthographe allemande de 1996
-fr-FR	variant	long	fonipa	alphabet phonétique international
-fr-FR	variant	long	posix	informatique
-fr-FR	variant	long	valencia	valencien
-he	pattern	long	name	{0} ({1})
-he	pattern	long	separator	{0}, {1}
-he	variant	long	1901	כתיב גרמני מסורתי
-he	variant	long	1996	כתיב גרמני משנת 1996
-he	variant	long	fonipa	אלפבית פונטי בינלאומי
-he	variant	long	oxendict	איות מילון אנגלית של אוקספורד
-he	variant	long	posix	מחשב
-he	variant	long	valencia	ולנסיה
-ja	pattern	long	name	{0} ({1})
-ja	pattern	long	separator	{0}、{1}
-ja	variant	long	1901	ドイツ語旧正書法
-ja	variant	long	1996	ドイツ語正書法[1996]
-ja	variant	long	fonipa	国際音声記号
-ja	variant	long	posix	コンピュータ
-ja	variant	long	valencia	バレンシア方言
-ja-JP	pattern	long	name	{0} ({1})
-ja-JP	pattern	long	separator	{0}、{1}
-ja-JP	variant	long	1901	ドイツ語旧正書法
-ja-JP	variant	long	1996	ドイツ語正書法[1996]
-ja-JP	variant	long	fonipa	国際音声記号
-ja-JP	variant	long	posix	コンピュータ
-ja-JP	variant	long	valencia	バレンシア方言
-zh	pattern	long	name	{0}（{1}）
-zh	pattern	long	separator	{0}，{1}
-zh	variant	long	1901	传统德文拼字
-zh	variant	long	1996	1996 年德文拼字
-zh	variant	long	fonipa	国际音标
-zh	variant	long	oxendict	《牛津英语词典》拼法
-zh	variant	long	posix	电脑
-zh	variant	long	valencia	巴伦西亚文
-zh-CN	pattern	long	name	{0}（{1}）
-zh-CN	pattern	long	separator	{0}，{1}
-zh-CN	variant	long	1901	传统德文拼字
-zh-CN	variant	long	1996	1996 年德文拼字
-zh-CN	variant	long	fonipa	国际音标
-zh-CN	variant	long	oxendict	《牛津英语词典》拼法
-zh-CN	variant	long	posix	电脑
-zh-CN	variant	long	valencia	巴伦西亚文
 en	alias	long	arb	ar
 en	alias	long	chi	zh
 en	alias	long	cmn	zh
@@ -122,6 +18,14 @@ en	alias	long	slo	sk
 en	alias	long	swh	sw
 en	alias	long	uzn	uz
 en	alias	long	zsm	ms
+en	pattern	long	name	{0} ({1})
+en	pattern	long	separator	{0}, {1}
+en	variant	long	1901	Traditional German orthography
+en	variant	long	1996	German orthography of 1996
+en	variant	long	fonipa	IPA Phonetics
+en	variant	long	oxendict	Oxford English Dictionary spelling
+en	variant	long	posix	Computer
+en	variant	long	valencia	Valencian
 en	substitute	long	de-AT	1
 en	substitute	long	de-CH	1
 en	substitute	long	en-AU	1
@@ -141,6 +45,7 @@ en	substitute	long	zh-Hant	1
 en	substitute	long	ar-001	1
 en	substitute	long	fa-AF	1
 en	substitute	long	ro-MD	1
+en	substitute	long	sr-ME	1
 en	substitute	long	sw-CD	1
 en	substitute	long	hi-Latn	1
 en	language	long	af	Afrikaans
@@ -213,6 +118,7 @@ en	language	long	zh-Hant	Traditional Chinese
 en	language	long	ar-001	Modern Standard Arabic
 en	language	long	fa-AF	Dari
 en	language	long	ro-MD	Moldavian
+en	language	long	sr-ME	Montenegrin
 en	language	long	sw-CD	Congo Swahili
 en	language	long	hi-Latn	Hindi (Latin)
 en	language	short	en-GB	UK English
@@ -238,6 +144,7 @@ en	language-standard	long	zh-Hant	Chinese (Traditional)
 en	language-standard	long	ar-001	Arabic (world)
 en	language-standard	long	fa-AF	Persian (Afghanistan)
 en	language-standard	long	ro-MD	Romanian (Moldova)
+en	language-standard	long	sr-ME	Serbian (Montenegro)
 en	language-standard	long	sw-CD	Swahili (Congo - Kinshasa)
 en	language-standard	short	de-AT	German (Austria)
 en	language-standard	short	de-CH	German (Switzerland)
@@ -258,6 +165,7 @@ en	language-standard	short	zh-Hant	Chinese (Traditional)
 en	language-standard	short	ar-001	Arabic (world)
 en	language-standard	short	fa-AF	Persian (Afghanistan)
 en	language-standard	short	ro-MD	Romanian (Moldova)
+en	language-standard	short	sr-ME	Serbian (Montenegro)
 en	language-standard	short	sw-CD	Swahili (Congo - Kinshasa)
 en	language-standard	narrow	de-AT	German (Austria)
 en	language-standard	narrow	de-CH	German (Switzerland)
@@ -278,76 +186,338 @@ en	language-standard	narrow	zh-Hant	Chinese (Traditional)
 en	language-standard	narrow	ar-001	Arabic (world)
 en	language-standard	narrow	fa-AF	Persian (Afghanistan)
 en	language-standard	narrow	ro-MD	Romanian (Moldova)
+en	language-standard	narrow	sr-ME	Serbian (Montenegro)
 en	language-standard	narrow	sw-CD	Swahili (Congo - Kinshasa)
-en	region	long	001	world
-en	region	long	150	Europe
-en	region	long	419	Latin America
-en	region	long	AF	Afghanistan
-en	region	long	AQ	Antarctica
-en	region	long	CD	Congo - Kinshasa
-en	region	long	MD	Moldova
-en	region	long	MM	Myanmar (Burma)
-en	region	long	RS	Serbia
+en	region	long	AC	Ascension Island
+en	region	long	AD	Andorra
 en	region	long	AE	United Arab Emirates
+en	region	long	AF	Afghanistan
+en	region	long	AG	Antigua & Barbuda
+en	region	long	AI	Anguilla
+en	region	long	AL	Albania
+en	region	long	AM	Armenia
+en	region	long	AN	Curaçao
+en	region	long	AO	Angola
+en	region	long	AQ	Antarctica
 en	region	long	AR	Argentina
+en	region	long	AS	American Samoa
 en	region	long	AT	Austria
 en	region	long	AU	Australia
+en	region	long	AW	Aruba
+en	region	long	AX	Åland Islands
+en	region	long	AZ	Azerbaijan
+en	region	long	BA	Bosnia & Herzegovina
+en	region	long	BB	Barbados
+en	region	long	BD	Bangladesh
 en	region	long	BE	Belgium
+en	region	long	BF	Burkina Faso
+en	region	long	BG	Bulgaria
+en	region	long	BH	Bahrain
+en	region	long	BI	Burundi
+en	region	long	BJ	Benin
+en	region	long	BL	St. Barthélemy
+en	region	long	BM	Bermuda
+en	region	long	BN	Brunei
+en	region	long	BO	Bolivia
+en	region	long	BQ	Caribbean Netherlands
 en	region	long	BR	Brazil
+en	region	long	BS	Bahamas
+en	region	long	BT	Bhutan
+en	region	long	BU	Myanmar (Burma)
+en	region	long	BV	Bouvet Island
+en	region	long	BW	Botswana
+en	region	long	BY	Belarus
+en	region	long	BZ	Belize
 en	region	long	CA	Canada
+en	region	long	CC	Cocos (Keeling) Islands
+en	region	long	CD	Congo - Kinshasa
+en	region	long	CF	Central African Republic
+en	region	long	CG	Congo - Brazzaville
 en	region	long	CH	Switzerland
+en	region	long	CI	Côte d’Ivoire
+en	region	long	CK	Cook Islands
 en	region	long	CL	Chile
+en	region	long	CM	Cameroon
 en	region	long	CN	China
 en	region	long	CO	Colombia
+en	region	long	CP	Clipperton Island
+en	region	long	CQ	Sark
+en	region	long	CR	Costa Rica
+en	region	long	CS	Serbia
+en	region	long	CU	Cuba
+en	region	long	CV	Cape Verde
+en	region	long	CW	Curaçao
+en	region	long	CX	Christmas Island
+en	region	long	CY	Cyprus
 en	region	long	CZ	Czechia
+en	region	long	DD	Germany
 en	region	long	DE	Germany
+en	region	long	DG	Diego Garcia
+en	region	long	DJ	Djibouti
 en	region	long	DK	Denmark
+en	region	long	DM	Dominica
+en	region	long	DO	Dominican Republic
+en	region	long	DY	Benin
+en	region	long	DZ	Algeria
+en	region	long	EA	Ceuta & Melilla
+en	region	long	EC	Ecuador
+en	region	long	EE	Estonia
 en	region	long	EG	Egypt
+en	region	long	EH	Western Sahara
+en	region	long	ER	Eritrea
 en	region	long	ES	Spain
+en	region	long	ET	Ethiopia
+en	region	long	EU	European Union
+en	region	long	EZ	Eurozone
 en	region	long	FI	Finland
+en	region	long	FJ	Fiji
+en	region	long	FK	Falkland Islands
+en	region	long	FM	Micronesia
+en	region	long	FO	Faroe Islands
 en	region	long	FR	France
+en	region	long	FX	France
+en	region	long	GA	Gabon
 en	region	long	GB	United Kingdom
+en	region	long	GD	Grenada
+en	region	long	GE	Georgia
+en	region	long	GF	French Guiana
+en	region	long	GG	Guernsey
+en	region	long	GH	Ghana
+en	region	long	GI	Gibraltar
+en	region	long	GL	Greenland
+en	region	long	GM	Gambia
+en	region	long	GN	Guinea
+en	region	long	GP	Guadeloupe
+en	region	long	GQ	Equatorial Guinea
 en	region	long	GR	Greece
+en	region	long	GS	South Georgia & South Sandwich Islands
+en	region	long	GT	Guatemala
+en	region	long	GU	Guam
+en	region	long	GW	Guinea-Bissau
+en	region	long	GY	Guyana
 en	region	long	HK	Hong Kong SAR China
+en	region	long	HM	Heard & McDonald Islands
+en	region	long	HN	Honduras
+en	region	long	HR	Croatia
+en	region	long	HT	Haiti
 en	region	long	HU	Hungary
+en	region	long	HV	Burkina Faso
+en	region	long	IC	Canary Islands
 en	region	long	ID	Indonesia
 en	region	long	IE	Ireland
 en	region	long	IL	Israel
+en	region	long	IM	Isle of Man
 en	region	long	IN	India
+en	region	long	IO	British Indian Ocean Territory
+en	region	long	IQ	Iraq
 en	region	long	IR	Iran
+en	region	long	IS	Iceland
 en	region	long	IT	Italy
+en	region	long	JE	Jersey
+en	region	long	JM	Jamaica
+en	region	long	JO	Jordan
 en	region	long	JP	Japan
+en	region	long	KE	Kenya
+en	region	long	KG	Kyrgyzstan
+en	region	long	KH	Cambodia
+en	region	long	KI	Kiribati
+en	region	long	KM	Comoros
+en	region	long	KN	St. Kitts & Nevis
+en	region	long	KP	North Korea
 en	region	long	KR	South Korea
+en	region	long	KW	Kuwait
+en	region	long	KY	Cayman Islands
+en	region	long	KZ	Kazakhstan
+en	region	long	LA	Laos
+en	region	long	LB	Lebanon
+en	region	long	LC	St. Lucia
+en	region	long	LI	Liechtenstein
+en	region	long	LK	Sri Lanka
+en	region	long	LR	Liberia
+en	region	long	LS	Lesotho
+en	region	long	LT	Lithuania
+en	region	long	LU	Luxembourg
+en	region	long	LV	Latvia
+en	region	long	LY	Libya
+en	region	long	MA	Morocco
+en	region	long	MC	Monaco
+en	region	long	MD	Moldova
+en	region	long	ME	Montenegro
+en	region	long	MF	St. Martin
+en	region	long	MG	Madagascar
+en	region	long	MH	Marshall Islands
+en	region	long	MK	North Macedonia
+en	region	long	ML	Mali
+en	region	long	MM	Myanmar (Burma)
+en	region	long	MN	Mongolia
+en	region	long	MO	Macao SAR China
+en	region	long	MP	Northern Mariana Islands
+en	region	long	MQ	Martinique
+en	region	long	MR	Mauritania
+en	region	long	MS	Montserrat
+en	region	long	MT	Malta
+en	region	long	MU	Mauritius
+en	region	long	MV	Maldives
+en	region	long	MW	Malawi
 en	region	long	MX	Mexico
+en	region	long	MY	Malaysia
+en	region	long	MZ	Mozambique
+en	region	long	NA	Namibia
+en	region	long	NC	New Caledonia
+en	region	long	NE	Niger
+en	region	long	NF	Norfolk Island
+en	region	long	NG	Nigeria
+en	region	long	NH	Vanuatu
+en	region	long	NI	Nicaragua
 en	region	long	NL	Netherlands
 en	region	long	NO	Norway
+en	region	long	NP	Nepal
+en	region	long	NR	Nauru
+en	region	long	NU	Niue
 en	region	long	NZ	New Zealand
+en	region	long	OM	Oman
+en	region	long	PA	Panama
 en	region	long	PE	Peru
+en	region	long	PF	French Polynesia
+en	region	long	PG	Papua New Guinea
 en	region	long	PH	Philippines
 en	region	long	PK	Pakistan
 en	region	long	PL	Poland
+en	region	long	PM	St. Pierre & Miquelon
+en	region	long	PN	Pitcairn Islands
+en	region	long	PR	Puerto Rico
+en	region	long	PS	Palestinian Territories
 en	region	long	PT	Portugal
+en	region	long	PW	Palau
+en	region	long	PY	Paraguay
+en	region	long	QA	Qatar
+en	region	long	QO	Outlying Oceania
+en	region	long	RE	Réunion
+en	region	long	RH	Zimbabwe
 en	region	long	RO	Romania
+en	region	long	RS	Serbia
 en	region	long	RU	Russia
+en	region	long	RW	Rwanda
 en	region	long	SA	Saudi Arabia
+en	region	long	SB	Solomon Islands
+en	region	long	SC	Seychelles
+en	region	long	SD	Sudan
 en	region	long	SE	Sweden
 en	region	long	SG	Singapore
+en	region	long	SH	St. Helena
+en	region	long	SI	Slovenia
+en	region	long	SJ	Svalbard & Jan Mayen
+en	region	long	SK	Slovakia
+en	region	long	SL	Sierra Leone
+en	region	long	SM	San Marino
+en	region	long	SN	Senegal
+en	region	long	SO	Somalia
+en	region	long	SR	Suriname
+en	region	long	SS	South Sudan
+en	region	long	ST	São Tomé & Príncipe
+en	region	long	SU	Russia
+en	region	long	SV	El Salvador
+en	region	long	SX	Sint Maarten
+en	region	long	SY	Syria
+en	region	long	SZ	Eswatini
+en	region	long	TA	Tristan da Cunha
+en	region	long	TC	Turks & Caicos Islands
+en	region	long	TD	Chad
+en	region	long	TF	French Southern Territories
+en	region	long	TG	Togo
 en	region	long	TH	Thailand
+en	region	long	TJ	Tajikistan
+en	region	long	TK	Tokelau
+en	region	long	TL	Timor-Leste
+en	region	long	TM	Turkmenistan
+en	region	long	TN	Tunisia
+en	region	long	TO	Tonga
+en	region	long	TP	Timor-Leste
 en	region	long	TR	Türkiye
+en	region	long	TT	Trinidad & Tobago
+en	region	long	TV	Tuvalu
 en	region	long	TW	Taiwan
+en	region	long	TZ	Tanzania
 en	region	long	UA	Ukraine
+en	region	long	UG	Uganda
+en	region	long	UK	United Kingdom
+en	region	long	UM	U.S. Outlying Islands
+en	region	long	UN	United Nations
 en	region	long	US	United States
+en	region	long	UY	Uruguay
+en	region	long	UZ	Uzbekistan
+en	region	long	VA	Vatican City
+en	region	long	VC	St. Vincent & Grenadines
+en	region	long	VD	Vietnam
 en	region	long	VE	Venezuela
+en	region	long	VG	British Virgin Islands
+en	region	long	VI	U.S. Virgin Islands
 en	region	long	VN	Vietnam
+en	region	long	VU	Vanuatu
+en	region	long	WF	Wallis & Futuna
+en	region	long	WS	Samoa
+en	region	long	XA	Pseudo-Accents
+en	region	long	XB	Pseudo-Bidi
+en	region	long	XK	Kosovo
+en	region	long	YD	Yemen
+en	region	long	YE	Yemen
+en	region	long	YT	Mayotte
+en	region	long	YU	Serbia
 en	region	long	ZA	South Africa
+en	region	long	ZM	Zambia
+en	region	long	ZR	Congo - Kinshasa
+en	region	long	ZW	Zimbabwe
 en	region	long	ZZ	Unknown Region
-en	region	short	MM	Myanmar
+en	region	long	001	world
+en	region	long	002	Africa
+en	region	long	003	North America
+en	region	long	005	South America
+en	region	long	009	Oceania
+en	region	long	011	Western Africa
+en	region	long	013	Central America
+en	region	long	014	Eastern Africa
+en	region	long	015	Northern Africa
+en	region	long	017	Middle Africa
+en	region	long	018	Southern Africa
+en	region	long	019	Americas
+en	region	long	021	Northern America
+en	region	long	029	Caribbean
+en	region	long	030	Eastern Asia
+en	region	long	034	Southern Asia
+en	region	long	035	Southeast Asia
+en	region	long	039	Southern Europe
+en	region	long	053	Australasia
+en	region	long	054	Melanesia
+en	region	long	057	Micronesian Region
+en	region	long	061	Polynesia
+en	region	long	142	Asia
+en	region	long	143	Central Asia
+en	region	long	145	Western Asia
+en	region	long	150	Europe
+en	region	long	151	Eastern Europe
+en	region	long	154	Northern Europe
+en	region	long	155	Western Europe
+en	region	long	202	Sub-Saharan Africa
+en	region	long	419	Latin America
+en	region	short	BA	Bosnia
+en	region	short	CC	Cocos Islands
 en	region	short	GB	UK
 en	region	short	HK	Hong Kong
+en	region	short	MM	Myanmar
+en	region	short	MO	Macao
+en	region	short	PN	Pitcairn
+en	region	short	PS	Palestine
+en	region	short	UN	UN
 en	region	short	US	US
-en	region	narrow	MM	Myanmar
+en	region	narrow	BA	Bosnia
+en	region	narrow	CC	Cocos Islands
 en	region	narrow	GB	UK
 en	region	narrow	HK	Hong Kong
+en	region	narrow	MM	Myanmar
+en	region	narrow	MO	Macao
+en	region	narrow	PN	Pitcairn
+en	region	narrow	PS	Palestine
+en	region	narrow	UN	UN
 en	region	narrow	US	US
 en	script	long	Arab	Arabic
 en	script	long	Armn	Armenian
@@ -509,393 +679,15 @@ en	dateTimeField	narrow	hour	hr
 en	dateTimeField	narrow	minute	min
 en	dateTimeField	narrow	second	sec
 en	dateTimeField	narrow	timeZoneName	zone
-en-US	substitute	long	de-AT	1
-en-US	substitute	long	de-CH	1
-en-US	substitute	long	en-AU	1
-en-US	substitute	long	en-CA	1
-en-US	substitute	long	en-GB	1
-en-US	substitute	long	en-US	1
-en-US	substitute	long	es-419	1
-en-US	substitute	long	es-ES	1
-en-US	substitute	long	es-MX	1
-en-US	substitute	long	fr-CA	1
-en-US	substitute	long	fr-CH	1
-en-US	substitute	long	nl-BE	1
-en-US	substitute	long	pt-BR	1
-en-US	substitute	long	pt-PT	1
-en-US	substitute	long	zh-Hans	1
-en-US	substitute	long	zh-Hant	1
-en-US	substitute	long	ar-001	1
-en-US	substitute	long	fa-AF	1
-en-US	substitute	long	ro-MD	1
-en-US	substitute	long	sw-CD	1
-en-US	substitute	long	hi-Latn	1
-en-US	language	long	af	Afrikaans
-en-US	language	long	am	Amharic
-en-US	language	long	ar	Arabic
-en-US	language	long	bg	Bulgarian
-en-US	language	long	bn	Bangla
-en-US	language	long	ca	Catalan
-en-US	language	long	cs	Czech
-en-US	language	long	da	Danish
-en-US	language	long	de	German
-en-US	language	long	de-AT	Austrian German
-en-US	language	long	de-CH	Swiss High German
-en-US	language	long	el	Greek
-en-US	language	long	en	English
-en-US	language	long	fil	Filipino
-en-US	language	long	no	Norwegian
-en-US	language	long	sh	Serbo-Croatian
-en-US	language	long	tl	Tagalog
-en-US	language	long	uz	Uzbek
-en-US	language	long	yue	Cantonese
-en-US	language	long	en-AU	Australian English
-en-US	language	long	en-CA	Canadian English
-en-US	language	long	en-GB	British English
-en-US	language	long	en-US	American English
-en-US	language	long	es	Spanish
-en-US	language	long	es-419	Latin American Spanish
-en-US	language	long	es-ES	European Spanish
-en-US	language	long	es-MX	Mexican Spanish
-en-US	language	long	et	Estonian
-en-US	language	long	fa	Persian
-en-US	language	long	fi	Finnish
-en-US	language	long	fr	French
-en-US	language	long	fr-CA	Canadian French
-en-US	language	long	fr-CH	Swiss French
-en-US	language	long	he	Hebrew
-en-US	language	long	hi	Hindi
-en-US	language	long	hr	Croatian
-en-US	language	long	hu	Hungarian
-en-US	language	long	id	Indonesian
-en-US	language	long	it	Italian
-en-US	language	long	ja	Japanese
-en-US	language	long	ko	Korean
-en-US	language	long	lt	Lithuanian
-en-US	language	long	lv	Latvian
-en-US	language	long	ms	Malay
-en-US	language	long	nb	Norwegian Bokmål
-en-US	language	long	nl	Dutch
-en-US	language	long	nl-BE	Flemish
-en-US	language	long	pl	Polish
-en-US	language	long	pt	Portuguese
-en-US	language	long	pt-BR	Brazilian Portuguese
-en-US	language	long	pt-PT	European Portuguese
-en-US	language	long	ro	Romanian
-en-US	language	long	ru	Russian
-en-US	language	long	sk	Slovak
-en-US	language	long	sl	Slovenian
-en-US	language	long	sr	Serbian
-en-US	language	long	sv	Swedish
-en-US	language	long	sw	Swahili
-en-US	language	long	ta	Tamil
-en-US	language	long	th	Thai
-en-US	language	long	tr	Turkish
-en-US	language	long	uk	Ukrainian
-en-US	language	long	ur	Urdu
-en-US	language	long	vi	Vietnamese
-en-US	language	long	zh	Chinese
-en-US	language	long	zh-Hans	Simplified Chinese
-en-US	language	long	zh-Hant	Traditional Chinese
-en-US	language	long	ar-001	Modern Standard Arabic
-en-US	language	long	fa-AF	Dari
-en-US	language	long	ro-MD	Moldavian
-en-US	language	long	sw-CD	Congo Swahili
-en-US	language	long	hi-Latn	Hindi (Latin)
-en-US	language	short	en-GB	UK English
-en-US	language	short	en-US	US English
-en-US	language	narrow	en-GB	UK English
-en-US	language	narrow	en-US	US English
-en-US	language-standard	long	de-AT	German (Austria)
-en-US	language-standard	long	de-CH	German (Switzerland)
-en-US	language-standard	long	en-AU	English (Australia)
-en-US	language-standard	long	en-CA	English (Canada)
-en-US	language-standard	long	en-GB	English (United Kingdom)
-en-US	language-standard	long	en-US	English (United States)
-en-US	language-standard	long	es-419	Spanish (Latin America)
-en-US	language-standard	long	es-ES	Spanish (Spain)
-en-US	language-standard	long	es-MX	Spanish (Mexico)
-en-US	language-standard	long	fr-CA	French (Canada)
-en-US	language-standard	long	fr-CH	French (Switzerland)
-en-US	language-standard	long	nl-BE	Dutch (Belgium)
-en-US	language-standard	long	pt-BR	Portuguese (Brazil)
-en-US	language-standard	long	pt-PT	Portuguese (Portugal)
-en-US	language-standard	long	zh-Hans	Chinese (Simplified)
-en-US	language-standard	long	zh-Hant	Chinese (Traditional)
-en-US	language-standard	long	ar-001	Arabic (world)
-en-US	language-standard	long	fa-AF	Persian (Afghanistan)
-en-US	language-standard	long	ro-MD	Romanian (Moldova)
-en-US	language-standard	long	sw-CD	Swahili (Congo - Kinshasa)
-en-US	language-standard	short	de-AT	German (Austria)
-en-US	language-standard	short	de-CH	German (Switzerland)
-en-US	language-standard	short	en-AU	English (Australia)
-en-US	language-standard	short	en-CA	English (Canada)
-en-US	language-standard	short	en-GB	English (UK)
-en-US	language-standard	short	en-US	English (US)
-en-US	language-standard	short	es-419	Spanish (Latin America)
-en-US	language-standard	short	es-ES	Spanish (Spain)
-en-US	language-standard	short	es-MX	Spanish (Mexico)
-en-US	language-standard	short	fr-CA	French (Canada)
-en-US	language-standard	short	fr-CH	French (Switzerland)
-en-US	language-standard	short	nl-BE	Dutch (Belgium)
-en-US	language-standard	short	pt-BR	Portuguese (Brazil)
-en-US	language-standard	short	pt-PT	Portuguese (Portugal)
-en-US	language-standard	short	zh-Hans	Chinese (Simplified)
-en-US	language-standard	short	zh-Hant	Chinese (Traditional)
-en-US	language-standard	short	ar-001	Arabic (world)
-en-US	language-standard	short	fa-AF	Persian (Afghanistan)
-en-US	language-standard	short	ro-MD	Romanian (Moldova)
-en-US	language-standard	short	sw-CD	Swahili (Congo - Kinshasa)
-en-US	language-standard	narrow	de-AT	German (Austria)
-en-US	language-standard	narrow	de-CH	German (Switzerland)
-en-US	language-standard	narrow	en-AU	English (Australia)
-en-US	language-standard	narrow	en-CA	English (Canada)
-en-US	language-standard	narrow	en-GB	English (UK)
-en-US	language-standard	narrow	en-US	English (US)
-en-US	language-standard	narrow	es-419	Spanish (Latin America)
-en-US	language-standard	narrow	es-ES	Spanish (Spain)
-en-US	language-standard	narrow	es-MX	Spanish (Mexico)
-en-US	language-standard	narrow	fr-CA	French (Canada)
-en-US	language-standard	narrow	fr-CH	French (Switzerland)
-en-US	language-standard	narrow	nl-BE	Dutch (Belgium)
-en-US	language-standard	narrow	pt-BR	Portuguese (Brazil)
-en-US	language-standard	narrow	pt-PT	Portuguese (Portugal)
-en-US	language-standard	narrow	zh-Hans	Chinese (Simplified)
-en-US	language-standard	narrow	zh-Hant	Chinese (Traditional)
-en-US	language-standard	narrow	ar-001	Arabic (world)
-en-US	language-standard	narrow	fa-AF	Persian (Afghanistan)
-en-US	language-standard	narrow	ro-MD	Romanian (Moldova)
-en-US	language-standard	narrow	sw-CD	Swahili (Congo - Kinshasa)
-en-US	region	long	001	world
-en-US	region	long	150	Europe
-en-US	region	long	419	Latin America
-en-US	region	long	AF	Afghanistan
-en-US	region	long	AQ	Antarctica
-en-US	region	long	CD	Congo - Kinshasa
-en-US	region	long	MD	Moldova
-en-US	region	long	MM	Myanmar (Burma)
-en-US	region	long	RS	Serbia
-en-US	region	long	AE	United Arab Emirates
-en-US	region	long	AR	Argentina
-en-US	region	long	AT	Austria
-en-US	region	long	AU	Australia
-en-US	region	long	BE	Belgium
-en-US	region	long	BR	Brazil
-en-US	region	long	CA	Canada
-en-US	region	long	CH	Switzerland
-en-US	region	long	CL	Chile
-en-US	region	long	CN	China
-en-US	region	long	CO	Colombia
-en-US	region	long	CZ	Czechia
-en-US	region	long	DE	Germany
-en-US	region	long	DK	Denmark
-en-US	region	long	EG	Egypt
-en-US	region	long	ES	Spain
-en-US	region	long	FI	Finland
-en-US	region	long	FR	France
-en-US	region	long	GB	United Kingdom
-en-US	region	long	GR	Greece
-en-US	region	long	HK	Hong Kong SAR China
-en-US	region	long	HU	Hungary
-en-US	region	long	ID	Indonesia
-en-US	region	long	IE	Ireland
-en-US	region	long	IL	Israel
-en-US	region	long	IN	India
-en-US	region	long	IR	Iran
-en-US	region	long	IT	Italy
-en-US	region	long	JP	Japan
-en-US	region	long	KR	South Korea
-en-US	region	long	MX	Mexico
-en-US	region	long	NL	Netherlands
-en-US	region	long	NO	Norway
-en-US	region	long	NZ	New Zealand
-en-US	region	long	PE	Peru
-en-US	region	long	PH	Philippines
-en-US	region	long	PK	Pakistan
-en-US	region	long	PL	Poland
-en-US	region	long	PT	Portugal
-en-US	region	long	RO	Romania
-en-US	region	long	RU	Russia
-en-US	region	long	SA	Saudi Arabia
-en-US	region	long	SE	Sweden
-en-US	region	long	SG	Singapore
-en-US	region	long	TH	Thailand
-en-US	region	long	TR	Türkiye
-en-US	region	long	TW	Taiwan
-en-US	region	long	UA	Ukraine
-en-US	region	long	US	United States
-en-US	region	long	VE	Venezuela
-en-US	region	long	VN	Vietnam
-en-US	region	long	ZA	South Africa
-en-US	region	long	ZZ	Unknown Region
-en-US	region	short	MM	Myanmar
-en-US	region	short	GB	UK
-en-US	region	short	HK	Hong Kong
-en-US	region	short	US	US
-en-US	region	narrow	MM	Myanmar
-en-US	region	narrow	GB	UK
-en-US	region	narrow	HK	Hong Kong
-en-US	region	narrow	US	US
-en-US	script	long	Arab	Arabic
-en-US	script	long	Armn	Armenian
-en-US	script	long	Beng	Bangla
-en-US	script	long	Cyrl	Cyrillic
-en-US	script	long	Deva	Devanagari
-en-US	script	long	Grek	Greek
-en-US	script	long	Hang	Hangul
-en-US	script	long	Hans	Simplified
-en-US	script	long	Hant	Traditional
-en-US	script	long	Hebr	Hebrew
-en-US	script	long	Hira	Hiragana
-en-US	script	long	Jpan	Japanese
-en-US	script	long	Kana	Katakana
-en-US	script	long	Kore	Korean
-en-US	script	long	Latn	Latin
-en-US	script	long	Taml	Tamil
-en-US	script	long	Thai	Thai
-en-US	script	long	Zyyy	Common
-en-US	script	long	Zzzz	Unknown Script
-en-US	currency	long	AED	United Arab Emirates Dirham
-en-US	currency	long	ARS	Argentine Peso
-en-US	currency	long	AUD	Australian Dollar
-en-US	currency	long	BRL	Brazilian Real
-en-US	currency	long	CAD	Canadian Dollar
-en-US	currency	long	CHF	Swiss Franc
-en-US	currency	long	CNY	Chinese Yuan
-en-US	currency	long	CZK	Czech Koruna
-en-US	currency	long	DKK	Danish Krone
-en-US	currency	long	EUR	Euro
-en-US	currency	long	GBP	British Pound
-en-US	currency	long	HKD	Hong Kong Dollar
-en-US	currency	long	HUF	Hungarian Forint
-en-US	currency	long	IDR	Indonesian Rupiah
-en-US	currency	long	ILS	Israeli New Shekel
-en-US	currency	long	INR	Indian Rupee
-en-US	currency	long	JPY	Japanese Yen
-en-US	currency	long	KRW	South Korean Won
-en-US	currency	long	MXN	Mexican Peso
-en-US	currency	long	NOK	Norwegian Krone
-en-US	currency	long	NZD	New Zealand Dollar
-en-US	currency	long	PLN	Polish Zloty
-en-US	currency	long	RUB	Russian Ruble
-en-US	currency	long	SEK	Swedish Krona
-en-US	currency	long	SGD	Singapore Dollar
-en-US	currency	long	THB	Thai Baht
-en-US	currency	long	TRY	Turkish Lira
-en-US	currency	long	TWD	New Taiwan Dollar
-en-US	currency	long	USD	US Dollar
-en-US	currency	long	XXX	Unknown Currency
-en-US	currency	long	ZAR	South African Rand
-en-US	currency	short	AED	AED
-en-US	currency	short	ARS	ARS
-en-US	currency	short	AUD	A$
-en-US	currency	short	BRL	R$
-en-US	currency	short	CAD	CA$
-en-US	currency	short	CHF	CHF
-en-US	currency	short	CNY	CN¥
-en-US	currency	short	CZK	CZK
-en-US	currency	short	DKK	DKK
-en-US	currency	short	EUR	€
-en-US	currency	short	GBP	£
-en-US	currency	short	HKD	HK$
-en-US	currency	short	HUF	HUF
-en-US	currency	short	IDR	IDR
-en-US	currency	short	ILS	₪
-en-US	currency	short	INR	₹
-en-US	currency	short	JPY	¥
-en-US	currency	short	KRW	₩
-en-US	currency	short	MXN	MX$
-en-US	currency	short	NOK	NOK
-en-US	currency	short	NZD	NZ$
-en-US	currency	short	PLN	PLN
-en-US	currency	short	RUB	RUB
-en-US	currency	short	SEK	SEK
-en-US	currency	short	SGD	SGD
-en-US	currency	short	THB	THB
-en-US	currency	short	TRY	TRY
-en-US	currency	short	TWD	NT$
-en-US	currency	short	USD	$
-en-US	currency	short	XXX	¤
-en-US	currency	short	ZAR	ZAR
-en-US	currency	narrow	AED	AED
-en-US	currency	narrow	ARS	$
-en-US	currency	narrow	AUD	$
-en-US	currency	narrow	BRL	R$
-en-US	currency	narrow	CAD	$
-en-US	currency	narrow	CHF	CHF
-en-US	currency	narrow	CNY	¥
-en-US	currency	narrow	CZK	Kč
-en-US	currency	narrow	DKK	kr
-en-US	currency	narrow	EUR	€
-en-US	currency	narrow	GBP	£
-en-US	currency	narrow	HKD	$
-en-US	currency	narrow	HUF	Ft
-en-US	currency	narrow	IDR	Rp
-en-US	currency	narrow	ILS	₪
-en-US	currency	narrow	INR	₹
-en-US	currency	narrow	JPY	¥
-en-US	currency	narrow	KRW	₩
-en-US	currency	narrow	MXN	$
-en-US	currency	narrow	NOK	kr
-en-US	currency	narrow	NZD	$
-en-US	currency	narrow	PLN	zł
-en-US	currency	narrow	RUB	₽
-en-US	currency	narrow	SEK	kr
-en-US	currency	narrow	SGD	$
-en-US	currency	narrow	THB	฿
-en-US	currency	narrow	TRY	₺
-en-US	currency	narrow	TWD	$
-en-US	currency	narrow	USD	$
-en-US	currency	narrow	XXX	¤
-en-US	currency	narrow	ZAR	R
-en-US	calendar	long	buddhist	Buddhist Calendar
-en-US	calendar	long	chinese	Chinese Calendar
-en-US	calendar	long	coptic	Coptic Calendar
-en-US	calendar	long	dangi	Dangi Calendar
-en-US	calendar	long	ethioaa	Ethiopic Amete Alem Calendar
-en-US	calendar	long	ethiopic	Ethiopic Calendar
-en-US	calendar	long	gregory	Gregorian Calendar
-en-US	calendar	long	hebrew	Hebrew Calendar
-en-US	calendar	long	indian	Indian National Calendar
-en-US	calendar	long	islamic	Hijri Calendar
-en-US	calendar	long	islamic-civil	Hijri Calendar (tabular, civil epoch)
-en-US	calendar	long	islamic-rgsa	Hijri Calendar (Saudi Arabia, sighting)
-en-US	calendar	long	islamic-tbla	Hijri Calendar (tabular, astronomical epoch)
-en-US	calendar	long	islamic-umalqura	Hijri Calendar (Umm al-Qura)
-en-US	calendar	long	iso8601	Gregorian Calendar (ISO 8601 Weeks)
-en-US	calendar	long	japanese	Japanese Calendar
-en-US	calendar	long	persian	Persian Calendar
-en-US	calendar	long	roc	Minguo Calendar
-en-US	dateTimeField	long	era	era
-en-US	dateTimeField	long	year	year
-en-US	dateTimeField	long	quarter	quarter
-en-US	dateTimeField	long	month	month
-en-US	dateTimeField	long	weekOfYear	week
-en-US	dateTimeField	long	weekday	day of the week
-en-US	dateTimeField	long	day	day
-en-US	dateTimeField	long	dayPeriod	AM/PM
-en-US	dateTimeField	long	hour	hour
-en-US	dateTimeField	long	minute	minute
-en-US	dateTimeField	long	second	second
-en-US	dateTimeField	long	timeZoneName	time zone
-en-US	dateTimeField	short	year	yr.
-en-US	dateTimeField	short	quarter	qtr.
-en-US	dateTimeField	short	month	mo.
-en-US	dateTimeField	short	weekOfYear	wk.
-en-US	dateTimeField	short	weekday	day of wk.
-en-US	dateTimeField	short	hour	hr.
-en-US	dateTimeField	short	minute	min.
-en-US	dateTimeField	short	second	sec.
-en-US	dateTimeField	short	timeZoneName	zone
-en-US	dateTimeField	narrow	year	yr
-en-US	dateTimeField	narrow	quarter	qtr
-en-US	dateTimeField	narrow	month	mo
-en-US	dateTimeField	narrow	weekOfYear	wk
-en-US	dateTimeField	narrow	weekday	day of wk.
-en-US	dateTimeField	narrow	hour	hr
-en-US	dateTimeField	narrow	minute	min
-en-US	dateTimeField	narrow	second	sec
-en-US	dateTimeField	narrow	timeZoneName	zone
+en-US	same	long	-	en
+en-GB	pattern	long	name	{0} ({1})
+en-GB	pattern	long	separator	{0}, {1}
+en-GB	variant	long	1901	Traditional German orthography
+en-GB	variant	long	1996	German orthography of 1996
+en-GB	variant	long	fonipa	IPA Phonetics
+en-GB	variant	long	oxendict	Oxford English Dictionary spelling
+en-GB	variant	long	posix	Computer
+en-GB	variant	long	valencia	Valencian
 en-GB	substitute	long	de-AT	1
 en-GB	substitute	long	de-CH	1
 en-GB	substitute	long	en-AU	1
@@ -915,6 +707,7 @@ en-GB	substitute	long	zh-Hant	1
 en-GB	substitute	long	ar-001	1
 en-GB	substitute	long	fa-AF	1
 en-GB	substitute	long	ro-MD	1
+en-GB	substitute	long	sr-ME	1
 en-GB	substitute	long	sw-CD	1
 en-GB	substitute	long	hi-Latn	1
 en-GB	language	long	af	Afrikaans
@@ -987,6 +780,7 @@ en-GB	language	long	zh-Hant	Traditional Chinese
 en-GB	language	long	ar-001	Modern Standard Arabic
 en-GB	language	long	fa-AF	Dari
 en-GB	language	long	ro-MD	Moldavian
+en-GB	language	long	sr-ME	Montenegrin
 en-GB	language	long	sw-CD	Congo Swahili
 en-GB	language	long	hi-Latn	Hindi (Latin)
 en-GB	language	short	en-GB	UK English
@@ -1012,6 +806,7 @@ en-GB	language-standard	long	zh-Hant	Chinese (Traditional)
 en-GB	language-standard	long	ar-001	Arabic (world)
 en-GB	language-standard	long	fa-AF	Persian (Afghanistan)
 en-GB	language-standard	long	ro-MD	Romanian (Moldova)
+en-GB	language-standard	long	sr-ME	Serbian (Montenegro)
 en-GB	language-standard	long	sw-CD	Swahili (Congo - Kinshasa)
 en-GB	language-standard	short	de-AT	German (Austria)
 en-GB	language-standard	short	de-CH	German (Switzerland)
@@ -1032,6 +827,7 @@ en-GB	language-standard	short	zh-Hant	Chinese (Traditional)
 en-GB	language-standard	short	ar-001	Arabic (world)
 en-GB	language-standard	short	fa-AF	Persian (Afghanistan)
 en-GB	language-standard	short	ro-MD	Romanian (Moldova)
+en-GB	language-standard	short	sr-ME	Serbian (Montenegro)
 en-GB	language-standard	short	sw-CD	Swahili (Congo - Kinshasa)
 en-GB	language-standard	narrow	de-AT	German (Austria)
 en-GB	language-standard	narrow	de-CH	German (Switzerland)
@@ -1052,76 +848,338 @@ en-GB	language-standard	narrow	zh-Hant	Chinese (Traditional)
 en-GB	language-standard	narrow	ar-001	Arabic (world)
 en-GB	language-standard	narrow	fa-AF	Persian (Afghanistan)
 en-GB	language-standard	narrow	ro-MD	Romanian (Moldova)
+en-GB	language-standard	narrow	sr-ME	Serbian (Montenegro)
 en-GB	language-standard	narrow	sw-CD	Swahili (Congo - Kinshasa)
-en-GB	region	long	001	world
-en-GB	region	long	150	Europe
-en-GB	region	long	419	Latin America
-en-GB	region	long	AF	Afghanistan
-en-GB	region	long	AQ	Antarctica
-en-GB	region	long	CD	Congo - Kinshasa
-en-GB	region	long	MD	Moldova
-en-GB	region	long	MM	Myanmar (Burma)
-en-GB	region	long	RS	Serbia
+en-GB	region	long	AC	Ascension Island
+en-GB	region	long	AD	Andorra
 en-GB	region	long	AE	United Arab Emirates
+en-GB	region	long	AF	Afghanistan
+en-GB	region	long	AG	Antigua & Barbuda
+en-GB	region	long	AI	Anguilla
+en-GB	region	long	AL	Albania
+en-GB	region	long	AM	Armenia
+en-GB	region	long	AN	Curaçao
+en-GB	region	long	AO	Angola
+en-GB	region	long	AQ	Antarctica
 en-GB	region	long	AR	Argentina
+en-GB	region	long	AS	American Samoa
 en-GB	region	long	AT	Austria
 en-GB	region	long	AU	Australia
+en-GB	region	long	AW	Aruba
+en-GB	region	long	AX	Åland Islands
+en-GB	region	long	AZ	Azerbaijan
+en-GB	region	long	BA	Bosnia & Herzegovina
+en-GB	region	long	BB	Barbados
+en-GB	region	long	BD	Bangladesh
 en-GB	region	long	BE	Belgium
+en-GB	region	long	BF	Burkina Faso
+en-GB	region	long	BG	Bulgaria
+en-GB	region	long	BH	Bahrain
+en-GB	region	long	BI	Burundi
+en-GB	region	long	BJ	Benin
+en-GB	region	long	BL	St Barthélemy
+en-GB	region	long	BM	Bermuda
+en-GB	region	long	BN	Brunei
+en-GB	region	long	BO	Bolivia
+en-GB	region	long	BQ	Caribbean Netherlands
 en-GB	region	long	BR	Brazil
+en-GB	region	long	BS	Bahamas
+en-GB	region	long	BT	Bhutan
+en-GB	region	long	BU	Myanmar (Burma)
+en-GB	region	long	BV	Bouvet Island
+en-GB	region	long	BW	Botswana
+en-GB	region	long	BY	Belarus
+en-GB	region	long	BZ	Belize
 en-GB	region	long	CA	Canada
+en-GB	region	long	CC	Cocos (Keeling) Islands
+en-GB	region	long	CD	Congo - Kinshasa
+en-GB	region	long	CF	Central African Republic
+en-GB	region	long	CG	Congo - Brazzaville
 en-GB	region	long	CH	Switzerland
+en-GB	region	long	CI	Côte d’Ivoire
+en-GB	region	long	CK	Cook Islands
 en-GB	region	long	CL	Chile
+en-GB	region	long	CM	Cameroon
 en-GB	region	long	CN	China
 en-GB	region	long	CO	Colombia
+en-GB	region	long	CP	Clipperton Island
+en-GB	region	long	CQ	Sark
+en-GB	region	long	CR	Costa Rica
+en-GB	region	long	CS	Serbia
+en-GB	region	long	CU	Cuba
+en-GB	region	long	CV	Cape Verde
+en-GB	region	long	CW	Curaçao
+en-GB	region	long	CX	Christmas Island
+en-GB	region	long	CY	Cyprus
 en-GB	region	long	CZ	Czechia
+en-GB	region	long	DD	Germany
 en-GB	region	long	DE	Germany
+en-GB	region	long	DG	Diego Garcia
+en-GB	region	long	DJ	Djibouti
 en-GB	region	long	DK	Denmark
+en-GB	region	long	DM	Dominica
+en-GB	region	long	DO	Dominican Republic
+en-GB	region	long	DY	Benin
+en-GB	region	long	DZ	Algeria
+en-GB	region	long	EA	Ceuta & Melilla
+en-GB	region	long	EC	Ecuador
+en-GB	region	long	EE	Estonia
 en-GB	region	long	EG	Egypt
+en-GB	region	long	EH	Western Sahara
+en-GB	region	long	ER	Eritrea
 en-GB	region	long	ES	Spain
+en-GB	region	long	ET	Ethiopia
+en-GB	region	long	EU	European Union
+en-GB	region	long	EZ	Eurozone
 en-GB	region	long	FI	Finland
+en-GB	region	long	FJ	Fiji
+en-GB	region	long	FK	Falkland Islands
+en-GB	region	long	FM	Micronesia
+en-GB	region	long	FO	Faroe Islands
 en-GB	region	long	FR	France
+en-GB	region	long	FX	France
+en-GB	region	long	GA	Gabon
 en-GB	region	long	GB	United Kingdom
+en-GB	region	long	GD	Grenada
+en-GB	region	long	GE	Georgia
+en-GB	region	long	GF	French Guiana
+en-GB	region	long	GG	Guernsey
+en-GB	region	long	GH	Ghana
+en-GB	region	long	GI	Gibraltar
+en-GB	region	long	GL	Greenland
+en-GB	region	long	GM	Gambia
+en-GB	region	long	GN	Guinea
+en-GB	region	long	GP	Guadeloupe
+en-GB	region	long	GQ	Equatorial Guinea
 en-GB	region	long	GR	Greece
+en-GB	region	long	GS	South Georgia & South Sandwich Islands
+en-GB	region	long	GT	Guatemala
+en-GB	region	long	GU	Guam
+en-GB	region	long	GW	Guinea-Bissau
+en-GB	region	long	GY	Guyana
 en-GB	region	long	HK	Hong Kong SAR China
+en-GB	region	long	HM	Heard & McDonald Islands
+en-GB	region	long	HN	Honduras
+en-GB	region	long	HR	Croatia
+en-GB	region	long	HT	Haiti
 en-GB	region	long	HU	Hungary
+en-GB	region	long	HV	Burkina Faso
+en-GB	region	long	IC	Canary Islands
 en-GB	region	long	ID	Indonesia
 en-GB	region	long	IE	Ireland
 en-GB	region	long	IL	Israel
+en-GB	region	long	IM	Isle of Man
 en-GB	region	long	IN	India
+en-GB	region	long	IO	British Indian Ocean Territory
+en-GB	region	long	IQ	Iraq
 en-GB	region	long	IR	Iran
+en-GB	region	long	IS	Iceland
 en-GB	region	long	IT	Italy
+en-GB	region	long	JE	Jersey
+en-GB	region	long	JM	Jamaica
+en-GB	region	long	JO	Jordan
 en-GB	region	long	JP	Japan
+en-GB	region	long	KE	Kenya
+en-GB	region	long	KG	Kyrgyzstan
+en-GB	region	long	KH	Cambodia
+en-GB	region	long	KI	Kiribati
+en-GB	region	long	KM	Comoros
+en-GB	region	long	KN	St Kitts & Nevis
+en-GB	region	long	KP	North Korea
 en-GB	region	long	KR	South Korea
+en-GB	region	long	KW	Kuwait
+en-GB	region	long	KY	Cayman Islands
+en-GB	region	long	KZ	Kazakhstan
+en-GB	region	long	LA	Laos
+en-GB	region	long	LB	Lebanon
+en-GB	region	long	LC	St Lucia
+en-GB	region	long	LI	Liechtenstein
+en-GB	region	long	LK	Sri Lanka
+en-GB	region	long	LR	Liberia
+en-GB	region	long	LS	Lesotho
+en-GB	region	long	LT	Lithuania
+en-GB	region	long	LU	Luxembourg
+en-GB	region	long	LV	Latvia
+en-GB	region	long	LY	Libya
+en-GB	region	long	MA	Morocco
+en-GB	region	long	MC	Monaco
+en-GB	region	long	MD	Moldova
+en-GB	region	long	ME	Montenegro
+en-GB	region	long	MF	St Martin
+en-GB	region	long	MG	Madagascar
+en-GB	region	long	MH	Marshall Islands
+en-GB	region	long	MK	North Macedonia
+en-GB	region	long	ML	Mali
+en-GB	region	long	MM	Myanmar (Burma)
+en-GB	region	long	MN	Mongolia
+en-GB	region	long	MO	Macao SAR China
+en-GB	region	long	MP	Northern Mariana Islands
+en-GB	region	long	MQ	Martinique
+en-GB	region	long	MR	Mauritania
+en-GB	region	long	MS	Montserrat
+en-GB	region	long	MT	Malta
+en-GB	region	long	MU	Mauritius
+en-GB	region	long	MV	Maldives
+en-GB	region	long	MW	Malawi
 en-GB	region	long	MX	Mexico
+en-GB	region	long	MY	Malaysia
+en-GB	region	long	MZ	Mozambique
+en-GB	region	long	NA	Namibia
+en-GB	region	long	NC	New Caledonia
+en-GB	region	long	NE	Niger
+en-GB	region	long	NF	Norfolk Island
+en-GB	region	long	NG	Nigeria
+en-GB	region	long	NH	Vanuatu
+en-GB	region	long	NI	Nicaragua
 en-GB	region	long	NL	Netherlands
 en-GB	region	long	NO	Norway
+en-GB	region	long	NP	Nepal
+en-GB	region	long	NR	Nauru
+en-GB	region	long	NU	Niue
 en-GB	region	long	NZ	New Zealand
+en-GB	region	long	OM	Oman
+en-GB	region	long	PA	Panama
 en-GB	region	long	PE	Peru
+en-GB	region	long	PF	French Polynesia
+en-GB	region	long	PG	Papua New Guinea
 en-GB	region	long	PH	Philippines
 en-GB	region	long	PK	Pakistan
 en-GB	region	long	PL	Poland
+en-GB	region	long	PM	St Pierre & Miquelon
+en-GB	region	long	PN	Pitcairn Islands
+en-GB	region	long	PR	Puerto Rico
+en-GB	region	long	PS	Palestinian Territories
 en-GB	region	long	PT	Portugal
+en-GB	region	long	PW	Palau
+en-GB	region	long	PY	Paraguay
+en-GB	region	long	QA	Qatar
+en-GB	region	long	QO	Outlying Oceania
+en-GB	region	long	RE	Réunion
+en-GB	region	long	RH	Zimbabwe
 en-GB	region	long	RO	Romania
+en-GB	region	long	RS	Serbia
 en-GB	region	long	RU	Russia
+en-GB	region	long	RW	Rwanda
 en-GB	region	long	SA	Saudi Arabia
+en-GB	region	long	SB	Solomon Islands
+en-GB	region	long	SC	Seychelles
+en-GB	region	long	SD	Sudan
 en-GB	region	long	SE	Sweden
 en-GB	region	long	SG	Singapore
+en-GB	region	long	SH	St Helena
+en-GB	region	long	SI	Slovenia
+en-GB	region	long	SJ	Svalbard & Jan Mayen
+en-GB	region	long	SK	Slovakia
+en-GB	region	long	SL	Sierra Leone
+en-GB	region	long	SM	San Marino
+en-GB	region	long	SN	Senegal
+en-GB	region	long	SO	Somalia
+en-GB	region	long	SR	Suriname
+en-GB	region	long	SS	South Sudan
+en-GB	region	long	ST	São Tomé & Príncipe
+en-GB	region	long	SU	Russia
+en-GB	region	long	SV	El Salvador
+en-GB	region	long	SX	Sint Maarten
+en-GB	region	long	SY	Syria
+en-GB	region	long	SZ	Eswatini
+en-GB	region	long	TA	Tristan da Cunha
+en-GB	region	long	TC	Turks & Caicos Islands
+en-GB	region	long	TD	Chad
+en-GB	region	long	TF	French Southern Territories
+en-GB	region	long	TG	Togo
 en-GB	region	long	TH	Thailand
+en-GB	region	long	TJ	Tajikistan
+en-GB	region	long	TK	Tokelau
+en-GB	region	long	TL	Timor-Leste
+en-GB	region	long	TM	Turkmenistan
+en-GB	region	long	TN	Tunisia
+en-GB	region	long	TO	Tonga
+en-GB	region	long	TP	Timor-Leste
 en-GB	region	long	TR	Türkiye
+en-GB	region	long	TT	Trinidad & Tobago
+en-GB	region	long	TV	Tuvalu
 en-GB	region	long	TW	Taiwan
+en-GB	region	long	TZ	Tanzania
 en-GB	region	long	UA	Ukraine
+en-GB	region	long	UG	Uganda
+en-GB	region	long	UK	United Kingdom
+en-GB	region	long	UM	US Outlying Islands
+en-GB	region	long	UN	United Nations
 en-GB	region	long	US	United States
+en-GB	region	long	UY	Uruguay
+en-GB	region	long	UZ	Uzbekistan
+en-GB	region	long	VA	Vatican City
+en-GB	region	long	VC	St Vincent & the Grenadines
+en-GB	region	long	VD	Vietnam
 en-GB	region	long	VE	Venezuela
+en-GB	region	long	VG	British Virgin Islands
+en-GB	region	long	VI	US Virgin Islands
 en-GB	region	long	VN	Vietnam
+en-GB	region	long	VU	Vanuatu
+en-GB	region	long	WF	Wallis & Futuna
+en-GB	region	long	WS	Samoa
+en-GB	region	long	XA	Pseudo-Accents
+en-GB	region	long	XB	Pseudo-Bidi
+en-GB	region	long	XK	Kosovo
+en-GB	region	long	YD	Yemen
+en-GB	region	long	YE	Yemen
+en-GB	region	long	YT	Mayotte
+en-GB	region	long	YU	Serbia
 en-GB	region	long	ZA	South Africa
+en-GB	region	long	ZM	Zambia
+en-GB	region	long	ZR	Congo - Kinshasa
+en-GB	region	long	ZW	Zimbabwe
 en-GB	region	long	ZZ	Unknown Region
-en-GB	region	short	MM	Myanmar
+en-GB	region	long	001	world
+en-GB	region	long	002	Africa
+en-GB	region	long	003	North America
+en-GB	region	long	005	South America
+en-GB	region	long	009	Oceania
+en-GB	region	long	011	Western Africa
+en-GB	region	long	013	Central America
+en-GB	region	long	014	Eastern Africa
+en-GB	region	long	015	Northern Africa
+en-GB	region	long	017	Middle Africa
+en-GB	region	long	018	Southern Africa
+en-GB	region	long	019	Americas
+en-GB	region	long	021	Northern America
+en-GB	region	long	029	Caribbean
+en-GB	region	long	030	Eastern Asia
+en-GB	region	long	034	Southern Asia
+en-GB	region	long	035	Southeast Asia
+en-GB	region	long	039	Southern Europe
+en-GB	region	long	053	Australasia
+en-GB	region	long	054	Melanesia
+en-GB	region	long	057	Micronesian Region
+en-GB	region	long	061	Polynesia
+en-GB	region	long	142	Asia
+en-GB	region	long	143	Central Asia
+en-GB	region	long	145	Western Asia
+en-GB	region	long	150	Europe
+en-GB	region	long	151	Eastern Europe
+en-GB	region	long	154	Northern Europe
+en-GB	region	long	155	Western Europe
+en-GB	region	long	202	Sub-Saharan Africa
+en-GB	region	long	419	Latin America
+en-GB	region	short	BA	Bosnia
+en-GB	region	short	CC	Cocos Islands
 en-GB	region	short	GB	UK
 en-GB	region	short	HK	Hong Kong
+en-GB	region	short	MM	Myanmar
+en-GB	region	short	MO	Macao
+en-GB	region	short	PN	Pitcairn
+en-GB	region	short	PS	Palestine
+en-GB	region	short	UN	UN
 en-GB	region	short	US	US
-en-GB	region	narrow	MM	Myanmar
+en-GB	region	narrow	BA	Bosnia
+en-GB	region	narrow	CC	Cocos Islands
 en-GB	region	narrow	GB	UK
 en-GB	region	narrow	HK	Hong Kong
+en-GB	region	narrow	MM	Myanmar
+en-GB	region	narrow	MO	Macao
+en-GB	region	narrow	PN	Pitcairn
+en-GB	region	narrow	PS	Palestine
+en-GB	region	narrow	UN	UN
 en-GB	region	narrow	US	US
 en-GB	script	long	Arab	Arabic
 en-GB	script	long	Armn	Armenian
@@ -1283,6 +1341,13 @@ en-GB	dateTimeField	narrow	hour	hr
 en-GB	dateTimeField	narrow	minute	min
 en-GB	dateTimeField	narrow	second	sec
 en-GB	dateTimeField	narrow	timeZoneName	zone
+de	pattern	long	name	{0} ({1})
+de	pattern	long	separator	{0}, {1}
+de	variant	long	1901	Alte deutsche Rechtschreibung
+de	variant	long	1996	Neue deutsche Rechtschreibung
+de	variant	long	fonipa	IPA Phonetisch
+de	variant	long	posix	Posix
+de	variant	long	valencia	Valencianisch
 de	substitute	long	de-AT	1
 de	substitute	long	de-CH	1
 de	substitute	short	en-GB	1
@@ -1365,6 +1430,7 @@ de	language	long	zh-Hant	Chinesisch (traditionell)
 de	language	long	ar-001	Modernes Hocharabisch
 de	language	long	fa-AF	Dari
 de	language	long	ro-MD	Moldauisch
+de	language	long	sr-ME	Serbisch (Montenegro)
 de	language	long	sw-CD	Kongo-Swahili
 de	language	long	hi-Latn	Hindi (lateinisch)
 de	language	short	en-GB	Englisch (GB)
@@ -1403,73 +1469,328 @@ de	language-standard	narrow	fa-AF	Persisch (Afghanistan)
 de	language-standard	narrow	ro-MD	Rumänisch (Republik Moldau)
 de	language-standard	narrow	sw-CD	Suaheli (Kongo-Kinshasa)
 de	language-standard	narrow	hi-Latn	Hindi (Lateinisch)
-de	region	long	001	Welt
-de	region	long	150	Europa
-de	region	long	419	Lateinamerika
-de	region	long	AF	Afghanistan
-de	region	long	AQ	Antarktis
-de	region	long	CD	Kongo-Kinshasa
-de	region	long	MD	Republik Moldau
-de	region	long	MM	Myanmar
-de	region	long	RS	Serbien
+de	region	long	AC	Ascension
+de	region	long	AD	Andorra
 de	region	long	AE	Vereinigte Arabische Emirate
+de	region	long	AF	Afghanistan
+de	region	long	AG	Antigua und Barbuda
+de	region	long	AI	Anguilla
+de	region	long	AL	Albanien
+de	region	long	AM	Armenien
+de	region	long	AN	Curaçao
+de	region	long	AO	Angola
+de	region	long	AQ	Antarktis
 de	region	long	AR	Argentinien
+de	region	long	AS	Amerikanisch-Samoa
 de	region	long	AT	Österreich
 de	region	long	AU	Australien
+de	region	long	AW	Aruba
+de	region	long	AX	Ålandinseln
+de	region	long	AZ	Aserbaidschan
+de	region	long	BA	Bosnien und Herzegowina
+de	region	long	BB	Barbados
+de	region	long	BD	Bangladesch
 de	region	long	BE	Belgien
+de	region	long	BF	Burkina Faso
+de	region	long	BG	Bulgarien
+de	region	long	BH	Bahrain
+de	region	long	BI	Burundi
+de	region	long	BJ	Benin
+de	region	long	BL	St. Barthélemy
+de	region	long	BM	Bermuda
+de	region	long	BN	Brunei Darussalam
+de	region	long	BO	Bolivien
+de	region	long	BQ	Karibische Niederlande
 de	region	long	BR	Brasilien
+de	region	long	BS	Bahamas
+de	region	long	BT	Bhutan
+de	region	long	BU	Myanmar
+de	region	long	BV	Bouvetinsel
+de	region	long	BW	Botsuana
+de	region	long	BY	Belarus
+de	region	long	BZ	Belize
 de	region	long	CA	Kanada
+de	region	long	CC	Kokosinseln
+de	region	long	CD	Kongo-Kinshasa
+de	region	long	CF	Zentralafrikanische Republik
+de	region	long	CG	Kongo-Brazzaville
 de	region	long	CH	Schweiz
+de	region	long	CI	Côte d’Ivoire
+de	region	long	CK	Cookinseln
 de	region	long	CL	Chile
+de	region	long	CM	Kamerun
 de	region	long	CN	China
 de	region	long	CO	Kolumbien
+de	region	long	CP	Clipperton-Insel
+de	region	long	CQ	Sark
+de	region	long	CR	Costa Rica
+de	region	long	CS	Serbien
+de	region	long	CU	Kuba
+de	region	long	CV	Cabo Verde
+de	region	long	CW	Curaçao
+de	region	long	CX	Weihnachtsinsel
+de	region	long	CY	Zypern
 de	region	long	CZ	Tschechien
+de	region	long	DD	Deutschland
 de	region	long	DE	Deutschland
+de	region	long	DG	Diego Garcia
+de	region	long	DJ	Dschibuti
 de	region	long	DK	Dänemark
+de	region	long	DM	Dominica
+de	region	long	DO	Dominikanische Republik
+de	region	long	DY	Benin
+de	region	long	DZ	Algerien
+de	region	long	EA	Ceuta und Melilla
+de	region	long	EC	Ecuador
+de	region	long	EE	Estland
 de	region	long	EG	Ägypten
+de	region	long	EH	Westsahara
+de	region	long	ER	Eritrea
 de	region	long	ES	Spanien
+de	region	long	ET	Äthiopien
+de	region	long	EU	Europäische Union
+de	region	long	EZ	Eurozone
 de	region	long	FI	Finnland
+de	region	long	FJ	Fidschi
+de	region	long	FK	Falklandinseln
+de	region	long	FM	Mikronesien
+de	region	long	FO	Färöer
 de	region	long	FR	Frankreich
+de	region	long	FX	Frankreich
+de	region	long	GA	Gabun
 de	region	long	GB	Vereinigtes Königreich
+de	region	long	GD	Grenada
+de	region	long	GE	Georgien
+de	region	long	GF	Französisch-Guayana
+de	region	long	GG	Guernsey
+de	region	long	GH	Ghana
+de	region	long	GI	Gibraltar
+de	region	long	GL	Grönland
+de	region	long	GM	Gambia
+de	region	long	GN	Guinea
+de	region	long	GP	Guadeloupe
+de	region	long	GQ	Äquatorialguinea
 de	region	long	GR	Griechenland
+de	region	long	GS	Südgeorgien und die Südlichen Sandwichinseln
+de	region	long	GT	Guatemala
+de	region	long	GU	Guam
+de	region	long	GW	Guinea-Bissau
+de	region	long	GY	Guyana
 de	region	long	HK	Sonderverwaltungsregion Hongkong
+de	region	long	HM	Heard und McDonaldinseln
+de	region	long	HN	Honduras
+de	region	long	HR	Kroatien
+de	region	long	HT	Haiti
 de	region	long	HU	Ungarn
+de	region	long	HV	Burkina Faso
+de	region	long	IC	Kanarische Inseln
 de	region	long	ID	Indonesien
 de	region	long	IE	Irland
 de	region	long	IL	Israel
+de	region	long	IM	Isle of Man
 de	region	long	IN	Indien
+de	region	long	IO	Britisches Territorium im Indischen Ozean
+de	region	long	IQ	Irak
 de	region	long	IR	Iran
+de	region	long	IS	Island
 de	region	long	IT	Italien
+de	region	long	JE	Jersey
+de	region	long	JM	Jamaika
+de	region	long	JO	Jordanien
 de	region	long	JP	Japan
+de	region	long	KE	Kenia
+de	region	long	KG	Kirgisistan
+de	region	long	KH	Kambodscha
+de	region	long	KI	Kiribati
+de	region	long	KM	Komoren
+de	region	long	KN	St. Kitts und Nevis
+de	region	long	KP	Nordkorea
 de	region	long	KR	Südkorea
+de	region	long	KW	Kuwait
+de	region	long	KY	Kaimaninseln
+de	region	long	KZ	Kasachstan
+de	region	long	LA	Laos
+de	region	long	LB	Libanon
+de	region	long	LC	St. Lucia
+de	region	long	LI	Liechtenstein
+de	region	long	LK	Sri Lanka
+de	region	long	LR	Liberia
+de	region	long	LS	Lesotho
+de	region	long	LT	Litauen
+de	region	long	LU	Luxemburg
+de	region	long	LV	Lettland
+de	region	long	LY	Libyen
+de	region	long	MA	Marokko
+de	region	long	MC	Monaco
+de	region	long	MD	Republik Moldau
+de	region	long	ME	Montenegro
+de	region	long	MF	St. Martin
+de	region	long	MG	Madagaskar
+de	region	long	MH	Marshallinseln
+de	region	long	MK	Nordmazedonien
+de	region	long	ML	Mali
+de	region	long	MM	Myanmar
+de	region	long	MN	Mongolei
+de	region	long	MO	Sonderverwaltungsregion Macau
+de	region	long	MP	Nördliche Marianen
+de	region	long	MQ	Martinique
+de	region	long	MR	Mauretanien
+de	region	long	MS	Montserrat
+de	region	long	MT	Malta
+de	region	long	MU	Mauritius
+de	region	long	MV	Malediven
+de	region	long	MW	Malawi
 de	region	long	MX	Mexiko
+de	region	long	MY	Malaysia
+de	region	long	MZ	Mosambik
+de	region	long	NA	Namibia
+de	region	long	NC	Neukaledonien
+de	region	long	NE	Niger
+de	region	long	NF	Norfolkinsel
+de	region	long	NG	Nigeria
+de	region	long	NH	Vanuatu
+de	region	long	NI	Nicaragua
 de	region	long	NL	Niederlande
 de	region	long	NO	Norwegen
+de	region	long	NP	Nepal
+de	region	long	NR	Nauru
+de	region	long	NU	Niue
 de	region	long	NZ	Neuseeland
+de	region	long	OM	Oman
+de	region	long	PA	Panama
 de	region	long	PE	Peru
+de	region	long	PF	Französisch-Polynesien
+de	region	long	PG	Papua-Neuguinea
 de	region	long	PH	Philippinen
 de	region	long	PK	Pakistan
 de	region	long	PL	Polen
+de	region	long	PM	St. Pierre und Miquelon
+de	region	long	PN	Pitcairninseln
+de	region	long	PR	Puerto Rico
+de	region	long	PS	Palästinensische Autonomiegebiete
 de	region	long	PT	Portugal
+de	region	long	PW	Palau
+de	region	long	PY	Paraguay
+de	region	long	QA	Katar
+de	region	long	QO	Äußeres Ozeanien
+de	region	long	RE	Réunion
+de	region	long	RH	Simbabwe
 de	region	long	RO	Rumänien
+de	region	long	RS	Serbien
 de	region	long	RU	Russland
+de	region	long	RW	Ruanda
 de	region	long	SA	Saudi-Arabien
+de	region	long	SB	Salomonen
+de	region	long	SC	Seychellen
+de	region	long	SD	Sudan
 de	region	long	SE	Schweden
 de	region	long	SG	Singapur
+de	region	long	SH	St. Helena
+de	region	long	SI	Slowenien
+de	region	long	SJ	Spitzbergen und Jan Mayen
+de	region	long	SK	Slowakei
+de	region	long	SL	Sierra Leone
+de	region	long	SM	San Marino
+de	region	long	SN	Senegal
+de	region	long	SO	Somalia
+de	region	long	SR	Suriname
+de	region	long	SS	Südsudan
+de	region	long	ST	São Tomé und Príncipe
+de	region	long	SU	Russland
+de	region	long	SV	El Salvador
+de	region	long	SX	Sint Maarten
+de	region	long	SY	Syrien
+de	region	long	SZ	Eswatini
+de	region	long	TA	Tristan da Cunha
+de	region	long	TC	Turks- und Caicosinseln
+de	region	long	TD	Tschad
+de	region	long	TF	Französische Süd- und Antarktisgebiete
+de	region	long	TG	Togo
 de	region	long	TH	Thailand
+de	region	long	TJ	Tadschikistan
+de	region	long	TK	Tokelau
+de	region	long	TL	Timor-Leste
+de	region	long	TM	Turkmenistan
+de	region	long	TN	Tunesien
+de	region	long	TO	Tonga
+de	region	long	TP	Timor-Leste
 de	region	long	TR	Türkei
+de	region	long	TT	Trinidad und Tobago
+de	region	long	TV	Tuvalu
 de	region	long	TW	Taiwan
+de	region	long	TZ	Tansania
 de	region	long	UA	Ukraine
+de	region	long	UG	Uganda
+de	region	long	UK	Vereinigtes Königreich
+de	region	long	UM	Amerikanische Überseeinseln
+de	region	long	UN	Vereinte Nationen
 de	region	long	US	Vereinigte Staaten
+de	region	long	UY	Uruguay
+de	region	long	UZ	Usbekistan
+de	region	long	VA	Vatikanstadt
+de	region	long	VC	St. Vincent und die Grenadinen
+de	region	long	VD	Vietnam
 de	region	long	VE	Venezuela
+de	region	long	VG	Britische Jungferninseln
+de	region	long	VI	Amerikanische Jungferninseln
 de	region	long	VN	Vietnam
+de	region	long	VU	Vanuatu
+de	region	long	WF	Wallis und Futuna
+de	region	long	WS	Samoa
+de	region	long	XA	Pseudo-Akzente
+de	region	long	XB	Pseudo-Bidi
+de	region	long	XK	Kosovo
+de	region	long	YD	Jemen
+de	region	long	YE	Jemen
+de	region	long	YT	Mayotte
+de	region	long	YU	Serbien
 de	region	long	ZA	Südafrika
+de	region	long	ZM	Sambia
+de	region	long	ZR	Kongo-Kinshasa
+de	region	long	ZW	Simbabwe
 de	region	long	ZZ	Unbekannte Region
+de	region	long	001	Welt
+de	region	long	002	Afrika
+de	region	long	003	Nordamerika
+de	region	long	005	Südamerika
+de	region	long	009	Ozeanien
+de	region	long	011	Westafrika
+de	region	long	013	Mittelamerika
+de	region	long	014	Ostafrika
+de	region	long	015	Nordafrika
+de	region	long	017	Zentralafrika
+de	region	long	018	Südliches Afrika
+de	region	long	019	Amerika
+de	region	long	021	Nördliches Amerika
+de	region	long	029	Karibik
+de	region	long	030	Ostasien
+de	region	long	034	Südasien
+de	region	long	035	Südostasien
+de	region	long	039	Südeuropa
+de	region	long	053	Australasien
+de	region	long	054	Melanesien
+de	region	long	057	Mikronesisches Inselgebiet
+de	region	long	061	Polynesien
+de	region	long	142	Asien
+de	region	long	143	Zentralasien
+de	region	long	145	Westasien
+de	region	long	150	Europa
+de	region	long	151	Osteuropa
+de	region	long	154	Nordeuropa
+de	region	long	155	Westeuropa
+de	region	long	202	Subsahara-Afrika
+de	region	long	419	Lateinamerika
 de	region	short	GB	UK
 de	region	short	HK	Hongkong
+de	region	short	MO	Macau
+de	region	short	PS	Palästina
+de	region	short	UN	UN
 de	region	short	US	USA
 de	region	narrow	GB	UK
 de	region	narrow	HK	Hongkong
+de	region	narrow	MO	Macau
+de	region	narrow	PS	Palästina
+de	region	narrow	UN	UN
 de	region	narrow	US	USA
 de	script	long	Arab	Arabisch
 de	script	long	Armn	Armenisch
@@ -1627,350 +1948,14 @@ de	dateTimeField	narrow	hour	Std.
 de	dateTimeField	narrow	minute	Min.
 de	dateTimeField	narrow	second	Sek.
 de	dateTimeField	narrow	timeZoneName	Zeitz.
-de-DE	substitute	long	de-AT	1
-de-DE	substitute	long	de-CH	1
-de-DE	substitute	short	en-GB	1
-de-DE	substitute	narrow	en-GB	1
-de-DE	substitute	long	nl-BE	1
-de-DE	substitute	long	zh-Hans	1
-de-DE	substitute	long	zh-Hant	1
-de-DE	substitute	long	ar-001	1
-de-DE	substitute	long	fa-AF	1
-de-DE	substitute	long	ro-MD	1
-de-DE	substitute	long	sw-CD	1
-de-DE	substitute	long	hi-Latn	1
-de-DE	language	long	af	Afrikaans
-de-DE	language	long	am	Amharisch
-de-DE	language	long	ar	Arabisch
-de-DE	language	long	bg	Bulgarisch
-de-DE	language	long	bn	Bengalisch
-de-DE	language	long	ca	Katalanisch
-de-DE	language	long	cs	Tschechisch
-de-DE	language	long	da	Dänisch
-de-DE	language	long	de	Deutsch
-de-DE	language	long	de-AT	Österreichisches Deutsch
-de-DE	language	long	de-CH	Schweizer Hochdeutsch
-de-DE	language	long	el	Griechisch
-de-DE	language	long	en	Englisch
-de-DE	language	long	fil	Filipino
-de-DE	language	long	no	Norwegisch
-de-DE	language	long	sh	Serbo-Kroatisch
-de-DE	language	long	tl	Tagalog
-de-DE	language	long	uz	Usbekisch
-de-DE	language	long	yue	Kantonesisch
-de-DE	language	long	en-AU	Englisch (Australien)
-de-DE	language	long	en-CA	Englisch (Kanada)
-de-DE	language	long	en-GB	Englisch (Vereinigtes Königreich)
-de-DE	language	long	en-US	Englisch (Vereinigte Staaten)
-de-DE	language	long	es	Spanisch
-de-DE	language	long	es-419	Spanisch (Lateinamerika)
-de-DE	language	long	es-ES	Spanisch (Spanien)
-de-DE	language	long	es-MX	Spanisch (Mexiko)
-de-DE	language	long	et	Estnisch
-de-DE	language	long	fa	Persisch
-de-DE	language	long	fi	Finnisch
-de-DE	language	long	fr	Französisch
-de-DE	language	long	fr-CA	Französisch (Kanada)
-de-DE	language	long	fr-CH	Französisch (Schweiz)
-de-DE	language	long	he	Hebräisch
-de-DE	language	long	hi	Hindi
-de-DE	language	long	hr	Kroatisch
-de-DE	language	long	hu	Ungarisch
-de-DE	language	long	id	Indonesisch
-de-DE	language	long	it	Italienisch
-de-DE	language	long	ja	Japanisch
-de-DE	language	long	ko	Koreanisch
-de-DE	language	long	lt	Litauisch
-de-DE	language	long	lv	Lettisch
-de-DE	language	long	ms	Malaiisch
-de-DE	language	long	nb	Norwegisch (Bokmål)
-de-DE	language	long	nl	Niederländisch
-de-DE	language	long	nl-BE	Flämisch
-de-DE	language	long	pl	Polnisch
-de-DE	language	long	pt	Portugiesisch
-de-DE	language	long	pt-BR	Portugiesisch (Brasilien)
-de-DE	language	long	pt-PT	Portugiesisch (Portugal)
-de-DE	language	long	ro	Rumänisch
-de-DE	language	long	ru	Russisch
-de-DE	language	long	sk	Slowakisch
-de-DE	language	long	sl	Slowenisch
-de-DE	language	long	sr	Serbisch
-de-DE	language	long	sv	Schwedisch
-de-DE	language	long	sw	Suaheli
-de-DE	language	long	ta	Tamil
-de-DE	language	long	th	Thailändisch
-de-DE	language	long	tr	Türkisch
-de-DE	language	long	uk	Ukrainisch
-de-DE	language	long	ur	Urdu
-de-DE	language	long	vi	Vietnamesisch
-de-DE	language	long	zh	Chinesisch
-de-DE	language	long	zh-Hans	Chinesisch (vereinfacht)
-de-DE	language	long	zh-Hant	Chinesisch (traditionell)
-de-DE	language	long	ar-001	Modernes Hocharabisch
-de-DE	language	long	fa-AF	Dari
-de-DE	language	long	ro-MD	Moldauisch
-de-DE	language	long	sw-CD	Kongo-Swahili
-de-DE	language	long	hi-Latn	Hindi (lateinisch)
-de-DE	language	short	en-GB	Englisch (GB)
-de-DE	language	short	en-US	Englisch (USA)
-de-DE	language	narrow	en-GB	Englisch (GB)
-de-DE	language	narrow	en-US	Englisch (USA)
-de-DE	language-standard	long	de-AT	Deutsch (Österreich)
-de-DE	language-standard	long	de-CH	Deutsch (Schweiz)
-de-DE	language-standard	long	nl-BE	Niederländisch (Belgien)
-de-DE	language-standard	long	zh-Hans	Chinesisch (Vereinfacht)
-de-DE	language-standard	long	zh-Hant	Chinesisch (Traditionell)
-de-DE	language-standard	long	ar-001	Arabisch (Welt)
-de-DE	language-standard	long	fa-AF	Persisch (Afghanistan)
-de-DE	language-standard	long	ro-MD	Rumänisch (Republik Moldau)
-de-DE	language-standard	long	sw-CD	Suaheli (Kongo-Kinshasa)
-de-DE	language-standard	long	hi-Latn	Hindi (Lateinisch)
-de-DE	language-standard	short	de-AT	Deutsch (Österreich)
-de-DE	language-standard	short	de-CH	Deutsch (Schweiz)
-de-DE	language-standard	short	en-GB	Englisch (UK)
-de-DE	language-standard	short	nl-BE	Niederländisch (Belgien)
-de-DE	language-standard	short	zh-Hans	Chinesisch (Vereinfacht)
-de-DE	language-standard	short	zh-Hant	Chinesisch (Traditionell)
-de-DE	language-standard	short	ar-001	Arabisch (Welt)
-de-DE	language-standard	short	fa-AF	Persisch (Afghanistan)
-de-DE	language-standard	short	ro-MD	Rumänisch (Republik Moldau)
-de-DE	language-standard	short	sw-CD	Suaheli (Kongo-Kinshasa)
-de-DE	language-standard	short	hi-Latn	Hindi (Lateinisch)
-de-DE	language-standard	narrow	de-AT	Deutsch (Österreich)
-de-DE	language-standard	narrow	de-CH	Deutsch (Schweiz)
-de-DE	language-standard	narrow	en-GB	Englisch (UK)
-de-DE	language-standard	narrow	nl-BE	Niederländisch (Belgien)
-de-DE	language-standard	narrow	zh-Hans	Chinesisch (Vereinfacht)
-de-DE	language-standard	narrow	zh-Hant	Chinesisch (Traditionell)
-de-DE	language-standard	narrow	ar-001	Arabisch (Welt)
-de-DE	language-standard	narrow	fa-AF	Persisch (Afghanistan)
-de-DE	language-standard	narrow	ro-MD	Rumänisch (Republik Moldau)
-de-DE	language-standard	narrow	sw-CD	Suaheli (Kongo-Kinshasa)
-de-DE	language-standard	narrow	hi-Latn	Hindi (Lateinisch)
-de-DE	region	long	001	Welt
-de-DE	region	long	150	Europa
-de-DE	region	long	419	Lateinamerika
-de-DE	region	long	AF	Afghanistan
-de-DE	region	long	AQ	Antarktis
-de-DE	region	long	CD	Kongo-Kinshasa
-de-DE	region	long	MD	Republik Moldau
-de-DE	region	long	MM	Myanmar
-de-DE	region	long	RS	Serbien
-de-DE	region	long	AE	Vereinigte Arabische Emirate
-de-DE	region	long	AR	Argentinien
-de-DE	region	long	AT	Österreich
-de-DE	region	long	AU	Australien
-de-DE	region	long	BE	Belgien
-de-DE	region	long	BR	Brasilien
-de-DE	region	long	CA	Kanada
-de-DE	region	long	CH	Schweiz
-de-DE	region	long	CL	Chile
-de-DE	region	long	CN	China
-de-DE	region	long	CO	Kolumbien
-de-DE	region	long	CZ	Tschechien
-de-DE	region	long	DE	Deutschland
-de-DE	region	long	DK	Dänemark
-de-DE	region	long	EG	Ägypten
-de-DE	region	long	ES	Spanien
-de-DE	region	long	FI	Finnland
-de-DE	region	long	FR	Frankreich
-de-DE	region	long	GB	Vereinigtes Königreich
-de-DE	region	long	GR	Griechenland
-de-DE	region	long	HK	Sonderverwaltungsregion Hongkong
-de-DE	region	long	HU	Ungarn
-de-DE	region	long	ID	Indonesien
-de-DE	region	long	IE	Irland
-de-DE	region	long	IL	Israel
-de-DE	region	long	IN	Indien
-de-DE	region	long	IR	Iran
-de-DE	region	long	IT	Italien
-de-DE	region	long	JP	Japan
-de-DE	region	long	KR	Südkorea
-de-DE	region	long	MX	Mexiko
-de-DE	region	long	NL	Niederlande
-de-DE	region	long	NO	Norwegen
-de-DE	region	long	NZ	Neuseeland
-de-DE	region	long	PE	Peru
-de-DE	region	long	PH	Philippinen
-de-DE	region	long	PK	Pakistan
-de-DE	region	long	PL	Polen
-de-DE	region	long	PT	Portugal
-de-DE	region	long	RO	Rumänien
-de-DE	region	long	RU	Russland
-de-DE	region	long	SA	Saudi-Arabien
-de-DE	region	long	SE	Schweden
-de-DE	region	long	SG	Singapur
-de-DE	region	long	TH	Thailand
-de-DE	region	long	TR	Türkei
-de-DE	region	long	TW	Taiwan
-de-DE	region	long	UA	Ukraine
-de-DE	region	long	US	Vereinigte Staaten
-de-DE	region	long	VE	Venezuela
-de-DE	region	long	VN	Vietnam
-de-DE	region	long	ZA	Südafrika
-de-DE	region	long	ZZ	Unbekannte Region
-de-DE	region	short	GB	UK
-de-DE	region	short	HK	Hongkong
-de-DE	region	short	US	USA
-de-DE	region	narrow	GB	UK
-de-DE	region	narrow	HK	Hongkong
-de-DE	region	narrow	US	USA
-de-DE	script	long	Arab	Arabisch
-de-DE	script	long	Armn	Armenisch
-de-DE	script	long	Beng	Bengalisch
-de-DE	script	long	Cyrl	Kyrillisch
-de-DE	script	long	Deva	Devanagari
-de-DE	script	long	Grek	Griechisch
-de-DE	script	long	Hang	Hangul
-de-DE	script	long	Hans	Vereinfacht
-de-DE	script	long	Hant	Traditionell
-de-DE	script	long	Hebr	Hebräisch
-de-DE	script	long	Hira	Hiragana
-de-DE	script	long	Jpan	Japanisch
-de-DE	script	long	Kana	Katakana
-de-DE	script	long	Kore	Koreanisch
-de-DE	script	long	Latn	Lateinisch
-de-DE	script	long	Taml	Tamilisch
-de-DE	script	long	Zyyy	Unbestimmt
-de-DE	script	long	Zzzz	Unbekannte Schrift
-de-DE	currency	long	AED	VAE-Dirham
-de-DE	currency	long	ARS	Argentinischer Peso
-de-DE	currency	long	AUD	Australischer Dollar
-de-DE	currency	long	BRL	Brasilianischer Real
-de-DE	currency	long	CAD	Kanadischer Dollar
-de-DE	currency	long	CHF	Schweizer Franken
-de-DE	currency	long	CNY	Renminbi Yuan
-de-DE	currency	long	CZK	Tschechische Krone
-de-DE	currency	long	DKK	Dänische Krone
-de-DE	currency	long	EUR	Euro
-de-DE	currency	long	GBP	Britisches Pfund
-de-DE	currency	long	HKD	Hongkong-Dollar
-de-DE	currency	long	HUF	Ungarischer Forint
-de-DE	currency	long	IDR	Indonesische Rupiah
-de-DE	currency	long	ILS	Israelischer Neuer Schekel
-de-DE	currency	long	INR	Indische Rupie
-de-DE	currency	long	JPY	Japanischer Yen
-de-DE	currency	long	KRW	Südkoreanischer Won
-de-DE	currency	long	MXN	Mexikanischer Peso
-de-DE	currency	long	NOK	Norwegische Krone
-de-DE	currency	long	NZD	Neuseeland-Dollar
-de-DE	currency	long	PLN	Polnischer Złoty
-de-DE	currency	long	RUB	Russischer Rubel
-de-DE	currency	long	SEK	Schwedische Krone
-de-DE	currency	long	SGD	Singapur-Dollar
-de-DE	currency	long	THB	Thailändischer Baht
-de-DE	currency	long	TRY	Türkische Lira
-de-DE	currency	long	TWD	Neuer Taiwan-Dollar
-de-DE	currency	long	USD	US-Dollar
-de-DE	currency	long	XXX	Unbekannte Währung
-de-DE	currency	long	ZAR	Südafrikanischer Rand
-de-DE	currency	short	AED	AED
-de-DE	currency	short	ARS	ARS
-de-DE	currency	short	AUD	AU$
-de-DE	currency	short	BRL	R$
-de-DE	currency	short	CAD	CA$
-de-DE	currency	short	CHF	CHF
-de-DE	currency	short	CNY	CN¥
-de-DE	currency	short	CZK	CZK
-de-DE	currency	short	DKK	DKK
-de-DE	currency	short	EUR	€
-de-DE	currency	short	GBP	£
-de-DE	currency	short	HKD	HK$
-de-DE	currency	short	HUF	HUF
-de-DE	currency	short	IDR	IDR
-de-DE	currency	short	ILS	₪
-de-DE	currency	short	INR	₹
-de-DE	currency	short	JPY	¥
-de-DE	currency	short	KRW	₩
-de-DE	currency	short	MXN	MX$
-de-DE	currency	short	NOK	NOK
-de-DE	currency	short	NZD	NZ$
-de-DE	currency	short	PLN	PLN
-de-DE	currency	short	RUB	RUB
-de-DE	currency	short	SEK	SEK
-de-DE	currency	short	SGD	SGD
-de-DE	currency	short	THB	฿
-de-DE	currency	short	TRY	TRY
-de-DE	currency	short	TWD	NT$
-de-DE	currency	short	USD	$
-de-DE	currency	short	XXX	XXX
-de-DE	currency	short	ZAR	ZAR
-de-DE	currency	narrow	AED	AED
-de-DE	currency	narrow	ARS	$
-de-DE	currency	narrow	AUD	$
-de-DE	currency	narrow	BRL	R$
-de-DE	currency	narrow	CAD	$
-de-DE	currency	narrow	CHF	CHF
-de-DE	currency	narrow	CNY	¥
-de-DE	currency	narrow	CZK	Kč
-de-DE	currency	narrow	DKK	kr
-de-DE	currency	narrow	EUR	€
-de-DE	currency	narrow	GBP	£
-de-DE	currency	narrow	HKD	$
-de-DE	currency	narrow	HUF	Ft
-de-DE	currency	narrow	IDR	Rp
-de-DE	currency	narrow	ILS	₪
-de-DE	currency	narrow	INR	₹
-de-DE	currency	narrow	JPY	¥
-de-DE	currency	narrow	KRW	₩
-de-DE	currency	narrow	MXN	$
-de-DE	currency	narrow	NOK	kr
-de-DE	currency	narrow	NZD	$
-de-DE	currency	narrow	PLN	zł
-de-DE	currency	narrow	RUB	₽
-de-DE	currency	narrow	SEK	kr
-de-DE	currency	narrow	SGD	$
-de-DE	currency	narrow	THB	฿
-de-DE	currency	narrow	TRY	₺
-de-DE	currency	narrow	TWD	NT$
-de-DE	currency	narrow	USD	$
-de-DE	currency	narrow	XXX	XXX
-de-DE	currency	narrow	ZAR	R
-de-DE	calendar	long	buddhist	Buddhistischer Kalender
-de-DE	calendar	long	chinese	Chinesischer Kalender
-de-DE	calendar	long	coptic	Koptischer Kalender
-de-DE	calendar	long	dangi	Dangi-Kalender
-de-DE	calendar	long	ethioaa	Äthiopischer Amätä-Aläm-Kalender
-de-DE	calendar	long	ethiopic	Äthiopischer Kalender
-de-DE	calendar	long	gregory	Gregorianischer Kalender
-de-DE	calendar	long	hebrew	Jüdischer Kalender
-de-DE	calendar	long	indian	Indischer Nationalkalender
-de-DE	calendar	long	islamic	Hidschra-Kalender
-de-DE	calendar	long	islamic-civil	Hidschra-Kalender (tabellarisch, nicht-astronomisch)
-de-DE	calendar	long	islamic-umalqura	Hidschra-Kalender (Umm al-Qura)
-de-DE	calendar	long	iso8601	ISO-8601-Kalender
-de-DE	calendar	long	japanese	Japanischer Kalender
-de-DE	calendar	long	persian	Persischer Kalender
-de-DE	calendar	long	roc	Minguo-Kalender
-de-DE	dateTimeField	long	era	Epoche
-de-DE	dateTimeField	long	year	Jahr
-de-DE	dateTimeField	long	quarter	Quartal
-de-DE	dateTimeField	long	month	Monat
-de-DE	dateTimeField	long	weekOfYear	Woche
-de-DE	dateTimeField	long	weekday	Wochentag
-de-DE	dateTimeField	long	day	Tag
-de-DE	dateTimeField	long	dayPeriod	Tageshälfte
-de-DE	dateTimeField	long	hour	Stunde
-de-DE	dateTimeField	long	minute	Minute
-de-DE	dateTimeField	long	second	Sekunde
-de-DE	dateTimeField	long	timeZoneName	Zeitzone
-de-DE	dateTimeField	short	era	Ep.
-de-DE	dateTimeField	short	quarter	Quart.
-de-DE	dateTimeField	short	month	Mon.
-de-DE	dateTimeField	short	hour	Std.
-de-DE	dateTimeField	short	minute	Min.
-de-DE	dateTimeField	short	second	Sek.
-de-DE	dateTimeField	narrow	era	E
-de-DE	dateTimeField	narrow	year	J
-de-DE	dateTimeField	narrow	quarter	Q
-de-DE	dateTimeField	narrow	month	M
-de-DE	dateTimeField	narrow	weekOfYear	W
-de-DE	dateTimeField	narrow	weekday	Wochent.
-de-DE	dateTimeField	narrow	dayPeriod	Tagesh.
-de-DE	dateTimeField	narrow	hour	Std.
-de-DE	dateTimeField	narrow	minute	Min.
-de-DE	dateTimeField	narrow	second	Sek.
-de-DE	dateTimeField	narrow	timeZoneName	Zeitz.
+de-DE	same	long	-	de
+es	pattern	long	name	{0} ({1})
+es	pattern	long	separator	{0}, {1}
+es	variant	long	1901	Ortografía alemana tradicional
+es	variant	long	1996	Ortografía alemana de 1996
+es	variant	long	fonipa	Alfabeto fonético internacional IPA
+es	variant	long	posix	Ordenador
+es	variant	long	valencia	Valenciano
 es	substitute	long	de-AT	1
 es	substitute	long	de-CH	1
 es	substitute	long	en-AU	1
@@ -2061,6 +2046,7 @@ es	language	long	zh-Hant	Chino tradicional
 es	language	long	ar-001	Árabe estándar moderno
 es	language	long	fa-AF	Darí
 es	language	long	ro-MD	Moldavo
+es	language	long	sr-ME	Serbio (Montenegro)
 es	language	long	sw-CD	Suajili del Congo
 es	language	long	hi-Latn	Hindi (latino)
 es	language	short	en-GB	Inglés (RU)
@@ -2123,73 +2109,326 @@ es	language-standard	narrow	ar-001	Árabe (Mundo)
 es	language-standard	narrow	fa-AF	Persa (Afganistán)
 es	language-standard	narrow	ro-MD	Rumano (Moldavia)
 es	language-standard	narrow	sw-CD	Suajili (República Democrática del Congo)
-es	region	long	001	Mundo
-es	region	long	150	Europa
-es	region	long	419	Latinoamérica
-es	region	long	AF	Afganistán
-es	region	long	AQ	Antártida
-es	region	long	CD	República Democrática del Congo
-es	region	long	MD	Moldavia
-es	region	long	MM	Myanmar (Birmania)
-es	region	long	RS	Serbia
+es	region	long	AC	Isla de la Ascensión
+es	region	long	AD	Andorra
 es	region	long	AE	Emiratos Árabes Unidos
+es	region	long	AF	Afganistán
+es	region	long	AG	Antigua y Barbuda
+es	region	long	AI	Anguila
+es	region	long	AL	Albania
+es	region	long	AM	Armenia
+es	region	long	AN	Curazao
+es	region	long	AO	Angola
+es	region	long	AQ	Antártida
 es	region	long	AR	Argentina
+es	region	long	AS	Samoa Americana
 es	region	long	AT	Austria
 es	region	long	AU	Australia
+es	region	long	AW	Aruba
+es	region	long	AX	Islas Aland
+es	region	long	AZ	Azerbaiyán
+es	region	long	BA	Bosnia y Herzegovina
+es	region	long	BB	Barbados
+es	region	long	BD	Bangladés
 es	region	long	BE	Bélgica
+es	region	long	BF	Burkina Faso
+es	region	long	BG	Bulgaria
+es	region	long	BH	Baréin
+es	region	long	BI	Burundi
+es	region	long	BJ	Benín
+es	region	long	BL	San Bartolomé
+es	region	long	BM	Bermudas
+es	region	long	BN	Brunéi
+es	region	long	BO	Bolivia
+es	region	long	BQ	Caribe neerlandés
 es	region	long	BR	Brasil
+es	region	long	BS	Bahamas
+es	region	long	BT	Bután
+es	region	long	BU	Myanmar (Birmania)
+es	region	long	BV	Isla Bouvet
+es	region	long	BW	Botsuana
+es	region	long	BY	Bielorrusia
+es	region	long	BZ	Belice
 es	region	long	CA	Canadá
+es	region	long	CC	Islas Cocos
+es	region	long	CD	República Democrática del Congo
+es	region	long	CF	República Centroafricana
+es	region	long	CG	Congo
 es	region	long	CH	Suiza
+es	region	long	CI	Côte d’Ivoire
+es	region	long	CK	Islas Cook
 es	region	long	CL	Chile
+es	region	long	CM	Camerún
 es	region	long	CN	China
 es	region	long	CO	Colombia
+es	region	long	CP	Isla Clipperton
+es	region	long	CQ	Sark
+es	region	long	CR	Costa Rica
+es	region	long	CS	Serbia
+es	region	long	CU	Cuba
+es	region	long	CV	Cabo Verde
+es	region	long	CW	Curazao
+es	region	long	CX	Isla de Navidad
+es	region	long	CY	Chipre
 es	region	long	CZ	Chequia
+es	region	long	DD	Alemania
 es	region	long	DE	Alemania
+es	region	long	DG	Diego García
+es	region	long	DJ	Yibuti
 es	region	long	DK	Dinamarca
+es	region	long	DM	Dominica
+es	region	long	DO	República Dominicana
+es	region	long	DY	Benín
+es	region	long	DZ	Argelia
+es	region	long	EA	Ceuta y Melilla
+es	region	long	EC	Ecuador
+es	region	long	EE	Estonia
 es	region	long	EG	Egipto
+es	region	long	EH	Sáhara Occidental
+es	region	long	ER	Eritrea
 es	region	long	ES	España
+es	region	long	ET	Etiopía
+es	region	long	EU	Unión Europea
+es	region	long	EZ	zona del euro
 es	region	long	FI	Finlandia
+es	region	long	FJ	Fiyi
+es	region	long	FK	Islas Malvinas
+es	region	long	FM	Micronesia
+es	region	long	FO	Islas Feroe
 es	region	long	FR	Francia
+es	region	long	FX	Francia
+es	region	long	GA	Gabón
 es	region	long	GB	Reino Unido
+es	region	long	GD	Granada
+es	region	long	GE	Georgia
+es	region	long	GF	Guayana Francesa
+es	region	long	GG	Guernesey
+es	region	long	GH	Ghana
+es	region	long	GI	Gibraltar
+es	region	long	GL	Groenlandia
+es	region	long	GM	Gambia
+es	region	long	GN	Guinea
+es	region	long	GP	Guadalupe
+es	region	long	GQ	Guinea Ecuatorial
 es	region	long	GR	Grecia
+es	region	long	GS	Islas Georgia del Sur y Sandwich del Sur
+es	region	long	GT	Guatemala
+es	region	long	GU	Guam
+es	region	long	GW	Guinea-Bisáu
+es	region	long	GY	Guyana
 es	region	long	HK	RAE de Hong Kong (China)
+es	region	long	HM	Islas Heard y McDonald
+es	region	long	HN	Honduras
+es	region	long	HR	Croacia
+es	region	long	HT	Haití
 es	region	long	HU	Hungría
+es	region	long	HV	Burkina Faso
+es	region	long	IC	Canarias
 es	region	long	ID	Indonesia
 es	region	long	IE	Irlanda
 es	region	long	IL	Israel
+es	region	long	IM	Isla de Man
 es	region	long	IN	India
+es	region	long	IO	Territorio Británico del Océano Índico
+es	region	long	IQ	Irak
 es	region	long	IR	Irán
+es	region	long	IS	Islandia
 es	region	long	IT	Italia
+es	region	long	JE	Jersey
+es	region	long	JM	Jamaica
+es	region	long	JO	Jordania
 es	region	long	JP	Japón
+es	region	long	KE	Kenia
+es	region	long	KG	Kirguistán
+es	region	long	KH	Camboya
+es	region	long	KI	Kiribati
+es	region	long	KM	Comoras
+es	region	long	KN	San Cristóbal y Nieves
+es	region	long	KP	Corea del Norte
 es	region	long	KR	Corea del Sur
+es	region	long	KW	Kuwait
+es	region	long	KY	Islas Caimán
+es	region	long	KZ	Kazajistán
+es	region	long	LA	Laos
+es	region	long	LB	Líbano
+es	region	long	LC	Santa Lucía
+es	region	long	LI	Liechtenstein
+es	region	long	LK	Sri Lanka
+es	region	long	LR	Liberia
+es	region	long	LS	Lesoto
+es	region	long	LT	Lituania
+es	region	long	LU	Luxemburgo
+es	region	long	LV	Letonia
+es	region	long	LY	Libia
+es	region	long	MA	Marruecos
+es	region	long	MC	Mónaco
+es	region	long	MD	Moldavia
+es	region	long	ME	Montenegro
+es	region	long	MF	San Martín
+es	region	long	MG	Madagascar
+es	region	long	MH	Islas Marshall
+es	region	long	MK	Macedonia del Norte
+es	region	long	ML	Mali
+es	region	long	MM	Myanmar (Birmania)
+es	region	long	MN	Mongolia
+es	region	long	MO	RAE de Macao (China)
+es	region	long	MP	Islas Marianas del Norte
+es	region	long	MQ	Martinica
+es	region	long	MR	Mauritania
+es	region	long	MS	Montserrat
+es	region	long	MT	Malta
+es	region	long	MU	Mauricio
+es	region	long	MV	Maldivas
+es	region	long	MW	Malaui
 es	region	long	MX	México
+es	region	long	MY	Malasia
+es	region	long	MZ	Mozambique
+es	region	long	NA	Namibia
+es	region	long	NC	Nueva Caledonia
+es	region	long	NE	Níger
+es	region	long	NF	Isla Norfolk
+es	region	long	NG	Nigeria
+es	region	long	NH	Vanuatu
+es	region	long	NI	Nicaragua
 es	region	long	NL	Países Bajos
 es	region	long	NO	Noruega
+es	region	long	NP	Nepal
+es	region	long	NR	Nauru
+es	region	long	NU	Niue
 es	region	long	NZ	Nueva Zelanda
+es	region	long	OM	Omán
+es	region	long	PA	Panamá
 es	region	long	PE	Perú
+es	region	long	PF	Polinesia Francesa
+es	region	long	PG	Papúa Nueva Guinea
 es	region	long	PH	Filipinas
 es	region	long	PK	Pakistán
 es	region	long	PL	Polonia
+es	region	long	PM	San Pedro y Miquelón
+es	region	long	PN	Islas Pitcairn
+es	region	long	PR	Puerto Rico
+es	region	long	PS	Territorios Palestinos
 es	region	long	PT	Portugal
+es	region	long	PW	Palaos
+es	region	long	PY	Paraguay
+es	region	long	QA	Catar
+es	region	long	QO	Territorios alejados de Oceanía
+es	region	long	RE	Reunión
+es	region	long	RH	Zimbabue
 es	region	long	RO	Rumanía
+es	region	long	RS	Serbia
 es	region	long	RU	Rusia
+es	region	long	RW	Ruanda
 es	region	long	SA	Arabia Saudí
+es	region	long	SB	Islas Salomón
+es	region	long	SC	Seychelles
+es	region	long	SD	Sudán
 es	region	long	SE	Suecia
 es	region	long	SG	Singapur
+es	region	long	SH	Santa Elena
+es	region	long	SI	Eslovenia
+es	region	long	SJ	Svalbard y Jan Mayen
+es	region	long	SK	Eslovaquia
+es	region	long	SL	Sierra Leona
+es	region	long	SM	San Marino
+es	region	long	SN	Senegal
+es	region	long	SO	Somalia
+es	region	long	SR	Surinam
+es	region	long	SS	Sudán del Sur
+es	region	long	ST	Santo Tomé y Príncipe
+es	region	long	SU	Rusia
+es	region	long	SV	El Salvador
+es	region	long	SX	Sint Maarten
+es	region	long	SY	Siria
+es	region	long	SZ	Esuatini
+es	region	long	TA	Tristán de Acuña
+es	region	long	TC	Islas Turcas y Caicos
+es	region	long	TD	Chad
+es	region	long	TF	Territorios Australes Franceses
+es	region	long	TG	Togo
 es	region	long	TH	Tailandia
+es	region	long	TJ	Tayikistán
+es	region	long	TK	Tokelau
+es	region	long	TL	Timor-Leste
+es	region	long	TM	Turkmenistán
+es	region	long	TN	Túnez
+es	region	long	TO	Tonga
+es	region	long	TP	Timor-Leste
 es	region	long	TR	Turquía
+es	region	long	TT	Trinidad y Tobago
+es	region	long	TV	Tuvalu
 es	region	long	TW	Taiwán
+es	region	long	TZ	Tanzania
 es	region	long	UA	Ucrania
+es	region	long	UG	Uganda
+es	region	long	UK	Reino Unido
+es	region	long	UM	Islas menores alejadas de EE. UU.
+es	region	long	UN	Naciones Unidas
 es	region	long	US	Estados Unidos
+es	region	long	UY	Uruguay
+es	region	long	UZ	Uzbekistán
+es	region	long	VA	Ciudad del Vaticano
+es	region	long	VC	San Vicente y las Granadinas
+es	region	long	VD	Vietnam
 es	region	long	VE	Venezuela
+es	region	long	VG	Islas Vírgenes Británicas
+es	region	long	VI	Islas Vírgenes de EE. UU.
 es	region	long	VN	Vietnam
+es	region	long	VU	Vanuatu
+es	region	long	WF	Wallis y Futuna
+es	region	long	WS	Samoa
+es	region	long	XA	Pseudoacentos
+es	region	long	XB	Pseudobidi
+es	region	long	XK	Kosovo
+es	region	long	YD	Yemen
+es	region	long	YE	Yemen
+es	region	long	YT	Mayotte
+es	region	long	YU	Serbia
 es	region	long	ZA	Sudáfrica
+es	region	long	ZM	Zambia
+es	region	long	ZR	República Democrática del Congo
+es	region	long	ZW	Zimbabue
 es	region	long	ZZ	Región desconocida
+es	region	long	001	Mundo
+es	region	long	002	África
+es	region	long	003	América del Norte
+es	region	long	005	Sudamérica
+es	region	long	009	Oceanía
+es	region	long	011	África occidental
+es	region	long	013	Centroamérica
+es	region	long	014	África oriental
+es	region	long	015	África septentrional
+es	region	long	017	África central
+es	region	long	018	África meridional
+es	region	long	019	América
+es	region	long	021	Norteamérica
+es	region	long	029	Caribe
+es	region	long	030	Asia oriental
+es	region	long	034	Asia meridional
+es	region	long	035	Sudeste asiático
+es	region	long	039	Europa meridional
+es	region	long	053	Australasia
+es	region	long	054	Melanesia
+es	region	long	057	Región de Micronesia
+es	region	long	061	Polinesia
+es	region	long	142	Asia
+es	region	long	143	Asia central
+es	region	long	145	Asia occidental
+es	region	long	150	Europa
+es	region	long	151	Europa oriental
+es	region	long	154	Europa septentrional
+es	region	long	155	Europa occidental
+es	region	long	202	África subsahariana
+es	region	long	419	Latinoamérica
 es	region	short	GB	RU
 es	region	short	HK	Hong Kong
+es	region	short	MO	Macao
+es	region	short	PS	Palestina
 es	region	short	US	EE. UU.
 es	region	narrow	GB	RU
 es	region	narrow	HK	Hong Kong
+es	region	narrow	MO	Macao
+es	region	narrow	PS	Palestina
 es	region	narrow	US	EE. UU.
 es	script	long	Arab	árabe
 es	script	long	Armn	armenio
@@ -2351,386 +2590,14 @@ es	dateTimeField	narrow	hour	h
 es	dateTimeField	narrow	minute	min
 es	dateTimeField	narrow	second	s
 es	dateTimeField	narrow	timeZoneName	zona
-es-ES	substitute	long	de-AT	1
-es-ES	substitute	long	de-CH	1
-es-ES	substitute	long	en-AU	1
-es-ES	substitute	long	en-CA	1
-es-ES	substitute	long	en-GB	1
-es-ES	substitute	long	en-US	1
-es-ES	substitute	long	es-419	1
-es-ES	substitute	long	es-ES	1
-es-ES	substitute	long	es-MX	1
-es-ES	substitute	long	fr-CA	1
-es-ES	substitute	long	fr-CH	1
-es-ES	substitute	long	nl-BE	1
-es-ES	substitute	long	pt-BR	1
-es-ES	substitute	long	pt-PT	1
-es-ES	substitute	long	zh-Hans	1
-es-ES	substitute	long	zh-Hant	1
-es-ES	substitute	long	ar-001	1
-es-ES	substitute	long	fa-AF	1
-es-ES	substitute	long	ro-MD	1
-es-ES	substitute	long	sw-CD	1
-es-ES	language	long	af	Afrikáans
-es-ES	language	long	am	Amárico
-es-ES	language	long	ar	Árabe
-es-ES	language	long	bg	Búlgaro
-es-ES	language	long	bn	Bengalí
-es-ES	language	long	ca	Catalán
-es-ES	language	long	cs	Checo
-es-ES	language	long	da	Danés
-es-ES	language	long	de	Alemán
-es-ES	language	long	de-AT	Alemán austríaco
-es-ES	language	long	de-CH	Alto alemán suizo
-es-ES	language	long	el	Griego
-es-ES	language	long	en	Inglés
-es-ES	language	long	fil	Filipino
-es-ES	language	long	no	Noruego
-es-ES	language	long	sh	Serbocroata
-es-ES	language	long	tl	Tagalo
-es-ES	language	long	uz	Uzbeko
-es-ES	language	long	yue	Cantonés
-es-ES	language	long	en-AU	Inglés australiano
-es-ES	language	long	en-CA	Inglés canadiense
-es-ES	language	long	en-GB	Inglés británico
-es-ES	language	long	en-US	Inglés estadounidense
-es-ES	language	long	es	Español
-es-ES	language	long	es-419	Español latinoamericano
-es-ES	language	long	es-ES	Español de España
-es-ES	language	long	es-MX	Español de México
-es-ES	language	long	et	Estonio
-es-ES	language	long	fa	Persa
-es-ES	language	long	fi	Finés
-es-ES	language	long	fr	Francés
-es-ES	language	long	fr-CA	Francés canadiense
-es-ES	language	long	fr-CH	Francés suizo
-es-ES	language	long	he	Hebreo
-es-ES	language	long	hi	Hindi
-es-ES	language	long	hr	Croata
-es-ES	language	long	hu	Húngaro
-es-ES	language	long	id	Indonesio
-es-ES	language	long	it	Italiano
-es-ES	language	long	ja	Japonés
-es-ES	language	long	ko	Coreano
-es-ES	language	long	lt	Lituano
-es-ES	language	long	lv	Letón
-es-ES	language	long	ms	Malayo
-es-ES	language	long	nb	Noruego bokmal
-es-ES	language	long	nl	Neerlandés
-es-ES	language	long	nl-BE	Flamenco
-es-ES	language	long	pl	Polaco
-es-ES	language	long	pt	Portugués
-es-ES	language	long	pt-BR	Portugués de Brasil
-es-ES	language	long	pt-PT	Portugués de Portugal
-es-ES	language	long	ro	Rumano
-es-ES	language	long	ru	Ruso
-es-ES	language	long	sk	Eslovaco
-es-ES	language	long	sl	Esloveno
-es-ES	language	long	sr	Serbio
-es-ES	language	long	sv	Sueco
-es-ES	language	long	sw	Suajili
-es-ES	language	long	ta	Tamil
-es-ES	language	long	th	Tailandés
-es-ES	language	long	tr	Turco
-es-ES	language	long	uk	Ucraniano
-es-ES	language	long	ur	Urdu
-es-ES	language	long	vi	Vietnamita
-es-ES	language	long	zh	Chino
-es-ES	language	long	zh-Hans	Chino simplificado
-es-ES	language	long	zh-Hant	Chino tradicional
-es-ES	language	long	ar-001	Árabe estándar moderno
-es-ES	language	long	fa-AF	Darí
-es-ES	language	long	ro-MD	Moldavo
-es-ES	language	long	sw-CD	Suajili del Congo
-es-ES	language	long	hi-Latn	Hindi (latino)
-es-ES	language	short	en-GB	Inglés (RU)
-es-ES	language	short	en-US	Inglés (EE. UU.)
-es-ES	language	narrow	en-GB	Inglés (RU)
-es-ES	language	narrow	en-US	Inglés (EE. UU.)
-es-ES	language-standard	long	de-AT	Alemán (Austria)
-es-ES	language-standard	long	de-CH	Alemán (Suiza)
-es-ES	language-standard	long	en-AU	Inglés (Australia)
-es-ES	language-standard	long	en-CA	Inglés (Canadá)
-es-ES	language-standard	long	en-GB	Inglés (Reino Unido)
-es-ES	language-standard	long	en-US	Inglés (Estados Unidos)
-es-ES	language-standard	long	es-419	Español (Latinoamérica)
-es-ES	language-standard	long	es-ES	Español (España)
-es-ES	language-standard	long	es-MX	Español (México)
-es-ES	language-standard	long	fr-CA	Francés (Canadá)
-es-ES	language-standard	long	fr-CH	Francés (Suiza)
-es-ES	language-standard	long	nl-BE	Neerlandés (Bélgica)
-es-ES	language-standard	long	pt-BR	Portugués (Brasil)
-es-ES	language-standard	long	pt-PT	Portugués (Portugal)
-es-ES	language-standard	long	zh-Hans	Chino (simplificado)
-es-ES	language-standard	long	zh-Hant	Chino (tradicional)
-es-ES	language-standard	long	ar-001	Árabe (Mundo)
-es-ES	language-standard	long	fa-AF	Persa (Afganistán)
-es-ES	language-standard	long	ro-MD	Rumano (Moldavia)
-es-ES	language-standard	long	sw-CD	Suajili (República Democrática del Congo)
-es-ES	language-standard	short	de-AT	Alemán (Austria)
-es-ES	language-standard	short	de-CH	Alemán (Suiza)
-es-ES	language-standard	short	en-AU	Inglés (Australia)
-es-ES	language-standard	short	en-CA	Inglés (Canadá)
-es-ES	language-standard	short	es-419	Español (Latinoamérica)
-es-ES	language-standard	short	es-ES	Español (España)
-es-ES	language-standard	short	es-MX	Español (México)
-es-ES	language-standard	short	fr-CA	Francés (Canadá)
-es-ES	language-standard	short	fr-CH	Francés (Suiza)
-es-ES	language-standard	short	nl-BE	Neerlandés (Bélgica)
-es-ES	language-standard	short	pt-BR	Portugués (Brasil)
-es-ES	language-standard	short	pt-PT	Portugués (Portugal)
-es-ES	language-standard	short	zh-Hans	Chino (simplificado)
-es-ES	language-standard	short	zh-Hant	Chino (tradicional)
-es-ES	language-standard	short	ar-001	Árabe (Mundo)
-es-ES	language-standard	short	fa-AF	Persa (Afganistán)
-es-ES	language-standard	short	ro-MD	Rumano (Moldavia)
-es-ES	language-standard	short	sw-CD	Suajili (República Democrática del Congo)
-es-ES	language-standard	narrow	de-AT	Alemán (Austria)
-es-ES	language-standard	narrow	de-CH	Alemán (Suiza)
-es-ES	language-standard	narrow	en-AU	Inglés (Australia)
-es-ES	language-standard	narrow	en-CA	Inglés (Canadá)
-es-ES	language-standard	narrow	es-419	Español (Latinoamérica)
-es-ES	language-standard	narrow	es-ES	Español (España)
-es-ES	language-standard	narrow	es-MX	Español (México)
-es-ES	language-standard	narrow	fr-CA	Francés (Canadá)
-es-ES	language-standard	narrow	fr-CH	Francés (Suiza)
-es-ES	language-standard	narrow	nl-BE	Neerlandés (Bélgica)
-es-ES	language-standard	narrow	pt-BR	Portugués (Brasil)
-es-ES	language-standard	narrow	pt-PT	Portugués (Portugal)
-es-ES	language-standard	narrow	zh-Hans	Chino (simplificado)
-es-ES	language-standard	narrow	zh-Hant	Chino (tradicional)
-es-ES	language-standard	narrow	ar-001	Árabe (Mundo)
-es-ES	language-standard	narrow	fa-AF	Persa (Afganistán)
-es-ES	language-standard	narrow	ro-MD	Rumano (Moldavia)
-es-ES	language-standard	narrow	sw-CD	Suajili (República Democrática del Congo)
-es-ES	region	long	001	Mundo
-es-ES	region	long	150	Europa
-es-ES	region	long	419	Latinoamérica
-es-ES	region	long	AF	Afganistán
-es-ES	region	long	AQ	Antártida
-es-ES	region	long	CD	República Democrática del Congo
-es-ES	region	long	MD	Moldavia
-es-ES	region	long	MM	Myanmar (Birmania)
-es-ES	region	long	RS	Serbia
-es-ES	region	long	AE	Emiratos Árabes Unidos
-es-ES	region	long	AR	Argentina
-es-ES	region	long	AT	Austria
-es-ES	region	long	AU	Australia
-es-ES	region	long	BE	Bélgica
-es-ES	region	long	BR	Brasil
-es-ES	region	long	CA	Canadá
-es-ES	region	long	CH	Suiza
-es-ES	region	long	CL	Chile
-es-ES	region	long	CN	China
-es-ES	region	long	CO	Colombia
-es-ES	region	long	CZ	Chequia
-es-ES	region	long	DE	Alemania
-es-ES	region	long	DK	Dinamarca
-es-ES	region	long	EG	Egipto
-es-ES	region	long	ES	España
-es-ES	region	long	FI	Finlandia
-es-ES	region	long	FR	Francia
-es-ES	region	long	GB	Reino Unido
-es-ES	region	long	GR	Grecia
-es-ES	region	long	HK	RAE de Hong Kong (China)
-es-ES	region	long	HU	Hungría
-es-ES	region	long	ID	Indonesia
-es-ES	region	long	IE	Irlanda
-es-ES	region	long	IL	Israel
-es-ES	region	long	IN	India
-es-ES	region	long	IR	Irán
-es-ES	region	long	IT	Italia
-es-ES	region	long	JP	Japón
-es-ES	region	long	KR	Corea del Sur
-es-ES	region	long	MX	México
-es-ES	region	long	NL	Países Bajos
-es-ES	region	long	NO	Noruega
-es-ES	region	long	NZ	Nueva Zelanda
-es-ES	region	long	PE	Perú
-es-ES	region	long	PH	Filipinas
-es-ES	region	long	PK	Pakistán
-es-ES	region	long	PL	Polonia
-es-ES	region	long	PT	Portugal
-es-ES	region	long	RO	Rumanía
-es-ES	region	long	RU	Rusia
-es-ES	region	long	SA	Arabia Saudí
-es-ES	region	long	SE	Suecia
-es-ES	region	long	SG	Singapur
-es-ES	region	long	TH	Tailandia
-es-ES	region	long	TR	Turquía
-es-ES	region	long	TW	Taiwán
-es-ES	region	long	UA	Ucrania
-es-ES	region	long	US	Estados Unidos
-es-ES	region	long	VE	Venezuela
-es-ES	region	long	VN	Vietnam
-es-ES	region	long	ZA	Sudáfrica
-es-ES	region	long	ZZ	Región desconocida
-es-ES	region	short	GB	RU
-es-ES	region	short	HK	Hong Kong
-es-ES	region	short	US	EE. UU.
-es-ES	region	narrow	GB	RU
-es-ES	region	narrow	HK	Hong Kong
-es-ES	region	narrow	US	EE. UU.
-es-ES	script	long	Arab	árabe
-es-ES	script	long	Armn	armenio
-es-ES	script	long	Beng	bengalí
-es-ES	script	long	Cyrl	cirílico
-es-ES	script	long	Deva	devanagari
-es-ES	script	long	Grek	griego
-es-ES	script	long	Hang	hangul
-es-ES	script	long	Hans	simplificado
-es-ES	script	long	Hant	tradicional
-es-ES	script	long	Hebr	hebreo
-es-ES	script	long	Hira	hiragana
-es-ES	script	long	Jpan	japonés
-es-ES	script	long	Kana	katakana
-es-ES	script	long	Kore	coreano
-es-ES	script	long	Latn	latino
-es-ES	script	long	Taml	tamil
-es-ES	script	long	Thai	tailandés
-es-ES	script	long	Zyyy	común
-es-ES	script	long	Zzzz	alfabeto desconocido
-es-ES	currency	long	AED	dírham de los Emiratos Árabes Unidos
-es-ES	currency	long	ARS	peso argentino
-es-ES	currency	long	AUD	dólar australiano
-es-ES	currency	long	BRL	real brasileño
-es-ES	currency	long	CAD	dólar canadiense
-es-ES	currency	long	CHF	franco suizo
-es-ES	currency	long	CNY	yuan renminbi
-es-ES	currency	long	CZK	corona checa
-es-ES	currency	long	DKK	corona danesa
-es-ES	currency	long	EUR	euro
-es-ES	currency	long	GBP	libra esterlina
-es-ES	currency	long	HKD	dólar hongkonés
-es-ES	currency	long	HUF	forinto húngaro
-es-ES	currency	long	IDR	rupia indonesia
-es-ES	currency	long	ILS	nuevo séquel israelí
-es-ES	currency	long	INR	rupia india
-es-ES	currency	long	JPY	yen japonés
-es-ES	currency	long	KRW	won surcoreano
-es-ES	currency	long	MXN	peso mexicano
-es-ES	currency	long	NOK	corona noruega
-es-ES	currency	long	NZD	dólar neozelandés
-es-ES	currency	long	PLN	esloti polaco
-es-ES	currency	long	RUB	rublo ruso
-es-ES	currency	long	SEK	corona sueca
-es-ES	currency	long	SGD	dólar singapurense
-es-ES	currency	long	THB	bat tailandés
-es-ES	currency	long	TRY	lira turca
-es-ES	currency	long	TWD	nuevo dólar taiwanés
-es-ES	currency	long	USD	dólar estadounidense
-es-ES	currency	long	XXX	moneda desconocida
-es-ES	currency	long	ZAR	rand sudafricano
-es-ES	currency	short	AED	AED
-es-ES	currency	short	ARS	ARS
-es-ES	currency	short	AUD	AUD
-es-ES	currency	short	BRL	BRL
-es-ES	currency	short	CAD	CAD
-es-ES	currency	short	CHF	CHF
-es-ES	currency	short	CNY	CNY
-es-ES	currency	short	CZK	CZK
-es-ES	currency	short	DKK	DKK
-es-ES	currency	short	EUR	€
-es-ES	currency	short	GBP	GBP
-es-ES	currency	short	HKD	HKD
-es-ES	currency	short	HUF	HUF
-es-ES	currency	short	IDR	IDR
-es-ES	currency	short	ILS	ILS
-es-ES	currency	short	INR	INR
-es-ES	currency	short	JPY	JPY
-es-ES	currency	short	KRW	KRW
-es-ES	currency	short	MXN	MXN
-es-ES	currency	short	NOK	NOK
-es-ES	currency	short	NZD	NZD
-es-ES	currency	short	PLN	PLN
-es-ES	currency	short	RUB	RUB
-es-ES	currency	short	SEK	SEK
-es-ES	currency	short	SGD	SGD
-es-ES	currency	short	THB	฿
-es-ES	currency	short	TRY	TRY
-es-ES	currency	short	TWD	TWD
-es-ES	currency	short	USD	US$
-es-ES	currency	short	XXX	¤
-es-ES	currency	short	ZAR	ZAR
-es-ES	currency	narrow	AED	AED
-es-ES	currency	narrow	ARS	$
-es-ES	currency	narrow	AUD	$
-es-ES	currency	narrow	BRL	R$
-es-ES	currency	narrow	CAD	$
-es-ES	currency	narrow	CHF	CHF
-es-ES	currency	narrow	CNY	¥
-es-ES	currency	narrow	CZK	Kč
-es-ES	currency	narrow	DKK	kr
-es-ES	currency	narrow	EUR	€
-es-ES	currency	narrow	GBP	£
-es-ES	currency	narrow	HKD	$
-es-ES	currency	narrow	HUF	Ft
-es-ES	currency	narrow	IDR	Rp
-es-ES	currency	narrow	ILS	₪
-es-ES	currency	narrow	INR	₹
-es-ES	currency	narrow	JPY	¥
-es-ES	currency	narrow	KRW	₩
-es-ES	currency	narrow	MXN	$
-es-ES	currency	narrow	NOK	kr
-es-ES	currency	narrow	NZD	$
-es-ES	currency	narrow	PLN	zł
-es-ES	currency	narrow	RUB	₽
-es-ES	currency	narrow	SEK	kr
-es-ES	currency	narrow	SGD	$
-es-ES	currency	narrow	THB	฿
-es-ES	currency	narrow	TRY	₺
-es-ES	currency	narrow	TWD	NT$
-es-ES	currency	narrow	USD	$
-es-ES	currency	narrow	XXX	¤
-es-ES	currency	narrow	ZAR	R
-es-ES	calendar	long	buddhist	calendario budista
-es-ES	calendar	long	chinese	calendario chino
-es-ES	calendar	long	coptic	calendario cóptico
-es-ES	calendar	long	dangi	calendario dangi
-es-ES	calendar	long	ethioaa	calendario etíope Amete Alem
-es-ES	calendar	long	ethiopic	calendario etíope
-es-ES	calendar	long	gregory	calendario gregoriano
-es-ES	calendar	long	hebrew	calendario hebreo
-es-ES	calendar	long	indian	calendario nacional hindú
-es-ES	calendar	long	islamic	calendario hijri
-es-ES	calendar	long	islamic-civil	calendario hijri tabular
-es-ES	calendar	long	islamic-umalqura	calendario hijri Umm al-Qura
-es-ES	calendar	long	iso8601	calendario ISO-8601
-es-ES	calendar	long	japanese	calendario japonés
-es-ES	calendar	long	persian	calendario persa
-es-ES	calendar	long	roc	calendario de la República de China
-es-ES	dateTimeField	long	era	era
-es-ES	dateTimeField	long	year	año
-es-ES	dateTimeField	long	quarter	trimestre
-es-ES	dateTimeField	long	month	mes
-es-ES	dateTimeField	long	weekOfYear	semana
-es-ES	dateTimeField	long	weekday	día de la semana
-es-ES	dateTimeField	long	day	día
-es-ES	dateTimeField	long	dayPeriod	a. m./p. m.
-es-ES	dateTimeField	long	hour	hora
-es-ES	dateTimeField	long	minute	minuto
-es-ES	dateTimeField	long	second	segundo
-es-ES	dateTimeField	long	timeZoneName	zona horaria
-es-ES	dateTimeField	short	year	a
-es-ES	dateTimeField	short	quarter	trim.
-es-ES	dateTimeField	short	month	m
-es-ES	dateTimeField	short	weekOfYear	sem.
-es-ES	dateTimeField	short	weekday	día de sem.
-es-ES	dateTimeField	short	day	d
-es-ES	dateTimeField	short	hour	h
-es-ES	dateTimeField	short	minute	min
-es-ES	dateTimeField	short	second	s
-es-ES	dateTimeField	short	timeZoneName	zona
-es-ES	dateTimeField	narrow	year	a
-es-ES	dateTimeField	narrow	quarter	trim.
-es-ES	dateTimeField	narrow	month	m
-es-ES	dateTimeField	narrow	weekOfYear	sem.
-es-ES	dateTimeField	narrow	weekday	día de sem.
-es-ES	dateTimeField	narrow	day	d
-es-ES	dateTimeField	narrow	hour	h
-es-ES	dateTimeField	narrow	minute	min
-es-ES	dateTimeField	narrow	second	s
-es-ES	dateTimeField	narrow	timeZoneName	zona
+es-ES	same	long	-	es
+fr	pattern	long	name	{0} ({1})
+fr	pattern	long	separator	{0}, {1}
+fr	variant	long	1901	orthographe allemande traditionnelle
+fr	variant	long	1996	orthographe allemande de 1996
+fr	variant	long	fonipa	alphabet phonétique international
+fr	variant	long	posix	informatique
+fr	variant	long	valencia	valencien
 fr	substitute	long	de-AT	1
 fr	substitute	long	de-CH	1
 fr	substitute	long	en-AU	1
@@ -2821,6 +2688,7 @@ fr	language	long	zh-Hant	chinois traditionnel
 fr	language	long	ar-001	arabe standard moderne
 fr	language	long	fa-AF	dari
 fr	language	long	ro-MD	moldave
+fr	language	long	sr-ME	serbe (Monténégro)
 fr	language	long	sw-CD	swahili du Congo
 fr	language	long	hi-Latn	hindi (latin)
 fr	language-standard	long	de-AT	allemand (Autriche)
@@ -2883,73 +2751,328 @@ fr	language-standard	narrow	ar-001	arabe (Monde)
 fr	language-standard	narrow	fa-AF	persan (Afghanistan)
 fr	language-standard	narrow	ro-MD	roumain (Moldavie)
 fr	language-standard	narrow	sw-CD	swahili (Congo-Kinshasa)
-fr	region	long	001	Monde
-fr	region	long	150	Europe
-fr	region	long	419	Amérique latine
-fr	region	long	AF	Afghanistan
-fr	region	long	AQ	Antarctique
-fr	region	long	CD	Congo-Kinshasa
-fr	region	long	MD	Moldavie
-fr	region	long	MM	Myanmar (Birmanie)
-fr	region	long	RS	Serbie
+fr	region	long	AC	Île de l’Ascension
+fr	region	long	AD	Andorre
 fr	region	long	AE	Émirats arabes unis
+fr	region	long	AF	Afghanistan
+fr	region	long	AG	Antigua-et-Barbuda
+fr	region	long	AI	Anguilla
+fr	region	long	AL	Albanie
+fr	region	long	AM	Arménie
+fr	region	long	AN	Curaçao
+fr	region	long	AO	Angola
+fr	region	long	AQ	Antarctique
 fr	region	long	AR	Argentine
+fr	region	long	AS	Samoa américaines
 fr	region	long	AT	Autriche
 fr	region	long	AU	Australie
+fr	region	long	AW	Aruba
+fr	region	long	AX	Îles Åland
+fr	region	long	AZ	Azerbaïdjan
+fr	region	long	BA	Bosnie-Herzégovine
+fr	region	long	BB	Barbade
+fr	region	long	BD	Bangladesh
 fr	region	long	BE	Belgique
+fr	region	long	BF	Burkina Faso
+fr	region	long	BG	Bulgarie
+fr	region	long	BH	Bahreïn
+fr	region	long	BI	Burundi
+fr	region	long	BJ	Bénin
+fr	region	long	BL	Saint-Barthélemy
+fr	region	long	BM	Bermudes
+fr	region	long	BN	Brunei
+fr	region	long	BO	Bolivie
+fr	region	long	BQ	Pays-Bas caribéens
 fr	region	long	BR	Brésil
+fr	region	long	BS	Bahamas
+fr	region	long	BT	Bhoutan
+fr	region	long	BU	Myanmar (Birmanie)
+fr	region	long	BV	Île Bouvet
+fr	region	long	BW	Botswana
+fr	region	long	BY	Biélorussie
+fr	region	long	BZ	Belize
 fr	region	long	CA	Canada
+fr	region	long	CC	Îles Cocos
+fr	region	long	CD	Congo-Kinshasa
+fr	region	long	CF	République centrafricaine
+fr	region	long	CG	Congo-Brazzaville
 fr	region	long	CH	Suisse
+fr	region	long	CI	Côte d’Ivoire
+fr	region	long	CK	Îles Cook
 fr	region	long	CL	Chili
+fr	region	long	CM	Cameroun
 fr	region	long	CN	Chine
 fr	region	long	CO	Colombie
+fr	region	long	CP	Île Clipperton
+fr	region	long	CQ	Sercq
+fr	region	long	CR	Costa Rica
+fr	region	long	CS	Serbie
+fr	region	long	CU	Cuba
+fr	region	long	CV	Cap-Vert
+fr	region	long	CW	Curaçao
+fr	region	long	CX	Île Christmas
+fr	region	long	CY	Chypre
 fr	region	long	CZ	Tchéquie
+fr	region	long	DD	Allemagne
 fr	region	long	DE	Allemagne
+fr	region	long	DG	Diego Garcia
+fr	region	long	DJ	Djibouti
 fr	region	long	DK	Danemark
+fr	region	long	DM	Dominique
+fr	region	long	DO	République dominicaine
+fr	region	long	DY	Bénin
+fr	region	long	DZ	Algérie
+fr	region	long	EA	Ceuta et Melilla
+fr	region	long	EC	Équateur
+fr	region	long	EE	Estonie
 fr	region	long	EG	Égypte
+fr	region	long	EH	Sahara occidental
+fr	region	long	ER	Érythrée
 fr	region	long	ES	Espagne
+fr	region	long	ET	Éthiopie
+fr	region	long	EU	Union européenne
+fr	region	long	EZ	zone euro
 fr	region	long	FI	Finlande
+fr	region	long	FJ	Fidji
+fr	region	long	FK	Îles Malouines
+fr	region	long	FM	Micronésie
+fr	region	long	FO	Îles Féroé
 fr	region	long	FR	France
+fr	region	long	FX	France
+fr	region	long	GA	Gabon
 fr	region	long	GB	Royaume-Uni
+fr	region	long	GD	Grenade
+fr	region	long	GE	Géorgie
+fr	region	long	GF	Guyane française
+fr	region	long	GG	Guernesey
+fr	region	long	GH	Ghana
+fr	region	long	GI	Gibraltar
+fr	region	long	GL	Groenland
+fr	region	long	GM	Gambie
+fr	region	long	GN	Guinée
+fr	region	long	GP	Guadeloupe
+fr	region	long	GQ	Guinée équatoriale
 fr	region	long	GR	Grèce
+fr	region	long	GS	Géorgie du Sud-et-les Îles Sandwich du Sud
+fr	region	long	GT	Guatemala
+fr	region	long	GU	Guam
+fr	region	long	GW	Guinée-Bissau
+fr	region	long	GY	Guyana
 fr	region	long	HK	R.A.S. chinoise de Hong Kong
+fr	region	long	HM	Îles Heard-et-MacDonald
+fr	region	long	HN	Honduras
+fr	region	long	HR	Croatie
+fr	region	long	HT	Haïti
 fr	region	long	HU	Hongrie
+fr	region	long	HV	Burkina Faso
+fr	region	long	IC	Îles Canaries
 fr	region	long	ID	Indonésie
 fr	region	long	IE	Irlande
 fr	region	long	IL	Israël
+fr	region	long	IM	Île de Man
 fr	region	long	IN	Inde
+fr	region	long	IO	Territoire britannique de l’océan Indien
+fr	region	long	IQ	Irak
 fr	region	long	IR	Iran
+fr	region	long	IS	Islande
 fr	region	long	IT	Italie
+fr	region	long	JE	Jersey
+fr	region	long	JM	Jamaïque
+fr	region	long	JO	Jordanie
 fr	region	long	JP	Japon
+fr	region	long	KE	Kenya
+fr	region	long	KG	Kirghizstan
+fr	region	long	KH	Cambodge
+fr	region	long	KI	Kiribati
+fr	region	long	KM	Comores
+fr	region	long	KN	Saint-Christophe-et-Niévès
+fr	region	long	KP	Corée du Nord
 fr	region	long	KR	Corée du Sud
+fr	region	long	KW	Koweït
+fr	region	long	KY	Îles Caïmans
+fr	region	long	KZ	Kazakhstan
+fr	region	long	LA	Laos
+fr	region	long	LB	Liban
+fr	region	long	LC	Sainte-Lucie
+fr	region	long	LI	Liechtenstein
+fr	region	long	LK	Sri Lanka
+fr	region	long	LR	Liberia
+fr	region	long	LS	Lesotho
+fr	region	long	LT	Lituanie
+fr	region	long	LU	Luxembourg
+fr	region	long	LV	Lettonie
+fr	region	long	LY	Libye
+fr	region	long	MA	Maroc
+fr	region	long	MC	Monaco
+fr	region	long	MD	Moldavie
+fr	region	long	ME	Monténégro
+fr	region	long	MF	Saint-Martin
+fr	region	long	MG	Madagascar
+fr	region	long	MH	Îles Marshall
+fr	region	long	MK	Macédoine du Nord
+fr	region	long	ML	Mali
+fr	region	long	MM	Myanmar (Birmanie)
+fr	region	long	MN	Mongolie
+fr	region	long	MO	R.A.S. chinoise de Macao
+fr	region	long	MP	Îles Mariannes du Nord
+fr	region	long	MQ	Martinique
+fr	region	long	MR	Mauritanie
+fr	region	long	MS	Montserrat
+fr	region	long	MT	Malte
+fr	region	long	MU	Maurice
+fr	region	long	MV	Maldives
+fr	region	long	MW	Malawi
 fr	region	long	MX	Mexique
+fr	region	long	MY	Malaisie
+fr	region	long	MZ	Mozambique
+fr	region	long	NA	Namibie
+fr	region	long	NC	Nouvelle-Calédonie
+fr	region	long	NE	Niger
+fr	region	long	NF	Île Norfolk
+fr	region	long	NG	Nigeria
+fr	region	long	NH	Vanuatu
+fr	region	long	NI	Nicaragua
 fr	region	long	NL	Pays-Bas
 fr	region	long	NO	Norvège
+fr	region	long	NP	Népal
+fr	region	long	NR	Nauru
+fr	region	long	NU	Niue
 fr	region	long	NZ	Nouvelle-Zélande
+fr	region	long	OM	Oman
+fr	region	long	PA	Panama
 fr	region	long	PE	Pérou
+fr	region	long	PF	Polynésie française
+fr	region	long	PG	Papouasie-Nouvelle-Guinée
 fr	region	long	PH	Philippines
 fr	region	long	PK	Pakistan
 fr	region	long	PL	Pologne
+fr	region	long	PM	Saint-Pierre-et-Miquelon
+fr	region	long	PN	Îles Pitcairn
+fr	region	long	PR	Porto Rico
+fr	region	long	PS	Territoires palestiniens
 fr	region	long	PT	Portugal
+fr	region	long	PW	Palaos
+fr	region	long	PY	Paraguay
+fr	region	long	QA	Qatar
+fr	region	long	QO	régions éloignées de l’Océanie
+fr	region	long	RE	La Réunion
+fr	region	long	RH	Zimbabwe
 fr	region	long	RO	Roumanie
+fr	region	long	RS	Serbie
 fr	region	long	RU	Russie
+fr	region	long	RW	Rwanda
 fr	region	long	SA	Arabie saoudite
+fr	region	long	SB	Îles Salomon
+fr	region	long	SC	Seychelles
+fr	region	long	SD	Soudan
 fr	region	long	SE	Suède
 fr	region	long	SG	Singapour
+fr	region	long	SH	Sainte-Hélène
+fr	region	long	SI	Slovénie
+fr	region	long	SJ	Svalbard et Jan Mayen
+fr	region	long	SK	Slovaquie
+fr	region	long	SL	Sierra Leone
+fr	region	long	SM	Saint-Marin
+fr	region	long	SN	Sénégal
+fr	region	long	SO	Somalie
+fr	region	long	SR	Suriname
+fr	region	long	SS	Soudan du Sud
+fr	region	long	ST	Sao Tomé-et-Principe
+fr	region	long	SU	Russie
+fr	region	long	SV	Salvador
+fr	region	long	SX	Saint-Martin (partie néerlandaise)
+fr	region	long	SY	Syrie
+fr	region	long	SZ	Eswatini
+fr	region	long	TA	Tristan da Cunha
+fr	region	long	TC	Îles Turques-et-Caïques
+fr	region	long	TD	Tchad
+fr	region	long	TF	Terres australes françaises
+fr	region	long	TG	Togo
 fr	region	long	TH	Thaïlande
+fr	region	long	TJ	Tadjikistan
+fr	region	long	TK	Tokelau
+fr	region	long	TL	Timor oriental
+fr	region	long	TM	Turkménistan
+fr	region	long	TN	Tunisie
+fr	region	long	TO	Tonga
+fr	region	long	TP	Timor oriental
 fr	region	long	TR	Turquie
+fr	region	long	TT	Trinité-et-Tobago
+fr	region	long	TV	Tuvalu
 fr	region	long	TW	Taïwan
+fr	region	long	TZ	Tanzanie
 fr	region	long	UA	Ukraine
+fr	region	long	UG	Ouganda
+fr	region	long	UK	Royaume-Uni
+fr	region	long	UM	Îles mineures éloignées des États-Unis
+fr	region	long	UN	Nations Unies
 fr	region	long	US	États-Unis
+fr	region	long	UY	Uruguay
+fr	region	long	UZ	Ouzbékistan
+fr	region	long	VA	État de la Cité du Vatican
+fr	region	long	VC	Saint-Vincent-et-les Grenadines
+fr	region	long	VD	Viêt Nam
 fr	region	long	VE	Venezuela
+fr	region	long	VG	Îles Vierges britanniques
+fr	region	long	VI	Îles Vierges des États-Unis
 fr	region	long	VN	Viêt Nam
+fr	region	long	VU	Vanuatu
+fr	region	long	WF	Wallis-et-Futuna
+fr	region	long	WS	Samoa
+fr	region	long	XA	pseudo-accents
+fr	region	long	XB	pseudo-bidi
+fr	region	long	XK	Kosovo
+fr	region	long	YD	Yémen
+fr	region	long	YE	Yémen
+fr	region	long	YT	Mayotte
+fr	region	long	YU	Serbie
 fr	region	long	ZA	Afrique du Sud
+fr	region	long	ZM	Zambie
+fr	region	long	ZR	Congo-Kinshasa
+fr	region	long	ZW	Zimbabwe
 fr	region	long	ZZ	région inconnue
+fr	region	long	001	Monde
+fr	region	long	002	Afrique
+fr	region	long	003	Amérique du Nord
+fr	region	long	005	Amérique du Sud
+fr	region	long	009	Océanie
+fr	region	long	011	Afrique occidentale
+fr	region	long	013	Amérique centrale
+fr	region	long	014	Afrique orientale
+fr	region	long	015	Afrique septentrionale
+fr	region	long	017	Afrique centrale
+fr	region	long	018	Afrique australe
+fr	region	long	019	Amériques
+fr	region	long	021	Amérique septentrionale
+fr	region	long	029	Caraïbes
+fr	region	long	030	Asie de l’Est
+fr	region	long	034	Asie du Sud
+fr	region	long	035	Asie du Sud-Est
+fr	region	long	039	Europe du Sud
+fr	region	long	053	Australasie
+fr	region	long	054	Mélanésie
+fr	region	long	057	région micronésienne
+fr	region	long	061	Polynésie
+fr	region	long	142	Asie
+fr	region	long	143	Asie centrale
+fr	region	long	145	Asie de l’Ouest
+fr	region	long	150	Europe
+fr	region	long	151	Europe de l’Est
+fr	region	long	154	Europe du Nord
+fr	region	long	155	Europe de l’Ouest
+fr	region	long	202	Afrique subsaharienne
+fr	region	long	419	Amérique latine
 fr	region	short	GB	R.-U.
 fr	region	short	HK	Hong Kong
+fr	region	short	MO	Macao
+fr	region	short	PS	Palestine
+fr	region	short	UN	ONU
 fr	region	short	US	É.-U.
 fr	region	narrow	GB	R.-U.
 fr	region	narrow	HK	Hong Kong
+fr	region	narrow	MO	Macao
+fr	region	narrow	PS	Palestine
+fr	region	narrow	UN	ONU
 fr	region	narrow	US	É.-U.
 fr	script	long	Arab	arabe
 fr	script	long	Armn	arménien
@@ -3110,385 +3233,15 @@ fr	dateTimeField	narrow	day	j
 fr	dateTimeField	narrow	hour	h
 fr	dateTimeField	narrow	minute	min
 fr	dateTimeField	narrow	second	s
-fr-FR	substitute	long	de-AT	1
-fr-FR	substitute	long	de-CH	1
-fr-FR	substitute	long	en-AU	1
-fr-FR	substitute	long	en-CA	1
-fr-FR	substitute	long	en-GB	1
-fr-FR	substitute	long	en-US	1
-fr-FR	substitute	long	es-419	1
-fr-FR	substitute	long	es-ES	1
-fr-FR	substitute	long	es-MX	1
-fr-FR	substitute	long	fr-CA	1
-fr-FR	substitute	long	fr-CH	1
-fr-FR	substitute	long	nl-BE	1
-fr-FR	substitute	long	pt-BR	1
-fr-FR	substitute	long	pt-PT	1
-fr-FR	substitute	long	zh-Hans	1
-fr-FR	substitute	long	zh-Hant	1
-fr-FR	substitute	long	ar-001	1
-fr-FR	substitute	long	fa-AF	1
-fr-FR	substitute	long	ro-MD	1
-fr-FR	substitute	long	sw-CD	1
-fr-FR	language	long	af	afrikaans
-fr-FR	language	long	am	amharique
-fr-FR	language	long	ar	arabe
-fr-FR	language	long	bg	bulgare
-fr-FR	language	long	bn	bengali
-fr-FR	language	long	ca	catalan
-fr-FR	language	long	cs	tchèque
-fr-FR	language	long	da	danois
-fr-FR	language	long	de	allemand
-fr-FR	language	long	de-AT	allemand autrichien
-fr-FR	language	long	de-CH	allemand suisse
-fr-FR	language	long	el	grec
-fr-FR	language	long	en	anglais
-fr-FR	language	long	fil	filipino
-fr-FR	language	long	no	norvégien
-fr-FR	language	long	sh	serbo-croate
-fr-FR	language	long	tl	tagalog
-fr-FR	language	long	uz	ouzbek
-fr-FR	language	long	yue	cantonais
-fr-FR	language	long	en-AU	anglais australien
-fr-FR	language	long	en-CA	anglais canadien
-fr-FR	language	long	en-GB	anglais britannique
-fr-FR	language	long	en-US	anglais américain
-fr-FR	language	long	es	espagnol
-fr-FR	language	long	es-419	espagnol d’Amérique latine
-fr-FR	language	long	es-ES	espagnol d’Espagne
-fr-FR	language	long	es-MX	espagnol du Mexique
-fr-FR	language	long	et	estonien
-fr-FR	language	long	fa	persan
-fr-FR	language	long	fi	finnois
-fr-FR	language	long	fr	français
-fr-FR	language	long	fr-CA	français canadien
-fr-FR	language	long	fr-CH	français suisse
-fr-FR	language	long	he	hébreu
-fr-FR	language	long	hi	hindi
-fr-FR	language	long	hr	croate
-fr-FR	language	long	hu	hongrois
-fr-FR	language	long	id	indonésien
-fr-FR	language	long	it	italien
-fr-FR	language	long	ja	japonais
-fr-FR	language	long	ko	coréen
-fr-FR	language	long	lt	lituanien
-fr-FR	language	long	lv	letton
-fr-FR	language	long	ms	malais
-fr-FR	language	long	nb	norvégien bokmål
-fr-FR	language	long	nl	néerlandais
-fr-FR	language	long	nl-BE	flamand
-fr-FR	language	long	pl	polonais
-fr-FR	language	long	pt	portugais
-fr-FR	language	long	pt-BR	portugais brésilien
-fr-FR	language	long	pt-PT	portugais européen
-fr-FR	language	long	ro	roumain
-fr-FR	language	long	ru	russe
-fr-FR	language	long	sk	slovaque
-fr-FR	language	long	sl	slovène
-fr-FR	language	long	sr	serbe
-fr-FR	language	long	sv	suédois
-fr-FR	language	long	sw	swahili
-fr-FR	language	long	ta	tamoul
-fr-FR	language	long	th	thaï
-fr-FR	language	long	tr	turc
-fr-FR	language	long	uk	ukrainien
-fr-FR	language	long	ur	ourdou
-fr-FR	language	long	vi	vietnamien
-fr-FR	language	long	zh	chinois
-fr-FR	language	long	zh-Hans	chinois simplifié
-fr-FR	language	long	zh-Hant	chinois traditionnel
-fr-FR	language	long	ar-001	arabe standard moderne
-fr-FR	language	long	fa-AF	dari
-fr-FR	language	long	ro-MD	moldave
-fr-FR	language	long	sw-CD	swahili du Congo
-fr-FR	language	long	hi-Latn	hindi (latin)
-fr-FR	language-standard	long	de-AT	allemand (Autriche)
-fr-FR	language-standard	long	de-CH	allemand (Suisse)
-fr-FR	language-standard	long	en-AU	anglais (Australie)
-fr-FR	language-standard	long	en-CA	anglais (Canada)
-fr-FR	language-standard	long	en-GB	anglais (Royaume-Uni)
-fr-FR	language-standard	long	en-US	anglais (États-Unis)
-fr-FR	language-standard	long	es-419	espagnol (Amérique latine)
-fr-FR	language-standard	long	es-ES	espagnol (Espagne)
-fr-FR	language-standard	long	es-MX	espagnol (Mexique)
-fr-FR	language-standard	long	fr-CA	français (Canada)
-fr-FR	language-standard	long	fr-CH	français (Suisse)
-fr-FR	language-standard	long	nl-BE	néerlandais (Belgique)
-fr-FR	language-standard	long	pt-BR	portugais (Brésil)
-fr-FR	language-standard	long	pt-PT	portugais (Portugal)
-fr-FR	language-standard	long	zh-Hans	chinois (simplifié)
-fr-FR	language-standard	long	zh-Hant	chinois (traditionnel)
-fr-FR	language-standard	long	ar-001	arabe (Monde)
-fr-FR	language-standard	long	fa-AF	persan (Afghanistan)
-fr-FR	language-standard	long	ro-MD	roumain (Moldavie)
-fr-FR	language-standard	long	sw-CD	swahili (Congo-Kinshasa)
-fr-FR	language-standard	short	de-AT	allemand (Autriche)
-fr-FR	language-standard	short	de-CH	allemand (Suisse)
-fr-FR	language-standard	short	en-AU	anglais (Australie)
-fr-FR	language-standard	short	en-CA	anglais (Canada)
-fr-FR	language-standard	short	en-GB	anglais (R.-U.)
-fr-FR	language-standard	short	en-US	anglais (É.-U.)
-fr-FR	language-standard	short	es-419	espagnol (Amérique latine)
-fr-FR	language-standard	short	es-ES	espagnol (Espagne)
-fr-FR	language-standard	short	es-MX	espagnol (Mexique)
-fr-FR	language-standard	short	fr-CA	français (Canada)
-fr-FR	language-standard	short	fr-CH	français (Suisse)
-fr-FR	language-standard	short	nl-BE	néerlandais (Belgique)
-fr-FR	language-standard	short	pt-BR	portugais (Brésil)
-fr-FR	language-standard	short	pt-PT	portugais (Portugal)
-fr-FR	language-standard	short	zh-Hans	chinois (simplifié)
-fr-FR	language-standard	short	zh-Hant	chinois (traditionnel)
-fr-FR	language-standard	short	ar-001	arabe (Monde)
-fr-FR	language-standard	short	fa-AF	persan (Afghanistan)
-fr-FR	language-standard	short	ro-MD	roumain (Moldavie)
-fr-FR	language-standard	short	sw-CD	swahili (Congo-Kinshasa)
-fr-FR	language-standard	narrow	de-AT	allemand (Autriche)
-fr-FR	language-standard	narrow	de-CH	allemand (Suisse)
-fr-FR	language-standard	narrow	en-AU	anglais (Australie)
-fr-FR	language-standard	narrow	en-CA	anglais (Canada)
-fr-FR	language-standard	narrow	en-GB	anglais (R.-U.)
-fr-FR	language-standard	narrow	en-US	anglais (É.-U.)
-fr-FR	language-standard	narrow	es-419	espagnol (Amérique latine)
-fr-FR	language-standard	narrow	es-ES	espagnol (Espagne)
-fr-FR	language-standard	narrow	es-MX	espagnol (Mexique)
-fr-FR	language-standard	narrow	fr-CA	français (Canada)
-fr-FR	language-standard	narrow	fr-CH	français (Suisse)
-fr-FR	language-standard	narrow	nl-BE	néerlandais (Belgique)
-fr-FR	language-standard	narrow	pt-BR	portugais (Brésil)
-fr-FR	language-standard	narrow	pt-PT	portugais (Portugal)
-fr-FR	language-standard	narrow	zh-Hans	chinois (simplifié)
-fr-FR	language-standard	narrow	zh-Hant	chinois (traditionnel)
-fr-FR	language-standard	narrow	ar-001	arabe (Monde)
-fr-FR	language-standard	narrow	fa-AF	persan (Afghanistan)
-fr-FR	language-standard	narrow	ro-MD	roumain (Moldavie)
-fr-FR	language-standard	narrow	sw-CD	swahili (Congo-Kinshasa)
-fr-FR	region	long	001	Monde
-fr-FR	region	long	150	Europe
-fr-FR	region	long	419	Amérique latine
-fr-FR	region	long	AF	Afghanistan
-fr-FR	region	long	AQ	Antarctique
-fr-FR	region	long	CD	Congo-Kinshasa
-fr-FR	region	long	MD	Moldavie
-fr-FR	region	long	MM	Myanmar (Birmanie)
-fr-FR	region	long	RS	Serbie
-fr-FR	region	long	AE	Émirats arabes unis
-fr-FR	region	long	AR	Argentine
-fr-FR	region	long	AT	Autriche
-fr-FR	region	long	AU	Australie
-fr-FR	region	long	BE	Belgique
-fr-FR	region	long	BR	Brésil
-fr-FR	region	long	CA	Canada
-fr-FR	region	long	CH	Suisse
-fr-FR	region	long	CL	Chili
-fr-FR	region	long	CN	Chine
-fr-FR	region	long	CO	Colombie
-fr-FR	region	long	CZ	Tchéquie
-fr-FR	region	long	DE	Allemagne
-fr-FR	region	long	DK	Danemark
-fr-FR	region	long	EG	Égypte
-fr-FR	region	long	ES	Espagne
-fr-FR	region	long	FI	Finlande
-fr-FR	region	long	FR	France
-fr-FR	region	long	GB	Royaume-Uni
-fr-FR	region	long	GR	Grèce
-fr-FR	region	long	HK	R.A.S. chinoise de Hong Kong
-fr-FR	region	long	HU	Hongrie
-fr-FR	region	long	ID	Indonésie
-fr-FR	region	long	IE	Irlande
-fr-FR	region	long	IL	Israël
-fr-FR	region	long	IN	Inde
-fr-FR	region	long	IR	Iran
-fr-FR	region	long	IT	Italie
-fr-FR	region	long	JP	Japon
-fr-FR	region	long	KR	Corée du Sud
-fr-FR	region	long	MX	Mexique
-fr-FR	region	long	NL	Pays-Bas
-fr-FR	region	long	NO	Norvège
-fr-FR	region	long	NZ	Nouvelle-Zélande
-fr-FR	region	long	PE	Pérou
-fr-FR	region	long	PH	Philippines
-fr-FR	region	long	PK	Pakistan
-fr-FR	region	long	PL	Pologne
-fr-FR	region	long	PT	Portugal
-fr-FR	region	long	RO	Roumanie
-fr-FR	region	long	RU	Russie
-fr-FR	region	long	SA	Arabie saoudite
-fr-FR	region	long	SE	Suède
-fr-FR	region	long	SG	Singapour
-fr-FR	region	long	TH	Thaïlande
-fr-FR	region	long	TR	Turquie
-fr-FR	region	long	TW	Taïwan
-fr-FR	region	long	UA	Ukraine
-fr-FR	region	long	US	États-Unis
-fr-FR	region	long	VE	Venezuela
-fr-FR	region	long	VN	Viêt Nam
-fr-FR	region	long	ZA	Afrique du Sud
-fr-FR	region	long	ZZ	région inconnue
-fr-FR	region	short	GB	R.-U.
-fr-FR	region	short	HK	Hong Kong
-fr-FR	region	short	US	É.-U.
-fr-FR	region	narrow	GB	R.-U.
-fr-FR	region	narrow	HK	Hong Kong
-fr-FR	region	narrow	US	É.-U.
-fr-FR	script	long	Arab	arabe
-fr-FR	script	long	Armn	arménien
-fr-FR	script	long	Beng	bengali
-fr-FR	script	long	Cyrl	cyrillique
-fr-FR	script	long	Deva	dévanagari
-fr-FR	script	long	Grek	grec
-fr-FR	script	long	Hang	hangûl
-fr-FR	script	long	Hans	simplifié
-fr-FR	script	long	Hant	traditionnel
-fr-FR	script	long	Hebr	hébreu
-fr-FR	script	long	Hira	hiragana
-fr-FR	script	long	Jpan	japonais
-fr-FR	script	long	Kana	katakana
-fr-FR	script	long	Kore	coréen
-fr-FR	script	long	Latn	latin
-fr-FR	script	long	Taml	tamoul
-fr-FR	script	long	Thai	thaï
-fr-FR	script	long	Zyyy	commun
-fr-FR	script	long	Zzzz	écriture inconnue
-fr-FR	currency	long	AED	dirham des Émirats arabes unis
-fr-FR	currency	long	ARS	peso argentin
-fr-FR	currency	long	AUD	dollar australien
-fr-FR	currency	long	BRL	réal brésilien
-fr-FR	currency	long	CAD	dollar canadien
-fr-FR	currency	long	CHF	franc suisse
-fr-FR	currency	long	CNY	yuan renminbi chinois
-fr-FR	currency	long	CZK	couronne tchèque
-fr-FR	currency	long	DKK	couronne danoise
-fr-FR	currency	long	EUR	euro
-fr-FR	currency	long	GBP	livre sterling
-fr-FR	currency	long	HKD	dollar de Hong Kong
-fr-FR	currency	long	HUF	forint hongrois
-fr-FR	currency	long	IDR	roupie indonésienne
-fr-FR	currency	long	ILS	nouveau shekel israélien
-fr-FR	currency	long	INR	roupie indienne
-fr-FR	currency	long	JPY	yen japonais
-fr-FR	currency	long	KRW	won sud-coréen
-fr-FR	currency	long	MXN	peso mexicain
-fr-FR	currency	long	NOK	couronne norvégienne
-fr-FR	currency	long	NZD	dollar néo-zélandais
-fr-FR	currency	long	PLN	zloty polonais
-fr-FR	currency	long	RUB	rouble russe
-fr-FR	currency	long	SEK	couronne suédoise
-fr-FR	currency	long	SGD	dollar de Singapour
-fr-FR	currency	long	THB	baht thaïlandais
-fr-FR	currency	long	TRY	livre turque
-fr-FR	currency	long	TWD	nouveau dollar taïwanais
-fr-FR	currency	long	USD	dollar des États-Unis
-fr-FR	currency	long	XXX	devise inconnue ou non valide
-fr-FR	currency	long	ZAR	rand sud-africain
-fr-FR	currency	short	AED	AED
-fr-FR	currency	short	ARS	$AR
-fr-FR	currency	short	AUD	$AU
-fr-FR	currency	short	BRL	R$
-fr-FR	currency	short	CAD	$CA
-fr-FR	currency	short	CHF	CHF
-fr-FR	currency	short	CNY	CNY
-fr-FR	currency	short	CZK	CZK
-fr-FR	currency	short	DKK	DKK
-fr-FR	currency	short	EUR	€
-fr-FR	currency	short	GBP	£GB
-fr-FR	currency	short	HKD	HKD
-fr-FR	currency	short	HUF	HUF
-fr-FR	currency	short	IDR	IDR
-fr-FR	currency	short	ILS	₪
-fr-FR	currency	short	INR	₹
-fr-FR	currency	short	JPY	JPY
-fr-FR	currency	short	KRW	₩
-fr-FR	currency	short	MXN	$MX
-fr-FR	currency	short	NOK	NOK
-fr-FR	currency	short	NZD	$NZ
-fr-FR	currency	short	PLN	PLN
-fr-FR	currency	short	RUB	RUB
-fr-FR	currency	short	SEK	SEK
-fr-FR	currency	short	SGD	$SG
-fr-FR	currency	short	THB	THB
-fr-FR	currency	short	TRY	TRY
-fr-FR	currency	short	TWD	TWD
-fr-FR	currency	short	USD	$US
-fr-FR	currency	short	XXX	¤
-fr-FR	currency	short	ZAR	ZAR
-fr-FR	currency	narrow	AED	AED
-fr-FR	currency	narrow	ARS	$
-fr-FR	currency	narrow	AUD	$
-fr-FR	currency	narrow	BRL	R$
-fr-FR	currency	narrow	CAD	$
-fr-FR	currency	narrow	CHF	CHF
-fr-FR	currency	narrow	CNY	¥
-fr-FR	currency	narrow	CZK	Kč
-fr-FR	currency	narrow	DKK	kr
-fr-FR	currency	narrow	EUR	€
-fr-FR	currency	narrow	GBP	£
-fr-FR	currency	narrow	HKD	$
-fr-FR	currency	narrow	HUF	Ft
-fr-FR	currency	narrow	IDR	Rp
-fr-FR	currency	narrow	ILS	₪
-fr-FR	currency	narrow	INR	₹
-fr-FR	currency	narrow	JPY	¥
-fr-FR	currency	narrow	KRW	₩
-fr-FR	currency	narrow	MXN	$
-fr-FR	currency	narrow	NOK	kr
-fr-FR	currency	narrow	NZD	$
-fr-FR	currency	narrow	PLN	zł
-fr-FR	currency	narrow	RUB	₽
-fr-FR	currency	narrow	SEK	kr
-fr-FR	currency	narrow	SGD	$
-fr-FR	currency	narrow	THB	฿
-fr-FR	currency	narrow	TRY	₺
-fr-FR	currency	narrow	TWD	NT$
-fr-FR	currency	narrow	USD	$
-fr-FR	currency	narrow	XXX	¤
-fr-FR	currency	narrow	ZAR	R
-fr-FR	calendar	long	buddhist	calendrier bouddhiste
-fr-FR	calendar	long	chinese	calendrier chinois
-fr-FR	calendar	long	coptic	calendrier copte
-fr-FR	calendar	long	dangi	calendrier dangi
-fr-FR	calendar	long	ethioaa	calendrier éthiopien Amete Alem
-fr-FR	calendar	long	ethiopic	calendrier éthiopien
-fr-FR	calendar	long	gregory	calendrier grégorien
-fr-FR	calendar	long	hebrew	calendrier hébraïque
-fr-FR	calendar	long	indian	calendrier indien
-fr-FR	calendar	long	islamic	calendrier hégirien
-fr-FR	calendar	long	islamic-civil	calendrier hégirien (tabulaire, époque civile)
-fr-FR	calendar	long	islamic-tbla	calendrier hégirien (tabulaire, époque astronomique)
-fr-FR	calendar	long	islamic-umalqura	calendrier hégirien (Umm al-Qura)
-fr-FR	calendar	long	iso8601	calendrier ISO 8601
-fr-FR	calendar	long	japanese	calendrier japonais
-fr-FR	calendar	long	persian	calendrier persan
-fr-FR	calendar	long	roc	calendrier républicain chinois
-fr-FR	dateTimeField	long	era	ère
-fr-FR	dateTimeField	long	year	année
-fr-FR	dateTimeField	long	quarter	trimestre
-fr-FR	dateTimeField	long	month	mois
-fr-FR	dateTimeField	long	weekOfYear	semaine
-fr-FR	dateTimeField	long	weekday	jour de la semaine
-fr-FR	dateTimeField	long	day	jour
-fr-FR	dateTimeField	long	dayPeriod	cadran
-fr-FR	dateTimeField	long	hour	heure
-fr-FR	dateTimeField	long	minute	minute
-fr-FR	dateTimeField	long	second	seconde
-fr-FR	dateTimeField	long	timeZoneName	fuseau horaire
-fr-FR	dateTimeField	short	year	an
-fr-FR	dateTimeField	short	quarter	trim.
-fr-FR	dateTimeField	short	month	m.
-fr-FR	dateTimeField	short	weekOfYear	sem.
-fr-FR	dateTimeField	short	weekday	j (sem.)
-fr-FR	dateTimeField	short	day	j
-fr-FR	dateTimeField	short	hour	h
-fr-FR	dateTimeField	short	minute	min
-fr-FR	dateTimeField	short	second	s
-fr-FR	dateTimeField	narrow	year	a
-fr-FR	dateTimeField	narrow	quarter	trim.
-fr-FR	dateTimeField	narrow	month	m.
-fr-FR	dateTimeField	narrow	weekOfYear	sem.
-fr-FR	dateTimeField	narrow	weekday	j (sem.)
-fr-FR	dateTimeField	narrow	day	j
-fr-FR	dateTimeField	narrow	hour	h
-fr-FR	dateTimeField	narrow	minute	min
-fr-FR	dateTimeField	narrow	second	s
+fr-FR	same	long	-	fr
+he	pattern	long	name	{0} ({1})
+he	pattern	long	separator	{0}, {1}
+he	variant	long	1901	כתיב גרמני מסורתי
+he	variant	long	1996	כתיב גרמני משנת 1996
+he	variant	long	fonipa	אלפבית פונטי בינלאומי
+he	variant	long	oxendict	איות מילון אנגלית של אוקספורד
+he	variant	long	posix	מחשב
+he	variant	long	valencia	ולנסיה
 he	substitute	long	nl-BE	1
 he	substitute	long	zh-Hans	1
 he	substitute	long	zh-Hant	1
@@ -3566,6 +3319,7 @@ he	language	long	zh-Hant	סינית מסורתית
 he	language	long	ar-001	ערבית ספרותית
 he	language	long	fa-AF	דארי
 he	language	long	ro-MD	מולדבית
+he	language	long	sr-ME	סרבית (מונטנגרו)
 he	language	long	sw-CD	סווהילי קונגו
 he	language	long	hi-Latn	הינדי (לטיני)
 he	language	short	en-US	אנגלית (ארה״ב)
@@ -3591,71 +3345,324 @@ he	language-standard	narrow	ar-001	ערבית (העולם)
 he	language-standard	narrow	fa-AF	פרסית (אפגניסטן)
 he	language-standard	narrow	ro-MD	רומנית (מולדובה)
 he	language-standard	narrow	sw-CD	סווהילי (קונגו - קינשאסה)
-he	region	long	001	העולם
-he	region	long	150	אירופה
-he	region	long	419	אמריקה הלטינית
-he	region	long	AF	אפגניסטן
-he	region	long	AQ	אנטארקטיקה
-he	region	long	CD	קונגו - קינשאסה
-he	region	long	MD	מולדובה
-he	region	long	MM	מיאנמר (בורמה)
-he	region	long	RS	סרביה
+he	region	long	AC	האי אסנשן
+he	region	long	AD	אנדורה
 he	region	long	AE	איחוד האמירויות הערביות
+he	region	long	AF	אפגניסטן
+he	region	long	AG	אנטיגואה וברבודה
+he	region	long	AI	אנגווילה
+he	region	long	AL	אלבניה
+he	region	long	AM	ארמניה
+he	region	long	AN	קוראסאו
+he	region	long	AO	אנגולה
+he	region	long	AQ	אנטארקטיקה
 he	region	long	AR	ארגנטינה
+he	region	long	AS	סמואה האמריקנית
 he	region	long	AT	אוסטריה
 he	region	long	AU	אוסטרליה
+he	region	long	AW	ארובה
+he	region	long	AX	איי אולנד
+he	region	long	AZ	אזרבייג׳ן
+he	region	long	BA	בוסניה והרצגובינה
+he	region	long	BB	ברבדוס
+he	region	long	BD	בנגלדש
 he	region	long	BE	בלגיה
+he	region	long	BF	בורקינה פאסו
+he	region	long	BG	בולגריה
+he	region	long	BH	בחריין
+he	region	long	BI	בורונדי
+he	region	long	BJ	בנין
+he	region	long	BL	סנט ברתולומיאו
+he	region	long	BM	ברמודה
+he	region	long	BN	ברוניי
+he	region	long	BO	בוליביה
+he	region	long	BQ	האיים הקריביים ההולנדיים
 he	region	long	BR	ברזיל
+he	region	long	BS	איי בהאמה
+he	region	long	BT	בהוטן
+he	region	long	BU	מיאנמר (בורמה)
+he	region	long	BV	האי בובה
+he	region	long	BW	בוטסואנה
+he	region	long	BY	בלארוס
+he	region	long	BZ	בליז
 he	region	long	CA	קנדה
+he	region	long	CC	איי קוקוס (קילינג)
+he	region	long	CD	קונגו - קינשאסה
+he	region	long	CF	הרפובליקה המרכז-אפריקאית
+he	region	long	CG	קונגו - ברזאויל
 he	region	long	CH	שווייץ
+he	region	long	CI	חוף השנהב
+he	region	long	CK	איי קוק
 he	region	long	CL	צ׳ילה
+he	region	long	CM	קמרון
 he	region	long	CN	סין
 he	region	long	CO	קולומביה
+he	region	long	CP	האי קליפרטון
+he	region	long	CQ	סרק
+he	region	long	CR	קוסטה ריקה
+he	region	long	CS	סרביה
+he	region	long	CU	קובה
+he	region	long	CV	כף ורדה
+he	region	long	CW	קוראסאו
+he	region	long	CX	אי חג המולד
+he	region	long	CY	קפריסין
 he	region	long	CZ	צ׳כיה
+he	region	long	DD	גרמניה
 he	region	long	DE	גרמניה
+he	region	long	DG	דייגו גרסיה
+he	region	long	DJ	ג׳יבוטי
 he	region	long	DK	דנמרק
+he	region	long	DM	דומיניקה
+he	region	long	DO	הרפובליקה הדומיניקנית
+he	region	long	DY	בנין
+he	region	long	DZ	אלג׳יריה
+he	region	long	EA	סאוטה ומלייה
+he	region	long	EC	אקוודור
+he	region	long	EE	אסטוניה
 he	region	long	EG	מצרים
+he	region	long	EH	סהרה המערבית
+he	region	long	ER	אריתריאה
 he	region	long	ES	ספרד
+he	region	long	ET	אתיופיה
+he	region	long	EU	האיחוד האירופי
+he	region	long	EZ	גוש האירו
 he	region	long	FI	פינלנד
+he	region	long	FJ	פיג׳י
+he	region	long	FK	איי פוקלנד
+he	region	long	FM	מיקרונזיה
+he	region	long	FO	איי פארו
 he	region	long	FR	צרפת
+he	region	long	FX	צרפת
+he	region	long	GA	גבון
 he	region	long	GB	בריטניה
+he	region	long	GD	גרנדה
+he	region	long	GE	גאורגיה
+he	region	long	GF	גיאנה הצרפתית
+he	region	long	GG	גרנזי
+he	region	long	GH	גאנה
+he	region	long	GI	גיברלטר
+he	region	long	GL	גרינלנד
+he	region	long	GM	גמביה
+he	region	long	GN	גינאה
+he	region	long	GP	גוואדלופ
+he	region	long	GQ	גינאה המשוונית
 he	region	long	GR	יוון
+he	region	long	GS	ג׳ורג׳יה הדרומית ואיי סנדוויץ׳ הדרומיים
+he	region	long	GT	גואטמלה
+he	region	long	GU	גואם
+he	region	long	GW	גינאה-ביסאו
+he	region	long	GY	גיאנה
 he	region	long	HK	הונג קונג (אזור מנהלי מיוחד של סין)
+he	region	long	HM	איי הרד ומקדונלד
+he	region	long	HN	הונדורס
+he	region	long	HR	קרואטיה
+he	region	long	HT	האיטי
 he	region	long	HU	הונגריה
+he	region	long	HV	בורקינה פאסו
+he	region	long	IC	האיים הקנריים
 he	region	long	ID	אינדונזיה
 he	region	long	IE	אירלנד
 he	region	long	IL	ישראל
+he	region	long	IM	האי מאן
 he	region	long	IN	הודו
+he	region	long	IO	הטריטוריה הבריטית באוקיינוס ההודי
+he	region	long	IQ	עיראק
 he	region	long	IR	איראן
+he	region	long	IS	איסלנד
 he	region	long	IT	איטליה
+he	region	long	JE	ג׳רזי
+he	region	long	JM	ג׳מייקה
+he	region	long	JO	ירדן
 he	region	long	JP	יפן
+he	region	long	KE	קניה
+he	region	long	KG	קירגיזסטן
+he	region	long	KH	קמבודיה
+he	region	long	KI	קיריבאטי
+he	region	long	KM	קומורו
+he	region	long	KN	סנט קיטס ונוויס
+he	region	long	KP	קוריאה הצפונית
 he	region	long	KR	קוריאה הדרומית
+he	region	long	KW	כווית
+he	region	long	KY	איי קיימן
+he	region	long	KZ	קזחסטן
+he	region	long	LA	לאוס
+he	region	long	LB	לבנון
+he	region	long	LC	סנט לוסיה
+he	region	long	LI	ליכטנשטיין
+he	region	long	LK	סרי לנקה
+he	region	long	LR	ליבריה
+he	region	long	LS	לסוטו
+he	region	long	LT	ליטא
+he	region	long	LU	לוקסמבורג
+he	region	long	LV	לטביה
+he	region	long	LY	לוב
+he	region	long	MA	מרוקו
+he	region	long	MC	מונקו
+he	region	long	MD	מולדובה
+he	region	long	ME	מונטנגרו
+he	region	long	MF	סן מרטן
+he	region	long	MG	מדגסקר
+he	region	long	MH	איי מרשל
+he	region	long	MK	מקדוניה הצפונית
+he	region	long	ML	מאלי
+he	region	long	MM	מיאנמר (בורמה)
+he	region	long	MN	מונגוליה
+he	region	long	MO	מקאו (אזור מנהלי מיוחד של סין)
+he	region	long	MP	איי מריאנה הצפוניים
+he	region	long	MQ	מרטיניק
+he	region	long	MR	מאוריטניה
+he	region	long	MS	מונסראט
+he	region	long	MT	מלטה
+he	region	long	MU	מאוריציוס
+he	region	long	MV	האיים המלדיביים
+he	region	long	MW	מלאווי
 he	region	long	MX	מקסיקו
+he	region	long	MY	מלזיה
+he	region	long	MZ	מוזמביק
+he	region	long	NA	נמיביה
+he	region	long	NC	קלדוניה החדשה
+he	region	long	NE	ניז׳ר
+he	region	long	NF	האי נורפוק
+he	region	long	NG	ניגריה
+he	region	long	NH	ונואטו
+he	region	long	NI	ניקרגואה
 he	region	long	NL	הולנד
 he	region	long	NO	נורווגיה
+he	region	long	NP	נפאל
+he	region	long	NR	נאורו
+he	region	long	NU	ניווה
 he	region	long	NZ	ניו זילנד
+he	region	long	OM	עומאן
+he	region	long	PA	פנמה
 he	region	long	PE	פרו
+he	region	long	PF	פולינזיה הצרפתית
+he	region	long	PG	פפואה גינאה החדשה
 he	region	long	PH	הפיליפינים
 he	region	long	PK	פקיסטן
 he	region	long	PL	פולין
+he	region	long	PM	סנט פייר ומיקלון
+he	region	long	PN	איי פיטקרן
+he	region	long	PR	פוארטו ריקו
+he	region	long	PS	השטחים הפלסטיניים
 he	region	long	PT	פורטוגל
+he	region	long	PW	פלאו
+he	region	long	PY	פרגוואי
+he	region	long	QA	קטאר
+he	region	long	QO	טריטוריות באוקיאניה
+he	region	long	RE	ראוניון
+he	region	long	RH	זימבבואה
 he	region	long	RO	רומניה
+he	region	long	RS	סרביה
 he	region	long	RU	רוסיה
+he	region	long	RW	רואנדה
 he	region	long	SA	ערב הסעודית
+he	region	long	SB	איי שלמה
+he	region	long	SC	איי סיישל
+he	region	long	SD	סודן
 he	region	long	SE	שוודיה
 he	region	long	SG	סינגפור
+he	region	long	SH	סנט הלנה
+he	region	long	SI	סלובניה
+he	region	long	SJ	סבאלברד ויאן מאיין
+he	region	long	SK	סלובקיה
+he	region	long	SL	סיירה לאון
+he	region	long	SM	סן מרינו
+he	region	long	SN	סנגל
+he	region	long	SO	סומליה
+he	region	long	SR	סורינאם
+he	region	long	SS	דרום סודן
+he	region	long	ST	סאו טומה ופרינסיפה
+he	region	long	SU	רוסיה
+he	region	long	SV	אל סלבדור
+he	region	long	SX	סנט מארטן
+he	region	long	SY	סוריה
+he	region	long	SZ	אסוואטיני
+he	region	long	TA	טריסטן דה קונה
+he	region	long	TC	איי טרקס וקייקוס
+he	region	long	TD	צ׳אד
+he	region	long	TF	הטריטוריות הדרומיות של צרפת
+he	region	long	TG	טוגו
 he	region	long	TH	תאילנד
+he	region	long	TJ	טג׳יקיסטן
+he	region	long	TK	טוקלאו
+he	region	long	TL	טימור-לסטה
+he	region	long	TM	טורקמניסטן
+he	region	long	TN	תוניסיה
+he	region	long	TO	טונגה
+he	region	long	TP	טימור-לסטה
 he	region	long	TR	טורקיה
+he	region	long	TT	טרינידד וטובגו
+he	region	long	TV	טובאלו
 he	region	long	TW	טייוואן
+he	region	long	TZ	טנזניה
 he	region	long	UA	אוקראינה
+he	region	long	UG	אוגנדה
+he	region	long	UK	בריטניה
+he	region	long	UM	האיים המרוחקים הקטנים של ארה״ב
+he	region	long	UN	האומות המאוחדות
 he	region	long	US	ארצות הברית
+he	region	long	UY	אורוגוואי
+he	region	long	UZ	אוזבקיסטן
+he	region	long	VA	הוותיקן
+he	region	long	VC	סנט וינסנט והגרנדינים
+he	region	long	VD	וייטנאם
 he	region	long	VE	ונצואלה
+he	region	long	VG	איי הבתולה הבריטיים
+he	region	long	VI	איי הבתולה של ארצות הברית
 he	region	long	VN	וייטנאם
+he	region	long	VU	ונואטו
+he	region	long	WF	איי ווליס ופוטונה
+he	region	long	WS	סמואה
+he	region	long	XA	מבטאים חלקיים
+he	region	long	XB	דו-כיווני חלקי
+he	region	long	XK	קוסובו
+he	region	long	YD	תימן
+he	region	long	YE	תימן
+he	region	long	YT	מאיוט
+he	region	long	YU	סרביה
 he	region	long	ZA	דרום אפריקה
+he	region	long	ZM	זמביה
+he	region	long	ZR	קונגו - קינשאסה
+he	region	long	ZW	זימבבואה
 he	region	long	ZZ	אזור לא ידוע
+he	region	long	001	העולם
+he	region	long	002	אפריקה
+he	region	long	003	צפון אמריקה
+he	region	long	005	דרום אמריקה
+he	region	long	009	אוקיאניה
+he	region	long	011	מערב אפריקה
+he	region	long	013	מרכז אמריקה
+he	region	long	014	מזרח אפריקה
+he	region	long	015	צפון אפריקה
+he	region	long	017	מרכז אפריקה
+he	region	long	018	דרום יבשת אפריקה
+he	region	long	019	אמריקה
+he	region	long	021	אמריקה הצפונית
+he	region	long	029	האיים הקריביים
+he	region	long	030	מזרח אסיה
+he	region	long	034	דרום אסיה
+he	region	long	035	דרום־מזרח אסיה
+he	region	long	039	דרום אירופה
+he	region	long	053	אוסטרלאסיה
+he	region	long	054	מלנזיה
+he	region	long	057	אזור מיקרונזיה
+he	region	long	061	פולינזיה
+he	region	long	142	אסיה
+he	region	long	143	מרכז אסיה
+he	region	long	145	מערב אסיה
+he	region	long	150	אירופה
+he	region	long	151	מזרח אירופה
+he	region	long	154	צפון אירופה
+he	region	long	155	מערב אירופה
+he	region	long	202	אפריקה שמדרום לסהרה
+he	region	long	419	אמריקה הלטינית
 he	region	short	HK	הונג קונג
+he	region	short	MO	מקאו
+he	region	short	PS	פלסטין
 he	region	short	US	ארה״ב
 he	region	narrow	HK	הונג קונג
+he	region	narrow	MO	מקאו
+he	region	narrow	PS	פלסטין
 he	region	narrow	US	ארה״ב
 he	script	long	Arab	ערבי
 he	script	long	Armn	ארמני
@@ -3816,6 +3823,13 @@ he	dateTimeField	narrow	hour	שע׳
 he	dateTimeField	narrow	minute	דק׳
 he	dateTimeField	narrow	second	שנ׳
 he	dateTimeField	narrow	timeZoneName	אזור
+ja	pattern	long	name	{0} ({1})
+ja	pattern	long	separator	{0}、{1}
+ja	variant	long	1901	ドイツ語旧正書法
+ja	variant	long	1996	ドイツ語正書法[1996]
+ja	variant	long	fonipa	国際音声記号
+ja	variant	long	posix	コンピュータ
+ja	variant	long	valencia	バレンシア方言
 ja	substitute	long	de-CH	1
 ja	substitute	long	en-AU	1
 ja	substitute	long	en-CA	1
@@ -3900,6 +3914,7 @@ ja	language	long	zh-Hant	繁体中国語
 ja	language	long	ar-001	現代標準アラビア語
 ja	language	long	fa-AF	ダリー語
 ja	language	long	ro-MD	モルダビア語
+ja	language	long	sr-ME	セルビア語 (モンテネグロ)
 ja	language	long	sw-CD	コンゴ・スワヒリ語
 ja	language	long	hi-Latn	ヒンディー語 (ラテン文字)
 ja	language	short	en-GB	英語(英国)
@@ -3948,73 +3963,328 @@ ja	language-standard	narrow	ar-001	アラビア語 (世界)
 ja	language-standard	narrow	fa-AF	ペルシア語 (アフガニスタン)
 ja	language-standard	narrow	ro-MD	ルーマニア語 (モルドバ)
 ja	language-standard	narrow	sw-CD	スワヒリ語 (コンゴ民主共和国[キンシャサ])
-ja	region	long	001	世界
-ja	region	long	150	ヨーロッパ
-ja	region	long	419	ラテンアメリカ
-ja	region	long	AF	アフガニスタン
-ja	region	long	AQ	南極
-ja	region	long	CD	コンゴ民主共和国(キンシャサ)
-ja	region	long	MD	モルドバ
-ja	region	long	MM	ミャンマー (ビルマ)
-ja	region	long	RS	セルビア
+ja	region	long	AC	アセンション島
+ja	region	long	AD	アンドラ
 ja	region	long	AE	アラブ首長国連邦
+ja	region	long	AF	アフガニスタン
+ja	region	long	AG	アンティグア・バーブーダ
+ja	region	long	AI	アンギラ
+ja	region	long	AL	アルバニア
+ja	region	long	AM	アルメニア
+ja	region	long	AN	キュラソー
+ja	region	long	AO	アンゴラ
+ja	region	long	AQ	南極
 ja	region	long	AR	アルゼンチン
+ja	region	long	AS	米領サモア
 ja	region	long	AT	オーストリア
 ja	region	long	AU	オーストラリア
+ja	region	long	AW	アルバ
+ja	region	long	AX	オーランド諸島
+ja	region	long	AZ	アゼルバイジャン
+ja	region	long	BA	ボスニア・ヘルツェゴビナ
+ja	region	long	BB	バルバドス
+ja	region	long	BD	バングラデシュ
 ja	region	long	BE	ベルギー
+ja	region	long	BF	ブルキナファソ
+ja	region	long	BG	ブルガリア
+ja	region	long	BH	バーレーン
+ja	region	long	BI	ブルンジ
+ja	region	long	BJ	ベナン
+ja	region	long	BL	サン・バルテルミー
+ja	region	long	BM	バミューダ
+ja	region	long	BN	ブルネイ
+ja	region	long	BO	ボリビア
+ja	region	long	BQ	オランダ領カリブ
 ja	region	long	BR	ブラジル
+ja	region	long	BS	バハマ
+ja	region	long	BT	ブータン
+ja	region	long	BU	ミャンマー (ビルマ)
+ja	region	long	BV	ブーベ島
+ja	region	long	BW	ボツワナ
+ja	region	long	BY	ベラルーシ
+ja	region	long	BZ	ベリーズ
 ja	region	long	CA	カナダ
+ja	region	long	CC	ココス(キーリング)諸島
+ja	region	long	CD	コンゴ民主共和国(キンシャサ)
+ja	region	long	CF	中央アフリカ共和国
+ja	region	long	CG	コンゴ共和国(ブラザビル)
 ja	region	long	CH	スイス
+ja	region	long	CI	コートジボワール
+ja	region	long	CK	クック諸島
 ja	region	long	CL	チリ
+ja	region	long	CM	カメルーン
 ja	region	long	CN	中国
 ja	region	long	CO	コロンビア
+ja	region	long	CP	クリッパートン島
+ja	region	long	CQ	サーク島
+ja	region	long	CR	コスタリカ
+ja	region	long	CS	セルビア
+ja	region	long	CU	キューバ
+ja	region	long	CV	カーボベルデ
+ja	region	long	CW	キュラソー
+ja	region	long	CX	クリスマス島
+ja	region	long	CY	キプロス
 ja	region	long	CZ	チェコ
+ja	region	long	DD	ドイツ
 ja	region	long	DE	ドイツ
+ja	region	long	DG	ディエゴガルシア島
+ja	region	long	DJ	ジブチ
 ja	region	long	DK	デンマーク
+ja	region	long	DM	ドミニカ国
+ja	region	long	DO	ドミニカ共和国
+ja	region	long	DY	ベナン
+ja	region	long	DZ	アルジェリア
+ja	region	long	EA	セウタ・メリリャ
+ja	region	long	EC	エクアドル
+ja	region	long	EE	エストニア
 ja	region	long	EG	エジプト
+ja	region	long	EH	西サハラ
+ja	region	long	ER	エリトリア
 ja	region	long	ES	スペイン
+ja	region	long	ET	エチオピア
+ja	region	long	EU	欧州連合
+ja	region	long	EZ	ユーロ圏
 ja	region	long	FI	フィンランド
+ja	region	long	FJ	フィジー
+ja	region	long	FK	フォークランド諸島
+ja	region	long	FM	ミクロネシア連邦
+ja	region	long	FO	フェロー諸島
 ja	region	long	FR	フランス
+ja	region	long	FX	フランス
+ja	region	long	GA	ガボン
 ja	region	long	GB	イギリス
+ja	region	long	GD	グレナダ
+ja	region	long	GE	ジョージア
+ja	region	long	GF	仏領ギアナ
+ja	region	long	GG	ガーンジー
+ja	region	long	GH	ガーナ
+ja	region	long	GI	ジブラルタル
+ja	region	long	GL	グリーンランド
+ja	region	long	GM	ガンビア
+ja	region	long	GN	ギニア
+ja	region	long	GP	グアドループ
+ja	region	long	GQ	赤道ギニア
 ja	region	long	GR	ギリシャ
+ja	region	long	GS	サウスジョージア・サウスサンドウィッチ諸島
+ja	region	long	GT	グアテマラ
+ja	region	long	GU	グアム
+ja	region	long	GW	ギニアビサウ
+ja	region	long	GY	ガイアナ
 ja	region	long	HK	中華人民共和国香港特別行政区
+ja	region	long	HM	ハード島・マクドナルド諸島
+ja	region	long	HN	ホンジュラス
+ja	region	long	HR	クロアチア
+ja	region	long	HT	ハイチ
 ja	region	long	HU	ハンガリー
+ja	region	long	HV	ブルキナファソ
+ja	region	long	IC	カナリア諸島
 ja	region	long	ID	インドネシア
 ja	region	long	IE	アイルランド
 ja	region	long	IL	イスラエル
+ja	region	long	IM	マン島
 ja	region	long	IN	インド
+ja	region	long	IO	英領インド洋地域
+ja	region	long	IQ	イラク
 ja	region	long	IR	イラン
+ja	region	long	IS	アイスランド
 ja	region	long	IT	イタリア
+ja	region	long	JE	ジャージー
+ja	region	long	JM	ジャマイカ
+ja	region	long	JO	ヨルダン
 ja	region	long	JP	日本
+ja	region	long	KE	ケニア
+ja	region	long	KG	キルギス
+ja	region	long	KH	カンボジア
+ja	region	long	KI	キリバス
+ja	region	long	KM	コモロ
+ja	region	long	KN	セントクリストファー・ネーヴィス
+ja	region	long	KP	北朝鮮
 ja	region	long	KR	韓国
+ja	region	long	KW	クウェート
+ja	region	long	KY	ケイマン諸島
+ja	region	long	KZ	カザフスタン
+ja	region	long	LA	ラオス
+ja	region	long	LB	レバノン
+ja	region	long	LC	セントルシア
+ja	region	long	LI	リヒテンシュタイン
+ja	region	long	LK	スリランカ
+ja	region	long	LR	リベリア
+ja	region	long	LS	レソト
+ja	region	long	LT	リトアニア
+ja	region	long	LU	ルクセンブルク
+ja	region	long	LV	ラトビア
+ja	region	long	LY	リビア
+ja	region	long	MA	モロッコ
+ja	region	long	MC	モナコ
+ja	region	long	MD	モルドバ
+ja	region	long	ME	モンテネグロ
+ja	region	long	MF	サン・マルタン
+ja	region	long	MG	マダガスカル
+ja	region	long	MH	マーシャル諸島
+ja	region	long	MK	北マケドニア
+ja	region	long	ML	マリ
+ja	region	long	MM	ミャンマー (ビルマ)
+ja	region	long	MN	モンゴル
+ja	region	long	MO	中華人民共和国マカオ特別行政区
+ja	region	long	MP	北マリアナ諸島
+ja	region	long	MQ	マルティニーク
+ja	region	long	MR	モーリタニア
+ja	region	long	MS	モントセラト
+ja	region	long	MT	マルタ
+ja	region	long	MU	モーリシャス
+ja	region	long	MV	モルディブ
+ja	region	long	MW	マラウイ
 ja	region	long	MX	メキシコ
+ja	region	long	MY	マレーシア
+ja	region	long	MZ	モザンビーク
+ja	region	long	NA	ナミビア
+ja	region	long	NC	ニューカレドニア
+ja	region	long	NE	ニジェール
+ja	region	long	NF	ノーフォーク島
+ja	region	long	NG	ナイジェリア
+ja	region	long	NH	バヌアツ
+ja	region	long	NI	ニカラグア
 ja	region	long	NL	オランダ
 ja	region	long	NO	ノルウェー
+ja	region	long	NP	ネパール
+ja	region	long	NR	ナウル
+ja	region	long	NU	ニウエ
 ja	region	long	NZ	ニュージーランド
+ja	region	long	OM	オマーン
+ja	region	long	PA	パナマ
 ja	region	long	PE	ペルー
+ja	region	long	PF	仏領ポリネシア
+ja	region	long	PG	パプアニューギニア
 ja	region	long	PH	フィリピン
 ja	region	long	PK	パキスタン
 ja	region	long	PL	ポーランド
+ja	region	long	PM	サンピエール島・ミクロン島
+ja	region	long	PN	ピトケアン諸島
+ja	region	long	PR	プエルトリコ
+ja	region	long	PS	パレスチナ自治区
 ja	region	long	PT	ポルトガル
+ja	region	long	PW	パラオ
+ja	region	long	PY	パラグアイ
+ja	region	long	QA	カタール
+ja	region	long	QO	オセアニア周辺地域
+ja	region	long	RE	レユニオン
+ja	region	long	RH	ジンバブエ
 ja	region	long	RO	ルーマニア
+ja	region	long	RS	セルビア
 ja	region	long	RU	ロシア
+ja	region	long	RW	ルワンダ
 ja	region	long	SA	サウジアラビア
+ja	region	long	SB	ソロモン諸島
+ja	region	long	SC	セーシェル
+ja	region	long	SD	スーダン
 ja	region	long	SE	スウェーデン
 ja	region	long	SG	シンガポール
+ja	region	long	SH	セントヘレナ
+ja	region	long	SI	スロベニア
+ja	region	long	SJ	スバールバル諸島・ヤンマイエン島
+ja	region	long	SK	スロバキア
+ja	region	long	SL	シエラレオネ
+ja	region	long	SM	サンマリノ
+ja	region	long	SN	セネガル
+ja	region	long	SO	ソマリア
+ja	region	long	SR	スリナム
+ja	region	long	SS	南スーダン
+ja	region	long	ST	サントメ・プリンシペ
+ja	region	long	SU	ロシア
+ja	region	long	SV	エルサルバドル
+ja	region	long	SX	シント・マールテン
+ja	region	long	SY	シリア
+ja	region	long	SZ	エスワティニ
+ja	region	long	TA	トリスタン・ダ・クーニャ
+ja	region	long	TC	タークス・カイコス諸島
+ja	region	long	TD	チャド
+ja	region	long	TF	仏領極南諸島
+ja	region	long	TG	トーゴ
 ja	region	long	TH	タイ
+ja	region	long	TJ	タジキスタン
+ja	region	long	TK	トケラウ
+ja	region	long	TL	東ティモール
+ja	region	long	TM	トルクメニスタン
+ja	region	long	TN	チュニジア
+ja	region	long	TO	トンガ
+ja	region	long	TP	東ティモール
 ja	region	long	TR	トルコ
+ja	region	long	TT	トリニダード・トバゴ
+ja	region	long	TV	ツバル
 ja	region	long	TW	台湾
+ja	region	long	TZ	タンザニア
 ja	region	long	UA	ウクライナ
+ja	region	long	UG	ウガンダ
+ja	region	long	UK	イギリス
+ja	region	long	UM	合衆国領有小離島
+ja	region	long	UN	国際連合
 ja	region	long	US	アメリカ合衆国
+ja	region	long	UY	ウルグアイ
+ja	region	long	UZ	ウズベキスタン
+ja	region	long	VA	バチカン市国
+ja	region	long	VC	セントビンセント及びグレナディーン諸島
+ja	region	long	VD	ベトナム
 ja	region	long	VE	ベネズエラ
+ja	region	long	VG	英領ヴァージン諸島
+ja	region	long	VI	米領ヴァージン諸島
 ja	region	long	VN	ベトナム
+ja	region	long	VU	バヌアツ
+ja	region	long	WF	ウォリス・フツナ
+ja	region	long	WS	サモア
+ja	region	long	XA	疑似アクセント
+ja	region	long	XB	疑似 BIDI
+ja	region	long	XK	コソボ
+ja	region	long	YD	イエメン
+ja	region	long	YE	イエメン
+ja	region	long	YT	マヨット
+ja	region	long	YU	セルビア
 ja	region	long	ZA	南アフリカ
+ja	region	long	ZM	ザンビア
+ja	region	long	ZR	コンゴ民主共和国(キンシャサ)
+ja	region	long	ZW	ジンバブエ
 ja	region	long	ZZ	不明な地域
+ja	region	long	001	世界
+ja	region	long	002	アフリカ
+ja	region	long	003	北アメリカ大陸
+ja	region	long	005	南アメリカ
+ja	region	long	009	オセアニア
+ja	region	long	011	西アフリカ
+ja	region	long	013	中央アメリカ
+ja	region	long	014	東アフリカ
+ja	region	long	015	北アフリカ
+ja	region	long	017	中部アフリカ
+ja	region	long	018	南部アフリカ
+ja	region	long	019	アメリカ大陸
+ja	region	long	021	北アメリカ
+ja	region	long	029	カリブ
+ja	region	long	030	東アジア
+ja	region	long	034	南アジア
+ja	region	long	035	東南アジア
+ja	region	long	039	南ヨーロッパ
+ja	region	long	053	オーストララシア
+ja	region	long	054	メラネシア
+ja	region	long	057	ミクロネシア
+ja	region	long	061	ポリネシア
+ja	region	long	142	アジア
+ja	region	long	143	中央アジア
+ja	region	long	145	西アジア
+ja	region	long	150	ヨーロッパ
+ja	region	long	151	東ヨーロッパ
+ja	region	long	154	北ヨーロッパ
+ja	region	long	155	西ヨーロッパ
+ja	region	long	202	サブサハラアフリカ
+ja	region	long	419	ラテンアメリカ
 ja	region	short	GB	英国
 ja	region	short	HK	香港
+ja	region	short	MO	マカオ
+ja	region	short	PS	パレスチナ
+ja	region	short	UN	国連
 ja	region	short	US	アメリカ
 ja	region	narrow	GB	英国
 ja	region	narrow	HK	香港
+ja	region	narrow	MO	マカオ
+ja	region	narrow	PS	パレスチナ
+ja	region	narrow	UN	国連
 ja	region	narrow	US	アメリカ
 ja	script	long	Arab	アラビア文字
 ja	script	long	Armn	アルメニア文字
@@ -4156,346 +4426,15 @@ ja	dateTimeField	long	hour	時
 ja	dateTimeField	long	minute	分
 ja	dateTimeField	long	second	秒
 ja	dateTimeField	long	timeZoneName	タイムゾーン
-ja-JP	substitute	long	de-CH	1
-ja-JP	substitute	long	en-AU	1
-ja-JP	substitute	long	en-CA	1
-ja-JP	substitute	long	en-GB	1
-ja-JP	substitute	long	en-US	1
-ja-JP	substitute	long	es-ES	1
-ja-JP	substitute	long	nl-BE	1
-ja-JP	substitute	long	pt-PT	1
-ja-JP	substitute	long	zh-Hans	1
-ja-JP	substitute	long	zh-Hant	1
-ja-JP	substitute	long	ar-001	1
-ja-JP	substitute	long	fa-AF	1
-ja-JP	substitute	long	ro-MD	1
-ja-JP	substitute	long	sw-CD	1
-ja-JP	language	long	af	アフリカーンス語
-ja-JP	language	long	am	アムハラ語
-ja-JP	language	long	ar	アラビア語
-ja-JP	language	long	bg	ブルガリア語
-ja-JP	language	long	bn	ベンガル語
-ja-JP	language	long	ca	カタロニア語
-ja-JP	language	long	cs	チェコ語
-ja-JP	language	long	da	デンマーク語
-ja-JP	language	long	de	ドイツ語
-ja-JP	language	long	de-AT	ドイツ語 (オーストリア)
-ja-JP	language	long	de-CH	標準ドイツ語 (スイス)
-ja-JP	language	long	el	ギリシャ語
-ja-JP	language	long	en	英語
-ja-JP	language	long	fil	フィリピノ語
-ja-JP	language	long	no	ノルウェー語
-ja-JP	language	long	sh	セルボ・クロアチア語
-ja-JP	language	long	tl	タガログ語
-ja-JP	language	long	uz	ウズベク語
-ja-JP	language	long	yue	広東語
-ja-JP	language	long	en-AU	オーストラリア英語
-ja-JP	language	long	en-CA	カナダ英語
-ja-JP	language	long	en-GB	イギリス英語
-ja-JP	language	long	en-US	アメリカ英語
-ja-JP	language	long	es	スペイン語
-ja-JP	language	long	es-419	スペイン語 (ラテンアメリカ)
-ja-JP	language	long	es-ES	スペイン語 (イベリア半島)
-ja-JP	language	long	es-MX	スペイン語 (メキシコ)
-ja-JP	language	long	et	エストニア語
-ja-JP	language	long	fa	ペルシア語
-ja-JP	language	long	fi	フィンランド語
-ja-JP	language	long	fr	フランス語
-ja-JP	language	long	fr-CA	フランス語 (カナダ)
-ja-JP	language	long	fr-CH	フランス語 (スイス)
-ja-JP	language	long	he	ヘブライ語
-ja-JP	language	long	hi	ヒンディー語
-ja-JP	language	long	hr	クロアチア語
-ja-JP	language	long	hu	ハンガリー語
-ja-JP	language	long	id	インドネシア語
-ja-JP	language	long	it	イタリア語
-ja-JP	language	long	ja	日本語
-ja-JP	language	long	ko	韓国語
-ja-JP	language	long	lt	リトアニア語
-ja-JP	language	long	lv	ラトビア語
-ja-JP	language	long	ms	マレー語
-ja-JP	language	long	nb	ノルウェー語(ブークモール)
-ja-JP	language	long	nl	オランダ語
-ja-JP	language	long	nl-BE	フラマン語
-ja-JP	language	long	pl	ポーランド語
-ja-JP	language	long	pt	ポルトガル語
-ja-JP	language	long	pt-BR	ポルトガル語 (ブラジル)
-ja-JP	language	long	pt-PT	ポルトガル語 (イベリア半島)
-ja-JP	language	long	ro	ルーマニア語
-ja-JP	language	long	ru	ロシア語
-ja-JP	language	long	sk	スロバキア語
-ja-JP	language	long	sl	スロベニア語
-ja-JP	language	long	sr	セルビア語
-ja-JP	language	long	sv	スウェーデン語
-ja-JP	language	long	sw	スワヒリ語
-ja-JP	language	long	ta	タミル語
-ja-JP	language	long	th	タイ語
-ja-JP	language	long	tr	トルコ語
-ja-JP	language	long	uk	ウクライナ語
-ja-JP	language	long	ur	ウルドゥー語
-ja-JP	language	long	vi	ベトナム語
-ja-JP	language	long	zh	中国語
-ja-JP	language	long	zh-Hans	簡体中国語
-ja-JP	language	long	zh-Hant	繁体中国語
-ja-JP	language	long	ar-001	現代標準アラビア語
-ja-JP	language	long	fa-AF	ダリー語
-ja-JP	language	long	ro-MD	モルダビア語
-ja-JP	language	long	sw-CD	コンゴ・スワヒリ語
-ja-JP	language	long	hi-Latn	ヒンディー語 (ラテン文字)
-ja-JP	language	short	en-GB	英語(英国)
-ja-JP	language	short	en-US	英語(米国)
-ja-JP	language	narrow	en-GB	英語(英国)
-ja-JP	language	narrow	en-US	英語(米国)
-ja-JP	language-standard	long	de-CH	ドイツ語 (スイス)
-ja-JP	language-standard	long	en-AU	英語 (オーストラリア)
-ja-JP	language-standard	long	en-CA	英語 (カナダ)
-ja-JP	language-standard	long	en-GB	英語 (イギリス)
-ja-JP	language-standard	long	en-US	英語 (アメリカ合衆国)
-ja-JP	language-standard	long	es-ES	スペイン語 (スペイン)
-ja-JP	language-standard	long	nl-BE	オランダ語 (ベルギー)
-ja-JP	language-standard	long	pt-PT	ポルトガル語 (ポルトガル)
-ja-JP	language-standard	long	zh-Hans	中国語 (簡体字)
-ja-JP	language-standard	long	zh-Hant	中国語 (繁体字)
-ja-JP	language-standard	long	ar-001	アラビア語 (世界)
-ja-JP	language-standard	long	fa-AF	ペルシア語 (アフガニスタン)
-ja-JP	language-standard	long	ro-MD	ルーマニア語 (モルドバ)
-ja-JP	language-standard	long	sw-CD	スワヒリ語 (コンゴ民主共和国[キンシャサ])
-ja-JP	language-standard	short	de-CH	ドイツ語 (スイス)
-ja-JP	language-standard	short	en-AU	英語 (オーストラリア)
-ja-JP	language-standard	short	en-CA	英語 (カナダ)
-ja-JP	language-standard	short	en-GB	英語 (英国)
-ja-JP	language-standard	short	en-US	英語 (アメリカ)
-ja-JP	language-standard	short	es-ES	スペイン語 (スペイン)
-ja-JP	language-standard	short	nl-BE	オランダ語 (ベルギー)
-ja-JP	language-standard	short	pt-PT	ポルトガル語 (ポルトガル)
-ja-JP	language-standard	short	zh-Hans	中国語 (簡体字)
-ja-JP	language-standard	short	zh-Hant	中国語 (繁体字)
-ja-JP	language-standard	short	ar-001	アラビア語 (世界)
-ja-JP	language-standard	short	fa-AF	ペルシア語 (アフガニスタン)
-ja-JP	language-standard	short	ro-MD	ルーマニア語 (モルドバ)
-ja-JP	language-standard	short	sw-CD	スワヒリ語 (コンゴ民主共和国[キンシャサ])
-ja-JP	language-standard	narrow	de-CH	ドイツ語 (スイス)
-ja-JP	language-standard	narrow	en-AU	英語 (オーストラリア)
-ja-JP	language-standard	narrow	en-CA	英語 (カナダ)
-ja-JP	language-standard	narrow	en-GB	英語 (英国)
-ja-JP	language-standard	narrow	en-US	英語 (アメリカ)
-ja-JP	language-standard	narrow	es-ES	スペイン語 (スペイン)
-ja-JP	language-standard	narrow	nl-BE	オランダ語 (ベルギー)
-ja-JP	language-standard	narrow	pt-PT	ポルトガル語 (ポルトガル)
-ja-JP	language-standard	narrow	zh-Hans	中国語 (簡体字)
-ja-JP	language-standard	narrow	zh-Hant	中国語 (繁体字)
-ja-JP	language-standard	narrow	ar-001	アラビア語 (世界)
-ja-JP	language-standard	narrow	fa-AF	ペルシア語 (アフガニスタン)
-ja-JP	language-standard	narrow	ro-MD	ルーマニア語 (モルドバ)
-ja-JP	language-standard	narrow	sw-CD	スワヒリ語 (コンゴ民主共和国[キンシャサ])
-ja-JP	region	long	001	世界
-ja-JP	region	long	150	ヨーロッパ
-ja-JP	region	long	419	ラテンアメリカ
-ja-JP	region	long	AF	アフガニスタン
-ja-JP	region	long	AQ	南極
-ja-JP	region	long	CD	コンゴ民主共和国(キンシャサ)
-ja-JP	region	long	MD	モルドバ
-ja-JP	region	long	MM	ミャンマー (ビルマ)
-ja-JP	region	long	RS	セルビア
-ja-JP	region	long	AE	アラブ首長国連邦
-ja-JP	region	long	AR	アルゼンチン
-ja-JP	region	long	AT	オーストリア
-ja-JP	region	long	AU	オーストラリア
-ja-JP	region	long	BE	ベルギー
-ja-JP	region	long	BR	ブラジル
-ja-JP	region	long	CA	カナダ
-ja-JP	region	long	CH	スイス
-ja-JP	region	long	CL	チリ
-ja-JP	region	long	CN	中国
-ja-JP	region	long	CO	コロンビア
-ja-JP	region	long	CZ	チェコ
-ja-JP	region	long	DE	ドイツ
-ja-JP	region	long	DK	デンマーク
-ja-JP	region	long	EG	エジプト
-ja-JP	region	long	ES	スペイン
-ja-JP	region	long	FI	フィンランド
-ja-JP	region	long	FR	フランス
-ja-JP	region	long	GB	イギリス
-ja-JP	region	long	GR	ギリシャ
-ja-JP	region	long	HK	中華人民共和国香港特別行政区
-ja-JP	region	long	HU	ハンガリー
-ja-JP	region	long	ID	インドネシア
-ja-JP	region	long	IE	アイルランド
-ja-JP	region	long	IL	イスラエル
-ja-JP	region	long	IN	インド
-ja-JP	region	long	IR	イラン
-ja-JP	region	long	IT	イタリア
-ja-JP	region	long	JP	日本
-ja-JP	region	long	KR	韓国
-ja-JP	region	long	MX	メキシコ
-ja-JP	region	long	NL	オランダ
-ja-JP	region	long	NO	ノルウェー
-ja-JP	region	long	NZ	ニュージーランド
-ja-JP	region	long	PE	ペルー
-ja-JP	region	long	PH	フィリピン
-ja-JP	region	long	PK	パキスタン
-ja-JP	region	long	PL	ポーランド
-ja-JP	region	long	PT	ポルトガル
-ja-JP	region	long	RO	ルーマニア
-ja-JP	region	long	RU	ロシア
-ja-JP	region	long	SA	サウジアラビア
-ja-JP	region	long	SE	スウェーデン
-ja-JP	region	long	SG	シンガポール
-ja-JP	region	long	TH	タイ
-ja-JP	region	long	TR	トルコ
-ja-JP	region	long	TW	台湾
-ja-JP	region	long	UA	ウクライナ
-ja-JP	region	long	US	アメリカ合衆国
-ja-JP	region	long	VE	ベネズエラ
-ja-JP	region	long	VN	ベトナム
-ja-JP	region	long	ZA	南アフリカ
-ja-JP	region	long	ZZ	不明な地域
-ja-JP	region	short	GB	英国
-ja-JP	region	short	HK	香港
-ja-JP	region	short	US	アメリカ
-ja-JP	region	narrow	GB	英国
-ja-JP	region	narrow	HK	香港
-ja-JP	region	narrow	US	アメリカ
-ja-JP	script	long	Arab	アラビア文字
-ja-JP	script	long	Armn	アルメニア文字
-ja-JP	script	long	Beng	ベンガル文字
-ja-JP	script	long	Cyrl	キリル文字
-ja-JP	script	long	Deva	デーバナーガリー文字
-ja-JP	script	long	Grek	ギリシャ文字
-ja-JP	script	long	Hang	ハングル
-ja-JP	script	long	Hans	簡体字
-ja-JP	script	long	Hant	繁体字
-ja-JP	script	long	Hebr	ヘブライ文字
-ja-JP	script	long	Hira	ひらがな
-ja-JP	script	long	Jpan	日本語の文字
-ja-JP	script	long	Kana	カタカナ
-ja-JP	script	long	Kore	韓国語の文字
-ja-JP	script	long	Latn	ラテン文字
-ja-JP	script	long	Taml	タミル文字
-ja-JP	script	long	Thai	タイ文字
-ja-JP	script	long	Zyyy	共通文字
-ja-JP	script	long	Zzzz	不明な文字
-ja-JP	currency	long	AED	アラブ首長国連邦ディルハム
-ja-JP	currency	long	ARS	アルゼンチン ペソ
-ja-JP	currency	long	AUD	オーストラリア ドル
-ja-JP	currency	long	BRL	ブラジル レアル
-ja-JP	currency	long	CAD	カナダ ドル
-ja-JP	currency	long	CHF	スイス フラン
-ja-JP	currency	long	CNY	中国人民元
-ja-JP	currency	long	CZK	チェコ コルナ
-ja-JP	currency	long	DKK	デンマーク クローネ
-ja-JP	currency	long	EUR	ユーロ
-ja-JP	currency	long	GBP	英国ポンド
-ja-JP	currency	long	HKD	香港ドル
-ja-JP	currency	long	HUF	ハンガリー フォリント
-ja-JP	currency	long	IDR	インドネシア ルピア
-ja-JP	currency	long	ILS	イスラエル新シェケル
-ja-JP	currency	long	INR	インド ルピー
-ja-JP	currency	long	JPY	日本円
-ja-JP	currency	long	KRW	韓国ウォン
-ja-JP	currency	long	MXN	メキシコ ペソ
-ja-JP	currency	long	NOK	ノルウェー クローネ
-ja-JP	currency	long	NZD	ニュージーランド ドル
-ja-JP	currency	long	PLN	ポーランド ズウォティ
-ja-JP	currency	long	RUB	ロシア ルーブル
-ja-JP	currency	long	SEK	スウェーデン クローナ
-ja-JP	currency	long	SGD	シンガポール ドル
-ja-JP	currency	long	THB	タイ バーツ
-ja-JP	currency	long	TRY	トルコ リラ
-ja-JP	currency	long	TWD	新台湾ドル
-ja-JP	currency	long	USD	米ドル
-ja-JP	currency	long	XXX	不明または無効な通貨
-ja-JP	currency	long	ZAR	南アフリカ ランド
-ja-JP	currency	short	AED	AED
-ja-JP	currency	short	ARS	ARS
-ja-JP	currency	short	AUD	A$
-ja-JP	currency	short	BRL	R$
-ja-JP	currency	short	CAD	CA$
-ja-JP	currency	short	CHF	CHF
-ja-JP	currency	short	CNY	元
-ja-JP	currency	short	CZK	CZK
-ja-JP	currency	short	DKK	DKK
-ja-JP	currency	short	EUR	€
-ja-JP	currency	short	GBP	£
-ja-JP	currency	short	HKD	HK$
-ja-JP	currency	short	HUF	HUF
-ja-JP	currency	short	IDR	IDR
-ja-JP	currency	short	ILS	₪
-ja-JP	currency	short	INR	₹
-ja-JP	currency	short	JPY	￥
-ja-JP	currency	short	KRW	₩
-ja-JP	currency	short	MXN	MX$
-ja-JP	currency	short	NOK	NOK
-ja-JP	currency	short	NZD	NZ$
-ja-JP	currency	short	PLN	PLN
-ja-JP	currency	short	RUB	RUB
-ja-JP	currency	short	SEK	SEK
-ja-JP	currency	short	SGD	SGD
-ja-JP	currency	short	THB	THB
-ja-JP	currency	short	TRY	TRY
-ja-JP	currency	short	TWD	NT$
-ja-JP	currency	short	USD	$
-ja-JP	currency	short	XXX	XXX
-ja-JP	currency	short	ZAR	ZAR
-ja-JP	currency	narrow	AED	AED
-ja-JP	currency	narrow	ARS	$
-ja-JP	currency	narrow	AUD	$
-ja-JP	currency	narrow	BRL	R$
-ja-JP	currency	narrow	CAD	$
-ja-JP	currency	narrow	CHF	CHF
-ja-JP	currency	narrow	CNY	￥
-ja-JP	currency	narrow	CZK	Kč
-ja-JP	currency	narrow	DKK	kr
-ja-JP	currency	narrow	EUR	€
-ja-JP	currency	narrow	GBP	£
-ja-JP	currency	narrow	HKD	$
-ja-JP	currency	narrow	HUF	Ft
-ja-JP	currency	narrow	IDR	Rp
-ja-JP	currency	narrow	ILS	₪
-ja-JP	currency	narrow	INR	₹
-ja-JP	currency	narrow	JPY	￥
-ja-JP	currency	narrow	KRW	₩
-ja-JP	currency	narrow	MXN	$
-ja-JP	currency	narrow	NOK	kr
-ja-JP	currency	narrow	NZD	$
-ja-JP	currency	narrow	PLN	zł
-ja-JP	currency	narrow	RUB	₽
-ja-JP	currency	narrow	SEK	kr
-ja-JP	currency	narrow	SGD	$
-ja-JP	currency	narrow	THB	฿
-ja-JP	currency	narrow	TRY	₺
-ja-JP	currency	narrow	TWD	$
-ja-JP	currency	narrow	USD	$
-ja-JP	currency	narrow	XXX	XXX
-ja-JP	currency	narrow	ZAR	R
-ja-JP	calendar	long	buddhist	仏暦
-ja-JP	calendar	long	chinese	中国暦
-ja-JP	calendar	long	coptic	コプト暦
-ja-JP	calendar	long	dangi	ダンギ暦
-ja-JP	calendar	long	ethioaa	エチオピア創世紀元暦
-ja-JP	calendar	long	ethiopic	エチオピア暦
-ja-JP	calendar	long	gregory	西暦(グレゴリオ暦)
-ja-JP	calendar	long	hebrew	ユダヤ暦
-ja-JP	calendar	long	indian	インド国定暦
-ja-JP	calendar	long	islamic	イスラム暦
-ja-JP	calendar	long	islamic-civil	イスラム暦(定周期、公民紀元)
-ja-JP	calendar	long	islamic-umalqura	イスラム暦(ウンム・アルクラー)
-ja-JP	calendar	long	iso8601	ISO-8601
-ja-JP	calendar	long	japanese	和暦
-ja-JP	calendar	long	persian	ペルシア暦
-ja-JP	calendar	long	roc	中華民国暦
-ja-JP	dateTimeField	long	era	時代
-ja-JP	dateTimeField	long	year	年
-ja-JP	dateTimeField	long	quarter	四半期
-ja-JP	dateTimeField	long	month	月
-ja-JP	dateTimeField	long	weekOfYear	週
-ja-JP	dateTimeField	long	weekday	曜日
-ja-JP	dateTimeField	long	day	日
-ja-JP	dateTimeField	long	dayPeriod	午前/午後
-ja-JP	dateTimeField	long	hour	時
-ja-JP	dateTimeField	long	minute	分
-ja-JP	dateTimeField	long	second	秒
-ja-JP	dateTimeField	long	timeZoneName	タイムゾーン
+ja-JP	same	long	-	ja
+zh	pattern	long	name	{0}（{1}）
+zh	pattern	long	separator	{0}，{1}
+zh	variant	long	1901	传统德文拼字
+zh	variant	long	1996	1996 年德文拼字
+zh	variant	long	fonipa	国际音标
+zh	variant	long	oxendict	《牛津英语词典》拼法
+zh	variant	long	posix	电脑
+zh	variant	long	valencia	巴伦西亚文
 zh	substitute	long	de-AT	1
 zh	substitute	long	de-CH	1
 zh	substitute	long	en-AU	1
@@ -4587,6 +4526,7 @@ zh	language	long	zh-Hant	繁体中文
 zh	language	long	ar-001	现代标准阿拉伯语
 zh	language	long	fa-AF	达里语
 zh	language	long	ro-MD	摩尔多瓦语
+zh	language	long	sr-ME	塞尔维亚语（黑山）
 zh	language	long	sw-CD	刚果斯瓦希里语
 zh	language	long	hi-Latn	印地语（拉丁字母）
 zh	language	short	en-GB	英式英语
@@ -4656,70 +4596,323 @@ zh	language-standard	narrow	fa-AF	波斯语（阿富汗）
 zh	language-standard	narrow	ro-MD	罗马尼亚语（摩尔多瓦）
 zh	language-standard	narrow	sw-CD	斯瓦希里语（刚果［金］）
 zh	language-standard	narrow	hi-Latn	印地语（拉丁文）
-zh	region	long	001	世界
-zh	region	long	150	欧洲
-zh	region	long	419	拉丁美洲
-zh	region	long	AF	阿富汗
-zh	region	long	AQ	南极洲
-zh	region	long	CD	刚果（金）
-zh	region	long	MD	摩尔多瓦
-zh	region	long	MM	缅甸
-zh	region	long	RS	塞尔维亚
+zh	region	long	AC	阿森松岛
+zh	region	long	AD	安道尔
 zh	region	long	AE	阿拉伯联合酋长国
+zh	region	long	AF	阿富汗
+zh	region	long	AG	安提瓜和巴布达
+zh	region	long	AI	安圭拉
+zh	region	long	AL	阿尔巴尼亚
+zh	region	long	AM	亚美尼亚
+zh	region	long	AN	库拉索
+zh	region	long	AO	安哥拉
+zh	region	long	AQ	南极洲
 zh	region	long	AR	阿根廷
+zh	region	long	AS	美属萨摩亚
 zh	region	long	AT	奥地利
 zh	region	long	AU	澳大利亚
+zh	region	long	AW	阿鲁巴
+zh	region	long	AX	奥兰群岛
+zh	region	long	AZ	阿塞拜疆
+zh	region	long	BA	波斯尼亚和黑塞哥维那
+zh	region	long	BB	巴巴多斯
+zh	region	long	BD	孟加拉国
 zh	region	long	BE	比利时
+zh	region	long	BF	布基纳法索
+zh	region	long	BG	保加利亚
+zh	region	long	BH	巴林
+zh	region	long	BI	布隆迪
+zh	region	long	BJ	贝宁
+zh	region	long	BL	圣巴泰勒米
+zh	region	long	BM	百慕大
+zh	region	long	BN	文莱
+zh	region	long	BO	玻利维亚
+zh	region	long	BQ	荷属加勒比区
 zh	region	long	BR	巴西
+zh	region	long	BS	巴哈马
+zh	region	long	BT	不丹
+zh	region	long	BU	缅甸
+zh	region	long	BV	布韦岛
+zh	region	long	BW	博茨瓦纳
+zh	region	long	BY	白俄罗斯
+zh	region	long	BZ	伯利兹
 zh	region	long	CA	加拿大
+zh	region	long	CC	科科斯（基林）群岛
+zh	region	long	CD	刚果（金）
+zh	region	long	CF	中非共和国
+zh	region	long	CG	刚果（布）
 zh	region	long	CH	瑞士
+zh	region	long	CI	科特迪瓦
+zh	region	long	CK	库克群岛
 zh	region	long	CL	智利
+zh	region	long	CM	喀麦隆
 zh	region	long	CN	中国
 zh	region	long	CO	哥伦比亚
+zh	region	long	CP	克利珀顿岛
+zh	region	long	CQ	萨克岛
+zh	region	long	CR	哥斯达黎加
+zh	region	long	CS	塞尔维亚
+zh	region	long	CU	古巴
+zh	region	long	CV	佛得角
+zh	region	long	CW	库拉索
+zh	region	long	CX	圣诞岛
+zh	region	long	CY	塞浦路斯
 zh	region	long	CZ	捷克
+zh	region	long	DD	德国
 zh	region	long	DE	德国
+zh	region	long	DG	迪戈加西亚岛
+zh	region	long	DJ	吉布提
 zh	region	long	DK	丹麦
+zh	region	long	DM	多米尼克
+zh	region	long	DO	多米尼加共和国
+zh	region	long	DY	贝宁
+zh	region	long	DZ	阿尔及利亚
+zh	region	long	EA	休达及梅利利亚
+zh	region	long	EC	厄瓜多尔
+zh	region	long	EE	爱沙尼亚
 zh	region	long	EG	埃及
+zh	region	long	EH	西撒哈拉
+zh	region	long	ER	厄立特里亚
 zh	region	long	ES	西班牙
+zh	region	long	ET	埃塞俄比亚
+zh	region	long	EU	欧盟
+zh	region	long	EZ	欧元区
 zh	region	long	FI	芬兰
+zh	region	long	FJ	斐济
+zh	region	long	FK	福克兰群岛
+zh	region	long	FM	密克罗尼西亚
+zh	region	long	FO	法罗群岛
 zh	region	long	FR	法国
+zh	region	long	FX	法国
+zh	region	long	GA	加蓬
 zh	region	long	GB	英国
+zh	region	long	GD	格林纳达
+zh	region	long	GE	格鲁吉亚
+zh	region	long	GF	法属圭亚那
+zh	region	long	GG	根西岛
+zh	region	long	GH	加纳
+zh	region	long	GI	直布罗陀
+zh	region	long	GL	格陵兰
+zh	region	long	GM	冈比亚
+zh	region	long	GN	几内亚
+zh	region	long	GP	瓜德罗普
+zh	region	long	GQ	赤道几内亚
 zh	region	long	GR	希腊
+zh	region	long	GS	南乔治亚和南桑威奇群岛
+zh	region	long	GT	危地马拉
+zh	region	long	GU	关岛
+zh	region	long	GW	几内亚比绍
+zh	region	long	GY	圭亚那
 zh	region	long	HK	中国香港特别行政区
+zh	region	long	HM	赫德岛和麦克唐纳群岛
+zh	region	long	HN	洪都拉斯
+zh	region	long	HR	克罗地亚
+zh	region	long	HT	海地
 zh	region	long	HU	匈牙利
+zh	region	long	HV	布基纳法索
+zh	region	long	IC	加纳利群岛
 zh	region	long	ID	印度尼西亚
 zh	region	long	IE	爱尔兰
 zh	region	long	IL	以色列
+zh	region	long	IM	马恩岛
 zh	region	long	IN	印度
+zh	region	long	IO	英属印度洋领地
+zh	region	long	IQ	伊拉克
 zh	region	long	IR	伊朗
+zh	region	long	IS	冰岛
 zh	region	long	IT	意大利
+zh	region	long	JE	泽西岛
+zh	region	long	JM	牙买加
+zh	region	long	JO	约旦
 zh	region	long	JP	日本
+zh	region	long	KE	肯尼亚
+zh	region	long	KG	吉尔吉斯斯坦
+zh	region	long	KH	柬埔寨
+zh	region	long	KI	基里巴斯
+zh	region	long	KM	科摩罗
+zh	region	long	KN	圣基茨和尼维斯
+zh	region	long	KP	朝鲜
 zh	region	long	KR	韩国
+zh	region	long	KW	科威特
+zh	region	long	KY	开曼群岛
+zh	region	long	KZ	哈萨克斯坦
+zh	region	long	LA	老挝
+zh	region	long	LB	黎巴嫩
+zh	region	long	LC	圣卢西亚
+zh	region	long	LI	列支敦士登
+zh	region	long	LK	斯里兰卡
+zh	region	long	LR	利比里亚
+zh	region	long	LS	莱索托
+zh	region	long	LT	立陶宛
+zh	region	long	LU	卢森堡
+zh	region	long	LV	拉脱维亚
+zh	region	long	LY	利比亚
+zh	region	long	MA	摩洛哥
+zh	region	long	MC	摩纳哥
+zh	region	long	MD	摩尔多瓦
+zh	region	long	ME	黑山
+zh	region	long	MF	法属圣马丁
+zh	region	long	MG	马达加斯加
+zh	region	long	MH	马绍尔群岛
+zh	region	long	MK	北马其顿
+zh	region	long	ML	马里
+zh	region	long	MM	缅甸
+zh	region	long	MN	蒙古
+zh	region	long	MO	中国澳门特别行政区
+zh	region	long	MP	北马里亚纳群岛
+zh	region	long	MQ	马提尼克
+zh	region	long	MR	毛里塔尼亚
+zh	region	long	MS	蒙特塞拉特
+zh	region	long	MT	马耳他
+zh	region	long	MU	毛里求斯
+zh	region	long	MV	马尔代夫
+zh	region	long	MW	马拉维
 zh	region	long	MX	墨西哥
+zh	region	long	MY	马来西亚
+zh	region	long	MZ	莫桑比克
+zh	region	long	NA	纳米比亚
+zh	region	long	NC	新喀里多尼亚
+zh	region	long	NE	尼日尔
+zh	region	long	NF	诺福克岛
+zh	region	long	NG	尼日利亚
+zh	region	long	NH	瓦努阿图
+zh	region	long	NI	尼加拉瓜
 zh	region	long	NL	荷兰
 zh	region	long	NO	挪威
+zh	region	long	NP	尼泊尔
+zh	region	long	NR	瑙鲁
+zh	region	long	NU	纽埃
 zh	region	long	NZ	新西兰
+zh	region	long	OM	阿曼
+zh	region	long	PA	巴拿马
 zh	region	long	PE	秘鲁
+zh	region	long	PF	法属波利尼西亚
+zh	region	long	PG	巴布亚新几内亚
 zh	region	long	PH	菲律宾
 zh	region	long	PK	巴基斯坦
 zh	region	long	PL	波兰
+zh	region	long	PM	圣皮埃尔和密克隆群岛
+zh	region	long	PN	皮特凯恩群岛
+zh	region	long	PR	波多黎各
+zh	region	long	PS	巴勒斯坦领土
 zh	region	long	PT	葡萄牙
+zh	region	long	PW	帕劳
+zh	region	long	PY	巴拉圭
+zh	region	long	QA	卡塔尔
+zh	region	long	QO	大洋洲边远群岛
+zh	region	long	RE	留尼汪
+zh	region	long	RH	津巴布韦
 zh	region	long	RO	罗马尼亚
+zh	region	long	RS	塞尔维亚
 zh	region	long	RU	俄罗斯
+zh	region	long	RW	卢旺达
 zh	region	long	SA	沙特阿拉伯
+zh	region	long	SB	所罗门群岛
+zh	region	long	SC	塞舌尔
+zh	region	long	SD	苏丹
 zh	region	long	SE	瑞典
 zh	region	long	SG	新加坡
+zh	region	long	SH	圣赫勒拿
+zh	region	long	SI	斯洛文尼亚
+zh	region	long	SJ	斯瓦尔巴和扬马延
+zh	region	long	SK	斯洛伐克
+zh	region	long	SL	塞拉利昂
+zh	region	long	SM	圣马力诺
+zh	region	long	SN	塞内加尔
+zh	region	long	SO	索马里
+zh	region	long	SR	苏里南
+zh	region	long	SS	南苏丹
+zh	region	long	ST	圣多美和普林西比
+zh	region	long	SU	俄罗斯
+zh	region	long	SV	萨尔瓦多
+zh	region	long	SX	荷属圣马丁
+zh	region	long	SY	叙利亚
+zh	region	long	SZ	斯威士兰
+zh	region	long	TA	特里斯坦-达库尼亚群岛
+zh	region	long	TC	特克斯和凯科斯群岛
+zh	region	long	TD	乍得
+zh	region	long	TF	法属南部领地
+zh	region	long	TG	多哥
 zh	region	long	TH	泰国
+zh	region	long	TJ	塔吉克斯坦
+zh	region	long	TK	托克劳
+zh	region	long	TL	东帝汶
+zh	region	long	TM	土库曼斯坦
+zh	region	long	TN	突尼斯
+zh	region	long	TO	汤加
+zh	region	long	TP	东帝汶
 zh	region	long	TR	土耳其
+zh	region	long	TT	特立尼达和多巴哥
+zh	region	long	TV	图瓦卢
 zh	region	long	TW	台湾
+zh	region	long	TZ	坦桑尼亚
 zh	region	long	UA	乌克兰
+zh	region	long	UG	乌干达
+zh	region	long	UK	英国
+zh	region	long	UM	美国本土外小岛屿
+zh	region	long	UN	联合国
 zh	region	long	US	美国
+zh	region	long	UY	乌拉圭
+zh	region	long	UZ	乌兹别克斯坦
+zh	region	long	VA	梵蒂冈
+zh	region	long	VC	圣文森特和格林纳丁斯
+zh	region	long	VD	越南
 zh	region	long	VE	委内瑞拉
+zh	region	long	VG	英属维尔京群岛
+zh	region	long	VI	美属维尔京群岛
 zh	region	long	VN	越南
+zh	region	long	VU	瓦努阿图
+zh	region	long	WF	瓦利斯和富图纳
+zh	region	long	WS	萨摩亚
+zh	region	long	XA	伪地区
+zh	region	long	XB	伪双向语言地区
+zh	region	long	XK	科索沃
+zh	region	long	YD	也门
+zh	region	long	YE	也门
+zh	region	long	YT	马约特
+zh	region	long	YU	塞尔维亚
 zh	region	long	ZA	南非
+zh	region	long	ZM	赞比亚
+zh	region	long	ZR	刚果（金）
+zh	region	long	ZW	津巴布韦
 zh	region	long	ZZ	未知地区
+zh	region	long	001	世界
+zh	region	long	002	非洲
+zh	region	long	003	北美洲
+zh	region	long	005	南美洲
+zh	region	long	009	大洋洲
+zh	region	long	011	西非
+zh	region	long	013	中美洲
+zh	region	long	014	东非
+zh	region	long	015	北非
+zh	region	long	017	中非
+zh	region	long	018	南部非洲
+zh	region	long	019	美洲
+zh	region	long	021	美洲北部
+zh	region	long	029	加勒比地区
+zh	region	long	030	东亚
+zh	region	long	034	南亚
+zh	region	long	035	东南亚
+zh	region	long	039	南欧
+zh	region	long	053	澳大拉西亚
+zh	region	long	054	美拉尼西亚
+zh	region	long	057	密克罗尼西亚地区
+zh	region	long	061	玻利尼西亚
+zh	region	long	142	亚洲
+zh	region	long	143	中亚
+zh	region	long	145	西亚
+zh	region	long	150	欧洲
+zh	region	long	151	东欧
+zh	region	long	154	北欧
+zh	region	long	155	西欧
+zh	region	long	202	撒哈拉以南非洲
+zh	region	long	419	拉丁美洲
 zh	region	short	HK	香港
+zh	region	short	MO	澳门
+zh	region	short	PS	巴勒斯坦
 zh	region	narrow	HK	香港
+zh	region	narrow	MO	澳门
+zh	region	narrow	PS	巴勒斯坦
 zh	script	long	Arab	阿拉伯文
 zh	script	long	Armn	亚美尼亚文
 zh	script	long	Beng	孟加拉文
@@ -4865,372 +5058,4 @@ zh	dateTimeField	short	quarter	季
 zh	dateTimeField	short	minute	分
 zh	dateTimeField	narrow	quarter	季
 zh	dateTimeField	narrow	minute	分
-zh-CN	substitute	long	de-AT	1
-zh-CN	substitute	long	de-CH	1
-zh-CN	substitute	long	en-AU	1
-zh-CN	substitute	long	en-CA	1
-zh-CN	substitute	long	en-GB	1
-zh-CN	substitute	long	en-US	1
-zh-CN	substitute	long	es-419	1
-zh-CN	substitute	long	es-ES	1
-zh-CN	substitute	long	es-MX	1
-zh-CN	substitute	long	fr-CA	1
-zh-CN	substitute	long	fr-CH	1
-zh-CN	substitute	long	nl-BE	1
-zh-CN	substitute	long	pt-BR	1
-zh-CN	substitute	long	pt-PT	1
-zh-CN	substitute	long	zh-Hans	1
-zh-CN	substitute	long	zh-Hant	1
-zh-CN	substitute	long	ar-001	1
-zh-CN	substitute	long	fa-AF	1
-zh-CN	substitute	long	ro-MD	1
-zh-CN	substitute	long	sw-CD	1
-zh-CN	substitute	long	hi-Latn	1
-zh-CN	language	long	af	南非荷兰语
-zh-CN	language	long	am	阿姆哈拉语
-zh-CN	language	long	ar	阿拉伯语
-zh-CN	language	long	bg	保加利亚语
-zh-CN	language	long	bn	孟加拉语
-zh-CN	language	long	ca	加泰罗尼亚语
-zh-CN	language	long	cs	捷克语
-zh-CN	language	long	da	丹麦语
-zh-CN	language	long	de	德语
-zh-CN	language	long	de-AT	奥地利德语
-zh-CN	language	long	de-CH	瑞士高地德语
-zh-CN	language	long	el	希腊语
-zh-CN	language	long	en	英语
-zh-CN	language	long	fil	菲律宾语
-zh-CN	language	long	no	挪威语
-zh-CN	language	long	sh	塞尔维亚-克罗地亚语
-zh-CN	language	long	tl	他加禄语
-zh-CN	language	long	uz	乌兹别克语
-zh-CN	language	long	yue	粤语
-zh-CN	language	long	en-AU	澳大利亚英语
-zh-CN	language	long	en-CA	加拿大英语
-zh-CN	language	long	en-GB	英国英语
-zh-CN	language	long	en-US	美国英语
-zh-CN	language	long	es	西班牙语
-zh-CN	language	long	es-419	拉丁美洲西班牙语
-zh-CN	language	long	es-ES	欧洲西班牙语
-zh-CN	language	long	es-MX	墨西哥西班牙语
-zh-CN	language	long	et	爱沙尼亚语
-zh-CN	language	long	fa	波斯语
-zh-CN	language	long	fi	芬兰语
-zh-CN	language	long	fr	法语
-zh-CN	language	long	fr-CA	加拿大法语
-zh-CN	language	long	fr-CH	瑞士法语
-zh-CN	language	long	he	希伯来语
-zh-CN	language	long	hi	印地语
-zh-CN	language	long	hr	克罗地亚语
-zh-CN	language	long	hu	匈牙利语
-zh-CN	language	long	id	印度尼西亚语
-zh-CN	language	long	it	意大利语
-zh-CN	language	long	ja	日语
-zh-CN	language	long	ko	韩语
-zh-CN	language	long	lt	立陶宛语
-zh-CN	language	long	lv	拉脱维亚语
-zh-CN	language	long	ms	马来语
-zh-CN	language	long	nb	书面挪威语
-zh-CN	language	long	nl	荷兰语
-zh-CN	language	long	nl-BE	弗拉芒语
-zh-CN	language	long	pl	波兰语
-zh-CN	language	long	pt	葡萄牙语
-zh-CN	language	long	pt-BR	巴西葡萄牙语
-zh-CN	language	long	pt-PT	欧洲葡萄牙语
-zh-CN	language	long	ro	罗马尼亚语
-zh-CN	language	long	ru	俄语
-zh-CN	language	long	sk	斯洛伐克语
-zh-CN	language	long	sl	斯洛文尼亚语
-zh-CN	language	long	sr	塞尔维亚语
-zh-CN	language	long	sv	瑞典语
-zh-CN	language	long	sw	斯瓦希里语
-zh-CN	language	long	ta	泰米尔语
-zh-CN	language	long	th	泰语
-zh-CN	language	long	tr	土耳其语
-zh-CN	language	long	uk	乌克兰语
-zh-CN	language	long	ur	乌尔都语
-zh-CN	language	long	vi	越南语
-zh-CN	language	long	zh	中文
-zh-CN	language	long	zh-Hans	简体中文
-zh-CN	language	long	zh-Hant	繁体中文
-zh-CN	language	long	ar-001	现代标准阿拉伯语
-zh-CN	language	long	fa-AF	达里语
-zh-CN	language	long	ro-MD	摩尔多瓦语
-zh-CN	language	long	sw-CD	刚果斯瓦希里语
-zh-CN	language	long	hi-Latn	印地语（拉丁字母）
-zh-CN	language	short	en-GB	英式英语
-zh-CN	language	short	en-US	美式英语
-zh-CN	language	narrow	en-GB	英式英语
-zh-CN	language	narrow	en-US	美式英语
-zh-CN	language-standard	long	de-AT	德语（奥地利）
-zh-CN	language-standard	long	de-CH	德语（瑞士）
-zh-CN	language-standard	long	en-AU	英语（澳大利亚）
-zh-CN	language-standard	long	en-CA	英语（加拿大）
-zh-CN	language-standard	long	en-GB	英语（英国）
-zh-CN	language-standard	long	en-US	英语（美国）
-zh-CN	language-standard	long	es-419	西班牙语（拉丁美洲）
-zh-CN	language-standard	long	es-ES	西班牙语（西班牙）
-zh-CN	language-standard	long	es-MX	西班牙语（墨西哥）
-zh-CN	language-standard	long	fr-CA	法语（加拿大）
-zh-CN	language-standard	long	fr-CH	法语（瑞士）
-zh-CN	language-standard	long	nl-BE	荷兰语（比利时）
-zh-CN	language-standard	long	pt-BR	葡萄牙语（巴西）
-zh-CN	language-standard	long	pt-PT	葡萄牙语（葡萄牙）
-zh-CN	language-standard	long	zh-Hans	中文（简体）
-zh-CN	language-standard	long	zh-Hant	中文（繁体）
-zh-CN	language-standard	long	ar-001	阿拉伯语（世界）
-zh-CN	language-standard	long	fa-AF	波斯语（阿富汗）
-zh-CN	language-standard	long	ro-MD	罗马尼亚语（摩尔多瓦）
-zh-CN	language-standard	long	sw-CD	斯瓦希里语（刚果［金］）
-zh-CN	language-standard	long	hi-Latn	印地语（拉丁文）
-zh-CN	language-standard	short	de-AT	德语（奥地利）
-zh-CN	language-standard	short	de-CH	德语（瑞士）
-zh-CN	language-standard	short	en-AU	英语（澳大利亚）
-zh-CN	language-standard	short	en-CA	英语（加拿大）
-zh-CN	language-standard	short	en-GB	英语（英国）
-zh-CN	language-standard	short	en-US	英语（美国）
-zh-CN	language-standard	short	es-419	西班牙语（拉丁美洲）
-zh-CN	language-standard	short	es-ES	西班牙语（西班牙）
-zh-CN	language-standard	short	es-MX	西班牙语（墨西哥）
-zh-CN	language-standard	short	fr-CA	法语（加拿大）
-zh-CN	language-standard	short	fr-CH	法语（瑞士）
-zh-CN	language-standard	short	nl-BE	荷兰语（比利时）
-zh-CN	language-standard	short	pt-BR	葡萄牙语（巴西）
-zh-CN	language-standard	short	pt-PT	葡萄牙语（葡萄牙）
-zh-CN	language-standard	short	zh-Hans	中文（简体）
-zh-CN	language-standard	short	zh-Hant	中文（繁体）
-zh-CN	language-standard	short	ar-001	阿拉伯语（世界）
-zh-CN	language-standard	short	fa-AF	波斯语（阿富汗）
-zh-CN	language-standard	short	ro-MD	罗马尼亚语（摩尔多瓦）
-zh-CN	language-standard	short	sw-CD	斯瓦希里语（刚果［金］）
-zh-CN	language-standard	short	hi-Latn	印地语（拉丁文）
-zh-CN	language-standard	narrow	de-AT	德语（奥地利）
-zh-CN	language-standard	narrow	de-CH	德语（瑞士）
-zh-CN	language-standard	narrow	en-AU	英语（澳大利亚）
-zh-CN	language-standard	narrow	en-CA	英语（加拿大）
-zh-CN	language-standard	narrow	en-GB	英语（英国）
-zh-CN	language-standard	narrow	en-US	英语（美国）
-zh-CN	language-standard	narrow	es-419	西班牙语（拉丁美洲）
-zh-CN	language-standard	narrow	es-ES	西班牙语（西班牙）
-zh-CN	language-standard	narrow	es-MX	西班牙语（墨西哥）
-zh-CN	language-standard	narrow	fr-CA	法语（加拿大）
-zh-CN	language-standard	narrow	fr-CH	法语（瑞士）
-zh-CN	language-standard	narrow	nl-BE	荷兰语（比利时）
-zh-CN	language-standard	narrow	pt-BR	葡萄牙语（巴西）
-zh-CN	language-standard	narrow	pt-PT	葡萄牙语（葡萄牙）
-zh-CN	language-standard	narrow	zh-Hans	中文（简体）
-zh-CN	language-standard	narrow	zh-Hant	中文（繁体）
-zh-CN	language-standard	narrow	ar-001	阿拉伯语（世界）
-zh-CN	language-standard	narrow	fa-AF	波斯语（阿富汗）
-zh-CN	language-standard	narrow	ro-MD	罗马尼亚语（摩尔多瓦）
-zh-CN	language-standard	narrow	sw-CD	斯瓦希里语（刚果［金］）
-zh-CN	language-standard	narrow	hi-Latn	印地语（拉丁文）
-zh-CN	region	long	001	世界
-zh-CN	region	long	150	欧洲
-zh-CN	region	long	419	拉丁美洲
-zh-CN	region	long	AF	阿富汗
-zh-CN	region	long	AQ	南极洲
-zh-CN	region	long	CD	刚果（金）
-zh-CN	region	long	MD	摩尔多瓦
-zh-CN	region	long	MM	缅甸
-zh-CN	region	long	RS	塞尔维亚
-zh-CN	region	long	AE	阿拉伯联合酋长国
-zh-CN	region	long	AR	阿根廷
-zh-CN	region	long	AT	奥地利
-zh-CN	region	long	AU	澳大利亚
-zh-CN	region	long	BE	比利时
-zh-CN	region	long	BR	巴西
-zh-CN	region	long	CA	加拿大
-zh-CN	region	long	CH	瑞士
-zh-CN	region	long	CL	智利
-zh-CN	region	long	CN	中国
-zh-CN	region	long	CO	哥伦比亚
-zh-CN	region	long	CZ	捷克
-zh-CN	region	long	DE	德国
-zh-CN	region	long	DK	丹麦
-zh-CN	region	long	EG	埃及
-zh-CN	region	long	ES	西班牙
-zh-CN	region	long	FI	芬兰
-zh-CN	region	long	FR	法国
-zh-CN	region	long	GB	英国
-zh-CN	region	long	GR	希腊
-zh-CN	region	long	HK	中国香港特别行政区
-zh-CN	region	long	HU	匈牙利
-zh-CN	region	long	ID	印度尼西亚
-zh-CN	region	long	IE	爱尔兰
-zh-CN	region	long	IL	以色列
-zh-CN	region	long	IN	印度
-zh-CN	region	long	IR	伊朗
-zh-CN	region	long	IT	意大利
-zh-CN	region	long	JP	日本
-zh-CN	region	long	KR	韩国
-zh-CN	region	long	MX	墨西哥
-zh-CN	region	long	NL	荷兰
-zh-CN	region	long	NO	挪威
-zh-CN	region	long	NZ	新西兰
-zh-CN	region	long	PE	秘鲁
-zh-CN	region	long	PH	菲律宾
-zh-CN	region	long	PK	巴基斯坦
-zh-CN	region	long	PL	波兰
-zh-CN	region	long	PT	葡萄牙
-zh-CN	region	long	RO	罗马尼亚
-zh-CN	region	long	RU	俄罗斯
-zh-CN	region	long	SA	沙特阿拉伯
-zh-CN	region	long	SE	瑞典
-zh-CN	region	long	SG	新加坡
-zh-CN	region	long	TH	泰国
-zh-CN	region	long	TR	土耳其
-zh-CN	region	long	TW	台湾
-zh-CN	region	long	UA	乌克兰
-zh-CN	region	long	US	美国
-zh-CN	region	long	VE	委内瑞拉
-zh-CN	region	long	VN	越南
-zh-CN	region	long	ZA	南非
-zh-CN	region	long	ZZ	未知地区
-zh-CN	region	short	HK	香港
-zh-CN	region	narrow	HK	香港
-zh-CN	script	long	Arab	阿拉伯文
-zh-CN	script	long	Armn	亚美尼亚文
-zh-CN	script	long	Beng	孟加拉文
-zh-CN	script	long	Cyrl	西里尔文
-zh-CN	script	long	Deva	天城文
-zh-CN	script	long	Grek	希腊文
-zh-CN	script	long	Hang	谚文
-zh-CN	script	long	Hans	简体
-zh-CN	script	long	Hant	繁体
-zh-CN	script	long	Hebr	希伯来文
-zh-CN	script	long	Hira	平假名
-zh-CN	script	long	Jpan	日文
-zh-CN	script	long	Kana	片假名
-zh-CN	script	long	Kore	韩文
-zh-CN	script	long	Latn	拉丁文
-zh-CN	script	long	Taml	泰米尔文
-zh-CN	script	long	Thai	泰文
-zh-CN	script	long	Zyyy	通用
-zh-CN	script	long	Zzzz	未知文字
-zh-CN	currency	long	AED	阿联酋迪拉姆
-zh-CN	currency	long	ARS	阿根廷比索
-zh-CN	currency	long	AUD	澳大利亚元
-zh-CN	currency	long	BRL	巴西雷亚尔
-zh-CN	currency	long	CAD	加拿大元
-zh-CN	currency	long	CHF	瑞士法郎
-zh-CN	currency	long	CNY	人民币
-zh-CN	currency	long	CZK	捷克克朗
-zh-CN	currency	long	DKK	丹麦克朗
-zh-CN	currency	long	EUR	欧元
-zh-CN	currency	long	GBP	英镑
-zh-CN	currency	long	HKD	港元
-zh-CN	currency	long	HUF	匈牙利福林
-zh-CN	currency	long	IDR	印度尼西亚卢比
-zh-CN	currency	long	ILS	以色列新谢克尔
-zh-CN	currency	long	INR	印度卢比
-zh-CN	currency	long	JPY	日元
-zh-CN	currency	long	KRW	韩元
-zh-CN	currency	long	MXN	墨西哥比索
-zh-CN	currency	long	NOK	挪威克朗
-zh-CN	currency	long	NZD	新西兰元
-zh-CN	currency	long	PLN	波兰兹罗提
-zh-CN	currency	long	RUB	俄罗斯卢布
-zh-CN	currency	long	SEK	瑞典克朗
-zh-CN	currency	long	SGD	新加坡元
-zh-CN	currency	long	THB	泰铢
-zh-CN	currency	long	TRY	土耳其里拉
-zh-CN	currency	long	TWD	新台币
-zh-CN	currency	long	USD	美元
-zh-CN	currency	long	XXX	未知货币
-zh-CN	currency	long	ZAR	南非兰特
-zh-CN	currency	short	AED	AED
-zh-CN	currency	short	ARS	ARS
-zh-CN	currency	short	AUD	AU$
-zh-CN	currency	short	BRL	R$
-zh-CN	currency	short	CAD	CA$
-zh-CN	currency	short	CHF	CHF
-zh-CN	currency	short	CNY	¥
-zh-CN	currency	short	CZK	CZK
-zh-CN	currency	short	DKK	DKK
-zh-CN	currency	short	EUR	€
-zh-CN	currency	short	GBP	£
-zh-CN	currency	short	HKD	HK$
-zh-CN	currency	short	HUF	HUF
-zh-CN	currency	short	IDR	IDR
-zh-CN	currency	short	ILS	₪
-zh-CN	currency	short	INR	₹
-zh-CN	currency	short	JPY	JP¥
-zh-CN	currency	short	KRW	₩
-zh-CN	currency	short	MXN	MX$
-zh-CN	currency	short	NOK	NOK
-zh-CN	currency	short	NZD	NZ$
-zh-CN	currency	short	PLN	PLN
-zh-CN	currency	short	RUB	RUB
-zh-CN	currency	short	SEK	SEK
-zh-CN	currency	short	SGD	SGD
-zh-CN	currency	short	THB	THB
-zh-CN	currency	short	TRY	TRY
-zh-CN	currency	short	TWD	NT$
-zh-CN	currency	short	USD	US$
-zh-CN	currency	short	XXX	XXX
-zh-CN	currency	short	ZAR	ZAR
-zh-CN	currency	narrow	AED	AED
-zh-CN	currency	narrow	ARS	$
-zh-CN	currency	narrow	AUD	$
-zh-CN	currency	narrow	BRL	R$
-zh-CN	currency	narrow	CAD	$
-zh-CN	currency	narrow	CHF	CHF
-zh-CN	currency	narrow	CNY	¥
-zh-CN	currency	narrow	CZK	Kč
-zh-CN	currency	narrow	DKK	kr
-zh-CN	currency	narrow	EUR	€
-zh-CN	currency	narrow	GBP	£
-zh-CN	currency	narrow	HKD	$
-zh-CN	currency	narrow	HUF	Ft
-zh-CN	currency	narrow	IDR	Rp
-zh-CN	currency	narrow	ILS	₪
-zh-CN	currency	narrow	INR	₹
-zh-CN	currency	narrow	JPY	¥
-zh-CN	currency	narrow	KRW	₩
-zh-CN	currency	narrow	MXN	$
-zh-CN	currency	narrow	NOK	kr
-zh-CN	currency	narrow	NZD	$
-zh-CN	currency	narrow	PLN	zł
-zh-CN	currency	narrow	RUB	₽
-zh-CN	currency	narrow	SEK	kr
-zh-CN	currency	narrow	SGD	$
-zh-CN	currency	narrow	THB	฿
-zh-CN	currency	narrow	TRY	₺
-zh-CN	currency	narrow	TWD	NT$
-zh-CN	currency	narrow	USD	$
-zh-CN	currency	narrow	XXX	XXX
-zh-CN	currency	narrow	ZAR	R
-zh-CN	calendar	long	buddhist	佛历
-zh-CN	calendar	long	chinese	农历
-zh-CN	calendar	long	coptic	科普特历
-zh-CN	calendar	long	dangi	檀纪历
-zh-CN	calendar	long	ethioaa	埃塞俄比亚阿米特阿莱姆日历
-zh-CN	calendar	long	ethiopic	埃塞俄比亚历
-zh-CN	calendar	long	gregory	公历
-zh-CN	calendar	long	hebrew	希伯来历
-zh-CN	calendar	long	indian	印度国定历
-zh-CN	calendar	long	islamic	伊斯兰历
-zh-CN	calendar	long	islamic-civil	表格式伊斯兰历（民用纪元）
-zh-CN	calendar	long	islamic-tbla	表格式伊斯兰历（天文纪元）
-zh-CN	calendar	long	islamic-umalqura	伊斯兰历（乌姆库拉）
-zh-CN	calendar	long	iso8601	国际标准历法
-zh-CN	calendar	long	japanese	和历
-zh-CN	calendar	long	persian	波斯历
-zh-CN	calendar	long	roc	民国纪年
-zh-CN	dateTimeField	long	era	纪元
-zh-CN	dateTimeField	long	year	年
-zh-CN	dateTimeField	long	quarter	季度
-zh-CN	dateTimeField	long	month	月
-zh-CN	dateTimeField	long	weekOfYear	周
-zh-CN	dateTimeField	long	weekday	星期
-zh-CN	dateTimeField	long	day	日
-zh-CN	dateTimeField	long	dayPeriod	上午/下午
-zh-CN	dateTimeField	long	hour	小时
-zh-CN	dateTimeField	long	minute	分钟
-zh-CN	dateTimeField	long	second	秒
-zh-CN	dateTimeField	long	timeZoneName	时区
-zh-CN	dateTimeField	short	quarter	季
-zh-CN	dateTimeField	short	minute	分
-zh-CN	dateTimeField	narrow	quarter	季
-zh-CN	dateTimeField	narrow	minute	分
+zh-CN	same	long	-	zh

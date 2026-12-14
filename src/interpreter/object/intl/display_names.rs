@@ -27,12 +27,15 @@ pub(super) struct Names {
 
 struct Data {
     locales: Vec<String>,
+    /// Locales that read another locale's records.
+    same: HashMap<&'static str, &'static str>,
     names: HashMap<[&'static str; 4], &'static str>,
 }
 
 static DATA: LazyLock<Data> = LazyLock::new(|| {
     let mut locales: Vec<String> = Vec::new();
     let mut names = HashMap::new();
+    let mut same = HashMap::new();
     for line in include_str!("display_names_data.tsv").lines() {
         let mut fields = line.splitn(5, '\t');
         let mut field = || fields.next().unwrap_or_default();
@@ -40,14 +43,23 @@ static DATA: LazyLock<Data> = LazyLock::new(|| {
         if locales.last().is_none_or(|last| last != locale) {
             locales.push(locale.to_owned());
         }
-        names.insert([locale, table, style, code], name);
+        if table == "same" {
+            same.insert(locale, name);
+        } else {
+            names.insert([locale, table, style, code], name);
+        }
     }
-    Data { locales, names }
+    Data {
+        locales,
+        same,
+        names,
+    }
 });
 
 impl Names {
     fn entry(&self, table: &str, style: &str, code: &str) -> Option<&'static str> {
-        DATA.names.get(&[self.locale, table, style, code]).copied()
+        let locale = DATA.same.get(self.locale).copied().unwrap_or(self.locale);
+        DATA.names.get(&[locale, table, style, code]).copied()
     }
 
     /// Short and narrow names repeat the long name unless recorded.

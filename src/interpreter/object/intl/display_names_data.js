@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Regenerate display_names_data.tsv with the pinned C++ JSC shell:
 //   $NATIVE_JSC display_names_data.js > display_names_data.tsv
-// Records are locale, type, style, code and name. `pattern` records hold the
+// Records are locale, type, style, code and name. A `same` record names the
+// locale whose records this one repeats. `pattern` records hold the
 // text that composes a language with its subtags; the separator is stored
 // between {0} and {1} so that no field ends in a space. `variant` records name
 // variants, and `alias` records the languages ICU names as another. Compound
@@ -11,9 +12,20 @@
 // dialect name.
 const locales = ["en", "en-US", "en-GB", "de", "de-DE", "es", "es-ES", "fr", "fr-FR", "he", "ja", "ja-JP", "zh", "zh-CN"];
 const words = (text) => text.split(" ");
+// Every region the shell names, retired codes included.
+function namedRegions() {
+    const english = new Intl.DisplayNames("en", { type: "region", fallback: "none" });
+    const letters = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"];
+    const pairs = letters.flatMap((a) => letters.map((b) => a + b));
+    const numbers = Array.from({ length: 1000 }, (_, i) => String(i).padStart(3, "0"));
+    return [...pairs, ...numbers].filter((code) => english.of(code) !== undefined);
+}
+// Records of each locale, printed at the end so that equal locales share one set.
+const blocks = new Map(locales.map((locale) => [locale, []]));
+const emit = (locale, ...fields) => blocks.get(locale).push(fields.join("\t"));
 const codes = {
     language: words("af am ar bg bn ca cs da de de-AT de-CH el en fil no sh tl uz yue en-AU en-CA en-GB en-US es es-419 es-ES es-MX et fa fi fr fr-CA fr-CH he hi hr hu id it ja ko lt lv ms nb nl nl-BE pl pt pt-BR pt-PT ro ru sk sl sr sv sw ta th tr uk und ur vi zh zh-Hans zh-Hant"),
-    region: words("001 150 419 AF AQ CD MD MM RS AE AR AT AU BE BR CA CH CL CN CO CZ DE DK EG ES FI FR GB GR HK HU ID IE IL IN IR IT JP KR MX NL NO NZ PE PH PK PL PT RO RU SA SE SG TH TR TW UA US VE VN ZA ZZ"),
+    region: namedRegions(),
     script: words("Arab Armn Beng Cyrl Deva Grek Hang Hans Hant Hebr Hira Jpan Kana Kore Latn Taml Thai Zyyy Zzzz"),
     currency: words("AED ARS AUD BRL CAD CHF CNY CZK DKK EUR GBP HKD HUF IDR ILS INR JPY KRW MXN NOK NZD PLN RUB SEK SGD THB TRY TWD USD XXX ZAR"),
     calendar: words("buddhist chinese coptic dangi ethioaa ethiopic gregory hebrew indian islamic islamic-civil islamic-rgsa islamic-tbla islamic-umalqura iso8601 japanese persian roc"),
@@ -27,13 +39,13 @@ function composition(locale) {
     const pattern = of("language", "long", "fr-BE").replace(french, "{0}").replace(belgium, "{1}");
     const both = of("language", "long", "fr-Latn-BE");
     const separator = both.slice(both.indexOf(latin) + latin.length, both.lastIndexOf(belgium));
-    print([locale, "pattern", "long", "name", pattern].join("\t"));
-    print([locale, "pattern", "long", "separator", `{0}${separator}{1}`].join("\t"));
+    emit(locale, "pattern", "long", "name", pattern);
+    emit(locale, "pattern", "long", "separator", `{0}${separator}{1}`);
     const [head, tail] = pattern.replace("{0}", french).split("{1}");
     for (const variant of words("1901 1996 fonipa oxendict posix valencia")) {
         const composed = of("language", "long", "fr-" + variant);
         if (composed?.startsWith(head) && composed.endsWith(tail))
-            print([locale, "variant", "long", variant, composed.slice(head.length, composed.length - tail.length)].join("\t"));
+            emit(locale, "variant", "long", variant, composed.slice(head.length, composed.length - tail.length));
     }
     composition.patterns.set(locale, pattern);
     return pattern;
@@ -54,6 +66,9 @@ function findOwnNames() {
                 for (const base of languages) {
                     const baseName = language.of(base);
                     parts.forEach((code, i) => {
+                        // A code that canonicalization rewrites is never looked up.
+                        if (Intl.getCanonicalLocales(base + "-" + code)[0] !== base + "-" + code)
+                            return;
                         const own = language.of(base + "-" + code);
                         if (own !== undefined && own !== pattern.replace("{0}", baseName).replace("{1}", partNames[i]))
                             found.add(base + "-" + code);
@@ -76,7 +91,7 @@ function substitutes(locale) {
             const variant = of("fr-1901").slice(head.length, -tail.length);
             const used = of(pair + "-1901") === pattern.replace("{0}", of(pair)).replace("{1}", variant);
             if (used !== long)
-                print([locale, "substitute", style, pair, used ? "1" : "0"].join("\t"));
+                emit(locale, "substitute", style, pair, used ? "1" : "0");
             if (style === "long")
                 long = used;
         }
@@ -117,8 +132,21 @@ for (const locale of locales) {
             const base = table === "language-standard" ? names(style, "dialect") : style === "long" ? null : long;
             codes[type].forEach((code, i) => {
                 if (values[i] !== undefined && (!base || base[i] !== values[i]))
-                    print([locale, table, style, code, values[i]].join("\t"));
+                    emit(locale, table, style, code, values[i]);
             });
         }
+    }
+}
+const recorded = new Map();
+for (const locale of locales) {
+    const rows = blocks.get(locale);
+    const text = rows.join("\n");
+    const same = recorded.get(text);
+    if (same) {
+        print([locale, "same", "long", "-", same].join("\t"));
+    } else {
+        recorded.set(text, locale);
+        for (const row of rows)
+            print(locale + "\t" + row);
     }
 }
