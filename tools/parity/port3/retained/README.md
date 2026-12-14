@@ -75,3 +75,55 @@ remains in that call's time.
 
 A smoke run does not establish performance parity. Use the sampling and
 promotion criteria in [PLAN.md](../PLAN.md) for a full evaluation.
+
+## Three interfaces and an optional previous build
+
+From the repository root, use prebuilt Linux release artifacts and an
+allowed CPU. To capture an earlier revision, save its matching
+`libjsc_rs.rlib` and `libjsc_rs.so` in one directory before rebuilding.
+The script invokes no Cargo commands.
+
+```sh
+python3 -B tools/parity/port3/retained/compare_selftest.py
+python3 -B tools/parity/port3/retained/compare.py --cpu 2 \
+  --before "$CARGO_TARGET_DIR/previous" --out "$CARGO_TARGET_DIR/paired"
+```
+
+Omit `--before` to run only Application, the Rust C bridge and pinned JSC.
+The same C source drives both shared libraries. The script checks the pin,
+verifies each shared library resolution with ldd and keeps a manifest and
+raw.jsonl with every exit and both streams. Seven shuffled process groups
+run three warmups and eleven measured batches each. The summary uses the
+median of process medians and the median of within-group native ratios.
+In addition to the two arity sweeps, the four kit cases use the original
+sources and counts from probes/warm.py. CPU, RSS and context switches from
+wait4 cover the entire process including startup. No timing gate is implied.
+
+The profile and allocation processes run one warmup and one more batch.
+Their elapsed fields are diagnostic only. Profile output includes driver
+setup through input source preparation, the first evaluation, and result
+extraction. Setting `JSCRS_HOST_STATS=1` before realm creation enables
+per-realm stderr counters at teardown. They include warmup calls.
+
+- On the C bridge, `reserve_ns` measures script request admission.
+  `step_queue_ns` sums queue delays across begins, operators, object jobs,
+  calls and resumes. The first job may wait for realm creation. The
+  separate `operation_queue_ns` covers boxed operations such as GC.
+  `queue_ns`, `import_ns`, `execution_ns` and `completion_ns` cover
+  the first step of retained calls only. `direct_lookup_ns` measures
+  dispatch through function and receiver lookup. `direct_convert_ns`
+  measures argument packing and validation after lookup. Both are subsets
+  of `import_ns` on successful small calls. Root hits, primitive imports and
+  promotions count top-level operands, including resumed answers. Exports
+  include callback arguments and script results. `export_ns` overlaps other
+  phases. A resume measures the complete worker step after a host reply.
+- Application counts argument conversions, initial execution, host callbacks,
+  resumes, throws, result roots and scalar slot reuse. The manual checkpoint
+  queueMicrotask intrinsic is internal and does not count as a host callback.
+  Neither host changes its tier or budget policy.
+- The allocation processes preload the included Linux glibc counter only.
+  The reported slope uses the difference between three times and one times
+  the batch size divided by the extra calls in both batches. It counts
+  malloc, calloc and realloc requests and requested bytes, including runtime
+  activity. Allocations in custom allocators may be invisible. Small slopes
+  can be noisy. These counters do not measure live or peak heap bytes.
