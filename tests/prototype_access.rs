@@ -117,7 +117,7 @@ const EXPECTED: &[&str] = &[
     "param-mutate:7",
 ];
 
-const NO_METHODS: &str = r#"
+const PROTOTYPE_METHODS: &str = r#"
 print('array-push:' + (Array.prototype.push === undefined));
 print('array-sort:' + (Array.prototype.sort === undefined));
 print('object-toString:' + (Object.prototype.toString === undefined));
@@ -179,8 +179,8 @@ fn prototype_values_are_first_class_and_mutable() {
 }
 
 #[test]
-fn prototype_objects_have_no_artificial_methods() {
-    let output = run_script(env!("CARGO_BIN_EXE_jsc").as_ref(), None, NO_METHODS);
+fn prototype_methods_are_installed_and_non_enumerable() {
+    let output = run_script(env!("CARGO_BIN_EXE_jsc").as_ref(), None, PROTOTYPE_METHODS);
     assert_success("rust", &output);
     // Array push and sort, Object toString and primitive methods are installed on their
     // prototypes.
@@ -190,7 +190,7 @@ fn prototype_objects_have_no_artificial_methods() {
          array-sort:false\n\
          object-toString:false\n\
          number-toFixed:false\n\
-         string-trim:true\n\
+         string-trim:false\n\
          boolean-toString:false\n\
          array-keys:0\n\
          object-keys:0\n\
@@ -204,11 +204,13 @@ fn prototype_objects_have_no_artificial_methods() {
 #[ignore = "needs NATIVE_JSC and WEBKIT_RELEASE"]
 fn prototype_access_matches_native() {
     let (native, lib) = native_shell();
-    let expected = run_script(&native, Some(&lib), SCRIPT);
-    let actual = run_script(env!("CARGO_BIN_EXE_jsc").as_ref(), None, SCRIPT);
-    assert_success("native", &expected);
-    assert_success("rust", &actual);
-    assert_eq!(actual.stdout, expected.stdout);
+    for script in [SCRIPT, PROTOTYPE_METHODS] {
+        let expected = run_script(&native, Some(&lib), script);
+        let actual = run_script(env!("CARGO_BIN_EXE_jsc").as_ref(), None, script);
+        assert_success("native", &expected);
+        assert_success("rust", &actual);
+        assert_eq!(actual.stdout, expected.stdout);
+    }
 }
 
 #[test]
