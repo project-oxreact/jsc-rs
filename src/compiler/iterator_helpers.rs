@@ -6,6 +6,7 @@
 use super::*;
 use crate::interpreter::{IteratorBuiltin, IteratorOp, ReflectMethod};
 
+mod windows;
 mod zip;
 
 impl Compiler<'_> {
@@ -100,6 +101,7 @@ impl Compiler<'_> {
                 self.helper_op(Instance, &[proto])?
             }
             Zip => self.zip_frame(first)?,
+            Windows => self.windows_frame(this, first)?,
             From => {
                 let (iter, next) = self.flattenable(first, false)?;
                 // OrdinaryHasInstance uses the intrinsic prototype even if
@@ -369,6 +371,10 @@ impl Compiler<'_> {
             self.close_iterator(inner, (0, 0))?;
             self.close_on_error(close, iter)?;
             self.out.bind(outer)?;
+            // An undersized window means the iterator already ended.
+            let spent = self.helper_op(WindowSpent, &[owner])?;
+            self.out
+                .branch(opcode("op_jtrue"), &[Register(spent)], closed)?;
             self.close_iterator(iter, (0, 0))?;
             self.out.bind(closed)?;
         } else {
@@ -393,6 +399,12 @@ impl Compiler<'_> {
         self.out
             .branch(opcode("op_jfalse"), &[Register(zip)], single)?;
         self.zip_step(owner, finish)?;
+        self.out.bind(single)?;
+        let single = self.out.new_label();
+        let windows = self.helper_op(Is(IteratorBuiltin::Windows), &[owner])?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(windows)], single)?;
+        self.windows_step(owner, iter, finish)?;
         self.out.bind(single)?;
         let next = self.helper_op(Next, &[owner])?;
         let regs = self.direct_iterator(iter, next)?;

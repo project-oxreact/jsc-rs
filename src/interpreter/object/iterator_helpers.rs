@@ -4,6 +4,7 @@
 use super::*;
 use crate::{interpreter::WellKnown, property::Descriptor};
 
+mod windows;
 mod zip;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -11,6 +12,7 @@ pub(crate) enum IteratorBuiltin {
     Construct,
     From,
     Zip,
+    Windows,
     WrapperNext,
     WrapperReturn,
     ToArray,
@@ -41,6 +43,7 @@ impl IteratorBuiltin {
             | Self::Drop
             | Self::From
             | Self::Zip
+            | Self::Windows
             | Self::ForEach
             | Self::Reduce
             | Self::SomeMatch
@@ -94,6 +97,13 @@ pub(crate) enum IteratorOp {
     ZipOpen,
     /// Drop the iterator at an index after it finished or failed.
     ZipRetire,
+    /// Validate the size and the undersized mode.
+    WindowCheck,
+    WindowCreate,
+    WindowPush,
+    /// The undersized window left when the iterator ends, if wanted.
+    WindowRest,
+    WindowSpent,
 }
 
 #[derive(Clone, Copy)]
@@ -129,6 +139,7 @@ pub(super) struct Helper {
     count: f64,
     inner: Option<(Value, Value)>,
     zip: Option<Box<zip::Zip>>,
+    window: Option<Box<windows::Window>>,
 }
 
 pub(super) enum Slot {
@@ -148,6 +159,9 @@ impl Slot {
                 if let Some((iter, next)) = h.inner {
                     visit(iter);
                     visit(next);
+                }
+                if let Some(window) = &h.window {
+                    window.visit(visit);
                 }
                 if let Some(zip) = &h.zip {
                     zip.visit(visit);
@@ -284,6 +298,7 @@ impl Realm {
             (proto, "take", Take),
             (proto, "drop", Drop),
             (proto, "flatMap", FlatMap),
+            (proto, "windows", Windows),
             (helper, "next", HelperNext),
             (helper, "return", HelperReturn),
         ] {
@@ -453,6 +468,7 @@ impl Runtime<'_> {
                     callback,
                     count,
                     zip: None,
+                    window: None,
                 };
                 realm.iterator_object(roots.iterator.helper, Slot::Lazy(h))
             }
@@ -468,6 +484,9 @@ impl Runtime<'_> {
             | Suspend
             | Complete => self.helper_state(op, args, site),
             ZipCreate => self.create_zip(args),
+            WindowCheck | WindowCreate | WindowPush | WindowRest | WindowSpent => {
+                self.window_op(op, args, site)
+            }
             ZipMode | ZipCount | ZipOpenCount | ZipIterator | ZipNext | ZipPadding | ZipOpen
             | ZipRetire => self.zip_op(op, args, site),
             SyncIterator | SyncNext => {
@@ -604,10 +623,7 @@ impl ObjectRef {
         }
         let realm = &self.0.realm;
         let named = |name: &str| key.iter().copied().eq(name.encode_utf16());
-        let reserved = if ["join", "includes", "chunks", "windows"]
-            .into_iter()
-            .any(named)
-        {
+        let reserved = if ["join", "includes", "chunks"].into_iter().any(named) {
             realm.inherits_iterator(self.identity())?
         } else {
             ["concat", "zipKeyed"].into_iter().any(named)
