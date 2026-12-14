@@ -305,6 +305,8 @@ def compiler_record(shell: pathlib.Path, native: pathlib.Path | None, native_rel
         if cache.is_file():
             keys = []
             for line in cache.read_text(encoding="utf-8", errors="replace").splitlines():
+                if line.startswith("//") or "=" not in line:
+                    continue
                 if any(token in line for token in (
                     "CMAKE_C_COMPILER:", "CMAKE_CXX_COMPILER:", "CMAKE_BUILD_TYPE:",
                     "CMAKE_C_FLAGS", "CMAKE_CXX_FLAGS", "ENABLE_JIT:", "ENABLE_DFG_JIT:",
