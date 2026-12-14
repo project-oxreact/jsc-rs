@@ -82,6 +82,7 @@ pub struct Rejection {
 
 pub struct Context<H> {
     owner: Rc<()>,
+    scalar_result: Option<Rc<RuntimeValue>>,
     session: Persistent,
     host: H,
     first_host: u32,
@@ -166,6 +167,7 @@ impl<H: FnMut(usize, &[RuntimeValue]) -> Result<Primitive, Primitive>> Context<H
         }
         Ok(Self {
             owner: Rc::new(()),
+            scalar_result: None,
             session,
             host,
             first_host,
@@ -256,6 +258,7 @@ impl<H: FnMut(usize, &[RuntimeValue]) -> Result<Primitive, Primitive>> Context<H
             [] => &[receiver],
             [a] => &[receiver, a.to_value()],
             [a, b] => &[receiver, a.to_value(), b.to_value()],
+            [a, b, c] => &[receiver, a.to_value(), b.to_value(), c.to_value()],
             _ => {
                 many = Vec::with_capacity(args.len() + 1);
                 many.push(receiver);
@@ -278,14 +281,26 @@ impl<H: FnMut(usize, &[RuntimeValue]) -> Result<Primitive, Primitive>> Context<H
     }
 
     fn root(&mut self, value: RuntimeValue) -> Handle {
+        let owner = Rc::clone(&self.owner);
+        // Reuse storage only after the last handle (including clones) is
+        // dropped. The spare slot must never retain a heap cell.
+        if let RuntimeValue::Scalar(bits) = value
+            && let Some(slot) = &mut self.scalar_result
+            && let Some(RuntimeValue::Scalar(previous)) = Rc::get_mut(slot)
+        {
+            *previous = bits;
+            return Handle {
+                owner,
+                value: Rc::clone(slot),
+            };
+        }
         let value = Rc::new(value);
-        if matches!(*value, RuntimeValue::Object(_)) {
-            self.session.inner.track_handle(&value);
+        match *value {
+            RuntimeValue::Scalar(_) => self.scalar_result = Some(Rc::clone(&value)),
+            RuntimeValue::Object(_) => self.session.inner.track_handle(&value),
+            _ => {}
         }
-        Handle {
-            owner: self.owner.clone(),
-            value,
-        }
+        Handle { owner, value }
     }
 
     fn finish(&mut self, mut step: Step) -> Result<Handle, Error> {
