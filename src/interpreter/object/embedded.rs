@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::buffers::host::ViewLayout;
+use crate::objects::ClassFunction;
 use crate::property::Descriptor;
 
 impl Realm {
@@ -140,25 +141,28 @@ impl ObjectRef {
     }
 
     /// Mark a C class object: `instanceof` asks `hook`, the `@@toStringTag`
-    /// property it now has is the class's own, and `unlisted` names static
-    /// values which enumeration leaves out.
-    pub(crate) fn embedding_mark_class(&self, hook: &R, unlisted: &[&[u16]]) -> Result<(), Error> {
+    /// property it now has is the class's own, and `unlisted` and `listed`
+    /// name the static values which enumeration leaves out and reports.
+    pub(crate) fn embedding_mark_class(
+        &self,
+        hook: &R,
+        unlisted: &[&[u16]],
+        listed: &[&[u16]],
+    ) -> Result<(), Error> {
         let realm = &self.0.realm;
         let key = realm
             .well_known_key(super::symbols::WellKnown::ToStringTag)
             .map_err(|_| Error::Heap)?;
         let hook = realm.store(hook.clone())?;
+        let names = [unlisted, listed].map(|names| {
+            names
+                .iter()
+                .map(|name| PropertyKey::String(name.to_vec()))
+                .collect()
+        });
         realm
             .space
-            .mark_class_object(
-                self.0.id,
-                hook,
-                &key,
-                unlisted
-                    .iter()
-                    .map(|name| PropertyKey::String(name.to_vec()))
-                    .collect(),
-            )
+            .mark_class_object(self.0.id, hook, &key, names)
             .map_err(|_| Error::Heap)
     }
 
@@ -286,24 +290,26 @@ impl ObjectRef {
 
     /// Treat the data property at `key` as a static function of a C class.
     ///
-    /// The reference creates a static function on first read. Until then only
-    /// its class knows that it is read-only, so that a write on an inheriting
-    /// object makes a property there. A getter stands in for a read-only one.
+    /// The reference creates a static function on first read. Until then a
+    /// write makes a new property, and only the class knows of a read-only one.
+    /// Where that differs from a write of the property, a getter stands in.
     pub(crate) fn embedding_class_function(
         &self,
         key: PropertyKey,
         read_only: bool,
+        dont_enum: bool,
         dont_delete: bool,
     ) -> Result<(), Error> {
         let space = &self.0.realm.space;
         let holder = self.0.id;
         let heap = |_| Error::Heap;
         let mut unread = None;
-        if read_only
+        if (read_only || dont_enum)
             && let Some(Property::Data {
                 value, enumerable, ..
             }) = space.get_own_property(holder, &key).map_err(heap)?
         {
+            // get_own_property hides a marked name, and this one is not yet.
             let name = key.clone();
             let getter = space
                 .new_function(
@@ -311,52 +317,52 @@ impl ObjectRef {
                         let [holder, function] = [call.captures[0], call.captures[1]];
                         let read = Descriptor::data(
                             Some(function),
-                            Some(false),
+                            Some(!read_only),
                             Some(enumerable),
                             Some(true),
                         );
                         // A frozen holder keeps the getter.
-                        let _ = space.define_own_property(holder, &name, &read);
+                        let _ = space.write_own_property(holder, &name, &read);
                         Ok(function)
                     }),
                     vec![holder, value],
                 )
                 .map_err(heap)?;
-            let name = key.clone();
-            let setter = space
-                .new_function(
-                    Rc::new(move |space, call| {
-                        let receiver = match space.proxy_slots(call.this)? {
-                            Some(slots) => slots.target,
-                            None => call.this,
-                        };
-                        if receiver != call.captures[0]
-                            && let Some(&value) = call.args.first()
-                        {
-                            let all = Some(true);
-                            let own = Descriptor::data(Some(value), all, all, all);
-                            // As any other write, a refused one does nothing.
-                            let _ = space.define_own_property(receiver, &name, &own);
-                        }
-                        Ok(Value::UNDEFINED)
-                    }),
-                    vec![holder],
-                )
-                .map_err(heap)?;
             let property = Descriptor::Accessor {
                 get: Some(getter),
-                set: Some(setter),
+                set: Some(Value::UNDEFINED),
                 enumerable: Some(enumerable),
                 configurable: Some(true),
             };
             space
                 .define_own_property(holder, &key, &property)
                 .map_err(heap)?;
-            unread = Some(getter);
+            unread = Some([getter, value]);
         }
-        space
-            .mark_class_function(holder, key, dont_delete, unread)
-            .map_err(heap)
+        let function = ClassFunction {
+            key,
+            read_only,
+            enumerable: !dont_enum,
+            dont_delete,
+            unread,
+        };
+        space.mark_class_function(holder, function).map_err(heap)
+    }
+
+    /// See [`ObjectSpace::hold_class_property`].
+    pub(crate) fn embedding_hold_class_property(
+        &self,
+        key: PropertyKey,
+        value: R,
+        writable: bool,
+        configurable: bool,
+    ) -> Result<(), Error> {
+        let realm = &self.0.realm;
+        let value = realm.store(value)?;
+        realm
+            .space
+            .hold_class_property(self.0.id, &key, value, writable, configurable)
+            .map_err(|_| Error::Property)
     }
 
     pub(crate) fn embedding_delete(&self, key: PropertyKey) -> Result<bool, Error> {
@@ -422,9 +428,10 @@ impl ObjectRef {
             Some(enumerable),
             Some(configurable),
         );
+        // This stores the object's state, which a C class does not answer for.
         realm
             .space
-            .define_own_property(self.0.id, &key, &descriptor)
+            .write_own_property(self.0.id, &key, &descriptor)
             .map_err(|_| Error::Property)
     }
 }

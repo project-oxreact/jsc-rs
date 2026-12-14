@@ -78,6 +78,16 @@ impl Runtime<'_> {
                     (object.typed_array_length(), key.array_index())
                 {
                     u64::from(index) < length
+                } else if object
+                    .embedding_class_target()
+                    .map(|target| self.realm().space.class_function(target.0.id, &key))
+                    .transpose()
+                    .map_err(|_| Error::Heap)?
+                    .flatten()
+                    .is_some_and(|function| !function.enumerable)
+                {
+                    // Asking for its descriptor would read the function.
+                    false
                 } else {
                     self.realm()
                         .space

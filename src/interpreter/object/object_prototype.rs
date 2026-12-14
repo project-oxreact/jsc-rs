@@ -642,14 +642,7 @@ impl Runtime<'_> {
                         .space
                         .get_own_property(object.0.id, &key)
                         .map_err(|error| self.fail(error, site))?;
-                    // A C class reports its static functions as not enumerable.
                     own.is_some_and(|property| property.enumerable())
-                        && self
-                            .realm
-                            .space
-                            .class_function(object.0.id, &key)
-                            .map_err(|error| self.fail(error, site))?
-                            .is_none()
                 }
             },
             R::String(_) | R::Rope(_) => {

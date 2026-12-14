@@ -988,20 +988,19 @@ fn own_descriptor(
             };
             // A static function of a C class is described as its class has it,
             // whatever the property itself allows.
-            if let Some(unread) = realm
+            if realm
                 .space
                 .class_function(object.0.id, property)
                 .map_err(|error| fail(runtime, error, site))?
-                && match found {
-                    Property::Data { .. } => true,
-                    Property::Accessor { get, .. } => Some(get) == unread,
-                }
+                .is_some()
             {
-                let value = realm
-                    .space
-                    .get(object.0.id, property, object.0.id)
-                    .map_err(|error| fail(runtime, error, site))?;
-                let value = realm.load(value).map_err(|_| Error::Heap)?;
+                // A script's getter cannot run from here, so a name which a
+                // script has made an accessor is described without its value.
+                let value = match realm.space.get(object.0.id, property, object.0.id) {
+                    Ok(value) => realm.load(value).map_err(|_| Error::Heap)?,
+                    Err(ObjError::ScriptAccessor { .. }) => UNDEFINED,
+                    Err(error) => return Err(fail(runtime, error, site)),
+                };
                 return descriptor_object(runtime, value, false, false, true, site);
             }
             match found {

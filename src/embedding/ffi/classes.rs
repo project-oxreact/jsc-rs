@@ -3,6 +3,7 @@
 // JSClassRef.cpp. See src/embedding/NOTICE.
 //! `JSClassDefinition` and the class references made from it.
 
+use super::table_order;
 use super::{
     JSClassRef, JSContextRef, JSObjectCallAsConstructorCallback, JSObjectCallAsFunctionCallback,
     JSObjectGetPropertyNamesCallback, JSObjectRef, JSStringRef, JSValueRef,
@@ -236,8 +237,8 @@ pub unsafe extern "C" fn JSClassCreate(definition: *const JSClassDefinition) -> 
     let spec = ClassSpec {
         // SAFETY: The caller keeps the name readable for this call.
         name: unsafe { copy_name(definition.class_name) },
-        static_values,
-        static_functions,
+        static_values: table_order::as_listed(static_values, |v| &v.name),
+        static_functions: table_order::as_listed(static_functions, |f| &f.name),
         initialize: definition.initialize,
         finalize: definition.finalize,
         has_property: definition.has_property,

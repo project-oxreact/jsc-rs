@@ -141,6 +141,24 @@ impl OpaqueJSContext {
         self.on_object(self.id, id, move |_, _, _| Ok(id))
     }
 
+    /// Store the property which defining a class's name on its non-extensible
+    /// `instance` made, which a script cannot add from the class's handler.
+    pub(in crate::embedding) fn hold_class_property(
+        &self,
+        instance: usize,
+        name: Arc<[u16]>,
+        value: usize,
+        (writable, configurable): (bool, bool),
+    ) -> Result<(), Failure> {
+        self.on_object(self.id, instance, move |ctx, session, object| {
+            let value = ctx.import(session, value)?;
+            let key = PropertyKey::string(name.as_ref());
+            object
+                .embedding_hold_class_property(key, value, writable, configurable)
+                .map_err(|_| Failure::Execution)
+        })
+    }
+
     fn on_object<T: Send + 'static>(
         &self,
         owner: usize,

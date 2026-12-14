@@ -139,15 +139,35 @@ impl Runtime<'_> {
     /// enumerable ordinary property, or a name only the class lists), undefined
     /// leaves it out. False asks for the descriptor as usual.
     pub(crate) fn class_listed_key(&self, source: &R, key: &R) -> Result<R, Error> {
-        let Some(target) = source
-            .object()
-            .ok()
-            .and_then(ObjectRef::embedding_class_target)
-        else {
+        let Ok(object) = source.object() else {
             return Ok(Word::FALSE.into());
         };
         let key = key.key()?;
         let space = &self.realm().space;
+        let proxied = object.embedding_class_target();
+        let target = proxied.as_ref().unwrap_or(object);
+        // A static function is listed, though its descriptor says otherwise.
+        if space
+            .class_function(target.0.id, &key)
+            .map_err(|_| Error::Heap)?
+            .is_some()
+        {
+            let listed = space
+                .lists_own_property(target.0.id, &key)
+                .map_err(|_| Error::Heap)?;
+            // Undefined leaves it out without reading the function.
+            return Ok(if listed { Word::TRUE } else { Word::UNDEFINED }.into());
+        }
+        if proxied.is_none() {
+            return Ok(Word::FALSE.into());
+        }
+        // Whatever a definition stored there, the class lists the name.
+        if space
+            .class_listed(target.0.id, &key)
+            .map_err(|_| Error::Heap)?
+        {
+            return Ok(Word::TRUE.into());
+        }
         let own = space
             .get_own_property(target.0.id, &key)
             .map_err(|_| Error::Heap)?;

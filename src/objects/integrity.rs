@@ -42,7 +42,7 @@ pub enum IntegrityLevel {
 impl SetRefusal {
     pub(super) const fn message(self) -> &'static str {
         match self {
-            Self::ReadOnly => "Attempted to assign to readonly property.",
+            Self::ReadOnly | Self::Silent => "Attempted to assign to readonly property.",
             Self::NotExtensible => {
                 "Attempting to define property on object that is not extensible."
             }
@@ -77,7 +77,7 @@ impl Object {
                 }
                 _ => Descriptor::generic(None, Some(false)),
             };
-            self.define_own(&key, &descriptor, shapes)?;
+            self.define_named(&key, &descriptor, shapes)?;
         }
         Ok(())
     }
@@ -88,6 +88,8 @@ impl Object {
             return false;
         }
         self.own_keys().iter().all(|key| match self.get_own(key) {
+            // Its class reports a static function as configurable.
+            _ if self.class_function(key).is_some() => false,
             None => true,
             Some(Property::Data {
                 writable,
@@ -259,9 +261,14 @@ impl ObjectSpace {
             if key.as_string().is_none() {
                 continue;
             }
-            match self.get_own_property(object, &key)? {
-                Some(property) if property.enumerable() => {}
-                _ => continue,
+            let enumerable = if read_values {
+                self.get_own_property(object, &key)?
+                    .is_some_and(|property| property.enumerable())
+            } else {
+                self.lists_own_property(object, &key)?
+            };
+            if !enumerable {
+                continue;
             }
             if read_values {
                 let value = self.get(object, &key, object)?;
@@ -300,7 +307,7 @@ impl ObjectSpace {
         primitive_receiver: bool,
     ) -> Result<(), ObjError> {
         match self.set_detailed(object, key, value, receiver, primitive_receiver)? {
-            Ok(()) => Ok(()),
+            Ok(()) | Err(SetRefusal::Silent) => Ok(()),
             Err(refusal) => Err(ObjError::TypeError(refusal.message())),
         }
     }
@@ -328,7 +335,7 @@ impl ObjectSpace {
         primitive_receiver: bool,
     ) -> Result<(), ObjError> {
         match self.set_detailed(object, key, value, receiver, primitive_receiver)? {
-            Ok(()) => Ok(()),
+            Ok(()) | Err(SetRefusal::Silent) => Ok(()),
             Err(refusal) => Err(ObjError::TypeError(assign_refusal_message(key, refusal))),
         }
     }
@@ -367,7 +374,7 @@ impl ObjectSpace {
         value: Value,
     ) -> Result<(), ObjError> {
         match self.set_detailed(target, key, value, target, false)? {
-            Ok(()) => Ok(()),
+            Ok(()) | Err(SetRefusal::Silent) => Ok(()),
             Err(refusal) => Err(ObjError::TypeError(assign_refusal_message(key, refusal))),
         }
     }

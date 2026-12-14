@@ -21,6 +21,7 @@ struct Setup {
     functions: Vec<(Arc<[u16]>, u32, usize)>,
     name: Arc<[u16]>,
     unlisted: Vec<Vec<u16>>,
+    listed: Vec<Vec<u16>>,
     has_instance: usize,
     to_primitive: Option<usize>,
     handler: usize,
@@ -68,6 +69,9 @@ impl OpaqueJSContext {
             unlisted: crate::embedding::ffi::unlisted(chain)
                 .map(<[u16]>::to_vec)
                 .collect(),
+            listed: crate::embedding::ffi::listed(chain)
+                .map(<[u16]>::to_vec)
+                .collect(),
             has_instance: cached(ClassHook::HasInstance)?,
             to_primitive: converts
                 .then(|| cached(ClassHook::ToPrimitive))
@@ -107,6 +111,7 @@ impl OpaqueJSContext {
                 .embedding_class_function(
                     key(),
                     attributes & READ_ONLY != 0,
+                    attributes & DONT_ENUM != 0,
                     attributes & DONT_DELETE != 0,
                 )
                 .map_err(|_| Failure::Execution)?;
@@ -122,8 +127,9 @@ impl OpaqueJSContext {
         hidden(WellKnown::ToStringTag, RuntimeValue::String(setup.name))?;
         let has_instance = self.import(session, setup.has_instance)?;
         let unlisted: Vec<&[u16]> = setup.unlisted.iter().map(Vec::as_slice).collect();
+        let listed: Vec<&[u16]> = setup.listed.iter().map(Vec::as_slice).collect();
         object
-            .embedding_mark_class(&has_instance, &unlisted)
+            .embedding_mark_class(&has_instance, &unlisted, &listed)
             .map_err(|_| Failure::Execution)?;
         if let Some(token) = setup.to_primitive {
             hidden(WellKnown::ToPrimitive, self.import(session, token)?)?;

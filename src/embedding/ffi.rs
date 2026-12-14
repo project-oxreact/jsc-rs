@@ -23,10 +23,11 @@ mod names;
 mod objects;
 mod private;
 mod scripts;
+mod table_order;
 mod typed;
 mod values;
 pub(in crate::embedding) use class_object::{
-    ClassHook, Listing, class_hook, class_names, hooked, unlisted,
+    ClassHook, Listing, class_hook, class_names, hooked, listed, unlisted,
 };
 pub use classes::*;
 pub(in crate::embedding) use classes::{ClassSpec, DONT_DELETE, DONT_ENUM, READ_ONLY};

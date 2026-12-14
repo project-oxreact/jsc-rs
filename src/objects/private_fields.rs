@@ -15,15 +15,23 @@ pub(super) struct PrivateFields {
     /// What `instanceof` calls for a C class object.
     class_hook: Option<Value>,
     pub(super) class_unlisted: Vec<PropertyKey>,
+    /// The static values which enumeration lists for a C class object.
+    class_listed: Vec<PropertyKey>,
     /// The static functions of a C class which this object holds.
     pub(super) class_functions: Vec<ClassFunction>,
 }
 
-pub(super) struct ClassFunction {
-    pub(super) key: PropertyKey,
-    pub(super) dont_delete: bool,
-    /// The getter which stands in for a read-only one until it is read.
-    unread: Option<Value>,
+/// A static function of a C class. As `JSCallbackObject` does, the class
+/// answers for its attributes and deletion, whatever the property itself holds.
+#[derive(Clone)]
+pub(crate) struct ClassFunction {
+    pub(crate) key: PropertyKey,
+    pub(crate) read_only: bool,
+    pub(crate) enumerable: bool,
+    pub(crate) dont_delete: bool,
+    /// The getter which stands in for the property until it is first read, and
+    /// the function it gives. Present while that differs from a write.
+    pub(crate) unread: Option<[Value; 2]>,
 }
 
 impl PrivateFields {
@@ -42,7 +50,12 @@ impl PrivateFields {
         if let Some(value) = self.class_hook {
             visit(value);
         }
-        for value in self.class_functions.iter().filter_map(|f| f.unread) {
+        for value in self
+            .class_functions
+            .iter()
+            .filter_map(|f| f.unread)
+            .flatten()
+        {
             visit(value);
         }
     }
@@ -50,13 +63,14 @@ impl PrivateFields {
 
 impl ObjectSpace {
     /// Record a C class object: its `instanceof` hook, the data property at
-    /// `key` as its own tag, and the names enumeration leaves out.
+    /// `key` as its own tag, and the static values enumeration leaves out and
+    /// lists.
     pub(crate) fn mark_class_object(
         &self,
         object: Value,
         hook: Value,
         key: &PropertyKey,
-        unlisted: Vec<PropertyKey>,
+        [unlisted, listed]: [Vec<PropertyKey>; 2],
     ) -> Result<(), ObjError> {
         self.require_live(hook)?;
         self.vm.write(object, |o| {
@@ -68,8 +82,17 @@ impl ObjectSpace {
             fields.class_tag = tag;
             fields.class_hook = Some(hook);
             fields.class_unlisted = unlisted;
+            fields.class_listed = listed;
         })?;
         Ok(())
+    }
+
+    pub(crate) fn class_listed(&self, object: Value, key: &PropertyKey) -> Result<bool, ObjError> {
+        Ok(self.vm.read(object, |o| {
+            o.private_fields
+                .as_ref()
+                .is_some_and(|fields| fields.class_listed.contains(key))
+        })?)
     }
 
     pub(crate) fn class_unlisted(
@@ -84,39 +107,56 @@ impl ObjectSpace {
         })?)
     }
 
-    /// Record a static function that `object` holds at `key`.
+    /// Record a static function that `object` holds.
     pub(crate) fn mark_class_function(
         &self,
         object: Value,
-        key: PropertyKey,
-        dont_delete: bool,
-        unread: Option<Value>,
+        function: ClassFunction,
     ) -> Result<(), ObjError> {
-        if let Some(getter) = unread {
-            self.require_live(getter)?;
+        for value in function.unread.into_iter().flatten() {
+            self.require_live(value)?;
         }
         self.vm.write(object, |o| {
             let fields = o.private_fields.get_or_insert_with(Default::default);
-            fields.class_functions.push(ClassFunction {
-                key,
-                dont_delete,
-                unread,
-            });
+            fields.class_functions.retain(|f| f.key != function.key);
+            fields.class_functions.push(function);
         })?;
         Ok(())
     }
 
-    /// For a static function of a C class at `key`, the getter which stands in
-    /// for it while unread.
+    /// Give `object` the property which its C class says a definition made,
+    /// though it may no longer be extensible. It is never enumerable.
+    pub(crate) fn hold_class_property(
+        &self,
+        object: Value,
+        key: &PropertyKey,
+        value: Value,
+        writable: bool,
+        configurable: bool,
+    ) -> Result<(), ObjError> {
+        self.require_live(value)?;
+        self.vm.write(object, |o| {
+            if o.get_own(key).is_some() {
+                return Ok(());
+            }
+            let property = Property::Data {
+                value,
+                writable,
+                enumerable: false,
+                configurable,
+            };
+            let mut shapes = self.shapes.borrow_mut();
+            o.hold(key, property, &mut shapes)
+        })?
+    }
+
+    /// The static function of a C class which `object` holds at `key`.
     pub(crate) fn class_function(
         &self,
         object: Value,
         key: &PropertyKey,
-    ) -> Result<Option<Option<Value>>, ObjError> {
-        Ok(self.vm.read(object, |o| {
-            let functions = &o.private_fields.as_ref()?.class_functions;
-            functions.iter().find(|f| f.key == *key).map(|f| f.unread)
-        })?)
+    ) -> Result<Option<ClassFunction>, ObjError> {
+        Ok(self.vm.read(object, |o| o.class_function(key).cloned())?)
     }
 
     pub(crate) fn class_hook(&self, object: Value) -> Result<Option<Value>, ObjError> {

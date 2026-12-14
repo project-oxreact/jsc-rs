@@ -36,6 +36,7 @@ const DELETE: u32 = 3;
 const DESCRIBE: u32 = 4;
 const KEYS: u32 = 5;
 const GLOBAL: u32 = 6;
+const HOLD: u32 = 7;
 
 /// Uses no global after it has run, so later script changes to Reflect do
 /// not reach the traps. `h` doubles as the answer "no class property". The
@@ -43,7 +44,7 @@ const GLOBAL: u32 = 6;
 /// asks `\0query` instead of for a descriptor when only existence matters.
 const HANDLER: &str = "(function (h) {
 var D = Reflect.getOwnPropertyDescriptor, G = Reflect.get, S = Reflect.set, O = Reflect.ownKeys;
-var P = Reflect.defineProperty, X = Reflect.isExtensible;
+var P = Reflect.defineProperty, X = Reflect.isExtensible, I = Object.is;
 return {
 '\\0class': true,
 // For C operations on an object which inherits from a proxy. The traps need a
@@ -84,16 +85,25 @@ getOwnPropertyDescriptor: function (t, k) {
 defineProperty: function (t, k, n) {
   if (typeof k !== 'symbol') {
     var v = h(4, t, k);
-    // The class goes on answering for its property, so there is nothing to
-    // store once the object cannot take it.
-    if (v !== h && !X(t)) return true;
-    if (v !== h && !D(t, k)) {
-      if (v === t) v = G(t, k);
+    // A static function is the object's own property, which takes the
+    // definition itself. For any other class property the current one is the
+    // class's, so nothing is refused; the class goes on answering for it.
+    if (v !== h && v !== t) {
       var d = D(n, 'get') || D(n, 'set') ? {} : { value: v, writable: false };
       d.enumerable = false;
       d.configurable = true;
-      for (var f in n) if (D(n, f)) d[f] = n[f];
-      return P(t, k, d);
+      var f = O(n), same = !!D(n, 'value') && I(n.value, v);
+      for (var i = 0; i < f.length; i++) {
+        if (f[i] !== 'value' && n[f[i]] !== d[f[i]]) same = false;
+        d[f[i]] = n[f[i]];
+      }
+      if (f.length && !same) {
+        if (D(t, k) || X(t)) P(t, k, d);
+        // A non-extensible object holds the result of a freeze all the same,
+        // which is what refuses a later write.
+        else if (!D(d, 'get') && !D(d, 'set')) h(7, t, k, d.value, d.writable, d.configurable);
+      }
+      return true;
     }
   }
   return P(t, k, n);
@@ -123,6 +133,15 @@ pub(in crate::embedding) fn hooked(chain: &ClassChain) -> bool {
             || !spec.static_values.is_empty()
             || (!class.automatic_prototype && !spec.static_functions.is_empty())
     })
+}
+
+/// The static values which the chain lists among the enumerable names.
+pub(in crate::embedding) fn listed(chain: &ClassChain) -> impl Iterator<Item = &[u16]> {
+    chain
+        .iter()
+        .flat_map(|class| &class.spec.static_values)
+        .filter(|v| v.get.is_some() && v.attributes & DONT_ENUM == 0)
+        .map(|v| &*v.name)
 }
 
 /// The static values which the chain lists only among all property names.
@@ -487,6 +506,19 @@ pub(in crate::embedding) fn class_names(
                 })
                 .map(|v| Arc::from(&*v.name)),
         );
+        if !class.automatic_prototype {
+            names.extend(
+                class
+                    .spec
+                    .static_functions
+                    .iter()
+                    .filter(|f| {
+                        f.callback.is_some()
+                            && (listing == Listing::All || f.attributes & DONT_ENUM == 0)
+                    })
+                    .map(|f| Arc::from(&*f.name)),
+            );
+        }
     }
     let mut seen = std::collections::HashSet::new();
     names.retain(|name| seen.insert(name.clone()));
@@ -684,6 +716,19 @@ impl Call<'_> {
             return self.made(self.ctx.make_object(Some(&items)));
         }
         let name = self.string_argument(2).ok_or_else(fail)?;
+        if operation == u64::from(HOLD) {
+            let value = self.args.get(3).ok_or_else(fail)?.addr();
+            let flag = |index: usize| {
+                self.args
+                    .get(index)
+                    .and_then(|a| self.ctx.decode(a.addr()))
+                    .is_some_and(|v| matches!(v, Value::Boolean(true)))
+            };
+            self.ctx
+                .hold_class_property(id, name, value, (flag(4), flag(5)))
+                .map_err(|_| fail())?;
+            return self.boolean(true);
+        }
         let miss = self.function;
         // A global object's class may change no property operation.
         let Some(instance) = Instance::of(self.ctx, self.context, id) else {

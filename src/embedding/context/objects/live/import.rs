@@ -170,8 +170,12 @@ impl Import<'_> {
             .into_iter()
             .flat_map(crate::embedding::ffi::unlisted)
             .collect();
+        let listed: Vec<&[u16]> = chain
+            .into_iter()
+            .flat_map(crate::embedding::ffi::listed)
+            .collect();
         object
-            .embedding_mark_class(&hook, &unlisted)
+            .embedding_mark_class(&hook, &unlisted, &listed)
             .map_err(|_| Failure::Execution)?;
         if chain.is_some_and(|chain| chain.iter().any(|c| c.spec.convert_to_type.is_some())) {
             let function = self.hook(values, ClassHook::ToPrimitive)?;
@@ -279,6 +283,7 @@ impl Import<'_> {
                     .embedding_class_function(
                         PropertyKey::string(name.as_ref()),
                         flags & READ_ONLY != 0,
+                        flags & DONT_ENUM != 0,
                         flags & DONT_DELETE != 0,
                     )
                     .map_err(|_| Failure::Execution)?;
