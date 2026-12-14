@@ -269,7 +269,7 @@ unsafe fn store_completion(
 
 /// Evaluate a script in the context's persistent global environment, so it
 /// sees the declarations and global writes of earlier evaluations. A non-null
-/// this object is unsupported. The URL and starting line have no effect
+/// this object may be the context global. The URL and starting line have no effect
 /// without diagnostic metadata.
 /// On success leave the exception slot untouched. On a throw return a null
 /// pointer and write the thrown value to the optional slot. Other errors
@@ -291,7 +291,7 @@ pub unsafe extern "C" fn JSEvaluateScript(
     exception: *mut JSValueRef,
 ) -> JSValueRef {
     let evaluate_script = |ctx: &Arc<OpaqueJSContext>, source: &[u16]| {
-        if !this_object.is_null() {
+        if !this_object.is_null() && ctx.global_object() != Some(this_object.addr()) {
             return Err(Failure::Unsupported);
         }
         match ctx.evaluate(source, !exception.is_null())? {

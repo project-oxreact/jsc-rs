@@ -156,7 +156,7 @@ impl View {
     }
 }
 
-impl Snapshot {
+impl Snapshot<'_> {
     pub(super) fn snapshot_typed(
         &mut self,
         object: &ObjectRef,

@@ -100,3 +100,62 @@ impl ObjectRef {
         Rc::ptr_eq(&self.0.realm, realm)
     }
 }
+
+impl ObjectRef {
+    /// Restore a weak embedding identity only if the original generation
+    /// survived collection in this realm.
+    pub(crate) fn live_cell(&self, id: Value) -> Result<Option<R>, Error> {
+        let realm = &self.0.realm;
+        if realm.space.vm().is_live(id).map_err(|_| Error::Heap)? {
+            realm.load(id).map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub(crate) fn embedding_object(&self, array: bool) -> Result<R, Error> {
+        self.0.realm.create(array.then_some(0))
+    }
+
+    pub(crate) fn embedding_symbol(&self, text: Option<Arc<[u16]>>) -> Result<R, Error> {
+        self.0.realm.new_symbol(text, None)
+    }
+
+    pub(crate) fn embedding_put(
+        &self,
+        key: PropertyKey,
+        value: R,
+        attributes: Option<(bool, bool, bool)>,
+    ) -> Result<(), Error> {
+        if let Some((writable, enumerable, configurable)) = attributes
+            && !self.has(key.clone())?
+        {
+            let realm = &self.0.realm;
+            let value = realm.store(value)?;
+            let descriptor = Descriptor::data(
+                Some(value),
+                Some(writable),
+                Some(enumerable),
+                Some(configurable),
+            );
+            realm
+                .space
+                .define_own_property(self.0.id, &key, &descriptor)
+                .map_err(|_| Error::Property)
+        } else {
+            self.put(key, value, false, false)
+        }
+    }
+
+    pub(crate) fn embedding_delete(&self, key: PropertyKey) -> Result<bool, Error> {
+        self.delete(key)
+    }
+
+    pub(crate) fn embedding_prototype(&self, parent: Option<&ObjectRef>) -> Result<bool, Error> {
+        self.0
+            .realm
+            .space
+            .set_prototype_of(self.0.id, parent.map(Self::identity))
+            .map_err(|_| Error::Property)
+    }
+}

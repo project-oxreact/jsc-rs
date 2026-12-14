@@ -17,6 +17,7 @@ mod date;
 mod error;
 pub(in crate::embedding) mod function;
 mod json;
+mod live;
 mod mutation;
 pub(in crate::embedding) mod private;
 mod prototypes;
@@ -36,6 +37,8 @@ const MAX_UNITS: usize = 1 << 20;
 pub(in crate::embedding) struct Properties {
     prototype: Option<usize>,
     global: bool,
+    live_owner: Option<usize>,
+    script_function: bool,
     function: Option<function::Function>,
     intrinsic: Option<prototypes::Intrinsic>,
     date: Option<crate::date_utc::UtcDate>,
@@ -132,7 +135,11 @@ impl Object {
 
 // Never put this builder in a context. ObjectRef contains an Rc and a
 // protected heap handle, both released before the C call returns.
-struct Snapshot {
+struct Snapshot<'a> {
+    // Only persistent evaluations have a worker registry. Independent
+    // scripts and C builders continue to publish detached data.
+    live: Option<(usize, &'a HashMap<handles::Value, usize>)>,
+    bindings: Vec<(usize, RuntimeValue)>,
     prototypes: Prototypes,
     ids: HashMap<handles::Value, usize>,
     pending: Vec<(usize, ObjectRef, Option<ObjectRef>, bool)>,
@@ -142,10 +149,12 @@ struct Snapshot {
     units: usize,
 }
 
-impl Snapshot {
+impl Snapshot<'_> {
     fn new(prototypes: Prototypes) -> Self {
         Self {
             prototypes,
+            live: None,
+            bindings: Vec::new(),
             ids: HashMap::new(),
             pending: Vec::new(),
             entries: HashMap::new(),
@@ -159,6 +168,32 @@ impl Snapshot {
         if object.pristine_function_to_string() {
             return Ok(self.prototypes.function_to_string);
         }
+        let key = object.identity();
+        if let Some(id) = self.ids.get(&key).or_else(|| self.live?.1.get(&key)) {
+            return Ok(*id);
+        }
+        if let Some((owner, _)) = self.live
+            && object.is_callable().map_err(|_| Failure::Execution)?
+        {
+            let id = self.object_id()?;
+            self.ids.insert(key, id);
+            self.bindings.push((id, RuntimeValue::Object(object)));
+            let properties = Properties {
+                prototype: Some(self.prototypes.function),
+                live_owner: Some(owner),
+                script_function: true,
+                ..Properties::default()
+            };
+            self.entries.insert(
+                id,
+                Value::Object(Arc::new(Object::Data {
+                    id,
+                    array: false,
+                    properties: Box::new(properties),
+                })),
+            );
+            return Ok(id);
+        }
         // A snapshot of data properties would lose these internal slots.
         if object.is_callback()
             || object.is_wasm()
@@ -170,10 +205,6 @@ impl Snapshot {
             || object.is_primitive_wrapper()
         {
             return Err(Failure::Unsupported);
-        }
-        let key = object.identity();
-        if let Some(id) = self.ids.get(&key) {
-            return Ok(*id);
         }
         let (parent, intrinsic, frozen) =
             object.prototype_info().map_err(|_| Failure::Unsupported)?;
@@ -249,6 +280,19 @@ impl Snapshot {
                 self.charge(mutation::payload_units(Some(&value)))?;
                 (fresh_id().ok_or(Failure::Execution)?, value)
             }
+            RuntimeValue::Symbol(symbol) if self.live.is_some() => {
+                let key = symbol.identity();
+                if let Some(id) = self.ids.get(&key).or_else(|| self.live?.1.get(&key)) {
+                    return Ok(*id);
+                }
+                let id = fresh_id().ok_or(Failure::Execution)?;
+                let text = symbol
+                    .symbol_description()
+                    .map_err(|_| Failure::Execution)?;
+                self.ids.insert(key, id);
+                self.bindings.push((id, RuntimeValue::Symbol(symbol)));
+                (id, Value::Symbol(Arc::new(text.as_deref().map(Into::into))))
+            }
             RuntimeValue::Symbol(_) | RuntimeValue::RegExp { .. } => {
                 return Err(Failure::Unsupported);
             }
@@ -274,6 +318,16 @@ impl Snapshot {
                 self.prototypes
                     .snapshot_properties(prototype, object.date_value(), frozen);
             properties.typed = typed;
+            if let Some((owner, _)) = self.live
+                && properties.typed.is_none()
+                && properties.date.is_none()
+                && object.regex_parts().is_none()
+                && !object.is_error()
+            {
+                properties.live_owner = Some(owner);
+                self.bindings
+                    .push((id, RuntimeValue::Object(object.clone())));
+            }
             if let Some((source, flags)) = object.regex_parts() {
                 self.attach_regexp(&mut properties, source.into(), flags)?;
             }
@@ -372,7 +426,7 @@ impl OpaqueJSContext {
         self.publish(graph, root)
     }
 
-    fn publish(&self, graph: Snapshot, root: usize) -> Result<usize, Failure> {
+    fn publish(&self, graph: Snapshot<'_>, root: usize) -> Result<usize, Failure> {
         // Publish all nodes together, preserving existing immediate handles.
         let mut values = self.values.lock().map_err(|_| Failure::Execution)?;
         values
@@ -536,6 +590,9 @@ impl OpaqueJSContext {
     }
 
     pub(in crate::embedding) fn has_property(&self, id: usize, key: &[u16]) -> bool {
+        if let Some(realm) = self.live_owner(id) {
+            return self.live_has(realm, id, key.to_vec()).unwrap_or(false);
+        }
         self.values
             .lock()
             .is_ok_and(|values| matches!(Self::property(&values, id, Key::Name(key)), Ok(Some(_))))
@@ -546,6 +603,9 @@ impl OpaqueJSContext {
         id: usize,
         key: &[u16],
     ) -> Result<usize, Failure> {
+        if let Some(realm) = self.live_owner(id) {
+            return self.live_get(realm, id, key.to_vec());
+        }
         let property = {
             let values = self.values.lock().map_err(|_| Failure::Execution)?;
             Self::property(&values, id, Key::Name(key))?

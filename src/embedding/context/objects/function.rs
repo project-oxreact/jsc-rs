@@ -25,7 +25,7 @@ pub(in crate::embedding) enum Target {
 pub(super) struct Function {
     target: Target,
     // Native source formatting survives deletion of the public name slot.
-    original_name: Arc<[u16]>,
+    pub(super) original_name: Arc<[u16]>,
 }
 
 impl Value {

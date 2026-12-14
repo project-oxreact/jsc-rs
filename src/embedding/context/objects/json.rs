@@ -99,7 +99,7 @@ impl OpaqueJSContext {
     }
 }
 
-impl Snapshot {
+impl Snapshot<'_> {
     fn import(&mut self, value: Json, pending: &mut Vec<(usize, Json)>) -> Result<usize, Failure> {
         let word = match value {
             Json::Null => ValueBits::NULL,

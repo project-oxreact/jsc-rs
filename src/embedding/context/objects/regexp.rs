@@ -198,7 +198,7 @@ fn escaped_pattern(raw: &Arc<[u16]>) -> Result<Arc<[u16]>, Failure> {
     Ok(out.into())
 }
 
-impl Snapshot {
+impl Snapshot<'_> {
     pub(super) fn attach_regexp(
         &mut self,
         props: &mut Properties,

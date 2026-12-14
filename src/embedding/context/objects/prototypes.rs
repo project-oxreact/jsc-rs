@@ -194,7 +194,7 @@ impl Properties {
     }
 }
 
-impl Snapshot {
+impl Snapshot<'_> {
     // Only alias pristine interpreter intrinsics to the shared context
     // objects. Importing a modified one would overwrite live C-side state.
     pub(super) fn intrinsic(
@@ -403,6 +403,7 @@ impl OpaqueJSContext {
         let id = fresh_id()?;
         let mut props = self.prototypes.properties(false);
         props.global = true;
+        props.live_owner = Some(self.id);
         props.add(
             &"globalThis".encode_utf16().collect::<Vec<_>>(),
             Slot::data(id, true, false, true),

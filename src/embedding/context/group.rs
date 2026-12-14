@@ -106,6 +106,11 @@ impl OpaqueJSContextGroup {
         Some(id)
     }
 
+    // Routing via a live value is not a public borrow of its context token.
+    pub(super) fn realm(id: usize) -> Option<Arc<OpaqueJSContext>> {
+        Some(REGISTRY.lock().ok()?.realms.get(&id)?.context.clone())
+    }
+
     pub(super) fn borrowed(id: usize) -> Option<Arc<OpaqueJSContext>> {
         let registry = REGISTRY.lock().ok()?;
         let realm = registry.realms.get(&id)?;
@@ -137,8 +142,10 @@ impl OpaqueJSContextGroup {
         *count = next;
         if group.references == 0 && group.members == 0 {
             let retired = registry.groups.remove(&id).expect("registered group");
+            let mut contexts = Vec::new();
             for id in &retired.realms {
                 if let Some(realm) = registry.realms.remove(id) {
+                    contexts.push(realm.context);
                     for object in realm.objects {
                         registry.owners.remove(&object);
                         registry.private.remove(&object);
@@ -148,6 +155,7 @@ impl OpaqueJSContextGroup {
             // A final release may drop the entire heap. Keep that work
             // outside the registry lock used by unrelated groups.
             drop(registry);
+            drop(contexts);
             drop(retired);
         }
     }
@@ -172,7 +180,7 @@ impl OpaqueJSContext {
         objects: impl IntoIterator<Item = usize>,
         slots: &[(usize, *mut c_void)],
     ) -> Option<()> {
-        let context = Self::lookup(self.id)?;
+        let context = OpaqueJSContextGroup::realm(self.id).or_else(|| Self::lookup(self.id))?;
         let mut registry = REGISTRY.lock().ok()?;
         let Registry {
             groups,

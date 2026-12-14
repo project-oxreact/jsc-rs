@@ -134,6 +134,10 @@ impl<B: ScriptHost + Copy + 'static> Persistent<B> {
         Ok(())
     }
 
+    pub(crate) fn global_this(&self) -> Result<RuntimeValue, Error> {
+        self.realm.global_this()
+    }
+
     pub(crate) fn track_handle(&mut self, value: &Rc<RuntimeValue>) {
         if let Some(machine) = &mut self.machine {
             let handles = &mut machine.stack.tasks.handles;

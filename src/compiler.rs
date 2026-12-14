@@ -1155,6 +1155,7 @@ pub mod application;
 /// It has no shell globals and one realm, owned by whoever holds the session.
 pub(crate) struct Persistent {
     inner: interpreter::Persistent<Builtin>,
+    pub(crate) handles: PersistentHandles,
     zone: date::Zone,
 }
 
@@ -1171,7 +1172,27 @@ mod host_call_tests;
 #[cfg(test)]
 mod persistent_tests;
 
+/// The embedding worker owns the only strong VM references behind opaque
+/// tokens. Heap identities include the heap, slot and generation.
+#[derive(Default)]
+pub(crate) struct PersistentHandles {
+    pub(crate) ids: std::collections::HashMap<crate::handles::Value, usize>,
+    pub(crate) roots: std::collections::HashMap<usize, std::rc::Rc<RuntimeValue>>,
+    pub(crate) hosts: std::collections::HashMap<u32, usize>,
+    pub(crate) next_host: u32,
+}
+
 impl Persistent {
+    pub(crate) fn global_this(&self) -> std::result::Result<RuntimeValue, interpreter::Error> {
+        self.inner.global_this()
+    }
+
+    pub(crate) fn root_handle(&mut self, token: usize, value: RuntimeValue) {
+        let value = std::rc::Rc::new(value);
+        self.inner.track_handle(&value);
+        self.handles.roots.insert(token, value);
+    }
+
     pub(crate) fn new() -> Option<Self> {
         let mut root = compile_with_shell(&[], false).ok()?.main;
         root.global_eval = Some(eval::session_compiler());
@@ -1183,6 +1204,7 @@ impl Persistent {
         .ok()?;
         Some(Self {
             inner,
+            handles: PersistentHandles::default(),
             zone: date::Zone::default(),
         })
     }

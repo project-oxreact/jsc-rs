@@ -20,7 +20,7 @@ pub(super) const LENGTH: &[u16] = &[108, 101, 110, 103, 116, 104]; // "length"
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Slot {
     pub(super) id: usize,
-    flags: u32,
+    pub(super) flags: u32,
 }
 
 impl Slot {
@@ -326,6 +326,9 @@ impl OpaqueJSContext {
         input: usize,
         flags: u32,
     ) -> Result<(), Failure> {
+        if let Some(realm) = self.live_owner(owner) {
+            return self.live_set(realm, owner, key.to_vec(), input, flags);
+        }
         let mut values = self.values.lock().map_err(|_| Failure::Execution)?;
         self.assign(&mut values, owner, Key::Name(key), input, flags)
     }
@@ -441,6 +444,9 @@ impl OpaqueJSContext {
         owner: usize,
         key: &[u16],
     ) -> Result<bool, Failure> {
+        if let Some(realm) = self.live_owner(owner) {
+            return self.live_delete(realm, owner, key.to_vec());
+        }
         let mut values = self.values.lock().map_err(|_| Failure::Execution)?;
         Self::delete(&mut values, owner, Key::Name(key))
     }

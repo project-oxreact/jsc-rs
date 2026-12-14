@@ -160,11 +160,11 @@ impl OpaqueJSContext {
             let session = session.as_mut().ok_or(Failure::Execution)?;
             match session.evaluate(&source, super::INSTRUCTION_BUDGET) {
                 Ok(crate::compiler::PersistentOutcome::Value(value)) => {
-                    context.store_result(value).map(Evaluated::Normal)
+                    context.export(session, value).map(Evaluated::Normal)
                 }
                 Ok(crate::compiler::PersistentOutcome::Thrown(value)) => {
                     if keep_thrown {
-                        context.store_result(value).map(Evaluated::Thrown)
+                        context.export(session, value).map(Evaluated::Thrown)
                     } else {
                         Ok(Evaluated::Discarded)
                     }
