@@ -53,7 +53,6 @@
 use super::primitive_objects::Primitive;
 use super::*;
 use crate::interpreter::{Error, HOST_STRING_LIMIT, PrototypeKind, RuntimeValue as R, Word};
-use crate::objects::CollectionKind;
 use crate::property::{Descriptor, Property, PropertyKey};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -202,11 +201,6 @@ impl Runtime<'_> {
                     "DataView".to_owned()
                 } else if let Some(view) = object.typed_array_view() {
                     format!("{}Array", view.element_type().name())
-                } else if let Some(kind) = object.collection_kind() {
-                    match kind {
-                        CollectionKind::Map => "Map".to_owned(),
-                        CollectionKind::Set => "Set".to_owned(),
-                    }
                 } else if let Some((primitive, _)) = object.boxed_value() {
                     match primitive {
                         Primitive::Number => "Number".to_owned(),
@@ -233,6 +227,51 @@ impl Runtime<'_> {
                 .map_err(|_| unsupported(site)),
             R::RegExp { .. } => Err(unsupported(site)),
         }
+    }
+
+    /// In shell realms the element method is a real property. Only bypass
+    /// its call for strings with both intrinsic data properties intact.
+    pub(crate) fn array_locale_lookup(
+        &self,
+        receiver: &R,
+        key: &R,
+        site: Site<'_>,
+    ) -> Result<bool, Error> {
+        let realm = &self.realm;
+        if !realm.globals.shell.get() {
+            return self.has_method(receiver, key, None, site);
+        }
+        if !receiver.is_string_like() {
+            return Ok(true);
+        }
+        let string = self.method_start(receiver, site)?;
+        let object = realm.prototypes()?.object;
+        let space = &realm.space;
+        if space.get_prototype_of(string).map_err(|_| Error::Heap)? != Some(object)
+            || space
+                .get_own_property(string, &key.key()?)
+                .map_err(|_| Error::Heap)?
+                .is_some()
+        {
+            return Ok(true);
+        }
+        let Some(Property::Data { value: locale, .. }) = space
+            .get_own_property(object, &key.key()?)
+            .map_err(|_| Error::Heap)?
+        else {
+            return Ok(true);
+        };
+        let Some(Property::Data { value: text, .. }) = space
+            .get_own_property(string, &"toString".into())
+            .map_err(|_| Error::Heap)?
+        else {
+            return Ok(true);
+        };
+        Ok(realm.host_constructors.borrow().get(&locale)
+            != Some(&HostConstructor::Builtin(
+                BuiltinFrame::ObjectToLocaleString,
+            ))
+            || !realm.is_primitive_method(text, primitive_objects::PrimitiveMethod::StringToString))
     }
 
     /// Check for a concrete property before dispatching a virtual intrinsic.
@@ -377,6 +416,14 @@ impl Runtime<'_> {
         {
             return Ok(true);
         }
+        // A proxy has no virtual join. Even a callable proxy without
+        // a get trap must use Get and fall back to its own builtin tag.
+        if home == Some(PrototypeKind::Array)
+            && matches!(receiver, R::Object(proxy) if proxy.is_proxy())
+            && key.key()? == PropertyKey::from("join")
+        {
+            return Ok(true);
+        }
         // A trap requires an ordinary Get. With no trap we may inspect
         // the target's descriptors, but the receiver remains the proxy:
         // it cannot use an ordinary object's default conversion shortcut.
@@ -470,11 +517,7 @@ impl Runtime<'_> {
                 // Every method of `Array.prototype` is a function of the realm. One that is no
                 // longer there is absent: the lookup goes on, and an absent one is the
                 // `TypeError` of the call.
-                // `toLocaleString` is the exception: with it gone the call reaches
-                // `Object.prototype.toLocaleString`, which is not a function of this engine yet,
-                // so the host step stands in for it.
-                return Ok(home == Some(PrototypeKind::Array)
-                    && key != PropertyKey::from("toLocaleString"));
+                return Ok(home == Some(PrototypeKind::Array));
             }
             cursor = space
                 .get_prototype_of(step)

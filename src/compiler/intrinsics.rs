@@ -802,6 +802,21 @@ impl Compiler<'_> {
                 )?;
                 return Ok((self.constant(Word::UNDEFINED)?, 1));
             }
+            ObjectToLocaleString => {
+                // Invoke(this, "toString") observes a single Get, keeps the
+                // original receiver and passes neither locales nor options.
+                let receiver = first - 1;
+                let key = self.constant(RuntimeValue::text("toString"))?;
+                let method = self.get_member((receiver, key))?;
+                let value = self.emit_call_with_receiver(
+                    Callee::Register(method),
+                    &[],
+                    call,
+                    false,
+                    Some(receiver),
+                )?;
+                return Ok((value, 0));
+            }
             ObjectValueOf => {
                 // ToObject uses the callee's realm. Reject nullish receivers before
                 // op_to_this, which otherwise substitutes the global object. Its

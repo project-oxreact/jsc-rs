@@ -254,6 +254,7 @@ pub(super) enum Host {
     /// Steps used by the bytecode lowering of `Array.prototype.toLocaleString`.
     ArrayLocaleLength,
     ArrayLocaleDefault,
+    ArrayLocaleLookup,
     CheckLocaleStringMethod,
     /// Steps used by the bytecode lowering of `Array.prototype.join`.
     ArrayJoinLength,
@@ -1309,6 +1310,10 @@ impl Builtin {
                 return Ok(Word::UNDEFINED.into());
             }
             return Err(number_receiver_error(first, &runtime, site));
+        }
+        if let Host::ArrayLocaleLookup = self.host {
+            let lookup = runtime.array_locale_lookup(argument(args, 1), first, site)?;
+            return Ok(Word::from_bool(lookup).into());
         }
         if let Some((home, optional, single)) = match self.host {
             Host::HasMethod { home, optional } => Some((home, optional, false)),
@@ -2452,6 +2457,7 @@ impl Builtin {
             Host::HasGlobalFlag => return runtime.has_global_flag(first),
             Host::ArrayIteration(_)
             | Host::HasMethod { .. }
+            | Host::ArrayLocaleLookup
             | Host::HasSearchMethod { .. }
             | Host::CheckMethod
             | Host::RegexStep(_)

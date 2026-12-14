@@ -162,10 +162,7 @@ impl Compiler<'_> {
             .branch(opcode("op_jundefined_or_null"), &[Register(value)], advance)?;
 
         let present = self.emit_call(
-            Callee::Host(Host::HasMethod {
-                home: None,
-                optional: false,
-            }),
+            Callee::Host(Host::ArrayLocaleLookup),
             &[key, value],
             call,
             false,

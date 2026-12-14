@@ -10,10 +10,6 @@
 //! of the realm that the call finds by an ordinary lookup, so every one of these must give what
 //! the pinned engine gives, including the order of the traps and the message of the error.
 //!
-//! Not covered, because the methods belong to other parts of the engine: the methods of strings
-//! (`'abc'.slice`), and `Object.prototype.toLocaleString`, which is not a function of this
-//! engine yet.
-//!
 //! The recorded output is what the pinned native shell prints. The live test needs it:
 //!
 //! ```text

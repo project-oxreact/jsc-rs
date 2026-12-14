@@ -475,7 +475,7 @@ impl Realm {
     }
 
     /// Whether the function `value` is the built-in `method`.
-    fn is_primitive_method(&self, value: Value, method: PrimitiveMethod) -> bool {
+    pub(super) fn is_primitive_method(&self, value: Value, method: PrimitiveMethod) -> bool {
         matches!(
             self.collection_functions.borrow().get(&value),
             Some((_, CollectionFunction::PrimitivePrototype(found))) if *found == method

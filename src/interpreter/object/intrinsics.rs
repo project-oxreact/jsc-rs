@@ -89,6 +89,7 @@ pub(crate) enum BuiltinFrame {
     LoadArguments,
     ObjectToString,
     ObjectValueOf,
+    ObjectToLocaleString,
     ObjectGetProto,
     ObjectSetProto,
     ObjectHasOwnProperty,
@@ -402,6 +403,7 @@ impl BuiltinFrame {
             | Self::RegExpToString
             | Self::ObjectToString
             | Self::ObjectValueOf
+            | Self::ObjectToLocaleString
             | Self::ObjectGetProto
             | Self::ObjectSetProto
             | Self::FunctionToString
@@ -850,6 +852,11 @@ impl Realm {
         if self.globals.shell.get() {
             method(roots.object, "toString", BuiltinFrame::ObjectToString)?;
             method(roots.object, "valueOf", BuiltinFrame::ObjectValueOf)?;
+            method(
+                roots.object,
+                "toLocaleString",
+                BuiltinFrame::ObjectToLocaleString,
+            )?;
             method(roots.regexp, "toString", BuiltinFrame::RegExpToString)?;
         }
         method(
@@ -1163,6 +1170,7 @@ impl HostConstructor {
                         | RegExpToString
                         | ObjectToString
                         | ObjectValueOf
+                        | ObjectToLocaleString
                         | ObjectGetProto
                         | ObjectSetProto
                         | ObjectHasOwnProperty

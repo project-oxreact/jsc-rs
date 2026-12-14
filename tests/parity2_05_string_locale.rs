@@ -62,3 +62,39 @@ try { "x".localeCompare("x",["_"]) } catch(e) {print(e.name)}
         "localeCompare 1 undefined\n-1 a,b,l,n\n-1 1\n0\nTypeError\nRangeError\n",
     );
 }
+
+#[test]
+fn object_locale_string_observes_hooks_and_returns_the_call_result() {
+    compare(
+        r#"
+let m=Object.prototype.toLocaleString, d=Object.getOwnPropertyDescriptor(Object.prototype,'toLocaleString');
+print(m.name,m.length,d.writable,d.enumerable,d.configurable,typeof m.prototype);
+let count=0, value={}, receiver={get toString(){ count++;return function(){print(this===receiver,arguments.length);return value}}};
+print(m.call(receiver,'en',{})===value,count);
+for(let obj of [null,undefined,{toString:1},Object.create(null)])try{m.call(obj)}catch(e){print(e.name)}
+let abrupt={get toString(){throw value}};
+try{m.call(abrupt)}catch(e){print(e===value)}
+print('abc'.toLocaleString(),[12,"x"].toLocaleString());
+String.prototype.toString=function(){return "user"};
+print(["x"].toLocaleString());
+Object.prototype.toLocaleString=function(){return "replacement"};
+print(["x"].toLocaleString());
+"#,
+        "toLocaleString 0 true false true undefined\ntrue 0\ntrue 1\nTypeError\nTypeError\nTypeError\nTypeError\ntrue\nabc 12,x\nuser\nreplacement\n",
+    );
+}
+
+#[test]
+fn array_to_string_noncallable_join_uses_the_intrinsic_and_live_tags() {
+    compare(
+        r#"
+delete Object.prototype.toString;
+let tag = Array.prototype.toString;
+print(tag.call(new Proxy(()=>{},{})),tag.call(new Set),tag.call(new Map));
+delete Set.prototype[Symbol.toStringTag];
+Object.defineProperty(Map.prototype,Symbol.toStringTag,{value:3});
+print(tag.call(new Set),tag.call(new Map));
+"#,
+        "[object Function] [object Set] [object Map]\n[object Object] [object Object]\n",
+    );
+}
