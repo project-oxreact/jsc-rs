@@ -23,7 +23,7 @@ pub(in crate::embedding) enum Target {
 
 #[derive(Clone, Debug)]
 pub(super) struct Function {
-    target: Target,
+    pub(super) target: Target,
     // Native source formatting survives deletion of the public name slot.
     pub(super) original_name: Arc<[u16]>,
 }

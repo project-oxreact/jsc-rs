@@ -3,8 +3,12 @@
 //! receiver in the group first and wait for its owner without holding locks.
 
 use super::*;
+mod import;
+mod properties;
 use crate::compiler::Persistent;
 use crate::embedding::context::OpaqueJSContextGroup;
+pub(super) use properties::OwnedKey;
+use properties::symbol_key;
 
 fn bind(session: &mut Persistent, id: usize, value: RuntimeValue) {
     if let RuntimeValue::Object(cell) | RuntimeValue::Symbol(cell) = &value {
@@ -18,6 +22,25 @@ impl OpaqueJSContext {
         let id = self.global_object().ok_or(Failure::Execution)?;
         if !session.handles.roots.contains_key(&id) {
             let global = session.global_this().map_err(|_| Failure::Execution)?;
+            let RuntimeValue::Object(ref object) = global else {
+                return Err(Failure::Execution);
+            };
+            let [base, array, function] = object
+                .embedding_defaults()
+                .map_err(|_| Failure::Execution)?;
+            let mut values = self.values.lock().map_err(|_| Failure::Execution)?;
+            for (token, cell) in [
+                (self.prototypes.object, base),
+                (self.prototypes.array, array),
+                (self.prototypes.function, function),
+            ] {
+                if token != self.prototypes.function {
+                    mutation::edit(&mut values, token)
+                        .ok_or(Failure::Execution)?
+                        .live_owner = Some(self.id);
+                }
+                bind(session, token, RuntimeValue::Object(cell));
+            }
             bind(session, id, global);
         }
         Ok(id)
@@ -45,52 +68,6 @@ impl OpaqueJSContext {
             bind(session, id, value);
         }
         Ok(root)
-    }
-
-    pub(in crate::embedding) fn import(
-        &self,
-        session: &mut Persistent,
-        id: usize,
-    ) -> Result<RuntimeValue, Failure> {
-        if self.global.get() == Some(&id) {
-            self.bind_global(session)?;
-        }
-        if let Some(value) = session.handles.roots.get(&id) {
-            return Ok(value.as_ref().clone());
-        }
-        let value = match self.decode(id).ok_or(Failure::Unsupported)? {
-            Value::Null => ValueBits::NULL.into(),
-            Value::Undefined => ValueBits::UNDEFINED.into(),
-            Value::Boolean(b) => ValueBits::from_bool(b).into(),
-            Value::Number(n) => ValueBits::from_number_purified(n).into(),
-            Value::String(s) => RuntimeValue::String(s),
-            Value::BigInt(n) => RuntimeValue::BigInt(n),
-            Value::Symbol(description) => {
-                let RuntimeValue::Object(global) =
-                    session.global_this().map_err(|_| Failure::Execution)?
-                else {
-                    return Err(Failure::Execution);
-                };
-                global
-                    .embedding_symbol(description.as_deref().map(Into::into))
-                    .map_err(|_| Failure::Execution)?
-            }
-            value @ Value::Object(_)
-                if matches!(self.call_target(id), Some(function::Target::Callback(_))) =>
-            {
-                let name = &value.function().ok_or(Failure::Unsupported)?.original_name;
-                let host = session.handles.next_host;
-                session.handles.next_host = host.checked_add(1).ok_or(Failure::Execution)?;
-                let callback = session
-                    .embedded_function(host, name, 0., false)
-                    .map_err(|_| Failure::Execution)?;
-                session.handles.hosts.insert(host, id);
-                callback
-            }
-            _ => return Err(Failure::Unsupported),
-        };
-        bind(session, id, value.clone());
-        Ok(value)
     }
 
     pub(in crate::embedding) fn host_id(&self, session: &Persistent, id: u32) -> Option<usize> {
@@ -132,61 +109,6 @@ impl OpaqueJSContext {
         })?
     }
 
-    pub(super) fn live_get(
-        &self,
-        owner: usize,
-        id: usize,
-        key: Vec<u16>,
-    ) -> Result<usize, Failure> {
-        self.on_object(owner, id, move |ctx, session, object| {
-            let value = object.get(&key).map_err(|_| Failure::Unsupported)?;
-            ctx.export(session, value)
-        })
-    }
-
-    pub(super) fn live_has(&self, owner: usize, id: usize, key: Vec<u16>) -> Result<bool, Failure> {
-        self.on_object(owner, id, move |_, _, object| {
-            object
-                .has(PropertyKey::String(key))
-                .map_err(|_| Failure::Unsupported)
-        })
-    }
-
-    pub(super) fn live_set(
-        &self,
-        owner: usize,
-        id: usize,
-        key: Vec<u16>,
-        input: usize,
-        flags: u32,
-    ) -> Result<(), Failure> {
-        if key.len() > MAX_UNITS || flags & !14 != 0 {
-            return Err(Failure::Unsupported);
-        }
-        self.on_object(owner, id, move |ctx, session, object| {
-            let value = ctx.import(session, input)?;
-            let attrs = (flags != 0).then_some((flags & 2 == 0, flags & 4 == 0, flags & 8 == 0));
-            object
-                .embedding_put(PropertyKey::String(key), value, attrs)
-                .map_err(|_| Failure::Execution)
-        })
-    }
-
-    pub(super) fn live_delete(
-        &self,
-        owner: usize,
-        id: usize,
-        key: Vec<u16>,
-    ) -> Result<bool, Failure> {
-        self.on_object(owner, id, move |_, _, object| {
-            object
-                .embedding_delete(PropertyKey::String(key))
-                .map_err(|_| Failure::Unsupported)
-        })
-    }
-}
-
-impl OpaqueJSContext {
     /// Drop only the embedding's temporary roots. The VM traces script
     /// reachability, including captured lexical environments and queued jobs.
     /// A suspended caller can still be using any of the handles it received.
@@ -215,6 +137,7 @@ impl OpaqueJSContext {
                     continue;
                 }
                 keep.extend(props.prototype);
+                keep.extend(props.symbols.keys().copied());
                 keep.extend(
                     props
                         .lookup
