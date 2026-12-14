@@ -103,7 +103,7 @@ def partition(tests: pathlib.Path) -> dict:
 
 def counts_only(record: dict) -> str:
     return "\n".join(
-        f"{count:7d} {reason}"
+        f"{count:7d} {reason or 'no reason supplied'}"
         for reason, count in record["exact"].items()
     )
 
