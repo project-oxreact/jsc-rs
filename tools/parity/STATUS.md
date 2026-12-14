@@ -29,6 +29,7 @@ case without candidate tier flags; a flag alone proves no tier entry.
 | [Locked rebuild](results/repro.json) | `Cargo.lock` has one package; offline locked rebuild left both hashes unchanged |
 | [Feature matrix](results/feature-matrix.tsv) | default, baseline-jit, dfg-tier, wasm-b3, system-icu and all-features compiled and passed the targeted tests at one revision |
 | [Seeded slowdown](results/speed-negative-control.tsv) | lower 95% bound 1.97, upper 2.02, gate exited nonzero with `slow` |
+| [Tier entries](results/tier-entries.tsv) | 44 mode/case rows, identical behaviour; `hot` entered all four tiers, the other cases recorded zero honestly |
 | [Frozen Test262 sample](results/test262-open.tsv) | 387 open rows, all classified: 290 Temporal, 81 Intl, 11 language, 5 Annex B |
 | [Application scenarios](results/application.tsv) | 6 of 6 OxReact mount/update scenarios matched Node |
 | [Coverage report](results/coverage.md) | 55 green pairs, 13 clients, 0 lost, 0 unclassified |

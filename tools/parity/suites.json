@@ -64,6 +64,11 @@
       "requires": ["OXREACT_SOURCE"],
       "timeout": 900
     },
+    "tier-entries": {
+      "description": "Per-case tier-entry counters beside identical behaviour",
+      "command": ["python3", "tools/parity/tier_entries.py"],
+      "timeout": 600
+    },
     "speed-gate": {
       "description": "Paired per-kernel speed gate over a measured run directory",
       "command": ["python3", "tools/parity/speed_gate.py", "$PARITY_PERF_DIR", "--mode", "$PARITY_SPEED_MODE"],

@@ -73,6 +73,7 @@ def main() -> int:
     clients = read_json(results / "clients" / "summary.json") or read_json(
         evidence / "clients" / "summary.json"
     )
+    tiers = read_json(results / "tier-entries.json")
     test262_path = results / "test262-open.tsv"
 
     if not summary and not pairs:
@@ -144,6 +145,47 @@ def main() -> int:
         "## C clients",
         "",
         f"- Paired clients matched: {client_count}",
+    ]
+
+    tier_modes: dict[str, dict[str, int]] = {}
+    tier_ok = True
+    for record in tiers.get("records", []):
+        mode = record.get("mode", "unknown")
+        if mode == "baseline" or mode == "ftl":
+            entries = int(record.get("entries") or 0)
+        elif mode == "dfg":
+            entries = int(record.get("graph_entries") or 0)
+        elif mode == "auto":
+            entries = int(record.get("baseline_entries") or 0) + int(
+                record.get("ftl_entries") or 0
+            )
+        else:
+            entries = 0
+        bucket = tier_modes.setdefault(mode, {"cases": 0, "with_entries": 0, "entries": 0})
+        bucket["cases"] += 1
+        bucket["entries"] += entries
+        if entries > 0:
+            bucket["with_entries"] += 1
+        if not record.get("stdout_matches") or not record.get("stats_parsed"):
+            tier_ok = False
+    if tier_modes:
+        lines += [
+            "",
+            "## Tier entries",
+            "",
+            "| mode | cases | cases with entries | total entries |",
+            "| --- | ---: | ---: | ---: |",
+        ]
+        for mode in sorted(tier_modes):
+            bucket = tier_modes[mode]
+            lines.append(
+                f"| {mode} | {bucket['cases']} | {bucket['with_entries']} | "
+                f"{bucket['entries']} |"
+            )
+    else:
+        lines += ["", "## Tier entries", "", "- unrecorded"]
+
+    lines += [
         "",
         "## Test262 open rows",
         "",
@@ -200,6 +242,11 @@ def main() -> int:
         "red": len(red),
         "modes": by_mode,
         "clients": client_count,
+        "tier_entries": {
+            "recorded": bool(tier_modes),
+            "modes": tier_modes,
+            "ok": tier_ok,
+        },
         "test262": {
             "open": len(test262_rows),
             "gained": gained,
@@ -207,7 +254,7 @@ def main() -> int:
             "families": families,
             "unclassified": unclassified,
         },
-        "ok": not red and not unclassified and lost == 0,
+        "ok": not red and not unclassified and lost == 0 and tier_ok,
     }
     pathlib.Path(options.json).write_text(
         json.dumps(record, indent=2) + "\n", encoding="utf-8"
