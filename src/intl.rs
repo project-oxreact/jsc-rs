@@ -247,6 +247,7 @@ mod data;
 pub(crate) enum Service {
     List,
     Relative,
+    DisplayNames,
 }
 
 impl Service {

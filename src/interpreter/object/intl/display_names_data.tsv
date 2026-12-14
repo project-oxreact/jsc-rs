@@ -1,0 +1,4444 @@
+en	language	long	af	Afrikaans
+en	language	long	am	Amharic
+en	language	long	ar	Arabic
+en	language	long	bg	Bulgarian
+en	language	long	bn	Bangla
+en	language	long	ca	Catalan
+en	language	long	cs	Czech
+en	language	long	da	Danish
+en	language	long	de	German
+en	language	long	de-AT	Austrian German
+en	language	long	de-CH	Swiss High German
+en	language	long	el	Greek
+en	language	long	en	English
+en	language	long	en-AU	Australian English
+en	language	long	en-CA	Canadian English
+en	language	long	en-GB	British English
+en	language	long	en-US	American English
+en	language	long	es	Spanish
+en	language	long	es-419	Latin American Spanish
+en	language	long	es-ES	European Spanish
+en	language	long	es-MX	Mexican Spanish
+en	language	long	et	Estonian
+en	language	long	fa	Persian
+en	language	long	fi	Finnish
+en	language	long	fr	French
+en	language	long	fr-CA	Canadian French
+en	language	long	fr-CH	Swiss French
+en	language	long	he	Hebrew
+en	language	long	hi	Hindi
+en	language	long	hr	Croatian
+en	language	long	hu	Hungarian
+en	language	long	id	Indonesian
+en	language	long	it	Italian
+en	language	long	ja	Japanese
+en	language	long	ko	Korean
+en	language	long	lt	Lithuanian
+en	language	long	lv	Latvian
+en	language	long	ms	Malay
+en	language	long	nb	Norwegian Bokmål
+en	language	long	nl	Dutch
+en	language	long	nl-BE	Flemish
+en	language	long	pl	Polish
+en	language	long	pt	Portuguese
+en	language	long	pt-BR	Brazilian Portuguese
+en	language	long	pt-PT	European Portuguese
+en	language	long	ro	Romanian
+en	language	long	ru	Russian
+en	language	long	sk	Slovak
+en	language	long	sl	Slovenian
+en	language	long	sr	Serbian
+en	language	long	sv	Swedish
+en	language	long	sw	Swahili
+en	language	long	ta	Tamil
+en	language	long	th	Thai
+en	language	long	tr	Turkish
+en	language	long	uk	Ukrainian
+en	language	long	ur	Urdu
+en	language	long	vi	Vietnamese
+en	language	long	zh	Chinese
+en	language	long	zh-Hans	Simplified Chinese
+en	language	long	zh-Hant	Traditional Chinese
+en	language	short	en-GB	UK English
+en	language	short	en-US	US English
+en	language	narrow	en-GB	UK English
+en	language	narrow	en-US	US English
+en	language-standard	long	de-AT	German (Austria)
+en	language-standard	long	de-CH	German (Switzerland)
+en	language-standard	long	en-AU	English (Australia)
+en	language-standard	long	en-CA	English (Canada)
+en	language-standard	long	en-GB	English (United Kingdom)
+en	language-standard	long	en-US	English (United States)
+en	language-standard	long	es-419	Spanish (Latin America)
+en	language-standard	long	es-ES	Spanish (Spain)
+en	language-standard	long	es-MX	Spanish (Mexico)
+en	language-standard	long	fr-CA	French (Canada)
+en	language-standard	long	fr-CH	French (Switzerland)
+en	language-standard	long	nl-BE	Dutch (Belgium)
+en	language-standard	long	pt-BR	Portuguese (Brazil)
+en	language-standard	long	pt-PT	Portuguese (Portugal)
+en	language-standard	long	zh-Hans	Chinese (Simplified)
+en	language-standard	long	zh-Hant	Chinese (Traditional)
+en	language-standard	short	de-AT	German (Austria)
+en	language-standard	short	de-CH	German (Switzerland)
+en	language-standard	short	en-AU	English (Australia)
+en	language-standard	short	en-CA	English (Canada)
+en	language-standard	short	en-GB	English (UK)
+en	language-standard	short	en-US	English (US)
+en	language-standard	short	es-419	Spanish (Latin America)
+en	language-standard	short	es-ES	Spanish (Spain)
+en	language-standard	short	es-MX	Spanish (Mexico)
+en	language-standard	short	fr-CA	French (Canada)
+en	language-standard	short	fr-CH	French (Switzerland)
+en	language-standard	short	nl-BE	Dutch (Belgium)
+en	language-standard	short	pt-BR	Portuguese (Brazil)
+en	language-standard	short	pt-PT	Portuguese (Portugal)
+en	language-standard	short	zh-Hans	Chinese (Simplified)
+en	language-standard	short	zh-Hant	Chinese (Traditional)
+en	language-standard	narrow	de-AT	German (Austria)
+en	language-standard	narrow	de-CH	German (Switzerland)
+en	language-standard	narrow	en-AU	English (Australia)
+en	language-standard	narrow	en-CA	English (Canada)
+en	language-standard	narrow	en-GB	English (UK)
+en	language-standard	narrow	en-US	English (US)
+en	language-standard	narrow	es-419	Spanish (Latin America)
+en	language-standard	narrow	es-ES	Spanish (Spain)
+en	language-standard	narrow	es-MX	Spanish (Mexico)
+en	language-standard	narrow	fr-CA	French (Canada)
+en	language-standard	narrow	fr-CH	French (Switzerland)
+en	language-standard	narrow	nl-BE	Dutch (Belgium)
+en	language-standard	narrow	pt-BR	Portuguese (Brazil)
+en	language-standard	narrow	pt-PT	Portuguese (Portugal)
+en	language-standard	narrow	zh-Hans	Chinese (Simplified)
+en	language-standard	narrow	zh-Hant	Chinese (Traditional)
+en	region	long	001	world
+en	region	long	150	Europe
+en	region	long	419	Latin America
+en	region	long	AE	United Arab Emirates
+en	region	long	AR	Argentina
+en	region	long	AT	Austria
+en	region	long	AU	Australia
+en	region	long	BE	Belgium
+en	region	long	BR	Brazil
+en	region	long	CA	Canada
+en	region	long	CH	Switzerland
+en	region	long	CL	Chile
+en	region	long	CN	China
+en	region	long	CO	Colombia
+en	region	long	CZ	Czechia
+en	region	long	DE	Germany
+en	region	long	DK	Denmark
+en	region	long	EG	Egypt
+en	region	long	ES	Spain
+en	region	long	FI	Finland
+en	region	long	FR	France
+en	region	long	GB	United Kingdom
+en	region	long	GR	Greece
+en	region	long	HK	Hong Kong SAR China
+en	region	long	HU	Hungary
+en	region	long	ID	Indonesia
+en	region	long	IE	Ireland
+en	region	long	IL	Israel
+en	region	long	IN	India
+en	region	long	IR	Iran
+en	region	long	IT	Italy
+en	region	long	JP	Japan
+en	region	long	KR	South Korea
+en	region	long	MX	Mexico
+en	region	long	NL	Netherlands
+en	region	long	NO	Norway
+en	region	long	NZ	New Zealand
+en	region	long	PE	Peru
+en	region	long	PH	Philippines
+en	region	long	PK	Pakistan
+en	region	long	PL	Poland
+en	region	long	PT	Portugal
+en	region	long	RO	Romania
+en	region	long	RU	Russia
+en	region	long	SA	Saudi Arabia
+en	region	long	SE	Sweden
+en	region	long	SG	Singapore
+en	region	long	TH	Thailand
+en	region	long	TR	Türkiye
+en	region	long	TW	Taiwan
+en	region	long	UA	Ukraine
+en	region	long	US	United States
+en	region	long	VE	Venezuela
+en	region	long	VN	Vietnam
+en	region	long	ZA	South Africa
+en	region	long	ZZ	Unknown Region
+en	region	short	GB	UK
+en	region	short	HK	Hong Kong
+en	region	short	US	US
+en	region	narrow	GB	UK
+en	region	narrow	HK	Hong Kong
+en	region	narrow	US	US
+en	script	long	Arab	Arabic
+en	script	long	Armn	Armenian
+en	script	long	Beng	Bangla
+en	script	long	Cyrl	Cyrillic
+en	script	long	Deva	Devanagari
+en	script	long	Grek	Greek
+en	script	long	Hang	Hangul
+en	script	long	Hans	Simplified
+en	script	long	Hant	Traditional
+en	script	long	Hebr	Hebrew
+en	script	long	Hira	Hiragana
+en	script	long	Jpan	Japanese
+en	script	long	Kana	Katakana
+en	script	long	Kore	Korean
+en	script	long	Latn	Latin
+en	script	long	Taml	Tamil
+en	script	long	Thai	Thai
+en	script	long	Zyyy	Common
+en	script	long	Zzzz	Unknown Script
+en	currency	long	AED	United Arab Emirates Dirham
+en	currency	long	ARS	Argentine Peso
+en	currency	long	AUD	Australian Dollar
+en	currency	long	BRL	Brazilian Real
+en	currency	long	CAD	Canadian Dollar
+en	currency	long	CHF	Swiss Franc
+en	currency	long	CNY	Chinese Yuan
+en	currency	long	CZK	Czech Koruna
+en	currency	long	DKK	Danish Krone
+en	currency	long	EUR	Euro
+en	currency	long	GBP	British Pound
+en	currency	long	HKD	Hong Kong Dollar
+en	currency	long	HUF	Hungarian Forint
+en	currency	long	IDR	Indonesian Rupiah
+en	currency	long	ILS	Israeli New Shekel
+en	currency	long	INR	Indian Rupee
+en	currency	long	JPY	Japanese Yen
+en	currency	long	KRW	South Korean Won
+en	currency	long	MXN	Mexican Peso
+en	currency	long	NOK	Norwegian Krone
+en	currency	long	NZD	New Zealand Dollar
+en	currency	long	PLN	Polish Zloty
+en	currency	long	RUB	Russian Ruble
+en	currency	long	SEK	Swedish Krona
+en	currency	long	SGD	Singapore Dollar
+en	currency	long	THB	Thai Baht
+en	currency	long	TRY	Turkish Lira
+en	currency	long	TWD	New Taiwan Dollar
+en	currency	long	USD	US Dollar
+en	currency	long	XXX	Unknown Currency
+en	currency	long	ZAR	South African Rand
+en	currency	short	AED	AED
+en	currency	short	ARS	ARS
+en	currency	short	AUD	A$
+en	currency	short	BRL	R$
+en	currency	short	CAD	CA$
+en	currency	short	CHF	CHF
+en	currency	short	CNY	CN¥
+en	currency	short	CZK	CZK
+en	currency	short	DKK	DKK
+en	currency	short	EUR	€
+en	currency	short	GBP	£
+en	currency	short	HKD	HK$
+en	currency	short	HUF	HUF
+en	currency	short	IDR	IDR
+en	currency	short	ILS	₪
+en	currency	short	INR	₹
+en	currency	short	JPY	¥
+en	currency	short	KRW	₩
+en	currency	short	MXN	MX$
+en	currency	short	NOK	NOK
+en	currency	short	NZD	NZ$
+en	currency	short	PLN	PLN
+en	currency	short	RUB	RUB
+en	currency	short	SEK	SEK
+en	currency	short	SGD	SGD
+en	currency	short	THB	THB
+en	currency	short	TRY	TRY
+en	currency	short	TWD	NT$
+en	currency	short	USD	$
+en	currency	short	XXX	¤
+en	currency	short	ZAR	ZAR
+en	currency	narrow	AED	AED
+en	currency	narrow	ARS	$
+en	currency	narrow	AUD	$
+en	currency	narrow	BRL	R$
+en	currency	narrow	CAD	$
+en	currency	narrow	CHF	CHF
+en	currency	narrow	CNY	¥
+en	currency	narrow	CZK	Kč
+en	currency	narrow	DKK	kr
+en	currency	narrow	EUR	€
+en	currency	narrow	GBP	£
+en	currency	narrow	HKD	$
+en	currency	narrow	HUF	Ft
+en	currency	narrow	IDR	Rp
+en	currency	narrow	ILS	₪
+en	currency	narrow	INR	₹
+en	currency	narrow	JPY	¥
+en	currency	narrow	KRW	₩
+en	currency	narrow	MXN	$
+en	currency	narrow	NOK	kr
+en	currency	narrow	NZD	$
+en	currency	narrow	PLN	zł
+en	currency	narrow	RUB	₽
+en	currency	narrow	SEK	kr
+en	currency	narrow	SGD	$
+en	currency	narrow	THB	฿
+en	currency	narrow	TRY	₺
+en	currency	narrow	TWD	$
+en	currency	narrow	USD	$
+en	currency	narrow	XXX	¤
+en	currency	narrow	ZAR	R
+en	calendar	long	buddhist	Buddhist Calendar
+en	calendar	long	chinese	Chinese Calendar
+en	calendar	long	coptic	Coptic Calendar
+en	calendar	long	dangi	Dangi Calendar
+en	calendar	long	ethioaa	Ethiopic Amete Alem Calendar
+en	calendar	long	ethiopic	Ethiopic Calendar
+en	calendar	long	gregory	Gregorian Calendar
+en	calendar	long	hebrew	Hebrew Calendar
+en	calendar	long	indian	Indian National Calendar
+en	calendar	long	islamic	Hijri Calendar
+en	calendar	long	islamic-civil	Hijri Calendar (tabular, civil epoch)
+en	calendar	long	islamic-rgsa	Hijri Calendar (Saudi Arabia, sighting)
+en	calendar	long	islamic-tbla	Hijri Calendar (tabular, astronomical epoch)
+en	calendar	long	islamic-umalqura	Hijri Calendar (Umm al-Qura)
+en	calendar	long	iso8601	Gregorian Calendar (ISO 8601 Weeks)
+en	calendar	long	japanese	Japanese Calendar
+en	calendar	long	persian	Persian Calendar
+en	calendar	long	roc	Minguo Calendar
+en	dateTimeField	long	era	era
+en	dateTimeField	long	year	year
+en	dateTimeField	long	quarter	quarter
+en	dateTimeField	long	month	month
+en	dateTimeField	long	weekOfYear	week
+en	dateTimeField	long	weekday	day of the week
+en	dateTimeField	long	day	day
+en	dateTimeField	long	dayPeriod	AM/PM
+en	dateTimeField	long	hour	hour
+en	dateTimeField	long	minute	minute
+en	dateTimeField	long	second	second
+en	dateTimeField	long	timeZoneName	time zone
+en	dateTimeField	short	year	yr.
+en	dateTimeField	short	quarter	qtr.
+en	dateTimeField	short	month	mo.
+en	dateTimeField	short	weekOfYear	wk.
+en	dateTimeField	short	weekday	day of wk.
+en	dateTimeField	short	hour	hr.
+en	dateTimeField	short	minute	min.
+en	dateTimeField	short	second	sec.
+en	dateTimeField	short	timeZoneName	zone
+en	dateTimeField	narrow	year	yr
+en	dateTimeField	narrow	quarter	qtr
+en	dateTimeField	narrow	month	mo
+en	dateTimeField	narrow	weekOfYear	wk
+en	dateTimeField	narrow	weekday	day of wk.
+en	dateTimeField	narrow	hour	hr
+en	dateTimeField	narrow	minute	min
+en	dateTimeField	narrow	second	sec
+en	dateTimeField	narrow	timeZoneName	zone
+en-US	language	long	af	Afrikaans
+en-US	language	long	am	Amharic
+en-US	language	long	ar	Arabic
+en-US	language	long	bg	Bulgarian
+en-US	language	long	bn	Bangla
+en-US	language	long	ca	Catalan
+en-US	language	long	cs	Czech
+en-US	language	long	da	Danish
+en-US	language	long	de	German
+en-US	language	long	de-AT	Austrian German
+en-US	language	long	de-CH	Swiss High German
+en-US	language	long	el	Greek
+en-US	language	long	en	English
+en-US	language	long	en-AU	Australian English
+en-US	language	long	en-CA	Canadian English
+en-US	language	long	en-GB	British English
+en-US	language	long	en-US	American English
+en-US	language	long	es	Spanish
+en-US	language	long	es-419	Latin American Spanish
+en-US	language	long	es-ES	European Spanish
+en-US	language	long	es-MX	Mexican Spanish
+en-US	language	long	et	Estonian
+en-US	language	long	fa	Persian
+en-US	language	long	fi	Finnish
+en-US	language	long	fr	French
+en-US	language	long	fr-CA	Canadian French
+en-US	language	long	fr-CH	Swiss French
+en-US	language	long	he	Hebrew
+en-US	language	long	hi	Hindi
+en-US	language	long	hr	Croatian
+en-US	language	long	hu	Hungarian
+en-US	language	long	id	Indonesian
+en-US	language	long	it	Italian
+en-US	language	long	ja	Japanese
+en-US	language	long	ko	Korean
+en-US	language	long	lt	Lithuanian
+en-US	language	long	lv	Latvian
+en-US	language	long	ms	Malay
+en-US	language	long	nb	Norwegian Bokmål
+en-US	language	long	nl	Dutch
+en-US	language	long	nl-BE	Flemish
+en-US	language	long	pl	Polish
+en-US	language	long	pt	Portuguese
+en-US	language	long	pt-BR	Brazilian Portuguese
+en-US	language	long	pt-PT	European Portuguese
+en-US	language	long	ro	Romanian
+en-US	language	long	ru	Russian
+en-US	language	long	sk	Slovak
+en-US	language	long	sl	Slovenian
+en-US	language	long	sr	Serbian
+en-US	language	long	sv	Swedish
+en-US	language	long	sw	Swahili
+en-US	language	long	ta	Tamil
+en-US	language	long	th	Thai
+en-US	language	long	tr	Turkish
+en-US	language	long	uk	Ukrainian
+en-US	language	long	ur	Urdu
+en-US	language	long	vi	Vietnamese
+en-US	language	long	zh	Chinese
+en-US	language	long	zh-Hans	Simplified Chinese
+en-US	language	long	zh-Hant	Traditional Chinese
+en-US	language	short	en-GB	UK English
+en-US	language	short	en-US	US English
+en-US	language	narrow	en-GB	UK English
+en-US	language	narrow	en-US	US English
+en-US	language-standard	long	de-AT	German (Austria)
+en-US	language-standard	long	de-CH	German (Switzerland)
+en-US	language-standard	long	en-AU	English (Australia)
+en-US	language-standard	long	en-CA	English (Canada)
+en-US	language-standard	long	en-GB	English (United Kingdom)
+en-US	language-standard	long	en-US	English (United States)
+en-US	language-standard	long	es-419	Spanish (Latin America)
+en-US	language-standard	long	es-ES	Spanish (Spain)
+en-US	language-standard	long	es-MX	Spanish (Mexico)
+en-US	language-standard	long	fr-CA	French (Canada)
+en-US	language-standard	long	fr-CH	French (Switzerland)
+en-US	language-standard	long	nl-BE	Dutch (Belgium)
+en-US	language-standard	long	pt-BR	Portuguese (Brazil)
+en-US	language-standard	long	pt-PT	Portuguese (Portugal)
+en-US	language-standard	long	zh-Hans	Chinese (Simplified)
+en-US	language-standard	long	zh-Hant	Chinese (Traditional)
+en-US	language-standard	short	de-AT	German (Austria)
+en-US	language-standard	short	de-CH	German (Switzerland)
+en-US	language-standard	short	en-AU	English (Australia)
+en-US	language-standard	short	en-CA	English (Canada)
+en-US	language-standard	short	en-GB	English (UK)
+en-US	language-standard	short	en-US	English (US)
+en-US	language-standard	short	es-419	Spanish (Latin America)
+en-US	language-standard	short	es-ES	Spanish (Spain)
+en-US	language-standard	short	es-MX	Spanish (Mexico)
+en-US	language-standard	short	fr-CA	French (Canada)
+en-US	language-standard	short	fr-CH	French (Switzerland)
+en-US	language-standard	short	nl-BE	Dutch (Belgium)
+en-US	language-standard	short	pt-BR	Portuguese (Brazil)
+en-US	language-standard	short	pt-PT	Portuguese (Portugal)
+en-US	language-standard	short	zh-Hans	Chinese (Simplified)
+en-US	language-standard	short	zh-Hant	Chinese (Traditional)
+en-US	language-standard	narrow	de-AT	German (Austria)
+en-US	language-standard	narrow	de-CH	German (Switzerland)
+en-US	language-standard	narrow	en-AU	English (Australia)
+en-US	language-standard	narrow	en-CA	English (Canada)
+en-US	language-standard	narrow	en-GB	English (UK)
+en-US	language-standard	narrow	en-US	English (US)
+en-US	language-standard	narrow	es-419	Spanish (Latin America)
+en-US	language-standard	narrow	es-ES	Spanish (Spain)
+en-US	language-standard	narrow	es-MX	Spanish (Mexico)
+en-US	language-standard	narrow	fr-CA	French (Canada)
+en-US	language-standard	narrow	fr-CH	French (Switzerland)
+en-US	language-standard	narrow	nl-BE	Dutch (Belgium)
+en-US	language-standard	narrow	pt-BR	Portuguese (Brazil)
+en-US	language-standard	narrow	pt-PT	Portuguese (Portugal)
+en-US	language-standard	narrow	zh-Hans	Chinese (Simplified)
+en-US	language-standard	narrow	zh-Hant	Chinese (Traditional)
+en-US	region	long	001	world
+en-US	region	long	150	Europe
+en-US	region	long	419	Latin America
+en-US	region	long	AE	United Arab Emirates
+en-US	region	long	AR	Argentina
+en-US	region	long	AT	Austria
+en-US	region	long	AU	Australia
+en-US	region	long	BE	Belgium
+en-US	region	long	BR	Brazil
+en-US	region	long	CA	Canada
+en-US	region	long	CH	Switzerland
+en-US	region	long	CL	Chile
+en-US	region	long	CN	China
+en-US	region	long	CO	Colombia
+en-US	region	long	CZ	Czechia
+en-US	region	long	DE	Germany
+en-US	region	long	DK	Denmark
+en-US	region	long	EG	Egypt
+en-US	region	long	ES	Spain
+en-US	region	long	FI	Finland
+en-US	region	long	FR	France
+en-US	region	long	GB	United Kingdom
+en-US	region	long	GR	Greece
+en-US	region	long	HK	Hong Kong SAR China
+en-US	region	long	HU	Hungary
+en-US	region	long	ID	Indonesia
+en-US	region	long	IE	Ireland
+en-US	region	long	IL	Israel
+en-US	region	long	IN	India
+en-US	region	long	IR	Iran
+en-US	region	long	IT	Italy
+en-US	region	long	JP	Japan
+en-US	region	long	KR	South Korea
+en-US	region	long	MX	Mexico
+en-US	region	long	NL	Netherlands
+en-US	region	long	NO	Norway
+en-US	region	long	NZ	New Zealand
+en-US	region	long	PE	Peru
+en-US	region	long	PH	Philippines
+en-US	region	long	PK	Pakistan
+en-US	region	long	PL	Poland
+en-US	region	long	PT	Portugal
+en-US	region	long	RO	Romania
+en-US	region	long	RU	Russia
+en-US	region	long	SA	Saudi Arabia
+en-US	region	long	SE	Sweden
+en-US	region	long	SG	Singapore
+en-US	region	long	TH	Thailand
+en-US	region	long	TR	Türkiye
+en-US	region	long	TW	Taiwan
+en-US	region	long	UA	Ukraine
+en-US	region	long	US	United States
+en-US	region	long	VE	Venezuela
+en-US	region	long	VN	Vietnam
+en-US	region	long	ZA	South Africa
+en-US	region	long	ZZ	Unknown Region
+en-US	region	short	GB	UK
+en-US	region	short	HK	Hong Kong
+en-US	region	short	US	US
+en-US	region	narrow	GB	UK
+en-US	region	narrow	HK	Hong Kong
+en-US	region	narrow	US	US
+en-US	script	long	Arab	Arabic
+en-US	script	long	Armn	Armenian
+en-US	script	long	Beng	Bangla
+en-US	script	long	Cyrl	Cyrillic
+en-US	script	long	Deva	Devanagari
+en-US	script	long	Grek	Greek
+en-US	script	long	Hang	Hangul
+en-US	script	long	Hans	Simplified
+en-US	script	long	Hant	Traditional
+en-US	script	long	Hebr	Hebrew
+en-US	script	long	Hira	Hiragana
+en-US	script	long	Jpan	Japanese
+en-US	script	long	Kana	Katakana
+en-US	script	long	Kore	Korean
+en-US	script	long	Latn	Latin
+en-US	script	long	Taml	Tamil
+en-US	script	long	Thai	Thai
+en-US	script	long	Zyyy	Common
+en-US	script	long	Zzzz	Unknown Script
+en-US	currency	long	AED	United Arab Emirates Dirham
+en-US	currency	long	ARS	Argentine Peso
+en-US	currency	long	AUD	Australian Dollar
+en-US	currency	long	BRL	Brazilian Real
+en-US	currency	long	CAD	Canadian Dollar
+en-US	currency	long	CHF	Swiss Franc
+en-US	currency	long	CNY	Chinese Yuan
+en-US	currency	long	CZK	Czech Koruna
+en-US	currency	long	DKK	Danish Krone
+en-US	currency	long	EUR	Euro
+en-US	currency	long	GBP	British Pound
+en-US	currency	long	HKD	Hong Kong Dollar
+en-US	currency	long	HUF	Hungarian Forint
+en-US	currency	long	IDR	Indonesian Rupiah
+en-US	currency	long	ILS	Israeli New Shekel
+en-US	currency	long	INR	Indian Rupee
+en-US	currency	long	JPY	Japanese Yen
+en-US	currency	long	KRW	South Korean Won
+en-US	currency	long	MXN	Mexican Peso
+en-US	currency	long	NOK	Norwegian Krone
+en-US	currency	long	NZD	New Zealand Dollar
+en-US	currency	long	PLN	Polish Zloty
+en-US	currency	long	RUB	Russian Ruble
+en-US	currency	long	SEK	Swedish Krona
+en-US	currency	long	SGD	Singapore Dollar
+en-US	currency	long	THB	Thai Baht
+en-US	currency	long	TRY	Turkish Lira
+en-US	currency	long	TWD	New Taiwan Dollar
+en-US	currency	long	USD	US Dollar
+en-US	currency	long	XXX	Unknown Currency
+en-US	currency	long	ZAR	South African Rand
+en-US	currency	short	AED	AED
+en-US	currency	short	ARS	ARS
+en-US	currency	short	AUD	A$
+en-US	currency	short	BRL	R$
+en-US	currency	short	CAD	CA$
+en-US	currency	short	CHF	CHF
+en-US	currency	short	CNY	CN¥
+en-US	currency	short	CZK	CZK
+en-US	currency	short	DKK	DKK
+en-US	currency	short	EUR	€
+en-US	currency	short	GBP	£
+en-US	currency	short	HKD	HK$
+en-US	currency	short	HUF	HUF
+en-US	currency	short	IDR	IDR
+en-US	currency	short	ILS	₪
+en-US	currency	short	INR	₹
+en-US	currency	short	JPY	¥
+en-US	currency	short	KRW	₩
+en-US	currency	short	MXN	MX$
+en-US	currency	short	NOK	NOK
+en-US	currency	short	NZD	NZ$
+en-US	currency	short	PLN	PLN
+en-US	currency	short	RUB	RUB
+en-US	currency	short	SEK	SEK
+en-US	currency	short	SGD	SGD
+en-US	currency	short	THB	THB
+en-US	currency	short	TRY	TRY
+en-US	currency	short	TWD	NT$
+en-US	currency	short	USD	$
+en-US	currency	short	XXX	¤
+en-US	currency	short	ZAR	ZAR
+en-US	currency	narrow	AED	AED
+en-US	currency	narrow	ARS	$
+en-US	currency	narrow	AUD	$
+en-US	currency	narrow	BRL	R$
+en-US	currency	narrow	CAD	$
+en-US	currency	narrow	CHF	CHF
+en-US	currency	narrow	CNY	¥
+en-US	currency	narrow	CZK	Kč
+en-US	currency	narrow	DKK	kr
+en-US	currency	narrow	EUR	€
+en-US	currency	narrow	GBP	£
+en-US	currency	narrow	HKD	$
+en-US	currency	narrow	HUF	Ft
+en-US	currency	narrow	IDR	Rp
+en-US	currency	narrow	ILS	₪
+en-US	currency	narrow	INR	₹
+en-US	currency	narrow	JPY	¥
+en-US	currency	narrow	KRW	₩
+en-US	currency	narrow	MXN	$
+en-US	currency	narrow	NOK	kr
+en-US	currency	narrow	NZD	$
+en-US	currency	narrow	PLN	zł
+en-US	currency	narrow	RUB	₽
+en-US	currency	narrow	SEK	kr
+en-US	currency	narrow	SGD	$
+en-US	currency	narrow	THB	฿
+en-US	currency	narrow	TRY	₺
+en-US	currency	narrow	TWD	$
+en-US	currency	narrow	USD	$
+en-US	currency	narrow	XXX	¤
+en-US	currency	narrow	ZAR	R
+en-US	calendar	long	buddhist	Buddhist Calendar
+en-US	calendar	long	chinese	Chinese Calendar
+en-US	calendar	long	coptic	Coptic Calendar
+en-US	calendar	long	dangi	Dangi Calendar
+en-US	calendar	long	ethioaa	Ethiopic Amete Alem Calendar
+en-US	calendar	long	ethiopic	Ethiopic Calendar
+en-US	calendar	long	gregory	Gregorian Calendar
+en-US	calendar	long	hebrew	Hebrew Calendar
+en-US	calendar	long	indian	Indian National Calendar
+en-US	calendar	long	islamic	Hijri Calendar
+en-US	calendar	long	islamic-civil	Hijri Calendar (tabular, civil epoch)
+en-US	calendar	long	islamic-rgsa	Hijri Calendar (Saudi Arabia, sighting)
+en-US	calendar	long	islamic-tbla	Hijri Calendar (tabular, astronomical epoch)
+en-US	calendar	long	islamic-umalqura	Hijri Calendar (Umm al-Qura)
+en-US	calendar	long	iso8601	Gregorian Calendar (ISO 8601 Weeks)
+en-US	calendar	long	japanese	Japanese Calendar
+en-US	calendar	long	persian	Persian Calendar
+en-US	calendar	long	roc	Minguo Calendar
+en-US	dateTimeField	long	era	era
+en-US	dateTimeField	long	year	year
+en-US	dateTimeField	long	quarter	quarter
+en-US	dateTimeField	long	month	month
+en-US	dateTimeField	long	weekOfYear	week
+en-US	dateTimeField	long	weekday	day of the week
+en-US	dateTimeField	long	day	day
+en-US	dateTimeField	long	dayPeriod	AM/PM
+en-US	dateTimeField	long	hour	hour
+en-US	dateTimeField	long	minute	minute
+en-US	dateTimeField	long	second	second
+en-US	dateTimeField	long	timeZoneName	time zone
+en-US	dateTimeField	short	year	yr.
+en-US	dateTimeField	short	quarter	qtr.
+en-US	dateTimeField	short	month	mo.
+en-US	dateTimeField	short	weekOfYear	wk.
+en-US	dateTimeField	short	weekday	day of wk.
+en-US	dateTimeField	short	hour	hr.
+en-US	dateTimeField	short	minute	min.
+en-US	dateTimeField	short	second	sec.
+en-US	dateTimeField	short	timeZoneName	zone
+en-US	dateTimeField	narrow	year	yr
+en-US	dateTimeField	narrow	quarter	qtr
+en-US	dateTimeField	narrow	month	mo
+en-US	dateTimeField	narrow	weekOfYear	wk
+en-US	dateTimeField	narrow	weekday	day of wk.
+en-US	dateTimeField	narrow	hour	hr
+en-US	dateTimeField	narrow	minute	min
+en-US	dateTimeField	narrow	second	sec
+en-US	dateTimeField	narrow	timeZoneName	zone
+en-GB	language	long	af	Afrikaans
+en-GB	language	long	am	Amharic
+en-GB	language	long	ar	Arabic
+en-GB	language	long	bg	Bulgarian
+en-GB	language	long	bn	Bangla
+en-GB	language	long	ca	Catalan
+en-GB	language	long	cs	Czech
+en-GB	language	long	da	Danish
+en-GB	language	long	de	German
+en-GB	language	long	de-AT	Austrian German
+en-GB	language	long	de-CH	Swiss High German
+en-GB	language	long	el	Greek
+en-GB	language	long	en	English
+en-GB	language	long	en-AU	Australian English
+en-GB	language	long	en-CA	Canadian English
+en-GB	language	long	en-GB	British English
+en-GB	language	long	en-US	American English
+en-GB	language	long	es	Spanish
+en-GB	language	long	es-419	Latin American Spanish
+en-GB	language	long	es-ES	European Spanish
+en-GB	language	long	es-MX	Mexican Spanish
+en-GB	language	long	et	Estonian
+en-GB	language	long	fa	Persian
+en-GB	language	long	fi	Finnish
+en-GB	language	long	fr	French
+en-GB	language	long	fr-CA	Canadian French
+en-GB	language	long	fr-CH	Swiss French
+en-GB	language	long	he	Hebrew
+en-GB	language	long	hi	Hindi
+en-GB	language	long	hr	Croatian
+en-GB	language	long	hu	Hungarian
+en-GB	language	long	id	Indonesian
+en-GB	language	long	it	Italian
+en-GB	language	long	ja	Japanese
+en-GB	language	long	ko	Korean
+en-GB	language	long	lt	Lithuanian
+en-GB	language	long	lv	Latvian
+en-GB	language	long	ms	Malay
+en-GB	language	long	nb	Norwegian Bokmål
+en-GB	language	long	nl	Dutch
+en-GB	language	long	nl-BE	Flemish
+en-GB	language	long	pl	Polish
+en-GB	language	long	pt	Portuguese
+en-GB	language	long	pt-BR	Brazilian Portuguese
+en-GB	language	long	pt-PT	European Portuguese
+en-GB	language	long	ro	Romanian
+en-GB	language	long	ru	Russian
+en-GB	language	long	sk	Slovak
+en-GB	language	long	sl	Slovenian
+en-GB	language	long	sr	Serbian
+en-GB	language	long	sv	Swedish
+en-GB	language	long	sw	Swahili
+en-GB	language	long	ta	Tamil
+en-GB	language	long	th	Thai
+en-GB	language	long	tr	Turkish
+en-GB	language	long	uk	Ukrainian
+en-GB	language	long	ur	Urdu
+en-GB	language	long	vi	Vietnamese
+en-GB	language	long	zh	Chinese
+en-GB	language	long	zh-Hans	Simplified Chinese
+en-GB	language	long	zh-Hant	Traditional Chinese
+en-GB	language	short	en-GB	UK English
+en-GB	language	short	en-US	US English
+en-GB	language	narrow	en-GB	UK English
+en-GB	language	narrow	en-US	US English
+en-GB	language-standard	long	de-AT	German (Austria)
+en-GB	language-standard	long	de-CH	German (Switzerland)
+en-GB	language-standard	long	en-AU	English (Australia)
+en-GB	language-standard	long	en-CA	English (Canada)
+en-GB	language-standard	long	en-GB	English (United Kingdom)
+en-GB	language-standard	long	en-US	English (United States)
+en-GB	language-standard	long	es-419	Spanish (Latin America)
+en-GB	language-standard	long	es-ES	Spanish (Spain)
+en-GB	language-standard	long	es-MX	Spanish (Mexico)
+en-GB	language-standard	long	fr-CA	French (Canada)
+en-GB	language-standard	long	fr-CH	French (Switzerland)
+en-GB	language-standard	long	nl-BE	Dutch (Belgium)
+en-GB	language-standard	long	pt-BR	Portuguese (Brazil)
+en-GB	language-standard	long	pt-PT	Portuguese (Portugal)
+en-GB	language-standard	long	zh-Hans	Chinese (Simplified)
+en-GB	language-standard	long	zh-Hant	Chinese (Traditional)
+en-GB	language-standard	short	de-AT	German (Austria)
+en-GB	language-standard	short	de-CH	German (Switzerland)
+en-GB	language-standard	short	en-AU	English (Australia)
+en-GB	language-standard	short	en-CA	English (Canada)
+en-GB	language-standard	short	en-GB	English (UK)
+en-GB	language-standard	short	en-US	English (US)
+en-GB	language-standard	short	es-419	Spanish (Latin America)
+en-GB	language-standard	short	es-ES	Spanish (Spain)
+en-GB	language-standard	short	es-MX	Spanish (Mexico)
+en-GB	language-standard	short	fr-CA	French (Canada)
+en-GB	language-standard	short	fr-CH	French (Switzerland)
+en-GB	language-standard	short	nl-BE	Dutch (Belgium)
+en-GB	language-standard	short	pt-BR	Portuguese (Brazil)
+en-GB	language-standard	short	pt-PT	Portuguese (Portugal)
+en-GB	language-standard	short	zh-Hans	Chinese (Simplified)
+en-GB	language-standard	short	zh-Hant	Chinese (Traditional)
+en-GB	language-standard	narrow	de-AT	German (Austria)
+en-GB	language-standard	narrow	de-CH	German (Switzerland)
+en-GB	language-standard	narrow	en-AU	English (Australia)
+en-GB	language-standard	narrow	en-CA	English (Canada)
+en-GB	language-standard	narrow	en-GB	English (UK)
+en-GB	language-standard	narrow	en-US	English (US)
+en-GB	language-standard	narrow	es-419	Spanish (Latin America)
+en-GB	language-standard	narrow	es-ES	Spanish (Spain)
+en-GB	language-standard	narrow	es-MX	Spanish (Mexico)
+en-GB	language-standard	narrow	fr-CA	French (Canada)
+en-GB	language-standard	narrow	fr-CH	French (Switzerland)
+en-GB	language-standard	narrow	nl-BE	Dutch (Belgium)
+en-GB	language-standard	narrow	pt-BR	Portuguese (Brazil)
+en-GB	language-standard	narrow	pt-PT	Portuguese (Portugal)
+en-GB	language-standard	narrow	zh-Hans	Chinese (Simplified)
+en-GB	language-standard	narrow	zh-Hant	Chinese (Traditional)
+en-GB	region	long	001	world
+en-GB	region	long	150	Europe
+en-GB	region	long	419	Latin America
+en-GB	region	long	AE	United Arab Emirates
+en-GB	region	long	AR	Argentina
+en-GB	region	long	AT	Austria
+en-GB	region	long	AU	Australia
+en-GB	region	long	BE	Belgium
+en-GB	region	long	BR	Brazil
+en-GB	region	long	CA	Canada
+en-GB	region	long	CH	Switzerland
+en-GB	region	long	CL	Chile
+en-GB	region	long	CN	China
+en-GB	region	long	CO	Colombia
+en-GB	region	long	CZ	Czechia
+en-GB	region	long	DE	Germany
+en-GB	region	long	DK	Denmark
+en-GB	region	long	EG	Egypt
+en-GB	region	long	ES	Spain
+en-GB	region	long	FI	Finland
+en-GB	region	long	FR	France
+en-GB	region	long	GB	United Kingdom
+en-GB	region	long	GR	Greece
+en-GB	region	long	HK	Hong Kong SAR China
+en-GB	region	long	HU	Hungary
+en-GB	region	long	ID	Indonesia
+en-GB	region	long	IE	Ireland
+en-GB	region	long	IL	Israel
+en-GB	region	long	IN	India
+en-GB	region	long	IR	Iran
+en-GB	region	long	IT	Italy
+en-GB	region	long	JP	Japan
+en-GB	region	long	KR	South Korea
+en-GB	region	long	MX	Mexico
+en-GB	region	long	NL	Netherlands
+en-GB	region	long	NO	Norway
+en-GB	region	long	NZ	New Zealand
+en-GB	region	long	PE	Peru
+en-GB	region	long	PH	Philippines
+en-GB	region	long	PK	Pakistan
+en-GB	region	long	PL	Poland
+en-GB	region	long	PT	Portugal
+en-GB	region	long	RO	Romania
+en-GB	region	long	RU	Russia
+en-GB	region	long	SA	Saudi Arabia
+en-GB	region	long	SE	Sweden
+en-GB	region	long	SG	Singapore
+en-GB	region	long	TH	Thailand
+en-GB	region	long	TR	Türkiye
+en-GB	region	long	TW	Taiwan
+en-GB	region	long	UA	Ukraine
+en-GB	region	long	US	United States
+en-GB	region	long	VE	Venezuela
+en-GB	region	long	VN	Vietnam
+en-GB	region	long	ZA	South Africa
+en-GB	region	long	ZZ	Unknown Region
+en-GB	region	short	GB	UK
+en-GB	region	short	HK	Hong Kong
+en-GB	region	short	US	US
+en-GB	region	narrow	GB	UK
+en-GB	region	narrow	HK	Hong Kong
+en-GB	region	narrow	US	US
+en-GB	script	long	Arab	Arabic
+en-GB	script	long	Armn	Armenian
+en-GB	script	long	Beng	Bangla
+en-GB	script	long	Cyrl	Cyrillic
+en-GB	script	long	Deva	Devanagari
+en-GB	script	long	Grek	Greek
+en-GB	script	long	Hang	Hangul
+en-GB	script	long	Hans	Simplified
+en-GB	script	long	Hant	Traditional
+en-GB	script	long	Hebr	Hebrew
+en-GB	script	long	Hira	Hiragana
+en-GB	script	long	Jpan	Japanese
+en-GB	script	long	Kana	Katakana
+en-GB	script	long	Kore	Korean
+en-GB	script	long	Latn	Latin
+en-GB	script	long	Taml	Tamil
+en-GB	script	long	Thai	Thai
+en-GB	script	long	Zyyy	Common
+en-GB	script	long	Zzzz	Unknown Script
+en-GB	currency	long	AED	United Arab Emirates Dirham
+en-GB	currency	long	ARS	Argentine Peso
+en-GB	currency	long	AUD	Australian Dollar
+en-GB	currency	long	BRL	Brazilian Real
+en-GB	currency	long	CAD	Canadian Dollar
+en-GB	currency	long	CHF	Swiss Franc
+en-GB	currency	long	CNY	Chinese Yuan
+en-GB	currency	long	CZK	Czech Koruna
+en-GB	currency	long	DKK	Danish Krone
+en-GB	currency	long	EUR	Euro
+en-GB	currency	long	GBP	British Pound
+en-GB	currency	long	HKD	Hong Kong Dollar
+en-GB	currency	long	HUF	Hungarian Forint
+en-GB	currency	long	IDR	Indonesian Rupiah
+en-GB	currency	long	ILS	Israeli New Shekel
+en-GB	currency	long	INR	Indian Rupee
+en-GB	currency	long	JPY	Japanese Yen
+en-GB	currency	long	KRW	South Korean Won
+en-GB	currency	long	MXN	Mexican Peso
+en-GB	currency	long	NOK	Norwegian Krone
+en-GB	currency	long	NZD	New Zealand Dollar
+en-GB	currency	long	PLN	Polish Zloty
+en-GB	currency	long	RUB	Russian Rouble
+en-GB	currency	long	SEK	Swedish Krona
+en-GB	currency	long	SGD	Singapore Dollar
+en-GB	currency	long	THB	Thai Baht
+en-GB	currency	long	TRY	Turkish Lira
+en-GB	currency	long	TWD	New Taiwan Dollar
+en-GB	currency	long	USD	US Dollar
+en-GB	currency	long	XXX	Unknown Currency
+en-GB	currency	long	ZAR	South African Rand
+en-GB	currency	short	AED	AED
+en-GB	currency	short	ARS	ARS
+en-GB	currency	short	AUD	A$
+en-GB	currency	short	BRL	R$
+en-GB	currency	short	CAD	CA$
+en-GB	currency	short	CHF	CHF
+en-GB	currency	short	CNY	CN¥
+en-GB	currency	short	CZK	CZK
+en-GB	currency	short	DKK	DKK
+en-GB	currency	short	EUR	€
+en-GB	currency	short	GBP	£
+en-GB	currency	short	HKD	HK$
+en-GB	currency	short	HUF	HUF
+en-GB	currency	short	IDR	IDR
+en-GB	currency	short	ILS	₪
+en-GB	currency	short	INR	₹
+en-GB	currency	short	JPY	JP¥
+en-GB	currency	short	KRW	₩
+en-GB	currency	short	MXN	MX$
+en-GB	currency	short	NOK	NOK
+en-GB	currency	short	NZD	NZ$
+en-GB	currency	short	PLN	PLN
+en-GB	currency	short	RUB	RUB
+en-GB	currency	short	SEK	SEK
+en-GB	currency	short	SGD	SGD
+en-GB	currency	short	THB	THB
+en-GB	currency	short	TRY	TRY
+en-GB	currency	short	TWD	NT$
+en-GB	currency	short	USD	US$
+en-GB	currency	short	XXX	¤
+en-GB	currency	short	ZAR	ZAR
+en-GB	currency	narrow	AED	AED
+en-GB	currency	narrow	ARS	$
+en-GB	currency	narrow	AUD	$
+en-GB	currency	narrow	BRL	R$
+en-GB	currency	narrow	CAD	$
+en-GB	currency	narrow	CHF	CHF
+en-GB	currency	narrow	CNY	¥
+en-GB	currency	narrow	CZK	Kč
+en-GB	currency	narrow	DKK	kr
+en-GB	currency	narrow	EUR	€
+en-GB	currency	narrow	GBP	£
+en-GB	currency	narrow	HKD	$
+en-GB	currency	narrow	HUF	Ft
+en-GB	currency	narrow	IDR	Rp
+en-GB	currency	narrow	ILS	₪
+en-GB	currency	narrow	INR	₹
+en-GB	currency	narrow	JPY	¥
+en-GB	currency	narrow	KRW	₩
+en-GB	currency	narrow	MXN	$
+en-GB	currency	narrow	NOK	kr
+en-GB	currency	narrow	NZD	$
+en-GB	currency	narrow	PLN	zł
+en-GB	currency	narrow	RUB	₽
+en-GB	currency	narrow	SEK	kr
+en-GB	currency	narrow	SGD	$
+en-GB	currency	narrow	THB	฿
+en-GB	currency	narrow	TRY	₺
+en-GB	currency	narrow	TWD	$
+en-GB	currency	narrow	USD	$
+en-GB	currency	narrow	XXX	¤
+en-GB	currency	narrow	ZAR	R
+en-GB	calendar	long	buddhist	Buddhist Calendar
+en-GB	calendar	long	chinese	Chinese Calendar
+en-GB	calendar	long	coptic	Coptic Calendar
+en-GB	calendar	long	dangi	Dangi Calendar
+en-GB	calendar	long	ethioaa	Ethiopic Amete Alem Calendar
+en-GB	calendar	long	ethiopic	Ethiopic Calendar
+en-GB	calendar	long	gregory	Gregorian Calendar
+en-GB	calendar	long	hebrew	Hebrew Calendar
+en-GB	calendar	long	indian	Indian National Calendar
+en-GB	calendar	long	islamic	Hijri Calendar
+en-GB	calendar	long	islamic-civil	Hijri Calendar (tabular, civil epoch)
+en-GB	calendar	long	islamic-rgsa	Hijri Calendar (Saudi Arabia, sighting)
+en-GB	calendar	long	islamic-tbla	Hijri Calendar (tabular, astronomical epoch)
+en-GB	calendar	long	islamic-umalqura	Hijri Calendar (Umm al-Qura)
+en-GB	calendar	long	iso8601	Gregorian Calendar (ISO 8601 Weeks)
+en-GB	calendar	long	japanese	Japanese Calendar
+en-GB	calendar	long	persian	Persian Calendar
+en-GB	calendar	long	roc	Minguo Calendar
+en-GB	dateTimeField	long	era	era
+en-GB	dateTimeField	long	year	year
+en-GB	dateTimeField	long	quarter	quarter
+en-GB	dateTimeField	long	month	month
+en-GB	dateTimeField	long	weekOfYear	week
+en-GB	dateTimeField	long	weekday	day of the week
+en-GB	dateTimeField	long	day	day
+en-GB	dateTimeField	long	dayPeriod	am/pm
+en-GB	dateTimeField	long	hour	hour
+en-GB	dateTimeField	long	minute	minute
+en-GB	dateTimeField	long	second	second
+en-GB	dateTimeField	long	timeZoneName	time zone
+en-GB	dateTimeField	short	year	yr
+en-GB	dateTimeField	short	quarter	qtr
+en-GB	dateTimeField	short	month	mo
+en-GB	dateTimeField	short	weekOfYear	wk
+en-GB	dateTimeField	short	weekday	day of wk
+en-GB	dateTimeField	short	hour	hr
+en-GB	dateTimeField	short	minute	min
+en-GB	dateTimeField	short	second	sec
+en-GB	dateTimeField	short	timeZoneName	zone
+en-GB	dateTimeField	narrow	year	yr
+en-GB	dateTimeField	narrow	quarter	qtr
+en-GB	dateTimeField	narrow	month	mo
+en-GB	dateTimeField	narrow	weekOfYear	wk
+en-GB	dateTimeField	narrow	weekday	day of wk
+en-GB	dateTimeField	narrow	hour	hr
+en-GB	dateTimeField	narrow	minute	min
+en-GB	dateTimeField	narrow	second	sec
+en-GB	dateTimeField	narrow	timeZoneName	zone
+de	language	long	af	Afrikaans
+de	language	long	am	Amharisch
+de	language	long	ar	Arabisch
+de	language	long	bg	Bulgarisch
+de	language	long	bn	Bengalisch
+de	language	long	ca	Katalanisch
+de	language	long	cs	Tschechisch
+de	language	long	da	Dänisch
+de	language	long	de	Deutsch
+de	language	long	de-AT	Österreichisches Deutsch
+de	language	long	de-CH	Schweizer Hochdeutsch
+de	language	long	el	Griechisch
+de	language	long	en	Englisch
+de	language	long	en-AU	Englisch (Australien)
+de	language	long	en-CA	Englisch (Kanada)
+de	language	long	en-GB	Englisch (Vereinigtes Königreich)
+de	language	long	en-US	Englisch (Vereinigte Staaten)
+de	language	long	es	Spanisch
+de	language	long	es-419	Spanisch (Lateinamerika)
+de	language	long	es-ES	Spanisch (Spanien)
+de	language	long	es-MX	Spanisch (Mexiko)
+de	language	long	et	Estnisch
+de	language	long	fa	Persisch
+de	language	long	fi	Finnisch
+de	language	long	fr	Französisch
+de	language	long	fr-CA	Französisch (Kanada)
+de	language	long	fr-CH	Französisch (Schweiz)
+de	language	long	he	Hebräisch
+de	language	long	hi	Hindi
+de	language	long	hr	Kroatisch
+de	language	long	hu	Ungarisch
+de	language	long	id	Indonesisch
+de	language	long	it	Italienisch
+de	language	long	ja	Japanisch
+de	language	long	ko	Koreanisch
+de	language	long	lt	Litauisch
+de	language	long	lv	Lettisch
+de	language	long	ms	Malaiisch
+de	language	long	nb	Norwegisch (Bokmål)
+de	language	long	nl	Niederländisch
+de	language	long	nl-BE	Flämisch
+de	language	long	pl	Polnisch
+de	language	long	pt	Portugiesisch
+de	language	long	pt-BR	Portugiesisch (Brasilien)
+de	language	long	pt-PT	Portugiesisch (Portugal)
+de	language	long	ro	Rumänisch
+de	language	long	ru	Russisch
+de	language	long	sk	Slowakisch
+de	language	long	sl	Slowenisch
+de	language	long	sr	Serbisch
+de	language	long	sv	Schwedisch
+de	language	long	sw	Suaheli
+de	language	long	ta	Tamil
+de	language	long	th	Thailändisch
+de	language	long	tr	Türkisch
+de	language	long	uk	Ukrainisch
+de	language	long	ur	Urdu
+de	language	long	vi	Vietnamesisch
+de	language	long	zh	Chinesisch
+de	language	long	zh-Hans	Chinesisch (vereinfacht)
+de	language	long	zh-Hant	Chinesisch (traditionell)
+de	language	short	en-GB	Englisch (GB)
+de	language	short	en-US	Englisch (USA)
+de	language	narrow	en-GB	Englisch (GB)
+de	language	narrow	en-US	Englisch (USA)
+de	language-standard	long	de-AT	Deutsch (Österreich)
+de	language-standard	long	de-CH	Deutsch (Schweiz)
+de	language-standard	long	nl-BE	Niederländisch (Belgien)
+de	language-standard	long	zh-Hans	Chinesisch (Vereinfacht)
+de	language-standard	long	zh-Hant	Chinesisch (Traditionell)
+de	language-standard	short	de-AT	Deutsch (Österreich)
+de	language-standard	short	de-CH	Deutsch (Schweiz)
+de	language-standard	short	en-GB	Englisch (UK)
+de	language-standard	short	nl-BE	Niederländisch (Belgien)
+de	language-standard	short	zh-Hans	Chinesisch (Vereinfacht)
+de	language-standard	short	zh-Hant	Chinesisch (Traditionell)
+de	language-standard	narrow	de-AT	Deutsch (Österreich)
+de	language-standard	narrow	de-CH	Deutsch (Schweiz)
+de	language-standard	narrow	en-GB	Englisch (UK)
+de	language-standard	narrow	nl-BE	Niederländisch (Belgien)
+de	language-standard	narrow	zh-Hans	Chinesisch (Vereinfacht)
+de	language-standard	narrow	zh-Hant	Chinesisch (Traditionell)
+de	region	long	001	Welt
+de	region	long	150	Europa
+de	region	long	419	Lateinamerika
+de	region	long	AE	Vereinigte Arabische Emirate
+de	region	long	AR	Argentinien
+de	region	long	AT	Österreich
+de	region	long	AU	Australien
+de	region	long	BE	Belgien
+de	region	long	BR	Brasilien
+de	region	long	CA	Kanada
+de	region	long	CH	Schweiz
+de	region	long	CL	Chile
+de	region	long	CN	China
+de	region	long	CO	Kolumbien
+de	region	long	CZ	Tschechien
+de	region	long	DE	Deutschland
+de	region	long	DK	Dänemark
+de	region	long	EG	Ägypten
+de	region	long	ES	Spanien
+de	region	long	FI	Finnland
+de	region	long	FR	Frankreich
+de	region	long	GB	Vereinigtes Königreich
+de	region	long	GR	Griechenland
+de	region	long	HK	Sonderverwaltungsregion Hongkong
+de	region	long	HU	Ungarn
+de	region	long	ID	Indonesien
+de	region	long	IE	Irland
+de	region	long	IL	Israel
+de	region	long	IN	Indien
+de	region	long	IR	Iran
+de	region	long	IT	Italien
+de	region	long	JP	Japan
+de	region	long	KR	Südkorea
+de	region	long	MX	Mexiko
+de	region	long	NL	Niederlande
+de	region	long	NO	Norwegen
+de	region	long	NZ	Neuseeland
+de	region	long	PE	Peru
+de	region	long	PH	Philippinen
+de	region	long	PK	Pakistan
+de	region	long	PL	Polen
+de	region	long	PT	Portugal
+de	region	long	RO	Rumänien
+de	region	long	RU	Russland
+de	region	long	SA	Saudi-Arabien
+de	region	long	SE	Schweden
+de	region	long	SG	Singapur
+de	region	long	TH	Thailand
+de	region	long	TR	Türkei
+de	region	long	TW	Taiwan
+de	region	long	UA	Ukraine
+de	region	long	US	Vereinigte Staaten
+de	region	long	VE	Venezuela
+de	region	long	VN	Vietnam
+de	region	long	ZA	Südafrika
+de	region	long	ZZ	Unbekannte Region
+de	region	short	GB	UK
+de	region	short	HK	Hongkong
+de	region	short	US	USA
+de	region	narrow	GB	UK
+de	region	narrow	HK	Hongkong
+de	region	narrow	US	USA
+de	script	long	Arab	Arabisch
+de	script	long	Armn	Armenisch
+de	script	long	Beng	Bengalisch
+de	script	long	Cyrl	Kyrillisch
+de	script	long	Deva	Devanagari
+de	script	long	Grek	Griechisch
+de	script	long	Hang	Hangul
+de	script	long	Hans	Vereinfacht
+de	script	long	Hant	Traditionell
+de	script	long	Hebr	Hebräisch
+de	script	long	Hira	Hiragana
+de	script	long	Jpan	Japanisch
+de	script	long	Kana	Katakana
+de	script	long	Kore	Koreanisch
+de	script	long	Latn	Lateinisch
+de	script	long	Taml	Tamilisch
+de	script	long	Zyyy	Unbestimmt
+de	script	long	Zzzz	Unbekannte Schrift
+de	currency	long	AED	VAE-Dirham
+de	currency	long	ARS	Argentinischer Peso
+de	currency	long	AUD	Australischer Dollar
+de	currency	long	BRL	Brasilianischer Real
+de	currency	long	CAD	Kanadischer Dollar
+de	currency	long	CHF	Schweizer Franken
+de	currency	long	CNY	Renminbi Yuan
+de	currency	long	CZK	Tschechische Krone
+de	currency	long	DKK	Dänische Krone
+de	currency	long	EUR	Euro
+de	currency	long	GBP	Britisches Pfund
+de	currency	long	HKD	Hongkong-Dollar
+de	currency	long	HUF	Ungarischer Forint
+de	currency	long	IDR	Indonesische Rupiah
+de	currency	long	ILS	Israelischer Neuer Schekel
+de	currency	long	INR	Indische Rupie
+de	currency	long	JPY	Japanischer Yen
+de	currency	long	KRW	Südkoreanischer Won
+de	currency	long	MXN	Mexikanischer Peso
+de	currency	long	NOK	Norwegische Krone
+de	currency	long	NZD	Neuseeland-Dollar
+de	currency	long	PLN	Polnischer Złoty
+de	currency	long	RUB	Russischer Rubel
+de	currency	long	SEK	Schwedische Krone
+de	currency	long	SGD	Singapur-Dollar
+de	currency	long	THB	Thailändischer Baht
+de	currency	long	TRY	Türkische Lira
+de	currency	long	TWD	Neuer Taiwan-Dollar
+de	currency	long	USD	US-Dollar
+de	currency	long	XXX	Unbekannte Währung
+de	currency	long	ZAR	Südafrikanischer Rand
+de	currency	short	AED	AED
+de	currency	short	ARS	ARS
+de	currency	short	AUD	AU$
+de	currency	short	BRL	R$
+de	currency	short	CAD	CA$
+de	currency	short	CHF	CHF
+de	currency	short	CNY	CN¥
+de	currency	short	CZK	CZK
+de	currency	short	DKK	DKK
+de	currency	short	EUR	€
+de	currency	short	GBP	£
+de	currency	short	HKD	HK$
+de	currency	short	HUF	HUF
+de	currency	short	IDR	IDR
+de	currency	short	ILS	₪
+de	currency	short	INR	₹
+de	currency	short	JPY	¥
+de	currency	short	KRW	₩
+de	currency	short	MXN	MX$
+de	currency	short	NOK	NOK
+de	currency	short	NZD	NZ$
+de	currency	short	PLN	PLN
+de	currency	short	RUB	RUB
+de	currency	short	SEK	SEK
+de	currency	short	SGD	SGD
+de	currency	short	THB	฿
+de	currency	short	TRY	TRY
+de	currency	short	TWD	NT$
+de	currency	short	USD	$
+de	currency	short	XXX	XXX
+de	currency	short	ZAR	ZAR
+de	currency	narrow	AED	AED
+de	currency	narrow	ARS	$
+de	currency	narrow	AUD	$
+de	currency	narrow	BRL	R$
+de	currency	narrow	CAD	$
+de	currency	narrow	CHF	CHF
+de	currency	narrow	CNY	¥
+de	currency	narrow	CZK	Kč
+de	currency	narrow	DKK	kr
+de	currency	narrow	EUR	€
+de	currency	narrow	GBP	£
+de	currency	narrow	HKD	$
+de	currency	narrow	HUF	Ft
+de	currency	narrow	IDR	Rp
+de	currency	narrow	ILS	₪
+de	currency	narrow	INR	₹
+de	currency	narrow	JPY	¥
+de	currency	narrow	KRW	₩
+de	currency	narrow	MXN	$
+de	currency	narrow	NOK	kr
+de	currency	narrow	NZD	$
+de	currency	narrow	PLN	zł
+de	currency	narrow	RUB	₽
+de	currency	narrow	SEK	kr
+de	currency	narrow	SGD	$
+de	currency	narrow	THB	฿
+de	currency	narrow	TRY	₺
+de	currency	narrow	TWD	NT$
+de	currency	narrow	USD	$
+de	currency	narrow	XXX	XXX
+de	currency	narrow	ZAR	R
+de	calendar	long	buddhist	Buddhistischer Kalender
+de	calendar	long	chinese	Chinesischer Kalender
+de	calendar	long	coptic	Koptischer Kalender
+de	calendar	long	dangi	Dangi-Kalender
+de	calendar	long	ethioaa	Äthiopischer Amätä-Aläm-Kalender
+de	calendar	long	ethiopic	Äthiopischer Kalender
+de	calendar	long	gregory	Gregorianischer Kalender
+de	calendar	long	hebrew	Jüdischer Kalender
+de	calendar	long	indian	Indischer Nationalkalender
+de	calendar	long	islamic	Hidschra-Kalender
+de	calendar	long	islamic-civil	Hidschra-Kalender (tabellarisch, nicht-astronomisch)
+de	calendar	long	islamic-umalqura	Hidschra-Kalender (Umm al-Qura)
+de	calendar	long	iso8601	ISO-8601-Kalender
+de	calendar	long	japanese	Japanischer Kalender
+de	calendar	long	persian	Persischer Kalender
+de	calendar	long	roc	Minguo-Kalender
+de	dateTimeField	long	era	Epoche
+de	dateTimeField	long	year	Jahr
+de	dateTimeField	long	quarter	Quartal
+de	dateTimeField	long	month	Monat
+de	dateTimeField	long	weekOfYear	Woche
+de	dateTimeField	long	weekday	Wochentag
+de	dateTimeField	long	day	Tag
+de	dateTimeField	long	dayPeriod	Tageshälfte
+de	dateTimeField	long	hour	Stunde
+de	dateTimeField	long	minute	Minute
+de	dateTimeField	long	second	Sekunde
+de	dateTimeField	long	timeZoneName	Zeitzone
+de	dateTimeField	short	era	Ep.
+de	dateTimeField	short	quarter	Quart.
+de	dateTimeField	short	month	Mon.
+de	dateTimeField	short	hour	Std.
+de	dateTimeField	short	minute	Min.
+de	dateTimeField	short	second	Sek.
+de	dateTimeField	narrow	era	E
+de	dateTimeField	narrow	year	J
+de	dateTimeField	narrow	quarter	Q
+de	dateTimeField	narrow	month	M
+de	dateTimeField	narrow	weekOfYear	W
+de	dateTimeField	narrow	weekday	Wochent.
+de	dateTimeField	narrow	dayPeriod	Tagesh.
+de	dateTimeField	narrow	hour	Std.
+de	dateTimeField	narrow	minute	Min.
+de	dateTimeField	narrow	second	Sek.
+de	dateTimeField	narrow	timeZoneName	Zeitz.
+de-DE	language	long	af	Afrikaans
+de-DE	language	long	am	Amharisch
+de-DE	language	long	ar	Arabisch
+de-DE	language	long	bg	Bulgarisch
+de-DE	language	long	bn	Bengalisch
+de-DE	language	long	ca	Katalanisch
+de-DE	language	long	cs	Tschechisch
+de-DE	language	long	da	Dänisch
+de-DE	language	long	de	Deutsch
+de-DE	language	long	de-AT	Österreichisches Deutsch
+de-DE	language	long	de-CH	Schweizer Hochdeutsch
+de-DE	language	long	el	Griechisch
+de-DE	language	long	en	Englisch
+de-DE	language	long	en-AU	Englisch (Australien)
+de-DE	language	long	en-CA	Englisch (Kanada)
+de-DE	language	long	en-GB	Englisch (Vereinigtes Königreich)
+de-DE	language	long	en-US	Englisch (Vereinigte Staaten)
+de-DE	language	long	es	Spanisch
+de-DE	language	long	es-419	Spanisch (Lateinamerika)
+de-DE	language	long	es-ES	Spanisch (Spanien)
+de-DE	language	long	es-MX	Spanisch (Mexiko)
+de-DE	language	long	et	Estnisch
+de-DE	language	long	fa	Persisch
+de-DE	language	long	fi	Finnisch
+de-DE	language	long	fr	Französisch
+de-DE	language	long	fr-CA	Französisch (Kanada)
+de-DE	language	long	fr-CH	Französisch (Schweiz)
+de-DE	language	long	he	Hebräisch
+de-DE	language	long	hi	Hindi
+de-DE	language	long	hr	Kroatisch
+de-DE	language	long	hu	Ungarisch
+de-DE	language	long	id	Indonesisch
+de-DE	language	long	it	Italienisch
+de-DE	language	long	ja	Japanisch
+de-DE	language	long	ko	Koreanisch
+de-DE	language	long	lt	Litauisch
+de-DE	language	long	lv	Lettisch
+de-DE	language	long	ms	Malaiisch
+de-DE	language	long	nb	Norwegisch (Bokmål)
+de-DE	language	long	nl	Niederländisch
+de-DE	language	long	nl-BE	Flämisch
+de-DE	language	long	pl	Polnisch
+de-DE	language	long	pt	Portugiesisch
+de-DE	language	long	pt-BR	Portugiesisch (Brasilien)
+de-DE	language	long	pt-PT	Portugiesisch (Portugal)
+de-DE	language	long	ro	Rumänisch
+de-DE	language	long	ru	Russisch
+de-DE	language	long	sk	Slowakisch
+de-DE	language	long	sl	Slowenisch
+de-DE	language	long	sr	Serbisch
+de-DE	language	long	sv	Schwedisch
+de-DE	language	long	sw	Suaheli
+de-DE	language	long	ta	Tamil
+de-DE	language	long	th	Thailändisch
+de-DE	language	long	tr	Türkisch
+de-DE	language	long	uk	Ukrainisch
+de-DE	language	long	ur	Urdu
+de-DE	language	long	vi	Vietnamesisch
+de-DE	language	long	zh	Chinesisch
+de-DE	language	long	zh-Hans	Chinesisch (vereinfacht)
+de-DE	language	long	zh-Hant	Chinesisch (traditionell)
+de-DE	language	short	en-GB	Englisch (GB)
+de-DE	language	short	en-US	Englisch (USA)
+de-DE	language	narrow	en-GB	Englisch (GB)
+de-DE	language	narrow	en-US	Englisch (USA)
+de-DE	language-standard	long	de-AT	Deutsch (Österreich)
+de-DE	language-standard	long	de-CH	Deutsch (Schweiz)
+de-DE	language-standard	long	nl-BE	Niederländisch (Belgien)
+de-DE	language-standard	long	zh-Hans	Chinesisch (Vereinfacht)
+de-DE	language-standard	long	zh-Hant	Chinesisch (Traditionell)
+de-DE	language-standard	short	de-AT	Deutsch (Österreich)
+de-DE	language-standard	short	de-CH	Deutsch (Schweiz)
+de-DE	language-standard	short	en-GB	Englisch (UK)
+de-DE	language-standard	short	nl-BE	Niederländisch (Belgien)
+de-DE	language-standard	short	zh-Hans	Chinesisch (Vereinfacht)
+de-DE	language-standard	short	zh-Hant	Chinesisch (Traditionell)
+de-DE	language-standard	narrow	de-AT	Deutsch (Österreich)
+de-DE	language-standard	narrow	de-CH	Deutsch (Schweiz)
+de-DE	language-standard	narrow	en-GB	Englisch (UK)
+de-DE	language-standard	narrow	nl-BE	Niederländisch (Belgien)
+de-DE	language-standard	narrow	zh-Hans	Chinesisch (Vereinfacht)
+de-DE	language-standard	narrow	zh-Hant	Chinesisch (Traditionell)
+de-DE	region	long	001	Welt
+de-DE	region	long	150	Europa
+de-DE	region	long	419	Lateinamerika
+de-DE	region	long	AE	Vereinigte Arabische Emirate
+de-DE	region	long	AR	Argentinien
+de-DE	region	long	AT	Österreich
+de-DE	region	long	AU	Australien
+de-DE	region	long	BE	Belgien
+de-DE	region	long	BR	Brasilien
+de-DE	region	long	CA	Kanada
+de-DE	region	long	CH	Schweiz
+de-DE	region	long	CL	Chile
+de-DE	region	long	CN	China
+de-DE	region	long	CO	Kolumbien
+de-DE	region	long	CZ	Tschechien
+de-DE	region	long	DE	Deutschland
+de-DE	region	long	DK	Dänemark
+de-DE	region	long	EG	Ägypten
+de-DE	region	long	ES	Spanien
+de-DE	region	long	FI	Finnland
+de-DE	region	long	FR	Frankreich
+de-DE	region	long	GB	Vereinigtes Königreich
+de-DE	region	long	GR	Griechenland
+de-DE	region	long	HK	Sonderverwaltungsregion Hongkong
+de-DE	region	long	HU	Ungarn
+de-DE	region	long	ID	Indonesien
+de-DE	region	long	IE	Irland
+de-DE	region	long	IL	Israel
+de-DE	region	long	IN	Indien
+de-DE	region	long	IR	Iran
+de-DE	region	long	IT	Italien
+de-DE	region	long	JP	Japan
+de-DE	region	long	KR	Südkorea
+de-DE	region	long	MX	Mexiko
+de-DE	region	long	NL	Niederlande
+de-DE	region	long	NO	Norwegen
+de-DE	region	long	NZ	Neuseeland
+de-DE	region	long	PE	Peru
+de-DE	region	long	PH	Philippinen
+de-DE	region	long	PK	Pakistan
+de-DE	region	long	PL	Polen
+de-DE	region	long	PT	Portugal
+de-DE	region	long	RO	Rumänien
+de-DE	region	long	RU	Russland
+de-DE	region	long	SA	Saudi-Arabien
+de-DE	region	long	SE	Schweden
+de-DE	region	long	SG	Singapur
+de-DE	region	long	TH	Thailand
+de-DE	region	long	TR	Türkei
+de-DE	region	long	TW	Taiwan
+de-DE	region	long	UA	Ukraine
+de-DE	region	long	US	Vereinigte Staaten
+de-DE	region	long	VE	Venezuela
+de-DE	region	long	VN	Vietnam
+de-DE	region	long	ZA	Südafrika
+de-DE	region	long	ZZ	Unbekannte Region
+de-DE	region	short	GB	UK
+de-DE	region	short	HK	Hongkong
+de-DE	region	short	US	USA
+de-DE	region	narrow	GB	UK
+de-DE	region	narrow	HK	Hongkong
+de-DE	region	narrow	US	USA
+de-DE	script	long	Arab	Arabisch
+de-DE	script	long	Armn	Armenisch
+de-DE	script	long	Beng	Bengalisch
+de-DE	script	long	Cyrl	Kyrillisch
+de-DE	script	long	Deva	Devanagari
+de-DE	script	long	Grek	Griechisch
+de-DE	script	long	Hang	Hangul
+de-DE	script	long	Hans	Vereinfacht
+de-DE	script	long	Hant	Traditionell
+de-DE	script	long	Hebr	Hebräisch
+de-DE	script	long	Hira	Hiragana
+de-DE	script	long	Jpan	Japanisch
+de-DE	script	long	Kana	Katakana
+de-DE	script	long	Kore	Koreanisch
+de-DE	script	long	Latn	Lateinisch
+de-DE	script	long	Taml	Tamilisch
+de-DE	script	long	Zyyy	Unbestimmt
+de-DE	script	long	Zzzz	Unbekannte Schrift
+de-DE	currency	long	AED	VAE-Dirham
+de-DE	currency	long	ARS	Argentinischer Peso
+de-DE	currency	long	AUD	Australischer Dollar
+de-DE	currency	long	BRL	Brasilianischer Real
+de-DE	currency	long	CAD	Kanadischer Dollar
+de-DE	currency	long	CHF	Schweizer Franken
+de-DE	currency	long	CNY	Renminbi Yuan
+de-DE	currency	long	CZK	Tschechische Krone
+de-DE	currency	long	DKK	Dänische Krone
+de-DE	currency	long	EUR	Euro
+de-DE	currency	long	GBP	Britisches Pfund
+de-DE	currency	long	HKD	Hongkong-Dollar
+de-DE	currency	long	HUF	Ungarischer Forint
+de-DE	currency	long	IDR	Indonesische Rupiah
+de-DE	currency	long	ILS	Israelischer Neuer Schekel
+de-DE	currency	long	INR	Indische Rupie
+de-DE	currency	long	JPY	Japanischer Yen
+de-DE	currency	long	KRW	Südkoreanischer Won
+de-DE	currency	long	MXN	Mexikanischer Peso
+de-DE	currency	long	NOK	Norwegische Krone
+de-DE	currency	long	NZD	Neuseeland-Dollar
+de-DE	currency	long	PLN	Polnischer Złoty
+de-DE	currency	long	RUB	Russischer Rubel
+de-DE	currency	long	SEK	Schwedische Krone
+de-DE	currency	long	SGD	Singapur-Dollar
+de-DE	currency	long	THB	Thailändischer Baht
+de-DE	currency	long	TRY	Türkische Lira
+de-DE	currency	long	TWD	Neuer Taiwan-Dollar
+de-DE	currency	long	USD	US-Dollar
+de-DE	currency	long	XXX	Unbekannte Währung
+de-DE	currency	long	ZAR	Südafrikanischer Rand
+de-DE	currency	short	AED	AED
+de-DE	currency	short	ARS	ARS
+de-DE	currency	short	AUD	AU$
+de-DE	currency	short	BRL	R$
+de-DE	currency	short	CAD	CA$
+de-DE	currency	short	CHF	CHF
+de-DE	currency	short	CNY	CN¥
+de-DE	currency	short	CZK	CZK
+de-DE	currency	short	DKK	DKK
+de-DE	currency	short	EUR	€
+de-DE	currency	short	GBP	£
+de-DE	currency	short	HKD	HK$
+de-DE	currency	short	HUF	HUF
+de-DE	currency	short	IDR	IDR
+de-DE	currency	short	ILS	₪
+de-DE	currency	short	INR	₹
+de-DE	currency	short	JPY	¥
+de-DE	currency	short	KRW	₩
+de-DE	currency	short	MXN	MX$
+de-DE	currency	short	NOK	NOK
+de-DE	currency	short	NZD	NZ$
+de-DE	currency	short	PLN	PLN
+de-DE	currency	short	RUB	RUB
+de-DE	currency	short	SEK	SEK
+de-DE	currency	short	SGD	SGD
+de-DE	currency	short	THB	฿
+de-DE	currency	short	TRY	TRY
+de-DE	currency	short	TWD	NT$
+de-DE	currency	short	USD	$
+de-DE	currency	short	XXX	XXX
+de-DE	currency	short	ZAR	ZAR
+de-DE	currency	narrow	AED	AED
+de-DE	currency	narrow	ARS	$
+de-DE	currency	narrow	AUD	$
+de-DE	currency	narrow	BRL	R$
+de-DE	currency	narrow	CAD	$
+de-DE	currency	narrow	CHF	CHF
+de-DE	currency	narrow	CNY	¥
+de-DE	currency	narrow	CZK	Kč
+de-DE	currency	narrow	DKK	kr
+de-DE	currency	narrow	EUR	€
+de-DE	currency	narrow	GBP	£
+de-DE	currency	narrow	HKD	$
+de-DE	currency	narrow	HUF	Ft
+de-DE	currency	narrow	IDR	Rp
+de-DE	currency	narrow	ILS	₪
+de-DE	currency	narrow	INR	₹
+de-DE	currency	narrow	JPY	¥
+de-DE	currency	narrow	KRW	₩
+de-DE	currency	narrow	MXN	$
+de-DE	currency	narrow	NOK	kr
+de-DE	currency	narrow	NZD	$
+de-DE	currency	narrow	PLN	zł
+de-DE	currency	narrow	RUB	₽
+de-DE	currency	narrow	SEK	kr
+de-DE	currency	narrow	SGD	$
+de-DE	currency	narrow	THB	฿
+de-DE	currency	narrow	TRY	₺
+de-DE	currency	narrow	TWD	NT$
+de-DE	currency	narrow	USD	$
+de-DE	currency	narrow	XXX	XXX
+de-DE	currency	narrow	ZAR	R
+de-DE	calendar	long	buddhist	Buddhistischer Kalender
+de-DE	calendar	long	chinese	Chinesischer Kalender
+de-DE	calendar	long	coptic	Koptischer Kalender
+de-DE	calendar	long	dangi	Dangi-Kalender
+de-DE	calendar	long	ethioaa	Äthiopischer Amätä-Aläm-Kalender
+de-DE	calendar	long	ethiopic	Äthiopischer Kalender
+de-DE	calendar	long	gregory	Gregorianischer Kalender
+de-DE	calendar	long	hebrew	Jüdischer Kalender
+de-DE	calendar	long	indian	Indischer Nationalkalender
+de-DE	calendar	long	islamic	Hidschra-Kalender
+de-DE	calendar	long	islamic-civil	Hidschra-Kalender (tabellarisch, nicht-astronomisch)
+de-DE	calendar	long	islamic-umalqura	Hidschra-Kalender (Umm al-Qura)
+de-DE	calendar	long	iso8601	ISO-8601-Kalender
+de-DE	calendar	long	japanese	Japanischer Kalender
+de-DE	calendar	long	persian	Persischer Kalender
+de-DE	calendar	long	roc	Minguo-Kalender
+de-DE	dateTimeField	long	era	Epoche
+de-DE	dateTimeField	long	year	Jahr
+de-DE	dateTimeField	long	quarter	Quartal
+de-DE	dateTimeField	long	month	Monat
+de-DE	dateTimeField	long	weekOfYear	Woche
+de-DE	dateTimeField	long	weekday	Wochentag
+de-DE	dateTimeField	long	day	Tag
+de-DE	dateTimeField	long	dayPeriod	Tageshälfte
+de-DE	dateTimeField	long	hour	Stunde
+de-DE	dateTimeField	long	minute	Minute
+de-DE	dateTimeField	long	second	Sekunde
+de-DE	dateTimeField	long	timeZoneName	Zeitzone
+de-DE	dateTimeField	short	era	Ep.
+de-DE	dateTimeField	short	quarter	Quart.
+de-DE	dateTimeField	short	month	Mon.
+de-DE	dateTimeField	short	hour	Std.
+de-DE	dateTimeField	short	minute	Min.
+de-DE	dateTimeField	short	second	Sek.
+de-DE	dateTimeField	narrow	era	E
+de-DE	dateTimeField	narrow	year	J
+de-DE	dateTimeField	narrow	quarter	Q
+de-DE	dateTimeField	narrow	month	M
+de-DE	dateTimeField	narrow	weekOfYear	W
+de-DE	dateTimeField	narrow	weekday	Wochent.
+de-DE	dateTimeField	narrow	dayPeriod	Tagesh.
+de-DE	dateTimeField	narrow	hour	Std.
+de-DE	dateTimeField	narrow	minute	Min.
+de-DE	dateTimeField	narrow	second	Sek.
+de-DE	dateTimeField	narrow	timeZoneName	Zeitz.
+es	language	long	af	Afrikáans
+es	language	long	am	Amárico
+es	language	long	ar	Árabe
+es	language	long	bg	Búlgaro
+es	language	long	bn	Bengalí
+es	language	long	ca	Catalán
+es	language	long	cs	Checo
+es	language	long	da	Danés
+es	language	long	de	Alemán
+es	language	long	de-AT	Alemán austríaco
+es	language	long	de-CH	Alto alemán suizo
+es	language	long	el	Griego
+es	language	long	en	Inglés
+es	language	long	en-AU	Inglés australiano
+es	language	long	en-CA	Inglés canadiense
+es	language	long	en-GB	Inglés británico
+es	language	long	en-US	Inglés estadounidense
+es	language	long	es	Español
+es	language	long	es-419	Español latinoamericano
+es	language	long	es-ES	Español de España
+es	language	long	es-MX	Español de México
+es	language	long	et	Estonio
+es	language	long	fa	Persa
+es	language	long	fi	Finés
+es	language	long	fr	Francés
+es	language	long	fr-CA	Francés canadiense
+es	language	long	fr-CH	Francés suizo
+es	language	long	he	Hebreo
+es	language	long	hi	Hindi
+es	language	long	hr	Croata
+es	language	long	hu	Húngaro
+es	language	long	id	Indonesio
+es	language	long	it	Italiano
+es	language	long	ja	Japonés
+es	language	long	ko	Coreano
+es	language	long	lt	Lituano
+es	language	long	lv	Letón
+es	language	long	ms	Malayo
+es	language	long	nb	Noruego bokmal
+es	language	long	nl	Neerlandés
+es	language	long	nl-BE	Flamenco
+es	language	long	pl	Polaco
+es	language	long	pt	Portugués
+es	language	long	pt-BR	Portugués de Brasil
+es	language	long	pt-PT	Portugués de Portugal
+es	language	long	ro	Rumano
+es	language	long	ru	Ruso
+es	language	long	sk	Eslovaco
+es	language	long	sl	Esloveno
+es	language	long	sr	Serbio
+es	language	long	sv	Sueco
+es	language	long	sw	Suajili
+es	language	long	ta	Tamil
+es	language	long	th	Tailandés
+es	language	long	tr	Turco
+es	language	long	uk	Ucraniano
+es	language	long	ur	Urdu
+es	language	long	vi	Vietnamita
+es	language	long	zh	Chino
+es	language	long	zh-Hans	Chino simplificado
+es	language	long	zh-Hant	Chino tradicional
+es	language	short	en-GB	Inglés (RU)
+es	language	short	en-US	Inglés (EE. UU.)
+es	language	narrow	en-GB	Inglés (RU)
+es	language	narrow	en-US	Inglés (EE. UU.)
+es	language-standard	long	de-AT	Alemán (Austria)
+es	language-standard	long	de-CH	Alemán (Suiza)
+es	language-standard	long	en-AU	Inglés (Australia)
+es	language-standard	long	en-CA	Inglés (Canadá)
+es	language-standard	long	en-GB	Inglés (Reino Unido)
+es	language-standard	long	en-US	Inglés (Estados Unidos)
+es	language-standard	long	es-419	Español (Latinoamérica)
+es	language-standard	long	es-ES	Español (España)
+es	language-standard	long	es-MX	Español (México)
+es	language-standard	long	fr-CA	Francés (Canadá)
+es	language-standard	long	fr-CH	Francés (Suiza)
+es	language-standard	long	nl-BE	Neerlandés (Bélgica)
+es	language-standard	long	pt-BR	Portugués (Brasil)
+es	language-standard	long	pt-PT	Portugués (Portugal)
+es	language-standard	long	zh-Hans	Chino (simplificado)
+es	language-standard	long	zh-Hant	Chino (tradicional)
+es	language-standard	short	de-AT	Alemán (Austria)
+es	language-standard	short	de-CH	Alemán (Suiza)
+es	language-standard	short	en-AU	Inglés (Australia)
+es	language-standard	short	en-CA	Inglés (Canadá)
+es	language-standard	short	es-419	Español (Latinoamérica)
+es	language-standard	short	es-ES	Español (España)
+es	language-standard	short	es-MX	Español (México)
+es	language-standard	short	fr-CA	Francés (Canadá)
+es	language-standard	short	fr-CH	Francés (Suiza)
+es	language-standard	short	nl-BE	Neerlandés (Bélgica)
+es	language-standard	short	pt-BR	Portugués (Brasil)
+es	language-standard	short	pt-PT	Portugués (Portugal)
+es	language-standard	short	zh-Hans	Chino (simplificado)
+es	language-standard	short	zh-Hant	Chino (tradicional)
+es	language-standard	narrow	de-AT	Alemán (Austria)
+es	language-standard	narrow	de-CH	Alemán (Suiza)
+es	language-standard	narrow	en-AU	Inglés (Australia)
+es	language-standard	narrow	en-CA	Inglés (Canadá)
+es	language-standard	narrow	es-419	Español (Latinoamérica)
+es	language-standard	narrow	es-ES	Español (España)
+es	language-standard	narrow	es-MX	Español (México)
+es	language-standard	narrow	fr-CA	Francés (Canadá)
+es	language-standard	narrow	fr-CH	Francés (Suiza)
+es	language-standard	narrow	nl-BE	Neerlandés (Bélgica)
+es	language-standard	narrow	pt-BR	Portugués (Brasil)
+es	language-standard	narrow	pt-PT	Portugués (Portugal)
+es	language-standard	narrow	zh-Hans	Chino (simplificado)
+es	language-standard	narrow	zh-Hant	Chino (tradicional)
+es	region	long	001	Mundo
+es	region	long	150	Europa
+es	region	long	419	Latinoamérica
+es	region	long	AE	Emiratos Árabes Unidos
+es	region	long	AR	Argentina
+es	region	long	AT	Austria
+es	region	long	AU	Australia
+es	region	long	BE	Bélgica
+es	region	long	BR	Brasil
+es	region	long	CA	Canadá
+es	region	long	CH	Suiza
+es	region	long	CL	Chile
+es	region	long	CN	China
+es	region	long	CO	Colombia
+es	region	long	CZ	Chequia
+es	region	long	DE	Alemania
+es	region	long	DK	Dinamarca
+es	region	long	EG	Egipto
+es	region	long	ES	España
+es	region	long	FI	Finlandia
+es	region	long	FR	Francia
+es	region	long	GB	Reino Unido
+es	region	long	GR	Grecia
+es	region	long	HK	RAE de Hong Kong (China)
+es	region	long	HU	Hungría
+es	region	long	ID	Indonesia
+es	region	long	IE	Irlanda
+es	region	long	IL	Israel
+es	region	long	IN	India
+es	region	long	IR	Irán
+es	region	long	IT	Italia
+es	region	long	JP	Japón
+es	region	long	KR	Corea del Sur
+es	region	long	MX	México
+es	region	long	NL	Países Bajos
+es	region	long	NO	Noruega
+es	region	long	NZ	Nueva Zelanda
+es	region	long	PE	Perú
+es	region	long	PH	Filipinas
+es	region	long	PK	Pakistán
+es	region	long	PL	Polonia
+es	region	long	PT	Portugal
+es	region	long	RO	Rumanía
+es	region	long	RU	Rusia
+es	region	long	SA	Arabia Saudí
+es	region	long	SE	Suecia
+es	region	long	SG	Singapur
+es	region	long	TH	Tailandia
+es	region	long	TR	Turquía
+es	region	long	TW	Taiwán
+es	region	long	UA	Ucrania
+es	region	long	US	Estados Unidos
+es	region	long	VE	Venezuela
+es	region	long	VN	Vietnam
+es	region	long	ZA	Sudáfrica
+es	region	long	ZZ	Región desconocida
+es	region	short	GB	RU
+es	region	short	HK	Hong Kong
+es	region	short	US	EE. UU.
+es	region	narrow	GB	RU
+es	region	narrow	HK	Hong Kong
+es	region	narrow	US	EE. UU.
+es	script	long	Arab	árabe
+es	script	long	Armn	armenio
+es	script	long	Beng	bengalí
+es	script	long	Cyrl	cirílico
+es	script	long	Deva	devanagari
+es	script	long	Grek	griego
+es	script	long	Hang	hangul
+es	script	long	Hans	simplificado
+es	script	long	Hant	tradicional
+es	script	long	Hebr	hebreo
+es	script	long	Hira	hiragana
+es	script	long	Jpan	japonés
+es	script	long	Kana	katakana
+es	script	long	Kore	coreano
+es	script	long	Latn	latino
+es	script	long	Taml	tamil
+es	script	long	Thai	tailandés
+es	script	long	Zyyy	común
+es	script	long	Zzzz	alfabeto desconocido
+es	currency	long	AED	dírham de los Emiratos Árabes Unidos
+es	currency	long	ARS	peso argentino
+es	currency	long	AUD	dólar australiano
+es	currency	long	BRL	real brasileño
+es	currency	long	CAD	dólar canadiense
+es	currency	long	CHF	franco suizo
+es	currency	long	CNY	yuan renminbi
+es	currency	long	CZK	corona checa
+es	currency	long	DKK	corona danesa
+es	currency	long	EUR	euro
+es	currency	long	GBP	libra esterlina
+es	currency	long	HKD	dólar hongkonés
+es	currency	long	HUF	forinto húngaro
+es	currency	long	IDR	rupia indonesia
+es	currency	long	ILS	nuevo séquel israelí
+es	currency	long	INR	rupia india
+es	currency	long	JPY	yen japonés
+es	currency	long	KRW	won surcoreano
+es	currency	long	MXN	peso mexicano
+es	currency	long	NOK	corona noruega
+es	currency	long	NZD	dólar neozelandés
+es	currency	long	PLN	esloti polaco
+es	currency	long	RUB	rublo ruso
+es	currency	long	SEK	corona sueca
+es	currency	long	SGD	dólar singapurense
+es	currency	long	THB	bat tailandés
+es	currency	long	TRY	lira turca
+es	currency	long	TWD	nuevo dólar taiwanés
+es	currency	long	USD	dólar estadounidense
+es	currency	long	XXX	moneda desconocida
+es	currency	long	ZAR	rand sudafricano
+es	currency	short	AED	AED
+es	currency	short	ARS	ARS
+es	currency	short	AUD	AUD
+es	currency	short	BRL	BRL
+es	currency	short	CAD	CAD
+es	currency	short	CHF	CHF
+es	currency	short	CNY	CNY
+es	currency	short	CZK	CZK
+es	currency	short	DKK	DKK
+es	currency	short	EUR	€
+es	currency	short	GBP	GBP
+es	currency	short	HKD	HKD
+es	currency	short	HUF	HUF
+es	currency	short	IDR	IDR
+es	currency	short	ILS	ILS
+es	currency	short	INR	INR
+es	currency	short	JPY	JPY
+es	currency	short	KRW	KRW
+es	currency	short	MXN	MXN
+es	currency	short	NOK	NOK
+es	currency	short	NZD	NZD
+es	currency	short	PLN	PLN
+es	currency	short	RUB	RUB
+es	currency	short	SEK	SEK
+es	currency	short	SGD	SGD
+es	currency	short	THB	฿
+es	currency	short	TRY	TRY
+es	currency	short	TWD	TWD
+es	currency	short	USD	US$
+es	currency	short	XXX	¤
+es	currency	short	ZAR	ZAR
+es	currency	narrow	AED	AED
+es	currency	narrow	ARS	$
+es	currency	narrow	AUD	$
+es	currency	narrow	BRL	R$
+es	currency	narrow	CAD	$
+es	currency	narrow	CHF	CHF
+es	currency	narrow	CNY	¥
+es	currency	narrow	CZK	Kč
+es	currency	narrow	DKK	kr
+es	currency	narrow	EUR	€
+es	currency	narrow	GBP	£
+es	currency	narrow	HKD	$
+es	currency	narrow	HUF	Ft
+es	currency	narrow	IDR	Rp
+es	currency	narrow	ILS	₪
+es	currency	narrow	INR	₹
+es	currency	narrow	JPY	¥
+es	currency	narrow	KRW	₩
+es	currency	narrow	MXN	$
+es	currency	narrow	NOK	kr
+es	currency	narrow	NZD	$
+es	currency	narrow	PLN	zł
+es	currency	narrow	RUB	₽
+es	currency	narrow	SEK	kr
+es	currency	narrow	SGD	$
+es	currency	narrow	THB	฿
+es	currency	narrow	TRY	₺
+es	currency	narrow	TWD	NT$
+es	currency	narrow	USD	$
+es	currency	narrow	XXX	¤
+es	currency	narrow	ZAR	R
+es	calendar	long	buddhist	calendario budista
+es	calendar	long	chinese	calendario chino
+es	calendar	long	coptic	calendario cóptico
+es	calendar	long	dangi	calendario dangi
+es	calendar	long	ethioaa	calendario etíope Amete Alem
+es	calendar	long	ethiopic	calendario etíope
+es	calendar	long	gregory	calendario gregoriano
+es	calendar	long	hebrew	calendario hebreo
+es	calendar	long	indian	calendario nacional hindú
+es	calendar	long	islamic	calendario hijri
+es	calendar	long	islamic-civil	calendario hijri tabular
+es	calendar	long	islamic-umalqura	calendario hijri Umm al-Qura
+es	calendar	long	iso8601	calendario ISO-8601
+es	calendar	long	japanese	calendario japonés
+es	calendar	long	persian	calendario persa
+es	calendar	long	roc	calendario de la República de China
+es	dateTimeField	long	era	era
+es	dateTimeField	long	year	año
+es	dateTimeField	long	quarter	trimestre
+es	dateTimeField	long	month	mes
+es	dateTimeField	long	weekOfYear	semana
+es	dateTimeField	long	weekday	día de la semana
+es	dateTimeField	long	day	día
+es	dateTimeField	long	dayPeriod	a. m./p. m.
+es	dateTimeField	long	hour	hora
+es	dateTimeField	long	minute	minuto
+es	dateTimeField	long	second	segundo
+es	dateTimeField	long	timeZoneName	zona horaria
+es	dateTimeField	short	year	a
+es	dateTimeField	short	quarter	trim.
+es	dateTimeField	short	month	m
+es	dateTimeField	short	weekOfYear	sem.
+es	dateTimeField	short	weekday	día de sem.
+es	dateTimeField	short	day	d
+es	dateTimeField	short	hour	h
+es	dateTimeField	short	minute	min
+es	dateTimeField	short	second	s
+es	dateTimeField	short	timeZoneName	zona
+es	dateTimeField	narrow	year	a
+es	dateTimeField	narrow	quarter	trim.
+es	dateTimeField	narrow	month	m
+es	dateTimeField	narrow	weekOfYear	sem.
+es	dateTimeField	narrow	weekday	día de sem.
+es	dateTimeField	narrow	day	d
+es	dateTimeField	narrow	hour	h
+es	dateTimeField	narrow	minute	min
+es	dateTimeField	narrow	second	s
+es	dateTimeField	narrow	timeZoneName	zona
+es-ES	language	long	af	Afrikáans
+es-ES	language	long	am	Amárico
+es-ES	language	long	ar	Árabe
+es-ES	language	long	bg	Búlgaro
+es-ES	language	long	bn	Bengalí
+es-ES	language	long	ca	Catalán
+es-ES	language	long	cs	Checo
+es-ES	language	long	da	Danés
+es-ES	language	long	de	Alemán
+es-ES	language	long	de-AT	Alemán austríaco
+es-ES	language	long	de-CH	Alto alemán suizo
+es-ES	language	long	el	Griego
+es-ES	language	long	en	Inglés
+es-ES	language	long	en-AU	Inglés australiano
+es-ES	language	long	en-CA	Inglés canadiense
+es-ES	language	long	en-GB	Inglés británico
+es-ES	language	long	en-US	Inglés estadounidense
+es-ES	language	long	es	Español
+es-ES	language	long	es-419	Español latinoamericano
+es-ES	language	long	es-ES	Español de España
+es-ES	language	long	es-MX	Español de México
+es-ES	language	long	et	Estonio
+es-ES	language	long	fa	Persa
+es-ES	language	long	fi	Finés
+es-ES	language	long	fr	Francés
+es-ES	language	long	fr-CA	Francés canadiense
+es-ES	language	long	fr-CH	Francés suizo
+es-ES	language	long	he	Hebreo
+es-ES	language	long	hi	Hindi
+es-ES	language	long	hr	Croata
+es-ES	language	long	hu	Húngaro
+es-ES	language	long	id	Indonesio
+es-ES	language	long	it	Italiano
+es-ES	language	long	ja	Japonés
+es-ES	language	long	ko	Coreano
+es-ES	language	long	lt	Lituano
+es-ES	language	long	lv	Letón
+es-ES	language	long	ms	Malayo
+es-ES	language	long	nb	Noruego bokmal
+es-ES	language	long	nl	Neerlandés
+es-ES	language	long	nl-BE	Flamenco
+es-ES	language	long	pl	Polaco
+es-ES	language	long	pt	Portugués
+es-ES	language	long	pt-BR	Portugués de Brasil
+es-ES	language	long	pt-PT	Portugués de Portugal
+es-ES	language	long	ro	Rumano
+es-ES	language	long	ru	Ruso
+es-ES	language	long	sk	Eslovaco
+es-ES	language	long	sl	Esloveno
+es-ES	language	long	sr	Serbio
+es-ES	language	long	sv	Sueco
+es-ES	language	long	sw	Suajili
+es-ES	language	long	ta	Tamil
+es-ES	language	long	th	Tailandés
+es-ES	language	long	tr	Turco
+es-ES	language	long	uk	Ucraniano
+es-ES	language	long	ur	Urdu
+es-ES	language	long	vi	Vietnamita
+es-ES	language	long	zh	Chino
+es-ES	language	long	zh-Hans	Chino simplificado
+es-ES	language	long	zh-Hant	Chino tradicional
+es-ES	language	short	en-GB	Inglés (RU)
+es-ES	language	short	en-US	Inglés (EE. UU.)
+es-ES	language	narrow	en-GB	Inglés (RU)
+es-ES	language	narrow	en-US	Inglés (EE. UU.)
+es-ES	language-standard	long	de-AT	Alemán (Austria)
+es-ES	language-standard	long	de-CH	Alemán (Suiza)
+es-ES	language-standard	long	en-AU	Inglés (Australia)
+es-ES	language-standard	long	en-CA	Inglés (Canadá)
+es-ES	language-standard	long	en-GB	Inglés (Reino Unido)
+es-ES	language-standard	long	en-US	Inglés (Estados Unidos)
+es-ES	language-standard	long	es-419	Español (Latinoamérica)
+es-ES	language-standard	long	es-ES	Español (España)
+es-ES	language-standard	long	es-MX	Español (México)
+es-ES	language-standard	long	fr-CA	Francés (Canadá)
+es-ES	language-standard	long	fr-CH	Francés (Suiza)
+es-ES	language-standard	long	nl-BE	Neerlandés (Bélgica)
+es-ES	language-standard	long	pt-BR	Portugués (Brasil)
+es-ES	language-standard	long	pt-PT	Portugués (Portugal)
+es-ES	language-standard	long	zh-Hans	Chino (simplificado)
+es-ES	language-standard	long	zh-Hant	Chino (tradicional)
+es-ES	language-standard	short	de-AT	Alemán (Austria)
+es-ES	language-standard	short	de-CH	Alemán (Suiza)
+es-ES	language-standard	short	en-AU	Inglés (Australia)
+es-ES	language-standard	short	en-CA	Inglés (Canadá)
+es-ES	language-standard	short	es-419	Español (Latinoamérica)
+es-ES	language-standard	short	es-ES	Español (España)
+es-ES	language-standard	short	es-MX	Español (México)
+es-ES	language-standard	short	fr-CA	Francés (Canadá)
+es-ES	language-standard	short	fr-CH	Francés (Suiza)
+es-ES	language-standard	short	nl-BE	Neerlandés (Bélgica)
+es-ES	language-standard	short	pt-BR	Portugués (Brasil)
+es-ES	language-standard	short	pt-PT	Portugués (Portugal)
+es-ES	language-standard	short	zh-Hans	Chino (simplificado)
+es-ES	language-standard	short	zh-Hant	Chino (tradicional)
+es-ES	language-standard	narrow	de-AT	Alemán (Austria)
+es-ES	language-standard	narrow	de-CH	Alemán (Suiza)
+es-ES	language-standard	narrow	en-AU	Inglés (Australia)
+es-ES	language-standard	narrow	en-CA	Inglés (Canadá)
+es-ES	language-standard	narrow	es-419	Español (Latinoamérica)
+es-ES	language-standard	narrow	es-ES	Español (España)
+es-ES	language-standard	narrow	es-MX	Español (México)
+es-ES	language-standard	narrow	fr-CA	Francés (Canadá)
+es-ES	language-standard	narrow	fr-CH	Francés (Suiza)
+es-ES	language-standard	narrow	nl-BE	Neerlandés (Bélgica)
+es-ES	language-standard	narrow	pt-BR	Portugués (Brasil)
+es-ES	language-standard	narrow	pt-PT	Portugués (Portugal)
+es-ES	language-standard	narrow	zh-Hans	Chino (simplificado)
+es-ES	language-standard	narrow	zh-Hant	Chino (tradicional)
+es-ES	region	long	001	Mundo
+es-ES	region	long	150	Europa
+es-ES	region	long	419	Latinoamérica
+es-ES	region	long	AE	Emiratos Árabes Unidos
+es-ES	region	long	AR	Argentina
+es-ES	region	long	AT	Austria
+es-ES	region	long	AU	Australia
+es-ES	region	long	BE	Bélgica
+es-ES	region	long	BR	Brasil
+es-ES	region	long	CA	Canadá
+es-ES	region	long	CH	Suiza
+es-ES	region	long	CL	Chile
+es-ES	region	long	CN	China
+es-ES	region	long	CO	Colombia
+es-ES	region	long	CZ	Chequia
+es-ES	region	long	DE	Alemania
+es-ES	region	long	DK	Dinamarca
+es-ES	region	long	EG	Egipto
+es-ES	region	long	ES	España
+es-ES	region	long	FI	Finlandia
+es-ES	region	long	FR	Francia
+es-ES	region	long	GB	Reino Unido
+es-ES	region	long	GR	Grecia
+es-ES	region	long	HK	RAE de Hong Kong (China)
+es-ES	region	long	HU	Hungría
+es-ES	region	long	ID	Indonesia
+es-ES	region	long	IE	Irlanda
+es-ES	region	long	IL	Israel
+es-ES	region	long	IN	India
+es-ES	region	long	IR	Irán
+es-ES	region	long	IT	Italia
+es-ES	region	long	JP	Japón
+es-ES	region	long	KR	Corea del Sur
+es-ES	region	long	MX	México
+es-ES	region	long	NL	Países Bajos
+es-ES	region	long	NO	Noruega
+es-ES	region	long	NZ	Nueva Zelanda
+es-ES	region	long	PE	Perú
+es-ES	region	long	PH	Filipinas
+es-ES	region	long	PK	Pakistán
+es-ES	region	long	PL	Polonia
+es-ES	region	long	PT	Portugal
+es-ES	region	long	RO	Rumanía
+es-ES	region	long	RU	Rusia
+es-ES	region	long	SA	Arabia Saudí
+es-ES	region	long	SE	Suecia
+es-ES	region	long	SG	Singapur
+es-ES	region	long	TH	Tailandia
+es-ES	region	long	TR	Turquía
+es-ES	region	long	TW	Taiwán
+es-ES	region	long	UA	Ucrania
+es-ES	region	long	US	Estados Unidos
+es-ES	region	long	VE	Venezuela
+es-ES	region	long	VN	Vietnam
+es-ES	region	long	ZA	Sudáfrica
+es-ES	region	long	ZZ	Región desconocida
+es-ES	region	short	GB	RU
+es-ES	region	short	HK	Hong Kong
+es-ES	region	short	US	EE. UU.
+es-ES	region	narrow	GB	RU
+es-ES	region	narrow	HK	Hong Kong
+es-ES	region	narrow	US	EE. UU.
+es-ES	script	long	Arab	árabe
+es-ES	script	long	Armn	armenio
+es-ES	script	long	Beng	bengalí
+es-ES	script	long	Cyrl	cirílico
+es-ES	script	long	Deva	devanagari
+es-ES	script	long	Grek	griego
+es-ES	script	long	Hang	hangul
+es-ES	script	long	Hans	simplificado
+es-ES	script	long	Hant	tradicional
+es-ES	script	long	Hebr	hebreo
+es-ES	script	long	Hira	hiragana
+es-ES	script	long	Jpan	japonés
+es-ES	script	long	Kana	katakana
+es-ES	script	long	Kore	coreano
+es-ES	script	long	Latn	latino
+es-ES	script	long	Taml	tamil
+es-ES	script	long	Thai	tailandés
+es-ES	script	long	Zyyy	común
+es-ES	script	long	Zzzz	alfabeto desconocido
+es-ES	currency	long	AED	dírham de los Emiratos Árabes Unidos
+es-ES	currency	long	ARS	peso argentino
+es-ES	currency	long	AUD	dólar australiano
+es-ES	currency	long	BRL	real brasileño
+es-ES	currency	long	CAD	dólar canadiense
+es-ES	currency	long	CHF	franco suizo
+es-ES	currency	long	CNY	yuan renminbi
+es-ES	currency	long	CZK	corona checa
+es-ES	currency	long	DKK	corona danesa
+es-ES	currency	long	EUR	euro
+es-ES	currency	long	GBP	libra esterlina
+es-ES	currency	long	HKD	dólar hongkonés
+es-ES	currency	long	HUF	forinto húngaro
+es-ES	currency	long	IDR	rupia indonesia
+es-ES	currency	long	ILS	nuevo séquel israelí
+es-ES	currency	long	INR	rupia india
+es-ES	currency	long	JPY	yen japonés
+es-ES	currency	long	KRW	won surcoreano
+es-ES	currency	long	MXN	peso mexicano
+es-ES	currency	long	NOK	corona noruega
+es-ES	currency	long	NZD	dólar neozelandés
+es-ES	currency	long	PLN	esloti polaco
+es-ES	currency	long	RUB	rublo ruso
+es-ES	currency	long	SEK	corona sueca
+es-ES	currency	long	SGD	dólar singapurense
+es-ES	currency	long	THB	bat tailandés
+es-ES	currency	long	TRY	lira turca
+es-ES	currency	long	TWD	nuevo dólar taiwanés
+es-ES	currency	long	USD	dólar estadounidense
+es-ES	currency	long	XXX	moneda desconocida
+es-ES	currency	long	ZAR	rand sudafricano
+es-ES	currency	short	AED	AED
+es-ES	currency	short	ARS	ARS
+es-ES	currency	short	AUD	AUD
+es-ES	currency	short	BRL	BRL
+es-ES	currency	short	CAD	CAD
+es-ES	currency	short	CHF	CHF
+es-ES	currency	short	CNY	CNY
+es-ES	currency	short	CZK	CZK
+es-ES	currency	short	DKK	DKK
+es-ES	currency	short	EUR	€
+es-ES	currency	short	GBP	GBP
+es-ES	currency	short	HKD	HKD
+es-ES	currency	short	HUF	HUF
+es-ES	currency	short	IDR	IDR
+es-ES	currency	short	ILS	ILS
+es-ES	currency	short	INR	INR
+es-ES	currency	short	JPY	JPY
+es-ES	currency	short	KRW	KRW
+es-ES	currency	short	MXN	MXN
+es-ES	currency	short	NOK	NOK
+es-ES	currency	short	NZD	NZD
+es-ES	currency	short	PLN	PLN
+es-ES	currency	short	RUB	RUB
+es-ES	currency	short	SEK	SEK
+es-ES	currency	short	SGD	SGD
+es-ES	currency	short	THB	฿
+es-ES	currency	short	TRY	TRY
+es-ES	currency	short	TWD	TWD
+es-ES	currency	short	USD	US$
+es-ES	currency	short	XXX	¤
+es-ES	currency	short	ZAR	ZAR
+es-ES	currency	narrow	AED	AED
+es-ES	currency	narrow	ARS	$
+es-ES	currency	narrow	AUD	$
+es-ES	currency	narrow	BRL	R$
+es-ES	currency	narrow	CAD	$
+es-ES	currency	narrow	CHF	CHF
+es-ES	currency	narrow	CNY	¥
+es-ES	currency	narrow	CZK	Kč
+es-ES	currency	narrow	DKK	kr
+es-ES	currency	narrow	EUR	€
+es-ES	currency	narrow	GBP	£
+es-ES	currency	narrow	HKD	$
+es-ES	currency	narrow	HUF	Ft
+es-ES	currency	narrow	IDR	Rp
+es-ES	currency	narrow	ILS	₪
+es-ES	currency	narrow	INR	₹
+es-ES	currency	narrow	JPY	¥
+es-ES	currency	narrow	KRW	₩
+es-ES	currency	narrow	MXN	$
+es-ES	currency	narrow	NOK	kr
+es-ES	currency	narrow	NZD	$
+es-ES	currency	narrow	PLN	zł
+es-ES	currency	narrow	RUB	₽
+es-ES	currency	narrow	SEK	kr
+es-ES	currency	narrow	SGD	$
+es-ES	currency	narrow	THB	฿
+es-ES	currency	narrow	TRY	₺
+es-ES	currency	narrow	TWD	NT$
+es-ES	currency	narrow	USD	$
+es-ES	currency	narrow	XXX	¤
+es-ES	currency	narrow	ZAR	R
+es-ES	calendar	long	buddhist	calendario budista
+es-ES	calendar	long	chinese	calendario chino
+es-ES	calendar	long	coptic	calendario cóptico
+es-ES	calendar	long	dangi	calendario dangi
+es-ES	calendar	long	ethioaa	calendario etíope Amete Alem
+es-ES	calendar	long	ethiopic	calendario etíope
+es-ES	calendar	long	gregory	calendario gregoriano
+es-ES	calendar	long	hebrew	calendario hebreo
+es-ES	calendar	long	indian	calendario nacional hindú
+es-ES	calendar	long	islamic	calendario hijri
+es-ES	calendar	long	islamic-civil	calendario hijri tabular
+es-ES	calendar	long	islamic-umalqura	calendario hijri Umm al-Qura
+es-ES	calendar	long	iso8601	calendario ISO-8601
+es-ES	calendar	long	japanese	calendario japonés
+es-ES	calendar	long	persian	calendario persa
+es-ES	calendar	long	roc	calendario de la República de China
+es-ES	dateTimeField	long	era	era
+es-ES	dateTimeField	long	year	año
+es-ES	dateTimeField	long	quarter	trimestre
+es-ES	dateTimeField	long	month	mes
+es-ES	dateTimeField	long	weekOfYear	semana
+es-ES	dateTimeField	long	weekday	día de la semana
+es-ES	dateTimeField	long	day	día
+es-ES	dateTimeField	long	dayPeriod	a. m./p. m.
+es-ES	dateTimeField	long	hour	hora
+es-ES	dateTimeField	long	minute	minuto
+es-ES	dateTimeField	long	second	segundo
+es-ES	dateTimeField	long	timeZoneName	zona horaria
+es-ES	dateTimeField	short	year	a
+es-ES	dateTimeField	short	quarter	trim.
+es-ES	dateTimeField	short	month	m
+es-ES	dateTimeField	short	weekOfYear	sem.
+es-ES	dateTimeField	short	weekday	día de sem.
+es-ES	dateTimeField	short	day	d
+es-ES	dateTimeField	short	hour	h
+es-ES	dateTimeField	short	minute	min
+es-ES	dateTimeField	short	second	s
+es-ES	dateTimeField	short	timeZoneName	zona
+es-ES	dateTimeField	narrow	year	a
+es-ES	dateTimeField	narrow	quarter	trim.
+es-ES	dateTimeField	narrow	month	m
+es-ES	dateTimeField	narrow	weekOfYear	sem.
+es-ES	dateTimeField	narrow	weekday	día de sem.
+es-ES	dateTimeField	narrow	day	d
+es-ES	dateTimeField	narrow	hour	h
+es-ES	dateTimeField	narrow	minute	min
+es-ES	dateTimeField	narrow	second	s
+es-ES	dateTimeField	narrow	timeZoneName	zona
+fr	language	long	af	afrikaans
+fr	language	long	am	amharique
+fr	language	long	ar	arabe
+fr	language	long	bg	bulgare
+fr	language	long	bn	bengali
+fr	language	long	ca	catalan
+fr	language	long	cs	tchèque
+fr	language	long	da	danois
+fr	language	long	de	allemand
+fr	language	long	de-AT	allemand autrichien
+fr	language	long	de-CH	allemand suisse
+fr	language	long	el	grec
+fr	language	long	en	anglais
+fr	language	long	en-AU	anglais australien
+fr	language	long	en-CA	anglais canadien
+fr	language	long	en-GB	anglais britannique
+fr	language	long	en-US	anglais américain
+fr	language	long	es	espagnol
+fr	language	long	es-419	espagnol d’Amérique latine
+fr	language	long	es-ES	espagnol d’Espagne
+fr	language	long	es-MX	espagnol du Mexique
+fr	language	long	et	estonien
+fr	language	long	fa	persan
+fr	language	long	fi	finnois
+fr	language	long	fr	français
+fr	language	long	fr-CA	français canadien
+fr	language	long	fr-CH	français suisse
+fr	language	long	he	hébreu
+fr	language	long	hi	hindi
+fr	language	long	hr	croate
+fr	language	long	hu	hongrois
+fr	language	long	id	indonésien
+fr	language	long	it	italien
+fr	language	long	ja	japonais
+fr	language	long	ko	coréen
+fr	language	long	lt	lituanien
+fr	language	long	lv	letton
+fr	language	long	ms	malais
+fr	language	long	nb	norvégien bokmål
+fr	language	long	nl	néerlandais
+fr	language	long	nl-BE	flamand
+fr	language	long	pl	polonais
+fr	language	long	pt	portugais
+fr	language	long	pt-BR	portugais brésilien
+fr	language	long	pt-PT	portugais européen
+fr	language	long	ro	roumain
+fr	language	long	ru	russe
+fr	language	long	sk	slovaque
+fr	language	long	sl	slovène
+fr	language	long	sr	serbe
+fr	language	long	sv	suédois
+fr	language	long	sw	swahili
+fr	language	long	ta	tamoul
+fr	language	long	th	thaï
+fr	language	long	tr	turc
+fr	language	long	uk	ukrainien
+fr	language	long	ur	ourdou
+fr	language	long	vi	vietnamien
+fr	language	long	zh	chinois
+fr	language	long	zh-Hans	chinois simplifié
+fr	language	long	zh-Hant	chinois traditionnel
+fr	language-standard	long	de-AT	allemand (Autriche)
+fr	language-standard	long	de-CH	allemand (Suisse)
+fr	language-standard	long	en-AU	anglais (Australie)
+fr	language-standard	long	en-CA	anglais (Canada)
+fr	language-standard	long	en-GB	anglais (Royaume-Uni)
+fr	language-standard	long	en-US	anglais (États-Unis)
+fr	language-standard	long	es-419	espagnol (Amérique latine)
+fr	language-standard	long	es-ES	espagnol (Espagne)
+fr	language-standard	long	es-MX	espagnol (Mexique)
+fr	language-standard	long	fr-CA	français (Canada)
+fr	language-standard	long	fr-CH	français (Suisse)
+fr	language-standard	long	nl-BE	néerlandais (Belgique)
+fr	language-standard	long	pt-BR	portugais (Brésil)
+fr	language-standard	long	pt-PT	portugais (Portugal)
+fr	language-standard	long	zh-Hans	chinois (simplifié)
+fr	language-standard	long	zh-Hant	chinois (traditionnel)
+fr	language-standard	short	de-AT	allemand (Autriche)
+fr	language-standard	short	de-CH	allemand (Suisse)
+fr	language-standard	short	en-AU	anglais (Australie)
+fr	language-standard	short	en-CA	anglais (Canada)
+fr	language-standard	short	en-GB	anglais (R.-U.)
+fr	language-standard	short	en-US	anglais (É.-U.)
+fr	language-standard	short	es-419	espagnol (Amérique latine)
+fr	language-standard	short	es-ES	espagnol (Espagne)
+fr	language-standard	short	es-MX	espagnol (Mexique)
+fr	language-standard	short	fr-CA	français (Canada)
+fr	language-standard	short	fr-CH	français (Suisse)
+fr	language-standard	short	nl-BE	néerlandais (Belgique)
+fr	language-standard	short	pt-BR	portugais (Brésil)
+fr	language-standard	short	pt-PT	portugais (Portugal)
+fr	language-standard	short	zh-Hans	chinois (simplifié)
+fr	language-standard	short	zh-Hant	chinois (traditionnel)
+fr	language-standard	narrow	de-AT	allemand (Autriche)
+fr	language-standard	narrow	de-CH	allemand (Suisse)
+fr	language-standard	narrow	en-AU	anglais (Australie)
+fr	language-standard	narrow	en-CA	anglais (Canada)
+fr	language-standard	narrow	en-GB	anglais (R.-U.)
+fr	language-standard	narrow	en-US	anglais (É.-U.)
+fr	language-standard	narrow	es-419	espagnol (Amérique latine)
+fr	language-standard	narrow	es-ES	espagnol (Espagne)
+fr	language-standard	narrow	es-MX	espagnol (Mexique)
+fr	language-standard	narrow	fr-CA	français (Canada)
+fr	language-standard	narrow	fr-CH	français (Suisse)
+fr	language-standard	narrow	nl-BE	néerlandais (Belgique)
+fr	language-standard	narrow	pt-BR	portugais (Brésil)
+fr	language-standard	narrow	pt-PT	portugais (Portugal)
+fr	language-standard	narrow	zh-Hans	chinois (simplifié)
+fr	language-standard	narrow	zh-Hant	chinois (traditionnel)
+fr	region	long	001	Monde
+fr	region	long	150	Europe
+fr	region	long	419	Amérique latine
+fr	region	long	AE	Émirats arabes unis
+fr	region	long	AR	Argentine
+fr	region	long	AT	Autriche
+fr	region	long	AU	Australie
+fr	region	long	BE	Belgique
+fr	region	long	BR	Brésil
+fr	region	long	CA	Canada
+fr	region	long	CH	Suisse
+fr	region	long	CL	Chili
+fr	region	long	CN	Chine
+fr	region	long	CO	Colombie
+fr	region	long	CZ	Tchéquie
+fr	region	long	DE	Allemagne
+fr	region	long	DK	Danemark
+fr	region	long	EG	Égypte
+fr	region	long	ES	Espagne
+fr	region	long	FI	Finlande
+fr	region	long	FR	France
+fr	region	long	GB	Royaume-Uni
+fr	region	long	GR	Grèce
+fr	region	long	HK	R.A.S. chinoise de Hong Kong
+fr	region	long	HU	Hongrie
+fr	region	long	ID	Indonésie
+fr	region	long	IE	Irlande
+fr	region	long	IL	Israël
+fr	region	long	IN	Inde
+fr	region	long	IR	Iran
+fr	region	long	IT	Italie
+fr	region	long	JP	Japon
+fr	region	long	KR	Corée du Sud
+fr	region	long	MX	Mexique
+fr	region	long	NL	Pays-Bas
+fr	region	long	NO	Norvège
+fr	region	long	NZ	Nouvelle-Zélande
+fr	region	long	PE	Pérou
+fr	region	long	PH	Philippines
+fr	region	long	PK	Pakistan
+fr	region	long	PL	Pologne
+fr	region	long	PT	Portugal
+fr	region	long	RO	Roumanie
+fr	region	long	RU	Russie
+fr	region	long	SA	Arabie saoudite
+fr	region	long	SE	Suède
+fr	region	long	SG	Singapour
+fr	region	long	TH	Thaïlande
+fr	region	long	TR	Turquie
+fr	region	long	TW	Taïwan
+fr	region	long	UA	Ukraine
+fr	region	long	US	États-Unis
+fr	region	long	VE	Venezuela
+fr	region	long	VN	Viêt Nam
+fr	region	long	ZA	Afrique du Sud
+fr	region	long	ZZ	région inconnue
+fr	region	short	GB	R.-U.
+fr	region	short	HK	Hong Kong
+fr	region	short	US	É.-U.
+fr	region	narrow	GB	R.-U.
+fr	region	narrow	HK	Hong Kong
+fr	region	narrow	US	É.-U.
+fr	script	long	Arab	arabe
+fr	script	long	Armn	arménien
+fr	script	long	Beng	bengali
+fr	script	long	Cyrl	cyrillique
+fr	script	long	Deva	dévanagari
+fr	script	long	Grek	grec
+fr	script	long	Hang	hangûl
+fr	script	long	Hans	simplifié
+fr	script	long	Hant	traditionnel
+fr	script	long	Hebr	hébreu
+fr	script	long	Hira	hiragana
+fr	script	long	Jpan	japonais
+fr	script	long	Kana	katakana
+fr	script	long	Kore	coréen
+fr	script	long	Latn	latin
+fr	script	long	Taml	tamoul
+fr	script	long	Thai	thaï
+fr	script	long	Zyyy	commun
+fr	script	long	Zzzz	écriture inconnue
+fr	currency	long	AED	dirham des Émirats arabes unis
+fr	currency	long	ARS	peso argentin
+fr	currency	long	AUD	dollar australien
+fr	currency	long	BRL	réal brésilien
+fr	currency	long	CAD	dollar canadien
+fr	currency	long	CHF	franc suisse
+fr	currency	long	CNY	yuan renminbi chinois
+fr	currency	long	CZK	couronne tchèque
+fr	currency	long	DKK	couronne danoise
+fr	currency	long	EUR	euro
+fr	currency	long	GBP	livre sterling
+fr	currency	long	HKD	dollar de Hong Kong
+fr	currency	long	HUF	forint hongrois
+fr	currency	long	IDR	roupie indonésienne
+fr	currency	long	ILS	nouveau shekel israélien
+fr	currency	long	INR	roupie indienne
+fr	currency	long	JPY	yen japonais
+fr	currency	long	KRW	won sud-coréen
+fr	currency	long	MXN	peso mexicain
+fr	currency	long	NOK	couronne norvégienne
+fr	currency	long	NZD	dollar néo-zélandais
+fr	currency	long	PLN	zloty polonais
+fr	currency	long	RUB	rouble russe
+fr	currency	long	SEK	couronne suédoise
+fr	currency	long	SGD	dollar de Singapour
+fr	currency	long	THB	baht thaïlandais
+fr	currency	long	TRY	livre turque
+fr	currency	long	TWD	nouveau dollar taïwanais
+fr	currency	long	USD	dollar des États-Unis
+fr	currency	long	XXX	devise inconnue ou non valide
+fr	currency	long	ZAR	rand sud-africain
+fr	currency	short	AED	AED
+fr	currency	short	ARS	$AR
+fr	currency	short	AUD	$AU
+fr	currency	short	BRL	R$
+fr	currency	short	CAD	$CA
+fr	currency	short	CHF	CHF
+fr	currency	short	CNY	CNY
+fr	currency	short	CZK	CZK
+fr	currency	short	DKK	DKK
+fr	currency	short	EUR	€
+fr	currency	short	GBP	£GB
+fr	currency	short	HKD	HKD
+fr	currency	short	HUF	HUF
+fr	currency	short	IDR	IDR
+fr	currency	short	ILS	₪
+fr	currency	short	INR	₹
+fr	currency	short	JPY	JPY
+fr	currency	short	KRW	₩
+fr	currency	short	MXN	$MX
+fr	currency	short	NOK	NOK
+fr	currency	short	NZD	$NZ
+fr	currency	short	PLN	PLN
+fr	currency	short	RUB	RUB
+fr	currency	short	SEK	SEK
+fr	currency	short	SGD	$SG
+fr	currency	short	THB	THB
+fr	currency	short	TRY	TRY
+fr	currency	short	TWD	TWD
+fr	currency	short	USD	$US
+fr	currency	short	XXX	¤
+fr	currency	short	ZAR	ZAR
+fr	currency	narrow	AED	AED
+fr	currency	narrow	ARS	$
+fr	currency	narrow	AUD	$
+fr	currency	narrow	BRL	R$
+fr	currency	narrow	CAD	$
+fr	currency	narrow	CHF	CHF
+fr	currency	narrow	CNY	¥
+fr	currency	narrow	CZK	Kč
+fr	currency	narrow	DKK	kr
+fr	currency	narrow	EUR	€
+fr	currency	narrow	GBP	£
+fr	currency	narrow	HKD	$
+fr	currency	narrow	HUF	Ft
+fr	currency	narrow	IDR	Rp
+fr	currency	narrow	ILS	₪
+fr	currency	narrow	INR	₹
+fr	currency	narrow	JPY	¥
+fr	currency	narrow	KRW	₩
+fr	currency	narrow	MXN	$
+fr	currency	narrow	NOK	kr
+fr	currency	narrow	NZD	$
+fr	currency	narrow	PLN	zł
+fr	currency	narrow	RUB	₽
+fr	currency	narrow	SEK	kr
+fr	currency	narrow	SGD	$
+fr	currency	narrow	THB	฿
+fr	currency	narrow	TRY	₺
+fr	currency	narrow	TWD	NT$
+fr	currency	narrow	USD	$
+fr	currency	narrow	XXX	¤
+fr	currency	narrow	ZAR	R
+fr	calendar	long	buddhist	calendrier bouddhiste
+fr	calendar	long	chinese	calendrier chinois
+fr	calendar	long	coptic	calendrier copte
+fr	calendar	long	dangi	calendrier dangi
+fr	calendar	long	ethioaa	calendrier éthiopien Amete Alem
+fr	calendar	long	ethiopic	calendrier éthiopien
+fr	calendar	long	gregory	calendrier grégorien
+fr	calendar	long	hebrew	calendrier hébraïque
+fr	calendar	long	indian	calendrier indien
+fr	calendar	long	islamic	calendrier hégirien
+fr	calendar	long	islamic-civil	calendrier hégirien (tabulaire, époque civile)
+fr	calendar	long	islamic-tbla	calendrier hégirien (tabulaire, époque astronomique)
+fr	calendar	long	islamic-umalqura	calendrier hégirien (Umm al-Qura)
+fr	calendar	long	iso8601	calendrier ISO 8601
+fr	calendar	long	japanese	calendrier japonais
+fr	calendar	long	persian	calendrier persan
+fr	calendar	long	roc	calendrier républicain chinois
+fr	dateTimeField	long	era	ère
+fr	dateTimeField	long	year	année
+fr	dateTimeField	long	quarter	trimestre
+fr	dateTimeField	long	month	mois
+fr	dateTimeField	long	weekOfYear	semaine
+fr	dateTimeField	long	weekday	jour de la semaine
+fr	dateTimeField	long	day	jour
+fr	dateTimeField	long	dayPeriod	cadran
+fr	dateTimeField	long	hour	heure
+fr	dateTimeField	long	minute	minute
+fr	dateTimeField	long	second	seconde
+fr	dateTimeField	long	timeZoneName	fuseau horaire
+fr	dateTimeField	short	year	an
+fr	dateTimeField	short	quarter	trim.
+fr	dateTimeField	short	month	m.
+fr	dateTimeField	short	weekOfYear	sem.
+fr	dateTimeField	short	weekday	j (sem.)
+fr	dateTimeField	short	day	j
+fr	dateTimeField	short	hour	h
+fr	dateTimeField	short	minute	min
+fr	dateTimeField	short	second	s
+fr	dateTimeField	narrow	year	a
+fr	dateTimeField	narrow	quarter	trim.
+fr	dateTimeField	narrow	month	m.
+fr	dateTimeField	narrow	weekOfYear	sem.
+fr	dateTimeField	narrow	weekday	j (sem.)
+fr	dateTimeField	narrow	day	j
+fr	dateTimeField	narrow	hour	h
+fr	dateTimeField	narrow	minute	min
+fr	dateTimeField	narrow	second	s
+fr-FR	language	long	af	afrikaans
+fr-FR	language	long	am	amharique
+fr-FR	language	long	ar	arabe
+fr-FR	language	long	bg	bulgare
+fr-FR	language	long	bn	bengali
+fr-FR	language	long	ca	catalan
+fr-FR	language	long	cs	tchèque
+fr-FR	language	long	da	danois
+fr-FR	language	long	de	allemand
+fr-FR	language	long	de-AT	allemand autrichien
+fr-FR	language	long	de-CH	allemand suisse
+fr-FR	language	long	el	grec
+fr-FR	language	long	en	anglais
+fr-FR	language	long	en-AU	anglais australien
+fr-FR	language	long	en-CA	anglais canadien
+fr-FR	language	long	en-GB	anglais britannique
+fr-FR	language	long	en-US	anglais américain
+fr-FR	language	long	es	espagnol
+fr-FR	language	long	es-419	espagnol d’Amérique latine
+fr-FR	language	long	es-ES	espagnol d’Espagne
+fr-FR	language	long	es-MX	espagnol du Mexique
+fr-FR	language	long	et	estonien
+fr-FR	language	long	fa	persan
+fr-FR	language	long	fi	finnois
+fr-FR	language	long	fr	français
+fr-FR	language	long	fr-CA	français canadien
+fr-FR	language	long	fr-CH	français suisse
+fr-FR	language	long	he	hébreu
+fr-FR	language	long	hi	hindi
+fr-FR	language	long	hr	croate
+fr-FR	language	long	hu	hongrois
+fr-FR	language	long	id	indonésien
+fr-FR	language	long	it	italien
+fr-FR	language	long	ja	japonais
+fr-FR	language	long	ko	coréen
+fr-FR	language	long	lt	lituanien
+fr-FR	language	long	lv	letton
+fr-FR	language	long	ms	malais
+fr-FR	language	long	nb	norvégien bokmål
+fr-FR	language	long	nl	néerlandais
+fr-FR	language	long	nl-BE	flamand
+fr-FR	language	long	pl	polonais
+fr-FR	language	long	pt	portugais
+fr-FR	language	long	pt-BR	portugais brésilien
+fr-FR	language	long	pt-PT	portugais européen
+fr-FR	language	long	ro	roumain
+fr-FR	language	long	ru	russe
+fr-FR	language	long	sk	slovaque
+fr-FR	language	long	sl	slovène
+fr-FR	language	long	sr	serbe
+fr-FR	language	long	sv	suédois
+fr-FR	language	long	sw	swahili
+fr-FR	language	long	ta	tamoul
+fr-FR	language	long	th	thaï
+fr-FR	language	long	tr	turc
+fr-FR	language	long	uk	ukrainien
+fr-FR	language	long	ur	ourdou
+fr-FR	language	long	vi	vietnamien
+fr-FR	language	long	zh	chinois
+fr-FR	language	long	zh-Hans	chinois simplifié
+fr-FR	language	long	zh-Hant	chinois traditionnel
+fr-FR	language-standard	long	de-AT	allemand (Autriche)
+fr-FR	language-standard	long	de-CH	allemand (Suisse)
+fr-FR	language-standard	long	en-AU	anglais (Australie)
+fr-FR	language-standard	long	en-CA	anglais (Canada)
+fr-FR	language-standard	long	en-GB	anglais (Royaume-Uni)
+fr-FR	language-standard	long	en-US	anglais (États-Unis)
+fr-FR	language-standard	long	es-419	espagnol (Amérique latine)
+fr-FR	language-standard	long	es-ES	espagnol (Espagne)
+fr-FR	language-standard	long	es-MX	espagnol (Mexique)
+fr-FR	language-standard	long	fr-CA	français (Canada)
+fr-FR	language-standard	long	fr-CH	français (Suisse)
+fr-FR	language-standard	long	nl-BE	néerlandais (Belgique)
+fr-FR	language-standard	long	pt-BR	portugais (Brésil)
+fr-FR	language-standard	long	pt-PT	portugais (Portugal)
+fr-FR	language-standard	long	zh-Hans	chinois (simplifié)
+fr-FR	language-standard	long	zh-Hant	chinois (traditionnel)
+fr-FR	language-standard	short	de-AT	allemand (Autriche)
+fr-FR	language-standard	short	de-CH	allemand (Suisse)
+fr-FR	language-standard	short	en-AU	anglais (Australie)
+fr-FR	language-standard	short	en-CA	anglais (Canada)
+fr-FR	language-standard	short	en-GB	anglais (R.-U.)
+fr-FR	language-standard	short	en-US	anglais (É.-U.)
+fr-FR	language-standard	short	es-419	espagnol (Amérique latine)
+fr-FR	language-standard	short	es-ES	espagnol (Espagne)
+fr-FR	language-standard	short	es-MX	espagnol (Mexique)
+fr-FR	language-standard	short	fr-CA	français (Canada)
+fr-FR	language-standard	short	fr-CH	français (Suisse)
+fr-FR	language-standard	short	nl-BE	néerlandais (Belgique)
+fr-FR	language-standard	short	pt-BR	portugais (Brésil)
+fr-FR	language-standard	short	pt-PT	portugais (Portugal)
+fr-FR	language-standard	short	zh-Hans	chinois (simplifié)
+fr-FR	language-standard	short	zh-Hant	chinois (traditionnel)
+fr-FR	language-standard	narrow	de-AT	allemand (Autriche)
+fr-FR	language-standard	narrow	de-CH	allemand (Suisse)
+fr-FR	language-standard	narrow	en-AU	anglais (Australie)
+fr-FR	language-standard	narrow	en-CA	anglais (Canada)
+fr-FR	language-standard	narrow	en-GB	anglais (R.-U.)
+fr-FR	language-standard	narrow	en-US	anglais (É.-U.)
+fr-FR	language-standard	narrow	es-419	espagnol (Amérique latine)
+fr-FR	language-standard	narrow	es-ES	espagnol (Espagne)
+fr-FR	language-standard	narrow	es-MX	espagnol (Mexique)
+fr-FR	language-standard	narrow	fr-CA	français (Canada)
+fr-FR	language-standard	narrow	fr-CH	français (Suisse)
+fr-FR	language-standard	narrow	nl-BE	néerlandais (Belgique)
+fr-FR	language-standard	narrow	pt-BR	portugais (Brésil)
+fr-FR	language-standard	narrow	pt-PT	portugais (Portugal)
+fr-FR	language-standard	narrow	zh-Hans	chinois (simplifié)
+fr-FR	language-standard	narrow	zh-Hant	chinois (traditionnel)
+fr-FR	region	long	001	Monde
+fr-FR	region	long	150	Europe
+fr-FR	region	long	419	Amérique latine
+fr-FR	region	long	AE	Émirats arabes unis
+fr-FR	region	long	AR	Argentine
+fr-FR	region	long	AT	Autriche
+fr-FR	region	long	AU	Australie
+fr-FR	region	long	BE	Belgique
+fr-FR	region	long	BR	Brésil
+fr-FR	region	long	CA	Canada
+fr-FR	region	long	CH	Suisse
+fr-FR	region	long	CL	Chili
+fr-FR	region	long	CN	Chine
+fr-FR	region	long	CO	Colombie
+fr-FR	region	long	CZ	Tchéquie
+fr-FR	region	long	DE	Allemagne
+fr-FR	region	long	DK	Danemark
+fr-FR	region	long	EG	Égypte
+fr-FR	region	long	ES	Espagne
+fr-FR	region	long	FI	Finlande
+fr-FR	region	long	FR	France
+fr-FR	region	long	GB	Royaume-Uni
+fr-FR	region	long	GR	Grèce
+fr-FR	region	long	HK	R.A.S. chinoise de Hong Kong
+fr-FR	region	long	HU	Hongrie
+fr-FR	region	long	ID	Indonésie
+fr-FR	region	long	IE	Irlande
+fr-FR	region	long	IL	Israël
+fr-FR	region	long	IN	Inde
+fr-FR	region	long	IR	Iran
+fr-FR	region	long	IT	Italie
+fr-FR	region	long	JP	Japon
+fr-FR	region	long	KR	Corée du Sud
+fr-FR	region	long	MX	Mexique
+fr-FR	region	long	NL	Pays-Bas
+fr-FR	region	long	NO	Norvège
+fr-FR	region	long	NZ	Nouvelle-Zélande
+fr-FR	region	long	PE	Pérou
+fr-FR	region	long	PH	Philippines
+fr-FR	region	long	PK	Pakistan
+fr-FR	region	long	PL	Pologne
+fr-FR	region	long	PT	Portugal
+fr-FR	region	long	RO	Roumanie
+fr-FR	region	long	RU	Russie
+fr-FR	region	long	SA	Arabie saoudite
+fr-FR	region	long	SE	Suède
+fr-FR	region	long	SG	Singapour
+fr-FR	region	long	TH	Thaïlande
+fr-FR	region	long	TR	Turquie
+fr-FR	region	long	TW	Taïwan
+fr-FR	region	long	UA	Ukraine
+fr-FR	region	long	US	États-Unis
+fr-FR	region	long	VE	Venezuela
+fr-FR	region	long	VN	Viêt Nam
+fr-FR	region	long	ZA	Afrique du Sud
+fr-FR	region	long	ZZ	région inconnue
+fr-FR	region	short	GB	R.-U.
+fr-FR	region	short	HK	Hong Kong
+fr-FR	region	short	US	É.-U.
+fr-FR	region	narrow	GB	R.-U.
+fr-FR	region	narrow	HK	Hong Kong
+fr-FR	region	narrow	US	É.-U.
+fr-FR	script	long	Arab	arabe
+fr-FR	script	long	Armn	arménien
+fr-FR	script	long	Beng	bengali
+fr-FR	script	long	Cyrl	cyrillique
+fr-FR	script	long	Deva	dévanagari
+fr-FR	script	long	Grek	grec
+fr-FR	script	long	Hang	hangûl
+fr-FR	script	long	Hans	simplifié
+fr-FR	script	long	Hant	traditionnel
+fr-FR	script	long	Hebr	hébreu
+fr-FR	script	long	Hira	hiragana
+fr-FR	script	long	Jpan	japonais
+fr-FR	script	long	Kana	katakana
+fr-FR	script	long	Kore	coréen
+fr-FR	script	long	Latn	latin
+fr-FR	script	long	Taml	tamoul
+fr-FR	script	long	Thai	thaï
+fr-FR	script	long	Zyyy	commun
+fr-FR	script	long	Zzzz	écriture inconnue
+fr-FR	currency	long	AED	dirham des Émirats arabes unis
+fr-FR	currency	long	ARS	peso argentin
+fr-FR	currency	long	AUD	dollar australien
+fr-FR	currency	long	BRL	réal brésilien
+fr-FR	currency	long	CAD	dollar canadien
+fr-FR	currency	long	CHF	franc suisse
+fr-FR	currency	long	CNY	yuan renminbi chinois
+fr-FR	currency	long	CZK	couronne tchèque
+fr-FR	currency	long	DKK	couronne danoise
+fr-FR	currency	long	EUR	euro
+fr-FR	currency	long	GBP	livre sterling
+fr-FR	currency	long	HKD	dollar de Hong Kong
+fr-FR	currency	long	HUF	forint hongrois
+fr-FR	currency	long	IDR	roupie indonésienne
+fr-FR	currency	long	ILS	nouveau shekel israélien
+fr-FR	currency	long	INR	roupie indienne
+fr-FR	currency	long	JPY	yen japonais
+fr-FR	currency	long	KRW	won sud-coréen
+fr-FR	currency	long	MXN	peso mexicain
+fr-FR	currency	long	NOK	couronne norvégienne
+fr-FR	currency	long	NZD	dollar néo-zélandais
+fr-FR	currency	long	PLN	zloty polonais
+fr-FR	currency	long	RUB	rouble russe
+fr-FR	currency	long	SEK	couronne suédoise
+fr-FR	currency	long	SGD	dollar de Singapour
+fr-FR	currency	long	THB	baht thaïlandais
+fr-FR	currency	long	TRY	livre turque
+fr-FR	currency	long	TWD	nouveau dollar taïwanais
+fr-FR	currency	long	USD	dollar des États-Unis
+fr-FR	currency	long	XXX	devise inconnue ou non valide
+fr-FR	currency	long	ZAR	rand sud-africain
+fr-FR	currency	short	AED	AED
+fr-FR	currency	short	ARS	$AR
+fr-FR	currency	short	AUD	$AU
+fr-FR	currency	short	BRL	R$
+fr-FR	currency	short	CAD	$CA
+fr-FR	currency	short	CHF	CHF
+fr-FR	currency	short	CNY	CNY
+fr-FR	currency	short	CZK	CZK
+fr-FR	currency	short	DKK	DKK
+fr-FR	currency	short	EUR	€
+fr-FR	currency	short	GBP	£GB
+fr-FR	currency	short	HKD	HKD
+fr-FR	currency	short	HUF	HUF
+fr-FR	currency	short	IDR	IDR
+fr-FR	currency	short	ILS	₪
+fr-FR	currency	short	INR	₹
+fr-FR	currency	short	JPY	JPY
+fr-FR	currency	short	KRW	₩
+fr-FR	currency	short	MXN	$MX
+fr-FR	currency	short	NOK	NOK
+fr-FR	currency	short	NZD	$NZ
+fr-FR	currency	short	PLN	PLN
+fr-FR	currency	short	RUB	RUB
+fr-FR	currency	short	SEK	SEK
+fr-FR	currency	short	SGD	$SG
+fr-FR	currency	short	THB	THB
+fr-FR	currency	short	TRY	TRY
+fr-FR	currency	short	TWD	TWD
+fr-FR	currency	short	USD	$US
+fr-FR	currency	short	XXX	¤
+fr-FR	currency	short	ZAR	ZAR
+fr-FR	currency	narrow	AED	AED
+fr-FR	currency	narrow	ARS	$
+fr-FR	currency	narrow	AUD	$
+fr-FR	currency	narrow	BRL	R$
+fr-FR	currency	narrow	CAD	$
+fr-FR	currency	narrow	CHF	CHF
+fr-FR	currency	narrow	CNY	¥
+fr-FR	currency	narrow	CZK	Kč
+fr-FR	currency	narrow	DKK	kr
+fr-FR	currency	narrow	EUR	€
+fr-FR	currency	narrow	GBP	£
+fr-FR	currency	narrow	HKD	$
+fr-FR	currency	narrow	HUF	Ft
+fr-FR	currency	narrow	IDR	Rp
+fr-FR	currency	narrow	ILS	₪
+fr-FR	currency	narrow	INR	₹
+fr-FR	currency	narrow	JPY	¥
+fr-FR	currency	narrow	KRW	₩
+fr-FR	currency	narrow	MXN	$
+fr-FR	currency	narrow	NOK	kr
+fr-FR	currency	narrow	NZD	$
+fr-FR	currency	narrow	PLN	zł
+fr-FR	currency	narrow	RUB	₽
+fr-FR	currency	narrow	SEK	kr
+fr-FR	currency	narrow	SGD	$
+fr-FR	currency	narrow	THB	฿
+fr-FR	currency	narrow	TRY	₺
+fr-FR	currency	narrow	TWD	NT$
+fr-FR	currency	narrow	USD	$
+fr-FR	currency	narrow	XXX	¤
+fr-FR	currency	narrow	ZAR	R
+fr-FR	calendar	long	buddhist	calendrier bouddhiste
+fr-FR	calendar	long	chinese	calendrier chinois
+fr-FR	calendar	long	coptic	calendrier copte
+fr-FR	calendar	long	dangi	calendrier dangi
+fr-FR	calendar	long	ethioaa	calendrier éthiopien Amete Alem
+fr-FR	calendar	long	ethiopic	calendrier éthiopien
+fr-FR	calendar	long	gregory	calendrier grégorien
+fr-FR	calendar	long	hebrew	calendrier hébraïque
+fr-FR	calendar	long	indian	calendrier indien
+fr-FR	calendar	long	islamic	calendrier hégirien
+fr-FR	calendar	long	islamic-civil	calendrier hégirien (tabulaire, époque civile)
+fr-FR	calendar	long	islamic-tbla	calendrier hégirien (tabulaire, époque astronomique)
+fr-FR	calendar	long	islamic-umalqura	calendrier hégirien (Umm al-Qura)
+fr-FR	calendar	long	iso8601	calendrier ISO 8601
+fr-FR	calendar	long	japanese	calendrier japonais
+fr-FR	calendar	long	persian	calendrier persan
+fr-FR	calendar	long	roc	calendrier républicain chinois
+fr-FR	dateTimeField	long	era	ère
+fr-FR	dateTimeField	long	year	année
+fr-FR	dateTimeField	long	quarter	trimestre
+fr-FR	dateTimeField	long	month	mois
+fr-FR	dateTimeField	long	weekOfYear	semaine
+fr-FR	dateTimeField	long	weekday	jour de la semaine
+fr-FR	dateTimeField	long	day	jour
+fr-FR	dateTimeField	long	dayPeriod	cadran
+fr-FR	dateTimeField	long	hour	heure
+fr-FR	dateTimeField	long	minute	minute
+fr-FR	dateTimeField	long	second	seconde
+fr-FR	dateTimeField	long	timeZoneName	fuseau horaire
+fr-FR	dateTimeField	short	year	an
+fr-FR	dateTimeField	short	quarter	trim.
+fr-FR	dateTimeField	short	month	m.
+fr-FR	dateTimeField	short	weekOfYear	sem.
+fr-FR	dateTimeField	short	weekday	j (sem.)
+fr-FR	dateTimeField	short	day	j
+fr-FR	dateTimeField	short	hour	h
+fr-FR	dateTimeField	short	minute	min
+fr-FR	dateTimeField	short	second	s
+fr-FR	dateTimeField	narrow	year	a
+fr-FR	dateTimeField	narrow	quarter	trim.
+fr-FR	dateTimeField	narrow	month	m.
+fr-FR	dateTimeField	narrow	weekOfYear	sem.
+fr-FR	dateTimeField	narrow	weekday	j (sem.)
+fr-FR	dateTimeField	narrow	day	j
+fr-FR	dateTimeField	narrow	hour	h
+fr-FR	dateTimeField	narrow	minute	min
+fr-FR	dateTimeField	narrow	second	s
+he	language	long	af	אפריקאנס
+he	language	long	am	אמהרית
+he	language	long	ar	ערבית
+he	language	long	bg	בולגרית
+he	language	long	bn	בנגלית
+he	language	long	ca	קטלאנית
+he	language	long	cs	צ׳כית
+he	language	long	da	דנית
+he	language	long	de	גרמנית
+he	language	long	de-AT	גרמנית (אוסטריה)
+he	language	long	de-CH	גרמנית (שווייץ)
+he	language	long	el	יוונית
+he	language	long	en	אנגלית
+he	language	long	en-AU	אנגלית (אוסטרליה)
+he	language	long	en-CA	אנגלית (קנדה)
+he	language	long	en-GB	אנגלית (בריטניה)
+he	language	long	en-US	אנגלית (ארצות הברית)
+he	language	long	es	ספרדית
+he	language	long	es-419	ספרדית (אמריקה הלטינית)
+he	language	long	es-ES	ספרדית (ספרד)
+he	language	long	es-MX	ספרדית (מקסיקו)
+he	language	long	et	אסטונית
+he	language	long	fa	פרסית
+he	language	long	fi	פינית
+he	language	long	fr	צרפתית
+he	language	long	fr-CA	צרפתית (קנדה)
+he	language	long	fr-CH	צרפתית (שווייץ)
+he	language	long	he	עברית
+he	language	long	hi	הינדי
+he	language	long	hr	קרואטית
+he	language	long	hu	הונגרית
+he	language	long	id	אינדונזית
+he	language	long	it	איטלקית
+he	language	long	ja	יפנית
+he	language	long	ko	קוריאנית
+he	language	long	lt	ליטאית
+he	language	long	lv	לטבית
+he	language	long	ms	מלאית
+he	language	long	nb	נורווגית ספרותית
+he	language	long	nl	הולנדית
+he	language	long	nl-BE	הולנדית (פלמית)
+he	language	long	pl	פולנית
+he	language	long	pt	פורטוגזית
+he	language	long	pt-BR	פורטוגזית (ברזיל)
+he	language	long	pt-PT	פורטוגזית (פורטוגל)
+he	language	long	ro	רומנית
+he	language	long	ru	רוסית
+he	language	long	sk	סלובקית
+he	language	long	sl	סלובנית
+he	language	long	sr	סרבית
+he	language	long	sv	שוודית
+he	language	long	sw	סווהילי
+he	language	long	ta	טמילית
+he	language	long	th	תאית
+he	language	long	tr	טורקית
+he	language	long	uk	אוקראינית
+he	language	long	ur	אורדו
+he	language	long	vi	וייטנאמית
+he	language	long	zh	סינית
+he	language	long	zh-Hans	סינית פשוטה
+he	language	long	zh-Hant	סינית מסורתית
+he	language	short	en-US	אנגלית (ארה״ב)
+he	language	narrow	en-US	אנגלית (ארה״ב)
+he	language-standard	long	nl-BE	הולנדית (בלגיה)
+he	language-standard	long	zh-Hans	סינית (פשוט)
+he	language-standard	long	zh-Hant	סינית (מסורתי)
+he	language-standard	short	nl-BE	הולנדית (בלגיה)
+he	language-standard	short	zh-Hans	סינית (פשוט)
+he	language-standard	short	zh-Hant	סינית (מסורתי)
+he	language-standard	narrow	nl-BE	הולנדית (בלגיה)
+he	language-standard	narrow	zh-Hans	סינית (פשוט)
+he	language-standard	narrow	zh-Hant	סינית (מסורתי)
+he	region	long	001	העולם
+he	region	long	150	אירופה
+he	region	long	419	אמריקה הלטינית
+he	region	long	AE	איחוד האמירויות הערביות
+he	region	long	AR	ארגנטינה
+he	region	long	AT	אוסטריה
+he	region	long	AU	אוסטרליה
+he	region	long	BE	בלגיה
+he	region	long	BR	ברזיל
+he	region	long	CA	קנדה
+he	region	long	CH	שווייץ
+he	region	long	CL	צ׳ילה
+he	region	long	CN	סין
+he	region	long	CO	קולומביה
+he	region	long	CZ	צ׳כיה
+he	region	long	DE	גרמניה
+he	region	long	DK	דנמרק
+he	region	long	EG	מצרים
+he	region	long	ES	ספרד
+he	region	long	FI	פינלנד
+he	region	long	FR	צרפת
+he	region	long	GB	בריטניה
+he	region	long	GR	יוון
+he	region	long	HK	הונג קונג (אזור מנהלי מיוחד של סין)
+he	region	long	HU	הונגריה
+he	region	long	ID	אינדונזיה
+he	region	long	IE	אירלנד
+he	region	long	IL	ישראל
+he	region	long	IN	הודו
+he	region	long	IR	איראן
+he	region	long	IT	איטליה
+he	region	long	JP	יפן
+he	region	long	KR	קוריאה הדרומית
+he	region	long	MX	מקסיקו
+he	region	long	NL	הולנד
+he	region	long	NO	נורווגיה
+he	region	long	NZ	ניו זילנד
+he	region	long	PE	פרו
+he	region	long	PH	הפיליפינים
+he	region	long	PK	פקיסטן
+he	region	long	PL	פולין
+he	region	long	PT	פורטוגל
+he	region	long	RO	רומניה
+he	region	long	RU	רוסיה
+he	region	long	SA	ערב הסעודית
+he	region	long	SE	שוודיה
+he	region	long	SG	סינגפור
+he	region	long	TH	תאילנד
+he	region	long	TR	טורקיה
+he	region	long	TW	טייוואן
+he	region	long	UA	אוקראינה
+he	region	long	US	ארצות הברית
+he	region	long	VE	ונצואלה
+he	region	long	VN	וייטנאם
+he	region	long	ZA	דרום אפריקה
+he	region	long	ZZ	אזור לא ידוע
+he	region	short	HK	הונג קונג
+he	region	short	US	ארה״ב
+he	region	narrow	HK	הונג קונג
+he	region	narrow	US	ארה״ב
+he	script	long	Arab	ערבי
+he	script	long	Armn	ארמני
+he	script	long	Beng	בנגלי
+he	script	long	Cyrl	קירילי
+he	script	long	Deva	דוואנגרי
+he	script	long	Grek	יווני
+he	script	long	Hang	האנגול
+he	script	long	Hans	פשוט
+he	script	long	Hant	מסורתי
+he	script	long	Hebr	עברי
+he	script	long	Hira	הירגאנה
+he	script	long	Jpan	יפני
+he	script	long	Kana	קטקאנה
+he	script	long	Kore	קוריאני
+he	script	long	Latn	לטיני
+he	script	long	Taml	טמיל
+he	script	long	Thai	תאי
+he	script	long	Zyyy	רגיל
+he	script	long	Zzzz	כתב שאינו ידוע
+he	currency	long	AED	דירהם של איחוד הנסיכויות הערביות
+he	currency	long	ARS	פסו ארגנטינאי
+he	currency	long	AUD	דולר אוסטרלי
+he	currency	long	BRL	ריאל ברזילאי
+he	currency	long	CAD	דולר קנדי
+he	currency	long	CHF	פרנק שוויצרי
+he	currency	long	CNY	יואן סיני
+he	currency	long	CZK	קורונה צ׳כית
+he	currency	long	DKK	כתר דני
+he	currency	long	EUR	אירו
+he	currency	long	GBP	לירה שטרלינג
+he	currency	long	HKD	דולר הונג קונגי
+he	currency	long	HUF	פורינט הונגרי
+he	currency	long	IDR	רופיה אינדונזית
+he	currency	long	ILS	שקל חדש
+he	currency	long	INR	רופי הודי
+he	currency	long	JPY	ין יפני
+he	currency	long	KRW	וון דרום קוריאני
+he	currency	long	MXN	פסו מקסיקני
+he	currency	long	NOK	כתר נורווגי
+he	currency	long	NZD	דולר ניו זילנדי
+he	currency	long	PLN	זלוטי פולני
+he	currency	long	RUB	רובל רוסי
+he	currency	long	SEK	כתר שוודי
+he	currency	long	SGD	דולר סינגפורי
+he	currency	long	THB	בהט תאילנדי
+he	currency	long	TRY	לירה טורקית חדשה
+he	currency	long	TWD	דולר טייוואני חדש
+he	currency	long	USD	דולר אמריקאי
+he	currency	long	XXX	מטבע שאינו ידוע
+he	currency	long	ZAR	ראנד דרום אפריקאי
+he	currency	short	AED	AED
+he	currency	short	ARS	ARS
+he	currency	short	AUD	A$
+he	currency	short	BRL	R$
+he	currency	short	CAD	CA$
+he	currency	short	CHF	CHF
+he	currency	short	CNY	‎CN¥‎
+he	currency	short	CZK	CZK
+he	currency	short	DKK	DKK
+he	currency	short	EUR	€
+he	currency	short	GBP	£
+he	currency	short	HKD	HK$
+he	currency	short	HUF	HUF
+he	currency	short	IDR	IDR
+he	currency	short	ILS	₪
+he	currency	short	INR	₹
+he	currency	short	JPY	¥
+he	currency	short	KRW	₩
+he	currency	short	MXN	MX$
+he	currency	short	NOK	NOK
+he	currency	short	NZD	NZ$
+he	currency	short	PLN	PLN
+he	currency	short	RUB	RUB
+he	currency	short	SEK	SEK
+he	currency	short	SGD	SGD
+he	currency	short	THB	฿
+he	currency	short	TRY	TRY
+he	currency	short	TWD	NT$
+he	currency	short	USD	$
+he	currency	short	XXX	¤
+he	currency	short	ZAR	ZAR
+he	currency	narrow	AED	AED
+he	currency	narrow	ARS	$
+he	currency	narrow	AUD	$
+he	currency	narrow	BRL	R$
+he	currency	narrow	CAD	$
+he	currency	narrow	CHF	CHF
+he	currency	narrow	CNY	¥
+he	currency	narrow	CZK	Kč
+he	currency	narrow	DKK	kr
+he	currency	narrow	EUR	€
+he	currency	narrow	GBP	£
+he	currency	narrow	HKD	$
+he	currency	narrow	HUF	Ft
+he	currency	narrow	IDR	Rp
+he	currency	narrow	ILS	₪
+he	currency	narrow	INR	₹
+he	currency	narrow	JPY	¥
+he	currency	narrow	KRW	₩
+he	currency	narrow	MXN	$
+he	currency	narrow	NOK	kr
+he	currency	narrow	NZD	$
+he	currency	narrow	PLN	zł
+he	currency	narrow	RUB	₽
+he	currency	narrow	SEK	kr
+he	currency	narrow	SGD	$
+he	currency	narrow	THB	฿
+he	currency	narrow	TRY	₺
+he	currency	narrow	TWD	NT$
+he	currency	narrow	USD	$
+he	currency	narrow	XXX	¤
+he	currency	narrow	ZAR	R
+he	calendar	long	buddhist	לוח השנה הבודהיסטי
+he	calendar	long	chinese	לוח השנה הסיני
+he	calendar	long	coptic	לוח השנה הקופטי
+he	calendar	long	dangi	לוח השנה הקוריאני
+he	calendar	long	ethioaa	לוח השנה אמטה אלם האתיופי
+he	calendar	long	ethiopic	לוח השנה האתיופי
+he	calendar	long	gregory	לוח השנה הגרגוריאני
+he	calendar	long	hebrew	לוח השנה העברי
+he	calendar	long	indian	לוח השנה ההודי הלאומי
+he	calendar	long	islamic	לוח שנה ההיג׳רי
+he	calendar	long	islamic-civil	לוח השנה המוסלמי האזרחי
+he	calendar	long	islamic-rgsa	לוח השנה המוסלמי (ערב הסעודית)
+he	calendar	long	islamic-tbla	לוח השנה המוסלמי האסטרונומי
+he	calendar	long	islamic-umalqura	לוח השנה המוסלמי אום אל-קורא
+he	calendar	long	iso8601	לוח שנה ISO-8601
+he	calendar	long	japanese	לוח השנה היפני
+he	calendar	long	persian	לוח השנה הפרסי
+he	calendar	long	roc	לוח השנה הטייוואני
+he	dateTimeField	long	era	תקופה
+he	dateTimeField	long	year	שנה
+he	dateTimeField	long	quarter	רבעון
+he	dateTimeField	long	month	חודש
+he	dateTimeField	long	weekOfYear	שבוע
+he	dateTimeField	long	weekday	יום בשבוע
+he	dateTimeField	long	day	יום
+he	dateTimeField	long	dayPeriod	לפנה״צ/אחה״צ
+he	dateTimeField	long	hour	שעה
+he	dateTimeField	long	minute	דקה
+he	dateTimeField	long	second	שנייה
+he	dateTimeField	long	timeZoneName	אזור זמן
+he	dateTimeField	short	year	שנ׳
+he	dateTimeField	short	quarter	רבע׳
+he	dateTimeField	short	month	חו׳
+he	dateTimeField	short	weekOfYear	שב׳
+he	dateTimeField	short	dayPeriod	AM/PM
+he	dateTimeField	short	minute	דק׳
+he	dateTimeField	short	second	שנ׳
+he	dateTimeField	short	timeZoneName	אזור
+he	dateTimeField	narrow	year	שנ׳
+he	dateTimeField	narrow	quarter	רבע׳
+he	dateTimeField	narrow	month	חו׳
+he	dateTimeField	narrow	weekOfYear	שב׳
+he	dateTimeField	narrow	dayPeriod	AM/PM
+he	dateTimeField	narrow	hour	שע׳
+he	dateTimeField	narrow	minute	דק׳
+he	dateTimeField	narrow	second	שנ׳
+he	dateTimeField	narrow	timeZoneName	אזור
+ja	language	long	af	アフリカーンス語
+ja	language	long	am	アムハラ語
+ja	language	long	ar	アラビア語
+ja	language	long	bg	ブルガリア語
+ja	language	long	bn	ベンガル語
+ja	language	long	ca	カタロニア語
+ja	language	long	cs	チェコ語
+ja	language	long	da	デンマーク語
+ja	language	long	de	ドイツ語
+ja	language	long	de-AT	ドイツ語 (オーストリア)
+ja	language	long	de-CH	標準ドイツ語 (スイス)
+ja	language	long	el	ギリシャ語
+ja	language	long	en	英語
+ja	language	long	en-AU	オーストラリア英語
+ja	language	long	en-CA	カナダ英語
+ja	language	long	en-GB	イギリス英語
+ja	language	long	en-US	アメリカ英語
+ja	language	long	es	スペイン語
+ja	language	long	es-419	スペイン語 (ラテンアメリカ)
+ja	language	long	es-ES	スペイン語 (イベリア半島)
+ja	language	long	es-MX	スペイン語 (メキシコ)
+ja	language	long	et	エストニア語
+ja	language	long	fa	ペルシア語
+ja	language	long	fi	フィンランド語
+ja	language	long	fr	フランス語
+ja	language	long	fr-CA	フランス語 (カナダ)
+ja	language	long	fr-CH	フランス語 (スイス)
+ja	language	long	he	ヘブライ語
+ja	language	long	hi	ヒンディー語
+ja	language	long	hr	クロアチア語
+ja	language	long	hu	ハンガリー語
+ja	language	long	id	インドネシア語
+ja	language	long	it	イタリア語
+ja	language	long	ja	日本語
+ja	language	long	ko	韓国語
+ja	language	long	lt	リトアニア語
+ja	language	long	lv	ラトビア語
+ja	language	long	ms	マレー語
+ja	language	long	nb	ノルウェー語(ブークモール)
+ja	language	long	nl	オランダ語
+ja	language	long	nl-BE	フラマン語
+ja	language	long	pl	ポーランド語
+ja	language	long	pt	ポルトガル語
+ja	language	long	pt-BR	ポルトガル語 (ブラジル)
+ja	language	long	pt-PT	ポルトガル語 (イベリア半島)
+ja	language	long	ro	ルーマニア語
+ja	language	long	ru	ロシア語
+ja	language	long	sk	スロバキア語
+ja	language	long	sl	スロベニア語
+ja	language	long	sr	セルビア語
+ja	language	long	sv	スウェーデン語
+ja	language	long	sw	スワヒリ語
+ja	language	long	ta	タミル語
+ja	language	long	th	タイ語
+ja	language	long	tr	トルコ語
+ja	language	long	uk	ウクライナ語
+ja	language	long	ur	ウルドゥー語
+ja	language	long	vi	ベトナム語
+ja	language	long	zh	中国語
+ja	language	long	zh-Hans	簡体中国語
+ja	language	long	zh-Hant	繁体中国語
+ja	language	short	en-GB	英語(英国)
+ja	language	short	en-US	英語(米国)
+ja	language	narrow	en-GB	英語(英国)
+ja	language	narrow	en-US	英語(米国)
+ja	language-standard	long	de-CH	ドイツ語 (スイス)
+ja	language-standard	long	en-AU	英語 (オーストラリア)
+ja	language-standard	long	en-CA	英語 (カナダ)
+ja	language-standard	long	en-GB	英語 (イギリス)
+ja	language-standard	long	en-US	英語 (アメリカ合衆国)
+ja	language-standard	long	es-ES	スペイン語 (スペイン)
+ja	language-standard	long	nl-BE	オランダ語 (ベルギー)
+ja	language-standard	long	pt-PT	ポルトガル語 (ポルトガル)
+ja	language-standard	long	zh-Hans	中国語 (簡体字)
+ja	language-standard	long	zh-Hant	中国語 (繁体字)
+ja	language-standard	short	de-CH	ドイツ語 (スイス)
+ja	language-standard	short	en-AU	英語 (オーストラリア)
+ja	language-standard	short	en-CA	英語 (カナダ)
+ja	language-standard	short	en-GB	英語 (英国)
+ja	language-standard	short	en-US	英語 (アメリカ)
+ja	language-standard	short	es-ES	スペイン語 (スペイン)
+ja	language-standard	short	nl-BE	オランダ語 (ベルギー)
+ja	language-standard	short	pt-PT	ポルトガル語 (ポルトガル)
+ja	language-standard	short	zh-Hans	中国語 (簡体字)
+ja	language-standard	short	zh-Hant	中国語 (繁体字)
+ja	language-standard	narrow	de-CH	ドイツ語 (スイス)
+ja	language-standard	narrow	en-AU	英語 (オーストラリア)
+ja	language-standard	narrow	en-CA	英語 (カナダ)
+ja	language-standard	narrow	en-GB	英語 (英国)
+ja	language-standard	narrow	en-US	英語 (アメリカ)
+ja	language-standard	narrow	es-ES	スペイン語 (スペイン)
+ja	language-standard	narrow	nl-BE	オランダ語 (ベルギー)
+ja	language-standard	narrow	pt-PT	ポルトガル語 (ポルトガル)
+ja	language-standard	narrow	zh-Hans	中国語 (簡体字)
+ja	language-standard	narrow	zh-Hant	中国語 (繁体字)
+ja	region	long	001	世界
+ja	region	long	150	ヨーロッパ
+ja	region	long	419	ラテンアメリカ
+ja	region	long	AE	アラブ首長国連邦
+ja	region	long	AR	アルゼンチン
+ja	region	long	AT	オーストリア
+ja	region	long	AU	オーストラリア
+ja	region	long	BE	ベルギー
+ja	region	long	BR	ブラジル
+ja	region	long	CA	カナダ
+ja	region	long	CH	スイス
+ja	region	long	CL	チリ
+ja	region	long	CN	中国
+ja	region	long	CO	コロンビア
+ja	region	long	CZ	チェコ
+ja	region	long	DE	ドイツ
+ja	region	long	DK	デンマーク
+ja	region	long	EG	エジプト
+ja	region	long	ES	スペイン
+ja	region	long	FI	フィンランド
+ja	region	long	FR	フランス
+ja	region	long	GB	イギリス
+ja	region	long	GR	ギリシャ
+ja	region	long	HK	中華人民共和国香港特別行政区
+ja	region	long	HU	ハンガリー
+ja	region	long	ID	インドネシア
+ja	region	long	IE	アイルランド
+ja	region	long	IL	イスラエル
+ja	region	long	IN	インド
+ja	region	long	IR	イラン
+ja	region	long	IT	イタリア
+ja	region	long	JP	日本
+ja	region	long	KR	韓国
+ja	region	long	MX	メキシコ
+ja	region	long	NL	オランダ
+ja	region	long	NO	ノルウェー
+ja	region	long	NZ	ニュージーランド
+ja	region	long	PE	ペルー
+ja	region	long	PH	フィリピン
+ja	region	long	PK	パキスタン
+ja	region	long	PL	ポーランド
+ja	region	long	PT	ポルトガル
+ja	region	long	RO	ルーマニア
+ja	region	long	RU	ロシア
+ja	region	long	SA	サウジアラビア
+ja	region	long	SE	スウェーデン
+ja	region	long	SG	シンガポール
+ja	region	long	TH	タイ
+ja	region	long	TR	トルコ
+ja	region	long	TW	台湾
+ja	region	long	UA	ウクライナ
+ja	region	long	US	アメリカ合衆国
+ja	region	long	VE	ベネズエラ
+ja	region	long	VN	ベトナム
+ja	region	long	ZA	南アフリカ
+ja	region	long	ZZ	不明な地域
+ja	region	short	GB	英国
+ja	region	short	HK	香港
+ja	region	short	US	アメリカ
+ja	region	narrow	GB	英国
+ja	region	narrow	HK	香港
+ja	region	narrow	US	アメリカ
+ja	script	long	Arab	アラビア文字
+ja	script	long	Armn	アルメニア文字
+ja	script	long	Beng	ベンガル文字
+ja	script	long	Cyrl	キリル文字
+ja	script	long	Deva	デーバナーガリー文字
+ja	script	long	Grek	ギリシャ文字
+ja	script	long	Hang	ハングル
+ja	script	long	Hans	簡体字
+ja	script	long	Hant	繁体字
+ja	script	long	Hebr	ヘブライ文字
+ja	script	long	Hira	ひらがな
+ja	script	long	Jpan	日本語の文字
+ja	script	long	Kana	カタカナ
+ja	script	long	Kore	韓国語の文字
+ja	script	long	Latn	ラテン文字
+ja	script	long	Taml	タミル文字
+ja	script	long	Thai	タイ文字
+ja	script	long	Zyyy	共通文字
+ja	script	long	Zzzz	不明な文字
+ja	currency	long	AED	アラブ首長国連邦ディルハム
+ja	currency	long	ARS	アルゼンチン ペソ
+ja	currency	long	AUD	オーストラリア ドル
+ja	currency	long	BRL	ブラジル レアル
+ja	currency	long	CAD	カナダ ドル
+ja	currency	long	CHF	スイス フラン
+ja	currency	long	CNY	中国人民元
+ja	currency	long	CZK	チェコ コルナ
+ja	currency	long	DKK	デンマーク クローネ
+ja	currency	long	EUR	ユーロ
+ja	currency	long	GBP	英国ポンド
+ja	currency	long	HKD	香港ドル
+ja	currency	long	HUF	ハンガリー フォリント
+ja	currency	long	IDR	インドネシア ルピア
+ja	currency	long	ILS	イスラエル新シェケル
+ja	currency	long	INR	インド ルピー
+ja	currency	long	JPY	日本円
+ja	currency	long	KRW	韓国ウォン
+ja	currency	long	MXN	メキシコ ペソ
+ja	currency	long	NOK	ノルウェー クローネ
+ja	currency	long	NZD	ニュージーランド ドル
+ja	currency	long	PLN	ポーランド ズウォティ
+ja	currency	long	RUB	ロシア ルーブル
+ja	currency	long	SEK	スウェーデン クローナ
+ja	currency	long	SGD	シンガポール ドル
+ja	currency	long	THB	タイ バーツ
+ja	currency	long	TRY	トルコ リラ
+ja	currency	long	TWD	新台湾ドル
+ja	currency	long	USD	米ドル
+ja	currency	long	XXX	不明または無効な通貨
+ja	currency	long	ZAR	南アフリカ ランド
+ja	currency	short	AED	AED
+ja	currency	short	ARS	ARS
+ja	currency	short	AUD	A$
+ja	currency	short	BRL	R$
+ja	currency	short	CAD	CA$
+ja	currency	short	CHF	CHF
+ja	currency	short	CNY	元
+ja	currency	short	CZK	CZK
+ja	currency	short	DKK	DKK
+ja	currency	short	EUR	€
+ja	currency	short	GBP	£
+ja	currency	short	HKD	HK$
+ja	currency	short	HUF	HUF
+ja	currency	short	IDR	IDR
+ja	currency	short	ILS	₪
+ja	currency	short	INR	₹
+ja	currency	short	JPY	￥
+ja	currency	short	KRW	₩
+ja	currency	short	MXN	MX$
+ja	currency	short	NOK	NOK
+ja	currency	short	NZD	NZ$
+ja	currency	short	PLN	PLN
+ja	currency	short	RUB	RUB
+ja	currency	short	SEK	SEK
+ja	currency	short	SGD	SGD
+ja	currency	short	THB	THB
+ja	currency	short	TRY	TRY
+ja	currency	short	TWD	NT$
+ja	currency	short	USD	$
+ja	currency	short	XXX	XXX
+ja	currency	short	ZAR	ZAR
+ja	currency	narrow	AED	AED
+ja	currency	narrow	ARS	$
+ja	currency	narrow	AUD	$
+ja	currency	narrow	BRL	R$
+ja	currency	narrow	CAD	$
+ja	currency	narrow	CHF	CHF
+ja	currency	narrow	CNY	￥
+ja	currency	narrow	CZK	Kč
+ja	currency	narrow	DKK	kr
+ja	currency	narrow	EUR	€
+ja	currency	narrow	GBP	£
+ja	currency	narrow	HKD	$
+ja	currency	narrow	HUF	Ft
+ja	currency	narrow	IDR	Rp
+ja	currency	narrow	ILS	₪
+ja	currency	narrow	INR	₹
+ja	currency	narrow	JPY	￥
+ja	currency	narrow	KRW	₩
+ja	currency	narrow	MXN	$
+ja	currency	narrow	NOK	kr
+ja	currency	narrow	NZD	$
+ja	currency	narrow	PLN	zł
+ja	currency	narrow	RUB	₽
+ja	currency	narrow	SEK	kr
+ja	currency	narrow	SGD	$
+ja	currency	narrow	THB	฿
+ja	currency	narrow	TRY	₺
+ja	currency	narrow	TWD	$
+ja	currency	narrow	USD	$
+ja	currency	narrow	XXX	XXX
+ja	currency	narrow	ZAR	R
+ja	calendar	long	buddhist	仏暦
+ja	calendar	long	chinese	中国暦
+ja	calendar	long	coptic	コプト暦
+ja	calendar	long	dangi	ダンギ暦
+ja	calendar	long	ethioaa	エチオピア創世紀元暦
+ja	calendar	long	ethiopic	エチオピア暦
+ja	calendar	long	gregory	西暦(グレゴリオ暦)
+ja	calendar	long	hebrew	ユダヤ暦
+ja	calendar	long	indian	インド国定暦
+ja	calendar	long	islamic	イスラム暦
+ja	calendar	long	islamic-civil	イスラム暦(定周期、公民紀元)
+ja	calendar	long	islamic-umalqura	イスラム暦(ウンム・アルクラー)
+ja	calendar	long	iso8601	ISO-8601
+ja	calendar	long	japanese	和暦
+ja	calendar	long	persian	ペルシア暦
+ja	calendar	long	roc	中華民国暦
+ja	dateTimeField	long	era	時代
+ja	dateTimeField	long	year	年
+ja	dateTimeField	long	quarter	四半期
+ja	dateTimeField	long	month	月
+ja	dateTimeField	long	weekOfYear	週
+ja	dateTimeField	long	weekday	曜日
+ja	dateTimeField	long	day	日
+ja	dateTimeField	long	dayPeriod	午前/午後
+ja	dateTimeField	long	hour	時
+ja	dateTimeField	long	minute	分
+ja	dateTimeField	long	second	秒
+ja	dateTimeField	long	timeZoneName	タイムゾーン
+ja-JP	language	long	af	アフリカーンス語
+ja-JP	language	long	am	アムハラ語
+ja-JP	language	long	ar	アラビア語
+ja-JP	language	long	bg	ブルガリア語
+ja-JP	language	long	bn	ベンガル語
+ja-JP	language	long	ca	カタロニア語
+ja-JP	language	long	cs	チェコ語
+ja-JP	language	long	da	デンマーク語
+ja-JP	language	long	de	ドイツ語
+ja-JP	language	long	de-AT	ドイツ語 (オーストリア)
+ja-JP	language	long	de-CH	標準ドイツ語 (スイス)
+ja-JP	language	long	el	ギリシャ語
+ja-JP	language	long	en	英語
+ja-JP	language	long	en-AU	オーストラリア英語
+ja-JP	language	long	en-CA	カナダ英語
+ja-JP	language	long	en-GB	イギリス英語
+ja-JP	language	long	en-US	アメリカ英語
+ja-JP	language	long	es	スペイン語
+ja-JP	language	long	es-419	スペイン語 (ラテンアメリカ)
+ja-JP	language	long	es-ES	スペイン語 (イベリア半島)
+ja-JP	language	long	es-MX	スペイン語 (メキシコ)
+ja-JP	language	long	et	エストニア語
+ja-JP	language	long	fa	ペルシア語
+ja-JP	language	long	fi	フィンランド語
+ja-JP	language	long	fr	フランス語
+ja-JP	language	long	fr-CA	フランス語 (カナダ)
+ja-JP	language	long	fr-CH	フランス語 (スイス)
+ja-JP	language	long	he	ヘブライ語
+ja-JP	language	long	hi	ヒンディー語
+ja-JP	language	long	hr	クロアチア語
+ja-JP	language	long	hu	ハンガリー語
+ja-JP	language	long	id	インドネシア語
+ja-JP	language	long	it	イタリア語
+ja-JP	language	long	ja	日本語
+ja-JP	language	long	ko	韓国語
+ja-JP	language	long	lt	リトアニア語
+ja-JP	language	long	lv	ラトビア語
+ja-JP	language	long	ms	マレー語
+ja-JP	language	long	nb	ノルウェー語(ブークモール)
+ja-JP	language	long	nl	オランダ語
+ja-JP	language	long	nl-BE	フラマン語
+ja-JP	language	long	pl	ポーランド語
+ja-JP	language	long	pt	ポルトガル語
+ja-JP	language	long	pt-BR	ポルトガル語 (ブラジル)
+ja-JP	language	long	pt-PT	ポルトガル語 (イベリア半島)
+ja-JP	language	long	ro	ルーマニア語
+ja-JP	language	long	ru	ロシア語
+ja-JP	language	long	sk	スロバキア語
+ja-JP	language	long	sl	スロベニア語
+ja-JP	language	long	sr	セルビア語
+ja-JP	language	long	sv	スウェーデン語
+ja-JP	language	long	sw	スワヒリ語
+ja-JP	language	long	ta	タミル語
+ja-JP	language	long	th	タイ語
+ja-JP	language	long	tr	トルコ語
+ja-JP	language	long	uk	ウクライナ語
+ja-JP	language	long	ur	ウルドゥー語
+ja-JP	language	long	vi	ベトナム語
+ja-JP	language	long	zh	中国語
+ja-JP	language	long	zh-Hans	簡体中国語
+ja-JP	language	long	zh-Hant	繁体中国語
+ja-JP	language	short	en-GB	英語(英国)
+ja-JP	language	short	en-US	英語(米国)
+ja-JP	language	narrow	en-GB	英語(英国)
+ja-JP	language	narrow	en-US	英語(米国)
+ja-JP	language-standard	long	de-CH	ドイツ語 (スイス)
+ja-JP	language-standard	long	en-AU	英語 (オーストラリア)
+ja-JP	language-standard	long	en-CA	英語 (カナダ)
+ja-JP	language-standard	long	en-GB	英語 (イギリス)
+ja-JP	language-standard	long	en-US	英語 (アメリカ合衆国)
+ja-JP	language-standard	long	es-ES	スペイン語 (スペイン)
+ja-JP	language-standard	long	nl-BE	オランダ語 (ベルギー)
+ja-JP	language-standard	long	pt-PT	ポルトガル語 (ポルトガル)
+ja-JP	language-standard	long	zh-Hans	中国語 (簡体字)
+ja-JP	language-standard	long	zh-Hant	中国語 (繁体字)
+ja-JP	language-standard	short	de-CH	ドイツ語 (スイス)
+ja-JP	language-standard	short	en-AU	英語 (オーストラリア)
+ja-JP	language-standard	short	en-CA	英語 (カナダ)
+ja-JP	language-standard	short	en-GB	英語 (英国)
+ja-JP	language-standard	short	en-US	英語 (アメリカ)
+ja-JP	language-standard	short	es-ES	スペイン語 (スペイン)
+ja-JP	language-standard	short	nl-BE	オランダ語 (ベルギー)
+ja-JP	language-standard	short	pt-PT	ポルトガル語 (ポルトガル)
+ja-JP	language-standard	short	zh-Hans	中国語 (簡体字)
+ja-JP	language-standard	short	zh-Hant	中国語 (繁体字)
+ja-JP	language-standard	narrow	de-CH	ドイツ語 (スイス)
+ja-JP	language-standard	narrow	en-AU	英語 (オーストラリア)
+ja-JP	language-standard	narrow	en-CA	英語 (カナダ)
+ja-JP	language-standard	narrow	en-GB	英語 (英国)
+ja-JP	language-standard	narrow	en-US	英語 (アメリカ)
+ja-JP	language-standard	narrow	es-ES	スペイン語 (スペイン)
+ja-JP	language-standard	narrow	nl-BE	オランダ語 (ベルギー)
+ja-JP	language-standard	narrow	pt-PT	ポルトガル語 (ポルトガル)
+ja-JP	language-standard	narrow	zh-Hans	中国語 (簡体字)
+ja-JP	language-standard	narrow	zh-Hant	中国語 (繁体字)
+ja-JP	region	long	001	世界
+ja-JP	region	long	150	ヨーロッパ
+ja-JP	region	long	419	ラテンアメリカ
+ja-JP	region	long	AE	アラブ首長国連邦
+ja-JP	region	long	AR	アルゼンチン
+ja-JP	region	long	AT	オーストリア
+ja-JP	region	long	AU	オーストラリア
+ja-JP	region	long	BE	ベルギー
+ja-JP	region	long	BR	ブラジル
+ja-JP	region	long	CA	カナダ
+ja-JP	region	long	CH	スイス
+ja-JP	region	long	CL	チリ
+ja-JP	region	long	CN	中国
+ja-JP	region	long	CO	コロンビア
+ja-JP	region	long	CZ	チェコ
+ja-JP	region	long	DE	ドイツ
+ja-JP	region	long	DK	デンマーク
+ja-JP	region	long	EG	エジプト
+ja-JP	region	long	ES	スペイン
+ja-JP	region	long	FI	フィンランド
+ja-JP	region	long	FR	フランス
+ja-JP	region	long	GB	イギリス
+ja-JP	region	long	GR	ギリシャ
+ja-JP	region	long	HK	中華人民共和国香港特別行政区
+ja-JP	region	long	HU	ハンガリー
+ja-JP	region	long	ID	インドネシア
+ja-JP	region	long	IE	アイルランド
+ja-JP	region	long	IL	イスラエル
+ja-JP	region	long	IN	インド
+ja-JP	region	long	IR	イラン
+ja-JP	region	long	IT	イタリア
+ja-JP	region	long	JP	日本
+ja-JP	region	long	KR	韓国
+ja-JP	region	long	MX	メキシコ
+ja-JP	region	long	NL	オランダ
+ja-JP	region	long	NO	ノルウェー
+ja-JP	region	long	NZ	ニュージーランド
+ja-JP	region	long	PE	ペルー
+ja-JP	region	long	PH	フィリピン
+ja-JP	region	long	PK	パキスタン
+ja-JP	region	long	PL	ポーランド
+ja-JP	region	long	PT	ポルトガル
+ja-JP	region	long	RO	ルーマニア
+ja-JP	region	long	RU	ロシア
+ja-JP	region	long	SA	サウジアラビア
+ja-JP	region	long	SE	スウェーデン
+ja-JP	region	long	SG	シンガポール
+ja-JP	region	long	TH	タイ
+ja-JP	region	long	TR	トルコ
+ja-JP	region	long	TW	台湾
+ja-JP	region	long	UA	ウクライナ
+ja-JP	region	long	US	アメリカ合衆国
+ja-JP	region	long	VE	ベネズエラ
+ja-JP	region	long	VN	ベトナム
+ja-JP	region	long	ZA	南アフリカ
+ja-JP	region	long	ZZ	不明な地域
+ja-JP	region	short	GB	英国
+ja-JP	region	short	HK	香港
+ja-JP	region	short	US	アメリカ
+ja-JP	region	narrow	GB	英国
+ja-JP	region	narrow	HK	香港
+ja-JP	region	narrow	US	アメリカ
+ja-JP	script	long	Arab	アラビア文字
+ja-JP	script	long	Armn	アルメニア文字
+ja-JP	script	long	Beng	ベンガル文字
+ja-JP	script	long	Cyrl	キリル文字
+ja-JP	script	long	Deva	デーバナーガリー文字
+ja-JP	script	long	Grek	ギリシャ文字
+ja-JP	script	long	Hang	ハングル
+ja-JP	script	long	Hans	簡体字
+ja-JP	script	long	Hant	繁体字
+ja-JP	script	long	Hebr	ヘブライ文字
+ja-JP	script	long	Hira	ひらがな
+ja-JP	script	long	Jpan	日本語の文字
+ja-JP	script	long	Kana	カタカナ
+ja-JP	script	long	Kore	韓国語の文字
+ja-JP	script	long	Latn	ラテン文字
+ja-JP	script	long	Taml	タミル文字
+ja-JP	script	long	Thai	タイ文字
+ja-JP	script	long	Zyyy	共通文字
+ja-JP	script	long	Zzzz	不明な文字
+ja-JP	currency	long	AED	アラブ首長国連邦ディルハム
+ja-JP	currency	long	ARS	アルゼンチン ペソ
+ja-JP	currency	long	AUD	オーストラリア ドル
+ja-JP	currency	long	BRL	ブラジル レアル
+ja-JP	currency	long	CAD	カナダ ドル
+ja-JP	currency	long	CHF	スイス フラン
+ja-JP	currency	long	CNY	中国人民元
+ja-JP	currency	long	CZK	チェコ コルナ
+ja-JP	currency	long	DKK	デンマーク クローネ
+ja-JP	currency	long	EUR	ユーロ
+ja-JP	currency	long	GBP	英国ポンド
+ja-JP	currency	long	HKD	香港ドル
+ja-JP	currency	long	HUF	ハンガリー フォリント
+ja-JP	currency	long	IDR	インドネシア ルピア
+ja-JP	currency	long	ILS	イスラエル新シェケル
+ja-JP	currency	long	INR	インド ルピー
+ja-JP	currency	long	JPY	日本円
+ja-JP	currency	long	KRW	韓国ウォン
+ja-JP	currency	long	MXN	メキシコ ペソ
+ja-JP	currency	long	NOK	ノルウェー クローネ
+ja-JP	currency	long	NZD	ニュージーランド ドル
+ja-JP	currency	long	PLN	ポーランド ズウォティ
+ja-JP	currency	long	RUB	ロシア ルーブル
+ja-JP	currency	long	SEK	スウェーデン クローナ
+ja-JP	currency	long	SGD	シンガポール ドル
+ja-JP	currency	long	THB	タイ バーツ
+ja-JP	currency	long	TRY	トルコ リラ
+ja-JP	currency	long	TWD	新台湾ドル
+ja-JP	currency	long	USD	米ドル
+ja-JP	currency	long	XXX	不明または無効な通貨
+ja-JP	currency	long	ZAR	南アフリカ ランド
+ja-JP	currency	short	AED	AED
+ja-JP	currency	short	ARS	ARS
+ja-JP	currency	short	AUD	A$
+ja-JP	currency	short	BRL	R$
+ja-JP	currency	short	CAD	CA$
+ja-JP	currency	short	CHF	CHF
+ja-JP	currency	short	CNY	元
+ja-JP	currency	short	CZK	CZK
+ja-JP	currency	short	DKK	DKK
+ja-JP	currency	short	EUR	€
+ja-JP	currency	short	GBP	£
+ja-JP	currency	short	HKD	HK$
+ja-JP	currency	short	HUF	HUF
+ja-JP	currency	short	IDR	IDR
+ja-JP	currency	short	ILS	₪
+ja-JP	currency	short	INR	₹
+ja-JP	currency	short	JPY	￥
+ja-JP	currency	short	KRW	₩
+ja-JP	currency	short	MXN	MX$
+ja-JP	currency	short	NOK	NOK
+ja-JP	currency	short	NZD	NZ$
+ja-JP	currency	short	PLN	PLN
+ja-JP	currency	short	RUB	RUB
+ja-JP	currency	short	SEK	SEK
+ja-JP	currency	short	SGD	SGD
+ja-JP	currency	short	THB	THB
+ja-JP	currency	short	TRY	TRY
+ja-JP	currency	short	TWD	NT$
+ja-JP	currency	short	USD	$
+ja-JP	currency	short	XXX	XXX
+ja-JP	currency	short	ZAR	ZAR
+ja-JP	currency	narrow	AED	AED
+ja-JP	currency	narrow	ARS	$
+ja-JP	currency	narrow	AUD	$
+ja-JP	currency	narrow	BRL	R$
+ja-JP	currency	narrow	CAD	$
+ja-JP	currency	narrow	CHF	CHF
+ja-JP	currency	narrow	CNY	￥
+ja-JP	currency	narrow	CZK	Kč
+ja-JP	currency	narrow	DKK	kr
+ja-JP	currency	narrow	EUR	€
+ja-JP	currency	narrow	GBP	£
+ja-JP	currency	narrow	HKD	$
+ja-JP	currency	narrow	HUF	Ft
+ja-JP	currency	narrow	IDR	Rp
+ja-JP	currency	narrow	ILS	₪
+ja-JP	currency	narrow	INR	₹
+ja-JP	currency	narrow	JPY	￥
+ja-JP	currency	narrow	KRW	₩
+ja-JP	currency	narrow	MXN	$
+ja-JP	currency	narrow	NOK	kr
+ja-JP	currency	narrow	NZD	$
+ja-JP	currency	narrow	PLN	zł
+ja-JP	currency	narrow	RUB	₽
+ja-JP	currency	narrow	SEK	kr
+ja-JP	currency	narrow	SGD	$
+ja-JP	currency	narrow	THB	฿
+ja-JP	currency	narrow	TRY	₺
+ja-JP	currency	narrow	TWD	$
+ja-JP	currency	narrow	USD	$
+ja-JP	currency	narrow	XXX	XXX
+ja-JP	currency	narrow	ZAR	R
+ja-JP	calendar	long	buddhist	仏暦
+ja-JP	calendar	long	chinese	中国暦
+ja-JP	calendar	long	coptic	コプト暦
+ja-JP	calendar	long	dangi	ダンギ暦
+ja-JP	calendar	long	ethioaa	エチオピア創世紀元暦
+ja-JP	calendar	long	ethiopic	エチオピア暦
+ja-JP	calendar	long	gregory	西暦(グレゴリオ暦)
+ja-JP	calendar	long	hebrew	ユダヤ暦
+ja-JP	calendar	long	indian	インド国定暦
+ja-JP	calendar	long	islamic	イスラム暦
+ja-JP	calendar	long	islamic-civil	イスラム暦(定周期、公民紀元)
+ja-JP	calendar	long	islamic-umalqura	イスラム暦(ウンム・アルクラー)
+ja-JP	calendar	long	iso8601	ISO-8601
+ja-JP	calendar	long	japanese	和暦
+ja-JP	calendar	long	persian	ペルシア暦
+ja-JP	calendar	long	roc	中華民国暦
+ja-JP	dateTimeField	long	era	時代
+ja-JP	dateTimeField	long	year	年
+ja-JP	dateTimeField	long	quarter	四半期
+ja-JP	dateTimeField	long	month	月
+ja-JP	dateTimeField	long	weekOfYear	週
+ja-JP	dateTimeField	long	weekday	曜日
+ja-JP	dateTimeField	long	day	日
+ja-JP	dateTimeField	long	dayPeriod	午前/午後
+ja-JP	dateTimeField	long	hour	時
+ja-JP	dateTimeField	long	minute	分
+ja-JP	dateTimeField	long	second	秒
+ja-JP	dateTimeField	long	timeZoneName	タイムゾーン
+zh	language	long	af	南非荷兰语
+zh	language	long	am	阿姆哈拉语
+zh	language	long	ar	阿拉伯语
+zh	language	long	bg	保加利亚语
+zh	language	long	bn	孟加拉语
+zh	language	long	ca	加泰罗尼亚语
+zh	language	long	cs	捷克语
+zh	language	long	da	丹麦语
+zh	language	long	de	德语
+zh	language	long	de-AT	奥地利德语
+zh	language	long	de-CH	瑞士高地德语
+zh	language	long	el	希腊语
+zh	language	long	en	英语
+zh	language	long	en-AU	澳大利亚英语
+zh	language	long	en-CA	加拿大英语
+zh	language	long	en-GB	英国英语
+zh	language	long	en-US	美国英语
+zh	language	long	es	西班牙语
+zh	language	long	es-419	拉丁美洲西班牙语
+zh	language	long	es-ES	欧洲西班牙语
+zh	language	long	es-MX	墨西哥西班牙语
+zh	language	long	et	爱沙尼亚语
+zh	language	long	fa	波斯语
+zh	language	long	fi	芬兰语
+zh	language	long	fr	法语
+zh	language	long	fr-CA	加拿大法语
+zh	language	long	fr-CH	瑞士法语
+zh	language	long	he	希伯来语
+zh	language	long	hi	印地语
+zh	language	long	hr	克罗地亚语
+zh	language	long	hu	匈牙利语
+zh	language	long	id	印度尼西亚语
+zh	language	long	it	意大利语
+zh	language	long	ja	日语
+zh	language	long	ko	韩语
+zh	language	long	lt	立陶宛语
+zh	language	long	lv	拉脱维亚语
+zh	language	long	ms	马来语
+zh	language	long	nb	书面挪威语
+zh	language	long	nl	荷兰语
+zh	language	long	nl-BE	弗拉芒语
+zh	language	long	pl	波兰语
+zh	language	long	pt	葡萄牙语
+zh	language	long	pt-BR	巴西葡萄牙语
+zh	language	long	pt-PT	欧洲葡萄牙语
+zh	language	long	ro	罗马尼亚语
+zh	language	long	ru	俄语
+zh	language	long	sk	斯洛伐克语
+zh	language	long	sl	斯洛文尼亚语
+zh	language	long	sr	塞尔维亚语
+zh	language	long	sv	瑞典语
+zh	language	long	sw	斯瓦希里语
+zh	language	long	ta	泰米尔语
+zh	language	long	th	泰语
+zh	language	long	tr	土耳其语
+zh	language	long	uk	乌克兰语
+zh	language	long	ur	乌尔都语
+zh	language	long	vi	越南语
+zh	language	long	zh	中文
+zh	language	long	zh-Hans	简体中文
+zh	language	long	zh-Hant	繁体中文
+zh	language	short	en-GB	英式英语
+zh	language	short	en-US	美式英语
+zh	language	narrow	en-GB	英式英语
+zh	language	narrow	en-US	美式英语
+zh	language-standard	long	de-AT	德语（奥地利）
+zh	language-standard	long	de-CH	德语（瑞士）
+zh	language-standard	long	en-AU	英语（澳大利亚）
+zh	language-standard	long	en-CA	英语（加拿大）
+zh	language-standard	long	en-GB	英语（英国）
+zh	language-standard	long	en-US	英语（美国）
+zh	language-standard	long	es-419	西班牙语（拉丁美洲）
+zh	language-standard	long	es-ES	西班牙语（西班牙）
+zh	language-standard	long	es-MX	西班牙语（墨西哥）
+zh	language-standard	long	fr-CA	法语（加拿大）
+zh	language-standard	long	fr-CH	法语（瑞士）
+zh	language-standard	long	nl-BE	荷兰语（比利时）
+zh	language-standard	long	pt-BR	葡萄牙语（巴西）
+zh	language-standard	long	pt-PT	葡萄牙语（葡萄牙）
+zh	language-standard	long	zh-Hans	中文（简体）
+zh	language-standard	long	zh-Hant	中文（繁体）
+zh	language-standard	short	de-AT	德语（奥地利）
+zh	language-standard	short	de-CH	德语（瑞士）
+zh	language-standard	short	en-AU	英语（澳大利亚）
+zh	language-standard	short	en-CA	英语（加拿大）
+zh	language-standard	short	en-GB	英语（英国）
+zh	language-standard	short	en-US	英语（美国）
+zh	language-standard	short	es-419	西班牙语（拉丁美洲）
+zh	language-standard	short	es-ES	西班牙语（西班牙）
+zh	language-standard	short	es-MX	西班牙语（墨西哥）
+zh	language-standard	short	fr-CA	法语（加拿大）
+zh	language-standard	short	fr-CH	法语（瑞士）
+zh	language-standard	short	nl-BE	荷兰语（比利时）
+zh	language-standard	short	pt-BR	葡萄牙语（巴西）
+zh	language-standard	short	pt-PT	葡萄牙语（葡萄牙）
+zh	language-standard	short	zh-Hans	中文（简体）
+zh	language-standard	short	zh-Hant	中文（繁体）
+zh	language-standard	narrow	de-AT	德语（奥地利）
+zh	language-standard	narrow	de-CH	德语（瑞士）
+zh	language-standard	narrow	en-AU	英语（澳大利亚）
+zh	language-standard	narrow	en-CA	英语（加拿大）
+zh	language-standard	narrow	en-GB	英语（英国）
+zh	language-standard	narrow	en-US	英语（美国）
+zh	language-standard	narrow	es-419	西班牙语（拉丁美洲）
+zh	language-standard	narrow	es-ES	西班牙语（西班牙）
+zh	language-standard	narrow	es-MX	西班牙语（墨西哥）
+zh	language-standard	narrow	fr-CA	法语（加拿大）
+zh	language-standard	narrow	fr-CH	法语（瑞士）
+zh	language-standard	narrow	nl-BE	荷兰语（比利时）
+zh	language-standard	narrow	pt-BR	葡萄牙语（巴西）
+zh	language-standard	narrow	pt-PT	葡萄牙语（葡萄牙）
+zh	language-standard	narrow	zh-Hans	中文（简体）
+zh	language-standard	narrow	zh-Hant	中文（繁体）
+zh	region	long	001	世界
+zh	region	long	150	欧洲
+zh	region	long	419	拉丁美洲
+zh	region	long	AE	阿拉伯联合酋长国
+zh	region	long	AR	阿根廷
+zh	region	long	AT	奥地利
+zh	region	long	AU	澳大利亚
+zh	region	long	BE	比利时
+zh	region	long	BR	巴西
+zh	region	long	CA	加拿大
+zh	region	long	CH	瑞士
+zh	region	long	CL	智利
+zh	region	long	CN	中国
+zh	region	long	CO	哥伦比亚
+zh	region	long	CZ	捷克
+zh	region	long	DE	德国
+zh	region	long	DK	丹麦
+zh	region	long	EG	埃及
+zh	region	long	ES	西班牙
+zh	region	long	FI	芬兰
+zh	region	long	FR	法国
+zh	region	long	GB	英国
+zh	region	long	GR	希腊
+zh	region	long	HK	中国香港特别行政区
+zh	region	long	HU	匈牙利
+zh	region	long	ID	印度尼西亚
+zh	region	long	IE	爱尔兰
+zh	region	long	IL	以色列
+zh	region	long	IN	印度
+zh	region	long	IR	伊朗
+zh	region	long	IT	意大利
+zh	region	long	JP	日本
+zh	region	long	KR	韩国
+zh	region	long	MX	墨西哥
+zh	region	long	NL	荷兰
+zh	region	long	NO	挪威
+zh	region	long	NZ	新西兰
+zh	region	long	PE	秘鲁
+zh	region	long	PH	菲律宾
+zh	region	long	PK	巴基斯坦
+zh	region	long	PL	波兰
+zh	region	long	PT	葡萄牙
+zh	region	long	RO	罗马尼亚
+zh	region	long	RU	俄罗斯
+zh	region	long	SA	沙特阿拉伯
+zh	region	long	SE	瑞典
+zh	region	long	SG	新加坡
+zh	region	long	TH	泰国
+zh	region	long	TR	土耳其
+zh	region	long	TW	台湾
+zh	region	long	UA	乌克兰
+zh	region	long	US	美国
+zh	region	long	VE	委内瑞拉
+zh	region	long	VN	越南
+zh	region	long	ZA	南非
+zh	region	long	ZZ	未知地区
+zh	region	short	HK	香港
+zh	region	narrow	HK	香港
+zh	script	long	Arab	阿拉伯文
+zh	script	long	Armn	亚美尼亚文
+zh	script	long	Beng	孟加拉文
+zh	script	long	Cyrl	西里尔文
+zh	script	long	Deva	天城文
+zh	script	long	Grek	希腊文
+zh	script	long	Hang	谚文
+zh	script	long	Hans	简体
+zh	script	long	Hant	繁体
+zh	script	long	Hebr	希伯来文
+zh	script	long	Hira	平假名
+zh	script	long	Jpan	日文
+zh	script	long	Kana	片假名
+zh	script	long	Kore	韩文
+zh	script	long	Latn	拉丁文
+zh	script	long	Taml	泰米尔文
+zh	script	long	Thai	泰文
+zh	script	long	Zyyy	通用
+zh	script	long	Zzzz	未知文字
+zh	currency	long	AED	阿联酋迪拉姆
+zh	currency	long	ARS	阿根廷比索
+zh	currency	long	AUD	澳大利亚元
+zh	currency	long	BRL	巴西雷亚尔
+zh	currency	long	CAD	加拿大元
+zh	currency	long	CHF	瑞士法郎
+zh	currency	long	CNY	人民币
+zh	currency	long	CZK	捷克克朗
+zh	currency	long	DKK	丹麦克朗
+zh	currency	long	EUR	欧元
+zh	currency	long	GBP	英镑
+zh	currency	long	HKD	港元
+zh	currency	long	HUF	匈牙利福林
+zh	currency	long	IDR	印度尼西亚卢比
+zh	currency	long	ILS	以色列新谢克尔
+zh	currency	long	INR	印度卢比
+zh	currency	long	JPY	日元
+zh	currency	long	KRW	韩元
+zh	currency	long	MXN	墨西哥比索
+zh	currency	long	NOK	挪威克朗
+zh	currency	long	NZD	新西兰元
+zh	currency	long	PLN	波兰兹罗提
+zh	currency	long	RUB	俄罗斯卢布
+zh	currency	long	SEK	瑞典克朗
+zh	currency	long	SGD	新加坡元
+zh	currency	long	THB	泰铢
+zh	currency	long	TRY	土耳其里拉
+zh	currency	long	TWD	新台币
+zh	currency	long	USD	美元
+zh	currency	long	XXX	未知货币
+zh	currency	long	ZAR	南非兰特
+zh	currency	short	AED	AED
+zh	currency	short	ARS	ARS
+zh	currency	short	AUD	AU$
+zh	currency	short	BRL	R$
+zh	currency	short	CAD	CA$
+zh	currency	short	CHF	CHF
+zh	currency	short	CNY	¥
+zh	currency	short	CZK	CZK
+zh	currency	short	DKK	DKK
+zh	currency	short	EUR	€
+zh	currency	short	GBP	£
+zh	currency	short	HKD	HK$
+zh	currency	short	HUF	HUF
+zh	currency	short	IDR	IDR
+zh	currency	short	ILS	₪
+zh	currency	short	INR	₹
+zh	currency	short	JPY	JP¥
+zh	currency	short	KRW	₩
+zh	currency	short	MXN	MX$
+zh	currency	short	NOK	NOK
+zh	currency	short	NZD	NZ$
+zh	currency	short	PLN	PLN
+zh	currency	short	RUB	RUB
+zh	currency	short	SEK	SEK
+zh	currency	short	SGD	SGD
+zh	currency	short	THB	THB
+zh	currency	short	TRY	TRY
+zh	currency	short	TWD	NT$
+zh	currency	short	USD	US$
+zh	currency	short	XXX	XXX
+zh	currency	short	ZAR	ZAR
+zh	currency	narrow	AED	AED
+zh	currency	narrow	ARS	$
+zh	currency	narrow	AUD	$
+zh	currency	narrow	BRL	R$
+zh	currency	narrow	CAD	$
+zh	currency	narrow	CHF	CHF
+zh	currency	narrow	CNY	¥
+zh	currency	narrow	CZK	Kč
+zh	currency	narrow	DKK	kr
+zh	currency	narrow	EUR	€
+zh	currency	narrow	GBP	£
+zh	currency	narrow	HKD	$
+zh	currency	narrow	HUF	Ft
+zh	currency	narrow	IDR	Rp
+zh	currency	narrow	ILS	₪
+zh	currency	narrow	INR	₹
+zh	currency	narrow	JPY	¥
+zh	currency	narrow	KRW	₩
+zh	currency	narrow	MXN	$
+zh	currency	narrow	NOK	kr
+zh	currency	narrow	NZD	$
+zh	currency	narrow	PLN	zł
+zh	currency	narrow	RUB	₽
+zh	currency	narrow	SEK	kr
+zh	currency	narrow	SGD	$
+zh	currency	narrow	THB	฿
+zh	currency	narrow	TRY	₺
+zh	currency	narrow	TWD	NT$
+zh	currency	narrow	USD	$
+zh	currency	narrow	XXX	XXX
+zh	currency	narrow	ZAR	R
+zh	calendar	long	buddhist	佛历
+zh	calendar	long	chinese	农历
+zh	calendar	long	coptic	科普特历
+zh	calendar	long	dangi	檀纪历
+zh	calendar	long	ethioaa	埃塞俄比亚阿米特阿莱姆日历
+zh	calendar	long	ethiopic	埃塞俄比亚历
+zh	calendar	long	gregory	公历
+zh	calendar	long	hebrew	希伯来历
+zh	calendar	long	indian	印度国定历
+zh	calendar	long	islamic	伊斯兰历
+zh	calendar	long	islamic-civil	表格式伊斯兰历（民用纪元）
+zh	calendar	long	islamic-tbla	表格式伊斯兰历（天文纪元）
+zh	calendar	long	islamic-umalqura	伊斯兰历（乌姆库拉）
+zh	calendar	long	iso8601	国际标准历法
+zh	calendar	long	japanese	和历
+zh	calendar	long	persian	波斯历
+zh	calendar	long	roc	民国纪年
+zh	dateTimeField	long	era	纪元
+zh	dateTimeField	long	year	年
+zh	dateTimeField	long	quarter	季度
+zh	dateTimeField	long	month	月
+zh	dateTimeField	long	weekOfYear	周
+zh	dateTimeField	long	weekday	星期
+zh	dateTimeField	long	day	日
+zh	dateTimeField	long	dayPeriod	上午/下午
+zh	dateTimeField	long	hour	小时
+zh	dateTimeField	long	minute	分钟
+zh	dateTimeField	long	second	秒
+zh	dateTimeField	long	timeZoneName	时区
+zh	dateTimeField	short	quarter	季
+zh	dateTimeField	short	minute	分
+zh	dateTimeField	narrow	quarter	季
+zh	dateTimeField	narrow	minute	分
+zh-CN	language	long	af	南非荷兰语
+zh-CN	language	long	am	阿姆哈拉语
+zh-CN	language	long	ar	阿拉伯语
+zh-CN	language	long	bg	保加利亚语
+zh-CN	language	long	bn	孟加拉语
+zh-CN	language	long	ca	加泰罗尼亚语
+zh-CN	language	long	cs	捷克语
+zh-CN	language	long	da	丹麦语
+zh-CN	language	long	de	德语
+zh-CN	language	long	de-AT	奥地利德语
+zh-CN	language	long	de-CH	瑞士高地德语
+zh-CN	language	long	el	希腊语
+zh-CN	language	long	en	英语
+zh-CN	language	long	en-AU	澳大利亚英语
+zh-CN	language	long	en-CA	加拿大英语
+zh-CN	language	long	en-GB	英国英语
+zh-CN	language	long	en-US	美国英语
+zh-CN	language	long	es	西班牙语
+zh-CN	language	long	es-419	拉丁美洲西班牙语
+zh-CN	language	long	es-ES	欧洲西班牙语
+zh-CN	language	long	es-MX	墨西哥西班牙语
+zh-CN	language	long	et	爱沙尼亚语
+zh-CN	language	long	fa	波斯语
+zh-CN	language	long	fi	芬兰语
+zh-CN	language	long	fr	法语
+zh-CN	language	long	fr-CA	加拿大法语
+zh-CN	language	long	fr-CH	瑞士法语
+zh-CN	language	long	he	希伯来语
+zh-CN	language	long	hi	印地语
+zh-CN	language	long	hr	克罗地亚语
+zh-CN	language	long	hu	匈牙利语
+zh-CN	language	long	id	印度尼西亚语
+zh-CN	language	long	it	意大利语
+zh-CN	language	long	ja	日语
+zh-CN	language	long	ko	韩语
+zh-CN	language	long	lt	立陶宛语
+zh-CN	language	long	lv	拉脱维亚语
+zh-CN	language	long	ms	马来语
+zh-CN	language	long	nb	书面挪威语
+zh-CN	language	long	nl	荷兰语
+zh-CN	language	long	nl-BE	弗拉芒语
+zh-CN	language	long	pl	波兰语
+zh-CN	language	long	pt	葡萄牙语
+zh-CN	language	long	pt-BR	巴西葡萄牙语
+zh-CN	language	long	pt-PT	欧洲葡萄牙语
+zh-CN	language	long	ro	罗马尼亚语
+zh-CN	language	long	ru	俄语
+zh-CN	language	long	sk	斯洛伐克语
+zh-CN	language	long	sl	斯洛文尼亚语
+zh-CN	language	long	sr	塞尔维亚语
+zh-CN	language	long	sv	瑞典语
+zh-CN	language	long	sw	斯瓦希里语
+zh-CN	language	long	ta	泰米尔语
+zh-CN	language	long	th	泰语
+zh-CN	language	long	tr	土耳其语
+zh-CN	language	long	uk	乌克兰语
+zh-CN	language	long	ur	乌尔都语
+zh-CN	language	long	vi	越南语
+zh-CN	language	long	zh	中文
+zh-CN	language	long	zh-Hans	简体中文
+zh-CN	language	long	zh-Hant	繁体中文
+zh-CN	language	short	en-GB	英式英语
+zh-CN	language	short	en-US	美式英语
+zh-CN	language	narrow	en-GB	英式英语
+zh-CN	language	narrow	en-US	美式英语
+zh-CN	language-standard	long	de-AT	德语（奥地利）
+zh-CN	language-standard	long	de-CH	德语（瑞士）
+zh-CN	language-standard	long	en-AU	英语（澳大利亚）
+zh-CN	language-standard	long	en-CA	英语（加拿大）
+zh-CN	language-standard	long	en-GB	英语（英国）
+zh-CN	language-standard	long	en-US	英语（美国）
+zh-CN	language-standard	long	es-419	西班牙语（拉丁美洲）
+zh-CN	language-standard	long	es-ES	西班牙语（西班牙）
+zh-CN	language-standard	long	es-MX	西班牙语（墨西哥）
+zh-CN	language-standard	long	fr-CA	法语（加拿大）
+zh-CN	language-standard	long	fr-CH	法语（瑞士）
+zh-CN	language-standard	long	nl-BE	荷兰语（比利时）
+zh-CN	language-standard	long	pt-BR	葡萄牙语（巴西）
+zh-CN	language-standard	long	pt-PT	葡萄牙语（葡萄牙）
+zh-CN	language-standard	long	zh-Hans	中文（简体）
+zh-CN	language-standard	long	zh-Hant	中文（繁体）
+zh-CN	language-standard	short	de-AT	德语（奥地利）
+zh-CN	language-standard	short	de-CH	德语（瑞士）
+zh-CN	language-standard	short	en-AU	英语（澳大利亚）
+zh-CN	language-standard	short	en-CA	英语（加拿大）
+zh-CN	language-standard	short	en-GB	英语（英国）
+zh-CN	language-standard	short	en-US	英语（美国）
+zh-CN	language-standard	short	es-419	西班牙语（拉丁美洲）
+zh-CN	language-standard	short	es-ES	西班牙语（西班牙）
+zh-CN	language-standard	short	es-MX	西班牙语（墨西哥）
+zh-CN	language-standard	short	fr-CA	法语（加拿大）
+zh-CN	language-standard	short	fr-CH	法语（瑞士）
+zh-CN	language-standard	short	nl-BE	荷兰语（比利时）
+zh-CN	language-standard	short	pt-BR	葡萄牙语（巴西）
+zh-CN	language-standard	short	pt-PT	葡萄牙语（葡萄牙）
+zh-CN	language-standard	short	zh-Hans	中文（简体）
+zh-CN	language-standard	short	zh-Hant	中文（繁体）
+zh-CN	language-standard	narrow	de-AT	德语（奥地利）
+zh-CN	language-standard	narrow	de-CH	德语（瑞士）
+zh-CN	language-standard	narrow	en-AU	英语（澳大利亚）
+zh-CN	language-standard	narrow	en-CA	英语（加拿大）
+zh-CN	language-standard	narrow	en-GB	英语（英国）
+zh-CN	language-standard	narrow	en-US	英语（美国）
+zh-CN	language-standard	narrow	es-419	西班牙语（拉丁美洲）
+zh-CN	language-standard	narrow	es-ES	西班牙语（西班牙）
+zh-CN	language-standard	narrow	es-MX	西班牙语（墨西哥）
+zh-CN	language-standard	narrow	fr-CA	法语（加拿大）
+zh-CN	language-standard	narrow	fr-CH	法语（瑞士）
+zh-CN	language-standard	narrow	nl-BE	荷兰语（比利时）
+zh-CN	language-standard	narrow	pt-BR	葡萄牙语（巴西）
+zh-CN	language-standard	narrow	pt-PT	葡萄牙语（葡萄牙）
+zh-CN	language-standard	narrow	zh-Hans	中文（简体）
+zh-CN	language-standard	narrow	zh-Hant	中文（繁体）
+zh-CN	region	long	001	世界
+zh-CN	region	long	150	欧洲
+zh-CN	region	long	419	拉丁美洲
+zh-CN	region	long	AE	阿拉伯联合酋长国
+zh-CN	region	long	AR	阿根廷
+zh-CN	region	long	AT	奥地利
+zh-CN	region	long	AU	澳大利亚
+zh-CN	region	long	BE	比利时
+zh-CN	region	long	BR	巴西
+zh-CN	region	long	CA	加拿大
+zh-CN	region	long	CH	瑞士
+zh-CN	region	long	CL	智利
+zh-CN	region	long	CN	中国
+zh-CN	region	long	CO	哥伦比亚
+zh-CN	region	long	CZ	捷克
+zh-CN	region	long	DE	德国
+zh-CN	region	long	DK	丹麦
+zh-CN	region	long	EG	埃及
+zh-CN	region	long	ES	西班牙
+zh-CN	region	long	FI	芬兰
+zh-CN	region	long	FR	法国
+zh-CN	region	long	GB	英国
+zh-CN	region	long	GR	希腊
+zh-CN	region	long	HK	中国香港特别行政区
+zh-CN	region	long	HU	匈牙利
+zh-CN	region	long	ID	印度尼西亚
+zh-CN	region	long	IE	爱尔兰
+zh-CN	region	long	IL	以色列
+zh-CN	region	long	IN	印度
+zh-CN	region	long	IR	伊朗
+zh-CN	region	long	IT	意大利
+zh-CN	region	long	JP	日本
+zh-CN	region	long	KR	韩国
+zh-CN	region	long	MX	墨西哥
+zh-CN	region	long	NL	荷兰
+zh-CN	region	long	NO	挪威
+zh-CN	region	long	NZ	新西兰
+zh-CN	region	long	PE	秘鲁
+zh-CN	region	long	PH	菲律宾
+zh-CN	region	long	PK	巴基斯坦
+zh-CN	region	long	PL	波兰
+zh-CN	region	long	PT	葡萄牙
+zh-CN	region	long	RO	罗马尼亚
+zh-CN	region	long	RU	俄罗斯
+zh-CN	region	long	SA	沙特阿拉伯
+zh-CN	region	long	SE	瑞典
+zh-CN	region	long	SG	新加坡
+zh-CN	region	long	TH	泰国
+zh-CN	region	long	TR	土耳其
+zh-CN	region	long	TW	台湾
+zh-CN	region	long	UA	乌克兰
+zh-CN	region	long	US	美国
+zh-CN	region	long	VE	委内瑞拉
+zh-CN	region	long	VN	越南
+zh-CN	region	long	ZA	南非
+zh-CN	region	long	ZZ	未知地区
+zh-CN	region	short	HK	香港
+zh-CN	region	narrow	HK	香港
+zh-CN	script	long	Arab	阿拉伯文
+zh-CN	script	long	Armn	亚美尼亚文
+zh-CN	script	long	Beng	孟加拉文
+zh-CN	script	long	Cyrl	西里尔文
+zh-CN	script	long	Deva	天城文
+zh-CN	script	long	Grek	希腊文
+zh-CN	script	long	Hang	谚文
+zh-CN	script	long	Hans	简体
+zh-CN	script	long	Hant	繁体
+zh-CN	script	long	Hebr	希伯来文
+zh-CN	script	long	Hira	平假名
+zh-CN	script	long	Jpan	日文
+zh-CN	script	long	Kana	片假名
+zh-CN	script	long	Kore	韩文
+zh-CN	script	long	Latn	拉丁文
+zh-CN	script	long	Taml	泰米尔文
+zh-CN	script	long	Thai	泰文
+zh-CN	script	long	Zyyy	通用
+zh-CN	script	long	Zzzz	未知文字
+zh-CN	currency	long	AED	阿联酋迪拉姆
+zh-CN	currency	long	ARS	阿根廷比索
+zh-CN	currency	long	AUD	澳大利亚元
+zh-CN	currency	long	BRL	巴西雷亚尔
+zh-CN	currency	long	CAD	加拿大元
+zh-CN	currency	long	CHF	瑞士法郎
+zh-CN	currency	long	CNY	人民币
+zh-CN	currency	long	CZK	捷克克朗
+zh-CN	currency	long	DKK	丹麦克朗
+zh-CN	currency	long	EUR	欧元
+zh-CN	currency	long	GBP	英镑
+zh-CN	currency	long	HKD	港元
+zh-CN	currency	long	HUF	匈牙利福林
+zh-CN	currency	long	IDR	印度尼西亚卢比
+zh-CN	currency	long	ILS	以色列新谢克尔
+zh-CN	currency	long	INR	印度卢比
+zh-CN	currency	long	JPY	日元
+zh-CN	currency	long	KRW	韩元
+zh-CN	currency	long	MXN	墨西哥比索
+zh-CN	currency	long	NOK	挪威克朗
+zh-CN	currency	long	NZD	新西兰元
+zh-CN	currency	long	PLN	波兰兹罗提
+zh-CN	currency	long	RUB	俄罗斯卢布
+zh-CN	currency	long	SEK	瑞典克朗
+zh-CN	currency	long	SGD	新加坡元
+zh-CN	currency	long	THB	泰铢
+zh-CN	currency	long	TRY	土耳其里拉
+zh-CN	currency	long	TWD	新台币
+zh-CN	currency	long	USD	美元
+zh-CN	currency	long	XXX	未知货币
+zh-CN	currency	long	ZAR	南非兰特
+zh-CN	currency	short	AED	AED
+zh-CN	currency	short	ARS	ARS
+zh-CN	currency	short	AUD	AU$
+zh-CN	currency	short	BRL	R$
+zh-CN	currency	short	CAD	CA$
+zh-CN	currency	short	CHF	CHF
+zh-CN	currency	short	CNY	¥
+zh-CN	currency	short	CZK	CZK
+zh-CN	currency	short	DKK	DKK
+zh-CN	currency	short	EUR	€
+zh-CN	currency	short	GBP	£
+zh-CN	currency	short	HKD	HK$
+zh-CN	currency	short	HUF	HUF
+zh-CN	currency	short	IDR	IDR
+zh-CN	currency	short	ILS	₪
+zh-CN	currency	short	INR	₹
+zh-CN	currency	short	JPY	JP¥
+zh-CN	currency	short	KRW	₩
+zh-CN	currency	short	MXN	MX$
+zh-CN	currency	short	NOK	NOK
+zh-CN	currency	short	NZD	NZ$
+zh-CN	currency	short	PLN	PLN
+zh-CN	currency	short	RUB	RUB
+zh-CN	currency	short	SEK	SEK
+zh-CN	currency	short	SGD	SGD
+zh-CN	currency	short	THB	THB
+zh-CN	currency	short	TRY	TRY
+zh-CN	currency	short	TWD	NT$
+zh-CN	currency	short	USD	US$
+zh-CN	currency	short	XXX	XXX
+zh-CN	currency	short	ZAR	ZAR
+zh-CN	currency	narrow	AED	AED
+zh-CN	currency	narrow	ARS	$
+zh-CN	currency	narrow	AUD	$
+zh-CN	currency	narrow	BRL	R$
+zh-CN	currency	narrow	CAD	$
+zh-CN	currency	narrow	CHF	CHF
+zh-CN	currency	narrow	CNY	¥
+zh-CN	currency	narrow	CZK	Kč
+zh-CN	currency	narrow	DKK	kr
+zh-CN	currency	narrow	EUR	€
+zh-CN	currency	narrow	GBP	£
+zh-CN	currency	narrow	HKD	$
+zh-CN	currency	narrow	HUF	Ft
+zh-CN	currency	narrow	IDR	Rp
+zh-CN	currency	narrow	ILS	₪
+zh-CN	currency	narrow	INR	₹
+zh-CN	currency	narrow	JPY	¥
+zh-CN	currency	narrow	KRW	₩
+zh-CN	currency	narrow	MXN	$
+zh-CN	currency	narrow	NOK	kr
+zh-CN	currency	narrow	NZD	$
+zh-CN	currency	narrow	PLN	zł
+zh-CN	currency	narrow	RUB	₽
+zh-CN	currency	narrow	SEK	kr
+zh-CN	currency	narrow	SGD	$
+zh-CN	currency	narrow	THB	฿
+zh-CN	currency	narrow	TRY	₺
+zh-CN	currency	narrow	TWD	NT$
+zh-CN	currency	narrow	USD	$
+zh-CN	currency	narrow	XXX	XXX
+zh-CN	currency	narrow	ZAR	R
+zh-CN	calendar	long	buddhist	佛历
+zh-CN	calendar	long	chinese	农历
+zh-CN	calendar	long	coptic	科普特历
+zh-CN	calendar	long	dangi	檀纪历
+zh-CN	calendar	long	ethioaa	埃塞俄比亚阿米特阿莱姆日历
+zh-CN	calendar	long	ethiopic	埃塞俄比亚历
+zh-CN	calendar	long	gregory	公历
+zh-CN	calendar	long	hebrew	希伯来历
+zh-CN	calendar	long	indian	印度国定历
+zh-CN	calendar	long	islamic	伊斯兰历
+zh-CN	calendar	long	islamic-civil	表格式伊斯兰历（民用纪元）
+zh-CN	calendar	long	islamic-tbla	表格式伊斯兰历（天文纪元）
+zh-CN	calendar	long	islamic-umalqura	伊斯兰历（乌姆库拉）
+zh-CN	calendar	long	iso8601	国际标准历法
+zh-CN	calendar	long	japanese	和历
+zh-CN	calendar	long	persian	波斯历
+zh-CN	calendar	long	roc	民国纪年
+zh-CN	dateTimeField	long	era	纪元
+zh-CN	dateTimeField	long	year	年
+zh-CN	dateTimeField	long	quarter	季度
+zh-CN	dateTimeField	long	month	月
+zh-CN	dateTimeField	long	weekOfYear	周
+zh-CN	dateTimeField	long	weekday	星期
+zh-CN	dateTimeField	long	day	日
+zh-CN	dateTimeField	long	dayPeriod	上午/下午
+zh-CN	dateTimeField	long	hour	小时
+zh-CN	dateTimeField	long	minute	分钟
+zh-CN	dateTimeField	long	second	秒
+zh-CN	dateTimeField	long	timeZoneName	时区
+zh-CN	dateTimeField	short	quarter	季
+zh-CN	dateTimeField	short	minute	分
+zh-CN	dateTimeField	narrow	quarter	季
+zh-CN	dateTimeField	narrow	minute	分

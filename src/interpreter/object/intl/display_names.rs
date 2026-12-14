@@ -1,0 +1,318 @@
+// SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
+//! DisplayNames follows runtime/IntlDisplayNames{,Constructor,Prototype}.cpp
+//! at WebKit 6468bf53. Both build configurations read display_names_data.tsv,
+//! recorded from the pinned shell. A code or locale outside that snapshot
+//! takes the `fallback` path.
+use super::*;
+use crate::intl;
+use std::sync::LazyLock;
+
+const TYPES: [&str; 6] = [
+    "language",
+    "region",
+    "script",
+    "currency",
+    "calendar",
+    "dateTimeField",
+];
+
+#[derive(Clone, Copy)]
+pub(super) struct Names {
+    locale: &'static str,
+    style: &'static str,
+    kind: &'static str,
+    fallback: &'static str,
+    language_display: &'static str,
+}
+
+struct Data {
+    locales: Vec<String>,
+    names: HashMap<[&'static str; 4], &'static str>,
+}
+
+static DATA: LazyLock<Data> = LazyLock::new(|| {
+    let mut locales: Vec<String> = Vec::new();
+    let mut names = HashMap::new();
+    for line in include_str!("display_names_data.tsv").lines() {
+        let mut fields = line.splitn(5, '\t');
+        let mut field = || fields.next().unwrap_or_default();
+        let [locale, table, style, code, name] = [field(), field(), field(), field(), field()];
+        if locales.last().is_none_or(|last| last != locale) {
+            locales.push(locale.to_owned());
+        }
+        names.insert([locale, table, style, code], name);
+    }
+    Data { locales, names }
+});
+
+impl Names {
+    /// Short and narrow names repeat the long name unless recorded, and
+    /// standard language names repeat the dialect name.
+    fn find(&self, code: &str) -> Option<&'static str> {
+        let get = |table, style| DATA.names.get(&[self.locale, table, style, code]).copied();
+        let standard = (self.kind == "language" && self.language_display == "standard")
+            .then_some("language-standard");
+        standard
+            .and_then(|table| get(table, self.style))
+            .or_else(|| get(self.kind, self.style))
+            .or_else(|| standard.and_then(|table| get(table, "long")))
+            .or_else(|| get(self.kind, "long"))
+    }
+}
+
+/// Validate and canonicalize a code for its type. The message is the
+/// RangeError of the reference.
+fn canonical_code(kind: &str, code: &str) -> Result<String, &'static str> {
+    let alpha = |length| code.len() == length && code.bytes().all(|b| b.is_ascii_alphabetic());
+    match kind {
+        "language" => (code.split('-').all(|subtag| subtag.len() > 1) && !code.contains('_'))
+            .then(|| intl::canonicalize_language_tag(code))
+            .flatten()
+            .ok_or("argument is not a language id"),
+        "region" => (alpha(2) || code.len() == 3 && code.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| code.to_ascii_uppercase())
+            .ok_or("argument is not a region subtag"),
+        "script" => alpha(4)
+            .then(|| {
+                let lower = code.to_ascii_lowercase();
+                format!("{}{}", lower[..1].to_ascii_uppercase(), &lower[1..])
+            })
+            .ok_or("argument is not a script subtag"),
+        "currency" => alpha(3)
+            .then(|| code.to_ascii_uppercase())
+            .ok_or("argument is not a well-formed currency code"),
+        "calendar" => intl::is_unicode_locale_identifier_type(code)
+            .then(|| code.to_ascii_lowercase())
+            .ok_or("argument is not a calendar code"),
+        _ => matches!(
+            code,
+            "era"
+                | "year"
+                | "quarter"
+                | "month"
+                | "weekOfYear"
+                | "weekday"
+                | "day"
+                | "dayPeriod"
+                | "hour"
+                | "minute"
+                | "second"
+                | "timeZoneName"
+        )
+        .then(|| code.to_owned())
+        .ok_or("argument is not a dateTimeField code"),
+    }
+}
+
+impl Realm {
+    pub(super) fn install_display_names(
+        self: &Rc<Self>,
+        namespace: Value,
+        object: Value,
+        function: Value,
+    ) -> Result<Value, ObjError> {
+        let prototype = self.space.new_object(Some(object))?;
+        let ctor = self.vm_function(function)?;
+        let define = |owner: Value, name: &str, value: Value, mutable: bool| {
+            self.space.define_own_property(
+                owner,
+                &name.into(),
+                &Descriptor::data(Some(value), Some(mutable), Some(false), Some(mutable)),
+            )
+        };
+        let method = |name| {
+            self.dynamic_intrinsic(
+                function,
+                name,
+                HostConstructor::Builtin(BuiltinFrame::IntlServiceMethod(
+                    crate::intl::Service::DisplayNames,
+                    name,
+                )),
+            )
+        };
+        define(
+            ctor,
+            "supportedLocalesOf",
+            method("supportedLocalesOf")?,
+            true,
+        )?;
+        self.name_intrinsic(ctor, function, "DisplayNames", 2.)?;
+        self.host_constructors.borrow_mut().insert(
+            ctor,
+            HostConstructor::IntlService(crate::intl::Service::DisplayNames),
+        );
+        define(namespace, "DisplayNames", ctor, true)?;
+        define(ctor, "prototype", prototype, false)?;
+        self.define_tag(prototype, "Intl.DisplayNames")?;
+        for name in ["of", "resolvedOptions"] {
+            define(prototype, name, method(name)?, true)?;
+        }
+        define(prototype, "constructor", ctor, true)?;
+        Ok(prototype)
+    }
+}
+
+/// The accepted values of one option, with the default for undefined.
+fn choice(value: &R, allowed: &[&'static str]) -> Result<Option<&'static str>, Error> {
+    if value.as_scalar().is_some_and(Word::is_undefined) {
+        return Ok(allowed.first().copied());
+    }
+    let text = value.try_display(HOST_STRING_LIMIT)?;
+    Ok(allowed.iter().copied().find(|&a| a == text))
+}
+
+impl Runtime<'_> {
+    fn display_names_option(
+        &self,
+        name: &str,
+        value: &R,
+        site: Site<'_>,
+    ) -> Result<&'static str, Error> {
+        let (allowed, message): (&[&'static str], &str) = match name {
+            "style" => (
+                &["long", "short", "narrow"],
+                "style must be either \"narrow\", \"short\", or \"long\"",
+            ),
+            "type" => (
+                &TYPES,
+                "type must be either \"language\", \"region\", \"script\", \"currency\", \"calendar\", or \"dateTimeField\"",
+            ),
+            "fallback" => (
+                &["code", "none"],
+                "fallback must be either \"code\" or \"none\"",
+            ),
+            _ => (
+                &["dialect", "standard"],
+                "languageDisplay must be either \"dialect\" or \"standard\"",
+            ),
+        };
+        if name == "type" && value.as_scalar().is_some_and(Word::is_undefined) {
+            return Err(self.throw_type_error("type must not be undefined", site));
+        }
+        match choice(value, allowed)? {
+            Some(chosen) => Ok(chosen),
+            None => Err(self.throw_range_error(message, site)),
+        }
+    }
+
+    pub(crate) fn intl_display_names(
+        &self,
+        name: &str,
+        args: &[R],
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        let first = &args[0];
+        let realm = self.realm();
+        match name {
+            "options" => {
+                if !self.intl_is_object(first) && !first.as_scalar().is_some_and(Word::is_undefined)
+                {
+                    return Err(self
+                        .throw_type_error("options argument is not an object or undefined", site));
+                }
+                self.intl_number_method("options", args, site)
+            }
+            "style" | "type" | "fallback" | "languageDisplay" => {
+                self.display_names_option(name, first, site)?;
+                Ok(first.clone())
+            }
+            "create" => {
+                let requested = args[2].object()?;
+                let requested = (0..requested.array_length()?)
+                    .map(|i| requested.array_get(i)?.try_display(HOST_STRING_LIMIT))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let matched = intl::lookup_matcher(&DATA.locales, &requested, "en-US").locale;
+                let locale = DATA
+                    .locales
+                    .iter()
+                    .find(|l| **l == matched)
+                    .ok_or(Error::Property)?;
+                let names = Names {
+                    locale,
+                    style: self.display_names_option("style", &args[3], site)?,
+                    kind: self.display_names_option("type", &args[4], site)?,
+                    fallback: self.display_names_option("fallback", &args[5], site)?,
+                    language_display: self.display_names_option(
+                        "languageDisplay",
+                        &args[6],
+                        site,
+                    )?,
+                };
+                let parent = match &args[1] {
+                    R::Object(o) => o.identity(),
+                    _ => realm.constructor_roots(first)?.services.display_names,
+                };
+                realm.collect()?;
+                let id = realm
+                    .space
+                    .new_object(Some(parent))
+                    .map_err(|_| Error::Heap)?;
+                realm.locales.display_names.borrow_mut().insert(id, names);
+                realm.load(id)
+            }
+            "supportedLocalesOf" => {
+                let requested = first.object()?;
+                let requested = (0..requested.array_length()?)
+                    .map(|i| requested.array_get(i)?.try_display(HOST_STRING_LIMIT))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let locales = intl::lookup_supported_locales(&DATA.locales, &requested);
+                self.array(locales.iter().map(|s| R::text(s)).collect())
+            }
+            _ => {
+                let names = match first {
+                    R::Object(o) => realm
+                        .locales
+                        .display_names
+                        .borrow()
+                        .get(&o.identity())
+                        .copied(),
+                    _ => None,
+                };
+                let method = if name == "brand" { "of" } else { name };
+                let Some(names) = names else {
+                    let message = format!(
+                        "Intl.DisplayNames.prototype.{method} called on value that's not a DisplayNames"
+                    );
+                    return Err(self.throw_type_error(&message, site));
+                };
+                match name {
+                    "resolvedOptions" => self.display_names_resolved(names),
+                    "of" => {
+                        let code = args[1].try_display(HOST_STRING_LIMIT)?;
+                        let code = canonical_code(names.kind, &code)
+                            .map_err(|message| self.throw_range_error(message, site))?;
+                        Ok(match names.find(&code) {
+                            Some(name) => R::text(name),
+                            None if names.fallback == "none" => Word::UNDEFINED.into(),
+                            None => R::text(&code),
+                        })
+                    }
+                    _ => Ok(Word::UNDEFINED.into()),
+                }
+            }
+        }
+    }
+
+    fn display_names_resolved(&self, names: Names) -> Result<R, Error> {
+        let result = self.realm().create(None)?;
+        let display = (names.kind == "language").then_some(names.language_display);
+        for (field, text) in [
+            ("locale", Some(names.locale)),
+            ("style", Some(names.style)),
+            ("type", Some(names.kind)),
+            ("fallback", Some(names.fallback)),
+            ("languageDisplay", display),
+        ] {
+            if let Some(text) = text {
+                self.realm().define_data(
+                    &result,
+                    R::text(field),
+                    R::text(text),
+                    crate::interpreter::FIELD_ATTRIBUTES,
+                    0,
+                )?;
+            }
+        }
+        Ok(result)
+    }
+}

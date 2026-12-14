@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
 //! `Intl` intrinsic frames use the caller's stack, budget and exception handlers.
 
+mod display_names;
 mod list;
 mod relative;
 
@@ -501,6 +502,7 @@ impl Compiler<'_> {
         match service {
             crate::intl::Service::List => self.intl_list_construct(construct),
             crate::intl::Service::Relative => self.intl_relative_construct(construct),
+            crate::intl::Service::DisplayNames => self.intl_display_names_construct(construct),
         }
     }
 
@@ -512,6 +514,7 @@ impl Compiler<'_> {
         match service {
             crate::intl::Service::List => self.intl_list_method(name),
             crate::intl::Service::Relative => self.intl_relative_method(name),
+            crate::intl::Service::DisplayNames => self.intl_display_names_method(name),
         }
     }
 }
