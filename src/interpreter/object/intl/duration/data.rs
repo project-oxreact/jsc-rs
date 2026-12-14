@@ -64,7 +64,7 @@ static DATA: LazyLock<Data> = LazyLock::new(|| {
     data
 });
 
-pub(super) fn available() -> &'static [String] {
+pub(in super::super) fn available() -> &'static [String] {
     &DATA.locales
 }
 

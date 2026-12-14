@@ -14,6 +14,8 @@ mod collator;
 mod date;
 mod display_names;
 mod duration;
+#[cfg(feature = "system-icu")]
+mod icu;
 mod list;
 mod number;
 mod plural;
@@ -33,7 +35,8 @@ pub(super) struct LocaleSlots {
     plurals: RefCell<HashMap<Value, Rc<plural::Rules>>>,
     relatives: RefCell<HashMap<Value, Rc<relative::Formatter>>>,
     lists: RefCell<HashMap<Value, list::Formatter>>,
-    display_names: RefCell<HashMap<Value, display_names::Names>>,
+    display_names: RefCell<HashMap<Value, Rc<display_names::Formatter>>>,
+    display_cache: Cache<display_names::Names, display_names::Formatter>,
     numbers: RefCell<HashMap<Value, Rc<number::Instance>>>,
     collators: RefCell<HashMap<Value, Rc<collator::Instance>>>,
     dates: RefCell<HashMap<Value, Rc<date::Formatter>>>,

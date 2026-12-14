@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
 //! DisplayNames follows runtime/IntlDisplayNames{,Constructor,Prototype}.cpp
-//! at WebKit 6468bf53. Both build configurations read display_names_data.tsv,
-//! recorded from the pinned shell. A code or locale outside that snapshot
-//! takes the `fallback` path.
+//! at WebKit 6468bf53. The portable snapshot is used without system ICU.
 use super::*;
 use crate::intl;
+#[cfg(not(feature = "system-icu"))]
 use std::sync::LazyLock;
 
 const TYPES: [&str; 6] = [
@@ -16,7 +15,7 @@ const TYPES: [&str; 6] = [
     "dateTimeField",
 ];
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Names {
     locale: &'static str,
     style: &'static str,
@@ -25,11 +24,30 @@ pub(super) struct Names {
     language_display: &'static str,
 }
 
+pub(super) struct Formatter {
+    key: Names,
+    #[cfg(feature = "system-icu")]
+    live: icu::Display,
+}
+
+fn locales() -> &'static [String] {
+    #[cfg(feature = "system-icu")]
+    {
+        duration::data::available()
+    }
+    #[cfg(not(feature = "system-icu"))]
+    {
+        &DATA.locales
+    }
+}
+
+#[cfg(not(feature = "system-icu"))]
 struct Data {
     locales: Vec<String>,
     names: HashMap<[&'static str; 4], &'static str>,
 }
 
+#[cfg(not(feature = "system-icu"))]
 static DATA: LazyLock<Data> = LazyLock::new(|| {
     let mut locales: Vec<String> = Vec::new();
     let mut names = HashMap::new();
@@ -45,6 +63,7 @@ static DATA: LazyLock<Data> = LazyLock::new(|| {
     Data { locales, names }
 });
 
+#[cfg(not(feature = "system-icu"))]
 impl Names {
     fn entry(&self, table: &str, style: &str, code: &str) -> Option<&'static str> {
         DATA.names.get(&[self.locale, table, style, code]).copied()
@@ -337,9 +356,8 @@ impl Runtime<'_> {
                 let requested = (0..requested.array_length()?)
                     .map(|i| requested.array_get(i)?.try_display(HOST_STRING_LIMIT))
                     .collect::<Result<Vec<_>, _>>()?;
-                let matched = intl::lookup_matcher(&DATA.locales, &requested, "en-US").locale;
-                let locale = DATA
-                    .locales
+                let matched = intl::lookup_matcher(locales(), &requested, "en-US").locale;
+                let locale = locales()
                     .iter()
                     .find(|l| **l == matched)
                     .ok_or(Error::Property)?;
@@ -354,6 +372,25 @@ impl Runtime<'_> {
                         site,
                     )?,
                 };
+                let names =
+                    realm
+                        .locales
+                        .display_cache
+                        .resolve(realm.current_global(), names, |k| {
+                            Ok::<_, Error>(Formatter {
+                                key: *k,
+                                #[cfg(feature = "system-icu")]
+                                live: icu::Display::new(
+                                    k.locale,
+                                    k.kind,
+                                    k.style,
+                                    k.language_display == "dialect",
+                                )
+                                .ok_or_else(|| {
+                                    self.throw_type_error("failed to initialize DisplayNames", site)
+                                })?,
+                            })
+                        })?;
                 let parent = match &args[1] {
                     R::Object(o) => o.identity(),
                     _ => realm.constructor_roots(first)?.services.display_names,
@@ -371,7 +408,7 @@ impl Runtime<'_> {
                 let requested = (0..requested.array_length()?)
                     .map(|i| requested.array_get(i)?.try_display(HOST_STRING_LIMIT))
                     .collect::<Result<Vec<_>, _>>()?;
-                let locales = intl::lookup_supported_locales(&DATA.locales, &requested);
+                let locales = intl::lookup_supported_locales(locales(), &requested);
                 self.array(locales.iter().map(|s| R::text(s)).collect())
             }
             _ => {
@@ -381,23 +418,30 @@ impl Runtime<'_> {
                         .display_names
                         .borrow()
                         .get(&o.identity())
-                        .copied(),
+                        .cloned(),
                     _ => None,
                 };
                 let method = if name == "brand" { "of" } else { name };
-                let Some(names) = names else {
+                let Some(formatter) = names else {
                     let message = format!(
                         "Intl.DisplayNames.prototype.{method} called on value that's not a DisplayNames"
                     );
                     return Err(self.throw_type_error(&message, site));
                 };
+                let names = formatter.key;
                 match name {
                     "resolvedOptions" => self.display_names_resolved(names),
                     "of" => {
                         let code = args[1].try_display(HOST_STRING_LIMIT)?;
                         let code = canonical_code(names.kind, &code)
                             .map_err(|message| self.throw_range_error(message, site))?;
-                        Ok(match names.find(&code) {
+                        #[cfg(feature = "system-icu")]
+                        let found = formatter.live.find(&code).map_err(|_| {
+                            self.throw_type_error("Failed to query a display name.", site)
+                        })?;
+                        #[cfg(not(feature = "system-icu"))]
+                        let found = names.find(&code);
+                        Ok(match found {
                             Some(name) => R::text(&name),
                             None if names.fallback == "none" => Word::UNDEFINED.into(),
                             None => R::text(&code),
