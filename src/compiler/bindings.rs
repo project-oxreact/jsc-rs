@@ -1104,39 +1104,9 @@ impl Compiler<'_> {
             );
         }
         let target = self.target(p, id, depth)?;
-        // A mutable local of this frame is updated in its own register, without
-        // copying it out and back. `to_numeric` yields the old value, writing
-        // the primitive back first when it had to convert an object.
-        if let Target::Name(name, _) = target
-            && let Some(Binding::Local {
-                slot,
-                mutable: true,
-            }) = self.binding(name)
-            && slot.level == self.level
-            && slot.argument.is_none()
-            && !slot.module_cell
-        {
-            // Resolving reports a read in the temporal dead zone.
-            self.resolve(name)?;
-            let old = self.local()?;
-            self.emit(
-                "op_to_numeric",
-                &[Register(old), Register(slot.reg), Unsigned(0)],
-            )?;
-            self.emit(
-                if op == UpdateOp::Increment {
-                    "op_inc"
-                } else {
-                    "op_dec"
-                },
-                &[Register(slot.reg), Unsigned(0)],
-            )?;
-            return if prefix {
-                self.snapshot(slot.reg)
-            } else {
-                Ok(old)
-            };
-        }
+        // `read_target` gives a copy, even of a local, and it must stay one:
+        // `to_numeric` writes the primitive of an object back to its operand,
+        // and the target keeps the object unless the whole update succeeds.
         let (target, dst) = self.read_target(target)?;
         let old = self.local()?;
         self.emit(
