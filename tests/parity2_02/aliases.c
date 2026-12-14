@@ -66,10 +66,43 @@ static void release(void *bytes, void *context)
     atomic_fetch_add(&releases, 1);
 }
 
+static void print_range(JSContextRef c, JSObjectRef view)
+{
+    JSObjectRef parent = JSObjectGetTypedArrayBuffer(c, view, NULL);
+    assert(parent);
+    printf("range %u %zu %zu %zu %zu\n", (unsigned)JSValueGetTypedArrayType(c, view, NULL),
+        JSObjectGetTypedArrayLength(c, view, NULL), JSObjectGetTypedArrayByteLength(c, view, NULL),
+        JSObjectGetTypedArrayByteOffset(c, view, NULL), JSObjectGetArrayBufferByteLength(c, parent, NULL));
+}
+
+static void ranges(JSContextRef c)
+{
+    JSObjectRef buf = JSValueToObject(c, run(c, "var buf=new ArrayBuffer(8,{maxByteLength:16}); buf"), NULL);
+    JSObjectRef fixed = JSValueToObject(c, run(c, "var fixed=new Uint16Array(buf,2,2); fixed"), NULL);
+    JSObjectRef tracking = JSValueToObject(c, run(c, "var tracking=new Uint8Array(buf,2); tracking"), NULL);
+    JSObjectRef whole = JSObjectMakeTypedArrayWithArrayBufferAndOffset(c, kJSTypedArrayTypeUint8Array, buf, 0, 8, NULL);
+    assert(whole);
+    JSValueProtect(c, whole);
+    const char *steps[] = { "0", "buf.resize(3)", "buf.resize(12)", "var moved=buf.transfer(); moved" };
+    for (size_t i = 0; i < sizeof steps / sizeof *steps; i++) {
+        run(c, steps[i]);
+        print_range(c, fixed);
+        print_range(c, tracking);
+        print_range(c, whole);
+    }
+    JSValueUnprotect(c, whole);
+    JSObjectRef pinned = JSValueToObject(c, run(c, "var pinned=new Uint8Array(5); pinned"), NULL);
+    assert(JSObjectGetTypedArrayBytesPtr(c, pinned, NULL));
+    run(c, "pinned.buffer.transfer(); 1");
+    print_range(c, pinned);
+    print_range(c, JSValueToObject(c, run(c, "new DataView(moved,2,4)"), NULL));
+}
+
 int main(void)
 {
     JSGlobalContextRef a = JSGlobalContextCreate(NULL);
     JSGlobalContextRef b = JSGlobalContextCreateInGroup(JSContextGetGroup(a), NULL);
+    ranges(a);
     install(a, "host", JSObjectMakeFunctionWithCallback(a, NULL, host));
     JSObjectRef root = JSValueToObject(a, run(a, "var a=new Uint8Array([1,2,3,4]); var b=a.subarray(2); a"), NULL);
     JSValueProtect(a, root);
