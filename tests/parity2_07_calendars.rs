@@ -49,3 +49,9 @@ fn calendar_month_arithmetic_and_reference_dates() {
 fn temporal_locale_projection_and_conflicts() {
     paired(include_str!("../evidence/07/calendars/locale.js"));
 }
+
+#[cfg(feature = "system-icu")]
+#[test]
+fn zoned_calendar_arithmetic_and_offset_preference() {
+    paired(include_str!("../evidence/07/calendars/zones.js"));
+}

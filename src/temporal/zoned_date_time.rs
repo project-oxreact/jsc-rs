@@ -225,13 +225,6 @@ pub(crate) enum ZdtDiffOp {
     Since,
 }
 
-/// Result of `ZonedDateTime::difference`, keeping unsupported calendar-unit arithmetic explicit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ZdtDifferenceResult {
-    Duration(Duration),
-    CalendarArithmeticUnsupported,
-}
-
 /// Validated `Temporal.ZonedDateTime` (`[[EpochNanoseconds]]`, `[[TimeZone]]`, `[[Calendar]]`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ZonedDateTime {
@@ -686,14 +679,13 @@ impl ZonedDateTime {
             && self.calendar == other.calendar
     }
 
-    /// `DifferenceTemporalZonedDateTime` for exact elapsed-time units (`hour`..`nanosecond`),
-    /// validating calendar and time-zone preconditions and keeping calendar-date arithmetic explicit.
+    /// Exact differences use the instant. Larger units use local calendar days.
     pub(crate) fn difference(
         self,
         other: Self,
         settings: DifferenceSettings,
         diff_op: ZdtDiffOp,
-    ) -> Result<ZdtDifferenceResult, TemporalError> {
+    ) -> Result<Duration, TemporalError> {
         if self.calendar != other.calendar {
             return Err(TemporalError::range(
                 "Temporal.ZonedDateTime calendars must match",
@@ -712,7 +704,7 @@ impl ZonedDateTime {
             let dur = self
                 .exact
                 .difference(other.exact, settings, diff_op == ZdtDiffOp::Since)?;
-            return Ok(ZdtDifferenceResult::Duration(dur));
+            return Ok(dur);
         }
         if !self.time_zone.equals(other.time_zone) {
             return Err(TemporalError::range(
@@ -720,9 +712,81 @@ impl ZonedDateTime {
             ));
         }
         if self.exact == other.exact {
-            return Ok(ZdtDifferenceResult::Duration(Duration::default()));
+            return Ok(Duration::default());
         }
-        Ok(ZdtDifferenceResult::CalendarArithmeticUnsupported)
+        use super::duration::{
+            difference_zoned_date_time, round_relative_duration, temporal_duration_from_internal,
+        };
+        let mut diff = difference_zoned_date_time(
+            self.exact,
+            other.exact,
+            self.time_zone,
+            self.calendar,
+            settings.largest_unit,
+        )?;
+        if settings.smallest_unit != TemporalUnit::Nanosecond || settings.rounding_increment != 1 {
+            let start = self.local_date_time()?;
+            diff = round_relative_duration(
+                diff,
+                self.exact.0,
+                other.exact.0,
+                start.date,
+                start.time,
+                settings.largest_unit,
+                settings.rounding_increment,
+                settings.smallest_unit,
+                settings.rounding_mode,
+                Some(self.time_zone),
+            )?;
+        }
+        let result = temporal_duration_from_internal(diff, TemporalUnit::Hour)?;
+        Ok(if diff_op == ZdtDiffOp::Since {
+            result.negated()
+        } else {
+            result
+        })
+    }
+
+    pub(crate) fn round(
+        self,
+        increment: u64,
+        unit: TemporalUnit,
+        mode: RoundingMode,
+    ) -> Result<Self, TemporalError> {
+        let local = self.local_date_time()?;
+        let exact = if unit == TemporalUnit::Day {
+            super::instant::validate_rounding_increment(increment, Some(1), true)?;
+            let start = get_start_of_day(self.time_zone, local.date)?;
+            let next = add_days_to_iso_date(local.date, 1).ok_or_else(|| {
+                TemporalError::range("date time is out of range of ECMAScript representation")
+            })?;
+            let end = get_start_of_day(self.time_zone, next)?;
+            if end.0 <= start.0 || self.exact.0 < start.0 {
+                return Err(TemporalError::range("Invalid zoned day length"));
+            }
+            let rounded = super::instant::round_number_to_increment_i128(
+                // A backward transition can repeat the previous local date
+                // after the next midnight. It is still part of the earlier day.
+                self.exact.0.min(end.0 - 1) - start.0,
+                end.0 - start.0,
+                mode,
+            );
+            ExactTime::from_epoch_nanoseconds(start.0 + rounded)?
+        } else {
+            let rounded = local.round(increment, unit, mode)?;
+            interpret_iso_date_time_offset(
+                rounded.date,
+                rounded.time,
+                StartOfDayMode::ExplicitTime,
+                OffsetBehaviour::Option,
+                self.offset_nanoseconds()?,
+                MatchBehaviour::MatchExactly,
+                self.time_zone,
+                Disambiguation::Compatible,
+                OffsetDisambiguation::Prefer,
+            )?
+        };
+        Ok(Self { exact, ..self })
     }
 
     /// `TemporalZonedDateTimeToString`.

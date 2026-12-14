@@ -462,9 +462,9 @@ fn temporal_exposes_no_placeholder_constructors_and_survives_gc() {
     assert_eq!(
         out,
         [
-            "constructors: function function function function function function undefined",
+            "constructors: function function function function function function object",
             "implemented diff methods: function function",
-            "cross-type methods: function function function function false true",
+            "cross-type methods: function function function function true false",
             "gc survivor: 2024-02-29 2024 2 29 true",
         ]
     );

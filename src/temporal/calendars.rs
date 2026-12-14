@@ -57,6 +57,9 @@ impl CalendarId {
     }
 
     pub(crate) fn from_builtin_str(s: &str) -> Option<Self> {
+        if s.eq_ignore_ascii_case("ethiopic-amete-alem") {
+            return Some(Self::Ethioaa);
+        }
         if s.eq_ignore_ascii_case("islamicc") {
             return Some(Self::IslamicCivil);
         }

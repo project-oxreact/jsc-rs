@@ -9,8 +9,8 @@ use crate::temporal::parse::{
 use crate::temporal::plain_date_time::PlainDateTime;
 use crate::temporal::zoned_date_time::{
     Disambiguation, MatchBehaviour, OffsetBehaviour, OffsetDisambiguation, ShowOffset,
-    ShowTimeZoneName, StartOfDayMode, TimeZoneId, TransitionDir, ZdtDiffOp, ZdtDifferenceResult,
-    ZonedDateTime, format_offset_nanoseconds, get_epoch_nanoseconds_for, get_start_of_day,
+    ShowTimeZoneName, StartOfDayMode, TimeZoneId, TransitionDir, ZdtDiffOp, ZonedDateTime,
+    format_offset_nanoseconds, get_epoch_nanoseconds_for, get_start_of_day,
     get_time_zone_transition, interpret_iso_date_time_offset,
 };
 
@@ -40,6 +40,11 @@ impl ZonedDateTimeSlots {
 }
 
 const ZONED_DATE_TIME_METHODS: &[&str] = &[
+    "add",
+    "subtract",
+    "with",
+    "withPlainTime",
+    "round",
     "toInstant",
     "toPlainDate",
     "toPlainTime",
@@ -347,7 +352,21 @@ impl Runtime<'_> {
                     calendar: parsed.calendar,
                 })
             }
-            ZdtOp::FromFields => {
+            ZdtOp::FromFields | ZdtOp::With => {
+                let base = if op == ZdtOp::With {
+                    Some(self.zoned_date_time_slot(&args[18]).ok_or(Error::Heap)?)
+                } else {
+                    None
+                };
+                let local = base
+                    .map(ZonedDateTime::local_date_time)
+                    .transpose()
+                    .map_err(|e| self.throw_temporal_error(e, site))?;
+                let mode = if base.is_some() {
+                    DateFieldMode::Partial
+                } else {
+                    DateFieldMode::Complete
+                };
                 // 0: cal, 1: day, 2: era, 3: eraYear, 4: hour, 5: us, 6: ms, 7: min,
                 // 8: month, 9: monthCode, 10: ns, 11: offset, 12: sec, 13: tz, 14: year,
                 // 15: disambiguation, 16: offsetOption, 17: overflow.
@@ -362,33 +381,45 @@ impl Runtime<'_> {
                     argument(args, 3),
                 ];
                 let (date_fields, overflow, cal_id) =
-                    self.resolve_date_fields(&date_args, None, DateFieldMode::Complete, site)?;
-                let plain_date =
+                    self.resolve_date_fields(&date_args, None, mode, site)?;
+                let plain_date = if let Some(dt) = local {
+                    crate::temporal::iso::plain_date_with(dt.date, date_fields, overflow)
+                } else {
                     crate::temporal::iso::date_from_fields(date_fields, overflow, cal_id)
-                        .map_err(|err| self.throw_temporal_error(err, site))?;
+                }
+                .map_err(|err| self.throw_temporal_error(err, site))?;
 
-                let field_or_zero = |idx: usize| -> Result<i64, Error> {
+                let time = local.map_or(PlainTime::MIDNIGHT, |dt| dt.time);
+                let field = |idx: usize, default: i64| -> Result<i64, Error> {
                     let v = argument(args, idx);
                     if is_undefined(&v) {
-                        Ok(0)
+                        Ok(default)
                     } else {
                         Ok(double_to_i64_saturating(v.try_to_number()?))
                     }
                 };
                 let plain_time = regulate_iso_time(
-                    field_or_zero(4)?,
-                    field_or_zero(7)?,
-                    field_or_zero(12)?,
-                    field_or_zero(6)?,
-                    field_or_zero(5)?,
-                    field_or_zero(10)?,
+                    field(4, time.hour.into())?,
+                    field(7, time.minute.into())?,
+                    field(12, time.second.into())?,
+                    field(6, time.millisecond.into())?,
+                    field(5, time.microsecond.into())?,
+                    field(10, time.nanosecond.into())?,
                     overflow,
                 )
                 .map_err(|err| self.throw_temporal_error(err, site))?;
 
                 let offset_arg = argument(args, 11);
                 let (offset_behaviour, offset_ns) = if is_undefined(&offset_arg) {
-                    (OffsetBehaviour::Wall, 0_i64)
+                    if let Some(z) = base {
+                        (
+                            OffsetBehaviour::Option,
+                            z.offset_nanoseconds()
+                                .map_err(|e| self.throw_temporal_error(e, site))?,
+                        )
+                    } else {
+                        (OffsetBehaviour::Wall, 0_i64)
+                    }
                 } else {
                     let off_text = value_to_string(&offset_arg)?;
                     let (ns, _) = parse_offset_string(&off_text)
@@ -396,11 +427,19 @@ impl Runtime<'_> {
                     (OffsetBehaviour::Option, ns)
                 };
 
-                let tz_text = value_to_string(&argument(args, 13))?;
-                let time_zone = parse_time_zone_identifier_direct(&tz_text)
-                    .map_err(|err| self.throw_temporal_error(err, site))?;
+                let time_zone = if let Some(z) = base {
+                    z.time_zone
+                } else {
+                    let tz_text = value_to_string(&args[13])?;
+                    parse_time_zone_identifier_direct(&tz_text)
+                        .map_err(|err| self.throw_temporal_error(err, site))?
+                };
                 let disamb = self.parse_disambiguation_arg(&argument(args, 15), site)?;
-                let offset_opt = self.parse_offset_disambiguation_arg(&argument(args, 16), site)?;
+                let offset_opt = if base.is_some() && is_undefined(&args[16]) {
+                    OffsetDisambiguation::Prefer
+                } else {
+                    self.parse_offset_disambiguation_arg(&args[16], site)?
+                };
 
                 let exact = interpret_iso_date_time_offset(
                     plain_date,
@@ -468,16 +507,45 @@ impl Runtime<'_> {
                     diff_op == ZdtDiffOp::Since,
                     site,
                 )?;
-                match one
+                let dur = one
                     .difference(two, settings, diff_op)
-                    .map_err(|err| self.throw_temporal_error(err, site))?
-                {
-                    ZdtDifferenceResult::Duration(dur) => self.create_duration_intrinsic(dur),
-                    ZdtDifferenceResult::CalendarArithmeticUnsupported => Err(Error::Unsupported {
-                        offset: site.offset,
-                        opcode: "Temporal.ZonedDateTime calendar difference",
-                    }),
+                    .map_err(|err| self.throw_temporal_error(err, site))?;
+                self.create_duration_intrinsic(dur)
+            }
+            ZdtOp::Add(subtract) => {
+                let z = self.zoned_date_time_slot(&first).ok_or(Error::Heap)?;
+                let dur = self.duration_slot(&args[1]).ok_or(Error::Heap)?;
+                let overflow = self.parse_overflow_arg(&args[2], site)?;
+                let exact = crate::temporal::duration::add_zoned_with_overflow(
+                    z,
+                    if subtract { dur.negated() } else { dur },
+                    overflow,
+                )
+                .map_err(|e| self.throw_temporal_error(e, site))?;
+                self.create_zoned_date_time_intrinsic(ZonedDateTime { exact, ..z })
+            }
+            ZdtOp::Round => {
+                let z = self.zoned_date_time_slot(&first).ok_or(Error::Heap)?;
+                let (inc, unit, mode) = self.date_time_round_options(args, site)?;
+                self.create_zoned_date_time_intrinsic(
+                    z.round(inc, unit, mode)
+                        .map_err(|e| self.throw_temporal_error(e, site))?,
+                )
+            }
+            ZdtOp::WithPlainTime => {
+                let z = self.zoned_date_time_slot(&first).ok_or(Error::Heap)?;
+                let date = z
+                    .local_date_time()
+                    .map_err(|e| self.throw_temporal_error(e, site))?
+                    .date;
+                let exact = if let Some(v) = args.get(1) {
+                    let time = self.plain_time_slot(v).ok_or(Error::Heap)?;
+                    get_epoch_nanoseconds_for(z.time_zone, date, time, Disambiguation::Compatible)
+                } else {
+                    get_start_of_day(z.time_zone, date)
                 }
+                .map_err(|e| self.throw_temporal_error(e, site))?;
+                self.create_zoned_date_time_intrinsic(ZonedDateTime { exact, ..z })
             }
             ZdtOp::WithTimeZone => {
                 let zdt = self.require_zoned_date_time(&first, "withTimeZone", site)?;

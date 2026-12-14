@@ -20,6 +20,10 @@ pub(crate) enum ZdtOp {
     CheckStringBeforeOptions,
     FromString,
     FromFields,
+    Add(bool),
+    Round,
+    WithPlainTime,
+    With,
     Compare,
     Equals,
     CheckCalendarMatch,
@@ -110,7 +114,12 @@ impl Compiler<'_> {
     /// Reads property-bag fields for `ToTemporalZonedDateTime` in spec alphabetical order:
     /// `day`, (`era`, `eraYear` if calendar has eras), `hour`, `microsecond`, `millisecond`,
     /// `minute`, `month`, `monthCode`, `nanosecond`, `offset`, `second`, `timeZone`, `year`.
-    fn temporal_read_zdt_fields(&mut self, obj: i32, calendar: i32) -> Result<[i32; 14]> {
+    fn temporal_read_zdt_fields(
+        &mut self,
+        obj: i32,
+        calendar: i32,
+        partial: bool,
+    ) -> Result<[i32; 14]> {
         let undefined = self.constant(Word::UNDEFINED)?;
         let flag_false = self.constant(Word::from_bool(false))?;
         let any_present = self.local()?;
@@ -211,7 +220,7 @@ impl Compiler<'_> {
             regs[11],
             "Temporal time properties must be finite",
         )?;
-        {
+        if !partial {
             let k = self.constant(RuntimeValue::text("timeZone"))?;
             let raw = self.get_member((obj, k))?;
             let u = self.emit_call(Callee::Host(Host::IsUndefined), &[raw], (0, 0), false)?;
@@ -228,6 +237,20 @@ impl Compiler<'_> {
         }
         read_int(self, "year", regs[13], "year must be finite")?;
 
+        if partial {
+            let present = self.out.new_label();
+            for field in regs {
+                let absent =
+                    self.emit_call(Callee::Host(Host::IsUndefined), &[field], (0, 0), false)?;
+                self.out
+                    .branch(opcode("op_jfalse"), &[Register(absent)], present)?;
+            }
+            self.throw_error(
+                "TypeError",
+                "Object must contain at least one Temporal date-time property",
+            )?;
+            self.out.bind(present)?;
+        }
         Ok(regs)
     }
 
@@ -261,7 +284,7 @@ impl Compiler<'_> {
         self.out
             .branch(opcode("op_jfalse"), &[Register(is_obj)], not_object)?;
         let calendar = self.calendar_for_bag(item)?;
-        let fields = self.temporal_read_zdt_fields(item, calendar)?;
+        let fields = self.temporal_read_zdt_fields(item, calendar, false)?;
         let [disamb, offset_opt, overflow] = if let Some(opts) = options {
             self.temporal_read_zdt_from_options(opts)?
         } else {
@@ -610,6 +633,32 @@ impl Compiler<'_> {
             "toLocaleString" => {
                 self.zdt_host(ZdtOp::Require(name), &[receiver])?;
                 self.temporal_locale(receiver)
+            }
+            "withPlainTime" => self.temporal_dt_with_plain_time(first, true),
+            "round" => self.temporal_dt_round(first, true),
+            "with" => {
+                self.zdt_host(ZdtOp::Require(name), &[receiver])?;
+                self.require_partial_date_time(first,"First argument to Temporal.ZonedDateTime.prototype.with must be a partial Temporal object")?;
+                let calendar = self.temporal_host(TemporalOp::CalendarSlot, &[receiver])?;
+                let fields = self.temporal_read_zdt_fields(first, calendar, true)?;
+                let options = self.temporal_read_zdt_from_options(first + 1)?;
+                let mut args = vec![calendar];
+                args.extend(fields);
+                args.extend(options);
+                args.push(receiver);
+                Ok((self.zdt_host(ZdtOp::With, &args)?, 2))
+            }
+            "add" | "subtract" => {
+                self.zdt_host(ZdtOp::Require(name), &[receiver])?;
+                let dur = self.temporal_to_duration(first)?;
+                let overflow = self.temporal_read_overflow(
+                    first + 1,
+                    "options argument is not an object or undefined",
+                )?;
+                Ok((
+                    self.zdt_host(ZdtOp::Add(name == "subtract"), &[receiver, dur, overflow])?,
+                    2,
+                ))
             }
             "equals" => {
                 self.zdt_host(ZdtOp::Require("equals"), &[receiver])?;

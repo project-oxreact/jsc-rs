@@ -347,12 +347,11 @@ impl Compiler<'_> {
         Ok((result, 1))
     }
 
-    fn temporal_pdt_with(&mut self, first: i32) -> Result<(i32, usize)> {
-        let receiver = first - 1;
-        let bag = first;
-        let opts_arg = first + 1;
-        self.pdt_host(PdtOp::Require("with"), &[receiver])?;
-
+    pub(super) fn require_partial_date_time(
+        &mut self,
+        bag: i32,
+        message: &'static str,
+    ) -> Result<()> {
         let bad_partial = self.out.new_label();
         let is_obj = self.temporal_host(TemporalOp::IsObject, &[bag])?;
         self.out
@@ -376,12 +375,18 @@ impl Compiler<'_> {
             .branch(opcode("op_jtrue"), &[Register(tz_undef)], partial_ok)?;
 
         self.out.bind(bad_partial)?;
-        self.throw_error(
-            "TypeError",
-            "First argument to Temporal.PlainDateTime.prototype.with must be a partial Temporal object",
-        )?;
+        self.throw_error("TypeError", message)?;
 
         self.out.bind(partial_ok)?;
+        Ok(())
+    }
+    fn temporal_pdt_with(&mut self, first: i32) -> Result<(i32, usize)> {
+        let receiver = first - 1;
+        let bag = first;
+        let opts_arg = first + 1;
+        self.pdt_host(PdtOp::Require("with"), &[receiver])?;
+
+        self.require_partial_date_time(bag,"First argument to Temporal.PlainDateTime.prototype.with must be a partial Temporal object")?;
         let calendar = self.temporal_host(TemporalOp::CalendarSlot, &[receiver])?;
         let (fields, [era, era_year], any_present) =
             self.temporal_read_date_time_fields(bag, calendar)?;
@@ -404,10 +409,23 @@ impl Compiler<'_> {
         Ok((result, 2))
     }
 
-    fn temporal_pdt_with_plain_time(&mut self, first: i32) -> Result<(i32, usize)> {
+    pub(super) fn temporal_dt_with_plain_time(
+        &mut self,
+        first: i32,
+        zoned: bool,
+    ) -> Result<(i32, usize)> {
         let receiver = first - 1;
         let time_arg = first;
-        self.pdt_host(PdtOp::Require("withPlainTime"), &[receiver])?;
+        let op = if zoned {
+            self.temporal_host(
+                TemporalOp::ZonedDateTime(ZdtOp::Require("withPlainTime")),
+                &[receiver],
+            )?;
+            TemporalOp::ZonedDateTime(ZdtOp::WithPlainTime)
+        } else {
+            self.pdt_host(PdtOp::Require("withPlainTime"), &[receiver])?;
+            TemporalOp::PlainDateTime(PdtOp::WithPlainTime)
+        };
 
         let result = self.local()?;
         let is_undef =
@@ -416,23 +434,32 @@ impl Compiler<'_> {
         let done = self.out.new_label();
         self.out
             .branch(opcode("op_jfalse"), &[Register(is_undef)], has_time)?;
-        let midnight = self.pdt_host(PdtOp::WithPlainTime, &[receiver])?;
+        let midnight = self.temporal_host(op, &[receiver])?;
         self.mov(result, midnight)?;
         self.out.branch(opcode("op_jmp"), &[], done)?;
 
         self.out.bind(has_time)?;
         let time = self.temporal_to_plain_time(time_arg, None)?;
-        let replaced = self.pdt_host(PdtOp::WithPlainTime, &[receiver, time])?;
+        let replaced = self.temporal_host(op, &[receiver, time])?;
         self.mov(result, replaced)?;
 
         self.out.bind(done)?;
         Ok((result, 1))
     }
 
-    fn temporal_pdt_round(&mut self, first: i32) -> Result<(i32, usize)> {
+    pub(super) fn temporal_dt_round(&mut self, first: i32, zoned: bool) -> Result<(i32, usize)> {
         let receiver = first - 1;
         let round_to = first;
-        self.pdt_host(PdtOp::Require("round"), &[receiver])?;
+        let op = if zoned {
+            self.temporal_host(
+                TemporalOp::ZonedDateTime(ZdtOp::Require("round")),
+                &[receiver],
+            )?;
+            TemporalOp::ZonedDateTime(ZdtOp::Round)
+        } else {
+            self.pdt_host(PdtOp::Require("round"), &[receiver])?;
+            TemporalOp::PlainDateTime(PdtOp::Round)
+        };
 
         let is_undef =
             self.emit_call(Callee::Host(Host::IsUndefined), &[round_to], (0, 0), false)?;
@@ -441,7 +468,11 @@ impl Compiler<'_> {
             .branch(opcode("op_jfalse"), &[Register(is_undef)], not_undef)?;
         self.throw_error(
             "TypeError",
-            "Temporal.PlainDateTime.prototype.round requires an options argument",
+            if zoned {
+                "Temporal.ZonedDateTime.prototype.round requires an options argument"
+            } else {
+                "Temporal.PlainDateTime.prototype.round requires an options argument"
+            },
         )?;
         self.out.bind(not_undef)?;
 
@@ -503,7 +534,7 @@ impl Compiler<'_> {
         }
 
         self.out.bind(do_round)?;
-        let rounded = self.pdt_host(PdtOp::Round, &[receiver, inc_reg, mode_reg, unit_reg])?;
+        let rounded = self.temporal_host(op, &[receiver, inc_reg, mode_reg, unit_reg])?;
         Ok((rounded, 1))
     }
 
@@ -637,7 +668,7 @@ impl Compiler<'_> {
                 Ok((res, 2))
             }
             "with" => self.temporal_pdt_with(first),
-            "withPlainTime" => self.temporal_pdt_with_plain_time(first),
+            "withPlainTime" => self.temporal_dt_with_plain_time(first, false),
             "withCalendar" => {
                 let res = self.pdt_host(PdtOp::WithCalendar, &[receiver, first])?;
                 Ok((res, 1))
@@ -664,7 +695,7 @@ impl Compiler<'_> {
                 )?;
                 Ok((dur, 2))
             }
-            "round" => self.temporal_pdt_round(first),
+            "round" => self.temporal_dt_round(first, false),
             "equals" => {
                 self.pdt_host(PdtOp::Require("equals"), &[receiver])?;
                 let other = self.temporal_to_plain_date_time(first, None)?;

@@ -211,7 +211,11 @@ impl TemporalFrame {
                 _ => 0,
             },
             Self::ZonedDateTimeMethod(name) => match name {
-                "equals"
+                "add"
+                | "subtract"
+                | "round"
+                | "with"
+                | "equals"
                 | "until"
                 | "since"
                 | "withTimeZone"

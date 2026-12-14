@@ -214,6 +214,38 @@ impl Runtime<'_> {
         Ok(R::Object(self.realm.root(id)?))
     }
 
+    pub(super) fn date_time_round_options(
+        &self,
+        args: &[R],
+        site: Site<'_>,
+    ) -> Result<(u64, TemporalUnit, RoundingMode), Error> {
+        let inc_arg = argument(args, 1);
+        let mode_arg = argument(args, 2);
+        let unit_arg = argument(args, 3);
+
+        let increment = if is_undefined(&inc_arg) {
+            1_u64
+        } else {
+            inc_arg.try_to_number()? as u64
+        };
+        let mode = if is_undefined(&mode_arg) {
+            RoundingMode::HalfExpand
+        } else {
+            let text = value_to_string(&mode_arg)?;
+            RoundingMode::parse(&text).map_err(|err| self.throw_temporal_error(err, site))?
+        };
+        if is_undefined(&unit_arg) {
+            return Err(self.throw_range_error("'smallestUnit' option is required", site));
+        }
+        let unit_text = value_to_string(&unit_arg)?;
+        if unit_text == "auto" {
+            return Err(self.throw_range_error("smallestUnit cannot be \"auto\"", site));
+        }
+        let unit =
+            TemporalUnit::parse(&unit_text).map_err(|err| self.throw_temporal_error(err, site))?;
+        Ok((increment, unit, mode))
+    }
+
     pub(super) fn pdt_op(&self, op: PdtOp, args: &[R], site: Site<'_>) -> Result<R, Error> {
         let first = argument(args, 0);
         match op {
@@ -439,31 +471,7 @@ impl Runtime<'_> {
             }
             PdtOp::Round => {
                 let dt = self.plain_date_time_slot(&first).ok_or(Error::Heap)?;
-                let inc_arg = argument(args, 1);
-                let mode_arg = argument(args, 2);
-                let unit_arg = argument(args, 3);
-
-                let increment = if is_undefined(&inc_arg) {
-                    1_u64
-                } else {
-                    inc_arg.try_to_number()? as u64
-                };
-                let mode = if is_undefined(&mode_arg) {
-                    RoundingMode::HalfExpand
-                } else {
-                    let text = value_to_string(&mode_arg)?;
-                    RoundingMode::parse(&text)
-                        .map_err(|err| self.throw_temporal_error(err, site))?
-                };
-                if is_undefined(&unit_arg) {
-                    return Err(self.throw_range_error("'smallestUnit' option is required", site));
-                }
-                let unit_text = value_to_string(&unit_arg)?;
-                if unit_text == "auto" {
-                    return Err(self.throw_range_error("smallestUnit cannot be \"auto\"", site));
-                }
-                let unit = TemporalUnit::parse(&unit_text)
-                    .map_err(|err| self.throw_temporal_error(err, site))?;
+                let (increment, unit, mode) = self.date_time_round_options(args, site)?;
                 let rounded = dt
                     .round(increment, unit, mode)
                     .map_err(|err| self.throw_temporal_error(err, site))?;
