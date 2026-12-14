@@ -8,6 +8,15 @@ use crate::{compiler::temporal::PartialFrame, temporal::partial_date::PartialKin
 use primitive_objects::NumberStatic;
 use prototypes::Prototypes;
 
+/// The steps that read a base64 options object in bytecode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Uint8Step {
+    Check,
+    Alphabet,
+    /// `lastChunkHandling`, or `omitPadding` for `toBase64`.
+    Second,
+    Pack,
+}
 /// The `Uint8Array` base64 and hex functions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Uint8Function {
@@ -117,6 +126,7 @@ pub(crate) enum BuiltinFrame {
     ObjectValueOf,
     ObjectToLocaleString,
     ObjectGetProto,
+    GlobalRead(bool),
     ObjectSetProto,
     ObjectHasOwnProperty,
     ObjectPropertyIsEnumerable,
@@ -196,6 +206,7 @@ pub(crate) enum BuiltinFrame {
     /// `TypedArray.prototype.at` with an observable index: the index is
     /// relative to the length captured before its conversion.
     TypedAtObservable,
+    ArrayNextObservable,
     /// `TypedArray.prototype.includes` with an object fromIndex, converted
     /// against the length captured before the conversion.
     TypedIncludesObservable,
@@ -251,9 +262,9 @@ pub(crate) enum BuiltinFrame {
     Uint8(Uint8Function),
     RegExpFlagsGetter,
     DerivedRegExp,
+    /// `RegExp` with an object argument; `construct` is `new RegExp`.
     RegExp {
-        pattern: bool,
-        flags: bool,
+        construct: bool,
     },
     BigInt,
     BigIntAsN {
@@ -399,6 +410,7 @@ impl BuiltinFrame {
             Self::DataViewAccess(_, set) => 1 + u32::from(set),
             Self::TypedFillObservable | Self::TypedCopyWithinObservable => 3,
             Self::TypedAtObservable => 1,
+            Self::ArrayNextObservable => 0,
             Self::TypedIncludesObservable
             | Self::TypedIndexOfObservable
             | Self::TypedLastIndexOfObservable
@@ -440,6 +452,7 @@ impl BuiltinFrame {
             | Self::ObjectValueOf
             | Self::ObjectToLocaleString
             | Self::ObjectGetProto
+            | Self::GlobalRead(_)
             | Self::ObjectSetProto
             | Self::FunctionToString
             | Self::ErrorToString
@@ -614,15 +627,10 @@ impl BuiltinFrame {
             {
                 return Some(Self::DerivedRegExp);
             }
+            // An object argument has hooks to run; primitives stay with the host.
             Some(HostConstructor::RegExp) => {
-                // Branded patterns use their internal matcher. Ordinary
-                // patterns and flags use ToString, in that order.
-                let pattern = args.first().is_some_and(|v| {
-                    !v.is_regexp() && !v.as_scalar().is_some_and(Word::is_undefined)
-                });
-                let flags = matches!(args.get(1), Some(R::Object(_)));
-                return ((input_object && pattern) || flags)
-                    .then_some(Self::RegExp { pattern, flags });
+                return (input_object || matches!(args.get(1), Some(R::Object(_))))
+                    .then_some(Self::RegExp { construct });
             }
             Some(HostConstructor::Wasm(WasmFunction::ModuleCustomSections))
                 if !construct && matches!(args.get(1), Some(R::Object(_))) =>
@@ -732,28 +740,48 @@ impl BuiltinFrame {
     }
 
     /// Whether a `Math.<name>` call has only numeric scalar consumed arguments
-    /// (or is `Math.random`), so it can execute directly without pushing a
-    /// `BuiltinFrame` or allocating a rest array.
+    /// Whether every consumed argument of `Math.<name>` converts to a number
+    /// without observable script hooks or errors (numeric/boolean/nullish
+    /// scalars or bounded flat strings), so it can execute directly without
+    /// pushing a `BuiltinFrame` or allocating a rest array.
     fn math_scalar_fast_path(name: &'static str, args: &[R]) -> bool {
         if name == "random" {
             return true;
         }
-        if name == "sumPrecise" {
+        if name == "sumPrecise" || args.len() > 16 {
             return false;
         }
         let Some(method) = crate::compiler::math_builtins::method(name) else {
             return false;
         };
-        method
-            .consumed_args(args)
-            .iter()
-            .all(|arg| arg.as_scalar().is_some_and(Word::is_number))
+        method.consumed_args(args).iter().all(|arg| match arg {
+            R::Scalar(_) => true,
+            R::String(units) => units.len() <= HOST_STRING_LIMIT,
+            _ => false,
+        })
     }
+}
+
+fn is_plain_direct_object(value: &R) -> bool {
+    matches!(
+        value,
+        R::Object(o)
+            if !o.is_proxy()
+                && !o.is_typed()
+                && !o.is_data_view()
+                && !o.is_wasm_cell()
+                && o.boxed_value().is_none()
+    )
+}
+
+fn is_primitive_direct_key(value: &R) -> bool {
+    !matches!(value, R::Object(_) | R::RegExp { .. })
 }
 
 impl Runtime<'_> {
     /// Executes a `Math.<name>` builtin directly when [`BuiltinFrame::for_call`]
-    /// confirmed that every consumed argument is already a numeric scalar.
+    /// confirmed that every consumed argument is a side-effect-free scalar or
+    /// bounded flat string.
     pub(in crate::interpreter) fn call_math_scalar(&self, name: &'static str, args: &[R]) -> R {
         if name == "random" {
             return Word::from_number_purified(self.random()).into();
@@ -761,6 +789,122 @@ impl Runtime<'_> {
         let method = crate::compiler::math_builtins::method(name)
             .expect("math_scalar_fast_path verified known Math method");
         crate::compiler::math_builtins::apply(method, args).into()
+    }
+
+    fn own_enumerable_data_count(&self, object: &ObjectRef) -> Option<usize> {
+        let space = &self.realm.space;
+        let keys = space.own_keys(object.0.id).ok()?;
+        let mut count = 0usize;
+        for key in keys {
+            if key.as_string().is_none() {
+                continue;
+            }
+            match space.get_own_property(object.0.id, &key).ok()? {
+                Some(crate::property::Property::Data {
+                    enumerable: true, ..
+                }) => count += 1,
+                Some(crate::property::Property::Accessor {
+                    enumerable: true, ..
+                }) => return None,
+                _ => {}
+            }
+        }
+        Some(count)
+    }
+
+    /// Guarded direct execution for pure side-effect-free `Object`,
+    /// `Object.prototype`, and `Reflect` builtins when arguments are ordinary
+    /// non-Proxy objects and primitive keys (zero observable script hooks).
+    /// Returns `Ok(None)` to fall back to the full VM `BuiltinFrame`.
+    pub(in crate::interpreter) fn try_direct_builtin_call(
+        &self,
+        method: BuiltinFrame,
+        receiver: &R,
+        args: &[R],
+        budget: &mut usize,
+        site: Site<'_>,
+    ) -> Result<Option<R>, Error> {
+        match method {
+            BuiltinFrame::ObjectHasOwnProperty | BuiltinFrame::ObjectPropertyIsEnumerable => {
+                if !is_plain_direct_object(receiver)
+                    || !args.first().is_none_or(is_primitive_direct_key)
+                {
+                    return Ok(None);
+                }
+                let key = args
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| Word::UNDEFINED.into());
+                let op = if method == BuiltinFrame::ObjectHasOwnProperty {
+                    super::ObjectPrototypeMethod::HasOwnProperty
+                } else {
+                    super::ObjectPrototypeMethod::PropertyIsEnumerable
+                };
+                self.object_prototype_method(op, &[receiver.clone(), key], site)
+                    .map(Some)
+            }
+            BuiltinFrame::Object(ObjectMethod::Is) => {
+                self.object_method(ObjectMethod::Is, args, site).map(Some)
+            }
+            BuiltinFrame::Object(
+                op @ (ObjectMethod::GetPrototypeOf
+                | ObjectMethod::IsExtensible
+                | ObjectMethod::GetOwnPropertyNames
+                | ObjectMethod::GetOwnPropertySymbols
+                | ObjectMethod::Keys),
+            ) => {
+                if !args.first().is_some_and(is_plain_direct_object) {
+                    return Ok(None);
+                }
+                self.object_method(op, args, site).map(Some)
+            }
+            BuiltinFrame::Object(
+                op @ (ObjectMethod::GetOwnPropertyDescriptor | ObjectMethod::HasOwn),
+            ) => {
+                if !args.first().is_some_and(is_plain_direct_object)
+                    || !args.get(1).is_none_or(is_primitive_direct_key)
+                {
+                    return Ok(None);
+                }
+                self.object_method(op, args, site).map(Some)
+            }
+            BuiltinFrame::Object(op @ (ObjectMethod::Values | ObjectMethod::Entries)) => {
+                let Some(R::Object(object)) = args.first() else {
+                    return Ok(None);
+                };
+                if !is_plain_direct_object(&args[0]) {
+                    return Ok(None);
+                }
+                let Some(count) = self.own_enumerable_data_count(object) else {
+                    return Ok(None);
+                };
+                *budget = budget
+                    .checked_sub(count)
+                    .ok_or(Error::BudgetExceeded(site.offset))?;
+                self.object_method(op, args, site).map(Some)
+            }
+            BuiltinFrame::Reflect(
+                op @ (ReflectMethod::GetPrototypeOf
+                | ReflectMethod::IsExtensible
+                | ReflectMethod::OwnKeys),
+            ) => {
+                if !args.first().is_some_and(is_plain_direct_object) {
+                    return Ok(None);
+                }
+                super::reflect::call(op, args, self, site).map(Some)
+            }
+            // Reflect.has can encounter a Proxy on an ordinary object's
+            // prototype chain. Its trap must run in the resumable frame.
+            BuiltinFrame::Reflect(op @ ReflectMethod::GetOwnPropertyDescriptor) => {
+                if !args.first().is_some_and(is_plain_direct_object)
+                    || !args.get(1).is_none_or(is_primitive_direct_key)
+                {
+                    return Ok(None);
+                }
+                super::reflect::call(op, args, self, site).map(Some)
+            }
+            _ => Ok(None),
+        }
     }
 }
 

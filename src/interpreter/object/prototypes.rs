@@ -84,7 +84,7 @@ pub(super) struct Prototypes {
     array_slice: Value,
     array_splice: Value,
     array_concat: Value,
-    array_to_string: Value,
+    pub(super) array_to_string: Value,
     array_join: Value,
     array_push: Value,
     array_pop: Value,
@@ -396,6 +396,13 @@ impl Realm {
         length: f64,
     ) -> Result<(), ObjError> {
         self.space.set_prototype_of(function, Some(parent))?;
+        // Late intrinsics have no property pointing to them yet. Storing the
+        // name can collect once the initial prototype graph is complete.
+        let _function_root = if self.globals.initializing.get() {
+            None
+        } else {
+            Some(self.root(function).map_err(|_| ObjError::NotAnObject)?)
+        };
         let label = self
             .store(R::text(name))
             .map_err(|_| ObjError::NotAnObject)?;
@@ -560,16 +567,39 @@ impl Realm {
             error_constructors[kind] = constructor;
         }
         self.define_tag(bigint, "BigInt")?;
+        // A proxy receiver runs traps, so its access goes back to the VM frame
+        // of the same function. Each body learns its own id once allocated.
+        let getter_id = Rc::new(std::cell::Cell::new(Value::UNDEFINED));
+        let setter_id = Rc::new(std::cell::Cell::new(Value::UNDEFINED));
+        let own = getter_id.clone();
         let getter = space.new_function(
-            Rc::new(|space, call| Ok(space.get_prototype_of(call.this)?.unwrap_or(Value::NULL))),
+            Rc::new(move |space, call| {
+                if space.proxy_slots(call.this)?.is_some() {
+                    return Err(ObjError::ScriptAccessor {
+                        callee: own.get(),
+                        receiver: call.this,
+                        argument: None,
+                    });
+                }
+                Ok(space.get_prototype_of(call.this)?.unwrap_or(Value::NULL))
+            }),
             vec![],
         )?;
+        getter_id.set(getter);
+        let own = setter_id.clone();
         let weak = Rc::downgrade(self);
         let setter = space.new_function(
-            Rc::new(move |_space, call| {
+            Rc::new(move |space, call| {
                 let Some(&value) = call.args.first() else {
                     return Ok(Value::UNDEFINED);
                 };
+                if space.proxy_slots(call.this)?.is_some() {
+                    return Err(ObjError::ScriptAccessor {
+                        callee: own.get(),
+                        receiver: call.this,
+                        argument: Some(value),
+                    });
+                }
                 let realm = weak.upgrade().ok_or(ObjError::NotAnObject)?;
                 let proto = if value == Value::NULL {
                     None
@@ -585,6 +615,7 @@ impl Realm {
             }),
             vec![],
         )?;
+        setter_id.set(setter);
         // Keep the object-space callbacks for ordinary inherited property
         // access. Extracted accessors also need callable VM frames so that
         // .call and .apply preserve primitive and nullish receivers.
@@ -1995,10 +2026,18 @@ impl ObjectRef {
         }) if function.host_constructor() == Some(expected))
     }
 
+    // Detached scripts use virtual conversions. The shell and persistent C
+    // sessions install actual methods, whose deletion must reject a snapshot.
+    pub(crate) fn uses_virtual_conversions(&self) -> bool {
+        let globals = &self.0.realm.globals;
+        !globals.shell.get() && !globals.session.get()
+    }
+
     pub(crate) fn pristine_object_members(&self, keys: &[PropertyKey]) -> Result<bool, Error> {
         let realm = &self.0.realm;
         let roots = realm.prototypes()?;
-        if keys.len() != 12 {
+        let virtual_methods = self.uses_virtual_conversions();
+        if keys.len() != if virtual_methods { 9 } else { 12 } {
             return Ok(false);
         }
         let proto = realm
@@ -2025,9 +2064,11 @@ impl ObjectRef {
                 configurable: true,
             }) if f.host_constructor() == Some(HostConstructor::Builtin(frame)))
         };
-        Ok(builtin("toString", BuiltinFrame::ObjectToString)
-            && builtin("valueOf", BuiltinFrame::ObjectValueOf)
-            && builtin("toLocaleString", BuiltinFrame::ObjectToLocaleString)
+        let conversions = virtual_methods
+            || (builtin("toString", BuiltinFrame::ObjectToString)
+                && builtin("valueOf", BuiltinFrame::ObjectValueOf)
+                && builtin("toLocaleString", BuiltinFrame::ObjectToLocaleString));
+        Ok(conversions
             && matches!(proto, Some(crate::property::Property::Accessor {
             get, set, enumerable: false, configurable: true
         }) if (get,set) == roots.proto_accessors)

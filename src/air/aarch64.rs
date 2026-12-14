@@ -71,7 +71,7 @@ pub use schedule::{
     PlacedLiteral, PlacedTrampoline, PlacedVeneer, ScheduleError, ScheduleOptions, ScheduleWindow,
     Scheduled, VeneerKind, schedule_blocks, schedule_lowering, validate_adr_ranges,
 };
-pub use select::{SelectError, Selected, select_b3};
+pub use select::{SelectError, Selected, select_b3, select_b3_cfg};
 pub use ssa::{SsaBlock, SsaError, SsaFunction, SsaPhi, SsaTerm, select_ssa};
 pub use unwind::{
     ExceptionInterval, FrameStackMap, UnwindError, UnwindInterval, UnwindPlan, derive_unwind,

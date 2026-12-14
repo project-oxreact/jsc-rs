@@ -24,6 +24,7 @@ pub(crate) use zoned_date_time::ZdtOp;
 /// Host operations invoked by Temporal intrinsic frames.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TemporalOp {
+    Now(&'static str),
     Partial(PartialOp),
     PlainDateTime(PdtOp),
     ZonedDateTime(ZdtOp),
@@ -48,6 +49,7 @@ pub(crate) enum TemporalOp {
     PlainDateClone,
     CheckPlainDateStringBeforeOptions,
     PlainDateFromString,
+    TryDateBag,
     PlainDateFromFields,
     PlainDateCompare,
     PlainDateEquals,
@@ -456,7 +458,13 @@ impl Compiler<'_> {
         &mut self,
         first: i32,
     ) -> Result<(i32, usize)> {
-        let result = self.temporal_to_plain_date(first, Some(first + 1))?;
+        let result = self.temporal_host(TemporalOp::TryDateBag, &[first, first + 1])?;
+        let done = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(result)], done)?;
+        let converted = self.temporal_to_plain_date(first, Some(first + 1))?;
+        self.mov(result, converted)?;
+        self.out.bind(done)?;
         Ok((result, 2))
     }
 
@@ -804,6 +812,10 @@ impl Compiler<'_> {
     ) -> Result<(i32, usize)> {
         let receiver = first - 1;
         match name {
+            "toLocaleString" => {
+                self.temporal_host(TemporalOp::RequirePlainDate(name), &[receiver])?;
+                self.temporal_locale(receiver)
+            }
             "add" => self.temporal_plain_date_add_or_subtract("add", false, first),
             "subtract" => self.temporal_plain_date_add_or_subtract("subtract", true, first),
             "until" => self.temporal_plain_date_diff("until", false, first),
@@ -1258,6 +1270,10 @@ impl Compiler<'_> {
     ) -> Result<(i32, usize)> {
         let receiver = first - 1;
         match name {
+            "toLocaleString" => {
+                self.temporal_host(TemporalOp::RequireInstant(name), &[receiver])?;
+                self.temporal_locale(receiver)
+            }
             "add" => self.temporal_instant_add_or_subtract("add", false, first),
             "subtract" => self.temporal_instant_add_or_subtract("subtract", true, first),
             "until" => self.temporal_instant_diff("until", false, first),
@@ -1285,6 +1301,9 @@ impl Compiler<'_> {
         first: i32,
     ) -> Result<(i32, usize)> {
         match frame {
+            TemporalFrame::Now(name) => {
+                Ok((self.temporal_host(TemporalOp::Now(name), &[first])?, 1))
+            }
             TemporalFrame::DurationConstruct(count) => self.temporal_duration_construct(count),
             TemporalFrame::DurationCall => self.temporal_duration_call(),
             TemporalFrame::DurationFrom => self.temporal_duration_from(first),
@@ -2413,6 +2432,10 @@ impl Compiler<'_> {
     ) -> Result<(i32, usize)> {
         let receiver = first - 1;
         match name {
+            "toLocaleString" => {
+                self.temporal_host(TemporalOp::RequirePlainTime(name), &[receiver])?;
+                self.temporal_locale(receiver)
+            }
             "add" => {
                 self.temporal_host(TemporalOp::RequirePlainTime("add"), &[receiver])?;
                 let dur = self.temporal_to_duration(first)?;

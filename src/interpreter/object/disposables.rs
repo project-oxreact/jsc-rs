@@ -254,7 +254,6 @@ impl Runtime<'_> {
         if method == Construct {
             realm.collect()?;
             let prototype = match &args[1] {
-                R::Object(o) if o.is_proxy() => return Err(super::proxy::unsupported()),
                 R::Object(o) => o.identity(),
                 _ => realm.constructor_roots(owner)?.disposable_prototypes[asynchronous as usize],
             };

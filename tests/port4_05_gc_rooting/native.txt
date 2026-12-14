@@ -1,0 +1,6 @@
+proxy descriptor result 5000
+getter descriptor result 10000
+string entries 20000
+proxied string entries 3000
+define string through proxies 5000
+rejected define through proxies 5000

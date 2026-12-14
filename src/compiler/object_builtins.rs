@@ -33,6 +33,23 @@ impl Compiler<'_> {
             inputs[1] = self.property_key_with_hooks(first + 1, call)?;
         }
         if method == Set {
+            // A typed array element takes a primitive, so convert here
+            // where the object's hooks can run.
+            let element = self.emit_call(
+                Callee::Host(Host::ReflectSetNeedsElement),
+                inputs,
+                call,
+                false,
+            )?;
+            let original = self.local()?;
+            self.mov(original, inputs[2])?;
+            let ready = self.out.new_label();
+            self.out
+                .branch(opcode("op_jfalse"), &[Register(element)], ready)?;
+            let converted = self.primitive(original, call, super::conversion::Hint::Element)?;
+            self.mov(original, converted)?;
+            self.out.bind(ready)?;
+            inputs[2] = original;
             let needs = self.emit_call(
                 Callee::Host(Host::ReflectSetNeedsNumber),
                 inputs,

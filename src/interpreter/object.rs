@@ -32,7 +32,7 @@ mod iterator_helpers;
 pub(crate) use iterator_helpers::{IteratorBuiltin, IteratorOp};
 mod iteration;
 pub(super) use generator::GeneratorState;
-pub(crate) use intrinsics::{BuiltinFrame, Uint8Function};
+pub(crate) use intrinsics::{BuiltinFrame, Uint8Function, Uint8Step};
 mod object_assign;
 mod object_enumerable;
 mod object_prototype;
@@ -865,7 +865,10 @@ impl ObjectRef {
         }
     }
 
-    fn prototype_proxy_before(&self, key: &PropertyKey) -> Result<Option<ObjectRef>, Error> {
+    pub(super) fn prototype_proxy_before(
+        &self,
+        key: &PropertyKey,
+    ) -> Result<Option<ObjectRef>, Error> {
         if self.is_proxy() {
             return Ok(None);
         }
@@ -983,9 +986,10 @@ impl ObjectRef {
         {
             return Ok(());
         }
-        if !self.is_array()?
-            && !self.is_typed()
-            && !self.is_arguments()
+        // An absent element of an array or arguments object can only reach a
+        // `set` trap once a proxy exists, so skip their walk until then.
+        if !self.is_typed()
+            && (realm.space.has_proxies() || !self.is_array()? && !self.is_arguments())
             && realm
                 .space
                 .get_own_property(*id, &key)

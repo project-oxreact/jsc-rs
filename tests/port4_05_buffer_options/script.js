@@ -1,0 +1,30 @@
+function run(label, f) { var out; try { out = String(f()); } catch (e) { out = 'THROW ' + e.constructor.name + ': ' + e.message; } print(label, '=>', out, '|', log.join(), '|'); log = []; }
+var log = [];
+function opts(values) { var o = {}; for (let k of ['alphabet', 'lastChunkHandling', 'omitPadding']) Object.defineProperty(o, k, { get() { log.push('get ' + k); return values[k]; } }); return o; }
+var bytes = new Uint8Array([251, 255, 190, 7]);
+run('toBase64 plain', () => [bytes.toBase64(), bytes.toBase64(undefined), bytes.toBase64({}), bytes.toBase64({ alphabet: 'base64url', omitPadding: true })]);
+run('toBase64 getters', () => bytes.toBase64(opts({ alphabet: 'base64url', omitPadding: {} })));
+run('toBase64 bad alphabet stops', () => bytes.toBase64(opts({ alphabet: 'x' })));
+run('toBase64 alphabet object', () => bytes.toBase64({ alphabet: { toString() { log.push('toString'); return 'base64'; } } }));
+run('toBase64 bad receiver', () => Uint8Array.prototype.toBase64.call([], opts({})));
+run('toBase64 bad options', () => bytes.toBase64(null));
+run('toBase64 detached in getter', () => { var u = new Uint8Array(3); return u.toBase64({ get alphabet() { log.push('transfer'); u.buffer.transfer(); return 'base64'; } }); });
+run('toBase64 getter throws', () => bytes.toBase64({ get omitPadding() { throw new URIError('no'); } }));
+run('toBase64 proxy', () => bytes.toBase64(new Proxy({}, { get(t, k) { log.push('trap ' + k); return undefined; } })));
+run('fromBase64 plain', () => [Uint8Array.fromBase64('AAE='), Uint8Array.fromBase64('AAE=', {})].join(';'));
+run('fromBase64 getters', () => Uint8Array.fromBase64('-_8', opts({ alphabet: 'base64url', lastChunkHandling: 'loose' })).join());
+run('fromBase64 strict', () => Uint8Array.fromBase64('AA', opts({ lastChunkHandling: 'strict' })));
+run('fromBase64 bad handling', () => Uint8Array.fromBase64('AAAA', opts({ lastChunkHandling: 'nope' })));
+run('fromBase64 non string', () => Uint8Array.fromBase64(1, opts({})));
+run('fromBase64 bad options', () => Uint8Array.fromBase64('', 1));
+run('fromBase64 no arguments', () => Uint8Array.fromBase64());
+run('setFromBase64 getters', () => { var u = new Uint8Array(4); var r = u.setFromBase64('AQID', opts({})); return [r.read, r.written, u.join()]; });
+run('setFromBase64 detached in getter', () => { var u = new Uint8Array(4); return u.setFromBase64('AQID', { get alphabet() { log.push('transfer'); u.buffer.transfer(); return 'base64'; } }).written; });
+run('setFromBase64 bad receiver', () => Uint8Array.prototype.setFromBase64.call({}, 'AA', opts({})));
+run('setFromBase64 non string', () => new Uint8Array(1).setFromBase64(5, opts({})));
+run('polluted', () => { Object.prototype.alphabet = 'base64url'; try { return bytes.toBase64({}); } finally { delete Object.prototype.alphabet; } });
+run('hex', () => [bytes.toHex(), Uint8Array.fromHex('00ff').join()]);
+run('buffer define', () => { var b = new ArrayBuffer(4); Object.defineProperty(b, 'x', { value: 1 }); Object.defineProperties(b, { y: { value: 2, enumerable: true } }); return [b.x, b.y, b.byteLength, Object.keys(b), Object.getOwnPropertyNames(b)]; });
+run('shared define', () => { var b = new SharedArrayBuffer(4); Object.defineProperties(b, { growable: { get() { return 'own'; } } }); return [b.growable, b.byteLength]; });
+run('buffer brand', () => { var get = Object.getOwnPropertyDescriptor(SharedArrayBuffer.prototype, 'growable').get; var ab = new ArrayBuffer(4); Object.defineProperties(ab, { growable: { get: get } }); return ab.growable; });
+run('buffer accessor over prototype', () => { var b = new ArrayBuffer(4); Object.defineProperty(b, 'byteLength', { value: 99 }); return [b.byteLength, new Uint8Array(b).length]; });

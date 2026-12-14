@@ -422,6 +422,11 @@ impl Compiler<'_> {
             | ExprKind::Conditional { .. }
             | ExprKind::OptionalChain(_) => Callee::Register(self.expr(p, callee, next)?),
             ExprKind::Binary { .. } => Callee::Register(self.expr(p, callee, next)?),
+            // These literals are never callable; the call throws the TypeError.
+            ExprKind::RegExp { .. }
+            | ExprKind::Array(_)
+            | ExprKind::Object(_)
+            | ExprKind::ObjectLiteral(_) => Callee::Register(self.expr(p, callee, next)?),
             _ if optional => Callee::Register(self.expr(p, callee, next)?),
             _ => return Err(unsupported()),
         };
@@ -453,9 +458,7 @@ impl Compiler<'_> {
             };
             return self.emit_varargs(target, receiver, args, call, CallKind::Call);
         }
-        for &arg in arguments {
-            inputs.push(self.expr(p, arg, next)?);
-        }
+        self.eval_arguments(p, arguments, &mut inputs, next)?;
         if let Callee::Host(Host::Number) = callee
             && let Some(first) = inputs.first_mut()
         {
@@ -846,6 +849,18 @@ impl Compiler<'_> {
         kind: CallKind,
         receiver: Option<i32>,
     ) -> Result<i32> {
+        let (dst, _) = self.emit_call_at(callee, inputs, call, kind, receiver)?;
+        Ok(dst)
+    }
+
+    pub(super) fn emit_call_at(
+        &mut self,
+        callee: Callee<Host>,
+        inputs: &[i32],
+        call: (usize, usize),
+        kind: CallKind,
+        receiver: Option<i32>,
+    ) -> Result<(i32, usize)> {
         let this = self.argument_window(inputs, receiver)?;
         let dst = self.local()?;
         // Reserve a symbolic callee in the side table. No VM pointer is embedded.
@@ -898,6 +913,6 @@ impl Compiler<'_> {
             }
         };
         self.calls.insert(site.offset(), (target, callee));
-        Ok(dst)
+        Ok((dst, site.offset()))
     }
 }

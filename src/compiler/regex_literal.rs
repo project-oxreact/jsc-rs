@@ -41,23 +41,31 @@
 //!
 //! The literal is an ordinary traced object. Its source and flags are data
 //! properties. The realm records its matcher at allocation time.
-//! The pattern is validated here with the same Yarr front end used at runtime
-//! so unsupported syntax fails before any bytecode runs.
+//! The pattern is validated here with the same Yarr front end used at runtime,
+//! so an invalid literal is an early `SyntaxError` before any bytecode runs.
 
 use super::*;
 use crate::regex_exec::RegExp;
 use crate::regexp::Flags;
+use crate::yarr::CompileError;
 
 impl Compiler<'_> {
     pub(super) fn regex_literal(
         &mut self,
         pattern: &[u16],
         flags: Flags,
-        offset: usize,
+        span: crate::lexer::Span,
     ) -> Result<i32> {
-        RegExp::new_with_flags(pattern, flags).map_err(|_| Error::Unsupported {
-            offset,
-            feature: "regular expression",
+        RegExp::new_with_flags(pattern, flags).map_err(|error| match error {
+            // A limit of this engine, not an error in the program.
+            CompileError::Unsupported(_) => Error::Unsupported {
+                offset: span.start.offset,
+                feature: "regular expression",
+            },
+            error => Error::Parse(parser::ParseError {
+                span,
+                message: error.syntax_message(),
+            }),
         })?;
 
         let metadata = self.constant(RuntimeValue::RegExp {

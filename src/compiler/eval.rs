@@ -244,12 +244,23 @@ impl Context {
         }
         let unit = self
             .lower(&tree, base, goal, runtime.script_loader_enabled())
-            .map_err(|error| VmError::Unsupported {
-                offset,
-                opcode: match error {
-                    Error::Unsupported { feature, .. } => feature,
-                    Error::Limit => "eval compiler limit",
-                    _ => "eval binding",
+            .map_err(|error| match error {
+                // An early error found while lowering, such as a literal
+                // the matcher rejects.
+                Error::Parse(error) => {
+                    let site = Site {
+                        offset,
+                        text: source,
+                    };
+                    runtime.throw_error("SyntaxError", &error.message, site)
+                }
+                error => VmError::Unsupported {
+                    offset,
+                    opcode: match error {
+                        Error::Unsupported { feature, .. } => feature,
+                        Error::Limit => "eval compiler limit",
+                        _ => "eval binding",
+                    },
                 },
             })?;
         *budget = budget

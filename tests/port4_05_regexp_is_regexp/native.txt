@@ -1,0 +1,94 @@
+brand match=0: same /ab/g@1
+brand match=1: copy /ab/g@0
+brand match=2: copy /ab/g@0
+brand match=3: copy /ab/g@0
+brand match=4: copy /ab/g@0
+brand match=5: copy /ab/g@0
+brand match=6: copy /ab/g@0
+brand match=7: same /ab/g@1
+brand match=8: same /ab/g@1
+brand match=9: same /ab/g@1
+brand match=10: same /ab/g@1
+brand new: copy /ab/g@0
+brand flags: copy /ab/i@0
+brand other constructor: false
+brand own hooks call: /ab/g@0 [match]
+brand own hooks new: /ab/g@0 [match]
+call match throws: throws Error boom [match]
+call match throws before flags: throws Error boom [match]
+call constructor throws: throws Error boom [constructor]
+call constructor throws with flags: /ab/i@0
+call like 0: /xy/i@0 [match constructor source flags]
+call like flags 0: /xy/m@0 [match source flagsArg]
+call like 1: /str/@0 [match toString]
+call like flags 1: /str/m@0 [match toString flagsArg]
+call like 2: /str/@0 [match toString]
+call like flags 2: /str/m@0 [match toString flagsArg]
+call like 3: /str/@0 [match toString]
+call like flags 3: /str/m@0 [match toString flagsArg]
+call like 4: /xy/i@0 [match constructor source flags]
+call like flags 4: /xy/m@0 [match source flagsArg]
+call source throws: throws Error boom [match constructor source]
+call flags getter throws: throws Error boom [match constructor source flags]
+call source then flags text: /q/g@0 [match constructor source flags sourceText flagsText]
+call plain both: /p/g@0 [pattern flags]
+call pattern throws: throws Error boom
+call bad flags: throws SyntaxError [pattern flags]
+call bad pattern: throws SyntaxError [pattern flags]
+call flags only object: /z/y@0 [flags]
+call symbol pattern: throws TypeError
+call symbol flags: throws TypeError [pattern]
+call symbol flags on brand: throws TypeError
+call compile in flags: /ab/i@0
+new match throws: throws Error boom [match]
+new match throws before flags: throws Error boom [match]
+new constructor throws: /ab/g@0
+new constructor throws with flags: /ab/i@0
+new like 0: /xy/i@0 [match source flags]
+new like flags 0: /xy/m@0 [match source flagsArg]
+new like 1: /str/@0 [match toString]
+new like flags 1: /str/m@0 [match toString flagsArg]
+new like 2: /str/@0 [match toString]
+new like flags 2: /str/m@0 [match toString flagsArg]
+new like 3: /str/@0 [match toString]
+new like flags 3: /str/m@0 [match toString flagsArg]
+new like 4: /xy/i@0 [match source flags]
+new like flags 4: /xy/m@0 [match source flagsArg]
+new source throws: throws Error boom [match source]
+new flags getter throws: throws Error boom [match source flags]
+new source then flags text: /q/g@0 [match source flags sourceText flagsText]
+new plain both: /p/g@0 [pattern flags]
+new pattern throws: throws Error boom
+new bad flags: throws SyntaxError [pattern flags]
+new bad pattern: throws SyntaxError [pattern flags]
+new flags only object: /z/y@0 [flags]
+new symbol pattern: throws TypeError
+new symbol flags: throws TypeError [pattern]
+new symbol flags on brand: throws TypeError
+new compile in flags: /ab/i@0
+compile in constructor getter: /later/@0 [constructor]
+compile in match getter: /later/@0 [match]
+same like: false [match constructor source flags]
+same like, flags given: /xy/g@0 [match source]
+falsy like with constructor: /str/@0 [match toString]
+derived brand: /ab/i@0 [prototype flags]
+derived brand falsy: /ab/g@0 [prototype]
+derived like: /xy/i@0 [match source flags prototype]
+derived plain: /p/g@0 [pattern flags prototype]
+derived prototype throws: throws Error boom [match source flags prototype]
+derived brand prototype throws first: throws Error boom [prototype]
+derived symbol flags: throws TypeError
+prototype match falsy: false [protoMatch]
+prototype match new: /q/y@0 [protoMatch]
+prototype match throws: throws Error boom [protoMatch]
+call: true
+apply: true
+bound: true
+proxy call: true
+proxy constructor value: false
+reflect: false
+subclass instance: false false
+subclass of fake: true /xy/i@0 [match source flags]
+other realm function: false true false
+other realm pattern: false true
+other realm constructor match: true

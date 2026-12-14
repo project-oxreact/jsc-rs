@@ -265,8 +265,11 @@ impl Snapshot<'_> {
 
 fn pristine_regexp_prototype(object: &ObjectRef, keys: &[PropertyKey]) -> Result<bool, Failure> {
     // The eight flag accessors, source, flags, constructor, compile, exec, test,
-    // toString and five symbol methods.
-    if keys.len() != 20 {
+    // and five symbol methods. Detached scripts use a virtual toString.
+    let has_to_string = !object.uses_virtual_conversions();
+    if keys.len() != 19 + usize::from(has_to_string)
+        || keys.contains(&PropertyKey::from("toString")) != has_to_string
+    {
         return Ok(false);
     }
     for key in keys {
@@ -458,9 +461,10 @@ impl OpaqueJSContext {
         owner: usize,
         value: usize,
     ) -> Result<(), Failure> {
-        // Only the evaluator sees what a live prototype supplies, so an heir
-        // joins its realm.
-        if let Some(realm) = self.live_owner(owner).or_else(|| self.live_owner(value)) {
+        // Only the evaluator sees what a C class instance supplies, so its
+        // heir joins the instance's realm.
+        let heir_of = || self.class_chain(value).and_then(|_| self.live_owner(value));
+        if let Some(realm) = self.live_owner(owner).or_else(heir_of) {
             return self.live_set_prototype(realm, owner, value);
         }
         let mut values = self.values.lock().map_err(|_| Failure::Execution)?;

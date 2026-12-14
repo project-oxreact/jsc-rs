@@ -249,8 +249,12 @@ impl Runtime<'_> {
         // instance when script defines them, so the target check only refuses
         // other typed objects' exotic paths. Typed array index rules are
         // applied by `define_one` after descriptor conversion.
-        let target_refused = matches!(target,R::Object(o)
-            if o.is_typed() && !o.is_typed_array() && !o.is_data_view() && !o.is_shared_buffer());
+        // A buffer whose members are prototype accessors takes ordinary
+        // properties. Without those prototypes its cell answers for them.
+        let bare_buffers = self.realm().prototypes()?.buffers.is_none();
+        let target_refused = bare_buffers
+            && matches!(target,R::Object(o)
+                if o.is_typed() && !o.is_typed_array() && !o.is_data_view() && !o.is_shared_buffer());
         if !reflect && (typed(descriptor) || target_refused) {
             return Err(self.unsupported(site));
         }
@@ -332,6 +336,17 @@ impl Runtime<'_> {
         let property = key(argument(args, 1), site)?;
         let fields = args.get(2..).unwrap_or_default();
         let descriptor = descriptor_from_args(self, fields, site)?;
+        // Nothing else holds the descriptor's cells, and reaching a proxy's
+        // target allocates.
+        let root = |cell: Option<&Value>| match cell {
+            Some(&cell @ Value::Cell(_)) => self.realm().root(cell).map(Some),
+            _ => Ok(None),
+        };
+        let _roots = (
+            root(descriptor.value())?,
+            root(descriptor.getter())?,
+            root(descriptor.setter())?,
+        );
         let forwarded;
         let destination = if object.is_proxy() {
             forwarded = object.proxy_definition_target(property.clone(), &descriptor, reflect)?;
@@ -412,8 +427,10 @@ impl Runtime<'_> {
         properties: &R,
         site: Site<'_>,
     ) -> Result<R, Error> {
+        let bare_buffers = self.realm().prototypes()?.buffers.is_none();
         if matches!(properties, R::Object(object) if object.is_typed())
-            || matches!(target, R::Object(object) if object.is_typed() && !object.is_typed_array())
+            || bare_buffers
+                && matches!(target, R::Object(object) if object.is_typed() && !object.is_typed_array())
         {
             return Err(self.unsupported(site));
         }
@@ -812,7 +829,7 @@ fn same_text_as_current(
     descriptor.clone()
 }
 
-fn define_one(
+pub(super) fn define_one(
     runtime: &Runtime<'_>,
     target: Value,
     property: &PropertyKey,
@@ -821,6 +838,13 @@ fn define_one(
     reflect: bool,
 ) -> Result<bool, Error> {
     let space = &runtime.realm().space;
+    let mut severed = None;
+    if runtime.realm().arguments.borrow().contains_key(&target) {
+        let object = runtime.realm().root(target)?;
+        severed = object
+            .argument_severed_by(property, descriptor)?
+            .map(|(index, value)| (object, index, value));
+    }
     // A canonical numeric key of a typed array names an element, not a property of the object.
     if let Some(outcome) = runtime.realm().typed_define(target, property, descriptor)? {
         return match outcome {
@@ -860,7 +884,12 @@ fn define_one(
         space.define_own_property(target, property, &descriptor)
     };
     match result {
-        Ok(()) => Ok(true),
+        Ok(()) => {
+            if let Some((object, index, value)) = severed {
+                object.sever_argument(index, value);
+            }
+            Ok(true)
+        }
         Err(error) if reflect && error.is_rejection() => Ok(false),
         Err(error) => Err(fail(runtime, error, site)),
     }

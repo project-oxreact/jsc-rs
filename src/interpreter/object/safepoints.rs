@@ -46,3 +46,29 @@ fn saved_object_and_symbol_are_the_only_roots_across_collection() {
     assert!(!vm.is_live(object_id).unwrap() && !vm.is_live(symbol_id).unwrap());
     vm.verify().unwrap();
 }
+
+#[test]
+fn naming_a_late_intrinsic_keeps_its_unpublished_function_alive() {
+    let realm = Rc::new(Realm::default());
+    let roots = realm.prototypes().unwrap();
+    let vm = realm.space.vm();
+    // Spend the allocation budget without reaching a safepoint. The name
+    // allocation must collect before the function has a property owner.
+    let dead = realm.space.new_object(None).unwrap();
+    for _ in 0..8192 {
+        realm.space.new_object(None).unwrap();
+    }
+    let function = realm
+        .space
+        .new_function(Rc::new(|_, _| Err(ObjError::NotCallable)), vec![])
+        .unwrap();
+    realm
+        .name_intrinsic(function, roots.function_prototype, "late", 0.0)
+        .unwrap();
+    assert!(!vm.is_live(dead).unwrap());
+    assert!(vm.is_live(function).unwrap());
+    assert_eq!(vm.protect_count(function).unwrap(), 0);
+    vm.collect().unwrap();
+    assert!(!vm.is_live(function).unwrap());
+    vm.verify().unwrap();
+}

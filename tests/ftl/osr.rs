@@ -138,7 +138,12 @@ fn speculative_exit_or_refusal_keeps_current_activation() {
 #[test]
 fn interpreter_and_osr_exhaust_at_same_bytecode() {
     let mut exits = 0;
-    for fuel in (6000..6014).chain([5900, 6200, 6500, 6800, 6840, 6850, 6860, 6870, 6900, 7000]) {
+    // Exercise consecutive offsets inside the shorter loop as well as
+    // the original completion range.
+    for fuel in (3600..3614)
+        .chain(6000..6014)
+        .chain([5900, 6200, 6500, 6800, 6840, 6850, 6860, 6870, 6900, 7000])
+    {
         exits += compare_osr(SUM, fuel).budget_exits;
     }
     assert!(exits >= 12, "only {exits} OSR budget exits");
@@ -386,7 +391,8 @@ fn region_budget_crosses_overflow_without_replaying_the_prefix() {
     let source = format!("{EFFECTS} f(520,4250000)");
     let mut budgets = 0;
     let mut exits = 0;
-    for fuel in (6300..6800).step_by(12) {
+    // The shortened loop enters OSR near 4480 and overflows near 4570.
+    for fuel in (4440..4650).step_by(6).chain((6300..6800).step_by(12)) {
         let st = compare_osr(&source, fuel);
         budgets += st.budget_exits;
         exits += st.exits;

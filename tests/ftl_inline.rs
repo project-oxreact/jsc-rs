@@ -32,15 +32,29 @@ fn compiled_call_and_frame_metadata() {
     assert_eq!(r.entries, 1);
     assert!(matches!(r.outcome, Outcome::Return(Scalar::Int32(18))));
     let mut expected = Vec::new();
-    for (i, skip, n) in [(1, 0, 4), (0, 0, 5), (1, 4, 2)] {
+    // Traverse the caller up to and including the call, the full callee,
+    // then the remainder of the caller. Local copies may be elided.
+    let call_end = bytecode::instructions(&s.function_block(1).unwrap().bytecode().bytes)
+        .position(|ins| ins.unwrap().opcode().name == "op_call")
+        .unwrap()
+        + 1;
+    for (i, skip, n) in [
+        (1, 0, call_end),
+        (0, 0, usize::MAX),
+        (1, call_end, usize::MAX),
+    ] {
         for ins in bytecode::instructions(&s.function_block(i).unwrap().bytecode().bytes)
             .skip(skip)
             .take(n)
         {
+            let ins = ins.unwrap();
             expected.push(inline::Location {
                 function: i,
-                pc: ins.unwrap().offset(),
+                pc: ins.offset(),
             });
+            if ins.opcode().name == "op_ret" {
+                break;
+            }
         }
     }
     assert_eq!(r.steps, expected.len());
@@ -70,7 +84,10 @@ fn compiled_call_and_frame_metadata() {
         assert_eq!(frame.arguments, [Scalar::Int32(i32::MAX)]);
         assert_eq!(frame.locals.len(), code.locals());
     }
-    assert_eq!(exit.steps, 7);
+    let before_add = bytecode::instructions(&s.function_block(0).unwrap().bytecode().bytes)
+        .position(|ins| ins.unwrap().opcode().name == "op_add")
+        .unwrap();
+    assert_eq!(exit.steps, call_end + before_add);
     let d = inline::compile(&s, 1, &[D], &ACTIVE).unwrap();
     assert!(
         matches!(d.run(&[number(0.25)],100,&ACTIVE).unwrap().outcome,Outcome::Return(x) if x==Scalar::double(2.5))

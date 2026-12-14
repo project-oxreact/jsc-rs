@@ -14,12 +14,17 @@ use crate::temporal::zoned_date_time::ZdtDiffOp;
 pub(crate) enum ZdtOp {
     Is,
     Require(&'static str),
+    TryConstruct,
     ValidateComponents,
     Create,
     Clone,
     CheckStringBeforeOptions,
     FromString,
     FromFields,
+    Add(bool),
+    Round,
+    WithPlainTime,
+    With,
     Compare,
     Equals,
     CheckCalendarMatch,
@@ -110,7 +115,12 @@ impl Compiler<'_> {
     /// Reads property-bag fields for `ToTemporalZonedDateTime` in spec alphabetical order:
     /// `day`, (`era`, `eraYear` if calendar has eras), `hour`, `microsecond`, `millisecond`,
     /// `minute`, `month`, `monthCode`, `nanosecond`, `offset`, `second`, `timeZone`, `year`.
-    fn temporal_read_zdt_fields(&mut self, obj: i32, calendar: i32) -> Result<[i32; 14]> {
+    fn temporal_read_zdt_fields(
+        &mut self,
+        obj: i32,
+        calendar: i32,
+        partial: bool,
+    ) -> Result<[i32; 14]> {
         let undefined = self.constant(Word::UNDEFINED)?;
         let flag_false = self.constant(Word::from_bool(false))?;
         let any_present = self.local()?;
@@ -211,7 +221,7 @@ impl Compiler<'_> {
             regs[11],
             "Temporal time properties must be finite",
         )?;
-        {
+        if !partial {
             let k = self.constant(RuntimeValue::text("timeZone"))?;
             let raw = self.get_member((obj, k))?;
             let u = self.emit_call(Callee::Host(Host::IsUndefined), &[raw], (0, 0), false)?;
@@ -228,6 +238,20 @@ impl Compiler<'_> {
         }
         read_int(self, "year", regs[13], "year must be finite")?;
 
+        if partial {
+            let present = self.out.new_label();
+            for field in regs {
+                let absent =
+                    self.emit_call(Callee::Host(Host::IsUndefined), &[field], (0, 0), false)?;
+                self.out
+                    .branch(opcode("op_jfalse"), &[Register(absent)], present)?;
+            }
+            self.throw_error(
+                "TypeError",
+                "Object must contain at least one Temporal date-time property",
+            )?;
+            self.out.bind(present)?;
+        }
         Ok(regs)
     }
 
@@ -261,7 +285,7 @@ impl Compiler<'_> {
         self.out
             .branch(opcode("op_jfalse"), &[Register(is_obj)], not_object)?;
         let calendar = self.calendar_for_bag(item)?;
-        let fields = self.temporal_read_zdt_fields(item, calendar)?;
+        let fields = self.temporal_read_zdt_fields(item, calendar, false)?;
         let [disamb, offset_opt, overflow] = if let Some(opts) = options {
             self.temporal_read_zdt_from_options(opts)?
         } else {
@@ -311,11 +335,17 @@ impl Compiler<'_> {
         let tz_arg = if count > 1 { first + 1 } else { undefined };
         let cal_arg = if count > 2 { first + 2 } else { undefined };
 
+        let result = self.zdt_host(ZdtOp::TryConstruct, &[target, epoch_arg, tz_arg, cal_arg])?;
+        let done = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(result)], done)?;
         let bi = self.temporal_to_bigint(epoch_arg)?;
         self.zdt_host(ZdtOp::ValidateComponents, &[bi, tz_arg, cal_arg])?;
         let prototype = self.iterator_member(target, "prototype")?;
         let object = self.zdt_host(ZdtOp::Create, &[target, prototype, bi, tz_arg, cal_arg])?;
-        Ok((object, usize::from(count)))
+        self.mov(result, object)?;
+        self.out.bind(done)?;
+        Ok((result, usize::from(count)))
     }
 
     pub(super) fn temporal_zoned_date_time_call(&mut self) -> Result<(i32, usize)> {
@@ -607,11 +637,47 @@ impl Compiler<'_> {
     ) -> Result<(i32, usize)> {
         let receiver = first - 1;
         match name {
+            "toLocaleString" => {
+                self.zdt_host(ZdtOp::Require(name), &[receiver])?;
+                self.temporal_locale(receiver)
+            }
+            "withPlainTime" => self.temporal_dt_with_plain_time(first, true),
+            "round" => self.temporal_dt_round(first, true),
+            "with" => {
+                self.zdt_host(ZdtOp::Require(name), &[receiver])?;
+                self.require_partial_date_time(first,"First argument to Temporal.ZonedDateTime.prototype.with must be a partial Temporal object")?;
+                let calendar = self.temporal_host(TemporalOp::CalendarSlot, &[receiver])?;
+                let fields = self.temporal_read_zdt_fields(first, calendar, true)?;
+                let options = self.temporal_read_zdt_from_options(first + 1)?;
+                let mut args = vec![calendar];
+                args.extend(fields);
+                args.extend(options);
+                args.push(receiver);
+                Ok((self.zdt_host(ZdtOp::With, &args)?, 2))
+            }
+            "add" | "subtract" => {
+                self.zdt_host(ZdtOp::Require(name), &[receiver])?;
+                let dur = self.temporal_to_duration(first)?;
+                let overflow = self.temporal_read_overflow(
+                    first + 1,
+                    "options argument is not an object or undefined",
+                )?;
+                Ok((
+                    self.zdt_host(ZdtOp::Add(name == "subtract"), &[receiver, dur, overflow])?,
+                    2,
+                ))
+            }
             "equals" => {
-                self.zdt_host(ZdtOp::Require("equals"), &[receiver])?;
+                // Comparing two branded values needs no intermediate clone.
+                let result = self.zdt_host(ZdtOp::Equals, &[receiver, first])?;
+                let done = self.out.new_label();
+                self.out
+                    .branch(opcode("op_jnundefined_or_null"), &[Register(result)], done)?;
                 let other = self.temporal_to_zoned_date_time(first, None)?;
                 let eq = self.zdt_host(ZdtOp::Equals, &[receiver, other])?;
-                Ok((eq, 1))
+                self.mov(result, eq)?;
+                self.out.bind(done)?;
+                Ok((result, 1))
             }
             "until" => self.temporal_zdt_diff("until", ZdtDiffOp::Until, first),
             "since" => self.temporal_zdt_diff("since", ZdtDiffOp::Since, first),

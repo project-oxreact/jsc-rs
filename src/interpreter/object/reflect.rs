@@ -368,9 +368,9 @@ pub(crate) fn call(
             {
                 return Ok(boolean(stored));
             }
-            if !object.is_array().map_err(|_| Error::Heap)?
-                && !object.is_typed()
-                && !object.is_arguments()
+            if !object.is_typed()
+                && (space.has_proxies()
+                    || !object.is_array().map_err(|_| Error::Heap)? && !object.is_arguments())
                 && space
                     .get_own_property(object.0.id, &property)
                     .map_err(|_| Error::Heap)?
@@ -493,10 +493,12 @@ pub(crate) fn call(
                     ));
                 }
             };
-            let result = space
-                .set_prototype_of(object.0.id, proto)
+            // `Object.prototype` has an immutable prototype.
+            let refusal = runtime
+                .realm()
+                .change_prototype(object.0.id, proto)
                 .map_err(|error| define_property::fail(runtime, error, site))?;
-            Ok(boolean(result))
+            Ok(boolean(refusal.is_none()))
         }
         ReflectMethod::IsExtensible => {
             let result = space
@@ -523,6 +525,21 @@ impl Runtime<'_> {
     /// Whether `Reflect.set` must convert an object value before an array
     /// length write. The compiler runs that ToNumber in the VM so valueOf and
     /// toString hooks and their side effects remain observable.
+    pub(crate) fn reflect_set_needs_element(&self, args: &[R]) -> Result<R, Error> {
+        let (Some(R::Object(target)), Some(key), Some(R::Object(_))) =
+            (args.first(), args.get(1), args.get(2))
+        else {
+            return Ok(Word::FALSE.into());
+        };
+        let receiver = match args.get(3) {
+            Some(R::Object(receiver)) => receiver,
+            Some(_) => return Ok(Word::FALSE.into()),
+            None => target,
+        };
+        Ok(Word::from_bool(target.reflect_set_converts(&key.key()?, receiver)?).into())
+    }
+
+    /// Whether `Reflect.set` writes an array `length` from an object value.
     pub(crate) fn reflect_set_needs_number(&self, args: &[R]) -> Result<R, Error> {
         let Some(R::Object(target)) = args.first() else {
             return Ok(Word::FALSE.into());

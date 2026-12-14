@@ -1,0 +1,12 @@
+get prototype,exec,trapped true
+exec,trapless true
+prototype,exec,getter true
+get prototype,subclass proxy true
+throwing threw RangeError no
+revoked in get threw TypeError Cannot get function realm from revoked Proxy
+revoked before threw TypeError Proxy has already been revoked. No more operations are allowed to be performed on it
+get prototype,not object true
+get prototype,undefined prototype true
+bad executor first threw TypeError Promise constructor takes a function argument
+resolves queued
+resolved value

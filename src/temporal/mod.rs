@@ -156,6 +156,7 @@ impl TemporalCtor {
 /// Bytecode-compiled intrinsic frames routed via the isolated `BuiltinFrame::Temporal` hook.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum TemporalFrame {
+    Now(&'static str),
     DurationConstruct(u8),
     DurationCall,
     DurationFrom,
@@ -181,6 +182,7 @@ pub(crate) enum TemporalFrame {
 impl TemporalFrame {
     pub(crate) fn length(self) -> u32 {
         match self {
+            Self::Now(_) => 0,
             Self::DurationConstruct(_)
             | Self::DurationCall
             | Self::PlainTimeConstruct(_)
@@ -209,7 +211,11 @@ impl TemporalFrame {
                 _ => 0,
             },
             Self::ZonedDateTimeMethod(name) => match name {
-                "equals"
+                "add"
+                | "subtract"
+                | "round"
+                | "with"
+                | "equals"
                 | "until"
                 | "since"
                 | "withTimeZone"

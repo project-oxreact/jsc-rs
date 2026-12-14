@@ -45,11 +45,26 @@ pub(super) struct Builtin {
     pub(super) construct: bool,
 }
 
+/// What the frame of an observable array iterator asks of the runtime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum ArrayNextStep {
+    /// `[target, index, kind]`, or `undefined` once the iterator is exhausted.
+    State,
+    Advance,
+    Close,
+    Entry,
+    Result,
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Host {
     WebAssembly(super::wasm_builtins::WasmHost),
     ScriptBinding,
     CheckScriptBinding(bool),
+    ReadGlobal {
+        check_lexical: bool,
+        typeof_: bool,
+    },
     ValidateLexical(bool),
     DefineLexical(bool),
     GlobalDeclaration {
@@ -126,6 +141,8 @@ pub(super) enum Host {
     ObjectPrototype(ObjectPrototypeMethod),
     Reflect(ReflectMethod),
     ReflectSetNeedsNumber,
+    /// Whether that value is converted for a typed array element.
+    ReflectSetNeedsElement,
     /// Validate the target before observable key conversion.
     ReflectKeyTarget(ReflectMethod),
     ReflectConstruct,
@@ -312,7 +329,6 @@ pub(super) enum Host {
     RegExpConstructor,
     RegExpValue,
     /// Steps used by the bytecode lowering of `RegExp.prototype.test`.
-    CheckRegExpPattern,
     RegExpExecReceiver,
     NumberReceiver,
     /// A member of a WebAssembly prototype run with its first input as the
@@ -464,6 +480,13 @@ pub(super) enum Host {
     TypedSubarray,
     /// The body of a `Uint8Array` base64 or hex function, receiver first.
     Uint8Call(crate::interpreter::Uint8Function),
+    /// A step of the bytecode that reads a base64 options object.
+    Uint8Option(
+        crate::interpreter::Uint8Function,
+        crate::interpreter::Uint8Step,
+    ),
+    /// A step of `%ArrayIteratorPrototype%.next` on a target that runs script.
+    ArrayNext(ArrayNextStep),
     /// A step of the loop `forEach`, `map` and `filter` run on a typed array.
     TypedIteration(TypedStep),
     Typed(crate::interpreter::TypedOp),
@@ -820,7 +843,19 @@ impl Compiler<'_> {
                 _ => {}
             }
         }
-        Self::receiver_method(key)
+        let host = Self::receiver_method(key);
+        // `next` and `values` are concrete prototype methods in every realm;
+        // `keys` and `entries` are concrete in every shell realm as well.
+        if matches!(
+            host,
+            Some(Host::CollectionIterator(
+                IteratorMethod::Next | IteratorMethod::Values
+            ))
+        ) || (self.shell && matches!(host, Some(Host::CollectionIterator(_))))
+        {
+            return None;
+        }
+        host
     }
 
     fn receiver_method(key: &str) -> Option<Host> {
@@ -983,7 +1018,7 @@ fn virtual_method(receiver: &RuntimeValue, key: &RuntimeValue) -> Option<Host> {
     present.then_some(host)
 }
 
-fn missing_intrinsic(receiver: &RuntimeValue, key: &RuntimeValue) -> bool {
+pub(super) fn missing_intrinsic(receiver: &RuntimeValue, key: &RuntimeValue) -> bool {
     // A function object's missing methods are ordinary undefined properties.
     // Unlike typed arrays, it has no virtual members that need a script
     // function value as a stand-in. RegExp objects have a few named ones.
@@ -1000,15 +1035,19 @@ fn missing_intrinsic(receiver: &RuntimeValue, key: &RuntimeValue) -> bool {
     {
         return false;
     }
-    if matches!(receiver, RuntimeValue::Object(o) if o.is_typed()
-        && !o.has_real_data_view_members())
+    if let RuntimeValue::Object(object) = receiver
+        && object.is_typed()
     {
-        return true;
+        // With real prototypes, which every shell realm has, a name that is
+        // not there is simply missing.
+        return !object.has_typed_intrinsics();
     }
     if matches!(receiver, RuntimeValue::Object(o) if o.is_regexp()) && is_regexp_function_key(key) {
         return false;
     }
-    virtual_method(receiver, key).is_some()
+    // Callability alone does not imply Function.prototype is inherited.
+    // In particular JSClass callbacks may have no call/apply property.
+    matches!(virtual_method(receiver, key), Some(host) if !matches!(host, Host::Forward(_)))
 }
 
 fn is_key(key: &RuntimeValue, name: &str) -> bool {
@@ -1968,6 +2007,12 @@ impl Builtin {
             }
             _ => args,
         };
+        if let Host::ArrayNext(step) = self.host {
+            return runtime.array_next_step(step, args);
+        }
+        if let Host::Uint8Option(function, step) = self.host {
+            return runtime.uint8_option_step(function, step, args, site);
+        }
         if let Host::Uint8Call(function) = self.host {
             use crate::interpreter::Uint8Function as F;
             let rest = &args[1..];
@@ -2269,7 +2314,12 @@ impl Builtin {
                 });
             }
             Host::ArrayFromRest => {
-                return runtime.array_from_rest(first, argument(args, 1), self.offset);
+                return runtime.array_from_rest(
+                    first,
+                    argument(args, 1),
+                    argument(args, 2),
+                    self.offset,
+                );
             }
             Host::SpliceRest => return first.array_splice_rest(argument(args, 1)),
             Host::ConcatRest => return first.array_concat_rest(argument(args, 1)),
@@ -2349,6 +2399,15 @@ impl Builtin {
             Host::CheckScriptBinding(write) => {
                 return runtime.check_script_binding(first, argument(args, 1), write, site);
             }
+            Host::ReadGlobal {
+                check_lexical,
+                typeof_,
+            } => {
+                return match runtime.try_read_global(first, check_lexical, typeof_, site)? {
+                    Some(value) => Ok(value),
+                    None => Err(Error::Heap),
+                };
+            }
             Host::ValidateLexical(conflict) => {
                 return runtime.validate_lexical(first, conflict, site);
             }
@@ -2394,6 +2453,7 @@ impl Builtin {
             }
             Host::Reflect(method) => return reflect_call(method, args, &runtime, site),
             Host::ReflectSetNeedsNumber => return runtime.reflect_set_needs_number(args),
+            Host::ReflectSetNeedsElement => return runtime.reflect_set_needs_element(args),
             Host::ReflectKeyTarget(method) => {
                 return runtime.reflect_key_target(method, first, site);
             }
@@ -2931,17 +2991,6 @@ impl Builtin {
             Host::WasmReceiver(function) => {
                 return runtime.wasm_function(function, first, &args[1..], false, None, site);
             }
-            Host::CheckRegExpPattern => {
-                if let RuntimeValue::Object(o) = first
-                    && o.has_well_known(WellKnown::Match)?
-                {
-                    return Err(Error::Unsupported {
-                        offset: site.offset,
-                        opcode: "custom RegExp match protocol",
-                    });
-                }
-                return Ok(first.clone());
-            }
             Host::RegExpExecReceiver => {
                 if !first.is_regexp() {
                     return Err(runtime.throw_type_error(
@@ -3240,7 +3289,9 @@ impl Builtin {
                 }
                 return Err(number_receiver_error(first, &runtime, site));
             }
-            Host::Uint8Call(_) => unreachable!("handled before the argument checks"),
+            Host::ArrayNext(_) | Host::Uint8Call(_) | Host::Uint8Option(..) => {
+                unreachable!("handled before the argument checks")
+            }
             Host::BufferResize => {
                 // Only an ArrayBuffer has the method; elsewhere it is not a function.
                 let RuntimeValue::Object(buffer) = first else {

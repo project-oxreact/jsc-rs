@@ -73,7 +73,7 @@ impl BaselineTier<'_> {
         id: Option<usize>,
         (pc, resume): (usize, usize),
         input: Option<super::capture::Guard>,
-        spare: &mut Option<Frame>,
+        spare: &mut Vec<Frame>,
         caller: &NativeFrame<'_>,
         limits: ChainLimits,
     ) -> Option<(Frame, Pending, ChainLimits)> {
@@ -164,7 +164,7 @@ impl BaselineTier<'_> {
             self.resident
                 .pin_call(&id, pin, &Some(callee_index), variant.dependency.as_ref()?)?;
         let (mut locals, mut arguments) = spare
-            .take()
+            .pop()
             .map(|f| (f.locals, f.arguments))
             .unwrap_or_default();
         locals.resize(n, undef.clone());
@@ -245,7 +245,7 @@ impl BaselineTier<'_> {
     ) -> Result<ChainExecution, ExecError> {
         let mut frames = Vec::<Frame>::new();
         let mut root_pending = None;
-        let mut spare = None;
+        let mut spare = Vec::<Frame>::new();
         loop {
             let id = frames.last().map_or(root_id, |x| Some(x.callee_index));
             let frame = match frames.last_mut() {
@@ -288,13 +288,15 @@ impl BaselineTier<'_> {
                     let mut child = frames.pop().ok_or(ExecError::ChainTransfer)?;
                     limits.available_words += child.locals.len() + child.arguments.len();
                     limits.max_depth += 1;
-                    // At most one small pair of banks, local to this
+                    // At most a small bounded pool of banks, local to this
                     // dispatch. Clear every owner before reuse or GC.
-                    if child.locals.capacity() + child.arguments.capacity() <= 256 {
+                    if spare.len() < 8
+                        && child.locals.capacity() + child.arguments.capacity() <= 256
+                    {
                         child.locals.clear();
                         child.arguments.clear();
                         debug_assert!(child.lease.is_none());
-                        spare = Some(child);
+                        spare.push(child);
                     }
                     let (locals, pending) = match frames.last_mut() {
                         None => (&mut *root.locals, root_pending.take()),

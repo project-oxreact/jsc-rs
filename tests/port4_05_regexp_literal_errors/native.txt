@@ -1,0 +1,34 @@
+eval /\p{ASCII=F}/u SyntaxError Invalid regular expression: invalid property expression 0
+Function /\p{ASCII=F}/u SyntaxError Invalid regular expression: invalid property expression 0
+eval /\p{Nope}/u SyntaxError Invalid regular expression: invalid property expression 0
+Function /\p{Nope}/u SyntaxError Invalid regular expression: invalid property expression 0
+eval /\P{}/u SyntaxError Invalid regular expression: invalid property expression 0
+Function /\P{}/u SyntaxError Invalid regular expression: invalid property expression 0
+eval /\p{Lu}/v; /(?<a>)(?<a>)/ SyntaxError Invalid regular expression: duplicate group specifier name 0
+Function /\p{Lu}/v; /(?<a>)(?<a>)/ SyntaxError Invalid regular expression: duplicate group specifier name 0
+eval /a{2,1}/ SyntaxError Invalid regular expression: numbers out of order in {} quantifier 0
+Function /a{2,1}/ SyntaxError Invalid regular expression: numbers out of order in {} quantifier 0
+eval /(?<=a)+/u SyntaxError Invalid regular expression: invalid quantifier 0
+Function /(?<=a)+/u SyntaxError Invalid regular expression: invalid quantifier 0
+eval /\c1/u SyntaxError Invalid regular expression: invalid \c escape for Unicode pattern 0
+Function /\c1/u SyntaxError Invalid regular expression: invalid \c escape for Unicode pattern 0
+eval /[b-a]/ SyntaxError Invalid regular expression: range out of order in character class 0
+Function /[b-a]/ SyntaxError Invalid regular expression: range out of order in character class 0
+eval /\k<x>/u SyntaxError Invalid regular expression: invalid \k<> named backreference 0
+Function /\k<x>/u SyntaxError Invalid regular expression: invalid \k<> named backreference 0
+eval /x{/u SyntaxError Invalid regular expression: incomplete {} quantifier for Unicode pattern 0
+Function /x{/u SyntaxError Invalid regular expression: incomplete {} quantifier for Unicode pattern 0
+eval /(?z)/ SyntaxError Invalid regular expression: unrecognized character after (? 0
+Function /(?z)/ SyntaxError Invalid regular expression: unrecognized character after (? 0
+eval /[[a-z]&&-]/v SyntaxError Invalid regular expression: invalid class set character 0
+Function /[[a-z]&&-]/v SyntaxError Invalid regular expression: invalid class set character 0
+eval /\p{L}/u ok 1
+Function /\p{L}/u ok 1
+eval /[\p{L}--[a]]/v ok 1
+Function /[\p{L}--[a]]/v ok 1
+eval /a{2,}/ ok 1
+Function /a{2,}/ ok 1
+TypeError /a/ is not a function. (In '/a/()', '/a/' is an instance of RegExp)
+TypeError RegExp is not a constructor (evaluating 'new /a/')
+TypeError ({}) is not a function. (In '({})()', '({})' is an instance of Object)
+TypeError [1] is not a function. (In '[1](2)', '[1]' is an instance of Array)

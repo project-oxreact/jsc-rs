@@ -698,10 +698,14 @@ impl Parser<'_> {
                         message: "invalid regular expression flags".into(),
                     })?;
                     if !pattern::valid_structure(&pattern, flags) {
-                        return Err(ParseError {
-                            span,
-                            message: "invalid regular expression pattern".into(),
-                        });
+                        // The matcher's own reason, as the constructor reports it.
+                        let message = crate::regex_exec::RegExp::new_with_flags(&pattern, flags)
+                            .err()
+                            .map_or_else(
+                                || "invalid regular expression pattern".into(),
+                                |error| error.syntax_message(),
+                            );
+                        return Err(ParseError { span, message });
                     }
                     ExprKind::RegExp { pattern, flags }
                 }

@@ -600,7 +600,12 @@ impl Compiler<'_> {
 
     fn check_tdz(&mut self, name: &str, entry: Entry) -> Result<()> {
         if let Some(ready) = entry.ready {
-            let flag = self.load(ready)?;
+            let flag =
+                if self.level == ready.level && !ready.module_cell && ready.argument.is_none() {
+                    ready.reg
+                } else {
+                    self.load(ready)?
+                };
             let initialized = self.out.new_label();
             self.out
                 .branch(opcode("op_jtrue"), &[Register(flag)], initialized)?;
@@ -689,6 +694,11 @@ impl Compiler<'_> {
         let dst = self.local()?;
         self.access(slot, dst, false)?;
         Ok(dst)
+    }
+
+    pub(super) fn direct_local_reg(&self, slot: Slot) -> Option<i32> {
+        (self.level == slot.level && !slot.module_cell && slot.argument.is_none())
+            .then_some(slot.reg)
     }
 
     pub(super) fn load(&mut self, slot: Slot) -> Result<i32> {
@@ -1104,6 +1114,9 @@ impl Compiler<'_> {
             );
         }
         let target = self.target(p, id, depth)?;
+        // `read_target` gives a copy, even of a local, and it must stay one:
+        // `to_numeric` writes the primitive of an object back to its operand,
+        // and the target keeps the object unless the whole update succeeds.
         let (target, dst) = self.read_target(target)?;
         let old = self.local()?;
         self.emit(

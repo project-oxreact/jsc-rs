@@ -14,6 +14,7 @@ impl Runtime<'_> {
             .map(|date| date.calendar)
             .or_else(|| self.partial_slot(value).map(|p| p.iso.calendar))
             .or_else(|| self.plain_date_time_slot(value).map(|p| p.date.calendar))
+            .or_else(|| self.zoned_date_time_slot(value).map(|z| z.calendar))
     }
 
     pub(super) fn calendar_identifier(
@@ -55,7 +56,7 @@ impl Runtime<'_> {
         let id = validated_calendar(calendar)?;
         let mut fields = self.extract_calendar_fields(day, month, code, year, site)?;
         let overflow = self.parse_overflow_arg(overflow, site)?;
-        if id.has_era() {
+        if id != CalendarId::Iso8601 {
             let complete = matches!(mode, DateFieldMode::Complete);
             let month_day = partial == Some(PartialKind::MonthDay);
             let missing_pair = is_undefined(era) != is_undefined(era_year);
@@ -122,4 +123,40 @@ pub(super) fn era_field(date: PlainDate, name: &str) -> R {
         Some((era, _)) if name == "era" => R::text(era),
         Some((_, year)) => Word::from_i32(year).into(),
     }
+}
+
+pub(super) fn calendar_field(date: PlainDate, name: &str) -> Option<R> {
+    let f = date.fields();
+    let year = f.year;
+    // The pinned ICU bridge exposes the corrected Hebrew year-zero
+    // Kislev length even though the underlying ICU year is deficient.
+    let kislev = date.calendar == CalendarId::Hebrew && year.number == 0;
+    let days = if kislev { 384 } else { year.days() };
+    Some(match name {
+        "calendarId" => R::text(date.calendar.as_str()),
+        "year" => Word::from_i32(year.number).into(),
+        "month" => Word::from_i32(f.month.into()).into(),
+        "monthCode" => R::text(&f.code_string()),
+        "day" => Word::from_i32(f.day.into()).into(),
+        "dayOfWeek" => Word::from_i32(day_of_week(date).into()).into(),
+        "dayOfYear" => Word::from_i32(f.day_of_year()).into(),
+        "weekOfYear" | "yearOfWeek" if date.calendar != CalendarId::Iso8601 => {
+            Word::UNDEFINED.into()
+        }
+        "weekOfYear" => Word::from_i32(week_of_year(date).into()).into(),
+        "yearOfWeek" => Word::from_i32(year_of_week(date)).into(),
+        "daysInWeek" => Word::from_i32(7).into(),
+        "daysInMonth" if kislev && f.month == 3 => Word::from_i32(30).into(),
+        "daysInMonth" => Word::from_i32(year.length(f.month).into()).into(),
+        "daysInYear" => Word::from_i32(days.into()).into(),
+        "monthsInYear" => Word::from_i32(year.months().into()).into(),
+        "inLeapYear" => Word::from_bool(match date.calendar {
+            CalendarId::Chinese | CalendarId::Dangi | CalendarId::Hebrew => year.extra != 0,
+            CalendarId::IslamicCivil | CalendarId::IslamicTbla | CalendarId::Umalqura => days > 354,
+            _ => days > 365,
+        })
+        .into(),
+        "era" | "eraYear" => era_field(date, name),
+        _ => return None,
+    })
 }

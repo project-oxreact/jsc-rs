@@ -210,6 +210,7 @@ pub fn color(code: &Code, options: &ColorOptions) -> Result<Coloring, ColorError
     }
 
     let moves = move_pairs(code, options.bank);
+    let (weights, loop_hot) = mention_weights(code, options.bank);
     let mut assignment = options.precolored.clone();
     let mut degree = BTreeMap::new();
     for &tmp in graph.vertices() {
@@ -222,8 +223,17 @@ pub fn color(code: &Code, options: &ColorOptions) -> Result<Coloring, ColorError
         .filter(|tmp| !assignment.contains_key(tmp))
         .collect();
     order.sort_by(|left, right| {
-        degree[right]
-            .cmp(&degree[left])
+        loop_hot
+            .contains(right)
+            .cmp(&loop_hot.contains(left))
+            .then_with(|| degree[right].cmp(&degree[left]))
+            .then_with(|| {
+                weights
+                    .get(right)
+                    .copied()
+                    .unwrap_or(0)
+                    .cmp(&weights.get(left).copied().unwrap_or(0))
+            })
             .then(left.index.cmp(&right.index))
     });
 
@@ -320,6 +330,38 @@ fn move_pairs(code: &Code, bank: Bank) -> Vec<(Tmp, Tmp)> {
     pairs
 }
 
+fn mention_weights(code: &Code, bank: Bank) -> (BTreeMap<Tmp, usize>, BTreeSet<Tmp>) {
+    // Blocks that are the target of a back-edge (pred >= target) carry a higher
+    // spill penalty so loop-hot temporaries win registers over cold live-through ones.
+    let mut loop_blocks = BTreeSet::new();
+    for (block_idx, block) in code.blocks.iter().enumerate() {
+        for &succ in &block.successors {
+            if (succ as usize) <= block_idx {
+                for id in (succ as usize)..=block_idx {
+                    loop_blocks.insert(id);
+                }
+            }
+        }
+    }
+    let mut weights = BTreeMap::new();
+    let mut loop_hot = BTreeSet::new();
+    for (block_idx, block) in code.blocks.iter().enumerate() {
+        let in_loop = loop_blocks.contains(&block_idx);
+        let block_weight = if in_loop { 8 } else { 1 };
+        for inst in &block.insts {
+            for mention in &inst.mentions {
+                if mention.tmp.bank == bank {
+                    *weights.entry(mention.tmp).or_insert(0) += block_weight;
+                    if in_loop {
+                        loop_hot.insert(mention.tmp);
+                    }
+                }
+            }
+        }
+    }
+    (weights, loop_hot)
+}
+
 fn preferred_register(
     tmp: Tmp,
     moves: &[(Tmp, Tmp)],
@@ -328,7 +370,9 @@ fn preferred_register(
     in_palette: &BTreeSet<u32>,
     pinned: &BTreeSet<u32>,
 ) -> Option<u32> {
-    for &(src, dst) in moves {
+    let mut best: Option<(usize, usize, u32)> = None;
+    let mut counts: BTreeMap<u32, (usize, usize)> = BTreeMap::new();
+    for (order_idx, &(src, dst)) in moves.iter().enumerate() {
         let other = if src == tmp {
             dst
         } else if dst == tmp {
@@ -343,8 +387,20 @@ fn preferred_register(
             continue;
         }
         if in_palette.contains(&register) || pinned.contains(&register) {
-            return Some(register);
+            let entry = counts.entry(register).or_insert((0, order_idx));
+            entry.0 += 1;
         }
     }
-    None
+    for (register, (count, first_seen)) in counts {
+        let better = match best {
+            None => true,
+            Some((best_count, best_seen, _)) => {
+                count > best_count || (count == best_count && first_seen < best_seen)
+            }
+        };
+        if better {
+            best = Some((count, first_seen, register));
+        }
+    }
+    best.map(|(_, _, register)| register)
 }

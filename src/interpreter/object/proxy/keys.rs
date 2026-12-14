@@ -109,29 +109,56 @@ impl Trap {
         if self.is_class() {
             return Ok(Ok(keys.filter(&self.target, ordered)?));
         }
+        // The list was converted before the target could run its own traps.
+        if self.target.is_proxy() {
+            let values = ordered
+                .iter()
+                .map(|key| self.target.key_value(key.clone()))
+                .collect::<Result<Vec<_>, _>>()?;
+            self.hold(Runtime::new(&self.target.0.realm).array(values)?);
+        }
         let extensible = self.extensible()?;
         let space = &self.target.0.realm.space;
-        for key in self.target.visible_keys()? {
-            if names.remove(&key) {
+        let proxy = self.target.is_proxy();
+        let keys_of_target = if proxy {
+            self.target_keys()?
+        } else {
+            self.target.visible_keys()?
+        };
+        // A proxy target reports every descriptor before any check throws.
+        let mut missing = Vec::new();
+        for key in keys_of_target {
+            let found = names.remove(&key);
+            if found && !proxy {
                 continue;
             }
-            let property = space
-                .get_own_property(self.target.identity(), &key)
-                .map_err(|_| Error::Heap)?
-                .ok_or(Error::Heap)?;
-            if !property.configurable() || !extensible {
-                let name = match self.target.key_value(key)? {
-                    R::Symbol(s) => s.symbol_description()?.unwrap_or_default(),
-                    R::String(text) => text,
-                    _ => return Err(Error::Heap),
-                };
-                let prefix = if property.configurable() {
-                    "non-extensible 'target' has configurable"
-                } else {
-                    "'target' has the non-configurable"
-                };
-                return self.fail(&format!("Proxy object's {prefix} property '{}' that was not in the result from the 'ownKeys' trap",String::from_utf16_lossy(&name)));
+            let configurable = if proxy {
+                self.target_property(self.target.key_value(key.clone())?)?
+                    .is_none_or(|p| p.configurable())
+            } else {
+                space
+                    .get_own_property(self.target.identity(), &key)
+                    .map_err(|_| Error::Heap)?
+                    .ok_or(Error::Heap)?
+                    .configurable()
+            };
+            if !found && (!configurable || !extensible) {
+                missing.push((key, configurable));
             }
+        }
+        missing.sort_by_key(|(_, configurable)| *configurable);
+        if let Some((key, configurable)) = missing.into_iter().next() {
+            let name = match self.target.key_value(key)? {
+                R::Symbol(s) => s.symbol_description()?.unwrap_or_default(),
+                R::String(text) => text,
+                _ => return Err(Error::Heap),
+            };
+            let prefix = if configurable {
+                "non-extensible 'target' has configurable"
+            } else {
+                "'target' has the non-configurable"
+            };
+            return self.fail(&format!("Proxy object's {prefix} property '{}' that was not in the result from the 'ownKeys' trap",String::from_utf16_lossy(&name)));
         }
         if !extensible && !names.is_empty() {
             return self.fail("Proxy handler's 'ownKeys' method returned a key that was not present in its non-extensible target");

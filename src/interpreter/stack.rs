@@ -142,6 +142,20 @@ fn data_view_observable(
     .then_some(BuiltinFrame::DataViewAccess(element, set))
 }
 
+/// Whether this call is the default array iterator `next` on a target whose
+/// reads run script.
+fn array_next_observable(
+    method: (
+        crate::objects::CollectionKind,
+        super::object::CollectionFunction,
+    ),
+    receiver: &RuntimeValue,
+) -> bool {
+    matches!(method, (_, super::object::CollectionFunction::ArrayNext))
+        && matches!(receiver, RuntimeValue::Object(target)
+            if target.is_array_iterator() && target.array_next_runs_script())
+}
+
 /// Whether this call is the default typed `at` with an object index, whose
 /// conversion must run in the VM. Primitive indices keep the native fast path.
 fn typed_at_observable(
@@ -472,6 +486,9 @@ pub(crate) struct Block<B> {
     pub handlers: Vec<Handler>,
     pub environments: Vec<Vec<i32>>,
     pub calls: HashMap<usize, (i32, Callee<B>)>,
+    /// Property key register for member call sites, checked only on a non-callable
+    /// `undefined` error to preserve `missing_intrinsic` unsupported diagnostics.
+    pub method_keys: HashMap<usize, i32>,
     pub eval_sites: HashMap<usize, EvalCompiler<B>>,
     pub global_eval: Option<EvalCompiler<B>>,
     pub shell_eval: Option<EvalCompiler<B>>,
@@ -1014,7 +1031,11 @@ impl<'a, B: Copy> Stack<'a, B> {
             {
                 Ok(target) => call.function = target,
                 Err(Error::Accessor(next)) => {
-                    call = *next;
+                    let reflect = call.reflect;
+                    call = match call.proxy.take() {
+                        Some(waiting) => *waiting.queue(next, reflect),
+                        None => *next,
+                    };
                     continue;
                 }
                 Err(Error::Property) => {
@@ -1093,6 +1114,12 @@ impl<'a, B: Copy> Stack<'a, B> {
                     .is_some_and(|method| typed_at_observable(method, &call.receiver, args))
                 {
                     Some(BuiltinFrame::TypedAtObservable)
+                } else if call
+                    .function
+                    .collection_function()
+                    .is_some_and(|method| array_next_observable(method, &call.receiver))
+                {
+                    Some(BuiltinFrame::ArrayNextObservable)
                 } else if call
                     .function
                     .collection_function()
@@ -2111,6 +2138,15 @@ pub(crate) trait ScriptHost: Copy {
     fn prints(self) -> bool;
     /// Whether this call reports the source URL of its caller.
     fn caller_source_origin(self) -> bool;
+    /// Fused global identifier lookup `(check_lexical, typeof_)`.
+    fn read_global(self) -> Option<(bool, bool)> {
+        None
+    }
+    /// Whether an `undefined` member call on `receiver[key]` refers to an
+    /// unmaterialized intrinsic method rather than a missing property.
+    fn missing_intrinsic(_receiver: &RuntimeValue, _key: &RuntimeValue) -> bool {
+        false
+    }
     fn deferred_observation(
         self,
         table: &crate::modules::DeferredMap,
@@ -2926,7 +2962,7 @@ fn drive_in_place<B: ScriptHost>(
     // The loop below takes `&mut` of each of these as it did of owned locals.
     let (mut stack, mut available, mut dynamic, templates, mut functions) =
         (stack, available, dynamic, templates, functions);
-    let idle = loop {
+    let idle = 'vm: loop {
         #[cfg(feature = "baseline-jit")]
         if !stack.abrupt_events.is_empty() {
             // An interpreter-only run must also discard the previous unwind.
@@ -4121,7 +4157,16 @@ fn drive_in_place<B: ScriptHost>(
                     continue;
                 };
                 realm.enter_global(caller.global);
-                caller.receive(value, &realm)?;
+                // A `prototype` read for construction can refuse with a
+                // revoked newTarget Proxy, which the caller can catch.
+                let offset = caller.call_site;
+                match caller.receive(value, &realm) {
+                    Err(Error::Property) => {
+                        let value = realm.property_error()?;
+                        stack.raise(&mut available, offset, value)?;
+                    }
+                    received => received?,
+                }
             }
             Exit::Scope {
                 offset,
@@ -4372,112 +4417,138 @@ fn drive_in_place<B: ScriptHost>(
                 let mut called_proxy = None;
                 let function = if let Callee::Register(reg) = target {
                     let mut function = active.frame().0.read(reg)?;
-                    // Resolve a callable proxy before deciding how to dispatch
-                    // its target. Host constructors and builtins need their own
-                    // frame even when reached through traps.
-                    if let RuntimeValue::Object(proxy) = &function
-                        && proxy.proxy_callable(construct)
-                    {
-                        match proxy.proxy_call(
-                            construct,
-                            &receiver,
-                            &args,
-                            &mut stack.budget,
-                            offset,
-                        ) {
-                            Ok(target) => {
-                                called_proxy = Some(function.clone());
-                                function = RuntimeValue::Object(target);
+                    loop {
+                        // Resolve a callable proxy before deciding how to dispatch
+                        // its target. Host constructors and builtins need their own
+                        // frame even when reached through traps.
+                        if let RuntimeValue::Object(proxy) = &function
+                            && proxy.proxy_callable(construct)
+                        {
+                            match proxy.proxy_call(
+                                construct,
+                                &receiver,
+                                &args,
+                                &mut stack.budget,
+                                offset,
+                            ) {
+                                Ok(target) => {
+                                    called_proxy.get_or_insert_with(|| function.clone());
+                                    function = RuntimeValue::Object(target);
+                                }
+                                Err(Error::Accessor(call)) => {
+                                    active.call_site = offset;
+                                    active.dst = Destination::Register(dst);
+                                    stack.accessor(*call, &functions, &realm, &mut available)?;
+                                    continue 'vm;
+                                }
+                                Err(Error::Property) => {
+                                    let value = realm.property_error()?;
+                                    stack.raise(&mut available, offset, value)?;
+                                    continue 'vm;
+                                }
+                                Err(error) => return Err(error),
                             }
-                            Err(Error::Accessor(call)) => {
-                                active.call_site = offset;
-                                active.dst = Destination::Register(dst);
-                                stack.accessor(*call, &functions, &realm, &mut available)?;
-                                continue;
-                            }
-                            Err(Error::Property) => {
-                                let value = realm.property_error()?;
+                        }
+                        let is_bound = function.object().is_ok_and(|o| o.is_bound());
+                        bound |= is_bound;
+                        if is_bound {
+                            if construct && !function.object()?.bound_constructor() {
+                                let value = realm.not_constructor(
+                                    &function,
+                                    block
+                                        .expression_spans
+                                        .get(&offset)
+                                        .and_then(|&(a, b)| source.get(a..b))
+                                        .unwrap_or_default(),
+                                    kind == CallKind::SuperConstruct,
+                                )?;
                                 stack.raise(&mut available, offset, value)?;
-                                continue;
+                                continue 'vm;
                             }
-                            Err(error) => return Err(error),
+                            let expanded = realm.expand_bound(
+                                &mut function,
+                                &mut receiver,
+                                &mut args,
+                                construct,
+                                &mut stack.budget,
+                                offset,
+                            );
+                            if matches!(expanded, Err(Error::StackOverflow)) {
+                                let value = realm.exception(
+                                    "RangeError",
+                                    RuntimeValue::text("Maximum call stack size exceeded."),
+                                )?;
+                                stack.raise(&mut available, offset, value)?;
+                                continue 'vm;
+                            }
+                            expanded?;
                         }
-                    }
-                    bound = function.object().is_ok_and(|o| o.is_bound());
-                    if bound {
-                        if construct && !function.object()?.bound_constructor() {
-                            let value = realm.not_constructor(
-                                &function,
-                                block
-                                    .expression_spans
-                                    .get(&offset)
-                                    .and_then(|&(a, b)| source.get(a..b))
-                                    .unwrap_or_default(),
-                                kind == CallKind::SuperConstruct,
-                            )?;
-                            stack.raise(&mut available, offset, value)?;
+                        if let Ok(object) = function.object()
+                            && let Some(owner) = realm.intrinsic_global(object)
+                        {
+                            realm.enter_global(owner);
+                        }
+                        if !construct
+                            && function.object().ok().and_then(|o| o.host_constructor())
+                                == Some(HostConstructor::Builtin(BuiltinFrame::FunctionCall))
+                            && receiver
+                                .object()
+                                .is_ok_and(|o| !o.is_proxy() && o.is_callback())
+                        {
+                            stack.budget = stack
+                                .budget
+                                .checked_sub(1)
+                                .ok_or(Error::BudgetExceeded(offset))?;
+                            realm.enter_global(active.global);
+                            function = receiver;
+                            receiver = if args.is_empty() {
+                                Word::UNDEFINED.into()
+                            } else {
+                                args.remove(0)
+                            };
+                            bound = true;
                             continue;
                         }
-                        let expanded = realm.expand_bound(
-                            &mut function,
-                            &mut receiver,
-                            &mut args,
-                            construct,
-                            &mut stack.budget,
-                            offset,
-                        );
-                        if matches!(expanded, Err(Error::StackOverflow)) {
-                            let value = realm.exception(
-                                "RangeError",
-                                RuntimeValue::text("Maximum call stack size exceeded."),
-                            )?;
-                            stack.raise(&mut available, offset, value)?;
-                            continue;
-                        }
-                        expanded?;
-                    }
-                    if let Ok(object) = function.object()
-                        && let Some(owner) = realm.intrinsic_global(object)
-                    {
-                        realm.enter_global(owner);
-                    }
-                    if let Some(method) = function.object().ok().and_then(|o| o.promise_function())
-                    {
-                        if !construct {
-                            match method {
-                                crate::objects::promise::Function::Resolve => {
-                                    if let Some(result) =
-                                        realm.try_fast_promise_resolve(&receiver, &args)?
-                                    {
-                                        realm.enter_global(active.global);
-                                        active.dst = Destination::Register(dst);
-                                        active.receive(result, &realm)?;
-                                        continue;
-                                    }
-                                }
-                                crate::objects::promise::Function::Reject => {
-                                    if let Some(target) =
-                                        realm.try_fast_promise_reject(&receiver, &args)?
-                                    {
-                                        if let Some(tracker) = &mut stack.tasks.tracker {
-                                            tracker.reject(&target)?;
+                        if let Some(method) =
+                            function.object().ok().and_then(|o| o.promise_function())
+                        {
+                            if !construct {
+                                match method {
+                                    crate::objects::promise::Function::Resolve => {
+                                        if let Some(result) =
+                                            realm.try_fast_promise_resolve(&receiver, &args)?
+                                        {
+                                            realm.enter_global(active.global);
+                                            active.dst = Destination::Register(dst);
+                                            active.receive(result, &realm)?;
+                                            continue 'vm;
                                         }
-                                        realm.enter_global(active.global);
-                                        active.dst = Destination::Register(dst);
-                                        active.receive(target, &realm)?;
-                                        continue;
                                     }
+                                    crate::objects::promise::Function::Reject => {
+                                        if let Some(target) =
+                                            realm.try_fast_promise_reject(&receiver, &args)?
+                                        {
+                                            if let Some(tracker) = &mut stack.tasks.tracker {
+                                                tracker.reject(&target)?;
+                                            }
+                                            realm.enter_global(active.global);
+                                            active.dst = Destination::Register(dst);
+                                            active.receive(target, &realm)?;
+                                            continue 'vm;
+                                        }
+                                    }
+                                    _ => {}
                                 }
-                                _ => {}
                             }
+                            if matches!(method, crate::objects::promise::Function::Drain) {
+                                active.native_call = Some("drainMicrotasks");
+                            }
+                            active.call_site = offset;
+                            active.dst = Destination::Register(dst);
+                            stack.tasks.start(function, receiver, args, construct);
+                            continue 'vm;
                         }
-                        if matches!(method, crate::objects::promise::Function::Drain) {
-                            active.native_call = Some("drainMicrotasks");
-                        }
-                        active.call_site = offset;
-                        active.dst = Destination::Register(dst);
-                        stack.tasks.start(function, receiver, args, construct);
-                        continue;
+                        break;
                     }
                     Some(function)
                 } else {
@@ -4535,6 +4606,35 @@ fn drive_in_place<B: ScriptHost>(
                     {
                         active.frame().0.write(dst, result)?;
                         continue;
+                    }
+                    if !construct {
+                        let text = active.call_text(offset, script_source);
+                        match Runtime::new(&realm).try_direct_builtin_call(
+                            method,
+                            &receiver,
+                            &args,
+                            &mut stack.budget,
+                            Site { offset, text },
+                        ) {
+                            Ok(Some(result)) => {
+                                active.frame().0.write(dst, result)?;
+                                continue;
+                            }
+                            Ok(None) => {}
+                            Err(Error::Thrown { offset, value }) => {
+                                stack.raise(&mut available, offset, value)?;
+                                continue;
+                            }
+                            Err(error @ Error::BudgetExceeded(_)) => return Err(error),
+                            Err(error) => {
+                                stack.raise(
+                                    &mut available,
+                                    offset,
+                                    realm.builtin_exception(error)?,
+                                )?;
+                                continue;
+                            }
+                        }
                     }
                     active.call_site = offset;
                     active.dst = Destination::Register(dst);
@@ -4807,6 +4907,34 @@ fn drive_in_place<B: ScriptHost>(
                         let url = origin.as_deref().unwrap_or(source_url);
                         Some(Ok(source_origin_value(url)))
                     }
+                    Callee::Host(builtin)
+                        if let Some((check_lexical, typeof_)) = builtin.read_global() =>
+                    {
+                        let text = active.call_text(offset, script_source);
+                        let first = args.first().ok_or(Error::Heap)?;
+                        match Runtime::new(&realm).try_read_global(
+                            first,
+                            check_lexical,
+                            typeof_,
+                            Site { offset, text },
+                        ) {
+                            Ok(Some(value)) => Some(Ok(value)),
+                            Ok(None) => {
+                                active.call_site = offset;
+                                active.dst = Destination::Register(dst);
+                                stack.enter_builtin(
+                                    BuiltinFrame::GlobalRead(typeof_),
+                                    Word::UNDEFINED.into(),
+                                    None,
+                                    &args,
+                                    &realm,
+                                    &mut available,
+                                )?;
+                                continue;
+                            }
+                            Err(error) => Some(Err(error)),
+                        }
+                    }
                     Callee::Host(builtin) => {
                         let (builtin, source) = if let Some((caller, pc)) = &active.builtin_origin
                             && let Some(span) = caller.expression_spans.get(pc)
@@ -5012,6 +5140,8 @@ fn drive_in_place<B: ScriptHost>(
                                             data_view_observable(method, &receiver, &args)
                                         {
                                             Some(frame)
+                                        } else if array_next_observable(method, &receiver) {
+                                            Some(BuiltinFrame::ArrayNextObservable)
                                         } else if typed_at_observable(method, &receiver, &args) {
                                             Some(BuiltinFrame::TypedAtObservable)
                                         } else if typed_includes_observable(
@@ -5078,6 +5208,16 @@ fn drive_in_place<B: ScriptHost>(
                                             kind == CallKind::SuperConstruct,
                                         )?
                                     } else {
+                                        if value.as_scalar().is_some_and(Word::is_undefined)
+                                            && let Some(&key_reg) = block.method_keys.get(&offset)
+                                            && let Ok(key_val) = active.frame().0.read(key_reg)
+                                            && B::missing_intrinsic(&receiver, &key_val)
+                                        {
+                                            return Err(Error::Unsupported {
+                                                offset,
+                                                opcode: "op_call",
+                                            });
+                                        }
                                         // Iterator steps and other internal calls do
                                         // not have a source expression of their own.
                                         // The surrounding builtin is not the callee.

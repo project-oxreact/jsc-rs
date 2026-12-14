@@ -14,11 +14,12 @@
 
 use std::collections::BTreeMap;
 
+use super::edge::EdgeMove;
 use super::lower::{AirBlock, Allocated, LowerError, Op, Procedure};
-use super::registers::is_allocatable_gpr;
+use super::registers::{is_allocatable_fp, is_allocatable_gpr};
 use crate::air::{AllocateOptions, Bank, Tmp};
 use crate::b3::procedure::Procedure as B3Procedure;
-use crate::b3::value::{Opcode, Payload, Type, ValueId};
+use crate::b3::value::{BlockId, Opcode, Payload, Type, ValueId};
 
 /// A selected procedure and the argument/return register colors.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -278,6 +279,19 @@ impl<'a> Builder<'a> {
                         width,
                     },
                     _ => unreachable!(),
+                };
+                self.ops.push(op);
+            }
+            Opcode::BitwiseCast => {
+                let child = self.child(id, 0)?;
+                let child_ty = self.value(child)?.ty();
+                let source = self.tmp(child)?;
+                let op = match (child_ty, ty) {
+                    (Type::Int64, Type::Double) => Op::FMoveFromGpr { dst, source },
+                    (Type::Double, Type::Int64) => Op::FMoveToGpr { dst, source },
+                    (Type::Int32, Type::Float) => Op::FMoveFromGpr32 { dst, source },
+                    (Type::Float, Type::Int32) => Op::FMoveToGpr32 { dst, source },
+                    _ => return Err(SelectError::UnsupportedOpcode(opcode)),
                 };
                 self.ops.push(op);
             }
@@ -601,16 +615,34 @@ impl<'a> Builder<'a> {
                     return Err(SelectError::UnsupportedOpcode(opcode));
                 };
                 let index = u32::from(register.index());
-                if !is_allocatable_gpr(index) {
-                    return Err(SelectError::UnsupportedType(ty));
-                }
-                if let Some(&tmp) = self.arguments.get(&index) {
-                    tmp
+                if ty.is_float() {
+                    if !is_allocatable_fp(index) {
+                        return Err(SelectError::UnsupportedType(ty));
+                    }
+                    let key = 0x1000 | index;
+                    if let Some(&tmp) = self.arguments.get(&key) {
+                        tmp
+                    } else {
+                        let tmp = Tmp::fp(index);
+                        self.arguments.insert(key, tmp);
+                        self.precolored.insert(tmp, index);
+                        if self.next_fp <= index {
+                            self.next_fp = index + 1;
+                        }
+                        tmp
+                    }
                 } else {
-                    let tmp = Tmp::gp(index);
-                    self.arguments.insert(index, tmp);
-                    self.precolored.insert(tmp, index);
-                    tmp
+                    if !is_allocatable_gpr(index) {
+                        return Err(SelectError::UnsupportedType(ty));
+                    }
+                    if let Some(&tmp) = self.arguments.get(&index) {
+                        tmp
+                    } else {
+                        let tmp = Tmp::gp(index);
+                        self.arguments.insert(index, tmp);
+                        self.precolored.insert(tmp, index);
+                        tmp
+                    }
                 }
             }
             _ => return Err(SelectError::UnsupportedOpcode(opcode)),
@@ -666,4 +698,267 @@ pub fn select_b3(source: &B3Procedure) -> Result<Selected, SelectError> {
         procedure: Procedure::new([AirBlock::new(builder.ops, [])]),
         precolored: builder.precolored,
     })
+}
+
+/// Select a multi-block B3 procedure (branches, diamonds, counted loops, and
+/// `Phi`/`Upsilon` SSA edges) into the ARM64 Air backend.
+///
+/// Critical edges that carry `Upsilon` moves are split into one-successor
+/// trampoline blocks so every edge move list reaches [`super::lower::lower`].
+pub fn select_b3_cfg(source: &B3Procedure) -> Result<Selected, SelectError> {
+    let blocks: Vec<BlockId> = source.blocks().collect();
+    if blocks.is_empty() {
+        return Err(SelectError::MissingReturn);
+    }
+    let mut block_index = BTreeMap::new();
+    for (idx, &bid) in blocks.iter().enumerate() {
+        block_index.insert(bid, idx as u32);
+    }
+
+    let mut builder = Builder::new(source);
+    let mut phi_owner: BTreeMap<ValueId, BlockId> = BTreeMap::new();
+    let mut phi_width: BTreeMap<ValueId, u32> = BTreeMap::new();
+
+    // Reserve pre-allocated temporaries for every Phi node and every FP ArgumentReg
+    // index before walking blocks so back-edge Upsilons can target loop-header Phis.
+    for &bid in &blocks {
+        for &id in source.block_values(bid) {
+            let value = builder.value(id)?;
+            if value.opcode() == Opcode::ArgumentReg
+                && value.ty().is_float()
+                && let Payload::ArgumentReg(register) = value.payload()
+            {
+                let index = u32::from(register.index());
+                if builder.next_fp <= index {
+                    builder.next_fp = index + 1;
+                }
+            }
+        }
+    }
+    for &bid in &blocks {
+        for &id in source.block_values(bid) {
+            let value = builder.value(id)?;
+            if value.opcode() == Opcode::Phi {
+                let ty = value.ty();
+                let width = Builder::width(ty)?;
+                let tmp = builder.destination(ty)?;
+                builder.tmps[id.index() as usize] = Some(tmp);
+                phi_owner.insert(id, bid);
+                phi_width.insert(id, width);
+            }
+        }
+    }
+
+    let mut air_blocks: Vec<AirBlock> = Vec::with_capacity(blocks.len());
+    let mut trampolines: Vec<AirBlock> = Vec::new();
+    let mut any_return = false;
+    let mut next_scratch_slot = 0u32;
+
+    for &bid in &blocks {
+        builder.ops.clear();
+        builder.returned = false;
+        let values = source.block_values(bid);
+        let mut upsilons: BTreeMap<ValueId, (Tmp, u32)> = BTreeMap::new();
+        let mut terminated = false;
+
+        for (pos, &id) in values.iter().enumerate() {
+            if terminated {
+                return Err(SelectError::ReturnNotLast);
+            }
+            let opcode = builder.value(id)?.opcode();
+            match opcode {
+                Opcode::Phi => {}
+                Opcode::Upsilon => {
+                    let src_id = builder.child(id, 0)?;
+                    let src = builder.tmp(src_id)?;
+                    let phi_id = builder
+                        .value(id)?
+                        .as_upsilon_phi()
+                        .ok_or(SelectError::MissingChild(id))?;
+                    let &width = phi_width
+                        .get(&phi_id)
+                        .ok_or(SelectError::MissingValue(phi_id))?;
+                    upsilons.insert(phi_id, (src, width));
+                }
+                Opcode::Jump => {
+                    let succs = source
+                        .successors_of(bid)
+                        .filter(|s| s.len() == 1)
+                        .ok_or(SelectError::UnsupportedOpcode(Opcode::Jump))?;
+                    let succ_bid = succs[0];
+                    let target = *block_index
+                        .get(&succ_bid)
+                        .ok_or(SelectError::UnsupportedOpcode(Opcode::Jump))?;
+                    let mut moves = Vec::new();
+                    for (&phi_id, &(src, width)) in &upsilons {
+                        if phi_owner.get(&phi_id).copied() != Some(succ_bid) {
+                            return Err(SelectError::UnsupportedOpcode(Opcode::Upsilon));
+                        }
+                        let dst = builder.tmp(phi_id)?;
+                        if src != dst {
+                            moves.push(EdgeMove::new(src, dst, width));
+                        }
+                    }
+                    emit_parallel_phi_moves(&moves, &mut next_scratch_slot, &mut builder.ops)?;
+                    builder.ops.push(Op::Branch { target });
+                    air_blocks.push(AirBlock::new(std::mem::take(&mut builder.ops), [target]));
+                    terminated = true;
+                }
+                Opcode::Branch => {
+                    let pred_id = builder.child(id, 0)?;
+                    let pred = builder.tmp(pred_id)?;
+                    let pred_width = Builder::width(builder.value(pred_id)?.ty())?;
+                    let succs = source
+                        .successors_of(bid)
+                        .filter(|s| s.len() == 2)
+                        .ok_or(SelectError::UnsupportedOpcode(Opcode::Branch))?;
+                    let taken_bid = succs[0];
+                    let fall_bid = succs[1];
+                    let taken_idx = *block_index
+                        .get(&taken_bid)
+                        .ok_or(SelectError::UnsupportedOpcode(Opcode::Branch))?;
+                    let fall_idx = *block_index
+                        .get(&fall_bid)
+                        .ok_or(SelectError::UnsupportedOpcode(Opcode::Branch))?;
+
+                    let mut taken_moves = Vec::new();
+                    let mut fall_moves = Vec::new();
+                    for (&phi_id, &(src, width)) in &upsilons {
+                        let owner = phi_owner.get(&phi_id).copied();
+                        let dst = builder.tmp(phi_id)?;
+                        if owner == Some(taken_bid) {
+                            if src != dst {
+                                taken_moves.push(EdgeMove::new(src, dst, width));
+                            }
+                        } else if owner == Some(fall_bid) {
+                            if src != dst {
+                                fall_moves.push(EdgeMove::new(src, dst, width));
+                            }
+                        } else {
+                            return Err(SelectError::UnsupportedOpcode(Opcode::Upsilon));
+                        }
+                    }
+
+                    let taken_edge = if taken_moves.is_empty() {
+                        taken_idx
+                    } else {
+                        let idx = (blocks.len() + trampolines.len()) as u32;
+                        let mut ops = Vec::new();
+                        emit_parallel_phi_moves(&taken_moves, &mut next_scratch_slot, &mut ops)?;
+                        ops.push(Op::Branch { target: taken_idx });
+                        trampolines.push(AirBlock::new(ops, [taken_idx]));
+                        idx
+                    };
+                    let fall_edge = if fall_moves.is_empty() {
+                        fall_idx
+                    } else {
+                        let idx = (blocks.len() + trampolines.len()) as u32;
+                        let mut ops = Vec::new();
+                        emit_parallel_phi_moves(&fall_moves, &mut next_scratch_slot, &mut ops)?;
+                        ops.push(Op::Branch { target: fall_idx });
+                        trampolines.push(AirBlock::new(ops, [fall_idx]));
+                        idx
+                    };
+
+                    builder.ops.push(Op::BranchZero {
+                        value: pred,
+                        width: pred_width,
+                        non_zero: true,
+                        target: taken_edge,
+                    });
+                    builder.ops.push(Op::Branch { target: fall_edge });
+                    air_blocks.push(AirBlock::new(
+                        std::mem::take(&mut builder.ops),
+                        [taken_edge, fall_edge],
+                    ));
+                    terminated = true;
+                }
+                Opcode::Return => {
+                    if pos + 1 != values.len() {
+                        return Err(SelectError::ReturnNotLast);
+                    }
+                    builder.select_return(id)?;
+                    air_blocks.push(AirBlock::new(std::mem::take(&mut builder.ops), []));
+                    any_return = true;
+                    terminated = true;
+                }
+                _ => {
+                    builder.select(id)?;
+                }
+            }
+        }
+        if !terminated {
+            return Err(SelectError::MissingReturn);
+        }
+    }
+
+    if !any_return {
+        return Err(SelectError::MissingReturn);
+    }
+
+    air_blocks.extend(trampolines);
+    Ok(Selected {
+        procedure: Procedure::new(air_blocks),
+        precolored: builder.precolored,
+    })
+}
+
+fn emit_parallel_phi_moves(
+    moves: &[EdgeMove],
+    next_scratch_slot: &mut u32,
+    out: &mut Vec<Op>,
+) -> Result<(), SelectError> {
+    for bank in [Bank::Gp, Bank::Fp] {
+        let mut remaining: Vec<EdgeMove> = moves
+            .iter()
+            .copied()
+            .filter(|edge| edge.src.bank == bank && edge.dst.bank == bank && edge.src != edge.dst)
+            .collect();
+        let mut saved: Vec<(u8, Tmp, u32)> = Vec::new();
+        while !remaining.is_empty() {
+            let safe = (0..remaining.len()).find(|&index| {
+                !remaining
+                    .iter()
+                    .enumerate()
+                    .any(|(other, edge)| other != index && edge.src == remaining[index].dst)
+            });
+            if let Some(index) = safe {
+                let edge = remaining.remove(index);
+                let op = match (edge.src.bank, edge.width) {
+                    (Bank::Gp, w) => Op::Move {
+                        dst: edge.dst,
+                        source: edge.src,
+                        width: w,
+                    },
+                    (Bank::Fp, 8) => Op::FMove {
+                        dst: edge.dst,
+                        source: edge.src,
+                    },
+                    (Bank::Fp, 4) => Op::FMove32 {
+                        dst: edge.dst,
+                        source: edge.src,
+                    },
+                    _ => return Err(SelectError::UnsupportedOpcode(Opcode::Upsilon)),
+                };
+                out.push(op);
+                continue;
+            }
+            let chosen = remaining.remove(0);
+            if *next_scratch_slot > u8::MAX as u32 {
+                return Err(SelectError::UnsupportedOpcode(Opcode::Upsilon));
+            }
+            let slot = *next_scratch_slot as u8;
+            *next_scratch_slot += 1;
+            out.push(Op::ScratchStore {
+                slot,
+                value: chosen.src,
+                width: chosen.width,
+            });
+            saved.push((slot, chosen.dst, chosen.width));
+        }
+        for (slot, dst, width) in saved {
+            out.push(Op::ScratchLoad { slot, dst, width });
+        }
+    }
+    Ok(())
 }

@@ -51,7 +51,7 @@ pub(crate) use object::{
     ERROR_KIND_COUNT, ERROR_NAMES, GroupByKind, HexMethod, IteratorBuiltin, IteratorMethod,
     IteratorOp, JsonMethod, ObjectMethod, ObjectPrototypeMethod, PrimitiveMethod, Receiver,
     ReflectMethod, RegexStep, ReplaceStep, Runtime, SUPPRESSED_ERROR, Site, SortMode, StackMethod,
-    StackOp, SymbolMethod, TypedMethod, TypedOp, TypedStep, Uint8Function, WasmFunction,
+    StackOp, SymbolMethod, TypedMethod, TypedOp, TypedStep, Uint8Function, Uint8Step, WasmFunction,
     WeakMethod, WeakOp, WellKnown, error_kinds, is_error_global, reflect_call, symbol_number_error,
     symbol_string_error,
 };
@@ -1687,6 +1687,7 @@ where
                             a.to_js_string()
                         }
                         "to_property_key" => return Err(unsupported),
+                        "to_string" if let Some(text) = realm.plain_date_string(&a)? => text,
                         "to_string" if a.is_object_like() => {
                             return Ok(Exit::Conversion {
                                 frame: BuiltinFrame::Substitution,

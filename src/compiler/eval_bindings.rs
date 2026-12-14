@@ -498,6 +498,46 @@ impl Compiler<'_> {
         self.resolve_reference(name, None)
     }
 
+    /// Fused `ScriptLexicals` + `HasProperty` + `Get` for an ordinary global
+    /// identifier read when no `with`, `eval` variable environment, or lexical
+    /// binding can intercept the lookup.
+    pub(super) fn read_single_global(&mut self, name: &str, typeof_: bool) -> Result<Option<i32>> {
+        if self.binding(name).is_some() {
+            return Ok(None);
+        }
+        let check_lexical = {
+            let mut envs = self.environments_for(name);
+            match (envs.next(), envs.next()) {
+                (None, None) => false,
+                (Some((0, _, false)), None) => self.functions.loadable,
+                _ => return Ok(None),
+            }
+        };
+        // Non-writable, non-configurable own data properties of globalThis
+        // cannot be shadowed by global lexicals or intercepted by a prototype.
+        match name {
+            "undefined" => return self.constant(Word::UNDEFINED).map(Some),
+            "NaN" => return self.constant(Word::nan()).map(Some),
+            "Infinity" => {
+                return self
+                    .constant(Word::from_number_purified(f64::INFINITY))
+                    .map(Some);
+            }
+            _ => {}
+        }
+        let key = self.constant(RuntimeValue::text(name))?;
+        self.emit_call(
+            Callee::Host(Host::ReadGlobal {
+                check_lexical,
+                typeof_,
+            }),
+            &[key],
+            (0, 0),
+            false,
+        )
+        .map(Some)
+    }
+
     fn resolve_reference(&mut self, name: &str, receiver: Option<i32>) -> Result<i32> {
         let result = self.local()?;
         let done = self.out.new_label();

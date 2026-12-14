@@ -7,12 +7,14 @@
 //! keyed by heap object identity and pruned alongside the other realm slot tables.
 
 mod calendars;
-use calendars::{DateFieldMode, era_field, validated_calendar};
+mod now;
+mod ordinary;
+use calendars::{DateFieldMode, calendar_field, validated_calendar};
+mod locale;
 mod partial_date;
 mod plain_date_time;
 mod zoned_date_time;
 use super::*;
-use crate::calendar;
 use crate::property::Descriptor;
 use crate::temporal::duration::{
     DifferenceSettings, DurationRoundOptions, PartialDuration, UnitGroup, difference_plain_date,
@@ -23,10 +25,9 @@ use crate::temporal::instant::{
     to_seconds_string_precision,
 };
 use crate::temporal::iso::{
-    day_of_week, day_of_year, days_in_month, format_plain_date, is_valid_duration, iso_date_add,
-    iso_date_compare, month_code, plain_date_with, regulate_iso_time,
-    to_date_duration_record_without_time, validate_and_create_plain_date, week_of_year,
-    year_of_week,
+    day_of_week, format_plain_date, is_valid_duration, iso_date_add, iso_date_compare,
+    plain_date_with, regulate_iso_time, to_date_duration_record_without_time,
+    validate_and_create_plain_date, week_of_year, year_of_week,
 };
 use crate::temporal::parse::{
     parse_calendar_identifier, parse_duration, parse_instant_string, parse_month_code,
@@ -220,7 +221,17 @@ impl TemporalRoots {
 }
 
 const PLAIN_TIME_METHODS: &[&str] = &[
-    "add", "subtract", "with", "until", "since", "round", "equals", "toString", "toJSON", "valueOf",
+    "add",
+    "subtract",
+    "with",
+    "until",
+    "since",
+    "round",
+    "equals",
+    "toString",
+    "toLocaleString",
+    "toJSON",
+    "valueOf",
 ];
 
 const PLAIN_TIME_GETTERS: &[&str] = &[
@@ -274,6 +285,7 @@ const PLAIN_DATE_METHODS: &[&str] = &[
     "with",
     "equals",
     "toString",
+    "toLocaleString",
     "toJSON",
     "valueOf",
 ];
@@ -305,6 +317,7 @@ const INSTANT_METHODS: &[&str] = &[
     "round",
     "equals",
     "toString",
+    "toLocaleString",
     "toJSON",
     "valueOf",
     "toZonedDateTimeISO",
@@ -344,6 +357,24 @@ impl Realm {
         };
         define(global, "Temporal", namespace, true)?;
         self.define_tag(namespace, "Temporal")?;
+        let now = self.space.new_object(Some(object))?;
+        define(namespace, "Now", now, true)?;
+        self.define_tag(now, "Temporal.Now")?;
+        for name in [
+            "instant",
+            "timeZoneId",
+            "plainDateISO",
+            "plainDateTimeISO",
+            "plainTimeISO",
+            "zonedDateTimeISO",
+        ] {
+            let f = self.dynamic_intrinsic(
+                function,
+                name,
+                HostConstructor::Builtin(BuiltinFrame::Temporal(TemporalFrame::Now(name))),
+            )?;
+            define(now, name, f, true)?;
+        }
 
         let prototype = self.space.new_object(Some(object))?;
         let constructor =
@@ -734,7 +765,6 @@ impl Runtime<'_> {
         time: PlainTime,
     ) -> Result<R, Error> {
         let parent = match prototype {
-            R::Object(object) if object.is_proxy() => return Err(proxy::unsupported()),
             R::Object(object) => object.identity(),
             _ => {
                 self.realm
@@ -772,7 +802,6 @@ impl Runtime<'_> {
         duration: Duration,
     ) -> Result<R, Error> {
         let parent = match prototype {
-            R::Object(object) if object.is_proxy() => return Err(proxy::unsupported()),
             R::Object(object) => object.identity(),
             _ => {
                 self.realm
@@ -836,7 +865,6 @@ impl Runtime<'_> {
         exact: ExactTime,
     ) -> Result<R, Error> {
         let parent = match prototype {
-            R::Object(object) if object.is_proxy() => return Err(proxy::unsupported()),
             R::Object(object) => object.identity(),
             _ => {
                 self.realm
@@ -902,7 +930,6 @@ impl Runtime<'_> {
         date: PlainDate,
     ) -> Result<R, Error> {
         let parent = match prototype {
-            R::Object(object) if object.is_proxy() => return Err(proxy::unsupported()),
             R::Object(object) => object.identity(),
             _ => {
                 self.realm
@@ -1127,6 +1154,7 @@ impl Runtime<'_> {
         use crate::compiler::temporal::TemporalOp;
         let first = argument(args, 0);
         match op {
+            TemporalOp::Now(name) => self.temporal_now(name, &first, site),
             TemporalOp::Partial(op) => self.partial_op(op, args, site),
             TemporalOp::PlainDateTime(op) => self.pdt_op(op, args, site),
             TemporalOp::ZonedDateTime(op) => self.zdt_op(op, args, site),
@@ -1261,7 +1289,17 @@ impl Runtime<'_> {
                     .map_err(|err| self.throw_temporal_error(err, site))?;
                 self.create_plain_date_intrinsic(date)
             }
-            TemporalOp::PlainDateFromFields => {
+            TemporalOp::TryDateBag | TemporalOp::PlainDateFromFields => {
+                let fields;
+                let args = if op == TemporalOp::TryDateBag {
+                    let Some(bag) = self.integer_date_bag(&first, &args[1])? else {
+                        return Ok(Word::UNDEFINED.into());
+                    };
+                    fields = bag;
+                    &fields[..]
+                } else {
+                    args
+                };
                 let (fields, overflow, id) =
                     self.resolve_date_fields(args, None, DateFieldMode::Complete, site)?;
                 let date = crate::temporal::iso::date_from_fields(fields, overflow, id)
@@ -1318,28 +1356,11 @@ impl Runtime<'_> {
                     ));
                 }
                 let date = self.require_plain_date(&first, name, site)?;
+                if let Some(v) = calendar_field(date, name) {
+                    return Ok(v);
+                }
                 Ok(match name {
                     "toJSON" => R::text(&format_plain_date(date, ShowCalendarName::Auto)),
-                    "calendarId" => R::text(date.calendar.as_str()),
-                    "year" => Word::from_i32(date.calendar_year()).into(),
-                    "month" => Word::from_i32(i32::from(date.month)).into(),
-                    "monthCode" => R::text(&month_code(date.month)),
-                    "day" => Word::from_i32(i32::from(date.day)).into(),
-                    "dayOfWeek" => Word::from_i32(i32::from(day_of_week(date))).into(),
-                    "dayOfYear" => Word::from_i32(i32::from(day_of_year(date))).into(),
-                    "weekOfYear" | "yearOfWeek" if date.calendar != CalendarId::Iso8601 => {
-                        Word::UNDEFINED.into()
-                    }
-                    "weekOfYear" => Word::from_i32(i32::from(week_of_year(date))).into(),
-                    "yearOfWeek" => Word::from_i32(year_of_week(date)).into(),
-                    "daysInWeek" => Word::from_i32(7).into(),
-                    "daysInMonth" => {
-                        Word::from_i32(i32::from(days_in_month(date.year, date.month))).into()
-                    }
-                    "daysInYear" => Word::from_i32(calendar::days_in_year(date.year)).into(),
-                    "monthsInYear" => Word::from_i32(12).into(),
-                    "inLeapYear" => Word::from_bool(calendar::is_leap_year(date.year)).into(),
-                    "era" | "eraYear" => era_field(date, name),
                     _ => {
                         return Err(Error::Unsupported {
                             offset: site.offset,

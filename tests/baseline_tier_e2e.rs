@@ -1146,6 +1146,12 @@ fn mixed_mode_property_reads_writes_getters_setters_proxies_and_osr_loops() {
     assert!(stats.native_osr_entries >= 1, "{stats:?}");
     assert!(stats.property_cache_fast_hits >= 200, "{stats:?}");
     assert!(stats.native_property_resumes > 0, "{stats:?}");
+    let cell_ops = stats.property_cell_gets + stats.property_cell_stores;
+    assert!(
+        stats.native_property_handoffs + cell_ops >= 200,
+        "{stats:?}"
+    );
+    assert!(stats.native_property_resumes + cell_ops >= 195, "{stats:?}");
     // Exactly 3 property accesses threw (strict roObj write, throwing setter, null.a read).
     assert_eq!(
         stats.native_property_handoffs - stats.native_property_resumes,

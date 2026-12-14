@@ -42,7 +42,7 @@ fn native_c_constructors() {
 #[test]
 #[ignore = "requires WEBKIT_RELEASE headers and libJavaScriptCore, cc and timeout"]
 fn native_global_classes() {
-    parity2_03_support::compare("tests/parity2_03/global.c", 184);
+    parity2_03_support::compare("tests/parity2_03/global.c", 196);
 }
 
 #[test]

@@ -185,6 +185,43 @@ static void declarations(void) {
     JSClassRelease(cls);
 }
 
+// A script reads a name it declared from the variable, and `this.name` from
+// the class. Writes still reach the class.
+static void variables(void) {
+    puts("== variables over class members");
+    static const JSStaticValue members[] = {
+        {"answer", get_answer, set_answer, 0}, {"fixed", get_fixed, NULL, 0}, {0, 0, 0, 0}};
+    JSClassDefinition d = kJSClassDefinitionEmpty;
+    d.className = "Window";
+    d.staticValues = members;
+    d.hasProperty = has;
+    d.getProperty = get;
+    JSClassRef cls = JSClassCreate(&d);
+    answer = 42;
+    G = JSGlobalContextCreate(cls);
+    if (!G) {
+        puts("not created");
+        return;
+    }
+    const char *sources[] = {
+        "var answer = 7; answer + ' ' + this.answer + ' ' + globalThis.answer",
+        "answer = 8; answer + ' ' + this.answer",
+        "this.answer = 10; answer + ' ' + this.answer",
+        "(function () { return answer; })()",
+        "typeof answer",
+        "var fixed; String(fixed) + ' ' + this.fixed",
+        "var claimed = 1; claimed + ' ' + this.claimed",
+        "function reader() { return claimed; } reader() + ' ' + typeof reader",
+        "JSON.stringify(Object.getOwnPropertyDescriptor(this, 'answer'))",
+        "this.hasOwnProperty('answer') + ' ' + delete this.answer",
+        "let lexical = 1; lexical",
+    };
+    for (size_t i = 0; i < sizeof sources / sizeof *sources; i++)
+        ev(sources[i]);
+    release();
+    JSClassRelease(cls);
+}
+
 static void callbacks(void) {
     puts("== property callbacks");
     JSClassDefinition base = kJSClassDefinitionEmpty;
@@ -377,6 +414,7 @@ int main(void) {
     statics(kJSClassAttributeNone);
     statics(kJSClassAttributeNoAutomaticPrototype);
     declarations();
+    variables();
     callbacks();
     conversions();
     c_access();

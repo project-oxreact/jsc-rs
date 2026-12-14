@@ -1,0 +1,17 @@
+w ui true,true,false,true,false,false
+b ui true,false,false
+w vi true,true,false
+modifier w true,false,false
+modifier b true,true,false
+full fold true,true,true,true
+quantified assertion SyntaxError
+reverse fold true,true,true,true
+controls no i true,true,false,false,true,false,true,false
+controls other false,false,true,false,true,true,false,true,false
+quantify ok (?:(?=.))?,.(?=.)?,(?!a)*,((?=a))+
+quantify (?=.)* u throws SyntaxError
+quantify (?=.)* v throws SyntaxError
+quantify (?!.){2} u throws SyntaxError
+quantify (?!.){2} v throws SyntaxError
+quantify (?=.)+? u throws SyntaxError
+quantify (?=.)+? v throws SyntaxError

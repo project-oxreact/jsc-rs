@@ -80,7 +80,6 @@ impl Runtime<'_> {
             (SetPrototype, [R::Object(matcher), target, prototype]) => {
                 let realm = self.realm();
                 let parent = match prototype {
-                    R::Object(o) if o.is_proxy() => return Err(super::proxy::unsupported()),
                     R::Object(o) => o.identity(),
                     _ => realm.constructor_roots(target)?.regexp,
                 };

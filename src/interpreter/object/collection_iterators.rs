@@ -31,10 +31,12 @@
 //! Iterator helpers and BigInt typed-array constructors remain separate.
 
 use super::iteration::IDENTITY;
+use super::proxy::runs_script;
 use super::typed::OUT_OF_BOUNDS_VIEW;
 use super::*;
 use crate::bigint::BigInt;
 use crate::buffers;
+use crate::compiler::ArrayNextStep;
 use crate::objects::{CollectionKind, IterationKind, IterationStep};
 
 /// The message of the `TypeError` when `Array.from` finds a `Symbol.iterator`
@@ -106,6 +108,25 @@ impl ObjectRef {
             .is_ok_and(|mode| mode.is_some())
     }
 
+    /// Whether this array iterator's next step reads through a proxy or a
+    /// getter, which only a VM frame can do.
+    pub(in crate::interpreter) fn array_next_runs_script(&self) -> bool {
+        let realm = &self.0.realm;
+        let Ok(Some((mode, Some(target), index))) = realm.space.array_iterator_state(self.0.id)
+        else {
+            return false;
+        };
+        let Ok(R::Object(target)) = realm.load(target) else {
+            return false;
+        };
+        let length: Vec<u16> = "length".encode_utf16().collect();
+        target.is_proxy()
+            || runs_script(&target, "length")
+            // An object length converts through its own hooks.
+            || (!target.has_array_storage() && matches!(target.get(&length), Ok(R::Object(_))))
+            || (mode != IterationKind::Keys && runs_script(&target, &index.to_string()))
+    }
+
     /// The next item an iterator yields, or `None` when it is exhausted.
     pub(super) fn iterator_step(&self) -> Result<Option<R>, Error> {
         if self.is_array_iterator() {
@@ -173,6 +194,13 @@ impl ObjectRef {
 
         let length;
         let value;
+        // A proxy of an array is observable, like any accessor target.
+        if object.is_proxy() {
+            return Err(Error::Unsupported {
+                offset: offset.unwrap_or(0),
+                opcode: "array iterator accessor in direct next",
+            });
+        }
         if object.is_array()? {
             length = u64::from(object.array_length()?);
             if u64::from(index) >= length {
@@ -182,7 +210,11 @@ impl ObjectRef {
                     .map_err(|_| Error::Heap)?;
                 return Ok(None);
             }
-            value = object.array_get(index)?;
+            value = if mode == IterationKind::Keys {
+                Word::UNDEFINED.into()
+            } else {
+                object.array_get(index)?
+            };
         } else if let Some(view) = object.typed_array_view() {
             if view.is_detached() || view.is_out_of_bounds() {
                 return Err(match offset {
@@ -260,8 +292,13 @@ impl ObjectRef {
 impl Realm {
     /// A fresh `[key, value]` array. The values are the table's own cells.
     fn pair(self: &Rc<Self>, key: Value, value: Value) -> Result<R, Error> {
-        // Rooted for the allocation, which may collect.
-        let (key_root, value_root) = (self.load(key)?, self.load(value)?);
+        // Root the cells themselves for the allocation, which may collect:
+        // loading a string cell copies its text and keeps no hold on it.
+        let root = |cell: Value| match cell {
+            Value::Scalar(_) => Ok(None),
+            Value::Cell(_) => self.root(cell).map(Some),
+        };
+        let roots = (root(key)?, root(value)?);
         let array = self.create(Some(2))?;
         let id = array.object()?.0.id;
         for (index, cell) in [key, value].into_iter().enumerate() {
@@ -272,7 +309,7 @@ impl Realm {
                 return Err(Error::Heap);
             }
         }
-        drop((key_root, value_root));
+        drop(roots);
         Ok(array)
     }
 
@@ -734,6 +771,66 @@ impl Runtime<'_> {
             true,
         )?;
         Ok(result)
+    }
+}
+
+impl Runtime<'_> {
+    /// The receiver is an array iterator: the frame runs only for one.
+    pub(crate) fn array_next_step(&self, step: ArrayNextStep, args: &[R]) -> Result<R, Error> {
+        let argument = |index: usize| {
+            args.get(index)
+                .cloned()
+                .unwrap_or(R::Scalar(Word::UNDEFINED))
+        };
+        let realm = self.realm();
+        match step {
+            ArrayNextStep::Entry => {
+                let stored = realm.store(argument(1))?;
+                let index = argument(0).as_scalar().ok_or(Error::Heap)?;
+                return realm.pair(Value::Scalar(index), stored);
+            }
+            ArrayNextStep::Result => {
+                let result = realm.create(None)?;
+                let object = result.object()?;
+                object.put(PropertyKey::from("value"), argument(0), true, true)?;
+                object.put(PropertyKey::from("done"), argument(1), true, true)?;
+                return Ok(result);
+            }
+            ArrayNextStep::State | ArrayNextStep::Advance | ArrayNextStep::Close => {}
+        }
+        let R::Object(iterator) = argument(0) else {
+            return Err(Error::Heap);
+        };
+        let id = iterator.identity();
+        let (mode, target, index) = realm
+            .space
+            .array_iterator_state(id)
+            .map_err(|_| Error::Heap)?
+            .ok_or(Error::Heap)?;
+        if step == ArrayNextStep::State {
+            let Some(target) = target else {
+                return Ok(R::Scalar(Word::UNDEFINED));
+            };
+            let kind = match mode {
+                IterationKind::Keys => 0,
+                IterationKind::Values => 1,
+                IterationKind::Entries => 2,
+            };
+            return self.array(vec![
+                realm.load(target)?,
+                R::Scalar(Word::from_u32(index)),
+                R::Scalar(Word::from_i32(kind)),
+            ]);
+        }
+        let (index, target) = match step {
+            ArrayNextStep::Advance => (index.checked_add(1).ok_or(Error::StringLimit)?, target),
+            _ => (index, None),
+        };
+        realm
+            .space
+            .array_iterator_update(id, index, target)
+            .map_err(|_| Error::Heap)?;
+        Ok(R::Scalar(Word::UNDEFINED))
     }
 }
 

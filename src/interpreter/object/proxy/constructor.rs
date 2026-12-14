@@ -21,8 +21,8 @@ impl Realm {
             let function = self.space.new_object(Some(object))?;
             self.host_constructors.borrow_mut().insert(function, kind);
             for (key, value) in [
-                ("name", self.prototype_string(name)?),
                 ("length", Value::number(2.0)),
+                ("name", self.prototype_string(name)?),
             ] {
                 self.space.define_own_property(
                     function,

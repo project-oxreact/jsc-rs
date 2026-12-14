@@ -31,14 +31,11 @@ impl ObjectRef {
             return object.class_write(&key, value, strict);
         }
         let name = self.key_value(key.clone())?;
-        let target = self.prepare(
-            Kind::Receiver {
-                value: Box::new(value.clone()),
-                strict,
-            },
-            vec![name.clone()],
-            true,
-        )?;
+        let kind = Kind::Receiver {
+            value: Box::new(value.clone()),
+            strict,
+        };
+        let target = self.resolve(self, &kind, std::slice::from_ref(&name))?;
         let writable = self
             .0
             .realm
@@ -87,6 +84,20 @@ impl ObjectRef {
         Err(Error::Property)
     }
 
+    /// Run the trap on `from`, or on the first proxy target under it that
+    /// has one, and return the ordinary object to operate on when none does.
+    pub(super) fn resolve(&self, from: &Self, kind: &Kind, args: &[R]) -> Result<Self, Error> {
+        let mut current = from.clone();
+        for _ in 0..super::MAX_PROXY_CHAIN {
+            let target = current.prepare_for(self, kind.clone(), args.to_vec(), true)?;
+            if !target.is_proxy() {
+                return Ok(target);
+            }
+            current = target;
+        }
+        Err(Error::StackOverflow)
+    }
+
     pub(super) fn define_write(
         &self,
         name: R,
@@ -110,7 +121,7 @@ impl ObjectRef {
         let flag = writable.is_none().then_some(true);
         let desc = Snapshot(Descriptor::data(Some(value.clone()), flag, flag, flag));
         let args = vec![name.clone(), desc.object(realm)?];
-        let target = self.prepare(Kind::Define(mode, Box::new(desc)), args, true)?;
+        let target = self.resolve(self, &Kind::Define(mode, Box::new(desc)), &args)?;
         let stored = Descriptor::data(Some(realm.store(value)?), flag, flag, flag);
         match realm
             .space

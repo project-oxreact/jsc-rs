@@ -135,6 +135,7 @@ mod tests {
             handlers: vec![],
             environments: vec![],
             calls: HashMap::new(),
+            method_keys: HashMap::new(),
             eval_sites: HashMap::new(),
             ranges: Vec::new(),
             expression_spans: HashMap::new(),

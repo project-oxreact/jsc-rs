@@ -223,13 +223,32 @@ impl Realm {
             let prototype = self.globals.roots.borrow()[owner].promise_prototype;
             return self.allocate_promise(prototype);
         }
-        if object.is_proxy() {
-            return Err(super::proxy::unsupported());
+        let read = self.read_property(target, &R::text("prototype"))?;
+        self.promise_from_prototype(read, target)
+    }
+
+    /// The pending read of `prototype` when `new_target` answers it by running
+    /// script, or fails it: the caller's frame has to see either.
+    pub(in crate::interpreter) fn promise_prototype_read(
+        self: &Rc<Self>,
+        new_target: &R,
+    ) -> Option<Result<R, Error>> {
+        let object = new_target.object().ok()?;
+        if object.is_promise_constructor() {
+            return None;
         }
-        match self.read_property(target, &R::text("prototype"))? {
-            R::Object(proto) if proto.is_proxy() => Err(super::proxy::unsupported()),
+        let read = self.read_property(new_target, &R::text("prototype"));
+        read.is_err().then_some(read)
+    }
+
+    pub(in crate::interpreter) fn promise_from_prototype(
+        self: &Rc<Self>,
+        prototype: R,
+        new_target: &R,
+    ) -> Result<R, Error> {
+        match prototype {
             R::Object(proto) => self.allocate_promise(proto.identity()),
-            _ => self.allocate_promise(self.constructor_roots(target)?.promise_prototype),
+            _ => self.allocate_promise(self.constructor_roots(new_target)?.promise_prototype),
         }
     }
 

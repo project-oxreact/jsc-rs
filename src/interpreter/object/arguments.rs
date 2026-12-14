@@ -160,6 +160,38 @@ impl ObjectRef {
         self.put(key, value, false, true)
     }
 
+    /// Redefining a mapped index as an accessor, or as read-only, ends its
+    /// aliasing. Returns the value the formal keeps if the definition succeeds.
+    pub(super) fn argument_severed_by(
+        &self,
+        key: &PropertyKey,
+        descriptor: &Descriptor<Value>,
+    ) -> Result<Option<(u32, R)>, Error> {
+        let Some(index) = key.array_index() else {
+            return Ok(None);
+        };
+        if !(descriptor.is_accessor() || descriptor.writable_state() == Some(false)) {
+            return Ok(None);
+        }
+        let Some(m) = self.mapping(index) else {
+            return Ok(None);
+        };
+        if index as usize >= m.supplied || m.detached.borrow().contains_key(&index) {
+            return Ok(None);
+        }
+        let value = match descriptor.value() {
+            Some(&value) => self.0.realm.load(value)?,
+            None => self.load_argument(index)?,
+        };
+        Ok(Some((index, value)))
+    }
+
+    pub(super) fn sever_argument(&self, index: u32, value: R) {
+        if let Some(m) = self.mapping(index) {
+            m.detached.borrow_mut().insert(index, value);
+        }
+    }
+
     // Only a successful deletion severs aliasing. Recreating an index later
     // must not reconnect it, even through a different heap root.
     pub(super) fn before_argument_delete(&self, key: &PropertyKey) -> Result<(), Error> {

@@ -507,9 +507,16 @@ impl Program {
                     }
                 }
                 Instr::WordBoundary(invert) => {
-                    let before = position > 0 && is_word_character(u32::from(input[position - 1]));
-                    let after =
-                        position < input.len() && is_word_character(u32::from(input[position]));
+                    let word = |unit: u16| {
+                        let ch = u32::from(unit);
+                        is_word_character(if self.flags.unicode && self.flags.ignore_case {
+                            super::sets::fold(ch)
+                        } else {
+                            ch
+                        })
+                    };
+                    let before = position > 0 && word(input[position - 1]);
+                    let after = position < input.len() && word(input[position]);
                     if (before != after) != *invert {
                         pc += 1;
                     } else {

@@ -4327,12 +4327,38 @@ fn compile_validated_block_with_feedback(
                 } else if is_strict {
                     emit_load_vreg(&mut enc, lhs, Gpr::Rsi)?;
                     emit_load_vreg(&mut enc, rhs, Gpr::Rdx)?;
+                    // Identical marshalled cell handles are the same JavaScript value, so
+                    // strict equality holds without inspecting the cell. Non-cell words
+                    // fall through so equal doubles still obey NaN and -0 rules.
+                    enc.cmpq_rr(Gpr::Rdx, Gpr::Rsi);
+                    let distinct_words = enc.jne_rel32();
+                    enc.movq_i64r(NOT_CELL_MASK, Gpr::Rcx);
+                    enc.testq_rr(Gpr::Rcx, Gpr::Rsi);
+                    let distinct_not_cell = enc.jne_rel32();
+                    enc.cmpq_ir(16, Gpr::Rsi);
+                    let distinct_small = enc.jb_rel32();
+                    enc.decq_r(Gpr::R13);
+                    let same_cell_fallthrough = if opcode.name == "op_jstricteq" {
+                        let taken = enc.jmp_rel32();
+                        pending_jumps.push(PendingJump {
+                            site: taken,
+                            target_bc,
+                        });
+                        None
+                    } else {
+                        Some(enc.jmp_rel32())
+                    };
+                    let distinct = enc.len();
+                    for site in [distinct_words, distinct_not_cell, distinct_small] {
+                        enc.patch_rel32(site, distinct)
+                            .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                    }
                     enc.cmpq_ir(VALUE_UNDEFINED as i32, Gpr::Rsi);
                     let lhs_is_misc = enc.jbe_rel32();
                     enc.cmpq_ir(VALUE_UNDEFINED as i32, Gpr::Rdx);
                     let rhs_is_misc = enc.jbe_rel32();
 
-                    let fallthroughs = if has_const_double {
+                    let mut fallthroughs = if has_const_double {
                         emit_double_compare_branch(
                             &mut enc,
                             double_cond,
@@ -4407,6 +4433,9 @@ fn compile_validated_block_with_feedback(
                         target_bc,
                     });
 
+                    if let Some(site) = same_cell_fallthrough {
+                        fallthroughs.push(site);
+                    }
                     let after = enc.len();
                     for site in fallthroughs {
                         enc.patch_rel32(site, after)
