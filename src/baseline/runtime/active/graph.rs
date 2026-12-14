@@ -156,13 +156,34 @@ impl BaselineTier<'_> {
                 if graph.routes.len() == MAX_EDGES {
                     return None;
                 }
-                let (reg, callee) = self.script.block_call_target(Some(id), pc)?;
-                let dest = callee?;
+                let Some((reg, callee)) = self.script.block_call_target(Some(id), pc) else {
+                    if id == root {
+                        continue;
+                    }
+                    return None;
+                };
+                let Some(dest) = callee else {
+                    if id == root {
+                        continue;
+                    }
+                    return None;
+                };
                 if reg != site.callee_raw_reg || !self.script.is_direct_chain_callee(dest) {
+                    if id == root {
+                        continue;
+                    }
                     return None;
                 }
-                let link = self.call_links.get_mut(&(Some(id), pc))?;
+                let Some(link) = self.call_links.get_mut(&(Some(id), pc)) else {
+                    if id == root {
+                        continue;
+                    }
+                    return None;
+                };
                 if link.state != CallSiteState::Monomorphic {
+                    if id == root {
+                        continue;
+                    }
                     return None;
                 }
                 let variant = link.variants.first_mut()?;

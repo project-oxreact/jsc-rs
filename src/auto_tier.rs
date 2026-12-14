@@ -15,7 +15,7 @@ use crate::baseline::{
     BaselineTier, BlockTransitionCounters, EntryKind, ExecError, FrameLease, NativeExecution,
     NativeFrame, PropertySiteFeedback,
 };
-use crate::compiler::Script;
+use crate::compiler::{LinkError, Script};
 use crate::ftl::FtlTier;
 use crate::interpreter::{
     self, BaselineHook, CallSiteInfo, ChainExecution, ChainLimits, ObservedCallCallee, Realm,
@@ -111,6 +111,44 @@ pub struct AutoStats {
     pub rejected_refused: usize,
 }
 
+const TIER_MAP_WORK_BUDGET: usize = 65_536;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FtlEligibility {
+    Eligible,
+    StaticUnsupported,
+}
+
+fn is_static_ftl_unsupported_opcode(name: &str) -> bool {
+    matches!(
+        name,
+        "op_get_by_val"
+            | "op_put_by_val"
+            | "op_put_by_val_direct"
+            | "op_get_by_id"
+            | "op_put_by_id"
+            | "op_put_by_id_direct"
+            | "op_del_by_id"
+            | "op_del_by_val"
+            | "op_in_by_id"
+            | "op_in_by_val"
+            | "op_instanceof"
+            | "op_new_object"
+            | "op_new_array"
+            | "op_new_array_with_size"
+            | "op_new_array_buffer"
+            | "op_create_this"
+            | "op_construct"
+            | "op_new_func"
+            | "op_new_func_exp"
+            | "op_new_generator_func"
+            | "op_new_async_func"
+            | "op_direct_eval"
+            | "op_put_to_scope"
+            | "op_to_this"
+    )
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct SiteState {
     stable: u32,
@@ -123,6 +161,7 @@ struct SiteState {
     backoff_failures: u32,
     promotion_attempted: bool,
     ftl_deopts: usize,
+    eligibility: Option<FtlEligibility>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,6 +185,7 @@ pub struct AutoTier<'a> {
     sites: HashMap<Option<usize>, SiteState>,
     stats: AutoStats,
     policy: AutoPolicy,
+    tier_map_prescreened: usize,
 }
 
 impl<'a> AutoTier<'a> {
@@ -164,7 +204,15 @@ impl<'a> AutoTier<'a> {
             sites: HashMap::new(),
             stats: AutoStats::default(),
             policy,
+            tier_map_prescreened: 0,
         }
+    }
+
+    /// Number of warm functions declined statically via [`crate::compiler::BlockLayout::tier_map`]
+    /// before attempting FTL compilation or backoff retries.
+    #[must_use]
+    pub const fn tier_map_prescreened(&self) -> usize {
+        self.tier_map_prescreened
     }
 
     #[must_use]
@@ -205,6 +253,28 @@ impl<'a> AutoTier<'a> {
     #[must_use]
     pub const fn baseline_stats(&self) -> &crate::baseline::BaselineStats {
         self.baseline.stats()
+    }
+
+    /// Install a typed DOMJIT host function on this automatic tier session.
+    pub fn install_host_function(&mut self, function: crate::domjit::HostFunction) {
+        self.baseline.install_host_function(function);
+    }
+
+    /// Install a scalar DOMJIT numeric kernel on this automatic tier session.
+    pub fn install_numeric_kernel(&mut self, kernel: crate::domjit::NumericKernel) {
+        self.baseline.install_numeric_kernel(kernel);
+    }
+
+    /// Aggregated DOMJIT call-site dispatch cache statistics across this session.
+    #[must_use]
+    pub fn dispatch_stats(&self) -> crate::domjit::DispatchStats {
+        self.baseline.dispatch_stats()
+    }
+
+    /// Direct DOMJIT host-call execution counters from the underlying Baseline tier.
+    #[must_use]
+    pub const fn host_call_stats(&self) -> crate::domjit::DirectStats {
+        self.baseline.stats().host_calls
     }
 
     pub fn execute_value(&mut self, budget: usize) -> Result<RuntimeValue, interpreter::Error> {
@@ -288,6 +358,35 @@ impl<'a> AutoTier<'a> {
         self.stats.backoffs = self.stats.backoffs.saturating_add(1);
     }
 
+    fn prescreen_ftl(&self, index: usize) -> FtlEligibility {
+        let layouts = self.script.layout();
+        let Some(block) = layouts.get(index + 1) else {
+            return FtlEligibility::Eligible;
+        };
+        if block.generator
+            || block.async_generator
+            || !block.handlers.is_empty()
+            || !block.eval_sites.is_empty()
+        {
+            return FtlEligibility::StaticUnsupported;
+        }
+        match block.tier_map(TIER_MAP_WORK_BUDGET) {
+            Err(LinkError::Unsupported(_)) => FtlEligibility::StaticUnsupported,
+            Err(_) => FtlEligibility::Eligible,
+            Ok(map) => {
+                if map.sites.iter().any(|site| {
+                    site.reachable
+                        && (site.handler.is_some()
+                            || is_static_ftl_unsupported_opcode(site.instruction.opcode.name))
+                }) {
+                    FtlEligibility::StaticUnsupported
+                } else {
+                    FtlEligibility::Eligible
+                }
+            }
+        }
+    }
+
     fn should_promote(
         &mut self,
         id: Option<usize>,
@@ -333,6 +432,23 @@ impl<'a> AutoTier<'a> {
         if site.backoff_until > entries {
             self.reject(PromotionRejection::Backoff);
             return false;
+        }
+        if let Some(index) = id {
+            let eligibility = match site.eligibility {
+                Some(cached) => cached,
+                None => {
+                    let computed = self.prescreen_ftl(index);
+                    site.eligibility = Some(computed);
+                    computed
+                }
+            };
+            if eligibility == FtlEligibility::StaticUnsupported {
+                site.backoff_until = usize::MAX;
+                self.sites.insert(id, site);
+                self.tier_map_prescreened = self.tier_map_prescreened.saturating_add(1);
+                self.reject(PromotionRejection::Unsupported);
+                return false;
+            }
         }
         let changed = site.last_entries != 0
             && (slow_exits != site.last_slow_exits || jettisons != site.last_jettisons);
