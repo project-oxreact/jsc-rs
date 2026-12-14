@@ -168,6 +168,35 @@ def test_classification() -> None:
         3, stdout="Exception: SyntaxError: Cannot find module './missing.js'"
     )
     missing_link_rust = result(1, stderr="Module error: cannot resolve \"missing.js\"")
+    check(runner.error_class("Exception: TypeError: circular") == "TypeError", "TypeError kept")
+    check(
+        runner.error_class("Exception: ReferenceError: unresolved") == "ReferenceError",
+        "ReferenceError kept",
+    )
+    check(
+        runner.error_class('Module error: cannot parse "circular.js" (duplicate export)')
+        == "SyntaxError",
+        "module parse class",
+    )
+    check(
+        runner.error_class('Module error: cannot resolve "ambiguous.js"') == "SyntaxError",
+        "module link class",
+    )
+    check(
+        runner.observed_phase(
+            duplicate, result(3, stdout="Exception: SyntaxError: circular")
+        )
+        == "parse",
+        "script SyntaxError with circular word is parse",
+    )
+    check(
+        runner.observed_phase(
+            duplicate,
+            result(1, stderr='Module error: cannot parse "ambiguous.js" (duplicate export)'),
+        )
+        == "parse",
+        "module path word does not change parse phase",
+    )
     missing_link = runner.classify(
         duplicate, "module", missing_link_native, missing_link_rust
     )
@@ -215,6 +244,22 @@ def make_repo(root: pathlib.Path) -> str:
         "test/mod/outside.js": '/*---\nflags: [module]\n---*/\nimport value from "../dep.js";\n',
         "test/mod/missing.js": '/*---\nflags: [module]\n---*/\nimport value from "./nope.js";\n',
         "test/dep.js": "export const value = 1;\n",
+        "test/mod/self.js": '/*---\nflags: [module]\n---*/\nimport "./self.js";\n',
+        "test/mod/implicit-a.js": '/*---\nflags: [module]\n---*/\nimport "./implicit-b";\n',
+        "test/mod/implicit-b.js": '/*---\nflags: [module]\n---*/\nimport "./implicit-a";\n',
+        "test/mod/commented.js": (
+            '/*---\nflags: [module]\n---*/\n'
+            '// import x from "./comment-missing.js";\n'
+            '/* export { y } from "./block-missing.js"; */\n'
+            'const s = "import z from \'./string-missing.js\'";\n'
+            'const r = /import q from "./regex-missing.js"/;\n'
+        ),
+        "test/mod/nested/entry.js": '/*---\nflags: [module]\n---*/\nimport "./fixtures/leaf.js";\n',
+        "test/mod/nested/fixtures/leaf.js": "export const leaf = 1;\n",
+        "test/mod/outside-suite.js": '/*---\nflags: [module]\n---*/\nimport "../../harness/sta.js";\n',
+        "test/mod/dynamic.js": '/*---\nflags: [module]\n---*/\nconst name = "./dep.js"; import(name);\n',
+        "test/mod/entry-collision.js": '/*---\nflags: [module]\n---*/\nimport "./__entry__.js";\n',
+        "test/mod/__entry__.js": "export const collision = 1;\n",
     }
     for relative, text in files.items():
         path = repo / "JSTests" / "test262" / relative
@@ -277,6 +322,59 @@ def test_blob_store() -> None:
             check(False, "missing module dependency rejected")
         except runner.ModuleLinkError as error:
             check(error.kind == "missing-blob", "missing module dependency")
+
+        check(
+            runner.module_specifiers(store.read("test/mod/commented.js")) == [],
+            "comments, strings and regex do not create imports",
+        )
+        self_links = runner.module_links(store, store.read("test/mod/self.js"), "test/mod/self.js")
+        check(sorted(self_links) == ["self.js"], "self identity linked once")
+        implicit = runner.module_links(
+            store, store.read("test/mod/implicit-a.js"), "test/mod/implicit-a.js"
+        )
+        check(
+            sorted(implicit) == ["implicit-a.js", "implicit-b.js"],
+            "implicit .js alias cycle canonicalized",
+        )
+        nested = runner.module_links(
+            store, store.read("test/mod/nested/entry.js"), "test/mod/nested/entry.js"
+        )
+        check(sorted(nested) == ["fixtures/leaf.js"], "nested fixture linked")
+        try:
+            runner.module_links(
+                store, store.read("test/mod/outside-suite.js"), "test/mod/outside-suite.js"
+            )
+            check(False, "outside-suite dependency rejected")
+        except runner.ModuleLinkError as error:
+            check(error.kind == "unsupported", "outside-suite dependency host gap")
+        try:
+            runner.module_links(
+                store, store.read("test/mod/dynamic.js"), "test/mod/dynamic.js"
+            )
+            check(False, "nonliteral dynamic import rejected")
+        except runner.ModuleLinkError as error:
+            check(error.kind == "unsupported", "nonliteral dynamic import host gap")
+        try:
+            runner.module_links(
+                store, store.read("test/mod/entry.js"), "test/mod/entry.js", max_modules=0
+            )
+            check(False, "module bound enforced")
+        except runner.ModuleLinkError as error:
+            check(error.kind == "unsupported", "module bound host gap")
+        try:
+            runner.module_links(
+                store, store.read("test/mod/nested/entry.js"), "test/mod/nested/entry.js", max_depth=0
+            )
+            check(False, "module depth bound enforced")
+        except runner.ModuleLinkError as error:
+            check(error.kind == "unsupported", "module depth host gap")
+        try:
+            runner.module_links(
+                store, store.read("test/mod/entry-collision.js"), "test/mod/entry-collision.js"
+            )
+            check(False, "entry name collision rejected")
+        except runner.ModuleLinkError as error:
+            check(error.kind == "unsupported", "entry name collision host gap")
 
         rows = runner.run_case(
             store, "test/mod/missing.js", "/bin/true", "/bin/true", root, 2, set()

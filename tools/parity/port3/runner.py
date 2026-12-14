@@ -9,11 +9,15 @@ required. It derives strict/sloppy modes from the test frontmatter, handles
 expectations, and runs each case in separate native and Rust processes.
 
 Every feature is attempted by default, including Temporal, unknown proposals
-and partially implemented features. Module mode remains explicitly
-unsupported because module harness loading is a separate dependency. Use
-``--exclude-feature`` or ``--exclude-known`` only for triage: excluded rows are
-reported as ``excluded`` and are never counted as passes. Missing blobs and
-structural unsupported rows are named, never counted as passes.
+and partially implemented features. Module tests run with the harness
+prepended to the entry and to linked fixtures; relative fixtures are read from
+the pinned tree and a bounded graph is materialized for native disk loading and
+the Rust virtual module map. Bare or out-of-suite specifiers, non-literal
+dynamic imports and graph-bound collisions are explicit ``unsupported`` host
+gaps. Use ``--exclude-feature`` or ``--exclude-known`` only for triage:
+excluded rows are reported as ``excluded`` and are never counted as passes.
+Missing blobs and structural unsupported rows are named, never counted as
+passes.
 
 Exit status: 0 the runner completed (individual Rust failures are evidence),
 2 unusable input or harness control failure.
@@ -40,12 +44,14 @@ HERE = pathlib.Path(__file__).resolve().parent
 FRONTMATTER = re.compile(rb"/\*---(.*?)---\*/", re.S)
 CLASS_RE = re.compile(r"(?:Exception:\s*)?([A-Za-z][A-Za-z0-9_]*Error)\b")
 UNSUPPORTED_RE = re.compile(r"\bUnsupported\b|\bnot implemented\b", re.I)
-IMPORT_RE = re.compile(r"""(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]""")
-DYNAMIC_IMPORT_RE = re.compile(r"""import\s*\(\s*['"]([^'"]+)['"]\s*\)""")
-MODULE_PARSE_RE = re.compile(r"Module error: (?:cannot parse|.*duplicate export|.*lexical error)", re.I)
+MODULE_ERROR_RE = re.compile(r"\bModule error:", re.I)
+MODULE_PARSE_RE = re.compile(
+    r"Module error:\s*(?:cannot parse|.*duplicate export|.*lexical error)", re.I
+)
 MODULE_RESOLUTION_RE = re.compile(
-    r"ambiguous|cannot be resolved|cannot resolve|circular|unresolved|"
-    r"cannot find module|module not found|failed to resolve",
+    r"Module error:\s*(?:ambiguous export|cannot resolve|circular\b|unresolved|failed to resolve)"
+    r"|Indirectly exported binding.*(?:cannot be resolved|ambiguous)"
+    r"|Cannot find module|module not found",
     re.I,
 )
 FAILURE_MARKERS = ("Test262Error", "Test262:AsyncTestFailure", "Test262: This statement")
@@ -433,7 +439,157 @@ def assemble(store: BlobStore, source: bytes, meta: dict, mode: str) -> tuple[by
     return b"".join(parts), None
 
 
-def module_links(store: BlobStore, source: bytes, entry_path: str, harness: bytes = b"") -> dict[str, bytes]:
+def _js_tokens(text: str) -> list[tuple[str, str]]:
+    tokens: list[tuple[str, str]] = []
+    index = 0
+    length = len(text)
+
+    def regex_allowed() -> bool:
+        if not tokens:
+            return True
+        kind, value = tokens[-1]
+        if kind == "punct":
+            return value in "=(:, [!&|?{};+-*%<>~^"
+        return kind == "id" and value in {
+            "return", "case", "throw", "else", "do", "typeof", "void", "delete",
+            "in", "of", "yield", "await", "new", "instanceof",
+        }
+
+    while index < length:
+        char = text[index]
+        if char in " \t\r\n":
+            index += 1
+            continue
+        if text.startswith("//", index):
+            end = text.find("\n", index)
+            index = length if end < 0 else end + 1
+            continue
+        if text.startswith("/*", index):
+            end = text.find("*/", index + 2)
+            index = length if end < 0 else end + 2
+            continue
+        if char in "'\"":
+            quote = char
+            index += 1
+            value = []
+            while index < length:
+                char = text[index]
+                if char == "\\":
+                    index += 1
+                    if index < length:
+                        value.append(text[index])
+                        index += 1
+                    continue
+                if char == quote:
+                    index += 1
+                    break
+                value.append(char)
+                index += 1
+            tokens.append(("string", "".join(value)))
+            continue
+        if char == "`":
+            index += 1
+            while index < length:
+                char = text[index]
+                if char == "\\":
+                    index += 2
+                    continue
+                if char == "`":
+                    index += 1
+                    break
+                index += 1
+            tokens.append(("template", ""))
+            continue
+        if char == "/" and regex_allowed():
+            index += 1
+            in_class = False
+            while index < length:
+                char = text[index]
+                if char == "\\":
+                    index += 2
+                    continue
+                if char == "[":
+                    in_class = True
+                elif char == "]":
+                    in_class = False
+                elif char == "/" and not in_class:
+                    index += 1
+                    break
+                index += 1
+            while index < length and text[index].isalpha():
+                index += 1
+            tokens.append(("regex", ""))
+            continue
+        if char.isalpha() or char in "_$":
+            end = index + 1
+            while end < length and (text[end].isalnum() or text[end] in "_$"):
+                end += 1
+            tokens.append(("id", text[index:end]))
+            index = end
+            continue
+        if char.isdigit():
+            end = index + 1
+            while end < length and (text[end].isalnum() or text[end] in "._"):
+                end += 1
+            tokens.append(("number", text[index:end]))
+            index = end
+            continue
+        tokens.append(("punct", char))
+        index += 1
+    return tokens
+
+
+def module_specifiers(source: bytes) -> list[str]:
+    """Return only specifiers from real import/export syntax.
+
+    Comments, strings, templates and regex literals are tokenized away, so
+    text resembling an import cannot create a dependency. Non-literal dynamic
+    imports fail closed.
+    """
+    tokens = _js_tokens(source.decode("utf-8", "replace"))
+    found: list[str] = []
+    for index, (kind, value) in enumerate(tokens):
+        if kind != "id" or value not in ("import", "export"):
+            continue
+        if index and tokens[index - 1][0] == "punct" and tokens[index - 1][1] in (".", "?"):
+            continue
+        cursor = index + 1
+        if value == "import" and cursor < len(tokens) and tokens[cursor] == ("punct", "."):
+            continue
+        if value == "import" and cursor < len(tokens) and tokens[cursor] == ("punct", "("):
+            cursor += 1
+            if cursor < len(tokens) and tokens[cursor][0] == "string":
+                found.append(tokens[cursor][1])
+                continue
+            raise ModuleLinkError(
+                "unsupported", "dynamic import specifier is not a literal"
+            )
+        if cursor < len(tokens) and tokens[cursor][0] == "string":
+            found.append(tokens[cursor][1])
+            continue
+        while cursor < len(tokens):
+            token = tokens[cursor]
+            if token == ("id", "from"):
+                if cursor + 1 < len(tokens) and tokens[cursor + 1][0] == "string":
+                    found.append(tokens[cursor + 1][1])
+                break
+            if token[0] == "punct" and token[1] == ";":
+                break
+            cursor += 1
+    return sorted(set(found))
+
+
+ENTRY_MODULE = "__entry__.js"
+
+
+def module_links(
+    store: BlobStore,
+    source: bytes,
+    entry_path: str,
+    harness: bytes = b"",
+    max_modules: int = 256,
+    max_depth: int = 32,
+) -> dict[str, bytes]:
     """Load relative module dependencies from the pinned tree.
 
     IDs are relative to the entry directory. Dependencies outside that
@@ -441,13 +597,14 @@ def module_links(store: BlobStore, source: bytes, entry_path: str, harness: byte
     blobs. Harness files are assembled separately, not linked here.
     """
     base = posixpath.dirname(entry_path)
-    pending: list[tuple[str, bytes]] = [(base, source)]
+    pending: list[tuple[str, bytes, int]] = [(base, source, 0)]
     found: dict[str, bytes] = {}
+    scanned = {entry_path}
     while pending:
-        directory, data = pending.pop()
-        text = data.decode("utf-8", "replace")
-        specifiers = set(IMPORT_RE.findall(text)) | set(DYNAMIC_IMPORT_RE.findall(text))
-        for specifier in sorted(specifiers):
+        directory, data, depth = pending.pop()
+        if depth > max_depth:
+            raise ModuleLinkError("unsupported", "module graph exceeds depth bound")
+        for specifier in module_specifiers(data):
             if not (specifier.startswith("./") or specifier.startswith("../")):
                 raise ModuleLinkError(
                     "unsupported", f"module specifier {specifier} has no offline fixture"
@@ -457,10 +614,16 @@ def module_links(store: BlobStore, source: bytes, entry_path: str, harness: byte
                 raise ModuleLinkError(
                     "unsupported", f"module dependency outside entry directory: {specifier}"
                 )
+            if not resolved.startswith("test/"):
+                raise ModuleLinkError(
+                    "unsupported", f"module dependency outside pinned suite: {specifier}"
+                )
             if resolved in found:
                 continue
+            if len(found) >= max_modules:
+                raise ModuleLinkError("unsupported", "module graph exceeds module bound")
             candidates = [resolved]
-            if not resolved.endswith(".js"):
+            if "." not in posixpath.basename(resolved):
                 candidates.append(resolved + ".js")
             blob = None
             chosen = None
@@ -473,8 +636,15 @@ def module_links(store: BlobStore, source: bytes, entry_path: str, harness: byte
                     continue
             if blob is None:
                 raise ModuleLinkError("missing-blob", f"module dependency {resolved}")
+            relative = posixpath.relpath(chosen, base)
+            if relative == ENTRY_MODULE:
+                raise ModuleLinkError(
+                    "unsupported", f"module dependency collides with entry name: {relative}"
+                )
             found[chosen] = (harness + b"\n" + blob) if harness else blob
-            pending.append((posixpath.dirname(chosen), blob))
+            if chosen not in scanned:
+                scanned.add(chosen)
+                pending.append((posixpath.dirname(chosen), blob, depth + 1))
     links = {}
     for path, blob in found.items():
         relative = posixpath.relpath(path, base)
@@ -485,12 +655,13 @@ def module_links(store: BlobStore, source: bytes, entry_path: str, harness: byte
         links[relative] = blob
     return links
 
-
 def error_class(text: str) -> str | None:
-    if MODULE_PARSE_RE.search(text) or MODULE_RESOLUTION_RE.search(text):
-        return "SyntaxError"
     match = CLASS_RE.search(text)
-    return match.group(1) if match else None
+    if match:
+        return match.group(1)
+    if MODULE_ERROR_RE.search(text):
+        return "SyntaxError"
+    return None
 
 
 def has_failure(text: str) -> bool:
@@ -512,7 +683,7 @@ def run_engine(
     if mode == "module":
         module_dir = work / f"{safe}-modules-{uuid.uuid4().hex}"
         module_dir.mkdir()
-        entry = module_dir / "entry.js"
+        entry = module_dir / ENTRY_MODULE
         entry.write_bytes(code)
         for relative, blob in (links or {}).items():
             target = module_dir / relative
@@ -570,9 +741,15 @@ def observed_phase(meta: dict, result: dict) -> str:
         return "none"
     if STARTED in result["stdout"].splitlines():
         return "runtime"
-    if cls == "SyntaxError" and MODULE_RESOLUTION_RE.search(
-        result["stderr"] + "\n" + result["stdout"]
-    ):
+    text = result["stderr"] + "\n" + result["stdout"]
+    if cls == "SyntaxError" and MODULE_PARSE_RE.search(text):
+        return "parse"
+    if cls == "SyntaxError" and (
+        MODULE_ERROR_RE.search(text)
+        or "Indirectly exported binding" in text
+        or "Cannot find module" in text
+        or "module not found" in text.lower()
+    ) and MODULE_RESOLUTION_RE.search(text):
         return "resolution"
     if cls == "SyntaxError":
         return "parse"
