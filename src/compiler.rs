@@ -1775,7 +1775,31 @@ impl<'a> Compiler<'a> {
         let fuse = FUSED_BRANCHES.get();
         #[cfg(not(test))]
         let fuse = true;
-        if !fuse || depth > 96 {
+        // FTL (including inlining and loop OSR) consumes comparisons and
+        // boolean jumps separately. Preserve that form for numeric and
+        // boolean expressions that can reach the optimizing tier. Calls,
+        // property loads and non-numeric literals already preclude it.
+        let scalar = |id| {
+            matches!(
+                p.expr(id).kind,
+                ExprKind::Identifier(_)
+                    | ExprKind::Number(_)
+                    | ExprKind::Bool(_)
+                    | ExprKind::Binary { .. }
+                    | ExprKind::Unary { .. }
+            )
+        };
+        let keep_separate = !self.is_script()
+            && matches!(
+                p.expr(test).kind,
+                ExprKind::Binary {
+                    op: BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
+                        | BinaryOp::Eq | BinaryOp::Ne | BinaryOp::StrictEq | BinaryOp::StrictNe,
+                    left,
+                    right,
+                } if scalar(left) && scalar(right)
+            );
+        if !fuse || keep_separate || depth > 96 {
             let check = match self.try_direct_local(p, test)? {
                 Some(reg) => reg,
                 None => self.expr(p, test, depth)?,

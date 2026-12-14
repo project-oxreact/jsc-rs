@@ -1024,7 +1024,9 @@ pub(super) fn missing_intrinsic(receiver: &RuntimeValue, key: &RuntimeValue) -> 
     if matches!(receiver, RuntimeValue::Object(o) if o.is_regexp()) && is_regexp_function_key(key) {
         return false;
     }
-    virtual_method(receiver, key).is_some()
+    // Callability alone does not imply Function.prototype is inherited.
+    // In particular JSClass callbacks may have no call/apply property.
+    matches!(virtual_method(receiver, key), Some(host) if !matches!(host, Host::Forward(_)))
 }
 
 fn is_key(key: &RuntimeValue, name: &str) -> bool {

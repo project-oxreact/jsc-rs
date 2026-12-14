@@ -97,7 +97,9 @@ mod native {
     #[test]
     #[ignore = "requires bounded RUST_SHELL"]
     fn shell_reports_native_budget_exit_without_output() {
-        let args = ["--max-instructions", "6200", "-e", LOOP];
+        // Seven instructions per iteration after local copy elimination.
+        // Stop after OSR and before the 560th iteration completes.
+        let args = ["--max-instructions", "3700", "-e", LOOP];
         let (ok, out, expected) = shell(&args);
         assert!(!ok && out.is_empty());
         let mut flags = vec!["--ftl-jit", "--ftl-jit-stats"];

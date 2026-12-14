@@ -4450,17 +4450,9 @@ fn drive_in_place<B: ScriptHost>(
                         if !construct
                             && function.object().ok().and_then(|o| o.host_constructor())
                                 == Some(HostConstructor::Builtin(BuiltinFrame::FunctionCall))
-                            && receiver.object().is_ok_and(|o| {
-                                !o.is_proxy()
-                                    && (o.is_bound()
-                                        || o.callback_info().is_some()
-                                        || o.host_constructor().is_some()
-                                        || o.collection_function().is_some()
-                                        || o.promise_function().is_some()
-                                        || o.generator_method().is_some()
-                                        || o.is_revoker()
-                                        || o.is_wasm_function())
-                            })
+                            && receiver
+                                .object()
+                                .is_ok_and(|o| !o.is_proxy() && o.is_callback())
                         {
                             stack.budget = stack
                                 .budget
