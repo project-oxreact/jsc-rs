@@ -94,7 +94,7 @@
 mod arguments;
 mod layout;
 mod lazy;
-pub use layout::{BlockLayout, ExpressionRange, HandlerLayout, SourceRegion};
+pub use layout::{BlockLayout, ExpressionRange, HandlerLayout, LinkedSite, SourceRegion};
 pub(crate) use lazy::DeferredFunctions;
 pub use lazy::{FunctionKey, ReparsableScript};
 mod array_at;

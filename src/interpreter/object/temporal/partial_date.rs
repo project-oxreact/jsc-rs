@@ -63,6 +63,7 @@ impl Realm {
                 "toPlainDate",
                 "toString",
                 "toJSON",
+                "toLocaleString",
                 "with",
                 "equals",
                 "valueOf",
@@ -259,6 +260,52 @@ impl Runtime<'_> {
                     "era" | "eraYear" => undefined,
                     _ => return Err(Error::Heap),
                 })
+            }
+            PartialOp::LocaleOption(key) => {
+                if is_undefined(first) || key == "hour12" {
+                    return Ok(first.clone());
+                }
+                if key == "fractionalSecondDigits" {
+                    let n = first.try_to_number()?;
+                    if !(1.0..=3.0).contains(&n) {
+                        return Err(self.throw_range_error(
+                            "fractionalSecondDigits must be between 1 and 3",
+                            site,
+                        ));
+                    }
+                    return Ok(Word::from_i32(n as i32).into());
+                }
+                let text = value_to_string(first)?;
+                if !crate::temporal::partial_date::valid_locale_option(key, &text) {
+                    return Err(self.throw_range_error(&format!("invalid {key} option"), site));
+                }
+                Ok(first.clone())
+            }
+            PartialOp::LocaleFormat => {
+                let locales = args[1].object()?;
+                let tag = if locales.array_length()? == 0 {
+                    String::from("en-US")
+                } else {
+                    value_to_string(&locales.array_get(0)?)?
+                };
+                let mut options = std::collections::HashMap::new();
+                for (key, raw) in crate::temporal::partial_date::LOCALE_OPTIONS
+                    .into_iter()
+                    .zip(&args[2..])
+                {
+                    if !is_undefined(raw) && key != "hour12" {
+                        options.insert(
+                            key,
+                            if key == "fractionalSecondDigits" {
+                                raw.try_to_number()?.to_string()
+                            } else {
+                                value_to_string(raw)?
+                            },
+                        );
+                    }
+                }
+                let text = slot(0)?.format_locale(&tag, &options).map_err(error)?;
+                Ok(R::text(&text))
             }
             PartialOp::Format => {
                 let show = if is_undefined(&args[1]) {

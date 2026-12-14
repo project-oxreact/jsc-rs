@@ -42,6 +42,9 @@ pub struct BlockLayout<'a> {
     pub strict: bool,
     pub locals: usize,
     pub parameters: usize,
+    /// At or beyond each byte PC the VM can release these local slots.
+    /// Captured slots are excluded by the collector, even after lexical exit.
+    pub dead_temporaries: &'a [(usize, Range<usize>)],
     pub captured: &'a [usize],
     pub environments: &'a [Vec<i32>],
     pub handlers: Vec<HandlerLayout>,
@@ -51,6 +54,66 @@ pub struct BlockLayout<'a> {
     pub locations: &'a [(usize, usize)],
     pub ranges: &'a [ExpressionRange],
     pub expressions: Vec<(usize, Range<usize>)>,
+}
+
+/// One decoded site in a linked block. Byte PCs are local to the block.
+/// Text offsets are UTF-16 units relative to the named source.
+#[derive(Debug, PartialEq, Eq)]
+pub struct LinkedSite<'a> {
+    pub pc: Range<usize>,
+    pub opcode: &'static crate::bytecode::Opcode,
+    pub width: crate::bytecode::Width,
+    pub branch_target: Option<usize>,
+    pub source_id: Option<&'a str>,
+    pub position: Option<usize>,
+    pub expression: Option<Range<usize>>,
+}
+
+impl<'a> BlockLayout<'a> {
+    /// Resolve side-table jumps and source relocations before handing code
+    /// to another tier. Synthetic instructions can lack a source position.
+    pub fn linked_sites(
+        &self,
+    ) -> std::result::Result<Vec<LinkedSite<'a>>, crate::bytecode::DecodeError> {
+        use crate::bytecode::{instructions, validate_branches};
+        let lookup = |pc| self.out_of_line.get(&pc).copied();
+        validate_branches(self.bytes, lookup)?;
+        instructions(self.bytes)
+            .map(|decoded| {
+                let op = decoded?;
+                let pc = op.offset();
+                let origin = self.source[..self.source.partition_point(|s| s.pc <= pc)].last();
+                let position = self.locations
+                    [..self.locations.partition_point(|&(start, _)| start <= pc)]
+                    .last()
+                    .and_then(|&(start, offset)| {
+                        let src = origin?;
+                        (start >= src.pc && offset <= src.units.end)
+                            .then(|| offset.checked_sub(src.units.start))
+                            .flatten()
+                    });
+                let expression = self
+                    .expressions
+                    .binary_search_by_key(&pc, |e| e.0)
+                    .ok()
+                    .and_then(|i| {
+                        let src = origin?;
+                        let range = &self.expressions[i].1;
+                        (range.start >= src.units.start && range.end <= src.units.end)
+                            .then(|| range.start - src.units.start..range.end - src.units.start)
+                    });
+                Ok(LinkedSite {
+                    pc: pc..op.next_offset(),
+                    opcode: op.opcode(),
+                    width: op.width(),
+                    branch_target: op.branch_target(lookup)?,
+                    source_id: origin.map(|s| s.id),
+                    position,
+                    expression,
+                })
+            })
+            .collect()
+    }
 }
 
 impl Script {
@@ -102,6 +165,7 @@ impl Script {
                     strict: block.strict,
                     locals: block.locals,
                     parameters: block.parameters,
+                    dead_temporaries: &block.dead_temporaries,
                     captured: &block.captured,
                     environments: &block.environments,
                     handlers: block

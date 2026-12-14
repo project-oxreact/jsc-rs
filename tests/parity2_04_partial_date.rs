@@ -85,3 +85,16 @@ fn calendar_arithmetic() {
         "2025-01 2022-12-01[u-ca=iso8601]\n2022-12 2025-02\nRangeError\nRangeError\nRangeError\nRangeError\nRangeError\nRangeError\ndays\noverflow\nRangeError",
     );
 }
+
+#[test]
+fn locale_calendar_and_brand() {
+    check(
+        r"let y=new Temporal.PlainYearMonth(2024,2),m=new Temporal.PlainMonthDay(2,3);
+        print(y.toLocaleString('en-US-u-ca-iso8601'),m.toLocaleString('fr-FR',{calendar:'iso8601'}));
+        print(y.toLocaleString('ar-EG-u-ca-iso8601'));
+        try{print(y.toLocaleString('en-US'))}catch(e){print(e.name)}
+        try{m.toLocaleString.call({},'en',{get calendar(){print('bad')}})}catch(e){print(e.name)}
+        try{m.toLocaleString('en',{get calendar(){print('calendar');return 'iso8601'},get month(){throw 'stop'},get day(){print('bad')}})}catch(e){print(e)}",
+        "2024-02 02-03\n٢٠٢٤-٠٢\nRangeError\nTypeError\ncalendar\nstop",
+    );
+}
