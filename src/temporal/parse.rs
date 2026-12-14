@@ -848,6 +848,11 @@ pub(super) fn parse_partial_date(
         (year, month, day, calendar)
     };
     let id = CalendarId::from_builtin_str(calendar.unwrap_or("iso8601"))?;
+    // ISO month-days can drop the input year immediately. Other calendars
+    // must first convert the entire ISO date to a calendar date.
+    if !year_month && id != CalendarId::Iso8601 && !is_iso_date_within_limits(year, month, day) {
+        return None;
+    }
     Some(if year_month {
         (year, month, 1, id)
     } else {

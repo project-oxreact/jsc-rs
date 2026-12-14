@@ -71,3 +71,22 @@ fn observable_era_conversion_and_error_order() {
         "-000001-02-28[u-ca=gregory] calendar,day,era,string,eraYear,number,month,monthCode,year,overflow\n2020-02-28[u-ca=gregory]\nTypeError\nRangeError\nRangeError\nTypeError\nstop\n2020-01-01",
     );
 }
+
+#[test]
+fn month_day_checks_calendar_inputs_before_using_the_reference_year() {
+    compare(
+        r#"
+        for (const arg of [
+            "+999999-01-01", "-271821-01-01[u-ca=gregory]", "+275760-12-31[u-ca=gregory]",
+            "-271821-04-19[u-ca=gregory]", "+275760-09-13[u-ca=gregory]",
+            {year:999999,month:1,day:1}, {year:275760,month:12,day:1,calendar:"gregory"},
+            {year:275761,monthCode:"M02",day:29,calendar:"gregory"},
+            {era:"bce",eraYear:999999,monthCode:"M02",day:29,calendar:"gregory"}
+        ]) {
+            try { print(Temporal.PlainMonthDay.from(arg).toString()); }
+            catch (e) { print(e.name); }
+        }
+        "#,
+        "01-01\nRangeError\nRangeError\n1972-04-19[u-ca=gregory]\n1972-09-13[u-ca=gregory]\n01-01\n1972-12-01[u-ca=gregory]\nRangeError\nRangeError",
+    );
+}

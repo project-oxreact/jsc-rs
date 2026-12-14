@@ -283,6 +283,17 @@ impl Runtime<'_> {
                 {
                     return Err(self.throw_type_error("year property must be present", site));
                 }
+                // Calendar month lookup needs a representable year, including
+                // when it was derived from the era and eraYear fields.
+                if kind == MonthDay
+                    && id != CalendarId::Iso8601
+                    && bag
+                        .year
+                        .is_some_and(|year| !crate::temporal::iso::is_year_within_limits_i64(year))
+                {
+                    return Err(self
+                        .throw_range_error("calendar year is outside the supported range", site));
+                }
                 let value = if let PartialOp::Fields(kind) = op {
                     kind.resolve_fields(bag, overflow)
                 } else {
