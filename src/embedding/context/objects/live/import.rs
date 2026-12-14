@@ -2,7 +2,7 @@
 //! Promote C-built data graphs on first use. Stage all nodes before
 //! publishing any binding, so cycles and failed imports are both safe.
 use super::*;
-use crate::embedding::ffi::{ClassHook, DONT_ENUM, READ_ONLY};
+use crate::embedding::ffi::{ClassHook, DONT_ENUM};
 use crate::interpreter::WellKnown;
 
 struct Import<'a> {
@@ -124,11 +124,8 @@ impl Import<'_> {
         }
         let private = p.private.as_deref();
         let chain = private.and_then(|private| private.class());
-        let callable = chain.is_some_and(|chain| {
-            chain
-                .iter()
-                .any(|c| c.spec.call_as_function.is_some() || c.spec.call_as_constructor.is_some())
-        });
+        let callable =
+            chain.is_some_and(|chain| chain.iter().any(|c| c.spec.call_as_function.is_some()));
         let constructible = p.constructor.is_some()
             || chain
                 .is_some_and(|chain| chain.iter().any(|c| c.spec.call_as_constructor.is_some()));
@@ -143,6 +140,9 @@ impl Import<'_> {
             return Err(Failure::Execution);
         };
         if callable || constructible {
+            if !callable {
+                object.embedding_uncallable();
+            }
             for key in ["length", "name"] {
                 object
                     .embedding_delete(key.into())
@@ -163,26 +163,19 @@ impl Import<'_> {
             &object,
             WellKnown::ToStringTag,
             RuntimeValue::String(name),
-            READ_ONLY | DONT_ENUM,
+            DONT_ENUM,
         )?;
-        if let Some(chain) = chain {
-            for (hook, symbol, wanted) in [
-                (
-                    ClassHook::HasInstance,
-                    WellKnown::HasInstance,
-                    chain.iter().any(|c| c.spec.has_instance.is_some()),
-                ),
-                (
-                    ClassHook::ToPrimitive,
-                    WellKnown::ToPrimitive,
-                    chain.iter().any(|c| c.spec.convert_to_type.is_some()),
-                ),
-            ] {
-                if wanted {
-                    let function = self.hook(values, hook)?;
-                    self.define_hidden(&object, symbol, function, DONT_ENUM)?;
-                }
-            }
+        let hook = self.hook(values, ClassHook::HasInstance)?;
+        let unlisted: Vec<&[u16]> = chain
+            .into_iter()
+            .flat_map(crate::embedding::ffi::unlisted)
+            .collect();
+        object
+            .embedding_mark_class(&hook, &unlisted)
+            .map_err(|_| Failure::Execution)?;
+        if chain.is_some_and(|chain| chain.iter().any(|c| c.spec.convert_to_type.is_some())) {
+            let function = self.hook(values, ClassHook::ToPrimitive)?;
+            self.define_hidden(&object, WellKnown::ToPrimitive, function, DONT_ENUM)?;
         }
         let Some(target) = private.and_then(|private| private.target) else {
             return Ok(result);

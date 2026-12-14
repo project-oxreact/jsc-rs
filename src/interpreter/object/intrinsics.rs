@@ -1196,6 +1196,13 @@ impl HostConstructor {
                 | Self::WeakReference(_)
                 | Self::Disposable(_)
         ) || matches!(self, Self::Wasm(function) if function.is_constructor())
+            || matches!(
+                self,
+                Self::Embedded {
+                    constructor: true,
+                    ..
+                }
+            )
     }
 
     // These functions can also be entered as property hooks or proxy traps.

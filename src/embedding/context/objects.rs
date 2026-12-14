@@ -424,7 +424,8 @@ impl OpaqueJSContext {
             let PropertyNames::Keys(own) = names else {
                 return Some(names);
             };
-            let mut keys = crate::embedding::ffi::class_names(self, id)?;
+            let listing = crate::embedding::ffi::Listing::Enumerable;
+            let mut keys = crate::embedding::ffi::class_names(self, id, listing)?;
             let seen: HashSet<_> = keys.iter().cloned().collect();
             keys.extend(own.into_iter().filter(|key| !seen.contains(key)));
             return Some(PropertyNames::Keys(keys));

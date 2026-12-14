@@ -261,16 +261,25 @@ unsafe fn numeric_input(
     value: JSValueRef,
     exception: *mut JSValueRef,
 ) -> Option<usize> {
-    match class_object::converted(ctx, context, value.addr(), class_object::NUMBER_HINT) {
-        Ok(input) => Some(input),
-        Err(thrown) => {
-            if !exception.is_null() {
-                // SAFETY: The caller grants an exclusive aligned slot.
-                unsafe { exception.write(value_ref(Some(thrown))) };
+    let thrown =
+        match class_object::converted(ctx, context, value.addr(), class_object::NUMBER_HINT) {
+            // Primitives and most objects convert from their stored form.
+            Ok(input) if !ctx.is_c_object(input) && ctx.to_number(input).is_ok() => {
+                return Some(input);
             }
-            None
-        }
+            Ok(input) => match ctx.instance_to_number(input) {
+                Ok(Evaluated::Normal(number)) => return Some(number),
+                Ok(Evaluated::Thrown(thrown)) => thrown,
+                Ok(Evaluated::Discarded) => return None,
+                Err(failure) => ctx.exception(failure),
+            },
+            Err(thrown) => thrown,
+        };
+    if !exception.is_null() {
+        // SAFETY: The caller grants an exclusive aligned slot.
+        unsafe { exception.write(value_ref(Some(thrown))) };
     }
+    None
 }
 
 macro_rules! integer_conversion {
@@ -339,7 +348,8 @@ pub unsafe extern "C" fn JSValueToStringCopy(
                 return ptr::null_mut();
             }
         };
-    let primitive = if ctx.is_live_function(value.addr()) {
+    // Class instances convert as scripts do, through their prototype chain.
+    let primitive = if ctx.is_live_function(value.addr()) || ctx.is_c_object(value.addr()) {
         match ctx.function_to_string(value.addr()) {
             Ok(Evaluated::Normal(text)) => ctx.string_input(text),
             Ok(Evaluated::Thrown(thrown)) => {
@@ -356,6 +366,20 @@ pub unsafe extern "C" fn JSValueToStringCopy(
         ctx.string_input(value.addr())
     };
     let result = primitive.and_then(|v| v.text().map(|units| copy_units(&units)));
+    // An ordinary object has no stored string. It converts in the realm, as
+    // a script would.
+    let result = result.or_else(|failure| {
+        if !matches!(ctx.decode(value.addr()), Some(Value::Object(_))) {
+            return Err(failure);
+        }
+        match ctx.function_to_string(value.addr())? {
+            Evaluated::Normal(text) => ctx
+                .string_input(text)?
+                .text()
+                .map(|units| copy_units(&units)),
+            Evaluated::Thrown(_) | Evaluated::Discarded => Err(failure),
+        }
+    });
     // SAFETY: The caller guarantees exclusive slot access or null.
     unsafe { finish(&ctx, exception, result) }.unwrap_or(ptr::null_mut())
 }

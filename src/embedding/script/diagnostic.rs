@@ -13,15 +13,33 @@ pub(in crate::embedding) struct Diagnostic {
 
 impl Diagnostic {
     pub(in crate::embedding) fn new(source: &[u16], error: ParseError, first: i32) -> Self {
-        let offset = error.span.start.line.saturating_sub(1);
-        let line = first
-            .max(1)
-            .saturating_add(i32::try_from(offset).unwrap_or(i32::MAX));
+        // An unclosed comment or template is found at the end of the source.
+        let offset = match error.message.as_str() {
+            "lexical error: UnterminatedComment" | "lexical error: UnterminatedTemplate" => {
+                line_breaks(source)
+            }
+            _ => error.span.start.line.saturating_sub(1),
+        };
+        // The reference counts lines in 32 bits, which wrap.
+        let line = first.max(1).wrapping_add(offset as i32);
         Self {
             message: message(source, &error),
             line,
         }
     }
+}
+
+/// Line terminators, counting a CR LF pair once.
+fn line_breaks(source: &[u16]) -> usize {
+    let mut previous = 0;
+    source
+        .iter()
+        .filter(|&&unit| {
+            let pair = unit == u16::from(b'\n') && previous == u16::from(b'\r');
+            previous = unit;
+            !pair && matches!(unit, 0x0a | 0x0d | 0x2028 | 0x2029)
+        })
+        .count()
 }
 
 fn message(source: &[u16], error: &ParseError) -> String {
@@ -38,7 +56,9 @@ fn message(source: &[u16], error: &ParseError) -> String {
         }
         "line break after throw" => return "Cannot have a newline after 'throw'.".into(),
         "unexpected closing brace" => return "Parser error".into(),
-        "lexical error: UnterminatedString" => return "Unexpected EOF".into(),
+        "lexical error: UnterminatedString"
+        | "lexical error: UnterminatedTemplate"
+        | "lexical error: NewlineInString" => return "Unexpected EOF".into(),
         "lexical error: UnterminatedComment" => {
             return "Multiline comment was not closed properly".into();
         }

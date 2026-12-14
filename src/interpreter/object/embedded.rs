@@ -35,9 +35,24 @@ impl Realm {
                 )
                 .map_err(|_| Error::Heap)?;
         }
-        self.host_constructors
+        // Function.prototype.toString prints the name the function was made
+        // with. A callable class instance has none of its own.
+        let source_name: Vec<u16> = if name.is_empty() {
+            "CallbackObject".encode_utf16().collect()
+        } else {
+            name.into()
+        };
+        self.native_names
             .borrow_mut()
-            .insert(function, HostConstructor::Embedded { id, constructor });
+            .insert(function, StoredString::Flat(source_name.into()));
+        self.host_constructors.borrow_mut().insert(
+            function,
+            HostConstructor::Embedded {
+                id,
+                constructor,
+                callable: true,
+            },
+        );
         Ok(rooted)
     }
 }
@@ -96,6 +111,78 @@ impl ObjectRef {
 }
 
 impl ObjectRef {
+    /// Keep the construct behavior of an embedded function and drop its call
+    /// behavior, as for a `JSObjectMakeConstructor` object.
+    pub(crate) fn embedding_uncallable(&self) {
+        if let Some(HostConstructor::Embedded {
+            id, constructor, ..
+        }) = self.host_constructor()
+        {
+            self.0.realm.host_constructors.borrow_mut().insert(
+                self.0.id,
+                HostConstructor::Embedded {
+                    id,
+                    constructor,
+                    callable: false,
+                },
+            );
+        }
+    }
+
+    pub(in crate::interpreter) fn is_uncallable_embedded(&self) -> bool {
+        matches!(
+            self.host_constructor(),
+            Some(HostConstructor::Embedded {
+                callable: false,
+                ..
+            })
+        )
+    }
+
+    /// Mark a C class object: `instanceof` asks `hook`, the `@@toStringTag`
+    /// property it now has is the class's own, and `unlisted` names static
+    /// values which enumeration leaves out.
+    pub(crate) fn embedding_mark_class(&self, hook: &R, unlisted: &[&[u16]]) -> Result<(), Error> {
+        let realm = &self.0.realm;
+        let key = realm
+            .well_known_key(super::symbols::WellKnown::ToStringTag)
+            .map_err(|_| Error::Heap)?;
+        let hook = realm.store(hook.clone())?;
+        realm
+            .space
+            .mark_class_object(
+                self.0.id,
+                hook,
+                &key,
+                unlisted
+                    .iter()
+                    .map(|name| PropertyKey::String(name.to_vec().into()))
+                    .collect(),
+            )
+            .map_err(|_| Error::Heap)
+    }
+
+    /// What `instanceof` calls for a C class object on its right.
+    pub(in crate::interpreter) fn class_hook(&self) -> Option<R> {
+        let realm = &self.0.realm;
+        let target = self.embedding_class_target();
+        let id = target.as_ref().unwrap_or(self).0.id;
+        let hook = realm.space.class_hook(id).ok()??;
+        realm.load(hook).ok()
+    }
+
+    /// The instance behind the proxy of a C class. Its handler, which scripts
+    /// cannot reach, carries a marker key.
+    pub(in crate::interpreter) fn embedding_class_target(&self) -> Option<Self> {
+        let realm = &self.0.realm;
+        let slots = realm.space.proxy_slots(self.0.id).ok()??;
+        realm
+            .space
+            .get_own_property(slots.handler, &"\0class".into())
+            .ok()??;
+        realm.root(slots.target).ok()
+    }
+
     /// `new Proxy(self, handler)` without reading the global constructor.
     pub(crate) fn embedding_proxy(&self, handler: &ObjectRef) -> Result<R, Error> {
         let realm = &self.0.realm;

@@ -66,6 +66,11 @@ pub(in crate::embedding) fn create(
     Some(id)
 }
 
+/// The chain behind a live class handle.
+pub(in crate::embedding) fn chain_of(class: usize) -> Option<ClassChain> {
+    Some(CLASSES.lock().ok()?.get(&class)?.class.clone())
+}
+
 pub(in crate::embedding) fn retain(id: usize) -> Option<usize> {
     let mut classes = CLASSES.lock().ok()?;
     let entry = classes.get_mut(&id)?;
@@ -131,6 +136,15 @@ impl OpaqueJSContext {
     pub(in crate::embedding) fn class_chain(&self, object: usize) -> Option<ClassChain> {
         let values = self.values.lock().ok()?;
         data(values.get(&object))?.1.private.as_ref()?.class.clone()
+    }
+
+    /// A class instance, automatic prototype or C constructor, which converts
+    /// as scripts do, through its prototype chain.
+    pub(in crate::embedding) fn is_c_object(&self, object: usize) -> bool {
+        self.values.lock().is_ok_and(|values| {
+            data(values.get(&object))
+                .is_some_and(|(_, p)| p.private.is_some() || p.constructor.is_some())
+        })
     }
 
     pub(in crate::embedding) fn context_token(&self) -> usize {

@@ -529,6 +529,10 @@ struct BaselinePendingResume {
     kind: BaselineResumeKind,
 }
 
+/// `native_call` of a frame which waits on an embedder's function. The callee
+/// is the first root of the matching `suspended_hosts` entry.
+const EMBEDDED_CALL: &str = "\0embedded";
+
 struct Activation<'a, B> {
     // Only the activation retains the caller's expression for diagnostics.
     // The cached builtin code is independent of any script or eval source.
@@ -1546,9 +1550,9 @@ impl<'a, B: Copy> Stack<'a, B> {
                 opcode: "foreign resume value",
             });
         }
-        let _suspended = self.tasks.suspended_hosts.pop();
         match answer {
             Ok(value) => {
+                let _suspended = self.tasks.suspended_hosts.pop();
                 let caller = self.last_mut().ok_or(Error::Heap)?;
                 realm.enter_global(caller.global);
                 caller.receive(value, realm)
@@ -1557,7 +1561,10 @@ impl<'a, B: Copy> Stack<'a, B> {
                 let caller = self.last_mut().ok_or(Error::Heap)?;
                 let offset = caller.call_site;
                 realm.enter_global(caller.global);
-                self.raise(available, offset, value)
+                // A stack captured for this throw still lists the callee.
+                let raised = self.raise(available, offset, value);
+                self.tasks.suspended_hosts.pop();
+                raised
             }
         }
     }
@@ -4535,14 +4542,35 @@ fn drive_in_place<B: ScriptHost>(
                 }
                 // An embedder's function answers after the loop has stopped,
                 // through this frame like the return of a script callee.
-                if let Some(HostConstructor::Embedded { id, constructor }) = host_constructor {
+                if let Some(HostConstructor::Embedded {
+                    id, constructor, ..
+                }) = host_constructor
+                {
                     if construct && !constructor {
-                        let name = function
-                            .as_ref()
-                            .map(|value| format!("{value}"))
+                        let value = realm.not_constructor(
+                            function.as_ref().ok_or(Error::Heap)?,
+                            block
+                                .expression_spans
+                                .get(&offset)
+                                .and_then(|&(a, b)| source.get(a..b))
+                                .unwrap_or_default(),
+                            kind == CallKind::SuperConstruct,
+                        )?;
+                        stack.raise(&mut available, offset, value)?;
+                        continue;
+                    }
+                    // A C constructor object is not a function.
+                    if !construct
+                        && let Some(value) = function.as_ref()
+                        && value.object().is_ok_and(|o| o.is_uncallable_embedded())
+                    {
+                        let text = block
+                            .expression_spans
+                            .get(&offset)
+                            .and_then(|&(start, end)| source.get(start..end))
                             .unwrap_or_default();
-                        let message = format!("{name} is not a constructor");
-                        let value = realm.exception("TypeError", RuntimeValue::text(&message))?;
+                        let value =
+                            realm.call_error(value, super::object::Site { offset, text })?;
                         stack.raise(&mut available, offset, value)?;
                         continue;
                     }
@@ -4568,6 +4596,7 @@ fn drive_in_place<B: ScriptHost>(
                     roots.push(receiver.clone());
                     roots.extend(args.iter().cloned());
                     stack.tasks.suspended_hosts.push(roots);
+                    active.native_call = Some(EMBEDDED_CALL);
                     stack.yielded = Some(HostCall {
                         id,
                         function,

@@ -1180,6 +1180,8 @@ where
                     let constructor = read(2)?;
                     let instance_frame = match constructor.object() {
                         Ok(object) if object.is_bound() || object.proxy_callable(false) => true,
+                        // A C class instance answers through its get trap.
+                        Ok(object) if object.embedding_class_target().is_some() => true,
                         Ok(object) if !object.is_proxy() => {
                             realm.has_custom_instance_hook(object)?
                         }

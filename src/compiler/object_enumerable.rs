@@ -59,6 +59,20 @@ impl Compiler<'_> {
         self.out
             .branch(opcode("op_jfalse"), &[Register(more)], done)?;
         let key = self.get_member((keys, index))?;
+        // A C class lists names which it need not also describe.
+        let append = self.out.new_label();
+        if method == ObjectMethod::Keys {
+            let listed = self.emit_call(
+                Callee::Host(Host::ClassListedKey),
+                &[source, key],
+                call,
+                false,
+            )?;
+            self.out
+                .branch(opcode("op_jundefined_or_null"), &[Register(listed)], next)?;
+            self.out
+                .branch(opcode("op_jtrue"), &[Register(listed)], append)?;
+        }
         let allowed = self.emit_call(
             Callee::Host(Host::ObjectKeyAllowed),
             &[source, key],
@@ -67,6 +81,7 @@ impl Compiler<'_> {
         )?;
         self.out
             .branch(opcode("op_jfalse"), &[Register(allowed)], next)?;
+        self.out.bind(append)?;
         let value = if method == ObjectMethod::Keys {
             key
         } else {

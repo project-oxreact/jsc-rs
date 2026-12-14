@@ -168,6 +168,7 @@ pub unsafe extern "C" fn JSScriptEvaluate(
                 &script.source,
                 receiver,
                 script.origin.clone(),
+                diagnostics::UrlArgument::Null,
                 exception,
             )
         }

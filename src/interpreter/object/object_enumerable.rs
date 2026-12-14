@@ -131,3 +131,36 @@ impl Runtime<'_> {
         self.array(keys)
     }
 }
+
+impl Runtime<'_> {
+    /// What `Object.keys` and `for-in` do with `key` of a C class instance,
+    /// without asking for its descriptor, which says that a class property is
+    /// not enumerable and calls the class's callbacks: true reports it (an
+    /// enumerable ordinary property, or a name only the class lists), undefined
+    /// leaves it out. False asks for the descriptor as usual.
+    pub(crate) fn class_listed_key(&self, source: &R, key: &R) -> Result<R, Error> {
+        let Some(target) = source
+            .object()
+            .ok()
+            .and_then(ObjectRef::embedding_class_target)
+        else {
+            return Ok(Word::FALSE.into());
+        };
+        let key = key.key()?;
+        let space = &self.realm().space;
+        let own = space
+            .get_own_property(target.0.id, &key)
+            .map_err(|_| Error::Heap)?;
+        Ok(match own {
+            Some(property) => Word::from_bool(property.enumerable()),
+            None if space
+                .class_unlisted(target.0.id, &key)
+                .map_err(|_| Error::Heap)? =>
+            {
+                Word::UNDEFINED
+            }
+            None => Word::TRUE,
+        }
+        .into())
+    }
+}

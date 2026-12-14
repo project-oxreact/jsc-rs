@@ -12,6 +12,7 @@ use super::{
     OpaqueJSContext, READ_ONLY, Value, values::copy_units,
 };
 use crate::api_string::JSStringRelease;
+use crate::compiler::SourceOrigin;
 use crate::embedding::context::private::ClassChain;
 
 use std::ffi::{c_int, c_void};
@@ -39,7 +40,9 @@ const KEYS: u32 = 5;
 /// not reach the traps. `h` doubles as the answer "no class property".
 const HANDLER: &str = "(function (h) {
 var D = Reflect.getOwnPropertyDescriptor, G = Reflect.get, S = Reflect.set, O = Reflect.ownKeys;
+var P = Reflect.defineProperty, X = Reflect.isExtensible;
 return {
+'\\0class': true,
 get: function (t, k, r) {
   if (typeof k !== 'symbol') { var v = h(0, t, k); if (v !== h) return v; }
   return G(t, k, r);
@@ -57,14 +60,30 @@ deleteProperty: function (t, k) {
   return delete t[k];
 },
 getOwnPropertyDescriptor: function (t, k) {
-  if (typeof k !== 'symbol') {
-    var d = h(4, t, k);
-    if (d !== h) return { value: d[0], writable: true, enumerable: d[1], configurable: true };
+  if (typeof k !== 'symbol' && X(t)) {
+    var v = h(4, t, k);
+    if (v !== h) return { value: v, writable: false, enumerable: false, configurable: true };
   }
   return D(t, k);
 },
+defineProperty: function (t, k, n) {
+  if (typeof k !== 'symbol' && X(t) && !D(t, k)) {
+    var v = h(4, t, k);
+    if (v !== h) {
+      var d = D(n, 'get') || D(n, 'set') ? {} : { value: v, writable: false };
+      d.enumerable = false;
+      d.configurable = true;
+      for (var f in n) if (D(n, f)) d[f] = n[f];
+      return P(t, k, d);
+    }
+  }
+  return P(t, k, n);
+},
 ownKeys: function (t) {
-  var a = h(5, t), own = O(t), n = a.length;
+  // A proxy may add no key to a target which cannot be extended.
+  var own = O(t);
+  if (!X(t)) return own;
+  var a = h(5, t), n = a.length;
   for (var i = 0; i < own.length; i++) {
     var j = 0;
     while (j < n && a[j] !== own[i]) j++;
@@ -87,6 +106,15 @@ pub(in crate::embedding) fn hooked(chain: &ClassChain) -> bool {
             || !spec.static_values.is_empty()
             || (!class.automatic_prototype && !spec.static_functions.is_empty())
     })
+}
+
+/// The static values which the chain lists only among all property names.
+pub(in crate::embedding) fn unlisted(chain: &ClassChain) -> impl Iterator<Item = &[u16]> {
+    chain
+        .iter()
+        .flat_map(|class| &class.spec.static_values)
+        .filter(|v| v.attributes & DONT_ENUM != 0)
+        .map(|v| &*v.name)
 }
 
 /// An owned JSStringRef for one callback.
@@ -295,20 +323,15 @@ impl Instance {
         Ok(None)
     }
 
-    /// The value and enumerability to describe a class property with.
-    fn describe(&self, name: &[u16]) -> Option<(usize, bool)> {
-        let listed = self
-            .chain
-            .iter()
-            .flat_map(|class| &class.spec.static_values)
-            .find(|v| *v.name == *name)
-            .is_none_or(|v| v.attributes & DONT_ENUM == 0);
-        match self.find(name, true) {
-            Ok(value) => value.map(|value| (value, listed)),
-            // Enumeration describes every key, and the reference lists a
-            // property without reading it. Do not let a getter stop it.
-            Err(_) => Some((0, listed)),
-        }
+    /// The value of a class property, for a descriptor. None leaves the
+    /// question to the ordinary object.
+    fn describe(&self, name: &[u16]) -> Thrown<Option<usize>> {
+        Ok(match self.find(name, false)? {
+            // A hasProperty callback claimed it. The reference reports the
+            // property even when no getProperty supplies it.
+            Some(0) => Some(self.claimed(&Name::new(name)).unwrap_or(0)),
+            found => found,
+        })
     }
 }
 
@@ -402,11 +425,19 @@ pub(super) unsafe fn delete_property(
     }
 }
 
+/// Which static values to list.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::embedding) enum Listing {
+    Enumerable,
+    All,
+}
+
 /// What the classes of an instance list: getPropertyNames results and the
-/// listed static values.
+/// static values which `listing` asks for.
 pub(in crate::embedding) fn class_names(
     ctx: &OpaqueJSContext,
     object: usize,
+    listing: Listing,
 ) -> Option<Vec<Arc<[u16]>>> {
     let chain = ctx.class_chain(object)?;
     let mut names: Vec<Arc<[u16]>> = Vec::new();
@@ -420,7 +451,9 @@ pub(in crate::embedding) fn class_names(
                 .spec
                 .static_values
                 .iter()
-                .filter(|v| v.get.is_some() && v.attributes & DONT_ENUM == 0)
+                .filter(|v| {
+                    v.get.is_some() && (listing == Listing::All || v.attributes & DONT_ENUM == 0)
+                })
                 .map(|v| Arc::from(&*v.name)),
         );
     }
@@ -444,13 +477,19 @@ fn cached(ctx: &Arc<OpaqueJSContext>, hook: ClassHook) -> Result<usize, Failure>
     let token = match hook {
         ClassHook::Handler => {
             let source: Vec<u16> = HANDLER.encode_utf16().collect();
-            let factory = completed(ctx.evaluate(&source, true)?)?;
+            // The label hides the trap frames from error stacks.
+            let origin = SourceOrigin {
+                url: Some("\0class".into()),
+                first_line: 1,
+            };
+            let factory = completed(ctx.evaluate_with_receiver(&source, 0, origin, true)?)?;
             let dispatch = cached(ctx, ClassHook::Dispatch)?;
             let receiver = ctx.global_object().ok_or(Failure::Execution)?;
             completed(ctx.call_script(factory, receiver, vec![dispatch], true)?)?
         }
-        ClassHook::Dispatch => ctx.make_class_hook("classProperty", hook)?,
-        ClassHook::HasInstance => ctx.make_class_hook("[Symbol.hasInstance]", hook)?,
+        // A leading NUL keeps these two out of error stacks.
+        ClassHook::Dispatch => ctx.make_class_hook("\0classProperty", hook)?,
+        ClassHook::HasInstance => ctx.make_class_hook("\0[Symbol.hasInstance]", hook)?,
         ClassHook::ToPrimitive => ctx.make_class_hook("[Symbol.toPrimitive]", hook)?,
     };
     ctx.cache_class_hook(hook, token)?;
@@ -459,13 +498,12 @@ fn cached(ctx: &Arc<OpaqueJSContext>, hook: ClassHook) -> Result<usize, Failure>
 
 /// Make what scripts will need of a class before an instance can reach them:
 /// realm import runs where no script can be evaluated.
-fn prepare(ctx: &Arc<OpaqueJSContext>, chain: &ClassChain) -> Result<(), Failure> {
+pub(super) fn prepare(ctx: &Arc<OpaqueJSContext>, chain: &ClassChain) -> Result<(), Failure> {
     if hooked(chain) {
         cached(ctx, ClassHook::Handler)?;
     }
-    if chain.iter().any(|c| c.spec.has_instance.is_some()) {
-        cached(ctx, ClassHook::HasInstance)?;
-    }
+    // Without the callback an instance answers `instanceof` with false.
+    cached(ctx, ClassHook::HasInstance)?;
     if chain.iter().any(|c| c.spec.convert_to_type.is_some()) {
         cached(ctx, ClassHook::ToPrimitive)?;
     }
@@ -584,7 +622,7 @@ impl Call<'_> {
         let target = self.args.get(1).ok_or_else(fail)?.addr();
         let id = self.ctx.proxied_instance(target);
         if operation == u64::from(KEYS) {
-            let names = class_names(self.ctx, id).ok_or_else(fail)?;
+            let names = class_names(self.ctx, id, Listing::All).ok_or_else(fail)?;
             let mut items = Vec::with_capacity(names.len());
             for name in names {
                 items.push(self.allocate(Value::String(name))?);
@@ -618,16 +656,9 @@ impl Call<'_> {
                 Some(deleted) => self.boolean(deleted),
                 None => Ok(miss),
             },
-            DESCRIBE => match instance.describe(&name) {
-                Some((value, listed)) => {
-                    let value = if value == 0 {
-                        self.allocate(Value::Undefined)?
-                    } else {
-                        value
-                    };
-                    let listed = self.boolean(listed)?;
-                    self.made(self.ctx.make_object(Some(&[value, listed])))
-                }
+            DESCRIBE => match instance.describe(&name)? {
+                Some(0) => self.allocate(Value::Undefined),
+                Some(value) => Ok(value),
                 None => Ok(miss),
             },
             _ => Err(fail()),
@@ -641,6 +672,12 @@ impl Call<'_> {
     }
 
     fn to_primitive(&self) -> Thrown<usize> {
+        if self.ctx.class_chain(self.this).is_none() {
+            let message =
+                "JSCallbackObject[Symbol.toPrimitive] method called on incompatible |this| value.";
+            let error = self.ctx.make_type_error(message);
+            return Err(error.unwrap_or_else(|failure| self.ctx.exception(failure)));
+        }
         let string: Vec<u16> = "string".encode_utf16().collect();
         let hint = if self.string_argument(0).is_some_and(|h| *h == *string) {
             STRING_HINT

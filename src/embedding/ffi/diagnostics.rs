@@ -26,23 +26,44 @@ pub(super) unsafe fn origin(url: JSStringRef, starting_line: c_int) -> SourceOri
     origin_of(url, starting_line)
 }
 
+/// Whether the C caller passed a URL string. The reference records an empty
+/// one on a syntax error and leaves a null one out.
+#[derive(Clone, Copy)]
+pub(super) enum UrlArgument {
+    Supplied,
+    Null,
+}
+
+impl UrlArgument {
+    pub(super) fn of(url: JSStringRef) -> Self {
+        if url.is_null() {
+            Self::Null
+        } else {
+            Self::Supplied
+        }
+    }
+}
+
 /// A SyntaxError with the enumerable `line` and `sourceURL` of a source which
-/// did not parse. The diagnostic counts its line from one.
+/// did not parse. The diagnostic counts its line from one. `url` says whether
+/// the caller supplied a URL: the reference then records even an empty one.
 pub(super) fn syntax_error(
     ctx: &OpaqueJSContext,
     failure: &Diagnostic,
     origin: &SourceOrigin,
+    url: UrlArgument,
 ) -> Result<usize, Failure> {
     let error = ctx.make_syntax_error(&failure.message)?;
     let line = origin
         .first_line
         .max(1)
-        .saturating_add(failure.line.saturating_sub(1));
+        .wrapping_add(failure.line.wrapping_sub(1));
     let line = ctx
         .immediate(ValueBits::from_i32(line))
         .ok_or(Failure::Execution)?;
     ctx.set_property(error, &"line".encode_utf16().collect::<Vec<_>>(), line, 0)?;
-    if let Some(url) = &origin.url {
+    let empty = matches!(url, UrlArgument::Supplied).then_some("");
+    if let Some(url) = origin.url.as_deref().or(empty) {
         let url = ctx
             .allocate(Value::String(url.encode_utf16().collect()))
             .ok_or(Failure::Execution)?;

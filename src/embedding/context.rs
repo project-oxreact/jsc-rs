@@ -146,6 +146,7 @@ impl OpaqueJSContext {
     /// Evaluate in this context's persistent global environment. The result
     /// is stored as a handle of this context before it leaves the evaluator
     /// thread. A throw is stored only when `keep_thrown` asks for it.
+    #[cfg(test)]
     pub(super) fn evaluate(
         self: &Arc<Self>,
         source: &[u16],

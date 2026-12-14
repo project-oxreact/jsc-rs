@@ -143,6 +143,7 @@ pub(super) enum Host {
     ConcatRest,
     BoundTarget,
     IsOrdinaryInstance,
+    ClassInstanceHook,
     InstanceofNotCallable,
     InstanceofHookNotCallable,
     BindFunction,
@@ -428,6 +429,7 @@ pub(super) enum Host {
     ObjectSpreadKeys,
     ObjectEnumerableKeys(ObjectMethod),
     ObjectKeyAllowed,
+    ClassListedKey,
     ObjectAssignPrepare,
     ObjectAssignWrite,
     /// The ordered `ToPropertyDescriptor` steps and final definition for
@@ -2233,6 +2235,7 @@ impl Builtin {
             }
             Host::BoundTarget => return runtime.bound_target(first),
             Host::IsOrdinaryInstance => Word::from_bool(runtime.ordinary_instance_method(first)),
+            Host::ClassInstanceHook => return Ok(runtime.class_instance_hook(first)),
             Host::InstanceofNotCallable => return Err(runtime.instance_not_callable(site)),
             Host::InstanceofHookNotCallable => {
                 return Err(runtime.instance_hook_not_callable(site));
@@ -3423,6 +3426,9 @@ impl Builtin {
             }
             Host::ObjectKeyAllowed => {
                 return runtime.object_key_allowed(argument(args, 0), argument(args, 1), site);
+            }
+            Host::ClassListedKey => {
+                return runtime.class_listed_key(argument(args, 0), argument(args, 1));
             }
             Host::ObjectAssignPrepare => {
                 return runtime.object_assign_prepare(argument(args, 0), site);

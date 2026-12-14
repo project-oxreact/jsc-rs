@@ -264,9 +264,9 @@ impl Snapshot<'_> {
 }
 
 fn pristine_regexp_prototype(object: &ObjectRef, keys: &[PropertyKey]) -> Result<bool, Failure> {
-    // The eight flag accessors, source, flags, constructor, compile, exec, test
-    // and five symbol methods.
-    if keys.len() != 19 {
+    // The eight flag accessors, source, flags, constructor, compile, exec, test,
+    // toString and five symbol methods.
+    if keys.len() != 20 {
         return Ok(false);
     }
     for key in keys {
@@ -275,6 +275,7 @@ fn pristine_regexp_prototype(object: &ObjectRef, keys: &[PropertyKey]) -> Result
             || key == &PropertyKey::from("compile")
             || key == &PropertyKey::from("exec")
             || key == &PropertyKey::from("test")
+            || key == &PropertyKey::from("toString")
         {
             if !object.pristine_regexp_method(key) {
                 return Ok(false);
