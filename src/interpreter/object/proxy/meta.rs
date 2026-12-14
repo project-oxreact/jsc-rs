@@ -200,6 +200,11 @@ impl Trap {
     }
 
     fn same_prototype(&self, value: &R) -> Result<bool, Error> {
+        if self.target.is_proxy() {
+            let proto = self.target_prototype()?;
+            return Ok(proto.object().ok().map(ObjectRef::identity)
+                == value.object().ok().map(ObjectRef::identity));
+        }
         let proto = self
             .target
             .0

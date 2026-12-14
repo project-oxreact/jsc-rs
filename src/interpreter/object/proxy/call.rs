@@ -14,10 +14,12 @@ impl ObjectRef {
     ) -> Result<Option<Self>, Error> {
         let (target, handler) = self.live_slots()?;
         let realm = &self.0.realm;
-        if realm
-            .space
-            .has_property(handler, &name.into())
-            .map_err(|_| Error::Heap)?
+        // A proxy handler can intercept the lookup of any trap.
+        if realm.space.proxy_slots(handler).is_ok_and(|s| s.is_some())
+            || realm
+                .space
+                .has_property(handler, &name.into())
+                .map_err(|_| Error::Heap)?
         {
             return Ok(None);
         }
@@ -101,6 +103,8 @@ impl ObjectRef {
                     kind: Kind::Forward(construct),
                     args: args.to_vec(),
                     lookup: None,
+                    then: None,
+                    checking: None,
                 };
                 return Err(forward.schedule(target, receiver.clone(), true));
             }

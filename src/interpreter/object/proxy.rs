@@ -11,6 +11,7 @@
 mod call;
 mod constructor;
 mod descriptor;
+mod invariants;
 mod keys;
 mod lookup;
 mod meta;
@@ -399,16 +400,33 @@ impl ObjectRef {
 
     /// Return the forwarding target or suspend the caller for a script trap.
     fn prepare(&self, kind: Kind, args: Vec<R>, reflect: bool) -> Result<ObjectRef, Error> {
+        self.prepare_for(self, kind, args, reflect)
+    }
+
+    /// Run this proxy's trap on behalf of `outer`, which reached it because
+    /// its own handler had none. Validation may define on `outer`.
+    fn prepare_for(
+        &self,
+        outer: &Self,
+        kind: Kind,
+        args: Vec<R>,
+        reflect: bool,
+    ) -> Result<ObjectRef, Error> {
         let (target, handler) = self.live_slots()?;
         let realm = &self.0.realm;
         let mut trap = Trap {
-            proxy: self.clone(),
+            proxy: outer.clone(),
             target: realm.root(target)?,
             kind,
             args,
             lookup: None,
+            then: None,
+            checking: None,
         };
         let (name, _) = trap.kind.method();
+        if realm.space.proxy_slots(handler).is_ok_and(|s| s.is_some()) {
+            return trap.through_handler(realm.root(handler)?, name, reflect);
+        }
         match realm.space.get(handler, &name.into(), handler) {
             Ok(Value::UNDEFINED | Value::NULL) => Ok(trap.target),
             Ok(method) => Err(trap.invoke(realm.load(method)?, realm.root(handler)?, reflect)),
@@ -430,14 +448,18 @@ enum Kind {
     Apply,
     Construct,
     Forward(bool),
+    /// A handler proxy forwarded the trap lookup to a script getter. Its
+    /// result resumes the waiting trap.
+    Resume,
+    /// What a forwarded operation still owes its caller once the proxy
+    /// target's trap completes: a throw on refusal, or another result.
+    Resolve {
+        value: Option<Box<R>>,
+        refusal: Option<&'static str>,
+    },
     Delete(bool),
     OwnKeys(Keys),
     Descriptor(descriptor::Query),
-    // Validate the completed outer get/set against a proxy target.
-    AccessDescriptor(Box<AccessCheck>),
-    /// Continue `getOwnPropertyDescriptor` validation after the target proxy's
-    /// `isExtensible` trap has run.
-    DescriptorExtensible(descriptor::Query),
     Define(descriptor::Define, Box<descriptor::Snapshot>),
     /// A define forwarded through a proxy whose own trap was absent. The
     /// result is the outermost proxy for Object.defineProperty.
@@ -465,12 +487,6 @@ enum Kind {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct AccessCheck {
-    result: R,
-    write: Option<R>,
-}
-
 impl Kind {
     fn method(&self) -> (&'static str, &'static str) {
         macro_rules! trap {
@@ -486,15 +502,16 @@ impl Kind {
             };
         }
         match self {
-            Self::Descriptor(_) | Self::AccessDescriptor(_) | Self::Receiver { .. } => {
+            Self::Descriptor(_) | Self::Receiver { .. } => {
                 trap!("getOwnPropertyDescriptor")
             }
-            Self::DescriptorExtensible(_) => trap!("isExtensible"),
             Self::Define(..) | Self::DefineNested { .. } => trap!("defineProperty"),
             Self::Get => trap!("get"),
             Self::Set(_) => trap!("set"),
             Self::Apply => trap!("apply"),
-            Self::Forward(_) => unreachable!("a forwarded target has no trap name"),
+            Self::Forward(_) | Self::Resume | Self::Resolve { .. } => {
+                unreachable!("a forwarded call has no trap name")
+            }
             Self::Construct => trap!("construct"),
             Self::Has => trap!("has"),
             Self::Delete(_) => trap!("deleteProperty"),
@@ -515,13 +532,18 @@ pub(in crate::interpreter) struct Trap {
     target: ObjectRef,
     kind: Kind,
     args: Vec<R>,
+    /// A trap waiting for this one's completion: a lookup on a proxy
+    /// handler, or an invariant check on a proxy target.
+    then: Option<Box<Trap>>,
+    /// Set while validating against a proxy target.
+    checking: Option<Box<invariants::Checking>>,
 }
 
 type Completion = Result<Result<R, R>, Error>;
 
 impl Trap {
     pub(in crate::interpreter) fn arguments(&self) -> Vec<R> {
-        if self.lookup.is_some() {
+        if self.lookup.is_some() || self.kind == Kind::Resume {
             return vec![];
         }
         if matches!(self.kind, Kind::Forward(_)) {
@@ -535,13 +557,14 @@ impl Trap {
     pub(in crate::interpreter) fn trace(&self, trace: &mut ClosureTrace<'_>) {
         match self.kind {
             Kind::Define(_, ref desc) | Kind::DefineNested { ref desc, .. } => desc.trace(trace),
-            Kind::AccessDescriptor(ref check) => {
-                trace.register(&check.result);
-                if let Some(value) = &check.write {
-                    trace.register(value);
-                }
-            }
             _ => {}
+        }
+        if let Kind::Resolve {
+            value: Some(ref value),
+            ..
+        } = self.kind
+        {
+            trace.register(value);
         }
         if let Kind::Receiver { ref value, .. } = self.kind {
             trace.register(value);
@@ -554,6 +577,21 @@ impl Trap {
         for value in &self.args {
             trace.register(value);
         }
+        if let Some(waiting) = &self.then {
+            waiting.trace(trace);
+        }
+        if let Some(checking) = &self.checking {
+            checking.trace(trace);
+        }
+    }
+
+    /// The trap that receives the final completion of this chain.
+    fn last_mut(&mut self) -> &mut Trap {
+        if self.then.is_some() {
+            self.then.as_mut().expect("checked above").last_mut()
+        } else {
+            self
+        }
     }
 
     fn fail(&self, msg: &str) -> Completion {
@@ -564,18 +602,6 @@ impl Trap {
             .exception("TypeError", R::text(msg))?))
     }
 
-    fn extensible(&self) -> Result<bool, Error> {
-        self.target
-            .0
-            .realm
-            .space
-            .is_extensible(self.target.identity())
-            .map_err(|error| match error {
-                ObjError::UnsupportedProxy => unsupported(),
-                _ => Error::Heap,
-            })
-    }
-
     // The inner result is the normal or throwing completion consumed by
     // op_ret. The outer result carries failures of the interpreter itself.
     pub(in crate::interpreter) fn finish(
@@ -584,14 +610,36 @@ impl Trap {
         budget: &mut usize,
         offset: usize,
     ) -> Completion {
+        let Some(waiting) = self.then.take() else {
+            return self.complete(result, budget, offset);
+        };
+        match self.complete(result, budget, offset) {
+            Ok(Ok(method)) => waiting.finish(method, budget, offset),
+            Err(Error::Accessor(call)) => {
+                let reflect = call.reflect;
+                Err(waiting.wait(call, reflect))
+            }
+            other => other,
+        }
+    }
+
+    fn complete(mut self, result: R, budget: &mut usize, offset: usize) -> Completion {
         if let Some(handler) = self.lookup.take() {
             if result.as_scalar().is_some_and(Word::is_undefined_or_null) {
                 return self.forward(budget, offset);
             }
             return Err(self.invoke(result, handler, true));
         }
+        let result = self.check_with(result);
+        self.validate(result, budget, offset)
+    }
+
+    fn validate(&self, result: R, budget: &mut usize, offset: usize) -> Completion {
         match self.kind {
-            Kind::Forward(_) | Kind::Apply => return Ok(Ok(result)),
+            Kind::Forward(_) | Kind::Apply | Kind::Resume => return Ok(Ok(result)),
+            Kind::Resolve {
+                ref value, refusal, ..
+            } => return self.resolved(result, value.as_deref().cloned(), refusal),
             Kind::Construct => {
                 return if matches!(result, R::Object(_)) {
                     Ok(Ok(result))
@@ -603,17 +651,6 @@ impl Trap {
                 return self.finish_receiver(result, value, strict);
             }
             Kind::Descriptor(query) => return self.finish_descriptor(result, query),
-            Kind::AccessDescriptor(ref check) => {
-                let absent = result.as_scalar().is_some_and(Word::is_undefined);
-                let completion = self.finish_descriptor(result, descriptor::Query::Descriptor)?;
-                if absent && completion.is_ok() {
-                    return self.check_access(check, None);
-                }
-                return Ok(completion);
-            }
-            Kind::DescriptorExtensible(query) => {
-                return self.finish_descriptor_extensible(result, query);
-            }
             Kind::Define(object, ref desc) => {
                 return self.finish_define(result, object, desc, None);
             }
@@ -657,7 +694,7 @@ impl Trap {
             if delete != success {
                 return Ok(Ok(Word::from_bool(success).into()));
             }
-            if let Some(property) = self.current(None)? {
+            if let Some(property) = self.current()? {
                 if !property.configurable() {
                     return fail(if delete {
                         "Proxy handler's 'deleteProperty' method should return false when the target's property is not configurable"
@@ -675,17 +712,11 @@ impl Trap {
             }
             return Ok(Ok(Word::from_bool(success).into()));
         }
-        let check = AccessCheck {
-            write: write.cloned(),
-            result,
-        };
-        let own = self.current(Some(&check))?;
-        self.check_access(&check, own)
+        let own = self.current()?;
+        self.check_access(&result, write, own)
     }
 
-    fn check_access(&self, check: &AccessCheck, own: Option<Property<R>>) -> Completion {
-        let result = &check.result;
-        let write = check.write.as_ref();
+    fn check_access(&self, result: &R, write: Option<&R>, own: Option<Property<R>>) -> Completion {
         let fail = |msg: &str| self.fail(msg);
         match own {
             Some(Property::Data {

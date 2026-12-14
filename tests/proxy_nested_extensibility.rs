@@ -3,7 +3,7 @@
 //! and `Reflect.preventExtensions` through nested proxies. An absent
 //! intermediate trap forwards to the inner trap with native invariants,
 //! revocation order and a bounded chain. Outer-trap validation that would need
-//! a nested extensibility lookup stays explicitly unsupported.
+//! a nested extensibility lookup runs the target's own trap.
 
 use std::ffi::OsStr;
 use std::path::PathBuf;
@@ -116,23 +116,36 @@ fn nested_proxy_extensibility_matches_native() {
 }
 
 #[test]
-fn outer_trap_validation_over_a_proxy_target_is_explicitly_unsupported() {
-    for source in [
-        r#"
+fn outer_trap_validation_runs_over_a_proxy_target() {
+    // Recorded from the pinned native shell.
+    for (source, expected) in [
+        (
+            r#"
         var inner = new Proxy({}, { isExtensible(t) { return true; } });
         var outer = new Proxy(inner, { isExtensible(t) { return true; } });
-        Object.isExtensible(outer);
+        print(show(Object.isExtensible(outer)));
         "#,
-        r#"
+            "true\n",
+        ),
+        (
+            r#"
         var inner = new Proxy({}, { preventExtensions(t) { return Reflect.preventExtensions(t); } });
         var outer = new Proxy(inner, { preventExtensions(t) { return Reflect.preventExtensions(t); } });
-        Reflect.preventExtensions(outer);
+        print(show(Reflect.preventExtensions(outer)));
         "#,
+            "true\n",
+        ),
     ] {
-        let output = run_script(OsStr::new(env!("CARGO_BIN_EXE_jsc")), None, source);
-        assert!(!output.status.success(), "{output:?}");
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.contains("Unsupported"), "{stderr}");
-        assert!(!stderr.contains("Heap"), "{stderr}");
+        let program = format!("{SHOW}{source}");
+        let output = run_script(OsStr::new(env!("CARGO_BIN_EXE_jsc")), None, &program);
+        assert_success("rust nested proxy target", &output);
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            expected,
+            "{source}"
+        );
     }
 }
+
+const SHOW: &str = r#"function show(v) { return typeof v === "object" && v ? JSON.stringify(v) : String(v); }
+"#;

@@ -112,6 +112,10 @@ impl ObjectSpace {
                 return Ok(receiver);
             }
             let slots = self.live_proxy(receiver)?;
+            // A proxy handler can supply either trap when it is asked.
+            if self.proxy_slots(slots.handler)?.is_some() {
+                return Err(ObjError::ProxyReceiver);
+            }
             for name in ["getOwnPropertyDescriptor", "defineProperty"] {
                 if self.has_property(slots.handler, &name.into())? {
                     return Err(ObjError::ProxyReceiver);

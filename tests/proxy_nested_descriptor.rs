@@ -3,7 +3,7 @@
 //! through nested proxies. An absent intermediate trap forwards to the inner
 //! `getOwnPropertyDescriptor` trap, while validation and revocation errors are
 //! preserved. Cases that would need a suspended descriptor lookup during outer
-//! trap validation stay explicitly unsupported rather than becoming Heap.
+//! trap validation run the target's own traps.
 
 use std::ffi::OsStr;
 use std::path::PathBuf;
@@ -110,23 +110,36 @@ fn nested_proxy_descriptors_match_native() {
 }
 
 #[test]
-fn outer_trap_validation_over_a_proxy_target_is_explicitly_unsupported() {
-    for source in [
-        r#"
+fn outer_trap_validation_runs_over_a_proxy_target() {
+    // Recorded from the pinned native shell.
+    for (source, expected) in [
+        (
+            r#"
         var inner = new Proxy({x:1}, { getOwnPropertyDescriptor(t,k) { return Object.getOwnPropertyDescriptor(t,k); } });
         var outer = new Proxy(inner, { getOwnPropertyDescriptor(t,k) { return {value:9,configurable:true,enumerable:true,writable:true}; } });
-        Object.getOwnPropertyDescriptor(outer, "x");
+        print(show(Object.getOwnPropertyDescriptor(outer, "x")));
         "#,
-        r#"
+            "{\"value\":9,\"writable\":true,\"enumerable\":true,\"configurable\":true}\n",
+        ),
+        (
+            r#"
         var inner = new Proxy({x:1}, { getOwnPropertyDescriptor(t,k) { return Object.getOwnPropertyDescriptor(t,k); } });
         var outer = new Proxy(inner, { getOwnPropertyDescriptor(t,k) { return {value:9,configurable:true,enumerable:true,writable:true}; } });
-        Reflect.getOwnPropertyDescriptor(outer, "x");
+        print(show(Reflect.getOwnPropertyDescriptor(outer, "x")));
         "#,
+            "{\"value\":9,\"writable\":true,\"enumerable\":true,\"configurable\":true}\n",
+        ),
     ] {
-        let output = run_script(OsStr::new(env!("CARGO_BIN_EXE_jsc")), None, source);
-        assert!(!output.status.success(), "{output:?}");
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.contains("Unsupported"), "{stderr}");
-        assert!(!stderr.contains("Heap"), "{stderr}");
+        let program = format!("{SHOW}{source}");
+        let output = run_script(OsStr::new(env!("CARGO_BIN_EXE_jsc")), None, &program);
+        assert_success("rust nested proxy target", &output);
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            expected,
+            "{source}"
+        );
     }
 }
+
+const SHOW: &str = r#"function show(v) { return typeof v === "object" && v ? JSON.stringify(v) : String(v); }
+"#;

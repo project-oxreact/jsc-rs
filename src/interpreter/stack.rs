@@ -980,7 +980,11 @@ impl<'a, B: Copy> Stack<'a, B> {
             {
                 Ok(target) => call.function = target,
                 Err(Error::Accessor(next)) => {
-                    call = *next;
+                    let reflect = call.reflect;
+                    call = match call.proxy.take() {
+                        Some(waiting) => *waiting.queue(next, reflect),
+                        None => *next,
+                    };
                     continue;
                 }
                 Err(Error::Property) => {
