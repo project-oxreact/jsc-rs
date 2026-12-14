@@ -384,3 +384,51 @@ fn aliased_formals_stay_rooted_after_direct_arguments_creation() {
     }
     assert_eq!(script.execute_value(100_000).unwrap().to_string(), "42");
 }
+
+#[test]
+fn debugger_hook_keeps_resume_values_without_reading_the_scope_placeholder() {
+    let source = include_str!("../evidence/04/link/debug.js");
+    let script = compile(&text(source)).unwrap();
+    let map = script.layout()[1].tier_map(100_000).unwrap();
+    let hook = map
+        .sites
+        .iter()
+        .find(|s| s.instruction.opcode.name == "op_debug")
+        .unwrap();
+    let next = map.at(hook.fallthrough.unwrap()).unwrap();
+    assert!(hook.reachable && hook.handler.is_none());
+    assert!(hook.uses.is_empty() && hook.defs.is_empty());
+    assert!(!hook.live_in.is_empty());
+    assert_eq!(hook.live_in, next.live_in);
+    let (_, location) = map.origin(hook.instruction.pc.start, 0).unwrap();
+    assert_eq!((location.line, location.column), (4, 9));
+    let mut log = Vec::new();
+    script
+        .execute_value_with_output(100_000, |args| log.push(args[0].to_string()))
+        .unwrap();
+    assert_eq!(log, ["42"]);
+}
+
+#[test]
+fn decodable_but_unsupported_vm_effects_do_not_publish_a_frame() {
+    use jsc_rs::bytecode::Value::Register;
+    use jsc_rs::emitter::{Emitter, opcode_id};
+    let mut emitter = Emitter::new();
+    emitter
+        .emit(
+            opcode_id("op_catch").unwrap(),
+            &[Register(-1), Register(-2)],
+        )
+        .unwrap();
+    emitter
+        .emit(opcode_id("op_ret").unwrap(), &[Register(-2)])
+        .unwrap();
+    let code = emitter.finish().unwrap();
+    let script = compile(&text("")).unwrap();
+    let mut block = script.layout().remove(0);
+    block.bytes = &code.bytes;
+    block.metadata_counts = &code.metadata_counts;
+    block.locals = 2;
+    assert_eq!(block.linked_sites().unwrap().len(), 2);
+    assert_eq!(block.tier_map(1024), Err(LinkError::Unsupported(0)));
+}

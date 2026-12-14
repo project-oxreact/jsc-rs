@@ -28,6 +28,7 @@ pub(super) fn decode(
         name,
         "op_enter"
             | "op_nop"
+            | "op_debug"
             | "op_mov"
             | "op_loop_hint"
             | "op_ret"
@@ -71,6 +72,9 @@ pub(super) fn decode(
         }
     } else {
         match name {
+            // The hook records source, depth and resume PC. The encoded
+            // scope placeholder is never read by the interpreter.
+            "op_debug" => {}
             "op_call"
             | "op_construct"
             | "op_super_construct"
