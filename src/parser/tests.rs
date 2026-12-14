@@ -296,12 +296,24 @@ fn recursion_is_bounded_and_flat_chains_do_not_recurse() {
         "[...",
         "function f(){",
         "var a=function(){",
+        "(function(){",
+        "x=>{",
     ] {
         let error = script(&format!("{}x", prefix.repeat(2000))).unwrap_err();
         assert!(error.message.contains("nesting limit"), "{prefix}: {error}");
     }
     let p = script(&format!("x{}{}", ".x".repeat(5000), "+x".repeat(5000))).unwrap();
     assert_eq!(p.expressions.len(), 15001);
+    // Grouping and the function expression each use a level. The
+    // surrounding expression statement shares the first of those levels.
+    let nested = |n| format!("{}{}", "(function(){".repeat(n), "})()".repeat(n));
+    assert_eq!(script(&nested(32)).unwrap().functions.len(), 32);
+    assert!(
+        script(&nested(33))
+            .unwrap_err()
+            .message
+            .contains("nesting limit")
+    );
 }
 
 #[test]

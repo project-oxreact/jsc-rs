@@ -102,6 +102,19 @@ impl Parser<'_> {
             return Ok(block);
         }
         let start = self.token.span.start;
+        if let Some(kind) = self.non_expression_statement(list_item)? {
+            return Ok(self.finish_statement(start, kind));
+        }
+        // An expression statement needs only the expression's nesting
+        // level. Drop the declaration/control-flow frame before descending
+        // into a potentially nested function expression.
+        self.depth -= 1;
+        let expr = self.expression(COMMA, true)?;
+        self.semicolon()?;
+        Ok(self.push_statement(start, StmtKind::Expression(expr)))
+    }
+
+    fn non_expression_statement(&mut self, list_item: bool) -> Parsed<Option<StmtKind>> {
         let kind = if self.eat(";") {
             StmtKind::Empty
         } else if self.word("class") {
@@ -289,11 +302,9 @@ impl Parser<'_> {
             self.semicolon()?;
             StmtKind::Return(value)
         } else {
-            let expr = self.expression(COMMA, true)?;
-            self.semicolon()?;
-            StmtKind::Expression(expr)
+            return Ok(None);
         };
-        Ok(self.finish_statement(start, kind))
+        Ok(Some(kind))
     }
 
     fn finish_statement(&mut self, start: Position, kind: StmtKind) -> StmtId {

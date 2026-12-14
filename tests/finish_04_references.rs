@@ -138,7 +138,14 @@ const CASES: &[(&str, &str)] = &[
 ];
 
 fn replay(shell: impl AsRef<OsStr>) {
-    for &(source, expected) in CASES {
+    // Test262 language/statements/function/S13.2.1_A1_T1.js nests 32
+    // immediately invoked functions. Count the returning outer calls.
+    let nested = format!(
+        "var n=0;{}(function(){{}})();{}print(n)",
+        "(function(){".repeat(31),
+        "n++})();".repeat(31)
+    );
+    for (source, expected) in CASES.iter().copied().chain([(nested.as_str(), "31")]) {
         let output = Command::new(&shell).args(["-e", source]).output().unwrap();
         assert!(
             output.status.success() && output.stderr.is_empty(),
