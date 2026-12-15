@@ -389,14 +389,18 @@ pub(super) struct InstanceData {
     global: usize,
     instance: RefCell<wasm_exec::Instance>,
     reserved: usize,
+    /// Which instance of the process this is, for the tier report.
+    number: u64,
 }
 
-#[cfg(test)]
 impl Drop for InstanceData {
     fn drop(&mut self) {
+        #[cfg(test)]
         tests::LIVE_INSTANCES.with(|live| live.set(live.get() - 1));
         if let Ok(instance) = self.instance.try_borrow() {
+            #[cfg(test)]
             tier_tests::record(&instance);
+            crate::wasm::tier::record(self.number, &instance);
         }
     }
 }
@@ -560,6 +564,10 @@ impl WasmStore {
     }
 
     fn fuel(&self) -> u64 {
+        #[cfg(test)]
+        if let Some(fuel) = tier_tests::FUEL_LIMIT.get() {
+            return self.fuel.get().unwrap_or(fuel);
+        }
         self.fuel.get().unwrap_or(FUEL)
     }
 }
@@ -2607,6 +2615,7 @@ impl Runtime<'_> {
             global: realm.current_global(),
             instance: RefCell::new(instance),
             reserved,
+            number: crate::wasm::tier::next_instance(),
         });
         let instance_cell = realm.new_wasm_cell(
             Some(Slot::Instance(Rc::clone(&data))),

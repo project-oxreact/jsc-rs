@@ -1,0 +1,3 @@
+36142
+RuntimeError: Division by zero (evaluating 'x.divide(1, 0)')
+RuntimeError: Integer overflow (evaluating 'x.divide(-2147483648, -1)')

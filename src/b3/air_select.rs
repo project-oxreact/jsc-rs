@@ -3376,6 +3376,9 @@ pub fn select_lowering_plan_to_air_with_options(
                     let reg = b3_val
                         .as_argument_reg()
                         .ok_or(ValueError::BadPayload { opcode })?;
+                    if reg.index() >= GPR_COUNT {
+                        return Err(ValueError::BadPayload { opcode });
+                    }
                     let r_idx = u32::from(reg.index());
                     let src = Tmp::gp(r_idx);
                     ctx.precolored_gprs.insert(src, r_idx);

@@ -113,7 +113,7 @@ pub(crate) fn splice(
         effects::memory(*effect, &mut types)?;
         let ty = types.first()?.physical();
         let mut result =
-            proc.add_argument_reg(at, crate::b3::Reg::gpr(u8::try_from(inputs).ok()?)?);
+            proc.add_argument_reg(at, crate::b3::Reg::slot(u8::try_from(inputs).ok()?));
         if matches!(ty, Type::Int32 | Type::Float) {
             result = proc.add_trunc(at, result).ok()?;
         }
@@ -186,7 +186,7 @@ impl Hot {
             functions: &pool.functions,
             inline: store.is_none().then_some((site.call, callee)),
         };
-        let mut plan = lower(caller, &ctx)?;
+        let mut plan = lower(caller, &ctx).ok()?;
         let block = plan.blocks.get_mut(&site.start)?;
         // A synthetic jump to the next leader has no terminal instruction
         // in the original bytecode. Check the entire prefix in that case.
@@ -239,7 +239,7 @@ impl Hot {
                 return None;
             };
             if site.start >= site.call
-                || plan.immutable & 1u16.checked_shl(local)? == 0
+                || plan.immutable & (1 as Mask).checked_shl(local)? == 0
                 || pool.memory.is_shared()
             {
                 return None;

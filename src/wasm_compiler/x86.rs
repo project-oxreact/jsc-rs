@@ -91,6 +91,75 @@ fn checked_div(enc: &mut X86_64Encoder, pc: u32, remainder: bool) -> Option<()> 
     Some(())
 }
 
+// As `checked_div` for i64, whose limit does not fit an immediate.
+fn checked_div64(enc: &mut X86_64Encoder, pc: u32, remainder: bool) -> Option<()> {
+    let origin = i32::try_from(pc.checked_mul(4)?).ok()?;
+    enc.testq_rr(Rcx, Rcx);
+    let nonzero = enc.jne_rel32();
+    enc.movl_i32r(origin | 2, Rax);
+    enc.ret();
+    enc.patch_rel32(nonzero, enc.len()).ok()?;
+    enc.movq_i64r(u64::MAX, Rdx);
+    enc.cmpq_rr(Rdx, Rcx);
+    let safe = enc.jne_rel32();
+    if remainder {
+        enc.xorl_rr(Rax, Rax);
+    } else {
+        enc.movq_i64r(1 << 63, Rdx);
+        enc.cmpq_rr(Rdx, Rax);
+        let valid = enc.jne_rel32();
+        enc.movl_i32r(origin | 3, Rax);
+        enc.ret();
+        enc.patch_rel32(valid, enc.len()).ok()?;
+        // MIN is excluded, so negating is the quotient by -1.
+        enc.append_raw_verified_fast_path(&[0x48, 0xf7, 0xd8]); // neg rax
+    }
+    let done = enc.jmp_rel32();
+    enc.patch_rel32(safe, enc.len()).ok()?;
+    enc.append_raw_verified_fast_path(&[0x48, 0x99, 0x48, 0xf7, 0xf9]); // cqo; idiv rcx
+    if remainder {
+        enc.movq_rr(Rdx, Rax);
+    }
+    enc.patch_rel32(done, enc.len()).ok()?;
+    Some(())
+}
+
+// `f32.min` and its kin, bit for bit as the interpreter: a NaN operand is
+// quieted by an addition, and of two zeros the negative one is the smaller.
+fn min_max(enc: &mut X86_64Encoder, double: bool, max: bool) -> Option<()> {
+    use super::x86_64::Condition as C;
+    use super::x86_64::Xmm::{Xmm0, Xmm1};
+    enc.movq_gpr_xmm(Rax, Xmm0);
+    enc.movq_gpr_xmm(Rcx, Xmm1);
+    ucomis(enc, double);
+    let unordered = enc.jcc_rel32_cond(C::Parity);
+    let ordered = enc.jne_rel32();
+    // Equal: or the sign bits for the minimum, and them for the maximum.
+    enc.append_raw_verified_fast_path(&[0x0f, if max { 0x54 } else { 0x56 }, 0xc1]);
+    let equal = enc.jmp_rel32();
+    enc.patch_rel32(unordered, enc.len()).ok()?;
+    let prefix = if double { 0xf2 } else { 0xf3 };
+    enc.append_raw_verified_fast_path(&[prefix, 0x0f, 0x58, 0xc1]); // adds
+    let nan = enc.jmp_rel32();
+    enc.patch_rel32(ordered, enc.len()).ok()?;
+    enc.append_raw_verified_fast_path(&[prefix, 0x0f, if max { 0x5f } else { 0x5d }, 0xc1]);
+    enc.patch_rel32(equal, enc.len()).ok()?;
+    enc.patch_rel32(nan, enc.len()).ok()?;
+    enc.movq_xmm_gpr(Xmm0, Rax);
+    if !double {
+        enc.movl_rr(Rax, Rax);
+    }
+    Some(())
+}
+
+// Sets the flags as `xmm0 - xmm1` would; all of ZF, PF and CF if either is NaN.
+fn ucomis(enc: &mut X86_64Encoder, double: bool) {
+    if double {
+        enc.append_raw_verified_fast_path(&[0x66]);
+    }
+    enc.append_raw_verified_fast_path(&[0x0f, 0x2e, 0xc1]);
+}
+
 use crate::b3::{BlockId, Opcode::*, Procedure, Type, ValueId};
 
 // The outer dispatcher handles the next transfer when the allowance
@@ -220,8 +289,34 @@ impl Leaf {
         })
     }
 
+    /// Names what keeps a block out of machine code.
+    pub(crate) fn refusal(
+        proc: &Procedure,
+        block: BlockId,
+        inputs: usize,
+        outputs: &[ValueId],
+    ) -> String {
+        let Some(ids) = proc.get_block_values(block) else {
+            return "block".to_string();
+        };
+        if ids.len() < 2 {
+            return "empty".to_string();
+        }
+        if ids.len() > 512 {
+            return "block-size".to_string();
+        }
+        let mut last = None;
+        match Self::body_forwarded(proc, ids, inputs, outputs, Handoff::default(), &mut last) {
+            Some(_) => "mapping".to_string(),
+            None => match last {
+                Some((opcode, ty)) => format!("{opcode:?}:{ty:?}"),
+                None => "block".to_string(),
+            },
+        }
+    }
+
     fn body(proc: &Procedure, ids: &[ValueId], inputs: usize, outputs: &[ValueId]) -> Option<Body> {
-        Self::body_forwarded(proc, ids, inputs, outputs, Handoff::default())
+        Self::body_forwarded(proc, ids, inputs, outputs, Handoff::default(), &mut None)
     }
     fn body_forwarded(
         proc: &Procedure,
@@ -229,6 +324,7 @@ impl Leaf {
         inputs: usize,
         outputs: &[ValueId],
         handoff: Handoff<'_>,
+        last: &mut Option<(crate::b3::Opcode, Type)>,
     ) -> Option<Body> {
         if handoff.take_rax && proc.get_value(*ids.first()?)?.as_argument_reg()?.index() != 0 {
             return None;
@@ -242,6 +338,14 @@ impl Leaf {
         let mut enc = X86_64Encoder::new();
         for (slot, &id) in ids.iter().enumerate() {
             let v = proc.get_value(id)?;
+            // For `refusal`: the value the emitter was on when it gave up.
+            *last = Some((
+                v.opcode(),
+                v.children()
+                    .first()
+                    .and_then(|&child| proc.get_value(child))
+                    .map_or(v.ty(), |child| child.ty()),
+            ));
             let mut load = |enc: &mut X86_64Encoder, index: usize, dst: Gpr| -> Option<()> {
                 let child = v.children().get(index)?.index().checked_sub(start)? as usize;
                 if let Some(reg) = places.get(child)?.reg {
@@ -296,6 +400,76 @@ impl Leaf {
                     if matches!(v.opcode(), Trunc | ZExt32) {
                         enc.movl_rr(Rax, Rax);
                     }
+                }
+                Equal | NotEqual | GreaterThan | GreaterEqual | LessThan | LessEqual
+                    if matches!(proc.get_value(v.child(0))?.ty(), Type::Float | Type::Double) =>
+                {
+                    use super::x86_64::Condition as C;
+                    use super::x86_64::Xmm::{Xmm0, Xmm1};
+                    let double = proc.get_value(v.child(0))?.ty() == Type::Double;
+                    // "Above" is false for unordered operands, so the lesser
+                    // comparisons are the greater ones with operands swapped.
+                    let swap = matches!(v.opcode(), LessThan | LessEqual);
+                    load(&mut enc, usize::from(swap), Rax)?;
+                    load(&mut enc, usize::from(!swap), Rcx)?;
+                    enc.movq_gpr_xmm(Rax, Xmm0);
+                    enc.movq_gpr_xmm(Rcx, Xmm1);
+                    ucomis(&mut enc, double);
+                    match v.opcode() {
+                        Equal => {
+                            enc.setcc_r(C::Equal, Rax);
+                            enc.setcc_r(C::NotParity, Rcx);
+                            enc.andl_rr(Rcx, Rax);
+                        }
+                        NotEqual => {
+                            enc.setcc_r(C::NotEqual, Rax);
+                            enc.setcc_r(C::Parity, Rcx);
+                            enc.orl_rr(Rcx, Rax);
+                        }
+                        GreaterThan | LessThan => enc.setcc_r(C::Above, Rax),
+                        _ => enc.setcc_r(C::AboveOrEqual, Rax),
+                    }
+                    enc.movzbl_rr(Rax, Rax);
+                }
+                FMin | FMax => {
+                    load(&mut enc, 0, Rax)?;
+                    load(&mut enc, 1, Rcx)?;
+                    min_max(&mut enc, v.ty() == Type::Double, v.opcode() == FMax)?;
+                }
+                Clz | Ctz => {
+                    load(&mut enc, 0, Rax)?;
+                    let wide = v.ty() == Type::Int64;
+                    let bits = if wide { 64 } else { 32 };
+                    if wide {
+                        enc.testq_rr(Rax, Rax);
+                    } else {
+                        enc.testl_rr(Rax, Rax);
+                    }
+                    let zero = enc.je_rel32();
+                    if wide {
+                        enc.append_raw_verified_fast_path(&[0x48]);
+                    }
+                    // bsr or bsf rax, rax
+                    let scan = if v.opcode() == Clz { 0xbd } else { 0xbc };
+                    enc.append_raw_verified_fast_path(&[0x0f, scan, 0xc0]);
+                    if v.opcode() == Clz {
+                        enc.xorl_ir(bits - 1, Rax);
+                    }
+                    let done = enc.jmp_rel32();
+                    enc.patch_rel32(zero, enc.len()).ok()?;
+                    enc.movl_i32r(bits, Rax);
+                    enc.patch_rel32(done, enc.len()).ok()?;
+                }
+                Popcount => {
+                    if !std::arch::is_x86_feature_detected!("popcnt") {
+                        return None;
+                    }
+                    load(&mut enc, 0, Rax)?;
+                    enc.append_raw_verified_fast_path(match v.ty() {
+                        Type::Int32 => &[0xf3, 0x0f, 0xb8, 0xc0],
+                        Type::Int64 => &[0xf3, 0x48, 0x0f, 0xb8, 0xc0],
+                        _ => return None,
+                    });
                 }
                 Equal | NotEqual | Above | AboveEqual | Below | BelowEqual | GreaterThan
                 | GreaterEqual | LessThan | LessEqual => {
@@ -470,6 +644,10 @@ impl Leaf {
                         (Type::Int32, op @ (Div | Mod)) => {
                             traps = true;
                             checked_div(&mut enc, v.origin().bytecode_index()?, op == Mod)?
+                        }
+                        (Type::Int64, op @ (Div | Mod)) => {
+                            traps = true;
+                            checked_div64(&mut enc, v.origin().bytecode_index()?, op == Mod)?
                         }
                         (width @ (Type::Int32 | Type::Int64), op @ (UDiv | UMod)) => {
                             traps = true;

@@ -4,6 +4,7 @@
 //! Generated instructions only touch constant offsets in scratch.
 use super::*;
 use crate::baseline::platform::{CTX_EXIT_KIND_OFFSET, CTX_EXIT_PC_OFFSET};
+use crate::wasm_compiler::{Mask, SLOTS};
 use crate::wasm_exec::Memory;
 
 const LIMIT: usize = 64;
@@ -15,7 +16,7 @@ struct Base {
 }
 
 impl Base {
-    fn fold(proc: &Procedure, mut id: ValueId, immutable: u16) -> Option<Self> {
+    fn fold(proc: &Procedure, mut id: ValueId, immutable: Mask) -> Option<Self> {
         let mut add = 0u32;
         for _ in 0..8 {
             let v = proc.get_value(id)?;
@@ -38,7 +39,7 @@ impl Base {
                 Trunc => {
                     let arg = proc.get_value(v.child(0))?;
                     let slot = arg.as_argument_reg()?.index() as usize;
-                    if immutable & 1u16.checked_shl(slot as u32)? == 0 {
+                    if immutable & (1 as Mask).checked_shl(slot as u32)? == 0 {
                         return None;
                     }
                     return Some(Self {
@@ -74,7 +75,7 @@ impl Span {
         old: Option<Self>,
         proc: &Procedure,
         b: &Block,
-        immutable: u16,
+        immutable: Mask,
         previous: Option<&Block>,
     ) -> Option<(Self, usize)> {
         let (store, width, _) = WordAccess::template(b.exit)?;
@@ -86,7 +87,7 @@ impl Span {
             // under a load or global operation. Follow only a proven single predecessor and
             // only the slots below its operands, never a loaded result.
             let previous = previous?;
-            let carried = Base::fold(proc, addr, u16::MAX)?;
+            let carried = Base::fold(proc, addr, Mask::MAX)?;
             let consumed = match previous.exit {
                 Op::GlobalGet(..) => 0,
                 Op::GlobalSet(..) => 1,
@@ -126,14 +127,14 @@ impl Span {
         &mut self,
         caller: &Procedure,
         args: &[ValueId],
-        immutable: u16,
+        immutable: Mask,
     ) -> Option<bool> {
         if let Some(i) = self.base.slot {
-            let base = Base::fold(caller, *args.get(i)?, u16::MAX)?;
+            let base = Base::fold(caller, *args.get(i)?, Mask::MAX)?;
             self.caller_add = base.add;
             self.base.slot = base.slot;
             if let Some(slot) = base.slot {
-                return Some(immutable & 1u16.checked_shl(slot as u32)? != 0);
+                return Some(immutable & (1 as Mask).checked_shl(slot as u32)? != 0);
             }
         }
         Some(true)
@@ -259,7 +260,7 @@ impl Linker {
             self.enc.movq_mr((value * 8) as i32, R9, Rax);
         }
         sources.pop()?;
-        let disp = i32::try_from((self.scratch + 16) * 8 + pos).ok()?;
+        let disp = i32::try_from((self.scratch + SLOTS) * 8 + pos).ok()?;
         // The checked interval is already in fixed scratch slots.
         // Encode its displacement once; keep the frame base unchanged
         // throughout a mixed-width loop. Only transform the closed

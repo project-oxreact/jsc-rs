@@ -396,6 +396,8 @@ mod table_import_tests;
 mod table_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) mod tier_differential_tests;
 
 pub use host::{
     Caller, HostError, HostErrorKind, HostFunction, Imports, LinkError, LinkErrorKind, Origin,
@@ -1244,6 +1246,18 @@ impl Instance {
         crate::wasm_compiler::report(&self.funcs)
     }
 
+    /// What the tier did with each function the module defines.
+    pub fn b3_functions(&self) -> Vec<crate::wasm_compiler::FunctionReport> {
+        self.b3_reports().collect()
+    }
+
+    /// [`b3_functions`](Instance::b3_functions), one row at a time.
+    pub(crate) fn b3_reports(
+        &self,
+    ) -> impl Iterator<Item = crate::wasm_compiler::FunctionReport> + '_ {
+        crate::wasm_compiler::functions(&self.funcs, self.linked.type_ids.len())
+    }
+
     /// Instantiates an import-free `bytes` with the default [`Limits`]. A
     /// module that imports anything is refused as unsupported; use
     /// [`with_imports`](Instance::with_imports) to link it.
@@ -1322,7 +1336,13 @@ impl Instance {
             let mut prepared = prepared;
             // Keep cold JS-created modules interpreted. Entries and
             // successfully charged loop edges share the profile.
-            prepared.enable_hot_b3(8);
+            if crate::wasm::tier::compiled_tier() {
+                prepared.enable_hot_b3(8);
+            }
+            #[cfg(test)]
+            if let Some(threshold) = tier_differential_tests::HOT_THRESHOLD.get() {
+                prepared.enable_hot_b3(threshold);
+            }
             prepared
         };
         Ok(prepared)
@@ -1607,6 +1627,11 @@ impl Prepared {
     /// Installed functions and actual block entries since installation.
     pub fn b3_report(&self) -> crate::wasm_compiler::Report {
         crate::wasm_compiler::report(&self.funcs)
+    }
+
+    /// What the tier did with each function the module defines.
+    pub fn b3_functions(&self) -> Vec<crate::wasm_compiler::FunctionReport> {
+        crate::wasm_compiler::functions(&self.funcs, self.linked.type_ids.len()).collect()
     }
 
     /// Applies the element and data segments and runs the start function,

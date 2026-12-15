@@ -3,13 +3,17 @@
 //!
 //! A plan owns immutable SSA and frame recipes, never instance data. Each
 //! block imports canonical slots and publishes parallel copies at its exit.
-//! The runtime keeps ownership of fuel, traps, memory and host transitions.
-//! Unsupported functions are declined before their first instruction.
+//! The runtime keeps ownership of fuel, traps, memory and host transitions:
+//! an instruction with no B3 form ends its block and is performed by the
+//! shared dispatcher. A function is refused only as a whole, before its first
+//! instruction, and the reason is kept for [`FunctionReport`].
 
 mod effects;
 mod hot;
+mod report;
 pub(crate) use hot::{Hot, configure};
 pub use hot::{OsrPoint, Profile, TrapPoint};
+pub use report::{Decline, FunctionReport, FunctionTier};
 mod execute;
 
 /// Owned by one dispatch turn. Reused across loop backedges and dropped
@@ -31,7 +35,7 @@ mod scalar;
 pub(crate) mod transfer;
 use std::collections::BTreeMap;
 
-use crate::b3::{BlockId, GPR_COUNT, Origin, Procedure, Type, ValueId};
+use crate::b3::{BlockId, Origin, Procedure, Type, ValueId};
 use crate::wasm_exec::{
     Signatures,
     compile::{Func, Op},
@@ -39,6 +43,10 @@ use crate::wasm_exec::{
 use crate::wasm_module::ValueType;
 use std::cell::Cell;
 
+/// The most parameter, local and operand slots a block passes on.
+pub(crate) const SLOTS: usize = 64;
+/// A set of those slots.
+pub(crate) type Mask = u64;
 const MAX_OPS: usize = 4096;
 const MAX_NODES: usize = 8192;
 // Cap both the work spent inspecting bodies and the resident graph
@@ -128,36 +136,44 @@ impl Report {
         self.native_entries = self.native_entries.saturating_add(leaf.entries.get());
     }
 }
+pub(crate) use report::functions;
 pub(crate) fn report(funcs: &[Func]) -> Report {
     let mut out = Report::default();
     for f in funcs {
         if let Some(plan) = f.plan.borrow().as_ref() {
-            out.compiled_functions += 1;
-            out.blocks += plan.proc.block_len();
-            out.nodes += plan.proc.len();
-            #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
-            for leaf in plan.native.values() {
-                out.leaf(leaf);
-            }
-            #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
-            if let Some(region) = &plan.region {
-                region.report(&mut out);
-            }
-            #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
-            for site in plan.indirect.values() {
-                site.report(&mut out);
-            }
-            #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
-            for site in plan.direct.values() {
-                site.report(&mut out);
-            }
-            out.safepoints += plan.safepoints.len();
-            out.ir_entries = out.ir_entries.saturating_add(plan.ir_entries.get());
+            plan.tally(&mut out);
         } else {
             out.interpreted_functions += 1;
         }
     }
     out
+}
+
+impl Plan {
+    /// Adds what was emitted for one function and what of it has run.
+    fn tally(&self, out: &mut Report) {
+        out.compiled_functions += 1;
+        out.blocks += self.proc.block_len();
+        out.nodes += self.proc.len();
+        #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+        for leaf in self.native.values() {
+            out.leaf(leaf);
+        }
+        #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+        if let Some(region) = &self.region {
+            region.report(out);
+        }
+        #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+        for site in self.indirect.values() {
+            site.report(out);
+        }
+        #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+        for site in self.direct.values() {
+            site.report(out);
+        }
+        out.safepoints += self.safepoints.len();
+        out.ir_entries = out.ir_entries.saturating_add(self.ir_entries.get());
+    }
 }
 
 pub(crate) fn install(funcs: &mut [Func], types: &Signatures, imports: &[u32]) -> Report {
@@ -201,15 +217,22 @@ fn install_with_budget(funcs: &mut [Func], ctx: &Context<'_>, budget: usize) {
             continue;
         }
         let Some(left) = work.checked_sub(f.code.len() + 1) else {
+            f.declined.replace(Some(Decline::Budget));
             continue;
         };
         work = left;
-        if let Some(plan) = lower(f, ctx) {
-            let Some(left) = nodes.checked_sub(plan.proc.len()) else {
-                break;
-            };
-            nodes = left;
-            *f.plan.get_mut() = Some(Box::new(plan));
+        match lower(f, ctx) {
+            Ok(plan) => {
+                let Some(left) = nodes.checked_sub(plan.proc.len()) else {
+                    f.declined.replace(Some(Decline::Budget));
+                    break;
+                };
+                nodes = left;
+                *f.plan.get_mut() = Some(Box::new(plan));
+            }
+            Err(why) => {
+                f.declined.replace(Some(why));
+            }
         }
     }
 }
@@ -256,6 +279,13 @@ fn emit_leaves(plan: &mut Plan, available: &mut usize, memory: &crate::wasm_exec
         }
         if let std::collections::btree_map::Entry::Vacant(entry) = plan.native.entry(pc) {
             let Some(leaf) = compile_leaf(&plan.proc, pc, block) else {
+                let why = crate::baseline::wasm_native::Leaf::refusal(
+                    &plan.proc,
+                    block.id,
+                    block.inputs,
+                    &block.outputs,
+                );
+                plan.unemitted.insert(pc, why);
                 continue;
             };
             entry.insert(leaf);
@@ -280,7 +310,7 @@ fn compile_leaf(
 }
 pub(crate) struct Plan {
     #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
-    immutable: u16,
+    immutable: Mask,
     #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
     region: Option<crate::baseline::wasm_native::Region>,
     #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
@@ -289,6 +319,9 @@ pub(crate) struct Plan {
     indirect: BTreeMap<usize, hot::indirect::Site>,
     #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
     native: BTreeMap<usize, crate::baseline::wasm_native::Leaf>,
+    /// Blocks with no machine code of their own, and why.
+    #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+    unemitted: BTreeMap<usize, String>,
     proc: Procedure,
     blocks: BTreeMap<usize, Block>,
     ir_entries: Cell<u64>,
@@ -350,11 +383,11 @@ struct Context<'a> {
 #[derive(Clone, Copy)]
 pub(crate) struct Roots {
     len: usize,
-    mask: u16,
+    mask: Mask,
 }
 impl Roots {
     fn new(slots: &[Slot]) -> Option<Self> {
-        if slots.len() > 16 {
+        if slots.len() > SLOTS {
             return None;
         }
         let mut mask = 0;
@@ -379,6 +412,21 @@ impl Plan {
         self.native.get(&pc)
     }
 
+    /// Why the block at `_pc` runs in the portable evaluator.
+    fn evaluated_reason(&self, _pc: usize) -> String {
+        #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+        {
+            self.unemitted
+                .get(&_pc)
+                .cloned()
+                .unwrap_or_else(|| "allowance".to_string())
+        }
+        #[cfg(not(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64")))]
+        {
+            "no-backend".to_string()
+        }
+    }
+
     pub(crate) fn is_native(&self, _pc: usize) -> bool {
         #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
         {
@@ -394,32 +442,103 @@ impl Plan {
         self.safepoints.get(&resume).copied()
     }
 }
-fn lower(f: &Func, ctx: &Context<'_>) -> Option<Plan> {
-    let slots = f.params as usize + f.locals as usize;
-    if slots > GPR_COUNT as usize
-        || f.code.len() > MAX_OPS
-        || f.targets.len() > 256
-        || !f.handlers.is_empty()
-    {
-        return None;
-    }
-    let sig = ctx.types.of(f.type_id)?;
-    let mut input = Vec::new();
-    for i in 0..f.params as usize {
-        input.push(slot(sig.slot(false, i)?.coarse()?));
-    }
-    for &ty in &f.local_types {
-        input.push(Slot::Number(match ty {
-            0x7f => Type::Int32,
-            0x7e => Type::Int64,
-            0x7d => Type::Float,
-            0x7c => Type::Double,
-            0x63 | 0x64 | 0x69 | 0x74 | 0x6f | 0x70 => {
-                input.push(Slot::Reference);
-                continue;
+/// How many instructions a loop needs for each one it sends to the dispatcher
+/// before machine code around them pays for entering and leaving it. Measured
+/// in release shells: a loop of 11 instructions with one atomic ran 5% slower
+/// compiled than interpreted, one of 16 ran 7% faster.
+const INSTRUCTIONS_PER_STEP: usize = 12;
+
+/// Whether every innermost loop, or the whole body if there is none, hands the
+/// dispatcher so much that compiling it would slow it down. Loads, stores and
+/// calls are not counted: they have faster paths of their own.
+fn step_bound(f: &Func) -> bool {
+    let step = |op: &Op| {
+        matches!(
+            op,
+            Op::VectorSelect
+                | Op::Simd(_)
+                | Op::SimdLane { .. }
+                | Op::SimdLoad { .. }
+                | Op::SimdStore { .. }
+                | Op::SimdAccessLane { .. }
+                | Op::VectorGlobalGet(_)
+                | Op::VectorGlobalSet(_)
+                | Op::Atomic { .. }
+                | Op::Wide(_)
+                | Op::Gc(_)
+                | Op::TypeCheck { .. }
+                | Op::BrOnNull { .. }
+                | Op::BrOnCast { .. }
+                | Op::RefEq
+                | Op::RefNonNull
+                | Op::RefI31
+                | Op::I31Get { .. }
+                | Op::Throw { .. }
+                | Op::ThrowRef
+                | Op::Rethrow(_)
+        )
+    };
+    // The instructions from each loop's head to its backward branch.
+    let mut loops = Vec::new();
+    for (pc, op) in f.code.iter().enumerate() {
+        let mut back = |target: u32| {
+            if target as usize <= pc {
+                loops.push((target as usize, pc));
             }
-            _ => return None,
-        }));
+        };
+        match *op {
+            Op::Br(b) | Op::BrIf(b) => back(b.target),
+            Op::Jump(target) | Op::IfFalse(target) => back(target),
+            Op::BrOnNull { branch, .. } | Op::BrOnCast { branch, .. } => back(branch.target),
+            Op::BrTable { start, count } => (0..=count)
+                .filter_map(|i| f.targets.get(start as usize + i as usize))
+                .for_each(|b| back(b.target)),
+            _ => {}
+        }
     }
-    flow::graph(f, &sig, input, ctx)
+    let inner: Vec<_> = loops
+        .iter()
+        .filter(|&&(start, end)| {
+            !loops
+                .iter()
+                .any(|&(s, e)| (s, e) != (start, end) && s >= start && e <= end)
+        })
+        .copied()
+        .collect();
+    let dense = |start: usize, end: usize| {
+        f.code.get(start..=end).is_some_and(|code| {
+            code.iter().filter(|op| step(op)).count() * INSTRUCTIONS_PER_STEP > code.len()
+        })
+    };
+    if inner.is_empty() {
+        return f.code.len().checked_sub(1).is_some_and(|end| dense(0, end));
+    }
+    inner.iter().all(|&(start, end)| dense(start, end))
+}
+
+fn lower(f: &Func, ctx: &Context<'_>) -> Result<Plan, Decline> {
+    if f.params as usize + f.locals as usize > SLOTS {
+        return Err(Decline::Slots);
+    }
+    if f.code.len() > MAX_OPS {
+        return Err(Decline::Code);
+    }
+    if f.targets.len() > 256 {
+        return Err(Decline::Targets);
+    }
+    let sig = ctx.types.of(f.type_id).ok_or(Decline::Signature)?;
+    let mut input: Vec<_> = sig.coarse(false).into_iter().map(slot).collect();
+    for &ty in &f.local_types {
+        input.push(match ty {
+            0x7f => Slot::Number(Type::Int32),
+            // A vector local is two slots, each a word.
+            0x7e | 0x7b => Slot::Number(Type::Int64),
+            0x7d => Slot::Number(Type::Float),
+            0x7c => Slot::Number(Type::Double),
+            // Every other value type a local may declare is a reference.
+            _ => Slot::Reference,
+        });
+    }
+    let mut at = flow::At::default();
+    flow::graph(f, &sig, input, ctx, &mut at).ok_or_else(|| at.decline())
 }

@@ -7,7 +7,7 @@ use super::*;
 
 pub(crate) struct Arm<'a> {
     pub selector: u32,
-    pub immutable: u16,
+    pub immutable: Mask,
     pub proc: &'a Procedure,
     pub blocks: &'a BTreeMap<usize, Block>,
     pub params: usize,
@@ -111,7 +111,7 @@ impl LoopCode {
         suffix: &Block,
         schedule: Schedule<'_>,
         memory: &crate::wasm_exec::Memory,
-        immutable: u16,
+        immutable: Mask,
     ) -> Option<Self> {
         let mut diamond = None;
         let (arms, direct, admissions) = match (schedule, prefix.exit) {
@@ -486,7 +486,7 @@ impl LoopCode {
             direct,
             admissions,
             repeat_limit,
-            words: scratch + 16 + span.map_or(0, Span::words),
+            words: scratch + SLOTS + span.map_or(0, Span::words),
             window: span.map(|s| Window::new(s, memory)),
             cells,
             counts,

@@ -37,6 +37,11 @@ const HELP: &str =
                        Also: useWasmRelaxedSIMD, useWasmTailCalls, useWasmWideArithmetic,
                        useWasmMultiMemory, useWasmMemory64, useWasmMemoryToBufferAPIs,
                        useWasmJSStringBuiltins, useJSPI
+  --useBBQJIT=false --useOMGJIT=false
+                  Interpret WebAssembly only (either alone changes nothing)
+  --wasm-tier-report  Print what the compiled WebAssembly tier did with each
+                  function on stderr
+  --wasm-tier-all     Compile hot functions even where that is slower
   -               Read UTF-8 source from stdin";
 
 fn validate_tier_options(
@@ -579,6 +584,9 @@ fn run() -> Result<(), String> {
                     feature.set(enabled);
                 }
             }
+            Some("--wasm-tier-report") => jsc_rs::wasm::tier::report_to(print_tier_row),
+            Some("--wasm-tier-all") => jsc_rs::wasm::tier::compile_all(),
+            Some(option) if wasm_jit_option(option) => {}
             Some("--auto-jit") => auto_jit = true,
             Some("--auto-jit-stats") => auto_stats = true,
             Some("--baseline-profile") => baseline_profile = true,
@@ -874,6 +882,28 @@ fn run() -> Result<(), String> {
         }
     }
     status.map_err(|e| e.to_string())
+}
+
+/// Applies `--useBBQJIT=…` or `--useOMGJIT=…`, the reference's switches for
+/// its compiled WebAssembly tiers.
+fn wasm_jit_option(argument: &str) -> bool {
+    let Some((name, value)) = argument.strip_prefix("--").and_then(|a| a.split_once('=')) else {
+        return false;
+    };
+    let enabled = match value {
+        "true" | "1" => true,
+        "false" | "0" => false,
+        _ => return false,
+    };
+    jsc_rs::wasm::tier::set_option(name, enabled)
+}
+
+/// Writes one row of `--wasm-tier-report` as its instance goes away, in one
+/// write so that rows of agents do not mix. A closed stderr loses the row
+/// rather than the run.
+fn print_tier_row(instance: u64, function: &jsc_rs::wasm_compiler::FunctionReport) {
+    let line = format!("wasm-tier instance={instance} {function}\n");
+    let _ = io::stderr().write_all(line.as_bytes());
 }
 
 /// `--<name>=true|false` for one of the reference's WebAssembly options.

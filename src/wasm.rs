@@ -20,6 +20,7 @@ pub mod leb_decoder;
 pub mod leb_encoder;
 pub mod reader;
 pub(crate) mod simd;
+pub mod tier;
 
 pub use features::Feature;
 pub use leb_decoder::{LebInteger, SignedLeb, UnsignedLeb};

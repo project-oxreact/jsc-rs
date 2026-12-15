@@ -9,6 +9,7 @@
 //! ```
 
 use jsc_rs::compiler::{Script, compile};
+use jsc_rs::wasm_compiler::{Decline, FunctionTier};
 use jsc_rs::wasm_exec::{CallError, Instance, Trap, Value};
 use jsc_rs::wasm_validate::{ErrorKind, ValidateError, validate};
 
@@ -187,10 +188,10 @@ fn starved(instance: &mut Instance) {
 }
 
 /// The exports that make a vector, by function index: `a`, `e` and `f`.
-const VECTOR_FUNCTIONS: [u32; 3] = [0, 4, 5];
+const VECTOR_FUNCTIONS: [usize; 3] = [0, 4, 5];
 
 #[test]
-fn compiled_tiers_decline_vector_functions_and_agree_with_the_interpreter() {
+fn compiled_tiers_take_vector_functions_and_agree_with_the_interpreter() {
     let bytes = programs();
     let mut interpreter = Instance::new(&bytes).unwrap();
     let expected = run(&mut interpreter);
@@ -198,24 +199,25 @@ fn compiled_tiers_decline_vector_functions_and_agree_with_the_interpreter() {
 
     let mut compiled = Instance::new(&bytes).unwrap();
     let report = compiled.enable_b3();
-    assert!(report.compiled_functions >= 1, "{report:?}");
-    assert!(
-        report.interpreted_functions >= VECTOR_FUNCTIONS.len(),
-        "{report:?}"
-    );
+    assert_eq!(report.interpreted_functions, 0, "{report:?}");
     assert_eq!(run(&mut compiled), expected);
     starved(&mut compiled);
 
     let mut hot = Instance::new(&bytes).unwrap();
     hot.enable_hot_b3(2);
     assert_eq!(run(&mut hot), expected);
-    // The tier did take over the scalar callee, so declining the others is a choice it made.
-    let scalar = hot.b3_profile(1).unwrap();
-    assert!(scalar.entries > 0 && scalar.rejections == 0, "{scalar:?}");
+    // A hot function is compiled, or refused because the dispatcher would do
+    // most of its work; no vector function is refused for being one.
+    let functions = hot.b3_functions();
     for index in VECTOR_FUNCTIONS {
-        let profile = hot.b3_profile(index).unwrap();
-        assert_eq!(profile.osr_entries, 0, "{index}: {profile:?}");
-        assert!(profile.rejections > 0, "{index}: {profile:?}");
+        let tier = &functions[index].tier;
+        assert!(
+            matches!(
+                tier,
+                FunctionTier::Compiled { .. } | FunctionTier::Declined(Decline::Steps)
+            ),
+            "{index}: {tier:?}"
+        );
     }
     starved(&mut hot);
 }

@@ -3,6 +3,11 @@
 //! accessed through State after spilling, never through a hoisted pointer.
 
 use super::*;
+use crate::wasm::{
+    atomics::Kind as AtomicKind,
+    simd::{self, Shape},
+};
+use crate::wasm_exec::gc::{self, Access};
 
 pub(super) fn memory(op: Op, layout: &mut Vec<Slot>) -> Option<()> {
     use Type::*;
@@ -76,23 +81,124 @@ pub(super) fn call(ctx: &Context<'_>, op: Op, layout: &mut Vec<Slot>) -> Option<
     };
     let sig = ctx.types.of(ty)?;
     let split = layout.len().checked_sub(count as usize)?;
-    for (i, &actual) in layout[split..].iter().enumerate() {
-        if actual != slot(sig.slot(false, i)?.coarse()?) {
-            return None;
-        }
-    }
-    if sig.slot(false, count as usize).is_some() {
+    // A vector is two words in both lists.
+    if !sig
+        .coarse(false)
+        .into_iter()
+        .map(slot)
+        .eq(layout[split..].iter().copied())
+    {
         return None;
     }
     layout.truncate(split);
     let roots = Roots::new(layout)?;
-    for i in 0..=GPR_COUNT as usize {
-        let Some(result) = sig.slot(true, i) else {
-            return Some((tail, roots));
-        };
-        layout.push(slot(result.coarse()?));
+    layout.extend(sig.coarse(true).into_iter().map(slot));
+    (layout.len() <= SLOTS).then_some((tail, roots))
+}
+
+/// Types the continuation of an instruction that the dispatcher performs as
+/// one step. `pc` is its index in `f`. The roots are returned for those that
+/// can suspend the frame.
+pub(super) fn step(f: &Func, pc: usize, op: Op, layout: &mut Vec<Slot>) -> Option<Option<Roots>> {
+    use Type::*;
+    const WORD: Slot = Slot::Number(Int32);
+    const WIDE: Slot = Slot::Number(Int64);
+    const VECTOR: [Slot; 2] = [WIDE, WIDE];
+    let mut apply = |pops: usize, pushes: &[Slot]| -> Option<()> {
+        layout.truncate(layout.len().checked_sub(pops)?);
+        layout.extend_from_slice(pushes);
+        Some(())
+    };
+    match op {
+        Op::Numeric(_) | Op::TruncSat(_) => numeric(op, layout)?,
+        Op::Load { .. }
+        | Op::Store { .. }
+        | Op::MemorySize
+        | Op::MemoryGrow
+        | Op::MemoryInit(_)
+        | Op::MemoryCopy
+        | Op::MemoryFill
+        | Op::DataDrop(_) => memory(op, layout)?,
+        // A wide instruction's operands and results are pairs of words.
+        Op::Wide(19 | 20) => apply(4, &VECTOR)?,
+        Op::Wide(_) => apply(2, &VECTOR)?,
+        Op::VectorSelect => apply(5, &VECTOR)?,
+        Op::Simd(sub) => match simd::shape(u32::from(sub))? {
+            Shape::Splat(_) => apply(1, &VECTOR)?,
+            Shape::Unary => apply(2, &VECTOR)?,
+            Shape::Binary => apply(4, &VECTOR)?,
+            Shape::Ternary | Shape::Shuffle => apply(6, &VECTOR)?,
+            Shape::Shift => apply(3, &VECTOR)?,
+            Shape::Test => apply(2, &[WORD])?,
+            _ => return None,
+        },
+        Op::SimdLane { op, .. } => match simd::shape(u32::from(op))? {
+            Shape::Replace { .. } => apply(3, &VECTOR)?,
+            Shape::Extract { .. } => {
+                let result = match op {
+                    0x1d => WIDE,
+                    0x1f => Slot::Number(Float),
+                    0x21 => Slot::Number(Double),
+                    _ => WORD,
+                };
+                apply(2, &[result])?;
+            }
+            _ => return None,
+        },
+        Op::SimdLoad { .. } => apply(1, &VECTOR)?,
+        Op::SimdStore { .. } => apply(3, &[])?,
+        Op::SimdAccessLane { store: true, .. } => apply(3, &[])?,
+        Op::SimdAccessLane { store: false, .. } => apply(3, &VECTOR)?,
+        Op::VectorGlobalGet(_) => apply(0, &VECTOR)?,
+        Op::VectorGlobalSet(_) => apply(2, &[])?,
+        Op::Atomic { atomic, .. } => {
+            let value = if atomic.wide { WIDE } else { WORD };
+            match atomic.kind {
+                AtomicKind::Load => apply(1, &[value])?,
+                AtomicKind::Store => apply(2, &[])?,
+                AtomicKind::Rmw(_) => apply(2, &[value])?,
+                AtomicKind::Notify => apply(2, &[WORD])?,
+                AtomicKind::CompareExchange => apply(3, &[value])?,
+                AtomicKind::Wait => apply(3, &[WORD])?,
+                AtomicKind::Fence => {}
+            }
+        }
+        Op::TypeCheck { cast, .. } => apply(1, &[if cast { Slot::Reference } else { WORD }])?,
+        Op::RefEq => apply(2, &[WORD])?,
+        Op::RefNonNull | Op::RefI31 => apply(1, &[Slot::Reference])?,
+        Op::I31Get { .. } => apply(1, &[WORD])?,
+        Op::Gc(inner) => {
+            let at = f
+                .gc_effects
+                .binary_search_by_key(&pc, |effect| effect.pc)
+                .ok()?;
+            let effect = f.gc_effects.get(at)?;
+            let read = |access: Access| match access {
+                Access::I8 | Access::I16 => Some(vec![WORD]),
+                Access::Word => Some(vec![slot(effect.word?)]),
+                Access::Ref | Access::Func => Some(vec![Slot::Reference]),
+                Access::Vector => Some(VECTOR.to_vec()),
+            };
+            let pushes = match inner {
+                gc::Op::StructNew { .. }
+                | gc::Op::ArrayNew { .. }
+                | gc::Op::ArrayNewFixed { .. }
+                | gc::Op::ArrayNewData { .. }
+                | gc::Op::ArrayNewElem { .. } => vec![Slot::Reference],
+                gc::Op::StructGet { access, .. } | gc::Op::ArrayGet { access, .. } => read(access)?,
+                gc::Op::ArrayLen => vec![WORD],
+                gc::Op::StructSet { .. }
+                | gc::Op::ArraySet { .. }
+                | gc::Op::ArrayFill { .. }
+                | gc::Op::ArrayCopy { .. }
+                | gc::Op::ArrayInitData { .. }
+                | gc::Op::ArrayInitElem { .. } => vec![],
+            };
+            apply(effect.pops as usize, &pushes)?;
+        }
+        _ => return resource(op, layout),
     }
-    None
+    Some(None)
 }
 
 // Operations without an equivalent B3 node use explicit runtime exits.

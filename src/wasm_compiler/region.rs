@@ -9,7 +9,7 @@ use super::*;
 mod cells;
 #[path = "window.rs"]
 mod window;
-use crate::wasm_compiler::{Block, Report, transfer::Edge};
+use crate::wasm_compiler::{Block, Mask, Report, SLOTS, transfer::Edge};
 use crate::wasm_exec::compile::Op;
 use cells::Cells;
 use std::collections::{BTreeMap, BTreeSet};
@@ -190,7 +190,7 @@ impl Linker {
         blocks: &BTreeMap<usize, Block>,
     ) -> Option<()> {
         let (dest, paid) = target(edge, next)?;
-        if edge.sources.len() != blocks.get(&dest)?.inputs || edge.sources.len() > 16 {
+        if edge.sources.len() != blocks.get(&dest)?.inputs || edge.sources.len() > SLOTS {
             return None;
         }
         // Effects, calls and unsupported arithmetic remain independent
@@ -230,7 +230,7 @@ impl Region {
     pub(crate) fn compile(
         proc: &Procedure,
         blocks: &BTreeMap<usize, Block>,
-        immutable: u16,
+        immutable: Mask,
         memory: &crate::wasm_exec::Memory,
     ) -> Option<Self> {
         if blocks.len() > 32 || proc.len() > 1024 {
@@ -365,7 +365,7 @@ impl Region {
             alias_exits: Cell::new(0),
             entries,
             exits: linker.exits,
-            words: scratch + 16 + span.map_or(0, Span::words),
+            words: scratch + SLOTS + span.map_or(0, Span::words),
             window: span.map(|s| Window::new(s, memory)),
             reuses,
             calls: Cell::new(0),

@@ -17,7 +17,7 @@ pub(super) fn arguments(p: &mut Procedure, input: &[Slot], at: Origin) -> Option
         .enumerate()
         .map(|(i, &ty)| {
             let ty = ty.physical();
-            let mut id = p.add_argument_reg(at, Reg::gpr(u8::try_from(i).ok()?)?);
+            let mut id = p.add_argument_reg(at, Reg::slot(u8::try_from(i).ok()?));
             if matches!(ty, Type::Int32 | Type::Float) {
                 id = p.add_trunc(at, id).ok()?;
             }
@@ -37,6 +37,8 @@ pub(super) fn emit(
     refs: &mut BTreeSet<ValueId>,
 ) -> Option<()> {
     let id = match op {
+        // Half of a vector constant: a word like any other.
+        Op::VectorHalf(word) => p.add_const64(at, word as i64),
         Op::Const(value) => {
             let id = p.add_const64(at, value as i64);
             refs.insert(id);
@@ -253,6 +255,16 @@ fn numeric(p: &mut Procedure, v: &mut Vec<ValueId>, n: u8, at: Origin) -> Option
         0x8f | 0x9d => p.add_ftrunc(at, b),
         0x91 | 0x9f => p.add_sqrt(at, b),
         0xa7 => p.add_trunc(at, b),
+        // An unsigned i32 is a nonnegative i64, so the signed conversion of
+        // its zero extension rounds as the unsigned one does.
+        0xb3 => {
+            let wide = p.add_zext32(at, b).ok()?;
+            p.add_itof(at, wide)
+        }
+        0xb8 => {
+            let wide = p.add_zext32(at, b).ok()?;
+            p.add_itod(at, wide)
+        }
         0xac => p.add_sext32(at, b),
         0xad => p.add_zext32(at, b),
         0xb2 | 0xb4 => p.add_itof(at, b),

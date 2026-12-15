@@ -350,6 +350,14 @@ impl Reg {
         }
     }
 
+    /// A block input of the WebAssembly tier. That tier reads inputs from a
+    /// word array rather than from registers, so a block may have more of them
+    /// than there are registers. Instruction selection refuses an index of
+    /// [`GPR_COUNT`] or more.
+    pub const fn slot(index: u8) -> Reg {
+        Reg { index }
+    }
+
     /// `Reg::isGPR()`: always true in this scalar-only port.
     pub const fn is_gpr(self) -> bool {
         true
