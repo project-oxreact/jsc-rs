@@ -408,11 +408,12 @@ impl Emitter {
                 index,
             }));
         }
-        self.thread_jumps().map_err(EmitError::InvalidStream)?;
         validate_branches(&self.code.bytes, |at| {
             self.code.out_of_line.get(&at).copied()
         })
         .map_err(EmitError::InvalidStream)?;
+        // Only after validation, so a bad target is reported as it was written.
+        self.thread_jumps().map_err(EmitError::InvalidStream)?;
         Ok(self.code)
     }
 }
