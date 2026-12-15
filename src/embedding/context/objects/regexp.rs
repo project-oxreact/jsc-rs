@@ -275,9 +275,26 @@ fn validate(pattern: &[u16], flags: Flags) -> Result<(), Failure> {
 impl OpaqueJSContext {
     fn regexp_argument(&self, id: usize) -> Result<Arc<[u16]>, Failure> {
         match self.string_input(id)? {
+            Value::Symbol(_) => Err(self.type_error(super::coerce::SYMBOL_TO_STRING)),
             Value::String(text) => Ok(text),
             value => Ok(value.text()?.as_ref().into()),
         }
+    }
+
+    fn refused_regexp(
+        &self,
+        pattern: Arc<[u16]>,
+        flags: Option<Arc<[u16]>>,
+    ) -> Result<usize, Failure> {
+        let text = |units| {
+            self.allocate(Value::String(units))
+                .ok_or(Failure::Execution)
+        };
+        let mut operands = vec![text(pattern)?];
+        if let Some(flags) = flags {
+            operands.push(text(flags)?);
+        }
+        self.construct_regexp(operands)
     }
 
     pub(in crate::embedding) fn make_regexp(&self, args: &[usize]) -> Result<usize, Failure> {
@@ -345,11 +362,24 @@ impl OpaqueJSContext {
                 }
             }
         };
-        let flags = match flags_id {
-            None => original_flags,
-            Some(id) => parse_flags(&self.regexp_argument(id)?).ok_or(Failure::Syntax)?,
+        let flags_text = match flags_id {
+            None => None,
+            Some(id) => Some(self.regexp_argument(id)?),
         };
-        validate(&raw, flags)?;
+        let flags = match &flags_text {
+            None => Some(original_flags),
+            Some(text) => parse_flags(text),
+        };
+        let checked = flags.ok_or(Failure::Syntax).and_then(|flags| {
+            validate(&raw, flags)?;
+            Ok(flags)
+        });
+        let flags = match checked {
+            Ok(flags) => flags,
+            // The engine's constructor words the SyntaxError.
+            Err(Failure::Syntax) => return self.refused_regexp(raw, flags_text),
+            Err(failure) => return Err(failure),
+        };
         self.new_live_builtin(move |global| global.embedding_new_regexp(&raw, flags))
     }
 }
@@ -383,13 +413,21 @@ mod tests {
                     CompileError::Unsupported(_) => Failure::Unsupported,
                     _ => Failure::Syntax,
                 });
-            assert_eq!(
-                ctx.make_regexp(&args).map(|_| ()),
-                expected,
-                "/{pattern}/{flags}"
-            );
-            if expected.is_err() {
-                assert_eq!(ctx.values.lock().unwrap().len(), before);
+            let made = ctx.make_regexp(&args).map(|_| ());
+            match expected {
+                // The engine's own constructor reports a bad pattern or flags.
+                Err(Failure::Syntax) => {
+                    assert!(
+                        matches!(made, Err(Failure::Thrown(_))),
+                        "/{pattern}/{flags}"
+                    );
+                }
+                expected => {
+                    assert_eq!(made, expected, "/{pattern}/{flags}");
+                    if expected.is_err() {
+                        assert_eq!(ctx.values.lock().unwrap().len(), before);
+                    }
+                }
             }
         }
         assert_eq!(

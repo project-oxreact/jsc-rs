@@ -226,6 +226,11 @@ impl<B: ScriptHost + Copy + 'static> Persistent<B> {
         Ok(())
     }
 
+    /// The object of the last uncaught stack overflow, if one was made.
+    pub(crate) fn take_overflow(&mut self) -> Option<RuntimeValue> {
+        self.machine.as_mut()?.stack.overflow.take()
+    }
+
     pub(crate) fn take_rejection_events(&mut self) -> Vec<crate::modules::RejectionEvent> {
         self.machine
             .as_mut()

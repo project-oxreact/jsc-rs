@@ -43,6 +43,7 @@ pub(crate) use object::InlineIdentity;
 pub use object::ObjectRef;
 #[cfg(feature = "baseline-jit")]
 pub(crate) use object::Realm;
+pub(crate) use object::WRAPPER_UNITS;
 pub(crate) use object::templates::TemplateSite;
 #[cfg(feature = "baseline-jit")]
 pub(crate) use object::typed_access;

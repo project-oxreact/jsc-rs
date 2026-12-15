@@ -208,7 +208,11 @@ impl OpaqueJSContext {
             .filter(|ctx| ctx.group_id == self.group_id)
             .ok_or(Failure::Unsupported)?;
         let _request = context.worker()?.request()?;
-        let callable = |method| self.is_live_function(method) || self.call_target(method).is_some();
+        let callable = |method| {
+            self.is_live_function(method)
+                || self.call_target(method).is_some()
+                || method == self.prototypes.function_to_string
+        };
         let call = |method, hint| {
             context.drive_primitive(
                 Action::Object(id, Operation::Method(method, hint)),
@@ -218,14 +222,19 @@ impl OpaqueJSContext {
         let exotic = self.live_symbol(owner, id, WellKnown::ToPrimitive)?;
         if !matches!(self.decode(exotic), Some(Value::Undefined | Value::Null)) {
             if !callable(exotic) {
-                return Err(Failure::Unsupported);
+                return Err(
+                    self.type_error("Symbol.toPrimitive is not a function, undefined, or null")
+                );
             }
             let name = match hint {
                 Hint::Default => "default",
                 Hint::Number => "number",
                 Hint::String => "string",
             };
-            return call(exotic, Some(name))?.ok_or(Failure::Unsupported);
+            return match call(exotic, Some(name))? {
+                Some(value) => Ok(value),
+                None => Err(self.type_error("Symbol.toPrimitive returned an object")),
+            };
         }
         let names = match hint {
             Hint::String => ["toString", "valueOf"],
@@ -239,6 +248,6 @@ impl OpaqueJSContext {
                 return Ok(result);
             }
         }
-        Err(Failure::Unsupported)
+        Err(self.type_error("No default value"))
     }
 }

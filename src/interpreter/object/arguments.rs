@@ -11,7 +11,9 @@ use std::rc::Weak;
 // call, and a detached parameter can itself refer to that same object.
 // A weak lookup by heap identity handles aliases without creating cycles.
 pub(super) enum Kind {
-    Cloned,
+    // The restricted callee accessor is installed early, but acquires
+    // its key position on the first full own-key enumeration.
+    Cloned(std::cell::Cell<bool>),
     Direct(Weak<Mapping>),
 }
 
@@ -109,7 +111,7 @@ impl CallArguments {
             self.mapping = Some(mapping);
             Kind::Direct(weak)
         } else {
-            Kind::Cloned
+            Kind::Cloned(std::cell::Cell::new(false))
         };
         realm.arguments.borrow_mut().insert(object.identity(), kind);
         Ok(value)

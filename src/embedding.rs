@@ -288,6 +288,8 @@ enum Failure {
     Unsupported,
     Binding,
     Execution,
+    /// Calls nested past the stack, with nothing to catch the RangeError.
+    Overflow,
     /// A script or callback supplied its own exception value.
     Thrown(usize),
 }

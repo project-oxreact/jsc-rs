@@ -77,8 +77,11 @@ fn pinned_retained_calls_reenter_in_order_and_reuse_operator_code() {
             true,
             "construct=3000 instanceof=6000 stringify=3000\n",
             [
-                "calls=12000",
-                "direct=0",
+                // Each construction is two calls: the operator which gathers
+                // the arguments, and Reflect.construct, whose errors name no
+                // source text, as the reference's C call has none.
+                "calls=15000",
+                "direct=3000",
                 "fallback=12000",
                 "operator_entries=3",
                 "operator_hits=11997",

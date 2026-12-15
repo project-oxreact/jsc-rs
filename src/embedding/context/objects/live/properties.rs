@@ -56,10 +56,17 @@ pub(super) fn foreign(values: &Values, owner: usize, input: usize) -> bool {
     })
 }
 
+fn unmirrored(values: &Values, owner: usize, id: usize) -> bool {
+    foreign(values, owner, id)
+        && mutation::data(values.get(&id)).is_some_and(|(_, p)| p.live_owner.is_none())
+}
+
 fn external(values: &Values, owner: usize, id: usize, key: Key<'_>) -> Option<usize> {
     let (_, p) = mutation::data(values.get(&id))?;
     let slot = key.slot(p)?;
-    foreign(values, owner, slot.id).then_some(slot.id)
+    // A live peer has a real VM binding. A later script assignment or
+    // deletion must take precedence over the original C property metadata.
+    unmirrored(values, owner, slot.id).then_some(slot.id)
 }
 
 impl OpaqueJSContext {
@@ -69,6 +76,9 @@ impl OpaqueJSContext {
         id: usize,
         key: OwnedKey,
     ) -> Result<usize, Failure> {
+        if self.is_script_proxy(id) {
+            return self.proxy_get(id, &key);
+        }
         {
             let values = self.values.lock().map_err(|_| Failure::Execution)?;
             if let Some(token) = external(&values, owner, id, key.borrowed()) {
@@ -84,6 +94,9 @@ impl OpaqueJSContext {
         id: usize,
         key: OwnedKey,
     ) -> Result<bool, Failure> {
+        if self.is_script_proxy(id) {
+            return self.proxy_has(id, &key);
+        }
         {
             let values = self.values.lock().map_err(|_| Failure::Execution)?;
             if external(&values, owner, id, key.borrowed()).is_some() {
@@ -104,8 +117,80 @@ impl OpaqueJSContext {
         input: usize,
         flags: u32,
     ) -> Result<(), Failure> {
+        if self.is_script_proxy(id) {
+            return self.proxy_set(id, &key, input, flags);
+        }
+        if self.live_owner(input).is_some_and(|source| source != owner)
+            && self.typed(input).is_none()
+        {
+            let receiver = OpaqueJSContextGroup::realm(owner)
+                .filter(|ctx| ctx.group_id == self.group_id)
+                .ok_or(Failure::Unsupported)?;
+            receiver.bind_peer(input)?;
+        }
         self.operation(owner, id, Operation::Set(key, input, flags))
             .map(drop)
+    }
+
+    /// Share live properties, never an Rc or a snapshot. The host hook
+    /// runs on the calling thread with neither VM borrowed. Reuse the group
+    /// token so aliases and round trips into C preserve identity.
+    pub(in crate::embedding) fn bind_peer(&self, input: usize) -> Result<(), Failure> {
+        if self
+            .live_owner(input)
+            .is_none_or(|source| source == self.id)
+            || self.typed(input).is_some()
+        {
+            return Ok(());
+        }
+        let _request = self.worker()?.request()?;
+        let global = self.global_object().ok_or(Failure::Execution)?;
+        if self.on_object(self.id, global, move |_, session, _| {
+            Ok(session.handles.roots.contains_key(&input))
+        })? {
+            return Ok(());
+        }
+        let hook = self.make_class_hook("\0peer", crate::embedding::ffi::ClassHook::Peer(input))?;
+        let call = if self.is_live_function(input) {
+            Some(self.make_class_hook(
+                "\0peerCall",
+                crate::embedding::ffi::ClassHook::PeerCall(input),
+            )?)
+        } else {
+            None
+        };
+        let factory = "(function(h){return {__proto__:null,
+            get:function(t,k){return h(0,k)},
+            set:function(t,k,v){return h(1,k,v)},
+            has:function(t,k){return h(2,k)},
+            deleteProperty:function(t,k){return h(3,k)}
+        }})";
+        let crate::embedding::context::Evaluated::Normal(handler) =
+            self.apply(global, factory, vec![hook])?
+        else {
+            return Err(Failure::Execution);
+        };
+        self.on_object(self.id, handler, move |ctx, session, handler| {
+            let target = match call {
+                Some(id) => ctx.import(session, id)?,
+                None => handler
+                    .embedding_object(false)
+                    .map_err(|_| Failure::Execution)?,
+            };
+            let RuntimeValue::Object(target) = target else {
+                return Err(Failure::Execution);
+            };
+            let proxy = handler
+                .embedding_peer(&target)
+                .map_err(|_| Failure::Execution)?;
+            let mut values = ctx.values.lock().map_err(|_| Failure::Execution)?;
+            if !foreign(&values, ctx.id, input) {
+                return Err(Failure::Unsupported);
+            }
+            *values.peer_leases.entry(input).or_default() += 1;
+            ctx.bind(session, input, proxy);
+            Ok(())
+        })
     }
 
     pub(super) fn put_live(
@@ -123,7 +208,7 @@ impl OpaqueJSContext {
         }
         {
             let mut values = self.values.lock().map_err(|_| Failure::Execution)?;
-            if foreign(&values, self.id, input) {
+            if foreign(&values, self.id, input) && !session.handles.roots.contains_key(&input) {
                 self.assign(&mut values, id, key.borrowed(), input, flags)?;
                 return Ok(Started::Value(id));
             }
@@ -147,6 +232,13 @@ impl OpaqueJSContext {
             }
         }
         let prop = key.resolve(self, session)?;
+        if flags != 0
+            && object
+                .embedding_refuses(prop.clone())
+                .map_err(|_| Failure::Execution)?
+        {
+            return Ok(Started::Value(id));
+        }
         let value = if key.borrowed().name() == Some(mutation::LENGTH)
             && object.is_array().map_err(|_| Failure::Execution)?
         {
@@ -198,6 +290,9 @@ impl OpaqueJSContext {
         id: usize,
         key: OwnedKey,
     ) -> Result<bool, Failure> {
+        if self.is_script_proxy(id) {
+            return self.proxy_delete(id, &key);
+        }
         self.on_object(owner, id, move |ctx, session, object| {
             let removed = object
                 .embedding_delete(key.resolve(ctx, session)?)
@@ -215,10 +310,25 @@ impl OpaqueJSContext {
         owner: usize,
         id: usize,
     ) -> Result<PropertyNames, Failure> {
+        if self.is_script_proxy(id) {
+            return self.proxy_names(id);
+        }
         self.on_object(owner, id, move |ctx, _, object| {
             let mut keys = Vec::new();
             let mut seen = HashSet::new();
             let mut units = 0;
+            // A view's elements are virtual and come first.
+            if let Some(length) = object.typed_array_length() {
+                for index in 0..length {
+                    let name: Arc<[u16]> = index.to_string().encode_utf16().collect();
+                    units += name.len();
+                    if keys.len() >= MAX_PROPERTIES || units > MAX_UNITS {
+                        return Err(Failure::Execution);
+                    }
+                    seen.insert(name.clone());
+                    keys.push(name);
+                }
+            }
             let mut next = Some(object);
             let mut depth = 0;
             while let Some(cell) = next {
@@ -245,7 +355,7 @@ impl OpaqueJSContext {
             if let Some((_, p)) = mutation::data(values.get(&id)) {
                 for name in &p.ordered {
                     if p.lookup[name].enumerable()
-                        && foreign(&values, owner, p.lookup[name].id)
+                        && unmirrored(&values, owner, p.lookup[name].id)
                         && seen.insert(name.clone())
                     {
                         keys.push(name.clone());
@@ -261,6 +371,10 @@ impl OpaqueJSContext {
         owner: usize,
         id: usize,
     ) -> Result<usize, Failure> {
+        // The reference reads the proxy cell's own prototype, which is null.
+        if self.is_script_proxy(id) {
+            return self.immediate(ValueBits::NULL).ok_or(Failure::Execution);
+        }
         self.on_object(owner, id, move |ctx, session, object| {
             let parent = object.embedding_parent().map_err(|_| Failure::Execution)?;
             ctx.export(
@@ -276,6 +390,9 @@ impl OpaqueJSContext {
         id: usize,
         input: usize,
     ) -> Result<(), Failure> {
+        if self.is_script_proxy(id) {
+            return Ok(());
+        }
         self.on_object(owner, id, move |ctx, session, object| {
             if ctx.global.get() == Some(&id) || id == ctx.prototypes.object {
                 return Err(Failure::Unsupported);

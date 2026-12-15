@@ -94,6 +94,11 @@ impl HostBuffer {
         self.lock().length
     }
 
+    /// Whether the embedder holds a pointer into these bytes.
+    pub(super) fn pinned(&self) -> bool {
+        self.lock().pinned
+    }
+
     pub(crate) fn detached(&self) -> bool {
         self.lock().detached
     }

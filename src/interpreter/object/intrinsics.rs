@@ -1112,6 +1112,10 @@ impl Realm {
                 &name.into(),
                 &Descriptor::data(Some(value), Some(true), Some(false), Some(true)),
             )?;
+            // The C evaluator installs these after a realm has recorded its
+            // native names, and Function.prototype.toString prints from there.
+            self.capture_native_name(value)
+                .map_err(|_| ObjError::NotCallable)?;
         }
         Ok(())
     }

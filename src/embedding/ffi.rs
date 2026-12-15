@@ -433,6 +433,15 @@ pub(super) fn invoke_host(
             .collect();
         &heap_args
     };
+    // A constructor receives new.target. Ordinary calls use the boxed
+    // receiver on both the direct callback and public dispatch paths.
+    let receiver = if call.construct {
+        call.receiver
+    } else {
+        owner
+            .as_receiver(call.receiver)
+            .map_err(|failure| owner.exception(failure))?
+    };
     let mut thrown = ptr::null();
     let context = ptr::without_provenance(ctx);
     let function = ptr::without_provenance_mut(call.function);
@@ -443,7 +452,7 @@ pub(super) fn invoke_host(
             owner,
             ctx,
             function,
-            ptr::without_provenance_mut(call.receiver),
+            ptr::without_provenance_mut(receiver),
             args,
         )
     {
@@ -485,7 +494,7 @@ pub(super) fn invoke_host(
             JSObjectCallAsFunction(
                 context,
                 function,
-                ptr::without_provenance_mut(call.receiver),
+                ptr::without_provenance_mut(receiver),
                 args.len(),
                 args.as_ptr(),
                 &mut thrown,

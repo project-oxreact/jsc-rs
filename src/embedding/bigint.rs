@@ -3,7 +3,7 @@
 // Source/JavaScriptCore/API/JSValueRef.cpp and runtime/{JSBigInt.cpp,JSBigIntInlines.h}.
 // Full original notices and terms are in src/embedding/NOTICE.
 
-use super::{Failure, Object, OpaqueJSContext, Value};
+use super::{Failure, OpaqueJSContext, Value};
 use crate::bigint::{BigInt, BigIntError};
 use crate::{interpreter, numeric};
 
@@ -62,10 +62,6 @@ impl Value {
     pub(super) fn as_bigint(&self) -> Option<&BigInt> {
         match self {
             Self::BigInt(n) => Some(n),
-            Self::Object(object) => match object.as_ref() {
-                Object::Boxed(Self::BigInt(n)) => Some(n),
-                _ => None,
-            },
             _ => None,
         }
     }

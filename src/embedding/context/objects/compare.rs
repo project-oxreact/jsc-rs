@@ -2,6 +2,7 @@
 // Adapted from WebKit Source/JavaScriptCore/API/JSValueRef.{h,cpp}.
 // See src/embedding/NOTICE for the original terms and notices.
 
+use super::coerce::SYMBOL_TO_NUMBER;
 use super::{Failure, OpaqueJSContext, Value};
 use crate::bigint::BigInt;
 use crate::embedding::{JSRelationCondition as Relation, bigint};
@@ -18,11 +19,10 @@ fn relation(order: Option<Ordering>) -> Relation {
 }
 
 // Built-in Date, RegExp and typed storage conversions have already run.
-// Unbox before deciding whether to compare two strings or parse a BigInt.
-fn unbox(value: &Value) -> Result<&Value, Failure> {
+// Only a primitive can be ordered.
+fn primitive(value: &Value) -> Result<&Value, Failure> {
     match value {
-        Value::Object(object) => object.unbox(),
-        Value::Exception(_) => Err(Failure::Unsupported),
+        Value::Object(_) | Value::Exception(_) => Err(Failure::Unsupported),
         other => Ok(other),
     }
 }
@@ -77,7 +77,11 @@ impl OpaqueJSContext {
         let less = |a, b| {
             let left = self.numeric_input(a)?;
             let right = self.numeric_input(b)?;
-            Ok::<_, Failure>(order(unbox(&left)?, unbox(&right)?)? == Some(Ordering::Less))
+            let (left, right) = (primitive(&left)?, primitive(&right)?);
+            if matches!(left, Value::Symbol(_)) || matches!(right, Value::Symbol(_)) {
+                return Err(self.type_error(SYMBOL_TO_NUMBER));
+            }
+            Ok::<_, Failure>(order(left, right)? == Some(Ordering::Less))
         };
         let ab = less(a, b)?;
         let ba = less(b, a)?;
@@ -92,7 +96,9 @@ impl OpaqueJSContext {
 
     fn compare_numeric(&self, id: usize, right: Numeric<'_>) -> Result<Relation, Failure> {
         let input = self.numeric_input(id)?;
-        Ok(relation(Numeric::convert(unbox(&input)?)?.compare(right)))
+        Ok(relation(
+            Numeric::convert(primitive(&input)?)?.compare(right),
+        ))
     }
 
     pub(in crate::embedding) fn compare_integer(
@@ -162,7 +168,6 @@ mod tests {
             ctx.make_object(None).unwrap(),
             ctx.make_object(Some(&[])).unwrap(),
             ctx.exception(Failure::Execution),
-            ctx.allocate(Value::Symbol(Arc::new(None))).unwrap(),
         ] {
             assert_eq!(ctx.compare(unsupported, unsupported), Ok(Relation::Equal));
             assert_eq!(ctx.compare(unsupported, zero), Err(Failure::Unsupported));
@@ -171,6 +176,10 @@ mod tests {
                 Err(Failure::Unsupported)
             );
         }
+        // A symbol has no number: the reference throws instead of ordering.
+        let symbol = ctx.allocate(Value::Symbol(Arc::new(None))).unwrap();
+        assert_eq!(ctx.compare(symbol, symbol), Ok(Relation::Equal));
+        assert!(matches!(ctx.compare(symbol, zero), Err(Failure::Thrown(_))));
         OpaqueJSContext::release(id);
     }
 
@@ -183,6 +192,9 @@ mod tests {
         let string = ctx.allocate(Value::String(units)).unwrap();
         let boxed = ctx.to_object(string).unwrap();
         assert_eq!(ctx.protect(boxed, true), Some(1));
+        // The wrapper lives in the script realm: its first conversion binds the
+        // conversion methods it finds, and every later one reuses those handles.
+        assert_eq!(ctx.compare(string, boxed), Ok(Relation::Equal));
         let count = ctx.values.lock().unwrap().len();
         assert_eq!(ctx.compare(string, boxed), Ok(Relation::Equal));
         assert_eq!(

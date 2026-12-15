@@ -184,9 +184,12 @@ impl OpaqueJSContext {
         action: Action,
         keep_thrown: bool,
     ) -> Result<Evaluated, Failure> {
-        match self.request(action, Output::Handle { keep_thrown })? {
-            Reply::Done(value) => Ok(value),
-            _ => Err(Failure::Execution),
+        match self.request(action, Output::Handle { keep_thrown }) {
+            Ok(Reply::Done(value)) => Ok(value),
+            Ok(_) => Err(Failure::Execution),
+            Err(Failure::Overflow) if keep_thrown => self.overflow().map(Evaluated::Thrown),
+            Err(Failure::Overflow) => Ok(Evaluated::Discarded),
+            Err(failure) => Err(failure),
         }
     }
 
@@ -195,11 +198,19 @@ impl OpaqueJSContext {
         action: Action,
         limit: usize,
     ) -> Result<Option<super::Value>, Failure> {
-        match self.request(action, Output::Primitive { limit })? {
-            Reply::Primitive(value) => Ok(value),
-            Reply::Done(Evaluated::Thrown(id)) => Err(Failure::Thrown(id)),
-            _ => Err(Failure::Execution),
+        match self.request(action, Output::Primitive { limit }) {
+            Ok(Reply::Primitive(value)) => Ok(value),
+            Ok(Reply::Done(Evaluated::Thrown(id))) => Err(Failure::Thrown(id)),
+            Err(Failure::Overflow) => Err(Failure::Thrown(self.overflow()?)),
+            Ok(_) => Err(Failure::Execution),
+            Err(failure) => Err(failure),
         }
+    }
+
+    /// The RangeError of an overflow which left no frame to hold it. It is
+    /// made here, outside the evaluator thread which reported it.
+    fn overflow(&self) -> Result<usize, Failure> {
+        self.make_range_error("Maximum call stack size exceeded.")
     }
 
     fn request(self: &Arc<Self>, mut action: Action, output: Output) -> Result<Reply, Failure> {
@@ -379,6 +390,15 @@ impl OpaqueJSContext {
                                 session.resume(Err(RuntimeValue::text("unsupported host argument")))
                         }
                     }
+                }
+                Err(Error::StackOverflow) => {
+                    let Some(v) = session.take_overflow() else {
+                        return Err(Failure::Overflow);
+                    };
+                    return Ok(Reply::Done(match output {
+                        Output::Handle { keep_thrown: false } => Evaluated::Discarded,
+                        _ => Evaluated::Thrown(handles.export(self, session, v, profile)?),
+                    }));
                 }
                 Err(Error::Unsupported { .. } | Error::NonScalar) => {
                     return Err(Failure::Unsupported);

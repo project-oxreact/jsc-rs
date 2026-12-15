@@ -135,6 +135,18 @@ impl OpaqueJSContext {
         })
     }
 
+    /// The wrapper object of a primitive, which is a real object of the realm.
+    pub(super) fn box_live(&self, value: usize) -> Result<usize, Failure> {
+        let id = self.global_object().ok_or(Failure::Execution)?;
+        self.on_object(self.id, id, move |ctx, session, global| {
+            let value = ctx.import(session, value)?;
+            let wrapper = global
+                .embedding_box(&value)
+                .map_err(|_| Failure::Execution)?;
+            ctx.export(session, wrapper)
+        })
+    }
+
     // Error graphs are validated and charged before promotion. From
     // the first public operation onwards the VM owns the instance and slots.
     pub(super) fn promote_builtin(&self, id: usize) -> Result<usize, Failure> {
@@ -243,7 +255,7 @@ impl OpaqueJSContext {
                     }
                 }
                 if let Some(owner) = props.live_owner {
-                    if owner == self.id && values.typed_peers.contains_key(&id) {
+                    if owner == self.id && values.peer_leases.contains_key(&id) {
                         keep.insert(id);
                     }
                     // Only cross-realm C object edges are outside both
@@ -310,12 +322,12 @@ impl OpaqueJSContext {
         // that wrapper's lease. The owning VM retires the group token.
         for id in &dead {
             if mutation::data(values.get(id))
-                .is_some_and(|(_, p)| p.typed.is_some() && p.live_owner != Some(self.id))
-                && let Some(count) = values.typed_peers.get_mut(id)
+                .is_some_and(|(_, p)| p.live_owner.is_some_and(|owner| owner != self.id))
+                && let Some(count) = values.peer_leases.get_mut(id)
             {
                 *count -= 1;
                 if *count == 0 {
-                    values.typed_peers.remove(id);
+                    values.peer_leases.remove(id);
                 }
             }
         }

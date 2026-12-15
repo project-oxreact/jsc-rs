@@ -13,7 +13,8 @@ mod numbers;
 mod objects;
 pub use group::OpaqueJSContextGroup;
 pub(super) use objects::{
-    MAX_PROPERTIES, MAX_UNITS, Object, PropertyNames, constructor, function, private, typed,
+    MAX_PROPERTIES, MAX_UNITS, Object, PropertyNames, SYMBOL_TO_STRING, constructor, function,
+    private, typed,
 };
 
 // Reserve cell-shaped words outside the immediate scalar encodings. Never
@@ -59,7 +60,7 @@ struct Values {
     buffer_bytes: usize,
     typed_objects: usize,
     // One lease per sibling VM wrapper, released by its collecting VM.
-    typed_peers: HashMap<usize, usize>,
+    peer_leases: HashMap<usize, usize>,
 }
 
 impl std::ops::Deref for Values {

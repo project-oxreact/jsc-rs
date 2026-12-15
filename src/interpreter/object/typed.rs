@@ -1936,6 +1936,14 @@ impl Runtime<'_> {
                 site,
             ));
         }
+        // A pinned buffer hands on a copy of fixed length, which then cannot
+        // take the resizable shape this call keeps.
+        if max.is_some() && buffer.is_pinned() {
+            return Err(self.throw_range_error(
+                &format!("ArrayBuffer resize failed with new byte length {new_length}"),
+                site,
+            ));
+        }
         let reserved = self.allocate(max.map_or(new_length, |max| max as u64), site)?;
         let made = match max {
             None => Ok(ArrayBuffer::new(reserved)),

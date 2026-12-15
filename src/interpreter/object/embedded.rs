@@ -39,15 +39,10 @@ impl Realm {
                 .map_err(|_| Error::Heap)?;
         }
         // Function.prototype.toString prints the name the function was made
-        // with. A callable class instance has none of its own.
-        let source_name: Vec<u16> = if name.is_empty() {
-            "CallbackObject".encode_utf16().collect()
-        } else {
-            name.into()
-        };
+        // with.
         self.native_names
             .borrow_mut()
-            .insert(function, StoredString::Flat(source_name.into()));
+            .insert(function, StoredString::Flat(name.into()));
         self.host_constructors.borrow_mut().insert(
             function,
             HostConstructor::Embedded {
@@ -309,6 +304,22 @@ impl ObjectRef {
         )
     }
 
+    /// An ordinary forwarding proxy for a sibling context. Its target
+    /// must never inherit this realm's Object.prototype.
+    pub(crate) fn embedding_peer(&self, target: &ObjectRef) -> Result<R, Error> {
+        let realm = &self.0.realm;
+        realm.collect()?;
+        let space = &realm.space;
+        space
+            .set_prototype_of(target.identity(), None)
+            .map_err(|_| Error::Heap)?;
+        realm.load(
+            space
+                .new_proxy(target.identity(), self.identity())
+                .map_err(|_| Error::Heap)?,
+        )
+    }
+
     /// `new Proxy(self, handler)` without reading the global constructor.
     /// The proxy of a C class gets a handler of its own, which inherits the
     /// traps and names the proxy: the traps must know it from a script's
@@ -385,6 +396,21 @@ impl ObjectRef {
         } else {
             self.put(key, value, false, false)
         }
+    }
+
+    /// Whether the object is closed to a new `key`, or a view asked for an
+    /// index it does not have. The reference ignores a definition which is
+    /// refused for either.
+    pub(crate) fn embedding_refuses(&self, key: PropertyKey) -> Result<bool, Error> {
+        if self.typed_array_length().is_some()
+            && key
+                .as_string()
+                .is_some_and(|name| super::typed::canonical_numeric(name).is_some())
+        {
+            return Ok(!self.has(key)?);
+        }
+        let extensible = self.0.realm.space.is_extensible(self.0.id);
+        Ok(!extensible.map_err(|_| Error::Heap)? && !self.has(key)?)
     }
 
     /// Treat the data property at `key` as a static function of a C class.
@@ -576,15 +602,52 @@ impl ObjectRef {
     /// The API calls the intrinsic even if script replaced globalThis.JSON.
     /// The private callee never becomes a property visible to script.
     pub(crate) fn embedding_stringify(&self) -> Result<R, Error> {
+        self.embedding_intrinsic(BuiltinFrame::JsonStringify)
+    }
+
+    /// `Reflect.construct`, whatever a script has made of the global.
+    pub(crate) fn embedding_reflect_construct(&self) -> Result<R, Error> {
+        self.embedding_intrinsic(BuiltinFrame::ReflectConstruct {
+            explicit_target: false,
+        })
+    }
+
+    /// A `Reflect` method, which runs the traps of a script's `Proxy`.
+    pub(crate) fn embedding_reflect(
+        &self,
+        method: crate::interpreter::ReflectMethod,
+    ) -> Result<R, Error> {
+        self.embedding_intrinsic(BuiltinFrame::Reflect(method))
+    }
+
+    pub(crate) fn embedding_regexp_constructor(&self) -> Result<R, Error> {
+        self.0.realm.regexp_constructor_value()
+    }
+
+    /// `ToObject` of a primitive which is not nullish.
+    pub(crate) fn embedding_box(&self, value: &R) -> Result<R, Error> {
+        let realm = &self.0.realm;
+        match value {
+            R::Scalar(word) if word.is_number() || word.is_boolean() => {
+                realm.box_scalar(*word, None)
+            }
+            R::String(_) | R::Rope(_) => realm.box_text(value, 0, None),
+            R::Symbol(symbol) => symbol.to_wrapper(),
+            R::BigInt(value) => realm.box_bigint(value),
+            _ => Err(Error::Heap),
+        }
+    }
+
+    fn embedding_intrinsic(&self, builtin: BuiltinFrame) -> Result<R, Error> {
         let realm = &self.0.realm;
         realm.collect()?;
         let function = realm
             .vm_function(realm.prototypes()?.function_prototype)
             .map_err(|_| Error::Heap)?;
-        realm.host_constructors.borrow_mut().insert(
-            function,
-            HostConstructor::Builtin(BuiltinFrame::JsonStringify),
-        );
+        realm
+            .host_constructors
+            .borrow_mut()
+            .insert(function, HostConstructor::Builtin(builtin));
         realm.load(function)
     }
 }

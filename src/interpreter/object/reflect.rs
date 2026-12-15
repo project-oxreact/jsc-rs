@@ -95,11 +95,14 @@ impl Runtime<'_> {
         site: Site<'_>,
     ) -> Result<R, Error> {
         if construct {
-            let text = String::from_utf16_lossy(site.text);
-            return Err(self.throw_type_error(
-                &format!("function is not a constructor (evaluating '{text}')"),
-                site,
-            ));
+            let message = match site.text.is_empty() {
+                true => "function is not a constructor".to_owned(),
+                false => format!(
+                    "function is not a constructor (evaluating '{}')",
+                    String::from_utf16_lossy(site.text)
+                ),
+            };
+            return Err(self.throw_type_error(&message, site));
         }
         let check = |value: &R, message| {
             if let R::Object(object) = value {
