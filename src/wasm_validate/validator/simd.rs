@@ -196,18 +196,13 @@ impl Validator<'_, '_, '_> {
                 self.malformed(format!("byte alignment immediate {alignment} is too large"))
             );
         }
-        if alignment & (1 << 6) != 0 {
-            self.memory_index()?;
-        }
-        alignment &= 0b11_1111;
-        let Some(offset) = self.reader.parse_var_uint64() else {
-            return Err(self.malformed("can't get memory offset"));
+        let memory = if alignment & (1 << 6) != 0 {
+            self.memory_index()?
+        } else {
+            0
         };
-        if offset > u64::from(u32::MAX) {
-            return Err(self.invalid(format!(
-                "memory offset {offset} is out of range for an i32 memory"
-            )));
-        }
+        alignment &= 0b11_1111;
+        self.memory_offset(memory)?;
         if alignment > u32::from(log2) {
             return Err(self.invalid(format!(
                 "alignment: {alignment} can't be larger than max alignment for simd operation: {log2}"
@@ -215,7 +210,7 @@ impl Validator<'_, '_, '_> {
         }
         if reachable {
             let pointer = self.pop("simd memory op pointer")?;
-            self.expect(pointer, Ty::I32, "pointer type mismatch")?;
+            self.expect(pointer, self.memory_address(memory), "pointer type mismatch")?;
         }
         Ok(())
     }

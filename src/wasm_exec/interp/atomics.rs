@@ -100,7 +100,11 @@ impl State {
                 }
                 return Ok(Some(Request::access(
                     0,
-                    RefAccess::Notify { address, count },
+                    RefAccess::Notify {
+                        memory: self.selected(),
+                        address,
+                        count,
+                    },
                 )));
             }
             Kind::Wait => {
@@ -115,6 +119,7 @@ impl State {
                 return Ok(Some(Request::access(
                     0,
                     RefAccess::Wait {
+                        memory: self.selected(),
                         address,
                         expected,
                         wide: atomic.wide,

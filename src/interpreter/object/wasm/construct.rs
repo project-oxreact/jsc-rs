@@ -4,8 +4,9 @@ use super::*;
 
 pub(super) enum Target {
     Global(ValueType, bool),
-    Initial(ObjectRef),
-    Maximum(ObjectRef, u32),
+    /// The `bool` is whether the memory's addresses are 64-bit.
+    Initial(ObjectRef, bool),
+    Maximum(ObjectRef, u64, bool),
     Grow(ObjectRef),
 }
 
@@ -43,7 +44,8 @@ impl Construct {
         if let Some(proto) = &self.prototype {
             trace.register(&R::Object(proto.clone()));
         }
-        if let Target::Initial(cell) | Target::Maximum(cell, _) | Target::Grow(cell) = &self.target
+        if let Target::Initial(cell, _) | Target::Maximum(cell, ..) | Target::Grow(cell) =
+            &self.target
         {
             trace.register(&R::Object(cell.clone()));
         }
@@ -65,9 +67,11 @@ impl Construct {
                 runtime.wasm_global_cell(global_argument(&value, *ty)?, *mutable)?
             }
             Target::Grow(memory) => runtime.wasm_memory_grow(memory, &[value], site)?,
-            Target::Initial(descriptor) => runtime.memory_initial(descriptor, &value, site)?,
-            Target::Maximum(descriptor, initial) => {
-                runtime.memory_maximum(descriptor, *initial, &value, site)?
+            Target::Initial(descriptor, wide) => {
+                runtime.memory_initial(descriptor, &value, *wide, site)?
+            }
+            Target::Maximum(descriptor, initial, wide) => {
+                runtime.memory_maximum(descriptor, *initial, &value, *wide, site)?
             }
         };
         if let Some(next) = self.realm.take_wasm_work() {

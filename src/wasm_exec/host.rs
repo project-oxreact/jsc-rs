@@ -501,8 +501,8 @@ pub(super) struct Linked {
     /// another instance, with the function: each cell is given the function's
     /// index once the instance's own functions are counted.
     pub func_globals: Vec<(Rc<Cell<u64>>, HostFunction)>,
-    /// The imported memory.
-    pub memory: Option<Memory>,
+    /// The imported memories, in import order.
+    pub memories: Vec<Memory>,
     /// The imported tables, in import order.
     pub tables: Vec<Table>,
     /// The functions of other instances that the instance's tables came to
@@ -540,7 +540,7 @@ impl Linked {
             globals: Vec::new(),
             global_highs: Vec::new(),
             func_globals: Vec::new(),
-            memory: None,
+            memories: Vec::new(),
             tables: Vec::new(),
             foreign: RefCell::new(Foreign::default()),
             signatures: Default::default(),
@@ -857,6 +857,13 @@ impl Linker {
                 Some(_) => {}
             }
         }
+        if memory.is_64 != declared.is_64 {
+            return Err(memory_error(
+                module,
+                name,
+                "provided an 'address' that is different from the module's declared 'address' import memory attribute",
+            ));
+        }
         if memory.is_shared() != declared.shared {
             return Err(memory_error(
                 module,
@@ -914,6 +921,13 @@ impl Linker {
         }
         if table.element() != declared.element {
             return Err(table_error(module, name, "provided a 'type' that is wrong"));
+        }
+        if table.is_64 != declared.limits.is_64 {
+            return Err(table_error(
+                module,
+                name,
+                "provided an 'address' that is different from the module's declared 'address' import table attribute",
+            ));
         }
         Ok(table.clone())
     }

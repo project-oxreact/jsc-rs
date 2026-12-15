@@ -1102,7 +1102,7 @@ fn link_imports(
     let mut globals = Vec::new();
     let mut global_highs = Vec::new();
     let mut func_globals = Vec::new();
-    let mut memory = None;
+    let mut memories = Vec::new();
     let mut tables = Vec::new();
     for (position, import) in module.imports.iter().enumerate() {
         let vm_binding = linker.select(position, import.module, import.name);
@@ -1121,7 +1121,7 @@ fn link_imports(
                 continue;
             }
             ImportDesc::Memory(declared) => {
-                memory = Some(
+                memories.push(
                     linker
                         .link_memory(import.module, import.name, declared)
                         .map_err(InstantiateError::Link)?,
@@ -1181,7 +1181,7 @@ fn link_imports(
         globals,
         global_highs,
         func_globals,
-        memory,
+        memories,
         tables,
         foreign: Default::default(),
         signatures: Default::default(),
@@ -1372,9 +1372,6 @@ impl Instance {
         if imports.is_none() && !module.imports.is_empty() {
             return Err(unsupported("imports: the module must be import-free"));
         }
-        if module.memories.len() > 1 {
-            return Err(unsupported("more than one memory"));
-        }
         let layouts = gc::Layout::of(&module);
         // Only the embedding can make and keep the objects.
         if vm.is_none() && layouts.iter().any(Option::is_some) {
@@ -1479,29 +1476,38 @@ impl Instance {
             state.global_highs.push(None);
         }
 
-        // Memory: the host's if it is imported, else a new one.
+        // Memories, imported ones first: the host's, then the module's own.
         state.page_limit = limits.max_memory_pages as usize;
-        if let Some(memory) = &linked.memory {
-            state.memory = memory.clone();
-        } else if let Some(limits_of_memory) = module.memories.first() {
-            if limits_of_memory.initial > limits.max_memory_pages {
+        let mut memories = linked.memories.clone();
+        for declared in module.memories.iter().skip(memories.len()) {
+            if declared.initial > limits.max_memory_pages {
                 return Err(InstantiateError::Limit(format!(
                     "memory of {} pages exceeds the limit of {}",
-                    limits_of_memory.initial, limits.max_memory_pages
+                    declared.initial, limits.max_memory_pages
                 )));
             }
-            state.memory = if limits_of_memory.shared {
+            // A maximum beyond what a memory can ever reach bounds nothing
+            // here. Only a 64-bit memory can declare one.
+            let maximum = declared
+                .maximum
+                .map(|m| m.min(wasm_module::MAX_MEMORY32_PAGES));
+            let mut memory = if declared.shared {
                 Memory::new_shared(
-                    limits_of_memory.initial,
-                    limits_of_memory
-                        .maximum
-                        .ok_or_else(|| inconsistent("shared memory limits"))?,
+                    declared.initial,
+                    maximum.ok_or_else(|| inconsistent("shared memory limits"))?,
                 )
             } else {
-                Memory::new(limits_of_memory.initial, limits_of_memory.maximum)
+                Memory::new(declared.initial, maximum)
             }
             .map_err(|error| InstantiateError::Limit(error.to_string()))?;
+            memory.is_64 = declared.is_64;
+            memories.push(memory);
         }
+        let mut memories = memories.into_iter();
+        if let Some(first) = memories.next() {
+            state.memory = first;
+        }
+        state.others = memories.collect();
 
         // Tables, imported ones first: the host's, which are shared, then the
         // module's own.
@@ -1802,19 +1808,25 @@ impl Segments {
                 ElementMode::Passive => state.elems.borrow_mut().push(items),
                 ElementMode::Declarative => state.elems.borrow_mut().push(Vec::new()),
                 ElementMode::Active { table, offset } => {
-                    let offset = u64::from(evaluate(
+                    let offset = evaluate(
                         module,
                         offset,
                         &state.globals,
                         function_count,
                         &fail,
                         allocate,
-                    )? as u32);
+                    )?;
+                    let wide = module.tables.get(table as usize);
+                    let offset = if wide.is_some_and(|t| t.limits.is_64) {
+                        offset
+                    } else {
+                        u64::from(offset as u32)
+                    };
                     let target = state
                         .tables
                         .get(table as usize)
                         .ok_or_else(|| fail(inconsistent("element segment table")))?;
-                    let end = offset + items.len() as u64;
+                    let end = offset.saturating_add(items.len() as u64);
                     if end > u64::from(target.len()) {
                         return Err(fail(InstantiateError::Segment(
                             "Element is trying to set an out of bounds table index".to_string(),
@@ -1842,16 +1854,28 @@ impl Segments {
                 .ok_or_else(|| fail(inconsistent("data segment outside the module")))?;
             match segment.mode {
                 DataMode::Passive => state.data.borrow_mut().push(contents.to_vec()),
-                DataMode::Active { offset, .. } => {
-                    let offset = u64::from(evaluate(
+                DataMode::Active {
+                    memory: index,
+                    offset,
+                } => {
+                    let offset = evaluate(
                         module,
                         offset,
                         &state.globals,
                         function_count,
                         &fail,
                         allocate,
-                    )? as u32);
-                    let memory = state.memory.len() as u64;
+                    )?;
+                    let wide = module.memories.get(index as usize);
+                    let offset = if wide.is_some_and(|m| m.is_64) {
+                        offset
+                    } else {
+                        u64::from(offset as u32)
+                    };
+                    let target = state
+                        .memory_at(index)
+                        .ok_or_else(|| fail(inconsistent("data segment memory")))?;
+                    let memory = target.len() as u64;
                     let length = contents.len() as u64;
                     let describe = |reason: &str| {
                         InstantiateError::Segment(format!(
@@ -1864,7 +1888,7 @@ impl Segments {
                     if offset > memory - length {
                         return Err(fail(describe("segment writes outside of memory")));
                     }
-                    if !state.memory.write(offset as usize, contents) {
+                    if !target.write(offset as usize, contents) {
                         return Err(fail(inconsistent("data segment bounds")));
                     }
                     state.data.borrow_mut().push(Vec::new());
@@ -1954,6 +1978,8 @@ impl Suspension {
         if !Rc::ptr_eq(&self.state.data, &instance.state.data) {
             return Err(Trap::Inconsistent);
         }
+        // What threw may have left another memory selected.
+        self.state.deselect()?;
         self.state.catch(&instance.funcs, matches)
     }
     /// Untagged operands may include handles read from a table or global
@@ -2301,7 +2327,16 @@ impl Instance {
     /// handle can be imported by another module.
     pub fn exported_memory(&self, name: &str) -> Option<Memory> {
         let entry = self.entry(name)?;
-        (entry.kind == ExternalKind::Memory).then(|| self.state.memory.clone())
+        if entry.kind != ExternalKind::Memory {
+            return None;
+        }
+        self.state.memory_at(entry.index).cloned()
+    }
+
+    /// The memory index the export `name` is of, if it is a memory.
+    pub(crate) fn exported_memory_index(&self, name: &str) -> Option<u32> {
+        let entry = self.entry(name)?;
+        (entry.kind == ExternalKind::Memory).then_some(entry.index)
     }
 
     /// The number of entries of the exported table `name`.
@@ -2352,8 +2387,9 @@ impl Instance {
     /// returned (a passive element segment of `externref` items holds only
     /// nulls).
     /// Wakes up to `count` waiters on a shared memory's `address`.
-    pub(crate) fn notify(&self, address: usize, count: u32) -> i32 {
-        self.state.memory.waiters.as_ref().map_or(0, |waiters| {
+    pub(crate) fn notify(&self, memory: u32, address: usize, count: u32) -> i32 {
+        let waiters = self.state.memory_at(memory).and_then(|m| m.waiters.as_ref());
+        waiters.map_or(0, |waiters| {
             i32::try_from(waiters.notify(address, count as usize)).unwrap_or(i32::MAX)
         })
     }
@@ -2362,12 +2398,13 @@ impl Instance {
     /// `expected`.
     pub(crate) fn register_wait(
         &self,
+        memory: u32,
         address: usize,
         expected: u64,
         wide: bool,
         zero: bool,
     ) -> Option<crate::buffers::Registration> {
-        let memory = &self.state.memory;
+        let memory = self.state.memory_at(memory)?;
         let bytes = if wide { 8 } else { 4 };
         memory
             .waiters

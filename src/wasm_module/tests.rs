@@ -1835,7 +1835,8 @@ fn kitchen_sink_is_fully_parsed() {
         Limits {
             initial: 0,
             maximum: Some(5),
-            shared: false
+            shared: false,
+            is_64: false,
         }
     );
     assert_eq!(
@@ -1843,7 +1844,8 @@ fn kitchen_sink_is_fully_parsed() {
         [Limits {
             initial: 1,
             maximum: Some(2),
-            shared: false
+            shared: false,
+            is_64: false,
         }]
     );
     assert_eq!(module.globals.len(), 8);

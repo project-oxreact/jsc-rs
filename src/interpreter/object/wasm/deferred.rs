@@ -128,7 +128,7 @@ impl DeferredWasm {
             for (_, cell) in &offered.globals {
                 mark(&R::Object(cell.clone()));
             }
-            for cell in offered.tables.iter().chain(&offered.memory) {
+            for cell in offered.tables.iter().chain(&offered.memories) {
                 mark(&R::Object(cell.clone()));
             }
         }

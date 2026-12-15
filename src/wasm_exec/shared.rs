@@ -92,6 +92,8 @@ pub struct Memory {
     // All wrappers of a shared memory observe the same waiter addresses,
     // even across growth. The memory itself stays VM-local.
     pub(crate) waiters: Option<std::sync::Arc<crate::buffers::WaitList>>,
+    /// Whether the memory's addresses are 64-bit.
+    pub(crate) is_64: bool,
     cell: Rc<RefCell<MemoryData>>,
 }
 
@@ -134,6 +136,7 @@ impl Memory {
     pub(super) fn from_data(data: MemoryData) -> Memory {
         Memory {
             waiters: None,
+            is_64: false,
             cell: Rc::new(RefCell::new(data)),
         }
     }
@@ -519,6 +522,8 @@ pub struct Table {
     /// handles whatever the element type.
     host: bool,
     cell: Rc<RefCell<TableData>>,
+    /// Whether the table's indices are 64-bit.
+    pub(crate) is_64: bool,
     /// The declared element type, with type identities, where the slot type
     /// does not say it all.
     exact: Option<crate::wasm_module::ValType>,
@@ -578,6 +583,7 @@ impl Table {
         table.contract = contract;
         table.nullable = nullable;
         table.exact = None;
+        table.is_64 = ty.limits.is_64;
         Ok(table)
     }
 
@@ -643,6 +649,7 @@ impl Table {
             contract: None,
             element,
             host,
+            is_64: false,
             exact: None,
             cell: Rc::new(RefCell::new(TableData {
                 version: 0,

@@ -768,14 +768,8 @@ impl Runtime<'_> {
         } else {
             minimum
         };
-        if wide {
-            // A 64-bit table takes BigInts, which the error below shows, and
-            // is not modelled.
-            crate::interpreter::bigint::to_bigint(&size)?;
-            return Err(self.wasm_refuse(site));
-        }
-        let initial = self.wasm_u32(&size, site)?;
-        if initial > ENGINE_TABLE_ENTRIES {
+        let initial = self.wasm_address(&size, wide, site)?;
+        if initial > u64::from(ENGINE_TABLE_ENTRIES) {
             return Err(self.throw_range_error(
                 &format!(
                     "WebAssembly.Table 'initial' value is above the upper bound {ENGINE_TABLE_ENTRIES}"
@@ -783,10 +777,12 @@ impl Runtime<'_> {
                 site,
             ));
         }
+        let initial = initial as u32;
         let maximum = field("maximum")?;
         let mut declared_maximum = None;
         if !is_undefined(&maximum) {
-            let value = self.wasm_u32(&maximum, site)?;
+            let value = self.wasm_address(&maximum, wide, site)?;
+            let value = u32::try_from(value).unwrap_or(u32::MAX);
             if initial > value {
                 return Err(self.throw_range_error(
                     "'maximum' property must be greater than or equal to the 'initial' property",
@@ -812,7 +808,7 @@ impl Runtime<'_> {
         let reserved = room as usize * SLOT_BYTES;
         let realm = self.realm();
         if !realm.reserve(reserved)? {
-            return Err(self.wasm_refuse(site));
+            return Err(self.wasm_out_of_memory(site));
         }
         let build = || {
             self.wasm_charge(16 + u64::from(initial) / 8, site)?;
@@ -820,8 +816,11 @@ impl Runtime<'_> {
                 Some(value) => self.wasm_table_value(element, None, value, site)?,
                 None => self.wasm_table_default(element, site)?,
             };
-            wasm_exec::Table::new(element, initial, declared_maximum, room, init)
-                .map_err(|_| self.wasm_refuse(site))
+            let mut table =
+                wasm_exec::Table::new(element, initial, declared_maximum, room, init)
+                    .map_err(|_| self.wasm_out_of_memory(site))?;
+            table.is_64 = wide;
+            Ok(table)
         };
         let table = match build() {
             Ok(table) => table,
@@ -868,7 +867,7 @@ impl Runtime<'_> {
         let method = match function {
             WasmFunction::TableLength => {
                 let table = receiver.wasm_table_data().ok_or(Error::Heap)?;
-                return Ok(Word::from_number_purified(f64::from(table.table.len())).into());
+                return Ok(address_value(table.table.len().into(), table.table.is_64));
             }
             WasmFunction::TableGet => TableMethod::Get,
             WasmFunction::TableSet => TableMethod::Set,
@@ -901,6 +900,7 @@ impl Runtime<'_> {
             return Err(self.throw_type_error(NOT_A_TABLE, site));
         };
         let table = &data.table;
+        let wide = table.is_64;
         let realm = self.realm();
         let first = args.first().unwrap_or(&UNDEFINED);
         let length = table.len();
@@ -927,7 +927,8 @@ impl Runtime<'_> {
         };
         match method {
             TableMethod::Get => {
-                let index = self.wasm_u32(first, site)?;
+                let index = self.wasm_address(first, wide, site)?;
+                let index = u32::try_from(index).unwrap_or(u32::MAX);
                 if index >= length {
                     return Err(self.throw_range_error(
                         "WebAssembly.Table.prototype.get expects an integer less than the length of the table",
@@ -938,7 +939,8 @@ impl Runtime<'_> {
                 realm.table_js(entry, receiver, &data)
             }
             TableMethod::Set => {
-                let index = self.wasm_u32(first, site)?;
+                let index = self.wasm_address(first, wide, site)?;
+                let index = u32::try_from(index).unwrap_or(u32::MAX);
                 if index >= length {
                     return Err(self.throw_range_error(
                         "WebAssembly.Table.prototype.set expects an integer less than the length of the table",
@@ -954,7 +956,8 @@ impl Runtime<'_> {
                 Ok(UNDEFINED)
             }
             TableMethod::Grow => {
-                let delta = self.wasm_u32(first, site)?;
+                let delta = self.wasm_address(first, wide, site)?;
+                let delta = u32::try_from(delta).unwrap_or(u32::MAX);
                 let fill = match args.get(1) {
                     Some(value) => entry_value(value)?,
                     None if !table.nullable()=>return Err(self.throw_type_error("WebAssembly.Table.prototype.grow requires the second argument for non-defaultable table type",site)),
@@ -973,13 +976,19 @@ impl Runtime<'_> {
                     ));
                 }
                 if wanted > u64::from(table.limit()) {
-                    return Err(self.wasm_refuse(site));
+                    return Err(self.throw_range_error(
+                        "WebAssembly.Table.prototype.grow could not grow the table",
+                        site,
+                    ));
                 }
                 self.wasm_charge(u64::from(delta) / 8, site)?;
                 let Ok(old) = table.grow(delta, fill) else {
-                    return Err(self.wasm_refuse(site));
+                    return Err(self.throw_range_error(
+                        "WebAssembly.Table.prototype.grow could not grow the table",
+                        site,
+                    ));
                 };
-                Ok(Word::from_number_purified(f64::from(old)).into())
+                Ok(address_value(old.into(), wide))
             }
         }
     }

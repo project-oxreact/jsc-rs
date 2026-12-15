@@ -263,12 +263,17 @@ impl Invocation {
                 runtime.gc_write(data, &self.instance, &object, start, items, site)?;
                 return Ok(AccessOutcome::Resume(vec![]));
             }
-            Notify { address, count } => {
+            Notify {
+                memory,
+                address,
+                count,
+            } => {
                 let waiters = data.instance.try_borrow().map_err(|_| Error::Heap)?;
-                let woken = waiters.notify(address, count);
+                let woken = waiters.notify(memory, address, count);
                 return Ok(AccessOutcome::Resume(vec![W::I32(woken)]));
             }
             Wait {
+                memory,
                 address,
                 expected,
                 wide,
@@ -277,7 +282,7 @@ impl Invocation {
                 let registration = {
                     let instance = data.instance.try_borrow().map_err(|_| Error::Heap)?;
                     instance
-                        .register_wait(address, expected, wide, timeout == 0)
+                        .register_wait(memory, address, expected, wide, timeout == 0)
                         .ok_or(Error::Heap)?
                 };
                 let outcome = runtime.wasm_wait(registration, timeout, site)?;

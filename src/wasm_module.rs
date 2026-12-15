@@ -206,6 +206,13 @@ pub const MAX_TABLE_ENTRIES: usize = 10_000_000;
 /// (`PageCount::maxMemory32PageCount`).
 pub const MAX_MEMORY32_PAGES: u32 = 64 * 1024;
 
+/// Maximum number of 64 KiB pages a 64-bit memory may declare
+/// (`PageCount::maxPageCount`).
+pub const MAX_MEMORY64_PAGES: u64 = 1 << 48;
+
+/// Maximum number of memories of a module (`maxMemories`).
+pub const MAX_MEMORIES: usize = 100;
+
 /// The size of the module header: magic and version.
 const MODULE_HEADER_SIZE: usize = 8;
 /// The only version number this parser accepts.
@@ -614,6 +621,9 @@ pub struct Limits {
     pub maximum: Option<u32>,
     /// Shared linear memories require a maximum. Tables are never shared.
     pub shared: bool,
+    /// Addressed by `i64` (Memory64). Both sizes above then stop at
+    /// `u32::MAX`, which no memory or table of this engine can reach.
+    pub is_64: bool,
 }
 
 /// A table type.

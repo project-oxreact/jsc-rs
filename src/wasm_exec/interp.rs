@@ -14,7 +14,7 @@ use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 
-use super::compile::{Branch, Func, Op};
+use super::compile::{Bound, Branch, Func, Op};
 use super::gc;
 use super::host::{Caller, HostError, HostFunction, Linked};
 use super::shared::{Memory, Table};
@@ -84,10 +84,12 @@ pub(crate) enum RefAccess {
         items: Vec<u64>,
     },
     Notify {
+        memory: u32,
         address: usize,
         count: u32,
     },
     Wait {
+        memory: u32,
         address: usize,
         expected: u64,
         wide: bool,
@@ -236,8 +238,13 @@ pub(super) struct State {
     frames: Vec<Frame>,
     running: usize,
     site: usize,
-    /// The linear memory, shared with whoever else holds the handle.
+    /// The linear memory, shared with whoever else holds the handle. An
+    /// instruction on another memory swaps it in here while it runs.
     pub memory: Memory,
+    /// Memories 1 and up.
+    pub others: Vec<Memory>,
+    /// The index of the memory swapped into `memory`.
+    selected: u32,
     /// The most pages this instance will grow the memory to, whatever the
     /// memory itself allows: the configured limit.
     pub page_limit: usize,
@@ -274,6 +281,8 @@ impl State {
             running: 0,
             site: 0,
             memory: Memory::none(),
+            others: Vec::new(),
+            selected: 0,
             page_limit: 0,
             globals: Vec::new(),
             global_highs: Vec::new(),
@@ -301,6 +310,8 @@ impl State {
             running: 0,
             site: 0,
             memory: self.memory.clone(),
+            others: self.others.clone(),
+            selected: 0,
             page_limit: self.page_limit,
             globals: self.globals.clone(),
             global_highs: self.global_highs.clone(),
@@ -313,6 +324,82 @@ impl State {
             fuel,
             max_depth: self.max_depth,
             max_slots: self.max_slots,
+        }
+    }
+
+    /// Memory `index`, which is not swapped out.
+    pub(super) fn memory_at(&self, index: u32) -> Option<&Memory> {
+        match index.checked_sub(1) {
+            None => Some(&self.memory),
+            Some(i) => self.others.get(i as usize),
+        }
+    }
+
+    fn select_memory(&mut self, index: u32) -> Result<(), Trap> {
+        let other = index
+            .checked_sub(1)
+            .and_then(|i| self.others.get_mut(i as usize))
+            .ok_or(Trap::Inconsistent)?;
+        std::mem::swap(&mut self.memory, other);
+        self.selected ^= index;
+        Ok(())
+    }
+
+    pub(super) fn deselect(&mut self) -> Result<(), Trap> {
+        match self.selected {
+            0 => Ok(()),
+            index => self.select_memory(index),
+        }
+    }
+
+    pub(super) fn selected(&self) -> u32 {
+        self.selected
+    }
+
+    fn narrow(&mut self, depth: u8, bound: Bound, offset: u64) -> Result<(), Trap> {
+        let slot = self
+            .stack
+            .len()
+            .checked_sub(1 + usize::from(depth))
+            .and_then(|i| self.stack.get_mut(i))
+            .ok_or(Trap::Inconsistent)?;
+        let wide = slot
+            .checked_add(offset)
+            .filter(|&v| v <= u64::from(u32::MAX));
+        *slot = match (wide, bound) {
+            (Some(narrow), _) => narrow,
+            (None, Bound::Grow) => u64::from(u32::MAX),
+            (None, Bound::Memory) => return Err(Trap::OutOfBoundsMemory),
+            (None, Bound::Table) => return Err(Trap::OutOfBoundsTable),
+            (None, Bound::CallIndirect) => return Err(Trap::OutOfBoundsCallIndirect),
+        };
+        Ok(())
+    }
+
+    fn memory_copy_between(&mut self, destination: u32, source: u32) -> Result<(), Trap> {
+        let count = self.pop()? as u32;
+        let from = self.pop()? as u32;
+        let to = self.pop()? as u32;
+        let destination = self.memory_at(destination).ok_or(Trap::Inconsistent)?;
+        let source = self.memory_at(source).ok_or(Trap::Inconsistent)?;
+        // One memory imported twice is borrowed once.
+        if destination.same(source) {
+            let mut memory = destination.lock()?;
+            let from = Self::bulk(memory.bytes.len(), from, count)?;
+            let to = Self::bulk(memory.bytes.len(), to, count)?;
+            memory.bytes.copy_within(from, to.start);
+            return Ok(());
+        }
+        let source = source.lock()?;
+        let mut destination = destination.lock()?;
+        let from = Self::bulk(source.bytes.len(), from, count)?;
+        let to = Self::bulk(destination.bytes.len(), to, count)?;
+        match (source.bytes.get(from), destination.bytes.get_mut(to)) {
+            (Some(from), Some(to)) if from.len() == to.len() => {
+                to.copy_from_slice(from);
+                Ok(())
+            }
+            _ => Err(Trap::Inconsistent),
         }
     }
 
@@ -1738,6 +1825,20 @@ fn dispatch(funcs: &[Func], linked: &Linked, state: &mut State) -> Result<Option
             Op::Numeric(op) => numeric::execute(op, &mut state.stack)?,
             Op::TruncSat(op) => numeric::truncate_saturating(op, &mut state.stack)?,
             Op::Wide(op) => numeric::wide(op, &mut state.stack)?,
+            Op::SelectMemory(index) => state.select_memory(index)?,
+            Op::MemoryCopyBetween {
+                destination,
+                source,
+            } => state.memory_copy_between(destination, source)?,
+            Op::Narrow {
+                depth,
+                bound,
+                offset,
+            } => state.narrow(depth, bound, offset)?,
+            Op::Widen => {
+                let top = state.pop()?;
+                state.push(i64::from(top as u32 as i32) as u64);
+            }
         }
     }
 }

@@ -1161,7 +1161,7 @@ struct Offered {
     /// The `WebAssembly.Memory` the import object gave the module's memory
     /// import: the instance keeps it alive and exports it under its own
     /// identity.
-    memory: Option<ObjectRef>,
+    memories: Vec<ObjectRef>,
     /// The `WebAssembly.Global` objects the import object gave the module's
     /// global imports, with the index of each in the global index space. An
     /// immutable one the instance exports again is the same object, and so is
@@ -1649,6 +1649,27 @@ impl Runtime<'_> {
         ))
     }
 
+    /// A size or an index of a memory or table: a Number that fits `u32`,
+    /// or, for 64-bit addresses, anything `ToBigInt` takes that fits `u64`.
+    /// An object has been made primitive by the caller.
+    fn wasm_address(&self, value: &R, wide: bool, site: Site<'_>) -> Result<u64, Error> {
+        if !wide {
+            return self.wasm_u32(value, site).map(u64::from);
+        }
+        let big = crate::interpreter::bigint::to_bigint(value).map_err(|error| match error {
+            Error::BigIntSyntax(message) => self.wasm_error("SyntaxError", message, site),
+            other => self.wasm_thrown(other, site),
+        })?;
+        big.to_u64().ok_or_else(|| {
+            self.throw_type_error("Expect an integer argument in the range: [0, 2^64 - 1]", site)
+        })
+    }
+
+    /// The engine's error for an allocation that fails.
+    fn wasm_out_of_memory(&self, site: Site<'_>) -> Error {
+        self.throw_range_error("Out of memory", site)
+    }
+
     /// `new WebAssembly.Memory(descriptor)`.
     pub(crate) fn construct_wasm_memory(
         &self,
@@ -1704,45 +1725,46 @@ impl Runtime<'_> {
         } else {
             initial
         };
-        if wide {
-            // A 64-bit memory takes BigInts, which the error below shows, and
-            // is not modelled.
-            crate::interpreter::bigint::to_bigint(&size)?;
-            return Err(self.wasm_refuse(site));
-        }
         if matches!(size, R::Object(_)) {
-            return self.wasm_convert(construct::Target::Initial(descriptor.clone()), size);
+            return self.wasm_convert(construct::Target::Initial(descriptor.clone(), wide), size);
         }
-        self.memory_initial(descriptor, &size, site)
+        self.memory_initial(descriptor, &size, wide, site)
     }
 
-    fn memory_initial(&self, descriptor: &ObjectRef, size: &R, site: Site<'_>) -> Result<R, Error> {
-        let initial = self.wasm_u32(size, site)?;
-        if initial > WASM_MAX_DECLARABLE_PAGES {
+    fn memory_initial(
+        &self,
+        descriptor: &ObjectRef,
+        size: &R,
+        wide: bool,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        let initial = self.wasm_address(size, wide, site)?;
+        if initial > declarable_pages(wide) {
             return Err(self
                 .throw_range_error("WebAssembly.Memory 'initial' page count is too large", site));
         }
         let maximum = descriptor.get(&units("maximum"))?;
         if matches!(maximum, R::Object(_)) {
             return self.wasm_convert(
-                construct::Target::Maximum(descriptor.clone(), initial),
+                construct::Target::Maximum(descriptor.clone(), initial, wide),
                 maximum,
             );
         }
-        self.memory_maximum(descriptor, initial, &maximum, site)
+        self.memory_maximum(descriptor, initial, &maximum, wide, site)
     }
 
     fn memory_maximum(
         &self,
         descriptor: &ObjectRef,
-        initial: u32,
+        initial: u64,
         maximum: &R,
+        wide: bool,
         site: Site<'_>,
     ) -> Result<R, Error> {
         let mut declared_maximum = None;
         if !maximum.as_scalar().is_some_and(Word::is_undefined) {
-            let value = self.wasm_u32(maximum, site)?;
-            if value > WASM_MAX_DECLARABLE_PAGES {
+            let value = self.wasm_address(maximum, wide, site)?;
+            if value > declarable_pages(wide) {
                 return Err(self.throw_range_error(
                     "WebAssembly.Memory 'maximum' page count is too large",
                     site,
@@ -1764,24 +1786,30 @@ impl Runtime<'_> {
             ));
         }
         // What the memory may grow to is reserved up front, as for an
-        // instance's. A memory this engine could not hold is refused.
+        // instance's. A memory this engine cannot hold is out of memory. No
+        // memory here reaches the most pages of an `i32` memory, so a larger
+        // maximum bounds nothing.
+        let declared_maximum =
+            declared_maximum.map(|m| m.min(u64::from(WASM_MAX_DECLARABLE_PAGES)) as u32);
         let pages = declared_maximum.unwrap_or(MAX_PAGES).min(MAX_PAGES);
-        if initial > MAX_PAGES {
-            return Err(self.wasm_refuse(site));
+        if initial > u64::from(MAX_PAGES) {
+            return Err(self.wasm_out_of_memory(site));
         }
+        let initial = initial as u32;
         let reserved = pages as usize * 65536;
         let realm = self.realm();
         if !realm.reserve(reserved)? {
-            return Err(self.wasm_refuse(site));
+            return Err(self.wasm_out_of_memory(site));
         }
         let allocation = match (shared, declared_maximum) {
             (true, Some(max)) => wasm_exec::Memory::new_shared(initial, max),
             _ => wasm_exec::Memory::new(initial, declared_maximum),
         };
-        let Ok(memory) = allocation else {
+        let Ok(mut memory) = allocation else {
             realm.unreserve(reserved);
-            return Err(self.wasm_refuse(site));
+            return Err(self.wasm_out_of_memory(site));
         };
+        memory.is_64 = wide;
         let slot = Slot::Memory(Rc::new(MemoryData {
             memory,
             reserved,
@@ -2082,23 +2110,29 @@ impl Runtime<'_> {
         if let Some(value @ R::Object(_)) = args.first() {
             return self.wasm_convert(construct::Target::Grow(receiver.clone()), value.clone());
         }
-        let delta = self.wasm_u32(args.first().unwrap_or(&UNDEFINED), site)?;
-        if delta > WASM_MAX_DECLARABLE_PAGES {
+        let wide = memory.memory.is_64;
+        let delta = self.wasm_address(args.first().unwrap_or(&UNDEFINED), wide, site)?;
+        if delta > declarable_pages(wide) {
             return Err(self.throw_range_error(
                 "WebAssembly.Memory.grow expects the delta to be a valid page count",
                 site,
             ));
         }
         let pages = u64::from(memory.memory.pages());
-        let wanted = pages + u64::from(delta);
+        let wanted = pages + delta;
         let ceiling = u64::from(memory.memory.maximum().unwrap_or(WASM_MAX_DECLARABLE_PAGES));
-        if wanted > u64::from(WASM_MAX_DECLARABLE_PAGES) {
+        if wanted > declarable_pages(wide) {
             return Err(self.throw_range_error(
                 "WebAssembly.Memory.grow expects the grown size to be a valid page count",
                 site,
             ));
         }
-        if wanted > ceiling {
+        // The engine says it is out of memory past the largest buffer it has,
+        // before it looks at the maximum.
+        if wanted > ENGINE_BUFFER_PAGES {
+            return Err(self.wasm_out_of_memory(site));
+        }
+        if delta > 0 && wanted > ceiling {
             return Err(self.throw_range_error(
                 "WebAssembly.Memory.grow would exceed the memory's declared maximum size",
                 site,
@@ -2106,12 +2140,12 @@ impl Runtime<'_> {
         }
         // The engine could grow it; this one holds at most `MAX_PAGES`.
         if wanted > u64::from(MAX_PAGES) {
-            return Err(self.wasm_refuse(site));
+            return Err(self.wasm_out_of_memory(site));
         }
-        let Some(old) = memory.memory.grow(delta) else {
-            return Err(self.wasm_refuse(site));
+        let Some(old) = memory.memory.grow(delta as u32) else {
+            return Err(self.wasm_out_of_memory(site));
         };
-        Ok(Word::from_number_purified(f64::from(old)).into())
+        Ok(address_value(old.into(), wide))
     }
 
     /// The numbers a value can be for an import of `ty`, as the engine
@@ -2293,7 +2327,7 @@ impl Runtime<'_> {
                     && let Some(memory) = object.wasm_memory_data()
                 {
                     imports.memory(import.module, import.name, &memory.memory);
-                    offered.memory = Some(object.clone());
+                    offered.memories.push(object.clone());
                 }
             }
             ImportDesc::Table(_) => {
@@ -2416,17 +2450,13 @@ impl Runtime<'_> {
         } = bindings;
         // What the memory may grow to is reserved up front.
         // An imported memory is the importer's, and reserved by it.
-        let imports_memory = parsed
-            .imports
+        let memory_bytes = parsed
+            .memories
             .iter()
-            .any(|import| matches!(import.desc, ImportDesc::Memory(_)));
-        let memory_pages = match parsed.memories.first() {
-            Some(limits) if !imports_memory => limits.maximum.unwrap_or(MAX_PAGES).min(MAX_PAGES),
-            _ => 0,
-        };
-        // The memory, the room of the tables and the translated code are
+            .skip(parsed.imported_memory_count)
+            .map(|limits| limits.maximum.unwrap_or(MAX_PAGES).min(MAX_PAGES) as usize * 65536);
+        // Each memory, the room of the tables and the translated code are
         // separate requests, as no single one may pass the size of a buffer.
-        let memory_bytes = memory_pages as usize * 65536;
         let table_bytes = parsed
             .tables
             .iter()
@@ -2435,7 +2465,7 @@ impl Runtime<'_> {
             .fold(0usize, usize::saturating_add);
         let realm = self.realm();
         let mut reserved = 0;
-        for bytes in [memory_bytes, table_bytes, module.bytes.len()] {
+        for bytes in memory_bytes.chain([table_bytes, module.bytes.len()]) {
             if !realm
                 .reserve(bytes)
                 .inspect_err(|_| realm.unreserve(reserved))?
@@ -2583,7 +2613,6 @@ impl Runtime<'_> {
         plan: &Plan,
         site: Site<'_>,
     ) -> Result<R, Error> {
-        let imported_memory = offered.memory.as_ref();
         let exports: Vec<(String, ExternalKind)> = instance
             .exports()
             .map(|(name, kind)| (name.to_owned(), kind))
@@ -2634,8 +2663,12 @@ impl Runtime<'_> {
             let array = self.array(tags.iter().cloned().map(R::Object).collect())?;
             realm.hold_at(&instance_cell, array.object()?, EDGE_TAGS)?;
         }
-        if let Some(memory) = imported_memory {
-            realm.hold_at(&instance_cell, memory, EDGE_MEMORY)?;
+        if !offered.memories.is_empty() {
+            let holder = realm.new_wasm_cell(None, None)?;
+            realm.hold_at(&instance_cell, &holder, EDGE_MEMORY)?;
+            for (position, memory) in offered.memories.iter().enumerate() {
+                realm.hold_at(&holder, memory, position)?;
+            }
         }
         // A mutable function global belongs to its original index space,
         // even if the consumer never exports it. Keep its cell as a GC edge.
@@ -2680,7 +2713,9 @@ impl Runtime<'_> {
                 .ok_or(Error::Heap)?;
             realm.wasm_register_function(&instance_cell, index, cell)?;
         }
-        let mut memory_cell: Option<ObjectRef> = imported_memory.cloned();
+        // The object of each memory: the script's own for one it imported.
+        let mut memory_cells: Vec<Option<ObjectRef>> =
+            offered.memories.iter().cloned().map(Some).collect();
         let mut global_cells: Vec<ObjectRef> = Vec::new();
         let mut table_cells: Vec<ObjectRef> = Vec::new();
         for (name, kind) in &exports {
@@ -2811,16 +2846,20 @@ impl Runtime<'_> {
                 continue;
             }
             if *kind == ExternalKind::Memory {
-                // One object for the instance's memory, however many names
-                // export it: the script's own if it was imported.
-                let cell = match &memory_cell {
+                // One object for a memory, however many names export it.
+                let (memory, index) = {
+                    let running = data.instance.borrow();
+                    (
+                        running.exported_memory(name).ok_or(Error::Heap)?,
+                        running.exported_memory_index(name).ok_or(Error::Heap)? as usize,
+                    )
+                };
+                if index >= memory_cells.len() {
+                    memory_cells.resize(index + 1, None);
+                }
+                let cell = match &memory_cells[index] {
                     Some(cell) => cell.clone(),
                     None => {
-                        let memory = data
-                            .instance
-                            .borrow()
-                            .exported_memory(name)
-                            .ok_or(Error::Heap)?;
                         let slot = Slot::Memory(Rc::new(MemoryData {
                             memory,
                             reserved: 0,
@@ -2832,7 +2871,7 @@ impl Runtime<'_> {
                         )?;
                         // The instance owns the reservation; this keeps it.
                         realm.hold(&cell, &instance_cell)?;
-                        memory_cell = Some(cell.clone());
+                        memory_cells[index] = Some(cell.clone());
                         cell
                     }
                 };
@@ -2873,6 +2912,27 @@ const UNDEFINED: R = R::Scalar(Word::UNDEFINED);
 fn typed_number(value: &R) -> Result<f64, Error> {
     super::typed::element_number(value)
 }
+
+/// The most pages a memory of these addresses may declare.
+fn declarable_pages(wide: bool) -> u64 {
+    if wide {
+        wasm_module::MAX_MEMORY64_PAGES
+    } else {
+        u64::from(WASM_MAX_DECLARABLE_PAGES)
+    }
+}
+
+/// A size or an index as the script sees it: a BigInt if addresses are 64-bit.
+fn address_value(value: u64, wide: bool) -> R {
+    if wide {
+        crate::interpreter::bigint::make(crate::bigint::BigInt::from_u64(value))
+    } else {
+        Word::from_number_purified(value as f64).into()
+    }
+}
+
+/// The pages of the largest buffer the engine has.
+const ENGINE_BUFFER_PAGES: u64 = 1 << 18;
 
 /// The message of the engine's `TypeError` for a write to an immutable global.
 const IMMUTABLE_GLOBAL: &str =

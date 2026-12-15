@@ -102,7 +102,7 @@ use super::types::{self, GcHeap, Heap};
 use super::{
     ConstExpr, ConstOp, CustomSection, DataMode, DataSegment, ElementMode, ElementSegment, Error,
     ErrorKind, Export, ExternalKind, Global, GlobalType, Import, ImportDesc, Limits,
-    MAX_DATA_SEGMENTS, MAX_EXPORTS, MAX_FUNCTIONS, MAX_GLOBALS, MAX_IMPORTS, MAX_MEMORY32_PAGES,
+    MAX_DATA_SEGMENTS, MAX_EXPORTS, MAX_FUNCTIONS, MAX_GLOBALS, MAX_IMPORTS, MAX_MEMORIES, MAX_MEMORY32_PAGES, MAX_MEMORY64_PAGES,
     MAX_MODULE_SIZE, MAX_TABLE_ENTRIES, MAX_TABLES, MAX_TYPES, Module, ParseResult, RefType,
     Section, TableType, ValType, ValueType, error,
 };
@@ -394,14 +394,11 @@ impl<'a> SectionParser<'_, 'a> {
         if flags & IS_64_BIT != 0 && !Feature::Memory64.enabled() {
             return Err(self.malformed("Memory64 is not enabled"));
         }
-        if flags & IS_64_BIT != 0 {
-            return Err(self.unsupported("64-bit memories and tables are not supported"));
-        }
-        let initial = self.var_u32(|| "can't parse resizable limits initial page count".into())?;
+        let is_64 = flags & IS_64_BIT != 0;
+        let initial = self.limit(is_64, "can't parse resizable limits initial page count")?;
         let mut maximum = None;
         if flags & HAS_MAX != 0 {
-            let value =
-                self.var_u32(|| "can't parse resizable limits maximum page count".into())?;
+            let value = self.limit(is_64, "can't parse resizable limits maximum page count")?;
             if initial > value {
                 return Err(self.malformed(format!(
                     "resizable limits has an initial page count of {initial} which is greater than its maximum {value}"
@@ -412,11 +409,44 @@ impl<'a> SectionParser<'_, 'a> {
         if shared && maximum.is_none() {
             return Err(self.malformed("shared memory must have a maximum size"));
         }
+        if kind == LimitsKind::Memory {
+            let declarable = if is_64 {
+                MAX_MEMORY64_PAGES
+            } else {
+                u64::from(MAX_MEMORY32_PAGES)
+            };
+            if initial > declarable {
+                return Err(self.malformed(format!(
+                    "Memory's initial page count of {initial} is invalid"
+                )));
+            }
+            if let Some(maximum) = maximum
+                && maximum > declarable
+            {
+                return Err(self.malformed(format!(
+                    "Memory's maximum page count of {maximum} is invalid"
+                )));
+            }
+        }
+        let held = |size: u64| u32::try_from(size).unwrap_or(u32::MAX);
         Ok(Limits {
-            initial,
-            maximum,
+            initial: held(initial),
+            maximum: maximum.map(held),
             shared,
+            is_64,
         })
+    }
+
+    /// One size of resizable limits, 64 bits wide for a 64-bit memory or
+    /// table.
+    fn limit(&mut self, is_64: bool, message: &str) -> ParseResult<u64> {
+        if is_64 {
+            self.reader
+                .parse_var_uint64()
+                .ok_or_else(|| self.malformed(message))
+        } else {
+            self.var_u32(|| message.into()).map(u64::from)
+        }
     }
 
     fn parse_table_helper(&mut self, is_import: bool) -> ParseResult<TableType> {
@@ -492,23 +522,12 @@ impl<'a> SectionParser<'_, 'a> {
         if !self.module.memories.is_empty() && !Feature::MultiMemory.enabled() {
             return Err(self.malformed("there can at most be one Memory section for now"));
         }
-        if !self.module.memories.is_empty() {
-            return Err(self.unsupported("more than one memory is not supported"));
+        if self.module.memories.len() >= MAX_MEMORIES {
+            return Err(self.malformed(format!(
+                "there can be at most {MAX_MEMORIES} memories"
+            )));
         }
         let limits = self.parse_resizable_limits(LimitsKind::Memory)?;
-        if limits.initial > MAX_MEMORY32_PAGES {
-            return Err(self.malformed(format!(
-                "Memory's initial page count of {} is invalid",
-                limits.initial
-            )));
-        }
-        if let Some(maximum) = limits.maximum
-            && maximum > MAX_MEMORY32_PAGES
-        {
-            return Err(self.malformed(format!(
-                "Memory's maximum page count of {maximum} is invalid"
-            )));
-        }
         self.module.memories.push(limits);
         Ok(limits)
     }
@@ -752,12 +771,24 @@ impl<'a> SectionParser<'_, 'a> {
     }
 
     /// An `i32` constant expression, for segment offsets.
-    fn parse_i32_init_expr(&mut self, message: &str) -> ParseResult<ConstExpr> {
-        let (expr, ty) = self.parse_init_expr(ValType::I32)?;
-        if ty != ValType::I32 {
-            return Err(self.malformed(message));
+    /// The offset of an active segment into `section`'s memory or table.
+    fn parse_offset_expr(&mut self, section: &str, is_64: bool) -> ParseResult<ConstExpr> {
+        let (expected, name) = if is_64 {
+            (ValType::I64, "i64")
+        } else {
+            (ValType::I32, "i32")
+        };
+        let (expr, ty) = self.parse_init_expr(expected)?;
+        if ty != expected {
+            return Err(self.malformed(format!("{section} init_expr must produce an {name}")));
         }
         Ok(expr)
+    }
+
+    fn element_offset(&mut self, table: u32) -> ParseResult<ConstExpr> {
+        let table = self.module.tables.get(table as usize);
+        let is_64 = table.is_some_and(|table| table.limits.is_64);
+        self.parse_offset_expr("Element", is_64)
     }
 
     fn parse_element_kind(&mut self) -> ParseResult<()> {
@@ -833,7 +864,6 @@ impl<'a> SectionParser<'_, 'a> {
     }
 
     fn parse_element(&mut self) -> ParseResult<()> {
-        const OFFSET_MESSAGE: &str = "Element init_expr must produce an i32";
         let element_count = self.var_u32(|| "can't get Element section's count".into())?;
         if element_count as usize > MAX_TABLE_ENTRIES {
             return Err(self.malformed(format!(
@@ -855,7 +885,7 @@ impl<'a> SectionParser<'_, 'a> {
                 // Active, table 0, function indexes.
                 0x00 => {
                     self.validate_element_table(0, non_null_funcref)?;
-                    let offset = self.parse_i32_init_expr(OFFSET_MESSAGE)?;
+                    let offset = self.element_offset(0)?;
                     let count = self.parse_index_count(element_number)?;
                     let items = self.parse_element_indexes(count, element_number)?;
                     ElementSegment {
@@ -886,7 +916,7 @@ impl<'a> SectionParser<'_, 'a> {
                     let table = self
                         .var_u32(|| format!("can't get {element_number}th Element table index"))?;
                     self.validate_element_table(table, non_null_funcref)?;
-                    let offset = self.parse_i32_init_expr(OFFSET_MESSAGE)?;
+                    let offset = self.element_offset(table)?;
                     self.parse_element_kind()?;
                     let count = self.parse_index_count(element_number)?;
                     let items = self.parse_element_indexes(count, element_number)?;
@@ -900,7 +930,7 @@ impl<'a> SectionParser<'_, 'a> {
                 // Active, table 0, expressions.
                 0x04 => {
                     self.validate_element_table(0, funcref)?;
-                    let offset = self.parse_i32_init_expr(OFFSET_MESSAGE)?;
+                    let offset = self.element_offset(0)?;
                     let count = self.parse_index_count(element_number)?;
                     let items = self.parse_element_expressions(funcref, count, element_number)?;
                     ElementSegment {
@@ -937,7 +967,7 @@ impl<'a> SectionParser<'_, 'a> {
                             self.module.tables.len()
                         )));
                     }
-                    let offset = self.parse_i32_init_expr(OFFSET_MESSAGE)?;
+                    let offset = self.element_offset(table)?;
                     let element_type = self.parse_element_ref_type()?;
                     self.validate_element_table(table, element_type)?;
                     let count = self.parse_index_count(element_number)?;
@@ -964,7 +994,6 @@ impl<'a> SectionParser<'_, 'a> {
     // --- Data ---------------------------------------------------------------
 
     fn parse_data(&mut self) -> ParseResult<()> {
-        const OFFSET_MESSAGE: &str = "Data init_expr must produce an i32";
         let segment_count = self.var_u32(|| "can't get Data section's count".into())?;
         if segment_count as usize > MAX_DATA_SEGMENTS {
             return Err(self.malformed(format!(
@@ -1002,7 +1031,8 @@ impl<'a> SectionParser<'_, 'a> {
                             self.module.memories.len()
                         )));
                     }
-                    let offset = self.parse_i32_init_expr(OFFSET_MESSAGE)?;
+                    let is_64 = self.module.memories[memory as usize].is_64;
+                    let offset = self.parse_offset_expr("Data", is_64)?;
                     DataMode::Active { memory, offset }
                 }
                 None => DataMode::Passive,
