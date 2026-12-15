@@ -468,7 +468,7 @@ pub(super) fn invoke_host(
                 context,
                 call.function,
                 call.receiver,
-                &args,
+                args,
                 &mut thrown,
             );
             if made.is_null() && thrown.is_null() {

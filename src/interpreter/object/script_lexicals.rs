@@ -190,7 +190,7 @@ impl Runtime<'_> {
         // reads those from their own storage.
         if self.realm.globals.view.get().is_some() {
             return match space
-                .get_own_property(global, &key)
+                .get_own_property(global, key)
                 .map_err(|_| Error::Heap)?
             {
                 Some(crate::property::Property::Data {
@@ -255,6 +255,12 @@ impl Realm {
             && let Some(env) = roots.script_lexicals
             && self.space.get_own_property(env, key).ok()?.is_some()
         {
+            return None;
+        }
+        // A C global class can intercept a read even when the backing
+        // global still owns the previous callback. Use normal dispatch
+        // so each lookup observes the current hook and its side effects.
+        if self.globals.view.get().is_some() {
             return None;
         }
         let value = self.space.get_own_property(roots.global, key).ok()??;
