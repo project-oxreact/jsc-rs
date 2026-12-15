@@ -141,32 +141,39 @@ pub(crate) fn report(funcs: &[Func]) -> Report {
     let mut out = Report::default();
     for f in funcs {
         if let Some(plan) = f.plan.borrow().as_ref() {
-            out.compiled_functions += 1;
-            out.blocks += plan.proc.block_len();
-            out.nodes += plan.proc.len();
-            #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
-            for leaf in plan.native.values() {
-                out.leaf(leaf);
-            }
-            #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
-            if let Some(region) = &plan.region {
-                region.report(&mut out);
-            }
-            #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
-            for site in plan.indirect.values() {
-                site.report(&mut out);
-            }
-            #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
-            for site in plan.direct.values() {
-                site.report(&mut out);
-            }
-            out.safepoints += plan.safepoints.len();
-            out.ir_entries = out.ir_entries.saturating_add(plan.ir_entries.get());
+            plan.tally(&mut out);
         } else {
             out.interpreted_functions += 1;
         }
     }
     out
+}
+
+impl Plan {
+    /// Adds what was emitted for one function and what of it has run.
+    fn tally(&self, out: &mut Report) {
+        out.compiled_functions += 1;
+        out.blocks += self.proc.block_len();
+        out.nodes += self.proc.len();
+        #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+        for leaf in self.native.values() {
+            out.leaf(leaf);
+        }
+        #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+        if let Some(region) = &self.region {
+            region.report(out);
+        }
+        #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+        for site in self.indirect.values() {
+            site.report(out);
+        }
+        #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+        for site in self.direct.values() {
+            site.report(out);
+        }
+        out.safepoints += self.safepoints.len();
+        out.ir_entries = out.ir_entries.saturating_add(self.ir_entries.get());
+    }
 }
 
 pub(crate) fn install(funcs: &mut [Func], types: &Signatures, imports: &[u32]) -> Report {

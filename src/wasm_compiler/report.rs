@@ -4,7 +4,7 @@
 //! instructions its blocks leave to the shared dispatcher and the blocks that
 //! run in the portable evaluator for want of a native form.
 
-use super::Plan;
+use super::{Plan, Report};
 use crate::wasm_exec::compile::{Func, Op};
 use std::collections::BTreeMap;
 
@@ -64,13 +64,26 @@ pub enum FunctionTier {
 }
 
 /// One function, by its index in the module's function space.
+///
+/// `tier` says what was emitted. Only `native_runs` and `evaluator_runs` say
+/// that compiled code ran: each counts entries into a block, region or call
+/// site, one of which may repeat a loop many times. Code that a caller's site
+/// holds for its callee is counted with the caller.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FunctionReport {
     pub index: u32,
     pub instructions: usize,
     pub tier: FunctionTier,
-    pub entries: u64,
+    /// Calls of the function, in whatever tier they ran. The tier's profile
+    /// counts these and the backedges, so both are 0 where it is off.
+    pub calls: u64,
+    /// Loop backedges taken, in whatever tier.
     pub backedges: u64,
+    /// Entries into machine code.
+    pub native_runs: u64,
+    /// Entries into the portable evaluator, which runs blocks that have no
+    /// machine code.
+    pub evaluator_runs: u64,
     pub traps: u64,
 }
 
@@ -78,8 +91,15 @@ impl std::fmt::Display for FunctionReport {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "wasm-tier fn={} instructions={} entries={} backedges={} traps={} ",
-            self.index, self.instructions, self.entries, self.backedges, self.traps
+            "fn={} instructions={} calls={} backedges={} traps={} native-runs={} \
+             evaluator-runs={} ",
+            self.index,
+            self.instructions,
+            self.calls,
+            self.backedges,
+            self.traps,
+            self.native_runs,
+            self.evaluator_runs
         )?;
         let list = |map: &BTreeMap<String, usize>| {
             if map.is_empty() {
@@ -152,27 +172,33 @@ fn compiled(plan: &Plan) -> FunctionTier {
     }
 }
 
-pub(crate) fn functions(funcs: &[Func], imported: usize) -> Vec<FunctionReport> {
-    funcs
-        .iter()
-        .enumerate()
-        .map(|(i, f)| {
-            let profile = f.profile().unwrap_or_default();
-            let tier = match f.plan.borrow().as_ref() {
-                Some(plan) => compiled(plan),
-                None => match f.declined.borrow().as_ref() {
-                    Some(why) => FunctionTier::Declined(why.clone()),
-                    None => FunctionTier::Cold,
-                },
-            };
-            FunctionReport {
-                index: u32::try_from(imported + i).unwrap_or(u32::MAX),
-                instructions: f.code.len(),
-                tier,
-                entries: profile.entries,
-                backedges: profile.backedges,
-                traps: profile.traps,
-            }
-        })
-        .collect()
+/// One row at a time, so that reporting a module of any size holds one row.
+pub(crate) fn functions(
+    funcs: &[Func],
+    imported: usize,
+) -> impl Iterator<Item = FunctionReport> + '_ {
+    funcs.iter().enumerate().map(move |(i, f)| {
+        let profile = f.profile().unwrap_or_default();
+        let tier = match f.plan.borrow().as_ref() {
+            Some(plan) => compiled(plan),
+            None => match f.declined.borrow().as_ref() {
+                Some(why) => FunctionTier::Declined(why.clone()),
+                None => FunctionTier::Cold,
+            },
+        };
+        let mut ran = Report::default();
+        if let Some(plan) = f.plan.borrow().as_ref() {
+            plan.tally(&mut ran);
+        }
+        FunctionReport {
+            index: u32::try_from(imported + i).unwrap_or(u32::MAX),
+            instructions: f.code.len(),
+            tier,
+            calls: profile.entries,
+            backedges: profile.backedges,
+            native_runs: ran.native_entries,
+            evaluator_runs: ran.ir_entries,
+            traps: profile.traps,
+        }
+    })
 }

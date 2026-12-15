@@ -744,12 +744,23 @@ fn run(program: &Program, mode: Mode, n: i32, k: i32, fuel: u64) -> Run {
         })
         .collect();
     let report = i.b3_report();
+    // The rows of the functions account for every run the module counts.
+    let rows = i.b3_functions();
+    assert_eq!(
+        (
+            rows.iter().map(|f| f.native_runs).sum::<u64>(),
+            rows.iter().map(|f| f.evaluator_runs).sum::<u64>(),
+        ),
+        (report.native_entries, report.ir_entries),
+        "{} {mode:?}: {rows:?}",
+        program.name
+    );
     Run {
         outcome,
         origins,
         compiled: report.compiled_functions,
         entered: report.ir_entries + report.native_entries,
-        functions: i.b3_functions().iter().map(ToString::to_string).collect(),
+        functions: rows.iter().map(ToString::to_string).collect(),
     }
 }
 

@@ -1248,6 +1248,13 @@ impl Instance {
 
     /// What the tier did with each function the module defines.
     pub fn b3_functions(&self) -> Vec<crate::wasm_compiler::FunctionReport> {
+        self.b3_reports().collect()
+    }
+
+    /// [`b3_functions`](Instance::b3_functions), one row at a time.
+    pub(crate) fn b3_reports(
+        &self,
+    ) -> impl Iterator<Item = crate::wasm_compiler::FunctionReport> + '_ {
         crate::wasm_compiler::functions(&self.funcs, self.linked.type_ids.len())
     }
 
@@ -1624,7 +1631,7 @@ impl Prepared {
 
     /// What the tier did with each function the module defines.
     pub fn b3_functions(&self) -> Vec<crate::wasm_compiler::FunctionReport> {
-        crate::wasm_compiler::functions(&self.funcs, self.linked.type_ids.len())
+        crate::wasm_compiler::functions(&self.funcs, self.linked.type_ids.len()).collect()
     }
 
     /// Applies the element and data segments and runs the start function,

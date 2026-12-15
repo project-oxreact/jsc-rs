@@ -566,7 +566,6 @@ fn run() -> Result<(), String> {
     let mut dfg_stats = false;
     let mut auto_jit = false;
     let mut auto_stats = false;
-    let mut wasm_report = false;
     let mut budget = 10_000_000usize;
     let mut args = std::env::args().skip(1);
     let source = loop {
@@ -585,10 +584,7 @@ fn run() -> Result<(), String> {
                     feature.set(enabled);
                 }
             }
-            Some("--wasm-tier-report") => {
-                jsc_rs::wasm::tier::collect_reports();
-                wasm_report = true;
-            }
+            Some("--wasm-tier-report") => jsc_rs::wasm::tier::report_to(print_tier_row),
             Some("--wasm-tier-all") => jsc_rs::wasm::tier::compile_all(),
             Some(option) if wasm_jit_option(option) => {}
             Some("--auto-jit") => auto_jit = true,
@@ -758,7 +754,6 @@ fn run() -> Result<(), String> {
     if args.next().is_some() {
         return Err("only one input is supported".into());
     }
-    let _tier_report = TierReport(wasm_report);
     let mut out = io::stdout().lock();
     let mut status = Ok(());
     let print = |args: &[compiler::RuntimeValue]| {
@@ -903,18 +898,12 @@ fn wasm_jit_option(argument: &str) -> bool {
     jsc_rs::wasm::tier::set_option(name, enabled)
 }
 
-/// Prints the tier report of every instance when the run ends, however it
-/// ends. The run has dropped its heap by then, and so its instances.
-struct TierReport(bool);
-
-impl Drop for TierReport {
-    fn drop(&mut self) {
-        if self.0 {
-            for line in jsc_rs::wasm::tier::take_reports() {
-                eprintln!("{line}");
-            }
-        }
-    }
+/// Writes one row of `--wasm-tier-report` as its instance goes away, in one
+/// write so that rows of agents do not mix. A closed stderr loses the row
+/// rather than the run.
+fn print_tier_row(instance: u64, function: &jsc_rs::wasm_compiler::FunctionReport) {
+    let line = format!("wasm-tier instance={instance} {function}\n");
+    let _ = io::stderr().write_all(line.as_bytes());
 }
 
 /// `--<name>=true|false` for one of the reference's WebAssembly options.

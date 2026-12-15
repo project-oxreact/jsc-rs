@@ -3,20 +3,19 @@
 //! whether instances use it at all, and whether each instance reports what it
 //! did with its functions when it goes away.
 
-use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use crate::wasm_compiler::FunctionReport;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
 /// Bit 0 stands for `useBBQJIT=false`, bit 1 for `useOMGJIT=false`.
 static DISABLED: AtomicU8 = AtomicU8::new(0);
-static REPORTING: AtomicBool = AtomicBool::new(false);
 static ALL: AtomicBool = AtomicBool::new(false);
+static SINK: OnceLock<Sink> = OnceLock::new();
+static INSTANCES: AtomicU64 = AtomicU64::new(0);
 
-thread_local! {
-    static REPORTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-}
-
-/// The most report lines kept.
-const MAX_LINES: usize = 4096;
+/// Takes one function of one instance; instances are numbered from 1 in the
+/// order they are made, over all threads.
+pub type Sink = fn(instance: u64, function: &FunctionReport);
 
 /// Applies the reference's `useBBQJIT` or `useOMGJIT` option, and says whether
 /// `name` is one of them. Our one compiled tier stands for both, so it is off
@@ -60,24 +59,21 @@ pub(crate) fn compiles_all() -> bool {
     ALL.load(Ordering::Relaxed)
 }
 
-/// Keeps a report of each instance from here on.
-pub fn collect_reports() {
-    REPORTING.store(true, Ordering::Relaxed);
+/// Gives `sink` every function of each instance that goes away from here on,
+/// on the thread it goes away on. Nothing is kept, so a report is never cut
+/// short. The first sink stays.
+pub fn report_to(sink: Sink) {
+    let _ = SINK.set(sink);
 }
 
-/// The lines of the instances that went away on this thread, and forgets them.
-pub fn take_reports() -> Vec<String> {
-    REPORTS.with(|reports| std::mem::take(&mut *reports.borrow_mut()))
+pub(crate) fn next_instance() -> u64 {
+    INSTANCES.fetch_add(1, Ordering::Relaxed) + 1
 }
 
-pub(crate) fn record(instance: &crate::wasm_exec::Instance) {
-    if !REPORTING.load(Ordering::Relaxed) {
-        return;
+pub(crate) fn record(number: u64, instance: &crate::wasm_exec::Instance) {
+    if let Some(sink) = SINK.get() {
+        for function in instance.b3_reports() {
+            sink(number, &function);
+        }
     }
-    let functions = instance.b3_functions();
-    REPORTS.with(|reports| {
-        let mut reports = reports.borrow_mut();
-        let room = MAX_LINES.saturating_sub(reports.len());
-        reports.extend(functions.iter().take(room).map(ToString::to_string));
-    });
 }
