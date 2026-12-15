@@ -1,17 +1,22 @@
 # jsc-rs
 
-An experimental Rust port of [JavaScriptCore](https://github.com/WebKit/WebKit/tree/6468bf53e0a3a1fb364fc0bd894b35dbc50af01b/Source/JavaScriptCore),
-the JavaScript and WebAssembly engine in WebKit.
+**jsc-rs** is a standalone Rust port of [JavaScriptCore](https://github.com/WebKit/WebKit/tree/6468bf53e0a3a1fb364fc0bd894b35dbc50af01b/Source/JavaScriptCore),
+WebKit’s JavaScript and WebAssembly engine. The default build uses the Rust
+standard library and runs independently of WebKit.
 
-Run JavaScript with the `jsc` shell, inspect its bytecode, or embed a persistent
-realm in a Rust or C application. The default build enables
-[automatic JIT execution](#execution-modes) on Linux x86-64 and includes
-the WebAssembly B3 tier. It runs without WebKit or external Rust crates.
+## What works
 
-**Status** · JavaScript and WebAssembly support is incomplete. Use trusted
-inputs only. See the [test results and known limitations](tools/parity/results/port4/wasm-review.md).
+- **Run JavaScript** from a file, standard input or the command line. Load
+  [ES modules](#modules) with static imports, dynamic `import()` and top-level `await`.
+- **Call [WebAssembly](#webassembly) from JavaScript.** Instantiate a module,
+  call its exports, pass in JavaScript functions and share memory.
+- **[Embed the engine](#embedding) in Rust or C.** Keep a JavaScript context
+  alive across calls, retain closures and register host callbacks.
+- **[Inspect execution](#execution-modes)** from bytecode to native code.
+  On Linux x86-64, the default build automatically promotes eligible hot
+  code to the JIT. You can trace tier changes and measure garbage collection.
 
-[Quick start](#quick-start) · [Execution modes](#execution-modes) · [Modules](#modules) · [Engine overview](#engine-overview) · [Embedding](#embedding) · [Testing](#testing) · [Results](tools/parity/results/port4/wasm-review.md) · [Licensing](#licensing)
+[Quick start](#quick-start) · [Engine overview](#engine-overview) · [Testing](#testing) · [Results](tools/parity/results/port4/wasm-review.md) · [Known limitations](#known-limitations) · [Licensing](#licensing)
 
 ## Quick start
 
@@ -35,17 +40,15 @@ printf '%s\n' 'let n = 6; n * 7' | target/release/jsc -d --print-result -
 # 42
 ```
 
-You can also pass a UTF-8 script file directly. The shell allows 10 million
-instructions by default. Set a smaller budget with `--max-instructions N`.
-This limits VM work, but individual builtins can still consume substantial
-time or memory. The shell is not a sandbox.
+To run a UTF-8 script, use `target/release/jsc path/to/script.js`.
+The default budget is 10 million instructions. Set a smaller budget with
+`--max-instructions N`. Use [trusted inputs only](#known-limitations).
 
 ## Execution modes
 
 The default Cargo features are `baseline-jit`, `dfg-tier` and `wasm-b3`.
 On Linux x86-64 the shell and ordinary Rust `Script` executions automatically
-select tiers as code warms up. Other platforms use the JavaScript interpreter
-by default. Add `--auto-jit-stats` to see counters on stderr.
+select tiers as code warms up. Add `--auto-jit-stats` to see counters on stderr.
 
 ```sh
 target/release/jsc --auto-jit-stats -e '
@@ -59,7 +62,7 @@ target/release/jsc --auto-jit-stats -e '
 
 Check `baseline_entries`, `baseline_osr`, `ftl_entries` and `ftl_osr` for
 actual execution. OSR means the VM entered compiled code partway through a
-loop. A compilation count alone does not establish that the code ran.
+loop.
 
 | JavaScript mode | Cargo feature | Shell flags | What runs |
 | --- | --- | --- | --- |
@@ -70,10 +73,8 @@ loop. A compilation count alone does not establish that the code ran.
 | DFG | `dfg-tier` | `--dfg-tier --dfg-tier-stats` | Optimized data-flow graphs evaluated in Rust |
 
 Select one JavaScript mode per invocation. Baseline and FTL use the Linux
-x86-64 native backend. When native execution declines a hot function or loop,
-the DFG tier can evaluate a supported graph in Rust. Its `graph_entries` and
-`graph_osr` counters are separate from native entries. Ineligible code
-continues in the interpreter.
+x86-64 native backend. The DFG tier can evaluate optimized graphs in Rust.
+Look for `graph_entries` and `graph_osr` in the statistics to see when it runs.
 
 For a build without JIT tiers use `cargo build --release --locked --no-default-features`.
 For JavaScript interpreter comparisons in Rust, use `Script::execute_interpreted_value`
@@ -91,8 +92,7 @@ Two other features affect the runtime independently of the JavaScript mode.
   [matched and portable build comparisons](tests/parity2_06_evidence/README.md).
 
 The [release profile](Cargo.toml) requests optimization level 3, fat link-time
-optimization (LTO) and one codegen unit. These settings increase build time.
-The development profile and the shell's instruction budget are unchanged.
+optimization (LTO) and one codegen unit.
 
 ## Modules
 
@@ -119,13 +119,36 @@ target/release/jsc --module-source answer.js=tests/shell_modules/answer.js \
 
 Use `-m` for an inline module or a module on standard input. Repeat
 `--module-source ID=FILE` for each dependency. Relative imports resolve
-from the caller's virtual ID. Imports never trigger automatic disk or
-network access.
+from the caller's virtual ID.
 
 The separate [`load()` shell helper](tests/shell_load.rs) lets file-based
 scripts on Linux x86-64 load scripts within the entry directory tree.
-Inline scripts, standard input, modules, and scripts with a module map
-have no such file access.
+
+## WebAssembly
+
+This module exports a function that adds two 32-bit integers. The shell
+compiles the bytes, creates an instance and calls `add` from JavaScript.
+
+```sh
+target/release/jsc -e '
+  const bytes = new Uint8Array([
+    0, 97, 115, 109, 1, 0, 0, 0,
+    1, 7, 1, 96, 2, 127, 127, 1, 127,
+    3, 2, 1, 0,
+    7, 7, 1, 3, 97, 100, 100, 0, 0,
+    10, 9, 1, 7, 0, 32, 0, 32, 1, 106, 11
+  ]);
+  const module = new WebAssembly.Module(bytes);
+  const instance = new WebAssembly.Instance(module);
+  print(instance.exports.add(19, 23));
+'
+# 42
+```
+
+The [opcode tests](tests/parity2_09_matrix.rs) compare results, validation
+errors and traps with C++ JavaScriptCore across 28 opcode families.
+The [tier counters](tools/parity/results/port4/wasm-tiers.tsv) show which
+programs entered native code.
 
 ## Engine overview
 
@@ -138,9 +161,6 @@ have no such file access.
 | WebAssembly | The [validator](src/wasm_validate.rs) and [executor](src/wasm_exec.rs) support [JS imports](tests/wasm_function_import_vm.rs), selected [SIMD](tests/parity2_09_simd.rs) and [GC](tests/parity2_09_gc.rs) operations. [Tier tests](tests/parity2_09_tiers.rs) distinguish native execution from fallback. |
 | Compiler tiers | Inspect [automatic tier selection](src/auto_tier.rs), [Baseline](src/baseline.rs), [DFG](src/dfg.rs), [FTL](src/ftl/mod.rs), [B3](src/b3.rs) and [Air](src/air.rs). |
 | Diagnostics | Use `--gc-stats` for collection and pause data or `--observe-out=events.jsonl` for [offline execution events](tests/shell_observation.rs). |
-
-A host application supplies browser facilities such as the DOM, networking
-and rendering.
 
 ## Embedding
 
@@ -190,10 +210,10 @@ pause execution between jobs and resume it with a shared budget.
 
 ### C
 
-The Linux x86-64 build provides a subset of the JavaScriptCore C API.
+On Linux x86-64, use the JavaScriptCore C API to create a context and run scripts.
 Compile against the reference JavaScriptCore headers and link with
 `-Ltarget/release -ljsc_rs`. Start with the [C client](src/embedding/client.c)
-and review the [API and lifetime limits](src/embedding.rs).
+and review the [object lifetime rules](src/embedding.rs).
 
 Each global context has a persistent realm. Scripts share bindings and the
 global object within that context. The [reentry client](src/embedding/reentry.c)
@@ -203,12 +223,11 @@ and repeats the sequence in a second realm. Ordinary objects support live
 JSON serialization and enumeration. [Typed array tests](tests/parity2_02_typed.rs)
 cover overlapping views, detachment, resizing and external storage.
 [Class tests](tests/parity2_03_classes.rs) compare callbacks, descriptors
-and custom globals with native JSC. Exported symbols alone do not guarantee
-compatible behavior for every caller.
+and custom globals with native JSC.
 
 ## Testing
 
-For a first check, run the shell, module, and WebAssembly tests.
+For a first check, run the shell, module and WebAssembly tests.
 
 ```sh
 cargo test --release --test shell --test modules --test wasm_vm
@@ -233,20 +252,44 @@ cargo test --release --test check_module_syntax -- --include-ignored
 
 Other comparisons may require `WEBKIT_SOURCE` for the WebKit checkout and
 `WEBKIT_RELEASE` for the native build directory. Each test describes its
-requirements. Passing these comparisons establishes behavior for the
-cases exercised. Full compatibility and performance parity remain open.
+requirements.
 
 The [parity harness](tools/parity/README.md) compares eleven scripts in
 five execution modes and runs thirteen paired C clients. The
 [offline Test262 runner](tools/parity/port3/README.md) reads the pinned
 WebKit checkout. A single file can contribute multiple execution variants.
 
-The [integration checkpoint](tools/parity/results/port4/README.md) records
-paired timings and selected correctness results. The [WebAssembly review](tools/parity/results/port4/wasm-review.md)
-covers a later build and the affected Test262 cases.
+The [integration checkpoint](tools/parity/results/port4/README.md) reports
+55 matching shell comparisons and 13 matching C clients. A later
+[WebAssembly review](tools/parity/results/port4/wasm-review.md) records
+opcode coverage, selected Test262 results and [35 paired performance
+comparisons](tools/parity/results/port4/timings-final.tsv) against C++ JSC.
 The [full Test262 comparison](tools/parity/results/port3/README.md)
-covers a different revision. See the [completion plan](tools/parity/port3/PLAN.md)
+covers an earlier revision. See the [completion plan](tools/parity/port3/PLAN.md)
 for the broader release criteria.
+
+## Known limitations
+
+- **Trusted inputs only.** The shell is experimental and provides no security
+  sandbox. The instruction budget bounds VM work. Individual builtins can
+  still consume substantial time or memory.
+- **Compatibility.** Some JavaScript and WebAssembly cases still differ from
+  C++ JSC, including deferred imports, typed array operations, Wasm traps and
+  memory growth. See the [recorded failures](tools/parity/results/port4/wasm-review.md#compatibility-gaps)
+  for details, including a known failure in the module tests involving
+  global bindings shared with `eval`.
+- **Platforms and performance.** Native JIT execution targets Linux x86-64.
+  Other platforms default to the JavaScript interpreter. Some functions and
+  operations use the interpreter or runtime helpers even with the JIT enabled.
+  The [timings](tools/parity/results/port4/wasm-review.md#performance) cover
+  selected workloads. Application performance varies.
+- **Host environment.** The host supplies the DOM, networking and rendering.
+  Imports use the supplied module map and never fetch files or URLs.
+  `load()` is unavailable to inline scripts, standard input, modules and
+  scripts with a module map.
+- **C API.** The [Linux x86-64 implementation](src/embedding.rs) covers a
+  subset of JavaScriptCore’s API. Check object lifetime, supported property
+  types and graph size limits before integrating an existing client.
 
 ## Licensing
 
