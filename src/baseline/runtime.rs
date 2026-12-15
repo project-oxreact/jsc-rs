@@ -325,6 +325,10 @@ const MAX_BLOCK_RECOMPILATIONS: usize = 2;
 const JETTISON_COOLDOWN_ENTRIES: usize = 8;
 const AUTO_JETTISON_SLOW_EXITS: usize = 32;
 const AUTO_JETTISON_VM_HELPER_THRASH: usize = 16;
+// Guarded literal fills avoid generic property dispatch but still leave
+// native code. Give productive sites a longer, finite observation window
+// before retiring a block that only cycles through VM helpers.
+const GUARDED_FILL_WINDOW: usize = 128;
 const AUTO_JETTISON_ZERO_WORK_HANDOFF_THRASH: usize = 3072;
 const AUTO_JETTISON_LOW_YIELD_HANDOFF_THRASH: usize = 4096;
 const AUTO_JETTISON_CALL_INVALIDATIONS: usize = 16;
@@ -344,6 +348,7 @@ enum BlockSlot {
         call_handoffs_since_compile: usize,
         scope_handoffs_since_compile: usize,
         native_fast_work_since_compile: usize,
+        guarded_fill_seen: bool,
         call_invalidations_since_compile: usize,
         property_invalidations_since_compile: usize,
         array_invalidations_since_compile: usize,
@@ -1674,6 +1679,7 @@ impl BaselineTier<'_> {
                     if !self.session.is_requested(block_id)
                         && let Some(BlockSlot::Compiled {
                             vm_helper_exits_since_compile,
+                            guarded_fill_seen,
                             property_handoffs_since_compile,
                             call_handoffs_since_compile,
                             native_fast_work_since_compile,
@@ -1684,8 +1690,13 @@ impl BaselineTier<'_> {
                             vm_helper_exits_since_compile.saturating_add(1);
                         let combined_handoffs = property_handoffs_since_compile
                             .saturating_add(*call_handoffs_since_compile);
+                        let limit = if *guarded_fill_seen {
+                            GUARDED_FILL_WINDOW
+                        } else {
+                            AUTO_JETTISON_VM_HELPER_THRASH
+                        };
                         if *native_fast_work_since_compile == 0
-                            && *vm_helper_exits_since_compile >= AUTO_JETTISON_VM_HELPER_THRASH
+                            && *vm_helper_exits_since_compile >= limit
                             && combined_handoffs >= *vm_helper_exits_since_compile
                         {
                             self.jettison_internal(
@@ -2322,8 +2333,12 @@ impl BaselineHook for BaselineTier<'_> {
                         )
                     {
                         profile.hits += 1;
-                        // A helper filling a literal is not useful native work.
-                        // Counting it hides repeated VM exits in allocation loops.
+                        if let Some(BlockSlot::Compiled {
+                            guarded_fill_seen, ..
+                        }) = self.cache.get_mut(&block_id)
+                        {
+                            *guarded_fill_seen = true;
+                        }
                         let fb = self.property_feedback.entry((block_id, pc)).or_default();
                         fb.kind = Some(site.kind);
                         fb.state = PropertySiteState::Monomorphic;

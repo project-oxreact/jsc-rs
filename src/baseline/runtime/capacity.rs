@@ -263,6 +263,7 @@ impl BaselineTier<'_> {
                     call_handoffs_since_compile: 0,
                     scope_handoffs_since_compile: 0,
                     native_fast_work_since_compile: 0,
+                    guarded_fill_seen: false,
                     call_invalidations_since_compile: 0,
                     property_invalidations_since_compile: 0,
                     array_invalidations_since_compile: 0,
