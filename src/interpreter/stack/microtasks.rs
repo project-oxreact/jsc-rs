@@ -999,11 +999,11 @@ impl Tasks {
             }
             Function::Drain
                 if self.job_limit.is_some()
-                    || self.modules.is_some()
+                    || self.evaluating_module()
                         && self
-                            .after
-                            .iter()
-                            .any(|after| matches!(after, After::Module(_))) =>
+                            .modules
+                            .as_ref()
+                            .is_some_and(|graph| !graph.is_synchronous()) =>
             {
                 Err(Error::Unsupported {
                     offset: 0,
@@ -1027,6 +1027,12 @@ impl Tasks {
             }
             Function::Print => unreachable!(),
         }
+    }
+
+    fn evaluating_module(&self) -> bool {
+        self.after
+            .iter()
+            .any(|after| matches!(after, After::Module(_)))
     }
 
     /// `setTimeout(callback, delay)`: only a number is a delay, and any other
@@ -1501,6 +1507,17 @@ impl<'a, B: ScriptHost> Stack<'a, B> {
                 }
             }
             Step::Drain => {
+                // The engine loads a pending import while it drains, which
+                // would evaluate a graph inside the body that is running.
+                if (!self.tasks.imports.is_empty()
+                    || matches!(self.tasks.queue.front(), Some(Job::Import(..))))
+                    && self.tasks.evaluating_module()
+                {
+                    return Err(Error::Unsupported {
+                        offset: 0,
+                        opcode: "nested module checkpoint",
+                    });
+                }
                 if let Some(job) = self.tasks.queue.pop_front() {
                     self.tasks.after.push(After::Drain);
                     self.tasks.run_job(realm, job)
