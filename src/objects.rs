@@ -1219,7 +1219,7 @@ impl ObjectSpace {
         if !callable_or_undefined(descriptor.setter())? {
             return Err(ObjError::Descriptor(DescriptorError::SetterNotCallable));
         }
-        self.define_own_property_checked(object, key, descriptor)
+        self.define_own_property_checked(object, key, descriptor, false)
     }
 
     /// `[[DefineOwnProperty]]` for a descriptor whose accessor halves the
@@ -1266,7 +1266,7 @@ impl ObjectSpace {
         {
             self.require_live(*value)?;
         }
-        self.define_own_property_checked(object, key, descriptor)
+        self.define_own_property_checked(object, key, descriptor, write)
     }
 
     fn define_own_property_checked(
@@ -1274,6 +1274,7 @@ impl ObjectSpace {
         object: Value,
         key: &PropertyKey,
         descriptor: &Descriptor<Value>,
+        write: bool,
     ) -> Result<(), ObjError> {
         if key.as_string().is_some() && self.is_module_namespace(object)? {
             let Some(Property::Data { value, .. }) = self.get_own_property(object, key)? else {
