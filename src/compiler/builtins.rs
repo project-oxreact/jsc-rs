@@ -3577,6 +3577,7 @@ impl Builtin {
                     argument(args, 0),
                     argument(args, 1),
                     argument(args, 2),
+                    site,
                 );
             }
             Host::ForInUniqueKeys => return runtime.for_in_unique_keys(argument(args, 0)),

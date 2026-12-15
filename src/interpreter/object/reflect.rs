@@ -331,6 +331,14 @@ pub(crate) fn call(
                 return Err(runtime.throw_type_error(gc_object::SET, site));
             }
             let property = key(argument(args, 1), site)?;
+            // A namespace's [[Set]] is false without reading the binding,
+            // which may be uninitialized or in an unevaluated module.
+            if space
+                .is_module_namespace(object.0.id)
+                .map_err(|_| Error::Heap)?
+            {
+                return Ok(boolean(false));
+            }
             let value_arg = argument(args, 2).clone();
             // The stored argument may still be an unrooted string cell.
             let receiver_arg = args

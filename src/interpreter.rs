@@ -1248,7 +1248,11 @@ where
                             op,
                             "get_by_val" | "in_by_val" | "get_by_val_with_this" | "del_by_val"
                         )
-                        && let Some(body) = table.pending(&read(1)?, Some(&read(2)?))
+                        // `get_by_val_with_this` has `this` before the key.
+                        && let Some(body) = table.pending(
+                            &read(1)?,
+                            Some(&read(if op == "get_by_val_with_this" { 3 } else { 2 })?),
+                        )
                     {
                         return Ok(Exit::Deferred {
                             offset: inst.offset(),

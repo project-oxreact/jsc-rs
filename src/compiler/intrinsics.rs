@@ -44,7 +44,8 @@ impl ScriptHost for Builtin {
             ObjectMethod as O, ObjectPrototypeMethod as P, ReflectMethod as R,
         };
         let key = match self.host {
-            Host::Object(O::GetOwnPropertyDescriptor | O::HasOwn | O::DefineProperty)
+            Host::DefinePropertyFinish(_)
+            | Host::Object(O::GetOwnPropertyDescriptor | O::HasOwn | O::DefineProperty)
             | Host::ObjectPrototype(P::HasOwnProperty | P::PropertyIsEnumerable)
             | Host::Reflect(
                 R::Get
@@ -66,6 +67,7 @@ impl ScriptHost for Builtin {
                 | O::IsSealed,
             )
             | Host::ObjectEnumerableKeys(_)
+            | Host::ObjectSpreadKeys
             | Host::Reflect(R::OwnKeys) => None,
             _ => return None,
         };
