@@ -313,7 +313,7 @@ pub trait IndexedElements {
 pub const MAX_INDEXED_KEYS: usize = 1 << 16;
 
 /// Whether `key` could be a canonical numeric string, which is cheap to rule out.
-fn may_be_numeric(key: &PropertyKey) -> bool {
+pub(crate) fn may_be_numeric(key: &PropertyKey) -> bool {
     key.as_string()
         .and_then(|units| units.first())
         .is_some_and(|&unit| matches!(unit, 0x30..=0x39 | 0x2D | 0x49 | 0x4E))
@@ -546,6 +546,18 @@ impl Default for ObjectSpace {
     }
 }
 
+impl Object {
+    /// Whether the slot a guarded case names is this object's whole answer.
+    /// The shape and its token pin the key to the offset. A proxy traps every
+    /// access and a module namespace reads a binding, whatever their shape.
+    fn admits(&self, hit: MonoReceiverHit, shapes: &ShapeGraph) -> bool {
+        self.shape == hit.guard.shape()
+            && self.proxy.is_none()
+            && !self.module_namespace
+            && hit.guard.is_valid(shapes)
+    }
+}
+
 /// Reusable vectors for one interpreter cache session. Clearing and refilling
 /// them does not allocate once the longest seen chain fits.
 #[derive(Default)]
@@ -559,11 +571,13 @@ pub(crate) struct PropertyCacheScratch {
 
 #[cfg(feature = "baseline-jit")]
 impl PropertyCacheScratch {
-    pub(crate) fn for_baseline(roots: &Rc<crate::baseline::weak::Dependencies>) -> Self {
-        Self {
-            dependencies: Some(Rc::clone(roots)),
-            ..Self::default()
-        }
+    /// Who records the prototypes of the next decision. `None` afterwards, so
+    /// a retained scratch keeps no dependency list alive.
+    pub(crate) fn set_dependencies(
+        &mut self,
+        roots: Option<Rc<crate::baseline::weak::Dependencies>>,
+    ) {
+        self.dependencies = roots;
     }
 }
 
@@ -1407,12 +1421,10 @@ impl ObjectSpace {
             return Ok((Decision::Slow(SlowReason::StaleSnapshot), None, false));
         }
 
-        // Own data shadows every prototype, including a proxy, for a get.
-        // Resolve a get from the receiver shape alone so a proxy prototype
-        // cannot turn a plain own load into a stale-chain miss. Writes and
-        // `in` keep the ordinary path because a proxy prototype can observe
-        // them (the pinned engine invokes its set/has traps even when the
-        // receiver owns a data property).
+        // Own data shadows every prototype, including a proxy. Resolve a get
+        // from the receiver shape alone so a proxy prototype cannot turn a
+        // plain own load into a stale-chain miss. Writes and `in` are not
+        // resolved this way yet, so under a proxy prototype they stay slow.
         let own = (cache.kind() == crate::inline_cache::AccessKind::Get)
             .then(|| {
                 let shapes = self.shapes.borrow();
@@ -1499,12 +1511,12 @@ impl ObjectSpace {
 
     /// A present own array element for an indexed cache. `None` means a hole,
     /// an out-of-range index or a non-array, so the ordinary algorithm runs.
+    /// A proxy is a non-array here: it has no element storage of its own.
     pub(crate) fn cached_array_element(
         &self,
         object: Value,
         index: u32,
     ) -> Result<Option<Property<Value>>, ObjError> {
-        self.object(object)?;
         Ok(self.vm.read(object, |o| o.cached_element(index))?)
     }
 
@@ -1534,7 +1546,7 @@ impl ObjectSpace {
         self.object(object)?;
         let shapes = self.shapes.borrow();
         Ok(self.vm.read(object, |o| {
-            if o.shape != hit.guard.shape() || !hit.guard.is_valid(&shapes) {
+            if !o.admits(hit, &shapes) {
                 return None;
             }
             match o.props.get_by_offset(index) {
@@ -1557,7 +1569,7 @@ impl ObjectSpace {
         self.require_live(value)?;
         let shapes = self.shapes.borrow();
         Ok(self.vm.write(object, |o| {
-            if o.shape != hit.guard.shape() || !hit.guard.is_valid(&shapes) {
+            if !o.admits(hit, &shapes) {
                 return false;
             }
             o.props.write_data_by_offset(index, value)
@@ -1578,7 +1590,7 @@ impl ObjectSpace {
         self.object(object)?;
         let shapes = self.shapes.borrow();
         Ok(self.vm.read(object, |o| {
-            if o.shape != hit.guard.shape() || !hit.guard.is_valid(&shapes) {
+            if !o.admits(hit, &shapes) {
                 return None;
             }
             Some(matches!(
@@ -1600,7 +1612,7 @@ impl ObjectSpace {
         self.object(object)?;
         let shapes = self.shapes.borrow();
         Ok(self.vm.read(object, |o| {
-            if o.shape != hit.guard.shape() || !hit.guard.is_valid(&shapes) {
+            if !o.admits(hit, &shapes) {
                 return None;
             }
             Some(o.props.get_by_offset(index).is_some())

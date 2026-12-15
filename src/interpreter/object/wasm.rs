@@ -440,6 +440,9 @@ const EDGE_TABLES: usize = 5;
 #[derive(Default)]
 pub(super) struct WasmStore {
     slots: RefCell<HashMap<Value, Slot>>,
+    // Conservative after collection. Ordinary stores can skip checking for
+    // inherited Wasm structs and arrays until the first one is created.
+    may_have_gc_objects: Cell<bool>,
     // Weak by identity. Execution traps, stack overflow and out of memory
     // errors bypass Wasm catch handlers, including after JS catches, mutates
     // and rethrows the original object.
@@ -492,6 +495,10 @@ impl WasmStore {
         self.traps.borrow_mut().insert(id);
     }
 
+    pub(super) fn may_have_gc_objects(&self) -> bool {
+        self.may_have_gc_objects.get()
+    }
+
     /// Whether the cell `id` is a struct or array.
     pub(super) fn is_gc_object(&self, id: Value) -> bool {
         matches!(self.slots.borrow().get(&id), Some(Slot::Gc(_)))
@@ -508,6 +515,9 @@ impl WasmStore {
     }
 
     fn insert(&self, id: Value, slot: Slot) {
+        if matches!(slot, Slot::Gc(_)) {
+            self.may_have_gc_objects.set(true);
+        }
         self.slots.borrow_mut().insert(id, slot);
     }
 

@@ -15,6 +15,8 @@ use crate::interpreter::object::{CachedGet, CachedIn, CachedPut, Realm};
 use crate::property::{PropertyKey, SymbolId};
 use crate::values::ValueBits as Word;
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::rc::Rc;
 
 /// The most events retained for one traced run.
@@ -68,6 +70,29 @@ impl PropertySite {
         self.pc
     }
 }
+
+/// Sites are two small integers the compiler chose, so every access need not
+/// pay for a keyed hash. [`MAX_SITES`] bounds what a collision can cost.
+#[derive(Default)]
+struct SiteHasher(u64);
+
+impl Hasher for SiteHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.write_usize(usize::from(byte));
+        }
+    }
+
+    fn write_usize(&mut self, value: usize) {
+        self.0 = (self.0.rotate_left(26) ^ value as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+type Sites = HashMap<PropertySite, SiteCache, BuildHasherDefault<SiteHasher>>;
 
 /// The observable result of one cache lookup.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -209,7 +234,7 @@ pub(crate) struct PropertyCacheSession {
     trace: bool,
     stats: PropertyCacheStats,
     events: Vec<PropertyCacheEvent>,
-    sites: HashMap<PropertySite, SiteCache>,
+    sites: Sites,
     scratch: crate::objects::PropertyCacheScratch,
 }
 
@@ -221,7 +246,7 @@ impl PropertyCacheSession {
             trace,
             stats: PropertyCacheStats::default(),
             events: Vec::new(),
-            sites: HashMap::new(),
+            sites: Sites::default(),
             scratch: crate::objects::PropertyCacheScratch::default(),
         }
     }
@@ -248,7 +273,7 @@ impl PropertyCacheSession {
         if !self.enabled {
             return Ok(None);
         }
-        let Some(entry) = self.site_entry(site, AccessKind::Get) else {
+        let Some(entry) = Self::site_entry(&mut self.sites, site, AccessKind::Get) else {
             self.stats.ineligible += 1;
             return Ok(None);
         };
@@ -262,7 +287,6 @@ impl PropertyCacheSession {
                 Ok(None)
             }
             Prepared::Existing(index) | Prepared::Learned(index) => {
-                let entry = self.sites.get_mut(&site).expect("site entry");
                 let SiteEntry { key, cache } = &mut entry.entries[index];
                 let fast_before = cache.fast_hits();
                 let (outcome, invalidated) =
@@ -312,7 +336,7 @@ impl PropertyCacheSession {
         if !self.enabled {
             return Ok(None);
         }
-        let Some(entry) = self.site_entry(site, AccessKind::In) else {
+        let Some(entry) = Self::site_entry(&mut self.sites, site, AccessKind::In) else {
             self.stats.ineligible += 1;
             return Ok(None);
         };
@@ -326,7 +350,6 @@ impl PropertyCacheSession {
                 Ok(None)
             }
             Prepared::Existing(index) | Prepared::Learned(index) => {
-                let entry = self.sites.get_mut(&site).expect("site entry");
                 let SiteEntry { key, cache } = &mut entry.entries[index];
                 let fast_before = cache.fast_hits();
                 let (outcome, invalidated) =
@@ -377,7 +400,7 @@ impl PropertyCacheSession {
         if !self.enabled {
             return Ok(false);
         }
-        let Some(entry) = self.site_entry(site, AccessKind::Put) else {
+        let Some(entry) = Self::site_entry(&mut self.sites, site, AccessKind::Put) else {
             self.stats.ineligible += 1;
             return Ok(false);
         };
@@ -391,7 +414,6 @@ impl PropertyCacheSession {
                 Ok(false)
             }
             Prepared::Existing(index) | Prepared::Learned(index) => {
-                let entry = self.sites.get_mut(&site).expect("site entry");
                 let SiteEntry { key, cache } = &mut entry.entries[index];
                 let fast_before = cache.fast_hits();
                 let (outcome, invalidated) =
@@ -427,14 +449,19 @@ impl PropertyCacheSession {
         }
     }
 
-    fn site_entry(&mut self, site: PropertySite, kind: AccessKind) -> Option<&mut SiteCache> {
-        if !self.sites.contains_key(&site) {
-            if self.sites.len() >= MAX_SITES {
-                return None;
-            }
-            self.sites.insert(site, SiteCache::new(kind));
+    /// The site's cache, borrowing only the site table so that a caller keeps
+    /// it while using the rest of the session.
+    fn site_entry(
+        sites: &mut Sites,
+        site: PropertySite,
+        kind: AccessKind,
+    ) -> Option<&mut SiteCache> {
+        let full = sites.len() >= MAX_SITES;
+        match sites.entry(site) {
+            Entry::Occupied(entry) => Some(entry.into_mut()),
+            Entry::Vacant(_) if full => None,
+            Entry::Vacant(entry) => Some(entry.insert(SiteCache::new(kind))),
         }
-        self.sites.get_mut(&site)
     }
 
     fn record_site_megamorphic(&mut self, site: PropertySite, kind: AccessKind, newly: bool) {
@@ -499,18 +526,21 @@ mod tests {
         for index in 0..MAX_SITES {
             let site = PropertySite::new(Some(index), 0);
             assert!(
-                session.site_entry(site, AccessKind::Get).is_some(),
+                PropertyCacheSession::site_entry(&mut session.sites, site, AccessKind::Get)
+                    .is_some(),
                 "site {index} must fit"
             );
         }
         let overflow = PropertySite::new(Some(MAX_SITES), 0);
         assert!(
-            session.site_entry(overflow, AccessKind::Get).is_none(),
+            PropertyCacheSession::site_entry(&mut session.sites, overflow, AccessKind::Get)
+                .is_none(),
             "a new site beyond the bound must fall back"
         );
         let existing = PropertySite::new(Some(0), 0);
         assert!(
-            session.site_entry(existing, AccessKind::Get).is_some(),
+            PropertyCacheSession::site_entry(&mut session.sites, existing, AccessKind::Get)
+                .is_some(),
             "an existing site stays usable at the bound"
         );
     }

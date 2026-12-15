@@ -130,12 +130,9 @@ pub enum ViewMember {
 impl ViewMember {
     /// The member a property name selects.
     pub fn named(units: &[u16]) -> Option<Self> {
-        match String::from_utf16(units).ok()?.as_str() {
-            "length" => Some(Self::Length),
-            "byteLength" => Some(Self::ByteLength),
-            "byteOffset" => Some(Self::ByteOffset),
-            _ => None,
-        }
+        [Self::Length, Self::ByteLength, Self::ByteOffset]
+            .into_iter()
+            .find(|member| units.iter().copied().eq(member.name().encode_utf16()))
     }
 
     const fn name(self) -> &'static str {
