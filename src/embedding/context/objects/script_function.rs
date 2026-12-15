@@ -155,7 +155,7 @@ impl OpaqueJSContext {
     }
 
     /// The context whose realm holds this live object.
-    pub(super) fn realm_of(&self, object: usize) -> Option<Arc<Self>> {
+    pub(in crate::embedding) fn realm_of(&self, object: usize) -> Option<Arc<Self>> {
         OpaqueJSContextGroup::realm(self.live_owner(object)?)
             .filter(|context| context.group_id == self.group_id)
     }

@@ -500,7 +500,7 @@ fn peer_gc_returns_the_buffer_budget_after_the_last_lease() {
     {
         let values = ctx.values.lock().unwrap();
         assert_eq!((values.buffer_bytes, values.typed_objects), (32, 2));
-        assert_eq!(values.typed_peers.len(), 2);
+        assert_eq!(values.peer_leases.len(), 2);
     }
     assert_eq!(eval(&other, "peerView.buffer"), buffer);
     eval(&other, "peerView=null");
@@ -509,7 +509,7 @@ fn peer_gc_returns_the_buffer_budget_after_the_last_lease() {
     {
         let values = ctx.values.lock().unwrap();
         assert_eq!((values.buffer_bytes, values.typed_objects), (0, 0));
-        assert!(values.typed_peers.is_empty());
+        assert!(values.peer_leases.is_empty());
         assert!(!values.contains_key(&view) && !values.contains_key(&buffer));
     }
     assert!(weak.upgrade().is_none());
@@ -813,4 +813,38 @@ fn concurrent_retained_calls_preserve_request_and_job_order_across_fallback() {
     assert_eq!(eval(&ctx, "drained"), eval(&ctx, "256"));
     assert_eq!(ctx.protect(f, false), Some(0));
     OpaqueJSContext::release(id);
+}
+
+#[test]
+fn script_peer_preserves_identity_writes_and_lifetime() {
+    let first = OpaqueJSContext::create().unwrap();
+    let a = OpaqueJSContext::lookup(first).unwrap();
+    let second = OpaqueJSContext::create_in_group(a.group_id).unwrap();
+    let b = OpaqueJSContext::lookup(second).unwrap();
+    let token = eval(&a, "({x: 1, child: {n: 11}, read(){ return this.x }})");
+    let global = b.global_object().unwrap();
+    for name in ["peer", "alias"] {
+        b.set_property(global, &units(name), token, 0).unwrap();
+    }
+    collect(&b);
+    collect(&a);
+    assert_eq!(
+        eval(&b, "peer === alias && !(peer instanceof Object)"),
+        eval(&b, "true")
+    );
+    assert_eq!(eval(&b, "peer.x=42; alias.read()"), eval(&a, "42"));
+    assert_eq!(eval(&b, "peer.child.n"), eval(&a, "11"));
+    assert_eq!(eval(&b, "alias"), token);
+    assert_eq!(a.get_property(token, &units("x")).unwrap(), eval(&a, "42"));
+    assert_eq!(eval(&b, "delete peer.x; 'x' in alias"), eval(&b, "false"));
+    eval(&b, "peer=alias=null");
+    assert_eq!(
+        b.get_property(global, &units("peer")).unwrap(),
+        eval(&a, "null")
+    );
+    collect(&b);
+    collect(&a);
+    assert!(!a.values.lock().unwrap().peer_leases.contains_key(&token));
+    OpaqueJSContext::release(first);
+    OpaqueJSContext::release(second);
 }

@@ -113,7 +113,9 @@ impl OpaqueJSContext {
         let Value::Object(object) = &values.get(&id)?.value else {
             return None;
         };
-        let Object::Data { properties, .. } = object.as_ref();
+        let Object::Data { properties, .. } = object.as_ref() else {
+            return None;
+        };
         let constructor = properties.constructor.as_ref()?;
         Some(match constructor.callback {
             Some(callback) => Construct::Callback(Some(callback)),
@@ -133,7 +135,9 @@ impl OpaqueJSContext {
         let Value::Object(object) = target else {
             return Ok(InstanceOf::Answer(false));
         };
-        let Object::Data { properties, .. } = object.as_ref();
+        let Object::Data { properties, .. } = object.as_ref() else {
+            return Ok(InstanceOf::Answer(false));
+        };
         if properties.constructor.is_none() && properties.function.is_none() {
             return Ok(InstanceOf::Answer(false));
         }

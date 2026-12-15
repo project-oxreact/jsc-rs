@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Behavioral C clients for every exported signature. Each client is built
 //! once against the pinned native library and once against this one, and must
-//! print the same lines, apart from the differences listed in `KNOWN`. The
+//! produce identical output and exit successfully with empty stderr. The
 //! dynamic linker's record of what the clients called must cover every export.
 //!
 //! Needs `WEBKIT_RELEASE`, a C compiler, `nm`, `readelf` and `timeout`. Dates built from
@@ -51,56 +51,6 @@ const CLIENTS: &[(&str, usize)] = &[
     ("typed", 333),
     ("values", 725),
 ];
-
-/// Open differences: the client, how many lines differ, and the fragments
-/// which tell the two sides apart. A line may differ only if, with each
-/// fragment replaced, it reads as the reference's. Every one must still occur.
-struct Known {
-    client: &'static str,
-    lines: usize,
-    native: &'static str,
-    ours: &'static str,
-}
-
-const KNOWN: &[Known] = &[
-    // Parser message text (owner: the parser).
-    Known {
-        client: "contexts",
-        lines: 4,
-        native: "new.target is only valid inside functions or static blocks.",
-        ours: "invalid new.target",
-    },
-    Known {
-        client: "contexts",
-        lines: 4,
-        native: "Attempted to redefine __proto__ property.",
-        ours: "duplicate prototype setter",
-    },
-    Known {
-        client: "functions",
-        lines: 1,
-        native: "identifier 'body'. Expected an opening '(' before a function's parameter list.",
-        ours: "identifier 'body'",
-    },
-    Known {
-        client: "functions",
-        lines: 1,
-        native: "Cannot use the keyword 'class' as a function name.",
-        ours: "Function statements must have a name.",
-    },
-    // One realm cannot hold another's object (owner: the context layer).
-    Known {
-        client: "contexts",
-        lines: 1,
-        native: "across: a,false,undefined",
-        ours: "across: [null]",
-    },
-];
-
-/// The key order of an `arguments` object which gained properties (owner: the
-/// interpreter): the reference materializes `callee` last.
-const CALLEE: &str = ";callee:undefined:falsefalsefunction";
-const CALLEE_LINES: usize = 9;
 
 fn native() -> PathBuf {
     PathBuf::from(std::env::var_os("WEBKIT_RELEASE").expect("set WEBKIT_RELEASE"))
@@ -254,45 +204,25 @@ fn substitute(client: &str, reference: &Path, ours: &Path, expected: &str) {
     );
 }
 
-/// Check the outputs line for line, allowing only the listed differences.
+/// Compare bytes, including the final newline.
 fn compare(client: &str, reference: &str, actual: &str) {
-    let mut used = vec![0; KNOWN.len()];
-    let mut reordered = 0;
-    for (index, (native, ours)) in reference.lines().zip(actual.lines()).enumerate() {
-        if native == ours {
-            continue;
-        }
-        let listed = KNOWN.iter().position(|known| {
-            known.client == client
-                && native.contains(known.native)
-                && ours.replacen(known.ours, known.native, 1) == native
-        });
-        if let Some(at) = listed {
-            used[at] += 1;
-        } else if client == "objects"
-            && native.contains(CALLEE)
-            && native.replacen(CALLEE, "", 1) == ours.replacen(CALLEE, "", 1)
-        {
-            reordered += 1;
-        } else {
-            panic!(
-                "{client} line {}:\nnative: {native}\n  ours: {ours}",
-                index + 1
-            );
-        }
+    if reference != actual {
+        let offset = reference
+            .bytes()
+            .zip(actual.bytes())
+            .position(|(a, b)| a != b)
+            .unwrap_or(reference.len().min(actual.len()));
+        let line = reference.as_bytes()[..offset]
+            .iter()
+            .filter(|&&b| b == b'\n')
+            .count();
+        panic!(
+            "{client} byte {offset} line {}: native {:?}, rust {:?}",
+            line + 1,
+            reference.split_inclusive('\n').nth(line),
+            actual.split_inclusive('\n').nth(line)
+        );
     }
-    assert_eq!(
-        reference.lines().count(),
-        actual.lines().count(),
-        "{client}: line count"
-    );
-    for (known, used) in KNOWN.iter().zip(used) {
-        if known.client == client {
-            assert_eq!(used, known.lines, "{client}: {}", known.ours);
-        }
-    }
-    let expected = if client == "objects" { CALLEE_LINES } else { 0 };
-    assert_eq!(reordered, expected, "{client}: callee order");
 }
 
 #[test]
@@ -320,7 +250,7 @@ fn every_export_behaves_as_the_reference() {
             "{client}: {reference}"
         );
         let binary = build(client, &ours, "jsc_rs", "main");
-        let prefix = temporary(&format!("api-{client}.bindings"));
+        let prefix = temporary(&format!("api-{client}-{}.bindings", std::process::id()));
         let actual = run(&binary, &ours, Some(&prefix));
         compare(client, &reference, &actual);
         substitute(client, &reference_client, &ours, &actual);
@@ -348,22 +278,11 @@ fn every_export_behaves_as_the_reference() {
 /// Negative controls: the comparison must refuse what it was not told about.
 #[test]
 fn an_unlisted_difference_is_refused() {
-    let reference = "a: 1\nb: new.target is only valid inside functions or static blocks.\n";
-    let listed = "a: 1\nb: invalid new.target\n";
-    // Known differences are counted: one line where the list says four.
-    let counted = std::panic::catch_unwind(|| compare("contexts", reference, listed));
-    assert!(counted.is_err());
-    for changed in [
-        "a: 2\nb: invalid new.target\n",
-        "a: 1\nb: invalid new.target\nc\n",
-    ] {
-        let refused = std::panic::catch_unwind(|| compare("contexts", reference, changed));
-        assert!(refused.is_err(), "{changed}");
+    let reference = "a: 1\nb: 2\n";
+    compare("contexts", reference, reference);
+    for changed in ["a: 1\nb: 2", "a: 1\nb: 2\nc\n", "a: 2\nb: 2\n", "a: 1\n"] {
+        assert!(std::panic::catch_unwind(|| compare("contexts", reference, changed)).is_err());
     }
-    // The same text under another client's name is not listed.
-    let other = std::panic::catch_unwind(|| compare("values", reference, listed));
-    assert!(other.is_err());
-    compare("values", reference, reference);
 }
 
 /// The library before this work must fail the same clients. Set
@@ -395,9 +314,13 @@ fn the_previous_library_fails_the_clients() {
         let compared = std::panic::catch_unwind(|| compare(client, &reference, &actual));
         println!(
             "{client}: previous library {}",
-            if compared.is_err() { "fails" } else { "passes" }
+            if compared.is_err() || !output.status.success() || !output.stderr.is_empty() {
+                "fails"
+            } else {
+                "passes"
+            }
         );
-        if compared.is_err() {
+        if compared.is_err() || !output.status.success() || !output.stderr.is_empty() {
             failing.push(client);
         }
     }

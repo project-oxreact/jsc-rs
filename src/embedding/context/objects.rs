@@ -103,22 +103,34 @@ pub(in crate::embedding) enum Object {
         array: bool,
         properties: Box<Properties>,
     },
+    Boxed(Value),
 }
 
 /// No references to objects or property values escape with the key list.
+/// String wrappers have one virtual index per UTF-16 unit, even for a pair
+/// of surrogates. Store just the count until a particular name is requested.
 pub(in crate::embedding) enum PropertyNames {
     Keys(Vec<Arc<[u16]>>),
+    Indices(usize),
 }
 
 impl PropertyNames {
     pub(in crate::embedding) fn len(&self) -> usize {
-        let Self::Keys(keys) = self;
-        keys.len()
+        match self {
+            Self::Keys(keys) => keys.len(),
+            Self::Indices(length) => *length,
+        }
     }
 
     pub(in crate::embedding) fn get(&self, index: usize) -> Option<std::borrow::Cow<'_, [u16]>> {
-        let Self::Keys(keys) = self;
-        Some(std::borrow::Cow::Borrowed(keys.get(index)?))
+        use std::borrow::Cow;
+        match self {
+            Self::Keys(keys) => Some(Cow::Borrowed(keys.get(index)?)),
+            Self::Indices(length) if index < *length => {
+                Some(Cow::Owned(index.to_string().encode_utf16().collect()))
+            }
+            Self::Indices(_) => None,
+        }
     }
 }
 
@@ -127,6 +139,15 @@ fn value(values: &Values, id: usize) -> Result<&Value, Failure> {
         return Ok(&Value::Null);
     }
     Ok(&values.get(&id).ok_or(Failure::Unsupported)?.value)
+}
+
+impl Object {
+    pub(in crate::embedding) fn unbox(&self) -> Result<&Value, Failure> {
+        match self {
+            Self::Boxed(value) => Ok(value),
+            Self::Data { .. } => Err(Failure::Unsupported),
+        }
+    }
 }
 
 // Never put this builder in a context. ObjectRef contains an Rc and a
@@ -416,7 +437,9 @@ impl OpaqueJSContext {
             if self.proxy_target(id).is_none() {
                 return Some(names);
             }
-            let PropertyNames::Keys(own) = names;
+            let PropertyNames::Keys(own) = names else {
+                return Some(names);
+            };
             let listing = crate::embedding::ffi::Listing::Enumerable;
             let mut keys = crate::embedding::ffi::class_names(self, id, listing)?;
             let seen: HashSet<_> = keys.iter().cloned().collect();
@@ -506,6 +529,8 @@ impl OpaqueJSContext {
                 }
                 Some(PropertyNames::Keys(keys))
             }
+            Object::Boxed(Value::String(text)) => Some(PropertyNames::Indices(text.len())),
+            Object::Boxed(_) => Some(PropertyNames::Keys(Vec::new())),
         }
     }
 
@@ -589,6 +614,11 @@ impl OpaqueJSContext {
             Value::Null => Err(self.type_error("null is not an object")),
             Value::Undefined => Err(self.type_error("undefined is not an object")),
             Value::Object(_) | Value::Exception(_) => Ok(id),
+            // Keep long C strings lazy. Materializing one VM property per
+            // code unit would breach the engine's wrapper budget.
+            Value::String(text) if text.len() > crate::interpreter::WRAPPER_UNITS => self
+                .allocate(Value::Object(Arc::new(Object::Boxed(Value::String(text)))))
+                .ok_or(Failure::Execution),
             _ => self.box_live(id),
         }
     }
@@ -602,10 +632,11 @@ impl OpaqueJSContext {
     ) -> Result<T, Failure> {
         let input = self.string_input(id)?;
         let mut values = self.values.lock().map_err(|_| Failure::Execution)?;
-        if matches!(input, Value::Object(_)) {
-            return Err(Failure::Unsupported);
-        }
-        if let Value::Symbol(identity) = &input {
+        let primitive = match &input {
+            Value::Object(object) => object.unbox()?,
+            other => other,
+        };
+        if let Value::Symbol(identity) = primitive {
             // A boxed symbol and its primitive use the same canonical token.
             let symbol = if matches!(value(&values, id)?, Value::Symbol(_)) {
                 id
@@ -620,7 +651,7 @@ impl OpaqueJSContext {
             };
             return action(&mut values, Key::Symbol(symbol));
         }
-        action(&mut values, Key::Name(&input.text()?))
+        action(&mut values, Key::Name(&primitive.text()?))
     }
 
     pub(in crate::embedding) fn has_for_key(&self, id: usize, key: usize) -> Result<bool, Failure> {
@@ -713,6 +744,18 @@ impl OpaqueJSContext {
                     None => None,
                 }
             }
+            Object::Boxed(Value::String(text)) => {
+                if key.name() == Some(mutation::LENGTH) {
+                    Some(Property::Length(text.len()))
+                } else {
+                    key.name()
+                        .and_then(crate::property::parse_array_index)
+                        .and_then(|i| text.get(i as usize))
+                        .copied()
+                        .map(Property::Unit)
+                }
+            }
+            Object::Boxed(_) => None,
         })
     }
 
@@ -753,6 +796,7 @@ impl OpaqueJSContext {
             Some(Property::Boolean(b)) => self.immediate(ValueBits::from_bool(b)),
             Some(Property::Null) => self.immediate(ValueBits::NULL),
             Some(Property::Handle(token)) => Some(token),
+            Some(Property::Unit(unit)) => self.allocate(Value::String(Arc::from([unit]))),
             Some(Property::Length(n)) => self.immediate(ValueBits::from_number_purified(n as f64)),
             None => self.immediate(ValueBits::UNDEFINED),
         }
@@ -766,6 +810,7 @@ enum Property {
     Boolean(bool),
     Null,
     Handle(usize),
+    Unit(u16),
     Length(usize),
 }
 

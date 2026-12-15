@@ -45,6 +45,10 @@ fn line_breaks(source: &[u16]) -> usize {
 fn message(source: &[u16], error: &ParseError) -> String {
     let reason = error.message.as_str();
     match reason {
+        "invalid new.target" => {
+            return "new.target is only valid inside functions or static blocks.".into();
+        }
+        "duplicate prototype setter" => return "Attempted to redefine __proto__ property.".into(),
         "return requires an enclosing function" => {
             return "Return statements are only valid inside functions.".into();
         }
@@ -81,9 +85,11 @@ fn message(source: &[u16], error: &ParseError) -> String {
     // Some errors need the preceding declaration keyword or name. Walk the
     // input only on this error path and never borrow the C source buffer.
     let mut previous = None;
+    let mut before_previous = None;
     if matches!(
         reason,
         "expected an identifier"
+            | "expected '('"
             | "expected a declaration initializer"
             | "expected an expression"
             | "expected a supported expression"
@@ -95,12 +101,19 @@ fn message(source: &[u16], error: &ParseError) -> String {
             if matches!(token.kind, TokenKind::Eof | TokenKind::Error(_)) {
                 break;
             }
+            before_previous = previous;
             previous = Some(token.kind);
         }
     }
     if reason == "expected an identifier"
         && matches!(previous, Some(TokenKind::Keyword("function")))
     {
+        if let TokenKind::Keyword(keyword) = Lexer::utf16(&source[error.span.start.offset..])
+            .next_token()
+            .kind
+        {
+            return format!("Cannot use the keyword '{keyword}' as a function name.");
+        }
         return "Function statements must have a name.".into();
     }
     if reason.starts_with("conflicting declaration of '")
@@ -129,6 +142,11 @@ fn message(source: &[u16], error: &ParseError) -> String {
         _ => return reason.into(),
     };
     match (reason, previous) {
+        ("expected '('", Some(TokenKind::Identifier(_)))
+            if matches!(before_previous, Some(TokenKind::Keyword("function"))) =>
+        {
+            text.push_str(". Expected an opening '(' before a function's parameter list.")
+        }
         ("expected an identifier", Some(TokenKind::Punctuator("{"))) => {
             text.push_str(". Expected a property name.")
         }

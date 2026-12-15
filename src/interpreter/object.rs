@@ -61,6 +61,7 @@ mod script_lexicals;
 mod set_algebra;
 mod shell;
 mod string_objects;
+pub(crate) use string_objects::WRAPPER_UNITS;
 mod string_split;
 mod sum_precise;
 mod symbol_objects;

@@ -24,6 +24,9 @@ pub(in crate::embedding) enum ClassHook {
     /// The proxy handler object. Only a cache key.
     Handler,
     Dispatch,
+    /// A group-authenticated token, never a pointer into a sibling VM.
+    Peer(usize),
+    PeerCall(usize),
     HasInstance,
     ToPrimitive,
 }
@@ -556,6 +559,7 @@ fn cached(ctx: &Arc<OpaqueJSContext>, hook: ClassHook) -> Result<usize, Failure>
             completed(ctx.call_script(factory, receiver, vec![dispatch], true)?)?
         }
         // A leading NUL keeps these two out of error stacks.
+        ClassHook::Peer(_) | ClassHook::PeerCall(_) => return Err(Failure::Unsupported),
         ClassHook::Dispatch => ctx.make_class_hook("\0classProperty", hook)?,
         ClassHook::HasInstance => ctx.make_class_hook("\0[Symbol.hasInstance]", hook)?,
         ClassHook::ToPrimitive => ctx.make_class_hook("[Symbol.toPrimitive]", hook)?,
@@ -694,6 +698,56 @@ impl Call<'_> {
     fn string_argument(&self, index: usize) -> Option<Arc<[u16]>> {
         let value = self.ctx.decode(self.args.get(index)?.addr())?;
         value.text().ok().map(|units| Arc::from(&*units))
+    }
+
+    fn forwarded(&self, token: usize) -> Thrown<usize> {
+        self.ctx
+            .bind_peer(token)
+            .map_err(|e| self.ctx.exception(e))?;
+        Ok(token)
+    }
+
+    fn peer_call(&self, id: usize) -> Thrown<usize> {
+        let realm = self
+            .ctx
+            .realm_of(id)
+            .ok_or_else(|| self.ctx.exception(Failure::Unsupported))?;
+        let args = self.args.iter().map(|arg| arg.addr()).collect();
+        let result = realm
+            .call_script(id, self.this, args, true)
+            .map_err(|e| self.ctx.exception(e))?;
+        match result {
+            Evaluated::Normal(token) => self.forwarded(token),
+            Evaluated::Thrown(token) => Err(self.forwarded(token)?),
+            Evaluated::Discarded => Err(self.ctx.exception(Failure::Execution)),
+        }
+    }
+
+    fn peer(&self, id: usize) -> Thrown<usize> {
+        let fail = || self.ctx.exception(Failure::Unsupported);
+        let op = self.args.first().ok_or_else(fail)?.addr();
+        let key = self.args.get(1).ok_or_else(fail)?.addr();
+        match self.ctx.to_uint64(op).map_err(|e| self.ctx.exception(e))? as u32 {
+            GET => self.forwarded(self.made(self.ctx.get_for_key(id, key))?),
+            SET => {
+                let value = self.args.get(2).ok_or_else(fail)?.addr();
+                self.ctx
+                    .set_for_key(id, key, value, 0)
+                    .map_err(|e| self.ctx.exception(e))?;
+                self.boolean(true)
+            }
+            HAS => self.boolean(
+                self.ctx
+                    .has_for_key(id, key)
+                    .map_err(|e| self.ctx.exception(e))?,
+            ),
+            DELETE => self.boolean(
+                self.ctx
+                    .delete_for_key(id, key)
+                    .map_err(|e| self.ctx.exception(e))?,
+            ),
+            _ => Err(fail()),
+        }
     }
 
     fn dispatch(&self) -> Thrown<usize> {
@@ -847,6 +901,8 @@ pub(in crate::embedding) fn class_hook(
     };
     let result = match hook {
         ClassHook::Dispatch => call.dispatch(),
+        ClassHook::Peer(id) => call.peer(id),
+        ClassHook::PeerCall(id) => call.peer_call(id),
         ClassHook::HasInstance => call.has_instance(),
         ClassHook::ToPrimitive => call.to_primitive(),
         ClassHook::Handler => Err(ctx.exception(Failure::Unsupported)),

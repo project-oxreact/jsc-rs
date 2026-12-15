@@ -300,6 +300,22 @@ impl ObjectRef {
         )
     }
 
+    /// An ordinary forwarding proxy for a sibling context. Its target
+    /// must never inherit this realm's Object.prototype.
+    pub(crate) fn embedding_peer(&self, target: &ObjectRef) -> Result<R, Error> {
+        let realm = &self.0.realm;
+        realm.collect()?;
+        let space = &realm.space;
+        space
+            .set_prototype_of(target.identity(), None)
+            .map_err(|_| Error::Heap)?;
+        realm.load(
+            space
+                .new_proxy(target.identity(), self.identity())
+                .map_err(|_| Error::Heap)?,
+        )
+    }
+
     /// `new Proxy(self, handler)` without reading the global constructor.
     /// The proxy of a C class gets a handler of its own, which inherits the
     /// traps and names the proxy: the traps must know it from a script's

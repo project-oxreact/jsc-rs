@@ -56,10 +56,17 @@ pub(super) fn foreign(values: &Values, owner: usize, input: usize) -> bool {
     })
 }
 
+fn unmirrored(values: &Values, owner: usize, id: usize) -> bool {
+    foreign(values, owner, id)
+        && mutation::data(values.get(&id)).is_some_and(|(_, p)| p.live_owner.is_none())
+}
+
 fn external(values: &Values, owner: usize, id: usize, key: Key<'_>) -> Option<usize> {
     let (_, p) = mutation::data(values.get(&id))?;
     let slot = key.slot(p)?;
-    foreign(values, owner, slot.id).then_some(slot.id)
+    // A live peer has a real VM binding. A later script assignment or
+    // deletion must take precedence over the original C property metadata.
+    unmirrored(values, owner, slot.id).then_some(slot.id)
 }
 
 impl OpaqueJSContext {
@@ -113,8 +120,77 @@ impl OpaqueJSContext {
         if self.is_script_proxy(id) {
             return self.proxy_set(id, &key, input, flags);
         }
+        if self.live_owner(input).is_some_and(|source| source != owner)
+            && self.typed(input).is_none()
+        {
+            let receiver = OpaqueJSContextGroup::realm(owner)
+                .filter(|ctx| ctx.group_id == self.group_id)
+                .ok_or(Failure::Unsupported)?;
+            receiver.bind_peer(input)?;
+        }
         self.operation(owner, id, Operation::Set(key, input, flags))
             .map(drop)
+    }
+
+    /// Share live properties, never an Rc or a snapshot. The host hook
+    /// runs on the calling thread with neither VM borrowed. Reuse the group
+    /// token so aliases and round trips into C preserve identity.
+    pub(in crate::embedding) fn bind_peer(&self, input: usize) -> Result<(), Failure> {
+        if self
+            .live_owner(input)
+            .is_none_or(|source| source == self.id)
+            || self.typed(input).is_some()
+        {
+            return Ok(());
+        }
+        let _request = self.worker()?.request()?;
+        let global = self.global_object().ok_or(Failure::Execution)?;
+        if self.on_object(self.id, global, move |_, session, _| {
+            Ok(session.handles.roots.contains_key(&input))
+        })? {
+            return Ok(());
+        }
+        let hook = self.make_class_hook("\0peer", crate::embedding::ffi::ClassHook::Peer(input))?;
+        let call = if self.is_live_function(input) {
+            Some(self.make_class_hook(
+                "\0peerCall",
+                crate::embedding::ffi::ClassHook::PeerCall(input),
+            )?)
+        } else {
+            None
+        };
+        let factory = "(function(h){return {__proto__:null,
+            get:function(t,k){return h(0,k)},
+            set:function(t,k,v){return h(1,k,v)},
+            has:function(t,k){return h(2,k)},
+            deleteProperty:function(t,k){return h(3,k)}
+        }})";
+        let crate::embedding::context::Evaluated::Normal(handler) =
+            self.apply(global, factory, vec![hook])?
+        else {
+            return Err(Failure::Execution);
+        };
+        self.on_object(self.id, handler, move |ctx, session, handler| {
+            let target = match call {
+                Some(id) => ctx.import(session, id)?,
+                None => handler
+                    .embedding_object(false)
+                    .map_err(|_| Failure::Execution)?,
+            };
+            let RuntimeValue::Object(target) = target else {
+                return Err(Failure::Execution);
+            };
+            let proxy = handler
+                .embedding_peer(&target)
+                .map_err(|_| Failure::Execution)?;
+            let mut values = ctx.values.lock().map_err(|_| Failure::Execution)?;
+            if !foreign(&values, ctx.id, input) {
+                return Err(Failure::Unsupported);
+            }
+            *values.peer_leases.entry(input).or_default() += 1;
+            ctx.bind(session, input, proxy);
+            Ok(())
+        })
     }
 
     pub(super) fn put_live(
@@ -132,7 +208,7 @@ impl OpaqueJSContext {
         }
         {
             let mut values = self.values.lock().map_err(|_| Failure::Execution)?;
-            if foreign(&values, self.id, input) {
+            if foreign(&values, self.id, input) && !session.handles.roots.contains_key(&input) {
                 self.assign(&mut values, id, key.borrowed(), input, flags)?;
                 return Ok(Started::Value(id));
             }
@@ -279,7 +355,7 @@ impl OpaqueJSContext {
             if let Some((_, p)) = mutation::data(values.get(&id)) {
                 for name in &p.ordered {
                     if p.lookup[name].enumerable()
-                        && foreign(&values, owner, p.lookup[name].id)
+                        && unmirrored(&values, owner, p.lookup[name].id)
                         && seen.insert(name.clone())
                     {
                         keys.push(name.clone());

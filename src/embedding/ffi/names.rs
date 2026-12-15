@@ -274,19 +274,17 @@ mod tests {
 
     #[test]
     fn boxed_indices_are_lazy_and_shared_across_threads() {
-        // The largest string the engine wraps: longer ones fail as in a script.
-        const UNITS: usize = 1 << 14;
         let id = OpaqueJSContext::create().unwrap();
         let ctx = OpaqueJSContext::lookup(id).unwrap();
         let string = ctx
-            .allocate(Value::String(vec![0xd800; UNITS].into()))
+            .allocate(Value::String(vec![0xd800; 100_000].into()))
             .unwrap();
         let object = ctx.to_object(string).unwrap();
         let names = JSObjectCopyPropertyNames(
             ptr::without_provenance(id),
             ptr::without_provenance_mut(object),
         );
-        assert_eq!(JSPropertyNameArrayGetCount(names), UNITS);
+        assert_eq!(JSPropertyNameArrayGetCount(names), 100_000);
         assert!(JSPropertyNameArrayGetNameAtIndex(names, usize::MAX).is_null());
         let token = names.addr();
         drop(ctx);
@@ -297,7 +295,7 @@ mod tests {
                 std::thread::spawn(move || {
                     let array = JSPropertyNameArrayRetain(ptr::without_provenance_mut(token));
                     assert_eq!(array.addr(), token);
-                    let name = JSPropertyNameArrayGetNameAtIndex(array, UNITS - 1);
+                    let name = JSPropertyNameArrayGetNameAtIndex(array, 99_999);
                     // SAFETY: Each thread releases its own retain. The creating
                     // thread holds the array alive until all the workers join.
                     unsafe { JSPropertyNameArrayRelease(array) };
@@ -305,7 +303,7 @@ mod tests {
                 })
             })
             .collect();
-        let last = JSPropertyNameArrayGetNameAtIndex(names, UNITS - 1);
+        let last = JSPropertyNameArrayGetNameAtIndex(names, 99_999);
         for worker in workers {
             assert_eq!(worker.join().unwrap(), last.addr());
         }
@@ -313,8 +311,7 @@ mod tests {
             let arrays = ARRAYS.lock().unwrap();
             let strings = &arrays[&token].strings;
             assert_eq!(strings.len(), 1);
-            let last: Vec<u16> = (UNITS - 1).to_string().encode_utf16().collect();
-            assert_eq!(strings[&(UNITS - 1)].units(), last.as_slice());
+            assert_eq!(strings[&99_999].units(), &[u16::from(b'9'); 5]);
         }
         // SAFETY: No borrowed name is used after the last release.
         unsafe { JSPropertyNameArrayRelease(names) };

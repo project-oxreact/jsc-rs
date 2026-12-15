@@ -988,6 +988,16 @@ pub(super) fn own_keys(
     match target {
         R::Object(object) => {
             let realm = runtime.realm();
+            if let Some(super::arguments::Kind::Cloned(listed)) =
+                realm.arguments.borrow().get(&object.0.id)
+                && !listed.get()
+            {
+                realm
+                    .space
+                    .materialize_key(object.0.id, &"callee".into())
+                    .map_err(|error| fail(runtime, error, site))?;
+                listed.set(true);
+            }
             let mut keys = realm.script_keys(
                 realm
                     .space

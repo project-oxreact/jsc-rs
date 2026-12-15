@@ -60,7 +60,7 @@ struct Values {
     buffer_bytes: usize,
     typed_objects: usize,
     // One lease per sibling VM wrapper, released by its collecting VM.
-    typed_peers: HashMap<usize, usize>,
+    peer_leases: HashMap<usize, usize>,
 }
 
 impl std::ops::Deref for Values {

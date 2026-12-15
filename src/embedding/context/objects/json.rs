@@ -207,6 +207,8 @@ impl Writer<'_> {
             Value::String(s) => self.quote(s)?,
             Value::BigInt(_) | Value::Exception(_) => return Err(Failure::Unsupported),
             Value::Object(object) => match object.as_ref() {
+                Object::Boxed(Value::Symbol(_)) => self.output.push_str("{}"),
+                Object::Boxed(primitive) => return self.write(id, primitive),
                 Object::Data {
                     array, properties, ..
                 } => {
@@ -287,7 +289,10 @@ impl Writer<'_> {
         while let Some(mut frame) = self.stack.pop() {
             let Object::Data {
                 array, properties, ..
-            } = frame.object.as_ref();
+            } = frame.object.as_ref()
+            else {
+                return Err(Failure::Unsupported);
+            };
             let first = self.output.len() == frame.start;
             if frame.next == frame.length {
                 self.active.remove(&frame.id);

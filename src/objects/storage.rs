@@ -113,6 +113,17 @@ impl PropertyMap {
         }
     }
 
+    /// A lazy property already owns a shape offset. Only the order of
+    /// enumeration changes, even for a non-configurable accessor.
+    pub(super) fn materialize(&mut self, key: &PropertyKey) {
+        if let Some(position) = self.position(key) {
+            let offset = self.slots[position].as_ref().unwrap().2;
+            if let Some(property) = self.remove(key) {
+                self.insert_at(key.clone(), property, offset);
+            }
+        }
+    }
+
     pub(super) fn remove(&mut self, key: &PropertyKey) -> Option<Property<Value>> {
         let slot = match &mut self.index {
             Some(index) => index.remove(key)?,

@@ -1054,6 +1054,13 @@ impl ObjectSpace {
         Ok(())
     }
 
+    /// Give a lazily installed property its observable insertion order
+    /// without losing the descriptor or exposing a delete and redefine.
+    pub(crate) fn materialize_key(&self, object: Value, key: &PropertyKey) -> Result<(), ObjError> {
+        self.vm.write(object, |o| o.props.materialize(key))?;
+        Ok(())
+    }
+
     /// `[[GetOwnProperty]]`.
     pub fn get_own_property(
         &self,

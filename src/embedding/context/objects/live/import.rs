@@ -379,7 +379,7 @@ impl OpaqueJSContext {
             if let Some(props) = mutation::edit(&mut values, id) {
                 if props.live_owner.is_some_and(|owner| owner != self.id) {
                     debug_assert!(props.typed.is_some());
-                    *values.typed_peers.entry(id).or_default() += 1;
+                    *values.peer_leases.entry(id).or_default() += 1;
                 } else {
                     props.live_owner = Some(self.id);
                     if props.date.is_some() {
