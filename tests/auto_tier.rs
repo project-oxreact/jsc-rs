@@ -42,7 +42,7 @@ fn run_interpreter(
     budget: usize,
 ) -> (Result<RuntimeValue, interpreter::Error>, String) {
     let mut output = String::new();
-    let result = script.execute_value_with_output_result(budget, |args| {
+    let result = script.execute_interpreted_with_output_result(budget, |args| {
         if !output.is_empty() {
             output.push('\n');
         }
@@ -200,7 +200,7 @@ fn exact_fuel_matches_interpreter_across_deopt() {
     let reference = compile(DEOPT_VALUE);
     for fuel in [1, 5, 9, 12, 15, 21, 27, 30, 34, 41, 47, 52, 65, 80, 96, 150] {
         let actual = tier.execute_value(fuel);
-        let expected = reference.execute_value(fuel);
+        let expected = reference.execute_interpreted_value(fuel);
         assert!(
             same_completion(&actual, &expected),
             "fuel {fuel}: actual={actual:?} expected={expected:?}"
@@ -220,6 +220,11 @@ fn jsc(args: &[&str]) -> std::process::Output {
 #[test]
 fn manual_tier_flags_conflict_with_auto() {
     for conflicting in [
+        ["--no-jit", "--baseline-jit", "-e", "0"],
+        ["--no-jit", "--ftl-jit", "-e", "0"],
+        ["--no-jit", "--dfg-tier", "-e", "0"],
+        ["--no-jit", "--auto-jit", "-e", "0"],
+        ["--no-jit", "--auto-jit-stats", "-e", "0"],
         ["--auto-jit", "--baseline-jit", "-e", "0"],
         ["--auto-jit", "--ftl-jit", "-e", "0"],
         ["--auto-jit", "--dfg-tier", "-e", "0"],
@@ -232,13 +237,6 @@ fn manual_tier_flags_conflict_with_auto() {
             "{conflicting:?}: {stderr}"
         );
     }
-    let stats_without_auto = jsc(&["--auto-jit-stats", "-e", "0"]);
-    assert!(!stats_without_auto.status.success());
-    assert!(
-        String::from_utf8(stats_without_auto.stderr)
-            .unwrap()
-            .contains("requires --auto-jit")
-    );
     let ok = jsc(&["--auto-jit", "-e", "print(7)"]);
     assert!(
         ok.status.success(),
@@ -305,19 +303,27 @@ fn exception_path_matches_interpreter() {
 }
 
 #[test]
-fn auto_jit_cli_reports_ftl_promotion() {
+fn default_cli_promotes_to_ftl_and_allows_interpreter_control() {
     let source = "function f(n){let i=0;let s=0;while(i<n){s=s+i;i=i+1}return s}let r=0;for(var k=0;k<45;k=k+1){r=r+f(3)}print(r)";
-    let output = jsc(&["--auto-jit", "--auto-jit-stats", "-e", source]);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(String::from_utf8(output.stdout).unwrap(), "135\n");
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(stderr.contains("auto-jit:"), "{stderr}");
-    assert!(stderr.contains("promotions=1"), "{stderr}");
-    assert!(!stderr.contains("ftl_entries=0 "), "{stderr}");
+    for mode in [&[][..], &["-m"][..]] {
+        let run = |flags: &[&str]| jsc(&[mode, flags, &["-e", source]].concat());
+        let output = run(&["--auto-jit-stats"]);
+        assert_eq!(output, run(&["--auto-jit", "--auto-jit-stats"]));
+        let default = run(&[]);
+        assert_eq!(default, run(&["--no-jit"]));
+        assert!(default.status.success());
+        assert!(default.stderr.is_empty());
+        assert_eq!(default.stdout, output.stdout);
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{stderr}");
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), "135\n");
+        assert!(stderr.contains("auto-jit:"), "{stderr}");
+        #[cfg(feature = "dfg-tier")]
+        assert!(stderr.contains("dfg-tier:"), "{stderr}");
+        assert!(!stderr.contains("baseline_entries=0 "), "{stderr}");
+        assert!(stderr.contains("promotions=1"), "{stderr}");
+        assert!(!stderr.contains("ftl_entries=0 "), "{stderr}");
+    }
 }
 
 #[test]

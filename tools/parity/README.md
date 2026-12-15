@@ -106,8 +106,8 @@ must not be used in CI.
 
 ## Modes and the 55 pairs
 
-`--modes single` runs each case once in the interpreter. `--modes matrix`
-runs the same source five times: interpreter, `--baseline-jit`, `--dfg-tier`,
+`--modes single` runs each case once with `--no-jit`. `--modes matrix`
+runs the same source five times with `--no-jit`, `--baseline-jit`, `--dfg-tier`,
 `--ftl-jit` and `--auto-jit`. The reference is recorded once per case without
 candidate tier flags, because a flag alone proves no tier entry. Every mode is
 compared byte for byte against that reference. Eleven cases times five modes is

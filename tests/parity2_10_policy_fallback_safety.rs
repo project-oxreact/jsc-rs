@@ -35,7 +35,7 @@ fn run_interpreter(
 ) -> (Result<RuntimeValue, interpreter::Error>, String) {
     let script = compile(source);
     let mut out = String::new();
-    let res = script.execute_value_with_output_result(budget, |args| {
+    let res = script.execute_interpreted_with_output_result(budget, |args| {
         append_print(&mut out, args);
         Ok(())
     });
@@ -358,7 +358,7 @@ fn vm_helper_thrash_jettison_preserves_mutations_exceptions_and_exact_budget() {
         min_budget.saturating_sub(120),
     ]);
     for budget in budgets {
-        let interp = script.execute_value(budget);
+        let interp = script.execute_interpreted_value(budget);
         let b = baseline.execute_value(budget);
         let a = auto.execute_value(budget);
         assert!(

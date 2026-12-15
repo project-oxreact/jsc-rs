@@ -236,7 +236,22 @@ impl AsyncGraph {
         promise.module_evaluation()
     }
 
-    /// Like [Self::execute_with_output_result], using the opt-in Baseline JIT tier
+    /// Evaluate the module graph without JavaScript tier promotion.
+    pub fn execute_interpreted_with_output_result(
+        &self,
+        budget: usize,
+        print: impl FnMut(&[RuntimeValue]) -> Result<(), Error>,
+    ) -> Result<Evaluation, Error> {
+        let RuntimeValue::Object(promise) = self
+            .0
+            .execute_interpreted_with_output_result(budget, print)?
+        else {
+            return Err(Error::Heap);
+        };
+        promise.module_evaluation()
+    }
+
+    /// Like [Self::execute_with_output_result], using the Baseline JIT tier
     /// for eligible static module functions and returning accumulated tiering stats.
     #[cfg(feature = "baseline-jit")]
     pub fn execute_with_baseline_output_result(

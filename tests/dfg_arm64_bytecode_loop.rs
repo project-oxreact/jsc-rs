@@ -51,7 +51,7 @@ fn real_bytecode_loop_lowers_control_phis_and_live_in() {
     assert_eq!(run.values.get(&result), Some(&ExitValue::Int32(45)));
 
     let interpreter = script("function f(n){ var s=0; for(var i=0;i<n;i++) s+=i; return s } f(10)");
-    let expected = interpreter.execute_value(10_000).unwrap();
+    let expected = interpreter.execute_interpreted_value(10_000).unwrap();
     assert_eq!(expected.as_scalar().unwrap().as_i32(), Some(45));
 
     let encoded = plan.encode().unwrap();
@@ -83,7 +83,7 @@ fn real_bytecode_loop_overflow_exit_recovers_live_values() {
 
     let interpreter =
         script("function f(n){ var s=2147483647; for(var i=1;i<n;i++) s+=i; return s } f(2)");
-    let slow = interpreter.execute_value(10_000).unwrap();
+    let slow = interpreter.execute_interpreted_value(10_000).unwrap();
     assert_eq!(slow.as_scalar().unwrap().as_number(), Some(2_147_483_648.0));
 }
 
@@ -105,7 +105,7 @@ fn real_bytecode_loop_negative_zero_exit_recovers_live_values() {
     assert_eq!(state.values.get(&phi_s), Some(&ExitValue::Int32(-1)));
 
     let interpreter = script("function f(n){ var s=-1; for(var i=0;i<n;i++) s*=2; return s } f(1)");
-    let slow = interpreter.execute_value(10_000).unwrap();
+    let slow = interpreter.execute_interpreted_value(10_000).unwrap();
     assert_eq!(slow.as_scalar().unwrap().as_number(), Some(-2.0));
 }
 

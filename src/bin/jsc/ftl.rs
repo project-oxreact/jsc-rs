@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! This tier reuses the sealed Linux x86-64 Baseline platform. Enabling
-//! that build feature alone never selects an execution tier.
+//! Explicit FTL mode uses the Linux x86-64 Baseline backend.
 #[cfg(feature = "baseline-jit")]
 use jsc_rs::ftl::{FtlTier, Stats};
 use jsc_rs::{compiler, interpreter, modules};
@@ -79,7 +78,7 @@ impl Options {
             self.report(tier.stats());
             return outcome;
         }
-        script.execute_value_with_output_result(budget, print)
+        script.execute_interpreted_with_output_result(budget, print)
     }
 
     pub fn module(
@@ -94,6 +93,6 @@ impl Options {
             self.report(&stats);
             return outcome;
         }
-        graph.execute_with_output_result(budget, print)
+        graph.execute_interpreted_with_output_result(budget, print)
     }
 }

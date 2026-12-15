@@ -2115,8 +2115,9 @@ fn run_interpreter_and_baseline(case: &DifferentialCase) -> (String, String, Bas
     let interp_script = compile(&utf16).expect("compile script for interpreter");
     let mut interp_out = String::new();
     let expected = interp_script
-        .execute_value_with_output(case.budget, |args| {
+        .execute_interpreted_with_output_result(case.budget, |args| {
             interp_out.push_str(&format_print_line(args));
+            Ok(())
         })
         .expect("interpreter execution");
 
@@ -2484,10 +2485,10 @@ fn differential_exact_budget_sweeps_across_mixed_calls_and_recursion() {
         let probe = compile(&utf16).unwrap();
         let mut low = 0usize;
         let mut high = 500_000usize;
-        let expected = probe.execute_value(high).unwrap();
+        let expected = probe.execute_interpreted_value(high).unwrap();
         while high - low > 1 {
             let mid = (low + high) / 2;
-            match probe.execute_value(mid) {
+            match probe.execute_interpreted_value(mid) {
                 Ok(_) => high = mid,
                 Err(interpreter::Error::BudgetExceeded(_)) => low = mid,
                 Err(err) => panic!("{name}: unexpected error {err:?}"),
@@ -2508,7 +2509,7 @@ fn differential_exact_budget_sweeps_across_mixed_calls_and_recursion() {
         checkpoints.dedup();
 
         for budget in checkpoints {
-            let interp = compile(&utf16).unwrap().execute_value(budget);
+            let interp = compile(&utf16).unwrap().execute_interpreted_value(budget);
             let jit_script = compile(&utf16).unwrap();
             let mut tier = BaselineTier::new(&jit_script);
             let jit = tier.execute_value(budget);
@@ -2625,10 +2626,10 @@ fn differential_exact_budget_sweeps_across_property_access_and_ic() {
         let probe = compile(&utf16).unwrap();
         let mut low = 0usize;
         let mut high = 500_000usize;
-        let expected = probe.execute_value(high).unwrap();
+        let expected = probe.execute_interpreted_value(high).unwrap();
         while high - low > 1 {
             let mid = (low + high) / 2;
-            match probe.execute_value(mid) {
+            match probe.execute_interpreted_value(mid) {
                 Ok(_) => high = mid,
                 Err(interpreter::Error::BudgetExceeded(_)) => low = mid,
                 Err(err) => panic!("{name}: unexpected error {err:?}"),
@@ -2649,7 +2650,7 @@ fn differential_exact_budget_sweeps_across_property_access_and_ic() {
         checkpoints.dedup();
 
         for budget in checkpoints {
-            let interp = compile(&utf16).unwrap().execute_value(budget);
+            let interp = compile(&utf16).unwrap().execute_interpreted_value(budget);
             let jit_script = compile(&utf16).unwrap();
             let mut tier = BaselineTier::new(&jit_script);
             let jit = tier.execute_value(budget);
@@ -2731,10 +2732,10 @@ fn differential_exact_budget_sweeps_across_captured_scopes_and_closures() {
         let probe = compile(&utf16).unwrap();
         let mut low = 0usize;
         let mut high = 500_000usize;
-        let expected = probe.execute_value(high).unwrap();
+        let expected = probe.execute_interpreted_value(high).unwrap();
         while high - low > 1 {
             let mid = (low + high) / 2;
-            match probe.execute_value(mid) {
+            match probe.execute_interpreted_value(mid) {
                 Ok(_) => high = mid,
                 Err(interpreter::Error::BudgetExceeded(_)) => low = mid,
                 Err(err) => panic!("{name}: unexpected error {err:?}"),
@@ -2755,7 +2756,7 @@ fn differential_exact_budget_sweeps_across_captured_scopes_and_closures() {
         checkpoints.dedup();
 
         for budget in checkpoints {
-            let interp = compile(&utf16).unwrap().execute_value(budget);
+            let interp = compile(&utf16).unwrap().execute_interpreted_value(budget);
             let jit_script = compile(&utf16).unwrap();
             let mut tier = BaselineTier::new(&jit_script);
             let jit = tier.execute_value(budget);
@@ -2846,10 +2847,10 @@ fn differential_exact_budget_sweeps_across_arrays_slow_resumes_and_try_catch() {
         let probe = compile(&utf16).unwrap();
         let mut low = 0usize;
         let mut high = 500_000usize;
-        let expected = probe.execute_value(high).unwrap();
+        let expected = probe.execute_interpreted_value(high).unwrap();
         while high - low > 1 {
             let mid = (low + high) / 2;
-            match probe.execute_value(mid) {
+            match probe.execute_interpreted_value(mid) {
                 Ok(_) => high = mid,
                 Err(interpreter::Error::BudgetExceeded(_)) => low = mid,
                 Err(err) => panic!("{name}: unexpected error {err:?}"),
@@ -2870,7 +2871,7 @@ fn differential_exact_budget_sweeps_across_arrays_slow_resumes_and_try_catch() {
         checkpoints.dedup();
 
         for budget in checkpoints {
-            let interp = compile(&utf16).unwrap().execute_value(budget);
+            let interp = compile(&utf16).unwrap().execute_interpreted_value(budget);
             let jit_script = compile(&utf16).unwrap();
             let mut tier = BaselineTier::new(&jit_script);
             let jit = tier.execute_value(budget);
@@ -2969,10 +2970,10 @@ fn differential_exact_budget_sweeps_across_monomorphic_and_polymorphic_call_ic()
         let probe = compile(&utf16).unwrap();
         let mut low = 0usize;
         let mut high = 500_000usize;
-        let expected = probe.execute_value(high).unwrap();
+        let expected = probe.execute_interpreted_value(high).unwrap();
         while high - low > 1 {
             let mid = (low + high) / 2;
-            match probe.execute_value(mid) {
+            match probe.execute_interpreted_value(mid) {
                 Ok(_) => high = mid,
                 Err(interpreter::Error::BudgetExceeded(_)) => low = mid,
                 Err(err) => panic!("{name}: unexpected error {err:?}"),
@@ -2993,7 +2994,7 @@ fn differential_exact_budget_sweeps_across_monomorphic_and_polymorphic_call_ic()
         checkpoints.dedup();
 
         for budget in checkpoints {
-            let interp = compile(&utf16).unwrap().execute_value(budget);
+            let interp = compile(&utf16).unwrap().execute_interpreted_value(budget);
             let jit_script = compile(&utf16).unwrap();
             let mut tier = BaselineTier::new(&jit_script);
             let jit = tier.execute_value(budget);
@@ -3096,10 +3097,10 @@ fn differential_exact_budget_sweeps_across_construct_varargs_and_bound_calls() {
         let probe = compile(&utf16).unwrap();
         let mut low = 0usize;
         let mut high = 500_000usize;
-        let expected = probe.execute_value(high).unwrap();
+        let expected = probe.execute_interpreted_value(high).unwrap();
         while high - low > 1 {
             let mid = (low + high) / 2;
-            match probe.execute_value(mid) {
+            match probe.execute_interpreted_value(mid) {
                 Ok(_) => high = mid,
                 Err(interpreter::Error::BudgetExceeded(_)) => low = mid,
                 Err(err) => panic!("{name}: unexpected error {err:?}"),
@@ -3120,7 +3121,7 @@ fn differential_exact_budget_sweeps_across_construct_varargs_and_bound_calls() {
         checkpoints.dedup();
 
         for budget in checkpoints {
-            let interp = compile(&utf16).unwrap().execute_value(budget);
+            let interp = compile(&utf16).unwrap().execute_interpreted_value(budget);
             let jit_script = compile(&utf16).unwrap();
             let mut tier = BaselineTier::new(&jit_script);
             let jit = tier.execute_value(budget);
@@ -3302,7 +3303,7 @@ fn differential_call_chaining_and_scalar_inlining_match_interpreter() {
         let mut interp_out = String::new();
         let expected = compile(&utf16)
             .unwrap()
-            .execute_value_with_output(8_000_000, |args| {
+            .execute_interpreted_with_output_result(8_000_000, |args| {
                 for (i, a) in args.iter().enumerate() {
                     if i > 0 {
                         interp_out.push(' ');
@@ -3310,6 +3311,7 @@ fn differential_call_chaining_and_scalar_inlining_match_interpreter() {
                     interp_out.push_str(&a.to_string());
                 }
                 interp_out.push('\n');
+                Ok(())
             })
             .unwrap();
 
@@ -3435,7 +3437,7 @@ fn differential_call_chaining_and_scalar_inlining_match_pinned_native_jsc() {
         let mut interp_out = String::new();
         compile(&utf16)
             .unwrap()
-            .execute_value_with_output(8_000_000, |args| {
+            .execute_interpreted_with_output_result(8_000_000, |args| {
                 for (i, a) in args.iter().enumerate() {
                     if i > 0 {
                         interp_out.push(' ');
@@ -3443,6 +3445,7 @@ fn differential_call_chaining_and_scalar_inlining_match_pinned_native_jsc() {
                     interp_out.push_str(&a.to_string());
                 }
                 interp_out.push('\n');
+                Ok(())
             })
             .unwrap();
         let jit_script = compile(&utf16).unwrap();
@@ -3486,14 +3489,14 @@ fn baseline_call_chaining_and_inlining_timing_evidence() {
     let mut tier = BaselineTier::new(&jit_script);
 
     // Warm up both scripts once before timing the exact 32x128 (4,096-call) run.
-    let expected = interp_script.execute_value(5_000_000).unwrap();
+    let expected = interp_script.execute_interpreted_value(5_000_000).unwrap();
     assert_eq!(tier.execute_value(5_000_000).unwrap(), expected);
 
     let inlined_before = tier.stats().inlined_call_hits;
     let handoffs_before = tier.stats().native_call_handoffs;
 
     let t_interp = Instant::now();
-    let interp_val = interp_script.execute_value(5_000_000).unwrap();
+    let interp_val = interp_script.execute_interpreted_value(5_000_000).unwrap();
     let interp_us = t_interp.elapsed().as_micros();
 
     let t_jit = Instant::now();
@@ -3526,7 +3529,9 @@ fn baseline_call_chaining_and_inlining_timing_evidence() {
     let d_interp_script = compile(&d_utf16).unwrap();
     let d_jit_script = compile(&d_utf16).unwrap();
     let mut d_tier = BaselineTier::new(&d_jit_script);
-    let d_expected = d_interp_script.execute_value(5_000_000).unwrap();
+    let d_expected = d_interp_script
+        .execute_interpreted_value(5_000_000)
+        .unwrap();
     assert_eq!(d_tier.execute_value(5_000_000).unwrap(), d_expected);
 
     let d_inl_before = d_tier.stats().inlined_call_hits;
@@ -3566,7 +3571,9 @@ fn baseline_call_chaining_and_inlining_timing_evidence() {
     let c_interp_script = compile(&c_utf16).unwrap();
     let c_jit_script = compile(&c_utf16).unwrap();
     let mut c_tier = BaselineTier::new(&c_jit_script);
-    let c_expected = c_interp_script.execute_value(5_000_000).unwrap();
+    let c_expected = c_interp_script
+        .execute_interpreted_value(5_000_000)
+        .unwrap();
     assert_eq!(c_tier.execute_value(5_000_000).unwrap(), c_expected);
 
     let chain_before = c_tier.stats().direct_call_chain_entries;
@@ -3641,7 +3648,7 @@ fn baseline_mixed_numeric_and_two_level_inlining_timing_and_guard_matrix() {
     let mut mi_tier = BaselineTier::new(&mi_jit);
     let mut mc_tier = BaselineTier::new(&mc_jit);
 
-    let mi_expected = mi_interp.execute_value(8_000_000).unwrap();
+    let mi_expected = mi_interp.execute_interpreted_value(8_000_000).unwrap();
     assert_values_bit_identical(
         "mixed_warm",
         &mi_expected,
@@ -3659,7 +3666,7 @@ fn baseline_mixed_numeric_and_two_level_inlining_timing_and_guard_matrix() {
     let mc_inl_before = mc_tier.stats().inlined_call_hits;
 
     let t0 = Instant::now();
-    let mi_interp_val = mi_interp.execute_value(8_000_000).unwrap();
+    let mi_interp_val = mi_interp.execute_interpreted_value(8_000_000).unwrap();
     let mi_interp_us = t0.elapsed().as_micros();
 
     let t1 = Instant::now();
@@ -3712,7 +3719,7 @@ fn baseline_mixed_numeric_and_two_level_inlining_timing_and_guard_matrix() {
     let mut ti_tier = BaselineTier::new(&ti_jit);
     let mut tc_tier = BaselineTier::new(&tc_jit);
 
-    let ti_expected = ti_interp.execute_value(8_000_000).unwrap();
+    let ti_expected = ti_interp.execute_interpreted_value(8_000_000).unwrap();
     assert_values_bit_identical(
         "two_warm",
         &ti_expected,
@@ -3730,7 +3737,7 @@ fn baseline_mixed_numeric_and_two_level_inlining_timing_and_guard_matrix() {
     let tc_inl_before = tc_tier.stats().inlined_call_hits;
 
     let t3 = Instant::now();
-    let ti_interp_val = ti_interp.execute_value(8_000_000).unwrap();
+    let ti_interp_val = ti_interp.execute_interpreted_value(8_000_000).unwrap();
     let ti_interp_us = t3.elapsed().as_micros();
 
     let t4 = Instant::now();
@@ -3785,7 +3792,7 @@ fn baseline_mixed_numeric_and_two_level_inlining_timing_and_guard_matrix() {
     ";
     let g_utf16: Vec<u16> = guard_src.encode_utf16().collect();
     let g_probe = compile(&g_utf16).unwrap();
-    let g_expected = g_probe.execute_value(2_000_000).unwrap();
+    let g_expected = g_probe.execute_interpreted_value(2_000_000).unwrap();
     let g_jit = compile(&g_utf16).unwrap();
     let mut g_tier = BaselineTier::new(&g_jit);
     let g_actual = g_tier.execute_value(2_000_000).unwrap();
@@ -3797,7 +3804,7 @@ fn baseline_mixed_numeric_and_two_level_inlining_timing_and_guard_matrix() {
     let mut high = 200_000usize;
     while low < high {
         let mid_b = low + (high - low) / 2;
-        if g_probe.execute_value(mid_b).is_ok() {
+        if g_probe.execute_interpreted_value(mid_b).is_ok() {
             high = mid_b;
         } else {
             low = mid_b + 1;
@@ -3816,7 +3823,7 @@ fn baseline_mixed_numeric_and_two_level_inlining_timing_and_guard_matrix() {
         let j_s = compile(&g_utf16).unwrap();
         assert_eq!(
             BaselineTier::new(&j_s).execute_value(budget),
-            i_s.execute_value(budget),
+            i_s.execute_interpreted_value(budget),
             "forced low-fuel guard-matrix mismatch at budget={budget} (min_budget={min_budget})"
         );
     }
@@ -3852,7 +3859,7 @@ fn baseline_paired_hot_kernels_diamond_composition_and_direct_return_matrix() {
     let d_interp = compile(&d_utf16).unwrap();
     let d_jit = compile(&d_utf16).unwrap();
     let mut d_tier = BaselineTier::new(&d_jit);
-    let d_warm = d_interp.execute_value(6_000_000).unwrap();
+    let d_warm = d_interp.execute_interpreted_value(6_000_000).unwrap();
     assert_values_bit_identical(
         "diamond_warm",
         &d_warm,
@@ -3862,7 +3869,7 @@ fn baseline_paired_hot_kernels_diamond_composition_and_direct_return_matrix() {
     let d_inl_before = d_tier.stats().inlined_call_hits;
     let d_ho_before = d_tier.stats().native_call_handoffs;
     let t0 = Instant::now();
-    let d_interp_val = d_interp.execute_value(6_000_000).unwrap();
+    let d_interp_val = d_interp.execute_interpreted_value(6_000_000).unwrap();
     let d_interp_us = t0.elapsed().as_micros();
     let t1 = Instant::now();
     let d_jit_val = d_tier.execute_value(6_000_000).unwrap();
@@ -3898,9 +3905,11 @@ fn baseline_paired_hot_kernels_diamond_composition_and_direct_return_matrix() {
         for (let r = 0; r < 16; r++) x = run(f, g, x);
         x;
     ";
+    // Both straight-line targets can inline. Keep one equivalent target
+    // with a loop so that this case also exercises direct chaining.
     let comp_poly_src = "
         function g0(a, b) { return (a + b) * 0.5 + 1; }
-        function g1(a, b) { return (a + b) * 0.5 + 1; }
+        function g1(a, b) { let x = a + b; for (let i = 0; i < 1; ++i) x *= 0.5; return x + 1; }
         function f0(x, y) { return x > 20 ? x - y * 0.25 : x + y * 0.5; }
         function f1(x, y) { return x > 20 ? x - y * 0.25 : x + y * 0.5; }
         function run(fa, fb, ga, gb, x) {
@@ -3926,7 +3935,7 @@ fn baseline_paired_hot_kernels_diamond_composition_and_direct_return_matrix() {
     let mut cd_tier = BaselineTier::new(&cd_jit);
     let mut cp_tier = BaselineTier::new(&cp_jit);
 
-    let c_warm = cs_interp.execute_value(6_000_000).unwrap();
+    let c_warm = cs_interp.execute_interpreted_value(6_000_000).unwrap();
     assert_values_bit_identical(
         "comp_s_warm",
         &c_warm,
@@ -3958,7 +3967,7 @@ fn baseline_paired_hot_kernels_diamond_composition_and_direct_return_matrix() {
     let cp_ho_b = cp_tier.stats().native_call_handoffs;
 
     let tc0 = Instant::now();
-    let c_iv = cs_interp.execute_value(6_000_000).unwrap();
+    let c_iv = cs_interp.execute_interpreted_value(6_000_000).unwrap();
     let c_interp_us = tc0.elapsed().as_micros();
     let tc1 = Instant::now();
     let c_pv = cp_tier.execute_value(6_000_000).unwrap();
@@ -3982,7 +3991,10 @@ fn baseline_paired_hot_kernels_diamond_composition_and_direct_return_matrix() {
     let cp_chained = cp_tier.stats().direct_call_chain_entries - cp_ch_b;
     let cp_handoffs = cp_tier.stats().native_call_handoffs - cp_ho_b;
     assert_eq!(cp_inlined + cp_handoffs, 2048);
-    assert!(cp_chained > 0 && cp_inlined > 0);
+    assert!(
+        cp_chained > 0 && cp_inlined > 0,
+        "chained={cp_chained} inlined={cp_inlined} handoffs={cp_handoffs}"
+    );
     assert!(cp_chained <= cp_handoffs && cp_handoffs - cp_chained <= 2);
 
     // Paired Kernel 3: Missing/extra arguments + zero-scratch direct return (16 x 128 = 2,048 iters).
@@ -4003,7 +4015,7 @@ fn baseline_paired_hot_kernels_diamond_composition_and_direct_return_matrix() {
     let dr_interp = compile(&dr_u).unwrap();
     let dr_jit = compile(&dr_u).unwrap();
     let mut dr_tier = BaselineTier::new(&dr_jit);
-    let dr_warm = dr_interp.execute_value(6_000_000).unwrap();
+    let dr_warm = dr_interp.execute_interpreted_value(6_000_000).unwrap();
     assert_values_bit_identical(
         "direct_warm",
         &dr_warm,
@@ -4012,7 +4024,7 @@ fn baseline_paired_hot_kernels_diamond_composition_and_direct_return_matrix() {
     let dr_inl_b = dr_tier.stats().inlined_call_hits;
     let dr_ho_b = dr_tier.stats().native_call_handoffs;
     let td0 = Instant::now();
-    let dr_iv = dr_interp.execute_value(6_000_000).unwrap();
+    let dr_iv = dr_interp.execute_interpreted_value(6_000_000).unwrap();
     let dr_interp_us = td0.elapsed().as_micros();
     let td1 = Instant::now();
     let dr_jv = dr_tier.execute_value(6_000_000).unwrap();
@@ -4066,8 +4078,9 @@ fn property_kernel_polymorphism_and_prototype_churn_matches_pinned_native_jsc() 
     let interp_script = compile(&utf16).expect("compile interpreter script");
     let mut interp_out = String::new();
     let interp_value = interp_script
-        .execute_value_with_output(500_000, |args| {
+        .execute_interpreted_with_output_result(500_000, |args| {
             interp_out.push_str(&format_print_line(args));
+            Ok(())
         })
         .expect("interpreter execution");
 

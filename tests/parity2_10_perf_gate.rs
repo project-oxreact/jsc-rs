@@ -34,7 +34,7 @@ fn append_print(out: &mut String, args: &[RuntimeValue]) {
 fn run_interp(source: &str, budget: usize) -> (Result<String, String>, String) {
     let script = compile(&utf16(source)).expect("compile script");
     let mut out = String::new();
-    let res = script.execute_value_with_output_result(budget, |args| {
+    let res = script.execute_interpreted_with_output_result(budget, |args| {
         append_print(&mut out, args);
         Ok(())
     });
@@ -289,7 +289,7 @@ fn forced_exits_preserve_identical_checksums_and_never_replay_effects() {
     let script = compile(&utf16(effect_sweep)).expect("compile");
     for budget in [150, 800, 3_500, 9_500, 14_000, 22_000, 100_000] {
         let mut interp_out = String::new();
-        let interp_res = script.execute_value_with_output_result(budget, |args| {
+        let interp_res = script.execute_interpreted_with_output_result(budget, |args| {
             append_print(&mut interp_out, args);
             Ok(())
         });

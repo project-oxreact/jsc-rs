@@ -22,7 +22,7 @@ fn run_both(source: &str, budget: usize) -> (RuntimeValue, jsc_rs::baseline::Bas
     let interp_script = compile(&units).expect("compile interpreter script");
     let jit_script = compile(&units).expect("compile baseline script");
     let expected = interp_script
-        .execute_value(budget)
+        .execute_interpreted_value(budget)
         .expect("interpreter execution");
     let mut tier = BaselineTier::new(&jit_script);
     let actual = tier.execute_value(budget).expect("baseline execution");
@@ -39,12 +39,12 @@ fn assert_exact_budget_parity(source: &str, features: CpuFeatures) {
     let mut low = 0usize;
     let mut high = 200_000usize;
     assert!(
-        probe.execute_value(high).is_ok(),
+        probe.execute_interpreted_value(high).is_ok(),
         "probe script must finish within {high} instructions"
     );
     while low < high {
         let mid = low + (high - low) / 2;
-        if probe.execute_value(mid).is_ok() {
+        if probe.execute_interpreted_value(mid).is_ok() {
             high = mid;
         } else {
             low = mid + 1;
@@ -52,7 +52,7 @@ fn assert_exact_budget_parity(source: &str, features: CpuFeatures) {
     }
     let minimum = low;
     for budget in minimum.saturating_sub(40)..=minimum + 40 {
-        let interp = compile(&units).unwrap().execute_value(budget);
+        let interp = compile(&units).unwrap().execute_interpreted_value(budget);
         let jit_script = compile(&units).unwrap();
         let jit = BaselineTier::with_features(&jit_script, features).execute_value(budget);
         assert_eq!(
@@ -387,7 +387,10 @@ fn unsupported_cpu_falls_back_cleanly_for_sse41_intrinsics_with_exact_budgets() 
         s;
     "#;
     let units: Vec<u16> = source.encode_utf16().collect();
-    let interp = compile(&units).unwrap().execute_value(2_000_000).unwrap();
+    let interp = compile(&units)
+        .unwrap()
+        .execute_interpreted_value(2_000_000)
+        .unwrap();
 
     // SSE2-only mode: floor & round must fall back via CallHandoff; results still match bit-for-bit.
     let sse2_script = compile(&units).unwrap();

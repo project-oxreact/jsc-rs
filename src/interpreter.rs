@@ -73,7 +73,7 @@ pub(crate) use stack::execute_script_with_host_functions;
 #[cfg(feature = "baseline-jit")]
 pub(crate) use stack::{
     BaselineHook, CallSiteInfo, ChainExecution, ChainLimits, MaterializedChainFrame,
-    ObservedCallCallee, ScopeAccess, ScopeIdentity, execute_script_with_baseline,
+    ObservedCallCallee, ScopeAccess, ScopeIdentity, TierHooks, execute_script_with_baseline,
 };
 pub(crate) use stack::{
     Block, CALLEE, Callee, DynamicCode, DynamicGoal, DynamicSource, EvalCompiler, FIRST_ARGUMENT,
@@ -511,6 +511,16 @@ pub(crate) enum FieldSite {
     Static(usize),
 }
 
+// A Baseline refusal must not consume the DFG opportunity at the same loop.
+#[cfg(any(feature = "baseline-jit", feature = "dfg-tier"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OsrTier {
+    #[cfg(feature = "baseline-jit")]
+    Baseline,
+    #[cfg(feature = "dfg-tier")]
+    Dfg,
+}
+
 /// Source text and per-block metadata for diagnostics and profiling.
 #[derive(Clone, Copy)]
 struct SourceText<'a> {
@@ -532,7 +542,7 @@ struct SourceText<'a> {
     #[cfg(feature = "baseline-jit")]
     force_loop_osr: bool,
     #[cfg(any(feature = "baseline-jit", feature = "dfg-tier"))]
-    osr_attempted: &'a [usize],
+    osr_attempted: &'a [(usize, OsrTier)],
     #[cfg(feature = "dfg-tier")]
     enable_dfg_loop_osr: bool,
     #[cfg(feature = "baseline-jit")]
@@ -1600,13 +1610,17 @@ where
                             #[cfg(feature = "baseline-jit")]
                             let baseline_osr_ready = source.enable_loop_osr
                                 && (source.force_loop_osr || counter.opportunity().is_some())
-                                && !source.osr_attempted.contains(&inst.offset());
+                                && !source
+                                    .osr_attempted
+                                    .contains(&(inst.offset(), OsrTier::Baseline));
                             #[cfg(all(feature = "dfg-tier", not(feature = "baseline-jit")))]
                             let baseline_osr_ready = false;
                             #[cfg(feature = "dfg-tier")]
                             let dfg_osr_ready = source.enable_dfg_loop_osr
                                 && counter.upper_opportunity().is_some()
-                                && !source.osr_attempted.contains(&inst.offset());
+                                && !source
+                                    .osr_attempted
+                                    .contains(&(inst.offset(), OsrTier::Dfg));
                             #[cfg(all(feature = "baseline-jit", not(feature = "dfg-tier")))]
                             let dfg_osr_ready = false;
                             #[cfg(any(feature = "baseline-jit", feature = "dfg-tier"))]

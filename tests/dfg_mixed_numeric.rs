@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 
 fn compile_plan(source: &str) -> CompiledDfgPlan {
     let script = compile(&source.encode_utf16().collect::<Vec<_>>()).expect("compile");
-    script.execute_value(500_000).expect("warm");
+    script.execute_interpreted_value(500_000).expect("warm");
     let mut arg_preds = BTreeMap::new();
     arg_preds.insert(
         VirtualRegister::Argument(6).offset(),
@@ -227,7 +227,7 @@ mod native {
     ) {
         let expected = compile(&source.encode_utf16().collect::<Vec<_>>())
             .expect("compile")
-            .execute_value(BUDGET)
+            .execute_interpreted_value(BUDGET)
             .expect("interpreter");
         let script = compile(&source.encode_utf16().collect::<Vec<_>>()).expect("compile");
         let compiler = FtlNativeTransferCompiler::new();
@@ -413,7 +413,7 @@ mod native {
         let cold_start = Instant::now();
         let cold = compile(&source.encode_utf16().collect::<Vec<_>>())
             .expect("compile")
-            .execute_value(BUDGET)
+            .execute_interpreted_value(BUDGET)
             .expect("cold interpreter");
         let cold_us = cold_start.elapsed().as_micros();
 
@@ -483,7 +483,7 @@ mod native {
         let cold_start = Instant::now();
         let cold = compile(&source.encode_utf16().collect::<Vec<_>>())
             .expect("compile")
-            .execute_value(BUDGET)
+            .execute_interpreted_value(BUDGET)
             .expect("cold interpreter");
         let cold_us = cold_start.elapsed().as_micros();
 

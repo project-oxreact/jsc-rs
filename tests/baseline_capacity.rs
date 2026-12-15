@@ -299,14 +299,17 @@ fn exhausted_instruction_budget_in_callee_releases_exact_caller() {
         }
         let mid = (high + low) / 2;
         let mut reached = false;
-        let result = reference.execute_value_with_output(mid, |_| reached = true);
+        let result = reference.execute_interpreted_with_output_result(mid, |_| {
+            reached = true;
+            Ok(())
+        });
         assert!(matches!(result, Ok(_) | Err(Error::BudgetExceeded(_))));
         if reached { high = mid } else { low = mid }
     }
     assert_eq!(high - low, 1);
     for budget in [low, high] {
         let before = tier.stats().clone();
-        let expected = reference.execute_value(budget);
+        let expected = reference.execute_interpreted_value(budget);
         assert!(matches!(expected, Err(Error::BudgetExceeded(_))));
         assert_eq!(tier.execute_value(budget), expected);
         let now = tier.stats();

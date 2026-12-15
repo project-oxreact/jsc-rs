@@ -596,7 +596,7 @@ fn native_enforces_exact_budget_parity_with_interpreter_on_hot_and_infinite_loop
     let compiled = compile_script_entry(&script).expect("compile script entry");
 
     for budget in [0usize, 1, 2, 5, 17, 100, 500] {
-        let interp_err = script.execute_value(budget).unwrap_err();
+        let interp_err = script.execute_interpreted_value(budget).unwrap_err();
         let native_out = compiled.execute_entry(&[], budget).unwrap();
         let interpreter::Error::BudgetExceeded(expected_pc) = interp_err else {
             panic!("expected interpreter BudgetExceeded for budget={budget}, got {interp_err:?}");
@@ -792,7 +792,9 @@ fn native_executes_bitwise_and_shift_ops_with_exact_js_semantics_and_slow_exits(
         (-0x55aa_55aa, -5),
     ] {
         let call_src = format!("{source}\nmixBits({a}, {b});");
-        let expected = compile_js(&call_src).execute_value(100_000).unwrap();
+        let expected = compile_js(&call_src)
+            .execute_interpreted_value(100_000)
+            .unwrap();
         let NativeExecution::Return { value, .. } = mix
             .execute_entry(&[i32_val(a), i32_val(b)], 100_000)
             .unwrap()
@@ -1441,7 +1443,7 @@ fn native_mixed_number_comparisons_and_branches_cover_full_edge_matrix() {
         function truthiness(a) {
             let r = 0;
             if (a) r = r + 1;
-            if (!a) r = r + 2;
+            let negated = !a; if (negated) r = r + 2;
             if (!!a) r = r + 4;
             if (a || 0) r = r + 8;
             return r;
@@ -1811,7 +1813,7 @@ fn native_mixed_comparisons_preserve_non_number_slow_exits_and_budget_parity() {
     );
     let compiled_loop = compile_script_entry(&loop_script).unwrap();
     for budget in 0..=60 {
-        let interp = loop_script.execute_value(budget);
+        let interp = loop_script.execute_interpreted_value(budget);
         let native = compiled_loop.execute_entry(&[], budget).unwrap();
         match interp {
             Err(interpreter::Error::BudgetExceeded(expected_pc)) => {

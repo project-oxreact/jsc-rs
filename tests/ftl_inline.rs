@@ -150,7 +150,10 @@ fn warm_nested_fuel_matches_interpreter() {
         }
         let mut tier = ftl::FtlTier::new(&s);
         for fuel in 0..limit {
-            match (tier.execute_value(fuel), reference.execute_value(fuel)) {
+            match (
+                tier.execute_value(fuel),
+                reference.execute_interpreted_value(fuel),
+            ) {
                 (Ok(x), Ok(y)) => assert_eq!(x, y),
                 (Err(Error::BudgetExceeded(a)), Err(Error::BudgetExceeded(b))) => {
                     assert_eq!(a, b, "fuel {fuel}")
@@ -178,7 +181,7 @@ fn stack_limit_and_coercion_stay_observable() {
         try{{go(254)}}catch(e){{if(e instanceof RangeError)tag+=100}}
         tag+hits"
     );
-    let reference = script(&source).execute_value(15000).unwrap();
+    let reference = script(&source).execute_interpreted_value(15000).unwrap();
     let s = script(&source);
     let mut tier = ftl::FtlTier::new(&s);
     assert_eq!(tier.execute_value(15000).unwrap(), reference);
@@ -253,7 +256,10 @@ fn nested_exits_restore_only_active_frames() {
         let s = script(&source);
         let mut tier = ftl::FtlTier::new(&s);
         let result = tier.execute_value(4000).unwrap();
-        assert_eq!(result, script(&source).execute_value(4000).unwrap());
+        assert_eq!(
+            result,
+            script(&source).execute_interpreted_value(4000).unwrap()
+        );
         assert_eq!(result.to_number(), expected);
         let st = tier.stats();
         assert!(st.inlined_sites >= 2 && st.inline_entries > 0, "{st:?}");
@@ -355,7 +361,7 @@ fn mutable_or_observable_callback_binding_is_never_elided() {
         let mut tier = ftl::FtlTier::new(&s);
         assert_eq!(
             tier.execute_value(7000).unwrap(),
-            script(&source).execute_value(7000).unwrap()
+            script(&source).execute_interpreted_value(7000).unwrap()
         );
         assert_eq!(tier.stats().guarded_entries, 0);
     }
@@ -625,7 +631,7 @@ fn osr_fuel_stops_at_nested_arithmetic_before_overflow() {
     }
     let mut tier = ftl::FtlTier::new(&s);
     for result in [
-        script(&source).execute_value(fuel),
+        script(&source).execute_interpreted_value(fuel),
         tier.execute_value(fuel),
     ] {
         assert!(
@@ -674,7 +680,7 @@ fn alternating_callbacks_reuse_without_churn() {
     let mut tier = ftl::FtlTier::new(&s);
     assert_eq!(
         tier.execute_value(18000).unwrap(),
-        script(&source).execute_value(18000).unwrap()
+        script(&source).execute_interpreted_value(18000).unwrap()
     );
     let st = tier.stats();
     assert!(st.polymorphic_entries > 70, "{st:?}");
@@ -763,7 +769,7 @@ fn selector_changes_inside_a_native_loop() {
     let text = format!("{SELECT}for(var i=0;i<45;i++)fold(plus,minus,2,0);fold(plus,minus,131,11)");
     let s = script(&text);
     let mut tier = ftl::FtlTier::new(&s);
-    let expected = script(&text).execute_value(30000).unwrap();
+    let expected = script(&text).execute_interpreted_value(30000).unwrap();
     assert_eq!(tier.execute_value(30000).unwrap(), expected);
     let st = tier.stats();
     assert!(st.selector_entries > 0 && st.backedges >= 131, "{st:?}");
@@ -780,7 +786,7 @@ fn selector_restores_either_target_and_resumes_without_replay() {
         let mut tier = ftl::FtlTier::new(&s);
         assert_eq!(
             tier.execute_value(18000).unwrap(),
-            script(&text).execute_value(18000).unwrap()
+            script(&text).execute_interpreted_value(18000).unwrap()
         );
         let st = tier.stats();
         assert!(
@@ -798,7 +804,7 @@ fn selector_osr_rechecks_both_functions() {
     let mut tier = ftl::FtlTier::new(&s);
     assert_eq!(
         tier.execute_value(30000).unwrap(),
-        script(&text).execute_value(30000).unwrap()
+        script(&text).execute_interpreted_value(30000).unwrap()
     );
     let st = tier.stats();
     assert!(
@@ -820,7 +826,7 @@ fn selector_nested_call_preserves_parent() {
     let mut tier = ftl::FtlTier::new(&s);
     assert_eq!(
         tier.execute_value(18000).unwrap(),
-        script(&text).execute_value(18000).unwrap()
+        script(&text).execute_interpreted_value(18000).unwrap()
     );
     let st = tier.stats();
     assert!(
@@ -856,7 +862,7 @@ fn selector_refuses_object_reads_and_mixed_definitions() {
         let mut tier = ftl::FtlTier::new(&s);
         assert_eq!(
             tier.execute_value(9500).unwrap(),
-            script(&source).execute_value(9500).unwrap()
+            script(&source).execute_interpreted_value(9500).unwrap()
         );
         assert_eq!(tier.stats().selector_entries, 0, "{body}");
     }
@@ -871,7 +877,7 @@ fn selected_callback_survives_exit_before_call() {
     let mut tier = ftl::FtlTier::new(&s);
     assert_eq!(
         tier.execute_value(10000).unwrap(),
-        script(source).execute_value(10000).unwrap()
+        script(source).execute_interpreted_value(10000).unwrap()
     );
     let st = tier.stats();
     assert!(
@@ -895,7 +901,10 @@ fn selector_both_paths_charge_original_pcs() {
     let mut charged = false;
     for fuel in 0..125 {
         let mut tier = ftl::FtlTier::new(&s);
-        match (tier.execute_value(fuel), reference.execute_value(fuel)) {
+        match (
+            tier.execute_value(fuel),
+            reference.execute_interpreted_value(fuel),
+        ) {
             (Ok(a), Ok(b)) => {
                 assert_eq!(a, b);
                 reached = true;

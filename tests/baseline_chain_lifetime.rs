@@ -162,7 +162,7 @@ fn exact_budget_at_chain_boundaries() {
     let mut low = 0;
     for _ in 0..12 {
         let n = (low + high) / 2;
-        match reference.execute_value(n) {
+        match reference.execute_interpreted_value(n) {
             Ok(_) => high = n,
             Err(Error::BudgetExceeded(_)) => low = n,
             other => panic!("{other:?}"),
@@ -172,7 +172,7 @@ fn exact_budget_at_chain_boundaries() {
     for budget in high - 18..=high {
         assert_eq!(
             tier.execute_value(budget),
-            reference.execute_value(budget),
+            reference.execute_interpreted_value(budget),
             "budget={budget}"
         );
         assert_eq!(tier.capacity_stats().resident.pins, 0);

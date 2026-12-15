@@ -9,7 +9,7 @@
 #   tools/parity/feature_matrix.sh --check      # cargo check per feature set
 #   tools/parity/feature_matrix.sh --test       # targeted tests per feature set
 # Environment:
-#   PARITY_FEATURES  space-separated sets (default: default baseline-jit
+#   PARITY_FEATURES  space-separated sets (default: default no-default-features baseline-jit
 #                    dfg-tier wasm-b3 system-icu all-features)
 #   PARITY_REPORT    JSONL output (default: tools/parity/evidence/feature-matrix.jsonl)
 set -euo pipefail
@@ -20,7 +20,7 @@ case $mode in
     --check|--test) ;;
     *) echo "feature_matrix: usage: $0 [--check|--test]" >&2; exit 2 ;;
 esac
-sets=${PARITY_FEATURES:-"default baseline-jit dfg-tier wasm-b3 system-icu all-features"}
+sets=${PARITY_FEATURES:-"default no-default-features baseline-jit dfg-tier wasm-b3 system-icu all-features"}
 report=${PARITY_REPORT:-"$root/tools/parity/evidence/feature-matrix.jsonl"}
 mkdir -p "$(dirname "$report")"
 revision=$(git rev-parse HEAD)
@@ -29,10 +29,12 @@ status=0
 for set in $sets; do
     if [[ $set == default ]]; then
         features=()
+    elif [[ $set == no-default-features ]]; then
+        features=(--no-default-features)
     elif [[ $set == all-features ]]; then
         features=(--all-features)
     else
-        features=(--features "$set")
+        features=(--no-default-features --features "$set")
     fi
     started=$(date +%s%N)
     if [[ $mode == --check ]]; then

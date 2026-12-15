@@ -77,7 +77,7 @@ fn exact_vm_fuel_across_retry() {
     let reference = script(src);
     for fuel in [1, 5, 9, 12, 15, 21, 27, 30, 34, 41, 47, 52, 65, 80, 96, 150] {
         let actual = tier.execute_value(fuel);
-        let expected = reference.execute_value(fuel);
+        let expected = reference.execute_interpreted_value(fuel);
         match (actual, expected) {
             (Ok(x), Ok(y)) => assert_eq!(x, y),
             (Err(Error::BudgetExceeded(x)), Err(Error::BudgetExceeded(y))) => {

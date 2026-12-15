@@ -548,7 +548,10 @@ impl<B: ScriptHost> Cache<B> {
             return None;
         };
         let block = &unit.0;
-        if active.osr_attempted.contains(&offset) {
+        if active
+            .osr_attempted
+            .contains(&(offset, crate::interpreter::OsrTier::Baseline))
+        {
             return None;
         }
         let id = self.entries.iter().find_map(|s| {
@@ -563,7 +566,9 @@ impl<B: ScriptHost> Cache<B> {
         if !self.executor.has_osr_entry(id, offset) {
             return None;
         }
-        active.osr_attempted.push(offset);
+        active
+            .osr_attempted
+            .push((offset, crate::interpreter::OsrTier::Baseline));
         self.run_general(id, EntryKind::OsrLoop(offset), active, block, budget, realm)
     }
 

@@ -1593,7 +1593,7 @@ mod scheduling_tests {
     fn warm_upper(source: &str) -> Script {
         let units: Vec<u16> = source.encode_utf16().collect();
         let script = compile(&units).unwrap();
-        script.execute_value(200_000).unwrap();
+        script.execute_interpreted_value(200_000).unwrap();
         script
     }
 

@@ -172,7 +172,7 @@ fn stack_overflow_unwinds_suspended_callers_and_allows_reentry() {
         fullGC(); x+down(1);
     "#;
     let build = || compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
-    let expected = build().execute_value(50_000).unwrap();
+    let expected = build().execute_interpreted_value(50_000).unwrap();
     assert_eq!(expected.to_number(), 42.);
     for mode in [Mode::Live, Mode::Full] {
         let code = build();
@@ -193,7 +193,7 @@ fn exit_budget_matches_interpreter_at_each_boundary() {
     let mut lo = 0;
     for _ in 0..12 {
         let mid = (lo + hi) / 2;
-        match reference.execute_value(mid) {
+        match reference.execute_interpreted_value(mid) {
             Err(jsc_rs::interpreter::Error::BudgetExceeded(_)) => lo = mid,
             Ok(_) => hi = mid,
             result => panic!("unexpected {result:?}"),
@@ -207,7 +207,7 @@ fn exit_budget_matches_interpreter_at_each_boundary() {
         for budget in hi - 8..=hi {
             assert_eq!(
                 tier.execute_value(budget),
-                reference.execute_value(budget),
+                reference.execute_interpreted_value(budget),
                 "budget={budget}"
             );
             assert_eq!(tier.capacity_stats().resident.pins, 0);

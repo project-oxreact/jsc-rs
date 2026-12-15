@@ -29,7 +29,7 @@ fn run_interp(source: &str, budget: usize) -> String {
     let script = compile(source);
     let mut out = String::new();
     script
-        .execute_value_with_output_result(budget, |args| {
+        .execute_interpreted_with_output_result(budget, |args| {
             append_print(&mut out, args);
             Ok(())
         })
@@ -223,7 +223,7 @@ fn negative_control_handler_and_throwing_call_tree_preserve_effects_and_zero_fut
     for fuel in [50, 500, 2_000, 10_000] {
         let mut r_out = String::new();
         let mut a_out = String::new();
-        let r = ref_script.execute_value_with_output_result(fuel, |args| {
+        let r = ref_script.execute_interpreted_with_output_result(fuel, |args| {
             append_print(&mut r_out, args);
             Ok(())
         });

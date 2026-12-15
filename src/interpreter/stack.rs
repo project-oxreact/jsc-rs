@@ -578,7 +578,7 @@ struct Activation<'a, B> {
     #[cfg(feature = "baseline-jit")]
     native_entry_attempted: bool,
     #[cfg(any(feature = "baseline-jit", feature = "dfg-tier"))]
-    osr_attempted: Vec<usize>,
+    osr_attempted: Vec<(usize, super::OsrTier)>,
     #[cfg(feature = "baseline-jit")]
     baseline_resume: Option<BaselinePendingResume>,
     // A return PC alone cannot identify a compiled version after jettison.
@@ -851,7 +851,13 @@ impl<'a, B> Activation<'a, B> {
     }
 
     #[cfg(any(feature = "baseline-jit", feature = "dfg-tier"))]
-    fn frame_with_osr(&mut self) -> (Frame<'_, RuntimeValue>, &mut CallArguments, &[usize]) {
+    fn frame_with_osr(
+        &mut self,
+    ) -> (
+        Frame<'_, RuntimeValue>,
+        &mut CallArguments,
+        &[(usize, super::OsrTier)],
+    ) {
         let (locals, arguments) = self.registers.split_at_mut(self.block.locals);
         (
             Frame {
@@ -2781,6 +2787,13 @@ mod chain;
 use chain::materialize_native_chain;
 
 #[cfg(feature = "baseline-jit")]
+pub(crate) struct TierHooks<'a> {
+    pub baseline: &'a mut dyn BaselineHook,
+    #[cfg(feature = "dfg-tier")]
+    pub dfg: Option<&'a mut dyn DfgHook>,
+}
+
+#[cfg(feature = "baseline-jit")]
 pub(crate) fn execute_script_with_baseline<B: ScriptHost>(
     main: &Block<B>,
     functions: &[Block<B>],
@@ -2788,24 +2801,17 @@ pub(crate) fn execute_script_with_baseline<B: ScriptHost>(
     script_source: (&[u16], &str, Option<&dyn crate::compiler::ScriptLoader>),
     print: B,
     host: impl FnMut(B, &[RuntimeValue], Runtime<'_>, &[u16]) -> Result<RuntimeValue, Error>,
-    baseline: Option<&mut dyn BaselineHook>,
+    hooks: TierHooks<'_>,
 ) -> Result<RuntimeValue, Error> {
     let mut property_cache = super::PropertyCacheSession::new(true, false);
-    let host_functions = baseline
-        .as_deref()
-        .map(BaselineHook::host_functions)
-        .unwrap_or_default();
+    let host_functions = hooks.baseline.host_functions();
     let mut direct = crate::domjit::DirectStats::default();
-    let kernels = baseline
-        .as_deref()
-        .map(BaselineHook::numeric_kernels)
-        .unwrap_or_default();
+    let kernels = hooks.baseline.numeric_kernels();
     let setup = HostSetup {
         kernels: &kernels,
         functions: &host_functions,
         stats: Some(&mut direct),
     };
-    let mut baseline = baseline;
     let result = execute_script_inner(
         main,
         functions,
@@ -2816,15 +2822,11 @@ pub(crate) fn execute_script_with_baseline<B: ScriptHost>(
         super::Agent::default(),
         &mut property_cache,
         setup,
-        baseline
-            .as_mut()
-            .map(|hook| &mut **hook as &mut dyn BaselineHook),
+        Some(&mut *hooks.baseline),
         #[cfg(feature = "dfg-tier")]
-        None,
+        hooks.dfg,
     );
-    if let Some(hook) = baseline {
-        hook.record_direct_stats(direct);
-    }
+    hooks.baseline.record_direct_stats(direct);
     result
 }
 
@@ -3645,7 +3647,10 @@ fn drive_in_place<B: ScriptHost>(
                     let (can_osr, active_global) = {
                         let active = stack.frames[id].as_ref().expect("script frame");
                         (
-                            if !active.osr_attempted.contains(&offset) {
+                            if !active
+                                .osr_attempted
+                                .contains(&(offset, super::OsrTier::Baseline))
+                            {
                                 active.baseline_eligible()
                             } else {
                                 None
@@ -3679,7 +3684,9 @@ fn drive_in_place<B: ScriptHost>(
                             &realm,
                         );
                         let active = stack.frames[id].as_mut().expect("script frame");
-                        active.osr_attempted.push(offset);
+                        active
+                            .osr_attempted
+                            .push((offset, super::OsrTier::Baseline));
                         let (locals, arguments) = active.registers.split_at_mut(block.locals);
                         if hook.needs_string_methods(block_id) {
                             hook.set_pristine_string_methods(realm.pristine_string_methods());
@@ -3888,12 +3895,14 @@ fn drive_in_place<B: ScriptHost>(
         #[cfg(feature = "dfg-tier")]
         let exit = match exit {
             Exit::LoopOsr { offset, resume } => {
-                if !active.osr_attempted.contains(&offset)
+                if !active
+                    .osr_attempted
+                    .contains(&(offset, super::OsrTier::Dfg))
                     && block.warm_up.upper_opportunity().is_some()
                     && let Some(block_id) = active.dfg_eligible()
                     && let Some(hook) = dfg.as_deref_mut()
                 {
-                    active.osr_attempted.push(offset);
+                    active.osr_attempted.push((offset, super::OsrTier::Dfg));
                     let (locals, arguments) = active.registers.split_at_mut(block.locals);
                     match hook.try_execute(
                         block_id,

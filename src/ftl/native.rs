@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Native compilation is opt-in. Only an immutable Script function can
+//! Only an immutable Script function can
 //! provide the frame layout, bytecode charge points and typed B3 input.
 //! The compiled object owns all metadata required to retry a guard.
 use super::*;

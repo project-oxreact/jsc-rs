@@ -288,7 +288,10 @@ fn update_retry_fuel_charges_the_original_opcodes_once() {
     let mut tier = ftl::FtlTier::new(&s);
     let reference = script(source);
     for fuel in 1..=40 {
-        match (tier.execute_value(fuel), reference.execute_value(fuel)) {
+        match (
+            tier.execute_value(fuel),
+            reference.execute_interpreted_value(fuel),
+        ) {
             (Ok(x), Ok(y)) => assert_eq!(x, y),
             (Err(Error::BudgetExceeded(x)), Err(Error::BudgetExceeded(y))) => {
                 assert_eq!(x, y, "fuel {fuel}")

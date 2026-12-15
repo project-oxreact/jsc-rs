@@ -44,7 +44,10 @@ fn compare(source: &str, expected: &str) -> (BaselineStats, RootStats) {
     let script = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
     let mut reference = String::new();
     script
-        .execute_value_with_output(200_000, |args| print(&mut reference, args))
+        .execute_interpreted_with_output_result(200_000, |args| {
+            print(&mut reference, args);
+            Ok(())
+        })
         .unwrap();
     assert_eq!(reference, expected);
     let fresh = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();

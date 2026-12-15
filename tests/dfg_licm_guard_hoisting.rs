@@ -104,7 +104,9 @@ fn hoists_guards_and_invariant_loads_out_of_hot_loop_with_before_after_evidence(
                   let o = { x: 7 }; let a = [1, 2, 3, 4, 5]; \
                   for (let k = 0; k < 20; k++) sumPropAndArr(o, a);";
     let script = compile_script(source);
-    script.execute_value(200_000).expect("warm profiles");
+    script
+        .execute_interpreted_value(200_000)
+        .expect("warm profiles");
 
     let initial = build_function_ssa_graph(&script, 0).expect("build ssa");
     let s1 = StructureId(1);
@@ -252,7 +254,9 @@ fn hoists_loop_invariant_arithmetic_and_recovers_mid_loop_osr_vregs() {
                   } \
                   for (let m = 0; m < 25; m++) scaleLoop(3, 5, 4);";
     let script = compile_script(source);
-    script.execute_value(200_000).expect("warm profiles");
+    script
+        .execute_interpreted_value(200_000)
+        .expect("warm profiles");
 
     let mut arg_preds = BTreeMap::new();
     for arg in 6..9 {
@@ -355,7 +359,9 @@ fn blocks_hoisting_when_loop_clobbers_property_structure_or_calls() {
                    return s; } \
                    let o = { x: 1 }; for (let k = 0; k < 20; k++) mutProp(o, 4);";
     let prog_mut = compile_script(src_mut);
-    prog_mut.execute_value(200_000).expect("warm mutProp");
+    prog_mut
+        .execute_interpreted_value(200_000)
+        .expect("warm mutProp");
     let mut g_mut = build_function_ssa_graph(&prog_mut, 0).expect("build ssa");
     let s1 = StructureId(1);
     let chain = PrototypeChainId(1);
@@ -477,7 +483,9 @@ fn hoisted_guard_failure_exits_at_preheader_and_suppresses_hoisting_on_recompile
                   return s; } \
                   let o = { x: 4 }; for (let k = 0; k < 20; k++) readObjLoop(o, 5);";
     let script = compile_script(source);
-    script.execute_value(200_000).expect("warm profiles");
+    script
+        .execute_interpreted_value(200_000)
+        .expect("warm profiles");
 
     let initial = build_function_ssa_graph(&script, 0).expect("build ssa");
     let s1 = StructureId(1);
@@ -569,7 +577,9 @@ fn loop_osr_entry_validates_hoisted_guards_and_materializes_hoisted_values() {
                   return s; } \
                   let o = { x: 11 }; for (let k = 0; k < 20; k++) readObjLoop(o, 5);";
     let script = compile_script(source);
-    script.execute_value(200_000).expect("warm profiles");
+    script
+        .execute_interpreted_value(200_000)
+        .expect("warm profiles");
 
     let initial = build_function_ssa_graph(&script, 0).expect("build ssa");
     let s1 = StructureId(1);

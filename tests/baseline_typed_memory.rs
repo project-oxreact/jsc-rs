@@ -25,13 +25,14 @@ struct Run {
 
 fn interpreted(source: &str, budget: usize) -> Result<(RuntimeValue, Vec<String>), Error> {
     let mut printed = Vec::new();
-    let value = script(source).execute_value_with_output(budget, |args| {
+    let value = script(source).execute_interpreted_with_output_result(budget, |args| {
         printed.push(
             args.iter()
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join(" "),
         );
+        Ok(())
     })?;
     Ok((value, printed))
 }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Checked scalar lowering from DFG into B3. Executable Script functions require the opt-in baseline-jit feature.
+//! Checked scalar lowering from DFG into B3. Executable Script functions require the baseline-jit feature.
 //!
 //! Entry ABI: one Int32, Double or Boolean per formal parameter, excluding
 //! `this`. Predictions are hints, never proof of an operand's type.

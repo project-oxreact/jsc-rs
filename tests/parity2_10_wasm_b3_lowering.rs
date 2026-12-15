@@ -508,7 +508,7 @@ fn js_webassembly_bridge_auto_tier_matches_interpreter() {
     let script = compiler::compile(&units).unwrap();
     let mut interp_out = String::new();
     script
-        .execute_value_with_output_result(5_000_000, |args| {
+        .execute_interpreted_with_output_result(5_000_000, |args| {
             for (i, value) in args.iter().enumerate() {
                 if i != 0 {
                     interp_out.push(' ');

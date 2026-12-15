@@ -41,7 +41,7 @@ REQUIRED_CASES = 11
 DEFAULT_TIMEOUT = 30
 # Recorded execution modes. The reference is always run without these flags.
 MODES = (
-    ("interpreter", ()),
+    ("interpreter", ("--no-jit",)),
     ("baseline", ("--baseline-jit",)),
     ("dfg", ("--dfg-tier",)),
     ("ftl", ("--ftl-jit",)),

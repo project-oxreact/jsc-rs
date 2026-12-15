@@ -4,17 +4,14 @@ An experimental Rust port of [JavaScriptCore](https://github.com/WebKit/WebKit/t
 the JavaScript and WebAssembly engine in WebKit.
 
 Run JavaScript with the `jsc` shell, inspect its bytecode, or embed a persistent
-realm in a Rust or C application. The default build uses the Rust bytecode
-interpreter and has no external crate dependencies. It runs without WebKit.
-On Linux x86-64 you can also [enable automatic JIT execution](#execution-modes).
+realm in a Rust or C application. The default build enables
+[automatic JIT execution](#execution-modes) on Linux x86-64 and includes
+the WebAssembly B3 tier. It runs without WebKit or external Rust crates.
 
-**Status at [`2b85fef3`](tools/parity/results/port4/README.md)** · 36 of 40
-porting tasks verified. The all-features release passed 35 paired timing
-checks against C++ JSC, including 11 shell workloads with automatic tiering.
-The same shell in interpreter mode passed 6 of those 11. The remaining
-work covers C API compatibility, large RegExp workloads and WebAssembly.
-These counts describe selected checks. Full compatibility remains open.
-Use trusted inputs only.
+**Porting status at `e918c233`** · 39 of 40 tasks verified. WebAssembly
+verification is still in progress. The [earlier integration results](tools/parity/results/port4/README.md)
+record selected correctness and performance comparisons against C++ JSC.
+Full compatibility remains open. Use trusted inputs only.
 
 [Quick start](#quick-start) · [Execution modes](#execution-modes) · [Modules](#modules) · [Engine overview](#engine-overview) · [Embedding](#embedding) · [Testing](#testing) · [Results](tools/parity/results/port4/README.md) · [Licensing](#licensing)
 
@@ -47,16 +44,13 @@ time or memory. The shell is not a sandbox.
 
 ## Execution modes
 
-Cargo features determine what the binary contains. A separate shell flag
-selects how to run JavaScript. Even an all-features build starts in the
-interpreter when you omit the tier flag.
-
-For automatic tiering on Linux x86-64, build with `baseline-jit` and run
-with `--auto-jit`. The shell prints the result on stdout and counters on stderr.
+The default Cargo features are `baseline-jit`, `dfg-tier` and `wasm-b3`.
+On Linux x86-64 the shell and ordinary Rust `Script` executions automatically
+select tiers as code warms up. Other platforms use the JavaScript interpreter
+by default. Add `--auto-jit-stats` to see counters on stderr.
 
 ```sh
-cargo build --locked --release --features baseline-jit
-target/release/jsc --auto-jit --auto-jit-stats -e '
+target/release/jsc --auto-jit-stats -e '
   function add(n) { return n + 1; }
   let x = 0;
   for (let i = 0; i < 1000; ++i) x = add(x);
@@ -71,14 +65,21 @@ loop. A compilation count alone does not establish that the code ran.
 
 | JavaScript mode | Cargo feature | Shell flags | What runs |
 | --- | --- | --- | --- |
-| Interpreter | None required | Omit tier flags | Rust bytecode interpreter |
-| Automatic | `baseline-jit` | `--auto-jit --auto-jit-stats` | Baseline and promotion to FTL where eligible |
+| Interpreter | None required | `--no-jit` | Rust bytecode interpreter for JavaScript and WebAssembly |
+| Automatic | `baseline-jit` | Omit tier flags or use `--auto-jit` | Baseline and promotion to FTL, with DFG fallback when built |
 | Baseline | `baseline-jit` | `--baseline-jit --baseline-jit-stats` | Native code for eligible functions and loops |
 | FTL | `baseline-jit` | `--ftl-jit --ftl-jit-stats` | Native code for selected hot scalar functions and loops |
 | DFG | `dfg-tier` | `--dfg-tier --dfg-tier-stats` | Optimized data-flow graphs evaluated in Rust |
 
 Select one JavaScript mode per invocation. Baseline and FTL use the Linux
-x86-64 native backend. The VM can fall back to the interpreter.
+x86-64 native backend. When native execution declines a hot function or loop,
+the DFG tier can evaluate a supported graph in Rust. Its `graph_entries` and
+`graph_osr` counters are separate from native entries. Ineligible code
+continues in the interpreter.
+
+For a build without JIT tiers use `cargo build --release --locked --no-default-features`.
+For JavaScript interpreter comparisons in Rust, use `Script::execute_interpreted_value`
+or `Script::execute_interpreted_with_output_result`. Wasm has its own policy.
 
 Two other features affect the runtime independently of the JavaScript mode.
 
@@ -86,15 +87,14 @@ Two other features affect the runtime independently of the JavaScript mode.
   `baseline-jit` for native execution on Linux x86-64. Use
   `--wasm-tier-report` to inspect per-function decisions. Pass both
   `--useBBQJIT=false --useOMGJIT=false` to force Wasm interpretation.
-- `system-icu` loads system ICU for [time zones](src/date_zone.rs) and
+- `system-icu` is optional. It loads system ICU for [time zones](src/date_zone.rs) and
   enables [Unicode normalization](src/string_normalize.rs) on Linux.
   Locale and time zone results depend on the installed data. See the
   [matched and portable build comparisons](tests/parity2_06_evidence/README.md).
 
-`--release` uses Cargo's release profile. [Cargo.toml](Cargo.toml) sets
-`default = []` and has no custom release profile. Enabling the JIT by
-default on supported platforms and evaluating fat LTO with one codegen
-unit are future build decisions.
+The [release profile](Cargo.toml) requests optimization level 3, fat link-time
+optimization (LTO) and one codegen unit. These settings increase build time.
+The development profile and the shell's instruction budget are unchanged.
 
 ## Modules
 

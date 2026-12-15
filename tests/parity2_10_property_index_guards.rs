@@ -35,7 +35,7 @@ fn run_interpreter(
 ) -> (Result<RuntimeValue, interpreter::Error>, String) {
     let script = compile(source);
     let mut out = String::new();
-    let res = script.execute_value_with_output_result(budget, |args| {
+    let res = script.execute_interpreted_with_output_result(budget, |args| {
         append_print(&mut out, args);
         Ok(())
     });
@@ -324,7 +324,7 @@ fn mutable_cells_preserve_exact_instruction_budget() {
     assert!(tier.stats().property_cell_stores > 0, "{:?}", tier.stats());
 
     for budget in min_budget.saturating_sub(40)..=min_budget + 2 {
-        let interp = script.execute_value(budget);
+        let interp = script.execute_interpreted_value(budget);
         let jit = tier.execute_value(budget);
         assert_eq!(
             format!("{jit:?}"),
@@ -873,7 +873,7 @@ fn mixed_array_and_typed_array_preserves_mutations_detach_exceptions_and_exact_b
     let mut budgets: Vec<usize> = (min_budget.saturating_sub(30)..=min_budget + 2).collect();
     budgets.extend([min_budget / 3, min_budget / 2, (min_budget * 2) / 3]);
     for budget in budgets {
-        let interp = script.execute_value(budget);
+        let interp = script.execute_interpreted_value(budget);
         let b = baseline.execute_value(budget);
         let a = auto.execute_value(budget);
         assert_eq!(

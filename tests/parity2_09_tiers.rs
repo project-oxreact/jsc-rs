@@ -168,6 +168,14 @@ fn one_switch_alone_changes_nothing() {
     );
     let report = |arguments: &[&str]| run("switch", &program, arguments).1;
     let both = report(&["--wasm-tier-report"]);
+    assert_eq!(
+        report(&["--no-jit", "--wasm-tier-report"]),
+        report(&[
+            "--useBBQJIT=false",
+            "--useOMGJIT=false",
+            "--wasm-tier-report"
+        ])
+    );
     for option in ["--useBBQJIT=false", "--useOMGJIT=false"] {
         assert_eq!(report(&[option, "--wasm-tier-report"]), both, "{option}");
     }

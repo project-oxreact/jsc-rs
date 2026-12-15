@@ -33,8 +33,9 @@ fn interpret(source: &str, budget: usize) -> Run {
     let script = compile_js(source);
     let mut printed = Vec::new();
     let outcome = script
-        .execute_value_with_output(budget, |args| {
+        .execute_interpreted_with_output_result(budget, |args| {
             printed.push(args.iter().map(show).collect::<Vec<_>>().join(" "));
+            Ok(())
         })
         .map(|value| show(&value))
         .map_err(|error| format!("{error:?}"));

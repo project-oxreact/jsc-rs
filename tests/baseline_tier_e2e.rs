@@ -32,7 +32,7 @@ fn hot_integer_function_promotes_and_matches_interpreter() {
         acc;
     ";
     let interp_script = compile_js(source);
-    let expected = interp_script.execute_value(200_000).unwrap();
+    let expected = interp_script.execute_interpreted_value(200_000).unwrap();
 
     let jit_script = compile_js(source);
     let run = execute_script_with_baseline(&jit_script, 200_000).unwrap();
@@ -69,7 +69,7 @@ fn hot_loop_osr_executes_natively_and_promotes_on_mid_loop_overflow() {
         r1 + r2;
     ";
     let interp_script = compile_js(source);
-    let expected = interp_script.execute_value(500_000).unwrap();
+    let expected = interp_script.execute_interpreted_value(500_000).unwrap();
 
     let jit_script = compile_js(source);
     let run = execute_script_with_baseline(&jit_script, 500_000).unwrap();
@@ -123,7 +123,10 @@ fn polymorphic_calls_exit_only_for_non_numbers() {
     let interp_script = compile_js(source);
     let mut interp_out = Vec::new();
     let expected = interp_script
-        .execute_value_with_output(500_000, |args| interp_out.push(args.to_vec()))
+        .execute_interpreted_with_output_result(500_000, |args| {
+            interp_out.push(args.to_vec());
+            Ok(())
+        })
         .unwrap();
 
     let jit_script = compile_js(source);
@@ -186,7 +189,7 @@ fn refused_blocks_gc_closures_and_mixed_call_stacks_match_interpreter() {
         total + lastObj.val;
     ";
     let interp_script = compile_js(source);
-    let expected = interp_script.execute_value(1_000_000).unwrap();
+    let expected = interp_script.execute_interpreted_value(1_000_000).unwrap();
 
     let jit_script = compile_js(source);
     let mut tier = BaselineTier::new(&jit_script);
@@ -254,7 +257,10 @@ fn eval_async_suspension_and_proxy_getters_preserve_vm_semantics() {
     let interp_script = compile_js(source);
     let mut interp_out = Vec::new();
     let expected = interp_script
-        .execute_value_with_output(1_000_000, |args| interp_out.push(args.to_vec()))
+        .execute_interpreted_with_output_result(1_000_000, |args| {
+            interp_out.push(args.to_vec());
+            Ok(())
+        })
         .unwrap();
 
     let jit_script = compile_js(source);
@@ -315,7 +321,7 @@ fn exact_budget_exhaustion_matches_interpreter_across_promotion_and_osr() {
 
     for budget in [100usize, 1_500, 4_000, 9_500, 15_000] {
         let interp_script = compile_js(source);
-        let expected = interp_script.execute_value(budget);
+        let expected = interp_script.execute_interpreted_value(budget);
 
         let jit_script = compile_js(source);
         let actual = execute_script_with_baseline(&jit_script, budget).map(|r| r.value);
@@ -348,7 +354,7 @@ fn unsupported_platform_falls_back_transparently_to_interpreter() {
         sum(700);
     ";
     let interp_script = compile_js(source);
-    let expected = interp_script.execute_value(200_000).unwrap();
+    let expected = interp_script.execute_interpreted_value(200_000).unwrap();
 
     let jit_script = compile_js(source);
     let mut tier = BaselineTier::new(&jit_script);
@@ -389,7 +395,7 @@ fn hot_pow_loops_osr_natively_with_exact_budgets_and_delegated_fractional_expone
         total;
     ";
     let interp_script = compile_js(source);
-    let expected = interp_script.execute_value(400_000).unwrap();
+    let expected = interp_script.execute_interpreted_value(400_000).unwrap();
 
     let jit_script = compile_js(source);
     let run = execute_script_with_baseline(&jit_script, 400_000).unwrap();
@@ -421,7 +427,9 @@ fn hot_pow_loops_osr_natively_with_exact_budgets_and_delegated_fractional_expone
         total;
     ";
     let interp_fractional = compile_js(fractional_source);
-    let expected_fractional = interp_fractional.execute_value(400_000).unwrap();
+    let expected_fractional = interp_fractional
+        .execute_interpreted_value(400_000)
+        .unwrap();
     let jit_fractional = compile_js(fractional_source);
     let fractional = execute_script_with_baseline(&jit_fractional, 400_000).unwrap();
     assert_eq!(fractional.value, expected_fractional);
@@ -436,7 +444,7 @@ fn hot_pow_loops_osr_natively_with_exact_budgets_and_delegated_fractional_expone
 
     for budget in [250usize, 2_000, 9_000, 24_000] {
         for (body, label) in [(source, "integer"), (fractional_source, "fractional")] {
-            let interp = compile_js(body).execute_value(budget);
+            let interp = compile_js(body).execute_interpreted_value(budget);
             let actual = execute_script_with_baseline(&compile_js(body), budget).map(|r| r.value);
             match (interp, actual) {
                 (
@@ -495,7 +503,9 @@ fn native_typeof_scalar_tags_and_identical_cell_equality_avoid_round_trips() {
         }
         total;
     ";
-    let expected = compile_js(source).execute_value(600_000).unwrap();
+    let expected = compile_js(source)
+        .execute_interpreted_value(600_000)
+        .unwrap();
     let run = execute_script_with_baseline(&compile_js(source), 600_000).unwrap();
     assert_eq!(run.value, expected);
     assert_eq!(run.stats.refused_blocks, 0, "{:?}", run.stats);
@@ -534,7 +544,9 @@ fn native_typeof_scalar_tags_and_identical_cell_equality_avoid_round_trips() {
         }
         total;
     ";
-    let expected_identity = compile_js(identity_source).execute_value(300_000).unwrap();
+    let expected_identity = compile_js(identity_source)
+        .execute_interpreted_value(300_000)
+        .unwrap();
     let identity = execute_script_with_baseline(&compile_js(identity_source), 300_000).unwrap();
     assert_eq!(identity.value, expected_identity);
     assert_eq!(identity.stats.refused_blocks, 0, "{:?}", identity.stats);
@@ -558,14 +570,16 @@ fn native_typeof_scalar_tags_and_identical_cell_equality_avoid_round_trips() {
         for (var k = 0; k < 80; k = k + 1) { total = total + isObject({a: 1}, 20); }
         total;
     ";
-    let expected_object = compile_js(object_source).execute_value(300_000).unwrap();
+    let expected_object = compile_js(object_source)
+        .execute_interpreted_value(300_000)
+        .unwrap();
     let object = execute_script_with_baseline(&compile_js(object_source), 300_000).unwrap();
     assert_eq!(object.value, expected_object);
     assert!(object.stats.slow_exits > 0, "{:?}", object.stats);
 
     // Exact instruction budget parity across promotion and delegated typeof instructions.
     for budget in [200usize, 1_500, 6_000, 18_000] {
-        let interp = compile_js(source).execute_value(budget);
+        let interp = compile_js(source).execute_interpreted_value(budget);
         let actual = execute_script_with_baseline(&compile_js(source), budget).map(|r| r.value);
         match (interp, actual) {
             (
@@ -594,17 +608,20 @@ fn a_cached_native_exit_charges_the_same_instructions_as_a_cold_call() {
         let mut tier = BaselineTier::new(&compiled);
         let mut low = 0;
         let mut high = 100_000;
-        let expected = script.execute_value(high).unwrap();
+        let expected = script.execute_interpreted_value(high).unwrap();
         while high - low > 1 {
             let mid = (low + high) / 2;
-            match script.execute_value(mid) {
+            match script.execute_interpreted_value(mid) {
                 Ok(_) => high = mid,
                 Err(interpreter::Error::BudgetExceeded(_)) => low = mid,
                 Err(error) => panic!("{args}: {error:?}"),
             }
         }
         for budget in high.saturating_sub(20)..high {
-            match (script.execute_value(budget), tier.execute_value(budget)) {
+            match (
+                script.execute_interpreted_value(budget),
+                tier.execute_value(budget),
+            ) {
                 (
                     Err(interpreter::Error::BudgetExceeded(a)),
                     Err(interpreter::Error::BudgetExceeded(b)),
@@ -677,7 +694,7 @@ fn hot_double_loops_osr_and_inc_dec_promotion_execute_natively_with_exact_budget
         a + b + c + d + e + f;
     ";
     let interp_script = compile_js(source);
-    let expected = interp_script.execute_value(1_500_000).unwrap();
+    let expected = interp_script.execute_interpreted_value(1_500_000).unwrap();
 
     let jit_script = compile_js(source);
     let run = execute_script_with_baseline(&jit_script, 1_500_000).unwrap();
@@ -710,7 +727,7 @@ fn hot_double_loops_osr_and_inc_dec_promotion_execute_natively_with_exact_budget
 
     // Verify exact instruction budget exhaustion PC parity across double OSR + promotion.
     for budget in [100usize, 1_500, 6_000, 15_000, 40_000] {
-        let interp = compile_js(source).execute_value(budget);
+        let interp = compile_js(source).execute_interpreted_value(budget);
         let jit = execute_script_with_baseline(&compile_js(source), budget).map(|r| r.value);
         match (interp, jit) {
             (
@@ -749,7 +766,7 @@ fn nested_numeric_hot_functions_and_osr_loops_handoff_and_resume_natively() {
         r1 + r2;
     ";
     let interp_script = compile_js(source);
-    let expected = interp_script.execute_value(3_000_000).unwrap();
+    let expected = interp_script.execute_interpreted_value(3_000_000).unwrap();
 
     let jit_script = compile_js(source);
     let mut tier = BaselineTier::new(&jit_script);
@@ -882,7 +899,10 @@ fn polymorphic_calls_getters_no_duplicate_execution_and_exceptions() {
     let interp_script = compile_js(source);
     let mut interp_out = Vec::new();
     let expected = interp_script
-        .execute_value_with_output(2_000_000, |args| interp_out.push(args.to_vec()))
+        .execute_interpreted_with_output_result(2_000_000, |args| {
+            interp_out.push(args.to_vec());
+            Ok(())
+        })
         .unwrap();
 
     let jit_script = compile_js(source);
@@ -945,7 +965,7 @@ fn recursion_mutual_recursion_stack_overflow_and_exact_budget_sweeps() {
         f * 1000 + e * 10 + overflowed + after;
     ";
     let interp_script = compile_js(source);
-    let expected = interp_script.execute_value(3_000_000).unwrap();
+    let expected = interp_script.execute_interpreted_value(3_000_000).unwrap();
 
     let jit_script = compile_js(source);
     let mut tier = BaselineTier::new(&jit_script);
@@ -981,10 +1001,10 @@ fn recursion_mutual_recursion_stack_overflow_and_exact_budget_sweeps() {
     let base_script = compile_js(sweep_src);
     let mut low = 0usize;
     let mut high = 200_000usize;
-    let sweep_expected = base_script.execute_value(high).unwrap();
+    let sweep_expected = base_script.execute_interpreted_value(high).unwrap();
     while high - low > 1 {
         let mid = (low + high) / 2;
-        match base_script.execute_value(mid) {
+        match base_script.execute_interpreted_value(mid) {
             Ok(_) => high = mid,
             Err(interpreter::Error::BudgetExceeded(_)) => low = mid,
             Err(err) => panic!("unexpected interpreter error: {err:?}"),
@@ -1001,7 +1021,7 @@ fn recursion_mutual_recursion_stack_overflow_and_exact_budget_sweeps() {
     budgets.dedup();
 
     for budget in budgets {
-        let interp = compile_js(sweep_src).execute_value(budget);
+        let interp = compile_js(sweep_src).execute_interpreted_value(budget);
         let jit = execute_script_with_baseline(&compile_js(sweep_src), budget);
         match (interp, jit) {
             (
@@ -1112,7 +1132,10 @@ fn mixed_mode_property_reads_writes_getters_setters_proxies_and_osr_loops() {
     let interp_script = compile_js(source);
     let mut interp_out = Vec::new();
     let expected = interp_script
-        .execute_value_with_output(2_500_000, |args| interp_out.push(args.to_vec()))
+        .execute_interpreted_with_output_result(2_500_000, |args| {
+            interp_out.push(args.to_vec());
+            Ok(())
+        })
         .unwrap();
 
     let jit_script = compile_js(source);
@@ -1285,7 +1308,10 @@ fn property_inline_cache_hits_transitions_invalidations_and_exact_budgets() {
     let interp_script = compile_js(source);
     let mut interp_out = Vec::new();
     let expected = interp_script
-        .execute_value_with_output(2_500_000, |args| interp_out.push(args.to_vec()))
+        .execute_interpreted_with_output_result(2_500_000, |args| {
+            interp_out.push(args.to_vec());
+            Ok(())
+        })
         .unwrap();
 
     let jit_script = compile_js(source);
@@ -1335,7 +1361,7 @@ fn property_inline_cache_hits_transitions_invalidations_and_exact_budgets() {
     let mut high = 100_000usize;
     while low < high {
         let mid = low + (high - low) / 2;
-        if budget_script.execute_value(mid).is_ok() {
+        if budget_script.execute_interpreted_value(mid).is_ok() {
             high = mid;
         } else {
             low = mid + 1;
@@ -1352,7 +1378,7 @@ fn property_inline_cache_hits_transitions_invalidations_and_exact_budgets() {
         budgets.push(step_b);
     }
     for budget in budgets {
-        let interp = budget_script.execute_value(budget);
+        let interp = budget_script.execute_interpreted_value(budget);
         let jit = execute_script_with_baseline(&budget_script, budget).map(|r| r.value);
         assert_eq!(
             jit, interp,
@@ -1454,7 +1480,10 @@ fn loaded_scripts_job_callbacks_builtin_callbacks_and_module_helpers_execute_nat
     interp_script.set_source_url("entry.js");
     let mut interp_out = Vec::new();
     let expected = interp_script
-        .execute_value_with_output(2_500_000, |args| interp_out.push(args.to_vec()))
+        .execute_interpreted_with_output_result(2_500_000, |args| {
+            interp_out.push(args.to_vec());
+            Ok(())
+        })
         .unwrap();
 
     let mut jit_script = compile_with_loader(&units, Rc::new(TestLoader)).unwrap();
@@ -1682,7 +1711,10 @@ fn captured_lexical_closures_tdz_const_arguments_and_eval_handoff_and_resume_nat
     let interp_script = compile_js(source);
     let mut interp_out = Vec::new();
     let expected = interp_script
-        .execute_value_with_output(4_000_000, |args| interp_out.push(args.to_vec()))
+        .execute_interpreted_with_output_result(4_000_000, |args| {
+            interp_out.push(args.to_vec());
+            Ok(())
+        })
         .unwrap();
 
     let jit_script = compile_js(source);
@@ -1813,7 +1845,10 @@ fn guarded_scope_cache_hits_invalidations_megamorphic_gc_and_exact_budgets() {
     let interp_script = compile_js(source);
     let mut interp_out = Vec::new();
     let expected = interp_script
-        .execute_value_with_output(3_000_000, |args| interp_out.push(args.to_vec()))
+        .execute_interpreted_with_output_result(3_000_000, |args| {
+            interp_out.push(args.to_vec());
+            Ok(())
+        })
         .unwrap();
 
     let jit_script = compile_js(source);
@@ -1856,7 +1891,7 @@ fn guarded_scope_cache_hits_invalidations_megamorphic_gc_and_exact_budgets() {
     let mut high = 200_000usize;
     while low < high {
         let mid = low + (high - low) / 2;
-        if budget_script.execute_value(mid).is_ok() {
+        if budget_script.execute_interpreted_value(mid).is_ok() {
             high = mid;
         } else {
             low = mid + 1;
@@ -1872,7 +1907,7 @@ fn guarded_scope_cache_hits_invalidations_megamorphic_gc_and_exact_budgets() {
         budgets.push(b);
     }
     for budget in budgets {
-        let interp = budget_script.execute_value(budget);
+        let interp = budget_script.execute_interpreted_value(budget);
         let jit = execute_script_with_baseline(&budget_script, budget).map(|r| r.value);
         assert_eq!(
             jit, interp,
@@ -1942,7 +1977,7 @@ fn guarded_array_element_fast_paths_osr_length_and_captured_loops_match_interpre
     ";
     let interp_script = compile_js(source);
     let interp = interp_script
-        .execute_value(2_000_000)
+        .execute_interpreted_value(2_000_000)
         .expect("interpreter ok");
     let jit_script = compile_js(source);
     let jit = execute_script_with_baseline(&jit_script, 2_000_000).expect("baseline ok");
@@ -2096,7 +2131,7 @@ fn array_holes_prototypes_invalidations_exceptions_gc_and_exact_budgets() {
     ";
     let interp_script = compile_js(source);
     let interp = interp_script
-        .execute_value(2_000_000)
+        .execute_interpreted_value(2_000_000)
         .expect("interpreter ok");
     let jit_script = compile_js(source);
     let mut tier = BaselineTier::new(&jit_script);
@@ -2148,7 +2183,7 @@ fn array_holes_prototypes_invalidations_exceptions_gc_and_exact_budgets() {
     let mut high = 300_000usize;
     while low < high {
         let mid = low + (high - low) / 2;
-        if budget_script.execute_value(mid).is_ok() {
+        if budget_script.execute_interpreted_value(mid).is_ok() {
             high = mid;
         } else {
             low = mid + 1;
@@ -2164,7 +2199,7 @@ fn array_holes_prototypes_invalidations_exceptions_gc_and_exact_budgets() {
         budgets.push(b);
     }
     for budget in budgets {
-        let interp = budget_script.execute_value(budget);
+        let interp = budget_script.execute_interpreted_value(budget);
         let jit = execute_script_with_baseline(&budget_script, budget).map(|r| r.value);
         assert_eq!(
             jit, interp,
@@ -2223,7 +2258,7 @@ fn multi_loop_osr_and_slow_exit_reentry_never_replay_side_effects_and_match_budg
     ";
     let interp_script = compile_js(source);
     let interp = interp_script
-        .execute_value(2_000_000)
+        .execute_interpreted_value(2_000_000)
         .expect("interpreter ok");
     let jit_script = compile_js(source);
     let mut tier = BaselineTier::new(&jit_script);
@@ -2265,7 +2300,7 @@ fn multi_loop_osr_and_slow_exit_reentry_never_replay_side_effects_and_match_budg
     let mut high = 120_000usize;
     while low < high {
         let mid = low + (high - low) / 2;
-        if probe_script.execute_value(mid).is_ok() {
+        if probe_script.execute_interpreted_value(mid).is_ok() {
             high = mid;
         } else {
             low = mid + 1;
@@ -2283,7 +2318,7 @@ fn multi_loop_osr_and_slow_exit_reentry_never_replay_side_effects_and_match_budg
     for budget in budgets {
         let i_script = compile_js(budget_source);
         let j_script = compile_js(budget_source);
-        let interp_res = i_script.execute_value(budget);
+        let interp_res = i_script.execute_interpreted_value(budget);
         let jit_res = execute_script_with_baseline(&j_script, budget).map(|r| r.value);
         assert_eq!(
             jit_res, interp_res,
@@ -2414,7 +2449,7 @@ fn try_catch_finally_abrupt_completion_through_calls_getters_and_throws_match_in
     ";
     let interp_script = compile_js(source);
     let interp = interp_script
-        .execute_value(2_000_000)
+        .execute_interpreted_value(2_000_000)
         .expect("interpreter ok");
     let jit_script = compile_js(source);
     let mut tier = BaselineTier::new(&jit_script);
@@ -2472,7 +2507,7 @@ fn try_catch_finally_abrupt_completion_through_calls_getters_and_throws_match_in
     let mut high = 120_000usize;
     while low < high {
         let mid = low + (high - low) / 2;
-        if probe_script.execute_value(mid).is_ok() {
+        if probe_script.execute_interpreted_value(mid).is_ok() {
             high = mid;
         } else {
             low = mid + 1;
@@ -2490,7 +2525,7 @@ fn try_catch_finally_abrupt_completion_through_calls_getters_and_throws_match_in
     for budget in budgets {
         let i_script = compile_js(budget_source);
         let j_script = compile_js(budget_source);
-        let interp_res = i_script.execute_value(budget);
+        let interp_res = i_script.execute_interpreted_value(budget);
         let jit_res = execute_script_with_baseline(&j_script, budget).map(|r| r.value);
         assert_eq!(
             jit_res, interp_res,
@@ -2524,7 +2559,7 @@ fn per_block_transition_counters_jettison_recompilation_and_retirement_preserve_
     ";
     let interp_script = compile_js(explicit_src);
     let expected = interp_script
-        .execute_value(1_000_000)
+        .execute_interpreted_value(1_000_000)
         .expect("interpreter ok");
 
     let jit_script = compile_js(explicit_src);
@@ -2604,7 +2639,7 @@ fn per_block_transition_counters_jettison_recompilation_and_retirement_preserve_
     ";
     let t_interp_script = compile_js(thrash_src);
     let t_expected = t_interp_script
-        .execute_value(2_000_000)
+        .execute_interpreted_value(2_000_000)
         .expect("thrash interp ok");
     let t_jit_script = compile_js(thrash_src);
     let mut t_tier = BaselineTier::new(&t_jit_script);
@@ -2641,7 +2676,7 @@ fn per_block_transition_counters_jettison_recompilation_and_retirement_preserve_
     let probe = compile_js(thrash_src);
     while low < high {
         let mid = low + (high - low) / 2;
-        if probe.execute_value(mid).is_ok() {
+        if probe.execute_interpreted_value(mid).is_ok() {
             high = mid;
         } else {
             low = mid + 1;
@@ -2663,7 +2698,7 @@ fn per_block_transition_counters_jettison_recompilation_and_retirement_preserve_
         let j_s = compile_js(thrash_src);
         assert_eq!(
             execute_script_with_baseline(&j_s, budget).map(|r| r.value),
-            i_s.execute_value(budget),
+            i_s.execute_interpreted_value(budget),
             "jettison budget mismatch at budget={budget} (min_budget={min_budget})"
         );
     }
@@ -2781,7 +2816,7 @@ fn guarded_monomorphic_script_calls_preserve_lexical_env_receiver_args_slow_exit
     ";
     let interp_script = compile_js(source);
     let expected = interp_script
-        .execute_value(6_000_000)
+        .execute_interpreted_value(6_000_000)
         .expect("interpreter ok");
 
     let jit_script = compile_js(source);
@@ -2854,7 +2889,7 @@ fn guarded_monomorphic_script_calls_preserve_lexical_env_receiver_args_slow_exit
     let mut high = 300_000usize;
     while low < high {
         let mid = low + (high - low) / 2;
-        if probe.execute_value(mid).is_ok() {
+        if probe.execute_interpreted_value(mid).is_ok() {
             high = mid;
         } else {
             low = mid + 1;
@@ -2873,7 +2908,7 @@ fn guarded_monomorphic_script_calls_preserve_lexical_env_receiver_args_slow_exit
         let j_s = compile_js(budget_src);
         assert_eq!(
             execute_script_with_baseline(&j_s, budget).map(|r| r.value),
-            i_s.execute_value(budget),
+            i_s.execute_interpreted_value(budget),
             "monomorphic call budget mismatch at budget={budget} (min_budget={min_budget})"
         );
     }
@@ -2973,7 +3008,7 @@ fn guarded_polymorphic_call_sites_megamorphic_invalidation_gc_and_exact_budgets(
 
     let interp_script = compile_js(source);
     let expected = interp_script
-        .execute_value(6_000_000)
+        .execute_interpreted_value(6_000_000)
         .expect("interpreter ok");
 
     let jit_script = compile_js(source);
@@ -3044,7 +3079,7 @@ fn guarded_polymorphic_call_sites_megamorphic_invalidation_gc_and_exact_budgets(
     let mut high = 300_000usize;
     while low < high {
         let mid = low + (high - low) / 2;
-        if probe.execute_value(mid).is_ok() {
+        if probe.execute_interpreted_value(mid).is_ok() {
             high = mid;
         } else {
             low = mid + 1;
@@ -3063,7 +3098,7 @@ fn guarded_polymorphic_call_sites_megamorphic_invalidation_gc_and_exact_budgets(
         let j_s = compile_js(budget_src);
         assert_eq!(
             execute_script_with_baseline(&j_s, budget).map(|r| r.value),
-            i_s.execute_value(budget),
+            i_s.execute_interpreted_value(budget),
             "polymorphic call budget mismatch at budget={budget} (min_budget={min_budget})"
         );
     }
@@ -3250,7 +3285,7 @@ fn guarded_construct_sites_new_target_prototype_watch_returns_and_exact_budgets(
 
     let interp_script = compile_js(source);
     let expected = interp_script
-        .execute_value(8_000_000)
+        .execute_interpreted_value(8_000_000)
         .expect("interpreter ok");
 
     let jit_script = compile_js(source);
@@ -3329,7 +3364,7 @@ fn guarded_construct_sites_new_target_prototype_watch_returns_and_exact_budgets(
     let mut high = 400_000usize;
     while low < high {
         let mid = low + (high - low) / 2;
-        if probe.execute_value(mid).is_ok() {
+        if probe.execute_interpreted_value(mid).is_ok() {
             high = mid;
         } else {
             low = mid + 1;
@@ -3348,7 +3383,7 @@ fn guarded_construct_sites_new_target_prototype_watch_returns_and_exact_budgets(
         let j_s = compile_js(budget_src);
         assert_eq!(
             execute_script_with_baseline(&j_s, budget).map(|r| r.value),
-            i_s.execute_value(budget),
+            i_s.execute_interpreted_value(budget),
             "construct call budget mismatch at budget={budget} (min_budget={min_budget})"
         );
     }
@@ -3499,7 +3534,7 @@ fn guarded_varargs_spread_calls_and_constructs_no_replay_and_exact_budgets() {
 
     let interp_script = compile_js(source);
     let expected = interp_script
-        .execute_value(12_000_000)
+        .execute_interpreted_value(12_000_000)
         .expect("interpreter ok");
 
     let jit_script = compile_js(source);
@@ -3564,7 +3599,7 @@ fn guarded_varargs_spread_calls_and_constructs_no_replay_and_exact_budgets() {
     let mut high = 500_000usize;
     while low < high {
         let mid = low + (high - low) / 2;
-        if probe.execute_value(mid).is_ok() {
+        if probe.execute_interpreted_value(mid).is_ok() {
             high = mid;
         } else {
             low = mid + 1;
@@ -3583,7 +3618,7 @@ fn guarded_varargs_spread_calls_and_constructs_no_replay_and_exact_budgets() {
         let j_s = compile_js(budget_src);
         assert_eq!(
             execute_script_with_baseline(&j_s, budget).map(|r| r.value),
-            i_s.execute_value(budget),
+            i_s.execute_interpreted_value(budget),
             "varargs call budget mismatch at budget={budget} (min_budget={min_budget})"
         );
     }
@@ -3710,7 +3745,7 @@ fn guarded_bound_calls_and_bound_constructs_chains_gc_limits_and_exact_budgets()
 
     let interp_script = compile_js(source);
     let expected = interp_script
-        .execute_value(12_000_000)
+        .execute_interpreted_value(12_000_000)
         .expect("interpreter ok");
 
     let jit_script = compile_js(source);
@@ -3788,7 +3823,7 @@ fn guarded_bound_calls_and_bound_constructs_chains_gc_limits_and_exact_budgets()
     let mut high = 500_000usize;
     while low < high {
         let mid = low + (high - low) / 2;
-        if probe.execute_value(mid).is_ok() {
+        if probe.execute_interpreted_value(mid).is_ok() {
             high = mid;
         } else {
             low = mid + 1;
@@ -3807,7 +3842,7 @@ fn guarded_bound_calls_and_bound_constructs_chains_gc_limits_and_exact_budgets()
         let j_s = compile_js(budget_src);
         assert_eq!(
             execute_script_with_baseline(&j_s, budget).map(|r| r.value),
-            i_s.execute_value(budget),
+            i_s.execute_interpreted_value(budget),
             "bound call budget mismatch at budget={budget} (min_budget={min_budget})"
         );
     }
@@ -3829,7 +3864,9 @@ fn direct_guarded_native_call_chaining_deopt_stack_overflow_gc_and_budgets() {
         for (var r = 0; r < 32; r++) x = f(x);
         x;
     ";
-    let interp_bench = compile_js(bench_src).execute_value(5_000_000).unwrap();
+    let interp_bench = compile_js(bench_src)
+        .execute_interpreted_value(5_000_000)
+        .unwrap();
     let jit_bench_script = compile_js(bench_src);
     let mut bench_tier = BaselineTier::new(&jit_bench_script);
     let jit_bench = bench_tier.execute_value(5_000_000).unwrap();
@@ -3955,7 +3992,10 @@ fn direct_guarded_native_call_chaining_deopt_stack_overflow_gc_and_budgets() {
     ";
     let mut interp_out = Vec::new();
     let interp_full = compile_js(full_src)
-        .execute_value_with_output(8_000_000, |args| interp_out.push(args.to_vec()))
+        .execute_interpreted_with_output_result(8_000_000, |args| {
+            interp_out.push(args.to_vec());
+            Ok(())
+        })
         .unwrap();
     let jit_full_script = compile_js(full_src);
     let mut jit_out = Vec::new();
@@ -3995,7 +4035,7 @@ fn direct_guarded_native_call_chaining_deopt_stack_overflow_gc_and_budgets() {
     let mut high = 300_000usize;
     while low < high {
         let mid_b = low + (high - low) / 2;
-        if probe.execute_value(mid_b).is_ok() {
+        if probe.execute_interpreted_value(mid_b).is_ok() {
             high = mid_b;
         } else {
             low = mid_b + 1;
@@ -4014,7 +4054,7 @@ fn direct_guarded_native_call_chaining_deopt_stack_overflow_gc_and_budgets() {
         let j_s = compile_js(sweep_src);
         assert_eq!(
             execute_script_with_baseline(&j_s, budget).map(|r| r.value),
-            i_s.execute_value(budget),
+            i_s.execute_interpreted_value(budget),
             "chained call budget mismatch at budget={budget} (min_budget={min_budget})"
         );
     }
@@ -4086,7 +4126,10 @@ fn safe_scalar_leaf_inlining_dag_bailout_stack_limit_and_exact_budgets() {
 
     let mut interp_out = Vec::new();
     let expected = compile_js(source)
-        .execute_value_with_output(8_000_000, |args| interp_out.push(args.to_vec()))
+        .execute_interpreted_with_output_result(8_000_000, |args| {
+            interp_out.push(args.to_vec());
+            Ok(())
+        })
         .unwrap();
 
     let jit_script = compile_js(source);
@@ -4145,7 +4188,7 @@ fn safe_scalar_leaf_inlining_dag_bailout_stack_limit_and_exact_budgets() {
     let mut high = 300_000usize;
     while low < high {
         let mid_b = low + (high - low) / 2;
-        if probe.execute_value(mid_b).is_ok() {
+        if probe.execute_interpreted_value(mid_b).is_ok() {
             high = mid_b;
         } else {
             low = mid_b + 1;
@@ -4164,7 +4207,7 @@ fn safe_scalar_leaf_inlining_dag_bailout_stack_limit_and_exact_budgets() {
         let j_s = compile_js(sweep_src);
         assert_eq!(
             execute_script_with_baseline(&j_s, budget).map(|r| r.value),
-            i_s.execute_value(budget),
+            i_s.execute_interpreted_value(budget),
             "inlined leaf budget mismatch at budget={budget} (min_budget={min_budget})"
         );
     }
@@ -4200,7 +4243,7 @@ fn native_rope_affixes_index_of_includes_and_zero_copy_slicing_stay_native() {
         total;
     "#;
     let expected_rope = compile_js(rope_affix_source)
-        .execute_value(2_500_000)
+        .execute_interpreted_value(2_500_000)
         .unwrap();
     let run_rope = execute_script_with_baseline(&compile_js(rope_affix_source), 2_500_000).unwrap();
     assert_eq!(run_rope.value, expected_rope);
@@ -4262,7 +4305,9 @@ fn native_rope_affixes_index_of_includes_and_zero_copy_slicing_stay_native() {
         total;
     "#;
     let jit_script = compile_js(hot_source);
-    let expected = compile_js(hot_source).execute_value(4_000_000).unwrap();
+    let expected = compile_js(hot_source)
+        .execute_interpreted_value(4_000_000)
+        .unwrap();
     let run = execute_script_with_baseline(&jit_script, 4_000_000).unwrap();
     assert_eq!(run.value, expected);
     assert!(run.stats.compiled_blocks >= 2, "{:?}", run.stats);
@@ -4324,7 +4369,7 @@ fn native_rope_affixes_index_of_includes_and_zero_copy_slicing_stay_native() {
             + "|" + mutated + "|" + detached + "|" + multiSlice + "|" + restored;
     "##;
     let expected_fb = compile_js(fallback_source)
-        .execute_value(3_000_000)
+        .execute_interpreted_value(3_000_000)
         .unwrap();
     let run_fb = execute_script_with_baseline(&compile_js(fallback_source), 3_000_000).unwrap();
     assert_eq!(run_fb.value, expected_fb);
@@ -4344,17 +4389,19 @@ fn native_rope_affixes_index_of_includes_and_zero_copy_slicing_stay_native() {
     "#;
     let mut low = 0usize;
     let mut high = 350_000usize;
-    let expected_b = compile_js(budget_source).execute_value(high).unwrap();
+    let expected_b = compile_js(budget_source)
+        .execute_interpreted_value(high)
+        .unwrap();
     while high - low > 1 {
         let mid = (low + high) / 2;
-        match compile_js(budget_source).execute_value(mid) {
+        match compile_js(budget_source).execute_interpreted_value(mid) {
             Ok(_) => high = mid,
             Err(interpreter::Error::BudgetExceeded(_)) => low = mid,
             Err(error) => panic!("{error:?}"),
         }
     }
     for budget in high.saturating_sub(35)..=high {
-        let interp = compile_js(budget_source).execute_value(budget);
+        let interp = compile_js(budget_source).execute_interpreted_value(budget);
         let jit = execute_script_with_baseline(&compile_js(budget_source), budget);
         match (interp, jit) {
             (
@@ -4468,7 +4515,9 @@ fn native_deferred_slicing_concat_and_rope_search_stress() {
         total;
     "#;
     let jit_script = compile_js(hot_source);
-    let expected = compile_js(hot_source).execute_value(4_000_000).unwrap();
+    let expected = compile_js(hot_source)
+        .execute_interpreted_value(4_000_000)
+        .unwrap();
     reset_string_fast_path_counters();
     let run = execute_script_with_baseline(&jit_script, 4_000_000).unwrap();
     let counters = string_fast_path_counters();
@@ -4585,7 +4634,9 @@ fn native_deferred_slicing_concat_and_rope_search_stress() {
         warm + "|" + closureOut + "|" + poly + "|" + obsLog + "|" + errLog
             + "|" + unboundErr + ":" + getterErr + "|" + mutOut + "|" + restored;
     "##;
-    let expected_s = compile_js(stress_source).execute_value(4_000_000).unwrap();
+    let expected_s = compile_js(stress_source)
+        .execute_interpreted_value(4_000_000)
+        .unwrap();
     let run_s = execute_script_with_baseline(&compile_js(stress_source), 4_000_000).unwrap();
     assert_eq!(run_s.value, expected_s);
     assert!(run_s.stats.compiled_blocks >= 4, "{:?}", run_s.stats);
@@ -4606,17 +4657,19 @@ fn native_deferred_slicing_concat_and_rope_search_stress() {
     "#;
     let mut low = 0usize;
     let mut high = 400_000usize;
-    let expected_b = compile_js(budget_source).execute_value(high).unwrap();
+    let expected_b = compile_js(budget_source)
+        .execute_interpreted_value(high)
+        .unwrap();
     while high - low > 1 {
         let mid = (low + high) / 2;
-        match compile_js(budget_source).execute_value(mid) {
+        match compile_js(budget_source).execute_interpreted_value(mid) {
             Ok(_) => high = mid,
             Err(interpreter::Error::BudgetExceeded(_)) => low = mid,
             Err(error) => panic!("{error:?}"),
         }
     }
     for budget in high.saturating_sub(40)..=high {
-        let interp = compile_js(budget_source).execute_value(budget);
+        let interp = compile_js(budget_source).execute_interpreted_value(budget);
         let jit = execute_script_with_baseline(&compile_js(budget_source), budget);
         match (interp, jit) {
             (
@@ -4725,7 +4778,10 @@ fn inlined_mixed_numeric_double_boolean_branches_and_exact_budgets() {
 
     let mut interp_out = Vec::new();
     let expected = compile_js(source)
-        .execute_value_with_output(8_000_000, |args| interp_out.push(args.to_vec()))
+        .execute_interpreted_with_output_result(8_000_000, |args| {
+            interp_out.push(args.to_vec());
+            Ok(())
+        })
         .unwrap();
 
     let jit_script = compile_js(source);
@@ -4793,7 +4849,7 @@ fn inlined_mixed_numeric_double_boolean_branches_and_exact_budgets() {
     let mut high = 300_000usize;
     while low < high {
         let mid_b = low + (high - low) / 2;
-        if probe.execute_value(mid_b).is_ok() {
+        if probe.execute_interpreted_value(mid_b).is_ok() {
             high = mid_b;
         } else {
             low = mid_b + 1;
@@ -4812,7 +4868,7 @@ fn inlined_mixed_numeric_double_boolean_branches_and_exact_budgets() {
         let j_s = compile_js(sweep_src);
         assert_eq!(
             execute_script_with_baseline(&j_s, budget).map(|r| r.value),
-            i_s.execute_value(budget),
+            i_s.execute_interpreted_value(budget),
             "mixed numeric/double inline budget mismatch at budget={budget} (min_budget={min_budget})"
         );
     }
@@ -4919,7 +4975,10 @@ fn inlined_missing_extra_args_defaults_duplicate_params_and_aliasing() {
 
     let mut interp_out = Vec::new();
     let expected = compile_js(source)
-        .execute_value_with_output(8_000_000, |args| interp_out.push(args.to_vec()))
+        .execute_interpreted_with_output_result(8_000_000, |args| {
+            interp_out.push(args.to_vec());
+            Ok(())
+        })
         .unwrap();
 
     let jit_script = compile_js(source);
@@ -4993,7 +5052,7 @@ fn inlined_missing_extra_args_defaults_duplicate_params_and_aliasing() {
     let mut high = 300_000usize;
     while low < high {
         let mid_b = low + (high - low) / 2;
-        if probe.execute_value(mid_b).is_ok() {
+        if probe.execute_interpreted_value(mid_b).is_ok() {
             high = mid_b;
         } else {
             low = mid_b + 1;
@@ -5012,7 +5071,7 @@ fn inlined_missing_extra_args_defaults_duplicate_params_and_aliasing() {
         let j_s = compile_js(sweep_src);
         assert_eq!(
             execute_script_with_baseline(&j_s, budget).map(|r| r.value),
-            i_s.execute_value(budget),
+            i_s.execute_interpreted_value(budget),
             "arg-shape inline budget mismatch at budget={budget} (min_budget={min_budget})"
         );
     }
@@ -5100,7 +5159,10 @@ fn two_level_inlining_straight_branching_depth_guards_and_exact_budgets() {
 
     let mut interp_out = Vec::new();
     let expected = compile_js(source)
-        .execute_value_with_output(8_000_000, |args| interp_out.push(args.to_vec()))
+        .execute_interpreted_with_output_result(8_000_000, |args| {
+            interp_out.push(args.to_vec());
+            Ok(())
+        })
         .unwrap();
 
     let jit_script = compile_js(source);
@@ -5177,7 +5239,7 @@ fn two_level_inlining_straight_branching_depth_guards_and_exact_budgets() {
     let mut high = 300_000usize;
     while low < high {
         let mid_b = low + (high - low) / 2;
-        if probe.execute_value(mid_b).is_ok() {
+        if probe.execute_interpreted_value(mid_b).is_ok() {
             high = mid_b;
         } else {
             low = mid_b + 1;
@@ -5196,7 +5258,7 @@ fn two_level_inlining_straight_branching_depth_guards_and_exact_budgets() {
         let j_s = compile_js(sweep_src);
         assert_eq!(
             execute_script_with_baseline(&j_s, budget).map(|r| r.value),
-            i_s.execute_value(budget),
+            i_s.execute_interpreted_value(budget),
             "two-level inline budget mismatch at budget={budget} (min_budget={min_budget})"
         );
     }
@@ -5217,7 +5279,9 @@ fn two_level_inlining_cascade_invalidation_reentrancy_and_gc_stress() {
         for (let w = 0; w < 6; w++) total = total + outer(100);
         total;
     ";
-    let expected_cascade = compile_js(cascade_src).execute_value(2_000_000).unwrap();
+    let expected_cascade = compile_js(cascade_src)
+        .execute_interpreted_value(2_000_000)
+        .unwrap();
     let cascade_script = compile_js(cascade_src);
     let mut tier = BaselineTier::new(&cascade_script);
     let first_run = tier.execute_value(2_000_000).unwrap();
@@ -5307,7 +5371,10 @@ fn two_level_inlining_cascade_invalidation_reentrancy_and_gc_stress() {
 
     let mut interp_out = Vec::new();
     let expected_stress = compile_js(stress_src)
-        .execute_value_with_output(8_000_000, |args| interp_out.push(args.to_vec()))
+        .execute_interpreted_with_output_result(8_000_000, |args| {
+            interp_out.push(args.to_vec());
+            Ok(())
+        })
         .unwrap();
 
     let stress_script = compile_js(stress_src);
@@ -5429,7 +5496,10 @@ fn inlined_checked_numeric_diamonds_and_direct_returns_exact_budgets() {
 
     let mut interp_out = Vec::new();
     let expected = compile_js(source)
-        .execute_value_with_output(8_000_000, |args| interp_out.push(args.to_vec()))
+        .execute_interpreted_with_output_result(8_000_000, |args| {
+            interp_out.push(args.to_vec());
+            Ok(())
+        })
         .unwrap();
 
     let jit_script = compile_js(source);
@@ -5488,7 +5558,7 @@ fn inlined_checked_numeric_diamonds_and_direct_returns_exact_budgets() {
     let mut high = 250_000usize;
     while low < high {
         let mid_b = low + (high - low) / 2;
-        if probe.execute_value(mid_b).is_ok() {
+        if probe.execute_interpreted_value(mid_b).is_ok() {
             high = mid_b;
         } else {
             low = mid_b + 1;
@@ -5507,7 +5577,7 @@ fn inlined_checked_numeric_diamonds_and_direct_returns_exact_budgets() {
         let j_s = compile_js(sweep_src);
         assert_eq!(
             execute_script_with_baseline(&j_s, budget).map(|r| r.value),
-            i_s.execute_value(budget),
+            i_s.execute_interpreted_value(budget),
             "diamond/direct-return budget mismatch at budget={budget} (min_budget={min_budget})"
         );
     }
@@ -5617,7 +5687,10 @@ fn guarded_monomorphic_two_call_composition_changing_targets_no_replay_and_budge
 
     let mut interp_out = Vec::new();
     let expected = compile_js(source)
-        .execute_value_with_output(8_000_000, |args| interp_out.push(args.to_vec()))
+        .execute_interpreted_with_output_result(8_000_000, |args| {
+            interp_out.push(args.to_vec());
+            Ok(())
+        })
         .unwrap();
 
     let jit_script = compile_js(source);
@@ -5679,7 +5752,7 @@ fn guarded_monomorphic_two_call_composition_changing_targets_no_replay_and_budge
     let mut high = 250_000usize;
     while low < high {
         let mid_b = low + (high - low) / 2;
-        if probe.execute_value(mid_b).is_ok() {
+        if probe.execute_interpreted_value(mid_b).is_ok() {
             high = mid_b;
         } else {
             low = mid_b + 1;
@@ -5698,7 +5771,7 @@ fn guarded_monomorphic_two_call_composition_changing_targets_no_replay_and_budge
         let j_s = compile_js(sweep_src);
         assert_eq!(
             execute_script_with_baseline(&j_s, budget).map(|r| r.value),
-            i_s.execute_value(budget),
+            i_s.execute_interpreted_value(budget),
             "guarded monomorphic composition budget mismatch at budget={budget} (min_budget={min_budget})"
         );
     }
@@ -5723,7 +5796,10 @@ fn guarded_second_identity_bimorphic_churn_and_observable_fallbacks() {
     ";
     let mut mono_interp_out = Vec::new();
     let mono_expected = compile_js(mono_source)
-        .execute_value_with_output(2_000_000, |args| mono_interp_out.push(args.to_vec()))
+        .execute_interpreted_with_output_result(2_000_000, |args| {
+            mono_interp_out.push(args.to_vec());
+            Ok(())
+        })
         .unwrap();
     let mono_script = compile_js(mono_source);
     let mut mono_out = Vec::new();
@@ -5771,7 +5847,10 @@ fn guarded_second_identity_bimorphic_churn_and_observable_fallbacks() {
     ";
     let mut interp_out = Vec::new();
     let expected = compile_js(source)
-        .execute_value_with_output(2_000_000, |args| interp_out.push(args.to_vec()))
+        .execute_interpreted_with_output_result(2_000_000, |args| {
+            interp_out.push(args.to_vec());
+            Ok(())
+        })
         .unwrap();
     let script = compile_js(source);
     let mut out = Vec::new();
@@ -5852,7 +5931,10 @@ fn guarded_early_return_scalar_helpers_overflow_nan_signed_zero_and_budgets() {
     ";
     let mut interp_out = Vec::new();
     let expected = compile_js(source)
-        .execute_value_with_output(3_000_000, |args| interp_out.push(args.to_vec()))
+        .execute_interpreted_with_output_result(3_000_000, |args| {
+            interp_out.push(args.to_vec());
+            Ok(())
+        })
         .unwrap();
     let script = compile_js(source);
     let mut out = Vec::new();
@@ -5889,7 +5971,10 @@ fn guarded_early_return_scalar_helpers_overflow_nan_signed_zero_and_budgets() {
     ";
     let mut prior_interp_out = Vec::new();
     let prior_expected = compile_js(prior_source)
-        .execute_value_with_output(3_000_000, |args| prior_interp_out.push(args.to_vec()))
+        .execute_interpreted_with_output_result(3_000_000, |args| {
+            prior_interp_out.push(args.to_vec());
+            Ok(())
+        })
         .unwrap();
     let prior_script = compile_js(prior_source);
     let mut prior_out = Vec::new();
@@ -5923,7 +6008,7 @@ fn guarded_early_return_scalar_helpers_overflow_nan_signed_zero_and_budgets() {
     let mut high = 250_000usize;
     while low < high {
         let mid_b = low + (high - low) / 2;
-        if probe.execute_value(mid_b).is_ok() {
+        if probe.execute_interpreted_value(mid_b).is_ok() {
             high = mid_b;
         } else {
             low = mid_b + 1;
@@ -5942,7 +6027,7 @@ fn guarded_early_return_scalar_helpers_overflow_nan_signed_zero_and_budgets() {
         let j_s = compile_js(sweep_src);
         assert_eq!(
             execute_script_with_baseline(&j_s, budget).map(|r| r.value),
-            i_s.execute_value(budget),
+            i_s.execute_interpreted_value(budget),
             "early-return budget mismatch at budget={budget} (min_budget={min_budget})"
         );
     }

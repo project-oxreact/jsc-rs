@@ -300,7 +300,7 @@ mod x86_64_string_perf {
             reset_string_fast_path_counters();
             let t0 = Instant::now();
             let expected = interp_script
-                .execute_value(workload.budget)
+                .execute_interpreted_value(workload.budget)
                 .expect("interpreter run");
             let interp_elapsed = t0.elapsed();
             let interp_counters = string_fast_path_counters();
@@ -455,7 +455,9 @@ mod x86_64_string_perf {
             }
             acc;
         "##;
-        let expected_gc = compile_js(gc_source).execute_value(3_000_000).unwrap();
+        let expected_gc = compile_js(gc_source)
+            .execute_interpreted_value(3_000_000)
+            .unwrap();
         let run_gc = execute_script_with_baseline(&compile_js(gc_source), 3_000_000).unwrap();
         assert_eq!(run_gc.value, expected_gc);
         assert!(run_gc.stats.compiled_blocks >= 1, "{:?}", run_gc.stats);
@@ -481,17 +483,19 @@ mod x86_64_string_perf {
         "#;
         let mut low = 0usize;
         let mut high = 300_000usize;
-        let expected_b = compile_js(budget_source).execute_value(high).unwrap();
+        let expected_b = compile_js(budget_source)
+            .execute_interpreted_value(high)
+            .unwrap();
         while high - low > 1 {
             let mid = (low + high) / 2;
-            match compile_js(budget_source).execute_value(mid) {
+            match compile_js(budget_source).execute_interpreted_value(mid) {
                 Ok(_) => high = mid,
                 Err(interpreter::Error::BudgetExceeded(_)) => low = mid,
                 Err(error) => panic!("{error:?}"),
             }
         }
         for budget in high.saturating_sub(35)..=high {
-            let interp = compile_js(budget_source).execute_value(budget);
+            let interp = compile_js(budget_source).execute_interpreted_value(budget);
             let jit = execute_script_with_baseline(&compile_js(budget_source), budget);
             match (interp, jit) {
                 (
@@ -670,8 +674,9 @@ mod x86_64_string_perf {
         let interp_script = compile_js(DIFF_CORPUS);
         let mut interp_out = String::new();
         let interp_val = interp_script
-            .execute_value_with_output(2_500_000, |args| {
+            .execute_interpreted_with_output_result(2_500_000, |args| {
                 interp_out.push_str(&format_print_line(args));
+                Ok(())
             })
             .expect("interpreter differential corpus");
 

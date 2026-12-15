@@ -15,7 +15,7 @@ fn compile(source: &str) -> Script {
 
 fn execute(script: &Script, budget: usize) -> (Result<RuntimeValue, interpreter::Error>, String) {
     let mut output = String::new();
-    let result = script.execute_value_with_output_result(budget, |args| {
+    let result = script.execute_interpreted_with_output_result(budget, |args| {
         if !output.is_empty() {
             output.push('\n');
         }
@@ -65,7 +65,7 @@ fn same_completion(
 
 fn warm_upper(source: &str) -> Script {
     let script = compile(source);
-    script.execute_value(2_000_000).unwrap();
+    script.execute_interpreted_value(2_000_000).unwrap();
     script
 }
 

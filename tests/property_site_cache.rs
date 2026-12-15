@@ -874,7 +874,10 @@ fn baseline_inlines_monomorphic_own_loads_across_mutation_gc_and_throws() {
     let interp_script = compile_js(source);
     let mut interp_out = Vec::new();
     let expected = interp_script
-        .execute_value_with_output(2_500_000, |args| interp_out.push(args.to_vec()))
+        .execute_interpreted_with_output_result(2_500_000, |args| {
+            interp_out.push(args.to_vec());
+            Ok(())
+        })
         .unwrap();
     let jit_script = compile_js(source);
     let mut jit_out = Vec::new();
@@ -911,7 +914,7 @@ fn baseline_inlines_monomorphic_own_loads_across_mutation_gc_and_throws() {
     let mut high = 100_000usize;
     while low < high {
         let mid = low + (high - low) / 2;
-        if budget_script.execute_value(mid).is_ok() {
+        if budget_script.execute_interpreted_value(mid).is_ok() {
             high = mid;
         } else {
             low = mid + 1;
@@ -926,7 +929,7 @@ fn baseline_inlines_monomorphic_own_loads_across_mutation_gc_and_throws() {
         budgets.push(step_b);
     }
     for budget in budgets {
-        let interp = budget_script.execute_value(budget);
+        let interp = budget_script.execute_interpreted_value(budget);
         let jit =
             jsc_rs::baseline::execute_script_with_baseline(&budget_script, budget).map(|r| r.value);
         assert_eq!(
@@ -965,7 +968,10 @@ fn baseline_inlines_polymorphic_own_loads_within_the_cache_bound() {
     let interp_script = compile_js(source);
     let mut interp_out = Vec::new();
     let expected = interp_script
-        .execute_value_with_output(2_500_000, |args| interp_out.push(args.to_vec()))
+        .execute_interpreted_with_output_result(2_500_000, |args| {
+            interp_out.push(args.to_vec());
+            Ok(())
+        })
         .unwrap();
     let jit_script = compile_js(source);
     let mut jit_out = Vec::new();
@@ -1009,7 +1015,10 @@ fn baseline_publication_hit_rate_and_repeated_loads() {
     let interp_script = compile_js(source);
     let mut interp_out = Vec::new();
     let expected = interp_script
-        .execute_value_with_output(2_500_000, |args| interp_out.push(args.to_vec()))
+        .execute_interpreted_with_output_result(2_500_000, |args| {
+            interp_out.push(args.to_vec());
+            Ok(())
+        })
         .unwrap();
     let jit_script = compile_js(source);
     let mut jit_out = Vec::new();
@@ -1052,7 +1061,10 @@ fn baseline_native_scalar_stores_replay_before_exits() {
     let interp_script = compile_js(source);
     let mut interp_out = Vec::new();
     let expected = interp_script
-        .execute_value_with_output(2_500_000, |args| interp_out.push(args.to_vec()))
+        .execute_interpreted_with_output_result(2_500_000, |args| {
+            interp_out.push(args.to_vec());
+            Ok(())
+        })
         .unwrap();
     let jit_script = compile_js(source);
     let mut jit_out = Vec::new();
@@ -1101,7 +1113,10 @@ fn baseline_store_falls_back_for_accessors_proxies_and_read_only() {
     let interp_script = compile_js(source);
     let mut interp_out = Vec::new();
     let expected = interp_script
-        .execute_value_with_output(2_500_000, |args| interp_out.push(args.to_vec()))
+        .execute_interpreted_with_output_result(2_500_000, |args| {
+            interp_out.push(args.to_vec());
+            Ok(())
+        })
         .unwrap();
     let jit_script = compile_js(source);
     let mut jit_out = Vec::new();
@@ -1133,7 +1148,10 @@ fn baseline_store_alias_guard_keeps_same_key_reads_and_writes_on_handoff() {
     let interp_script = compile_js(source);
     let mut interp_out = Vec::new();
     let expected = interp_script
-        .execute_value_with_output(2_500_000, |args| interp_out.push(args.to_vec()))
+        .execute_interpreted_with_output_result(2_500_000, |args| {
+            interp_out.push(args.to_vec());
+            Ok(())
+        })
         .unwrap();
     let jit_script = compile_js(source);
     let mut jit_out = Vec::new();
@@ -1179,7 +1197,10 @@ fn baseline_store_order_across_callbacks_gc_and_shape_changes() {
     let interp_script = compile_js(source);
     let mut interp_out = Vec::new();
     let expected = interp_script
-        .execute_value_with_output(2_500_000, |args| interp_out.push(args.to_vec()))
+        .execute_interpreted_with_output_result(2_500_000, |args| {
+            interp_out.push(args.to_vec());
+            Ok(())
+        })
         .unwrap();
     let jit_script = compile_js(source);
     let mut jit_out = Vec::new();
@@ -1221,7 +1242,10 @@ fn baseline_store_revocation_and_budget_sweep() {
     let interp_script = compile_js(source);
     let mut interp_out = Vec::new();
     let expected = interp_script
-        .execute_value_with_output(2_500_000, |args| interp_out.push(args.to_vec()))
+        .execute_interpreted_with_output_result(2_500_000, |args| {
+            interp_out.push(args.to_vec());
+            Ok(())
+        })
         .unwrap();
     let jit_script = compile_js(source);
     let mut jit_out = Vec::new();
@@ -1243,7 +1267,7 @@ fn baseline_store_revocation_and_budget_sweep() {
     let mut high = 200_000usize;
     while low < high {
         let mid = low + (high - low) / 2;
-        if budget_script.execute_value(mid).is_ok() {
+        if budget_script.execute_interpreted_value(mid).is_ok() {
             high = mid;
         } else {
             low = mid + 1;
@@ -1254,7 +1278,7 @@ fn baseline_store_revocation_and_budget_sweep() {
     let mut budgets: Vec<usize> = (0..=120).collect();
     budgets.extend(min_budget.saturating_sub(300)..=min_budget + 5);
     for budget in budgets {
-        let interp = budget_script.execute_value(budget);
+        let interp = budget_script.execute_interpreted_value(budget);
         let jit =
             jsc_rs::baseline::execute_script_with_baseline(&budget_script, budget).map(|r| r.value);
         assert_eq!(
@@ -1291,7 +1315,10 @@ fn baseline_store_survives_abrupt_completion() {
     let interp_script = compile_js(source);
     let mut interp_out = Vec::new();
     let expected = interp_script
-        .execute_value_with_output(2_500_000, |args| interp_out.push(args.to_vec()))
+        .execute_interpreted_with_output_result(2_500_000, |args| {
+            interp_out.push(args.to_vec());
+            Ok(())
+        })
         .unwrap();
     let jit_script = compile_js(source);
     let mut jit_out = Vec::new();

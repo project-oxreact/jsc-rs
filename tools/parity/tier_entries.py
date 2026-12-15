@@ -80,10 +80,10 @@ def run(argv: list[str], timeout: int) -> subprocess.CompletedProcess:
     )
 
 
-def parse_stats(stderr: str) -> dict | None:
+def parse_stats(stderr: str, tier: str) -> dict | None:
     for line in stderr.splitlines():
         match = STATS_RE.match(line.strip())
-        if not match:
+        if not match or match.group(1) != tier:
             continue
         counters = {}
         for token in match.group(2).split():
@@ -127,10 +127,10 @@ def main() -> int:
     records = []
     red = False
     for case in cases:
-        reference = run([str(candidate), *case["args"]], options.timeout)
+        reference = run([str(candidate), "--no-jit", *case["args"]], options.timeout)
         for mode, flags, fields in MODES:
             process = run([str(candidate), *flags, *case["args"]], options.timeout)
-            stats = parse_stats(process.stderr.decode("utf-8", "replace"))
+            stats = parse_stats(process.stderr.decode("utf-8", "replace"), flags[0].removeprefix("--"))
             same = (
                 process.returncode == reference.returncode
                 and process.stdout == reference.stdout

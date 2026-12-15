@@ -260,7 +260,7 @@ fn native_loop_exit_and_interrupt() {
 }
 
 fn hot(source: &str) -> (RuntimeValue, ftl::Stats) {
-    let expected = script(source).execute_value(50000).unwrap();
+    let expected = script(source).execute_interpreted_value(50000).unwrap();
     let s = script(source);
     let mut tier = ftl::FtlTier::new(&s);
     let value = tier.execute_value(50000).unwrap();

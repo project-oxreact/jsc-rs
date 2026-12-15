@@ -1,13 +1,20 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! CLI view of the opt-in automatic Baseline/FTL scheduler.
+//! CLI view of the automatic tier scheduler.
 
 #[cfg(feature = "baseline-jit")]
 use jsc_rs::auto_tier::{AutoStats, AutoTier};
 use jsc_rs::{compiler, interpreter, modules};
 
+pub(super) const DEFAULT: bool = cfg!(all(
+    feature = "baseline-jit",
+    target_os = "linux",
+    target_arch = "x86_64"
+));
+
 #[derive(Clone, Copy, Default)]
 pub(super) struct Options {
     pub enabled: bool,
+    pub disabled: bool,
     pub stats: bool,
 }
 
@@ -18,12 +25,16 @@ impl Options {
         ftl_selected: bool,
         dfg_selected: bool,
     ) -> Result<(), String> {
-        if (self.enabled || self.stats) && (baseline_selected || ftl_selected || dfg_selected) {
+        let manual = baseline_selected || ftl_selected || dfg_selected;
+        if self.disabled && (manual || self.enabled || self.stats) {
+            return Err("--no-jit cannot be combined with JavaScript tier flags".into());
+        }
+        if (self.enabled || self.stats) && manual {
             return Err(
                 "--auto-jit cannot be combined with --baseline-jit, --ftl-jit or --dfg-tier".into(),
             );
         }
-        if self.stats && !self.enabled {
+        if self.stats && !self.enabled && !DEFAULT {
             return Err("--auto-jit-stats requires --auto-jit".into());
         }
         if self.enabled && !cfg!(feature = "baseline-jit") {
@@ -38,6 +49,8 @@ impl Options {
     #[cfg(feature = "baseline-jit")]
     fn report(&self, stats: &AutoStats) {
         if self.stats {
+            #[cfg(feature = "dfg-tier")]
+            super::write_dfg_stats(&stats.dfg);
             eprintln!(
                 "auto-jit: baseline_entries={} baseline_osr={} baseline_returns={} baseline_compiled={} baseline_refused={} ftl_entries={} ftl_osr={} ftl_returns={} ftl_slow_exits={} ftl_guards={} ftl_budget_exits={} ftl_compiled={} ftl_refused={} promotions={} promotion_attempts={} promotion_failures={} demotions={} backoffs={} rejected_not_function={} rejected_native_handoff={} rejected_suspended={} rejected_cold={} rejected_unstable={} rejected_backoff={} rejected_unsupported={} rejected_refused={}",
                 stats.baseline_entries,
@@ -83,7 +96,7 @@ impl Options {
             self.report(tier.stats());
             return outcome;
         }
-        script.execute_value_with_output_result(budget, print)
+        script.execute_interpreted_with_output_result(budget, print)
     }
 
     pub(super) fn module(
@@ -98,6 +111,6 @@ impl Options {
             self.report(&stats);
             return outcome;
         }
-        graph.execute_with_output_result(budget, print)
+        graph.execute_interpreted_with_output_result(budget, print)
     }
 }

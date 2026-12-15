@@ -21,7 +21,7 @@ fn run_interpreter(fn_src: &str, call_expr: &str) -> EvalValue {
     let full = format!("{fn_src}\n{call_expr};");
     let program = compile_script(&full);
     let rv = program
-        .execute_value(200_000)
+        .execute_interpreted_value(200_000)
         .expect("interpreter execution succeeded");
     EvalValue::from_runtime(&rv)
 }
@@ -38,7 +38,9 @@ fn assert_triple_agreement(
 ) -> CompiledDfgPlan {
     let warm_src = format!("{fn_src}\n{warmup_stmt}");
     let program = compile_script(&warm_src);
-    program.execute_value(200_000).expect("warmup run");
+    program
+        .execute_interpreted_value(200_000)
+        .expect("warmup run");
     let block = program.function_block(0).expect("function 0 block");
 
     let plan = CompiledDfgPlan::compile(
@@ -243,7 +245,7 @@ fn osr_exit_int32_overflow_recovers_live_frame_invalidates_and_recompiles() {
     let fn_src = "function add(a, b) { return a + b; }";
     let warm_src = format!("{fn_src}\nadd(1, 2); add(10, 20);");
     let program = compile_script(&warm_src);
-    program.execute_value(10_000).unwrap();
+    program.execute_interpreted_value(10_000).unwrap();
     let block = program.function_block(0).unwrap();
 
     let mut plan = CompiledDfgPlan::compile(
@@ -761,7 +763,7 @@ fn native_jsc_differential_end_to_end_arithmetic_diamonds_loops_and_deopts() {
         // Warm up & compile (allowing one recompile if a speculative guard exits).
         let warm_src = format!("{fn_src}\n{warmup}");
         let program = compile_script(&warm_src);
-        program.execute_value(100_000).unwrap();
+        program.execute_interpreted_value(100_000).unwrap();
         let block = program.function_block(0).unwrap();
         let mut plan = CompiledDfgPlan::compile(
             &block,

@@ -46,7 +46,7 @@ fn run_interpreter(
 ) -> (Result<RuntimeValue, interpreter::Error>, String) {
     let script = compile(source);
     let mut out = String::new();
-    let res = script.execute_value_with_output_result(budget, |args| {
+    let res = script.execute_interpreted_with_output_result(budget, |args| {
         append_print(&mut out, args);
         Ok(())
     });
@@ -711,7 +711,7 @@ fn budget_exit_boundaries_match_interpreter_across_all_five_modes() {
     let mut hi = 40_000usize;
     for _ in 0..16 {
         let mid = (lo + hi) / 2;
-        match reference.execute_value(mid) {
+        match reference.execute_interpreted_value(mid) {
             Err(interpreter::Error::BudgetExceeded(_)) => lo = mid,
             Ok(_) => hi = mid,
             other => panic!("unexpected interpreter result at budget {mid}: {other:?}"),
@@ -737,14 +737,14 @@ fn budget_exit_boundaries_match_interpreter_across_all_five_modes() {
     );
 
     // Warm each tier once so compiled code is active during the boundary sweep.
-    let expected_ok = reference.execute_value(hi).unwrap();
+    let expected_ok = reference.execute_interpreted_value(hi).unwrap();
     assert_eq!(baseline.execute_value(hi).unwrap(), expected_ok);
     assert_eq!(dfg.execute_value(hi).unwrap(), expected_ok);
     assert_eq!(ftl.execute_value(hi).unwrap(), expected_ok);
     assert_eq!(auto.execute_value(hi).unwrap(), expected_ok);
 
     for budget in hi - 6..=hi {
-        let exp = reference.execute_value(budget);
+        let exp = reference.execute_interpreted_value(budget);
         let b = baseline.execute_value(budget);
         let d = dfg.execute_value(budget);
         let f = ftl.execute_value(budget);
@@ -1054,7 +1054,7 @@ fn exit_reconstruction_pending_effects_budget_and_roots() {
     let mut hi = 120_000usize;
     while lo < hi {
         let mid = lo + (hi - lo) / 2;
-        if reference.execute_value(mid).is_ok() {
+        if reference.execute_interpreted_value(mid).is_ok() {
             hi = mid;
         } else {
             lo = mid + 1;
@@ -1072,7 +1072,7 @@ fn exit_reconstruction_pending_effects_budget_and_roots() {
     let a_script = compile(budget_source);
     let mut auto = AutoTier::new(&a_script);
 
-    let expected_ok = reference.execute_value(min_budget).unwrap();
+    let expected_ok = reference.execute_interpreted_value(min_budget).unwrap();
     assert_eq!(baseline.execute_value(min_budget).unwrap(), expected_ok);
     assert_eq!(dfg.execute_value(min_budget).unwrap(), expected_ok);
     assert_eq!(ftl.execute_value(min_budget).unwrap(), expected_ok);
@@ -1081,7 +1081,7 @@ fn exit_reconstruction_pending_effects_budget_and_roots() {
     let mut cuts: Vec<usize> = (min_budget.saturating_sub(15)..=min_budget + 1).collect();
     cuts.extend([min_budget / 3, min_budget / 2, (min_budget * 2) / 3]);
     for budget in cuts {
-        let exp = reference.execute_value(budget);
+        let exp = reference.execute_interpreted_value(budget);
         let b = baseline.execute_value(budget);
         let d = dfg.execute_value(budget);
         let f = ftl.execute_value(budget);

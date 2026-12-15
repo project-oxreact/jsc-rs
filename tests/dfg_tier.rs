@@ -22,7 +22,7 @@ fn compile_script(source: &str) -> Script {
 
 fn interpreter_value(source: &str) -> jsc_rs::compiler::RuntimeValue {
     compile_script(source)
-        .execute_value(BUDGET)
+        .execute_interpreted_value(BUDGET)
         .expect("interpreter execution")
 }
 
@@ -204,7 +204,10 @@ fn minimal_interpreter_budget(source: &str) -> (usize, jsc_rs::compiler::Runtime
     let mut hi = BUDGET;
     while lo < hi {
         let mid = lo + (hi - lo) / 2;
-        if compile_script(source).execute_value(mid).is_ok() {
+        if compile_script(source)
+            .execute_interpreted_value(mid)
+            .is_ok()
+        {
             hi = mid;
         } else {
             lo = mid + 1;
@@ -248,7 +251,7 @@ fn exact_vm_fuel_matches_interpreter_across_entry_osr_and_guard_exits() {
             }
             let budget = min_budget - delta;
             let interp_err = compile_script(source)
-                .execute_value(budget)
+                .execute_interpreted_value(budget)
                 .expect_err("interpreter must exceed budget");
             let script_tight = compile_script(source);
             let mut tier_tight = DfgTier::new(&script_tight);

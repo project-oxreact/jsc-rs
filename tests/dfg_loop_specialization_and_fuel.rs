@@ -31,7 +31,9 @@ fn strength_reduces_loop_algebra_and_folds_induction_range_branches_with_evidenc
                   return s; } \
                   for (let k = 0; k < 25; k++) specialized(6);";
     let script = compile_script(source);
-    let expected = script.execute_value(200_000).expect("warm profiles");
+    let expected = script
+        .execute_interpreted_value(200_000)
+        .expect("warm profiles");
     assert_eq!(EvalValue::from_runtime(&expected), EvalValue::Int32(60));
 
     let mut arg_preds = BTreeMap::new();
@@ -133,7 +135,7 @@ fn strength_reduced_mul_by_two_still_exits_precisely_on_int32_overflow() {
     let source = "function dbl(x) { let y = x + 0; return y * 2; } \
                   for (let k = 0; k < 25; k++) dbl(k);";
     let script = compile_script(source);
-    script.execute_value(200_000).expect("warm dbl");
+    script.execute_interpreted_value(200_000).expect("warm dbl");
 
     let mut arg_preds = BTreeMap::new();
     arg_preds.insert(
@@ -195,7 +197,9 @@ fn exact_vm_fuel_stops_at_identical_pc_across_original_and_optimized_graphs() {
                   return s; } \
                   for (let k = 0; k < 25; k++) loopWork(5);";
     let script = compile_script(source);
-    script.execute_value(200_000).expect("warm loopWork");
+    script
+        .execute_interpreted_value(200_000)
+        .expect("warm loopWork");
 
     let mut arg_preds = BTreeMap::new();
     arg_preds.insert(

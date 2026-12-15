@@ -55,7 +55,9 @@ fn narrows_loop_phi_edges_and_eliminates_redundant_type_checks_with_evidence() {
     let source = "function sum(n) { let s = 0; let i = 0; while (i < n) { s = s + i; i++; } return s; } \
                   for (let k = 0; k < 25; k++) sum(5);";
     let script = compile_script(source);
-    script.execute_value(200_000).expect("warm profiles");
+    script
+        .execute_interpreted_value(200_000)
+        .expect("warm profiles");
 
     let mut arg_preds = BTreeMap::new();
     arg_preds.insert(
@@ -134,7 +136,9 @@ fn eliminates_counted_loop_bounds_checks_and_unwraps_property_key() {
                   return s; } \
                   let arr = [1, 2, 3, 4]; for (let k = 0; k < 25; k++) sumArr(arr);";
     let script = compile_script(source);
-    script.execute_value(200_000).expect("warm profiles");
+    script
+        .execute_interpreted_value(200_000)
+        .expect("warm profiles");
 
     let initial = build_function_ssa_graph(&script, 0).expect("build ssa");
     let profiles = dense_array_profiles(&initial);
@@ -307,7 +311,9 @@ fn preserves_bounds_check_when_index_starts_negative_or_post_increments() {
                     return s; } \
                     let arr = [1, 2, 3]; for (let k = 0; k < 5; k++) postInc(arr);";
     let prog_post = compile_script(src_post);
-    prog_post.execute_value(200_000).expect("warm postInc");
+    prog_post
+        .execute_interpreted_value(200_000)
+        .expect("warm postInc");
     let raw_post = build_function_ssa_graph(&prog_post, 0).expect("build postInc");
     let prof_post = dense_array_profiles(&raw_post);
     let blk_post = prog_post.function_block(0).expect("postInc block");
@@ -349,7 +355,7 @@ fn narrows_repeated_argument_checks_to_known_int32_after_first_dominating_check(
     let source = "function f(a) { let x = a + 1; let y = a + 2; return x + y; } \
                   for (let k = 0; k < 25; k++) f(k);";
     let script = compile_script(source);
-    script.execute_value(200_000).expect("warm f");
+    script.execute_interpreted_value(200_000).expect("warm f");
 
     let mut arg_preds = BTreeMap::new();
     arg_preds.insert(

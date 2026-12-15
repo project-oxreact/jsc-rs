@@ -14,19 +14,21 @@ publish = false
 crate-type = ["rlib", "cdylib"]
 
 [features]
-default = []
+default = ["baseline-jit", "dfg-tier", "wasm-b3"]
 # Local time zones for Date through the system ICU, loaded at run time (Linux and macOS). Off by
 # default: without it the crate has no time zone support and no `unsafe` ICU bindings.
 system-icu = []
-# Opt-in Linux x86-64 strict-W^X native Baseline JIT execution. Off by default: without it
-# static bytecode lowering and x86-64 encoding stay available with zero `unsafe` JIT code.
+# Baseline and FTL share the Linux x86-64 native backend.
 baseline-jit = []
-# Opt the JS WebAssembly embedding into B3. Combined with baseline-jit,
-# eligible Linux x86-64 blocks run through the sealed native backend.
+# Compile eligible Wasm blocks through B3.
 wasm-b3 = []
-# Opt-in optimizing tier execution over selected DFG SSA graphs. Off by default: without it
-# the DFG module stays analysis-only and script execution remains purely interpreted.
+# Run eligible optimizing graphs through the DFG reference evaluator.
 dfg-tier = []
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
 
 [[test]]
 name = "auto_tier"

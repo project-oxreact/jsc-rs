@@ -12,7 +12,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 const HELP: &str =
-    "Usage: jsc [-d] [-m] [--print-result] [--max-instructions N] [--gc-stats] [--observe-out=PATH] [--baseline-jit] [--baseline-jit-stats] [--baseline-report] [--baseline-profile] [--baseline-request=entry|fnN] [--dfg-tier [--dfg-tier-stats]] [--ftl-jit [--ftl-jit-stats]] [-e SCRIPT | FILE | -]
+    "Usage: jsc [-d] [-m] [--print-result] [--max-instructions N] [--gc-stats] [--observe-out=PATH] [--no-jit | --auto-jit | --baseline-jit] [--auto-jit-stats] [--baseline-jit-stats] [--baseline-report] [--baseline-profile] [--baseline-request=entry|fnN] [--dfg-tier [--dfg-tier-stats]] [--ftl-jit [--ftl-jit-stats]] [-e SCRIPT | FILE | -]
   -e SCRIPT       Execute JavaScript source
   -m              Execute the input as an ECMAScript module
   --module-file=FILE  Execute FILE as the entry module
@@ -31,8 +31,9 @@ const HELP: &str =
   --dfg-tier-stats  Print DFG tier execution stats on stderr (requires --dfg-tier)
   --ftl-jit       Execute eligible hot scalar functions and loops with the Linux x86-64 FTL JIT
   --ftl-jit-stats  Print FTL execution stats on stderr (requires --ftl-jit)
-  --auto-jit      Select Baseline or FTL automatically (Linux x86-64 Baseline JIT build)
-  --auto-jit-stats  Print automatic tier selection stats on stderr (requires --auto-jit)
+  --auto-jit      Use automatic tiering (default on Linux x86-64 with baseline-jit)
+  --no-jit        Interpret JavaScript and WebAssembly without tier promotion
+  --auto-jit-stats  Print automatic tier selection stats on stderr
   --useWasmSIMD=false  Reject v128 and the SIMD instructions while decoding WebAssembly
                        Also: useWasmRelaxedSIMD, useWasmTailCalls, useWasmWideArithmetic,
                        useWasmMultiMemory, useWasmMemory64, useWasmMemoryToBufferAPIs,
@@ -564,8 +565,7 @@ fn run() -> Result<(), String> {
     let mut baseline_requests = Vec::new();
     let mut dfg_tier = false;
     let mut dfg_stats = false;
-    let mut auto_jit = false;
-    let mut auto_stats = false;
+    let mut auto = auto_jit::Options::default();
     let mut budget = 10_000_000usize;
     let mut args = std::env::args().skip(1);
     let source = loop {
@@ -587,8 +587,9 @@ fn run() -> Result<(), String> {
             Some("--wasm-tier-report") => jsc_rs::wasm::tier::report_to(print_tier_row),
             Some("--wasm-tier-all") => jsc_rs::wasm::tier::compile_all(),
             Some(option) if wasm_jit_option(option) => {}
-            Some("--auto-jit") => auto_jit = true,
-            Some("--auto-jit-stats") => auto_stats = true,
+            Some("--no-jit") => auto.disabled = true,
+            Some("--auto-jit") => auto.enabled = true,
+            Some("--auto-jit-stats") => auto.stats = true,
             Some("--baseline-profile") => baseline_profile = true,
             Some(arg) if arg.starts_with("--baseline-request=") => {
                 baseline_requests.push(arg["--baseline-request=".len()..].to_owned());
@@ -624,10 +625,7 @@ fn run() -> Result<(), String> {
                         baseline_profile,
                     ),
                     &baseline_requests,
-                    auto_jit::Options {
-                        enabled: auto_jit,
-                        stats: auto_stats,
-                    },
+                    auto,
                 )?;
                 let file = &arg["--module-file=".len()..];
                 module = true;
@@ -673,10 +671,7 @@ fn run() -> Result<(), String> {
                         baseline_profile,
                     ),
                     &baseline_requests,
-                    auto_jit::Options {
-                        enabled: auto_jit,
-                        stats: auto_stats,
-                    },
+                    auto,
                 )?;
                 break args.next().ok_or("missing script after -e")?;
             }
@@ -691,10 +686,7 @@ fn run() -> Result<(), String> {
                         baseline_profile,
                     ),
                     &baseline_requests,
-                    auto_jit::Options {
-                        enabled: auto_jit,
-                        stats: auto_stats,
-                    },
+                    auto,
                 )?;
                 let mut text = String::new();
                 io::stdin()
@@ -713,10 +705,7 @@ fn run() -> Result<(), String> {
                         baseline_profile,
                     ),
                     &baseline_requests,
-                    auto_jit::Options {
-                        enabled: auto_jit,
-                        stats: auto_stats,
-                    },
+                    auto,
                 )?;
                 if module {
                     if dfg_tier {
@@ -746,11 +735,15 @@ fn run() -> Result<(), String> {
             baseline_profile,
         ),
         &baseline_requests,
-        auto_jit::Options {
-            enabled: auto_jit,
-            stats: auto_stats,
-        },
+        auto,
     )?;
+    // Explicit diagnostic modes take precedence over the automatic default.
+    let manual = baseline_jit || ftl.enabled || dfg_tier;
+    if auto.disabled {
+        jsc_rs::wasm::tier::set_option("useBBQJIT", false);
+        jsc_rs::wasm::tier::set_option("useOMGJIT", false);
+    }
+    auto.enabled |= auto_jit::DEFAULT && !manual && !auto.disabled;
     if args.next().is_some() {
         return Err("only one input is supported".into());
     }
@@ -785,12 +778,8 @@ fn run() -> Result<(), String> {
         }
         let requests = resolve_baseline_requests(graph.function_count(), &baseline_requests)?;
         let _gc_stats_guard = GcStatsGuard::enter(gc_stats, observe_out.clone());
-        let outcome = if auto_jit {
-            auto_jit::Options {
-                enabled: auto_jit,
-                stats: auto_stats,
-            }
-            .module(&graph, budget, print)
+        let outcome = if auto.enabled {
+            auto.module(&graph, budget, print)
         } else if baseline_jit {
             execute_module_baseline(
                 &graph,
@@ -848,12 +837,8 @@ fn run() -> Result<(), String> {
     }
     let requests = resolve_baseline_requests(script.function_count(), &baseline_requests)?;
     let _gc_stats_guard = GcStatsGuard::enter(gc_stats, observe_out);
-    let outcome = if auto_jit {
-        auto_jit::Options {
-            enabled: auto_jit,
-            stats: auto_stats,
-        }
-        .script(&script, budget, print)
+    let outcome = if auto.enabled {
+        auto.script(&script, budget, print)
     } else if dfg_tier {
         execute_script_dfg(&script, budget, print, dfg_stats)
     } else if baseline_jit {

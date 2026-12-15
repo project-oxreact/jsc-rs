@@ -811,6 +811,28 @@ impl Script {
         budget: usize,
         print: impl FnMut(&[RuntimeValue]) -> std::result::Result<(), interpreter::Error>,
     ) -> std::result::Result<RuntimeValue, interpreter::Error> {
+        #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+        {
+            crate::auto_tier::AutoTier::new(self).execute_value_with_output_result(budget, print)
+        }
+        #[cfg(not(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64")))]
+        self.execute_interpreted_with_output_result(budget, print)
+    }
+
+    /// Interpret the script without JavaScript tier promotion or a print sink.
+    pub fn execute_interpreted_value(
+        &self,
+        budget: usize,
+    ) -> std::result::Result<RuntimeValue, interpreter::Error> {
+        self.execute_interpreted_with_output_result(budget, |_| Ok(()))
+    }
+
+    /// Run JavaScript bytecode without tier promotion. Wasm has its own tier policy.
+    pub fn execute_interpreted_with_output_result(
+        &self,
+        budget: usize,
+        print: impl FnMut(&[RuntimeValue]) -> std::result::Result<(), interpreter::Error>,
+    ) -> std::result::Result<RuntimeValue, interpreter::Error> {
         self.run_with_agent(budget, print, interpreter::Agent::default())
     }
 
@@ -971,8 +993,26 @@ impl Script {
     pub(crate) fn run_with_baseline(
         &self,
         budget: usize,
-        mut print: impl FnMut(&[RuntimeValue]) -> std::result::Result<(), interpreter::Error>,
+        print: impl FnMut(&[RuntimeValue]) -> std::result::Result<(), interpreter::Error>,
         baseline: &mut dyn interpreter::BaselineHook,
+    ) -> std::result::Result<RuntimeValue, interpreter::Error> {
+        self.run_with_tiers(
+            budget,
+            print,
+            interpreter::TierHooks {
+                baseline,
+                #[cfg(feature = "dfg-tier")]
+                dfg: None,
+            },
+        )
+    }
+
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) fn run_with_tiers(
+        &self,
+        budget: usize,
+        mut print: impl FnMut(&[RuntimeValue]) -> std::result::Result<(), interpreter::Error>,
+        hooks: interpreter::TierHooks<'_>,
     ) -> std::result::Result<RuntimeValue, interpreter::Error> {
         let mut zone = date::Zone::default();
         interpreter::execute_script_with_baseline(
@@ -989,7 +1029,7 @@ impl Script {
             |builtin, args, runtime, source| {
                 builtin.call(args, &mut print, runtime, source, &mut zone)
             },
-            Some(baseline),
+            hooks,
         )
     }
 }

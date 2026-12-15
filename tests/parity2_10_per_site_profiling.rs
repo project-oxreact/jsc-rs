@@ -33,7 +33,7 @@ fn run_interp(source: &str, budget: usize) -> String {
     let script = compile(source);
     let mut out = String::new();
     script
-        .execute_value_with_output_result(budget, |args| {
+        .execute_interpreted_with_output_result(budget, |args| {
             append_print(&mut out, args);
             Ok(())
         })

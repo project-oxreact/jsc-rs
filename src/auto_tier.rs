@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Opt-in automatic tier choice over the existing Baseline and FTL hooks.
+//! Automatic Baseline and FTL selection with optional DFG graph fallback.
 //!
 //! One VM execution drives both tiers through the public [`BaselineHook`]
 //! dispatch interface. Baseline remains the default owner. A block is offered
@@ -88,6 +88,9 @@ pub enum PromotionRejection {
 /// Per-tier and promotion counters for one automatic run.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AutoStats {
+    /// DFG graph executions in the most recent run, separate from native entries.
+    #[cfg(feature = "dfg-tier")]
+    pub dfg: crate::dfg::DfgStats,
     /// Baseline-owned native entries, including OSR.
     pub baseline_entries: usize,
     /// The OSR subset of `baseline_entries`.
@@ -413,7 +416,23 @@ impl<'a> AutoTier<'a> {
     ) -> Result<RuntimeValue, interpreter::Error> {
         self.baseline.begin_session();
         self.ftl.begin_session();
-        let outcome = self.script.run_with_baseline(budget, print, self);
+        // Native code gets first refusal. Both hooks share one interpreter
+        // stack, so DFG fallback cannot replay a completed native operation.
+        #[cfg(feature = "dfg-tier")]
+        let mut dfg = crate::dfg::DfgTier::new(self.script);
+        let outcome = self.script.run_with_tiers(
+            budget,
+            print,
+            interpreter::TierHooks {
+                baseline: self,
+                #[cfg(feature = "dfg-tier")]
+                dfg: Some(&mut dfg),
+            },
+        );
+        #[cfg(feature = "dfg-tier")]
+        {
+            self.stats.dfg = dfg.stats().clone();
+        }
         self.baseline.finish_session();
         self.refresh_tier_totals();
         outcome
@@ -1006,4 +1025,34 @@ impl crate::modules::AsyncGraph {
             });
         (outcome, tier.stats().clone())
     }
+}
+
+#[cfg(all(
+    test,
+    feature = "dfg-tier",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+#[test]
+fn hot_loop_can_enter_dfg_after_native_cache_refusal() {
+    use crate::baseline::capacity::Limits;
+
+    let source = "function sum(n){let s=0;let i=0;while(i<n){s=s+i;i++;}return s;} sum(3000);";
+    let units: Vec<_> = source.encode_utf16().collect();
+    let script = crate::compiler::compile(&units).unwrap();
+    let mut tier = AutoTier::new(&script);
+    tier.baseline = BaselineTier::with_limits(
+        &script,
+        Limits {
+            entries: 0,
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        tier.execute_value(100_000).unwrap().to_number(),
+        4_498_500.0
+    );
+    assert!(tier.baseline.capacity_stats().refusals > 0);
+    assert_eq!(tier.stats().dfg.graph_osr_entries, 1);
+    assert_eq!(tier.stats().dfg.graph_returns, 1);
 }

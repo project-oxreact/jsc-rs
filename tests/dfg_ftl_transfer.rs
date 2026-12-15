@@ -21,7 +21,9 @@ fn compile_script(source: &str) -> Script {
 
 fn compile_int32_plan(source: &str, params: usize, exit_profile: ExitProfile) -> CompiledDfgPlan {
     let script = compile_script(source);
-    script.execute_value(500_000).expect("warm script");
+    script
+        .execute_interpreted_value(500_000)
+        .expect("warm script");
     let mut arg_preds = BTreeMap::new();
     for p in 0..params {
         arg_preds.insert(
@@ -391,13 +393,16 @@ mod tier_transfer {
 
     fn minimal_interpreter_budget(source: &str) -> (usize, jsc_rs::compiler::RuntimeValue) {
         let expected = compile_script(source)
-            .execute_value(BUDGET)
+            .execute_interpreted_value(BUDGET)
             .expect("interpreter execution");
         let mut lo = 0usize;
         let mut hi = BUDGET;
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
-            if compile_script(source).execute_value(mid).is_ok() {
+            if compile_script(source)
+                .execute_interpreted_value(mid)
+                .is_ok()
+            {
                 hi = mid;
             } else {
                 lo = mid + 1;
@@ -453,7 +458,7 @@ mod tier_transfer {
         for delta in [1usize, 5, 29] {
             let budget = min_budget - delta;
             let interp_err = compile_script(source)
-                .execute_value(budget)
+                .execute_interpreted_value(budget)
                 .expect_err("interpreter must exceed budget");
             let s2 = compile_script(source);
             let b2 = CheckedTransferBackend::new(Box::new(ReferenceTransferCompiler));
@@ -503,7 +508,9 @@ mod tier_transfer {
         // 2. Explicit refusal of non-loop / object scripts retains exact interpreter fallback.
         let non_loop = "function add(a, b) { return a + b; } \
                         let r = 0; for (let k = 0; k < 1200; k++) r = add(k, 1); r;";
-        let expected_nl = compile_script(non_loop).execute_value(BUDGET).unwrap();
+        let expected_nl = compile_script(non_loop)
+            .execute_interpreted_value(BUDGET)
+            .unwrap();
         let script_nl = compile_script(non_loop);
         let backend_nl = CheckedTransferBackend::new(Box::new(ReferenceTransferCompiler));
         let counters_nl = backend_nl.counters_handle();
@@ -537,13 +544,16 @@ mod native_ftl_transfer {
 
     fn minimal_interpreter_budget(source: &str) -> (usize, RuntimeValue) {
         let expected = compile_script(source)
-            .execute_value(NATIVE_BUDGET)
+            .execute_interpreted_value(NATIVE_BUDGET)
             .expect("interpreter must succeed within budget");
         let mut lo = 1usize;
         let mut hi = NATIVE_BUDGET;
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
-            if compile_script(source).execute_value(mid).is_ok() {
+            if compile_script(source)
+                .execute_interpreted_value(mid)
+                .is_ok()
+            {
                 hi = mid;
             } else {
                 lo = mid + 1;
@@ -637,7 +647,7 @@ mod native_ftl_transfer {
         for delta in [1usize, 3, 17, 41] {
             let tight = min_budget - delta;
             let interp_err = compile_script(source)
-                .execute_value(tight)
+                .execute_interpreted_value(tight)
                 .expect_err("interpreter must exceed tight budget");
             let s2 = compile_script(source);
             let c2 = FtlNativeTransferCompiler::new();
@@ -771,7 +781,7 @@ mod native_ftl_transfer {
                         r = r + hoisted(40, 3, 4); \
                         r;";
         let expected_licm = compile_script(licm_src)
-            .execute_value(NATIVE_BUDGET)
+            .execute_interpreted_value(NATIVE_BUDGET)
             .unwrap();
         let script_licm = compile_script(licm_src);
         let compiler_licm = FtlNativeTransferCompiler::new();
@@ -792,7 +802,7 @@ mod native_ftl_transfer {
         let dbl_src = "function dbl(n) { let s = 0.5; let i = 0; while (i < n) { s += 0.25; i++; } return s; } \
                        let r = 0; for (let k = 0; k < 1100; k++) r = dbl(1); r;";
         let expected_dbl = compile_script(dbl_src)
-            .execute_value(NATIVE_BUDGET)
+            .execute_interpreted_value(NATIVE_BUDGET)
             .unwrap();
         let script_dbl = compile_script(dbl_src);
         let compiler_dbl = FtlNativeTransferCompiler::new();
@@ -815,7 +825,7 @@ mod native_ftl_transfer {
              let r = 0; for (let k = 0; k < 400; k++) r = handled(1); r;",
         ] {
             let expected = compile_script(script_src)
-                .execute_value(NATIVE_BUDGET)
+                .execute_interpreted_value(NATIVE_BUDGET)
                 .unwrap();
             let s = compile_script(script_src);
             let c = FtlNativeTransferCompiler::new();
