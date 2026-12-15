@@ -48,6 +48,7 @@ pub struct Stats {
     pub version_limit: usize,
     pub refused: usize,
     pub code_bytes: usize,
+    pub compile_nanos: u64,
     pub native_calls: usize,
     pub loop_versions: usize,
     pub loop_entries: usize,

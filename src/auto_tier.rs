@@ -54,6 +54,24 @@ impl Default for AutoPolicy {
     }
 }
 
+/// Which tier declined or jettisoned a hot function or script entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeclinedTier {
+    Baseline,
+    Ftl,
+}
+
+/// Complete record of one site declined, refused, jettisoned, or backed off
+/// during an [`AutoTier`] execution.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeclinedSite {
+    pub block_id: Option<usize>,
+    pub label: String,
+    pub name: Option<String>,
+    pub tier: DeclinedTier,
+    pub reason: String,
+}
+
 /// Why a site stayed on Baseline or lost its FTL attempt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PromotionRejection {
@@ -253,6 +271,102 @@ impl<'a> AutoTier<'a> {
     #[must_use]
     pub const fn baseline_stats(&self) -> &crate::baseline::BaselineStats {
         self.baseline.stats()
+    }
+
+    /// Bounded per-function Baseline tier report for this automatic session.
+    #[must_use]
+    pub fn baseline_tier_report(&self) -> crate::tier_report::TierReport {
+        crate::tier_report::TierReport::from_tier(self.script, &self.baseline)
+    }
+
+    /// Generated native machine-code bytes emitted during this session as
+    /// `(baseline_bytes, ftl_bytes)`.
+    #[must_use]
+    pub fn generated_code_bytes(&self) -> (usize, usize) {
+        (
+            self.baseline.stats().emitted_code_bytes,
+            self.ftl.stats().code_bytes,
+        )
+    }
+
+    /// Cumulative compilation time in nanoseconds as `(baseline_nanos, ftl_nanos)`.
+    #[must_use]
+    pub fn compile_nanos(&self) -> (u64, u64) {
+        (
+            self.baseline.stats().compile_nanos,
+            self.ftl.stats().compile_nanos,
+        )
+    }
+
+    /// Every site declined, refused, jettisoned, retired, or backed off across
+    /// both Baseline and FTL in deterministic script order.
+    #[must_use]
+    pub fn declined_sites(&self) -> Vec<DeclinedSite> {
+        let mut out = Vec::new();
+        for position in 0..=self.script.function_count() {
+            let block_id = match position {
+                0 => None,
+                n => Some(n - 1),
+            };
+            let label = match block_id {
+                None => "entry".to_owned(),
+                Some(index) => format!("fn{index}"),
+            };
+            let name = self.script.tier_function_name(block_id).map(str::to_owned);
+            if let Some(refusal) = self.baseline.refusal(block_id) {
+                out.push(DeclinedSite {
+                    block_id,
+                    label: label.clone(),
+                    name: name.clone(),
+                    tier: DeclinedTier::Baseline,
+                    reason: format!("refused:{refusal}"),
+                });
+            } else if let Some((reason, retired)) = self.baseline.jettison_state(block_id) {
+                let state = if retired { "retired" } else { "jettisoned" };
+                out.push(DeclinedSite {
+                    block_id,
+                    label: label.clone(),
+                    name: name.clone(),
+                    tier: DeclinedTier::Baseline,
+                    reason: format!("{state}:{reason:?}"),
+                });
+            }
+            if let Some(index) = block_id {
+                if let Some(refusal) = self.ftl.refusal(index) {
+                    out.push(DeclinedSite {
+                        block_id,
+                        label,
+                        name,
+                        tier: DeclinedTier::Ftl,
+                        reason: format!("refused:{refusal:?}"),
+                    });
+                } else if let Some(site) = self.sites.get(&block_id) {
+                    if site.eligibility == Some(FtlEligibility::StaticUnsupported) {
+                        out.push(DeclinedSite {
+                            block_id,
+                            label,
+                            name,
+                            tier: DeclinedTier::Ftl,
+                            reason: "prescreened:static-unsupported".to_owned(),
+                        });
+                    } else if site.backoff_until > 0 && !site.promoted {
+                        let kind = if site.backoff_until == usize::MAX {
+                            "permanent-backoff"
+                        } else {
+                            "transient-backoff"
+                        };
+                        out.push(DeclinedSite {
+                            block_id,
+                            label,
+                            name,
+                            tier: DeclinedTier::Ftl,
+                            reason: format!("{kind}:failures={}", site.backoff_failures),
+                        });
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// Install a typed DOMJIT host function on this automatic tier session.

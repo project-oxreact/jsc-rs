@@ -453,6 +453,24 @@ impl PropertyInlineCache {
         self.fast_hits = self.fast_hits.saturating_add(1);
     }
 
+    /// Whether any non-invalidated recorded case answers via a prototype chain
+    /// hit or guarded absence.
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) fn has_prototype_or_absent_case(&self) -> bool {
+        if self.megamorphic || self.invalidated {
+            return false;
+        }
+        self.cases.iter().any(|case| {
+            matches!(
+                case.outcome,
+                CachedOutcome::Hit {
+                    holder: Holder::Prototype { .. },
+                    ..
+                } | CachedOutcome::Absent
+            )
+        })
+    }
+
     /// Every recorded own-data receiver case, in learning order.
     ///
     /// A caller that already holds one receiver can revalidate each hit

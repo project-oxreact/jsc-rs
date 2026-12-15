@@ -109,6 +109,11 @@ pub(in crate::baseline) struct FrameScratch {
     pub(in crate::baseline) growths: usize,
     pub(in crate::baseline) borrowed_inputs: usize,
     pub(in crate::baseline) output_clones: usize,
+    pub(in crate::baseline) has_string_like: bool,
+    pub(in crate::baseline) seen_objects: Vec<(crate::objects::Value, u64)>,
+    pub(in crate::baseline) string_cell_descriptors: Vec<u64>,
+    pub(in crate::baseline) string_cell_data: Vec<u64>,
+    pub(in crate::baseline) string_rope_nodes: Vec<[u64; 2]>,
     pub(in crate::baseline) math_intrinsic_hits: u64,
     pub(in crate::baseline) math_lookup_hits: u64,
     pub(in crate::baseline) math_scope_hits: u64,
@@ -154,6 +159,10 @@ impl FrameScratch {
             + self.property_cell_keys.capacity() * size_of::<(u64, u32)>()
             + self.property_cell_plans.capacity()
                 * size_of::<Option<crate::baseline::property_fast::FastStoreProof>>()
+            + self.seen_objects.capacity() * size_of::<(crate::objects::Value, u64)>()
+            + self.string_cell_descriptors.capacity() * size_of::<u64>()
+            + self.string_cell_data.capacity() * size_of::<u64>()
+            + self.string_rope_nodes.capacity() * size_of::<[u64; 2]>()
     }
 
     /// The handle word of the register at `position` of the marshaled frame (locals, then
@@ -203,6 +212,26 @@ impl FrameScratch {
         clear(&mut self.property_cell_keys);
         clear(&mut self.property_cell_plans);
         clear(&mut self.publications);
+        clear(&mut self.seen_objects);
+        clear(&mut self.string_cell_descriptors);
+        clear(&mut self.string_cell_data);
+        clear(&mut self.string_rope_nodes);
+        self.has_string_like = false;
+    }
+
+    #[inline]
+    fn note_string_like(&mut self, value: &RuntimeValue) {
+        if self.has_string_like {
+            return;
+        }
+        if value.string_len().is_some()
+            || matches!(
+                value,
+                RuntimeValue::Object(object) if object.baseline_string_builtin_kind().is_some()
+            )
+        {
+            self.has_string_like = true;
+        }
     }
 
     pub(in crate::baseline) fn marshal(
@@ -213,6 +242,7 @@ impl FrameScratch {
     ) -> Result<(), ExecError> {
         self.cells.first = 0;
         self.cells.wide.clear();
+        self.has_string_like = false;
         debug_assert!(
             self.words.is_empty()
                 && self.non_scalars.is_empty()
@@ -236,6 +266,7 @@ impl FrameScratch {
             } else {
                 let base_handle = Self::token(self.non_scalars.len())?;
                 let handle = base_handle | cell_flags(value);
+                self.note_string_like(value);
                 self.growths += usize::from(self.non_scalars.len() == self.non_scalars.capacity());
                 if i < locals.len() + args.len() {
                     self.cells.record(i, value, &mut self.growths);
@@ -259,6 +290,7 @@ impl FrameScratch {
             return Ok(bits.raw());
         }
         let handle = Self::token(self.non_scalars.len())? | cell_flags(&value);
+        self.note_string_like(&value);
         self.growths += usize::from(self.non_scalars.len() == self.non_scalars.capacity());
         self.non_scalars.push(Source::Moved(value));
         self.borrowed_inputs += 1;
@@ -365,6 +397,7 @@ impl FrameScratch {
     pub(in crate::baseline) fn push_synthetic(&mut self, value: RuntimeValue) -> Option<u64> {
         let handle = Self::token(self.non_scalars.len()).ok()?;
         let word = handle | cell_flags(&value);
+        self.note_string_like(&value);
         self.non_scalars.push(Source::Moved(value));
         Some(word)
     }

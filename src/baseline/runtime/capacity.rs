@@ -260,6 +260,8 @@ impl BaselineTier<'_> {
                     slow_exits_since_compile: 0,
                     vm_helper_exits_since_compile: 0,
                     property_handoffs_since_compile: 0,
+                    call_handoffs_since_compile: 0,
+                    scope_handoffs_since_compile: 0,
                     native_fast_work_since_compile: 0,
                     call_invalidations_since_compile: 0,
                     property_invalidations_since_compile: 0,

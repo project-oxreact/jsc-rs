@@ -824,6 +824,31 @@ fn argument_reg_is_int64_gpr() {
 }
 
 #[test]
+fn slot_register_past_gpr_count_is_representable_in_b3_but_rejected_by_air_select() {
+    let mut proc = Procedure::new();
+    let b0 = proc.append_block();
+    let slot = Reg::slot(super::value::GPR_COUNT);
+    assert_eq!(slot.index(), super::value::GPR_COUNT);
+    let arg = proc.add_argument_reg(Origin::bytecode(1), slot);
+    let ret = proc.add_return(Origin::bytecode(2), Some(arg)).unwrap();
+    proc.append_to_block(b0, arg).unwrap();
+    proc.append_to_block(b0, ret).unwrap();
+    assert_eq!(proc.value(arg).as_argument_reg(), Some(slot));
+    let plan = LoweringPlan::build(&mut proc).unwrap();
+    let err = super::air_select::select_lowering_plan_to_air(&proc, &plan, WorkBudget::default())
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ValueError::BadPayload {
+                opcode: Opcode::ArgumentReg
+            }
+        ),
+        "expected BadPayload for slot >= GPR_COUNT, got {err:?}"
+    );
+}
+
+#[test]
 fn type_validation_rejects_mismatched_and_void_operands() {
     let mut proc = Procedure::new();
     let a32 = proc.add_const32(Origin::NONE, 1);

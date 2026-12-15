@@ -684,6 +684,12 @@ impl CompiledBaselineBlock {
         self.fast_property_slot_count
     }
 
+    pub(crate) fn has_fast_property_stores(&self) -> bool {
+        self.fast_property_sites
+            .iter()
+            .any(|site| site.store.is_some())
+    }
+
     pub(crate) fn fast_base_locals(&self) -> &[u32] {
         &self.fast_base_locals
     }
@@ -1115,7 +1121,7 @@ impl CompiledBaselineBlock {
         }
 
         let arguments = incoming.recover(locals, scratch);
-        let publications = std::mem::take(&mut scratch.publications);
+        let mut publications = std::mem::take(&mut scratch.publications);
         let locals_len = locals.len();
         let args_len = arguments.len();
         let slots = self.fast_property_slot_count;
@@ -1126,7 +1132,7 @@ impl CompiledBaselineBlock {
         // receiver or function guard is published. Preserve the original slot map for
         // writeback, and leave per-position array handles untouched.
         if !self.guarded_callee_slots.is_empty() || publications.iter().any(Option::is_some) {
-            let mut seen = Vec::new();
+            scratch.seen_objects.clear();
             for (i, value) in locals.iter().chain(arguments).take(128).enumerate() {
                 let RuntimeValue::Object(obj) = value else {
                     continue;
@@ -1134,10 +1140,13 @@ impl CompiledBaselineBlock {
                 if obj.has_array_storage() {
                     continue;
                 }
-                if let Some((_, word)) = seen.iter().find(|(prior, _)| *prior == obj) {
-                    scratch.words[i] = *word;
+                let id = obj.identity();
+                if let Some(&(_, word)) =
+                    scratch.seen_objects.iter().find(|&&(prior, _)| prior == id)
+                {
+                    scratch.words[i] = word;
                 } else {
-                    seen.push((obj, scratch.words[i]));
+                    scratch.seen_objects.push((id, scratch.words[i]));
                 }
             }
         }
@@ -1156,7 +1165,12 @@ impl CompiledBaselineBlock {
             arguments,
             &self.constants,
         );
+        let mut has_stores = false;
+        let mut publish_err: Option<ExecError> = None;
         for publication in publications.iter().flatten() {
+            if publication.mutable_key_id.is_none() && publication.store.is_some() {
+                has_stores = true;
+            }
             let word = match publication.base {
                 VirtualRegister::Local(index) => scratch.words.get(index as usize).copied(),
                 VirtualRegister::Argument(offset) => {
@@ -1187,7 +1201,13 @@ impl CompiledBaselineBlock {
                     existing
                 } else {
                     let idx = scratch.property_cell_keys.len();
-                    let value_word = scratch.publish(publication.value.clone())?;
+                    let value_word = match scratch.publish(publication.value.clone()) {
+                        Ok(w) => w,
+                        Err(err) => {
+                            publish_err = Some(err);
+                            break;
+                        }
+                    };
                     let flags = if publication.store.is_some() {
                         PROPERTY_CELL_FLAG_WRITABLE
                     } else {
@@ -1210,15 +1230,21 @@ impl CompiledBaselineBlock {
             if let Some(store) = &publication.store {
                 scratch.property_store_plans[publication.index] = Some(store.clone());
             } else {
-                scratch.property_values[publication.index] =
-                    scratch.publish(publication.value.clone())?;
+                match scratch.publish(publication.value.clone()) {
+                    Ok(w) => scratch.property_values[publication.index] = w,
+                    Err(err) => {
+                        publish_err = Some(err);
+                        break;
+                    }
+                }
             }
         }
+        publications.clear();
+        scratch.publications = publications;
+        if let Some(err) = publish_err {
+            return Err(err);
+        }
         scratch.property_log.clear();
-        let has_stores = publications
-            .iter()
-            .flatten()
-            .any(|publication| publication.mutable_key_id.is_none() && publication.store.is_some());
         let log_words = if has_stores {
             MAX_FAST_STORE_LOG * 2
         } else {
@@ -1245,8 +1271,10 @@ impl CompiledBaselineBlock {
         if let Some(active) = window.as_mut() {
             active.bind(locals, arguments, &scratch.words);
         }
-        let string_tables = if self.needs_string_tables
-            || (!self.string_sites.is_empty() && !scratch.non_scalars.is_empty())
+        let wants_string_tables = self.needs_string_tables
+            || (!self.string_sites.is_empty() && !scratch.non_scalars.is_empty());
+        let string_tables = if wants_string_tables
+            && (self.needs_ascii_cells || pristine_methods.is_some() || scratch.has_string_like)
         {
             Some(
                 ActivationStringTables::build_from_scratch(
@@ -1260,6 +1288,9 @@ impl CompiledBaselineBlock {
                 .ok_or(ExecError::NonScalarTableOverflow)?,
             )
         } else {
+            scratch.string_cell_descriptors.clear();
+            scratch.string_cell_data.clear();
+            scratch.string_rope_nodes.clear();
             None
         };
         // The copies of the arrays native reads take follow the constants, so the words native
@@ -1273,6 +1304,26 @@ impl CompiledBaselineBlock {
         let (arg_words, rest) = rest.split_at(arguments.len());
         let const_words = &rest[..self.constants.len() + self.guarded_callee_slots.len()];
 
+        let cells_len = if string_tables.is_some() {
+            scratch.string_cell_descriptors.len()
+        } else {
+            0
+        };
+        let cells_ptr = if cells_len != 0 {
+            scratch.string_cell_descriptors.as_ptr()
+        } else {
+            std::ptr::null()
+        };
+        let cell_data_ptr = if cells_len != 0 {
+            scratch.string_cell_data.as_ptr()
+        } else {
+            std::ptr::null()
+        };
+        let rope_nodes_ptr = if string_tables.is_some() && !scratch.string_rope_nodes.is_empty() {
+            scratch.string_rope_nodes.as_ptr().cast::<u64>()
+        } else {
+            std::ptr::null()
+        };
         let mut ctx = NativeFrameContext {
             locals_ptr: local_words.as_mut_ptr(),
             locals_len: local_words.len(),
@@ -1291,18 +1342,10 @@ impl CompiledBaselineBlock {
             exit_reason: 0,
             typed_ptr: std::ptr::null_mut(),
             inlined_calls: 0,
-            cells_ptr: string_tables
-                .as_ref()
-                .map_or(std::ptr::null(), |t| t.cell_descriptors.as_ptr()),
-            cells_len: string_tables
-                .as_ref()
-                .map_or(0, |t| t.cell_descriptors.len()),
-            cell_data_ptr: string_tables
-                .as_ref()
-                .map_or(std::ptr::null(), |t| t.cell_data.as_ptr()),
-            rope_nodes_ptr: string_tables
-                .as_ref()
-                .map_or(std::ptr::null(), ActivationStringTables::rope_nodes_ptr),
+            cells_ptr,
+            cells_len,
+            cell_data_ptr,
+            rope_nodes_ptr,
             utf16_cache_ptr: string_tables
                 .as_ref()
                 .map_or(std::ptr::null(), ActivationStringTables::utf16_cache_ptr),

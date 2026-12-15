@@ -99,12 +99,11 @@ pub(crate) enum StringHandoffKind {
     Concat,
 }
 
-/// Read-only per-activation string metadata tables handed to native x86-64
-/// code via `NativeFrameContext`.
+/// Read-only per-activation string metadata handed to native x86-64 code via
+/// `NativeFrameContext`. The backing descriptor, payload, and rope tables live
+/// in [`FrameScratch`] so repeated native entries and resumes reuse their heap
+/// allocations without rebuilding fresh vectors.
 pub(super) struct ActivationStringTables {
-    pub cell_descriptors: Vec<u64>,
-    pub cell_data: Vec<u64>,
-    pub rope_nodes: Vec<[u64; 2]>,
     pub utf16_cache: Option<[u64; UTF16_CACHE_SLOTS]>,
     pub ascii_base: u64,
     pub empty_string_word: u64,
@@ -225,42 +224,42 @@ impl ActivationStringTables {
             }
         }
 
-        let mut cell_descriptors = Vec::with_capacity(scratch.non_scalars.len());
-        let mut cell_data = Vec::with_capacity(scratch.non_scalars.len());
-        let mut rope_nodes = Vec::new();
-        let mut rope_visited: HashMap<*const u8, u32> = HashMap::new();
+        scratch.string_cell_descriptors.clear();
+        scratch.string_cell_data.clear();
+        scratch.string_rope_nodes.clear();
+        let count = scratch.non_scalars.len();
+        scratch.string_cell_descriptors.reserve(count);
+        scratch.string_cell_data.reserve(count);
+        let mut rope_visited: Option<HashMap<*const u8, u32>> = None;
 
         for source in &scratch.non_scalars {
             let value = FrameScratch::source_value(source, locals, args, constants);
-            cell_descriptors.push(describe_non_scalar(value));
+            scratch
+                .string_cell_descriptors
+                .push(describe_non_scalar(value));
             let data = match value {
                 RuntimeValue::String(units) => units.as_ptr() as u64,
-                RuntimeValue::Rope(rope) => rope
-                    .export_native_nodes(&mut rope_nodes, &mut rope_visited, MAX_NATIVE_ROPE_NODES)
-                    .map_or(UNINDEXED_ROPE_SENTINEL, u64::from),
+                RuntimeValue::Rope(rope) => {
+                    let visited = rope_visited.get_or_insert_with(HashMap::new);
+                    rope.export_native_nodes(
+                        &mut scratch.string_rope_nodes,
+                        visited,
+                        MAX_NATIVE_ROPE_NODES,
+                    )
+                    .map_or(UNINDEXED_ROPE_SENTINEL, u64::from)
+                }
                 _ => 0,
             };
-            cell_data.push(data);
+            scratch.string_cell_data.push(data);
         }
 
         Some(Self {
-            cell_descriptors,
-            cell_data,
-            rope_nodes,
             utf16_cache,
             ascii_base,
             empty_string_word,
             string_methods,
             has_string_methods,
         })
-    }
-
-    pub(super) fn rope_nodes_ptr(&self) -> *const u64 {
-        if self.rope_nodes.is_empty() {
-            std::ptr::null()
-        } else {
-            self.rope_nodes.as_ptr().cast::<u64>()
-        }
     }
 
     pub(super) fn utf16_cache_ptr(&self) -> *const u64 {
