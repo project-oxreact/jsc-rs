@@ -469,7 +469,7 @@ impl ObjectRef {
             ))
     }
 
-    fn regex_test(&self, input: &[u16], offset: usize) -> Result<bool, Error> {
+    fn regex_test(&self, input: &Subject, offset: usize) -> Result<bool, Error> {
         let Some(regex) = self.0.realm.regexes.get(self.0.id) else {
             return Err(unsupported(offset));
         };
@@ -478,8 +478,8 @@ impl ObjectRef {
         if uses_last_index {
             regex.last_index = self.last_index(offset)?;
         }
-        let matched = regex
-            .exec(input)
+        let matched = input
+            .with_input(|units| regex.exec_input(units))?
             .map_err(|error| match_error(error, offset))?;
         let end = regex.last_index;
         drop(regex);
@@ -487,19 +487,21 @@ impl ObjectRef {
             self.set_last_index(end)?;
         }
         if let Some(matched) = &matched {
-            self.0.realm.record_legacy_match(input, matched);
+            self.0
+                .realm
+                .record_shared_legacy_match(input.clone(), matched);
         }
         Ok(matched.is_some())
     }
 
-    fn regex_exec(&self, input: &[u16], offset: usize) -> Result<R, Error> {
+    fn regex_exec(&self, input: &Subject, offset: usize) -> Result<R, Error> {
         let index = self.last_index(offset)?;
-        self.regex_exec_at(&input.into(), index, offset)
+        self.regex_exec_at(input, index, offset)
     }
 
     pub(super) fn regex_exec_at(
         &self,
-        input: &Arc<[u16]>,
+        input: &Subject,
         index: usize,
         offset: usize,
     ) -> Result<R, Error> {
@@ -512,7 +514,7 @@ impl ObjectRef {
     pub(super) fn materialize_match(
         &self,
         matched: &crate::regex_exec::ExecResult,
-        input: &Arc<[u16]>,
+        input: &Subject,
         offset: usize,
     ) -> Result<R, Error> {
         let regex_cell = self
@@ -528,7 +530,7 @@ impl ObjectRef {
 
     pub(super) fn regex_exec_match(
         &self,
-        input: &Arc<[u16]>,
+        input: &Subject,
         index: usize,
         offset: usize,
     ) -> Result<Option<crate::regex_exec::ExecResult>, Error> {
@@ -540,8 +542,8 @@ impl ObjectRef {
         if uses_last_index {
             regex.last_index = index;
         }
-        let matched = regex
-            .exec_utf16(input)
+        let matched = input
+            .with_input(|units| regex.exec_input(units))?
             .map_err(|error| match_error(error, offset))?;
         let end = regex.last_index;
         drop(regex);
@@ -614,7 +616,7 @@ impl Realm {
     pub(super) fn regex_exec_result(
         self: &Rc<Self>,
         matched: &crate::regex_exec::ExecResult,
-        input: &Arc<[u16]>,
+        input: &Subject,
         offset: usize,
         named_groups: &[NamedGroup],
     ) -> Result<R, Error> {
@@ -625,7 +627,7 @@ impl Realm {
 
         for (index, slot) in matched.captures.iter().enumerate() {
             let value = match slot {
-                Some((start, end)) => R::String(input[*start..*end].into()),
+                Some((start, end)) => input.slice(*start, *end)?,
                 None => R::Scalar(Word::UNDEFINED),
             };
             array.put(PropertyKey::from(index.to_string()), value, true, false)?;
@@ -636,11 +638,16 @@ impl Realm {
             true,
             false,
         )?;
-        array.put(property(INPUT), R::String(input.clone()), true, false)?;
+        array.put(property(INPUT), input.value(), true, false)?;
         if named_groups.is_empty() {
             array.put(property(GROUPS), Word::UNDEFINED.into(), true, false)?;
         } else {
-            let groups = self.regex_named_groups_object(matched, input, named_groups, false)?;
+            let groups = self.regex_named_groups_object(
+                matched,
+                &|start, end| input.slice(start, end),
+                named_groups,
+                false,
+            )?;
             array.put(property(GROUPS), R::Object(groups), true, false)?;
         }
         if let Some(indices) = &matched.indices {
@@ -675,7 +682,12 @@ impl Realm {
             let groups = if named_groups.is_empty() {
                 Word::UNDEFINED.into()
             } else {
-                R::Object(self.regex_named_groups_object(matched, input, named_groups, true)?)
+                R::Object(self.regex_named_groups_object(
+                    matched,
+                    &|start, end| input.slice(start, end),
+                    named_groups,
+                    true,
+                )?)
             };
             indices_array.put(property(GROUPS), groups, true, false)?;
             array.put(property(INDICES), R::Object(indices_array), true, false)?;
@@ -686,7 +698,7 @@ impl Realm {
     pub(super) fn regex_named_groups_object(
         self: &Rc<Self>,
         matched: &crate::regex_exec::ExecResult,
-        input: &[u16],
+        piece: &dyn Fn(usize, usize) -> Result<R, Error>,
         named_groups: &[NamedGroup],
         indices: bool,
     ) -> Result<ObjectRef, Error> {
@@ -719,7 +731,7 @@ impl Realm {
                     )?;
                     R::Object(pair)
                 }
-                Some((start, end)) => R::String(input[start..end].into()),
+                Some((start, end)) => piece(start, end)?,
                 None => R::Scalar(Word::UNDEFINED),
             };
             groups.put(PropertyKey::from(group.name.clone()), value, true, false)?;
@@ -733,14 +745,14 @@ impl R {
         matches!(self, R::Object(object) if object.is_regexp())
     }
 
-    pub(crate) fn regex_test(&self, input: &[u16], offset: usize) -> Result<R, Error> {
+    pub(crate) fn regex_test(&self, input: &Subject, offset: usize) -> Result<R, Error> {
         match self {
             R::Object(object) => Ok(Word::from_bool(object.regex_test(input, offset)?).into()),
             _ => Err(unsupported(offset)),
         }
     }
 
-    pub(crate) fn regex_exec(&self, input: &[u16], offset: usize) -> Result<R, Error> {
+    pub(crate) fn regex_exec(&self, input: &Subject, offset: usize) -> Result<R, Error> {
         match self {
             R::Object(object) => object.regex_exec(input, offset),
             _ => Err(unsupported(offset)),
@@ -752,6 +764,10 @@ impl R {
 mod tests {
     use super::*;
     use std::rc::Rc;
+
+    fn subject(units: &[u16]) -> Subject {
+        Subject::Flat(units.into())
+    }
 
     #[test]
     fn exhausted_match_limits_surface_as_budget_errors() {
@@ -771,7 +787,7 @@ mod tests {
         }
         let input = "a".repeat(64).encode_utf16().collect::<Vec<_>>();
         assert!(matches!(
-            regex.regex_test(&input, 0),
+            regex.regex_test(&subject(&input), 0),
             Err(Error::BudgetExceeded(_))
         ));
 
@@ -792,7 +808,7 @@ mod tests {
             });
         }
         assert!(matches!(
-            regex.regex_test(&"a".encode_utf16().collect::<Vec<_>>(), 0),
+            regex.regex_test(&subject(&"a".encode_utf16().collect::<Vec<_>>()), 0),
             Err(Error::StackOverflow)
         ));
     }
@@ -811,7 +827,7 @@ mod tests {
 
         assert!(
             regex
-                .regex_test(&"ba".encode_utf16().collect::<Vec<_>>(), 0)
+                .regex_test(&subject(&"ba".encode_utf16().collect::<Vec<_>>()), 0)
                 .unwrap()
         );
         assert!(first.regexes.get(id).is_some());

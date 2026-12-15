@@ -108,7 +108,7 @@
 //! at a fixed instruction cap and reports a fallback rather than running
 //! unboundedly.
 //!
-use super::{CaptureSlot, PrefilterKind, bytecode, prefilter};
+use super::{CaptureSlot, Input, PrefilterKind, bytecode, prefilter};
 
 /// Virtual input address used by the simulator. No host pointer is involved.
 pub(super) const SIM_INPUT_BASE: u64 = 0x1000_0000;
@@ -336,9 +336,9 @@ impl Plan {
         let mut position = start;
         loop {
             let remaining = work_limit.saturating_sub(work);
-            let next = self
-                .prefilter
-                .next_candidate(input, position, remaining, sticky);
+            let next =
+                self.prefilter
+                    .next_candidate(Input::Flat(input), position, remaining, sticky);
             work = work.saturating_add(next.skipped);
             prefilter_work = prefilter_work.saturating_add(next.skipped);
             if next.exhausted {

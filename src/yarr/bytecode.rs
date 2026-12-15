@@ -69,9 +69,9 @@
 //! The engine is disabled by default and has no JIT machine code.
 
 use super::{
-    CaptureSlot, CharacterClass, Direction, Limits, Match, MatchError, Node, Program as AstProgram,
-    QUANTIFY_INFINITE, canonicalize_with, capture_span, code_point_at, code_point_before,
-    is_line_terminator, is_word_character, min_width,
+    CaptureSlot, CharacterClass, Direction, Input, Limits, Match, MatchError, Node,
+    Program as AstProgram, QUANTIFY_INFINITE, canonicalize_with, capture_span, code_point_at,
+    code_point_before, is_line_terminator, is_word_character, min_width,
 };
 
 /// Maximum number of unrolled quantifier copies before falling back.
@@ -415,9 +415,11 @@ impl Program {
             match &self.code[pc] {
                 Instr::Char(expected) => {
                     let decoded = match direction {
-                        Direction::Forward => code_point_at(input, position, self.flags.unicode),
+                        Direction::Forward => {
+                            code_point_at(Input::Flat(input), position, self.flags.unicode)
+                        }
                         Direction::Backward => {
-                            code_point_before(input, position, self.flags.unicode)
+                            code_point_before(Input::Flat(input), position, self.flags.unicode)
                         }
                     };
                     if let Some((actual, next)) = decoded {
@@ -442,9 +444,11 @@ impl Program {
                 }
                 Instr::Any => {
                     let decoded = match direction {
-                        Direction::Forward => code_point_at(input, position, self.flags.unicode),
+                        Direction::Forward => {
+                            code_point_at(Input::Flat(input), position, self.flags.unicode)
+                        }
                         Direction::Backward => {
-                            code_point_before(input, position, self.flags.unicode)
+                            code_point_before(Input::Flat(input), position, self.flags.unicode)
                         }
                     };
                     if let Some((actual, next)) = decoded {
@@ -463,9 +467,11 @@ impl Program {
                 }
                 Instr::Class(class) => {
                     let decoded = match direction {
-                        Direction::Forward => code_point_at(input, position, self.flags.unicode),
+                        Direction::Forward => {
+                            code_point_at(Input::Flat(input), position, self.flags.unicode)
+                        }
                         Direction::Backward => {
-                            code_point_before(input, position, self.flags.unicode)
+                            code_point_before(Input::Flat(input), position, self.flags.unicode)
                         }
                     };
                     if let Some((actual, next)) = decoded {
@@ -695,11 +701,14 @@ fn backreference_end(
             if !charge_steps(steps, limits, 1) {
                 return Err(MatchError::StepLimit);
             }
-            let Some((expected, expected_width)) = code_point_at(input, capture_position, true)
+            let Some((expected, expected_width)) =
+                code_point_at(Input::Flat(input), capture_position, true)
             else {
                 return Ok(None);
             };
-            let Some((actual, actual_width)) = code_point_at(input, input_position, true) else {
+            let Some((actual, actual_width)) =
+                code_point_at(Input::Flat(input), input_position, true)
+            else {
                 return Ok(None);
             };
             let equal = if ignore_case {

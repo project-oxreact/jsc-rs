@@ -184,12 +184,12 @@ impl State {
         let Some(number) = index.value.as_scalar().and_then(Word::as_number) else {
             return Ok(None);
         };
-        let Some(matched) = rx.regex_exec_match(&self.input, regex::to_length(number), offset)?
-        else {
+        let subject = Subject::Flat(self.input.clone());
+        let Some(matched) = rx.regex_exec_match(&subject, regex::to_length(number), offset)? else {
             self.done.set(true);
             return Ok(Some(Word::NULL.into()));
         };
-        let result = rx.materialize_match(&matched, &self.input, offset)?;
+        let result = rx.materialize_match(&matched, &subject, offset)?;
         if !self.global {
             self.done.set(true);
         } else if matched.index == matched.end {

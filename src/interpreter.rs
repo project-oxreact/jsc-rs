@@ -36,6 +36,7 @@ mod object;
 #[cfg(feature = "baseline-jit")]
 pub(crate) use object::Direct;
 pub(crate) use object::HostSetup;
+pub(crate) use object::Subject as RegExpSubject;
 pub(crate) mod string_fast_path;
 #[cfg(feature = "baseline-jit")]
 pub(crate) use object::InlineIdentity;

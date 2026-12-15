@@ -28,8 +28,9 @@ use crate::{
     buffers::ElementType,
     interpreter::{
         CollectionMethod, Error, GroupByKind, HexMethod, IteratorMethod, JsonMethod, ObjectMethod,
-        ObjectPrototypeMethod, PrimitiveMethod, PrototypeKind, Receiver, ReflectMethod, Runtime,
-        Site, SymbolMethod, TypedMethod, TypedStep, WellKnown, reflect_call,
+        ObjectPrototypeMethod, PrimitiveMethod, PrototypeKind, Receiver, ReflectMethod,
+        RegExpSubject, Runtime, Site, SymbolMethod, TypedMethod, TypedStep, WellKnown,
+        reflect_call,
     },
     number, number_format, numeric, string_normalize, strings,
 };
@@ -1189,14 +1190,12 @@ fn regex_receiver_error(runtime: &Runtime<'_>, site: Site<'_>) -> Error {
     )
 }
 
-fn regexp_input(value: &RuntimeValue, offset: usize) -> Result<Vec<u16>, Error> {
+fn regexp_input(value: &RuntimeValue, offset: usize) -> Result<RegExpSubject, Error> {
     let text = value.intrinsic_string()?.ok_or(Error::Unsupported {
         offset,
         opcode: "op_call",
     })?;
-    Ok(text
-        .try_string_units(crate::interpreter::HOST_STRING_LIMIT)?
-        .into_owned())
+    RegExpSubject::new(&text)
 }
 
 impl Builtin {
@@ -1915,6 +1914,15 @@ impl Builtin {
                     | Host::HtmlReceiver(_)
                     | Host::ConcatReceiver
                     | Host::DerivedString
+                    // `test` and `exec` read a long rope through its leaves.
+                    | Host::RegExpTestReceiver
+                    | Host::RegExpExecReceiver
+                    | Host::RegExpStringNeedsConversion
+                    | Host::RegExpStringInput
+                    | Host::RegExpTestSkipsExec
+                    | Host::RegExpTestResult
+                    | Host::RegExpTestBuiltin
+                    | Host::RegExpMethod(_)
                     | Host::CreateStringIterator
                     | Host::StringRepeatReceiver
                     | Host::ToNumber
@@ -3031,8 +3039,8 @@ impl Builtin {
             }
             Host::RegExpStringInput => {
                 let text = runtime.regexp_string(first, site)?;
-                let input = text.try_string_units(crate::interpreter::HOST_STRING_LIMIT)?;
-                return Ok(RuntimeValue::String(input.into_owned().into()));
+                // A longer rope stays one; the matcher reads its leaves.
+                return Ok(RegExpSubject::new(&text)?.value());
             }
             Host::RegExpTestResult => {
                 if first.as_scalar().is_some_and(Word::is_null) {
@@ -3086,13 +3094,15 @@ impl Builtin {
                         site,
                     ));
                 }
-                let RuntimeValue::String(input) = argument(args, 1) else {
+                let input @ (RuntimeValue::String(_) | RuntimeValue::Rope(_)) = argument(args, 1)
+                else {
                     return Err(runtime.throw_type_error(
                         "Builtin RegExp exec can only be called on a RegExp object",
                         site,
                     ));
                 };
-                return RuntimeValue::Object(object.clone()).regex_test(input, self.offset);
+                let input = RegExpSubject::new(input)?;
+                return RuntimeValue::Object(object.clone()).regex_test(&input, self.offset);
             }
             Host::RegExpCompileReceiver => {
                 let refusal = match first {
