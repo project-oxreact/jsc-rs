@@ -578,7 +578,7 @@ enum TableMethod {
 impl Runtime<'_> {
     /// The text of a descriptor field the engine runs `ToString` on, or
     /// `None` when it is a plain object, whose text is no type name.
-    fn wasm_table_text(&self, value: &R, site: Site<'_>) -> Result<Option<String>, Error> {
+    pub(super) fn wasm_table_text(&self, value: &R, site: Site<'_>) -> Result<Option<String>, Error> {
         if let R::Symbol(_) = value {
             return Err(self.throw_type_error("Cannot convert a symbol to a string", site));
         }

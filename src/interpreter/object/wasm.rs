@@ -887,8 +887,10 @@ impl ObjectRef {
             let Some(name) = name.as_deref() else {
                 return Ok(None);
             };
+            // `__proto__` is an accessor of `Object.prototype`.
             if !self.wasm_shared_name(name)
                 || is_conversion_name(name)
+                || name == "__proto__"
                 || self.wasm_is_own(&PropertyKey::string(key))?
             {
                 return Ok(None);
@@ -1378,7 +1380,7 @@ impl Runtime<'_> {
     /// The cell of a module of valid `bytes`, which it reserves.
     fn wasm_new_module(&self, bytes: Vec<u8>, site: Site<'_>) -> Result<ObjectRef, Error> {
         if bytes.len() > MAX_MODULE_BYTES {
-            return Err(self.wasm_refuse(site));
+            return Err(self.wasm_out_of_memory(site));
         }
         let realm = self.realm();
         if !realm.reserve(bytes.len())? {
@@ -1690,12 +1692,7 @@ impl Runtime<'_> {
         let mut wide = false;
         let address = field("address")?;
         if !is_undefined(&address) {
-            if matches!(address, R::Object(_)) {
-                return Err(self.wasm_refuse(site));
-            }
-            let text = address.to_js_string();
-            let text = text.as_utf16().map(String::from_utf16_lossy);
-            match text.as_deref() {
+            match self.wasm_table_text(&address, site)?.as_deref() {
                 Some("i32") => {}
                 Some("i64") if Feature::Memory64.enabled() => wide = true,
                 Some("i64") => {
@@ -2471,7 +2468,7 @@ impl Runtime<'_> {
                 .inspect_err(|_| realm.unreserve(reserved))?
             {
                 realm.unreserve(reserved);
-                return Err(self.wasm_refuse(site));
+                return Err(self.wasm_out_of_memory(site));
             }
             reserved += bytes;
         }
@@ -2599,6 +2596,9 @@ impl Runtime<'_> {
             InstantiateError::Invalid(error) => {
                 self.wasm_error("CompileError", &error.to_string(), site)
             }
+            // What this engine cannot hold is out of memory, as it is when
+            // the pinned engine cannot allocate it.
+            InstantiateError::Limit(_) => self.wasm_out_of_memory(site),
             _ => self.wasm_refuse(site),
         }
     }
