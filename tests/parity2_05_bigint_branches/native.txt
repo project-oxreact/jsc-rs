@@ -1,0 +1,38 @@
+string 2 bigint 2 0101 0101 1010 eh
+number 2 bigint 2 0101 0101 1010 eh
+bigint 2 number 2 0101 0101 1010 eh
+bigint 2 string 2 0101 0101 1010 eh
+number 1 bigint 2 1100 1100 0011 lef
+bigint 2 number 1 0011 0011 1100 gh
+number 3 bigint 2 0011 0011 1100 gh
+bigint 1 string x 0000 0000 1111 
+string x bigint 1 0000 0000 1111 
+bigint 1 number NaN 0000 0000 1111 
+number NaN bigint 1 0000 0000 1111 
+undefined undefined bigint 1 0000 0000 1111 
+bigint 1 undefined undefined 0000 0000 1111 
+object null bigint 0 0101 0101 1010 eh
+boolean true bigint 1 0101 0101 1010 eh
+bigint 2 bigint 2 0101 0101 1010 eh
+bigint 1 bigint 2 1100 1100 0011 lef
+10
+11
+10
+0101
+0101
+0101
+0101
+1100
+0011
+0011
+0000
+0000
+0000
+0000
+0000
+0000
+0101
+0101
+0101
+1100
+000001

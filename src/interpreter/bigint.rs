@@ -69,7 +69,12 @@ fn string_to_bigint(value: &R) -> Option<BigInt> {
 /// string yields `undefined`, which the caller treats as an unordered pair.
 fn bigint_ordering(op: &str, ordering: Option<Ordering>) -> bool {
     let Some(ordering) = ordering else {
-        return matches!(op, "neq" | "nstricteq");
+        // An unorderable pair is not less, equal or greater, so every negated
+        // branch is taken.
+        return matches!(
+            op,
+            "neq" | "nstricteq" | "nless" | "nlesseq" | "ngreater" | "ngreatereq"
+        );
     };
     match op {
         "eq" | "stricteq" => ordering == Ordering::Equal,
@@ -114,10 +119,11 @@ fn reverse_ordering_op(op: &str) -> &str {
         "lesseq" => "greatereq",
         "greater" => "less",
         "greatereq" => "lesseq",
-        "nless" => "ngreatereq",
-        "nlesseq" => "ngreater",
-        "ngreater" => "nlesseq",
-        "ngreatereq" => "nless",
+        // `!(a < b)` is `!(b > a)`, and so on.
+        "nless" => "ngreater",
+        "nlesseq" => "ngreatereq",
+        "ngreater" => "nless",
+        "ngreatereq" => "nlesseq",
         other => other,
     }
 }
