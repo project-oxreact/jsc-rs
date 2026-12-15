@@ -98,7 +98,7 @@ fn native_static_member_order_and_receivers() {
 fn native_replaced_static_functions() {
     parity2_03_support::compare("tests/parity2_03/replaced_static.c", 13);
     parity2_03_support::compare("tests/parity2_03/accessor_statics.c", 2750);
-    parity2_03_support::compare("tests/parity2_03/static_traps.c", 35);
+    parity2_03_support::compare("tests/parity2_03/static_traps.c", 40);
 }
 
 #[test]

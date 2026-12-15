@@ -28,6 +28,8 @@ int main(void) {
         "Object.prototype.hasOwnProperty.call(new Proxy(p, {}), 'answer')",
         "new Proxy(p, {}).__lookupGetter__('answer')",
         "Reflect.ownKeys(new Proxy(p, {preventExtensions(t) { return Reflect.preventExtensions(t) }}))",
+        "var q = {m() { return super.answer }}; Object.setPrototypeOf(q, new Proxy(p, {})); q.m()",
+        "var q = {m() { return super.answer }}; Object.setPrototypeOf(q, new Proxy(p, {get(t, k, r) { log.push('T'); return Reflect.get(t, k, r) }})); q.m()",
     };
     for (int i = 0; i < 2; i++)
         for (unsigned j = 0; j < sizeof ops / sizeof *ops; j++) {
