@@ -621,7 +621,6 @@ impl Table {
                 let expected = crate::wasm_module::types::rename(ty, |i| types.id(i));
                 ty.coarse() == Some(ValueType::Ref(self.element))
                     && !matches!(ty, ValType::NullableFuncRef(_) | ValType::NonNullFuncRef(_))
-                    && !ty.is_exception()
                     && exact_element(expected) == self.exact
             }
             _ => false,

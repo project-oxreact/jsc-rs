@@ -1527,7 +1527,7 @@ impl Instance {
                         .get(i)
                         .ok_or_else(|| inconsistent("table signature"))?,
                 ),
-                ty if ty.is_ref() && !ty.is_exception() => None,
+                ty if ty.is_ref() => None,
                 _ => return Err(unsupported("non-defaultable table")),
             };
             let fill = match table.init {

@@ -2034,6 +2034,21 @@ impl Runtime<'_> {
                 site,
             ));
         }
+        if data
+            .global
+            .exact()
+            .is_some_and(wasm_module::ValType::is_exception)
+        {
+            return Err(self.throw_type_error(
+                match function {
+                    WasmFunction::GlobalSetValue | WasmFunction::GlobalSetCheck => {
+                        "Cannot set value of exnref global"
+                    }
+                    _ => "Cannot get value of exnref global",
+                },
+                site,
+            ));
+        }
         match function {
             WasmFunction::GlobalSetCheck => Ok(Word::from_u32(match ty {
                 ValueType::Ref(_) => 0,
@@ -2265,6 +2280,7 @@ impl Runtime<'_> {
                     }
                     offered.globals.push((index, object.clone()));
                 } else if !ty.mutable
+                    && !ty.precise.is_exception()
                     && let ValueType::Ref(element) = ty.value
                 {
                     // A plain value of an immutable reference import: any

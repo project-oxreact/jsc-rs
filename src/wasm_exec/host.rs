@@ -772,6 +772,8 @@ impl Linker {
             Some(Entry::Global(GlobalSource::Plain(function))) if funcref => {
                 Ok((Rc::new(Cell::new(NULL_REF)), Some(function.clone())))
             }
+            // Only a `WebAssembly.Global` gives an exception reference.
+            _ if ty.precise.is_exception() => Err(global_error(module, name, "cannot be exnref")),
             Some(Entry::Global(GlobalSource::Value(value)))
                 if matches!(ty.value, ValueType::Ref(_)) =>
             {

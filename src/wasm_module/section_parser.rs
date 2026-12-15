@@ -205,10 +205,6 @@ impl<'a> SectionParser<'_, 'a> {
         error(ErrorKind::Malformed, self.position(), message)
     }
 
-    fn unsupported(&self, message: impl Into<String>) -> Error {
-        error(ErrorKind::Unsupported, self.position(), message)
-    }
-
     /// Moves over `length` bytes without reading them. The caller has checked
     /// that they exist.
     fn skip(&mut self, length: usize) {
@@ -470,9 +466,6 @@ impl<'a> SectionParser<'_, 'a> {
             Some(_) => false,
         };
         let element_type = match self.read_type() {
-            Some(ty) if ty.is_exception() => {
-                return Err(self.unsupported("exception tables"));
-            }
             Some(ty) if ty.is_ref() => ty,
             Some(other) => {
                 return Err(self.malformed(format!(
@@ -550,9 +543,6 @@ impl<'a> SectionParser<'_, 'a> {
 
     fn parse_global_type(&mut self) -> ParseResult<GlobalType> {
         let precise = self.value_type(|| "can't get Global's value type".into())?;
-        if precise.is_exception() {
-            return Err(self.unsupported("exception globals are not supported"));
-        }
         // A vector is held in two `i64` halves; `precise` says which this is.
         let value = precise.coarse().unwrap_or(ValueType::I64);
         let Some(mutability) = self.reader.parse_uint8() else {
@@ -855,7 +845,6 @@ impl<'a> SectionParser<'_, 'a> {
     /// A reference type for an element segment (`parseRefType`).
     fn parse_element_ref_type(&mut self) -> ParseResult<ValType> {
         match self.read_type() {
-            Some(ty) if ty.is_exception() => Err(self.unsupported("exception element segments")),
             Some(ty) if ty.is_ref() => Ok(ty),
             _ => Err(self.malformed("can't parse reftype in elem section")),
         }

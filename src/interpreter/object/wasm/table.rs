@@ -911,6 +911,14 @@ impl Runtime<'_> {
         let realm = self.realm();
         let first = args.first().unwrap_or(&UNDEFINED);
         let length = table.len();
+        // Script sees the length of an exception table and no element of it.
+        let opaque = table
+            .exact()
+            .is_some_and(crate::wasm_module::ValType::is_exception);
+        let refused = |name: &str| {
+            let message = format!("Table.{name} cannot handle exnref table");
+            self.throw_type_error(&message, site)
+        };
         let entry_value = |value: &R| {
             if !table.nullable() && value.as_scalar().is_some_and(Word::is_null) {
                 return Err(self.throw_type_error(MISMATCH, site));
@@ -943,6 +951,9 @@ impl Runtime<'_> {
                         site,
                     ));
                 }
+                if opaque {
+                    return Err(refused("get"));
+                }
                 let entry = table.get(index).ok_or(Error::Heap)?;
                 realm.table_js(entry, receiver, &data)
             }
@@ -955,6 +966,9 @@ impl Runtime<'_> {
                         "WebAssembly.Table.prototype.set expects an integer less than the length of the table",
                         site,
                     ));
+                }
+                if opaque {
+                    return Err(refused("set"));
                 }
                 let value = match args.get(1) {
                     Some(value) => entry_value(value)?,
@@ -969,6 +983,12 @@ impl Runtime<'_> {
                 let delta = self.wasm_address(&first, wide, site)?;
                 let delta = u32::try_from(delta).unwrap_or(u32::MAX);
                 let fill = match args.get(1) {
+                    Some(value) if opaque => {
+                        if !value.as_scalar().is_some_and(Word::is_null) {
+                            return Err(refused("grow"));
+                        }
+                        wasm_exec::Value::ExternRef(None)
+                    }
                     Some(value) => entry_value(value)?,
                     None if !table.nullable()=>return Err(self.throw_type_error("WebAssembly.Table.prototype.grow requires the second argument for non-defaultable table type",site)),
                     None => self.wasm_table_default_of(table, site)?,
