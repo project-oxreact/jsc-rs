@@ -20,6 +20,9 @@ pub(super) enum Want {
     List(&'static str, R),
 }
 
+/// The name under which the copy of a source buffer is kept.
+const SOURCE: &str = "source bytes";
+
 /// The marker of an error that says a construction has to wait.
 const WAITING: &str = "wasm wait";
 
@@ -44,6 +47,10 @@ impl Runtime<'_> {
         if let Some(value) = self.wasm_known(name) {
             return Ok(value);
         }
+        // A proxy runs its traps in a frame, like a getter.
+        if object.is_proxy() {
+            return Err(self.wasm_suspend_construction(Want::Get(object.clone(), name)));
+        }
         match object.get(&units(name)) {
             Ok(value) => {
                 let fields = &self.realm().wasm.fields;
@@ -61,6 +68,26 @@ impl Runtime<'_> {
         let fields = self.realm().wasm.fields.borrow();
         let found = fields.iter().find(|(known, _)| *known == name);
         found.map(|(_, value)| value.clone())
+    }
+
+    /// The bytes of the source argument, copied once: a later read of the
+    /// options may run script that changes or detaches the buffer.
+    pub(super) fn wasm_kept_source(
+        &self,
+        value: &R,
+        options: bool,
+        site: Site<'_>,
+    ) -> Result<Vec<u8>, Error> {
+        if let Some(R::String(kept)) = self.wasm_known(SOURCE) {
+            return Ok(kept.iter().map(|&unit| unit as u8).collect());
+        }
+        let bytes = self.wasm_source(value, site)?;
+        if options {
+            let kept: Vec<u16> = bytes.iter().map(|&byte| u16::from(byte)).collect();
+            let fields = &self.realm().wasm.fields;
+            fields.borrow_mut().push((SOURCE, R::String(kept.into())));
+        }
+        Ok(bytes)
     }
 
     /// `value`, made primitive for a number if it is an object. `name` tells

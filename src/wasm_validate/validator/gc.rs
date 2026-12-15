@@ -552,6 +552,15 @@ impl<'m> Validator<'_, 'm, '_> {
                     Heap::Gc(_) => (Heap::Gc(GcHeap::Any), "a subtype of anyref"),
                 };
                 if !types::heap_matches(source, top, &self.module.type_defs) {
+                    // The engine names `ref.cast` for both instructions when
+                    // the target is an abstract type of the `any` hierarchy.
+                    let concrete =
+                        matches!(heap, Heap::Gc(GcHeap::StructType(_) | GcHeap::ArrayType(_)));
+                    let name = if top == Heap::Gc(GcHeap::Any) && !concrete {
+                        "ref.cast"
+                    } else {
+                        name
+                    };
                     return Err(self.invalid(format!(
                         "{name} to type {} expected {expected}",
                         value.describe()

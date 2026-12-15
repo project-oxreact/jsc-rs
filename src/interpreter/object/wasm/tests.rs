@@ -167,22 +167,22 @@ fn requests_let_go_of_the_handles_they_pinned() {
     assert_eq!(PINNED.with(Cell::get), before);
 }
 
-/// Past the bound on pending requests the call is refused, with what it pinned given back.
+/// Past the bound on pending requests the call is rejected, with what it pinned given back.
 #[test]
 fn a_request_refused_for_the_bound_lets_go_of_what_it_pinned() {
     let before = PINNED.with(Cell::get);
     let source = format!(
         "{MODULES}{REFERENCES}
          var taker = new WebAssembly.Module(TAKER), shared = new WebAssembly.Global({{ value: 'externref', mutable: true }});
-         for (var i = 0; i < 4200; i++) WebAssembly.instantiate(taker, {{ e: {{ x: 'pending' + i, m: shared }} }});"
+         for (var i = 0; i < 4200; i++) WebAssembly.instantiate(taker, {{ e: {{ x: 'pending' + i, m: shared }} }}).then(null, function (e) {{ print(e.name) }});"
     );
+    let mut rejected = 0;
     let result = compile(&source.encode_utf16().collect::<Vec<_>>())
         .unwrap()
-        .execute_value_with_output(100_000_000, |_| {});
-    assert!(
-        matches!(result, Err(crate::interpreter::Error::Unsupported { .. })),
-        "{result:?}"
-    );
+        .execute_value_with_output(100_000_000, |_| rejected += 1);
+    // The request is rejected with a `RangeError`, as an asynchronous call's failures are.
+    assert!(result.is_ok(), "{result:?}");
+    assert!(rejected > 0);
     assert_eq!(PINNED.with(Cell::get), before);
 }
 

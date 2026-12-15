@@ -247,7 +247,7 @@ impl Runtime<'_> {
                 realm.unreserve(linking.reserved);
                 realm.extern_unpin(pins);
             }
-            return Err(self.wasm_refuse(site));
+            return Err(self.wasm_out_of_memory(site));
         }
         realm
             .wasm
@@ -280,8 +280,10 @@ impl Runtime<'_> {
     ) -> Result<R, Error> {
         self.wasm_not_constructor(construct, site)?;
         let promise = self.wasm_promise()?;
+        let options = matches!(args.get(1), Some(R::Object(_)));
+        let first = args.first().unwrap_or(&UNDEFINED);
         let checked = self
-            .wasm_source(args.first().unwrap_or(&UNDEFINED), site)
+            .wasm_kept_source(first, options, site)
             .and_then(|bytes| {
                 let options = self.wasm_options(args, "compile", site)?;
                 Ok((bytes, options))

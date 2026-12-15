@@ -10,8 +10,7 @@
 //!     cargo test --test wasm_ref_global_vm -- --include-ignored
 //! ```
 
-use jsc_rs::compiler::{Error as CompileError, compile};
-use jsc_rs::interpreter::Error;
+use jsc_rs::compiler::compile;
 use std::process::Command;
 
 /// The programs both shells run: the modules and helpers, then one independent statement per
@@ -44,17 +43,6 @@ fn lines(source: &str) -> Vec<String> {
         })
         .unwrap();
     out
-}
-
-fn refused(source: &str) -> bool {
-    match compile(&source.encode_utf16().collect::<Vec<_>>()) {
-        Err(CompileError::Unsupported { .. } | CompileError::Binding { .. }) => true,
-        Err(other) => panic!("{source}: {other:?}"),
-        Ok(script) => matches!(
-            script.execute_value(100_000_000),
-            Err(Error::Unsupported { .. })
-        ),
-    }
 }
 
 #[test]
@@ -172,11 +160,16 @@ fn what_a_global_holds_survives_collections_and_cycles() {
     check(4);
 }
 
-/// Programs that run natively and require an unsupported interface here.
-const REFUSED: &[&str] = &[
-    // A script's own getter on what the constructor or the import reads would have to run.
-    "new WebAssembly.Global({ get value() { return 'externref' } })",
-    "new WebAssembly.Global({ value: 'externref', get mutable() { return true } }, 1)",
+/// Paths that were refused before, with what the pinned shell prints for them.
+const FORMERLY_REFUSED: &[(&str, &str)] = &[
+    (
+        "new WebAssembly.Global({ get value() { return 'externref' } })",
+        "",
+    ),
+    (
+        "new WebAssembly.Global({ value: 'externref', get mutable() { return true } }, 1)",
+        "",
+    ),
 ];
 
 #[test]
@@ -194,9 +187,9 @@ fn reference_signatures_and_getters_are_observable() {
 }
 
 #[test]
-fn unsupported_paths_fail_explicitly() {
-    for &body in REFUSED {
-        assert!(refused(&program(body)), "{body}");
+fn formerly_refused_paths_print_what_the_native_shell_printed() {
+    for &(body, expected) in FORMERLY_REFUSED {
+        assert_eq!(lines(&program(body)).join("\n"), expected, "{body}");
     }
 }
 
@@ -266,12 +259,11 @@ fn handles_of_dead_globals_are_given_back() {
 
 #[test]
 fn more_values_held_at_once_than_the_realm_has_handles_for_are_refused() {
-    let source = program(
-        "var held = [];
+    let body = "var held = [];
          for (var i = 0; i < 140000; i++) held.push(G('externref', true, { i: i }));
-         print(held.length);",
-    );
-    assert!(refused(&source));
+         print(held.length);";
+    let wrapped = format!("try {{ {body} }} catch (e) {{ print(e.name) }}");
+    assert_eq!(lines(&program(&wrapped)), ["RangeError"]);
 }
 
 /// A handle names one value at a time: instances and globals that come and go while others hold
@@ -378,18 +370,14 @@ fn native_programs() {
     }
 }
 
-/// What this engine refuses is what the native shell runs, so each refusal marks a real gap.
 #[test]
 #[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
-fn native_runs_what_this_engine_refuses() {
+fn native_runs_the_formerly_refused_paths_the_same() {
     let (native, library) = live_binaries();
-    for &body in REFUSED {
-        // The native shell runs the program to its end, whatever it throws.
-        let wrapped =
-            format!("try {{ {body} }} catch (e) {{ print('threw', e.name) }}\nprint('done')");
-        let file = program_file(&program(&wrapped));
+    for &(body, expected) in FORMERLY_REFUSED {
+        let file = program_file(&program(body));
         let output = run_program(&native, Some(&library), &file, &[]);
         std::fs::remove_file(&file).expect("remove the program");
-        assert!(output.ends_with("done\n"), "{body}: {output}");
+        assert_eq!(output.trim_end_matches('\n'), expected, "{body}");
     }
 }

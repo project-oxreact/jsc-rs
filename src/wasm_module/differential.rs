@@ -176,11 +176,6 @@ fn check_corpus_case(case: &Case, native: &Native) -> Option<String> {
     let rust = parse(&case.bytes);
     match (&case.expect, &rust, native) {
         (Expect::Ok, Ok(_), Native::Valid) => None,
-        (Expect::Unsupported, Err(error), Native::Valid)
-            if error.kind == ErrorKind::Unsupported =>
-        {
-            None
-        }
         (Expect::Malformed(_), Err(error), Native::Structural { offset, message })
             if error.kind == ErrorKind::Malformed
                 && error.offset == *offset

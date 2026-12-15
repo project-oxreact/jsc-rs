@@ -1,0 +1,359 @@
+== control
+accepted true
+rejected CompileError: WebAssembly.Module doesn't parse at byte 3: br / br_if's target 9 exceeds control stack size 1, in function at index 0
+rejected CompileError: WebAssembly.Module doesn't validate:  block with type: () -> [I32] returns: 1 but stack has: 0 values, in function at index 2
+trapping unreachable RuntimeError: Unreachable code should not be executed
+roundtrip br_table [10 20 30 30]
+roundtrip loop [0 1 5050]
+roundtrip if [2 1]
+roundtrip nop 5
+== call
+accepted true
+rejected CompileError: WebAssembly.Module doesn't parse at byte 3: function index 99 exceeds function index space 4, in function at index 3
+rejected CompileError: WebAssembly.Module doesn't parse at byte 6: call_indirect's signature index 5 exceeds known signatures 2, in function at index 2
+trapping signature RuntimeError: call_indirect to a signature that does not match
+trapping null RuntimeError: call_indirect to a signature that does not match
+trapping bounds RuntimeError: Out of bounds call_indirect
+roundtrip indirect 6
+roundtrip direct 42
+== parametric
+accepted true
+rejected CompileError: WebAssembly.Module doesn't validate: select result types must match, got I32 and I64, in function at index 0
+rejected CompileError: WebAssembly.Module doesn't parse at byte 2: can't pop empty stack in can't drop on empty stack, in function at index 2
+trapping after drop RuntimeError: Division by zero
+roundtrip select [1 2]
+roundtrip select t [-1n 4611686018427387904n]
+== variable
+accepted true
+rejected CompileError: WebAssembly.Module doesn't validate: set_global 1 is immutable, in function at index 0
+rejected CompileError: WebAssembly.Module doesn't validate: attempt to use unknown local 9, the number of locals is 2, in function at index 1
+trapping after set RuntimeError: Unreachable code should not be executed
+roundtrip global -5
+roundtrip tee 42
+roundtrip effect before trap -5
+roundtrip const 5n
+== table
+accepted true
+rejected CompileError: WebAssembly.Module doesn't validate: table.set value to type I32 expected (ref null extern), in function at index 1
+rejected CompileError: WebAssembly.Module doesn't validate: table index 7 is invalid, limit is 2, in function at index 2
+trapping get RuntimeError: Out of bounds table access
+trapping set RuntimeError: Out of bounds table access
+trapping fill RuntimeError: Out of bounds table access
+trapping copy RuntimeError: Out of bounds table access
+trapping init RuntimeError: Out of bounds table access
+roundtrip identity true
+roundtrip size 2
+roundtrip grow [13 14]
+roundtrip fill and copy true
+roundtrip init [0 0 1]
+roundtrip drop "dropped"
+roundtrip init after drop RuntimeError: Out of bounds table access
+== memory load and store
+accepted true
+rejected CompileError: WebAssembly.Module doesn't parse at byte 5: byte alignment 8 exceeds load's natural alignment 4, in function at index 0
+rejected CompileError: WebAssembly.Module doesn't validate: I32Load pointer type mismatch, in function at index 0
+trapping load RuntimeError: Out of bounds memory access
+trapping load high RuntimeError: Out of bounds memory access
+trapping store RuntimeError: Out of bounds memory access
+trapping nothing written 0
+roundtrip loads [-2088599168 -8681104427521506944n -7.670445022226018e-37 -2.081576000531694e-272 -128 128 -32384 33152 -128n 128n -32384n 33152n -2088599168n 2206368128n]
+roundtrip stores [4275878552n -81985529216486895n 3217031168n -4613937818241073152n 152n 47768n 17n 12817n 1985229329n]
+roundtrip nan bits 2143289344
+== bulk memory
+accepted true
+rejected CompileError: WebAssembly.Module doesn't validate: data segment index 0 is invalid, limit is 0, in function at index 4
+rejected CompileError: WebAssembly.Module doesn't validate: data segment index 5 is invalid, limit is 1, in function at index 5
+trapping fill RuntimeError: Out of bounds memory access
+trapping copy RuntimeError: Out of bounds memory access
+trapping init RuntimeError: Out of bounds memory access
+roundtrip size 1
+roundtrip init 67305985
+roundtrip fill 2880154539
+roundtrip copy 16843009
+roundtrip grow [-1 2 -1]
+roundtrip drop "dropped"
+roundtrip init after drop RuntimeError: Out of bounds memory access
+== i32
+accepted true
+rejected CompileError: WebAssembly.Module doesn't validate: I32Add right value type mismatch, in function at index 0
+trapping div zero RuntimeError: Division by zero
+trapping div overflow RuntimeError: Integer overflow
+trapping rem zero RuntimeError: Division by zero
+roundtrip binary 106 [0 -1 7 -2147483648 -1 -2 6 2147483647 7 6 14 -2147483641 -2147483648 2147483647 -2147483641 0]
+roundtrip binary 107 [0 1 -7 -2147483648 -1 0 -8 2147483647 7 8 0 -2147483641 -2147483648 -2147483647 2147483641 0]
+roundtrip binary 108 [0 0 0 0 0 1 -7 -2147483648 0 -7 49 -2147483648 0 -2147483648 -2147483648 0]
+roundtrip binary 109 ["trap" 0 0 0 "trap" 1 0 0 "trap" -7 1 0 "trap" "trap" -306783378 1]
+roundtrip binary 110 ["trap" 0 0 0 "trap" 1 613566756 1 "trap" 0 1 0 "trap" 0 306783378 1]
+roundtrip binary 111 ["trap" 0 0 0 "trap" 0 -1 -1 "trap" 0 0 7 "trap" 0 -2 0]
+roundtrip binary 112 ["trap" 0 0 0 "trap" 0 3 2147483647 "trap" 7 0 7 "trap" -2147483648 2 0]
+roundtrip binary 113 [0 0 0 0 0 -1 7 -2147483648 0 7 7 0 0 -2147483648 0 -2147483648]
+roundtrip binary 114 [0 -1 7 -2147483648 -1 -1 -1 -1 7 -1 7 -2147483641 -2147483648 -1 -2147483641 -2147483648]
+roundtrip binary 115 [0 -1 7 -2147483648 -1 0 -8 2147483647 7 -8 0 -2147483641 -2147483648 2147483647 -2147483641 0]
+roundtrip binary 116 [0 0 0 0 -1 -2147483648 -128 -1 7 -2147483648 896 7 -2147483648 0 0 -2147483648]
+roundtrip binary 117 [0 0 0 0 -1 -1 -1 -1 7 0 0 7 -2147483648 -1 -16777216 -2147483648]
+roundtrip binary 118 [0 0 0 0 -1 1 33554431 -1 7 0 0 7 -2147483648 1 16777216 -2147483648]
+roundtrip binary 119 [0 0 0 0 -1 -1 -1 -1 7 -2147483645 896 7 -2147483648 1073741824 64 -2147483648]
+roundtrip binary 120 [0 0 0 0 -1 -1 -1 -1 7 14 234881024 7 -2147483648 1 16777216 -2147483648]
+roundtrip unary 103 [32 0 29 0]
+roundtrip unary 104 [32 0 0 31]
+roundtrip unary 105 [0 32 3 1]
+roundtrip comparisons ["1000010000100001" "0111101111011110" "0010101000001110" "0111000001010100" "0101000111010000" "0000101110001010" "1010111000101111" "1111010001110101" "1101010111110001" "1000111110101011"]
+== i64
+accepted true
+rejected CompileError: WebAssembly.Module doesn't validate: I64Add right value type mismatch, in function at index 0
+trapping div zero RuntimeError: Division by zero
+trapping div overflow RuntimeError: Integer overflow
+trapping rem zero RuntimeError: Division by zero
+roundtrip binary 124 [0n -1n 7n -9223372036854775808n -1n -2n 6n 9223372036854775807n 7n 6n 14n -9223372036854775801n -9223372036854775808n 9223372036854775807n -9223372036854775801n 0n]
+roundtrip binary 125 [0n 1n -7n -9223372036854775808n -1n 0n -8n 9223372036854775807n 7n 8n 0n -9223372036854775801n -9223372036854775808n -9223372036854775807n 9223372036854775801n 0n]
+roundtrip binary 126 [0n 0n 0n 0n 0n 1n -7n -9223372036854775808n 0n -7n 49n -9223372036854775808n 0n -9223372036854775808n -9223372036854775808n 0n]
+roundtrip binary 127 ["trap" 0n 0n 0n "trap" 1n 0n 0n "trap" -7n 1n 0n "trap" "trap" -1317624576693539401n 1n]
+roundtrip binary 128 ["trap" 0n 0n 0n "trap" 1n 2635249153387078802n 1n "trap" 0n 1n 0n "trap" 0n 1317624576693539401n 1n]
+roundtrip binary 129 ["trap" 0n 0n 0n "trap" 0n -1n -1n "trap" 0n 0n 7n "trap" 0n -1n 0n]
+roundtrip binary 130 ["trap" 0n 0n 0n "trap" 0n 1n 9223372036854775807n "trap" 7n 0n 7n "trap" -9223372036854775808n 1n 0n]
+roundtrip binary 131 [0n 0n 0n 0n 0n -1n 7n -9223372036854775808n 0n 7n 7n 0n 0n -9223372036854775808n 0n -9223372036854775808n]
+roundtrip binary 132 [0n -1n 7n -9223372036854775808n -1n -1n -1n -1n 7n -1n 7n -9223372036854775801n -9223372036854775808n -1n -9223372036854775801n -9223372036854775808n]
+roundtrip binary 133 [0n -1n 7n -9223372036854775808n -1n 0n -8n 9223372036854775807n 7n -8n 0n -9223372036854775801n -9223372036854775808n 9223372036854775807n -9223372036854775801n 0n]
+roundtrip binary 134 [0n 0n 0n 0n -1n -9223372036854775808n -128n -1n 7n -9223372036854775808n 896n 7n -9223372036854775808n 0n 0n -9223372036854775808n]
+roundtrip binary 135 [0n 0n 0n 0n -1n -1n -1n -1n 7n 0n 0n 7n -9223372036854775808n -1n -72057594037927936n -9223372036854775808n]
+roundtrip binary 136 [0n 0n 0n 0n -1n 1n 144115188075855871n -1n 7n 0n 0n 7n -9223372036854775808n 1n 72057594037927936n -9223372036854775808n]
+roundtrip binary 137 [0n 0n 0n 0n -1n -1n -1n -1n 7n -9223372036854775805n 896n 7n -9223372036854775808n 4611686018427387904n 64n -9223372036854775808n]
+roundtrip binary 138 [0n 0n 0n 0n -1n -1n -1n -1n 7n 14n 1008806316530991104n 7n -9223372036854775808n 1n 72057594037927936n -9223372036854775808n]
+roundtrip unary 121 [64n 0n 61n 0n]
+roundtrip unary 122 [64n 0n 0n 63n]
+roundtrip unary 123 [0n 64n 3n 1n]
+roundtrip comparisons ["1000010000100001" "0111101111011110" "0010101000001110" "0111000001010100" "0101000111010000" "0000101110001010" "1010111000101111" "1111010001110101" "1101010111110001" "1000111110101011"]
+== f32
+accepted true
+rejected CompileError: WebAssembly.Module doesn't validate: F32Add right value type mismatch, in function at index 0
+trapping converted nan RuntimeError: Out of bounds Trunc operation
+roundtrip binary 146 [-0 1.5 -2.5 Infinity NaN 1.5 3 -1 Infinity NaN -2.5 -1 -5 Infinity NaN Infinity Infinity Infinity Infinity NaN NaN NaN NaN NaN NaN]
+roundtrip binary 147 [0 -1.5 2.5 -Infinity NaN 1.5 0 4 -Infinity NaN -2.5 -4 0 -Infinity NaN Infinity Infinity Infinity NaN NaN NaN NaN NaN NaN NaN]
+roundtrip binary 148 [0 -0 0 NaN NaN -0 2.25 -3.75 Infinity NaN 0 -3.75 6.25 -Infinity NaN NaN Infinity -Infinity Infinity NaN NaN NaN NaN NaN NaN]
+roundtrip binary 149 [NaN -0 0 -0 NaN -Infinity 1 -0.6000000238418579 0 NaN Infinity -1.6666666269302368 1 -0 NaN -Infinity Infinity -Infinity NaN NaN NaN NaN NaN NaN NaN]
+roundtrip binary 150 [-0 -0 -2.5 -0 NaN -0 1.5 -2.5 1.5 NaN -2.5 -2.5 -2.5 -2.5 NaN -0 1.5 -2.5 Infinity NaN NaN NaN NaN NaN NaN]
+roundtrip binary 151 [-0 1.5 -0 Infinity NaN 1.5 1.5 1.5 Infinity NaN -0 1.5 -2.5 Infinity NaN Infinity Infinity Infinity Infinity NaN NaN NaN NaN NaN NaN]
+roundtrip binary 152 [-0 0 -0 0 0 -1.5 1.5 -1.5 1.5 1.5 -2.5 2.5 -2.5 2.5 2.5 -Infinity Infinity -Infinity Infinity Infinity NaN NaN NaN NaN NaN]
+roundtrip unary 139 [0 1.5 2.5 Infinity NaN]
+roundtrip unary 140 [0 -1.5 2.5 -Infinity NaN]
+roundtrip unary 141 [-0 2 -2 Infinity NaN]
+roundtrip unary 142 [-0 1 -3 Infinity NaN]
+roundtrip unary 143 [-0 1 -2 Infinity NaN]
+roundtrip unary 144 [-0 2 -2 Infinity NaN]
+roundtrip unary 145 [-0 1.2247449159622192 NaN Infinity NaN]
+roundtrip comparisons ["1000001000001000001000000" "0111110111110111110111111" "0101000010110100000000000" "0010010100000001110000000" "1101001010111100001000000" "1010011100001001111000000"]
+== f64
+accepted true
+rejected CompileError: WebAssembly.Module doesn't validate: F64Add right value type mismatch, in function at index 0
+trapping converted nan RuntimeError: Out of bounds Trunc operation
+roundtrip binary 160 [-0 1.5 -2.5 Infinity NaN 1.5 3 -1 Infinity NaN -2.5 -1 -5 Infinity NaN Infinity Infinity Infinity Infinity NaN NaN NaN NaN NaN NaN]
+roundtrip binary 161 [0 -1.5 2.5 -Infinity NaN 1.5 0 4 -Infinity NaN -2.5 -4 0 -Infinity NaN Infinity Infinity Infinity NaN NaN NaN NaN NaN NaN NaN]
+roundtrip binary 162 [0 -0 0 NaN NaN -0 2.25 -3.75 Infinity NaN 0 -3.75 6.25 -Infinity NaN NaN Infinity -Infinity Infinity NaN NaN NaN NaN NaN NaN]
+roundtrip binary 163 [NaN -0 0 -0 NaN -Infinity 1 -0.6 0 NaN Infinity -1.6666666666666667 1 -0 NaN -Infinity Infinity -Infinity NaN NaN NaN NaN NaN NaN NaN]
+roundtrip binary 164 [-0 -0 -2.5 -0 NaN -0 1.5 -2.5 1.5 NaN -2.5 -2.5 -2.5 -2.5 NaN -0 1.5 -2.5 Infinity NaN NaN NaN NaN NaN NaN]
+roundtrip binary 165 [-0 1.5 -0 Infinity NaN 1.5 1.5 1.5 Infinity NaN -0 1.5 -2.5 Infinity NaN Infinity Infinity Infinity Infinity NaN NaN NaN NaN NaN NaN]
+roundtrip binary 166 [-0 0 -0 0 0 -1.5 1.5 -1.5 1.5 1.5 -2.5 2.5 -2.5 2.5 2.5 -Infinity Infinity -Infinity Infinity Infinity NaN NaN NaN NaN NaN]
+roundtrip unary 153 [0 1.5 2.5 Infinity NaN]
+roundtrip unary 154 [0 -1.5 2.5 -Infinity NaN]
+roundtrip unary 155 [-0 2 -2 Infinity NaN]
+roundtrip unary 156 [-0 1 -3 Infinity NaN]
+roundtrip unary 157 [-0 1 -2 Infinity NaN]
+roundtrip unary 158 [-0 2 -2 Infinity NaN]
+roundtrip unary 159 [-0 1.224744871391589 NaN Infinity NaN]
+roundtrip comparisons ["1000001000001000001000000" "0111110111110111110111111" "0101000010110100000000000" "0010010100000001110000000" "1101001010111100001000000" "1010011100001001111000000"]
+== conversion
+accepted true
+rejected CompileError: WebAssembly.Module doesn't validate: I32WrapI64 value type mismatch, in function at index 0
+trapping nan RuntimeError: Out of bounds Trunc operation
+trapping overflow RuntimeError: Out of bounds Trunc operation
+trapping negative unsigned RuntimeError: Out of bounds Trunc operation
+roundtrip trapping set "0 -1 0|0 -1 trap trap|0 trap -1294967296 trap|0 -1 trap trap|0 trap trap trap|0n -1n 2147483647n|0n 4294967295n 2147483647n|0n -1n 3000000000n trap|0n trap 3000000000n trap|0n -1n trap trap|0n trap trap trap|0 -1 2147483648|0 4294967296 2147483648|0 -1 1099511627776|0 18446744073709552000 1099511627776|0 -1.5 30000001041030970000 NaN|0 -1 2147483647|0 4294967295 2147483647|0 -1 1099511627776|0 18446744073709552000 1099511627776|0 -1.5 3000000000 NaN|0 -1077936128 1328730206 2143289344|0n -4613937818241073152n 4898233414074358656n 9221120237041090560n|0 NaN NaN|0 NaN 5.43230922487e-312"
+roundtrip saturating set "0 -1 2147483647 0|0 0 -1294967296 0|0 -1 2147483647 0|0 0 -1 0|0n -1n 3000000000n 0n|0n 0n 3000000000n 0n|0n -1n 9223372036854775807n 0n|0n 0n -1n 0n"
+== sign extension
+accepted true
+rejected CompileError: WebAssembly.Module doesn't validate: I64Extend8S value type mismatch, in function at index 2
+trapping low byte zero RuntimeError: Division by zero
+roundtrip i32 [[127 127] [-128 128] [-1 -1] [0 -32768]]
+roundtrip i64 [[-128n 128n 128n] [0n -32768n 32768n] [0n 0n -2147483648n]]
+== reference
+accepted true
+rejected CompileError: WebAssembly.Module doesn't validate: ref.is_null to type I32 expected a reference type, in function at index 2
+rejected CompileError: WebAssembly.Module doesn't validate: ref.as_non_null ref to type I32 expected a reference type, in function at index 3
+trapping as_non_null RuntimeError: ref.as_non_null to a null reference
+roundtrip null [null false 1 0]
+roundtrip identity [true true true true]
+roundtrip br_on_null [1 0]
+roundtrip br_on_non_null [1 0]
+roundtrip eq [1 0]
+== typed function reference
+accepted true
+rejected CompileError: WebAssembly.Module doesn't validate: invalid type for call_ref value, expected (ref null <func:1>) got (ref null <func:0>), in function at index 1
+rejected CompileError: WebAssembly.Module doesn't validate: invalid type for call_ref value, expected (ref null <func:0>) got I32, in function at index 1
+trapping null call_ref RuntimeError: call_ref to a null reference
+trapping null return_call_ref RuntimeError: call_ref to a null reference
+roundtrip call_ref 42
+roundtrip return_call_ref 100
+== tail call
+accepted true
+rejected CompileError: WebAssembly.Module doesn't parse at byte 3: function index 2 exceeds function index space 2, in function at index 0
+rejected CompileError: WebAssembly.Module doesn't parse at byte 5: function index 9 exceeds function index space 2, in function at index 0
+trapping return_call_indirect bounds RuntimeError: Out of bounds call_indirect
+roundtrip deep 100000
+roundtrip indirect 10
+== multi-value
+accepted true
+rejected CompileError: WebAssembly.Module doesn't validate:  block with type: (I32, I32) -> [I32, I32] returns: 2 but stack has: 1 values, in function at index 0
+rejected CompileError: WebAssembly.Module doesn't validate: Too few values on stack for block. Block expects 2, but only 1 were present. Block has signature: (I32, I32) -> [I32], in function at index 1
+trapping after swap RuntimeError: Division by zero
+roundtrip swap [2 1]
+roundtrip block 7
+roundtrip twice [1 2]
+roundtrip loop 15
+== GC struct
+accepted true
+rejected CompileError: WebAssembly.Module doesn't parse at byte 9: the field 1 can't be set because it is immutable, in function at index 2
+rejected CompileError: WebAssembly.Module doesn't parse at byte 7: struct.get field immediate 9 is out of bounds, in function at index 1
+rejected CompileError: WebAssembly.Module doesn't parse at byte 7: struct.get applied to packed array of I8 -- use struct.get_s or struct.get_u, in function at index 3
+trapping get null RuntimeError: access to a null reference
+trapping set null RuntimeError: access to a null reference
+roundtrip fields [-7 1125899906842624n -56 200 -25536]
+roundtrip set 99
+roundtrip default [0 0n]
+== GC array
+accepted true
+rejected CompileError: WebAssembly.Module doesn't validate: array.set value to type I64 expected I32, in function at index 2
+rejected CompileError: WebAssembly.Module doesn't parse at byte 8: array.get applied to packed array of I8 -- use array.get_s or array.get_u, in function at index 1
+rejected CompileError: WebAssembly.Module doesn't validate: array.new_data segment index 3 is out of bounds (maximum data segment index is 0), in function at index 6
+trapping get bounds RuntimeError: Out of bounds array.get
+trapping get null RuntimeError: access to a null reference
+trapping set bounds RuntimeError: Out of bounds array.set
+trapping fill RuntimeError: Out of bounds array.fill
+trapping copy RuntimeError: Out of bounds array.copy
+trapping new_data RuntimeError: Out of bounds or failed to allocate in array.new_data
+trapping init_data RuntimeError: Out of bounds array.init_data
+trapping new_elem RuntimeError: Out of bounds or failed to allocate in array.new_elem
+trapping init_elem RuntimeError: Out of bounds array.init_elem
+roundtrip new [255 255 255]
+roundtrip default [0 0]
+roundtrip fixed [5 6]
+roundtrip signed [250 -6]
+roundtrip set and fill [0 9 7 7]
+roundtrip copy [10 10 20 30]
+roundtrip data [0 30 40 250]
+roundtrip elem [0 0]
+== GC cast
+accepted true
+rejected CompileError: WebAssembly.Module doesn't validate: ref.cast to type (ref null extern) expected a subtype of anyref, in function at index 2
+rejected CompileError: WebAssembly.Module doesn't validate: ref.i31 value to type I64 expected I32, in function at index 0
+trapping cast string RuntimeError: ref.cast failed to cast reference to target heap type
+trapping cast null RuntimeError: ref.cast failed to cast reference to target heap type
+trapping cast struct RuntimeError: ref.cast failed to cast reference to target heap type
+roundtrip i31 [[0 0] [-1 2147483647] [1073741823 1073741823] [-1073741824 1073741824]]
+roundtrip test [[1 0] [0 0] [0 0] [0 1] [0 1]]
+roundtrip cast [7 3]
+roundtrip extern [true true true true]
+roundtrip br_on_cast [9 -1 9 -2]
+== exception
+accepted true
+rejected CompileError: WebAssembly.Module doesn't validate: rethrow doesn't refer to a catch block, in function at index 3
+rejected CompileError: WebAssembly.Module doesn't validate: Too few arguments on stack for the exception being thrown. The exception expects 1, but only 0 were present. Exception has signature: (I32) -> [], in function at index 3
+rejected CompileError: WebAssembly.Module doesn't validate: exception index 7 is invalid, limit is 1, in function at index 3
+trapping uncaught threw [object WebAssembly.Exception]
+trapping payload [true 4]
+roundtrip catch 11
+roundtrip rethrow 21
+roundtrip delegate 32
+roundtrip catch_all of a trap RuntimeError: Division by zero
+== exception reference
+accepted true
+rejected CompileError: WebAssembly.Module doesn't validate: try_table target type mismatch, in function at index 0
+rejected CompileError: WebAssembly.Module doesn't validate: throw_ref expected an exception reference, in function at index 3
+trapping throw_ref null RuntimeError: throw_ref on a null reference
+trapping rethrown threw [object WebAssembly.Exception]
+roundtrip catch 8
+roundtrip catch_ref 9
+roundtrip catch_all 12
+== SIMD
+accepted true
+rejected CompileError: WebAssembly.Module doesn't parse at byte 10: Lane index immediate is too large, saw 4, expected an ImmLaneIdx4, in function at index 17
+rejected CompileError: WebAssembly.Module doesn't validate: type mismatch for argument 1, in function at index 0
+rejected CompileError: WebAssembly.Module doesn't validate: alignment: 5 can't be larger than max alignment for simd operation: 4, in function at index 22
+trapping load RuntimeError: Out of bounds memory access
+trapping load negative RuntimeError: Out of bounds memory access
+roundtrip op 0 "1010100,1010100,4bcb0a09,3f8f0e0d"
+roundtrip op 1 "0,0,4bcb0a09,3f8f0e0d"
+roundtrip op 2 "3f8f2f17,c112b148,1a900e0c,1e1c"
+roundtrip op 3 "0,0,101,101"
+roundtrip op 4 "f1f8fcff,a3c0d6e6,bdc00000,7b3fbfbf"
+roundtrip op 5 "1fc00ff,3f002f7,5dc04e7,7c006cf"
+roundtrip op 6 "ffe8fffc,ff8fffc4,5ff0000,40780000"
+roundtrip op 7 "fc03fe01,f807fa05,3f0b0009,bf0f000d"
+roundtrip op 8 "fcfffeff,f8fffeff,3fcb0a09,bf8f0e0d"
+roundtrip op 9 "21b72243,23b9eb5d,25bca9f0,ffc00000"
+roundtrip op 10 "0,0,0,0"
+roundtrip op 11 "f1f8fcff,fff3eeef,6da0c8e7,ffc79e83"
+roundtrip op 12 "20001,40003,60005,80007"
+roundtrip op 13 "5040302,5040302,5040302,5040302"
+roundtrip op 14 "5040302,0,0,0"
+roundtrip op 15 "fcfdfeff,f8f904fb,3fc00000,bf800000"
+roundtrip op 16 "0,0,80000101,101"
+roundtrip extract -2146497011
+roundtrip splat -3
+roundtrip bitmask 32768
+roundtrip any_true 1
+roundtrip replace -77
+== atomic
+accepted true
+rejected CompileError: WebAssembly.Module doesn't parse at byte 6: byte alignment 2 does not match against atomic op's natural alignment 4, in function at index 0
+rejected CompileError: WebAssembly.Module doesn't validate: 16 pointer type mismatch, in function at index 0
+trapping unaligned RuntimeError: Unaligned memory access
+trapping bounds RuntimeError: Out of bounds memory access
+trapping unaligned rmw RuntimeError: Unaligned memory access
+roundtrip load store -2
+roundtrip rmw [3855 3858 3857 17 273 272 9]
+roundtrip cmpxchg [5 5 9]
+roundtrip i64 4294967294n
+roundtrip narrow [255 1]
+roundtrip notify and wait [0 1 2]
+roundtrip fence undefined
+== multi-memory
+accepted true
+rejected CompileError: WebAssembly.Module doesn't validate: memory index 2 is out of range, in function at index 1
+rejected CompileError: WebAssembly.Module doesn't validate: memory index 2 is out of range, in function at index 4
+trapping load RuntimeError: Out of bounds memory access
+trapping copy RuntimeError: Out of bounds memory access
+roundtrip isolation [77 0]
+roundtrip copy 77
+roundtrip fill 16843009
+roundtrip grow [2 -1 2]
+== memory64 and table64
+accepted true
+rejected CompileError: WebAssembly.Module doesn't validate: I32Load pointer type mismatch, in function at index 1
+rejected CompileError: WebAssembly.Module doesn't validate: call_indirect index to type I32 expected I64, in function at index 6
+trapping load RuntimeError: Out of bounds memory access
+trapping far load RuntimeError: Out of bounds memory access
+trapping wrapping offset RuntimeError: Out of bounds memory access
+trapping call RuntimeError: Out of bounds call_indirect
+roundtrip store 5
+roundtrip fill 16843009
+roundtrip grow [2n -1n -1n]
+roundtrip call 31
+== string builtins
+accepted true
+rejected CompileError: WebAssembly.Module doesn't parse at byte 5: call function index 0 has 2 arguments, but the expression stack currently holds 1 values, in function at index 0
+trapping not a string RuntimeError: Illegal argument
+trapping null RuntimeError: Illegal argument
+trapping index RuntimeError: Illegal argument
+roundtrip length [0 3 2]
+roundtrip code 98
+roundtrip concat "foobar"
+roundtrip from "A"
+roundtrip equals [1 0 1]
+roundtrip constant "hello"
+== promise integration
+accepted true
+rejected CompileError: WebAssembly.Module doesn't parse at byte 25: invalid function signature for 0th Import, 7 is out of range of 1 in module 'm' field 'f'
+trapping without promising SuspendError: Suspending function called outside of a promising() context
+trapping rejection "RangeError: negative"
+trapping not a function TypeError: Argument 0 must be a function
+roundtrip suspend and resume [1 43]

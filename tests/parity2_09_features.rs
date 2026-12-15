@@ -9,16 +9,6 @@ use std::process::{Command, Output};
 const FEATURES: &str = include_str!("parity2_09_features/features.js");
 const GOLDEN: &str = include_str!("parity2_09_features/features.golden");
 
-/// Features the native shell runs and this engine refuses with an error that
-/// script cannot catch.
-const REFUSED: &[&str] = &[
-    "memory64",
-    "table64",
-    "multi-memory",
-    "Memory64 descriptor",
-    "promise integration",
-];
-
 /// The reference's options, each with the program that shows it switched off.
 const OPTIONS: &str = include_str!("parity2_09_features/disabled.js");
 const OPTIONS_GOLDEN: &str = include_str!("parity2_09_features/disabled.golden");
@@ -62,28 +52,15 @@ fn run_each(shell: &Path, arguments: &[&str], check: impl Fn(&str, &Output)) {
 }
 
 #[test]
-fn each_feature_prints_what_native_printed_or_is_refused() {
-    let (_, features) = features();
-    for name in REFUSED {
-        assert!(
-            features.iter().any(|(feature, _)| feature == name),
-            "{name}"
-        );
-    }
+fn each_feature_prints_what_native_printed() {
     run_each(
         env!("CARGO_BIN_EXE_jsc").as_ref(),
         &["--max-instructions", "100000000"],
         |name, output| {
             let printed = String::from_utf8_lossy(&output.stdout);
             let errors = String::from_utf8_lossy(&output.stderr);
-            if REFUSED.contains(&name) {
-                assert!(!output.status.success(), "{name} now runs: {printed}");
-                assert!(errors.contains("Unsupported"), "{name}: {errors}");
-                assert!(recorded(name).starts_with(&*printed), "{name}: {printed}");
-            } else {
-                assert!(output.status.success(), "{name}: {errors}");
-                assert_eq!(printed, recorded(name), "{name}");
-            }
+            assert!(output.status.success(), "{name}: {errors}");
+            assert_eq!(printed, recorded(name), "{name}");
         },
     );
 }
@@ -156,7 +133,7 @@ for (var i = 0; i < 40; ++i) { kept.push(make()); print(kept.length, kept[0]());
     assert!((6..=8).contains(&lines), "{printed}");
     assert_eq!(printed.lines().last(), Some(format!("{lines} 1").as_str()));
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("Unsupported"),
+        String::from_utf8_lossy(&output.stderr).contains("RangeError: Out of memory"),
         "{output:?}"
     );
 }

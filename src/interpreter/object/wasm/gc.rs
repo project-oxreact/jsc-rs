@@ -187,7 +187,7 @@ impl Runtime<'_> {
         self.gc_intern(data, instance, &mut slots, functions.iter().copied(), site)?;
         realm
             .gc_new(layout, slots)?
-            .ok_or_else(|| self.wasm_refuse(site))
+            .ok_or_else(|| self.wasm_out_of_memory(site))
     }
 
     /// Turns the function references of the instance at `positions` of
@@ -210,7 +210,7 @@ impl Runtime<'_> {
             let handle = self
                 .realm()
                 .gc_function(data, instance, *slot)?
-                .ok_or_else(|| self.wasm_refuse(site))?;
+                .ok_or_else(|| self.wasm_out_of_memory(site))?;
             known.insert(*slot, handle);
             *slot = handle;
         }

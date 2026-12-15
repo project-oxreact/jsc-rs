@@ -621,7 +621,7 @@ impl Invocation {
                         Some(
                             realm
                                 .extern_alloc(input.clone())?
-                                .ok_or_else(|| runtime.wasm_refuse(site))?,
+                                .ok_or_else(|| runtime.wasm_out_of_memory(site))?,
                         )
                     };
                     W::ExternRef(handle)
@@ -1030,7 +1030,7 @@ impl Runtime<'_> {
         } else {
             self.realm()
                 .foreign_function(destination, instance, &function, value.object()?)?
-                .ok_or_else(|| self.wasm_refuse(site))?
+                .ok_or_else(|| self.wasm_out_of_memory(site))?
         };
         Ok(W::FuncRef(Some(index)))
     }

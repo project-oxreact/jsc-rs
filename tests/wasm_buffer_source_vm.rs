@@ -12,8 +12,7 @@
 //!     cargo test --test wasm_buffer_source_vm -- --include-ignored
 //! ```
 
-use jsc_rs::compiler::{Error as CompileError, compile};
-use jsc_rs::interpreter::Error;
+use jsc_rs::compiler::compile;
 use std::process::Command;
 
 /// The corpus: the modules and helpers, then one independent test per line.
@@ -45,17 +44,6 @@ fn lines(source: &str) -> Vec<String> {
         })
         .unwrap();
     out
-}
-
-fn refused(source: &str) -> bool {
-    match compile(&source.encode_utf16().collect::<Vec<_>>()) {
-        Err(CompileError::Unsupported { .. } | CompileError::Binding { .. }) => true,
-        Err(other) => panic!("{source}: {other:?}"),
-        Ok(script) => matches!(
-            script.execute_value(100_000_000),
-            Err(Error::Unsupported { .. })
-        ),
-    }
 }
 
 fn assert_prints(source: &str, golden: &str, what: &str) {
@@ -109,34 +97,90 @@ fn programs_print_what_the_native_shell_printed() {
     }
 }
 
-/// Programs that run natively and require what this engine does not model: options with a getter
-/// or a proxy that the engine reads, and a prototype set on a buffer.
-const REFUSED: &[&str] = &[
-    r####"t('v opts getters valid', ()=>{ log = []; var r = WebAssembly.validate(EMPTY, opts('v')); return [r, log.join()] });"####,
-    r####"t('v opts getter throws', ()=>WebAssembly.validate(EMPTY, { get builtins(){ throw new RangeError('b') } }));"####,
-    r####"t('v opts getter detaches', ()=>{ var u = new Uint8Array(EMPTY); return WebAssembly.validate(u, { get builtins(){ u.buffer.transfer(); return undefined } }) });"####,
-    r####"t('v opts proxy', ()=>{ log = []; var p = new Proxy({}, { get(t, k){ log.push(String(k)); return undefined } }); var r = WebAssembly.validate(EMPTY, p); return [r, log.join()] });"####,
-    r####"t('m opts getters valid', ()=>{ log = []; new WebAssembly.Module(EMPTY, opts('m')); return log });"####,
-    r####"t('m opts getters invalid', ()=>{ log = []; try { new WebAssembly.Module(BAD, opts('m')) } catch (e) { log.push(e.name) } return log });"####,
-    r####"t('m opts getter throws', ()=>new WebAssembly.Module(EMPTY, { get builtins(){ throw new RangeError('b') } }));"####,
-    r####"t('m opts getter throws invalid', ()=>new WebAssembly.Module(BAD, { get builtins(){ throw new RangeError('b') } }));"####,
-    r####"t('m opts getter detaches', ()=>{ var u = new Uint8Array(EMPTY); return new WebAssembly.Module(u, { get builtins(){ u.buffer.transfer(); return undefined } }) instanceof WebAssembly.Module });"####,
-    r####"P('c opts getters', ()=>{ log = []; return WebAssembly.compile(EMPTY, opts('c')).then(function(v){ print('c log', log.join()); return v }) });"####,
-    r####"P('c opts getters invalid', ()=>{ log = []; return WebAssembly.compile(BAD, opts('c')).then(null, function(e){ print('c log2', log.join()); throw e }) });"####,
-    r####"P('c opts getter throws', ()=>WebAssembly.compile(EMPTY, { get builtins(){ throw new RangeError('b') } }));"####,
-    r####"P('c opts getter detaches', ()=>{ var u = new Uint8Array(EMPTY); return WebAssembly.compile(u, { get builtins(){ u.buffer.transfer(); return undefined } }) });"####,
-    r####"P('i opts getters bytes', ()=>{ log = []; return WebAssembly.instantiate(SEVEN, undefined, opts('i')).then(function(v){ print('i log', log.join()); return v }) });"####,
-    r####"P('i opts getters src detached', ()=>{ log = []; return WebAssembly.instantiate(detached(SEVEN), undefined, opts('i')).then(null, function(e){ print('i log3', log.join()); throw e }) });"####,
-    r####"P('i opts getters src invalid', ()=>{ log = []; return WebAssembly.instantiate(BAD, undefined, opts('i')).then(null, function(e){ print('i log4', log.join()); throw e }) });"####,
-    r####"P('i opts getter throws', ()=>WebAssembly.instantiate(SEVEN, undefined, { get builtins(){ throw new RangeError('b') } }));"####,
-    r####"P('i opts getter throws src detached', ()=>WebAssembly.instantiate(detached(SEVEN), undefined, { get builtins(){ throw new RangeError('b') } }));"####,
-    r####"P('i opts getter detaches', ()=>{ var u = new Uint8Array(SEVEN); return WebAssembly.instantiate(u, undefined, { get builtins(){ u.buffer.transfer(); return undefined } }) });"####,
+/// Paths that were refused before, with what the pinned shell prints for them.
+const FORMERLY_REFUSED: &[(&str, &str)] = &[
+    (
+        "t('v opts getters valid', ()=>{ log = []; var r = WebAssembly.validate(EMPTY, opts('v')); return [r, log.join()] });",
+        "v opts getters valid => [true,\"v:i,v:b\"]",
+    ),
+    (
+        "t('v opts getter throws', ()=>WebAssembly.validate(EMPTY, { get builtins(){ throw new RangeError('b') } }));",
+        "v opts getter throws !! RangeError: b",
+    ),
+    (
+        "t('v opts getter detaches', ()=>{ var u = new Uint8Array(EMPTY); return WebAssembly.validate(u, { get builtins(){ u.buffer.transfer(); return undefined } }) });",
+        "v opts getter detaches => true",
+    ),
+    (
+        "t('v opts proxy', ()=>{ log = []; var p = new Proxy({}, { get(t, k){ log.push(String(k)); return undefined } }); var r = WebAssembly.validate(EMPTY, p); return [r, log.join()] });",
+        "v opts proxy => [true,\"importedStringConstants,builtins\"]",
+    ),
+    (
+        "t('m opts getters valid', ()=>{ log = []; new WebAssembly.Module(EMPTY, opts('m')); return log });",
+        "m opts getters valid => [\"m:i\",\"m:b\"]",
+    ),
+    (
+        "t('m opts getters invalid', ()=>{ log = []; try { new WebAssembly.Module(BAD, opts('m')) } catch (e) { log.push(e.name) } return log });",
+        "m opts getters invalid => [\"m:i\",\"m:b\",\"CompileError\"]",
+    ),
+    (
+        "t('m opts getter throws', ()=>new WebAssembly.Module(EMPTY, { get builtins(){ throw new RangeError('b') } }));",
+        "m opts getter throws !! RangeError: b",
+    ),
+    (
+        "t('m opts getter throws invalid', ()=>new WebAssembly.Module(BAD, { get builtins(){ throw new RangeError('b') } }));",
+        "m opts getter throws invalid !! RangeError: b",
+    ),
+    (
+        "t('m opts getter detaches', ()=>{ var u = new Uint8Array(EMPTY); return new WebAssembly.Module(u, { get builtins(){ u.buffer.transfer(); return undefined } }) instanceof WebAssembly.Module });",
+        "m opts getter detaches => true",
+    ),
+    (
+        "P('c opts getters', ()=>{ log = []; return WebAssembly.compile(EMPTY, opts('c')).then(function(v){ print('c log', log.join()); return v }) });",
+        "c log c:i,c:b\nc opts getters ok Module",
+    ),
+    (
+        "P('c opts getters invalid', ()=>{ log = []; return WebAssembly.compile(BAD, opts('c')).then(null, function(e){ print('c log2', log.join()); throw e }) });",
+        "c log2 c:i,c:b\nc opts getters invalid rej CompileError: WebAssembly.Module doesn't parse at byte 0: unexpected version number 2 expected 1",
+    ),
+    (
+        "P('c opts getter throws', ()=>WebAssembly.compile(EMPTY, { get builtins(){ throw new RangeError('b') } }));",
+        "c opts getter throws rej RangeError: b",
+    ),
+    (
+        "P('c opts getter detaches', ()=>{ var u = new Uint8Array(EMPTY); return WebAssembly.compile(u, { get builtins(){ u.buffer.transfer(); return undefined } }) });",
+        "c opts getter detaches ok Module",
+    ),
+    (
+        "P('i opts getters bytes', ()=>{ log = []; return WebAssembly.instantiate(SEVEN, undefined, opts('i')).then(function(v){ print('i log', log.join()); return v }) });",
+        "i log i:i,i:b\ni opts getters bytes ok pair",
+    ),
+    (
+        "P('i opts getters src detached', ()=>{ log = []; return WebAssembly.instantiate(detached(SEVEN), undefined, opts('i')).then(null, function(e){ print('i log3', log.join()); throw e }) });",
+        "i log3 i:i,i:b\ni opts getters src detached rej TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds",
+    ),
+    (
+        "P('i opts getters src invalid', ()=>{ log = []; return WebAssembly.instantiate(BAD, undefined, opts('i')).then(null, function(e){ print('i log4', log.join()); throw e }) });",
+        "i log4 i:i,i:b\ni opts getters src invalid rej CompileError: WebAssembly.Module doesn't parse at byte 0: unexpected version number 2 expected 1",
+    ),
+    (
+        "P('i opts getter throws', ()=>WebAssembly.instantiate(SEVEN, undefined, { get builtins(){ throw new RangeError('b') } }));",
+        "i opts getter throws rej RangeError: b",
+    ),
+    (
+        "P('i opts getter throws src detached', ()=>WebAssembly.instantiate(detached(SEVEN), undefined, { get builtins(){ throw new RangeError('b') } }));",
+        "i opts getter throws src detached rej RangeError: b",
+    ),
+    (
+        "P('i opts getter detaches', ()=>{ var u = new Uint8Array(SEVEN); return WebAssembly.instantiate(u, undefined, { get builtins(){ u.buffer.transfer(); return undefined } }) });",
+        "i opts getter detaches rej TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds",
+    ),
 ];
 
 #[test]
-fn unsupported_paths_fail_explicitly() {
-    for &body in REFUSED {
-        assert!(refused(&program(body)), "{body}");
+fn formerly_refused_paths_print_what_the_native_shell_printed() {
+    for &(body, expected) in FORMERLY_REFUSED {
+        assert_eq!(lines(&program(body)).join("\n"), expected, "{body}");
     }
 }
 
@@ -229,22 +273,14 @@ fn native_programs() {
     }
 }
 
-/// What this engine refuses is what the native shell runs, so each refusal marks a real gap.
 #[test]
 #[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
-fn native_runs_what_this_engine_refuses() {
+fn native_runs_the_formerly_refused_paths_the_same() {
     let (native, library) = live_binaries();
-    for &body in REFUSED {
-        // The native shell runs the program to its end, whatever it throws; the promises the
-        // program makes settle after it.
-        let wrapped =
-            format!("try {{ {body} }} catch (e) {{ print('threw', e.name) }}\nprint('done')");
-        let file = program_file(&program(&wrapped));
+    for &(body, expected) in FORMERLY_REFUSED {
+        let file = program_file(&program(body));
         let output = run_program(&native, Some(&library), &file, &[]);
         std::fs::remove_file(&file).expect("remove the program");
-        assert!(
-            output.lines().any(|line| line == "done"),
-            "{body}: {output}"
-        );
+        assert_eq!(output.trim_end_matches('\n'), expected, "{body}");
     }
 }

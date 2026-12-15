@@ -322,7 +322,7 @@ impl ExceptionWork {
                 let array = value.object()?;
                 let len = array.array_length()?;
                 if len as usize > MAX_PARAMS {
-                    return Err(runtime.wasm_refuse(site));
+                    return Err(runtime.wasm_out_of_memory(site));
                 }
                 let declared = (0..len)
                     .map(|i| runtime.tag_type(&array.array_get(i)?, site))

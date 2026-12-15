@@ -8,8 +8,7 @@
 //!     cargo test --test wasm_memory_vm -- --include-ignored
 //! ```
 
-use jsc_rs::compiler::{Error as CompileError, compile};
-use jsc_rs::interpreter::Error;
+use jsc_rs::compiler::compile;
 use std::process::Command;
 
 /// The programs both shells run: the modules, then one independent statement per line, and what
@@ -41,17 +40,6 @@ fn lines(source: &str) -> Vec<String> {
         })
         .unwrap();
     out
-}
-
-fn refused(source: &str) -> bool {
-    match compile(&source.encode_utf16().collect::<Vec<_>>()) {
-        Err(CompileError::Unsupported { .. } | CompileError::Binding { .. }) => true,
-        Err(other) => panic!("{source}: {other:?}"),
-        Ok(script) => matches!(
-            script.execute_value(100_000_000),
-            Err(Error::Unsupported { .. })
-        ),
-    }
 }
 
 #[test]
@@ -139,11 +127,20 @@ fn memory_is_returned_when_memories_die() {
     assert_eq!(out, ["65536"]);
 }
 
+/// What a program that passes one of the engine's bounds throws.
+fn thrown(body: &str) -> String {
+    let wrapped = format!("try {{ {body} }} catch (e) {{ print(e.name) }}");
+    lines(&program(&wrapped)).join("\n")
+}
+
 #[test]
 fn live_memories_are_bounded_by_the_realm_budget() {
-    assert!(refused(&program(
-        "var held = []; for (var n = 0; n < 20; n++) held.push(new WebAssembly.Memory({ initial: 1 }));"
-    )));
+    assert_eq!(
+        thrown(
+            "var held = []; for (var n = 0; n < 20; n++) held.push(new WebAssembly.Memory({ initial: 1 }));"
+        ),
+        "RangeError"
+    );
     // A declared maximum is what a memory reserves, so many small ones fit.
     let out = lines(&program(
         "var held = []; for (var n = 0; n < 20; n++) held.push(new WebAssembly.Memory({ initial: 1, maximum: 2 }));
@@ -165,12 +162,14 @@ fn instances_over_an_imported_memory_reserve_nothing_for_it() {
 #[test]
 fn growth_stops_at_the_bound() {
     // Natively the memory may grow to 65536 pages; here to the buffer bound of 256.
-    assert!(refused(&program(
-        "var m = new WebAssembly.Memory({ initial: 1 }); m.grow(300);"
-    )));
-    assert!(refused(&program(
-        "var m = new WebAssembly.Memory({ initial: 300 });"
-    )));
+    assert_eq!(
+        thrown("var m = new WebAssembly.Memory({ initial: 1 }); m.grow(300);"),
+        "RangeError"
+    );
+    assert_eq!(
+        thrown("var m = new WebAssembly.Memory({ initial: 300 });"),
+        "RangeError"
+    );
     let out = lines(&program(
         "var m = new WebAssembly.Memory({ initial: 1 }); print(m.grow(255), m.buffer.byteLength);",
     ));
@@ -187,8 +186,11 @@ fn memory_buffer_slices_and_shared_construction() {
     );
 }
 
-/// Programs that run natively and require an unsupported interface here.
-const REFUSED: &[&str] = &["new WebAssembly.Memory({ initial: 1n, address: 'i64' })"];
+/// Paths that were refused before, with what the pinned shell prints for them.
+const FORMERLY_REFUSED: &[(&str, &str)] = &[(
+    "new WebAssembly.Memory({ initial: 1n, address: 'i64' })",
+    "",
+)];
 
 /// A memory's buffer is refused by `transfer` before the length is converted, and it stays one
 /// after `grow` detached it.
@@ -232,9 +234,9 @@ fn a_memory_buffer_is_never_transferred() {
 }
 
 #[test]
-fn unsupported_paths_fail_explicitly() {
-    for &body in REFUSED {
-        assert!(refused(&program(body)), "{body}");
+fn formerly_refused_paths_print_what_the_native_shell_printed() {
+    for &(body, expected) in FORMERLY_REFUSED {
+        assert_eq!(lines(&program(body)).join("\n"), expected, "{body}");
     }
 }
 
@@ -361,18 +363,29 @@ fn native_programs() {
     }
 }
 
-/// What this engine refuses is what the native shell runs, so each refusal marks a real gap, and
-/// the bounds it adds stop programs that run natively.
 #[test]
 #[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
-fn native_runs_what_this_engine_refuses() {
+fn native_runs_the_formerly_refused_paths_the_same() {
+    let (native, library) = live_binaries();
+    for &(body, expected) in FORMERLY_REFUSED {
+        let file = program_file(&program(body));
+        let output = run_program(&native, Some(&library), &file, &[]);
+        std::fs::remove_file(&file).expect("remove the program");
+        assert_eq!(output.trim_end_matches('\n'), expected, "{body}");
+    }
+}
+
+/// The bounds this engine adds stop programs that run natively.
+#[test]
+#[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_runs_what_the_bounds_stop() {
     let (native, library) = live_binaries();
     let bounded = [
         "var held = []; for (var n = 0; n < 20; n++) held.push(new WebAssembly.Memory({ initial: 1 }));",
         "var m = new WebAssembly.Memory({ initial: 1 }); m.grow(300);",
         "var m = new WebAssembly.Memory({ initial: 300 });",
     ];
-    for &body in REFUSED.iter().chain(&bounded) {
+    for &body in bounded.iter() {
         // The native shell runs the program to its end, whatever it throws.
         let wrapped =
             format!("try {{ {body} }} catch (e) {{ print('threw', e.name) }}\nprint('done')");

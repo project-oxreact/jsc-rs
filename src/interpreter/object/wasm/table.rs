@@ -638,7 +638,7 @@ impl Runtime<'_> {
                     }
                     None => match self.realm().extern_alloc(value.clone())? {
                         Some(handle) => Ok(wasm_exec::Value::FuncRef(Some(handle))),
-                        None => Err(self.wasm_refuse(site)),
+                        None => Err(self.wasm_out_of_memory(site)),
                     },
                 }
             }
@@ -647,7 +647,7 @@ impl Runtime<'_> {
             }
             RefType::ExternRef => match self.realm().extern_alloc(value.clone())? {
                 Some(handle) => Ok(wasm_exec::Value::ExternRef(Some(handle))),
-                None => Err(self.wasm_refuse(site)),
+                None => Err(self.wasm_out_of_memory(site)),
             },
         }
     }
@@ -671,7 +671,7 @@ impl Runtime<'_> {
         };
         match self.realm().foreign_index(owner, table, function, cell)? {
             Some(index) => Ok(index),
-            None => Err(self.wasm_refuse(site)),
+            None => Err(self.wasm_out_of_memory(site)),
         }
     }
 

@@ -1344,7 +1344,9 @@ impl Runtime<'_> {
         if construct {
             return Err(self.wasm_error("TypeError", "function is not a constructor", site));
         }
-        let bytes = self.wasm_source(args.first().unwrap_or(&UNDEFINED), site)?;
+        let options = matches!(args.get(1), Some(R::Object(_)));
+        let first = args.first().unwrap_or(&UNDEFINED);
+        let bytes = self.wasm_kept_source(first, options, site)?;
         let options = self.wasm_options_object(args, 1, "second", "validate", site)?;
         // The options are only read for bytes that are a module.
         let mut valid = self.wasm_check(&bytes, site)?.is_none();
@@ -1374,7 +1376,9 @@ impl Runtime<'_> {
         site: Site<'_>,
     ) -> Result<R, Error> {
         self.requires_new_wasm("WebAssembly.Module", construct, site)?;
-        let bytes = self.wasm_source(args.first().unwrap_or(&UNDEFINED), site)?;
+        let options = matches!(args.get(1), Some(R::Object(_)));
+        let first = args.first().unwrap_or(&UNDEFINED);
+        let bytes = self.wasm_kept_source(first, options, site)?;
         let options = self.wasm_options(args, "Module", site)?;
         Ok(R::Object(self.wasm_compile_module(bytes, options, site)?))
     }
@@ -1649,7 +1653,7 @@ impl Runtime<'_> {
             let payload = &module.bytes[section.payload.clone()];
             self.wasm_charge(16 + payload.len() as u64, site)?;
             if !realm.reserve(payload.len())? {
-                return Err(self.wasm_refuse(site));
+                return Err(self.wasm_out_of_memory(site));
             }
             let reserved = payload.len();
             let buffer = ArrayBuffer::new(reserved);
@@ -1946,7 +1950,7 @@ impl Runtime<'_> {
                     Err(Error::Unsupported {
                         opcode: "wasm_global",
                         ..
-                    }) => return Err(self.wasm_refuse(site)),
+                    }) => return Err(self.wasm_out_of_memory(site)),
                     Err(error) => return Err(error),
                 }
             }
@@ -2021,7 +2025,7 @@ impl Runtime<'_> {
                         .maximum()
                         .is_some_and(|pages| pages > MAX_PAGES)
                 {
-                    return Err(self.wasm_refuse(site));
+                    return Err(self.wasm_out_of_memory(site));
                 }
                 receiver.wasm_memory_buffer(&memory, Some(true))
             }
@@ -2334,7 +2338,7 @@ impl Runtime<'_> {
                                 Some(
                                     realm
                                         .extern_alloc(value.clone())?
-                                        .ok_or_else(|| self.wasm_refuse(site))?,
+                                        .ok_or_else(|| self.wasm_out_of_memory(site))?,
                                 )
                             };
                             imports.global_value(
@@ -2425,7 +2429,8 @@ impl Runtime<'_> {
     fn wasm_trap(&self, trap: Trap, site: Site<'_>) -> Error {
         match trap {
             Trap::OutOfFuel => Error::BudgetExceeded(site.offset),
-            Trap::Inconsistent | Trap::OutOfMemory => self.wasm_refuse(site),
+            Trap::OutOfMemory => self.wasm_out_of_memory(site),
+            Trap::Inconsistent => self.wasm_refuse(site),
             trap if trap.is_range_error() => self.throw_range_error(trap.message(), site),
             trap => self.wasm_trap_message(trap.message(), site),
         }

@@ -12,7 +12,10 @@
 //!     cargo test --test wasm_namespace_vm -- --include-ignored
 //! ```
 
-use jsc_rs::compiler::{Error as CompileError, compile};
+#[cfg(not(feature = "system-icu"))]
+use jsc_rs::compiler::Error as CompileError;
+use jsc_rs::compiler::compile;
+#[cfg(not(feature = "system-icu"))]
 use jsc_rs::interpreter::Error;
 use std::process::Command;
 
@@ -53,6 +56,7 @@ fn lines(source: &str) -> Vec<String> {
     out
 }
 
+#[cfg(not(feature = "system-icu"))]
 fn refused(source: &str) -> bool {
     match compile(&source.encode_utf16().collect::<Vec<_>>()) {
         Err(CompileError::Unsupported { .. } | CompileError::Binding { .. }) => true,
@@ -132,21 +136,32 @@ fn programs_print_what_the_native_shell_printed() {
     }
 }
 
-/// Programs that run natively and require what this engine does not model: the members of the
-/// prototypes and of the namespace that it has no value for, enumeration of the namespace, a
-/// replaced function a direct path would have to call, `bind`, and assignment to the global.
-const REFUSED: &[&str] = &[
-    r#"t('Object.keys', function(){ return Object.keys(WebAssembly).join() });"#,
-    r#"t('Reflect.ownKeys', function(){ return Reflect.ownKeys(WebAssembly).length });"#,
-    #[cfg(not(feature = "system-icu"))]
-    r#"t('cs date', function(){ var m = new WebAssembly.Module(B); return WebAssembly.Module.customSections(m, new Date(0)).length });"#,
+/// Paths that were refused before, with what the pinned shell prints for them.
+const FORMERLY_REFUSED: &[(&str, &str)] = &[
+    (
+        r#"t('Object.keys', function(){ return Object.keys(WebAssembly).join() });"#,
+        "Object.keys => compile,instantiate,validate,JSTag,promising",
+    ),
+    (
+        r#"t('Reflect.ownKeys', function(){ return Reflect.ownKeys(WebAssembly).length });"#,
+        "Reflect.ownKeys => 18",
+    ),
 ];
 
 #[test]
-fn unsupported_paths_fail_explicitly() {
-    for &body in REFUSED {
-        assert!(refused(&program(body)), "{body}");
+fn formerly_refused_paths_print_what_the_native_shell_printed() {
+    for &(body, expected) in FORMERLY_REFUSED {
+        assert_eq!(lines(&program(body)).join("\n"), expected, "{body}");
     }
+}
+
+/// Without the system ICU a `Date` cannot be made into a string.
+#[cfg(not(feature = "system-icu"))]
+#[test]
+fn a_date_section_name_is_refused_without_icu() {
+    assert!(refused(&program(
+        r#"t('cs date', function(){ var m = new WebAssembly.Module(B); return WebAssembly.Module.customSections(m, new Date(0)).length });"#
+    )));
 }
 
 // ---------------------------------------------------------------------------------------
@@ -245,18 +260,14 @@ fn native_programs() {
     }
 }
 
-/// What this engine refuses is what the native shell runs, so each refusal marks a real gap.
 #[test]
 #[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
-fn native_runs_what_this_engine_refuses() {
+fn native_runs_the_formerly_refused_paths_the_same() {
     let (native, library) = live_binaries();
-    for &body in REFUSED {
-        // The native shell runs the program to its end, whatever it throws.
-        let wrapped =
-            format!("try {{ {body} }} catch (e) {{ print('threw', e.name) }}\nprint('done')");
-        let file = program_file(&program(&wrapped));
+    for &(body, expected) in FORMERLY_REFUSED {
+        let file = program_file(&program(body));
         let output = run_program(&native, Some(&library), &file, &[]);
         std::fs::remove_file(&file).expect("remove the program");
-        assert!(output.ends_with("done\n"), "{body}: {output}");
+        assert_eq!(output.trim_end_matches('\n'), expected, "{body}");
     }
 }

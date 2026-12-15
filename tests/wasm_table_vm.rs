@@ -9,7 +9,7 @@
 //!     cargo test --test wasm_table_vm -- --include-ignored
 //! ```
 
-use jsc_rs::compiler::{Error as CompileError, compile};
+use jsc_rs::compiler::compile;
 use jsc_rs::interpreter::Error;
 use std::process::Command;
 
@@ -50,17 +50,6 @@ fn lines(source: &str) -> Vec<String> {
         })
         .unwrap();
     out
-}
-
-fn refused(source: &str) -> bool {
-    match compile(&source.encode_utf16().collect::<Vec<_>>()) {
-        Err(CompileError::Unsupported { .. } | CompileError::Binding { .. }) => true,
-        Err(other) => panic!("{source}: {other:?}"),
-        Ok(script) => matches!(
-            script.execute_value(100_000_000),
-            Err(Error::Unsupported { .. })
-        ),
-    }
 }
 
 #[test]
@@ -435,29 +424,55 @@ fn handles_stay_unique_while_others_are_recycled() {
     check_lifetime(4);
 }
 
-/// Programs that run natively and require an unsupported interface here.
-const REFUSED: &[&str] = &[
-    // Room for growth is reserved when a table is made, so what passes it, or the buffer budget, is
-    // refused where the engine's own limit is ten million entries.
+/// Paths that were refused before, with what the pinned shell prints for them.
+const FORMERLY_REFUSED: &[(&str, &str)] = &[
+    (
+        "print(new WebAssembly.Table({ element: 'externref', initial: 1n, address: 'i64' }).length)",
+        "1",
+    ),
+    (
+        "print(new WebAssembly.Table({ element: { toString() { return 'externref' } }, initial: 1 }).length)",
+        "1",
+    ),
+    (
+        "print(new WebAssembly.Table({ get element() { return 'externref' }, initial: 1 }).length)",
+        "1",
+    ),
+    (
+        "print(new WebAssembly.Table({ element: 'externref', initial: { valueOf() { return 2 } } }).length)",
+        "2",
+    ),
+    (
+        "var tb = new WebAssembly.Table({ element: 'externref', initial: 2 }); print(tb.get({ valueOf() { return 1 } }))",
+        "undefined",
+    ),
+];
+
+/// Programs that pass one of this engine's bounds, which the pinned shell runs.
+const BOUNDED: &[&str] = &[
     "print(new WebAssembly.Table({ element: 'externref', initial: 10000000 }).length)",
     "var tb = new WebAssembly.Table({ element: 'externref', initial: 2 }); print(tb.grow(9999998))",
     "print(inst(OWN).exports.t.grow(1000000))",
     "var held = []; for (var i = 0; i < 300; i++) held.push(new WebAssembly.Table({ element: 'externref', initial: 1 })); print(held.length)",
-    // 64-bit tables take and give BigInts.
-    "print(new WebAssembly.Table({ element: 'externref', initial: 1n, address: 'i64' }).length)",
-    // The prototype members are not function values here.
-    // for-in lists the prototype's enumerable members.
-    // Conversions and getters that would run script code.
-    "print(new WebAssembly.Table({ element: { toString() { return 'externref' } }, initial: 1 }).length)",
-    "print(new WebAssembly.Table({ get element() { return 'externref' }, initial: 1 }).length)",
-    "print(new WebAssembly.Table({ element: 'externref', initial: { valueOf() { return 2 } } }).length)",
-    "var tb = new WebAssembly.Table({ element: 'externref', initial: 2 }); print(tb.get({ valueOf() { return 1 } }))",
 ];
 
 #[test]
-fn unsupported_paths_fail_explicitly() {
-    for &body in REFUSED {
-        assert!(refused(&program(body)), "{body}");
+fn formerly_refused_paths_print_what_the_native_shell_printed() {
+    for &(body, expected) in FORMERLY_REFUSED {
+        assert_eq!(lines(&program(body)).join("\n"), expected, "{body}");
+    }
+}
+
+/// What a program that passes one of the engine's bounds throws.
+fn thrown(body: &str) -> String {
+    let wrapped = format!("try {{ {body} }} catch (e) {{ print(e.name) }}");
+    lines(&program(&wrapped)).join("\n")
+}
+
+#[test]
+fn programs_past_the_bounds_throw_a_range_error() {
+    for &body in BOUNDED {
+        assert_eq!(thrown(body), "RangeError", "{body}");
     }
 }
 
@@ -468,7 +483,7 @@ fn live_tables_are_bounded_by_the_realm_budget() {
     let kept = "var held = []; for (var i = 0; i < 100; i++) held.push(new WebAssembly.Table({ element: 'externref', initial: 1 })); print(held.length);";
     assert_eq!(lines(&program(kept)), ["100"]);
     let more = "var held = []; for (var i = 0; i < 300; i++) held.push(new WebAssembly.Table({ element: 'externref', initial: 1 })); print(held.length);";
-    assert!(refused(&program(more)));
+    assert_eq!(thrown(more), "RangeError");
     // A table that declares its maximum reserves only that much.
     let small = "var held = []; for (var i = 0; i < 3000; i++) held.push(new WebAssembly.Table({ element: 'externref', initial: 1, maximum: 8 })); print(held.length);";
     assert_eq!(lines(&program(small)), ["3000"]);
@@ -480,7 +495,7 @@ fn a_table_too_big_for_the_budget_is_refused_not_truncated() {
     assert_eq!(lines(&program(big)), ["2000000"]);
     let too_big =
         "print(new WebAssembly.Table({ element: 'externref', initial: 2200000 }).length);";
-    assert!(refused(&program(too_big)));
+    assert_eq!(thrown(too_big), "RangeError");
 }
 
 #[test]
@@ -507,7 +522,7 @@ fn a_table_the_script_gave_a_member_still_calls_it() {
 #[test]
 fn more_distinct_values_than_the_pool_holds_are_refused() {
     let held = "var T = new WebAssembly.Table({ element: 'externref', initial: 140000, maximum: 140000 }); for (var i = 0; i < 140000; i++) T.set(i, { i: i }); print(T.get(139999).i);";
-    assert!(refused(&program(held)));
+    assert_eq!(thrown(held), "RangeError");
     // The same values over time, each replacing the last, are not.
     let churn =
         "var T = TB(1); for (var i = 0; i < 140000; i++) T.set(0, { i: i }); print(T.get(0).i);";
@@ -648,12 +663,24 @@ fn native_lifetime_programs() {
     }
 }
 
-/// What this engine refuses is what the native shell runs, so each refusal marks a real gap.
 #[test]
 #[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
-fn native_runs_what_this_engine_refuses() {
+fn native_runs_the_formerly_refused_paths_the_same() {
     let (native, library) = live_binaries();
-    for &body in REFUSED {
+    for &(body, expected) in FORMERLY_REFUSED {
+        let file = program_file(&program(body));
+        let output = run_program(&native, Some(&library), &file, &[]);
+        std::fs::remove_file(&file).expect("remove the program");
+        assert_eq!(output.trim_end_matches('\n'), expected, "{body}");
+    }
+}
+
+/// What this engine refuses is what the native shell runs, and this engine bounds.
+#[test]
+#[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_runs_what_the_bounds_stop() {
+    let (native, library) = live_binaries();
+    for &body in BOUNDED {
         // The native shell runs the program to its end, whatever it throws.
         let wrapped =
             format!("try {{ {body} }} catch (e) {{ print('threw', e.name) }}\nprint('done')");
