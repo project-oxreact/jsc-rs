@@ -1151,26 +1151,101 @@ impl Realm {
             );
         };
         for (name, field, writable) in [
-            ("input", LegacyField::Input, true),
-            ("$_", LegacyField::Input, true),
-            ("leftContext", LegacyField::LeftContext, false),
-            ("$`", LegacyField::LeftContext, false),
-            ("rightContext", LegacyField::RightContext, false),
-            ("$'", LegacyField::RightContext, false),
-            ("lastMatch", LegacyField::LastMatch, false),
-            ("$&", LegacyField::LastMatch, false),
-            ("lastParen", LegacyField::LastParen, false),
-            ("$+", LegacyField::LastParen, false),
-            ("$1", LegacyField::Capture(0), false),
-            ("$2", LegacyField::Capture(1), false),
-            ("$3", LegacyField::Capture(2), false),
-            ("$4", LegacyField::Capture(3), false),
-            ("$5", LegacyField::Capture(4), false),
-            ("$6", LegacyField::Capture(5), false),
-            ("$7", LegacyField::Capture(6), false),
-            ("$8", LegacyField::Capture(7), false),
-            ("$9", LegacyField::Capture(8), false),
+            ("input", Some(LegacyField::Input), true),
+            ("$_", Some(LegacyField::Input), true),
+            // `None` is `multiline`, which is not part of the match record.
+            ("multiline", None, true),
+            ("$*", None, true),
+            ("lastMatch", Some(LegacyField::LastMatch), false),
+            ("$&", Some(LegacyField::LastMatch), false),
+            ("lastParen", Some(LegacyField::LastParen), false),
+            ("$+", Some(LegacyField::LastParen), false),
+            ("leftContext", Some(LegacyField::LeftContext), false),
+            ("$`", Some(LegacyField::LeftContext), false),
+            ("rightContext", Some(LegacyField::RightContext), false),
+            ("$'", Some(LegacyField::RightContext), false),
+            ("$1", Some(LegacyField::Capture(0)), false),
+            ("$2", Some(LegacyField::Capture(1)), false),
+            ("$3", Some(LegacyField::Capture(2)), false),
+            ("$4", Some(LegacyField::Capture(3)), false),
+            ("$5", Some(LegacyField::Capture(4)), false),
+            ("$6", Some(LegacyField::Capture(5)), false),
+            ("$7", Some(LegacyField::Capture(6)), false),
+            ("$8", Some(LegacyField::Capture(7)), false),
+            ("$9", Some(LegacyField::Capture(8)), false),
         ] {
+            let Some(field) = field else {
+                // Legacy `RegExp.multiline` is a constructor-only accessor. Its
+                // receiver must be this realm's RegExp constructor, and the setter
+                // stores ToBoolean of the value.
+                let multiline_getter = {
+                    let weak = weak.clone();
+                    let constructor = regexp_constructor;
+                    space.new_function(
+                        Rc::new(move |_space, call| {
+                            if call.this != constructor {
+                                return Err(ObjError::TypeError(
+                                    "RegExp.multiline getter require RegExp constructor as |this|",
+                                ));
+                            }
+                            let realm = weak.upgrade().ok_or(ObjError::NotAnObject)?;
+                            let caller = realm.current_global();
+                            realm.enter_global(owner);
+                            let value = Value::Scalar(Word::from_bool(realm.legacy_multiline()));
+                            realm.enter_global(caller);
+                            Ok(value)
+                        }),
+                        vec![],
+                    )?
+                };
+                let multiline_setter = {
+                    let weak = weak.clone();
+                    let constructor = regexp_constructor;
+                    space.new_function(
+                        Rc::new(move |_space, call| {
+                            if call.this != constructor {
+                                return Err(ObjError::TypeError(
+                                    "RegExp.multiline setters require RegExp constructor as |this|",
+                                ));
+                            }
+                            let realm = weak.upgrade().ok_or(ObjError::NotAnObject)?;
+                            let value = call.args.first().copied().unwrap_or(Value::UNDEFINED);
+                            let value = realm.load(value).map_err(|_| ObjError::NotAnObject)?;
+                            let caller = realm.current_global();
+                            realm.enter_global(owner);
+                            realm.set_legacy_multiline(value.truthy());
+                            realm.enter_global(caller);
+                            Ok(Value::UNDEFINED)
+                        }),
+                        vec![],
+                    )?
+                };
+                self.name_intrinsic(
+                    multiline_getter,
+                    function_prototype,
+                    &format!("get {name}"),
+                    0.,
+                )?;
+                self.name_intrinsic(
+                    multiline_setter,
+                    function_prototype,
+                    &format!("set {name}"),
+                    1.,
+                )?;
+                register_legacy(multiline_getter, false);
+                register_legacy(multiline_setter, true);
+                space.define_own_property(
+                    regexp_constructor,
+                    &name.into(),
+                    &Descriptor::accessor(
+                        Some(multiline_getter),
+                        Some(multiline_setter),
+                        Some(false),
+                        Some(true),
+                    ),
+                )?;
+                continue;
+            };
             let getter_weak = weak.clone();
             let getter = space.new_function(
                 Rc::new(move |_space, call| {
@@ -1244,65 +1319,6 @@ impl Realm {
                 &Descriptor::accessor(Some(getter), setter, Some(false), Some(true)),
             )?;
         }
-        // Legacy `RegExp.multiline` is a constructor-only accessor. Its
-        // receiver must be this realm's RegExp constructor, and the setter
-        // stores ToBoolean of the value.
-        let multiline_getter = {
-            let weak = weak.clone();
-            let constructor = regexp_constructor;
-            space.new_function(
-                Rc::new(move |_space, call| {
-                    if call.this != constructor {
-                        return Err(ObjError::TypeError(
-                            "RegExp.multiline getter require RegExp constructor as |this|",
-                        ));
-                    }
-                    let realm = weak.upgrade().ok_or(ObjError::NotAnObject)?;
-                    let caller = realm.current_global();
-                    realm.enter_global(owner);
-                    let value = Value::Scalar(Word::from_bool(realm.legacy_multiline()));
-                    realm.enter_global(caller);
-                    Ok(value)
-                }),
-                vec![],
-            )?
-        };
-        let multiline_setter = {
-            let weak = weak.clone();
-            let constructor = regexp_constructor;
-            space.new_function(
-                Rc::new(move |_space, call| {
-                    if call.this != constructor {
-                        return Err(ObjError::TypeError(
-                            "RegExp.multiline setters require RegExp constructor as |this|",
-                        ));
-                    }
-                    let realm = weak.upgrade().ok_or(ObjError::NotAnObject)?;
-                    let value = call.args.first().copied().unwrap_or(Value::UNDEFINED);
-                    let value = realm.load(value).map_err(|_| ObjError::NotAnObject)?;
-                    let caller = realm.current_global();
-                    realm.enter_global(owner);
-                    realm.set_legacy_multiline(value.truthy());
-                    realm.enter_global(caller);
-                    Ok(Value::UNDEFINED)
-                }),
-                vec![],
-            )?
-        };
-        self.name_intrinsic(multiline_getter, function_prototype, "multiline", 0.)?;
-        self.name_intrinsic(multiline_setter, function_prototype, "multiline", 1.)?;
-        register_legacy(multiline_getter, false);
-        register_legacy(multiline_setter, true);
-        space.define_own_property(
-            regexp_constructor,
-            &"multiline".into(),
-            &Descriptor::accessor(
-                Some(multiline_getter),
-                Some(multiline_setter),
-                Some(false),
-                Some(true),
-            ),
-        )?;
         // `RegExp.escape` is a real static function value, not only a compiler
         // intrinsic, so it can be read, called through `.call` or `.apply`, and
         // inspected through property descriptors.

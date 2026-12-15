@@ -187,6 +187,13 @@ impl ObjectRef {
         {
             // The native accessors print the property name alone.
             R::text(key)
+        } else if let Some((_, CollectionFunction::RegExpLegacyAccessor { .. })) =
+            self.collection_function()
+            && let Some(StoredString::Flat(name)) =
+                self.0.realm.native_names.borrow().get(&self.identity())
+        {
+            // So do the legacy `RegExp` ones, whose names begin `get ` or `set `.
+            R::String(name.iter().copied().skip(4).collect::<Vec<_>>().into())
         } else if let Some(name) = self.0.realm.native_names.borrow().get(&self.identity()) {
             match name {
                 StoredString::Flat(s) => R::String(s.clone()),
