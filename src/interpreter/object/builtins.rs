@@ -569,13 +569,6 @@ impl Runtime<'_> {
                     .clone()
                     .any(|object| bare && object.is_wasm_cell())
             }
-            // The lists of own properties of the namespace and of the
-            // prototypes are shorter than the engine's.
-            ObjectMethod::GetOwnPropertyNames
-            | ObjectMethod::GetOwnPropertyDescriptors
-            | ObjectMethod::Keys
-            | ObjectMethod::Values
-            | ObjectMethod::Entries => proto_args.clone().any(|object| object.wasm_is_partial()),
             _ => false,
         };
         if wasm_proto {

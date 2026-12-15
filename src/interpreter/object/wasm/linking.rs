@@ -5,6 +5,7 @@
 
 use super::builtins::{CompileOptions, Provided};
 use super::calls::Invocation;
+use super::names;
 use super::*;
 use crate::wasm_module::FuncType;
 
@@ -12,6 +13,7 @@ pub(super) struct Plan {
     pub(super) signatures: wasm_exec::Signatures,
     pub(super) types: Vec<FuncType>,
     pub(super) tags: Vec<u32>,
+    pub(super) names: Rc<names::Names>,
     reads: Vec<Read>,
 }
 
@@ -52,6 +54,7 @@ impl Plan {
             }
         }
         let signatures = wasm_exec::Signatures::new(&module);
+        let names = Rc::new(names::Names::parse(bytes, &module));
         let reads = module
             .imports
             .into_iter()
@@ -66,6 +69,7 @@ impl Plan {
             signatures,
             types: module.types,
             tags: module.tag_types,
+            names,
             reads,
         })
     }
@@ -119,6 +123,30 @@ impl WasmWork {
         args: Vec<R>,
     ) -> Result<Self, Error> {
         Invocation::new(realm, cell, args).map(Self::Call)
+    }
+
+    /// Makes a call the call of a promising function, which settles `promise`.
+    pub(super) fn promise_result(&mut self, promise: R) {
+        if let Self::Call(call) = self {
+            call.promise_result(promise);
+        }
+    }
+
+    /// The promise a call of a promising function settles.
+    pub(in crate::interpreter) fn promise(&self) -> Option<R> {
+        match self {
+            Self::Call(call) => call.promise(),
+            _ => None,
+        }
+    }
+
+    /// The stack trace lines of the Wasm frames this frame runs, innermost
+    /// first.
+    pub(in crate::interpreter) fn stack_lines(&self) -> Result<Vec<String>, Error> {
+        match self {
+            Self::Call(call) => call.stack_lines(),
+            _ => Ok(Vec::new()),
+        }
     }
 
     pub(in crate::interpreter) fn global(&self) -> usize {
@@ -208,7 +236,7 @@ impl Drop for Reads {
 }
 
 impl Reads {
-    fn advance(&mut self, value: R, site: Site<'_>) -> Result<WasmStep, Error> {
+    fn advance(&mut self, mut value: R, site: Site<'_>) -> Result<WasmStep, Error> {
         let site = Site {
             offset: site.offset,
             text: &self.source,
@@ -266,6 +294,12 @@ impl Reads {
                     if !same {
                         return Err(runtime.wasm_error("LinkError",&format!("imported Tag {}:{} signature doesn't match the imported WebAssembly Tag's signature",read.module,read.name),site));
                     }
+                }
+                // Each binding of a `Suspending` object has its own function.
+                if matches!(read.desc, ImportDesc::Func(_))
+                    && let Some(function) = runtime.wasm_suspending_import(&value)?
+                {
+                    value = function;
                 }
                 if let ImportDesc::Func(index) = read.desc {
                     let signature = plan.signatures.get(index).ok_or(Error::Heap)?;

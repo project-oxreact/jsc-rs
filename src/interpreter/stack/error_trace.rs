@@ -412,6 +412,27 @@ impl<'a> Sources<'a> {
             if finished {
                 continue;
             }
+            // A frame that drives Wasm lists the functions waiting there.
+            if let Some(work) = &frame.wasm {
+                for line in work.stack_lines()? {
+                    if live_remaining == 0 {
+                        break;
+                    }
+                    *budget = budget.checked_sub(1).ok_or(Error::BudgetExceeded(offset))?;
+                    if line.len() + trace.len() > crate::interpreter::HOST_STRING_LIMIT {
+                        return Err(Error::Unsupported {
+                            offset,
+                            opcode: "error stack string limit",
+                        });
+                    }
+                    if !trace.is_empty() {
+                        trace.push('\n');
+                    }
+                    trace.push_str(&line);
+                    live_remaining -= 1;
+                }
+                continue;
+            }
             if frame.builtin_origin.is_some()
                 || matches!(&frame.block, Code::Eval(unit) if unit.1.is_empty())
             {

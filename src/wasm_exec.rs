@@ -1970,6 +1970,14 @@ impl Suspension {
         self.state.depth()
     }
 
+    /// The indices of the functions whose frames wait, innermost first.
+    pub(crate) fn functions<'a>(&'a self, instance: &Instance) -> impl Iterator<Item = u32> + 'a {
+        let imported = instance.linked.slots.len();
+        self.state
+            .defined_functions()
+            .map(move |index| (imported + index) as u32)
+    }
+
     pub(crate) fn catch(
         &mut self,
         instance: &Instance,

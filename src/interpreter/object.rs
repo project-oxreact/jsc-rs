@@ -1362,7 +1362,7 @@ pub(crate) const ERROR_NAMES: [&str; 7] = [
 ];
 // WebAssembly exceptions inherit from Error but their constructors are
 // namespaced. Keep their names out of the compiler's global bindings.
-const WASM_ERRORS: [&str; 3] = ["CompileError", "LinkError", "RuntimeError"];
+const WASM_ERRORS: [&str; 4] = ["CompileError", "LinkError", "RuntimeError", "SuspendError"];
 pub(crate) const AGGREGATE_ERROR: usize = ERROR_NAMES.len() + WASM_ERRORS.len();
 pub(crate) const SUPPRESSED_ERROR: usize = AGGREGATE_ERROR + 1;
 pub(crate) const ERROR_KIND_COUNT: usize = SUPPRESSED_ERROR + 1;

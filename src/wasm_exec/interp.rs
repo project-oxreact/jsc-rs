@@ -430,6 +430,11 @@ impl State {
         self.frames.len()
     }
 
+    /// The defined functions of the frames, innermost first.
+    pub(super) fn defined_functions(&self) -> impl Iterator<Item = usize> + '_ {
+        self.frames.iter().rev().map(|frame| frame.func)
+    }
+
     /// Find the innermost protected call/throw instruction. Stack heights in
     /// the validated metadata are relative to the function's operand base.
     pub(super) fn catch(

@@ -291,7 +291,9 @@ mod calls;
 mod construct;
 mod exceptions;
 use exceptions::TagData;
+mod jspi;
 mod linking;
+mod names;
 pub(in crate::interpreter) use calls::WasmStep;
 pub(in crate::interpreter) use linking::WasmWork;
 use linking::{Destination, Plan};
@@ -353,6 +355,8 @@ pub(super) enum Slot {
     Table(Rc<TableData>),
     /// A struct or array.
     Gc(Rc<wasm_exec::gc::Object>),
+    /// A `WebAssembly.Suspending` object, which holds its function.
+    Suspending,
 }
 
 /// A `WebAssembly.Global`: a handle on the executor's global, which the
@@ -394,6 +398,8 @@ pub(super) struct InstanceData {
     reserved: usize,
     /// Which instance of the process this is, for the tier report.
     number: u64,
+    /// The names its stack trace lines show.
+    names: Rc<names::Names>,
 }
 
 impl Drop for InstanceData {
@@ -469,6 +475,8 @@ pub(super) struct WasmStore {
     fuel: Cell<Option<u64>>,
     active: Cell<usize>,
     suspended: Cell<(usize, usize)>,
+    /// The promising calls whose frames are on the stack.
+    promising: Cell<usize>,
     pending: RefCell<Option<WasmWork>>,
     /// What the construction being run has read, and what it has to wait for.
     fields: RefCell<construct::Fields>,
@@ -559,7 +567,8 @@ impl WasmStore {
                     | Slot::Namespace
                     | Slot::Exports
                     | Slot::Function(_)
-                    | Slot::Global(_) => {}
+                    | Slot::Global(_)
+                    | Slot::Suspending => {}
                 }
             }
             live
@@ -876,16 +885,6 @@ impl ObjectRef {
             return Ok(None);
         };
         let name = String::from_utf16(key).ok();
-        if matches!(slot, Slot::Namespace) {
-            let Some(name) = name.as_deref() else {
-                return Ok(None);
-            };
-            return if self.wasm_modelled_read(&slot, name)? {
-                Err(unsupported_read())
-            } else {
-                Ok(None)
-            };
-        }
         if let Slot::Memory(_) | Slot::Table(_) | Slot::Global(_) = &slot {
             // The members of the prototype are properties of it. What
             // remains is the members of `Object.prototype` without a
@@ -973,7 +972,6 @@ impl ObjectRef {
             Slot::Memory(_) | Slot::Table(_) | Slot::Global(_) => {
                 (self.wasm_shared_name(name) && !is_conversion_name(name)).then_some(true)
             }
-            Slot::Namespace => Self::wasm_modelled_has(&slot, name).then_some(true),
             _ => None,
         }
     }
@@ -989,7 +987,7 @@ impl ObjectRef {
             Slot::Global(_) => "[object WebAssembly.Global]".to_owned(),
             Slot::Table(_) => "[object WebAssembly.Table]".to_owned(),
             // An object without a prototype has no string conversion.
-            Slot::Namespace | Slot::Exports | Slot::Gc(_) => return None,
+            Slot::Namespace | Slot::Exports | Slot::Gc(_) | Slot::Suspending => return None,
             Slot::Function(function) if function.wrapper => {
                 "function () {\n    [native code]\n}".to_string()
             }
@@ -2669,6 +2667,7 @@ impl Runtime<'_> {
             instance: RefCell::new(instance),
             reserved,
             number: crate::wasm::tier::next_instance(),
+            names: Rc::clone(&plan.names),
         });
         let instance_cell = realm.new_wasm_cell(
             Some(Slot::Instance(Rc::clone(&data))),
