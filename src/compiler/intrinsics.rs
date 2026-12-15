@@ -1568,6 +1568,7 @@ impl Compiler<'_> {
             WasmGet => return Ok((self.get_member((first, first + 1))?, 2)),
             WasmDrive => return Ok((first, 1)),
             WasmPrimitive => return Ok((self.primitive(first, call, Hint::Number)?, 1)),
+            WasmString => return Ok((self.primitive(first, call, Hint::String)?, 1)),
             WasmResults | WasmTagTypes => {
                 // Consume the iterator before coercion. Retain at most one
                 // extra result to diagnose an incorrect count.

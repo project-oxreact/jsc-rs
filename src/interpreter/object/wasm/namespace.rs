@@ -69,6 +69,7 @@
 //! [`ABSENT`] and [`prototype_members`]: reading one is refused rather than
 //! answered as missing.
 
+use super::builtins::StringBuiltin;
 use super::*;
 use crate::interpreter::object::prototypes::Prototypes;
 use crate::wasm::Feature;
@@ -119,12 +120,15 @@ pub(crate) enum WasmFunction {
     GlobalSetCheck,
     /// The `get exports` accessor of `WebAssembly.Instance.prototype`.
     InstanceExports,
+    /// A `wasm:js-string` builtin, which only an import reaches.
+    String(StringBuiltin),
 }
 
 impl WasmFunction {
     /// The function's own `length`, which the engine gives these.
     pub(crate) fn length(self) -> u32 {
         match self {
+            Self::String(builtin) => builtin.params(),
             Self::Exception
             | Self::ExceptionGetArg
             | Self::ModuleCustomSections
@@ -159,6 +163,7 @@ impl WasmFunction {
 
     pub(crate) fn name(self) -> &'static str {
         match self {
+            Self::String(builtin) => builtin.name(),
             Self::Validate => "validate",
             Self::Compile => "compile",
             Self::Instantiate => "instantiate",
@@ -235,6 +240,8 @@ pub(in crate::interpreter::object) struct Roots {
     /// functions of `Module` are not among them: they have no direct path.
     namespace: Value,
     functions: [Value; FUNCTIONS.len()],
+    /// The builtins, in [`StringBuiltin::ALL`]'s order.
+    pub(super) strings: [Value; StringBuiltin::ALL.len()],
     pub(in crate::interpreter::object) module: Value,
     pub(in crate::interpreter::object) instance: Value,
     pub(in crate::interpreter::object) memory: Value,
@@ -260,6 +267,7 @@ impl Roots {
         ]
         .into_iter()
         .chain(self.functions)
+        .chain(self.strings)
     }
 }
 
@@ -504,9 +512,14 @@ impl Realm {
                 .map(|(_, value)| *value)
                 .ok_or(ObjError::NotAnObject)?;
         }
+        let mut strings = [Value::NULL; StringBuiltin::ALL.len()];
+        for (slot, builtin) in strings.iter_mut().zip(StringBuiltin::ALL) {
+            *slot = make(WasmFunction::String(builtin))?;
+        }
         Ok(Roots {
             namespace,
             functions,
+            strings,
             module: module_prototype,
             instance: instance_prototype,
             memory: memory_prototype,
@@ -649,14 +662,20 @@ impl Runtime<'_> {
             _ => None,
         };
         let value = match function {
-            WasmFunction::Validate => self.wasm_validate(args, construct, site)?,
-            WasmFunction::Compile => self.wasm_compile(args, construct, site)?,
-            WasmFunction::Instantiate => self.wasm_instantiate_call(args, construct, site)?,
-            WasmFunction::Module => self.construct_wasm_module(args, construct, site)?,
+            WasmFunction::Validate
+            | WasmFunction::Compile
+            | WasmFunction::Instantiate
+            | WasmFunction::Module => {
+                self.wasm_waiting_call(function, this, args, construct, site)?
+            }
+            WasmFunction::String(builtin) => {
+                self.wasm_not_constructor(construct, site)?;
+                self.wasm_string_builtin(builtin, args, site)?
+            }
             WasmFunction::Instance => self.construct_wasm_instance(args, construct, site)?,
-            WasmFunction::Memory => self.construct_wasm_memory(args, construct, site)?,
-            WasmFunction::Table => self.construct_wasm_table(args, construct, site)?,
-            WasmFunction::Global => self.construct_wasm_global(args, construct, site)?,
+            WasmFunction::Memory | WasmFunction::Table | WasmFunction::Global => {
+                self.wasm_waiting_call(function, this, args, construct, site)?
+            }
             WasmFunction::TagCheck => {
                 self.tag_type(this, site)?;
                 this.clone()
@@ -680,14 +699,12 @@ impl Runtime<'_> {
             WasmFunction::MemoryGrow
             | WasmFunction::MemoryBuffer
             | WasmFunction::MemoryToFixedLengthBuffer
-            | WasmFunction::MemoryToResizableBuffer => {
-                self.wasm_memory_function(function, this, args, construct, site)?
-            }
-            WasmFunction::TableLength
+            | WasmFunction::MemoryToResizableBuffer
+            | WasmFunction::TableLength
             | WasmFunction::TableGrow
             | WasmFunction::TableGet
             | WasmFunction::TableSet => {
-                self.wasm_table_function(function, this, args, construct, site)?
+                self.wasm_waiting_call(function, this, args, construct, site)?
             }
             WasmFunction::GlobalValueOf
             | WasmFunction::GlobalGetValue

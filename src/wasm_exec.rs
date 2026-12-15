@@ -2388,7 +2388,10 @@ impl Instance {
     /// nulls).
     /// Wakes up to `count` waiters on a shared memory's `address`.
     pub(crate) fn notify(&self, memory: u32, address: usize, count: u32) -> i32 {
-        let waiters = self.state.memory_at(memory).and_then(|m| m.waiters.as_ref());
+        let waiters = self
+            .state
+            .memory_at(memory)
+            .and_then(|m| m.waiters.as_ref());
         waiters.map_or(0, |waiters| {
             i32::try_from(waiters.notify(address, count as usize)).unwrap_or(i32::MAX)
         })

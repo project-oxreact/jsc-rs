@@ -210,7 +210,11 @@ impl Validator<'_, '_, '_> {
         }
         if reachable {
             let pointer = self.pop("simd memory op pointer")?;
-            self.expect(pointer, self.memory_address(memory), "pointer type mismatch")?;
+            self.expect(
+                pointer,
+                self.memory_address(memory),
+                "pointer type mismatch",
+            )?;
         }
         Ok(())
     }

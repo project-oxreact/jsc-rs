@@ -102,9 +102,9 @@ use super::types::{self, GcHeap, Heap};
 use super::{
     ConstExpr, ConstOp, CustomSection, DataMode, DataSegment, ElementMode, ElementSegment, Error,
     ErrorKind, Export, ExternalKind, Global, GlobalType, Import, ImportDesc, Limits,
-    MAX_DATA_SEGMENTS, MAX_EXPORTS, MAX_FUNCTIONS, MAX_GLOBALS, MAX_IMPORTS, MAX_MEMORIES, MAX_MEMORY32_PAGES, MAX_MEMORY64_PAGES,
-    MAX_MODULE_SIZE, MAX_TABLE_ENTRIES, MAX_TABLES, MAX_TYPES, Module, ParseResult, RefType,
-    Section, TableType, ValType, ValueType, error,
+    MAX_DATA_SEGMENTS, MAX_EXPORTS, MAX_FUNCTIONS, MAX_GLOBALS, MAX_IMPORTS, MAX_MEMORIES,
+    MAX_MEMORY32_PAGES, MAX_MEMORY64_PAGES, MAX_MODULE_SIZE, MAX_TABLE_ENTRIES, MAX_TABLES,
+    MAX_TYPES, Module, ParseResult, RefType, Section, TableType, ValType, ValueType, error,
 };
 use crate::wasm::{Feature, Reader};
 
@@ -523,9 +523,7 @@ impl<'a> SectionParser<'_, 'a> {
             return Err(self.malformed("there can at most be one Memory section for now"));
         }
         if self.module.memories.len() >= MAX_MEMORIES {
-            return Err(self.malformed(format!(
-                "there can be at most {MAX_MEMORIES} memories"
-            )));
+            return Err(self.malformed(format!("there can be at most {MAX_MEMORIES} memories")));
         }
         let limits = self.parse_resizable_limits(LimitsKind::Memory)?;
         self.module.memories.push(limits);

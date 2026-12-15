@@ -578,7 +578,11 @@ enum TableMethod {
 impl Runtime<'_> {
     /// The text of a descriptor field the engine runs `ToString` on, or
     /// `None` when it is a plain object, whose text is no type name.
-    pub(super) fn wasm_table_text(&self, value: &R, site: Site<'_>) -> Result<Option<String>, Error> {
+    pub(super) fn wasm_table_text(
+        &self,
+        value: &R,
+        site: Site<'_>,
+    ) -> Result<Option<String>, Error> {
         if let R::Symbol(_) = value {
             return Err(self.throw_type_error("Cannot convert a symbol to a string", site));
         }
@@ -722,12 +726,13 @@ impl Runtime<'_> {
                 site,
             ));
         };
-        let field = |name: &str| descriptor.get(&units(name));
+        let field = |name: &'static str| self.wasm_field(descriptor, name);
         let is_undefined = |value: &R| value.as_scalar().is_some_and(Word::is_undefined);
         // The engine reads the fields in this order, so a getter sees it.
         let mut wide = false;
         let address = field("address")?;
         if !is_undefined(&address) {
+            let address = self.wasm_textual("address text", &address)?;
             match self.wasm_table_text(&address, site)?.as_deref() {
                 Some("i32") => {}
                 Some("i64") if Feature::Memory64.enabled() => wide = true,
@@ -745,7 +750,8 @@ impl Runtime<'_> {
                 }
             }
         }
-        let element = match self.wasm_table_text(&field("element")?, site)?.as_deref() {
+        let element = self.wasm_textual("element text", &field("element")?)?;
+        let element = match self.wasm_table_text(&element, site)?.as_deref() {
             Some("funcref" | "anyfunc") => RefType::FuncRef,
             Some("externref") => RefType::ExternRef,
             _ => {
@@ -768,6 +774,7 @@ impl Runtime<'_> {
         } else {
             minimum
         };
+        let size = self.wasm_numeric("size", &size)?;
         let initial = self.wasm_address(&size, wide, site)?;
         if initial > u64::from(ENGINE_TABLE_ENTRIES) {
             return Err(self.throw_range_error(
@@ -781,6 +788,7 @@ impl Runtime<'_> {
         let maximum = field("maximum")?;
         let mut declared_maximum = None;
         if !is_undefined(&maximum) {
+            let maximum = self.wasm_numeric("limit", &maximum)?;
             let value = self.wasm_address(&maximum, wide, site)?;
             let value = u32::try_from(value).unwrap_or(u32::MAX);
             if initial > value {
@@ -816,9 +824,8 @@ impl Runtime<'_> {
                 Some(value) => self.wasm_table_value(element, None, value, site)?,
                 None => self.wasm_table_default(element, site)?,
             };
-            let mut table =
-                wasm_exec::Table::new(element, initial, declared_maximum, room, init)
-                    .map_err(|_| self.wasm_out_of_memory(site))?;
+            let mut table = wasm_exec::Table::new(element, initial, declared_maximum, room, init)
+                .map_err(|_| self.wasm_out_of_memory(site))?;
             table.is_64 = wide;
             Ok(table)
         };
@@ -927,7 +934,8 @@ impl Runtime<'_> {
         };
         match method {
             TableMethod::Get => {
-                let index = self.wasm_address(first, wide, site)?;
+                let first = self.wasm_numeric("index", first)?;
+                let index = self.wasm_address(&first, wide, site)?;
                 let index = u32::try_from(index).unwrap_or(u32::MAX);
                 if index >= length {
                     return Err(self.throw_range_error(
@@ -939,7 +947,8 @@ impl Runtime<'_> {
                 realm.table_js(entry, receiver, &data)
             }
             TableMethod::Set => {
-                let index = self.wasm_address(first, wide, site)?;
+                let first = self.wasm_numeric("index", first)?;
+                let index = self.wasm_address(&first, wide, site)?;
                 let index = u32::try_from(index).unwrap_or(u32::MAX);
                 if index >= length {
                     return Err(self.throw_range_error(
@@ -956,7 +965,8 @@ impl Runtime<'_> {
                 Ok(UNDEFINED)
             }
             TableMethod::Grow => {
-                let delta = self.wasm_address(first, wide, site)?;
+                let first = self.wasm_numeric("delta", first)?;
+                let delta = self.wasm_address(&first, wide, site)?;
                 let delta = u32::try_from(delta).unwrap_or(u32::MAX);
                 let fill = match args.get(1) {
                     Some(value) => entry_value(value)?,

@@ -133,7 +133,7 @@ impl Runtime<'_> {
             || target.is_wasm()
             || target.is_bound()
             || target.is_proxy())
-            || !supported(handler)
+            || !(supported(handler) || handler.host_constructor().is_some())
         {
             return Err(self.unsupported(site));
         }

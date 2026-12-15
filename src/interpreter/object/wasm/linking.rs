@@ -3,6 +3,7 @@
 //! never the values returned by getters. A getter may recursively instantiate
 //! the same module, throw, or replace any later property.
 
+use super::builtins::{CompileOptions, Provided};
 use super::calls::Invocation;
 use super::*;
 use crate::wasm_module::FuncType;
@@ -18,10 +19,12 @@ struct Read {
     module: String,
     name: String,
     desc: ImportDesc,
+    /// What the engine gives in place of the import object.
+    provided: Option<Provided>,
 }
 
 impl Plan {
-    pub(super) fn new(bytes: &[u8]) -> Result<Self, Error> {
+    pub(super) fn new(bytes: &[u8], options: &CompileOptions) -> Result<Self, Error> {
         let module = wasm_module::parse(bytes).map_err(|_| Error::Heap)?;
         wasm_exec::check_boundary(&module, true).map_err(|_| Error::Unsupported {
             offset: 0,
@@ -53,6 +56,7 @@ impl Plan {
             .imports
             .into_iter()
             .map(|import| Read {
+                provided: options.provides(import.module, import.name),
                 module: import.module.to_owned(),
                 name: import.name.to_owned(),
                 desc: import.desc,
@@ -84,7 +88,9 @@ pub(in crate::interpreter) struct Reads {
     global: usize,
     source: Vec<u16>,
     module: Rc<ModuleData>,
-    object: ObjectRef,
+    /// The import object, which a module that imports only what the engine
+    /// provides may be without.
+    object: Option<ObjectRef>,
     values: Vec<R>,
     bindings: Bindings,
     pins: Vec<(u32, Value)>,
@@ -130,7 +136,9 @@ impl WasmWork {
             Self::Construct(c) => c.trace(trace),
             Self::Exception(e) => e.trace(trace),
             Self::Imports(work) => {
-                trace.register(&R::Object(work.object.clone()));
+                if let Some(object) = &work.object {
+                    trace.register(&R::Object(object.clone()));
+                }
                 for input in &work.values {
                     trace.register(input);
                 }
@@ -149,6 +157,9 @@ impl WasmWork {
     // Module-form instantiate performs observable Gets now, but still
     // returns a rejected promise for an abrupt completion in a child frame.
     pub(in crate::interpreter) fn rejection(&self) -> Option<(Rc<Realm>, R)> {
+        if let Self::Construct(work) = self {
+            return work.rejection();
+        }
         if let Self::Imports(work) = self
             && let Destination::Deferred(promise) = &work.destination
         {
@@ -164,7 +175,15 @@ impl WasmWork {
     ) -> Result<WasmStep, Error> {
         let work = match self {
             Self::Call(call) => return call.advance(value, site),
-            Self::Construct(c) => return c.advance(value, site),
+            Self::Construct(c) => {
+                let step = c.advance(value, site)?;
+                // Instantiating a module goes on to read its imports.
+                if let Some(next) = c.realm().take_wasm_work() {
+                    *self = next;
+                    return self.advance(UNDEFINED, site);
+                }
+                return Ok(step);
+            }
             Self::Exception(e) => return e.advance(value, site),
             Self::Imports(work) => work,
         };
@@ -196,7 +215,7 @@ impl Reads {
         };
         let runtime = Runtime::new(&self.realm);
         let plan = &self.module.plan;
-        let read = plan.reads.get(self.values.len()).ok_or(Error::Heap)?;
+        let at = self.values.len();
         let get = |object: R, key: &str| {
             Ok(WasmStep::Run(
                 BuiltinFrame::WasmGet,
@@ -207,6 +226,7 @@ impl Reads {
         match self.phase {
             Phase::Initial => {}
             Phase::Module => {
+                let read = plan.reads.get(at).ok_or(Error::Heap)?;
                 if !matches!(value, R::Object(_)) {
                     return Err(runtime.wasm_error(
                         "TypeError",
@@ -218,6 +238,7 @@ impl Reads {
                 return get(value, &read.name);
             }
             Phase::Member => {
+                let read = plan.reads.get(at).ok_or(Error::Heap)?;
                 if let ImportDesc::Tag(index) = read.desc {
                     let ty = plan.types.get(index as usize).ok_or(Error::Heap)?;
                     let Some(tag) = value.object().ok().and_then(ObjectRef::tag) else {
@@ -285,9 +306,29 @@ impl Reads {
                 self.values.push(value);
             }
         }
-        if let Some(next) = plan.reads.get(self.values.len()) {
-            self.phase = Phase::Module;
-            return get(R::Object(self.object.clone()), &next.module);
+        while let Some(next) = plan.reads.get(self.values.len()) {
+            let Some(provided) = next.provided else {
+                self.phase = Phase::Module;
+                let object = self.object.clone().ok_or(Error::Heap)?;
+                return get(R::Object(object), &next.module);
+            };
+            let value = runtime.wasm_provided(provided, &next.name)?;
+            let result = runtime.wasm_bind(
+                plan,
+                &mut self.bindings,
+                self.values.len(),
+                wasm_module::Import {
+                    module: &next.module,
+                    name: &next.name,
+                    desc: next.desc,
+                },
+                value.clone(),
+                site,
+            );
+            self.pins.extend(self.realm.extern_pin());
+            self.realm.extern_settle();
+            result?;
+            self.values.push(value);
         }
         let result = runtime.wasm_link_values(
             &self.module,
@@ -325,8 +366,12 @@ impl Runtime<'_> {
                 site,
             );
         }
-        let object=object.ok_or_else(||self.throw_type_error(
-            "can't make WebAssembly.Instance because there is no imports Object and the WebAssembly.Module requires imports",site))?;
+        if object.is_none() && module.plan.reads.iter().any(|read| read.provided.is_none()) {
+            return Err(self.throw_type_error(
+                "can't make WebAssembly.Instance because there is no imports Object and the WebAssembly.Module requires imports",
+                site,
+            ));
+        }
         let realm = self.realm();
         let reads = Reads {
             realm: Rc::clone(realm),

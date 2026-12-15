@@ -334,6 +334,7 @@ pub(crate) enum BuiltinFrame {
     WasmDrive,
     WasmGet,
     WasmPrimitive,
+    WasmString,
     WasmResults,
     WasmTagTypes,
 }
@@ -1301,6 +1302,7 @@ impl HostConstructor {
             || matches!(
                 self,
                 Self::BigInt
+                    | Self::Wasm(_)
                     | Self::IsView
                     | Self::ProxyRevocable
                     | Self::Eval
