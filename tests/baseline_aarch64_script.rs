@@ -2544,6 +2544,24 @@ fn reference_execute(
                     pc += 1;
                 }
             }
+            84..=91 => {
+                // The fused relational jumps: the comparison holds for
+                // `jless`..`jgreatereq` and fails, a NaN included, for the rest.
+                let held = compare(
+                    OP_LESS + (opcode - 84) % 4,
+                    raw(operands[0], &registers),
+                    raw(operands[1], &registers),
+                );
+                if held == (opcode < 88) {
+                    let target = instruction
+                        .branch_target(|offset| block.bytecode().out_of_line.get(&offset).copied())
+                        .unwrap()
+                        .unwrap();
+                    pc = index_of[&target];
+                } else {
+                    pc += 1;
+                }
+            }
             OP_GET_BY_VAL => {
                 let property = raw(operands[2], &registers);
                 let value = match int(property) {

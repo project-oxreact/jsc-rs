@@ -157,8 +157,9 @@ fn ssa_graph_reports_unsupported_opcodes_and_budgets_explicitly() {
 
     // `for (let i = ...)` allocates a per-iteration lexical environment, which
     // is explicitly reported as an unsupported opcode skip.
-    let for_let =
-        script("function g(n) { let s = 0; for (let i = 0; i < n; i++) s += i; return s; }");
+    let for_let = script(
+        "function g(n) { let s = 0; for (let i = 0; i < n; i++) s += (() => i)(); return s; }",
+    );
     let fblk = for_let.function_block(0).unwrap();
     match build_ssa_graph_or_skip(&fblk, GraphBudget::default()) {
         SsaBuildOutcome::Skipped { skipped_site, .. } => {

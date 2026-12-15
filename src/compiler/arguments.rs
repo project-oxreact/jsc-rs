@@ -17,8 +17,7 @@ pub(super) struct FunctionReferences {
     derived: bool,
     static_method: bool,
     pub(super) kind: FunctionKind,
-    /// The body accesses a property. The optimizing tier admits no such
-    /// function.
+    /// The body accesses a property, which the optimizing tier does not admit.
     pub(super) accesses_properties: bool,
     /// The body holds code that can write this activation's locals: a
     /// function, a class member or field, or a direct eval.
@@ -76,6 +75,40 @@ fn method_kind(
     }
 }
 
+// Mark every function whose body holds code that can write its locals: a
+// function of any kind (an arrow included), a class field initializer or static
+// block, or a direct eval. A site belongs to the innermost function around it.
+fn mark_shared_locals(
+    p: &Program,
+    needed: &mut [FunctionReferences],
+    eval_calls: &[usize],
+    initializers: &[usize],
+) {
+    // A site that is not a function sorts before a function at the same offset.
+    let mut sites: Vec<(usize, Option<(usize, usize)>)> = eval_calls
+        .iter()
+        .chain(initializers)
+        .map(|&offset| (offset, None))
+        .collect();
+    for index in 0..p.functions.len() {
+        let span = p.function(parser::FunctionId(index)).span;
+        sites.push((span.start.offset, Some((span.end.offset, index))));
+    }
+    sites.sort_unstable_by_key(|&(offset, function)| (offset, function.is_some()));
+    let mut enclosing: Vec<(usize, usize)> = Vec::new();
+    for (offset, function) in sites {
+        while enclosing.last().is_some_and(|&(end, _)| end <= offset) {
+            enclosing.pop();
+        }
+        if let Some(&(_, outer)) = enclosing.last() {
+            needed[outer].shares_locals = true;
+        }
+        if let Some(entry) = function {
+            enclosing.push(entry);
+        }
+    }
+}
+
 // Associate each use with the innermost ordinary function. Arrows do
 // not introduce arguments. A block shadow can still cause an extra copy,
 // but nested ordinary functions never force one on their callers.
@@ -101,6 +134,7 @@ pub(super) fn references(p: &Program) -> References {
     let mut events = Vec::new();
     let mut direct_eval = false;
     let mut eval_calls = Vec::new();
+    let mut initializers = Vec::new();
     for expr in &p.expressions {
         match &expr.kind {
             // A dynamic source can reference any implicit binding,
@@ -184,6 +218,7 @@ pub(super) fn references(p: &Program) -> References {
                     // A field initializer has its own this, super and
                     // new.target. Its computed key stays in the outer scope.
                     let span = p.expr(*id).span;
+                    initializers.push(span.start.offset);
                     events.push((
                         span.start.offset,
                         Event::Initializer(span.end.offset, Owner::Field),
@@ -192,6 +227,7 @@ pub(super) fn references(p: &Program) -> References {
                 }
                 ClassElementKind::StaticBlock(_) => {
                     let span = element.span;
+                    initializers.push(span.start.offset);
                     events.push((
                         span.start.offset,
                         Event::Initializer(span.end.offset, Owner::StaticBlock(span.start.offset)),
@@ -217,22 +253,13 @@ pub(super) fn references(p: &Program) -> References {
             enclosing.pop();
         }
         match (event, enclosing.last().map(|&(_, owner)| owner)) {
-            (Event::Enter(id), outer) => {
-                if let Some(Owner::Function(outer)) = outer {
-                    needed[outer.0].shares_locals = true;
-                }
+            (Event::Enter(id), _) => {
                 enclosing.push((p.function(id).span.end.offset, Owner::Function(id)))
             }
-            (Event::Initializer(end, owner), outer) => {
-                if let Some(Owner::Function(outer)) = outer {
-                    needed[outer.0].shares_locals = true;
-                }
-                enclosing.push((end, owner))
-            }
+            (Event::Initializer(end, owner), _) => enclosing.push((end, owner)),
             (Event::Member, Some(Owner::Function(id))) => needed[id.0].accesses_properties = true,
             (Event::Eval, Some(Owner::Function(id))) => {
                 let refs = &mut needed[id.0];
-                refs.shares_locals = true;
                 refs.uses_super |= refs.object_method || refs.kind.is_class_member();
             }
             (Event::Super, Some(Owner::Function(id))) => {
@@ -249,6 +276,7 @@ pub(super) fn references(p: &Program) -> References {
             _ => {}
         }
     }
+    mark_shared_locals(p, &mut needed, &eval_calls, &initializers);
     References {
         templates: super::templates::sites(p),
         functions: needed,

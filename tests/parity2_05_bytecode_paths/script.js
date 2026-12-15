@@ -100,3 +100,33 @@ for (const bad of [[-1], [1.5], [0x110000], [NaN], ["x"]]) {
 }
 var f = String.fromCharCode, p = String.fromCodePoint;
 print(f(65, 66), p(67, 68), f({valueOf: () => 69}), p("70"));
+
+// An arrow captures each iteration's binding, in every kind of function.
+function arrows() {
+  var out = [];
+  for (let x of [1, 2]) out.push(() => x);
+  for (let i = 0; i < 2; i++) out.push(() => i);
+  for (const k in {p: 1, q: 2}) out.push(() => k);
+  return out.map((f) => f()).join();
+}
+function* arrowGen() { for (let x of [3, 4]) yield () => x; }
+async function arrowAsync() {
+  var out = [];
+  for await (const v of [5, 6]) { await 0; out.push(() => v); }
+  return out.map((f) => f()).join();
+}
+print(arrows(), [...arrowGen()].map((f) => f()).join());
+arrowAsync().then(print);
+
+// A closure in an arrow, or one that writes a counter, keeps its own scope.
+const nested = () => {
+  const out = [];
+  for (let n of ["a", "b"]) out.push({get [n]() { return n; }});
+  return out.map((o) => Object.keys(o).map((k) => o[k]).join()).join();
+};
+function counter() {
+  var n = 0, a = [], bump = () => n++;
+  n++; bump(); n++; a[n] = n; a[bump()] = n++;
+  return [n, a.length, String(a)].join("|");
+}
+print(nested(), counter());

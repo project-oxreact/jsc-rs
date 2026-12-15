@@ -21,3 +21,6 @@ RangeError Arguments contain a value that is out of range of code points
 RangeError Arguments contain a value that is out of range of code points
 RangeError Arguments contain a value that is out of range of code points
 AB CD E F
+1,2,0,1,p,q 3,4
+a,b 5|4|,,,4
+5,6
