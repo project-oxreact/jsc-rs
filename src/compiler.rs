@@ -2725,10 +2725,12 @@ impl<'a> Compiler<'a> {
                 ExprKind::Identifier(ref name) if !self.strict => self.constant(Word::from_bool(
                     self.binding(name).is_none() && !self.host_global(name),
                 )),
-                _ => Err(Error::Unsupported {
-                    offset,
-                    feature: "unary operator",
-                }),
+                // Any other operand is no reference: it is evaluated, and the
+                // deletion succeeds.
+                _ => {
+                    self.expr(p, *argument, next)?;
+                    self.constant(Word::TRUE)
+                }
             },
             ExprKind::Number(n) => self.constant(Word::from_number_purified(*n)),
             ExprKind::BigInt { digits, radix } => {

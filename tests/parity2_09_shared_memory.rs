@@ -118,3 +118,33 @@ fn native_prints_the_goldens() {
     let native = std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC");
     matches_golden(native.as_ref(), &[]);
 }
+
+/// A fifth live agent is refused with an error a script can catch, and a module
+/// that ends by throwing it takes its agents with it, as a script does: the
+/// shell does not wait out the deadline for agents that nobody will wake.
+#[test]
+fn a_module_that_throws_does_not_wait_for_its_agents() {
+    let program = "\
+const waiting = `$262.agent.receiveBroadcast(function () { $262.agent.leaving(); });`;\n\
+for (let i = 0; i < 4; ++i) $262.agent.start(waiting);\n\
+$262.agent.start(waiting);\n";
+    let file = std::env::temp_dir().join(format!(
+        "jsc_rs_module_agents_{}_{}.mjs",
+        std::process::id(),
+        RUNS.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::write(&file, program).expect("write the program");
+    let started = std::time::Instant::now();
+    let output = Command::new(env!("CARGO_BIN_EXE_jsc"))
+        .arg("-m")
+        .arg(&file)
+        .output()
+        .expect("run the shell");
+    std::fs::remove_file(&file).expect("remove the program");
+    assert!(started.elapsed().as_secs() < 4, "{:?}", started.elapsed());
+    assert!(!output.status.success(), "{output:?}");
+    let message = String::from_utf8_lossy(&output.stderr).into_owned()
+        + &String::from_utf8_lossy(&output.stdout);
+    assert!(message.contains("RangeError"), "{message}");
+    assert!(!message.contains("Unsupported"), "{message}");
+}

@@ -423,6 +423,7 @@ impl Compiler<'_> {
             | ExprKind::Construct { .. }
             | ExprKind::Call { .. }
             | ExprKind::Conditional { .. }
+            | ExprKind::DynamicImport(_)
             | ExprKind::OptionalChain(_) => Callee::Register(self.expr(p, callee, next)?),
             ExprKind::Binary { .. } => Callee::Register(self.expr(p, callee, next)?),
             // These literals are never callable; the call throws the TypeError.

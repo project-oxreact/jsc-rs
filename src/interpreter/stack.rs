@@ -2833,7 +2833,17 @@ fn execute_script_inner<B: ScriptHost>(
     }
     outcome?;
     let result = machine.stack.completion.take().ok_or(Error::Heap)??;
-    agents.finish()?;
+    // A module that ends by throwing ends its agents with it, as a script
+    // does: the guard cancels them as it drops, nothing waits for them.
+    let rejected = matches!(main.module_plan.as_deref(), Some(ModulePlan::Graph { .. }))
+        && matches!(
+            &result,
+            RuntimeValue::Object(promise)
+                if matches!(promise.module_evaluation(), Ok(crate::modules::Evaluation::Rejected(_)))
+        );
+    if !rejected {
+        agents.finish()?;
+    }
     if matches!(
         main.module_plan.as_deref(),
         Some(ModulePlan::Graph {

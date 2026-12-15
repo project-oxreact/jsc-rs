@@ -12,6 +12,12 @@ const PROGRAMS: &[(&str, &str, &str)] = &[
         include_str!("parity2_09_free_names/names.golden"),
     ),
     (
+        // An operand of delete that is no reference, and a call of import().
+        "operands",
+        include_str!("parity2_09_free_names/operands.js"),
+        include_str!("parity2_09_free_names/operands.golden"),
+    ),
+    (
         "bare",
         include_str!("parity2_09_free_names/bare.js"),
         include_str!("parity2_09_free_names/bare.golden"),
