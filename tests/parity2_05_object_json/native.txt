@@ -1,0 +1,38 @@
+keys [["2","10","b","a","c"],["2","10","b","a","hidden","c"],["2","10","b","a","hidden","c","Symbol(s)"]]
+keys order 
+values [["two","ten",2,1,{"deep":["v",3]}],[["2","two"],["10","ten"],["b",2],["a",1],["c",{"deep":["v",3]}]]]
+values order v.a v.c v.a v.c
+assign [["2","10","z","b","a","c","y"],{"2":"two","10":"ten","z":0,"b":2,"a":1,"c":{"deep":["s",3]},"y":1}]
+assign order s.a s.c
+spread [["2","10","b","a","c","z"],{"2":"two","10":"ten","b":2,"c":{"deep":["p",3]},"z":1}]
+spread order p.a p.c
+stringify "{\n \"2\": \"two\",\n \"10\": \"ten\",\n \"b\": 2,\n \"a\": 1,\n \"c\": {\n  \"deep\": [\n   \"j\",\n   3\n  ]\n }\n}"
+stringify order j.a j.c
+replacer "{\"2\":\"two\",\"10\":\"ten\",\"b\":2,\"a\":1,\"c\":{\"deep\":[\"r\",3]}}"
+replacer order replace: replace:2 replace:10 replace:b r.a replace:a r.c replace:c replace:deep replace:0 replace:1
+list "{\"c\":{\"deep\":[\"l\",3]},\"a\":1,\"2\":\"two\"}"
+list order l.c l.a
+toJSON "{\"x\":[\"x\",true],\"y\":[[\"0\",true],true,null,null,null,null,0]}"
+toJSON order toJSON:x toJSON:0
+reviver {"0":5,"1":4,"b":1,"a":[2,{"c":3}]}
+reviver order revive:0 revive:1 revive:b revive:0 revive:c revive:1 revive:a revive:
+parseKeys [["2","10","b","a","__proto__"],{"2":4,"10":3,"b":1,"a":6,"__proto__":5},true]
+parseKeys order 
+proxyKeys [["2","10","b","a","c"],[["2","two"],["10","ten"],["b",2],["a",1],["c",{"deep":["q",3]}]]]
+proxyKeys order ownKeys getOwnPropertyDescriptor:2 getOwnPropertyDescriptor:10 getOwnPropertyDescriptor:b getOwnPropertyDescriptor:a getOwnPropertyDescriptor:hidden getOwnPropertyDescriptor:c ownKeys getOwnPropertyDescriptor:2 get:2 getOwnPropertyDescriptor:10 get:10 getOwnPropertyDescriptor:b get:b getOwnPropertyDescriptor:a get:a q.a getOwnPropertyDescriptor:hidden getOwnPropertyDescriptor:c get:c q.c
+proxyJSON "{\"b\":[1,2],\"a\":{\"n\":null}}"
+proxyJSON order get:toJSON ownKeys getOwnPropertyDescriptor:b getOwnPropertyDescriptor:a get:b get:a
+proxyAssign ["m","n"]
+proxyAssign order ownKeys getOwnPropertyDescriptor:m get:m set:m getOwnPropertyDescriptor:m defineProperty:m getOwnPropertyDescriptor:n get:n set:n getOwnPropertyDescriptor:n defineProperty:n ownKeys getOwnPropertyDescriptor:m getOwnPropertyDescriptor:n
+proxyFreeze [true]
+proxyFreeze order preventExtensions ownKeys getOwnPropertyDescriptor:m defineProperty:m isExtensible ownKeys getOwnPropertyDescriptor:m
+proxyForIn ["m","n"]
+proxyForIn order ownKeys getPrototypeOf getOwnPropertyDescriptor:m getOwnPropertyDescriptor:n
+throwing ["threw RangeError from getter","threw RangeError from getter","threw RangeError from getter","threw RangeError from getter"]
+throwing order second second second second
+cycle ["threw TypeError JSON.stringify cannot serialize cyclic structures.","threw TypeError JSON.stringify cannot serialize BigInt.","threw SyntaxError JSON Parse error: Expected '}'"]
+cycle order 
+mutate [[["a",1],["c",3]],"{\"a\":1,\"c\":3}"]
+mutate order 
+inherited [["own","inherited","own","inherited","later"],["own"],"{\"own\":2}"]
+inherited order 
