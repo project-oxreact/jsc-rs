@@ -675,6 +675,8 @@ pub enum InstantiateError {
     Host(HostError),
     /// The translator's own invariants failed; see [`Trap::Inconsistent`].
     Inconsistent(String),
+    /// A constant expression could not allocate the object it makes.
+    Allocation(String),
 }
 
 impl fmt::Display for InstantiateError {
@@ -683,7 +685,9 @@ impl fmt::Display for InstantiateError {
             InstantiateError::Invalid(error) => write!(f, "{error}"),
             InstantiateError::Unsupported(what) => write!(f, "unsupported by the executor: {what}"),
             InstantiateError::Limit(what) => write!(f, "over a limit: {what}"),
-            InstantiateError::Segment(message) => f.write_str(message),
+            InstantiateError::Segment(message) | InstantiateError::Allocation(message) => {
+                f.write_str(message)
+            }
             InstantiateError::Start(trap) => write!(f, "start function trapped: {trap}"),
             InstantiateError::Link(error) => write!(f, "{error}"),
             InstantiateError::Host(error) => write!(f, "host function failed: {error}"),
@@ -940,6 +944,11 @@ fn evaluate<E>(
                 .ok_or_else(|| fail(inconsistent("unknown constant expression")))?;
             let short = || fail(inconsistent("constant expression stack"));
             let mut stack: Vec<u64> = Vec::new();
+            let mut allocations = module
+                .const_allocations
+                .get(index as usize)
+                .into_iter()
+                .flatten();
             for &op in code {
                 let pop = |stack: &mut Vec<u64>| stack.pop().ok_or_else(short);
                 match op {
@@ -982,7 +991,8 @@ fn evaluate<E>(
                     | ConstOp::ArrayNew(ty)
                     | ConstOp::ArrayNewDefault(ty)
                     | ConstOp::ArrayNewFixed(ty, _) => {
-                        let slot = const_object(module, ty, op, &mut stack, fail, allocate)?;
+                        let end = allocations.next().copied().unwrap_or(0);
+                        let slot = const_object(module, ty, (op, end), &mut stack, fail, allocate)?;
                         stack.push(slot);
                     }
                 }
@@ -997,7 +1007,7 @@ fn evaluate<E>(
 fn const_object<E>(
     module: &wasm_module::Module<'_>,
     ty: u32,
-    op: ConstOp,
+    (op, end): (ConstOp, usize),
     stack: &mut Vec<u64>,
     fail: &dyn Fn(InstantiateError) -> E,
     allocate: &mut Allocate<'_, E>,
@@ -1019,9 +1029,11 @@ fn const_object<E>(
             .checked_mul(element.len())
             .filter(|&length| length <= MAX_OBJECT_SLOTS)
             .ok_or_else(|| {
-                fail(InstantiateError::Limit(
-                    "a constant expression makes too large an array".to_string(),
-                ))
+                // Allocating is the one way an evaluation fails, and the
+                // engine words it as its parser would.
+                fail(InstantiateError::Allocation(format!(
+                    "couldn't evaluate constant expression: WebAssembly.Module doesn't parse at byte {end}: Failed to allocate new array"
+                )))
             })?;
         let mut slots = Vec::with_capacity(length);
         for _ in 0..count {

@@ -2618,7 +2618,9 @@ impl Runtime<'_> {
                 };
                 self.wasm_error(name, &error.message, site)
             }
-            InstantiateError::Segment(message) => self.wasm_error("RuntimeError", &message, site),
+            InstantiateError::Segment(message) | InstantiateError::Allocation(message) => {
+                self.wasm_error("RuntimeError", &message, site)
+            }
             InstantiateError::Start(trap) => self.wasm_trap(trap, site),
             InstantiateError::Invalid(error) => {
                 self.wasm_error("CompileError", &error.to_string(), site)

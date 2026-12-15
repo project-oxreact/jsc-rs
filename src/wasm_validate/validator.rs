@@ -104,6 +104,8 @@ pub(crate) fn constant_expression(
     let context = Context {
         module,
         declared: Vec::new(),
+        legacy: Default::default(),
+        modern: Default::default(),
     };
     let mut validator = Validator::new(&context, bytes, 0, Sig::Value(expected));
     validator.constant = true;
@@ -116,6 +118,9 @@ pub(super) struct Context<'m, 'a> {
     /// Functions `ref.func` may name: those that appear in an export, a global
     /// initializer or an element segment.
     declared: Vec<u64>,
+    /// Which of the exception handling proposals the bodies have used.
+    legacy: std::cell::Cell<bool>,
+    modern: std::cell::Cell<bool>,
 }
 
 impl<'m, 'a> Context<'m, 'a> {
@@ -150,7 +155,17 @@ impl<'m, 'a> Context<'m, 'a> {
                 }
             }
         }
-        Context { module, declared }
+        Context {
+            module,
+            declared,
+            legacy: Default::default(),
+            modern: Default::default(),
+        }
+    }
+
+    /// Whether the bodies validated so far used both `try` and `try_table`.
+    pub(super) fn mixes_exception_handling(&self) -> bool {
+        self.legacy.get() && self.modern.get()
     }
 
     fn is_declared(&self, index: u32) -> bool {
@@ -714,6 +729,26 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
         Ok(())
     }
 
+    /// The engine's interpreter records how many values a taken branch drops
+    /// in sixteen bits, and refuses a module that needs more.
+    fn check_discard(&self, control: usize) -> Res<()> {
+        let arity = self.branch_arity(control);
+        let dropped = self
+            .stack
+            .len()
+            .saturating_sub(self.controls[control].begin)
+            .saturating_sub(arity);
+        if dropped > usize::from(u16::MAX) {
+            let mut error = self.invalid(format!(
+                "Branch target would discard too many stack values: {dropped} max: {}",
+                u16::MAX
+            ));
+            error.kind = ErrorKind::Compile;
+            return Err(error);
+        }
+        Ok(())
+    }
+
     /// Closes the innermost block: its results must be on the stack.
     fn end_block_and_check_results(&mut self, control: &Control) -> Res<()> {
         self.check_results_and_widen(control.sig)?;
@@ -837,6 +872,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             }
             0x1f => self.try_table()?,
             0x06 => {
+                self.context.legacy.set(true);
                 let sig = self.block_type("can't get try's signature")?;
                 self.check_arguments_and_widen(sig)?;
                 self.enter(Kind::Try, sig);
@@ -1035,6 +1071,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
     }
 
     fn try_table(&mut self) -> Res<()> {
+        self.context.modern.set(true);
         let sig = self.block_type("can't get try_table's signature")?;
         self.check_arguments_and_widen(sig)?;
         let count = self.var_u32("can't get the number of catch statements for try_table")?;
@@ -1254,6 +1291,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
         }
         let control = self.controls.len() - 1 - target as usize;
         self.check_branch_target(control, is_br_if)?;
+        self.check_discard(control)?;
         Ok(if is_br_if {
             Flow::Next
         } else {
@@ -1325,8 +1363,10 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                 )));
             }
             self.check_branch_target(control, false)?;
+            self.check_discard(control)?;
         }
-        self.check_branch_target(default, false)
+        self.check_branch_target(default, false)?;
+        self.check_discard(default)
     }
 
     fn call(&mut self) -> Res<()> {
@@ -1846,6 +1886,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                 self.push(refined);
             }
             self.check_branch_target(target, true)?;
+            self.check_discard(target)?;
             if op == 0xd6 {
                 self.stack.pop();
                 return Ok(());

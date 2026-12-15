@@ -886,6 +886,10 @@ pub struct Module<'a> {
     pub elements: Vec<ElementSegment>,
     /// The extended constant expressions of the module.
     pub const_exprs: Vec<Vec<ConstOp>>,
+    /// Where in the input each allocating instruction of an extended constant
+    /// expression ends, by expression and then in order. An error that the
+    /// allocation fails with names that byte.
+    pub const_allocations: Vec<Vec<usize>>,
     /// Declared data segment count, if a data count section is present.
     pub data_count: Option<u32>,
     /// Data segments.

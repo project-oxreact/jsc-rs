@@ -45,6 +45,7 @@ impl SectionParser<'_, '_> {
         self.reader = Reader::new(bytes);
         self.window_start = start;
         let mut code = Vec::new();
+        let mut allocations = Vec::new();
         loop {
             let Some(opcode) = self.reader.parse_uint8() else {
                 return Err(self.malformed("can't get init_expr's end opcode"));
@@ -58,10 +59,25 @@ impl SectionParser<'_, '_> {
                 0x7c => code.push(ConstOp::I64Add),
                 0x7d => code.push(ConstOp::I64Sub),
                 0x7e => code.push(ConstOp::I64Mul),
-                0xfb => self.gc_constant(&mut code)?,
+                0xfb => {
+                    self.gc_constant(&mut code)?;
+                    if matches!(
+                        code.last(),
+                        Some(
+                            ConstOp::StructNew(_)
+                                | ConstOp::StructNewDefault(_)
+                                | ConstOp::ArrayNew(_)
+                                | ConstOp::ArrayNewDefault(_)
+                                | ConstOp::ArrayNewFixed(..)
+                        )
+                    ) {
+                        allocations.push(start + self.reader.offset());
+                    }
+                }
                 _ => code.push(self.constant(opcode)?.0),
             }
         }
+        self.module.const_allocations.push(allocations);
         Ok((self.keep(code), expected))
     }
 
@@ -216,7 +232,9 @@ fn constant_error(start: usize, failure: ConstantError) -> Error {
         ConstantError::Parser(failure) => {
             let kind = match failure.kind {
                 wasm_validate::ErrorKind::Parse => ErrorKind::Malformed,
-                wasm_validate::ErrorKind::Validation => ErrorKind::Invalid,
+                wasm_validate::ErrorKind::Validation
+                | wasm_validate::ErrorKind::Compile
+                | wasm_validate::ErrorKind::Module => ErrorKind::Invalid,
                 wasm_validate::ErrorKind::Unsupported => ErrorKind::Unsupported,
             };
             error(kind, failure.offset, failure.message)
