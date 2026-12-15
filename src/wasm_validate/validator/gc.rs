@@ -50,11 +50,11 @@ impl<'m> Validator<'_, 'm, '_> {
         }
     }
 
-    fn struct_type(&mut self, op: &str) -> Res<(Ty, &'m [Field])> {
+    fn struct_type(&mut self, op: &str) -> Res<(Ty, usize, &'m [Field])> {
         let (canonical, index) = self.type_index(op)?;
         let module = self.module;
         match module.type_defs[index].fields() {
-            Some(fields) => Ok((Ty::Gc(false, GcHeap::StructType(canonical)), fields)),
+            Some(fields) => Ok((Ty::Gc(false, GcHeap::StructType(canonical)), index, fields)),
             None => Err(self.invalid(format!("{op}: invalid type index {index}"))),
         }
     }
@@ -69,11 +69,13 @@ impl<'m> Validator<'_, 'm, '_> {
         }
     }
 
-    fn field(&mut self, op: &str, fields: &[Field]) -> Res<Field> {
+    /// The field an immediate names, and its index.
+    fn field(&mut self, op: &str, fields: &[Field]) -> Res<(u32, Field)> {
         let index = self.var_u32(&format!("can't get type index for {op}"))?;
         fields
             .get(index as usize)
             .copied()
+            .map(|field| (index, field))
             .ok_or_else(|| self.malformed(format!("{op} field immediate {index} is out of bounds")))
     }
 
@@ -98,6 +100,11 @@ impl<'m> Validator<'_, 'm, '_> {
     /// Pops `count` operands that build the fields of an aggregate.
     fn pop_arguments(&mut self, op: &str, expected: impl Fn(usize) -> Ty, count: usize) -> Res<()> {
         let available = self.stack.len() - self.begin;
+        if count > available && op == "array.new_fixed" {
+            return Err(self.invalid(format!(
+                "array_new_fixed: found {available} operands on stack; expected {count} operands"
+            )));
+        }
         if count > available {
             return Err(self.malformed(format!(
                 "{op} requires {count} values, but the expression stack currently holds {available} values"
@@ -108,8 +115,14 @@ impl<'m> Validator<'_, 'm, '_> {
             let value = self.stack[first + i];
             if !self.fits(value, expected(i)) {
                 return Err(self.invalid(format!(
-                    "argument type mismatch in {op}, got {}, expected {}",
+                    "argument type mismatch in {op}, got {}, expected {}{}",
                     value.describe(),
+                    // The engine words this one differently.
+                    if op == "array.new_fixed" {
+                        "a subtype of "
+                    } else {
+                        ""
+                    },
                     expected(i).describe()
                 )));
             }
@@ -141,7 +154,7 @@ impl<'m> Validator<'_, 'm, '_> {
             2..=5 => {
                 let name =
                     ["struct.get", "struct.get_s", "struct.get_u", "struct.set"][op as usize - 2];
-                let (_, fields) = self.struct_type(name)?;
+                let (_, _, fields) = self.struct_type(name)?;
                 self.field(name, fields)?;
             }
             6 => immediates("array.new", &[TYPE])?,
@@ -211,13 +224,13 @@ impl<'m> Validator<'_, 'm, '_> {
                 } else {
                     "struct.new_default"
                 };
-                let (result, fields) = self.struct_type(name)?;
+                let (result, index, fields) = self.struct_type(name)?;
                 if op == 0 {
                     self.pop_arguments(name, |i| fields[i].storage.unpacked(), fields.len())?;
                 } else if let Some(i) = fields.iter().position(|f| !f.storage.is_defaultable()) {
                     return Err(self.malformed(format!(
-                        "struct.new_default requires all fields to be defaultable, but field {i} has type {}",
-                        fields[i].storage.unpacked().describe()
+                        "struct.new_default {index} requires all fields to be defaultable, but field {i} has type {}",
+                        fields[i].storage.unpacked().kind()
                     )));
                 }
                 self.push(result);
@@ -232,8 +245,8 @@ impl<'m> Validator<'_, 'm, '_> {
                 } else {
                     None
                 };
-                let (reference, fields) = self.struct_type(name)?;
-                let field = self.field(name, fields)?;
+                let (reference, _, fields) = self.struct_type(name)?;
+                let (number, field) = self.field(name, fields)?;
                 let object = self.pop("struct reference")?;
                 let expected =
                     Ty::reference(true, reference.heap().map_or(Heap::Func, |(_, heap)| heap));
@@ -246,9 +259,9 @@ impl<'m> Validator<'_, 'm, '_> {
                 }
                 if let Some(value) = value {
                     if !field.mutable {
-                        return Err(
-                            self.malformed("the field can't be set because it is immutable")
-                        );
+                        return Err(self.malformed(format!(
+                            "the field {number} can't be set because it is immutable"
+                        )));
                     }
                     if !self.fits(value, field.storage.unpacked()) {
                         return Err(self.malformed("type mismatch in struct.set"));
@@ -342,10 +355,15 @@ impl<'m> Validator<'_, 'm, '_> {
                         )));
                     }
                 }
-                let size = self.pop(name)?;
-                self.expect_i32(size, &format!("{name}: size"))?;
-                let offset = self.pop(name)?;
-                self.expect_i32(offset, &format!("{name}: offset"))?;
+                for what in ["size", "offset"] {
+                    let value = self.pop(name)?;
+                    if value != Ty::I32 {
+                        return Err(self.invalid(format!(
+                            "{name}: {what} has type {} expected I32",
+                            value.kind()
+                        )));
+                    }
+                }
                 self.push(Ty::Gc(false, GcHeap::ArrayType(canonical)));
             }
             // array.get, array.get_s, array.get_u, array.set
@@ -636,6 +654,14 @@ impl<'m> Validator<'_, 'm, '_> {
 
     fn gc_data_index(&mut self, name: &str) -> Res<()> {
         let index = self.var_u32(&format!("can't get data segment index for {name}"))?;
+        if name == "array.init_data" {
+            let count = self.module.data_count.unwrap_or(0);
+            if index >= count {
+                return Err(self.invalid(format!(
+                    "data segment index {index} is invalid, limit is {count}"
+                )));
+            }
+        }
         match self.module.data_count {
             None | Some(0) => Err(self.invalid(format!("{name} in module with no data segments"))),
             Some(count) if index >= count => Err(self.invalid(format!(
@@ -650,6 +676,12 @@ impl<'m> Validator<'_, 'm, '_> {
     fn gc_element_index(&mut self, name: &str) -> Res<Ty> {
         let index = self.var_u32(&format!("can't get elements segment index for {name}"))?;
         let count = self.module.elements.len();
+        // `array.init_elem` shares the check of the table instructions.
+        if name == "array.init_elem" && index as usize >= count {
+            return Err(self.invalid(format!(
+                "element index {index} is invalid, limit is {count}"
+            )));
+        }
         if count == 0 {
             return Err(self.invalid(format!("{name} in module with no elements segments")));
         }

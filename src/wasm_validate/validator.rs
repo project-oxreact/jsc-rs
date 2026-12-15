@@ -1551,8 +1551,13 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
     /// `return_call_ref`.
     fn ref_signature_index(&mut self) -> Res<u32> {
         let signature = self.var_u32("can't get call_ref's signature index")?;
-        if !self.module.is_func_type(signature) {
+        if signature as usize >= self.module.type_defs.len() {
             return Err(self.invalid(format!("call_ref index {signature} is out of bounds")));
+        }
+        if !self.module.is_func_type(signature) {
+            return Err(self.invalid(format!(
+                "invalid type index (not a function signature) for call_ref, got {signature}"
+            )));
         }
         Ok(signature)
     }
