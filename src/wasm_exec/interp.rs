@@ -395,6 +395,25 @@ impl State {
             memory.bytes.copy_within(from, to.start);
             return Ok(());
         }
+        // Two shared memories are never locked together: another agent may be
+        // copying the other way. The source is read out first. Both bounds are
+        // checked before anything is written, source first.
+        if source.is_shared() && destination.is_shared() {
+            let bytes = {
+                let source = source.lock()?;
+                let from = Self::bulk(source.bytes.len(), from, count)?;
+                source.bytes.get(from).ok_or(Trap::Inconsistent)?.to_vec()
+            };
+            let mut destination = destination.lock()?;
+            let to = Self::bulk(destination.bytes.len(), to, count)?;
+            return match destination.bytes.get_mut(to) {
+                Some(to) if to.len() == bytes.len() => {
+                    to.copy_from_slice(&bytes);
+                    Ok(())
+                }
+                _ => Err(Trap::Inconsistent),
+            };
+        }
         let source = source.lock()?;
         let mut destination = destination.lock()?;
         let from = Self::bulk(source.bytes.len(), from, count)?;
@@ -804,12 +823,13 @@ impl State {
     }
 
     fn load<const N: usize>(&self, base: u32, offset: u32) -> Result<[u8; N], Trap> {
-        let data = self.memory.lock()?;
-        let range = Self::access(data.bytes.len(), base, offset, N)?;
-        data.bytes
-            .get(range)
-            .and_then(|bytes| <[u8; N]>::try_from(bytes).ok())
-            .ok_or(Trap::Inconsistent)
+        self.memory.with_data_ref(|data| {
+            let range = Self::access(data.bytes.len(), base, offset, N)?;
+            data.bytes
+                .get(range)
+                .and_then(|bytes| <[u8; N]>::try_from(bytes).ok())
+                .ok_or(Trap::Inconsistent)
+        })
     }
 
     fn store<const N: usize>(
@@ -818,15 +838,16 @@ impl State {
         offset: u32,
         bytes: [u8; N],
     ) -> Result<(), Trap> {
-        let mut data = self.memory.lock()?;
-        let range = Self::access(data.bytes.len(), base, offset, N)?;
-        match data.bytes.get_mut(range) {
-            Some(target) if target.len() == N => {
-                target.copy_from_slice(&bytes);
-                Ok(())
+        self.memory.with_data(|data| {
+            let range = Self::access(data.bytes.len(), base, offset, N)?;
+            match data.bytes.get_mut(range) {
+                Some(target) if target.len() == N => {
+                    target.copy_from_slice(&bytes);
+                    Ok(())
+                }
+                _ => Err(Trap::Inconsistent),
             }
-            _ => Err(Trap::Inconsistent),
-        }
+        })
     }
 
     // The runtime owns address arithmetic and the memory borrow. A miss

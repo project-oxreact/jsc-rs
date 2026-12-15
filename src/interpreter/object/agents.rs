@@ -94,6 +94,9 @@ enum Payload {
     Scalar(Word),
     Text(Arc<[u16]>),
     Module(super::wasm::ModuleClone),
+    /// The bytes of a shared `WebAssembly.Memory`, and what holding them
+    /// costs the realm that receives them.
+    Memory(crate::wasm_exec::SharedMemory, usize),
 }
 
 impl Payload {
@@ -130,6 +133,7 @@ impl Payload {
             Self::Scalar(w) => w.into(),
             Self::Text(text) => R::String(text),
             Self::Module(module) => runtime.wasm_module_from_clone(module, offset)?,
+            Self::Memory(memory, cost) => runtime.wasm_memory_from_shared(&memory, cost, offset)?,
             Self::Buffer(bytes, cost) => {
                 let realm = runtime.realm();
                 if !realm.reserve(cost)? {
@@ -197,13 +201,10 @@ impl Group {
     }
 
     fn sleep(&self, ms: f64, offset: usize) -> Result<(), Error> {
-        if ms > 1000.0 {
-            return Err(Error::Unsupported {
-                offset,
-                opcode: "agent sleep limit",
-            });
-        }
-        let until = Instant::now() + Duration::from_secs_f64(ms.max(0.0) / 1000.0);
+        // A sleep is as long as asked, up to the group's deadline, which
+        // ends the run if the sleep reaches it.
+        let secs = (ms.max(0.0) / 1000.0).min(DEADLINE.as_secs_f64() + 1.0);
+        let until = Instant::now() + Duration::from_secs_f64(secs);
         let mut state = self.lock();
         loop {
             self.check(&state, offset)?;
@@ -233,7 +234,7 @@ impl Group {
                 });
             }
         }
-        if let Payload::Buffer(_, cost) = &message {
+        if let Payload::Buffer(_, cost) | Payload::Memory(_, cost) = &message {
             if *cost > MAX_TRANSFERRED - state.transferred {
                 return Err(Error::Unsupported {
                     offset,
@@ -475,6 +476,25 @@ impl Drop for Guard<'_> {
 
 impl Runtime<'_> {
     pub(crate) fn agent(&self, method: Method, args: &[R], site: Site<'_>) -> Result<R, Error> {
+        match self.agent_call(method, args, site) {
+            // The host's own bounds on what agents can hold are errors a
+            // script can catch, as the bounds of the Wasm pools are.
+            Err(Error::Unsupported {
+                opcode:
+                    "agent worker limit"
+                    | "agent inbox limit"
+                    | "agent shared storage limit"
+                    | "agent report limit"
+                    | "agent buffer reservation",
+                ..
+            })
+            // A script or a report over what an agent takes.
+            | Err(Error::StringLimit) => Err(self.wasm_out_of_memory(site)),
+            other => other,
+        }
+    }
+
+    fn agent_call(&self, method: Method, args: &[R], site: Site<'_>) -> Result<R, Error> {
         let group = self.realm().agent.group();
         let offset = site.offset;
         match method {
@@ -489,9 +509,23 @@ impl Runtime<'_> {
             }
             Method::Broadcast => {
                 let index = crate::numeric::to_int32(args[1].try_to_number()?);
-                let payload = match self.wasm_module_clone(&args[0]) {
-                    Some(module) => Payload::Module(module),
-                    None => Payload::encode(&args[0], offset)?,
+                let payload = match (
+                    self.wasm_module_clone(&args[0]),
+                    self.wasm_memory_clone(&args[0]),
+                ) {
+                    (Some(module), _) => Payload::Module(module),
+                    (None, Some((memory, cost))) => Payload::Memory(memory, cost),
+                    // What the engine's structured clone refuses: a function,
+                    // a symbol, and every other WebAssembly object (an instance, a
+                    // table, a global, a tag, an exception, a memory that is
+                    // not shared).
+                    (None, None)
+                        if matches!(&args[0], R::Symbol(_))
+                            || matches!(&args[0], R::Object(o) if o.is_wasm() || o.is_callable()?) =>
+                    {
+                        return Err(self.throw_type_error("Value could not be cloned.", site));
+                    }
+                    (None, None) => Payload::encode(&args[0], offset)?,
                 };
                 group.broadcast(self.realm().agent.id, payload, index, offset)?;
             }

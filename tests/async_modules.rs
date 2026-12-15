@@ -335,19 +335,16 @@ fn repeated_budget_exhaustion_is_deterministic() {
 }
 
 #[test]
-fn nested_shell_checkpoint_is_explicitly_unsupported() {
-    let graph = compile(&[("main", "drainMicrotasks(); await 1")]);
-    let result = graph.execute(5000);
-    assert!(
-        matches!(
-            result,
-            Err(Error::Unsupported {
-                opcode: "nested module checkpoint",
-                ..
-            })
-        ),
-        "{result:?}"
-    );
+fn a_nested_shell_checkpoint_drains_as_the_shell_does() {
+    // The pinned shell prints a, b, c for this module.
+    let graph = compile(&[(
+        "main",
+        "Promise.resolve().then(()=>print('a')); drainMicrotasks(); print('b'); await 1; print('c')",
+    )]);
+    let mut lines = Vec::new();
+    let result = graph.execute_with_output(5000, |args| lines.push(args[0].to_string()));
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(lines, ["a", "b", "c"]);
 }
 
 const ASYNC_LOOP: Files = &[

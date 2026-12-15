@@ -409,6 +409,9 @@ impl Compiler<'_> {
                         Callee::Register(self.identifier(name, offset)?)
                     }
                     None if self.is_hidden_name(name) => return self.missing_in_default(name),
+                    None if self.plain_free_name(name) => {
+                        Callee::Register(self.identifier(name, offset)?)
+                    }
                     None => return Err(unsupported()),
                 },
                 _ => return Err(unsupported()),

@@ -1476,6 +1476,48 @@ impl Runtime<'_> {
         }
     }
 
+    /// What `value` sends to another agent, if it is a shared memory: the
+    /// handle on its bytes, and what the receiver reserves for them (all they
+    /// can grow to, as the memory's own realm did).
+    pub(super) fn wasm_memory_clone(&self, value: &R) -> Option<(wasm_exec::SharedMemory, usize)> {
+        let R::Object(object) = value else {
+            return None;
+        };
+        let Some(Slot::Memory(data)) = object.wasm_slot() else {
+            return None;
+        };
+        let handle = data.memory.shared_handle()?;
+        let pages = handle
+            .maximum()
+            .map_or(MAX_PAGES, |pages| pages.min(MAX_PAGES));
+        Some((handle, pages as usize * 65536))
+    }
+
+    /// A `WebAssembly.Memory` of this realm over the bytes another agent
+    /// shared.
+    pub(super) fn wasm_memory_from_shared(
+        &self,
+        handle: &wasm_exec::SharedMemory,
+        reserved: usize,
+        offset: usize,
+    ) -> Result<R, Error> {
+        let site = Site { offset, text: &[] };
+        let realm = self.realm();
+        if !realm.reserve(reserved)? {
+            return Err(self.wasm_out_of_memory(site));
+        }
+        let slot = Slot::Memory(Rc::new(MemoryData {
+            memory: wasm_exec::Memory::from_shared(handle),
+            reserved,
+            buffer_generation: Cell::new(None),
+        }));
+        let roots = realm.prototypes()?;
+        let cell = realm
+            .new_wasm_cell(Some(slot), Some(roots.wasm_prototype(CellKind::Memory)))
+            .inspect_err(|_| realm.unreserve(reserved))?;
+        Ok(R::Object(cell))
+    }
+
     pub(super) fn wasm_module_from_clone(
         &self,
         module: ModuleClone,
@@ -1641,7 +1683,7 @@ impl Runtime<'_> {
                 .intrinsic_string()?
                 .ok_or_else(|| self.wasm_refuse(site))?,
         };
-        let units = text.try_string_units(crate::interpreter::HOST_STRING_LIMIT)?;
+        let units = self.wasm_text_units(&text, crate::interpreter::HOST_STRING_LIMIT, site)?;
         // The names are UTF-8: a name with a lone surrogate is none of them.
         let wanted = String::from_utf16(&units).ok();
         let realm = self.realm();
@@ -1714,8 +1756,23 @@ impl Runtime<'_> {
     }
 
     /// The engine's error for an allocation that fails.
-    fn wasm_out_of_memory(&self, site: Site<'_>) -> Error {
+    pub(super) fn wasm_out_of_memory(&self, site: Site<'_>) -> Error {
         self.throw_range_error("Out of memory", site)
+    }
+
+    /// The text of `value`, if it has at most `limit` units; a string over
+    /// the bound is out of memory, an error script can catch, as it is for
+    /// the engine.
+    pub(super) fn wasm_text_units<'v>(
+        &self,
+        value: &'v R,
+        limit: usize,
+        site: Site<'_>,
+    ) -> Result<std::borrow::Cow<'v, [u16]>, Error> {
+        value.try_string_units(limit).map_err(|error| match error {
+            Error::StringLimit => self.wasm_out_of_memory(site),
+            other => other,
+        })
     }
 
     /// `new WebAssembly.Memory(descriptor)`.
@@ -1882,7 +1939,12 @@ impl Runtime<'_> {
                 .intrinsic_string()?
                 .unwrap_or_else(|| value.to_js_string()),
         };
-        Ok(Some(String::from_utf16_lossy(&text.try_string_units(256)?)))
+        // No name of a type is as long as that: the text is none of them.
+        let units = match text.try_string_units(256) {
+            Err(Error::StringLimit) => return Ok(Some("?".to_owned())),
+            other => other?,
+        };
+        Ok(Some(String::from_utf16_lossy(&units)))
     }
 
     /// `new WebAssembly.Global(descriptor, value)`.

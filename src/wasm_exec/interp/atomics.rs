@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! The `0xfe` instructions. One agent runs an instance, so each access is an
-//! ordinary one; `wait` and `notify` of a shared memory use the queue that
+//! The `0xfe` instructions. Every access of a memory takes the lock of its
+//! bytes, which is what makes a read-modify-write one step to the agents that
+//! share the memory; `wait` and `notify` of a shared memory use the queue that
 //! `Atomics.wait` and `Atomics.notify` use on its buffer. The order of the
 //! checks, and the truncation of `expected` to the access width, follow
 //! WebKit revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b.
@@ -43,6 +44,19 @@ impl State {
         }
     }
 
+    /// The bytes at `address`, changed by `change` in one hold of the memory's
+    /// lock: the value they had.
+    fn read_modify_write(
+        &self,
+        address: usize,
+        bytes: usize,
+        change: impl FnOnce(u64) -> Option<u64>,
+    ) -> Result<u64, Trap> {
+        self.memory
+            .read_modify_write(address, bytes, change)?
+            .ok_or(Trap::OutOfBoundsMemory)
+    }
+
     /// Performs `atomic`, or returns what the embedding has to do for it.
     pub(super) fn atomic_op(
         &mut self,
@@ -66,26 +80,25 @@ impl State {
             Kind::Rmw(op) => {
                 let value = self.pop()?;
                 let address = self.atomic_address(offset, bytes)?;
-                let old = self.atomic_load(address, bytes)?;
-                let new = match op {
-                    Rmw::Add => old.wrapping_add(value),
-                    Rmw::Sub => old.wrapping_sub(value),
-                    Rmw::And => old & value,
-                    Rmw::Or => old | value,
-                    Rmw::Xor => old ^ value,
-                    Rmw::Exchange => value,
-                };
-                self.atomic_store(address, bytes, new)?;
+                let old = self.read_modify_write(address, bytes, |old| {
+                    Some(match op {
+                        Rmw::Add => old.wrapping_add(value),
+                        Rmw::Sub => old.wrapping_sub(value),
+                        Rmw::And => old & value,
+                        Rmw::Or => old | value,
+                        Rmw::Xor => old ^ value,
+                        Rmw::Exchange => value,
+                    })
+                })?;
                 self.stack.push(old);
             }
             Kind::CompareExchange => {
                 let replacement = self.pop()?;
                 let expected = self.pop()? & mask;
                 let address = self.atomic_address(offset, bytes)?;
-                let old = self.atomic_load(address, bytes)?;
-                if old == expected {
-                    self.atomic_store(address, bytes, replacement)?;
-                }
+                let old = self.read_modify_write(address, bytes, |old| {
+                    (old == expected).then_some(replacement)
+                })?;
                 self.stack.push(old);
             }
             Kind::Notify => {

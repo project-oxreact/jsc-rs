@@ -62,12 +62,6 @@ impl Modules {
         })
     }
 
-    /// Whether no module of the graph waits on a promise, so that no queued
-    /// job can resume or finish one.
-    pub(in crate::interpreter::stack) fn is_synchronous(&self) -> bool {
-        !self.bodies.iter().any(|body| body.has_await)
-    }
-
     pub(in crate::interpreter::stack) fn install(
         &mut self,
         plan: &[ModuleBody],

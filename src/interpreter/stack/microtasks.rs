@@ -997,19 +997,10 @@ impl Tasks {
                 self.finish(if rejected { Err(value) } else { Ok(value) });
                 Ok(())
             }
-            Function::Drain
-                if self.job_limit.is_some()
-                    || self.evaluating_module()
-                        && self
-                            .modules
-                            .as_ref()
-                            .is_some_and(|graph| !graph.is_synchronous()) =>
-            {
-                Err(Error::Unsupported {
-                    offset: 0,
-                    opcode: "nested module checkpoint",
-                })
-            }
+            Function::Drain if self.job_limit.is_some() => Err(Error::Unsupported {
+                offset: 0,
+                opcode: "nested module checkpoint",
+            }),
             Function::Drain => {
                 self.next = Some(Step::Drain);
                 Ok(())
@@ -1027,12 +1018,6 @@ impl Tasks {
             }
             Function::Print => unreachable!(),
         }
-    }
-
-    fn evaluating_module(&self) -> bool {
-        self.after
-            .iter()
-            .any(|after| matches!(after, After::Module(_)))
     }
 
     /// `setTimeout(callback, delay)`: only a number is a delay, and any other
@@ -1507,16 +1492,11 @@ impl<'a, B: ScriptHost> Stack<'a, B> {
                 }
             }
             Step::Drain => {
-                // The engine loads a pending import while it drains, which
-                // would evaluate a graph inside the body that is running.
-                if (!self.tasks.imports.is_empty()
-                    || matches!(self.tasks.queue.front(), Some(Job::Import(..))))
-                    && self.tasks.evaluating_module()
-                {
-                    return Err(Error::Unsupported {
-                        offset: 0,
-                        opcode: "nested module checkpoint",
-                    });
+                // The engine loads a pending import while it drains: the
+                // requests made so far run as a batch once the jobs before
+                // them are done, and what they queue is drained too.
+                if self.tasks.queue.is_empty() && !self.tasks.imports.is_empty() {
+                    std::mem::swap(&mut self.tasks.queue, &mut self.tasks.imports);
                 }
                 if let Some(job) = self.tasks.queue.pop_front() {
                     self.tasks.after.push(After::Drain);

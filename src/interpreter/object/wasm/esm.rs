@@ -120,8 +120,8 @@ impl Runtime<'_> {
         let (bytes, values) = args.split_first().ok_or(Error::Heap)?;
         let length = bytes.string_len().ok_or(Error::Heap)?;
         self.wasm_charge(length as u64, site)?;
-        let bytes: Vec<u8> = bytes
-            .try_string_units(MAX_MODULE_BYTES)?
+        let bytes: Vec<u8> = self
+            .wasm_text_units(bytes, MAX_MODULE_BYTES, site)?
             .iter()
             .map(|&unit| unit as u8)
             .collect();

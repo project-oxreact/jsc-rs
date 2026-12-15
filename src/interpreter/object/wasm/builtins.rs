@@ -233,7 +233,7 @@ impl Runtime<'_> {
         let strings = self.wasm_field(object, "importedStringConstants")?;
         match &strings {
             R::String(_) | R::Rope(_) => {
-                let units = strings.try_string_units(MAX_NAME_UNITS)?;
+                let units = self.wasm_text_units(&strings, MAX_NAME_UNITS, site)?;
                 read.strings = Some(String::from_utf16_lossy(&units));
             }
             value if value.as_scalar().is_some_and(Word::is_undefined) => {}
@@ -257,7 +257,7 @@ impl Runtime<'_> {
                         self.throw_type_error("builtins list option values must be strings", site)
                     );
                 }
-                let entry = entry.try_string_units(MAX_NAME_UNITS)?;
+                let entry = self.wasm_text_units(&entry, MAX_NAME_UNITS, site)?;
                 read.sets
                     .push(format!("wasm:{}", String::from_utf16_lossy(&entry)));
             }
@@ -309,7 +309,7 @@ impl Runtime<'_> {
             _ => Err(illegal()),
         };
         let units = |index: usize| -> Result<_, Error> {
-            string(index)?.try_string_units(MAX_BUFFER_BYTES / 2)
+            self.wasm_text_units(string(index)?, MAX_BUFFER_BYTES / 2, site)
         };
         let int = |index: usize| -> Result<i32, Error> {
             Ok(crate::numeric::to_int32(typed_number(arg(index))?))

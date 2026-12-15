@@ -344,7 +344,7 @@
 //! failure carries a message, not a JavaScript value, and a host function
 //! cannot call back into the instance.
 
-use std::cell::{Cell, Ref};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
@@ -389,6 +389,8 @@ mod programs;
 #[cfg(test)]
 mod ref_global_tests;
 #[cfg(test)]
+mod shared_memory_tests;
+#[cfg(test)]
 mod table_differential;
 #[cfg(test)]
 mod table_import_tests;
@@ -404,7 +406,10 @@ pub use host::{
 };
 pub use interp::MAX_HOST_DEPTH;
 pub(crate) use interp::{Raise, RefAccess};
-pub use shared::{Global, GlobalError, Memory, MemoryError, Table, TableError};
+pub use shared::{
+    Global, GlobalError, Memory, MemoryBytes, MemoryBytesMut, MemoryError, SharedMemory, Table,
+    TableError,
+};
 
 use host::{Linked, Linker};
 #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
@@ -2498,7 +2503,7 @@ impl Instance {
 
     /// The bytes of the exported memory `name`. The guard must be dropped
     /// before anything else touches the memory.
-    pub fn memory(&self, name: &str) -> Option<Ref<'_, [u8]>> {
+    pub fn memory(&self, name: &str) -> Option<MemoryBytes<'_>> {
         let entry = self.entry(name)?;
         if entry.kind != ExternalKind::Memory {
             return None;
