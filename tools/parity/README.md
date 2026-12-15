@@ -1,10 +1,13 @@
 # Parity gate
 
-See the [latest Linux results](results/port3/README.md), [completion plan](port3/PLAN.md)
-and [offline Test262 runner](port3/README.md). The [prior checkpoint](results/parity2/README.md)
-records the earlier paired
-Test262 screens, C bridge, performance measurements and remaining gaps.
-The [earlier harness checkpoint](STATUS.md) covers the feature matrix.
+Start with the [integration results at `2b85fef3`](results/port4/README.md)
+for the verified tasks, open work and timing measurements. The
+[full Test262 comparison at `65c52396`](results/port3/README.md) has
+broader coverage on an earlier revision. See the [completion plan](port3/PLAN.md)
+and [offline runner](port3/README.md) for the acceptance criteria and commands.
+
+Earlier records include the [initial feature matrix](STATUS.md) and
+[paired diagnostics at `3d05717d`](results/parity2/README.md).
 
 `tools/parity/` is the behaviour ledger for the port. It records the pinned
 native reference, replays the same eleven cases through the interpreter,

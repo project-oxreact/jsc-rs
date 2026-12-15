@@ -3,16 +3,20 @@
 An experimental Rust port of [JavaScriptCore](https://github.com/WebKit/WebKit/tree/6468bf53e0a3a1fb364fc0bd894b35dbc50af01b/Source/JavaScriptCore),
 the JavaScript and WebAssembly engine in WebKit.
 
-The `jsc` shell compiles JavaScript to bytecode and runs it in a Rust virtual
-machine. You can inspect the bytecode, embed the interpreter in a Rust
-program, or experiment with the Baseline JIT on Linux x86-64. The default
-build has no external crate dependencies and runs without WebKit installed.
+Run JavaScript with the `jsc` shell, inspect its bytecode, or embed a persistent
+realm in a Rust or C application. The default build uses the Rust bytecode
+interpreter and has no external crate dependencies. It runs without WebKit.
+On Linux x86-64 you can also [enable automatic JIT execution](#execution-modes).
 
-**Status** — The engine supports a subset of JavaScript and WebAssembly.
-Language compatibility, the C API, and native code generation are works in
-progress. Use trusted inputs only.
+**Status at [`2b85fef3`](tools/parity/results/port4/README.md)** · 36 of 40
+porting tasks verified. The all-features release passed 35 paired timing
+checks against C++ JSC, including 11 shell workloads with automatic tiering.
+The same shell in interpreter mode passed 6 of those 11. The remaining
+work covers C API compatibility, large RegExp workloads and WebAssembly.
+These counts describe selected checks. Full compatibility remains open.
+Use trusted inputs only.
 
-[Quick start](#quick-start) · [Modules](#modules) · [Engine overview](#engine-overview) · [Embedding](#embedding) · [Testing](#testing) · [Licensing](#licensing)
+[Quick start](#quick-start) · [Execution modes](#execution-modes) · [Modules](#modules) · [Engine overview](#engine-overview) · [Embedding](#embedding) · [Testing](#testing) · [Results](tools/parity/results/port4/README.md) · [Licensing](#licensing)
 
 ## Quick start
 
@@ -23,7 +27,7 @@ primary development platform.
 ```sh
 git clone https://github.com/project-oxreact/jsc-rs.git
 cd jsc-rs
-cargo build --release
+cargo build --locked --release
 target/release/jsc -e 'print([2, 3, 7].map(x => x * x).join(", "))'
 # 4, 9, 49
 ```
@@ -40,6 +44,57 @@ You can also pass a UTF-8 script file directly. The shell allows 10 million
 instructions by default. Set a smaller budget with `--max-instructions N`.
 This limits VM work, but individual builtins can still consume substantial
 time or memory. The shell is not a sandbox.
+
+## Execution modes
+
+Cargo features determine what the binary contains. A separate shell flag
+selects how to run JavaScript. Even an all-features build starts in the
+interpreter when you omit the tier flag.
+
+For automatic tiering on Linux x86-64, build with `baseline-jit` and run
+with `--auto-jit`. The shell prints the result on stdout and counters on stderr.
+
+```sh
+cargo build --locked --release --features baseline-jit
+target/release/jsc --auto-jit --auto-jit-stats -e '
+  function add(n) { return n + 1; }
+  let x = 0;
+  for (let i = 0; i < 1000; ++i) x = add(x);
+  print(x);
+'
+# 1000
+```
+
+Check `baseline_entries`, `baseline_osr`, `ftl_entries` and `ftl_osr` for
+actual execution. OSR means the VM entered compiled code partway through a
+loop. A compilation count alone does not establish that the code ran.
+
+| JavaScript mode | Cargo feature | Shell flags | What runs |
+| --- | --- | --- | --- |
+| Interpreter | None required | Omit tier flags | Rust bytecode interpreter |
+| Automatic | `baseline-jit` | `--auto-jit --auto-jit-stats` | Baseline and promotion to FTL where eligible |
+| Baseline | `baseline-jit` | `--baseline-jit --baseline-jit-stats` | Native code for eligible functions and loops |
+| FTL | `baseline-jit` | `--ftl-jit --ftl-jit-stats` | Native code for selected hot scalar functions and loops |
+| DFG | `dfg-tier` | `--dfg-tier --dfg-tier-stats` | Optimized data-flow graphs evaluated in Rust |
+
+Select one JavaScript mode per invocation. Baseline and FTL use the Linux
+x86-64 native backend. The VM can fall back to the interpreter.
+
+Two other features affect the runtime independently of the JavaScript mode.
+
+- `wasm-b3` enables B3 for eligible WebAssembly code. Combine it with
+  `baseline-jit` for native execution on Linux x86-64. Use
+  `--wasm-tier-report` to inspect per-function decisions. Pass both
+  `--useBBQJIT=false --useOMGJIT=false` to force Wasm interpretation.
+- `system-icu` loads system ICU for [time zones](src/date_zone.rs) and
+  enables [Unicode normalization](src/string_normalize.rs) on Linux.
+  Locale and time zone results depend on the installed data. See the
+  [matched and portable build comparisons](tests/parity2_06_evidence/README.md).
+
+`--release` uses Cargo's release profile. [Cargo.toml](Cargo.toml) sets
+`default = []` and has no custom release profile. Enabling the JIT by
+default on supported platforms and evaluating fat LTO with one codegen
+unit are future build decisions.
 
 ## Modules
 
@@ -81,33 +136,13 @@ have no such file access.
 | Language | The [lexer](src/lexer.rs), [parser](src/parser.rs), and [compiler](src/compiler.rs) handle features including [classes](tests/classes.rs), [iterators](tests/iterator_helpers.rs), and [async generators](tests/async_generators.rs). |
 | Execution | The [interpreter](src/interpreter.rs) runs [bytecode](src/bytecode/schema.rs). The [module loader](src/modules.rs) supports live bindings, dynamic import, and top-level `await`. |
 | Runtime | Explore [objects](src/objects.rs), [regular expressions](src/regexp.rs), [typed arrays](src/typed_methods.rs), [shared buffers](tests/shared_buffers.rs), and [garbage collection](src/heap.rs). |
-| WebAssembly | The [validator](src/wasm_validate.rs) and [interpreter](src/wasm_exec.rs) support a subset of modules, including [calls across the JavaScript boundary](tests/wasm_function_import_vm.rs). |
-| Compiler tiers | [Baseline](src/baseline.rs) can run selected hot functions and loops. The [DFG](src/dfg.rs), [B3](src/b3.rs), and [Air](src/air.rs) components are under development. |
+| Intl and Temporal | Explore [locale services](tests/parity2_06_services.rs), [calendar arithmetic](tests/parity2_07_calendars.rs) and [zoned date-time tests](tests/parity2_07_temporal_zoned_date_time.rs). |
+| WebAssembly | The [validator](src/wasm_validate.rs) and [executor](src/wasm_exec.rs) support [JS imports](tests/wasm_function_import_vm.rs), selected [SIMD](tests/parity2_09_simd.rs) and [GC](tests/parity2_09_gc.rs) operations. [Tier tests](tests/parity2_09_tiers.rs) distinguish native execution from fallback. |
+| Compiler tiers | Inspect [automatic tier selection](src/auto_tier.rs), [Baseline](src/baseline.rs), [DFG](src/dfg.rs), [FTL](src/ftl/mod.rs), [B3](src/b3.rs) and [Air](src/air.rs). |
+| Diagnostics | Use `--gc-stats` for collection and pause data or `--observe-out=events.jsonl` for [offline execution events](tests/shell_observation.rs). |
 
-The project targets engine behavior and embedding APIs. A host application
-supplies browser facilities such as the DOM, networking, and rendering.
-
-### Optional features
-
-- **`baseline-jit`** enables experimental native execution on Linux x86-64.
-  The shell still defaults to the interpreter. Pass `--baseline-jit` to opt
-  in and `--baseline-jit-stats` to see which paths ran.
-- **`system-icu`** enables [local time zones](src/date_zone.rs) on Linux
-  and macOS. On Linux, it also enables [Unicode normalization](src/string_normalize.rs)
-  through the system ICU library.
-
-```sh
-cargo build --release --features baseline-jit
-target/release/jsc --baseline-jit --baseline-jit-stats -e '
-  function add(n) { return n + 1; }
-  let x = 0;
-  for (let i = 0; i < 1000; ++i) x = add(x);
-  print(x);
-'
-# 1000
-```
-
-A positive `entries` count indicates that the VM entered compiled code.
+A host application supplies browser facilities such as the DOM, networking
+and rendering.
 
 ## Embedding
 
@@ -127,6 +162,29 @@ fn main() {
 }
 ```
 
+For repeated calls, [`application::Context`](src/compiler/application.rs)
+keeps a realm alive between events. The returned handle belongs to that
+context. The following example retains a closure and calls it twice.
+
+```rust
+use jsc_rs::application::{Context, Primitive};
+
+fn main() {
+    let mut app = Context::new(&[], &[], |_, _| unreachable!()).unwrap();
+    let source: Vec<u16> = "let n = 0; (x => n += x)".encode_utf16().collect();
+    let add = app.evaluate(&source, 10_000).unwrap();
+    for expected in [2.0, 4.0] {
+        let result = app.call(&add, &[Primitive::Number(2.0)], 10_000).unwrap();
+        assert_eq!(result.value().as_scalar().unwrap().as_number(), Some(expected));
+    }
+}
+```
+
+With `baseline-jit`, eligible retained calls warm up automatically.
+Use `scalar_tier_stats()` to see compiled entries, exits and host forwarding.
+See the [application tests](tests/application.rs) for host callbacks,
+exceptions and instruction budgets.
+
 Run `cargo doc --no-deps --open` to browse the Rust API. The
 [module examples](src/modules.rs) show how to link a graph from memory.
 [Module turn tests](tests/module_turns.rs) demonstrate how a host can
@@ -144,8 +202,11 @@ global object within that context. The [reentry client](src/embedding/reentry.c)
 installs C callbacks, updates a protected JavaScript object, collects garbage
 and calls a script function from C. It checks identity across nested throws
 and repeats the sequence in a second realm. Ordinary objects support live
-JSON serialization and enumeration. Specialized objects such as typed arrays
-still use snapshots for some operations.
+JSON serialization and enumeration. [Typed array tests](tests/parity2_02_typed.rs)
+cover overlapping views, detachment, resizing and external storage.
+[Class tests](tests/parity2_03_classes.rs) compare callbacks, descriptors
+and custom globals with native JSC. Exported symbols alone do not guarantee
+compatible behavior for every caller.
 
 ## Testing
 
@@ -177,15 +238,16 @@ Other comparisons may require `WEBKIT_SOURCE` for the WebKit checkout and
 requirements. Passing these comparisons establishes behavior for the
 cases exercised. Full compatibility and performance parity remain open.
 
-The [parity gate](tools/parity/README.md) records an eleven-case ledger
-against the pinned native shell, replays it through the interpreter, Baseline,
-DFG, FTL and automatic tier selectors (55 pairs), and compares it with the Rust
-candidate in separate processes. It audits one release-or-debug profile, hashes
-both shells and both engine libraries, and runs thirteen paired C clients. It
-refuses an empty or truncated case set, a split profile and a foreign library,
-and keeps known failures red. The [latest Linux checkpoint](tools/parity/results/port3/README.md)
-includes the imported Test262 comparison, open failures and speed measurements.
-See the [completion plan](tools/parity/port3/PLAN.md) for the remaining gates.
+The [parity harness](tools/parity/README.md) compares eleven scripts in
+five execution modes and runs thirteen paired C clients. The
+[offline Test262 runner](tools/parity/port3/README.md) reads the pinned
+WebKit checkout. A single file can contribute multiple execution variants.
+
+The [integration checkpoint](tools/parity/results/port4/README.md)
+records the tested revision, paired timings, selected Test262 results
+and outstanding tasks. The [earlier full Test262 comparison](tools/parity/results/port3/README.md)
+covers a different revision. See the [completion plan](tools/parity/port3/PLAN.md)
+for the broader release criteria.
 
 ## Licensing
 

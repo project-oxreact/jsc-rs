@@ -1,6 +1,10 @@
-# Linux JSC checkpoint
+# Linux JSC checkpoint at `65c52396`
 
-The all-feature Rust release at `65c52396217ed956383cd2f8f8c839d831068c1c` gained **3,976 paired Test262 passes with zero lost passes** against Rust `49ab9317`. The reference is JSCOnly at WebKit `6468bf53e0a3a1fb364fc0bd894b35dbc50af01b`, Linux x86-64, UTC, C.UTF-8. Both speed gates remain red. The [completion plan](../../port3/PLAN.md) and [dependency queue](../../port3/work.tsv) track what still needs work.
+See the [later integration results](../port4/README.md) for the updated
+performance measurements and remaining tasks. The full Test262 results
+below apply to this earlier revision.
+
+The all-feature Rust release at `65c52396217ed956383cd2f8f8c839d831068c1c` gained **3,976 paired Test262 passes with zero lost passes** against Rust `49ab9317`. The reference is JSCOnly at WebKit `6468bf53e0a3a1fb364fc0bd894b35dbc50af01b`, Linux x86-64, UTC, C.UTF-8. Both speed gates failed at this revision. The [completion plan](../../port3/PLAN.md) and [dependency queue](../../port3/work.tsv) record the plan at that point.
 
 ## Test262
 

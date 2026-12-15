@@ -1,6 +1,9 @@
 # Linux port checkpoints
 
-The [integrated parity results](results/parity2/README.md) cover the combined
+See the [integration checkpoint](results/port4/README.md) for the verified
+task list, active limitations and measurements at `2b85fef3`.
+
+The [initial integrated results](results/parity2/README.md) cover the combined
 work of all ten workstreams. The tables below describe the earlier harness
 checkpoint at the revision in [its summary](results/summary.json).
 

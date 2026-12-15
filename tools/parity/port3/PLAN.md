@@ -2,7 +2,11 @@
 
 Start at Rust 49ab9317, pinned WebKit 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b and its imported Test262 revision ebf6ae620a0f292b4845cd4099cb9096735e64ae. Keep the [40 work items](../results/parity2/queue.tsv) and [original diagnostic ledger](../results/parity2/backlog.tsv) as inputs. A passing example never closes its family.
 
-See the [measured checkpoint](../results/port3/README.md) for coverage, profiles, regressions and remaining gaps.
+The [integration checkpoint](../results/port4/README.md) records 36 verified
+tasks and four open tasks at `2b85fef3`. Use its [task ledger](../results/port4/tasks.tsv)
+for reviewed revisions. The [earlier comparison](../results/port3/README.md)
+contains the full Test262 run at `65c52396`. The assignments below describe
+the starting plan.
 
 ## One feedback loop
 

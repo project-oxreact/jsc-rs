@@ -1,0 +1,41 @@
+task	status	reviewed_revision	scope
+01-1	verified	b805eeab572b62c317f7d9541a9197849767c1ea	Reference builds and environment fingerprints
+01-2	verified	3673f2609be77427d94f12462e72d9cd84165f34	Harness controls and negative phases
+01-3	verified	aede9dad3964807befe2dc524db8a62a30cb7cfb	Upstream comparisons and classification
+01-4	verified	0713cb3a192a81dce36cdbdf407cf20f42312e3a	Feature matrix and reproducible builds
+02-1	verified	655c2924ec8a2eb1fa3a3cfc2f15b2b910e8ba9a	JS-created typed views across the C boundary
+02-2	verified	4f80a08944a508ab8ba7e4d5427369a9c8c7fd14	External buffers, aliases and release callbacks
+02-3	verified	0e014c9f1c9d9d6678887bbbaa509c6f7f09f032	Retained calls and evaluator overhead
+02-4	verified	655c2924ec8a2eb1fa3a3cfc2f15b2b910e8ba9a	Bidirectional bridge and collection during callbacks
+03-1	verified	997da95e2b8bf2b412096795f1f878d2c00bad5f	Source URLs, line numbers and diagnostics
+03-2	verified	3bfc9ef6b0e27e88c95130e597d23a732c62fea0	C classes, descriptors and custom globals
+03-3	open	-	Exported API behavior and platform coverage
+03-4	open	-	Signature, lifetime and sanitizer checks
+04-1	verified	655c2924ec8a2eb1fa3a3cfc2f15b2b910e8ba9a	Contextual syntax and catch bindings
+04-2	verified	44be81d9411bfc835b48ee91e9b5be88973be1e2	Early errors and Symbol construction
+04-3	verified	b643a5210a458dde976a32d44aa4f87905691745	Module linking and bytecode metadata
+04-4	verified	82a2fe927475803578f56104396ad51e341324ad	Language regression coverage
+05-1	verified	3b69fe1dd9e63e4a20f86af784704e86026fb5a4	Iterator proposals and abrupt completion
+05-2	verified	81ae1366ffac7eefda2787556e072c78875b926d	Descriptors, proxies and RegExp behavior
+05-3	verified	8de68c1835ea670d8953ea09b7d1c4fb189f9c3b	Property caching and JSON performance
+05-4	open	-	Large RegExp inputs and remaining runtime cases
+06-1	verified	a2a98d446a5596fbc615d27271dc9ce32b1d7a2e	Locale negotiation and time zone data
+06-2	verified	db97cfab5d461675b33a5aaa9ff25fb0a6e7f53c	Date ranges, parts and offset transitions
+06-3	verified	49ecb0c676d276f105f67cf5adcd8a46cf98a890	Duration, relative time and segmentation
+06-4	verified	cde91acd4a3086c87c0593023e499045883f862a	Intl comparison and data provenance
+07-1	verified	e77884dd61963355e23e128aa7e64f77c8eba167	Temporal conversions and plain types
+07-2	verified	655c2924ec8a2eb1fa3a3cfc2f15b2b910e8ba9a	Date-time and zoned types
+07-3	verified	413e719ff92e6eb77ff954005a2210aa9a938c4e	Clocks and non-ISO calendars
+07-4	verified	da5c2533ec6a86194b62acb780a383e659694a05	Temporal regression coverage
+08-1	verified	655c2924ec8a2eb1fa3a3cfc2f15b2b910e8ba9a	Rooting across suspension and collection
+08-2	verified	2c064814901cba34aac6ceda37a3fdb6b745a249	Heap retention and job scheduling
+08-3	verified	73103aaa6e2e12662d379f08faa5be708092667e	Telemetry and exception traces
+08-4	verified	ab937a62a7d1c692d043623366d7fc227d0f0620	GC stress and bounded memory
+09-1	verified	4da1321891fea8efb0121c3f691845caa053c721	WebAssembly feature inventory and SIMD
+09-2	verified	2b7c481e23eba29045d95fcb0cad120473799053	Memory, references, exceptions and streaming
+09-3	verified	97013d9585bf4da18ccc059b2c2e97f4ec83fce2	Wasm tier entry and cross-language calls
+09-4	open	-	Enabled opcodes and fallback behavior
+10-1	verified	6ffdea9377c4fd21dc749b910513ea69804fd4c5	Per-site execution profiles
+10-2	verified	0498ae6744bc2a9d15e28499e4d8d3f609ae78f0	Property and array guards
+10-3	verified	85d39218f19f9e1d66a4d7387d27dfdbce1fa52d	Tier policy, lowering and calls
+10-4	verified	5512c0ace3eb604187e4325cd0b938b566b5789f	Paired shell and retained-call performance

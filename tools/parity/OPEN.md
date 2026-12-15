@@ -1,6 +1,8 @@
-# Open rows
+# Historical open rows
 
-Recorded at the current checkpoint. These rows are open, not passed. Each row
+See the [integration checkpoint](results/port4/README.md#remaining-work)
+for tasks still open at `2b85fef3`. The rows below describe the earlier
+[frozen harness results](STATUS.md). Each row
 names an owner, a reproducer and the specific remaining dependency. The
 frozen Test262 table is `results/test262-open.tsv`; `report.py` classifies
 every row and fails on an unclassified one.
