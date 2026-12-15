@@ -20,11 +20,20 @@ fn output(command: &mut Command) -> String {
 }
 
 #[test]
-fn every_tier_matches_recorded_native() {
-    for flag in [None, Some("--baseline-jit"), Some("--auto-jit")] {
+fn matches_recorded_native() {
+    assert_eq!(
+        output(&mut Command::new(env!("CARGO_BIN_EXE_jsc"))),
+        EXPECTED
+    );
+}
+
+#[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn compiled_tiers_match_recorded_native() {
+    for flag in ["--baseline-jit", "--auto-jit"] {
         let mut command = Command::new(env!("CARGO_BIN_EXE_jsc"));
-        command.args(flag);
-        assert_eq!(output(&mut command), EXPECTED, "{flag:?}");
+        command.arg(flag);
+        assert_eq!(output(&mut command), EXPECTED, "{flag}");
     }
 }
 
