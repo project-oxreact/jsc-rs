@@ -375,29 +375,30 @@ fn property_cache_and_inline_cache_05_3_review_controls() {
 #[test]
 fn application_persistent_host_positive_and_negative_controls() {
     let cases = [
-        ("add", "(function add(x){return x+1})", true),
+        ("add", "(function add(x){return x+1})"),
         (
             "arithmetic",
             "(function f(x){let s=0;for(let i=0;i<500;i++)s=(s+x+i)|0;return s})",
-            true,
         ),
         (
             "field",
             "(function f(x){let o={a:x};for(let i=0;i<80;i++)o.a+=i;return o.a})",
-            false,
         ),
         (
             "array",
             "(function f(x){let a=[x,2,3,4],s=0;for(let i=0;i<128;i++)s+=a[i&3];return s})",
-            false,
         ),
     ];
 
-    for (name, src, expects_compiled) in cases {
+    // Default Application (without opt-in set_scalar_tier) must compile and match
+    // interpreter checksums across scalar, field, and dense-array retained kernels.
+    for (name, src) in cases {
         let mut results = Vec::new();
-        for scalar_tier in [false, true] {
+        for disable_tier in [true, false] {
             let mut app = Context::new(&[], &[], |_, _| unreachable!()).unwrap();
-            app.set_scalar_tier(scalar_tier);
+            if disable_tier {
+                app.set_scalar_tier(false);
+            }
             let f = app.evaluate(&utf16(src), 10_000_000).unwrap();
             let mut sum = 0.0;
             for i in 0..16 {
@@ -406,28 +407,20 @@ fn application_persistent_host_positive_and_negative_controls() {
                     .unwrap();
                 sum += v.value().as_scalar().unwrap().as_number().unwrap();
             }
-            if scalar_tier {
+            if !disable_tier {
                 let stats = app.scalar_tier_stats();
-                if expects_compiled {
-                    assert!(
-                        stats.compiled >= 1 && stats.returns >= 10 && stats.mapped_bytes > 0,
-                        "{name}: expected retained scalar compilation: {stats:?}"
-                    );
-                } else {
-                    assert!(
-                        stats.declined >= 1 && stats.returns == 0,
-                        "{name}: expected retained scalar decline: {stats:?}"
-                    );
-                }
+                assert!(
+                    stats.compiled >= 1 && stats.returns >= 10 && stats.mapped_bytes > 0,
+                    "{name}: expected default retained compilation: {stats:?}"
+                );
             }
             results.push(sum);
         }
         assert_eq!(results[0], results[1], "checksum mismatch on {name}");
     }
 
-    // Negative control: throwing callback + forced budget cut must never replay host effects.
+    // Negative control: throwing captured closure must decline and never replay effects.
     let mut app = Context::new(&[], &[], |_, _| unreachable!()).unwrap();
-    app.set_scalar_tier(true);
     let f = app
         .evaluate(
             &utf16("let n=0; (function(x){n++; if(x===3)throw n; return n})"),
@@ -449,10 +442,10 @@ fn application_persistent_host_positive_and_negative_controls() {
     assert!(app.scalar_tier_stats().declined >= 1);
     assert_eq!(app.scalar_tier_stats().returns, 0);
 
-    // Budget exhaustion on compiled scalar loop matches interpreter exactly.
+    // Budget exhaustion on default compiled scalar loop matches interpreter exactly.
     let mut interp_app = Context::new(&[], &[], |_, _| unreachable!()).unwrap();
+    interp_app.set_scalar_tier(false);
     let mut tier_app = Context::new(&[], &[], |_, _| unreachable!()).unwrap();
-    tier_app.set_scalar_tier(true);
     let src = utf16("(function f(x){let s=0;for(let i=0;i<500;i++)s=(s+x+i)|0;return s})");
     let f_i = interp_app.evaluate(&src, 100_000).unwrap();
     let f_t = tier_app.evaluate(&src, 100_000).unwrap();
@@ -474,6 +467,137 @@ fn application_persistent_host_positive_and_negative_controls() {
         );
     }
     assert!(tier_app.scalar_tier_stats().budget_exits >= 1);
+}
+
+#[test]
+fn retained_general_invalidation_and_gc_reentry_controls() {
+    // Prototype mutation on a retained array function must invalidate and observe the getter.
+    let mut app = Context::new(&[], &[], |_, _| unreachable!()).unwrap();
+    let f = app
+        .evaluate(
+            &utf16("(function f(x){let a=[x,2,3,4],s=0;for(let i=0;i<16;i++)s+=a[i&3];return s})"),
+            10_000_000,
+        )
+        .unwrap();
+    let mut warm_sum = 0.0;
+    for _ in 0..8 {
+        let v = app.call(&f, &[Primitive::Number(1.0)], 10_000_000).unwrap();
+        warm_sum += v.value().as_scalar().unwrap().as_number().unwrap();
+    }
+    assert_eq!(warm_sum, 8.0 * 40.0);
+    app.collect().unwrap();
+    // Mutating Array.prototype[4] and passing a holey array must observe prototype getter.
+    let g = app
+        .evaluate(
+            &utf16(
+                "Object.defineProperty(Array.prototype, 4, { get(){ return 100; }, configurable: true }); \
+                 (function g(x){let a=[x,2,3,4]; a.length=5; let s=0; for(let i=0;i<5;i++)s+=a[i]; return s})",
+            ),
+            10_000_000,
+        )
+        .unwrap();
+    for _ in 0..8 {
+        let v = app.call(&g, &[Primitive::Number(1.0)], 10_000_000).unwrap();
+        assert_eq!(v.value().as_scalar().unwrap().as_number(), Some(110.0));
+    }
+    // Host callback throws mid-call without replaying earlier host effects.
+    let mut host_hits = 0usize;
+    let mut app_cb = Context::new(&[("bump", 1)], &[], |_, args| {
+        host_hits += 1;
+        let x = args[0].as_scalar().unwrap().as_number().unwrap();
+        if x == 3.0 {
+            Err(Primitive::Number(99.0))
+        } else {
+            Ok(Primitive::Number(x + 10.0))
+        }
+    })
+    .unwrap();
+    let h = app_cb
+        .evaluate(&utf16("(function h(x){return bump(x) + 1})"), 10_000_000)
+        .unwrap();
+    for i in 1..=6 {
+        let res = app_cb.call(&h, &[Primitive::Number(i as f64)], 10_000_000);
+        if i == 3 {
+            let Err(AppError::Thrown(val)) = res else {
+                panic!("expected host throw");
+            };
+            assert_eq!(val.value().as_scalar().unwrap().as_number(), Some(99.0));
+        } else {
+            assert_eq!(
+                res.unwrap().value().as_scalar().unwrap().as_number(),
+                Some((i + 11) as f64)
+            );
+        }
+    }
+    assert_eq!(host_hits, 6);
+}
+
+#[test]
+fn direct_json_regexp_and_array_push_controls() {
+    let src = r#"
+        const log = [];
+        // 1. JSON.parse / JSON.stringify positive + negative controls
+        const parsed = JSON.parse('{"a":[1,2],"b":true}');
+        log.push(JSON.stringify(parsed));
+        const rev = JSON.parse('{"a":1,"b":2}', (k, v) => k === "a" ? v * 10 : v);
+        log.push(rev.a + ":" + rev.b);
+        const withToJson = { x: 1, toJSON() { log.push("toJSON"); return [7, 8]; } };
+        log.push(JSON.stringify(withToJson));
+        const getterObj = {};
+        Object.defineProperty(getterObj, "k", { enumerable: true, get() { log.push("get"); return 9; } });
+        log.push(JSON.stringify(getterObj));
+        let cyclicThrew = false;
+        const cyc = {}; cyc.self = cyc;
+        try { JSON.stringify(cyc); } catch (e) { cyclicThrew = e instanceof TypeError; }
+        log.push("cyc:" + cyclicThrew);
+
+        // 2. RegExp.prototype.test direct + observable fallback controls
+        const r = /a+b/;
+        let hits = 0;
+        for (let i = 0; i < 40; i++) if (r.test(i % 2 ? "aaaab" : "xxx")) hits++;
+        log.push("re:" + hits);
+        const g = /a/g;
+        log.push("g:" + g.test("aa") + ":" + g.lastIndex + ":" + g.test("aa") + ":" + g.lastIndex + ":" + g.test("aa") + ":" + g.lastIndex);
+        const cap = /(a+)(b+)/;
+        cap.test("aaabb");
+        log.push("cap:" + RegExp.$1 + ":" + RegExp.$2);
+        const side = /x/;
+        side.exec = function(s) { log.push("exec:" + s); return ["x"]; };
+        log.push("ov:" + side.test({ toString() { log.push("toStr"); return "ok"; } }));
+        const objLi = /a/g;
+        objLi.lastIndex = { valueOf() { log.push("li"); return 1; } };
+        log.push("oli:" + objLi.test("ba"));
+
+        // 3. Array push + literal element fast paths vs frozen/accessor/override controls
+        const dense = [];
+        for (let i = 0; i < 30; i++) dense.push({ x: i, y: i + 1 });
+        let sum = 0;
+        for (let i = 0; i < dense.length; i++) sum += dense[i].y;
+        log.push("push:" + dense.length + ":" + sum);
+        const frozen = Object.freeze([1, 2]);
+        let frozenThrew = false;
+        try { frozen.push(3); } catch (e) { frozenThrew = e instanceof TypeError; }
+        log.push("frz:" + frozenThrew + ":" + frozen.length);
+        const lit = [10, 20, 30, 40];
+        log.push("lit:" + lit.join(","));
+        const custom = [1];
+        custom.push = function(v) { log.push("cpush:" + v); return 99; };
+        log.push("cp:" + custom.push(5));
+        print(log.join("|"));
+    "#;
+    let (i_status, i_out) = run_interp(src, 10_000_000);
+    let (a_status, a_out, _) = run_auto(src, 10_000_000);
+    assert!(i_status.is_ok(), "unexpected error: {i_status:?}");
+    assert_eq!(a_status, i_status);
+    assert_eq!(a_out, i_out);
+    assert!(a_out.contains("re:20"));
+    assert!(a_out.contains("cap:aaa:bb"));
+    assert!(a_out.contains("exec:ok"));
+    assert!(a_out.contains("toStr"));
+    assert!(a_out.contains("li"));
+    assert!(a_out.contains("push:30:465"));
+    assert!(a_out.contains("frz:true:2"));
+    assert!(a_out.contains("cpush:5|cp:99"));
 }
 
 #[test]
