@@ -76,6 +76,21 @@ impl Compiler<'_> {
         let undefined = self.constant(RuntimeValue::Scalar(super::Word::UNDEFINED))?;
         let argument = inputs.get(1).copied().unwrap_or(undefined);
 
+        let result = self.local()?;
+        let direct = self.emit_call(
+            Callee::Host(Host::RegExpTestDirect),
+            &[receiver, argument],
+            call,
+            false,
+        )?;
+        let done = self.out.new_label();
+        let slow = self.out.new_label();
+        self.out
+            .branch(opcode("op_jundefined_or_null"), &[Register(direct)], slow)?;
+        self.mov(result, direct)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(slow)?;
+
         self.emit_call(
             Callee::Host(Host::RegExpTestReceiver),
             &[receiver],
@@ -88,9 +103,7 @@ impl Compiler<'_> {
         let exec = self.get_member((receiver, key))?;
         let callable = self.emit_call(Callee::Host(Host::IsCallable), &[exec], call, false)?;
 
-        let result = self.local()?;
         let builtin = self.out.new_label();
-        let done = self.out.new_label();
         self.out
             .branch(opcode("op_jfalse"), &[Register(callable)], builtin)?;
         let skips = self.emit_call(

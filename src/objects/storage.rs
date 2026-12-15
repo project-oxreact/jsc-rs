@@ -40,7 +40,11 @@ impl PropertyMap {
     }
 
     pub(super) fn get_by_offset(&self, offset: usize) -> Option<&Property<Value>> {
-        let slot = (*self.by_offset.get(offset)?)?;
+        let slot = if self.by_offset.is_empty() {
+            offset
+        } else {
+            (*self.by_offset.get(offset)?)?
+        };
         self.slots
             .get(slot)?
             .as_ref()
@@ -49,8 +53,13 @@ impl PropertyMap {
 
     /// Overwrites the value of an existing writable data property at `offset` in place.
     pub(super) fn write_data_by_offset(&mut self, offset: usize, new_value: Value) -> bool {
-        let Some(Some(slot)) = self.by_offset.get(offset).copied() else {
-            return false;
+        let slot = if self.by_offset.is_empty() {
+            offset
+        } else {
+            let Some(Some(slot)) = self.by_offset.get(offset).copied() else {
+                return false;
+            };
+            slot
         };
         let Some(Some((
             _,
@@ -68,9 +77,21 @@ impl PropertyMap {
         true
     }
 
+    fn materialize_by_offset(&mut self, prior_len: usize) {
+        if self.by_offset.is_empty() && prior_len > 0 {
+            self.by_offset = (0..prior_len).map(Some).collect();
+        }
+    }
+
     /// Replaces an existing property in place or appends a new one at shape `offset`.
     pub(super) fn insert_at(&mut self, key: PropertyKey, property: Property<Value>, offset: usize) {
         if let Some(slot) = self.position(&key) {
+            if self.by_offset.is_empty() && offset == slot {
+                self.slots[slot] = Some((key, property, offset));
+                return;
+            }
+            let len = self.slots.len();
+            self.materialize_by_offset(len);
             if let Some((_, _, old_offset)) = self.slots[slot]
                 && old_offset != offset
                 && let Some(entry) = self.by_offset.get_mut(old_offset)
@@ -97,6 +118,10 @@ impl PropertyMap {
                 index.insert(key.clone(), slot);
             }
             self.slots.push(Some((key, property, offset)));
+            if self.by_offset.is_empty() && offset == slot {
+                return;
+            }
+            self.materialize_by_offset(slot);
             if self.by_offset.len() <= offset {
                 self.by_offset.resize(offset + 1, None);
             }
@@ -118,6 +143,8 @@ impl PropertyMap {
             Some(index) => index.remove(key)?,
             None => self.position(key)?,
         };
+        let len = self.slots.len();
+        self.materialize_by_offset(len);
         let (_, property, offset) = self.slots[slot].take()?;
         if let Some(entry) = self.by_offset.get_mut(offset) {
             *entry = None;

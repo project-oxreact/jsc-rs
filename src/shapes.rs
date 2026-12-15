@@ -340,52 +340,66 @@ impl ShapeGraph {
         }
     }
 
+    pub fn make_cacheable_dictionary(&mut self, shape: ShapeId) -> Result<ShapeId, ShapeError> {
+        if self.node(shape)?.dictionary != DictionaryKind::None {
+            return Ok(shape);
+        }
+        self.become_dictionary(shape, DictionaryKind::Cacheable)
+    }
+
     pub fn add_property(
         &mut self,
         shape: ShapeId,
         key: PropertyKey,
         attributes: Attributes,
     ) -> Result<Transition, ShapeError> {
+        self.add_property_ref(shape, &key, attributes)
+    }
+
+    pub(crate) fn add_property_ref(
+        &mut self,
+        shape: ShapeId,
+        key: &PropertyKey,
+        attributes: Attributes,
+    ) -> Result<Transition, ShapeError> {
         let node = self.node(shape)?;
-        if node.find(&key).is_some() {
+        if node.find(key).is_some() {
             return Err(ShapeError::DuplicateProperty);
         }
         if let Some((last, kind, new_shape, offset)) = &node.last_add
             && *kind == attributes
-            && *last == key
+            && last == key
         {
             return Ok(self.transition(*new_shape, *offset, false));
         }
         let dictionary = node.dictionary;
+        if dictionary != DictionaryKind::None {
+            let offset = self.add_in_place(shape, key.clone(), attributes)?;
+            return Ok(self.transition(shape, offset, true));
+        }
         let depth = node.entries.len() as u32;
-        let cacheable = dictionary == DictionaryKind::None;
-        let cache_key = (shape, Change::Add, Some(key.clone()), attributes, None);
-        if cacheable && let Some(&(new_shape, offset)) = self.cache.get(&cache_key) {
+        let owned = key.clone();
+        let cache_key = (shape, Change::Add, Some(owned), attributes, None);
+        if let Some(&(new_shape, offset)) = self.cache.get(&cache_key) {
             // The key copied for the lookup becomes the memo.
             self.nodes[shape.0 as usize].last_add =
                 cache_key.2.map(|key| (key, attributes, new_shape, offset));
             return Ok(self.transition(new_shape, offset, false));
         }
-        if dictionary != DictionaryKind::None {
-            let offset = self.add_in_place(shape, key, attributes)?;
-            return Ok(self.transition(shape, offset, true));
-        }
         if depth > self.max_transition_length {
             let dictionary = self.become_dictionary(shape, DictionaryKind::Cacheable)?;
-            let offset = self.add_in_place(dictionary, key, attributes)?;
+            let offset = self.add_in_place(dictionary, key.clone(), attributes)?;
             return Ok(self.transition(dictionary, offset, true));
         }
         let offset = self.next_offset(shape);
         let new_shape = self.derive(shape, |node| {
             node.entries.push(Entry {
-                key,
+                key: key.clone(),
                 offset,
                 attributes,
             });
         })?;
-        if cacheable {
-            self.cache.insert(cache_key, (new_shape, offset));
-        }
+        self.cache.insert(cache_key, (new_shape, offset));
         Ok(self.transition(new_shape, offset, false))
     }
 

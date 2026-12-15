@@ -235,6 +235,7 @@ pub(super) struct Tasks {
     // by the embedder. Keep their function, receiver and argument closures'
     // lexical environments alive across GC and frame reclamation until resumed.
     pub(super) suspended_hosts: Vec<Vec<R>>,
+    pub(super) free_host_roots: Vec<Vec<R>>,
     pub(super) modules: Option<Box<Modules>>,
     pub(super) loading: Option<(String, R)>,
     pub(super) installing: Option<(String, R)>,
@@ -307,6 +308,26 @@ impl Tasks {
 
     pub(super) fn pending_microtasks(&self) -> usize {
         self.queue.len()
+    }
+
+    pub(super) fn push_host_roots(&mut self, function: R, receiver: R, args: &[R]) {
+        let mut roots = self.free_host_roots.pop().unwrap_or_default();
+        roots.clear();
+        roots.reserve(args.len() + 2);
+        roots.push(function);
+        roots.push(receiver);
+        roots.extend(args.iter().cloned());
+        self.suspended_hosts.push(roots);
+    }
+
+    pub(super) fn pop_host_roots(&mut self) {
+        if let Some(mut roots) = self.suspended_hosts.pop() {
+            // Clear immediately so no GC roots are ever retained in the pool.
+            roots.clear();
+            if roots.capacity() <= 32 && self.free_host_roots.len() < 8 {
+                self.free_host_roots.push(roots);
+            }
+        }
     }
 
     /// A terminated invocation must never supply the continuation for a

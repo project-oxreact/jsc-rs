@@ -596,6 +596,7 @@ struct Activation<'a, B> {
     // uncaught throw completes that request instead of resuming a caller,
     // which for a nested request is a suspended host call.
     request: bool,
+    direct_forward_return: bool,
     // A running generator roots its iterator. While suspended the link
     // points the other way, from the iterator to this activation.
     generator: Option<RuntimeValue>,
@@ -700,6 +701,7 @@ impl<'a, B> Activation<'a, B> {
             wasm: None,
             deferred_body: None,
             request: false,
+            direct_forward_return: false,
             generator: None,
             suspension: None,
             async_promise: None,
@@ -1579,7 +1581,7 @@ impl<'a, B: Copy> Stack<'a, B> {
         }
         match answer {
             Ok(value) => {
-                let _suspended = self.tasks.suspended_hosts.pop();
+                self.tasks.pop_host_roots();
                 let caller = self.last_mut().ok_or(Error::Heap)?;
                 realm.enter_global(caller.global);
                 caller.receive(value, realm)
@@ -1590,7 +1592,7 @@ impl<'a, B: Copy> Stack<'a, B> {
                 realm.enter_global(caller.global);
                 // A stack captured for this throw still lists the callee.
                 let raised = self.raise(available, offset, value);
-                self.tasks.suspended_hosts.pop();
+                self.tasks.pop_host_roots();
                 raised
             }
         }
@@ -3085,9 +3087,18 @@ fn drive_in_place<B: ScriptHost>(
         let field_site = active.field_site;
         let block_id = active.block_id;
         #[cfg(all(feature = "baseline-jit", feature = "dfg-tier"))]
-        let tiering_active = baseline.is_some() || dfg.is_some();
+        let tiering_active = baseline.is_some()
+            || dfg.is_some()
+            || stack
+                .retained
+                .as_ref()
+                .is_some_and(|cache| cache.can_osr(active));
         #[cfg(all(feature = "baseline-jit", not(feature = "dfg-tier")))]
-        let tiering_active = baseline.is_some();
+        let tiering_active = baseline.is_some()
+            || stack
+                .retained
+                .as_ref()
+                .is_some_and(|cache| cache.can_osr(active));
         #[cfg(all(feature = "dfg-tier", not(feature = "baseline-jit")))]
         let tiering_active = dfg.is_some();
         #[cfg(not(any(feature = "baseline-jit", feature = "dfg-tier")))]
@@ -3097,7 +3108,7 @@ fn drive_in_place<B: ScriptHost>(
 
         #[cfg(feature = "baseline-jit")]
         let native_result = if let Some(cache) = &mut stack.retained {
-            cache.enter(active, &mut stack.budget)
+            cache.enter(active, &mut stack.budget, &realm)
         } else {
             let active_global = active.global;
             let entry_kind = if let Some(pending) = active.baseline_resume {
@@ -3467,8 +3478,16 @@ fn drive_in_place<B: ScriptHost>(
                     .then_some(pending.resume_pc)
             });
             #[cfg(feature = "baseline-jit")]
-            let enable_loop_osr =
-                stop_at.is_none() && baseline.is_some() && active.baseline_eligible().is_some();
+            let retained_osr = stop_at.is_none()
+                && stack
+                    .retained
+                    .as_ref()
+                    .is_some_and(|cache| cache.can_osr(active));
+            #[cfg(feature = "baseline-jit")]
+            let enable_loop_osr = retained_osr
+                || (stop_at.is_none()
+                    && baseline.is_some()
+                    && active.baseline_eligible().is_some());
             #[cfg(all(feature = "dfg-tier", feature = "baseline-jit"))]
             let enable_dfg_loop_osr =
                 stop_at.is_none() && dfg.is_some() && active.dfg_eligible().is_some();
@@ -3498,6 +3517,8 @@ fn drive_in_place<B: ScriptHost>(
                     block_id,
                     #[cfg(feature = "baseline-jit")]
                     enable_loop_osr,
+                    #[cfg(feature = "baseline-jit")]
+                    force_loop_osr: retained_osr,
                     osr_attempted,
                     #[cfg(feature = "dfg-tier")]
                     enable_dfg_loop_osr,
@@ -3546,239 +3567,261 @@ fn drive_in_place<B: ScriptHost>(
         #[cfg(feature = "baseline-jit")]
         let exit = match exit {
             Exit::LoopOsr { offset, resume } => {
-                let (can_osr, active_global) = {
-                    let active = stack.frames[id].as_ref().expect("script frame");
-                    (
-                        if !active.osr_attempted.contains(&offset) {
-                            active.baseline_eligible()
-                        } else {
-                            None
-                        },
-                        active.global,
-                    )
-                };
-                if let Some(block_id) = can_osr
-                    && baseline.is_some()
-                {
-                    let root_parent = stack
-                        .ancestor(block.level)
-                        .filter(|link| {
-                            stack
-                                .frames
-                                .get(link.frame)
-                                .and_then(|f| f.as_ref())
-                                .is_some_and(|f| {
-                                    f.version == link.version && f.global == active_global
-                                })
-                        })
-                        .map(|link| (link.frame, link.version));
-                    let chain_limits = ChainLimits {
-                        max_depth: (MAX_CALLS + 1).saturating_sub(stack.live.len()),
-                        available_words: *available,
-                        root_parent,
-                    };
-                    let hook = baseline.as_deref_mut().expect("baseline hook");
-                    let global_scope_mask = stack
-                        .verify_global_scope_mask(hook.math_global_scope_slots(block_id), &realm);
+                if let Some(cache) = &mut stack.retained {
                     let active = stack.frames[id].as_mut().expect("script frame");
-                    active.osr_attempted.push(offset);
-                    let (locals, arguments) = active.registers.split_at_mut(block.locals);
-                    if hook.needs_string_methods(block_id) {
-                        hook.set_pristine_string_methods(realm.pristine_string_methods());
+                    if let Some(outcome) =
+                        cache.enter_osr(active, offset, &mut stack.budget, &realm)
+                    {
+                        match outcome {
+                            Ok(next) => next,
+                            Err(Error::Thrown { offset, value }) => {
+                                stack.raise(&mut available, offset, value)?;
+                                continue;
+                            }
+                            Err(error) => return Err(error),
+                        }
+                    } else {
+                        let active = stack.frames[id].as_mut().expect("script frame");
+                        active.pc = resume;
+                        continue;
                     }
-                    let execution = match inline_activation::execute(
-                        hook,
-                        block_id,
-                        crate::baseline::EntryKind::OsrLoop(offset),
-                        crate::baseline::NativeFrame {
-                            locals,
-                            arguments,
-                            captured: &block.captured,
-                            pending: &mut active.baseline_lease,
-                        },
-                        &realm,
-                        stack.budget,
-                        chain_limits,
-                        global_scope_mask,
-                    ) {
-                        Ok(execution) => execution,
-                        Err(exit) => {
-                            stack.restore_inline(exit, functions, available)?;
-                            continue;
-                        }
+                } else {
+                    let (can_osr, active_global) = {
+                        let active = stack.frames[id].as_ref().expect("script frame");
+                        (
+                            if !active.osr_attempted.contains(&offset) {
+                                active.baseline_eligible()
+                            } else {
+                                None
+                            },
+                            active.global,
+                        )
                     };
-                    match execution {
-                        Some(Ok(ChainExecution::Direct(
-                            crate::baseline::NativeExecution::Return {
-                                value,
-                                remaining_budget,
-                            },
-                        ))) => {
-                            stack.budget = remaining_budget;
-                            Exit::Return(value)
+                    if let Some(block_id) = can_osr
+                        && baseline.is_some()
+                    {
+                        let root_parent = stack
+                            .ancestor(block.level)
+                            .filter(|link| {
+                                stack
+                                    .frames
+                                    .get(link.frame)
+                                    .and_then(|f| f.as_ref())
+                                    .is_some_and(|f| {
+                                        f.version == link.version && f.global == active_global
+                                    })
+                            })
+                            .map(|link| (link.frame, link.version));
+                        let chain_limits = ChainLimits {
+                            max_depth: (MAX_CALLS + 1).saturating_sub(stack.live.len()),
+                            available_words: *available,
+                            root_parent,
+                        };
+                        let hook = baseline.as_deref_mut().expect("baseline hook");
+                        let global_scope_mask = stack.verify_global_scope_mask(
+                            hook.math_global_scope_slots(block_id),
+                            &realm,
+                        );
+                        let active = stack.frames[id].as_mut().expect("script frame");
+                        active.osr_attempted.push(offset);
+                        let (locals, arguments) = active.registers.split_at_mut(block.locals);
+                        if hook.needs_string_methods(block_id) {
+                            hook.set_pristine_string_methods(realm.pristine_string_methods());
                         }
-                        Some(Ok(ChainExecution::Direct(
-                            crate::baseline::NativeExecution::CallHandoff {
-                                pc,
-                                resume_pc,
-                                remaining_budget,
+                        let execution = match inline_activation::execute(
+                            hook,
+                            block_id,
+                            crate::baseline::EntryKind::OsrLoop(offset),
+                            crate::baseline::NativeFrame {
+                                locals,
+                                arguments,
+                                captured: &block.captured,
+                                pending: &mut active.baseline_lease,
                             },
-                        ))) => {
-                            let _ = try_baseline_call_fast_path(
-                                &mut stack,
-                                id,
-                                block_id,
-                                pc,
-                                resume_pc,
-                                remaining_budget,
-                                &functions,
-                                *script_function_count,
-                                &realm,
-                                &mut available,
-                                Some(hook),
-                            )?;
-                            continue;
-                        }
-                        Some(Ok(ChainExecution::Direct(
-                            crate::baseline::NativeExecution::PropertyHandoff {
-                                pc,
-                                resume_pc,
-                                remaining_budget,
-                                ..
-                            },
-                        ))) => {
-                            if remaining_budget > 0
-                                && hook.try_property_fast_path(
+                            &realm,
+                            stack.budget,
+                            chain_limits,
+                            global_scope_mask,
+                        ) {
+                            Ok(execution) => execution,
+                            Err(exit) => {
+                                stack.restore_inline(exit, functions, available)?;
+                                continue;
+                            }
+                        };
+                        match execution {
+                            Some(Ok(ChainExecution::Direct(
+                                crate::baseline::NativeExecution::Return {
+                                    value,
+                                    remaining_budget,
+                                },
+                            ))) => {
+                                stack.budget = remaining_budget;
+                                Exit::Return(value)
+                            }
+                            Some(Ok(ChainExecution::Direct(
+                                crate::baseline::NativeExecution::CallHandoff {
+                                    pc,
+                                    resume_pc,
+                                    remaining_budget,
+                                },
+                            ))) => {
+                                let _ = try_baseline_call_fast_path(
+                                    &mut stack,
+                                    id,
                                     block_id,
                                     pc,
-                                    locals,
-                                    arguments,
-                                    &block.constants,
+                                    resume_pc,
+                                    remaining_budget,
+                                    &functions,
+                                    *script_function_count,
                                     &realm,
-                                )?
-                            {
-                                stack.budget = remaining_budget - 1;
-                                active.pc = resume_pc;
-                                active.baseline_resume = Some(BaselinePendingResume {
-                                    handoff_pc: pc,
-                                    resume_pc,
-                                    kind: BaselineResumeKind::Property,
-                                });
-                            } else {
-                                stack.budget = remaining_budget;
-                                active.pc = pc;
-                                active.baseline_resume = Some(BaselinePendingResume {
-                                    handoff_pc: pc,
-                                    resume_pc,
-                                    kind: BaselineResumeKind::Property,
-                                });
+                                    &mut available,
+                                    Some(hook),
+                                )?;
+                                continue;
                             }
-                            continue;
-                        }
-                        Some(Ok(ChainExecution::Direct(
-                            crate::baseline::NativeExecution::ScopeHandoff {
-                                pc,
-                                resume_pc,
-                                remaining_budget,
-                                ..
-                            },
-                        ))) => {
-                            let fast_hit = remaining_budget > 0
-                                && hook.try_scope_fast_path(block_id, pc, &mut *stack);
-                            let active = stack.frames[id].as_mut().expect("script frame");
-                            if fast_hit {
-                                stack.budget = remaining_budget - 1;
-                                active.pc = resume_pc;
-                                active.baseline_resume = Some(BaselinePendingResume {
-                                    handoff_pc: pc,
+                            Some(Ok(ChainExecution::Direct(
+                                crate::baseline::NativeExecution::PropertyHandoff {
+                                    pc,
                                     resume_pc,
-                                    kind: BaselineResumeKind::Scope,
-                                });
-                            } else {
-                                stack.budget = remaining_budget;
-                                active.pc = pc;
-                                active.baseline_resume = Some(BaselinePendingResume {
-                                    handoff_pc: pc,
-                                    resume_pc,
-                                    kind: BaselineResumeKind::Scope,
-                                });
-                            }
-                            continue;
-                        }
-                        Some(Ok(ChainExecution::Direct(
-                            crate::baseline::NativeExecution::SlowExit {
-                                pc,
-                                remaining_budget,
-                                ..
-                            },
-                        ))) => {
-                            stack.budget = remaining_budget;
-                            active.pc = pc;
-                            active.baseline_resume =
-                                hook.slow_resume_offset(block_id, pc).map(|resume_pc| {
-                                    BaselinePendingResume {
+                                    remaining_budget,
+                                    ..
+                                },
+                            ))) => {
+                                if remaining_budget > 0
+                                    && hook.try_property_fast_path(
+                                        block_id,
+                                        pc,
+                                        locals,
+                                        arguments,
+                                        &block.constants,
+                                        &realm,
+                                    )?
+                                {
+                                    stack.budget = remaining_budget - 1;
+                                    active.pc = resume_pc;
+                                    active.baseline_resume = Some(BaselinePendingResume {
                                         handoff_pc: pc,
                                         resume_pc,
-                                        kind: BaselineResumeKind::Slow,
-                                    }
-                                });
-                            continue;
-                        }
-                        Some(Ok(ChainExecution::Direct(
-                            crate::baseline::NativeExecution::BudgetExceeded { pc },
-                        ))) => {
-                            return Err(Error::BudgetExceeded(pc));
-                        }
-                        Some(Err(
-                            crate::baseline::ExecError::TypedWriteBack
-                            | crate::baseline::ExecError::ChainTransfer,
-                        )) => {
-                            return Err(Error::Heap);
-                        }
-                        Some(Ok(ChainExecution::Transfer {
-                            root_call_pc,
-                            root_resume_pc,
-                            root_dst_local,
-                            frames,
-                            leaf_exit,
-                        })) => {
-                            materialize_native_chain(
-                                &mut stack,
-                                id,
+                                        kind: BaselineResumeKind::Property,
+                                    });
+                                } else {
+                                    stack.budget = remaining_budget;
+                                    active.pc = pc;
+                                    active.baseline_resume = Some(BaselinePendingResume {
+                                        handoff_pc: pc,
+                                        resume_pc,
+                                        kind: BaselineResumeKind::Property,
+                                    });
+                                }
+                                continue;
+                            }
+                            Some(Ok(ChainExecution::Direct(
+                                crate::baseline::NativeExecution::ScopeHandoff {
+                                    pc,
+                                    resume_pc,
+                                    remaining_budget,
+                                    ..
+                                },
+                            ))) => {
+                                let fast_hit = remaining_budget > 0
+                                    && hook.try_scope_fast_path(block_id, pc, &mut *stack);
+                                let active = stack.frames[id].as_mut().expect("script frame");
+                                if fast_hit {
+                                    stack.budget = remaining_budget - 1;
+                                    active.pc = resume_pc;
+                                    active.baseline_resume = Some(BaselinePendingResume {
+                                        handoff_pc: pc,
+                                        resume_pc,
+                                        kind: BaselineResumeKind::Scope,
+                                    });
+                                } else {
+                                    stack.budget = remaining_budget;
+                                    active.pc = pc;
+                                    active.baseline_resume = Some(BaselinePendingResume {
+                                        handoff_pc: pc,
+                                        resume_pc,
+                                        kind: BaselineResumeKind::Scope,
+                                    });
+                                }
+                                continue;
+                            }
+                            Some(Ok(ChainExecution::Direct(
+                                crate::baseline::NativeExecution::SlowExit {
+                                    pc,
+                                    remaining_budget,
+                                    ..
+                                },
+                            ))) => {
+                                stack.budget = remaining_budget;
+                                active.pc = pc;
+                                active.baseline_resume =
+                                    hook.slow_resume_offset(block_id, pc).map(|resume_pc| {
+                                        BaselinePendingResume {
+                                            handoff_pc: pc,
+                                            resume_pc,
+                                            kind: BaselineResumeKind::Slow,
+                                        }
+                                    });
+                                continue;
+                            }
+                            Some(Ok(ChainExecution::Direct(
+                                crate::baseline::NativeExecution::BudgetExceeded { pc },
+                            ))) => {
+                                return Err(Error::BudgetExceeded(pc));
+                            }
+                            Some(Err(
+                                crate::baseline::ExecError::TypedWriteBack
+                                | crate::baseline::ExecError::ChainTransfer,
+                            )) => {
+                                return Err(Error::Heap);
+                            }
+                            Some(Ok(ChainExecution::Transfer {
                                 root_call_pc,
                                 root_resume_pc,
                                 root_dst_local,
                                 frames,
                                 leaf_exit,
-                                &functions,
-                                *script_function_count,
-                                &realm,
-                                &mut available,
-                                Some(hook),
-                            )?;
-                            continue;
-                        }
-                        None | Some(Err(_)) => {
-                            #[cfg(feature = "dfg-tier")]
-                            {
-                                Exit::LoopOsr { offset, resume }
-                            }
-                            #[cfg(not(feature = "dfg-tier"))]
-                            {
-                                active.pc = resume;
+                            })) => {
+                                materialize_native_chain(
+                                    &mut stack,
+                                    id,
+                                    root_call_pc,
+                                    root_resume_pc,
+                                    root_dst_local,
+                                    frames,
+                                    leaf_exit,
+                                    &functions,
+                                    *script_function_count,
+                                    &realm,
+                                    &mut available,
+                                    Some(hook),
+                                )?;
                                 continue;
                             }
+                            None | Some(Err(_)) => {
+                                #[cfg(feature = "dfg-tier")]
+                                {
+                                    Exit::LoopOsr { offset, resume }
+                                }
+                                #[cfg(not(feature = "dfg-tier"))]
+                                {
+                                    active.pc = resume;
+                                    continue;
+                                }
+                            }
                         }
-                    }
-                } else {
-                    #[cfg(feature = "dfg-tier")]
-                    {
-                        Exit::LoopOsr { offset, resume }
-                    }
-                    #[cfg(not(feature = "dfg-tier"))]
-                    {
-                        stack.frames[id].as_mut().expect("script frame").pc = resume;
-                        continue;
+                    } else {
+                        #[cfg(feature = "dfg-tier")]
+                        {
+                            Exit::LoopOsr { offset, resume }
+                        }
+                        #[cfg(not(feature = "dfg-tier"))]
+                        {
+                            stack.frames[id].as_mut().expect("script frame").pc = resume;
+                            continue;
+                        }
                     }
                 }
             }
@@ -4112,7 +4155,17 @@ fn drive_in_place<B: ScriptHost>(
                     Ok(active.registers[block.locals + FIRST_ARGUMENT - 1].clone())
                 };
                 if active.request {
+                    let return_charge = active.direct_forward_return;
                     stack.pop(&mut available);
+                    if return_charge && result.is_ok() {
+                        stack.budget = match stack.budget.checked_sub(1) {
+                            Some(rem) => rem,
+                            None => {
+                                stack.budget = 0;
+                                return Err(Error::BudgetExceeded(0));
+                            }
+                        };
+                    }
                     stack.completion = Some(match result {
                         Ok(value) => Ok(value),
                         Err(value) => Err(Error::Thrown { offset: 0, value }),
@@ -4699,11 +4752,9 @@ fn drive_in_place<B: ScriptHost>(
                     active.call_site = offset;
                     active.dst = Destination::Register(dst);
                     let function = function.ok_or(Error::Heap)?;
-                    let mut roots = Vec::with_capacity(args.len() + 2);
-                    roots.push(function.clone());
-                    roots.push(receiver.clone());
-                    roots.extend(args.iter().cloned());
-                    stack.tasks.suspended_hosts.push(roots);
+                    stack
+                        .tasks
+                        .push_host_roots(function.clone(), receiver.clone(), &args);
                     active.native_call = Some(EMBEDDED_CALL);
                     stack.yielded = Some(HostCall {
                         id,
@@ -5282,6 +5333,8 @@ fn drive_in_place<B: ScriptHost>(
                             {
                                 hook.bind_script_call(owner, resume, index, lease);
                             }
+                        } else if *script_function_count == 0 && matches!(callee, Code::Eval(_)) {
+                            child.block_id = Some(Some(index));
                         }
                         if let FunctionKind::FieldInitializer(site) = callee.kind {
                             child.field_site = Some(match site {

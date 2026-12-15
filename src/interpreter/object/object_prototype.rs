@@ -308,21 +308,49 @@ impl Runtime<'_> {
     ) -> Result<bool, Error> {
         // A proxy that the lookup would reach on the prototype chain sees the
         // read, so no stand-in may skip it.
+        let mut owned_key: Option<PropertyKey> = None;
         if let R::Object(object) = receiver
             && self.realm.space.has_proxies()
             && !object.is_proxy()
-            && object.prototype_proxy_before(&key.key()?)?.is_some()
         {
-            return Ok(true);
+            let k = owned_key.insert(key.key()?);
+            if object.prototype_proxy_before(k)?.is_some() {
+                return Ok(true);
+            }
         }
+        // Fast zero-allocation ASCII matcher for flat UTF-16 string keys
+        // (the common case for compiled property/method names).
+        let flat_units: Option<&[u16]> = match key {
+            R::String(units) => Some(units.as_ref()),
+            _ => None,
+        };
+        let mut key_is = |name: &str| -> Result<bool, Error> {
+            if let Some(units) = flat_units {
+                return Ok(units.len() == name.len()
+                    && units
+                        .iter()
+                        .zip(name.bytes())
+                        .all(|(&u, b)| u == u16::from(b)));
+            }
+            let k = match &owned_key {
+                Some(k) => k,
+                None => owned_key.insert(key.key()?),
+            };
+            Ok(k.as_string().is_some_and(|units| {
+                units.len() == name.len()
+                    && units
+                        .iter()
+                        .zip(name.bytes())
+                        .all(|(&u, b)| u == u16::from(b))
+            }))
+        };
         // `sort`, `toSorted`, `reverse`, `toReversed`, `fill` and `copyWithin` are functions of
         // `Array.prototype` like any other: a call finds
         // them by [[Get]] on the receiver, so an override, a deletion and a proxy trap are
         // all seen by the call and never by a stand-in for the original. On `null` that read
         // is the `TypeError` of the engine.
         if home == Some(PrototypeKind::Array) {
-            let key = key.key()?;
-            if [
+            for name in [
                 "sort",
                 "toSorted",
                 "reverse",
@@ -341,11 +369,10 @@ impl Runtime<'_> {
                 "map",
                 "filter",
                 "splice",
-            ]
-            .iter()
-            .any(|name| key == PropertyKey::from(*name))
-            {
-                return Ok(true);
+            ] {
+                if key_is(name)? {
+                    return Ok(true);
+                }
             }
         }
         // `push`, `pop`, `shift` and `unshift` of an array stay a host step while the property that
@@ -354,16 +381,18 @@ impl Runtime<'_> {
         // not an array and a primitive read the property like any other, and an absent one is the
         // `TypeError` of the call.
         if home == Some(PrototypeKind::Array) {
-            let name = key.key()?;
-            let builtin = [
+            let mut builtin = None;
+            for (candidate, kind) in [
                 ("push", ArrayBuiltin::Push),
                 ("pop", ArrayBuiltin::Pop),
                 ("shift", ArrayBuiltin::Shift),
                 ("unshift", ArrayBuiltin::Unshift),
-            ]
-            .into_iter()
-            .find(|(candidate, _)| name == PropertyKey::from(*candidate))
-            .map(|(_, builtin)| builtin);
+            ] {
+                if key_is(candidate)? {
+                    builtin = Some(kind);
+                    break;
+                }
+            }
             if let Some(builtin) = builtin {
                 return match receiver {
                     R::Object(array) if array.has_array_storage() => {
@@ -376,8 +405,7 @@ impl Runtime<'_> {
         // A typed array and a string have no `flat` or `flatMap`: the property is read, and an
         // absent one is the `TypeError` of the call.
         if home == Some(PrototypeKind::Array)
-            && (key.key()? == PropertyKey::from("flat")
-                || key.key()? == PropertyKey::from("flatMap"))
+            && (key_is("flat")? || key_is("flatMap")?)
             && (receiver.is_string_like() || matches!(receiver, R::Object(o) if o.is_typed()))
         {
             return Ok(true);
@@ -387,16 +415,13 @@ impl Runtime<'_> {
         // ordinary object and a number read the property like any other call, and an absent one
         // is the `TypeError` of the call.
         if home == Some(PrototypeKind::Array)
-            && matches!(
-                key.key()?,
-                k if k == PropertyKey::from("indexOf")
-                    || k == PropertyKey::from("lastIndexOf")
-                    || k == PropertyKey::from("includes")
-                    || k == PropertyKey::from("with")
-                    || k == PropertyKey::from("toSpliced")
-                    || k == PropertyKey::from("flat")
-                    || k == PropertyKey::from("flatMap")
-            )
+            && (key_is("indexOf")?
+                || key_is("lastIndexOf")?
+                || key_is("includes")?
+                || key_is("with")?
+                || key_is("toSpliced")?
+                || key_is("flat")?
+                || key_is("flatMap")?)
             && match receiver {
                 R::Object(object) => {
                     object.has_array_storage()
@@ -417,9 +442,7 @@ impl Runtime<'_> {
         // finds by [[Get]]: one that was deleted is the `TypeError` of the call, and no iterator.
         if home.is_none()
             && receiver.is_array()
-            && (key.key()? == PropertyKey::from("entries")
-                || key.key()? == PropertyKey::from("keys")
-                || key.key()? == PropertyKey::from("values"))
+            && (key_is("entries")? || key_is("keys")? || key_is("values")?)
         {
             return Ok(true);
         }
@@ -429,8 +452,7 @@ impl Runtime<'_> {
         // reads the property and fails as any other.
         if home == Some(PrototypeKind::Array)
             && (receiver.is_array() || is_nullish(receiver))
-            && (key.key()? == PropertyKey::from("slice")
-                || key.key()? == PropertyKey::from("concat"))
+            && (key_is("slice")? || key_is("concat")?)
         {
             return Ok(true);
         }
@@ -443,13 +465,12 @@ impl Runtime<'_> {
         // string conversions too. Deleting the last one must leave a missing method,
         // even on primitive receivers.
         if home == Some(PrototypeKind::Object) {
-            let key = key.key()?;
             let conversions: &[&str] = if self.realm.globals.shell.get() {
                 &["toString", "toLocaleString"]
             } else {
                 &[]
             };
-            if [
+            for name in [
                 "valueOf",
                 "hasOwnProperty",
                 "isPrototypeOf",
@@ -461,16 +482,17 @@ impl Runtime<'_> {
             ]
             .iter()
             .chain(conversions)
-            .any(|name| key == PropertyKey::from(*name))
             {
-                return Ok(true);
+                if key_is(name)? {
+                    return Ok(true);
+                }
             }
         }
         // A proxy has no virtual join. Even a callable proxy without
         // a get trap must use Get and fall back to its own builtin tag.
         if home == Some(PrototypeKind::Array)
             && matches!(receiver, R::Object(proxy) if proxy.is_proxy())
-            && key.key()? == PropertyKey::from("join")
+            && key_is("join")?
         {
             return Ok(true);
         }

@@ -469,6 +469,70 @@ impl ObjectRef {
             ))
     }
 
+    /// Direct side-effect-free fast path for `RegExp.prototype.test` when the
+    /// receiver is a pristine non-proxy RegExp with scalar `lastIndex` and the
+    /// input is already a flat string. Falls back (`Ok(None)`) on any mutated
+    /// `exec`, custom prototype, object `lastIndex`, proxy, or non-string input.
+    pub(crate) fn try_direct_test(&self, input: &R, offset: usize) -> Result<Option<R>, Error> {
+        let R::String(units) = input else {
+            return Ok(None);
+        };
+        if !self.is_regexp() || self.is_proxy() {
+            return Ok(None);
+        }
+        thread_local! {
+            static KEYS: [PropertyKey; 2] = [PropertyKey::from("exec"), PropertyKey::from("lastIndex")];
+        }
+        let realm = &self.0.realm;
+        let id = self.0.id;
+        let space = &realm.space;
+        let roots = realm.prototypes()?;
+        if space.get_prototype_of(id).map_err(|_| Error::Heap)? != Some(roots.regexp) {
+            return Ok(None);
+        }
+        let eligible = KEYS.with(|keys| -> Result<bool, Error> {
+            // Receiver must not shadow `exec`.
+            if space
+                .get_own_property(id, &keys[0])
+                .map_err(|_| Error::Heap)?
+                .is_some()
+            {
+                return Ok(false);
+            }
+            // `RegExp.prototype.exec` must still be this global's builtin `RegExpExec`.
+            let Some(crate::property::Property::Data {
+                value: exec_cell, ..
+            }) = space
+                .get_own_property(roots.regexp, &keys[0])
+                .map_err(|_| Error::Heap)?
+            else {
+                return Ok(false);
+            };
+            let is_builtin_exec = realm.host_constructors.borrow().get(&exec_cell).copied()
+                == Some(HostConstructor::Builtin(BuiltinFrame::RegExpExec))
+                && realm.intrinsic_global_cell(exec_cell) == Some(realm.current_global());
+            if !is_builtin_exec {
+                return Ok(false);
+            }
+            // Own `lastIndex` must be a non-object scalar (or absent) so `ToLength` is unobservable.
+            match space
+                .get_own_property(id, &keys[1])
+                .map_err(|_| Error::Heap)?
+            {
+                Some(crate::property::Property::Data {
+                    value: Value::Scalar(_),
+                    ..
+                }) => Ok(true),
+                _ => Ok(false),
+            }
+        })?;
+        if !eligible {
+            return Ok(None);
+        }
+        let matched = self.regex_test(units, offset)?;
+        Ok(Some(Word::from_bool(matched).into()))
+    }
+
     fn regex_test(&self, input: &[u16], offset: usize) -> Result<bool, Error> {
         let Some(regex) = self.0.realm.regexes.get(self.0.id) else {
             return Err(unsupported(offset));

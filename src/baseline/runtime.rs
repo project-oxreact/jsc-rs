@@ -324,7 +324,7 @@ const SMALL_INDEX_KEY_CACHE_LEN: usize = 1024;
 const MAX_BLOCK_RECOMPILATIONS: usize = 2;
 const JETTISON_COOLDOWN_ENTRIES: usize = 8;
 const AUTO_JETTISON_SLOW_EXITS: usize = 32;
-const AUTO_JETTISON_VM_HELPER_THRASH: usize = 128;
+const AUTO_JETTISON_VM_HELPER_THRASH: usize = 16;
 const AUTO_JETTISON_ZERO_WORK_HANDOFF_THRASH: usize = 3072;
 const AUTO_JETTISON_LOW_YIELD_HANDOFF_THRASH: usize = 4096;
 const AUTO_JETTISON_CALL_INVALIDATIONS: usize = 16;
@@ -2322,6 +2322,7 @@ impl BaselineHook for BaselineTier<'_> {
                         )
                     {
                         profile.hits += 1;
+                        self.credit_native_fast_work(block_id, 1);
                         let fb = self.property_feedback.entry((block_id, pc)).or_default();
                         fb.kind = Some(site.kind);
                         fb.state = PropertySiteState::Monomorphic;

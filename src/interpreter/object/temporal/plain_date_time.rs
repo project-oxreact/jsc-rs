@@ -91,6 +91,7 @@ impl Realm {
         };
 
         let prototype = self.space.new_object(Some(object))?;
+        self.space.make_cacheable_dictionary(prototype)?;
         let constructor = self.dynamic_intrinsic(
             function,
             "PlainDateTime",

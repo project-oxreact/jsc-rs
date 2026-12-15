@@ -12,13 +12,55 @@ use std::time::{Duration, Instant};
 mod stats;
 pub(in crate::embedding) use stats::ScriptStats;
 
+/// Inline storage for up to 4 handle IDs, avoiding heap allocation on hot calls.
+pub(in crate::embedding) enum SmallIds {
+    Inline([usize; 4], u8),
+    Heap(Vec<usize>),
+}
+
+impl SmallIds {
+    pub(in crate::embedding) fn from_slice(ids: &[usize]) -> Self {
+        if ids.len() <= 4 {
+            let mut buf = [0usize; 4];
+            buf[..ids.len()].copy_from_slice(ids);
+            Self::Inline(buf, ids.len() as u8)
+        } else {
+            Self::Heap(ids.to_vec())
+        }
+    }
+
+    pub(in crate::embedding) fn as_slice(&self) -> &[usize] {
+        match self {
+            Self::Inline(buf, len) => &buf[..usize::from(*len)],
+            Self::Heap(vec) => vec.as_slice(),
+        }
+    }
+}
+
+impl From<Vec<usize>> for SmallIds {
+    fn from(vec: Vec<usize>) -> Self {
+        if vec.len() <= 4 {
+            Self::from_slice(&vec)
+        } else {
+            Self::Heap(vec)
+        }
+    }
+}
+
+impl std::ops::Deref for SmallIds {
+    type Target = [usize];
+    fn deref(&self) -> &[usize] {
+        self.as_slice()
+    }
+}
+
 pub(super) enum Action {
     Begin(Vec<u16>, Option<usize>, SourceOrigin),
     Operator(Vec<u16>),
     Call {
         function: usize,
         receiver: usize,
-        args: Vec<usize>,
+        args: SmallIds,
     },
     Object(usize, super::objects::live::Operation),
     Resume(Result<usize, usize>),
@@ -27,7 +69,7 @@ pub(super) enum Action {
 pub(in crate::embedding) struct Callback {
     pub(in crate::embedding) function: usize,
     pub(in crate::embedding) receiver: usize,
-    pub(in crate::embedding) args: Vec<usize>,
+    pub(in crate::embedding) args: SmallIds,
     /// Entered by `new`.
     pub(in crate::embedding) construct: bool,
 }
@@ -107,14 +149,14 @@ impl OpaqueJSContext {
         self: &Arc<Self>,
         function: usize,
         receiver: usize,
-        args: Vec<usize>,
+        args: impl Into<SmallIds>,
         keep_thrown: bool,
     ) -> Result<Evaluated, Failure> {
         self.drive(
             Action::Call {
                 function,
                 receiver,
-                args,
+                args: args.into(),
             },
             keep_thrown,
         )
@@ -219,7 +261,7 @@ impl OpaqueJSContext {
                     let callee = handles.import(self, session, function, profile)?;
                     many = Vec::with_capacity(args.len() + 1);
                     many.push(handles.import(self, session, receiver, profile)?);
-                    for &id in &args {
+                    for &id in args.as_slice() {
                         many.push(handles.import(self, session, id, profile)?);
                     }
                     (callee, &many)
@@ -286,11 +328,21 @@ impl OpaqueJSContext {
                             }
                             value => handles.export(self, session, value, profile)?,
                         };
-                        let args = call
-                            .args
-                            .into_iter()
-                            .map(|v| handles.export(self, session, v, profile))
-                            .collect::<Result<Vec<_>, _>>()?;
+                        let args = if call.args.len() <= 4 {
+                            let mut buf = [0usize; 4];
+                            let len = call.args.len();
+                            for (slot, v) in buf[..len].iter_mut().zip(call.args) {
+                                *slot = handles.export(self, session, v, profile)?;
+                            }
+                            SmallIds::Inline(buf, len as u8)
+                        } else {
+                            let vec = call
+                                .args
+                                .into_iter()
+                                .map(|v| handles.export(self, session, v, profile))
+                                .collect::<Result<Vec<_>, _>>()?;
+                            SmallIds::Heap(vec)
+                        };
                         Ok(Callback {
                             function,
                             receiver,

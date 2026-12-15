@@ -137,10 +137,6 @@ pub unsafe extern "C" fn JSObjectCallAsFunction(
     let Some(ctx) = OpaqueJSContext::lookup(ctx.addr()) else {
         return ptr::null();
     };
-    let target = ctx.call_target(function.addr());
-    if target.is_none() && !ctx.is_live_function(function.addr()) {
-        return ptr::null();
-    }
     let call = || {
         if count > MAX_PROPERTIES || (count != 0 && arguments.is_null()) {
             return Err(Failure::Unsupported);
@@ -153,7 +149,11 @@ pub unsafe extern "C" fn JSObjectCallAsFunction(
             // supplies a readable range. End this borrow before re-entry.
             storage.copy(unsafe { std::slice::from_raw_parts(arguments, count) })?
         };
-        ctx.prepare_call(this_object.addr(), args)?;
+        let Some(target) =
+            ctx.resolve_and_prepare_call(function.addr(), this_object.addr(), args)?
+        else {
+            return Ok(ptr::null());
+        };
         let this_object = if this_object.is_null() {
             ptr::without_provenance_mut(ctx.global_object().ok_or(Failure::Execution)?)
         } else {
@@ -161,7 +161,17 @@ pub unsafe extern "C" fn JSObjectCallAsFunction(
         };
         let mut thrown: JSValueRef = ptr::null();
         let Some(target) = target else {
-            let ids = args.iter().map(|arg| arg.addr()).collect();
+            let ids = if args.len() <= 4 {
+                let mut buf = [0usize; 4];
+                for (slot, arg) in buf.iter_mut().zip(args.iter()) {
+                    *slot = arg.addr();
+                }
+                crate::embedding::context::dispatch::SmallIds::Inline(buf, args.len() as u8)
+            } else {
+                crate::embedding::context::dispatch::SmallIds::Heap(
+                    args.iter().map(|arg| arg.addr()).collect(),
+                )
+            };
             return match ctx.call_script(
                 function.addr(),
                 this_object.addr(),

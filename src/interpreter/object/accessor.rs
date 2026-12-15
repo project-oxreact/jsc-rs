@@ -9,18 +9,17 @@ impl Realm {
     // Both script accessors and VM builtins resume in the interpreter
     // after ObjectSpace has released all its heap borrows.
     pub(super) fn vm_function(&self, proto: Value) -> Result<Value, ObjError> {
-        let id = self.space.new_function(
-            Rc::new(|_, call| {
+        thread_local! {
+            static ACCESSOR_CB: crate::objects::Callback = Rc::new(|_, call| {
                 Err(ObjError::ScriptAccessor {
                     callee: call.callee,
                     receiver: call.this,
                     argument: call.args.first().copied(),
                 })
-            }),
-            vec![],
-        )?;
-        self.space.set_prototype_of(id, Some(proto))?;
-        Ok(id)
+            });
+        }
+        let cb = ACCESSOR_CB.with(Rc::clone);
+        self.space.new_function_with_proto(Some(proto), cb, vec![])
     }
 
     pub(super) fn accessor_function(self: &Rc<Self>, length: u32) -> Result<R, Error> {

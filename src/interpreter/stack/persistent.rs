@@ -99,6 +99,11 @@ impl<B: ScriptHost + Copy + 'static> Persistent<B> {
             stack, available, ..
         } = &mut machine;
         stack.pop(available);
+        stack.property_cache = crate::interpreter::PropertyCacheSession::new(true, false);
+        #[cfg(feature = "baseline-jit")]
+        {
+            stack.retained = Some(Box::new(retained::Cache::new()));
+        }
         Ok(Self {
             realm,
             root,
@@ -384,6 +389,39 @@ impl<B: ScriptHost + Copy + 'static> Persistent<B> {
             return Err(Error::Heap);
         }
         self.start(budget)?;
+        #[cfg(feature = "baseline-jit")]
+        let mut slow_resume: Option<(usize, Vec<RuntimeValue>)> = None;
+        #[cfg(not(feature = "baseline-jit"))]
+        let slow_resume: Option<(usize, Vec<RuntimeValue>)> = None;
+        #[cfg(feature = "baseline-jit")]
+        if self.suspended == 0
+            && let Some(machine) = self.machine.as_mut()
+            && machine.stack.live.is_empty()
+            && machine.stack.tasks.idle()
+            && !self.realm.has_registry().unwrap_or(true)
+            && let RuntimeValue::Object(obj) = &function
+            && let Some(info) = obj.direct_script_callback(&self.realm)
+            && let Some(Code::Eval(unit)) = machine.functions.get(info.index)
+            && let Some(cache) = machine.stack.retained.as_mut()
+        {
+            match cache.try_direct_call(
+                unit,
+                &forwarded[1..],
+                &mut machine.stack.budget,
+                machine.available,
+            ) {
+                retained::DirectCall::Return(value) => {
+                    return Ok(Step::Done(Outcome::Value(value)));
+                }
+                retained::DirectCall::BudgetExceeded(pc) => {
+                    return Err(self.fail(Error::BudgetExceeded(pc)));
+                }
+                retained::DirectCall::SlowExit { pc, locals } => {
+                    slow_resume = Some((pc, locals));
+                }
+                retained::DirectCall::Fallback => {}
+            }
+        }
         let entered = (|| {
             let machine = self.machine.as_mut().ok_or(Error::Heap)?;
             Self::enter_call(
@@ -392,6 +430,7 @@ impl<B: ScriptHost + Copy + 'static> Persistent<B> {
                 &mut self.forwarder,
                 function,
                 forwarded,
+                slow_resume,
             )
         })();
         match entered {
@@ -672,18 +711,69 @@ impl<B: ScriptHost + Copy + 'static> Persistent<B> {
         }
     }
 
-    /// Activate a call of `function` through the frame that forwards a call
-    /// to any callable, as job callbacks and accessors do.
+    /// Activate a call of `function`. Ordinary closures in this realm enter
+    /// directly without building a `ForwardBound` rest-array wrapper; all
+    /// other callables (bound, proxy, host, constructors, async/generators,
+    /// non-callables) use the shared forwarding frame.
     fn enter_call(
         machine: &mut Machine<'static, B>,
         realm: &Rc<Realm>,
         forwarder: &mut Option<Code<'static, B>>,
         function: RuntimeValue,
         forwarded: &[RuntimeValue],
+        slow_resume: Option<(usize, Vec<RuntimeValue>)>,
     ) -> Result<(), Error> {
         let Machine {
-            stack, available, ..
+            stack,
+            available,
+            functions,
+            ..
         } = machine;
+        if let RuntimeValue::Object(obj) = &function
+            && let Some(info) = obj.direct_script_callback(realm)
+            && let Some(callee) = functions.get(info.index)
+            && matches!(callee.kind, FunctionKind::Ordinary | FunctionKind::Callable)
+        {
+            let args = &forwarded[1..];
+            let needed = callee
+                .locals
+                .checked_add(FIRST_ARGUMENT)
+                .and_then(|n| n.checked_add(callee.parameters.max(args.len())));
+            if needed.is_some_and(|n| n <= *available || !stack.live.is_empty()) {
+                if slow_resume.is_none() {
+                    let entry_charge = 3 + 2 * args.len();
+                    stack.budget = match stack.budget.checked_sub(entry_charge) {
+                        Some(rem) => rem,
+                        None => {
+                            stack.budget = 0;
+                            return Err(Error::BudgetExceeded(0));
+                        }
+                    };
+                }
+                let parent = info.parent;
+                realm.enter_global(stack.frame(parent.frame).global);
+                return match stack.activate(callee.clone(), args, parent, None, realm, available)? {
+                    Some(mut child) => {
+                        child.request = true;
+                        child.direct_forward_return = true;
+                        child.block_id = Some(Some(info.index));
+                        child.registers[callee.locals + CALLEE] = function;
+                        child.registers[callee.locals + FIRST_ARGUMENT - 1] = forwarded[0].clone();
+                        #[cfg(feature = "baseline-jit")]
+                        if let Some((pc, locals)) = slow_resume {
+                            child.registers[..locals.len()].clone_from_slice(&locals);
+                            child.pc = pc;
+                            child.native_entry_attempted = true;
+                        }
+                        #[cfg(not(feature = "baseline-jit"))]
+                        let _ = slow_resume;
+                        stack.push(child);
+                        Ok(())
+                    }
+                    None => Err(Error::StackOverflow),
+                };
+            }
+        }
         let code = match forwarder {
             Some(code) => code,
             None => forwarder.insert(builtin_code(

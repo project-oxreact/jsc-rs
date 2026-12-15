@@ -110,6 +110,7 @@ pub(in crate::baseline) struct FrameScratch {
     pub(in crate::baseline) borrowed_inputs: usize,
     pub(in crate::baseline) output_clones: usize,
     pub(in crate::baseline) has_string_like: bool,
+    pub(in crate::baseline) has_dynamic_string_like: bool,
     pub(in crate::baseline) seen_objects: Vec<(crate::objects::Value, u64)>,
     pub(in crate::baseline) string_cell_descriptors: Vec<u64>,
     pub(in crate::baseline) string_cell_data: Vec<u64>,
@@ -217,11 +218,12 @@ impl FrameScratch {
         clear(&mut self.string_cell_data);
         clear(&mut self.string_rope_nodes);
         self.has_string_like = false;
+        self.has_dynamic_string_like = false;
     }
 
     #[inline]
-    fn note_string_like(&mut self, value: &RuntimeValue) {
-        if self.has_string_like {
+    fn note_string_like(&mut self, value: &RuntimeValue, dynamic: bool) {
+        if self.has_string_like && (!dynamic || self.has_dynamic_string_like) {
             return;
         }
         if value.string_len().is_some()
@@ -231,6 +233,9 @@ impl FrameScratch {
             )
         {
             self.has_string_like = true;
+            if dynamic {
+                self.has_dynamic_string_like = true;
+            }
         }
     }
 
@@ -243,6 +248,7 @@ impl FrameScratch {
         self.cells.first = 0;
         self.cells.wide.clear();
         self.has_string_like = false;
+        self.has_dynamic_string_like = false;
         debug_assert!(
             self.words.is_empty()
                 && self.non_scalars.is_empty()
@@ -266,9 +272,10 @@ impl FrameScratch {
             } else {
                 let base_handle = Self::token(self.non_scalars.len())?;
                 let handle = base_handle | cell_flags(value);
-                self.note_string_like(value);
+                let is_dynamic = i < locals.len() + args.len();
+                self.note_string_like(value, is_dynamic);
                 self.growths += usize::from(self.non_scalars.len() == self.non_scalars.capacity());
-                if i < locals.len() + args.len() {
+                if is_dynamic {
                     self.cells.record(i, value, &mut self.growths);
                 }
                 self.non_scalars.push(Source::Slot(i));
@@ -290,7 +297,7 @@ impl FrameScratch {
             return Ok(bits.raw());
         }
         let handle = Self::token(self.non_scalars.len())? | cell_flags(&value);
-        self.note_string_like(&value);
+        self.note_string_like(&value, true);
         self.growths += usize::from(self.non_scalars.len() == self.non_scalars.capacity());
         self.non_scalars.push(Source::Moved(value));
         self.borrowed_inputs += 1;
@@ -397,7 +404,7 @@ impl FrameScratch {
     pub(in crate::baseline) fn push_synthetic(&mut self, value: RuntimeValue) -> Option<u64> {
         let handle = Self::token(self.non_scalars.len()).ok()?;
         let word = handle | cell_flags(&value);
-        self.note_string_like(&value);
+        self.note_string_like(&value, true);
         self.non_scalars.push(Source::Moved(value));
         Some(word)
     }

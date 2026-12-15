@@ -242,6 +242,9 @@ pub unsafe extern "C" fn JSValueToNumber(
     let Some(ctx) = OpaqueJSContext::lookup(ctx.addr()) else {
         return f64::NAN;
     };
+    if let Some(number) = ctx.try_immediate_number(value.addr()) {
+        return number;
+    }
     // SAFETY: The caller guarantees exclusive slot access or null.
     let Some(input) = (unsafe { numeric_input(&ctx, context, value, exception) }) else {
         return f64::NAN;

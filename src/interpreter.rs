@@ -523,6 +523,8 @@ struct SourceText<'a> {
     block_id: Option<Option<usize>>,
     #[cfg(feature = "baseline-jit")]
     enable_loop_osr: bool,
+    #[cfg(feature = "baseline-jit")]
+    force_loop_osr: bool,
     #[cfg(any(feature = "baseline-jit", feature = "dfg-tier"))]
     osr_attempted: &'a [usize],
     #[cfg(feature = "dfg-tier")]
@@ -556,6 +558,8 @@ impl Frame<'_> {
                 block_id: None,
                 #[cfg(feature = "baseline-jit")]
                 enable_loop_osr: false,
+                #[cfg(feature = "baseline-jit")]
+                force_loop_osr: false,
                 #[cfg(any(feature = "baseline-jit", feature = "dfg-tier"))]
                 osr_attempted: &[],
                 #[cfg(feature = "dfg-tier")]
@@ -1372,7 +1376,18 @@ where
                                 let key = const_key(2)?;
                                 realm.read_property(&read(1)?, &key).map(Some)
                             }
-                            "get_by_val" => realm.read_property(&read(1)?, &read(2)?).map(Some),
+                            "get_by_val" => {
+                                let base = read(1)?;
+                                let key = read(2)?;
+                                if let RuntimeValue::Object(object) = &base
+                                    && let RuntimeValue::Scalar(word) = &key
+                                    && let Some(value) = object.get_own_element(*word)?
+                                {
+                                    Ok(Some(value))
+                                } else {
+                                    realm.read_property(&base, &key).map(Some)
+                                }
+                            }
                             "put_by_val_with_this" => {
                                 let strict = inst.operands().nth(4).unwrap().raw == 0;
                                 read(0)?.object()?.put_with_receiver(
@@ -1404,6 +1419,20 @@ where
                                     && let RuntimeValue::Object(object) = &base
                                     && let RuntimeValue::Scalar(word) = &key_val
                                     && object.set_own_element(*word, &read(2)?)?
+                                {
+                                    return Ok(None);
+                                }
+                                if direct
+                                    && let RuntimeValue::Object(object) = &base
+                                    && let RuntimeValue::Scalar(word) = &key_val
+                                    && object.put_direct_element(*word, &read(2)?)?
+                                {
+                                    return Ok(None);
+                                }
+                                if direct
+                                    && let RuntimeValue::Object(object) = &base
+                                    && let RuntimeValue::String(units) = &key_val
+                                    && object.put_direct_units(units, read(2)?)?
                                 {
                                     return Ok(None);
                                 }
@@ -1558,7 +1587,7 @@ where
                         if source.tiering_active {
                             #[cfg(feature = "baseline-jit")]
                             let baseline_osr_ready = source.enable_loop_osr
-                                && counter.opportunity().is_some()
+                                && (source.force_loop_osr || counter.opportunity().is_some())
                                 && !source.osr_attempted.contains(&inst.offset());
                             #[cfg(all(feature = "dfg-tier", not(feature = "baseline-jit")))]
                             let baseline_osr_ready = false;

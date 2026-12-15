@@ -133,12 +133,45 @@ impl Runtime<'_> {
         typeof_: bool,
         site: Site<'_>,
     ) -> Result<Option<R>, Error> {
+        if let R::String(units) = name {
+            thread_local! {
+                static KEY_SCRATCH: std::cell::RefCell<PropertyKey> =
+                    const { std::cell::RefCell::new(PropertyKey::String(Vec::new())) };
+            }
+            return KEY_SCRATCH.with(|cell| {
+                let Ok(mut scratch) = cell.try_borrow_mut() else {
+                    return self.try_read_global_key(
+                        name,
+                        &name.key()?,
+                        check_lexical,
+                        typeof_,
+                        site,
+                    );
+                };
+                if let PropertyKey::String(buf) = &mut *scratch {
+                    buf.clear();
+                    buf.extend_from_slice(units);
+                }
+                self.try_read_global_key(name, &scratch, check_lexical, typeof_, site)
+            });
+        }
         let key = name.key()?;
+        self.try_read_global_key(name, &key, check_lexical, typeof_, site)
+    }
+
+    fn try_read_global_key(
+        &self,
+        name: &R,
+        key: &PropertyKey,
+        check_lexical: bool,
+        typeof_: bool,
+        site: Site<'_>,
+    ) -> Result<Option<R>, Error> {
         let roots = self.realm.prototypes()?;
         let space = &self.realm.space;
         if check_lexical
             && let Some(env) = roots.script_lexicals
-            && let Some(p) = space.get_own_property(env, &key).map_err(|_| Error::Heap)?
+            && let Some(p) = space.get_own_property(env, key).map_err(|_| Error::Heap)?
         {
             if p.value() == Some(&env) {
                 return Err(self.throw_error(
@@ -157,7 +190,7 @@ impl Runtime<'_> {
             if space.proxy_slots(obj).map_err(|_| Error::Heap)?.is_some() {
                 return Ok(None);
             }
-            if let Some(prop) = space.get_own_property(obj, &key).map_err(|_| Error::Heap)? {
+            if let Some(prop) = space.get_own_property(obj, key).map_err(|_| Error::Heap)? {
                 return match prop {
                     crate::property::Property::Data { value, .. } => {
                         self.realm.load(value).map(Some)

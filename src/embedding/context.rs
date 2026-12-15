@@ -273,6 +273,14 @@ impl OpaqueJSContext {
         register_immediate(&mut values, word).ok()
     }
 
+    pub(super) fn try_immediate_number(&self, id: usize) -> Option<f64> {
+        let values = self.values.lock().ok()?;
+        match values.get(&id)?.value {
+            Value::Number(n) => Some(n),
+            _ => None,
+        }
+    }
+
     pub(super) fn allocate(&self, value: Value) -> Option<usize> {
         let id = fresh_id()?;
         let mut values = self.values.lock().ok()?;

@@ -923,6 +923,135 @@ impl CompiledBaselineBlock {
         )
     }
 
+    /// Zero-allocation stack-buffer execution for pure scalar retained blocks
+    /// at function entry (`pc == 0`). Caller guarantees `args` and all block
+    /// constants are scalar `ValueBits` and that the block uses no property,
+    /// typed-array, array, string, or math-global side tables.
+    pub(crate) fn execute_pure_scalar_direct(
+        &self,
+        args: &[RuntimeValue],
+        locals_out: &mut Vec<RuntimeValue>,
+        budget: usize,
+    ) -> Result<Option<NativeExecution>, ExecError> {
+        const MAX_STACK_WORDS: usize = 64;
+        if self.fast_property_slot_count != 0
+            || self.needs_string_tables
+            || self.arrays.reads()
+            || !self.guarded_callee_slots.is_empty()
+            || !self.property_sites.is_empty()
+            || self.uses_global_this_fact
+            || self.math_lookup_mask != 0
+        {
+            return Ok(None);
+        }
+        let arg_slots = crate::interpreter::FIRST_ARGUMENT + self.parameters.max(args.len());
+        let const_len = self.constants.len();
+        let total = match self
+            .locals
+            .checked_add(arg_slots)
+            .and_then(|n| n.checked_add(const_len))
+        {
+            Some(n) if n <= MAX_STACK_WORDS => n,
+            _ => return Ok(None),
+        };
+        let mut words = [ValueBits::UNDEFINED.raw(); MAX_STACK_WORDS];
+        let args_base = self.locals;
+        let first_arg = args_base + crate::interpreter::FIRST_ARGUMENT;
+        for (slot, val) in words[first_arg..first_arg + args.len()]
+            .iter_mut()
+            .zip(args)
+        {
+            let Some(bits) = val.as_scalar() else {
+                return Ok(None);
+            };
+            *slot = bits.raw();
+        }
+        let const_base = args_base + arg_slots;
+        for (slot, val) in words[const_base..total].iter_mut().zip(&self.constants) {
+            let Some(bits) = val.as_scalar() else {
+                return Ok(None);
+            };
+            *slot = bits.raw();
+        }
+        let mut ctx = NativeFrameContext {
+            locals_ptr: words.as_mut_ptr(),
+            locals_len: self.locals,
+            args_ptr: words[args_base..].as_ptr(),
+            args_len: arg_slots,
+            constants_ptr: words[const_base..].as_ptr(),
+            constants_len: const_len,
+            property_bases_ptr: std::ptr::null(),
+            property_values_ptr: std::ptr::null(),
+            property_hits: 0,
+            property_log_cursor: std::ptr::null_mut(),
+            property_log_end: std::ptr::null_mut(),
+            remaining_budget: budget as u64,
+            exit_kind: u64::MAX,
+            exit_pc: 0,
+            exit_reason: 0,
+            typed_ptr: std::ptr::null_mut(),
+            inlined_calls: 0,
+            cells_ptr: std::ptr::null(),
+            cells_len: 0,
+            cell_data_ptr: std::ptr::null(),
+            rope_nodes_ptr: std::ptr::null(),
+            utf16_cache_ptr: std::ptr::null(),
+            ascii_base: 0,
+            empty_string_word: 0,
+            string_methods_ptr: std::ptr::null(),
+            global_this_word: 0,
+            math_obj_word: 0,
+            math_methods_ptr: std::ptr::null(),
+            global_scope_mask: 0,
+            math_intrinsic_hits: 0,
+            math_lookup_hits: 0,
+            math_scope_hits: 0,
+            math_scope_fallbacks: 0,
+        };
+        let raw_return = self.buffer.call(0, &mut ctx).map_err(ExecError::Platform)?;
+        let remaining_budget = usize::try_from(ctx.remaining_budget).unwrap_or(0);
+        let exit_pc = usize::try_from(ctx.exit_pc).unwrap_or(usize::MAX);
+        match ctx.exit_kind {
+            EXIT_KIND_RETURN => {
+                let bits = ValueBits::from_raw(raw_return);
+                if !is_valid_js_scalar(bits) {
+                    return Err(ExecError::InvalidScalarBits(raw_return));
+                }
+                Ok(Some(NativeExecution::Return {
+                    value: RuntimeValue::Scalar(bits),
+                    remaining_budget,
+                }))
+            }
+            EXIT_KIND_SLOW_EXIT => {
+                let reason = SlowExitReason::from_code(ctx.exit_reason).ok_or(
+                    ExecError::CorruptNativeExit {
+                        exit_kind: ctx.exit_kind,
+                        exit_reason: ctx.exit_reason,
+                    },
+                )?;
+                locals_out.clear();
+                locals_out.reserve(self.locals);
+                for &word in &words[..self.locals] {
+                    let bits = ValueBits::from_raw(word);
+                    if !is_valid_js_scalar(bits) {
+                        return Err(ExecError::InvalidScalarBits(word));
+                    }
+                    locals_out.push(RuntimeValue::Scalar(bits));
+                }
+                Ok(Some(NativeExecution::SlowExit {
+                    pc: exit_pc,
+                    reason,
+                    remaining_budget,
+                }))
+            }
+            EXIT_KIND_BUDGET_EXCEEDED => Ok(Some(NativeExecution::BudgetExceeded { pc: exit_pc })),
+            _ => Err(ExecError::CorruptNativeExit {
+                exit_kind: ctx.exit_kind,
+                exit_reason: ctx.exit_reason,
+            }),
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn execute_with_scratch(
         &self,
@@ -1273,9 +1402,10 @@ impl CompiledBaselineBlock {
         }
         let wants_string_tables = self.needs_string_tables
             || (!self.string_sites.is_empty() && !scratch.non_scalars.is_empty());
-        let string_tables = if wants_string_tables
-            && (self.needs_ascii_cells || pristine_methods.is_some() || scratch.has_string_like)
-        {
+        let has_reachable_strings = scratch.has_dynamic_string_like
+            || pristine_methods.is_some()
+            || (!matches!(entry, EntryKind::OsrLoop(_)) && scratch.has_string_like);
+        let string_tables = if wants_string_tables && has_reachable_strings {
             Some(
                 ActivationStringTables::build_from_scratch(
                     scratch,
@@ -9628,4 +9758,20 @@ pub(crate) fn compile_retained_scalar(
     block: BlockView<'_>,
 ) -> Result<CompiledBaselineBlock, CompileError> {
     compile_validated_block(None, false, None, block, None, false, CpuFeatures::detect())
+}
+
+#[cfg(feature = "baseline-jit")]
+pub(super) fn compile_retained_general(
+    block: BlockView<'_>,
+    osr_target: Option<usize>,
+) -> Result<CompiledBaselineBlock, CompileError> {
+    compile_validated_block(
+        None,
+        false,
+        None,
+        block,
+        osr_target,
+        false,
+        CpuFeatures::detect(),
+    )
 }

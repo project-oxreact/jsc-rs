@@ -166,6 +166,8 @@ pub(super) struct Prototypes {
     pub(super) errors: [Value; super::ERROR_KIND_COUNT],
     pub(super) error_to_string: Value,
     pub(super) error_constructors: [Value; super::ERROR_KIND_COUNT],
+    pub(super) object_root_shape: crate::shapes::ShapeId,
+    pub(super) array_root_shape: crate::shapes::ShapeId,
 }
 
 impl Prototypes {
@@ -177,6 +179,16 @@ impl Prototypes {
             ArrayBuiltin::ToSpliced => Some(self.array_to_spliced),
             ArrayBuiltin::Flat => Some(self.array_iteration[11]),
             ArrayBuiltin::FlatMap => Some(self.array_iteration[12]),
+            _ => None,
+        }
+    }
+
+    pub(super) fn array_mutator_original(self, builtin: ArrayBuiltin) -> Option<Value> {
+        match builtin {
+            ArrayBuiltin::Push => Some(self.array_push),
+            ArrayBuiltin::Pop => Some(self.array_pop),
+            ArrayBuiltin::Shift => Some(self.array_shift),
+            ArrayBuiltin::Unshift => Some(self.array_unshift),
             _ => None,
         }
     }
@@ -351,11 +363,16 @@ impl Realm {
         name: &str,
         kind: HostConstructor,
     ) -> Result<Value, ObjError> {
+        thread_local! {
+            static NOT_CALLABLE_CB: crate::objects::Callback =
+                Rc::new(|_, _| Err(ObjError::NotCallable));
+        }
         let function = if kind.is_object_intrinsic() {
             self.vm_function(parent)?
         } else {
+            let cb = NOT_CALLABLE_CB.with(Rc::clone);
             self.space
-                .new_function(Rc::new(|_, _| Err(ObjError::NotCallable)), vec![])?
+                .new_function_with_proto(Some(parent), cb, vec![])?
         };
         let length = match kind {
             HostConstructor::Builtin(frame) => f64::from(frame.length()),
@@ -380,7 +397,7 @@ impl Realm {
             HostConstructor::Wasm(function) => f64::from(function.length()),
             _ => 1.0,
         };
-        self.name_intrinsic(function, parent, name, length)?;
+        self.name_intrinsic_fields(function, name, length)?;
         self.host_constructors.borrow_mut().insert(function, kind);
         Ok(function)
     }
@@ -393,6 +410,19 @@ impl Realm {
         length: f64,
     ) -> Result<(), ObjError> {
         self.space.set_prototype_of(function, Some(parent))?;
+        self.name_intrinsic_fields(function, name, length)
+    }
+
+    fn name_intrinsic_fields(
+        self: &Rc<Self>,
+        function: Value,
+        name: &str,
+        length: f64,
+    ) -> Result<(), ObjError> {
+        thread_local! {
+            static LENGTH_KEY: PropertyKey = PropertyKey::from("length");
+            static NAME_KEY: PropertyKey = PropertyKey::from("name");
+        }
         // Late intrinsics have no property pointing to them yet. Storing the
         // name can collect once the initial prototype graph is complete.
         let _function_root = if self.globals.initializing.get() {
@@ -403,13 +433,25 @@ impl Realm {
         let label = self
             .store(R::text(name))
             .map_err(|_| ObjError::NotAnObject)?;
-        for (key, value) in [("length", Value::number(length)), ("name", label)] {
+        LENGTH_KEY.with(|key| {
             self.space.define_own_property(
                 function,
-                &key.into(),
-                &Descriptor::data(Some(value), Some(false), Some(false), Some(true)),
-            )?;
-        }
+                key,
+                &Descriptor::data(
+                    Some(Value::number(length)),
+                    Some(false),
+                    Some(false),
+                    Some(true),
+                ),
+            )
+        })?;
+        NAME_KEY.with(|key| {
+            self.space.define_own_property(
+                function,
+                key,
+                &Descriptor::data(Some(label), Some(false), Some(false), Some(true)),
+            )
+        })?;
         Ok(())
     }
 
@@ -441,7 +483,9 @@ impl Realm {
         let space = &self.space;
         self.well_known_cells()?;
         let object = space.new_object(None)?;
+        space.make_cacheable_dictionary(object)?;
         let global = space.new_object(Some(object))?;
+        space.make_cacheable_dictionary(global)?;
         space.define_own_property(
             global,
             &"globalThis".into(),
@@ -460,7 +504,9 @@ impl Realm {
         }
         self.install_proxy_constructor(global, object)?;
         let array = space.new_array(Some(object), 0)?;
+        space.make_cacheable_dictionary(array)?;
         let string = space.new_object(Some(object))?;
+        space.make_cacheable_dictionary(string)?;
         let number = space.new_object(Some(object))?;
         let boolean = space.new_object(Some(object))?;
         let number_constructor = self.vm_function(object)?;
@@ -1044,6 +1090,7 @@ impl Realm {
             }
         }
         let regexp = space.new_object(Some(object))?;
+        space.make_cacheable_dictionary(regexp)?;
         let regexp_constructor =
             space.new_function(Rc::new(|_, _| Err(ObjError::NotCallable)), vec![])?;
         space.set_prototype_of(regexp_constructor, Some(object))?;
@@ -1657,7 +1704,11 @@ impl Realm {
         let (date, date_constructor) = self.install_date(global, object, function_prototype)?;
         let intl = self.install_intl(global, object, function_prototype, iterator_prototype)?;
         let temporal = self.install_temporal(global, object, function_prototype)?;
+        let object_root_shape = space.root_shape(Some(object))?;
+        let array_root_shape = space.root_shape(Some(array))?;
         let mut roots = Prototypes {
+            object_root_shape,
+            array_root_shape,
             script_lexicals: None,
             date,
             date_constructor,

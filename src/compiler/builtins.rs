@@ -341,6 +341,7 @@ pub(super) enum Host {
     RegExpStringInput,
     /// Steps used by the bytecode lowering of `RegExp.prototype.test`.
     RegExpTestResult,
+    RegExpTestDirect,
     RegExpTestBuiltin,
     RegExpTestSkipsExec,
     /// Whether a one or two argument `fromCharCode` call needs no frame.
@@ -3072,6 +3073,14 @@ impl Builtin {
                 }
                 _ => false,
             }),
+            Host::RegExpTestDirect => {
+                if let RuntimeValue::Object(object) = first
+                    && let Some(matched) = object.try_direct_test(argument(args, 1), self.offset)?
+                {
+                    return Ok(matched);
+                }
+                return Ok(Word::UNDEFINED.into());
+            }
             Host::RegExpTestBuiltin => {
                 let RuntimeValue::Object(object) = first else {
                     return Err(runtime.throw_type_error(

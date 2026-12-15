@@ -395,7 +395,23 @@ pub(super) fn invoke_host(
     ctx: usize,
     call: super::context::dispatch::Callback,
 ) -> Result<usize, usize> {
-    let args: Vec<JSValueRef> = call.args.into_iter().map(ptr::without_provenance).collect();
+    let mut inline_args = [ptr::null(); 4];
+    let heap_args: Vec<JSValueRef>;
+    let args: &[JSValueRef] = if call.args.len() <= 4 {
+        for (slot, &id) in inline_args.iter_mut().zip(call.args.as_slice()) {
+            *slot = ptr::without_provenance(id);
+        }
+        &inline_args[..call.args.len()]
+    } else {
+        heap_args = call
+            .args
+            .as_slice()
+            .iter()
+            .copied()
+            .map(ptr::without_provenance)
+            .collect();
+        &heap_args
+    };
     let mut thrown = ptr::null();
     let context = ptr::without_provenance(ctx);
     let function = ptr::without_provenance_mut(call.function);

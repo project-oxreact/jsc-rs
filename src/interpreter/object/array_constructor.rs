@@ -219,51 +219,83 @@ impl Runtime<'_> {
         array: &ObjectRef,
         builtin: ArrayBuiltin,
     ) -> Result<bool, Error> {
-        let name = match builtin {
-            ArrayBuiltin::Push => "push",
-            ArrayBuiltin::Pop => "pop",
-            ArrayBuiltin::Shift => "shift",
-            _ => "unshift",
-        };
-        let key = PropertyKey::from(name);
-        let space = &self.realm.space;
-        let mut cursor = Some(array.identity());
-        while let Some(step) = cursor {
-            // A proxy on the chain must see the read.
-            if space
-                .proxy_slots(step)
-                .map_err(|_| Error::Property)?
-                .is_some()
-            {
-                return Ok(false);
-            }
-            if let Some(property) = space
-                .get_own_property(step, &key)
-                .map_err(|_| Error::Property)?
-            {
-                let original = match property.value() {
-                    Some(value) => matches!(
-                        self.realm.load(*value)?,
-                        R::Object(function) if matches!(
-                            function.host_constructor(),
-                            Some(HostConstructor::Builtin(BuiltinFrame::Array(found)))
-                                if found == builtin
-                        )
-                    ),
-                    None => false,
-                };
-                let plain = original
-                    && match builtin {
-                        ArrayBuiltin::Push => array.plain_push_pop(true)?,
-                        ArrayBuiltin::Pop => array.plain_push_pop(false)?,
-                        ArrayBuiltin::Shift => array.plain_shift_unshift(false)?,
-                        _ => array.plain_shift_unshift(true)?,
-                    };
-                return Ok(!plain);
-            }
-            cursor = space.get_prototype_of(step).map_err(|_| Error::Property)?;
+        thread_local! {
+            static PUSH_KEY: PropertyKey = PropertyKey::from("push");
+            static POP_KEY: PropertyKey = PropertyKey::from("pop");
+            static SHIFT_KEY: PropertyKey = PropertyKey::from("shift");
+            static UNSHIFT_KEY: PropertyKey = PropertyKey::from("unshift");
         }
-        Ok(true)
+        let check = |key: &PropertyKey| -> Result<bool, Error> {
+            let space = &self.realm.space;
+            if builtin == ArrayBuiltin::Push
+                && let Some(roots) = self.realm.prototypes.get()
+                && let Some(orig) = roots.array_mutator_original(ArrayBuiltin::Push)
+            {
+                let headroom = u32::try_from(crate::interpreter::MAX_ARGUMENTS).unwrap_or(u32::MAX);
+                if space
+                    .is_plain_array_push_fast(
+                        array.identity(),
+                        key,
+                        roots.array,
+                        orig,
+                        headroom,
+                        |cell| self.realm.is_exotic_indexed_cell(cell),
+                    )
+                    .map_err(|_| Error::Property)?
+                {
+                    return Ok(false);
+                }
+            }
+            let mut cursor = Some(array.identity());
+            while let Some(step) = cursor {
+                // A proxy on the chain must see the read.
+                if space
+                    .proxy_slots(step)
+                    .map_err(|_| Error::Property)?
+                    .is_some()
+                {
+                    return Ok(false);
+                }
+                if let Some(property) = space
+                    .get_own_property(step, key)
+                    .map_err(|_| Error::Property)?
+                {
+                    let original = match property.value() {
+                        Some(&value) => {
+                            let known_original = self
+                                .realm
+                                .prototypes
+                                .get()
+                                .and_then(|roots| roots.array_mutator_original(builtin))
+                                .is_some_and(|orig| value == orig);
+                            known_original
+                                || matches!(
+                                    self.realm.host_constructors.borrow().get(&value),
+                                    Some(HostConstructor::Builtin(BuiltinFrame::Array(found)))
+                                        if *found == builtin
+                                )
+                        }
+                        None => false,
+                    };
+                    let plain = original
+                        && match builtin {
+                            ArrayBuiltin::Push => array.plain_push_pop(true)?,
+                            ArrayBuiltin::Pop => array.plain_push_pop(false)?,
+                            ArrayBuiltin::Shift => array.plain_shift_unshift(false)?,
+                            _ => array.plain_shift_unshift(true)?,
+                        };
+                    return Ok(!plain);
+                }
+                cursor = space.get_prototype_of(step).map_err(|_| Error::Property)?;
+            }
+            Ok(true)
+        };
+        match builtin {
+            ArrayBuiltin::Push => PUSH_KEY.with(check),
+            ArrayBuiltin::Pop => POP_KEY.with(check),
+            ArrayBuiltin::Shift => SHIFT_KEY.with(check),
+            _ => UNSHIFT_KEY.with(check),
+        }
     }
 
     /// Whether a call of `indexOf`, `lastIndexOf` or `includes` with one argument on this array

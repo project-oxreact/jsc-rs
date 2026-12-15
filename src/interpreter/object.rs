@@ -575,11 +575,23 @@ impl Realm {
         self.collect()?;
         let roots = self.prototypes()?;
         let id = match length {
-            None => self.space.new_object(Some(roots.object)),
-            Some(len) => self.space.new_array(Some(roots.array), len),
+            None => self
+                .space
+                .new_object_protected_with_shape(roots.object, roots.object_root_shape),
+            Some(len) => {
+                self.space
+                    .new_array_protected_with_shape(roots.array, roots.array_root_shape, len)
+            }
         }
         .map_err(|_| Error::Heap)?;
-        Ok(R::Object(self.root(id)?))
+        self.register_object_global(id);
+        Ok(R::Object(ObjectRef(Rc::new(Root {
+            realm: self.clone(),
+            id,
+            snapshot: None,
+            json: None,
+            replacement: None,
+        }))))
     }
 
     pub(super) fn create_dense_array(self: &Rc<Self>, length: u32) -> Result<R, Error> {
@@ -813,6 +825,21 @@ impl ObjectRef {
 
     /// Overwrites a present writable own element of an array. `false` leaves
     /// the whole store to the ordinary algorithm.
+    pub(in crate::interpreter) fn get_own_element(&self, key: Word) -> Result<Option<R>, Error> {
+        let Some(index) = array_slot(key) else {
+            return Ok(None);
+        };
+        let Root { realm, id, .. } = &*self.0;
+        let Some(Property::Data { value, .. }) = realm
+            .space
+            .cached_array_element(*id, index)
+            .map_err(|_| Error::Heap)?
+        else {
+            return Ok(None);
+        };
+        realm.load(value).map(Some)
+    }
+
     pub(in crate::interpreter) fn set_own_element(
         &self,
         key: Word,
@@ -968,8 +995,87 @@ impl ObjectRef {
         realm.load(value)
     }
 
+    /// Fast `CreateDataProperty` (`op_put_by_val_direct`) for a canonical array
+    /// index scalar on an ordinary `Array` (e.g. array literal initialization).
+    pub(in crate::interpreter) fn put_direct_element(
+        &self,
+        key: Word,
+        value: &R,
+    ) -> Result<bool, Error> {
+        let Some(index) = key
+            .as_i32()
+            .and_then(|n| u32::try_from(n).ok())
+            .or_else(|| {
+                let n = key.as_number()?;
+                if n >= 0.0 && n <= f64::from(crate::property::MAX_ARRAY_INDEX) && n.fract() == 0.0
+                {
+                    Some(n as u32)
+                } else {
+                    None
+                }
+            })
+        else {
+            return Ok(false);
+        };
+        if self.is_proxy() || self.is_typed() || self.is_wasm() {
+            return Ok(false);
+        }
+        let Root { realm, id, .. } = &*self.0;
+        let cell = realm.store(value.clone())?;
+        realm
+            .space
+            .define_own_array_element(*id, index, cell)
+            .map_err(|_| Error::Heap)
+    }
+
     /// A failed strict-mode write, sloppy writes being silent. `direct` is
     /// CreateDataProperty, which has no sloppy form.
+    pub(in crate::interpreter) fn put_direct_units(
+        &self,
+        units: &[u16],
+        value: R,
+    ) -> Result<bool, Error> {
+        if self.is_proxy() {
+            return Ok(false);
+        }
+        thread_local! {
+            static DIRECT_KEY: RefCell<PropertyKey> =
+                const { RefCell::new(PropertyKey::String(Vec::new())) };
+        }
+        let Root { realm, id, .. } = &*self.0;
+        let cell = realm.store(value)?;
+        let descriptor =
+            crate::property::Descriptor::data(Some(cell), Some(true), Some(true), Some(true));
+        let outcome = DIRECT_KEY.with(|scratch| {
+            if let Ok(mut key) = scratch.try_borrow_mut() {
+                if let PropertyKey::String(buf) = &mut *key {
+                    buf.clear();
+                    buf.extend_from_slice(units);
+                }
+                realm.space.define_own_property(*id, &key, &descriptor)
+            } else {
+                let key = PropertyKey::string(units);
+                realm.space.define_own_property(*id, &key, &descriptor)
+            }
+        });
+        match outcome {
+            Ok(()) => Ok(true),
+            Err(ObjError::Define(error)) => {
+                realm.refuse("TypeError", error.message());
+                Err(Error::Property)
+            }
+            Err(ObjError::Array(crate::array::Error::LengthNotWritable)) => {
+                realm.refuse(
+                    "TypeError",
+                    "Attempting to define numeric property on array with non-writable length property.",
+                );
+                Err(Error::Property)
+            }
+            Err(ObjError::TypeError(_)) => Err(Error::Property),
+            Err(_) => Err(Error::Heap),
+        }
+    }
+
     pub(super) fn put(
         &self,
         key: PropertyKey,
@@ -2119,9 +2225,8 @@ impl Realm {
     }
 }
 
-#[cfg(feature = "baseline-jit")]
 impl Realm {
-    fn is_exotic_indexed_cell(self: &Rc<Self>, cell: Value) -> bool {
+    pub(super) fn is_exotic_indexed_cell(self: &Rc<Self>, cell: Value) -> bool {
         self.is_boxed(cell)
             || self.wrapped_cell(cell).is_some()
             || self.typed.contains(cell)
@@ -2147,6 +2252,7 @@ impl Realm {
     }
 
     /// Guarded read of an ordinary `Array`'s own non-configurable `length`.
+    #[cfg(feature = "baseline-jit")]
     pub(crate) fn try_cached_array_length(self: &Rc<Self>, base: &R) -> Result<Option<R>, Error> {
         let Some(object) = self.ordinary_array_object(base) else {
             return Ok(None);
@@ -2162,6 +2268,7 @@ impl Realm {
     }
 
     /// Guarded read of an ordinary `Array` element at canonical array `index`.
+    #[cfg(feature = "baseline-jit")]
     pub(crate) fn try_cached_array_get(
         self: &Rc<Self>,
         base: &R,
@@ -2178,6 +2285,7 @@ impl Realm {
     }
 
     /// Materialize a [`crate::handles::Value`] returned by [`Self::try_cached_array_get`].
+    #[cfg(feature = "baseline-jit")]
     pub(crate) fn load_cached_value(self: &Rc<Self>, value: Value) -> Result<R, Error> {
         self.load(value)
     }
@@ -2187,6 +2295,81 @@ impl Realm {
     /// Overwrites existing writable own data elements or performs a dense fill/append
     /// (`index <= length`) when the receiver is extensible, `length` is writable on append,
     /// and the entire prototype chain is provably free of indexed properties and exotic objects.
+    pub(crate) fn try_direct_array_push(
+        self: &Rc<Self>,
+        receiver: &R,
+        args: &[R],
+    ) -> Result<Option<u32>, Error> {
+        use crate::objects::ArrayWritePlan;
+        let Some(object) = self.ordinary_array_object(receiver) else {
+            return Ok(None);
+        };
+        if let [single] = args {
+            let cell = self.store(single.clone())?;
+            return self
+                .space
+                .try_fast_array_push_one(object.0.id, cell, |id| self.is_exotic_indexed_cell(id))
+                .map_err(|_| Error::Heap);
+        }
+        let Some(length) = self
+            .space
+            .array_length(object.0.id)
+            .map_err(|_| Error::Heap)?
+        else {
+            return Ok(None);
+        };
+        let Ok(count) = u32::try_from(args.len()) else {
+            return Ok(None);
+        };
+        let Some(new_length) = length.checked_add(count) else {
+            return Ok(None);
+        };
+        if args.is_empty() {
+            // Even a 0-arg push must verify `length` is writable.
+            let plan = self
+                .space
+                .plan_fast_array_write(object.0.id, length, |cell| {
+                    self.is_exotic_indexed_cell(cell)
+                })
+                .map_err(|_| Error::Heap)?;
+            return Ok(matches!(
+                plan,
+                ArrayWritePlan::OverwriteWritable | ArrayWritePlan::AppendOrFill
+            )
+            .then_some(length));
+        }
+        if new_length - 1 > crate::property::MAX_ARRAY_INDEX {
+            return Ok(None);
+        }
+        // Check that appending at `length` is a valid dense write (extensible,
+        // writable length, clean prototype chain) before mutating anything so
+        // partial effects can never leak on fallback.
+        let plan = self
+            .space
+            .plan_fast_array_write(object.0.id, length, |cell| {
+                self.is_exotic_indexed_cell(cell)
+            })
+            .map_err(|_| Error::Heap)?;
+        if !matches!(
+            plan,
+            ArrayWritePlan::OverwriteWritable | ArrayWritePlan::AppendOrFill
+        ) {
+            return Ok(None);
+        }
+        for (offset, value) in args.iter().enumerate() {
+            let cell = self.store(value.clone())?;
+            let wrote = self
+                .space
+                .commit_fast_array_write(object.0.id, length + offset as u32, cell)
+                .map_err(|_| Error::Heap)?;
+            if !wrote {
+                return Err(Error::Heap);
+            }
+        }
+        Ok(Some(new_length))
+    }
+
+    #[cfg(feature = "baseline-jit")]
     pub(crate) fn try_cached_array_put(
         self: &Rc<Self>,
         base: &R,

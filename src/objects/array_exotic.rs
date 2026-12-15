@@ -218,7 +218,7 @@ impl Object {
         match existing_attrs {
             None => {
                 let transition = shapes
-                    .add_property(self.shape, key.clone(), new_attrs)
+                    .add_property_ref(self.shape, key, new_attrs)
                     .map_err(|_| ObjError::TypeError("shape transition failed"))?;
                 self.shape = transition.shape;
                 self.props
