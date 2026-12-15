@@ -53,6 +53,8 @@ pub(in crate::interpreter) struct Invocation {
     converted: Vec<W>,
     // Positions of `inputs` that are non-null exception references.
     references: Vec<usize>,
+    /// The stack lines of the functions of a call that trapped.
+    trapped: Vec<String>,
     // A rethrow must use the original JS value, including its identity.
     caught: HashMap<(usize, usize, usize), R>,
     call: Option<Box<Suspension>>,
@@ -151,13 +153,15 @@ impl Invocation {
             roots: vec![],
             promise: None,
             parked: false,
+            trapped: Vec::new(),
         }))
     }
 
     pub(super) fn stack_lines(&self) -> Result<Vec<String>, Error> {
         let running = self.call.as_ref().map(|call| (&self.function, call));
         let callers = self.callers.iter().rev();
-        let mut lines = Vec::new();
+        // A call that trapped is gone; what it was running is still listed.
+        let mut lines = self.trapped.clone();
         for (function, call) in running
             .into_iter()
             .chain(callers.map(|caller| (&caller.function, &caller.call)))
@@ -672,7 +676,12 @@ impl Invocation {
                 };
                 realm.wasm.fuel.set(Some(instance.fuel_left()));
                 result.map_err(|error| match error {
-                    CallError::Trap(trap) => runtime.wasm_trap(trap, site),
+                    CallError::Trap(trap) => {
+                        let names = &self.function.instance.names;
+                        let functions = instance.take_trapped();
+                        self.trapped = functions.iter().map(|&i| names.line(i)).collect();
+                        runtime.wasm_trap(trap, site)
+                    }
                     _ => runtime.wasm_refuse(site),
                 })?
             };

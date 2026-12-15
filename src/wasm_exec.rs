@@ -782,6 +782,9 @@ pub struct Instance {
     fuel: u64,
     /// The fuel the last call left.
     left: Cell<u64>,
+    /// The functions that were running at the last trap, innermost first,
+    /// for the stack of the error it becomes.
+    trapped: std::cell::RefCell<Vec<u32>>,
 }
 
 // Coarse ValueType slots cannot by themselves enforce a reference contract.
@@ -1724,6 +1727,7 @@ impl Prepared {
             export_index,
             fuel,
             left: Cell::new(fuel),
+            trapped: Default::default(),
         };
         (instance, segments)
     }
@@ -2246,6 +2250,11 @@ impl Instance {
         self.turn(state, result_types, outcome)
     }
 
+    /// Takes the functions recorded at the last trap.
+    pub(crate) fn take_trapped(&self) -> Vec<u32> {
+        std::mem::take(&mut self.trapped.borrow_mut())
+    }
+
     pub(crate) fn resume(
         &self,
         call: Suspension,
@@ -2275,6 +2284,12 @@ impl Instance {
         outcome: Result<Option<interp::Request>, Stop>,
     ) -> Result<Turn, CallError> {
         self.left.set(state.fuel);
+        if matches!(outcome, Err(Stop::Trap(_))) {
+            let imported = self.linked.slots.len();
+            let mut trapped = self.trapped.borrow_mut();
+            trapped.clear();
+            trapped.extend(state.unwound.iter().map(|&index| (imported + index) as u32));
+        }
         if let Some(request) = outcome.map_err(|stop| match stop {
             Stop::Trap(t) => CallError::Trap(t),
             Stop::Host(h) => CallError::Host(h),

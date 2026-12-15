@@ -238,6 +238,9 @@ pub(super) struct State {
     frames: Vec<Frame>,
     running: usize,
     site: usize,
+    /// The functions that were running when the last trap happened, innermost
+    /// first.
+    pub(super) unwound: Vec<usize>,
     /// The linear memory, shared with whoever else holds the handle. An
     /// instruction on another memory swaps it in here while it runs.
     pub memory: Memory,
@@ -280,6 +283,7 @@ impl State {
             frames: Vec::new(),
             running: 0,
             site: 0,
+            unwound: Vec::new(),
             memory: Memory::none(),
             others: Vec::new(),
             selected: 0,
@@ -309,6 +313,7 @@ impl State {
             frames: Vec::new(),
             running: 0,
             site: 0,
+            unwound: Vec::new(),
             memory: self.memory.clone(),
             others: self.others.clone(),
             selected: 0,
@@ -1196,10 +1201,11 @@ pub(super) fn drive(
     state: &mut State,
 ) -> Result<Option<Request>, Stop> {
     loop {
-        let outcome = match dispatch(funcs, linked, state) {
+        // The running function has no frame while it is being dispatched.
+        let (outcome, running) = match dispatch(funcs, linked, state) {
             Ok(None) => return Ok(None),
-            Ok(Some(request)) => state.deliver(request),
-            Err(error) => Err(error),
+            Ok(Some(request)) => (state.deliver(request), None),
+            Err(error) => (Err(error), Some(state.running)),
         };
         match outcome {
             Ok(None) => continue,
@@ -1214,6 +1220,8 @@ pub(super) fn drive(
                         h.cool();
                     }
                 }
+                let waiting = state.frames.iter().rev().map(|frame| frame.func);
+                state.unwound = running.into_iter().chain(waiting).collect();
                 return Err(Stop::Trap(trap));
             }
             other => return other,
