@@ -8,7 +8,7 @@
 //! see an instance of a class which changes property operations.
 
 use super::*;
-use crate::embedding::context::private::ClassChain;
+use crate::embedding::context::private::{ClassChain, static_callback};
 use crate::embedding::ffi::{ClassHook, DONT_DELETE, DONT_ENUM, READ_ONLY};
 use crate::interpreter::WellKnown;
 
@@ -18,7 +18,7 @@ struct Setup {
     instance: usize,
     prototype: Option<usize>,
     // Static functions of classes without an automatic prototype.
-    functions: Vec<(Arc<[u16]>, u32, usize)>,
+    functions: Vec<(Arc<[u16]>, u32, Option<usize>)>,
     name: Arc<[u16]>,
     unlisted: Vec<Vec<u16>>,
     listed: Vec<Vec<u16>>,
@@ -40,16 +40,22 @@ impl OpaqueJSContext {
             .class_prototype(derived.identity())
             .ok_or(Failure::Execution)?;
         let mut functions = Vec::new();
-        for class in chain.iter().filter(|c| !c.automatic_prototype) {
+        for (index, class) in chain.iter().enumerate() {
+            if class.automatic_prototype {
+                continue;
+            }
             for function in &class.spec.static_functions {
-                if function.callback.is_none()
-                    || functions
-                        .iter()
-                        .any(|(name, ..): &(Arc<[u16]>, _, _)| **name == *function.name)
+                if functions
+                    .iter()
+                    .any(|(name, ..): &(Arc<[u16]>, _, _)| **name == *function.name)
                 {
                     continue;
                 }
-                let token = self.make_function(Some(&function.name), function.callback)?;
+                let callback = static_callback(&chain[index..], &function.name);
+                let token = match callback {
+                    Some(_) => Some(self.make_function(Some(&function.name), callback)?),
+                    None => None,
+                };
                 functions.push((Arc::from(&*function.name), function.attributes, token));
             }
         }
@@ -102,7 +108,10 @@ impl OpaqueJSContext {
                 .map_err(|_| Failure::Execution)?;
         }
         for (name, attributes, token) in setup.functions {
-            let value = self.import(session, token)?;
+            let value = match token {
+                Some(token) => self.import(session, token)?,
+                None => ValueBits::UNDEFINED.into(),
+            };
             let key = || PropertyKey::string(name.as_ref());
             object
                 .embedding_define(key(), value, (true, attributes & DONT_ENUM == 0, true))
@@ -113,6 +122,7 @@ impl OpaqueJSContext {
                     attributes & READ_ONLY != 0,
                     attributes & DONT_ENUM != 0,
                     attributes & DONT_DELETE != 0,
+                    token.is_none(),
                 )
                 .map_err(|_| Failure::Execution)?;
         }

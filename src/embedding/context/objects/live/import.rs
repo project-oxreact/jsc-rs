@@ -2,6 +2,7 @@
 //! Promote C-built data graphs on first use. Stage all nodes before
 //! publishing any binding, so cycles and failed imports are both safe.
 use super::*;
+use crate::embedding::context::objects::mutation::NULL_CALLBACK;
 use crate::embedding::ffi::{ClassHook, DONT_DELETE, DONT_ENUM, READ_ONLY};
 use crate::interpreter::WellKnown;
 
@@ -285,6 +286,10 @@ impl Import<'_> {
                         flags & READ_ONLY != 0,
                         flags & DONT_ENUM != 0,
                         flags & DONT_DELETE != 0,
+                        flags & NULL_CALLBACK != 0
+                            && p.lookup
+                                .get(name)
+                                .is_some_and(|slot| slot.id == ValueBits::UNDEFINED.raw() as usize),
                     )
                     .map_err(|_| Failure::Execution)?;
             }

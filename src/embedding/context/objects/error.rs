@@ -87,6 +87,12 @@ impl OpaqueJSContext {
         }))
     }
 
+    /// The exception from reading a static function without a callback.
+    pub(super) fn null_function_error(&self) -> Result<usize, Failure> {
+        let message = crate::interpreter::NULL_CALLBACK.encode_utf16().collect();
+        self.publish_error("ReferenceError", Some(message), None)
+    }
+
     pub(in crate::embedding) fn make_syntax_error(&self, message: &str) -> Result<usize, Failure> {
         self.publish_error("SyntaxError", Some(message.encode_utf16().collect()), None)
     }

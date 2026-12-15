@@ -12,6 +12,9 @@ impl Compiler<'_> {
         method: ObjectMethod,
         inputs: &[i32],
         call: (usize, usize),
+        // Object.keys itself, which may forward to a proxy's target. The
+        // other listings of keys always take the proxy's.
+        forwards: bool,
     ) -> Result<i32> {
         let proxy = self.emit_call(Callee::Host(Host::IsProxy), &inputs[..1], call, false)?;
         let slow = self.out.new_label();
@@ -28,7 +31,7 @@ impl Compiler<'_> {
         self.out.branch(opcode("op_jmp"), &[], done)?;
         self.out.bind(slow)?;
         let value = if method == ObjectMethod::Keys {
-            self.object_enumerable(method, inputs, call)?
+            self.object_enumerable(method, inputs, call, forwards)?
         } else {
             self.proxy_descriptors(method, inputs[0], call)?
         };

@@ -169,6 +169,7 @@ impl Trap {
             argument,
             reflect,
             proxy: Some(Box::new(self)),
+            replay: None,
         }))
     }
 

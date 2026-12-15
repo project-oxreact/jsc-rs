@@ -4,6 +4,7 @@
 //! an object inside itself does not introduce a reference-count cycle.
 
 mod accessor;
+pub(in crate::interpreter) use accessor::Replayed;
 mod arguments;
 pub(super) use arguments::CallArguments;
 mod array;
@@ -14,6 +15,7 @@ mod bound;
 mod callback;
 mod constructors;
 mod direct;
+pub(crate) use accessor::NULL_CALLBACK;
 pub(crate) use direct::{Direct, HostSetup};
 mod embedded;
 pub(super) use callback::ClosureTrace;
@@ -195,6 +197,8 @@ pub(super) struct AsyncWait {
 pub(crate) struct Realm {
     pub(super) wait_signal: Arc<crate::buffers::WaitSignal>,
     pub(super) pending_wait: RefCell<Option<AsyncWait>>,
+    /// What scripts have returned to the host operation now running.
+    pub(in crate::interpreter) class_replay: RefCell<Vec<accessor::Replayed>>,
     pub(in crate::interpreter) agent: Agent,
     space: ObjectSpace,
     #[cfg(feature = "baseline-jit")]
@@ -827,6 +831,10 @@ impl ObjectRef {
                 ObjError::ScriptAccessor { .. } => realm.accessor_call(error, false),
                 ObjError::UninitializedExport => {
                     realm.refuse("ReferenceError", "Cannot access uninitialized variable.");
+                    Error::Property
+                }
+                ObjError::ReferenceError(message) => {
+                    realm.refuse("ReferenceError", message);
                     Error::Property
                 }
                 // A getter on a prototype rejected its receiver.

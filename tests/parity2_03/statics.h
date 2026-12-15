@@ -65,12 +65,6 @@ static int observe(int first, int last) {
                     run(kind ? "var p = o, r" : "var p = Object.getPrototypeOf(o), r", NULL);
                     if (kind == 4)
                         run("p.k = function () { return 42 }", NULL);
-                    // Reading the descriptor of a script accessor which replaced
-                    // a static function of a prototype is a recorded difference.
-                    if (kind == 0 && i == 16 && j == 4) {
-                        JSGlobalContextRelease(G);
-                        continue;
-                    }
                     JSValueRef e = NULL;
                     run(preps[i], &e);
                     printf("%s a%u prep%u%s probe%u: ", kinds[kind], attributes[a], i, e ? " (threw)" : "", j);

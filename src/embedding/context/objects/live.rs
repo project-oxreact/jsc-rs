@@ -159,6 +159,19 @@ impl OpaqueJSContext {
         })
     }
 
+    /// Record that the class of `instance` answers for `name`.
+    pub(in crate::embedding) fn note_class_claimed(
+        &self,
+        instance: usize,
+        name: Arc<[u16]>,
+    ) -> Result<(), Failure> {
+        self.on_object(self.id, instance, move |_, _, object| {
+            object
+                .embedding_note_claimed(PropertyKey::string(name.as_ref()))
+                .map_err(|_| Failure::Execution)
+        })
+    }
+
     fn on_object<T: Send + 'static>(
         &self,
         owner: usize,

@@ -189,6 +189,7 @@ impl Runtime<'_> {
                                     argument: None,
                                     reflect: true,
                                     proxy: None,
+                                    replay: None,
                                 },
                             )))
                         }

@@ -361,6 +361,12 @@ impl Compiler<'_> {
             (0, 0),
             false,
         )?;
+        let own = self.emit_call(
+            Callee::Host(Host::ClassKeyOrder),
+            &[current, own],
+            (0, 0),
+            false,
+        )?;
         let appended = self.emit_call(
             Callee::Host(Host::ForInAppendKeys),
             &[raw, own, current],

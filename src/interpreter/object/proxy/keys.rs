@@ -129,10 +129,25 @@ impl Trap {
         let mut missing = Vec::new();
         for key in keys_of_target {
             let found = names.remove(&key);
+            // A C class describes its static function as configurable, and
+            // describing it runs a script's getter placed there.
+            let named = !proxy
+                && space
+                    .class_function(self.target.identity(), &key)
+                    .map_err(|_| Error::Heap)?
+                    .is_some();
+            if named {
+                self.target
+                    .0
+                    .realm
+                    .class_current(self.target.identity(), &key)?;
+            }
             if found && !proxy {
                 continue;
             }
-            let configurable = if proxy {
+            let configurable = if named {
+                true
+            } else if proxy {
                 self.target_property(self.target.key_value(key.clone())?)?
                     .is_none_or(|p| p.configurable())
             } else {

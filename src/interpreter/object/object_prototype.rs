@@ -105,17 +105,39 @@ impl Runtime<'_> {
         {
             return match method {
                 ObjectPrototypeMethod::HasOwnProperty => proxy.proxy_has_own(args, site),
-                ObjectPrototypeMethod::PropertyIsEnumerable => proxy.proxy_enumerable(args, site),
+                // The reference reads the descriptor, which runs a script's
+                // getter at a class's name. A class proxy does not ask for
+                // the value otherwise.
+                ObjectPrototypeMethod::PropertyIsEnumerable => {
+                    let key = self.property_key(argument(args, 1), site)?;
+                    let source = proxy.embedding_listed_source()?;
+                    let holder = source.embedding_class_target().unwrap_or(source);
+                    if self.realm.class_current(holder.identity(), &key)?.is_some() {
+                        return Ok(Word::FALSE.into());
+                    }
+                    proxy.proxy_enumerable(args, site)
+                }
                 ObjectPrototypeMethod::DefineGetter => {
                     self.define_accessor(receiver, args, site, false)
                 }
                 ObjectPrototypeMethod::DefineSetter => {
                     self.define_accessor(receiver, args, site, true)
                 }
-                ObjectPrototypeMethod::LookupNeedsTraps => Ok(Word::TRUE.into()),
+                ObjectPrototypeMethod::LookupNeedsTraps => {
+                    let key = self.property_key(argument(args, 1), site)?;
+                    Ok(Word::from_bool(!self.class_static_name(proxy.0.id, &key)?).into())
+                }
+                // A class's static function is not an accessor, whatever a
+                // script has put there, and asking runs no script.
+                ObjectPrototypeMethod::LookupGetter | ObjectPrototypeMethod::LookupSetter => {
+                    let key = self.property_key(argument(args, 1), site)?;
+                    if self.class_static_name(proxy.0.id, &key)? {
+                        Ok(Word::UNDEFINED.into())
+                    } else {
+                        Err(unsupported(site))
+                    }
+                }
                 ObjectPrototypeMethod::IsPrototypeOf
-                | ObjectPrototypeMethod::LookupGetter
-                | ObjectPrototypeMethod::LookupSetter
                 | ObjectPrototypeMethod::DescriptorGetter
                 | ObjectPrototypeMethod::DescriptorSetter => Err(unsupported(site)),
             };
@@ -138,7 +160,10 @@ impl Runtime<'_> {
                 let needs = match receiver {
                     R::Object(object) if self.realm.space.has_proxies() => {
                         let key = self.property_key(argument(args, 1), site)?;
-                        object.prototype_proxy_before(&key)?.is_some()
+                        match object.prototype_proxy_before(&key)? {
+                            Some(proxy) => !self.class_static_name(proxy.0.id, &key)?,
+                            None => false,
+                        }
                     }
                     _ => false,
                 };
@@ -631,6 +656,33 @@ impl Runtime<'_> {
         Ok(Word::from_bool(found).into())
     }
 
+    /// Whether `id`, or the class object behind it, holds a static function
+    /// of a C class at `key`. A proxy without the traps which would answer
+    /// is its target's.
+    fn class_static_name(&self, id: Value, key: &PropertyKey) -> Result<bool, Error> {
+        let space = &self.realm.space;
+        let id = if space.proxy_slots(id).map_err(|_| Error::Heap)?.is_some() {
+            self.realm.root(id)?.embedding_listed_source()?.identity()
+        } else {
+            id
+        };
+        let id = match space.proxy_slots(id).map_err(|_| Error::Heap)? {
+            Some(slots)
+                if space
+                    .get_own_property(slots.handler, &"\0class".into())
+                    .map_err(|_| Error::Heap)?
+                    .is_some() =>
+            {
+                slots.target
+            }
+            _ => id,
+        };
+        Ok(space
+            .class_function(id, key)
+            .map_err(|_| Error::Heap)?
+            .is_some())
+    }
+
     fn property_is_enumerable(&self, receiver: &R, args: &[R], site: Site<'_>) -> Result<R, Error> {
         let key = self.property_key(argument(args, 1), site)?;
         let enumerable = match receiver {
@@ -642,6 +694,9 @@ impl Runtime<'_> {
                         .space
                         .get_own_property(object.0.id, &key)
                         .map_err(|error| self.fail(error, site))?;
+                    // The descriptor is read, so a script's getter at a
+                    // class's name runs here.
+                    self.realm.class_current(object.0.id, &key)?;
                     own.is_some_and(|property| property.enumerable())
                 }
             },
@@ -762,6 +817,9 @@ impl Runtime<'_> {
         let space = &self.realm.space;
         let mut current = start;
         while let Some(id) = current {
+            if self.class_static_name(id, &key)? {
+                return Ok(undefined);
+            }
             // A primitive's chain is not walked in the frame.
             if space.proxy_slots(id).map_err(|_| Error::Heap)?.is_some() {
                 return Err(unsupported(site));

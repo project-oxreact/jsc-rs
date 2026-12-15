@@ -653,8 +653,38 @@ impl OpaqueJSContext {
             let key = self.with_key(key, |_, key| Ok(live::OwnedKey::from(key)))?;
             return self.live_get(realm, id, key);
         }
+        let missing = self.with_key(key, |values, key| {
+            Ok(key
+                .name()
+                .is_some_and(|name| Self::null_function(values, id, name)))
+        })?;
+        if missing {
+            return Err(Failure::Thrown(self.null_function_error()?));
+        }
         let property = self.with_key(key, |values, key| Self::property(values, id, key))?;
         self.property_value(property)
+    }
+
+    /// Whether `name` is here a static function which its class declares
+    /// without a callback. Reading it throws, which takes a script frame.
+    fn null_function(values: &Values, id: usize, name: &[u16]) -> bool {
+        let mut current = Some(id);
+        for _ in 0..MAX_OBJECTS {
+            let Some((_, props)) = current.and_then(|id| mutation::data(values.get(&id))) else {
+                break;
+            };
+            if let Some(slot) = props.lookup.get(name) {
+                // A value written here replaced it.
+                return slot.id == ValueBits::UNDEFINED.raw() as usize
+                    && props.private.as_ref().is_some_and(|private| {
+                        private.functions.iter().any(|(function, flags)| {
+                            **function == *name && flags & mutation::NULL_CALLBACK != 0
+                        })
+                    });
+            }
+            current = props.prototype;
+        }
+        false
     }
 
     // A presence check must distinguish holes from stored undefined and
@@ -730,6 +760,10 @@ impl OpaqueJSContext {
         }
         let property = {
             let values = self.values.lock().map_err(|_| Failure::Execution)?;
+            if Self::null_function(&values, id, key) {
+                drop(values);
+                return Err(Failure::Thrown(self.null_function_error()?));
+            }
             Self::property(&values, id, Key::Name(key))?
         };
         self.property_value(property)

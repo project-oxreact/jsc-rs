@@ -8,7 +8,13 @@ use super::{ObjError, ObjectSpace, Value};
 pub(crate) struct Slots {
     pub target: Value,
     pub handler: Value,
+    /// The key traps looked up on the handler and found missing.
+    pub absent: u8,
 }
+
+/// Bits of [`Slots::absent`].
+pub(crate) const OWN_KEYS: u8 = 1;
+pub(crate) const GET_OWN_PROPERTY: u8 = 2;
 
 pub(super) enum State {
     Proxy(Slots),
@@ -70,6 +76,22 @@ impl ObjectSpace {
         self.has_proxies.get()
     }
 
+    /// Record that `proxy`'s handler lacks the traps in `bits`.
+    pub(crate) fn note_absent_traps(&self, proxy: Value, bits: u8) -> Result<(), ObjError> {
+        if self
+            .proxy_slots(proxy)?
+            .is_none_or(|slots| slots.absent & bits == bits)
+        {
+            return Ok(());
+        }
+        self.vm.write(proxy, |cell| {
+            if let Some(State::Proxy(slots)) = cell.proxy.as_deref_mut() {
+                slots.absent |= bits;
+            }
+        })?;
+        Ok(())
+    }
+
     pub(crate) fn live_proxy(&self, id: Value) -> Result<Slots, ObjError> {
         let slots = self.proxy_slots(id)?.ok_or(ObjError::NotAnObject)?;
         if slots.handler == Value::NULL {
@@ -91,7 +113,11 @@ impl ObjectSpace {
         }
         let id = self.alloc(None, None, None)?;
         self.vm.write(id, |cell| {
-            cell.proxy = Some(Box::new(State::Proxy(Slots { target, handler })))
+            cell.proxy = Some(Box::new(State::Proxy(Slots {
+                target,
+                handler,
+                absent: 0,
+            })))
         })?;
         self.has_proxies.set(true);
         Ok(id)

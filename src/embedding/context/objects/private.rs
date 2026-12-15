@@ -3,10 +3,12 @@
 // JSCallbackObjectFunctions.h, JSClassRef.cpp, JSValueRef.cpp and
 // JSObjectRef.cpp. See src/embedding/NOTICE.
 
-use super::mutation::{Cost, Slot, data, edit, link, payload_units};
+use super::mutation::{Cost, NULL_CALLBACK, Slot, data, edit, link, payload_units};
 use super::{Entry, MAX_OBJECTS, MAX_UNITS, Object, OpaqueJSContext, Value, Values, fresh_id};
+use crate::embedding::context::{ValueBits, register_immediate};
 use crate::embedding::ffi::{
-    ClassHook, ClassSpec, DONT_DELETE, DONT_ENUM, Finalizer, JSObjectInitializeCallback, READ_ONLY,
+    ClassHook, ClassSpec, DONT_DELETE, DONT_ENUM, Finalizer, JSObjectCallAsFunctionCallback,
+    JSObjectInitializeCallback, READ_ONLY,
 };
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -32,6 +34,19 @@ type Staged = Vec<((usize, usize), usize)>;
 // Keep the full lineage, derived first, independently
 // of the external handle counts. Flat storage avoids recursive destruction.
 pub(in crate::embedding) type ClassChain = Arc<[Class]>;
+
+/// The callback which runs the static function `name`: that of the first of
+/// `ancestors` which declares it with one.
+pub(in crate::embedding) fn static_callback(
+    ancestors: &[Class],
+    name: &[u16],
+) -> JSObjectCallAsFunctionCallback {
+    ancestors
+        .iter()
+        .flat_map(|class| &class.spec.static_functions)
+        .filter(|function| *function.name == *name)
+        .find_map(|function| function.callback)
+}
 
 struct Retained {
     class: ClassChain,
@@ -256,16 +271,22 @@ impl OpaqueJSContext {
                 .is_ok_and(|values| Self::private_owner(&values, receiver) == object)
     }
 
-    /// Give a new object its class's static functions as properties.
-    fn define_static_functions(&self, owner: usize, spec: &ClassSpec) -> Option<()> {
-        for function in &spec.static_functions {
-            if function.callback.is_none() {
-                continue;
-            }
-            let token = self
-                .make_function(Some(&function.name), function.callback)
-                .ok()?;
+    /// Give a new object the static functions of the first class in
+    /// `ancestors` as properties.
+    fn define_static_functions(&self, owner: usize, ancestors: &[Class]) -> Option<()> {
+        for function in &ancestors.first()?.spec.static_functions {
+            // A declaration without a callback leaves the name to a parent's
+            // function, if one has a callback.
+            let callback = static_callback(ancestors, &function.name);
+            let token = match callback {
+                Some(_) => Some(self.make_function(Some(&function.name), callback).ok()?),
+                None => None,
+            };
             let mut values = self.values.lock().ok()?;
+            let token = match token {
+                Some(token) => token,
+                None => register_immediate(&mut values, ValueBits::UNDEFINED).ok()?,
+            };
             // The engine applies the other attributes as the reference does,
             // once the object is live.
             let slot = Slot::from_flags(token, function.attributes & DONT_ENUM).ok()?;
@@ -275,7 +296,10 @@ impl OpaqueJSContext {
             }
             props.units += function.name.len();
             props.add(&function.name, slot);
-            let flags = function.attributes & (READ_ONLY | DONT_ENUM | DONT_DELETE);
+            let mut flags = function.attributes & (READ_ONLY | DONT_ENUM | DONT_DELETE);
+            if callback.is_none() {
+                flags |= NULL_CALLBACK;
+            }
             props
                 .private
                 .as_mut()?
@@ -340,8 +364,10 @@ impl OpaqueJSContext {
         drop(values);
         self.register_finalizer(Finalizer::new(id, finalize));
         self.define_prototype_functions(&chain, &created)?;
-        for class in chain.iter().filter(|c| !c.automatic_prototype) {
-            self.define_static_functions(id, &class.spec)?;
+        for (index, class) in chain.iter().enumerate() {
+            if !class.automatic_prototype {
+                self.define_static_functions(id, &chain[index..])?;
+            }
         }
         Some(id)
     }
@@ -352,8 +378,8 @@ impl OpaqueJSContext {
         created: &[(usize, usize)],
     ) -> Option<()> {
         for &(prototype, id) in created {
-            let class = chain.iter().find(|class| class.id == id)?;
-            self.define_static_functions(prototype, &class.spec)?;
+            let index = chain.iter().position(|class| class.id == id)?;
+            self.define_static_functions(prototype, &chain[index..=index])?;
         }
         Some(())
     }

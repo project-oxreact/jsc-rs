@@ -768,11 +768,21 @@ impl Call<'_> {
                 Some(deleted) => self.boolean(deleted),
                 None => Ok(miss),
             },
-            DESCRIBE => Ok(match instance.describe(&name)? {
-                Some(Found::Value(value)) => value,
-                Some(_) => target,
-                None => miss,
-            }),
+            DESCRIBE => {
+                let found = instance.describe(&name)?;
+                // A for-in over a proxy lists what the class claims, whatever
+                // the attributes of a property the object holds there.
+                if matches!(found, Some(Found::Value(_) | Found::Claimed)) {
+                    self.ctx
+                        .note_class_claimed(id, name.clone())
+                        .map_err(|_| fail())?;
+                }
+                Ok(match found {
+                    Some(Found::Value(value)) => value,
+                    Some(_) => target,
+                    None => miss,
+                })
+            }
             _ => Err(fail()),
         }
     }

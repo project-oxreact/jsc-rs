@@ -257,7 +257,12 @@ impl ObjectSpace {
         let scope = self.vm.scope()?;
         scope.root(object)?;
         let mut found = Vec::new();
-        for key in self.own_keys(object)? {
+        let keys = if read_values {
+            self.own_keys(object)?
+        } else {
+            self.listed_order(object)?
+        };
+        for key in keys {
             if key.as_string().is_none() {
                 continue;
             }

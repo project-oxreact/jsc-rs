@@ -47,6 +47,7 @@ pub(super) fn fail(runtime: &Runtime<'_>, error: ObjError, site: Site<'_>) -> Er
         ObjError::Define(error) => runtime.throw_type_error(error.message(), site),
         ObjError::Descriptor(error) => runtime.throw_type_error(error.message(), site),
         ObjError::TypeError(message) => runtime.throw_type_error(message, site),
+        ObjError::ReferenceError(message) => runtime.throw_error("ReferenceError", message, site),
         ObjError::Array(ArrayError::InvalidLength) => {
             runtime.throw_range_error("Invalid array length", site)
         }
@@ -829,6 +830,61 @@ fn same_text_as_current(
     descriptor.clone()
 }
 
+/// The definition to apply where a class describes the name as `current`,
+/// read-only, not enumerable and configurable; `None` if it changes nothing.
+/// The object may hold a script's accessor there, which a definition that
+/// gives no accessor replaces with that value.
+fn class_definition(
+    runtime: &Runtime<'_>,
+    current: &R,
+    descriptor: &Descriptor<Value>,
+) -> Result<Option<Descriptor<Value>>, Error> {
+    let realm = runtime.realm();
+    let value = || realm.store(current.clone()).map(Some);
+    Ok(match *descriptor {
+        Descriptor::Generic {
+            enumerable: None,
+            configurable: None,
+        } => None,
+        Descriptor::Accessor { .. } => Some(descriptor.clone()),
+        Descriptor::Data {
+            value: Some(requested),
+            writable,
+            enumerable,
+            configurable,
+        } if writable != Some(true)
+            && enumerable != Some(true)
+            && configurable != Some(false)
+            && realm.load(requested)? == *current =>
+        {
+            None
+        }
+        Descriptor::Data {
+            value: requested,
+            writable,
+            enumerable,
+            configurable,
+        } => Some(Descriptor::Data {
+            value: match requested {
+                Some(requested) => Some(requested),
+                None => value()?,
+            },
+            writable,
+            enumerable,
+            configurable,
+        }),
+        Descriptor::Generic {
+            enumerable,
+            configurable,
+        } => Some(Descriptor::Data {
+            value: value()?,
+            writable: Some(false),
+            enumerable,
+            configurable,
+        }),
+    })
+}
+
 pub(super) fn define_one(
     runtime: &Runtime<'_>,
     target: Value,
@@ -838,6 +894,20 @@ pub(super) fn define_one(
     reflect: bool,
 ) -> Result<bool, Error> {
     let space = &runtime.realm().space;
+    // A class whose name a script has given a getter measures a definition
+    // against what the getter answers.
+    let current = runtime.realm().class_current(target, property)?;
+    let answered;
+    let descriptor = match &current {
+        None => descriptor,
+        Some(current) => match class_definition(runtime, current, descriptor)? {
+            Some(changed) => {
+                answered = changed;
+                &answered
+            }
+            None => return Ok(true),
+        },
+    };
     let mut severed = None;
     if runtime.realm().arguments.borrow().contains_key(&target) {
         let object = runtime.realm().root(target)?;
@@ -994,12 +1064,17 @@ fn own_descriptor(
                 .map_err(|error| fail(runtime, error, site))?
                 .is_some()
             {
-                // A script's getter cannot run from here, so a name which a
-                // script has made an accessor is described without its value.
-                let value = match realm.space.get(object.0.id, property, object.0.id) {
-                    Ok(value) => realm.load(value).map_err(|_| Error::Heap)?,
-                    Err(ObjError::ScriptAccessor { .. }) => UNDEFINED,
-                    Err(error) => return Err(fail(runtime, error, site)),
+                // Where a script has put a getter in place of the function,
+                // the getter's answer is the value.
+                let value = match realm.class_current(object.0.id, property)? {
+                    Some(value) => value,
+                    None => {
+                        let value = realm
+                            .space
+                            .get(object.0.id, property, object.0.id)
+                            .map_err(|error| fail(runtime, error, site))?;
+                        realm.load(value).map_err(|_| Error::Heap)?
+                    }
                 };
                 return descriptor_object(runtime, value, false, false, true, site);
             }

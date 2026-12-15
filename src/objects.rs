@@ -87,6 +87,7 @@ mod integrity;
 mod private_fields;
 pub(crate) mod promise;
 mod proxy;
+pub(crate) use proxy::{GET_OWN_PROPERTY, OWN_KEYS, Slots};
 mod storage;
 mod weak;
 
@@ -194,6 +195,9 @@ pub enum ObjError {
     /// [`ObjectSpace`] that throws on its own (`Object.assign`, `ToObject` of
     /// `null` or `undefined`).
     TypeError(&'static str),
+    /// A `ReferenceError` with JavaScriptCore's message, from a static
+    /// function which a C class declares without a callback.
+    ReferenceError(&'static str),
     /// An exception is pending in the VM; recover it with [`Vm::catch`].
     Thrown(Thrown),
     /// Callbacks nested deeper than [`ObjectSpace::max_call_depth`].
@@ -217,7 +221,7 @@ impl fmt::Display for ObjError {
             Self::NotAnObject => f.write_str("an object is required"),
             Self::NotCallable => f.write_str("a function is required"),
             Self::ScriptAccessor { .. } => f.write_str("script accessor requires a VM frame"),
-            Self::TypeError(message) => f.write_str(message),
+            Self::TypeError(message) | Self::ReferenceError(message) => f.write_str(message),
             Self::Thrown(_) => f.write_str("an exception is pending"),
             Self::StackOverflow => f.write_str("callbacks are nested too deeply"),
             Self::IndexedLimit => f.write_str("an indexed exotic object cannot be listed"),
@@ -1245,8 +1249,11 @@ impl ObjectSpace {
             match found {
                 Some(Property::Data { value, .. }) => return Ok(value),
                 Some(Property::Accessor { get, .. }) => {
+                    let holder = Value::Cell(step);
                     return if get == Value::UNDEFINED {
                         Ok(Value::UNDEFINED)
+                    } else if self.class_getter(holder, key)? == Some(get) {
+                        self.call_accessor(get, self.class_view(holder)?, &[])
                     } else {
                         self.call_accessor(get, receiver, &[])
                     };
@@ -2012,8 +2019,24 @@ impl ObjectSpace {
         self.object(object)?;
         Ok(self.vm.read(object, |o| {
             o.function_name.set(FunctionName::Reified);
-            o.own_keys()
+            o.class_names_first(o.own_keys())
         })?)
+    }
+
+    /// [`own_keys`](Self::own_keys) in the order in which the enumerable ones
+    /// are listed.
+    pub(crate) fn listed_order(&self, object: Value) -> Result<Vec<PropertyKey>, ObjError> {
+        self.object(object)?;
+        Ok(self.vm.read(object, |o| {
+            o.function_name.set(FunctionName::Reified);
+            o.listed_keys()
+        })?)
+    }
+
+    /// [`own_keys`](Self::own_keys) in the order the object holds them.
+    pub(crate) fn held_keys(&self, object: Value) -> Result<Vec<PropertyKey>, ObjError> {
+        self.object(object)?;
+        Ok(self.vm.read(object, |o| o.own_keys())?)
     }
 
     /// The enumerable own string keys, as `Object.keys` lists them.
@@ -2029,7 +2052,7 @@ impl ObjectSpace {
     fn own_string_keys(&self, object: Handle) -> Result<Vec<(PropertyKey, bool)>, ObjError> {
         Ok(self.vm.read(Value::Cell(object), |o| {
             o.function_name.set(FunctionName::Reified);
-            o.own_keys()
+            o.listed_keys()
                 .into_iter()
                 .filter(|key| key.as_string().is_some())
                 .map(|key| {

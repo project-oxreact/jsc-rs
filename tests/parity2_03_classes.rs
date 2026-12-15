@@ -92,3 +92,22 @@ fn native_static_value_semantics() {
 fn native_static_member_order_and_receivers() {
     parity2_03_support::compare("tests/parity2_03/members.c", 140);
 }
+
+#[test]
+#[ignore = "requires WEBKIT_RELEASE headers and libJavaScriptCore, cc and timeout"]
+fn native_replaced_static_functions() {
+    parity2_03_support::compare("tests/parity2_03/accessor_statics.c", 2400);
+    parity2_03_support::compare("tests/parity2_03/static_traps.c", 35);
+}
+
+#[test]
+#[ignore = "requires WEBKIT_RELEASE headers and libJavaScriptCore, cc and timeout"]
+fn native_static_functions_without_callbacks() {
+    parity2_03_support::compare("tests/parity2_03/null_statics.c", 700);
+}
+
+#[test]
+#[ignore = "requires WEBKIT_RELEASE headers and libJavaScriptCore, cc and timeout"]
+fn native_static_member_listings() {
+    parity2_03_support::compare("tests/parity2_03/listing.c", 210);
+}

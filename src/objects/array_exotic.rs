@@ -202,6 +202,9 @@ impl Object {
                 return self.define_length(descriptor);
             }
         }
+        if self.holds_stand_in(key) {
+            self.move_to_end(key, shapes)?;
+        }
         let existing_attrs = self.props.get(key).map(property_attributes);
         let applied = validate_and_apply(
             self.props.get(key),
@@ -260,6 +263,66 @@ impl Object {
         )
     }
 
+    pub(super) fn hidden_class_function(&self, key: &PropertyKey) -> Option<bool> {
+        let function = self.class_function(key)?;
+        Some(!function.enumerable && self.get_own(key).is_some_and(|p| p.enumerable()))
+    }
+
+    /// The reference adds a static function to its object when it is first
+    /// read or written, which is where a listing of the object puts it.
+    fn move_to_end(&mut self, key: &PropertyKey, shapes: &mut ShapeGraph) -> Result<(), ObjError> {
+        let Some(property) = self.props.get(key).cloned() else {
+            return Ok(());
+        };
+        if let Ok(transition) = shapes.remove_property(self.shape, key) {
+            self.shape = transition.shape;
+        }
+        self.props.remove(key);
+        self.hold(key, property, shapes)
+    }
+
+    /// A C class lists its static functions ahead of an object's other names,
+    /// whenever they came to be held.
+    pub(super) fn class_names_first(&self, keys: Vec<PropertyKey>) -> Vec<PropertyKey> {
+        self.class_functions_first(keys, |_| true)
+    }
+
+    /// The order of the enumerable names: there a class lists only the static
+    /// functions it does not hide, and the rest keep their places.
+    pub(super) fn listed_keys(&self) -> Vec<PropertyKey> {
+        self.class_functions_first(self.own_keys(), |function| function.enumerable)
+    }
+
+    fn class_functions_first(
+        &self,
+        mut keys: Vec<PropertyKey>,
+        ahead: impl Fn(&ClassFunction) -> bool,
+    ) -> Vec<PropertyKey> {
+        let functions = self.private_fields.as_deref().map(|f| &f.class_functions);
+        if let Some(functions) = functions.filter(|f| !f.is_empty()) {
+            let at = |key: &PropertyKey| functions.iter().position(|f| f.key == *key && ahead(f));
+            keys.sort_by_key(|key| at(key).unwrap_or(usize::MAX));
+        }
+        keys
+    }
+
+    pub(super) fn class_missing(&self, key: &PropertyKey) -> bool {
+        self.class_function(key).is_some_and(|f| f.missing) && self.holds_stand_in(key)
+    }
+
+    /// See [`ObjectSpace::class_getter`](super::ObjectSpace::class_getter).
+    pub(super) fn class_getter(&self, key: &PropertyKey) -> Option<Value> {
+        self.class_function(key)?;
+        match self.props.get(key) {
+            Some(Property::Accessor { get, .. })
+                if *get != Value::UNDEFINED && !self.holds_stand_in(key) =>
+            {
+                Some(*get)
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn class_function(&self, key: &PropertyKey) -> Option<&ClassFunction> {
         let fields = self.private_fields.as_deref()?;
         fields.class_functions.iter().find(|f| f.key == *key)
@@ -307,6 +370,7 @@ impl Object {
                 enumerable: function.enumerable,
                 configurable: true,
             };
+            self.move_to_end(key, shapes)?;
             self.hold(key, read, shapes)?;
         }
         let held = self.props.get(key).cloned();

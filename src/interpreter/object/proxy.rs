@@ -239,7 +239,7 @@ impl ObjectRef {
         self.access(key, receiver, None, false, true)
     }
 
-    fn access(
+    pub(in crate::interpreter::object) fn access(
         &self,
         key: PropertyKey,
         receiver: R,
@@ -282,6 +282,10 @@ impl ObjectRef {
             ObjError::ScriptAccessor { .. } => realm.accessor_call(error, reflect),
             ObjError::TypeError(message) => {
                 realm.refuse("TypeError", message);
+                Error::Property
+            }
+            ObjError::ReferenceError(message) => {
+                realm.refuse("ReferenceError", message);
                 Error::Property
             }
             ObjError::Array(e) if e.js_name() == "RangeError" => {
@@ -441,7 +445,20 @@ impl ObjectRef {
             return trap.through_handler(realm.root(handler)?, name, reflect);
         }
         match realm.space.get(handler, &name.into(), handler) {
-            Ok(Value::UNDEFINED | Value::NULL) => Ok(trap.target),
+            Ok(Value::UNDEFINED | Value::NULL) => {
+                let absent = match name {
+                    "ownKeys" => crate::objects::OWN_KEYS,
+                    "getOwnPropertyDescriptor" => crate::objects::GET_OWN_PROPERTY,
+                    _ => 0,
+                };
+                if absent != 0 {
+                    realm
+                        .space
+                        .note_absent_traps(self.identity(), absent)
+                        .map_err(|_| Error::Heap)?;
+                }
+                Ok(trap.target)
+            }
             Ok(method) => Err(trap.invoke(realm.load(method)?, realm.root(handler)?, reflect)),
             Err(ObjError::ScriptAccessor { callee, .. }) => {
                 let handler = realm.root(handler)?;
@@ -642,6 +659,20 @@ impl Trap {
             }
             other => other,
         }
+    }
+
+    /// Whether checking this trap's result may describe a static function of
+    /// a C class, which runs a script's getter placed there.
+    pub(in crate::interpreter) fn describes_class_names(&self) -> bool {
+        let space = &self.target.0.realm.space;
+        let mut target = self.target.identity();
+        for _ in 0..MAX_PROXY_CHAIN {
+            match space.proxy_slots(target) {
+                Ok(Some(slots)) => target = slots.target,
+                _ => break,
+            }
+        }
+        space.has_class_functions(target).unwrap_or(false)
     }
 
     fn complete(mut self, result: R, budget: &mut usize, offset: usize) -> Completion {
