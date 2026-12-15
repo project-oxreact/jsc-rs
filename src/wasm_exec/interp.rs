@@ -812,6 +812,7 @@ impl State {
 
     // ----- memory -----
 
+    #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
     fn access(len: usize, base: u32, offset: u32, size: usize) -> Result<Range<usize>, Trap> {
         let start = u64::from(base) + u64::from(offset);
         let start = usize::try_from(start).map_err(|_| Trap::OutOfBoundsMemory)?;

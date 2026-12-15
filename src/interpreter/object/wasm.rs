@@ -192,13 +192,14 @@
 //! the executor's call depth and operand stack, and all wasm work in a realm
 //! by one [`FUEL`] budget that ends the script like its instruction budget does.
 //!
-//! # What is refused
+//! # Limits and unsupported cases
 //!
-//! What cannot run is refused with `Error::Unsupported`, not run differently:
+//! Allocation limits produce catchable errors or a failed Wasm grow.
+//! Paths without a runtime implementation can still return `Error::Unsupported`.
 //! * Modules over the size bound.
 //! * More struct and array references live at once, or a longer array, than
 //!   the realm's handle pool and the executor hold.
-//! * Tables: 64-bit tables, growth past the
+//! * Tables: growth past the
 //!   room reserved for the table (the most a table
 //!   without a maximum has is [`MAX_TABLE_ENTRIES`] entries, though one may be
 //!   made with up to what the buffer budget holds), and more than a fixed
