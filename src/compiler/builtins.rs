@@ -63,6 +63,8 @@ pub(super) enum Host {
     ScriptBinding,
     CheckScriptBinding(bool),
     ReadGlobal {
+        /// The name, in the calling block's constant pool.
+        key: u32,
         check_lexical: bool,
         typeof_: bool,
     },
@@ -344,8 +346,6 @@ pub(super) enum Host {
     RegExpTestResult,
     RegExpTestBuiltin,
     RegExpTestSkipsExec,
-    /// Whether a one or two argument `fromCharCode` call needs no frame.
-    FromCharCodeIsDirect,
     /// Whether every element of a fresh argument array is already a Number.
     AllNumbers,
     /// Steps used by the bytecode lowering of `RegExp.prototype.compile`.
@@ -2408,15 +2408,8 @@ impl Builtin {
             Host::CheckScriptBinding(write) => {
                 return runtime.check_script_binding(first, argument(args, 1), write, site);
             }
-            Host::ReadGlobal {
-                check_lexical,
-                typeof_,
-            } => {
-                return match runtime.try_read_global(first, check_lexical, typeof_, site)? {
-                    Some(value) => Ok(value),
-                    None => Err(Error::Heap),
-                };
-            }
+            // The interpreter reads the name from the caller's constants.
+            Host::ReadGlobal { .. } => return Err(Error::Heap),
             Host::ValidateLexical(conflict) => {
                 return runtime.validate_lexical(first, conflict, site);
             }
@@ -3068,13 +3061,6 @@ impl Builtin {
                 }
                 _ => false,
             }),
-            Host::FromCharCodeIsDirect => Word::from_bool(
-                args[1..]
-                    .iter()
-                    .all(|value| value.as_scalar().is_some_and(Word::is_number))
-                    && matches!(first, RuntimeValue::Object(method)
-                        if method.is_own_from_char_code()),
-            ),
             Host::RegExpTestSkipsExec => Word::from_bool(match (first, argument(args, 1)) {
                 (RuntimeValue::Object(exec), RuntimeValue::Object(regexp)) => {
                     regexp.exec_is_unobservable(exec)?
@@ -4153,7 +4139,7 @@ impl NumberMethod {
 
 // Match the flat string limit on bytecode addition. Check during expansion,
 // since substitutions such as $' can produce quadratic output.
-const MAX_UNITS: usize = 1 << 24;
+pub(crate) const MAX_UNITS: usize = 1 << 24;
 
 /// Match the array-join bound for `toLocaleString` element visits.
 const MAX_LOCALE_ELEMENTS: u32 = 1 << 20;

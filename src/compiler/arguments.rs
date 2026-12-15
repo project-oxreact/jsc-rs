@@ -17,6 +17,12 @@ pub(super) struct FunctionReferences {
     derived: bool,
     static_method: bool,
     pub(super) kind: FunctionKind,
+    /// The body accesses a property. The optimizing tier admits no such
+    /// function.
+    pub(super) accesses_properties: bool,
+    /// The body holds code that can write this activation's locals: a
+    /// function, a class member or field, or a direct eval.
+    pub(super) shares_locals: bool,
 }
 
 impl FunctionReferences {
@@ -90,6 +96,7 @@ pub(super) fn references(p: &Program) -> References {
         NewTarget,
         Super,
         Eval,
+        Member,
     }
     let mut events = Vec::new();
     let mut direct_eval = false;
@@ -113,6 +120,7 @@ pub(super) fn references(p: &Program) -> References {
             ExprKind::Identifier(name) if name == "arguments" => {
                 events.push((expr.span.start.offset, Event::Arguments))
             }
+            ExprKind::Member { .. } => events.push((expr.span.start.offset, Event::Member)),
             ExprKind::Super => events.push((expr.span.start.offset, Event::Super)),
             ExprKind::NewTarget => events.push((expr.span.start.offset, Event::NewTarget)),
             ExprKind::This => events.push((expr.span.start.offset, Event::Receiver)),
@@ -209,12 +217,22 @@ pub(super) fn references(p: &Program) -> References {
             enclosing.pop();
         }
         match (event, enclosing.last().map(|&(_, owner)| owner)) {
-            (Event::Enter(id), _) => {
+            (Event::Enter(id), outer) => {
+                if let Some(Owner::Function(outer)) = outer {
+                    needed[outer.0].shares_locals = true;
+                }
                 enclosing.push((p.function(id).span.end.offset, Owner::Function(id)))
             }
-            (Event::Initializer(end, owner), _) => enclosing.push((end, owner)),
+            (Event::Initializer(end, owner), outer) => {
+                if let Some(Owner::Function(outer)) = outer {
+                    needed[outer.0].shares_locals = true;
+                }
+                enclosing.push((end, owner))
+            }
+            (Event::Member, Some(Owner::Function(id))) => needed[id.0].accesses_properties = true,
             (Event::Eval, Some(Owner::Function(id))) => {
                 let refs = &mut needed[id.0];
+                refs.shares_locals = true;
                 refs.uses_super |= refs.object_method || refs.kind.is_class_member();
             }
             (Event::Super, Some(Owner::Function(id))) => {

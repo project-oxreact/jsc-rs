@@ -597,7 +597,9 @@ impl Frame<'_> {
                     BuiltinFrame::UnsignedShiftRight => "op_urshift",
                     BuiltinFrame::BitNot => "op_bitnot",
                     BuiltinFrame::Negate => "op_negate",
-                    BuiltinFrame::ToNumeric => "op_to_numeric",
+                    BuiltinFrame::ToNumeric | BuiltinFrame::ToNumericForUpdate(_) => {
+                        "op_to_numeric"
+                    }
                     _ => "op_to_string",
                 },
             }),
@@ -1586,6 +1588,20 @@ where
                 "inc" | "dec" => {
                     // A wrapper increments the number or BigInt it holds.
                     let value = read(0)?.wasm_operand()?;
+                    // Any other object converts in place, and the step then
+                    // runs on the primitive. The operand keeps the object if
+                    // the conversion or the step fails.
+                    if value.is_object_like() {
+                        return Ok(Exit::Conversion {
+                            frame: BuiltinFrame::ToNumericForUpdate(op == "inc"),
+                            offset: inst.offset(),
+                            resume: inst.offset(),
+                            dst: reg(0)?,
+                            branch: None,
+                            also: None,
+                            operands: vec![value],
+                        });
+                    }
                     let result = match &value {
                         RuntimeValue::BigInt(number) => {
                             match bigint::increment(number, op == "inc") {
@@ -1716,7 +1732,19 @@ where
                             let (frame, also) = if op == "negate" {
                                 (BuiltinFrame::Negate, None)
                             } else {
-                                (BuiltinFrame::ToNumeric, Some(reg(1)?))
+                                // An update whose operand is its own result
+                                // register steps it right after this.
+                                let operand = reg(1)?;
+                                let next = bytecode::decode_at(stream, pc)?;
+                                let name = next.opcode().name;
+                                let steps = matches!(name, "op_inc" | "op_dec")
+                                    && next.register(0) == Some(operand);
+                                let frame = if steps {
+                                    BuiltinFrame::ToNumericForUpdate(name == "op_inc")
+                                } else {
+                                    BuiltinFrame::ToNumeric
+                                };
+                                (frame, Some(operand))
                             };
                             return Ok(Exit::Conversion {
                                 frame,

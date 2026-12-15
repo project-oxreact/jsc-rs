@@ -108,6 +108,10 @@ pub(crate) enum BuiltinFrame {
     Negate,
     /// The number or BigInt an update reads from an object operand.
     ToNumeric,
+    /// The same where the operand takes the primitive before `inc` (true) or
+    /// `dec` runs on it: a BigInt that the step rejects throws here instead,
+    /// and the operand keeps the object.
+    ToNumericForUpdate(bool),
     /// `a * 1` and `1 * a` with an object `a`, which the pinned engine reads
     /// as a unary plus: the number hint, then a number.
     ToNumber,

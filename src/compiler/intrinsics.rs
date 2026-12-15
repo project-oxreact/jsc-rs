@@ -19,13 +19,14 @@ impl ScriptHost for Builtin {
         }
     }
 
-    fn read_global(self) -> Option<(bool, bool)> {
+    fn read_global(self) -> Option<(u32, bool, bool)> {
         if let Host::ReadGlobal {
+            key,
             check_lexical,
             typeof_,
         } = self.host
         {
-            Some((check_lexical, typeof_))
+            Some((key, check_lexical, typeof_))
         } else {
             None
         }
@@ -889,6 +890,14 @@ impl Compiler<'_> {
                     ],
                 )?;
                 return Ok((result, 1));
+            }
+            ToNumericForUpdate(increment) => {
+                let value = self.primitive(first, call, Hint::Compare)?;
+                let old = self.numeric(value)?;
+                let step = self.snapshot(old)?;
+                let name = if increment { "op_inc" } else { "op_dec" };
+                self.emit(name, &[Register(step), Unsigned(0)])?;
+                return Ok((old, 1));
             }
             ToNumeric => {
                 let value = self.primitive(first, call, Hint::Compare)?;
