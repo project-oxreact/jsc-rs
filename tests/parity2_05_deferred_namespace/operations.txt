@@ -1,0 +1,101 @@
+Object.keys(ns).join()
+Object.getOwnPropertyNames(ns).join()
+Reflect.ownKeys(ns).length
+Object.getOwnPropertySymbols(ns).length
+Object.values(ns).join()
+Object.entries(ns).join()
+Object.getOwnPropertyDescriptors(ns).x.value
+Object.getOwnPropertyDescriptor(ns, "x").value
+Reflect.getOwnPropertyDescriptor(ns, "x").value
+Object.hasOwn(ns, "x")
+ns.hasOwnProperty === undefined
+Object.prototype.hasOwnProperty.call(ns, "x")
+Object.prototype.propertyIsEnumerable.call(ns, "x")
+"x" in ns
+Reflect.has(ns, "x")
+Reflect.get(ns, "x")
+ns.x
+ns["x"]
+delete ns.zz
+Reflect.deleteProperty(ns, "zz")
+Reflect.defineProperty(ns, "x", {value: 1})
+Object.defineProperty(ns, "x", {value: 1}) === ns
+Object.freeze(ns) === ns
+Object.seal(ns) === ns
+Object.isFrozen(ns)
+Object.isSealed(ns)
+Object.preventExtensions(ns) === ns
+Object.isExtensible(ns)
+Object.getPrototypeOf(ns)
+Reflect.set(ns, "x", 2)
+ns.x = 3
+(function(){ var r = ""; for (var k in ns) r += k; return r })()
+JSON.stringify(ns)
+JSON.stringify({a: ns})
+Object.keys({...ns}).join()
+Object.keys(Object.assign({}, ns)).join()
+(() => { const {a, ...rest} = ns; return Object.keys(rest).join() })()
+ns[Symbol.toStringTag]
+ns.then
+Reflect.get(ns, "then")
+Object.hasOwn(ns, Symbol.toStringTag)
+String(Object.keys.call(null, ns))
+Reflect.apply(Object.keys, null, [ns]).join()
+[ns].map(Object.keys).join()
+Object.keys.bind(null, ns)().join()
+Object.getOwnPropertyNames.apply(null, [ns]).join()
+(() => { "use strict"; try { ns.x = 1 } catch (e) { return e.constructor.name } })()
+Array.from(Object.keys(ns)).length
+Reflect.setPrototypeOf(ns, null)
+Object.setPrototypeOf(ns, null) === ns
+Object.assign(ns, {x: 1}) === ns
+Reflect.preventExtensions(ns)
+(() => { var r = ""; for (var k in Object.create(ns)) r += k; return r })()
+ns?.x
+ns[0]
+ns["0"]
+Object.defineProperty(ns, "x", {get value() { print("  getter"); return 1 }}) === ns
+ns.x++
+ns.x += 1
+ns?.["x"]
+typeof ns.x
+Reflect.get(ns, "x", {})
+Object.hasOwn(Object.create(ns), "x")
+ns instanceof Object
+Object.prototype.toString.call(ns)
+Array.prototype.concat.call([], ns).length
+Object.fromEntries(Object.entries(ns)).x
+Object.defineProperties(ns, {x: {value: 1}}) === ns
+Object.defineProperties(ns, {}) === ns
+Object.defineProperties(ns, {x: {}, y: {value: 2}}) === ns
+Object.defineProperties(ns, {[Symbol.toStringTag]: {}}) === ns
+Object.defineProperties(ns, {then: {value: 1}}) === ns
+Object.defineProperties(ns, new Proxy({x: {value: 1}}, {})) === ns
+Object.defineProperties({}, ns)
+Object.create(null, ns)
+Object.create(Object.prototype, ns)
+Object.defineProperties([], ns)
+Object.defineProperties(new Proxy({}, {}), ns)
+Object.assign(ns, {x: 1})
+Object.assign(ns, {})
+Object.preventExtensions(ns) === ns
+Object.setPrototypeOf(ns, null) === ns
+Object.isExtensible(ns)
+Object.getPrototypeOf(ns)
+Object.defineProperty({}, "a", ns)
+Object.create(null, {a: ns})
+Object.prototype.toString.call(ns)
+ns instanceof Object
+Object.is(ns, ns)
+Object.prototype.__lookupGetter__.call(ns, "x")
+Object.prototype.__lookupSetter__.call(ns, "x")
+Object.prototype.__defineGetter__.call(ns, "x", () => 1)
+Object.prototype.__defineSetter__.call(ns, "x", () => 1)
+Object.prototype.__defineGetter__.call(ns, "x", 1)
+Object.prototype.__defineSetter__.call(ns, "x")
+Object.prototype.__lookupGetter__.call(ns, Symbol.toStringTag)
+Object.prototype.__lookupGetter__.call(ns, "then")
+ns.__lookupGetter__
+Object.prototype.__lookupGetter__.call(ns, {toString() { print("  key"); return "x" }})
+Object.prototype.__defineGetter__.call(ns, {toString() { print("  key"); return "x" }}, () => 1)
+Object.prototype.hasOwnProperty.call(ns, {toString() { print("  key"); return "x" }})

@@ -1,0 +1,6 @@
+false,true,3,number,true,false,7,number,true,false,12,number,false,true,18,number 4 18
+function function a%20b 12
+2 2
+false true undefined 4
+ReferenceError Can't find variable: escape
+ReferenceError Can't find variable: absent

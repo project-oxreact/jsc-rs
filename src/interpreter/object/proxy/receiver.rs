@@ -39,7 +39,7 @@ impl ObjectRef {
         let space = &self.0.realm.space;
         let mut writable = space
             .get_own_property(target.identity(), &key)
-            .map_err(|_| Error::Heap)?
+            .map_err(|error| super::forwarded(&self.0.realm, error))?
             .map(|p| p.writable() == Some(true));
         // A C class describes a static function as read-only.
         if space

@@ -19,13 +19,14 @@ impl ScriptHost for Builtin {
         }
     }
 
-    fn read_global(self) -> Option<(bool, bool)> {
+    fn read_global(self) -> Option<(u32, bool, bool)> {
         if let Host::ReadGlobal {
+            key,
             check_lexical,
             typeof_,
         } = self.host
         {
-            Some((check_lexical, typeof_))
+            Some((key, check_lexical, typeof_))
         } else {
             None
         }
@@ -44,8 +45,17 @@ impl ScriptHost for Builtin {
             ObjectMethod as O, ObjectPrototypeMethod as P, ReflectMethod as R,
         };
         let key = match self.host {
-            Host::Object(O::GetOwnPropertyDescriptor | O::HasOwn | O::DefineProperty)
-            | Host::ObjectPrototype(P::HasOwnProperty | P::PropertyIsEnumerable)
+            Host::DefinePropertyFinish(_)
+            | Host::DefinePropertiesCommitAt
+            | Host::Object(O::GetOwnPropertyDescriptor | O::HasOwn | O::DefineProperty)
+            | Host::ObjectPrototype(
+                P::HasOwnProperty
+                | P::PropertyIsEnumerable
+                | P::LookupGetter
+                | P::LookupSetter
+                | P::DefineGetter
+                | P::DefineSetter,
+            )
             | Host::Reflect(
                 R::Get
                 | R::Has
@@ -66,6 +76,10 @@ impl ScriptHost for Builtin {
                 | O::IsSealed,
             )
             | Host::ObjectEnumerableKeys(_)
+            | Host::ObjectSpreadKeys
+            // A namespace given as a property list or as a descriptor.
+            | Host::DefinePropertiesPlan
+            | Host::DescriptorPrepare
             | Host::Reflect(R::OwnKeys) => None,
             _ => return None,
         };
@@ -876,6 +890,14 @@ impl Compiler<'_> {
                     ],
                 )?;
                 return Ok((result, 1));
+            }
+            ToNumericForUpdate(increment) => {
+                let value = self.primitive(first, call, Hint::Compare)?;
+                let old = self.numeric(value)?;
+                let step = self.snapshot(old)?;
+                let name = if increment { "op_inc" } else { "op_dec" };
+                self.emit(name, &[Register(step), Unsigned(0)])?;
+                return Ok((old, 1));
             }
             ToNumeric => {
                 let value = self.primitive(first, call, Hint::Compare)?;

@@ -2191,8 +2191,9 @@ pub(crate) trait ScriptHost: Copy {
     fn prints(self) -> bool;
     /// Whether this call reports the source URL of its caller.
     fn caller_source_origin(self) -> bool;
-    /// Fused global identifier lookup `(check_lexical, typeof_)`.
-    fn read_global(self) -> Option<(bool, bool)> {
+    /// Fused global identifier lookup `(key, check_lexical, typeof_)`, where
+    /// `key` indexes the calling block's constant pool.
+    fn read_global(self) -> Option<(u32, bool, bool)> {
         None
     }
     /// Whether an `undefined` member call on `receiver[key]` refers to an
@@ -5069,12 +5070,17 @@ fn drive_in_place<B: ScriptHost>(
                         Some(Ok(source_origin_value(url)))
                     }
                     Callee::Host(builtin)
-                        if let Some((check_lexical, typeof_)) = builtin.read_global() =>
+                        if let Some((key, check_lexical, typeof_)) = builtin.read_global() =>
                     {
+                        let name = active
+                            .block
+                            .constants
+                            .get(key as usize)
+                            .cloned()
+                            .ok_or(Error::Heap)?;
                         let text = active.call_text(offset, script_source);
-                        let first = args.first().ok_or(Error::Heap)?;
                         match Runtime::new(&realm).try_read_global(
-                            first,
+                            &name,
                             check_lexical,
                             typeof_,
                             Site { offset, text },
@@ -5087,7 +5093,7 @@ fn drive_in_place<B: ScriptHost>(
                                     BuiltinFrame::GlobalRead(typeof_),
                                     Word::UNDEFINED.into(),
                                     None,
-                                    &args,
+                                    &[name],
                                     &realm,
                                     &mut available,
                                 )?;

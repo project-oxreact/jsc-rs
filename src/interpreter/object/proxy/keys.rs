@@ -153,7 +153,7 @@ impl Trap {
             } else {
                 space
                     .get_own_property(self.target.identity(), &key)
-                    .map_err(|_| Error::Heap)?
+                    .map_err(|error| super::forwarded(&self.target.0.realm, error))?
                     .ok_or(Error::Heap)?
                     .configurable()
             };

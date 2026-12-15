@@ -201,6 +201,14 @@ impl Runtime<'_> {
         }
         let realm = self.realm();
         let space = &realm.space;
+        // Defining on a deferred namespace evaluates its module first, which
+        // the frame does before `DefinePropertyFinish`.
+        if space
+            .is_module_namespace(target.identity())
+            .map_err(|e| fail(self, e, site))?
+        {
+            return Ok(UNDEFINED);
+        }
         let parent = space
             .get_prototype_of(desc.0.id)
             .map_err(|e| fail(self, e, site))?;

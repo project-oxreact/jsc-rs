@@ -92,7 +92,8 @@ impl Runtime<'_> {
                     self.realm()
                         .space
                         .get_own_property(object.0.id, &key)
-                        .map_err(|_| Error::Heap)?
+                        // An uninitialized namespace export throws here.
+                        .map_err(|error| super::define_property::fail(self, error, site))?
                         .is_some_and(|property| property.enumerable())
                 }
             }

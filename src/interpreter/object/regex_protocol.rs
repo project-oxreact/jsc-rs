@@ -177,7 +177,8 @@ impl Runtime<'_> {
             (FlatInput, [input]) => Ok(R::String(shared_input(input)?)),
             (MatchText, [R::Object(rx), R::String(input), unicode]) => {
                 let index = rx.last_index(site.offset)?;
-                let Some(matched) = rx.regex_exec_match(input, index, site.offset)? else {
+                let subject = Subject::Flat(input.clone());
+                let Some(matched) = rx.regex_exec_match(&subject, index, site.offset)? else {
                     return Ok(Word::NULL.into());
                 };
                 if matched.index == matched.end {
@@ -188,7 +189,7 @@ impl Runtime<'_> {
                 Ok(R::String(input[matched.index..matched.end].into()))
             }
             (Exec, [R::Object(rx), input, index]) => {
-                let input = shared_input(input)?;
+                let input = Subject::new(input)?;
                 rx.regex_exec_at(&input, regex::to_length(index.to_number()), site.offset)
             }
             _ => Err(Error::Heap),

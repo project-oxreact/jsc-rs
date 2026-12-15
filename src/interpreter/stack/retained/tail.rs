@@ -27,7 +27,6 @@ enum Source {
     Undefined,
     Other,
     Parameter(usize),
-    Name(usize),
     Binding,
     Answer,
 }
@@ -71,7 +70,6 @@ impl Plan {
                         FIRST_CONSTANT_REGISTER.. => {
                             let i = (r - FIRST_CONSTANT_REGISTER) as usize;
                             match block.constants.get(i)? {
-                                RuntimeValue::String(_) => Source::Name(i),
                                 RuntimeValue::Scalar(w) if *w == Word::UNDEFINED => {
                                     Source::Undefined
                                 }
@@ -97,14 +95,12 @@ impl Plan {
                         return None;
                     }
                     match target {
-                        Callee::Host(host) if global.is_none() && count == 1 => {
-                            let (lexical, false) = host.read_global()? else {
+                        Callee::Host(host) if global.is_none() && count == 0 => {
+                            let (key, lexical, false) = host.read_global()? else {
                                 return None;
                             };
-                            let Source::Name(i) = slots[end - 1] else {
-                                return None;
-                            };
-                            let RuntimeValue::String(name) = block.constants.get(i)? else {
+                            let RuntimeValue::String(name) = block.constants.get(key as usize)?
+                            else {
                                 return None;
                             };
                             global = Some((PropertyKey::String(name.to_vec()), lexical));

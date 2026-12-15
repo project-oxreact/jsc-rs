@@ -1,0 +1,28 @@
+captures: bcd|b|c|d at 1048576 of 2097155
+named: d
+same input: true
+indices: 1048576,1048579;1048577,1048578
+long captures: 2097155 units|1048576 units|1048576 units at 0 of 2097155
+statics: 0,0,2097155,1048576,1048576,2097155
+contexts: 1048576,1048576,bcd
+context units: aaa,aaa
+global: 1048577,1048578,1048579 then 0
+past the end: null 0
+sticky: true 1048579
+sticky miss: false 0
+not global: true 7
+look-behind: d at 1048578 of 2097155
+negative look-behind: false
+look-ahead: a at 1048575 of 2097155
+backreference: bcdaaabcd|bcd at 1048576 of 1048585
+ignore case: abcd at 1048575 of 2097155
+alternation: cda|a at 1048577 of 2097155
+multiline: q at 1048577 of 2097155
+boundary: true false
+absent: false,false,false
+pairs: 2097153,true,false,true,false,false
+pair class: x😀|😀 at 1048576 of 2097153
+joined pair: aaaa|a at 0 of 2097154
+joined halves: true false
+lone at end: true 2097155
+own exec: false true 2097155

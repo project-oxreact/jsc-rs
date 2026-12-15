@@ -76,6 +76,9 @@ fn effects_and_exceptions_stay_on_the_interpreter_path() {
 fn fresh_literals_reduce_only_for_proven_own_data_and_exact_integers() {
     for source in [
         "(function(x){let o={q:x};for(let i=0;i<17;i++)o.q+=i;return o.q})",
+        "(function(x){let o={q:x};for(let i=1;i<=5;i++)o.q+=i;return o.q})",
+        "(function(x){let o={q:x};for(let i=1;6>i;i++)o.q+=i;return o.q})",
+        "(function(x){let o={q:x};for(let i=1;5>=i;i++)o.q+=i;return o.q})",
         "(function(x){let a=[3,x],s=0;for(let i=0;i<24;i++)s+=a[i&1];return s})",
     ] {
         let mut expected = Vec::new();

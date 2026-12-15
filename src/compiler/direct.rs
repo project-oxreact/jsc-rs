@@ -120,6 +120,8 @@ impl Compiler<'_> {
             child.chain_owner = Some(slot);
         }
         child.strict = function.strict;
+        child.optimizing_shape = !refs.accesses_properties;
+        child.unshared_locals = !refs.shares_locals;
         child.eval_context = refs.eval_context(self.eval_context);
         child.async_generator = function.is_async && function.is_generator;
         // Local functions inherit strict name resolution. A nested class

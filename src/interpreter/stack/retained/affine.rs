@@ -178,6 +178,24 @@ pub(super) fn compile<B>(block: &Block<B>) -> Option<Plan> {
                 pc = target()?;
                 continue;
             }
+            "op_jless" | "op_jnless" | "op_jlesseq" | "op_jnlesseq" | "op_jgreater"
+            | "op_jngreater" | "op_jgreatereq" | "op_jngreatereq" => {
+                // Fused comparisons are one instruction. Only known integer
+                // operands let us prove the branch independently of the call.
+                let lhs = read(reg()?)?.integer()?;
+                let rhs = read(reg()?)?.integer()?;
+                let taken = match name {
+                    "op_jless" | "op_jngreatereq" => lhs < rhs,
+                    "op_jlesseq" | "op_jngreater" => lhs <= rhs,
+                    "op_jgreater" | "op_jnlesseq" => lhs > rhs,
+                    "op_jgreatereq" | "op_jnless" => lhs >= rhs,
+                    _ => return None,
+                };
+                if taken {
+                    pc = target()?;
+                }
+                continue;
+            }
             "op_jfalse" | "op_jtrue" => {
                 let Item::Flag(v) = read(reg()?)? else {
                     return None;

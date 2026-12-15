@@ -502,6 +502,26 @@ fn borrow_or_stack_needle<'a>(
     None
 }
 
+/// `String.fromCharCode` and `String.fromCodePoint` of Numbers alone run no
+/// script, so the call needs no builtin frame and no second copy of its list.
+/// Anything else, a range error included, takes the frame.
+fn string_of_numbers(method: BuiltinFrame, args: &[RuntimeValue]) -> Option<RuntimeValue> {
+    let build = match method {
+        BuiltinFrame::FromCharCode => crate::strings::from_char_code,
+        BuiltinFrame::FromCodePoint => crate::strings::from_code_point,
+        _ => return None,
+    };
+    let numbers = args
+        .iter()
+        .map(|value| match value {
+            RuntimeValue::Scalar(word) => word.as_number(),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let units = build(&numbers).ok()?;
+    (units.len() <= crate::compiler::MAX_STRING_UNITS).then(|| RuntimeValue::String(units.into()))
+}
+
 /// Guarded fast path for plain primitive string `charAt`, `charCodeAt`,
 /// `codePointAt`, `slice`, and `concat` calls before entering a VM builtin
 /// frame.
@@ -515,6 +535,9 @@ pub(crate) fn try_string_method_call(
     receiver: &RuntimeValue,
     args: &[RuntimeValue],
 ) -> Result<Option<RuntimeValue>, Error> {
+    if let Some(value) = string_of_numbers(method, args) {
+        return Ok(Some(value));
+    }
     if !matches!(
         method,
         BuiltinFrame::StringCharAt

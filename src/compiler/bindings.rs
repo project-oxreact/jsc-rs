@@ -343,7 +343,7 @@ impl Compiler<'_> {
         }
         let inferred = if name == "*default*" { "default" } else { name };
         let target = if kind == DeclKind::Var && self.has_with(name) {
-            Some(self.resolve_object(name)?)
+            Some(self.resolve_target_object(name)?)
         } else {
             None
         };
@@ -372,7 +372,7 @@ impl Compiler<'_> {
         };
         if kind == DeclKind::Var {
             if self.dynamic_name(name) {
-                let object = self.resolve_object(name)?;
+                let object = self.resolve_target_object(name)?;
                 return self.write_object_name(name, object, value);
             }
             let Some(Binding::Local {
@@ -483,10 +483,9 @@ impl Compiler<'_> {
     pub(super) fn fresh_environment(&mut self) -> Result<()> {
         // A class with just fields still creates closures, even when the
         // parser's function arena is empty and the class is anonymous.
-        if self.argument_references.functions.is_empty()
-            && !self.block_names.has_classes
-            && !self.argument_references.direct_eval
-        {
+        let program_shares =
+            !self.argument_references.functions.is_empty() || self.argument_references.direct_eval;
+        if !self.block_names.has_classes && (self.unshared_locals || !program_shares) {
             return Ok(());
         }
         let index = self.environments.len();
@@ -764,7 +763,8 @@ impl Compiler<'_> {
         let offset = e.span.start.offset;
         match &e.kind {
             ExprKind::Identifier(name) if self.dynamic_name(name) => {
-                Ok(Target::Dynamic(name, offset, self.resolve_object(name)?))
+                let object = self.resolve_target_object(name)?;
+                Ok(Target::Dynamic(name, offset, object))
             }
             ExprKind::Identifier(name) => Ok(Target::Name(name, offset)),
             ExprKind::Member {
@@ -812,7 +812,11 @@ impl Compiler<'_> {
                     return self.initialize_name(decl.kind, &b.name, b.span.start.offset, item);
                 }
                 if self.dynamic_name(&b.name) {
-                    Target::Dynamic(&b.name, b.span.start.offset, self.resolve_object(&b.name)?)
+                    Target::Dynamic(
+                        &b.name,
+                        b.span.start.offset,
+                        self.resolve_target_object(&b.name)?,
+                    )
                 } else {
                     Target::Name(&b.name, b.span.start.offset)
                 }
@@ -1012,6 +1016,74 @@ impl Compiler<'_> {
         self.constant(Word::UNDEFINED)
     }
 
+    // Whether evaluating `id` leaves the local `name` of a function with
+    // unshared locals as it is.
+    fn leaves_local(p: &Program, id: ExprId, name: &str) -> bool {
+        match &p.expr(id).kind {
+            ExprKind::Number(_)
+            | ExprKind::String(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Null
+            | ExprKind::Identifier(_) => true,
+            ExprKind::Update { argument, .. } => {
+                matches!(&p.expr(*argument).kind, ExprKind::Identifier(other) if other != name)
+            }
+            _ => false,
+        }
+    }
+
+    // `local[key] = value` as a statement, where neither the key nor the value
+    // can rebind the local, which then needs no copy. A key that is already a
+    // primitive needs no conversion before the write.
+    fn assign_to_local_base(
+        &mut self,
+        p: &Program,
+        id: ExprId,
+        value: ExprId,
+        depth: u16,
+    ) -> Result<Option<i32>> {
+        let ExprKind::Member {
+            object,
+            property: parser::Property::Computed(key),
+            optional: false,
+        } = p.expr(id).kind
+        else {
+            return Ok(None);
+        };
+        let ExprKind::Identifier(name) = &p.expr(object).kind else {
+            return Ok(None);
+        };
+        if !self.unshared_locals
+            || !Self::leaves_local(p, key, name)
+            || !Self::leaves_local(p, value, name)
+        {
+            return Ok(None);
+        }
+        let Some(base) = self.try_direct_local(p, object)? else {
+            return Ok(None);
+        };
+        let primitive = matches!(
+            p.expr(key).kind,
+            ExprKind::Number(_) | ExprKind::String(_) | ExprKind::Update { .. }
+        );
+        let key = self.expr(p, key, depth)?;
+        // Nothing runs between the value and the write, so a local value needs
+        // no copy either.
+        let rhs = match self.try_direct_local(p, value)? {
+            Some(reg) => reg,
+            None => self.expr(p, value, depth)?,
+        };
+        let key = if primitive {
+            key
+        } else {
+            self.assignment_key(base, key)?
+        };
+        let span = (p.expr(id).span.start.offset, p.expr(value).span.end.offset);
+        self.expression_spans.insert(self.out.position(), span);
+        self.set_member((base, key), rhs, false)?;
+        Ok(Some(rhs))
+    }
+
     // A compound operation must first snapshot the old value, since the
     // RHS can call another function that writes the same slot.
     pub(super) fn assignment(
@@ -1089,6 +1161,60 @@ impl Compiler<'_> {
         Ok(result)
     }
 
+    // An expression whose value nothing reads.
+    pub(super) fn effect(&mut self, p: &Program, id: ExprId, depth: u16) -> Result<i32> {
+        // `inc` and `dec` convert their operand themselves, so a discarded
+        // update of a local needs neither a copy of the old value nor a
+        // separate conversion. Functions the optimizing tier can accept keep
+        // the separate form.
+        if let ExprKind::Update { op, argument, .. } = p.expr(id).kind
+            && self.fuses()
+            && let Some(reg) = self.update_in_place(p, argument)?
+        {
+            let name = if op == UpdateOp::Increment {
+                "op_inc"
+            } else {
+                "op_dec"
+            };
+            self.emit(name, &[Register(reg), Unsigned(0)])?;
+            return Ok(reg);
+        }
+        if let ExprKind::Assignment {
+            op: AssignOp::Assign,
+            target,
+            value,
+        } = p.expr(id).kind
+            && self.fuses()
+        {
+            let start = self.out.position();
+            let previous = self.mark_location(p.expr(id).divot);
+            let written = self.assign_to_local_base(p, target, value, depth)?;
+            self.mark_location(previous);
+            if let Some(result) = written {
+                self.expression_range(p, id, start)?;
+                return Ok(result);
+            }
+        }
+        self.expr(p, id, depth)
+    }
+
+    // The register of a mutable local of this frame, which an update can
+    // step without going through a copy.
+    fn update_in_place(&mut self, p: &Program, id: ExprId) -> Result<Option<i32>> {
+        let ExprKind::Identifier(name) = &p.expr(id).kind else {
+            return Ok(None);
+        };
+        if self.dynamic_name(name)
+            || !matches!(
+                self.binding(name),
+                Some(Binding::Local { slot, mutable: true }) if self.direct_local_reg(slot).is_some()
+            )
+        {
+            return Ok(None);
+        }
+        self.try_direct_local(p, id)
+    }
+
     pub(super) fn update(
         &mut self,
         p: &Program,
@@ -1112,6 +1238,25 @@ impl Compiler<'_> {
                     "{position} {operator} operator applied to value that is not a reference."
                 ),
             );
+        }
+        // A mutable local of this frame needs no copy: `to_numeric` leaves the
+        // primitive of an object in both registers, which `inc` cannot reject.
+        // The interpreter rejects an increment too large for a BigInt there.
+        if let Some(reg) = self.update_in_place(p, id)? {
+            let old = self.local()?;
+            self.emit(
+                "op_to_numeric",
+                &[Register(old), Register(reg), Unsigned(0)],
+            )?;
+            self.emit(
+                if op == UpdateOp::Increment {
+                    "op_inc"
+                } else {
+                    "op_dec"
+                },
+                &[Register(reg), Unsigned(0)],
+            )?;
+            return if prefix { self.snapshot(reg) } else { Ok(old) };
         }
         let target = self.target(p, id, depth)?;
         // `read_target` gives a copy, even of a local, and it must stay one:

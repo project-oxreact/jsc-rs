@@ -238,7 +238,7 @@ fn conditional_edges_and_boolean_phis() {
 #[test]
 fn refuse_environment_effects() {
     let script = graph(
-        "function f(a,b){let i=0;let x=1;let y=b;while(i<a){let t=x;x=y;y=t;i=i+1}return x-y}",
+        "function f(a,b){let i=0;let x=1;let y=b;while(i<a){let t=x;x=y;y=t;i=i+1;(()=>t)()}return x-y}",
     );
     assert!(
         matches!(ftl::lower_block(script.function_block(0).unwrap()),Err(Error::Cfg(dfg::CfgError::Analysis(jsc_rs::liveness::Error::Unsupported{opcode,..}))) if opcode.name=="op_create_lexical_environment")

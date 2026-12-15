@@ -72,16 +72,19 @@ impl Compiler<'_> {
     }
 
     /// The script path of a member call: use the BigInt lowering when the
-    /// resolved function is the primordial BigInt `toString`.
+    /// resolved function is the primordial BigInt `toString`. The value goes
+    /// into `result`.
     pub(super) fn bigint_to_string_script(
         &mut self,
         function: i32,
         inputs: &[i32],
         call: (usize, usize),
-    ) -> Result<i32> {
-        let result = self.local()?;
+        result: i32,
+    ) -> Result<()> {
         let ordinary = self.out.new_label();
         let done = self.out.new_label();
+        // Before any other register is taken, the function can serve as the
+        // argument window without a copy.
         let bigint = self.emit_call(
             Callee::Host(Host::IsPrimordialBigIntToString),
             &[function],
@@ -97,6 +100,6 @@ impl Compiler<'_> {
         let value = self.script_method(function, inputs, None, call)?;
         self.mov(result, value)?;
         self.out.bind(done)?;
-        Ok(result)
+        Ok(())
     }
 }

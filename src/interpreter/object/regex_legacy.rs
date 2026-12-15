@@ -30,7 +30,7 @@ pub(super) enum LegacyField {
 /// The last successful match's legacy static state for one realm.
 #[derive(Default)]
 pub(super) struct LegacyRegExpState {
-    input: Arc<[u16]>,
+    input: Subject,
     /// The value assigned through `RegExp.input` / `$_`, independent of the
     /// previous match's ranges until the next successful match replaces it.
     input_override: Option<Vec<u16>>,
@@ -42,12 +42,16 @@ pub(super) struct LegacyRegExpState {
 
 impl Realm {
     pub(super) fn record_legacy_match(&self, input: &[u16], matched: &ExecResult) {
-        self.record_shared_legacy_match(input.into(), matched)
+        self.record_shared_legacy_match(Arc::<[u16]>::from(input), matched)
     }
 
-    pub(super) fn record_shared_legacy_match(&self, input: Arc<[u16]>, matched: &ExecResult) {
+    pub(super) fn record_shared_legacy_match(
+        &self,
+        input: impl Into<Subject>,
+        matched: &ExecResult,
+    ) {
         let mut state = self.legacy_regexp.borrow_mut();
-        state.input = input;
+        state.input = input.into();
         state.input_override = None;
         state.last_match = Some((matched.index, matched.end));
         state.last_paren = if matched.captures.len() > 1 {
@@ -76,29 +80,24 @@ impl Realm {
     pub(super) fn legacy_value(&self, field: LegacyField) -> Result<Value, ObjError> {
         let state = self.legacy_regexp.borrow();
         let input = &state.input;
-        let units: &[u16] = match field {
-            LegacyField::Input => state.input_override.as_deref().unwrap_or(input),
-            LegacyField::LeftContext => state
-                .last_match
-                .map_or(&[][..], |(start, _)| &input[..start]),
-            LegacyField::RightContext => state.last_match.map_or(&[][..], |(_, end)| &input[end..]),
-            LegacyField::LastMatch => state
-                .last_match
-                .map_or(&[][..], |(start, end)| &input[start..end]),
-            LegacyField::LastParen => state
-                .last_paren
-                .map_or(&[][..], |(start, end)| &input[start..end]),
-            LegacyField::Capture(index) => state
-                .captures
-                .get(index)
-                .copied()
-                .flatten()
-                .map_or(&[][..], |(start, end)| &input[start..end]),
+        let span = match field {
+            LegacyField::Input => state.input_override.is_none().then_some((0, input.len())),
+            LegacyField::LeftContext => state.last_match.map(|(start, _)| (0, start)),
+            LegacyField::RightContext => state.last_match.map(|(_, end)| (end, input.len())),
+            LegacyField::LastMatch => state.last_match,
+            LegacyField::LastParen => state.last_paren,
+            LegacyField::Capture(index) => state.captures.get(index).copied().flatten(),
+        };
+        let stored = match (field, &state.input_override, span) {
+            (LegacyField::Input, Some(units), _) => StoredString::Flat(Arc::from(&units[..])),
+            (_, _, Some((start, end))) => input
+                .stored(start, end)
+                // A recorded span lies within its own input.
+                .map_err(|_| ObjError::NotAnObject)?,
+            _ => StoredString::Flat(Arc::default()),
         };
         let id = self.space.new_object(None)?;
-        self.strings
-            .borrow_mut()
-            .insert(id, StoredString::Flat(Arc::from(units)));
+        self.strings.borrow_mut().insert(id, stored);
         Ok(id)
     }
 }

@@ -223,7 +223,7 @@ impl Trap {
                 let prop = realm
                     .space
                     .get_own_property(self.target.identity(), &self.args[0].key()?)
-                    .map_err(|_| Error::Heap)?;
+                    .map_err(|error| super::forwarded(realm, error))?;
                 Word::from_bool(prop.is_some_and(|p| query == Query::Has || p.enumerable())).into()
             }
             Kind::Receiver { ref value, strict } => {

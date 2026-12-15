@@ -186,11 +186,17 @@ impl super::Runtime<'_> {
         let realm = &object.0.realm;
         let mut current = object.0.id;
         loop {
+            // A namespace takes the same path: listing a deferred one
+            // evaluates its module, which only `Reflect.ownKeys` can do.
             if realm
                 .space
                 .proxy_slots(current)
                 .map_err(|_| Error::Heap)?
                 .is_some()
+                || realm
+                    .space
+                    .is_module_namespace(current)
+                    .map_err(|_| Error::Heap)?
             {
                 return Ok(Word::TRUE.into());
             }
@@ -209,7 +215,13 @@ impl super::Runtime<'_> {
     /// for-in key list. A proxy contributes every own string key, matching its
     /// `getOwnPropertyNames` snapshot; an ordinary object contributes only
     /// enumerable keys, as its structure can decide without a trap.
-    pub(crate) fn for_in_append_keys(&self, raw: &R, own: &R, object: &R) -> Result<R, Error> {
+    pub(crate) fn for_in_append_keys(
+        &self,
+        raw: &R,
+        own: &R,
+        object: &R,
+        site: super::Site<'_>,
+    ) -> Result<R, Error> {
         let R::Object(raw) = raw else {
             return Err(Error::Heap);
         };
@@ -232,10 +244,11 @@ impl super::Runtime<'_> {
             }
             if !proxy {
                 let key = value.key()?;
-                if !space
+                // An uninitialized namespace export throws here.
+                let enumerable = space
                     .lists_own_property(object.0.id, &key)
-                    .map_err(|_| Error::Heap)?
-                {
+                    .map_err(|error| super::define_property::fail(self, error, site))?;
+                if !enumerable {
                     continue;
                 }
             }

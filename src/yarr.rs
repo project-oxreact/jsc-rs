@@ -132,10 +132,13 @@ use std::fmt::{self, Display, Formatter};
 use std::sync::Mutex;
 
 mod bytecode;
+mod input;
 mod jit;
 mod jit_codegen;
 mod jit_decode;
 mod prefilter;
+
+pub use input::{Input, MAX_SEGMENTED_LENGTH, Segments};
 
 /// The same source-size limit as `YarrParser::maxPatternSize`.
 const MAX_PATTERN_SIZE: usize = 1024 * 1024;
@@ -846,7 +849,7 @@ fn group_name_code_point(pattern: &[u16], index: usize) -> Option<(u32, usize)> 
 
 /// Decode one input code point. In Unicode mode a surrogate pair is one code
 /// point; otherwise every UTF-16 code unit is its own value.
-fn code_point_at(input: &[u16], position: usize, unicode: bool) -> Option<(u32, usize)> {
+fn code_point_at(input: Input<'_>, position: usize, unicode: bool) -> Option<(u32, usize)> {
     let first = *input.get(position)?;
     if unicode {
         if position > 0 && is_low_surrogate(first) && is_high_surrogate(input[position - 1]) {
@@ -862,7 +865,7 @@ fn code_point_at(input: &[u16], position: usize, unicode: bool) -> Option<(u32, 
     Some((u32::from(first), 1))
 }
 
-fn advance_position(input: &[u16], position: usize, unicode: bool) -> usize {
+fn advance_position(input: Input<'_>, position: usize, unicode: bool) -> usize {
     if unicode
         && position < input.len()
         && is_high_surrogate(input[position])
@@ -877,7 +880,7 @@ fn advance_position(input: &[u16], position: usize, unicode: bool) -> usize {
 }
 
 /// Decode one input code point ending just before `position`.
-fn code_point_before(input: &[u16], position: usize, unicode: bool) -> Option<(u32, usize)> {
+fn code_point_before(input: Input<'_>, position: usize, unicode: bool) -> Option<(u32, usize)> {
     let last = *input.get(position.checked_sub(1)?)?;
     if unicode && is_low_surrogate(last) && position >= 2 && is_high_surrogate(input[position - 2])
     {
@@ -3004,13 +3007,29 @@ impl Regex {
     /// positions where the compiled body cannot begin, without changing
     /// captures or backtracking order.
     pub fn exec_from(&self, input: &[u16], start: usize) -> Result<Option<Match>, MatchError> {
+        self.exec_from_impl(Input::Flat(input), start)
+            .map(|(matched, _)| matched)
+    }
+
+    /// [`Self::exec`] over a subject that may be segmented. A segmented one
+    /// is read by the reference matcher, under the same limits.
+    pub fn exec_input(
+        &self,
+        input: Input<'_>,
+        last_index: usize,
+    ) -> Result<Option<Match>, MatchError> {
+        let start = if self.program.flags.global || self.program.flags.sticky {
+            last_index
+        } else {
+            0
+        };
         self.exec_from_impl(input, start)
             .map(|(matched, _)| matched)
     }
 
     fn exec_from_impl(
         &self,
-        input: &[u16],
+        input: Input<'_>,
         start: usize,
     ) -> Result<(Option<Match>, u64), MatchError> {
         self.exec_from_with(input, start, true)
@@ -3022,18 +3041,18 @@ impl Regex {
         input: &[u16],
         start: usize,
     ) -> Result<Option<Match>, MatchError> {
-        self.exec_from_with(input, start, false)
+        self.exec_from_with(Input::Flat(input), start, false)
             .map(|(matched, _)| matched)
     }
 
     #[cfg(test)]
     fn steps_for(&self, input: &[u16], start: usize) -> Result<(Option<Match>, u64), MatchError> {
-        self.exec_from_with(input, start, true)
+        self.exec_from_with(Input::Flat(input), start, true)
     }
 
     fn exec_from_with(
         &self,
-        input: &[u16],
+        input: Input<'_>,
         start: usize,
         use_prefilter: bool,
     ) -> Result<(Option<Match>, u64), MatchError> {
@@ -3048,7 +3067,12 @@ impl Regex {
             let mut counters = self.lock_counters();
             counters.codegen.fallbacks = counters.codegen.fallbacks.saturating_add(1);
         }
-        if let Some(code) = &self.codegen {
+        // The compiled engines read one slice.
+        let flat = match input {
+            Input::Flat(units) => Some(units),
+            Input::Segmented(_) => None,
+        };
+        if let (Some(code), Some(input)) = (&self.codegen, flat) {
             match self.search_codegen_utf16(input, start, steps, code, sticky, use_prefilter) {
                 Ok((matched, used)) => {
                     self.record_execution(JitExecution::CodegenArm64);
@@ -3072,7 +3096,7 @@ impl Regex {
             let mut counters = self.lock_counters();
             counters.jit.fallbacks = counters.jit.fallbacks.saturating_add(1);
         }
-        if let Some(plan) = &self.jit {
+        if let (Some(plan), Some(input)) = (&self.jit, flat) {
             let remaining = self.limits.max_steps.saturating_sub(steps);
             match plan.search(input, start, remaining, self.limits.max_stack_depth, sticky) {
                 Ok(result) => {
@@ -3140,7 +3164,7 @@ impl Regex {
             }
         }
 
-        self.record_execution(if self.bytecode.is_some() {
+        self.record_execution(if self.bytecode.is_some() && flat.is_some() {
             JitExecution::Bytecode
         } else {
             JitExecution::Reference
@@ -3158,7 +3182,7 @@ impl Regex {
 
     fn search_from_with_steps(
         &self,
-        input: &[u16],
+        input: Input<'_>,
         start: usize,
         mut steps: u64,
         use_prefilter: bool,
@@ -3239,7 +3263,7 @@ impl Regex {
         let result = loop {
             if let Some(plan) = prefilter {
                 let remaining = self.limits.max_steps.saturating_sub(steps);
-                let next = plan.next_candidate(input, position, remaining, sticky);
+                let next = plan.next_candidate(Input::Flat(input), position, remaining, sticky);
                 steps = steps.saturating_add(next.skipped);
                 skipped = skipped.saturating_add(next.skipped);
                 if next.exhausted {
@@ -3525,9 +3549,9 @@ impl Regex {
         }
         let units: Vec<u16> = input.iter().map(|&byte| u16::from(byte)).collect();
         let result = if sticky {
-            self.match_at(&units, candidate, &mut steps)
+            self.match_at(Input::Flat(&units), candidate, &mut steps)
         } else {
-            self.search_from_with_steps(&units, candidate, steps, false)
+            self.search_from_with_steps(Input::Flat(&units), candidate, steps, false)
                 .map(|(matched, _)| matched)
         };
         if active {
@@ -3549,11 +3573,11 @@ impl Regex {
 
     fn match_at(
         &self,
-        input: &[u16],
+        input: Input<'_>,
         start: usize,
         steps: &mut u64,
     ) -> Result<Option<Match>, MatchError> {
-        if let Some(bytecode) = &self.bytecode {
+        if let (Some(bytecode), Input::Flat(input)) = (&self.bytecode, input) {
             return bytecode.match_at(input, start, steps, self.limits);
         }
         self.match_at_reference(input, start, steps)
@@ -3561,7 +3585,7 @@ impl Regex {
 
     fn match_at_reference(
         &self,
-        input: &[u16],
+        input: Input<'_>,
         start: usize,
         steps: &mut u64,
     ) -> Result<Option<Match>, MatchError> {
@@ -3847,7 +3871,12 @@ impl Program {
         }
     }
 
-    fn atom(&self, input: &[u16], position: usize, direction: Direction) -> Option<(u32, usize)> {
+    fn atom(
+        &self,
+        input: Input<'_>,
+        position: usize,
+        direction: Direction,
+    ) -> Option<(u32, usize)> {
         match direction {
             Direction::Forward => {
                 let (code_point, width) = code_point_at(input, position, self.flags.unicode)?;
@@ -4239,7 +4268,7 @@ impl Program {
 
     fn backreference_input_end(
         &self,
-        input: &[u16],
+        input: Input<'_>,
         ignore_case: bool,
         context: &mut Context<'_>,
         begin: usize,
@@ -4516,7 +4545,7 @@ impl Program {
     fn single_end(
         &self,
         body: &Node,
-        input: &[u16],
+        input: Input<'_>,
         position: usize,
         ignore_case: bool,
         dot_all: bool,
@@ -4562,7 +4591,7 @@ fn clear_captures(context: &mut Context<'_>, span: Option<(usize, usize)>) -> bo
 }
 
 struct Context<'a> {
-    input: &'a [u16],
+    input: Input<'a>,
     captures: Vec<CaptureSlot>,
     ignore_case: bool,
     multiline: bool,

@@ -17,6 +17,11 @@ pub(super) struct FunctionReferences {
     derived: bool,
     static_method: bool,
     pub(super) kind: FunctionKind,
+    /// The body accesses a property, which the optimizing tier does not admit.
+    pub(super) accesses_properties: bool,
+    /// The body holds code that can write this activation's locals: a
+    /// function, a class member or field, or a direct eval.
+    pub(super) shares_locals: bool,
 }
 
 impl FunctionReferences {
@@ -38,6 +43,8 @@ impl FunctionReferences {
 pub(super) struct References {
     pub(super) templates: HashMap<ExprId, interpreter::TemplateSite>,
     pub(super) direct_eval: bool,
+    /// Source offsets of the direct eval calls, in order.
+    pub(super) eval_calls: Vec<usize>,
     pub(super) dynamic: bool,
     pub(super) functions: Vec<FunctionReferences>,
     pub(super) block_arguments: HashSet<usize>,
@@ -68,6 +75,40 @@ fn method_kind(
     }
 }
 
+// Mark every function whose body holds code that can write its locals: a
+// function of any kind (an arrow included), a class field initializer or static
+// block, or a direct eval. A site belongs to the innermost function around it.
+fn mark_shared_locals(
+    p: &Program,
+    needed: &mut [FunctionReferences],
+    eval_calls: &[usize],
+    initializers: &[usize],
+) {
+    // A site that is not a function sorts before a function at the same offset.
+    let mut sites: Vec<(usize, Option<(usize, usize)>)> = eval_calls
+        .iter()
+        .chain(initializers)
+        .map(|&offset| (offset, None))
+        .collect();
+    for index in 0..p.functions.len() {
+        let span = p.function(parser::FunctionId(index)).span;
+        sites.push((span.start.offset, Some((span.end.offset, index))));
+    }
+    sites.sort_unstable_by_key(|&(offset, function)| (offset, function.is_some()));
+    let mut enclosing: Vec<(usize, usize)> = Vec::new();
+    for (offset, function) in sites {
+        while enclosing.last().is_some_and(|&(end, _)| end <= offset) {
+            enclosing.pop();
+        }
+        if let Some(&(_, outer)) = enclosing.last() {
+            needed[outer].shares_locals = true;
+        }
+        if let Some(entry) = function {
+            enclosing.push(entry);
+        }
+    }
+}
+
 // Associate each use with the innermost ordinary function. Arrows do
 // not introduce arguments. A block shadow can still cause an extra copy,
 // but nested ordinary functions never force one on their callers.
@@ -88,9 +129,12 @@ pub(super) fn references(p: &Program) -> References {
         NewTarget,
         Super,
         Eval,
+        Member,
     }
     let mut events = Vec::new();
     let mut direct_eval = false;
+    let mut eval_calls = Vec::new();
+    let mut initializers = Vec::new();
     for expr in &p.expressions {
         match &expr.kind {
             // A dynamic source can reference any implicit binding,
@@ -101,6 +145,7 @@ pub(super) fn references(p: &Program) -> References {
                 ..
             } if matches!(&p.expr(*callee).kind, ExprKind::Identifier(name) if name == "eval") => {
                 direct_eval = true;
+                eval_calls.push(expr.span.start.offset);
                 events.push((expr.span.start.offset, Event::Eval));
                 events.push((expr.span.start.offset, Event::Arguments));
                 events.push((expr.span.start.offset, Event::Receiver));
@@ -109,6 +154,7 @@ pub(super) fn references(p: &Program) -> References {
             ExprKind::Identifier(name) if name == "arguments" => {
                 events.push((expr.span.start.offset, Event::Arguments))
             }
+            ExprKind::Member { .. } => events.push((expr.span.start.offset, Event::Member)),
             ExprKind::Super => events.push((expr.span.start.offset, Event::Super)),
             ExprKind::NewTarget => events.push((expr.span.start.offset, Event::NewTarget)),
             ExprKind::This => events.push((expr.span.start.offset, Event::Receiver)),
@@ -172,6 +218,7 @@ pub(super) fn references(p: &Program) -> References {
                     // A field initializer has its own this, super and
                     // new.target. Its computed key stays in the outer scope.
                     let span = p.expr(*id).span;
+                    initializers.push(span.start.offset);
                     events.push((
                         span.start.offset,
                         Event::Initializer(span.end.offset, Owner::Field),
@@ -180,6 +227,7 @@ pub(super) fn references(p: &Program) -> References {
                 }
                 ClassElementKind::StaticBlock(_) => {
                     let span = element.span;
+                    initializers.push(span.start.offset);
                     events.push((
                         span.start.offset,
                         Event::Initializer(span.end.offset, Owner::StaticBlock(span.start.offset)),
@@ -195,6 +243,7 @@ pub(super) fn references(p: &Program) -> References {
             events.push((start, Event::Enter(id)));
         }
     }
+    eval_calls.sort_unstable();
     // An initializer can start at the exact offset of a reference or function.
     events.sort_unstable_by_key(|(pos, event)| (*pos, !matches!(event, Event::Initializer(..))));
     let mut enclosing = Vec::new();
@@ -208,6 +257,7 @@ pub(super) fn references(p: &Program) -> References {
                 enclosing.push((p.function(id).span.end.offset, Owner::Function(id)))
             }
             (Event::Initializer(end, owner), _) => enclosing.push((end, owner)),
+            (Event::Member, Some(Owner::Function(id))) => needed[id.0].accesses_properties = true,
             (Event::Eval, Some(Owner::Function(id))) => {
                 let refs = &mut needed[id.0];
                 refs.uses_super |= refs.object_method || refs.kind.is_class_member();
@@ -226,10 +276,12 @@ pub(super) fn references(p: &Program) -> References {
             _ => {}
         }
     }
+    mark_shared_locals(p, &mut needed, &eval_calls, &initializers);
     References {
         templates: super::templates::sites(p),
         functions: needed,
         direct_eval,
+        eval_calls,
         dynamic: global_receiver || dynamic_names::observes_bindings(p),
         block_arguments,
     }

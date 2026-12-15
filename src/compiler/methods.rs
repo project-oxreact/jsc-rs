@@ -89,53 +89,6 @@ impl Compiler<'_> {
         }
         let grouped = *callee != member;
         let spread = spread::contains(p, arguments);
-        // `String.fromCharCode` of one or two numbers through the realm's own
-        // function has no observable step between the arguments and the string.
-        if matches!(arguments.len(), 1 | 2)
-            && !spread
-            && !grouped
-            && !*optional
-            && !*optional_base
-            && matches!(&p.expr(*object).kind, ExprKind::Identifier(name) if name == "String")
-            && matches!(property, Property::Named(name) if name == "fromCharCode")
-        {
-            let value = self.expr(p, *object, depth)?;
-            let receiver = self.snapshot(value)?;
-            let key = self.constant(RuntimeValue::text("fromCharCode"))?;
-            let method = self.get_member((receiver, key))?;
-            // The receiver, then every argument, as the slow call takes them.
-            let mut inputs = vec![receiver];
-            for &argument in arguments {
-                let value = self.expr(p, argument, depth)?;
-                inputs.push(self.snapshot(value)?);
-            }
-            let mut guard = inputs.clone();
-            guard[0] = method;
-            let direct = self.emit_call(
-                Callee::Host(Host::FromCharCodeIsDirect),
-                &guard,
-                call,
-                false,
-            )?;
-            let result = self.local()?;
-            let slow = self.out.new_label();
-            let done = self.out.new_label();
-            self.out
-                .branch(opcode("op_jfalse"), &[Register(direct)], slow)?;
-            let made = self.emit_call(
-                Callee::Host(Host::StringFromCharCode),
-                &inputs[1..],
-                call,
-                false,
-            )?;
-            self.mov(result, made)?;
-            self.out.branch(opcode("op_jmp"), &[], done)?;
-            self.out.bind(slow)?;
-            let made = self.script_method(method, &inputs, None, call)?;
-            self.mov(result, made)?;
-            self.out.bind(done)?;
-            return Ok(result);
-        }
         let virtual_push_spread = spread
             && matches!(
                 host,
@@ -496,20 +449,21 @@ impl Compiler<'_> {
         };
         self.out.branch(opcode("op_jmp"), &[], done)?;
         self.out.bind(script)?;
-        let value = if let Host::StringMethod(
+        if let Host::StringMethod(
             method @ (StringMethod::At
             | StringMethod::Includes
             | StringMethod::IndexOf
             | StringMethod::LastIndexOf),
         ) = host
         {
-            self.typed_offset_script_fallback(method, function, &inputs, call)?
+            let value = self.typed_offset_script_fallback(method, function, &inputs, call)?;
+            self.mov(result, value)?;
         } else if matches!(host, Host::StringMethod(StringMethod::ToString)) {
-            self.bigint_to_string_script(function, &inputs, call)?
+            self.bigint_to_string_script(function, &inputs, call, result)?;
         } else {
-            self.script_method(function, &inputs, None, call)?
-        };
-        self.mov(result, value)?;
+            let value = self.script_method(function, &inputs, None, call)?;
+            self.mov(result, value)?;
+        }
         if let Some(intrinsic) = intrinsic {
             self.out.branch(opcode("op_jmp"), &[], done)?;
             self.out.bind(intrinsic)?;
@@ -1079,6 +1033,16 @@ impl Compiler<'_> {
                 if matches!(
                     Self::spelled_key(p, property).as_deref(),
                     Some("replace" | "replaceAll" | "search" | "match" | "split" | "matchAll")
+                ) =>
+            {
+                false
+            }
+            // `String.prototype` has none of these, so the call of the missing
+            // property throws like any other.
+            ExprKind::String(_)
+                if matches!(
+                    Self::spelled_key(p, property).as_deref(),
+                    Some("keys" | "values" | "entries")
                 ) =>
             {
                 false

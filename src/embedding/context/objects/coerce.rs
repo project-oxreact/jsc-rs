@@ -86,6 +86,11 @@ impl OpaqueJSContext {
 
     /// The handle of `value` as an object: itself, or its wrapper.
     pub(in crate::embedding) fn as_receiver(&self, value: usize) -> Result<usize, Failure> {
+        // The dispatcher supplies the rooted global for a plain host call.
+        // Its identity already proves it is an object in this context.
+        if self.is_global(value) {
+            return Ok(value);
+        }
         match self.decode(value).ok_or(Failure::Unsupported)? {
             Value::Object(_) | Value::Exception(_) => Ok(value),
             Value::Null | Value::Undefined => Ok(0),

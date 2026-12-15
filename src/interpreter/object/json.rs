@@ -525,7 +525,12 @@ impl super::Runtime<'_> {
                 .is_some()
                 || realm.bigints.borrow().contains_key(&cell)
                 || realm.is_wasm_function_cell(cell)
-                || realm.is_boxed(cell) =>
+                || realm.is_boxed(cell)
+                // Listing a deferred namespace evaluates its module.
+                || realm
+                    .space
+                    .is_module_namespace(cell)
+                    .map_err(|_| Error::Heap)? =>
             {
                 Node::Observable
             }

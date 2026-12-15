@@ -255,7 +255,7 @@ impl Runtime<'_> {
         }
         let own = space
             .get_own_property(target.0.id, &key)
-            .map_err(|_| Error::Heap)?;
+            .map_err(|error| super::proxy::forwarded(self.realm(), error))?;
         Ok(match own {
             // Its descriptor would call the class, which a listing does not.
             Some(property) if !property.enumerable() => Word::UNDEFINED,

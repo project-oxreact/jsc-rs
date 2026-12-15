@@ -66,7 +66,8 @@
 //! position is counted exactly once.
 
 use super::{
-    Flags, Node, PrefilterKind, canonicalize, canonically_equivalent, is_line_terminator, min_width,
+    Flags, Input, Node, PrefilterKind, canonicalize, canonically_equivalent, is_line_terminator,
+    min_width,
 };
 
 /// Maximum number of units in a compiled first-character set.
@@ -183,7 +184,7 @@ impl Plan {
     /// charges the candidate itself when it runs the matcher.
     pub(super) fn next_candidate(
         &self,
-        input: &[u16],
+        input: Input<'_>,
         start: usize,
         remaining: u64,
         sticky: bool,
@@ -297,7 +298,13 @@ fn insert_unique(values: &mut Vec<u16>, value: u16) {
     }
 }
 
-fn next_start(input: &[u16], start: usize, remaining: u64, sticky: bool, multiline: bool) -> Next {
+fn next_start(
+    input: Input<'_>,
+    start: usize,
+    remaining: u64,
+    sticky: bool,
+    multiline: bool,
+) -> Next {
     let is_line_start = |position: usize| {
         position == 0
             || (position <= input.len() && is_line_terminator(u32::from(input[position - 1])))
@@ -336,7 +343,7 @@ fn next_start(input: &[u16], start: usize, remaining: u64, sticky: bool, multili
 }
 
 fn next_first(
-    input: &[u16],
+    input: Input<'_>,
     start: usize,
     remaining: u64,
     sticky: bool,
@@ -350,11 +357,8 @@ fn next_first(
     }
     let available = input.len() - start;
     let limit = available.min(remaining.min(usize::MAX as u64) as usize);
-    match input[start..start + limit]
-        .iter()
-        .position(|&unit| set.contains(unit))
-    {
-        Some(offset) => Next::candidate(start + offset, offset as u64),
+    match input.find(start, start + limit, |unit| set.contains(unit)) {
+        Some(found) => Next::candidate(found, (found - start) as u64),
         None => {
             let skipped = limit as u64;
             let exhausted = skipped >= remaining && start + limit < input.len();
@@ -364,7 +368,7 @@ fn next_first(
 }
 
 fn next_literal(
-    input: &[u16],
+    input: Input<'_>,
     start: usize,
     remaining: u64,
     sticky: bool,
@@ -396,13 +400,10 @@ fn next_literal(
             return Next::none(skipped, true);
         }
         let limit = available.min(budget.min(usize::MAX as u64) as usize);
-        match input[position..position + limit]
-            .iter()
-            .position(|&unit| first.contains(unit))
-        {
-            Some(offset) => {
-                skipped += offset as u64;
-                position += offset;
+        match input.find(position, position + limit, |unit| first.contains(unit)) {
+            Some(found) => {
+                skipped += (found - position) as u64;
+                position = found;
                 if literal_matches(input, position, units, ignore_case) {
                     return Next::candidate(position, skipped);
                 }
@@ -421,16 +422,26 @@ fn next_literal(
     }
 }
 
-fn literal_matches(input: &[u16], start: usize, units: &[u16], ignore_case: bool) -> bool {
-    let Some(window) = input.get(start..start + units.len()) else {
+fn literal_matches(input: Input<'_>, start: usize, units: &[u16], ignore_case: bool) -> bool {
+    if start + units.len() > input.len() {
         return false;
-    };
-    if ignore_case {
-        window.iter().zip(units).all(|(&actual, &expected)| {
+    }
+    let matches = |actual: u16, expected: u16| {
+        if ignore_case {
             canonically_equivalent(u32::from(actual), u32::from(expected), false)
-        })
-    } else {
-        window == units
+        } else {
+            actual == expected
+        }
+    };
+    match input {
+        Input::Flat(input) => input[start..start + units.len()]
+            .iter()
+            .zip(units)
+            .all(|(&actual, &expected)| matches(actual, expected)),
+        Input::Segmented(_) => units
+            .iter()
+            .enumerate()
+            .all(|(offset, &expected)| matches(input[start + offset], expected)),
     }
 }
 
@@ -794,7 +805,7 @@ fn requires_start(node: &Node) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Flags, Regex};
+    use super::super::{Flags, Input, Regex};
     use super::*;
 
     fn make_plan(pattern: &str, flags: &str) -> Plan {
@@ -807,7 +818,7 @@ mod tests {
     }
 
     fn next(plan: &Plan, input: &str, start: usize, remaining: u64) -> Next {
-        plan.next_candidate(&units(input), start, remaining, false)
+        plan.next_candidate(Input::Flat(&units(input)), start, remaining, false)
     }
 
     #[test]
@@ -916,11 +927,11 @@ mod tests {
         let plan = make_plan("a|b", "");
         let input = units("xb");
         assert_eq!(
-            plan.next_candidate(&input, 0, 100, true),
+            plan.next_candidate(Input::Flat(&input), 0, 100, true),
             Next::none(0, false)
         );
         assert_eq!(
-            plan.next_candidate(&input, 1, 100, true),
+            plan.next_candidate(Input::Flat(&input), 1, 100, true),
             Next::candidate(1, 0)
         );
     }

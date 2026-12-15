@@ -88,7 +88,7 @@ impl Compiler<'_> {
             )?;
             keys.push(key);
         }
-        self.prepare_vars(p, body)?;
+        self.prepare_vars(p, body, None)?;
         for key in keys {
             self.emit_call(
                 Callee::Host(Host::DefineLexical(true)),
@@ -124,12 +124,33 @@ impl Compiler<'_> {
         Ok(())
     }
 
-    pub(super) fn prepare_vars(&mut self, p: &Program, body: &[StmtId]) -> Result<()> {
+    /// Whether a sloppy direct eval can add a variable to this function.
+    /// Only one inside its own source can: an eval in another function
+    /// declares into that function, and one in the script into the global
+    /// object, which every lookup reaches anyway.
+    fn may_declare_by_eval(&self, p: &Program, owner: Option<parser::FunctionId>) -> bool {
+        match owner {
+            Some(id) if self.base != 0 => {
+                let span = p.function(id).span;
+                let calls = &self.argument_references.eval_calls;
+                let first = calls.partition_point(|&at| at < span.start.offset);
+                calls.get(first).is_some_and(|&at| at < span.end.offset)
+            }
+            _ => self.argument_references.direct_eval,
+        }
+    }
+
+    pub(super) fn prepare_vars(
+        &mut self,
+        p: &Program,
+        body: &[StmtId],
+        owner: Option<parser::FunctionId>,
+    ) -> Result<()> {
         // The write scan also sees block locals and parameters. A candidate
         // alone doesn't require a global object in the entry block.
         if !self.eval
             && ((self.base == 0 && self.functions.dynamic_globals)
-                || (!self.strict && self.argument_references.direct_eval))
+                || (!self.strict && self.may_declare_by_eval(p, owner)))
         {
             self.enter_var_object()?;
         }
@@ -360,7 +381,7 @@ impl Compiler<'_> {
         }
         let undefined = self.constant(Word::UNDEFINED)?;
         let receiver = self.snapshot(undefined)?;
-        let object = self.resolve_reference(name, Some(receiver))?;
+        let object = self.resolve_reference(name, Some(receiver), false)?;
         let function = self.read_object_name(name, offset, object, false)?;
         Ok((function, Some(receiver)))
     }
@@ -495,7 +516,13 @@ impl Compiler<'_> {
     // Resolve before the RHS. A call on the RHS may itself add a closer
     // binding. An undefined register means continue with static resolution.
     pub(super) fn resolve_object(&mut self, name: &str) -> Result<i32> {
-        self.resolve_reference(name, None)
+        self.resolve_reference(name, None, false)
+    }
+
+    /// The same for a reference that only `read_object_name` and
+    /// `write_object_name` use, which reach a guarded global without it.
+    pub(super) fn resolve_target_object(&mut self, name: &str) -> Result<i32> {
+        self.resolve_reference(name, None, true)
     }
 
     /// Fused `ScriptLexicals` + `HasProperty` + `Get` for an ordinary global
@@ -525,24 +552,33 @@ impl Compiler<'_> {
             }
             _ => {}
         }
+        // The call names a constant, so no argument is copied into its frame.
         let key = self.constant(RuntimeValue::text(name))?;
         self.emit_call(
             Callee::Host(Host::ReadGlobal {
+                key: (key - FIRST_CONSTANT_REGISTER) as u32,
                 check_lexical,
                 typeof_,
             }),
-            &[key],
+            &[],
             (0, 0),
             false,
         )
         .map(Some)
     }
 
-    fn resolve_reference(&mut self, name: &str, receiver: Option<i32>) -> Result<i32> {
+    fn resolve_reference(
+        &mut self,
+        name: &str,
+        receiver: Option<i32>,
+        target_only: bool,
+    ) -> Result<i32> {
         let result = self.local()?;
         let done = self.out.new_label();
         if let Some((global, guard)) = self.global_guard(name) {
-            self.mov(result, global)?;
+            if !target_only {
+                self.mov(result, global)?;
+            }
             self.out
                 .branch(opcode("op_jtrue"), &[Register(guard)], done)?;
         }
@@ -625,10 +661,13 @@ impl Compiler<'_> {
     ) -> Result<i32> {
         let fallback = self.out.new_label();
         let done = self.out.new_label();
-        let access = self.out.new_label();
-        if let Some((_, guard)) = self.global_guard(name) {
+        // As for a store, a guarded global is read from the global object,
+        // on a path after the general one.
+        let guarded = self.global_guard(name);
+        let fast = self.out.new_label();
+        if let Some((_, guard)) = guarded {
             self.out
-                .branch(opcode("op_jtrue"), &[Register(guard)], access)?;
+                .branch(opcode("op_jtrue"), &[Register(guard)], fast)?;
         }
         self.out
             .branch(opcode("op_jfalse"), &[Register(object)], fallback)?;
@@ -660,7 +699,6 @@ impl Compiler<'_> {
                 false,
             )?;
         }
-        self.out.bind(access)?;
         let result = self.get_member((object, key))?;
         self.out.branch(opcode("op_jmp"), &[], done)?;
         self.out.bind(fallback)?;
@@ -672,7 +710,25 @@ impl Compiler<'_> {
             _ => self.missing_in_default(name)?,
         };
         self.mov(result, value)?;
-        self.out.bind(done)?;
+        if let Some((global, _)) = guarded {
+            let end = self.out.new_label();
+            self.out.branch(opcode("op_jmp"), &[], end)?;
+            self.out.bind(fast)?;
+            let key = self.constant(RuntimeValue::text(name))?;
+            self.emit(
+                "op_get_by_val",
+                &[
+                    Register(result),
+                    Register(global),
+                    Register(key),
+                    Unsigned(0),
+                ],
+            )?;
+            self.out.bind(done)?;
+            self.out.bind(end)?;
+        } else {
+            self.out.bind(done)?;
+        }
         Ok(result)
     }
 
@@ -680,10 +736,14 @@ impl Compiler<'_> {
         let fallback = self.out.new_label();
         let done = self.out.new_label();
         let key = self.constant(RuntimeValue::text(name))?;
-        let access = self.out.new_label();
-        if let Some((_, guard)) = self.global_guard(name) {
+        // A guarded global is the script's own var, so it goes to the global
+        // object with no resolution. Its store sits after the general path so
+        // that neither path jumps over the other.
+        let guarded = self.global_guard(name);
+        let fast = self.out.new_label();
+        if let Some((_, guard)) = guarded {
             self.out
-                .branch(opcode("op_jtrue"), &[Register(guard)], access)?;
+                .branch(opcode("op_jtrue"), &[Register(guard)], fast)?;
         }
         self.out
             .branch(opcode("op_jfalse"), &[Register(object)], fallback)?;
@@ -712,7 +772,6 @@ impl Compiler<'_> {
                 false,
             )?;
         }
-        self.out.bind(access)?;
         self.set_member((object, key), value, false)?;
         self.out.branch(opcode("op_jmp"), &[], done)?;
         self.out.bind(fallback)?;
@@ -733,7 +792,16 @@ impl Compiler<'_> {
                 self.set_member((global, key), value, false)?;
             }
         }
-        self.out.bind(done)?;
+        if let Some((global, _)) = guarded {
+            let end = self.out.new_label();
+            self.out.branch(opcode("op_jmp"), &[], end)?;
+            self.out.bind(fast)?;
+            self.set_member((global, key), value, false)?;
+            self.out.bind(done)?;
+            self.out.bind(end)?;
+        } else {
+            self.out.bind(done)?;
+        }
         Ok(())
     }
 }

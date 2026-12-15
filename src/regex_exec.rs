@@ -573,10 +573,18 @@ impl RegExp {
         input: I,
     ) -> Result<Option<ExecResult>, MatchError> {
         let input = input.into_utf16();
+        self.exec_input(yarr::Input::Flat(input.as_ref()))
+    }
+
+    /// [`Self::exec`] over a subject that may be segmented.
+    pub(crate) fn exec_input(
+        &mut self,
+        input: yarr::Input<'_>,
+    ) -> Result<Option<ExecResult>, MatchError> {
         let uses_last_index = self.uses_last_index();
         let start = if uses_last_index { self.last_index } else { 0 };
 
-        let found = self.regex.exec(input.as_ref(), start)?;
+        let found = self.regex.exec_input(input, start)?;
         let Some(matched) = found else {
             if uses_last_index {
                 self.last_index = 0;

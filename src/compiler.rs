@@ -96,6 +96,7 @@ mod layout;
 mod link_cache;
 pub use link_cache::ScriptBindings;
 mod lazy;
+pub(crate) use builtins::MAX_UNITS as MAX_STRING_UNITS;
 pub use layout::{BlockLayout, ExpressionRange, HandlerLayout, LinkedSite, SourceRegion};
 pub use layout::{LinkError, SourcePoint, TierMap, TierSite};
 pub(crate) use lazy::DeferredFunctions;
@@ -1074,6 +1075,11 @@ struct Compiler<'a> {
     eval_context: parser::Context,
     in_static_block: bool,
     async_generator: bool,
+    // The function accesses no property, so the optimizing tier may accept it.
+    optimizing_shape: bool,
+    // No closure, class or direct eval can write this function's locals, so a
+    // local's register changes only where the function's own code says so.
+    unshared_locals: bool,
     // Source spans for exceptions from calls, constructors, in and instanceof.
     ranges: Vec<ExpressionRange>,
     expression_spans: HashMap<usize, (usize, usize)>,
@@ -1665,6 +1671,8 @@ impl<'a> Compiler<'a> {
             eval_context: parser::Context::Script,
             in_static_block: false,
             async_generator: false,
+            optimizing_shape: true,
+            unshared_locals: false,
             ranges: Vec::new(),
             expression_spans: HashMap::new(),
             locations: Vec::new(),
@@ -1796,6 +1804,7 @@ impl<'a> Compiler<'a> {
             )
         };
         let keep_separate = !self.is_script()
+            && self.optimizing_shape
             && matches!(
                 p.expr(test).kind,
                 ExprKind::Binary {
@@ -1990,7 +1999,7 @@ impl<'a> Compiler<'a> {
         if self.loaded {
             self.prepare_script_environment(p, body)?;
         } else {
-            self.prepare_vars(p, body)?;
+            self.prepare_vars(p, body, owner)?;
             self.reserve_lexicals(p, body)?;
         }
         let mut aliases = self.reserve_hoists(p, owner)?;
@@ -2204,6 +2213,17 @@ impl<'a> Compiler<'a> {
     }
 
     fn binary(&mut self, op: BinaryOp, l: i32, r: i32, offset: usize) -> Result<i32> {
+        self.binary_into(None, op, l, r, offset)
+    }
+
+    fn binary_into(
+        &mut self,
+        dst: Option<i32>,
+        op: BinaryOp,
+        l: i32,
+        r: i32,
+        offset: usize,
+    ) -> Result<i32> {
         use BinaryOp::*;
         let name = match op {
             Add => "op_add",
@@ -2233,7 +2253,10 @@ impl<'a> Compiler<'a> {
                 });
             }
         };
-        let dst = self.local()?;
+        let dst = match dst {
+            Some(dst) => dst,
+            None => self.local()?,
+        };
         let id = opcode(name);
         let slots = OPCODES[id as usize].operands;
         let profiled = slots.get(3).is_some_and(|slot| slot.name == "profileIndex");
@@ -2493,6 +2516,73 @@ impl<'a> Compiler<'a> {
         Ok(())
     }
 
+    /// Whether this code may use jumps that compare: a script, or a function
+    /// the optimizing tier cannot accept, which takes them apart.
+    fn fuses(&self) -> bool {
+        self.is_script() || !self.optimizing_shape
+    }
+
+    /// The operands of a chain of one logical operator, left to right.
+    fn operands(p: &Program, id: ExprId, operator: BinaryOp) -> Vec<ExprId> {
+        let mut found = Vec::new();
+        let mut pending = vec![id];
+        while let Some(id) = pending.pop() {
+            match p.expr(id).kind {
+                ExprKind::Binary { op, left, right } if op == operator => {
+                    pending.extend([right, left]);
+                }
+                _ => found.push(id),
+            }
+        }
+        found
+    }
+
+    /// Whether every operand but the last is a comparison, so that the chain's
+    /// value is a known boolean whenever it leaves early.
+    fn jumping_chain(p: &Program, id: ExprId, operator: BinaryOp) -> bool {
+        let operands = Self::operands(p, id, operator);
+        operands.split_last().is_some_and(|(_, early)| {
+            early.len() > 1
+                && early.iter().all(|&id| {
+                    matches!(
+                        p.expr(id).kind,
+                        ExprKind::Binary {
+                            op: BinaryOp::Eq
+                                | BinaryOp::Ne
+                                | BinaryOp::StrictEq
+                                | BinaryOp::StrictNe,
+                            ..
+                        }
+                    )
+                })
+        })
+    }
+
+    // The result starts as the value an early exit leaves, each comparison
+    // jumps past the rest, and only the last operand writes it.
+    fn logical_chain(
+        &mut self,
+        p: &Program,
+        id: ExprId,
+        operator: BinaryOp,
+        depth: u16,
+    ) -> Result<i32> {
+        let operands = Self::operands(p, id, operator);
+        let Some((&last, early)) = operands.split_last() else {
+            return Err(Error::Limit);
+        };
+        let or = operator == BinaryOp::Or;
+        let preset = self.constant(Word::from_bool(or))?;
+        let dst = self.snapshot(preset)?;
+        let end = self.out.new_label();
+        for &operand in early {
+            self.branch_if(p, operand, or, end, depth)?;
+        }
+        self.expr_into(p, last, dst, depth)?;
+        self.out.bind(end)?;
+        Ok(dst)
+    }
+
     /// A left-associative chain is as deep as it is long, so walk its left
     /// spine in a loop rather than counting each operator against the depth.
     fn binary_chain(&mut self, p: &Program, id: ExprId, left: ExprId, next: u16) -> Result<i32> {
@@ -2626,13 +2716,78 @@ impl<'a> Compiler<'a> {
                 return self.binary(*op, left, r, offset);
             }
         };
-        let dst = self.snapshot(left)?;
+        // A comparison or a logical operator has a result register that
+        // nothing else reads, so a chain of them needs only that one.
+        let dst = if left < 0 && self.owns_result(p, left_expr) {
+            left
+        } else {
+            self.snapshot(left)?
+        };
         let end = self.out.new_label();
-        self.out.branch(opcode(branch), &[Register(left)], end)?;
-        let rhs = self.expr(p, *right, next)?;
-        self.mov(dst, rhs)?;
+        self.out.branch(opcode(branch), &[Register(dst)], end)?;
+        self.expr_into(p, *right, dst, next)?;
         self.out.bind(end)?;
         Ok(dst)
+    }
+
+    // Whether the register that evaluating `id` returned is a fresh one. A
+    // name that resolves at run time is read into a register of its own.
+    fn owns_result(&self, p: &Program, id: ExprId) -> bool {
+        if let ExprKind::Identifier(name) = &p.expr(id).kind {
+            return name != "arguments" && self.dynamic_name(name);
+        }
+        matches!(
+            p.expr(id).kind,
+            ExprKind::Binary {
+                op: BinaryOp::Lt
+                    | BinaryOp::Le
+                    | BinaryOp::Gt
+                    | BinaryOp::Ge
+                    | BinaryOp::Eq
+                    | BinaryOp::Ne
+                    | BinaryOp::StrictEq
+                    | BinaryOp::StrictNe
+                    | BinaryOp::And
+                    | BinaryOp::Or
+                    | BinaryOp::Nullish,
+                ..
+            }
+        )
+    }
+
+    // Evaluate `id` into `dst`, which nothing reads until it is written. A
+    // comparison of two names or literals writes it directly.
+    fn expr_into(&mut self, p: &Program, id: ExprId, dst: i32, depth: u16) -> Result<()> {
+        let simple = |id| {
+            matches!(
+                p.expr(id).kind,
+                ExprKind::Identifier(_) | ExprKind::Number(_) | ExprKind::String(_)
+            )
+        };
+        if let ExprKind::Binary { op, left, right } = p.expr(id).kind
+            && matches!(
+                op,
+                BinaryOp::Eq | BinaryOp::Ne | BinaryOp::StrictEq | BinaryOp::StrictNe
+            )
+            && simple(left)
+            && simple(right)
+        {
+            let start = self.out.position();
+            let previous = self.mark_location(p.expr(id).divot);
+            let l = match self.try_direct_binary_left(p, op, left, right)? {
+                Some(reg) => reg,
+                None => self.expr(p, left, depth)?,
+            };
+            let r = match self.try_direct_local(p, right)? {
+                Some(reg) => reg,
+                None => self.expr(p, right, depth)?,
+            };
+            self.binary_into(Some(dst), op, l, r, p.expr(id).span.start.offset)?;
+            self.mark_location(previous);
+            return self.expression_range(p, id, start);
+        }
+        let value = self.expr(p, id, depth)?;
+        self.mov(dst, value)
     }
 
     fn expression_body(
@@ -2842,6 +2997,12 @@ impl<'a> Compiler<'a> {
                     }
                 }
                 Ok(dst)
+            }
+            ExprKind::Binary {
+                op: op @ (BinaryOp::And | BinaryOp::Or),
+                ..
+            } if self.fuses() && Self::jumping_chain(p, id, *op) => {
+                self.logical_chain(p, id, *op, next)
             }
             ExprKind::Binary { left, .. } => self.binary_chain(p, id, *left, next),
             ExprKind::Conditional {
@@ -3150,9 +3311,11 @@ impl<'a> Compiler<'a> {
                 self.try_statement(p, *body, handler.as_ref(), *finalizer, next)?;
             }
             StmtKind::Expression(e) => {
-                let value = self.expr(p, *e, next)?;
                 if self.is_script() {
+                    let value = self.expr(p, *e, next)?;
                     self.mov(self.completion, value)?;
+                } else {
+                    self.effect(p, *e, next)?;
                 }
                 self.end_temporaries(start);
             }
@@ -3304,7 +3467,7 @@ impl<'a> Compiler<'a> {
                     self.fresh_environment()?;
                 }
                 if let Some(update) = update {
-                    self.expr(p, update, next)?;
+                    self.effect(p, update, next)?;
                 }
                 if let StmtKind::DoWhile { test, .. } = stmt.kind {
                     self.branch_if(p, test, true, start, next)?;

@@ -1238,6 +1238,26 @@ impl<'a> ScriptRunner<'a> {
                         next
                     };
                 }
+                84..=91 => {
+                    // `jless`..`jgreatereq` jump when the comparison holds and
+                    // `jnless`..`jngreatereq` when it does not, a NaN included.
+                    let left = self.raw(operands[0], &registers)?;
+                    let right = self.raw(operands[1], &registers)?;
+                    let held = compare(152 + (opcode - 84) % 4, left, right).ok_or(
+                        RunnerError::Runtime {
+                            pc,
+                            reason: "non-numeric comparison",
+                        },
+                    )?;
+                    pc = if held == (opcode < 88) {
+                        op.branch_target.ok_or(RunnerError::Runtime {
+                            pc,
+                            reason: "missing branch target",
+                        })?
+                    } else {
+                        next
+                    };
+                }
                 77 => {
                     let value = self.raw(operands[0], &registers)?;
                     let take =

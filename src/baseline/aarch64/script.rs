@@ -130,6 +130,14 @@ const OP_JEQ: u8 = 80;
 const OP_JNEQ: u8 = 82;
 const OP_JSTRICTEQ: u8 = 81;
 const OP_JNSTRICTEQ: u8 = 83;
+const OP_JLESS: u8 = 84;
+const OP_JLESSEQ: u8 = 85;
+const OP_JGREATER: u8 = 86;
+const OP_JGREATEREQ: u8 = 87;
+const OP_JNLESS: u8 = 88;
+const OP_JNLESSEQ: u8 = 89;
+const OP_JNGREATER: u8 = 90;
+const OP_JNGREATEREQ: u8 = 91;
 const OP_JUNDEFINED_OR_NULL: u8 = 77;
 const OP_IS_OBJECT: u8 = 180;
 const OP_IS_CALLABLE: u8 = 181;
@@ -515,6 +523,14 @@ fn is_supported(opcode: u8) -> bool {
             | OP_JNEQ
             | OP_JSTRICTEQ
             | OP_JNSTRICTEQ
+            | OP_JLESS
+            | OP_JLESSEQ
+            | OP_JGREATER
+            | OP_JGREATEREQ
+            | OP_JNLESS
+            | OP_JNLESSEQ
+            | OP_JNGREATER
+            | OP_JNGREATEREQ
             | OP_JUNDEFINED_OR_NULL
             | OP_IS_OBJECT
             | OP_IS_CALLABLE
@@ -646,6 +662,14 @@ fn is_branch(opcode: u8) -> bool {
             | OP_JNEQ
             | OP_JSTRICTEQ
             | OP_JNSTRICTEQ
+            | OP_JLESS
+            | OP_JLESSEQ
+            | OP_JGREATER
+            | OP_JGREATEREQ
+            | OP_JNLESS
+            | OP_JNLESSEQ
+            | OP_JNGREATER
+            | OP_JNGREATEREQ
             | OP_JUNDEFINED_OR_NULL
     )
 }
@@ -854,7 +878,9 @@ pub fn analyze_block(
                     });
                 }
             }
-            OP_JEQ | OP_JNEQ | OP_JSTRICTEQ | OP_JNSTRICTEQ => {
+            OP_JEQ | OP_JNEQ | OP_JSTRICTEQ | OP_JNSTRICTEQ | OP_JLESS | OP_JLESSEQ
+            | OP_JGREATER | OP_JGREATEREQ | OP_JNLESS | OP_JNLESSEQ | OP_JNGREATER
+            | OP_JNGREATEREQ => {
                 let left = op
                     .operands
                     .first()
@@ -971,6 +997,14 @@ pub fn analyze_block(
                 | OP_JNEQ
                 | OP_JSTRICTEQ
                 | OP_JNSTRICTEQ
+                | OP_JLESS
+                | OP_JLESSEQ
+                | OP_JGREATER
+                | OP_JGREATEREQ
+                | OP_JNLESS
+                | OP_JNLESSEQ
+                | OP_JNGREATER
+                | OP_JNGREATEREQ
                 | OP_JUNDEFINED_OR_NULL => {
                     if let Some(target) = op.branch_target
                         && let Some(&target_index) = index_of.get(&target)
@@ -1183,7 +1217,9 @@ fn compute_liveness(ops: &[DecodedOp]) -> Result<(LiveSets, LiveSets, LiveSets),
                     use_operand(src);
                 }
             }
-            OP_JEQ | OP_JNEQ | OP_JSTRICTEQ | OP_JNSTRICTEQ => {
+            OP_JEQ | OP_JNEQ | OP_JSTRICTEQ | OP_JNSTRICTEQ | OP_JLESS | OP_JLESSEQ
+            | OP_JGREATER | OP_JGREATEREQ | OP_JNLESS | OP_JNLESSEQ | OP_JNGREATER
+            | OP_JNGREATEREQ => {
                 if let Some(lhs) = op.operands.first().copied() {
                     use_operand(lhs);
                 }
@@ -1253,6 +1289,14 @@ fn compute_liveness(ops: &[DecodedOp]) -> Result<(LiveSets, LiveSets, LiveSets),
             | OP_JNEQ
             | OP_JSTRICTEQ
             | OP_JNSTRICTEQ
+            | OP_JLESS
+            | OP_JLESSEQ
+            | OP_JGREATER
+            | OP_JGREATEREQ
+            | OP_JNLESS
+            | OP_JNLESSEQ
+            | OP_JNGREATER
+            | OP_JNGREATEREQ
             | OP_JUNDEFINED_OR_NULL => {
                 if let Some(target) = op.branch_target
                     && let Some(&target_index) = index_of.get(&target)
@@ -4134,6 +4178,39 @@ impl<'a> ScriptCompiler<'a> {
                             let label = self.label_for_offset(target)?;
                             self.emit_equality_branch(index, lhs, rhs, label, opcode == OP_JEQ)?;
                         }
+                        OP_JLESS | OP_JLESSEQ | OP_JGREATER | OP_JGREATEREQ | OP_JNLESS
+                        | OP_JNLESSEQ | OP_JNGREATER | OP_JNGREATEREQ => {
+                            let lhs = *operands.first().ok_or(ScriptError::UnsupportedValue {
+                                offset,
+                                reason: "missing lhs",
+                            })?;
+                            let rhs = *operands.get(1).ok_or(ScriptError::UnsupportedValue {
+                                offset,
+                                reason: "missing rhs",
+                            })?;
+                            let target = self.ops[index]
+                                .branch_target
+                                .ok_or(ScriptError::UnsupportedBranch { offset })?;
+                            if self.backedges.contains(&offset) {
+                                self.emit_backedge_check(index, target)?;
+                            }
+                            let label = self.label_for_offset(target)?;
+                            let (compare, jump_if_true) = relational_branch(opcode);
+                            // The same comparison as the separate op, whose
+                            // boxed boolean then decides the jump.
+                            self.emit_comparison(index, compare, lhs, rhs)?;
+                            let word = compare_imm_word(DataSize::X, AddOp::Sub, SCRATCH_A, 6, 0)
+                                .map_err(ScriptError::Encode)?;
+                            self.builder.encoder_mut().emit_instruction_word(word);
+                            let condition = if jump_if_true {
+                                Condition::Ne
+                            } else {
+                                Condition::Eq
+                            };
+                            self.builder
+                                .cond_branch(site, condition, label)
+                                .map_err(ScriptError::Block)?;
+                        }
                         OP_RET => {
                             let value = *operands.first().ok_or(ScriptError::UnsupportedValue {
                                 offset,
@@ -4389,6 +4466,22 @@ impl<'a> ScriptCompiler<'a> {
             access_handoffs,
             access_stub_offset,
         })
+    }
+}
+
+/// The comparison a fused relational jump makes, and whether it jumps when the
+/// comparison holds (`jless`) or when it does not (`jnless`).
+fn relational_branch(opcode: u8) -> (u8, bool) {
+    match opcode {
+        OP_JLESS => (OP_LESS, true),
+        OP_JLESSEQ => (OP_LESSEQ, true),
+        OP_JGREATER => (OP_GREATER, true),
+        OP_JGREATEREQ => (OP_GREATEREQ, true),
+        OP_JNLESS => (OP_LESS, false),
+        OP_JNLESSEQ => (OP_LESSEQ, false),
+        OP_JNGREATER => (OP_GREATER, false),
+        OP_JNGREATEREQ => (OP_GREATEREQ, false),
+        _ => unreachable!("relational branch opcode"),
     }
 }
 

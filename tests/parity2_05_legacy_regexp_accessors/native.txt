@@ -1,0 +1,24 @@
+input get input function input() { [native code] } set input function input() { [native code] }
+$_ get $_ function $_() { [native code] } set $_ function $_() { [native code] }
+lastMatch get lastMatch function lastMatch() { [native code] } undefined undefined
+$& get $& function $&() { [native code] } undefined undefined
+lastParen get lastParen function lastParen() { [native code] } undefined undefined
+$+ get $+ function $+() { [native code] } undefined undefined
+leftContext get leftContext function leftContext() { [native code] } undefined undefined
+$` get $` function $`() { [native code] } undefined undefined
+rightContext get rightContext function rightContext() { [native code] } undefined undefined
+$' get $' function $'() { [native code] } undefined undefined
+$1 get $1 function $1() { [native code] } undefined undefined
+$9 get $9 function $9() { [native code] } undefined undefined
+multiline get multiline function multiline() { [native code] } set multiline function multiline() { [native code] }
+$* get $* function $*() { [native code] } set $* function $*() { [native code] }
+get [Symbol.species] function get [Symbol.species]() { [native code] }
+size get size function get size() { [native code] }
+__proto__ get __proto__ function get __proto__() { [native code] }
+flags get flags function get flags() { [native code] }
+byteLength get byteLength function get byteLength() { [native code] }
+input $_ multiline $* lastMatch $& lastParen $+ leftContext $` rightContext $' $1 $2 $3 $4 $5 $6 $7 $8 $9 escape
+true true
+false false
+TypeError RegExp.multiline getter require RegExp constructor as |this|
+TypeError RegExp.multiline getter require RegExp constructor as |this|

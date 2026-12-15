@@ -25,8 +25,8 @@
 //! ```
 
 use crate::bytecode::{
-    DecodeError, METADATA_COUNT, OPCODES, Opcode, OperandKind, Value, Width, decode_at,
-    validate_branches,
+    DecodeError, Instruction, METADATA_COUNT, OPCODES, Opcode, OperandKind, Value, Width,
+    decode_at, instructions, validate_branches,
 };
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -344,9 +344,60 @@ impl Emitter {
         Ok(())
     }
 
+    /// Point each branch that lands on `jmp` at where that jump goes, so a
+    /// chain of jumps costs one dispatch. Widths are already chosen; a
+    /// displacement that no longer fits moves out of line.
+    fn thread_jumps(&mut self) -> Result<(), DecodeError> {
+        let mut moved = Vec::new();
+        let code = &self.code;
+        let target_of =
+            |op: Instruction<'_>| op.branch_target(|at| code.out_of_line.get(&at).copied());
+        for op in instructions(&code.bytes) {
+            let op = op?;
+            let Some(first) = target_of(op)? else {
+                continue;
+            };
+            let mut target = first;
+            // A cycle of jumps has no end, so follow only a short chain.
+            for _ in 0..8 {
+                let next = decode_at(&code.bytes, target)?;
+                if next.opcode().name != "op_jmp" {
+                    break;
+                }
+                match target_of(next)? {
+                    Some(to) if to != op.offset() => target = to,
+                    _ => break,
+                }
+            }
+            let slot = op
+                .opcode()
+                .operands
+                .iter()
+                .position(|spec| spec.kind == OperandKind::BoundLabel);
+            if let Some(slot) = slot
+                && target != first
+                && let Ok(delta) = i32::try_from(target as i64 - op.offset() as i64)
+            {
+                let from_end = (op.opcode().operands.len() - slot) * op.width() as usize;
+                moved.push((op.offset(), op.next_offset() - from_end, op.width(), delta));
+            }
+        }
+        for (start, slot_start, width, delta) in moved {
+            let value = Value::BranchOffset(delta);
+            if let Some(bits) = encoding::pack(OperandKind::BoundLabel, value, width) {
+                self.write_slot(slot_start, width, bits);
+                self.code.out_of_line.remove(&start);
+            } else {
+                self.write_slot(slot_start, width, 0);
+                self.code.out_of_line.insert(start, delta);
+            }
+        }
+        Ok(())
+    }
+
     /// Reject unresolved labels and targets outside the stream or between
     /// instructions. Switch tables belong to the enclosing code block.
-    pub fn finish(self) -> Result<Bytecode, EmitError> {
+    pub fn finish(mut self) -> Result<Bytecode, EmitError> {
         if let Some(index) = self
             .labels
             .iter()
@@ -361,6 +412,8 @@ impl Emitter {
             self.code.out_of_line.get(&at).copied()
         })
         .map_err(EmitError::InvalidStream)?;
+        // Only after validation, so a bad target is reported as it was written.
+        self.thread_jumps().map_err(EmitError::InvalidStream)?;
         Ok(self.code)
     }
 }

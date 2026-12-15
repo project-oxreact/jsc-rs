@@ -28,8 +28,9 @@ use crate::{
     buffers::ElementType,
     interpreter::{
         CollectionMethod, Error, GroupByKind, HexMethod, IteratorMethod, JsonMethod, ObjectMethod,
-        ObjectPrototypeMethod, PrimitiveMethod, PrototypeKind, Receiver, ReflectMethod, Runtime,
-        Site, SymbolMethod, TypedMethod, TypedStep, WellKnown, reflect_call,
+        ObjectPrototypeMethod, PrimitiveMethod, PrototypeKind, Receiver, ReflectMethod,
+        RegExpSubject, Runtime, Site, SymbolMethod, TypedMethod, TypedStep, WellKnown,
+        reflect_call,
     },
     number, number_format, numeric, string_normalize, strings,
 };
@@ -62,6 +63,8 @@ pub(super) enum Host {
     ScriptBinding,
     CheckScriptBinding(bool),
     ReadGlobal {
+        /// The name, in the calling block's constant pool.
+        key: u32,
         check_lexical: bool,
         typeof_: bool,
     },
@@ -344,8 +347,6 @@ pub(super) enum Host {
     RegExpTestDirect,
     RegExpTestBuiltin,
     RegExpTestSkipsExec,
-    /// Whether a one or two argument `fromCharCode` call needs no frame.
-    FromCharCodeIsDirect,
     /// Whether every element of a fresh argument array is already a Number.
     AllNumbers,
     /// Steps used by the bytecode lowering of `RegExp.prototype.compile`.
@@ -455,7 +456,7 @@ pub(super) enum Host {
     /// `Object.defineProperty` and `Reflect.defineProperty`.
     DefinePropertyTarget(bool),
     DefineDataFields(bool),
-    IsDirectArray,
+    DefinesPerKey,
     ArrayLengthDefinition,
     CheckArrayLength,
     DescriptorPrepare,
@@ -1003,6 +1004,7 @@ fn virtual_method(receiver: &RuntimeValue, key: &RuntimeValue) -> Option<Host> {
         Host::CollectionMethod(method) => method == CollectionMethod::Set && typed,
         Host::CollectionIterator(method) => {
             receiver.collection_kind().is_none()
+                && !object.is_some_and(|o| o.has_real_prototypes())
                 && matches!(method.receiver(receiver), Receiver::Valid)
         }
         Host::Date(_) => false,
@@ -1202,14 +1204,12 @@ fn regex_receiver_error(runtime: &Runtime<'_>, site: Site<'_>) -> Error {
     )
 }
 
-fn regexp_input(value: &RuntimeValue, offset: usize) -> Result<Vec<u16>, Error> {
+fn regexp_input(value: &RuntimeValue, offset: usize) -> Result<RegExpSubject, Error> {
     let text = value.intrinsic_string()?.ok_or(Error::Unsupported {
         offset,
         opcode: "op_call",
     })?;
-    Ok(text
-        .try_string_units(crate::interpreter::HOST_STRING_LIMIT)?
-        .into_owned())
+    RegExpSubject::new(&text)
 }
 
 impl Builtin {
@@ -1929,6 +1929,16 @@ impl Builtin {
                     | Host::HtmlReceiver(_)
                     | Host::ConcatReceiver
                     | Host::DerivedString
+                    // `test` and `exec` read a long rope through its leaves.
+                    | Host::RegExpTestReceiver
+                    | Host::RegExpTestDirect
+                    | Host::RegExpExecReceiver
+                    | Host::RegExpStringNeedsConversion
+                    | Host::RegExpStringInput
+                    | Host::RegExpTestSkipsExec
+                    | Host::RegExpTestResult
+                    | Host::RegExpTestBuiltin
+                    | Host::RegExpMethod(_)
                     | Host::CreateStringIterator
                     | Host::StringRepeatReceiver
                     | Host::ToNumber
@@ -2392,15 +2402,8 @@ impl Builtin {
             Host::CheckScriptBinding(write) => {
                 return runtime.check_script_binding(first, argument(args, 1), write, site);
             }
-            Host::ReadGlobal {
-                check_lexical,
-                typeof_,
-            } => {
-                return match runtime.try_read_global(first, check_lexical, typeof_, site)? {
-                    Some(value) => Ok(value),
-                    None => Err(Error::Heap),
-                };
-            }
+            // The interpreter reads the name from the caller's constants.
+            Host::ReadGlobal { .. } => return Err(Error::Heap),
             Host::ValidateLexical(conflict) => {
                 return runtime.validate_lexical(first, conflict, site);
             }
@@ -3023,8 +3026,8 @@ impl Builtin {
             }
             Host::RegExpStringInput => {
                 let text = runtime.regexp_string(first, site)?;
-                let input = text.try_string_units(crate::interpreter::HOST_STRING_LIMIT)?;
-                return Ok(RuntimeValue::String(input.into_owned().into()));
+                // A longer rope stays one; the matcher reads its leaves.
+                return Ok(RegExpSubject::new(&text)?.value());
             }
             Host::RegExpTestResult => {
                 if first.as_scalar().is_some_and(Word::is_null) {
@@ -3052,13 +3055,6 @@ impl Builtin {
                 }
                 _ => false,
             }),
-            Host::FromCharCodeIsDirect => Word::from_bool(
-                args[1..]
-                    .iter()
-                    .all(|value| value.as_scalar().is_some_and(Word::is_number))
-                    && matches!(first, RuntimeValue::Object(method)
-                        if method.is_own_from_char_code()),
-            ),
             Host::RegExpTestSkipsExec => Word::from_bool(match (first, argument(args, 1)) {
                 (RuntimeValue::Object(exec), RuntimeValue::Object(regexp)) => {
                     regexp.exec_is_unobservable(exec)?
@@ -3086,13 +3082,15 @@ impl Builtin {
                         site,
                     ));
                 }
-                let RuntimeValue::String(input) = argument(args, 1) else {
+                let input @ (RuntimeValue::String(_) | RuntimeValue::Rope(_)) = argument(args, 1)
+                else {
                     return Err(runtime.throw_type_error(
                         "Builtin RegExp exec can only be called on a RegExp object",
                         site,
                     ));
                 };
-                return RuntimeValue::Object(object.clone()).regex_test(input, self.offset);
+                let input = RegExpSubject::new(input)?;
+                return RuntimeValue::Object(object.clone()).regex_test(&input, self.offset);
             }
             Host::RegExpCompileReceiver => {
                 let refusal = match first {
@@ -3511,7 +3509,12 @@ impl Builtin {
                     site,
                 );
             }
-            Host::IsDirectArray => Word::from_bool(first.is_array()),
+            // A deferred module namespace evaluates at its first definition, so
+            // it takes the per-key path too.
+            Host::DefinesPerKey => Word::from_bool(
+                first.is_array()
+                    || matches!(first, RuntimeValue::Object(o) if o.is_module_namespace()),
+            ),
             Host::ArrayLengthDefinition => {
                 let length = first.is_array() && argument(args, 1) == &RuntimeValue::text("length");
                 Word::from_bool(length)
@@ -3586,6 +3589,7 @@ impl Builtin {
                     argument(args, 0),
                     argument(args, 1),
                     argument(args, 2),
+                    site,
                 );
             }
             Host::ForInUniqueKeys => return runtime.for_in_unique_keys(argument(args, 0)),
@@ -4139,7 +4143,7 @@ impl NumberMethod {
 
 // Match the flat string limit on bytecode addition. Check during expansion,
 // since substitutions such as $' can produce quadratic output.
-const MAX_UNITS: usize = 1 << 24;
+pub(crate) const MAX_UNITS: usize = 1 << 24;
 
 /// Match the array-join bound for `toLocaleString` element visits.
 const MAX_LOCALE_ELEMENTS: u32 = 1 << 20;

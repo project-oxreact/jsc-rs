@@ -525,10 +525,12 @@ impl Runtime<'_> {
         let groups = if names.is_empty() {
             Word::UNDEFINED.into()
         } else {
-            R::Object(
-                self.realm
-                    .regex_named_groups_object(&matched, input, names, false)?,
-            )
+            R::Object(self.realm.regex_named_groups_object(
+                &matched,
+                &|start, end| Ok(R::String(input[start..end].into())),
+                names,
+                false,
+            )?)
         };
         Ok(Replacement {
             position: matched.index,

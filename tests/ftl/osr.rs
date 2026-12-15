@@ -150,20 +150,31 @@ fn interpreter_and_osr_exhaust_at_same_bytecode() {
 }
 
 #[test]
-fn nested_block_lexical_scope_falls_back_before_entry() {
+fn nested_block_lexical_scope_without_a_closure_enters_natively() {
+    // No closure reads `j`, so the block needs no environment and the loop
+    // enters native code once, as a function without a block scope does.
     let source = "function f(n,b){let i=0;let s=0;while(i<n){let j=0;while(j<b){s=s+i;j=j+1}i=i+1}return s}f(12,50)";
     let s = script(source);
     let mut tier = ftl::FtlTier::new(&s);
     assert_eq!(tier.execute_value(18000).unwrap(), int(3300));
-    // The VM tries each distinct loop hint once. The second attempt hits
-    // the same cached signature refusal and must never enter native code.
     let stats = tier.stats();
-    assert_eq!((stats.osr_attempts, stats.osr_rejected), (2, 2));
-    assert_eq!((stats.refused, stats.machine_entries), (1, 0));
-    assert!(
-        matches!(tier.refusal(0), Some(NativeError::Lowering(ftl::Error::Cfg(
-        jsc_rs::dfg::CfgError::Analysis(jsc_rs::liveness::Error::Unsupported{opcode,..})
-    ))) if opcode.name=="op_create_lexical_environment")
+    assert_eq!((stats.osr_attempts, stats.osr_entries), (1, 1));
+    assert_eq!((stats.refused, stats.osr_rejected), (0, 0));
+    assert!(tier.refusal(0).is_none());
+}
+
+#[test]
+fn nested_block_lexical_scope_with_a_closure_stays_in_bytecode() {
+    // A closure over `j` needs an environment per iteration, which native
+    // code does not build: the function never enters it.
+    let source = "function f(n,b){let i=0;let s=0;while(i<n){let j=0;let k=()=>j;while(j<b){s=s+i;j=j+1}i=i+1}return s}f(12,50)";
+    let s = script(source);
+    let mut tier = ftl::FtlTier::new(&s);
+    assert_eq!(tier.execute_value(18000).unwrap(), int(3300));
+    let stats = tier.stats();
+    assert_eq!(
+        (stats.compiled, stats.machine_entries, stats.osr_entries),
+        (0, 0, 0)
     );
 }
 
@@ -391,8 +402,8 @@ fn region_budget_crosses_overflow_without_replaying_the_prefix() {
     let source = format!("{EFFECTS} f(520,4250000)");
     let mut budgets = 0;
     let mut exits = 0;
-    // The shortened loop enters OSR near 4480 and overflows near 4570.
-    for fuel in (4440..4650).step_by(6).chain((6300..6800).step_by(12)) {
+    // The shortened loop enters OSR near 3440 and overflows near 3530.
+    for fuel in (3400..3610).step_by(6).chain((6300..6800).step_by(12)) {
         let st = compare_osr(&source, fuel);
         budgets += st.budget_exits;
         exits += st.exits;

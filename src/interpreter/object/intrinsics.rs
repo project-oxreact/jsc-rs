@@ -108,6 +108,10 @@ pub(crate) enum BuiltinFrame {
     Negate,
     /// The number or BigInt an update reads from an object operand.
     ToNumeric,
+    /// The same where the operand takes the primitive before `inc` (true) or
+    /// `dec` runs on it: a BigInt that the step rejects throws here instead,
+    /// and the operand keeps the object.
+    ToNumericForUpdate(bool),
     /// `a * 1` and `1 * a` with an object `a`, which the pinned engine reads
     /// as a unary plus: the number hint, then a number.
     ToNumber,
@@ -762,18 +766,6 @@ impl BuiltinFrame {
     }
 }
 
-fn is_plain_direct_object(value: &R) -> bool {
-    matches!(
-        value,
-        R::Object(o)
-            if !o.is_proxy()
-                && !o.is_typed()
-                && !o.is_data_view()
-                && !o.is_wasm_cell()
-                && o.boxed_value().is_none()
-    )
-}
-
 fn is_primitive_direct_key(value: &R) -> bool {
     !matches!(value, R::Object(_) | R::RegExp { .. })
 }
@@ -789,6 +781,22 @@ impl Runtime<'_> {
         let method = crate::compiler::math_builtins::method(name)
             .expect("math_scalar_fast_path verified known Math method");
         crate::compiler::math_builtins::apply(method, args).into()
+    }
+
+    /// An object whose own properties can be read with no script hook. A
+    /// module namespace is not one: reading a deferred namespace evaluates
+    /// its module, which only the builtin frame can do.
+    fn is_plain_direct_object(&self, value: &R) -> bool {
+        matches!(
+            value,
+            R::Object(o)
+                if !o.is_proxy()
+                    && !o.is_typed()
+                    && !o.is_data_view()
+                    && !o.is_wasm_cell()
+                    && o.boxed_value().is_none()
+                    && matches!(self.realm.space.is_module_namespace(o.identity()), Ok(false))
+        )
     }
 
     fn own_enumerable_data_count(&self, object: &ObjectRef) -> Option<usize> {
@@ -826,7 +834,7 @@ impl Runtime<'_> {
     ) -> Result<Option<R>, Error> {
         match method {
             BuiltinFrame::ObjectHasOwnProperty | BuiltinFrame::ObjectPropertyIsEnumerable => {
-                if !is_plain_direct_object(receiver)
+                if !self.is_plain_direct_object(receiver)
                     || !args.first().is_none_or(is_primitive_direct_key)
                 {
                     return Ok(None);
@@ -853,7 +861,7 @@ impl Runtime<'_> {
                 | ObjectMethod::GetOwnPropertySymbols
                 | ObjectMethod::Keys),
             ) => {
-                if !args.first().is_some_and(is_plain_direct_object) {
+                if !args.first().is_some_and(|a| self.is_plain_direct_object(a)) {
                     return Ok(None);
                 }
                 self.object_method(op, args, site).map(Some)
@@ -861,7 +869,7 @@ impl Runtime<'_> {
             BuiltinFrame::Object(
                 op @ (ObjectMethod::GetOwnPropertyDescriptor | ObjectMethod::HasOwn),
             ) => {
-                if !args.first().is_some_and(is_plain_direct_object)
+                if !args.first().is_some_and(|a| self.is_plain_direct_object(a))
                     || !args.get(1).is_none_or(is_primitive_direct_key)
                 {
                     return Ok(None);
@@ -872,7 +880,7 @@ impl Runtime<'_> {
                 let Some(R::Object(object)) = args.first() else {
                     return Ok(None);
                 };
-                if !is_plain_direct_object(&args[0]) {
+                if !self.is_plain_direct_object(&args[0]) {
                     return Ok(None);
                 }
                 let Some(count) = self.own_enumerable_data_count(object) else {
@@ -888,7 +896,7 @@ impl Runtime<'_> {
                 | ReflectMethod::IsExtensible
                 | ReflectMethod::OwnKeys),
             ) => {
-                if !args.first().is_some_and(is_plain_direct_object) {
+                if !args.first().is_some_and(|a| self.is_plain_direct_object(a)) {
                     return Ok(None);
                 }
                 super::reflect::call(op, args, self, site).map(Some)
@@ -896,7 +904,7 @@ impl Runtime<'_> {
             // Reflect.has can encounter a Proxy on an ordinary object's
             // prototype chain. Its trap must run in the resumable frame.
             BuiltinFrame::Reflect(op @ ReflectMethod::GetOwnPropertyDescriptor) => {
-                if !args.first().is_some_and(is_plain_direct_object)
+                if !args.first().is_some_and(|a| self.is_plain_direct_object(a))
                     || !args.get(1).is_none_or(is_primitive_direct_key)
                 {
                     return Ok(None);

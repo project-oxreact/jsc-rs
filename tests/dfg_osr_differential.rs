@@ -588,7 +588,7 @@ fn profile_drift_invalidation_and_explicit_skipped_unsupported_sites() {
 
     // 3. Explicit skipped site for block-scoped `for (let i = ...)` lexical env.
     let lex_prog = compile_script(
-        "function h(n) { let s = 0; for (let i = 0; i < n; i++) { s = s + i; } return s; }",
+        "function h(n) { let s = 0; for (let i = 0; i < n; i++) { s = s + (() => i)(); } return s; }",
     );
     let lex_block = lex_prog.function_block(0).unwrap();
     match CompiledDfgPlan::compile_or_skip(

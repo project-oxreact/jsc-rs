@@ -126,10 +126,30 @@ impl ObjectSpace {
         level: IntegrityLevel,
     ) -> Result<(), ObjError> {
         self.object(object)?;
+        self.read_exports(object, level)?;
         self.vm.write(object, |o| {
             let mut shapes = self.shapes.borrow_mut();
             o.set_integrity(level, &mut shapes)
         })?
+    }
+
+    /// A namespace's `[[GetOwnProperty]]` throws while the export is
+    /// uninitialized. Freezing ends at the first export, which is writable;
+    /// sealing reads every one.
+    fn read_exports(&self, object: Value, level: IntegrityLevel) -> Result<(), ObjError> {
+        if !self.is_module_namespace(object)? {
+            return Ok(());
+        }
+        for key in self.own_keys(object)? {
+            if key.as_string().is_none() {
+                break;
+            }
+            self.get_own_property(object, &key)?;
+            if level == IntegrityLevel::Frozen {
+                break;
+            }
+        }
+        Ok(())
     }
 
     /// `TestIntegrityLevel(object, level)`.
@@ -139,6 +159,7 @@ impl ObjectSpace {
         level: IntegrityLevel,
     ) -> Result<bool, ObjError> {
         self.object(object)?;
+        self.read_exports(object, level)?;
         Ok(self.vm.read(object, |o| o.has_integrity(level))?)
     }
 
