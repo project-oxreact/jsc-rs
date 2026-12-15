@@ -126,10 +126,18 @@ fn memory_is_returned_when_instances_die() {
 
 #[test]
 fn live_instances_are_bounded_by_the_realm_budget() {
-    let result = run(&program(
-        "var held = []; for (var n = 0; n < 20; n++) held.push(new WebAssembly.Instance(new WebAssembly.Module(MEMNOMAX)));",
+    let out = lines(&program(
+        "var held = []; for (var n = 0; n < 20; n++) held.push(inst(MEMNOMAX));
+         print(held.length);
+         for (var n = 0; n < 7; n++) print(held[n].exports.grow(255));
+         print(held[7].exports.grow(255), held[7].exports.size());
+         held.length = 1; gc();
+         print(held[0].exports.size(), inst(MEMNOMAX).exports.grow(255));",
     ));
-    assert!(matches!(result, Err(Error::Thrown { .. })), "{result:?}");
+    assert_eq!(
+        out,
+        ["20", "1", "1", "1", "1", "1", "1", "1", "-1 1", "256 1"]
+    );
 }
 
 #[test]

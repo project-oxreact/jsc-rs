@@ -231,7 +231,7 @@ pub(super) enum Slot {
 #[derive(Default)]
 pub(super) struct TypedStore {
     slots: RefCell<HashMap<Value, Slot>>,
-    reserved: Cell<usize>,
+    pub(super) reserved: Rc<Cell<usize>>,
     /// What was reserved when the closure scopes were last looked through.
     scanned: Cell<usize>,
     edge: Cell<Option<SymbolId>>,

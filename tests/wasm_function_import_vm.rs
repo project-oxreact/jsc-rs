@@ -138,12 +138,15 @@ fn imports_between_instances_are_collected_with_their_cycles() {
 /// How many tables of 8 MiB the realm lets a script hold, after `setup`, before it refuses the
 /// next: the room the instances still alive have reserved is not available.
 fn tables_that_fit(setup: &str) -> usize {
+    // Give the producer enough initial pages to displace a table while
+    // its exported function is live, independent of its declared maximum.
     let source = program(&format!(
         "var CLEAN = mod(typesec([[[I32, I32], [I32]]]), sec(2, vec([imp('env', 'f', [0, 0])])), funcs([0]), exports([exp('call', 0, 1)]), code([body([0x20, 0, 0x20, 1, 0x10, 0])]));
 {setup}; churn(); churn();
 var held = [];
 for (var i = 0; i < 40; i++) {{ held.push(new WebAssembly.Table({{ element: 'externref', initial: 1000000 }})); print(i + 1) }}"
     ));
+    let source = source.replace("lim(1,100)", "lim(100,100)");
     let mut fitted = 0;
     let result = compile(&source.encode_utf16().collect::<Vec<_>>())
         .unwrap()

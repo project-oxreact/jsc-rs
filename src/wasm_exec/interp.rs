@@ -822,16 +822,20 @@ impl State {
         Ok(start..end)
     }
 
+    #[inline(always)]
     fn load<const N: usize>(&self, base: u32, offset: u32) -> Result<[u8; N], Trap> {
         self.memory.with_data_ref(|data| {
-            let range = Self::access(data.bytes.len(), base, offset, N)?;
+            let start = usize::try_from(u64::from(base) + u64::from(offset))
+                .map_err(|_| Trap::OutOfBoundsMemory)?;
             data.bytes
-                .get(range)
-                .and_then(|bytes| <[u8; N]>::try_from(bytes).ok())
-                .ok_or(Trap::Inconsistent)
+                .get(start..)
+                .and_then(|bytes| bytes.first_chunk::<N>())
+                .copied()
+                .ok_or(Trap::OutOfBoundsMemory)
         })
     }
 
+    #[inline(always)]
     fn store<const N: usize>(
         &mut self,
         base: u32,
@@ -839,14 +843,14 @@ impl State {
         bytes: [u8; N],
     ) -> Result<(), Trap> {
         self.memory.with_data(|data| {
-            let range = Self::access(data.bytes.len(), base, offset, N)?;
-            match data.bytes.get_mut(range) {
-                Some(target) if target.len() == N => {
-                    target.copy_from_slice(&bytes);
-                    Ok(())
-                }
-                _ => Err(Trap::Inconsistent),
-            }
+            let start = usize::try_from(u64::from(base) + u64::from(offset))
+                .map_err(|_| Trap::OutOfBoundsMemory)?;
+            *data
+                .bytes
+                .get_mut(start..)
+                .and_then(|bytes| bytes.first_chunk_mut::<N>())
+                .ok_or(Trap::OutOfBoundsMemory)? = bytes;
+            Ok(())
         })
     }
 
@@ -859,9 +863,10 @@ impl State {
         leaf: &crate::baseline::wasm_native::Leaf,
         op: Op,
     ) -> Result<bool, Trap> {
-        if self.memory.is_shared() {
-            return Ok(false);
-        }
+        // A native word touches only the checked window below. On a shared
+        // backing its mutex stays held through the synchronous leaf and no
+        // address survives the call. Regions spanning multiple effects still
+        // use the dispatcher for shared memory.
         let Some(width) = leaf.access_width() else {
             return Ok(false);
         };
@@ -898,7 +903,7 @@ impl State {
     }
 
     fn load_op(&mut self, op: u8, offset: u32) -> Result<(), Trap> {
-        let base = self.pop()? as u32;
+        let base = *self.stack.last().ok_or(Trap::Inconsistent)? as u32;
         let value = match op {
             0x28 | 0x2a | 0x34 | 0x35 => {
                 let word = u32::from_le_bytes(self.load::<4>(base, offset)?);
@@ -920,7 +925,7 @@ impl State {
             0x32 => i64::from(i16::from_le_bytes(self.load::<2>(base, offset)?)) as u64,
             _ => return Err(Trap::Inconsistent),
         };
-        self.push(value);
+        *self.stack.last_mut().ok_or(Trap::Inconsistent)? = value;
         Ok(())
     }
 
@@ -948,8 +953,7 @@ impl State {
         let delta = self.pop()? as u32 as usize;
         let result = self
             .memory
-            .lock()?
-            .grow(delta, self.page_limit)
+            .grow_capped(delta, self.page_limit)?
             .unwrap_or(u32::MAX);
         self.push(u64::from(result));
         Ok(())
@@ -1696,7 +1700,7 @@ fn dispatch(funcs: &[Func], linked: &Linked, state: &mut State) -> Result<Option
             }
             Op::Load { op, offset } => state.load_op(op, offset)?,
             Op::Store { op, offset } => state.store_op(op, offset)?,
-            Op::MemorySize => state.memory_size()?,
+            Op::MemorySize { .. } => state.memory_size()?,
             Op::MemoryGrow => state.memory_grow()?,
             Op::MemoryInit(segment) => state.memory_init(segment)?,
             Op::DataDrop(segment) => {
@@ -1748,7 +1752,7 @@ fn dispatch(funcs: &[Func], linked: &Linked, state: &mut State) -> Result<Option
             }
             Op::TableGet(table) => state.table_get(table)?,
             Op::TableSet(table) => state.table_set(table)?,
-            Op::TableSize(table) => state.table_size(table)?,
+            Op::TableSize { table, .. } => state.table_size(table)?,
             Op::TableGrow(table) => state.table_grow(table)?,
             Op::TableFill(table) => state.table_fill(table)?,
             Op::TableCopy {
@@ -1854,6 +1858,20 @@ fn dispatch(funcs: &[Func], linked: &Linked, state: &mut State) -> Result<Option
             Op::RefIsNull => {
                 let value = state.pop()?;
                 state.push(u64::from(value == super::NULL_REF));
+            }
+            // Address calculations frequently alternate constants with an
+            // add, mask or shift. Neither instruction ticks fuel or can
+            // suspend. Preserve the original PCs for branches and tier-up.
+            Op::Number(value, crate::wasm_module::ValueType::I32) if tier.is_none() => {
+                if let Some(Op::Numeric(op)) = func.code.get(pc)
+                    && let Some(lhs) = state.stack.last_mut()
+                    && let Some(result) = numeric::i32_arithmetic(*op, *lhs as u32, value as u32)
+                {
+                    *lhs = result;
+                    pc += 1;
+                } else {
+                    state.push(value);
+                }
             }
             Op::Const(value) | Op::Number(value, _) => state.push(value),
             Op::Numeric(op) => numeric::execute(op, &mut state.stack)?,

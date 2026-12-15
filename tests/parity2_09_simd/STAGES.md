@@ -126,6 +126,13 @@ The interface's other members have their own native comparisons:
 `tests/wasm_*_vm.rs` (modules, instances, memories, tables, globals, imports,
 functions, namespaces, async compilation).
 
+The optional `--useWasmJSTypes=true` switch exposes type descriptors for
+modules, memories, tables, globals and tags. It is off by default in both
+shells. The [address tests](../parity2_09_features/addresses.js) exercise
+compiled blocks around checked 64-bit operations and cross-memory copies.
+Shared scalar accesses hold the backing mutex for one native word. Longer
+regions and atomic operations keep their synchronized runtime paths.
+
 ## Bounds of this engine
 
 Where native goes on, this engine throws at these, with an error script can
@@ -136,7 +143,7 @@ catch. None was raised for this work.
 | struct and array references live at once | 131,072 |
 | elements of one array | 2,097,152 |
 | pages of one memory | 256 (16 MiB) |
-| the realm's buffer budget | 128 MiB; a memory with no maximum reserves 16 MiB |
+| the realm's buffer budget | 128 MiB across buffers, including local memory pages as allocated and shared memories at their maximum |
 | nested calls from wasm into script and back | 32, then a catchable `RangeError` as native throws at its greater depth |
 
 Instances whose exports were captured by a closure were once retained: the

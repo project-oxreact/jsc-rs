@@ -27,7 +27,7 @@
 //! a second guard in the same thread fails the way a second `RefCell` borrow
 //! does, instead of waiting on itself.
 
-use std::cell::{Cell, Ref, RefCell, RefMut};
+use std::cell::{Cell, OnceCell, Ref, RefCell, RefMut};
 use std::fmt;
 use std::ops::{Deref, DerefMut, Range};
 use std::rc::Rc;
@@ -124,6 +124,7 @@ pub(crate) struct SharedStore {
 pub struct SharedMemory {
     store: Arc<SharedStore>,
     is_64: bool,
+    reflected_maximum: Option<u64>,
 }
 
 impl SharedMemory {
@@ -287,9 +288,32 @@ impl DerefMut for MemoryBytesMut<'_> {
     }
 }
 
+/// Growth is charged once per backing, including through imported aliases
+/// and resizable buffers. The owner already accounts for the initial pages.
+#[derive(Debug)]
+struct GrowthBudget {
+    used: Rc<Cell<usize>>,
+    limit: usize,
+    max_pages: usize,
+    charged: Cell<usize>,
+}
+
+impl Drop for GrowthBudget {
+    fn drop(&mut self) {
+        self.used
+            .set(self.used.get().saturating_sub(self.charged.get()));
+    }
+}
+
+#[derive(Debug)]
+struct LocalMemory {
+    data: RefCell<MemoryData>,
+    budget: OnceCell<GrowthBudget>,
+}
+
 #[derive(Clone, Debug)]
 enum Store {
-    Local(Rc<RefCell<MemoryData>>),
+    Local(Rc<LocalMemory>),
     Shared(Arc<SharedStore>),
 }
 
@@ -301,6 +325,8 @@ pub struct Memory {
     pub(crate) waiters: Option<Arc<crate::buffers::WaitList>>,
     /// Whether the memory's addresses are 64-bit.
     pub(crate) is_64: bool,
+    /// The JS declaration may be wider than the executor's storage limit.
+    pub(crate) reflected_maximum: Option<u64>,
     cell: Store,
 }
 
@@ -314,11 +340,13 @@ impl Memory {
         };
         let data = Rc::try_unwrap(cell)
             .map_err(|_| MemoryError::Allocation)?
+            .data
             .into_inner();
         let waiters = Arc::<crate::buffers::WaitList>::default();
         Ok(Memory {
             waiters: Some(Arc::clone(&waiters)),
             is_64: false,
+            reflected_maximum: None,
             cell: Store::Shared(Arc::new(SharedStore {
                 data: Mutex::new(data),
                 holder: AtomicU64::new(0),
@@ -335,6 +363,7 @@ impl Memory {
             Store::Shared(store) => Some(SharedMemory {
                 store: Arc::clone(store),
                 is_64: self.is_64,
+                reflected_maximum: self.reflected_maximum,
             }),
             Store::Local(_) => None,
         }
@@ -346,6 +375,7 @@ impl Memory {
         Memory {
             waiters: Some(Arc::clone(&handle.store.waiters)),
             is_64: handle.is_64,
+            reflected_maximum: handle.reflected_maximum,
             cell: Store::Shared(Arc::clone(&handle.store)),
         }
     }
@@ -381,7 +411,11 @@ impl Memory {
         Memory {
             waiters: None,
             is_64: false,
-            cell: Store::Local(Rc::new(RefCell::new(data))),
+            reflected_maximum: None,
+            cell: Store::Local(Rc::new(LocalMemory {
+                data: RefCell::new(data),
+                budget: OnceCell::new(),
+            })),
         }
     }
 
@@ -400,6 +434,7 @@ impl Memory {
     pub(super) fn lock(&self) -> Result<MemoryGuard<'_>, Trap> {
         match &self.cell {
             Store::Local(cell) => cell
+                .data
                 .try_borrow_mut()
                 .map(MemoryGuard::Local)
                 .map_err(|_| Trap::Inconsistent),
@@ -417,7 +452,7 @@ impl Memory {
     ) -> Result<T, Trap> {
         match &self.cell {
             Store::Local(cell) => {
-                let mut data = cell.try_borrow_mut().map_err(|_| Trap::Inconsistent)?;
+                let mut data = cell.data.try_borrow_mut().map_err(|_| Trap::Inconsistent)?;
                 access(&mut data)
             }
             Store::Shared(store) => {
@@ -435,7 +470,7 @@ impl Memory {
     ) -> Result<T, Trap> {
         match &self.cell {
             Store::Local(cell) => {
-                let data = cell.try_borrow().map_err(|_| Trap::Inconsistent)?;
+                let data = cell.data.try_borrow().map_err(|_| Trap::Inconsistent)?;
                 access(&data)
             }
             Store::Shared(store) => {
@@ -447,7 +482,7 @@ impl Memory {
 
     fn read_lock(&self) -> Option<ReadGuard<'_>> {
         match &self.cell {
-            Store::Local(cell) => cell.try_borrow().ok().map(ReadGuard::Local),
+            Store::Local(cell) => cell.data.try_borrow().ok().map(ReadGuard::Local),
             Store::Shared(store) => store.lock_shared().ok().map(ReadGuard::Shared),
         }
     }
@@ -530,7 +565,39 @@ impl Memory {
     /// Grows by `delta` pages, returning the old size in pages, or `None` if
     /// that would pass the maximum or the allocation fails.
     pub fn grow(&self, delta: u32) -> Option<u32> {
-        self.lock().ok()?.grow(delta as usize, MAX_PAGES)
+        self.grow_capped(delta as usize, MAX_PAGES).ok()?
+    }
+
+    pub(crate) fn track_growth(&self, used: &Rc<Cell<usize>>, limit: usize, max_pages: u32) {
+        if let Store::Local(local) = &self.cell {
+            local.budget.get_or_init(|| GrowthBudget {
+                used: Rc::clone(used),
+                limit,
+                max_pages: max_pages as usize,
+                charged: Cell::new(0),
+            });
+        }
+    }
+
+    pub(super) fn grow_capped(&self, delta: usize, cap: usize) -> Result<Option<u32>, Trap> {
+        let mut data = self.lock()?;
+        if let Store::Local(local) = &self.cell
+            && let Some(budget) = local.budget.get()
+        {
+            let used = budget.used.get();
+            if delta > budget.limit.saturating_sub(used) / PAGE_SIZE {
+                return Ok(None);
+            }
+            // No callbacks occur between checking the budget and charging it.
+            let result = data.grow(delta, cap.min(budget.max_pages));
+            if result.is_some() {
+                let bytes = delta * PAGE_SIZE;
+                budget.used.set(used + bytes);
+                budget.charged.set(budget.charged.get() + bytes);
+            }
+            return Ok(result);
+        }
+        Ok(data.grow(delta, cap))
     }
 
     /// Copies `length` bytes from `offset`, or `None` if they are not all
@@ -847,6 +914,8 @@ pub struct Table {
     cell: Rc<RefCell<TableData>>,
     /// Whether the table's indices are 64-bit.
     pub(crate) is_64: bool,
+    /// The JS declaration may be wider than the executor's storage limit.
+    pub(crate) reflected_maximum: Option<u64>,
     /// The declared element type, with type identities, where the slot type
     /// does not say it all.
     exact: Option<crate::wasm_module::ValType>,
@@ -972,6 +1041,7 @@ impl Table {
             element,
             host,
             is_64: false,
+            reflected_maximum: None,
             exact: None,
             cell: Rc::new(RefCell::new(TableData {
                 version: 0,

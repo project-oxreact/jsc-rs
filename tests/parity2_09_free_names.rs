@@ -84,3 +84,18 @@ fn native_prints_the_golden() {
         );
     }
 }
+
+#[test]
+fn long_method_chains_preserve_receivers_and_argument_order() {
+    let mut js = String::from(
+        "let n=0; const o={f(i){ if(this !== o || n++ !== i) throw i; return this }}; print(o",
+    );
+    for i in 0..250 {
+        js.push_str(&format!(".f({i})"));
+    }
+    js.push_str("===o,n);");
+    assert_eq!(
+        run(env!("CARGO_BIN_EXE_jsc").as_ref(), "port", "chain", &js),
+        "true 250\n"
+    );
+}

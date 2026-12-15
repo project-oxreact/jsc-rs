@@ -140,6 +140,7 @@ fn tables_that_fit(setup: &str) -> usize {
 var held = [];
 for (var i = 0; i < 40; i++) {{ held.push(new WebAssembly.Table({{ element: 'externref', initial: 1000000 }})); print(i + 1) }}"
     ));
+    let source = source.replace("lim(1,100)", "lim(100,100)");
     let mut fitted = 0;
     let result = compile(&source.encode_utf16().collect::<Vec<_>>())
         .unwrap()

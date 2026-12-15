@@ -3,6 +3,21 @@ use jsc_rs::compiler;
 use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
+    (
+        r#"const a=$262.agent;
+a.start(`
+const a=$262.agent;
+a.receiveBroadcast(x=>{
+    x.shared[0]=41;
+    a.report([x.self===x,x.v.buffer===x.bytes,x.v[1],x.list[0]===x.v,x.map.get(x),x.set.has(x),x.day.getTime(),x.re.test("OK"),x.err.message,String(x.big)].join());
+});`);
+let x={bytes:new ArrayBuffer(8),shared:new Uint8Array(new SharedArrayBuffer(8)),day:new Date(1234),re:/ok/i,err:new Error('boom'),big:42n};
+x.self=x;x.v=new Uint8Array(x.bytes);x.v[1]=32;x.list=[x.v];x.map=new Map([[x,7]]);x.set=new Set([x]);a.broadcast(x);x.v[1]=99;
+let r=null;for(let i=0;i<500&&r===null;i++){r=a.getReport();if(r===null)a.sleep(1)}
+print(r,x.shared[0],x.v[1]);
+"#,
+        "true,true,32,true,7,true,1234,true,boom,42 41 99",
+    ),
     // A worker polling a lock must survive the producer's sleep without
     // changing the worker budget or delaying the successful exchange.
     (
@@ -175,16 +190,17 @@ fn worker_capabilities_and_session_isolation() {
 #[test]
 fn bounded_failures() {
     use jsc_rs::interpreter::Error;
-    for (source, expected) in [
-        ("$.agent.start('throw 7')", "uncaught agent exception"),
-        ("$.agent.start('let x =')", "agent compilation failed"),
-    ] {
-        assert!(
-            matches!(script(source).execute_value(100_000),
-            Err(Error::Unsupported { opcode, .. }) if opcode == expected),
-            "{source}"
-        );
-    }
+    assert!(
+        matches!(script("$.agent.start('throw 7')").execute_value(100_000),
+        Err(Error::AgentException(message)) if message == "7")
+    );
+    assert!(matches!(
+        script("$.agent.start('let x =')").execute_value(100_000),
+        Err(Error::Unsupported {
+            opcode: "agent compilation failed",
+            ..
+        })
+    ));
     // What agents are bounded by is an error the script can catch.
     for source in [
         "for(let i=0;i<65;i++)$.agent.report(i)",
@@ -213,23 +229,19 @@ fn bounded_failures() {
 #[test]
 fn cancelled_workers_and_queue_limits() {
     use jsc_rs::interpreter::Error;
-    for (source, expected) in [
-        ("$.agent.broadcast({})", "agent broadcast payload"),
-        (
-            "$.agent.broadcast(new ArrayBuffer(4))",
-            "agent broadcast payload",
-        ),
-        (
-            "$.agent.start('$.agent.receiveBroadcast(()=>{})');$.agent.start('throw 3')",
-            "uncaught agent exception",
-        ),
+    for source in [
+        "$.agent.broadcast({})",
+        "$.agent.broadcast(new ArrayBuffer(4))",
     ] {
-        let result = script(source).execute_value(100_000);
-        assert!(
-            matches!(result, Err(Error::Unsupported { opcode, .. }) if opcode == expected),
-            "{source}: {result:?}"
-        );
+        script(source).execute_value(100_000).unwrap();
     }
+    assert!(matches!(
+        script("$.agent.broadcast({x: Symbol()})").execute_value(100_000),
+        Err(Error::Thrown { .. })
+    ));
+    assert!(matches!(
+        script("$.agent.start('$.agent.receiveBroadcast(()=>{})');$.agent.start('throw 3')").execute_value(100_000),
+        Err(Error::AgentException(message)) if message == "3"));
     // The bounds on workers and on what is shared are errors a script can catch.
     for source in [
         "for(let i=0;i<5;i++)$.agent.start('$.agent.receiveBroadcast(()=>{})')",

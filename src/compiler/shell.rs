@@ -55,6 +55,9 @@ use super::{RuntimeValue, Word};
 /// instead lower these calls as directives (for instance, a forced OSR exit).
 #[derive(Clone, Copy)]
 pub(super) enum Intrinsic {
+    // Rust object storage needs no butterfly transition. Evaluate every
+    // argument and leave Wasm GC cells untouched, just like the shell.
+    EnsureArrayStorage,
     OsrExit,
     PredictInt32,
     IsFinalTier,
@@ -77,6 +80,7 @@ pub(super) enum Intrinsic {
 impl Intrinsic {
     pub(super) fn named(name: &str) -> Option<Self> {
         Some(match name {
+            "ensureArrayStorage" => Self::EnsureArrayStorage,
             "OSRExit" => Self::OsrExit,
             "predictInt32" => Self::PredictInt32,
             "numberOfDFGCompiles" => Self::NumberOfDfgCompiles,
@@ -95,7 +99,7 @@ impl Intrinsic {
 
     pub(super) fn call(self, args: &[RuntimeValue]) -> RuntimeValue {
         let result = match self {
-            Self::OsrExit | Self::PredictInt32 => Word::UNDEFINED,
+            Self::EnsureArrayStorage | Self::OsrExit | Self::PredictInt32 => Word::UNDEFINED,
             // The interpreter has no DFG code block for any function. A
             // missing argument differs from an explicit undefined value.
             Self::NumberOfDfgCompiles if args.is_empty() => Word::UNDEFINED,

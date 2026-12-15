@@ -127,7 +127,9 @@ pub(crate) enum Op {
         op: u8,
         offset: u32,
     },
-    MemorySize,
+    MemorySize {
+        wide: bool,
+    },
     MemoryGrow,
     MemoryInit(u32),
     DataDrop(u32),
@@ -137,7 +139,10 @@ pub(crate) enum Op {
     /// the table at the index.
     TableGet(u32),
     TableSet(u32),
-    TableSize(u32),
+    TableSize {
+        table: u32,
+        wide: bool,
+    },
     TableGrow(u32),
     TableFill(u32),
     TableCopy {
@@ -1241,7 +1246,13 @@ impl Compiler<'_> {
             0x3f => {
                 let memory = self.var_u32()?;
                 self.use_memory(memory)?;
-                self.emit(Op::MemorySize, 0, 1)?;
+                self.emit(
+                    Op::MemorySize {
+                        wide: self.wide_memory(memory),
+                    },
+                    0,
+                    1,
+                )?;
                 self.use_memory(memory)?;
             }
             0x40 => {
@@ -1644,7 +1655,14 @@ impl Compiler<'_> {
             }
             16 => {
                 let table = self.var_u32()?;
-                self.emit(Op::TableSize(table), 0, 1)
+                self.emit(
+                    Op::TableSize {
+                        table,
+                        wide: self.wide_table(table),
+                    },
+                    0,
+                    1,
+                )
             }
             17 => {
                 let table = self.var_u32()?;

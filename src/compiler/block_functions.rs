@@ -238,6 +238,8 @@ impl Compiler<'_> {
                         | "setTimeout"
                         | "quit"
                         | "testLoopCount"
+                        | "WebAssemblyMemoryMode"
+                        | "wasmTestLoopCount"
                         | "noInline"
                         | "neverInlineFunction"
                         | "noDFG"

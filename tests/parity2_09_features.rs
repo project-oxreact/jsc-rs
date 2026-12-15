@@ -114,7 +114,7 @@ fn reachable_closures_keep_their_memory_until_the_budget_refuses() {
     let (prelude, _) = features();
     // Each instance reserves 16 MiB of the 128 MiB budget.
     let program = r#"
-var module = new WebAssembly.Module(build([0x41,1], { memory: [1,0,1] }));
+var module = new WebAssembly.Module(build([0x41,1], { memory: [1,0,0x80,2] }));
 var kept = [];
 function make() { const f = new WebAssembly.Instance(module).exports.f; return () => f(); }
 for (var i = 0; i < 40; ++i) { kept.push(make()); print(kept.length, kept[0]()); }
@@ -150,4 +150,76 @@ fn native_features() {
             "{name}"
         );
     });
+}
+
+#[test]
+fn reflection_is_opt_in_and_preserves_the_declared_limits() {
+    let shell = env!("CARGO_BIN_EXE_jsc");
+    let off = Command::new(shell)
+        .args(["-e", "print(typeof WebAssembly.Memory.prototype.type)"])
+        .output()
+        .unwrap();
+    assert!(off.status.success());
+    assert_eq!(off.stdout, b"undefined\n");
+    let js = r#"
+    let memory = new WebAssembly.Memory({address:'i64',minimum:1n,maximum:1n<<48n});
+    let d = memory.type();
+    memory.grow(1n);
+    print(d.minimum, memory.type().minimum, d.maximum, d.shared, d.address);
+    let table = new WebAssembly.Table({address:'i64',element:'externref',minimum:0n,maximum:(1n<<64n)-1n});
+    print(table.type().maximum, table.type().element);
+    let tag = new WebAssembly.Tag({parameters:['i64','externref']});
+    print(tag.type().parameters.join(), tag.type() === tag.type());
+    print(JSON.stringify(new WebAssembly.Global({value:'i32'}).type()));
+    let mod = new WebAssembly.Module(build([0x41,1]));
+    print(JSON.stringify(WebAssembly.Module.exports(mod)[0].type));
+    "#;
+    let output = Command::new(shell)
+        .args([
+            "--useWasmJSTypes=true",
+            "-e",
+            &format!("{}\n{js}", features().0),
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "1 2 281474976710656 false i64\n18446744073709551615 externref\ni64,externref false\n{\"mutable\":false,\"value\":\"i32\"}\n{\"parameters\":[],\"results\":[\"i32\"]}\n"
+    );
+}
+
+#[test]
+#[cfg(all(
+    feature = "wasm-b3",
+    feature = "baseline-jit",
+    target_os = "linux",
+    target_arch = "x86_64"
+))]
+fn hot_address_operations_reach_native_blocks() {
+    let program = format!(
+        "{}\n{}",
+        features().0,
+        include_str!("parity2_09_features/addresses.js")
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_jsc"))
+        .args(["--wasm-tier-report", "-e", &program])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"0\n1\n1\n0\n0\n7\n");
+    let report = String::from_utf8(output.stderr).unwrap();
+    let rows: Vec<_> = report
+        .lines()
+        .filter(|line| line.starts_with("wasm-tier "))
+        .collect();
+    assert_eq!(rows.len(), 6, "{report}");
+    for row in rows {
+        assert!(
+            row.contains("status=compiled")
+                && row.contains("native-runs=")
+                && !row.contains("native-runs=0 "),
+            "{row}"
+        );
+    }
 }

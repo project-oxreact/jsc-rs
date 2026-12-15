@@ -40,8 +40,22 @@ pub(super) fn memory(op: Op, layout: &mut Vec<Slot>) -> Option<()> {
             word(layout)?;
             layout.push(Slot::Number(Int32));
         }
-        Op::MemorySize => layout.push(Slot::Number(Int32)),
-        Op::MemoryCopy | Op::MemoryFill | Op::MemoryInit(_) => {
+        Op::MemorySize { wide } => layout.push(Slot::Number(if wide { Int64 } else { Int32 })),
+        // Spill before switching backings or checking a 64-bit operand. The
+        // dispatcher performs the switch/check once at the original PC.
+        Op::SelectMemory(_) => {}
+        Op::Narrow { depth, .. } => {
+            let index = layout.len().checked_sub(usize::from(depth) + 1)?;
+            if layout[index] != Slot::Number(Int64) {
+                return None;
+            }
+            layout[index] = Slot::Number(Int32);
+        }
+        Op::Widen => {
+            word(layout)?;
+            layout.push(Slot::Number(Int64));
+        }
+        Op::MemoryCopy | Op::MemoryCopyBetween { .. } | Op::MemoryFill | Op::MemoryInit(_) => {
             for _ in 0..3 {
                 word(layout)?;
             }
@@ -113,7 +127,11 @@ pub(super) fn step(f: &Func, pc: usize, op: Op, layout: &mut Vec<Slot>) -> Optio
         Op::Numeric(_) | Op::TruncSat(_) => numeric(op, layout)?,
         Op::Load { .. }
         | Op::Store { .. }
-        | Op::MemorySize
+        | Op::MemorySize { .. }
+        | Op::SelectMemory(_)
+        | Op::Narrow { .. }
+        | Op::Widen
+        | Op::MemoryCopyBetween { .. }
         | Op::MemoryGrow
         | Op::MemoryInit(_)
         | Op::MemoryCopy
@@ -244,7 +262,15 @@ pub(super) fn resource(op: Op, layout: &mut Vec<Slot>) -> Option<Option<Roots>> 
         Op::ImportedFunctionGlobal { write: true, .. } => (&[reference], None, true),
         Op::TableGet(_) => (&[word], Some(reference), true),
         Op::TableSet(_) => (&[word, reference], None, true),
-        Op::TableSize(_) => (&[], Some(word), false),
+        Op::TableSize { wide, .. } => (
+            &[],
+            Some(if wide {
+                Slot::Number(Type::Int64)
+            } else {
+                word
+            }),
+            false,
+        ),
         Op::TableGrow(_) => (&[reference, word], Some(word), true),
         Op::TableFill(_) => (&[word, reference, word], None, true),
         Op::TableInit { .. } | Op::TableCopy { .. } => (&[word, word, word], None, true),

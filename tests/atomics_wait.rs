@@ -214,10 +214,7 @@ fn blocking_limits_and_worker_failure() {
         $.agent.broadcast(b);Atomics.wait(a,0,0,Infinity)"#;
     assert!(matches!(
         script(source).execute_value(100_000),
-        Err(Error::Unsupported {
-            opcode: "uncaught agent exception",
-            ..
-        })
+        Err(Error::AgentException(message)) if message == "42"
     ));
 }
 
@@ -261,10 +258,7 @@ fn agent_failure_cancels_async_parking() {
         $.agent.broadcast(b);Atomics.waitAsync(a,0,0,Infinity)"#;
     assert!(matches!(
         script(source).execute_value(100_000),
-        Err(Error::Unsupported {
-            opcode: "uncaught agent exception",
-            ..
-        })
+        Err(Error::AgentException(message)) if message == "42"
     ));
 }
 

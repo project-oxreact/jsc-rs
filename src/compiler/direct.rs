@@ -343,7 +343,8 @@ impl Compiler<'_> {
                     || (self.shell
                         && (matches!(
                             name.as_str(),
-                            "drainMicrotasks"
+                            "WebAssemblyMemoryMode"
+                                | "drainMicrotasks"
                                 | "createGlobalObject"
                                 | "runString"
                                 | "checkModuleSyntax"

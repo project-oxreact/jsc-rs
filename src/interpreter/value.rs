@@ -243,6 +243,10 @@ impl RuntimeValue {
 
     /// Render this value to a bounded string for host output.
     pub fn try_display(&self, limit: usize) -> Result<String, Error> {
+        if self.is_array() {
+            let joined = self.array_join(&[])?;
+            return Ok(String::from_utf16_lossy(&joined.try_string_units(limit)?));
+        }
         Ok(String::from_utf16_lossy(&self.try_string_units(limit)?))
     }
 

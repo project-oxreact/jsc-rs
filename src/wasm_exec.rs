@@ -1613,6 +1613,21 @@ pub struct Prepared {
 }
 
 impl Prepared {
+    pub(crate) fn track_growth(
+        &self,
+        used: &std::rc::Rc<std::cell::Cell<usize>>,
+        limit: usize,
+        max_pages: u32,
+    ) {
+        // Imported memories are already charged to the realm that made them.
+        for memory in std::iter::once(&self.state.memory)
+            .chain(&self.state.others)
+            .skip(self.linked.memories.len())
+        {
+            memory.track_growth(used, limit, max_pages);
+        }
+    }
+
     /// Start in the interpreter and promote after this many successful
     /// entries and taken backedges. A zero threshold means first entry.
     /// With baseline-jit, eligible Linux x86-64 blocks promote to native code.

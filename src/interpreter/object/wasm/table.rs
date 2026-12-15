@@ -101,7 +101,7 @@ const SWEEP_FLOOR: usize = 4096;
 /// values in its tables is refused at.
 const MAX_HANDLES: usize = 1 << 17;
 
-const NOT_A_TABLE: &str = "expected |this| value to be an instance of WebAssembly.Table";
+pub(super) const NOT_A_TABLE: &str = "expected |this| value to be an instance of WebAssembly.Table";
 pub(super) const MISMATCH: &str = "Argument value did not match the reference type";
 
 /// A `WebAssembly.Table`: a handle on the executor's table, which the
@@ -786,10 +786,12 @@ impl Runtime<'_> {
         }
         let initial = initial as u32;
         let maximum = field("maximum")?;
+        let mut reflected_maximum = None;
         let mut declared_maximum = None;
         if !is_undefined(&maximum) {
             let maximum = self.wasm_numeric("limit", &maximum)?;
             let value = self.wasm_address(&maximum, wide, site)?;
+            reflected_maximum = Some(value);
             let value = u32::try_from(value).unwrap_or(u32::MAX);
             if initial > value {
                 return Err(self.throw_range_error(
@@ -827,6 +829,7 @@ impl Runtime<'_> {
             let mut table = wasm_exec::Table::new(element, initial, declared_maximum, room, init)
                 .map_err(|_| self.wasm_out_of_memory(site))?;
             table.is_64 = wide;
+            table.reflected_maximum = reflected_maximum;
             Ok(table)
         };
         let table = match build() {

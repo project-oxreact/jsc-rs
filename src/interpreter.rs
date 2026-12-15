@@ -162,6 +162,9 @@ pub enum Error {
         opcode: &'static str,
     },
     BudgetExceeded(usize),
+    /// An agent failed outside the main realm. Only diagnostic text crosses
+    /// the thread boundary, never a JS value or catchable main-realm throw.
+    AgentException(String),
     StackOverflow,
     Heap,
     Property,

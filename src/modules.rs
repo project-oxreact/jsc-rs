@@ -467,6 +467,21 @@ where
                 .into());
             };
             let key = (request_type, resolve(Some(&id), request)?);
+            // Explicit virtual bindings are valid, even for a bare name.
+            // Otherwise use the shell's error for a bare Wasm import before
+            // queuing it as if it were a missing relative file.
+            if binary
+                && !request.starts_with('/')
+                && !request.starts_with("./")
+                && !request.starts_with("../")
+                && !sources.contains_key(key.1.as_str())
+            {
+                return Err(Error::Wasm {
+                    module: id.clone(),
+                    class: "TypeError",
+                    message: format!(r#"Module specifier, '{request}' is not absolute and does not start with "./" or "../". Referenced from: {id}"#),
+                }.into());
+            }
             if pending.len() >= 1024 && !ids.contains_key(&key) {
                 return Err(Error::Limit.into());
             }

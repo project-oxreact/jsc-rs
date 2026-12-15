@@ -36,7 +36,7 @@ const HELP: &str =
   --auto-jit-stats  Print automatic tier selection stats on stderr
   --useWasmSIMD=false  Reject v128 and the SIMD instructions while decoding WebAssembly
                        Also: useWasmRelaxedSIMD, useWasmTailCalls, useWasmWideArithmetic,
-                       useWasmMultiMemory, useWasmMemory64, useWasmMemoryToBufferAPIs,
+                       useWasmMultiMemory, useWasmMemory64, useWasmJSTypes, useWasmMemoryToBufferAPIs,
                        useWasmJSStringBuiltins, useJSPI
   --useBBQJIT=false --useOMGJIT=false
                   Interpret WebAssembly only (either alone changes nothing)
@@ -552,6 +552,7 @@ impl Drop for GcStatsGuard {
 
 fn execution_error(error: interpreter::Error) -> String {
     match error {
+        interpreter::Error::AgentException(text) => format!("Exception: {text}"),
         interpreter::Error::Thrown { value, .. } => format!("Exception: {value}"),
         _ => format!("Execution error: {error:?}"),
     }
@@ -782,7 +783,16 @@ fn run() -> Result<(), String> {
                     source_url.as_deref().unwrap_or("[Command Line]"),
                 )
             })
-            .map_err(|e| format!("Module error: {e}"))?;
+            .map_err(|e| match e {
+                modules::Error::Wasm {
+                    class: "TypeError",
+                    ref message,
+                    ..
+                } if message.starts_with("Module specifier, ") => {
+                    format!("Exception: TypeError: {message}")
+                }
+                _ => format!("Module error: {e}"),
+            })?;
         if dump {
             dump_code(&graph.bytecode().bytes)?;
         }

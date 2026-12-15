@@ -118,10 +118,9 @@ fn an_imported_memory_is_the_script_s_own_object() {
 
 #[test]
 fn memory_is_returned_when_memories_die() {
-    // A memory without a maximum may grow to 16 MiB, so only a few are live at once, but far more
-    // can be made one after another.
+    // Dropping a backing must return the charge for its growth too.
     let out = lines(&program(
-        "var last; for (var n = 0; n < 400; n++) { last = new WebAssembly.Memory({ initial: 1 }); }
+        "var last; for (var n = 0; n < 400; n++) { last = new WebAssembly.Memory({ initial: 0 }); last.grow(1); }
          print(last.buffer.byteLength);",
     ));
     assert_eq!(out, ["65536"]);
@@ -137,11 +136,18 @@ fn thrown(body: &str) -> String {
 fn live_memories_are_bounded_by_the_realm_budget() {
     assert_eq!(
         thrown(
-            "var held = []; for (var n = 0; n < 20; n++) held.push(new WebAssembly.Memory({ initial: 1 }));"
+            "var held = []; for (var n = 0; n < 9; n++) held.push(new WebAssembly.Memory({ initial: 256 }));"
         ),
         "RangeError"
     );
-    // A declared maximum is what a memory reserves, so many small ones fit.
+    let out = lines(&program(
+        "var held = []; for (var n = 0; n < 100; n++) {
+           held.push(new WebAssembly.Memory({ initial: 1 }));
+           held.push(new WebAssembly.Memory({ initial: 0, maximum: 256 }));
+         }
+         print(held.length, held[199].grow(1), held[199].buffer.byteLength);",
+    ));
+    assert_eq!(out, ["200 0 65536"]);
     let out = lines(&program(
         "var held = []; for (var n = 0; n < 20; n++) held.push(new WebAssembly.Memory({ initial: 1, maximum: 2 }));
          print(held.length);",
@@ -151,8 +157,7 @@ fn live_memories_are_bounded_by_the_realm_budget() {
 
 #[test]
 fn instances_over_an_imported_memory_reserve_nothing_for_it() {
-    // The memory is reserved once, by the script that made it; twenty instances over it fit
-    // where twenty memories of their own would not.
+    // All twenty instances must observe the same backing.
     let body = "var m = new WebAssembly.Memory({ initial: 1, maximum: 2 }), held = [];
          for (var n = 0; n < 20; n++) held.push(inst(IMP1, { env: { mem: m } }));
          held[19].exports.store8(1, 5); print(held.length, held[0].exports.load8(1));";
@@ -381,7 +386,7 @@ fn native_runs_the_formerly_refused_paths_the_same() {
 fn native_runs_what_the_bounds_stop() {
     let (native, library) = live_binaries();
     let bounded = [
-        "var held = []; for (var n = 0; n < 20; n++) held.push(new WebAssembly.Memory({ initial: 1 }));",
+        "var held = []; for (var n = 0; n < 9; n++) held.push(new WebAssembly.Memory({ initial: 256 }));",
         "var m = new WebAssembly.Memory({ initial: 1 }); m.grow(300);",
         "var m = new WebAssembly.Memory({ initial: 300 });",
     ];

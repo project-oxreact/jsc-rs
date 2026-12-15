@@ -43,6 +43,61 @@ impl Compiler<'_> {
         host: Option<Host>,
         depth: u16,
     ) -> Result<i32> {
+        // An ordinary chain such as builder.Type().End().Function() has
+        // one live receiver at a time. Emit it from the inside out so only
+        // nested argument expressions consume the compiler's depth budget.
+        let mut chain = Vec::new();
+        let mut cursor = id;
+        if host.is_none() {
+            while let ExprKind::Call {
+                callee,
+                optional: false,
+                ..
+            } = p.expr(cursor).kind
+            {
+                let ExprKind::Member {
+                    object,
+                    ref property,
+                    optional: false,
+                } = p.expr(callee).kind
+                else {
+                    break;
+                };
+                if !matches!(property, Property::Named(_))
+                    || !matches!(p.expr(object).kind, ExprKind::Call { .. })
+                    || self.method(p, object, property).is_some()
+                {
+                    break;
+                }
+                chain.push((cursor, callee));
+                cursor = object;
+            }
+        }
+        if chain.len() < 2 {
+            return self.member_call_step(p, id, member, host, depth, None);
+        }
+        let start = self.out.position();
+        let mut base = self.expr(p, cursor, depth)?;
+        for (call, member) in chain.into_iter().rev() {
+            let previous = self.mark_location(p.expr(call).divot);
+            base = self.member_call_step(p, call, member, None, depth, Some(base))?;
+            self.mark_location(previous);
+            if call != id {
+                self.expression_range(p, call, start)?;
+            }
+        }
+        Ok(base)
+    }
+
+    fn member_call_step(
+        &mut self,
+        p: &Program,
+        id: ExprId,
+        member: ExprId,
+        host: Option<Host>,
+        depth: u16,
+        base: Option<i32>,
+    ) -> Result<i32> {
         let expr = p.expr(id);
         let call = p.operation_span(id);
         let ExprKind::Call {
@@ -174,6 +229,8 @@ impl Compiler<'_> {
         let (receiver, mut key) = if let Some((_, lookup, _)) = borrowed {
             let key = Self::spelled_key(p, property).expect("borrowed call or apply");
             (lookup.method, self.constant(RuntimeValue::text(&key))?)
+        } else if let (Some(base), Property::Named(name)) = (base, property) {
+            (base, self.constant(RuntimeValue::text(name))?)
         } else {
             self.member(p, member, depth)?
         };

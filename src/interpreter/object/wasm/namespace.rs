@@ -96,6 +96,11 @@ pub(crate) enum WasmFunction {
     /// name is converted, which only the frame of that function runs.
     ModuleCheck,
     /// `WebAssembly.Memory.prototype.grow`.
+    MemoryMode,
+    MemoryType,
+    TableType,
+    GlobalType,
+    TagType,
     MemoryGrow,
     /// The `get buffer` accessor of `WebAssembly.Memory.prototype`.
     MemoryBuffer,
@@ -139,6 +144,7 @@ impl WasmFunction {
             | Self::ExceptionGetArg
             | Self::ModuleCustomSections
             | Self::ModuleCheck => 2,
+            Self::MemoryType | Self::TableType | Self::GlobalType | Self::TagType => 0,
             Self::GetJSTag
             | Self::ExceptionStack
             | Self::MemoryBuffer
@@ -191,6 +197,8 @@ impl WasmFunction {
             Self::ModuleImports => "imports",
             Self::ModuleExports => "exports",
             Self::ModuleCustomSections | Self::ModuleCheck => "customSections",
+            Self::MemoryType | Self::TableType | Self::GlobalType | Self::TagType => "type",
+            Self::MemoryMode => "WebAssemblyMemoryMode",
             Self::MemoryGrow => "grow",
             Self::MemoryBuffer => "get buffer",
             Self::MemoryToFixedLengthBuffer => "toFixedLengthBuffer",
@@ -458,11 +466,18 @@ impl Realm {
         let global_prototype = prototype(global, "WebAssembly.Global", global_object)?;
 
         let tag = function(WasmFunction::Tag)?;
-        let tag_prototype = prototype(
-            tag,
-            "WebAssembly.Tag",
-            space.new_object(Some(roots.object))?,
-        )?;
+        let tag_object = space.new_object(Some(roots.object))?;
+        let tag_prototype = prototype(tag, "WebAssembly.Tag", tag_object)?;
+        if Feature::JsTypes.enabled() {
+            for (object, kind) in [
+                (memory_object, WasmFunction::MemoryType),
+                (table_object, WasmFunction::TableType),
+                (global_object, WasmFunction::GlobalType),
+                (tag_object, WasmFunction::TagType),
+            ] {
+                define(object, "type", function(kind)?, true)?;
+            }
+        }
         let js_tag = space.new_object(Some(tag_prototype))?;
         self.wasm.insert(
             js_tag,
@@ -529,6 +544,12 @@ impl Realm {
             roots.global,
             &"WebAssembly".into(),
             &Descriptor::data(Some(namespace), Some(true), Some(false), Some(true)),
+        )?;
+        define(
+            roots.global,
+            "WebAssemblyMemoryMode",
+            make(WasmFunction::MemoryMode)?,
+            false,
         )?;
         let namespace_keys = space.own_keys(namespace)?;
         self.globals
@@ -706,6 +727,20 @@ impl Runtime<'_> {
             | WasmFunction::ExceptionStack
             | WasmFunction::ExceptionGetArg => {
                 self.wasm_exception_api(function, this, args, construct, site)?
+            }
+            WasmFunction::MemoryType
+            | WasmFunction::TableType
+            | WasmFunction::GlobalType
+            | WasmFunction::TagType => {
+                self.wasm_type_descriptor(function, this, construct, site)?
+            }
+            WasmFunction::MemoryMode => {
+                self.wasm_not_constructor(construct, site)?;
+                match args.first().and_then(|v| v.object().ok()).and_then(ObjectRef::wasm_slot) {
+                    // Rust checks ranges explicitly and never installs signal handlers.
+                    Some(Slot::Memory(_) | Slot::Instance(_)) => R::text("BoundsChecking"),
+                    _ => return Err(self.throw_type_error("WebAssemblyMemoryMode expects either a WebAssembly.Memory or WebAssembly.Instance", site)),
+                }
             }
             WasmFunction::ModuleImports => self.wasm_module_imports(args, construct, site)?,
             WasmFunction::ModuleExports => self.wasm_module_exports(args, construct, site)?,

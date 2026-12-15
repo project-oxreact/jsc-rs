@@ -9,6 +9,26 @@ use super::Trap;
 
 type Stack = Vec<u64>;
 
+/// Nontrapping i32 operations that may consume an immediate directly.
+/// Division and remainder always take the normal trapping path.
+#[inline]
+pub(super) fn i32_arithmetic(op: u8, a: u32, b: u32) -> Option<u64> {
+    Some(u64::from(match op {
+        0x6a => a.wrapping_add(b),
+        0x6b => a.wrapping_sub(b),
+        0x6c => a.wrapping_mul(b),
+        0x71 => a & b,
+        0x72 => a | b,
+        0x73 => a ^ b,
+        0x74 => a.wrapping_shl(b),
+        0x75 => (a as i32).wrapping_shr(b) as u32,
+        0x76 => a.wrapping_shr(b),
+        0x77 => a.rotate_left(b),
+        0x78 => a.rotate_right(b),
+        _ => return None,
+    }))
+}
+
 fn pop(stack: &mut Stack) -> Result<u64, Trap> {
     stack.pop().ok_or(Trap::Inconsistent)
 }
@@ -289,37 +309,13 @@ pub(crate) fn execute(op: u8, stack: &mut Stack) -> Result<(), Trap> {
         0x67 => unary(stack, |a| Ok(u64::from((a as u32).leading_zeros()))),
         0x68 => unary(stack, |a| Ok(u64::from((a as u32).trailing_zeros()))),
         0x69 => unary(stack, |a| Ok(u64::from((a as u32).count_ones()))),
-        0x6a => binary(stack, |a, b| {
-            Ok(u64::from((a as u32).wrapping_add(b as u32)))
-        }),
-        0x6b => binary(stack, |a, b| {
-            Ok(u64::from((a as u32).wrapping_sub(b as u32)))
-        }),
-        0x6c => binary(stack, |a, b| {
-            Ok(u64::from((a as u32).wrapping_mul(b as u32)))
+        0x6a..=0x6c | 0x71..=0x78 => binary(stack, |a, b| {
+            i32_arithmetic(op, a as u32, b as u32).ok_or(Trap::Inconsistent)
         }),
         0x6d => binary(stack, div_s32),
         0x6e => binary(stack, div_u32),
         0x6f => binary(stack, rem_s32),
         0x70 => binary(stack, rem_u32),
-        0x71 => binary(stack, |a, b| Ok(u64::from(a as u32 & b as u32))),
-        0x72 => binary(stack, |a, b| Ok(u64::from(a as u32 | b as u32))),
-        0x73 => binary(stack, |a, b| Ok(u64::from(a as u32 ^ b as u32))),
-        0x74 => binary(stack, |a, b| {
-            Ok(u64::from((a as u32).wrapping_shl(b as u32)))
-        }),
-        0x75 => binary(stack, |a, b| {
-            Ok(u64::from(((a as u32 as i32).wrapping_shr(b as u32)) as u32))
-        }),
-        0x76 => binary(stack, |a, b| {
-            Ok(u64::from((a as u32).wrapping_shr(b as u32)))
-        }),
-        0x77 => binary(stack, |a, b| {
-            Ok(u64::from((a as u32).rotate_left(b as u32 & 31)))
-        }),
-        0x78 => binary(stack, |a, b| {
-            Ok(u64::from((a as u32).rotate_right(b as u32 & 31)))
-        }),
         // i64 arithmetic.
         0x79 => unary(stack, |a| Ok(u64::from(a.leading_zeros()))),
         0x7a => unary(stack, |a| Ok(u64::from(a.trailing_zeros()))),

@@ -210,7 +210,7 @@ impl Runtime<'_> {
     }
 
     /// Defines an ordinary data property on an object no script has seen.
-    fn wasm_define(&self, object: &R, name: &str, value: &R) -> Result<(), Error> {
+    pub(super) fn wasm_define(&self, object: &R, name: &str, value: &R) -> Result<(), Error> {
         let realm = self.realm();
         let handle = realm.store(value.clone())?;
         let descriptor = Descriptor::data(Some(handle), Some(true), Some(true), Some(true));

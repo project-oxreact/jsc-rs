@@ -5599,7 +5599,15 @@ fn forwarding_avoids_only_proven_copies_across_hot_calls() {
     let mut slow = Instance::new(&bytes).unwrap();
     interp::WORK.set((0, 0));
     assert_eq!(slow.call("chain", &args).unwrap(), expected);
-    assert_eq!(interp::WORK.get(), (1442, 241));
+    // Each iteration dispatches 7 instructions in the loop body, 6 in
+    // chain and 3 in each of its four callees. The four arithmetic
+    // immediates and the loop decrement each take one dispatch. The
+    // original result-copy count (5 per iteration plus return) is intact.
+    let iterations = 48;
+    assert_eq!(
+        interp::WORK.get(),
+        ((7 + 6 + 4 * 3) * iterations + 2, 5 * iterations + 1)
+    );
 }
 
 #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
@@ -5761,4 +5769,35 @@ fn register_returns_survive_local_initialization_and_fall_back_for_earlier_value
         }
     }
     assert!(hot.b3_report().graph_entries > 0);
+}
+
+#[test]
+fn arithmetic_immediates_match_unfused_operations_including_traps() {
+    for op in 0x6a..=0x78 {
+        for rhs in [0, -1, 1, 33, i32::MIN] {
+            let mut m = Module::new();
+            m.export_func(
+                "constant",
+                &[I32],
+                &[I32],
+                &[],
+                Code::new().get(0).i32(rhs).op(op),
+            );
+            m.export_func(
+                "variable",
+                &[I32, I32],
+                &[I32],
+                &[],
+                Code::new().get(0).get(1).op(op),
+            );
+            let bytes = m.build();
+            let mut instance = Instance::new(&bytes).unwrap();
+            for lhs in [i32::MIN, -1, 0, 1, i32::MAX] {
+                let lhs = Value::I32(lhs);
+                let actual = instance.call("constant", &[lhs]);
+                let expected = instance.call("variable", &[lhs, Value::I32(rhs)]);
+                assert_eq!(actual, expected, "opcode {op:#x}, {lhs:?}, {rhs}");
+            }
+        }
+    }
 }

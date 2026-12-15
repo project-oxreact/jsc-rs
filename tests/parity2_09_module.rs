@@ -140,3 +140,29 @@ fn native_modules() {
     }
     remove(&directory);
 }
+
+#[test]
+fn wasm_bare_import_reports_a_type_error() {
+    let dir = directory("bare");
+    let module = dir.join("uses.wasm");
+    std::fs::write(
+        &module,
+        b"\0asm\x01\0\0\0\x02\x0c\x01\x05thing\x01x\x03\x7f\x00",
+    )
+    .unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_jsc"))
+        .args([
+            "--module-source",
+            &format!("uses.wasm={}", module.display()),
+            "-e",
+            "import('./uses.wasm').catch(e => print(e.name,e.message))",
+        ])
+        .output()
+        .unwrap();
+    remove(&dir);
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(
+        String::from_utf8(result.stdout).unwrap(),
+        "TypeError Module specifier, 'thing' is not absolute and does not start with \"./\" or \"../\". Referenced from: uses.wasm\n"
+    );
+}

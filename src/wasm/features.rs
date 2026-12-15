@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! The engine's WebAssembly feature options. They are process-wide, as the
-//! reference's `Options` are: set them before anything is decoded. All are on
-//! by default.
+//! reference's `Options` are: set them before anything is decoded. JS type reflection is opt-in.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -29,10 +28,13 @@ pub enum Feature {
     JsStringBuiltins,
     /// `useJSPI`: `Suspending` and `promising`.
     PromiseIntegration,
+    /// Optional JavaScript type descriptors.
+    JsTypes,
 }
 
 /// The reference's option names.
 const OPTIONS: &[(&str, Feature)] = &[
+    ("useWasmJSTypes", Feature::JsTypes),
     ("useWasm", Feature::WebAssembly),
     ("useWasmSIMD", Feature::Simd),
     ("useWasmRelaxedSIMD", Feature::RelaxedSimd),
@@ -46,7 +48,7 @@ const OPTIONS: &[(&str, Feature)] = &[
 ];
 
 /// One bit for each feature that has been switched off.
-static DISABLED: AtomicU32 = AtomicU32::new(0);
+static DISABLED: AtomicU32 = AtomicU32::new(1 << Feature::JsTypes as u32);
 
 impl Feature {
     /// The feature the reference's option `name` controls.

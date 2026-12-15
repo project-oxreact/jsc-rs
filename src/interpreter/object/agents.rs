@@ -12,6 +12,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+mod clone;
+
 const MAX_LIVE: usize = 4;
 const MAX_STARTS: usize = 16;
 const MAX_SOURCE: usize = 16 * 1024;
@@ -71,8 +73,9 @@ impl Method {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Failure {
+    Exception(String),
     Budget,
     Refused(&'static str),
 }
@@ -80,6 +83,7 @@ enum Failure {
 impl Failure {
     fn error(self, offset: usize) -> Error {
         match self {
+            Self::Exception(text) => Error::AgentException(text),
             Self::Budget => Error::BudgetExceeded(offset),
             Self::Refused(opcode) => Error::Unsupported { offset, opcode },
         }
@@ -90,6 +94,7 @@ impl Failure {
 // memory, symbol or scalar cell identifier can enter an inbox.
 #[derive(Clone)]
 enum Payload {
+    Graph(Arc<clone::Graph>),
     Buffer(SharedBacking, usize),
     Scalar(Word),
     Text(Arc<[u16]>),
@@ -100,36 +105,9 @@ enum Payload {
 }
 
 impl Payload {
-    fn encode(value: &R, offset: usize) -> Result<Self, Error> {
-        match value {
-            R::Scalar(w) if w.is_number() || w.is_boolean() || w.is_undefined_or_null() => {
-                return Ok(Self::Scalar(*w));
-            }
-            R::String(_) | R::Rope(_) => {
-                return Ok(Self::Text(Arc::from(
-                    value.try_string_units(MAX_TEXT)?.as_ref(),
-                )));
-            }
-            R::Object(object) => {
-                if let Some(Slot::Buffer { buffer, .. }) = object.typed_slot()
-                    && let Some(bytes) = buffer.shared_backing()
-                {
-                    let cost = buffer
-                        .max_byte_length()
-                        .unwrap_or_else(|| buffer.byte_length());
-                    return Ok(Self::Buffer(bytes, cost));
-                }
-            }
-            _ => {}
-        }
-        Err(Error::Unsupported {
-            offset,
-            opcode: "agent broadcast payload",
-        })
-    }
-
     fn decode(self, runtime: &Runtime<'_>, offset: usize) -> Result<R, Error> {
         Ok(match self {
+            Self::Graph(graph) => graph.decode(runtime, offset)?,
             Self::Scalar(w) => w.into(),
             Self::Text(text) => R::String(text),
             Self::Module(module) => runtime.wasm_module_from_clone(module, offset)?,
@@ -174,7 +152,7 @@ impl Group {
     }
 
     fn check(&self, state: &State, offset: usize) -> Result<(), Error> {
-        if let Some(failure) = state.failure {
+        if let Some(failure) = state.failure.clone() {
             return Err(failure.error(offset));
         }
         if self.start.elapsed() >= DEADLINE {
@@ -234,15 +212,18 @@ impl Group {
                 });
             }
         }
-        if let Payload::Buffer(_, cost) | Payload::Memory(_, cost) = &message {
-            if *cost > MAX_TRANSFERRED - state.transferred {
-                return Err(Error::Unsupported {
-                    offset,
-                    opcode: "agent shared storage limit",
-                });
-            }
-            state.transferred += cost;
+        let cost = match &message {
+            Payload::Buffer(_, cost) | Payload::Memory(_, cost) => *cost,
+            Payload::Graph(graph) => graph.cost,
+            _ => 0,
+        };
+        if cost > MAX_TRANSFERRED - state.transferred {
+            return Err(Error::Unsupported {
+                offset,
+                opcode: "agent shared storage limit",
+            });
         }
+        state.transferred += cost;
         for (id, inbox) in state.inboxes.iter_mut().enumerate() {
             if id != sender
                 && let Some(queue) = inbox
@@ -343,7 +324,11 @@ fn run_worker(worker: Agent, source: &[u16], path: &str, budget: usize) -> Resul
     ) {
         Ok(_) => Ok(()),
         Err(Error::BudgetExceeded(_)) => Err(Failure::Budget),
-        Err(Error::Thrown { .. }) => Err(Failure::Refused("uncaught agent exception")),
+        Err(Error::Thrown { value, .. }) => Err(Failure::Exception(
+            value
+                .try_display(crate::interpreter::HOST_STRING_LIMIT)
+                .unwrap_or_else(|_| "uncaught agent exception".to_string()),
+        )),
         Err(Error::Unsupported { opcode, .. }) => Err(Failure::Refused(opcode)),
         Err(_) => Err(Failure::Refused("agent execution failed")),
     }
@@ -509,24 +494,7 @@ impl Runtime<'_> {
             }
             Method::Broadcast => {
                 let index = crate::numeric::to_int32(args[1].try_to_number()?);
-                let payload = match (
-                    self.wasm_module_clone(&args[0]),
-                    self.wasm_memory_clone(&args[0]),
-                ) {
-                    (Some(module), _) => Payload::Module(module),
-                    (None, Some((memory, cost))) => Payload::Memory(memory, cost),
-                    // What the engine's structured clone refuses: a function,
-                    // a symbol, and every other WebAssembly object (an instance, a
-                    // table, a global, a tag, an exception, a memory that is
-                    // not shared).
-                    (None, None)
-                        if matches!(&args[0], R::Symbol(_))
-                            || matches!(&args[0], R::Object(o) if o.is_wasm() || o.is_callable()?) =>
-                    {
-                        return Err(self.throw_type_error("Value could not be cloned.", site));
-                    }
-                    (None, None) => Payload::encode(&args[0], offset)?,
-                };
+                let payload = clone::Graph::encode(self, &args[0], site)?;
                 group.broadcast(self.realm().agent.id, payload, index, offset)?;
             }
             Method::ReceiveBroadcast => {

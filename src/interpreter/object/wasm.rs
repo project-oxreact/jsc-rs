@@ -184,9 +184,9 @@
 //! # Bounds
 //!
 //! A module is at most [`MAX_MODULE_BYTES`]. Module and instance cells
-//! reserve their bytes, and an instance or a memory the most memory it may
-//! grow to ([`MAX_PAGES`] pages at most; a memory an instance imports is
-//! reserved by whoever made it), from the realm's buffer budget (see
+//! reserve their bytes. Local memories pay for allocated pages as they grow.
+//! Shared memories reserve their maximum up front because other agents can
+//! grow them. Imports retain the original owner's buffer budget (see
 //! [`super::typed`]), so wasm memory counts against the same
 //! [`super::typed::MAX_LIVE_BYTES`] as `ArrayBuffer` storage. Calls are bounded by
 //! the executor's call depth and operand stack, and all wasm work in a realm
@@ -195,9 +195,7 @@
 //! # What is refused
 //!
 //! What cannot run is refused with `Error::Unsupported`, not run differently:
-//! * Modules over the size bound, and modules the executor does not model
-//!   (64-bit memories and tables, a second memory, and the like), and the
-//!   `Suspending` and `promising` members.
+//! * Modules over the size bound.
 //! * More struct and array references live at once, or a longer array, than
 //!   the realm's handle pool and the executor hold.
 //! * Tables: 64-bit tables, growth past the
@@ -299,6 +297,7 @@ pub(in crate::interpreter) use linking::WasmWork;
 use linking::{Destination, Plan};
 mod deferred;
 mod esm;
+mod reflection;
 pub(crate) use esm::shape as wasm_module_shape;
 mod globals;
 mod namespace;
@@ -1613,14 +1612,18 @@ impl Runtime<'_> {
                 ImportDesc::Global(_) => "global",
                 ImportDesc::Tag(_) => "tag",
             };
-            items.push(self.wasm_descriptor(
+            let item = self.wasm_descriptor(
                 &[
                     ("module", import.module),
                     ("name", import.name),
                     ("kind", kind),
                 ],
                 site,
-            )?);
+            )?;
+            if Feature::JsTypes.enabled() {
+                self.wasm_module_type(&item, &parsed, import.desc, true, site)?;
+            }
+            items.push(item);
         }
         self.array(items)
     }
@@ -1644,7 +1647,19 @@ impl Runtime<'_> {
                 ExternalKind::Global => "global",
                 ExternalKind::Tag => "tag",
             };
-            items.push(self.wasm_descriptor(&[("name", export.name), ("kind", kind)], site)?);
+            let item = self.wasm_descriptor(&[("name", export.name), ("kind", kind)], site)?;
+            if Feature::JsTypes.enabled() {
+                let i = export.index as usize;
+                let desc = match export.kind {
+                    ExternalKind::Func => ImportDesc::Func(parsed.function_types[i]),
+                    ExternalKind::Table => ImportDesc::Table(parsed.tables[i]),
+                    ExternalKind::Memory => ImportDesc::Memory(parsed.memories[i]),
+                    ExternalKind::Global => ImportDesc::Global(parsed.globals[i].ty),
+                    ExternalKind::Tag => ImportDesc::Tag(parsed.tag_types[i]),
+                };
+                self.wasm_module_type(&item, &parsed, desc, false, site)?;
+            }
+            items.push(item);
         }
         self.array(items)
     }
@@ -1881,17 +1896,18 @@ impl Runtime<'_> {
                 site,
             ));
         }
-        // What the memory may grow to is reserved up front, as for an
-        // instance's. A memory this engine cannot hold is out of memory. No
-        // memory here reaches the most pages of an `i32` memory, so a larger
-        // maximum bounds nothing.
+        let reflected_maximum = declared_maximum;
         let declared_maximum =
             declared_maximum.map(|m| m.min(u64::from(WASM_MAX_DECLARABLE_PAGES)) as u32);
-        let pages = declared_maximum.unwrap_or(MAX_PAGES).min(MAX_PAGES);
         if initial > u64::from(MAX_PAGES) {
             return Err(self.wasm_out_of_memory(site));
         }
         let initial = initial as u32;
+        let pages = if shared {
+            declared_maximum.unwrap_or(MAX_PAGES).min(MAX_PAGES)
+        } else {
+            initial
+        };
         let reserved = pages as usize * 65536;
         let realm = self.realm();
         if !realm.reserve(reserved)? {
@@ -1906,6 +1922,12 @@ impl Runtime<'_> {
             return Err(self.wasm_out_of_memory(site));
         };
         memory.is_64 = wide;
+        memory.reflected_maximum = reflected_maximum;
+        memory.track_growth(
+            &realm.typed.reserved,
+            super::typed::MAX_LIVE_BYTES,
+            MAX_PAGES,
+        );
         let slot = Slot::Memory(Rc::new(MemoryData {
             memory,
             reserved,
@@ -2569,13 +2591,20 @@ impl Runtime<'_> {
         let Bindings {
             imports, offered, ..
         } = bindings;
-        // What the memory may grow to is reserved up front.
+        // Only shared memories need to reserve room for future growth.
         // An imported memory is the importer's, and reserved by it.
         let memory_bytes = parsed
             .memories
             .iter()
             .skip(parsed.imported_memory_count)
-            .map(|limits| limits.maximum.unwrap_or(MAX_PAGES).min(MAX_PAGES) as usize * 65536);
+            .map(|limits| {
+                let pages = if limits.shared {
+                    limits.maximum.unwrap_or(MAX_PAGES).min(MAX_PAGES)
+                } else {
+                    limits.initial
+                };
+                (pages as usize).saturating_mul(65536)
+            });
         // Each memory, the room of the tables and the translated code are
         // separate requests, as no single one may pass the size of a buffer.
         let table_bytes = parsed
@@ -2597,11 +2626,18 @@ impl Runtime<'_> {
             reserved += bytes;
         }
         match self.wasm_prepare(module, imports, &offered, site) {
-            Ok(prepared) => Ok(Linking {
-                prepared,
-                offered,
-                reserved,
-            }),
+            Ok(prepared) => {
+                prepared.track_growth(
+                    &realm.typed.reserved,
+                    super::typed::MAX_LIVE_BYTES,
+                    MAX_PAGES,
+                );
+                Ok(Linking {
+                    prepared,
+                    offered,
+                    reserved,
+                })
+            }
             Err(error) => {
                 realm.unreserve(reserved);
                 Err(error)

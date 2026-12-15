@@ -2403,6 +2403,8 @@ impl<'a> Compiler<'a> {
                 && (matches!(
                     name,
                     "createGlobalObject"
+                        | "WebAssemblyMemoryMode"
+                        | "wasmTestLoopCount"
                         | "runString"
                         | "checkModuleSyntax"
                         | "checkScriptSyntax"
@@ -2984,13 +2986,19 @@ impl<'a> Compiler<'a> {
                             "Math" | "globalThis" | "WebAssembly" | "JSON" | "Intl"
                             | "Temporal" => Some("object"),
                             "Date" | "Promise" => Some("function"),
-                            "drainMicrotasks" | "createGlobalObject" | "runString"
-                            | "checkModuleSyntax" | "checkScriptSyntax" | "setTimeout" | "quit"
+                            "WebAssemblyMemoryMode"
+                            | "drainMicrotasks"
+                            | "createGlobalObject"
+                            | "runString"
+                            | "checkModuleSyntax"
+                            | "checkScriptSyntax"
+                            | "setTimeout"
+                            | "quit"
                                 if self.shell =>
                             {
                                 Some("function")
                             }
-                            "testLoopCount" if self.shell => Some("number"),
+                            "testLoopCount" | "wasmTestLoopCount" if self.shell => Some("number"),
                             "noInline"
                             | "noDFG"
                             | "noFTL"

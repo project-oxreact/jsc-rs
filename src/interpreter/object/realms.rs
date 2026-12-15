@@ -221,6 +221,7 @@ impl Realm {
                 &Descriptor::data(Some(eval_script), Some(true), Some(true), Some(true)),
             )?;
             define(roots.global, "testLoopCount", Value::int32(10_000))?;
+            define(roots.global, "wasmTestLoopCount", Value::int32(10_000))?;
             for name in [
                 "gc",
                 "fullGC",
@@ -247,6 +248,7 @@ impl Realm {
                 "predictInt32",
                 "numberOfDFGCompiles",
                 "isFinalTier",
+                "ensureArrayStorage",
                 "isInt32",
                 "isPureNaN",
                 "fiatInt52",
