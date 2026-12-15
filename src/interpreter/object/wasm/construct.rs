@@ -34,6 +34,8 @@ pub(in crate::interpreter) struct Construct {
     want: Option<Want>,
     /// The name the value of the frame that was run is for.
     awaiting: Option<&'static str>,
+    /// `new.target`, until its `prototype` has been read.
+    new_target: Option<R>,
 }
 
 impl Runtime<'_> {
@@ -147,12 +149,46 @@ impl Runtime<'_> {
             fields,
             want: Some(want),
             awaiting: None,
+            new_target: None,
         };
         realm
             .wasm
             .pending
             .replace(Some(WasmWork::Construct(Box::new(work))));
         Ok(UNDEFINED)
+    }
+
+    /// Leaves the construction to a frame that reads `target.prototype`
+    /// first.
+    pub(super) fn wasm_construct_from(
+        &self,
+        function: WasmFunction,
+        this: &R,
+        args: &[R],
+        target: &R,
+    ) -> R {
+        let realm = self.realm();
+        let want = match target {
+            R::Object(object) => Some(Want::Get(object.clone(), PROTOTYPE)),
+            _ => None,
+        };
+        let work = Construct {
+            realm: Rc::clone(realm),
+            global: realm.current_global(),
+            prototype: None,
+            function,
+            this: this.clone(),
+            args: args.to_vec(),
+            fields: Fields::new(),
+            want,
+            awaiting: None,
+            new_target: Some(target.clone()),
+        };
+        realm
+            .wasm
+            .pending
+            .replace(Some(WasmWork::Construct(Box::new(work))));
+        UNDEFINED
     }
 
     fn wasm_waiting_function(
@@ -171,6 +207,10 @@ impl Runtime<'_> {
             WasmFunction::Memory => self.construct_wasm_memory(args, construct, site),
             WasmFunction::Table => self.construct_wasm_table(args, construct, site),
             WasmFunction::Global => self.construct_wasm_global(args, construct, site),
+            WasmFunction::Instance => self.construct_wasm_instance(args, construct, site),
+            WasmFunction::Tag | WasmFunction::Exception => {
+                self.wasm_exception_api(function, this, args, construct, site)
+            }
             WasmFunction::MemoryGrow
             | WasmFunction::MemoryBuffer
             | WasmFunction::MemoryToFixedLengthBuffer
@@ -181,6 +221,8 @@ impl Runtime<'_> {
         }
     }
 }
+
+const PROTOTYPE: &str = "prototype";
 
 impl Construct {
     /// The promise of a `compile` or `instantiate`, which a throw while it
@@ -196,6 +238,9 @@ impl Construct {
 
     pub(super) fn trace(&self, trace: &mut ClosureTrace<'_>) {
         trace.register(&self.this);
+        if let Some(target) = &self.new_target {
+            trace.register(target);
+        }
         for value in self.args.iter().chain(self.fields.iter().map(|(_, v)| v)) {
             trace.register(value);
         }
@@ -220,6 +265,14 @@ impl Construct {
             return Ok(self.ask(want));
         }
         let runtime = Runtime::new(&self.realm);
+        // The first value read for such a construction is the prototype.
+        if let Some(target) = self.new_target.take() {
+            let at = self.fields.iter().position(|(name, _)| *name == PROTOTYPE);
+            self.prototype = Some(match at.map(|at| self.fields.remove(at).1) {
+                Some(R::Object(prototype)) => prototype,
+                _ => runtime.wasm_default_prototype(self.function, &target)?,
+            });
+        }
         let fields = std::mem::take(&mut self.fields);
         let attempt = runtime.wasm_attempt(fields, || {
             // The receiver of a constructor call is checked already.
@@ -229,19 +282,16 @@ impl Construct {
                     | WasmFunction::Table
                     | WasmFunction::Global
                     | WasmFunction::Module
+                    | WasmFunction::Instance
+                    | WasmFunction::Tag
+                    | WasmFunction::Exception
             );
             runtime.wasm_waiting_function(self.function, &self.this, &self.args, construct, site)
         })?;
         match attempt {
             // `instantiate` of a module leaves the reading of its imports.
-            Ok(result) if self.realm.wasm.pending.borrow().is_some() => Ok(WasmStep::Done(result)),
             Ok(result) => {
-                if let Some(proto) = &self.prototype {
-                    self.realm
-                        .space
-                        .set_prototype_of(result.object()?.identity(), Some(proto.identity()))
-                        .map_err(|_| Error::Heap)?;
-                }
+                runtime.wasm_derive(self.prototype.clone(), &result)?;
                 Ok(WasmStep::Done(result))
             }
             Err((fields, want)) => {

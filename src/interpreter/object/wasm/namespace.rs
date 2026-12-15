@@ -641,6 +641,19 @@ impl Runtime<'_> {
         new_target: Option<&R>,
         site: Site<'_>,
     ) -> Result<R, Error> {
+        // A `prototype` of `new.target` that is an accessor, or is behind a
+        // proxy, is read by the frame before the constructor runs.
+        if construct
+            && function.is_constructor()
+            && function != WasmFunction::Suspending
+            && let Some(target @ R::Object(_)) = new_target
+            && matches!(
+                self.realm().read_property(target, &R::text("prototype")),
+                Err(Error::Accessor(_))
+            )
+        {
+            return Ok(self.wasm_construct_from(function, this, args, target));
+        }
         let derived = match function {
             WasmFunction::Module if construct => self
                 .realm()
@@ -724,6 +737,13 @@ impl Runtime<'_> {
                 self.wasm_promise_function(function, this, args, construct, site)?
             }
         };
+        self.wasm_derive(derived, &value)?;
+        Ok(value)
+    }
+
+    /// Gives what a constructor made, or is still making, the prototype
+    /// `new.target` names.
+    pub(super) fn wasm_derive(&self, derived: Option<ObjectRef>, value: &R) -> Result<(), Error> {
         let mut pending = self.realm().wasm.pending.borrow_mut();
         if let Some(WasmWork::Exception(work)) = pending.as_mut() {
             work.prototype = derived;
@@ -731,13 +751,32 @@ impl Runtime<'_> {
             work.prototype = derived;
         } else if let Some(WasmWork::Imports(reads)) = pending.as_mut() {
             reads.prototype = derived;
-        } else if let (Some(prototype), R::Object(cell)) = (derived, &value) {
-            let realm = self.realm();
-            realm
+        } else if let (Some(prototype), R::Object(cell)) = (derived, value) {
+            self.realm()
                 .space
                 .set_prototype_of(cell.0.id, Some(prototype.identity()))
                 .map_err(|_| Error::Heap)?;
         }
-        Ok(value)
+        Ok(())
+    }
+
+    /// The intrinsic prototype of what `function` constructs, for a
+    /// `new.target` whose `prototype` is no object.
+    pub(super) fn wasm_default_prototype(
+        &self,
+        function: WasmFunction,
+        target: &R,
+    ) -> Result<ObjectRef, Error> {
+        let kind = match function {
+            WasmFunction::Module => CellKind::Module,
+            WasmFunction::Instance => CellKind::Instance,
+            WasmFunction::Memory => CellKind::Memory,
+            WasmFunction::Table => CellKind::Table,
+            WasmFunction::Tag => CellKind::Tag,
+            WasmFunction::Exception => CellKind::Exception,
+            _ => CellKind::Global,
+        };
+        let realm = self.realm();
+        realm.root(realm.constructor_roots(target)?.wasm_prototype(kind))
     }
 }
