@@ -2240,6 +2240,15 @@ impl Realm {
 
 impl Realm {
     pub(super) fn is_exotic_indexed_cell(self: &Rc<Self>, cell: Value) -> bool {
+        // The two intrinsic prototypes are created as an ordinary object
+        // and an array. Neither can acquire wrapper, typed-array, arguments
+        // or Wasm internal slots. The caller still checks the live indexed
+        // properties, array elements and next prototype on every walk.
+        if let Some(roots) = self.prototypes.get()
+            && (cell == roots.object || cell == roots.array)
+        {
+            return false;
+        }
         self.is_boxed(cell)
             || self.wrapped_cell(cell).is_some()
             || self.typed.contains(cell)

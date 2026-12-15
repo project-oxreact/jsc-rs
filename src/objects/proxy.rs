@@ -3,7 +3,16 @@
 //! Object::visit_values follows them for GC and suspended lexical frames.
 
 use super::{ObjError, ObjectSpace, Value};
-use crate::shapes::ShapeId;
+use crate::shapes::{DictionaryKind, LayoutToken, ShapeId};
+
+// Dictionary shapes keep their ID when keys change. Immutable shapes can
+// advance their watchpoint token when a different object transitions, so
+// only guard the token for a dictionary.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Layout {
+    Shape(ShapeId),
+    Dictionary(LayoutToken),
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct Slots {
@@ -12,7 +21,7 @@ pub(crate) struct Slots {
     /// The key traps looked up on the handler and found missing, while it
     /// and its prototype had the shapes `seen`.
     pub absent: u8,
-    pub seen: Option<(ShapeId, Option<ShapeId>)>,
+    pub seen: Option<(Layout, Option<Layout>)>,
 }
 
 /// Bits of [`Slots::absent`].
@@ -101,12 +110,21 @@ impl ObjectSpace {
         Ok(())
     }
 
-    fn handler_shapes(&self, handler: Value) -> Result<(ShapeId, Option<ShapeId>), ObjError> {
-        let prototype = match self.get_prototype_of(handler)? {
-            Some(prototype) => Some(self.vm.read(prototype, |o| o.shape)?),
-            None => None,
+    fn handler_shapes(&self, handler: Value) -> Result<(Layout, Option<Layout>), ObjError> {
+        let shapes = self.shapes.borrow();
+        let layout = |object| -> Result<Layout, ObjError> {
+            let shape = self.vm.read(object, |o| o.shape)?;
+            match shapes.dictionary_kind(shape) {
+                Ok(DictionaryKind::None) => Ok(Layout::Shape(shape)),
+                Ok(_) => shapes
+                    .token(shape)
+                    .map(Layout::Dictionary)
+                    .map_err(|_| ObjError::TypeError("invalid dictionary shape")),
+                Err(_) => Err(ObjError::TypeError("invalid handler shape")),
+            }
         };
-        Ok((self.vm.read(handler, |o| o.shape)?, prototype))
+        let prototype = self.get_prototype_of(handler)?.map(layout).transpose()?;
+        Ok((layout(handler)?, prototype))
     }
 
     /// Whether `proxy` has looked for both key traps and found neither on a

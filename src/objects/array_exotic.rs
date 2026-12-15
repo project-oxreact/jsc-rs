@@ -205,17 +205,17 @@ impl Object {
         if self.holds_stand_in(key) {
             self.move_to_end(key, shapes)?;
         }
-        let existing_attrs = self.props.get(key).map(property_attributes);
+        let current = self.props.get(key);
         let applied = validate_and_apply(
-            self.props.get(key),
+            current,
             self.extensible,
             descriptor,
             &Value::UNDEFINED,
             same_value,
             |a, b| a == b,
         )?;
-        debug_assert_eq!(existing_attrs.is_some(), self.props.get(key).is_some());
-        self.hold(key, applied, shapes)
+        // Validation cannot call user code or change the property table.
+        self.hold_with_attributes(key, applied, current.map(property_attributes), shapes)
     }
 
     /// Store `property` at `key`, keeping the shape in step.
@@ -225,11 +225,26 @@ impl Object {
         property: Property<Value>,
         shapes: &mut ShapeGraph,
     ) -> Result<(), ObjError> {
+        self.hold_with_attributes(
+            key,
+            property,
+            self.props.get(key).map(property_attributes),
+            shapes,
+        )
+    }
+
+    fn hold_with_attributes(
+        &mut self,
+        key: &PropertyKey,
+        property: Property<Value>,
+        previous: Option<Attributes>,
+        shapes: &mut ShapeGraph,
+    ) -> Result<(), ObjError> {
         let new_attrs = property_attributes(&property);
         if key.array_index().is_some() {
             self.has_indexed_props = true;
         }
-        match self.props.get(key).map(property_attributes) {
+        match previous {
             None => {
                 let transition = shapes
                     .add_property_ref(self.shape, key, new_attrs)
