@@ -859,9 +859,14 @@ impl ObjectSpace {
         receiver: Value,
         args: &[Value],
     ) -> Result<Value, ObjError> {
-        // A native body runs here, including one that refuses the access.
+        // A native body runs here, including one that refuses the access. A
+        // built-in the interpreter dispatches itself only holds a place with
+        // a body which answers `NotCallable`, so hand that back too.
         if self.is_callable(callee)? {
-            return self.call(callee, receiver, args);
+            match self.call(callee, receiver, args) {
+                Err(ObjError::NotCallable) => {}
+                result => return result,
+            }
         }
         // A live cell without a native body is a script callback.
         if callee.is_cell() {

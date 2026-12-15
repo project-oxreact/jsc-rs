@@ -28,6 +28,16 @@ static const char *installs[] = {
     "Object.defineProperty(p, 'answer', {value: 5})",
     "Object.freeze(p)",
     "Object.defineProperty(p, 'answer', {get: function () { log.push('native-self'); return 3 }.bind(null)})",
+    "Object.defineProperty(p, 'answer', {get: Object.prototype.toString, configurable: true})",
+    "Object.defineProperty(p, 'answer', {get: String.prototype.trim, set: Function.prototype, configurable: true})",
+};
+
+// Built-ins as the getter and setter of a plain object, the control with no
+// class at all.
+static const char *builtins[] = {
+    "Object.prototype.toString", "Object.prototype.valueOf", "Function.prototype", "Date.now",
+    "Array.prototype.join", "Array.prototype.push", "String.prototype.trim", "Math.random",
+    "Array.isArray", "Function.prototype.call", "Number", "Object", "Reflect.ownKeys",
 };
 
 static const char *operations[] = {
@@ -73,6 +83,13 @@ int main(void) {
     G = JSGlobalContextCreate(NULL);
     ev("var hits = 0, o = {}; function get() { ++hits; return 91 } Object.defineProperty(o, 'answer', {get: get, configurable: true}); var d = Object.getOwnPropertyDescriptor(o, 'answer'); [d.get === get, typeof d.value, hits, o.answer, hits].join()");
     JSGlobalContextRelease(G);
+    for (unsigned i = 0; i < sizeof builtins / sizeof *builtins; i++) {
+        G = JSGlobalContextCreate(NULL);
+        define("source", string(G, builtins[i]));
+        ev("var f = eval(source), q = {length: 0}; Object.defineProperty(q, 'a', {get: f, set: f}); function t(g) { try { var v = g(); return typeof v === 'number' ? 'number' : typeof v + ' ' + String(v) } catch (x) { return x.constructor.name } } [t(function () { return q.a }), t(function () { q.a = '1'; return q.length }), t(function () { return Object.assign({}, {get a() { return 2 }}, q).a }), t(function () { return Reflect.get(q, 'a') }), t(function () { return new Proxy(q, {}).a })].join(' | ')");
+        ev("1 + 1");
+        JSGlobalContextRelease(G);
+    }
     for (int kind = 0; kind < 2; kind++) {
         JSClassDefinition d = kJSClassDefinitionEmpty;
         d.staticFunctions = functions;

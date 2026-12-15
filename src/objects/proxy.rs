@@ -3,13 +3,16 @@
 //! Object::visit_values follows them for GC and suspended lexical frames.
 
 use super::{ObjError, ObjectSpace, Value};
+use crate::shapes::ShapeId;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Slots {
     pub target: Value,
     pub handler: Value,
-    /// The key traps looked up on the handler and found missing.
+    /// The key traps looked up on the handler and found missing, while it
+    /// had the shape `seen`.
     pub absent: u8,
+    pub seen: Option<ShapeId>,
 }
 
 /// Bits of [`Slots::absent`].
@@ -76,20 +79,43 @@ impl ObjectSpace {
         self.has_proxies.get()
     }
 
-    /// Record that `proxy`'s handler lacks the traps in `bits`.
+    /// Record that `proxy`'s handler lacks the traps in `bits`. What was
+    /// recorded of the handler before it changed no longer counts.
     pub(crate) fn note_absent_traps(&self, proxy: Value, bits: u8) -> Result<(), ObjError> {
-        if self
-            .proxy_slots(proxy)?
-            .is_none_or(|slots| slots.absent & bits == bits)
-        {
+        let Some(slots) = self.proxy_slots(proxy)? else {
+            return Ok(());
+        };
+        let seen = Some(self.vm.read(slots.handler, |o| o.shape)?);
+        if slots.seen == seen && slots.absent & bits == bits {
             return Ok(());
         }
         self.vm.write(proxy, |cell| {
             if let Some(State::Proxy(slots)) = cell.proxy.as_deref_mut() {
+                if slots.seen != seen {
+                    slots.absent = 0;
+                    slots.seen = seen;
+                }
                 slots.absent |= bits;
             }
         })?;
         Ok(())
+    }
+
+    /// Whether `proxy` has looked for both key traps and found neither on a
+    /// plain handler, `prototype` being `Object.prototype`, which has not
+    /// changed since. Only then does the reference remember that it has none.
+    pub(crate) fn known_without_key_traps(
+        &self,
+        proxy: Value,
+        prototype: Value,
+    ) -> Result<bool, ObjError> {
+        let Some(slots) = self.proxy_slots(proxy)? else {
+            return Ok(false);
+        };
+        Ok(slots.absent == OWN_KEYS | GET_OWN_PROPERTY
+            && slots.handler != Value::NULL
+            && slots.seen == Some(self.vm.read(slots.handler, |o| o.shape)?)
+            && self.get_prototype_of(slots.handler)? == Some(prototype))
     }
 
     pub(crate) fn live_proxy(&self, id: Value) -> Result<Slots, ObjError> {
@@ -117,6 +143,7 @@ impl ObjectSpace {
                 target,
                 handler,
                 absent: 0,
+                seen: None,
             })))
         })?;
         self.has_proxies.set(true);

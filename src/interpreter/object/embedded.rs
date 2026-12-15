@@ -255,12 +255,16 @@ impl ObjectRef {
     /// for both traps and found neither, which shows in the names a C class
     /// lists.
     pub(in crate::interpreter) fn embedding_keys_source(&self) -> Result<Self, Error> {
-        let found = self.without_traps(&["ownKeys", "getOwnPropertyDescriptor"])?;
-        let seen = crate::objects::OWN_KEYS | crate::objects::GET_OWN_PROPERTY;
-        match found {
-            Some((target, slots)) if slots.absent == seen => Ok(target),
-            _ => Ok(self.clone()),
-        }
+        let Some((target, _)) = self.without_traps(&["ownKeys", "getOwnPropertyDescriptor"])?
+        else {
+            return Ok(self.clone());
+        };
+        let realm = &self.0.realm;
+        let known = realm
+            .space
+            .known_without_key_traps(self.identity(), realm.prototypes()?.object)
+            .map_err(|_| Error::Heap)?;
+        Ok(if known { target } else { self.clone() })
     }
 
     /// The key as a value, when reaching it from this object runs the trap

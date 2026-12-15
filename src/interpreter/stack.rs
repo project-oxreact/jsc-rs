@@ -1033,6 +1033,38 @@ impl<'a, B: Copy> Stack<'a, B> {
         }
     }
 
+    /// Run a pending accessor through the dispatcher a script call uses.
+    fn forward_accessor(
+        &mut self,
+        call: super::AccessorCall,
+        realm: &std::rc::Rc<Realm>,
+        available: &mut usize,
+    ) -> Result<(), Error>
+    where
+        B: ScriptHost,
+    {
+        let construct = call.proxy.as_ref().is_some_and(|t| t.forwards_construct());
+        let mut args = vec![call.receiver.clone()];
+        if let Some(trap) = &call.proxy {
+            args.extend(trap.arguments());
+        } else {
+            args.extend(call.argument.clone());
+        }
+        let code = builtin_code(&mut self.builtins, BuiltinFrame::ForwardBound { construct })?;
+        let parent = self.ancestor(0).ok_or(Error::Heap)?;
+        if let Some(mut child) =
+            self.activate(code, &args, parent, Some(&call), realm, available)?
+        {
+            let caller = self.last_mut().ok_or(Error::Heap)?;
+            child.builtin_origin = Some(caller.call_origin(caller.call_site));
+            child.trap = call.proxy;
+            child.registers[child.block.locals + FIRST_ARGUMENT - 1] =
+                RuntimeValue::Object(call.function);
+            self.push(child);
+        }
+        Ok(())
+    }
+
     fn accessor(
         &mut self,
         mut call: super::AccessorCall,
@@ -1076,26 +1108,7 @@ impl<'a, B: Copy> Stack<'a, B> {
         // dispatcher. Keep the pending trap on this forwarding frame so
         // validation runs after the actual target has returned.
         if call.function.needs_call_forwarding() {
-            let construct = call.proxy.as_ref().is_some_and(|t| t.forwards_construct());
-            let mut args = vec![call.receiver.clone()];
-            if let Some(trap) = &call.proxy {
-                args.extend(trap.arguments());
-            } else {
-                args.extend(call.argument.clone());
-            }
-            let code = builtin_code(&mut self.builtins, BuiltinFrame::ForwardBound { construct })?;
-            let parent = self.ancestor(0).ok_or(Error::Heap)?;
-            if let Some(mut child) =
-                self.activate(code, &args, parent, Some(&call), realm, available)?
-            {
-                let caller = self.last_mut().ok_or(Error::Heap)?;
-                child.builtin_origin = Some(caller.call_origin(caller.call_site));
-                child.trap = call.proxy;
-                child.registers[child.block.locals + FIRST_ARGUMENT - 1] =
-                    RuntimeValue::Object(call.function);
-                self.push(child);
-            }
-            return Ok(());
+            return self.forward_accessor(call, realm, available);
         }
         // Proxy lookup may run script before selecting a native trap or
         // forwarding to the original target. Keep that continuation rooted
@@ -1262,6 +1275,11 @@ impl<'a, B: Copy> Stack<'a, B> {
                 Some(HostConstructor::Wasm(function)) => {
                     runtime.wasm_function(function, &call.receiver, args, false, None, site)
                 }
+                // Any other built-in, such as `Function.prototype`, takes
+                // the same path as a call written in script.
+                _ if call.function.collection_function().is_none() => {
+                    return self.forward_accessor(call, realm, available);
+                }
                 _ => runtime.call_collection_function(
                     call.function.collection_function().ok_or(Error::Heap)?,
                     &call.receiver,
@@ -1278,7 +1296,11 @@ impl<'a, B: Copy> Stack<'a, B> {
                 },
             };
         }
-        let info = call.function.callback_info().ok_or(Error::Heap)?;
+        // A built-in no global owns, as an embedding context's may be, has
+        // no script body either.
+        let Some(info) = call.function.callback_info() else {
+            return self.forward_accessor(call, realm, available);
+        };
         realm.enter_global(self.frame(info.parent.frame).global);
         let callee = functions.get(info.index).ok_or(Error::Heap)?;
         let construct = call.proxy.as_ref().is_some_and(|t| t.forwards_construct());

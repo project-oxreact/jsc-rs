@@ -38,6 +38,8 @@ int main(void) {
         "o.f1 = 5; o.f3 = 6; [Object.keys(o).join(), Object.getOwnPropertyNames(o).join(), fi(o), o.f3 === 6].join('|')",
         "o.zz = 1; o.f4; o.f2 = 5; o.f1; [Object.keys(o).join(), Object.getOwnPropertyNames(o).join(), fi(o)].join('|')",
         "o.f2 = 5; var p = new Proxy(o, {}); [fi(p), Object.keys(p).join(), Reflect.ownKeys(p).join()].join('|')",
+        "var p = new Proxy(o, Object.create(null)); [Object.keys(p).join(), Object.keys(p).join()].join('|')",
+        "var g = {}, p = new Proxy(o, g); var a = Object.keys(p).join(); g.other = 1; [a, Object.keys(p).join(), Object.keys(p).join()].join('|')",
         "o.f2 = 5; var r = Object.assign({}, o); [Object.keys(r).join(), Object.keys({...o}).join(), Object.entries(o).map(e => e[0]).join(), Object.values(o).length].join('|')",
     };
     // Kind 2 holds the functions on an automatic prototype.
