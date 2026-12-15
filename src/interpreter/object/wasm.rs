@@ -393,6 +393,13 @@ pub(super) struct ModuleData {
     options: builtins::CompileOptions,
 }
 
+/// What a module is rebuilt from in another agent.
+#[derive(Clone)]
+pub(super) struct ModuleClone {
+    bytes: std::sync::Arc<[u8]>,
+    options: builtins::CompileOptions,
+}
+
 pub(super) struct InstanceData {
     tags: Vec<Rc<TagData>>,
     global: usize,
@@ -1449,6 +1456,30 @@ impl Runtime<'_> {
             ));
         };
         Ok(found)
+    }
+
+    /// What `value` sends to another agent, if it is a module.
+    pub(super) fn wasm_module_clone(&self, value: &R) -> Option<ModuleClone> {
+        let R::Object(object) = value else {
+            return None;
+        };
+        match object.wasm_slot() {
+            Some(Slot::Module(module)) => Some(ModuleClone {
+                bytes: module.bytes.as_slice().into(),
+                options: module.options.clone(),
+            }),
+            _ => None,
+        }
+    }
+
+    pub(super) fn wasm_module_from_clone(
+        &self,
+        module: ModuleClone,
+        offset: usize,
+    ) -> Result<R, Error> {
+        let site = Site { offset, text: &[] };
+        self.wasm_new_module(module.bytes.to_vec(), module.options, site)
+            .map(R::Object)
     }
 
     /// The checks of `WebAssembly.Module.customSections` that come before the

@@ -93,6 +93,7 @@ enum Payload {
     Buffer(SharedBacking, usize),
     Scalar(Word),
     Text(Arc<[u16]>),
+    Module(super::wasm::ModuleClone),
 }
 
 impl Payload {
@@ -128,6 +129,7 @@ impl Payload {
         Ok(match self {
             Self::Scalar(w) => w.into(),
             Self::Text(text) => R::String(text),
+            Self::Module(module) => runtime.wasm_module_from_clone(module, offset)?,
             Self::Buffer(bytes, cost) => {
                 let realm = runtime.realm();
                 if !realm.reserve(cost)? {
@@ -487,7 +489,10 @@ impl Runtime<'_> {
             }
             Method::Broadcast => {
                 let index = crate::numeric::to_int32(args[1].try_to_number()?);
-                let payload = Payload::encode(&args[0], offset)?;
+                let payload = match self.wasm_module_clone(&args[0]) {
+                    Some(module) => Payload::Module(module),
+                    None => Payload::encode(&args[0], offset)?,
+                };
                 group.broadcast(self.realm().agent.id, payload, index, offset)?;
             }
             Method::ReceiveBroadcast => {
