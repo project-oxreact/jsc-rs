@@ -127,6 +127,7 @@ mod bind;
 mod bindings;
 mod block_functions;
 mod builtins;
+pub(crate) use builtins::WasmModuleStep;
 mod classes;
 mod conversion;
 mod date;

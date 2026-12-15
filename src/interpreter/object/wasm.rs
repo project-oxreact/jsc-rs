@@ -298,6 +298,8 @@ pub(in crate::interpreter) use calls::WasmStep;
 pub(in crate::interpreter) use linking::WasmWork;
 use linking::{Destination, Plan};
 mod deferred;
+mod esm;
+pub(crate) use esm::shape as wasm_module_shape;
 mod globals;
 mod namespace;
 mod table;
@@ -478,6 +480,9 @@ pub(super) struct WasmStore {
     /// The promising calls whose frames are on the stack.
     promising: Cell<usize>,
     pending: RefCell<Option<WasmWork>>,
+    /// The start functions of imported modules whose exports are still being
+    /// initialized, by the instance.
+    module_starts: RefCell<Vec<(Value, WasmWork)>>,
     /// What the construction being run has read, and what it has to wait for.
     fields: RefCell<construct::Fields>,
     wanted: RefCell<Option<construct::Want>>,

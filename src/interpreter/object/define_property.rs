@@ -44,7 +44,7 @@ fn key(value: &R, site: Site<'_>) -> Result<PropertyKey, Error> {
 
 pub(super) fn fail(runtime: &Runtime<'_>, error: ObjError, site: Site<'_>) -> Error {
     match error {
-        ObjError::UninitializedExport => runtime.fail(error, site),
+        ObjError::UninitializedExport(_) => runtime.fail(error, site),
         ObjError::Define(error) => runtime.throw_type_error(error.message(), site),
         ObjError::Descriptor(error) => runtime.throw_type_error(error.message(), site),
         ObjError::TypeError(message) => runtime.throw_type_error(message, site),

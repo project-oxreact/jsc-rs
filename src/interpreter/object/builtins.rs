@@ -795,7 +795,9 @@ impl Runtime<'_> {
     /// the interpreter reports.
     pub(super) fn fail(&self, error: ObjError, site: Site<'_>) -> Error {
         match error {
-            ObjError::UninitializedExport => self.throw("ReferenceError", &error.to_string(), site),
+            ObjError::UninitializedExport(_) => {
+                self.throw("ReferenceError", &error.to_string(), site)
+            }
             ObjError::TypeError(message) => self.throw("TypeError", message, site),
             ObjError::Array(error) if error.js_name() == "RangeError" => {
                 self.throw("RangeError", "Invalid array length", site)

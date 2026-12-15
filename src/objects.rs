@@ -170,8 +170,8 @@ pub enum ObjError {
     UnsupportedProxy,
     /// A writable data property requires descriptor dispatch on a proxy receiver.
     ProxyReceiver,
-    /// An exported lexical is still in its temporal dead zone.
-    UninitializedExport,
+    /// An exported lexical, of this name, is still in its temporal dead zone.
+    UninitializedExport(String),
     /// A callable was required.
     NotCallable,
     /// A script accessor must run on its interpreter's activation stack.
@@ -207,7 +207,9 @@ impl fmt::Display for ObjError {
             Self::Array(error) => error.fmt(f),
             Self::ObjectToNumber => f.write_str("an object cannot be converted to a number"),
             Self::Descriptor(error) => error.fmt(f),
-            Self::UninitializedExport => f.write_str("Cannot access uninitialized variable."),
+            Self::UninitializedExport(name) => {
+                write!(f, "Cannot access '{name}' before initialization.")
+            }
             Self::ProxyReceiver => f.write_str("proxy receiver requires VM dispatch"),
             Self::UnsupportedProxy => f.write_str("unsupported Proxy operation"),
             Self::NotAnObject => f.write_str("an object is required"),
@@ -533,8 +535,17 @@ pub struct ObjectSpace {
     has_namespaces: StdCell<bool>,
     has_indexed: StdCell<bool>,
     elements: RefCell<Option<Rc<dyn IndexedElements>>>,
+    live_bindings: RefCell<Option<Rc<LiveBindings>>>,
     max_call_depth: usize,
 }
+
+/// The property of a module binding cell that says its value is read through
+/// the hook of [`ObjectSpace::set_live_bindings`]: the mutable global of an
+/// imported WebAssembly module, which a namespace shows as its current value.
+pub(crate) const LIVE_BINDING: &str = "live";
+
+/// Answers the current value behind the value a live binding cell holds.
+type LiveBindings = dyn Fn(Value) -> Option<Value>;
 
 const fn prototype_id(handle: Handle) -> PrototypeId {
     PrototypeId::new(((handle.generation() as u64) << 32) | (handle.index() as u64))
@@ -599,6 +610,7 @@ impl ObjectSpace {
             has_namespaces: StdCell::new(false),
             has_indexed: StdCell::new(false),
             elements: RefCell::new(None),
+            live_bindings: RefCell::new(None),
             max_call_depth: depth,
         }
     }
@@ -891,12 +903,21 @@ impl ObjectSpace {
             && key.as_string().is_some()
             && let Some(Property::Data { value, .. }) = &mut own
         {
-            let Some(Property::Data { value: binding, .. }) =
-                self.vm.read(*value, |cell| cell.get_own(&"value".into()))?
-            else {
-                return Err(ObjError::UninitializedExport);
+            let (binding, live) = self.vm.read(*value, |cell| {
+                (
+                    cell.get_own(&"value".into()),
+                    cell.get_own(&LIVE_BINDING.into()).is_some(),
+                )
+            })?;
+            let Some(Property::Data { value: binding, .. }) = binding else {
+                let name = key
+                    .as_string()
+                    .map(String::from_utf16_lossy)
+                    .unwrap_or_default();
+                return Err(ObjError::UninitializedExport(name));
             };
-            *value = binding;
+            let hook = self.live_bindings.borrow().clone().filter(|_| live);
+            *value = hook.and_then(|hook| hook(binding)).unwrap_or(binding);
         }
         Ok(own)
     }
@@ -910,6 +931,11 @@ impl ObjectSpace {
     #[must_use]
     pub fn has_indexed_elements(&self) -> bool {
         self.elements.borrow().is_some()
+    }
+
+    /// How a namespace reads a binding marked with [`LIVE_BINDING`].
+    pub(crate) fn set_live_bindings(&self, read: Box<LiveBindings>) {
+        *self.live_bindings.borrow_mut() = Some(Rc::from(read));
     }
 
     /// Marks `object` as an indexed exotic object.

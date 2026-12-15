@@ -113,6 +113,15 @@ pub(super) struct CompileOptions {
 }
 
 impl CompileOptions {
+    /// What a module that is imported is compiled with: the engine's
+    /// `esmIntegrationDefaults`.
+    pub(super) fn esm() -> Self {
+        Self {
+            strings: Some("wasm:js/string-constants".to_owned()),
+            sets: vec![STRING_SET.to_owned()],
+        }
+    }
+
     /// The import the engine provides for `module` and `name`, if any.
     pub(super) fn provides(&self, module: &str, name: &str) -> Option<Provided> {
         if self.strings.as_deref() == Some(module) {

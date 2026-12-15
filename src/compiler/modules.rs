@@ -8,6 +8,7 @@ use crate::modules::{
     AsyncGraph, DEFAULT, Error as ModuleError, Graph, LoadedCode, Loader, ModuleBody, ModulePlan,
     ModuleType, Registry, Target, Unit,
 };
+use crate::parser::ExportSource;
 
 struct Namespace {
     object: i32,
@@ -169,6 +170,13 @@ impl Graph {
                 root.block_names = &plan.names;
                 if !instances.contains_key(&self.units[index].key) {
                     root.reserve_module(plan.tree)?;
+                    if self.units[index].binary {
+                        for export in &self.units[index].syntax.exports {
+                            if let ExportSource::Local(name) = &export.source {
+                                root.reserve_local_lexical(name, true)?;
+                            }
+                        }
+                    }
                     if self.units[index].kind != ModuleType::JavaScript {
                         let slot = root.local()?;
                         root.scopes[1]
@@ -302,7 +310,12 @@ impl Graph {
                             let unit = &self.units[index];
                             let has_await = unit.syntax.top_level_await;
                             bodies.push(ModuleBody {
-                                register: root.module_callback(plan.tree, has_await)?,
+                                register: match unit.binary {
+                                    true => root.module_callback(|body| body.wasm_body(unit))?,
+                                    false => {
+                                        root.module_callback_statements(plan.tree, has_await)?
+                                    }
+                                },
                                 linkage: unit.linkage(),
                                 cycle_root: rank[unit.cycle_root],
                                 name: unit.key.clone(),
@@ -327,6 +340,9 @@ impl Graph {
                                     .map(|&id| self.units[id].key.clone())
                                     .collect(),
                             });
+                        }
+                        Phase::Evaluate if self.units[index].binary => {
+                            root.wasm_body(&self.units[index])?;
                         }
                         Phase::Evaluate => {
                             root.scoped_statements(plan.tree, &plan.tree.body, 0)?;
@@ -589,8 +605,36 @@ impl Compiler<'_> {
     // Each body has its own suspendable instruction pointer and temporaries.
     // Its declarations still initialize the slots reserved in the root before
     // any body runs. No function parameters, arguments or receiver are bound.
-    fn module_callback(&mut self, tree: &Program, has_await: bool) -> Result<i32> {
+    fn module_callback_statements(&mut self, tree: &Program, has_await: bool) -> Result<i32> {
         let index = self.reserve_function();
+        let kind = if has_await {
+            FunctionKind::Async {
+                name: None,
+                length: 0,
+                class_member: false,
+            }
+        } else {
+            FunctionKind::Callable
+        };
+        self.module_function(index, kind, |body| {
+            body.scoped_statements(tree, &tree.body, 0)
+        })
+    }
+
+    fn module_callback(
+        &mut self,
+        emit: impl FnOnce(&mut Compiler<'_>) -> Result<()>,
+    ) -> Result<i32> {
+        let index = self.reserve_function();
+        self.module_function(index, FunctionKind::Callable, emit)
+    }
+
+    fn module_function(
+        &mut self,
+        index: usize,
+        kind: FunctionKind,
+        emit: impl FnOnce(&mut Compiler<'_>) -> Result<()>,
+    ) -> Result<i32> {
         let mut child = Compiler::new(
             self.scopes,
             self.functions,
@@ -603,20 +647,67 @@ impl Compiler<'_> {
         child.module_body = true;
         child.scopes.swap(self.base, child.base);
         child.emit("op_enter", &[])?;
-        child.scoped_statements(tree, &tree.body, 0)?;
+        emit(&mut child)?;
         let result = child.constant(Word::UNDEFINED)?;
         child.emit("op_ret", &[Register(result)])?;
-        let kind = if has_await {
-            FunctionKind::Async {
-                name: None,
-                length: 0,
-                class_member: false,
-            }
-        } else {
-            FunctionKind::Callable
-        };
         self.functions[index] = Some(child.finish(0, kind)?);
         self.function_value(index, false)
+    }
+
+    // The body of an imported WebAssembly module: link an instance from the
+    // imported bindings, read without a check as they are a snapshot, fill
+    // each export binding and only then run the start function.
+    fn wasm_body(&mut self, unit: &Unit) -> Result<()> {
+        let step = |step| Callee::Host(Host::WasmModule(step));
+        let mut args = vec![self.constant(RuntimeValue::String(unit.source.clone().into()))?];
+        for import in &unit.syntax.imports {
+            let binding = self.wasm_binding(&import.local)?.binding;
+            let Binding::Local { slot, .. } = binding else {
+                return Err(Error::Limit);
+            };
+            let value = if Compiler::is_module_cell(slot) {
+                let cell = self.object_register(slot)?;
+                self.emit_call(step(WasmModuleStep::Read), &[cell], (0, 0), false)?
+            } else {
+                self.load(slot)?
+            };
+            args.push(self.snapshot(value)?);
+        }
+        let instance = self.emit_call(step(WasmModuleStep::Link), &args, (0, 0), false)?;
+        let instance = self.snapshot(instance)?;
+        for export in &unit.syntax.exports {
+            let ExportSource::Local(local) = &export.source else {
+                continue;
+            };
+            let entry = self.wasm_binding(local)?;
+            let (Binding::Local { slot, .. }, Some(ready)) = (entry.binding, entry.ready_slot())
+            else {
+                return Err(Error::Limit);
+            };
+            let cell = self.object_register(slot)?;
+            let name = self.constant(RuntimeValue::text(&export.name))?;
+            let bound = self.emit_call(
+                step(WasmModuleStep::Bind),
+                &[instance, name, cell],
+                (0, 0),
+                false,
+            )?;
+            let skip = self.out.new_label();
+            self.out
+                .branch(opcode("op_jfalse"), &[Register(bound)], skip)?;
+            let initialized = self.constant(Word::TRUE)?;
+            self.store(ready, initialized)?;
+            self.out.bind(skip)?;
+        }
+        self.emit_call(step(WasmModuleStep::Start), &[instance], (0, 0), false)?;
+        Ok(())
+    }
+
+    fn wasm_binding(&self, name: &str) -> Result<Entry> {
+        self.scopes[self.base]
+            .get(name)
+            .copied()
+            .ok_or(Error::Limit)
     }
 
     fn module_functions(&mut self, tree: &Program) -> Result<()> {

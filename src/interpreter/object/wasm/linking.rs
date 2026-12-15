@@ -90,11 +90,14 @@ enum Phase {
 pub(in crate::interpreter) struct Reads {
     realm: Rc<Realm>,
     global: usize,
-    source: Vec<u16>,
+    source: Rc<[u16]>,
     module: Rc<ModuleData>,
     /// The import object, which a module that imports only what the engine
     /// provides may be without.
     object: Option<ObjectRef>,
+    /// The values of the imports that the engine does not provide, for a
+    /// module that is imported, whose bindings are read before it is linked.
+    supplied: Option<std::vec::IntoIter<R>>,
     values: Vec<R>,
     bindings: Bindings,
     pins: Vec<(u32, Value)>,
@@ -236,13 +239,106 @@ impl Drop for Reads {
 }
 
 impl Reads {
-    fn advance(&mut self, mut value: R, site: Site<'_>) -> Result<WasmStep, Error> {
+    /// Checks and binds the value of the next import.
+    fn member(&mut self, mut value: R, offset: usize) -> Result<(), Error> {
+        let (source, realm, module) = (
+            Rc::clone(&self.source),
+            Rc::clone(&self.realm),
+            Rc::clone(&self.module),
+        );
+        let site = Site {
+            offset,
+            text: &source,
+        };
+        let runtime = Runtime::new(&realm);
+        let plan = &module.plan;
+        let read = plan.reads.get(self.values.len()).ok_or(Error::Heap)?;
+        if let ImportDesc::Tag(index) = read.desc {
+            let ty = plan.types.get(index as usize).ok_or(Error::Heap)?;
+            let Some(tag) = value.object().ok().and_then(ObjectRef::tag) else {
+                return Err(runtime.wasm_error(
+                    "LinkError",
+                    &format!(
+                        "Tag import {}:{} is not an instance of WebAssembly.Tag",
+                        read.module, read.name
+                    ),
+                    site,
+                ));
+            };
+            let expected = plan.signatures.get(index).ok_or(Error::Heap)?;
+            let same = match &tag.signature {
+                Some(actual) => expected.matches(actual),
+                None => {
+                    tag.params == ty.params
+                        && tag
+                            .declared
+                            .iter()
+                            .enumerate()
+                            .all(|(i, &ty)| expected.slot(false, i) == Some(ty))
+                }
+            };
+            if !same {
+                return Err(runtime.wasm_error("LinkError",&format!("imported Tag {}:{} signature doesn't match the imported WebAssembly Tag's signature",read.module,read.name),site));
+            }
+        }
+        // Each binding of a `Suspending` object has its own function.
+        if matches!(read.desc, ImportDesc::Func(_))
+            && let Some(function) = runtime.wasm_suspending_import(&value)?
+        {
+            value = function;
+        }
+        if let ImportDesc::Func(index) = read.desc {
+            let signature = plan.signatures.get(index).ok_or(Error::Heap)?;
+            let callable = match &value {
+                R::Object(o) if o.is_callable()? => o,
+                _ => {
+                    return Err(runtime.wasm_error(
+                        "LinkError",
+                        &format!(
+                            "import function {}:{} must be callable",
+                            read.module, read.name
+                        ),
+                        site,
+                    ));
+                }
+            };
+            if let Some(function) = callable.wasm_function()
+                && !signature.matches(&function.signature)
+            {
+                return Err(runtime.wasm_error("LinkError",&format!("imported function {}:{} signature doesn't match the provided WebAssembly function's signature",read.module,read.name),site));
+            }
+        }
+        let result = runtime.wasm_bind(
+            plan,
+            &mut self.bindings,
+            self.values.len(),
+            wasm_module::Import {
+                module: &read.module,
+                name: &read.name,
+                desc: read.desc,
+            },
+            value.clone(),
+            site,
+        );
+        self.pins.extend(self.realm.extern_pin());
+        self.realm.extern_settle();
+        result?;
+        self.values.push(value);
+        Ok(())
+    }
+
+    fn advance(&mut self, value: R, site: Site<'_>) -> Result<WasmStep, Error> {
+        let (source, realm, module) = (
+            Rc::clone(&self.source),
+            Rc::clone(&self.realm),
+            Rc::clone(&self.module),
+        );
         let site = Site {
             offset: site.offset,
-            text: &self.source,
+            text: &source,
         };
-        let runtime = Runtime::new(&self.realm);
-        let plan = &self.module.plan;
+        let runtime = Runtime::new(&realm);
+        let plan = &module.plan;
         let at = self.values.len();
         let get = |object: R, key: &str| {
             Ok(WasmStep::Run(
@@ -265,83 +361,15 @@ impl Reads {
                 self.phase = Phase::Member;
                 return get(value, &read.name);
             }
-            Phase::Member => {
-                let read = plan.reads.get(at).ok_or(Error::Heap)?;
-                if let ImportDesc::Tag(index) = read.desc {
-                    let ty = plan.types.get(index as usize).ok_or(Error::Heap)?;
-                    let Some(tag) = value.object().ok().and_then(ObjectRef::tag) else {
-                        return Err(runtime.wasm_error(
-                            "LinkError",
-                            &format!(
-                                "Tag import {}:{} is not an instance of WebAssembly.Tag",
-                                read.module, read.name
-                            ),
-                            site,
-                        ));
-                    };
-                    let expected = plan.signatures.get(index).ok_or(Error::Heap)?;
-                    let same = match &tag.signature {
-                        Some(actual) => expected.matches(actual),
-                        None => {
-                            tag.params == ty.params
-                                && tag
-                                    .declared
-                                    .iter()
-                                    .enumerate()
-                                    .all(|(i, &ty)| expected.slot(false, i) == Some(ty))
-                        }
-                    };
-                    if !same {
-                        return Err(runtime.wasm_error("LinkError",&format!("imported Tag {}:{} signature doesn't match the imported WebAssembly Tag's signature",read.module,read.name),site));
-                    }
-                }
-                // Each binding of a `Suspending` object has its own function.
-                if matches!(read.desc, ImportDesc::Func(_))
-                    && let Some(function) = runtime.wasm_suspending_import(&value)?
-                {
-                    value = function;
-                }
-                if let ImportDesc::Func(index) = read.desc {
-                    let signature = plan.signatures.get(index).ok_or(Error::Heap)?;
-                    let callable = match &value {
-                        R::Object(o) if o.is_callable()? => o,
-                        _ => {
-                            return Err(runtime.wasm_error(
-                                "LinkError",
-                                &format!(
-                                    "import function {}:{} must be callable",
-                                    read.module, read.name
-                                ),
-                                site,
-                            ));
-                        }
-                    };
-                    if let Some(function) = callable.wasm_function()
-                        && !signature.matches(&function.signature)
-                    {
-                        return Err(runtime.wasm_error("LinkError",&format!("imported function {}:{} signature doesn't match the provided WebAssembly function's signature",read.module,read.name),site));
-                    }
-                }
-                let result = runtime.wasm_bind(
-                    plan,
-                    &mut self.bindings,
-                    self.values.len(),
-                    wasm_module::Import {
-                        module: &read.module,
-                        name: &read.name,
-                        desc: read.desc,
-                    },
-                    value.clone(),
-                    site,
-                );
-                self.pins.extend(self.realm.extern_pin());
-                self.realm.extern_settle();
-                result?;
-                self.values.push(value);
-            }
+            Phase::Member => self.member(value, site.offset)?,
         }
         while let Some(next) = plan.reads.get(self.values.len()) {
             let Some(provided) = next.provided else {
+                if let Some(supplied) = &mut self.supplied {
+                    let value = supplied.next().ok_or(Error::Heap)?;
+                    self.member(value, site.offset)?;
+                    continue;
+                }
                 self.phase = Phase::Module;
                 let object = self.object.clone().ok_or(Error::Heap)?;
                 return get(R::Object(object), &next.module);
@@ -365,7 +393,7 @@ impl Reads {
             self.values.push(value);
         }
         let result = runtime.wasm_link_values(
-            &self.module,
+            &module,
             std::mem::take(&mut self.bindings),
             &mut self.pins,
             &self.destination,
@@ -384,6 +412,38 @@ impl Reads {
 }
 
 impl Runtime<'_> {
+    /// Links a module with the values of its imports that the engine does not
+    /// provide, in import order, and no import object.
+    pub(super) fn wasm_link_supplied(
+        &self,
+        module: Rc<ModuleData>,
+        values: Vec<R>,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        if module.plan.reads.is_empty() {
+            return self.wasm_read_imports(module, None, Destination::Sync, site);
+        }
+        let realm = self.realm();
+        let mut reads = Reads {
+            realm: Rc::clone(realm),
+            global: realm.current_global(),
+            source: site.text.into(),
+            module,
+            object: None,
+            supplied: Some(values.into_iter()),
+            values: vec![],
+            bindings: Bindings::default(),
+            pins: vec![],
+            phase: Phase::Initial,
+            destination: Destination::Sync,
+            prototype: None,
+        };
+        match reads.advance(UNDEFINED, site)? {
+            WasmStep::Done(instance) => Ok(instance),
+            _ => Err(Error::Heap),
+        }
+    }
+
     pub(super) fn wasm_read_imports(
         &self,
         module: Rc<ModuleData>,
@@ -410,9 +470,10 @@ impl Runtime<'_> {
         let reads = Reads {
             realm: Rc::clone(realm),
             global: realm.current_global(),
-            source: site.text.to_vec(),
+            source: site.text.into(),
             module,
             object,
+            supplied: None,
             values: vec![],
             bindings: Bindings::default(),
             pins: vec![],

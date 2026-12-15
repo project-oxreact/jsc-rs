@@ -408,6 +408,16 @@ fn read_file(file: &str) -> Result<String, String> {
     std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))
 }
 
+/// A module source. A WebAssembly module, known by its first bytes as the
+/// engine's shell knows it, is given to the linker as one character a byte.
+fn read_module(file: &str) -> Result<String, String> {
+    let bytes = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
+    if bytes.starts_with(b"\0asm") {
+        return Ok(bytes.into_iter().map(char::from).collect());
+    }
+    String::from_utf8(bytes).map_err(|e| format!("{file}: {e}"))
+}
+
 fn entry_name(file: &str) -> Result<&str, String> {
     Path::new(file)
         .file_name()
@@ -611,7 +621,7 @@ fn run() -> Result<(), String> {
                 if sources.contains_key(id) {
                     return Err(format!("duplicate module {id:?}"));
                 }
-                sources.insert(id.to_owned(), read_file(path)?);
+                sources.insert(id.to_owned(), read_module(path)?);
             }
             Some(arg) if arg.starts_with("--module-file=") => {
                 validate_tier_options(
