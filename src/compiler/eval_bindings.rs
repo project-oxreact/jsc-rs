@@ -88,7 +88,7 @@ impl Compiler<'_> {
             )?;
             keys.push(key);
         }
-        self.prepare_vars(p, body)?;
+        self.prepare_vars(p, body, None)?;
         for key in keys {
             self.emit_call(
                 Callee::Host(Host::DefineLexical(true)),
@@ -124,12 +124,33 @@ impl Compiler<'_> {
         Ok(())
     }
 
-    pub(super) fn prepare_vars(&mut self, p: &Program, body: &[StmtId]) -> Result<()> {
+    /// Whether a sloppy direct eval can add a variable to this function.
+    /// Only one inside its own source can: an eval in another function
+    /// declares into that function, and one in the script into the global
+    /// object, which every lookup reaches anyway.
+    fn may_declare_by_eval(&self, p: &Program, owner: Option<parser::FunctionId>) -> bool {
+        match owner {
+            Some(id) if self.base != 0 => {
+                let span = p.function(id).span;
+                let calls = &self.argument_references.eval_calls;
+                let first = calls.partition_point(|&at| at < span.start.offset);
+                calls.get(first).is_some_and(|&at| at < span.end.offset)
+            }
+            _ => self.argument_references.direct_eval,
+        }
+    }
+
+    pub(super) fn prepare_vars(
+        &mut self,
+        p: &Program,
+        body: &[StmtId],
+        owner: Option<parser::FunctionId>,
+    ) -> Result<()> {
         // The write scan also sees block locals and parameters. A candidate
         // alone doesn't require a global object in the entry block.
         if !self.eval
             && ((self.base == 0 && self.functions.dynamic_globals)
-                || (!self.strict && self.argument_references.direct_eval))
+                || (!self.strict && self.may_declare_by_eval(p, owner)))
         {
             self.enter_var_object()?;
         }

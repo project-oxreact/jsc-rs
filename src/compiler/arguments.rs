@@ -38,6 +38,8 @@ impl FunctionReferences {
 pub(super) struct References {
     pub(super) templates: HashMap<ExprId, interpreter::TemplateSite>,
     pub(super) direct_eval: bool,
+    /// Source offsets of the direct eval calls, in order.
+    pub(super) eval_calls: Vec<usize>,
     pub(super) dynamic: bool,
     pub(super) functions: Vec<FunctionReferences>,
     pub(super) block_arguments: HashSet<usize>,
@@ -91,6 +93,7 @@ pub(super) fn references(p: &Program) -> References {
     }
     let mut events = Vec::new();
     let mut direct_eval = false;
+    let mut eval_calls = Vec::new();
     for expr in &p.expressions {
         match &expr.kind {
             // A dynamic source can reference any implicit binding,
@@ -101,6 +104,7 @@ pub(super) fn references(p: &Program) -> References {
                 ..
             } if matches!(&p.expr(*callee).kind, ExprKind::Identifier(name) if name == "eval") => {
                 direct_eval = true;
+                eval_calls.push(expr.span.start.offset);
                 events.push((expr.span.start.offset, Event::Eval));
                 events.push((expr.span.start.offset, Event::Arguments));
                 events.push((expr.span.start.offset, Event::Receiver));
@@ -195,6 +199,7 @@ pub(super) fn references(p: &Program) -> References {
             events.push((start, Event::Enter(id)));
         }
     }
+    eval_calls.sort_unstable();
     // An initializer can start at the exact offset of a reference or function.
     events.sort_unstable_by_key(|(pos, event)| (*pos, !matches!(event, Event::Initializer(..))));
     let mut enclosing = Vec::new();
@@ -230,6 +235,7 @@ pub(super) fn references(p: &Program) -> References {
         templates: super::templates::sites(p),
         functions: needed,
         direct_eval,
+        eval_calls,
         dynamic: global_receiver || dynamic_names::observes_bindings(p),
         block_arguments,
     }

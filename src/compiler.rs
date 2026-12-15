@@ -1985,7 +1985,7 @@ impl<'a> Compiler<'a> {
         if self.loaded {
             self.prepare_script_environment(p, body)?;
         } else {
-            self.prepare_vars(p, body)?;
+            self.prepare_vars(p, body, owner)?;
             self.reserve_lexicals(p, body)?;
         }
         let mut aliases = self.reserve_hoists(p, owner)?;

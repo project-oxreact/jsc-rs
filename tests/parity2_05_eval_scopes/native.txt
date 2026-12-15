@@ -1,0 +1,19 @@
+local global global
+inner global global
+global outer outer global
+undefined undefined
+arrow global
+undefined undefined
+param param param
+method getter computed param param
+setter
+key undefined param
+generator generator param
+param param
+gone param param
+1 param
+3 param
+4 param
+101 3
+dacbca03400,10,11,20,21,22,fffff 4 11
+async
