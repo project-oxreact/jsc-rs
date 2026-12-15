@@ -47,7 +47,14 @@ impl ScriptHost for Builtin {
             Host::DefinePropertyFinish(_)
             | Host::DefinePropertiesCommitAt
             | Host::Object(O::GetOwnPropertyDescriptor | O::HasOwn | O::DefineProperty)
-            | Host::ObjectPrototype(P::HasOwnProperty | P::PropertyIsEnumerable)
+            | Host::ObjectPrototype(
+                P::HasOwnProperty
+                | P::PropertyIsEnumerable
+                | P::LookupGetter
+                | P::LookupSetter
+                | P::DefineGetter
+                | P::DefineSetter,
+            )
             | Host::Reflect(
                 R::Get
                 | R::Has

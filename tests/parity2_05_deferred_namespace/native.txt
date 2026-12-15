@@ -148,3 +148,26 @@
 86 [object Deferred Module]
 87 false
 88 true
+  eval 89
+89 undefined
+  eval 90
+90 undefined
+  eval 91
+91 TypeError
+  eval 92
+92 TypeError
+93 TypeError
+94 TypeError
+95 undefined
+96 undefined
+  eval 97
+97 undefined
+  key
+  eval 98
+98 undefined
+  key
+  eval 99
+99 TypeError
+  key
+  eval 100
+100 true
