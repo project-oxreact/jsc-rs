@@ -150,7 +150,7 @@ impl Runtime<'_> {
         let space = &self.realm().space;
         let own = space
             .get_own_property(target.0.id, &key)
-            .map_err(|_| Error::Heap)?;
+            .map_err(|error| super::proxy::forwarded(self.realm(), error))?;
         Ok(match own {
             Some(property) => Word::from_bool(property.enumerable()),
             None if space

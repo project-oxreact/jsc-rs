@@ -442,10 +442,14 @@ pub(crate) fn call(
                             )
                             .map(boolean);
                     }
+                    // A namespace answers the store itself, without a read.
                     if space
-                        .get_own_property(step, &property)
+                        .is_module_namespace(step)
                         .map_err(|_| Error::Heap)?
-                        .is_some()
+                        || space
+                            .get_own_property(step, &property)
+                            .map_err(|_| Error::Heap)?
+                            .is_some()
                     {
                         break;
                     }

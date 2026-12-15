@@ -1,0 +1,17 @@
+ReferenceError
+true
+ReferenceError
+ReferenceError
+ReferenceError
+TypeError
+false
+ReferenceError
+true
+undefined
+ReferenceError
+ReferenceError
+ReferenceError
+ReferenceError
+ReferenceError
+ReferenceError
+end

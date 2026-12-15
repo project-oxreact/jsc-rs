@@ -24,7 +24,7 @@ impl ObjectRef {
             .realm
             .space
             .get_own_property(target.identity(), &key)
-            .map_err(|_| Error::Heap)?
+            .map_err(|error| super::forwarded(&self.0.realm, error))?
             .map(|p| p.writable() == Some(true));
         self.define_write(name, value, writable, Define::Write(strict))
     }

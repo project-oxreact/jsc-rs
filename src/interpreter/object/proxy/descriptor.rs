@@ -3,7 +3,7 @@
 // See ../../WEBKIT-LICENSES.
 
 use super::{
-    ClosureTrace, Completion, Error, Kind, ObjError, ObjectRef, Property, R, Runtime, Site, Trap,
+    ClosureTrace, Completion, Error, Kind, ObjectRef, Property, R, Runtime, Site, Trap,
     Word, builtins, unsupported,
 };
 use crate::interpreter::object::{Realm, define_property};
@@ -177,7 +177,7 @@ impl ObjectRef {
                         .realm
                         .space
                         .get_own_property(target.identity(), &key)
-                        .map_err(|_| Error::Heap)?
+                        .map_err(|error| super::forwarded(&self.0.realm, error))?
                         .is_some_and(|p| query == Query::Has || p.enumerable());
                     return Ok(Word::from_bool(found).into());
                 }
@@ -338,10 +338,7 @@ impl Trap {
         let own = realm
             .space
             .get_own_property(self.target.identity(), &key)
-            .map_err(|error| match error {
-                ObjError::UnsupportedProxy => unsupported(),
-                _ => Error::Heap,
-            })?;
+            .map_err(|error| super::forwarded(realm, error))?;
         Ok(match own {
             Some(Property::Data {
                 value,

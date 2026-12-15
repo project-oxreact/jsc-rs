@@ -13,9 +13,32 @@ use std::process::Command;
 
 const OPERATIONS: &str = include_str!("parity2_05_deferred_namespace/operations.txt");
 const EXPECTED: &str = include_str!("parity2_05_deferred_namespace/native.txt");
-const UNINITIALIZED: &str = include_str!("parity2_05_deferred_namespace/uninitialized.mjs");
-const UNINITIALIZED_EXPECTED: &str =
-    include_str!("parity2_05_deferred_namespace/uninitialized.txt");
+/// Scripts that import their own namespace before its export is initialized,
+/// read directly, through a proxy and through a prototype chain.
+const UNINITIALIZED: [(&str, &str, &str); 2] = [
+    (
+        "tdz.mjs",
+        include_str!("parity2_05_deferred_namespace/uninitialized.mjs"),
+        include_str!("parity2_05_deferred_namespace/uninitialized.txt"),
+    ),
+    (
+        "forwarded.mjs",
+        include_str!("parity2_05_deferred_namespace/forwarded.mjs"),
+        include_str!("parity2_05_deferred_namespace/forwarded.txt"),
+    ),
+];
+
+fn uninitialized(dir: &Path, run: impl Fn() -> Command) {
+    for (name, source, expected) in UNINITIALIZED {
+        std::fs::write(dir.join(name), source).unwrap();
+        let mut command = run();
+        assert_eq!(
+            output(command.arg(name).current_dir(dir)),
+            expected,
+            "{name}"
+        );
+    }
+}
 
 fn workspace(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("parity2-05-{name}-{}", std::process::id()));
@@ -72,13 +95,15 @@ fn deferred_operations_match_recorded_native() {
 #[test]
 fn uninitialized_exports_throw_like_recorded_native() {
     let dir = workspace("uninitialized");
-    std::fs::write(dir.join("tdz.mjs"), UNINITIALIZED).unwrap();
-    let ours = output(
-        Command::new(env!("CARGO_BIN_EXE_jsc"))
-            .arg("--module-file=tdz.mjs")
-            .current_dir(&dir),
-    );
-    assert_eq!(ours, UNINITIALIZED_EXPECTED);
+    for (name, source, expected) in UNINITIALIZED {
+        std::fs::write(dir.join(name), source).unwrap();
+        let ours = output(
+            Command::new(env!("CARGO_BIN_EXE_jsc"))
+                .arg(format!("--module-file={name}"))
+                .current_dir(&dir),
+        );
+        assert_eq!(ours, expected, "{name}");
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -93,12 +118,10 @@ fn stored_output_matches_native_jsc() {
         command
     };
     assert_eq!(operations(&dir, run), EXPECTED);
-    std::fs::write(dir.join("tdz.mjs"), UNINITIALIZED).unwrap();
-    let ours = output(
-        Command::new(&native)
-            .args(["-m", "tdz.mjs"])
-            .current_dir(&dir),
-    );
-    assert_eq!(ours, UNINITIALIZED_EXPECTED);
+    uninitialized(&dir, || {
+        let mut command = Command::new(&native);
+        command.arg("-m");
+        command
+    });
     std::fs::remove_dir_all(dir).unwrap();
 }

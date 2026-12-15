@@ -38,6 +38,19 @@ pub(super) fn unsupported() -> Error {
     }
 }
 
+/// The error of a forwarded read. A namespace's `[[GetOwnProperty]]` throws
+/// while the export is uninitialized; anything else is the engine's failure.
+pub(super) fn forwarded(realm: &super::Realm, error: ObjError) -> Error {
+    match error {
+        ObjError::UninitializedExport => {
+            realm.refuse("ReferenceError", "Cannot access uninitialized variable.");
+            Error::Property
+        }
+        ObjError::UnsupportedProxy => unsupported(),
+        _ => Error::Heap,
+    }
+}
+
 impl ObjectRef {
     pub(in crate::interpreter) fn is_revoker(&self) -> bool {
         self.0.realm.space.is_revoker(self.identity())
@@ -283,8 +296,8 @@ impl ObjectRef {
                 realm.refuse("RangeError", "Invalid array length");
                 Error::Property
             }
-            ObjError::ObjectToNumber | ObjError::UnsupportedProxy => unsupported(),
-            _ => Error::Heap,
+            ObjError::ObjectToNumber => unsupported(),
+            error => forwarded(realm, error),
         };
         // String, symbol and BigInt values use cells too. Only a
         // setter can accept a primitive receiver, never a data write.
