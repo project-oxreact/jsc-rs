@@ -1216,6 +1216,7 @@ impl Builtin {
     pub(super) fn frame_name(self) -> Option<&'static str> {
         Some(match self.host {
             Host::Symbol(SymbolMethod::Create) => "Symbol",
+            Host::TypedArray(kind) if self.construct => kind.constructor_name(),
             Host::BigInt => "BigInt",
             _ => return None,
         })

@@ -249,7 +249,7 @@ static void describe(const char *label, JSValueRef e) {
            JSValueIsInstanceOfConstructor(G, e, object("Error"), &failed));
 }
 
-// Cases which differ from the reference. Run them with the argument "gaps".
+// Keep the original isolated reproducer available as "gaps" too.
 static void gaps(void) {
     printf("== rejected ranges\n");
     JSObjectRef buffer = object("new ArrayBuffer(16)");
@@ -333,6 +333,7 @@ int main(int argc, char **argv) {
     no_copy_buffer();
     detached();
     errors();
+    gaps();
     JSGlobalContextRelease(G);
     printf("released %d\ndone\n", released);
     return 0;
