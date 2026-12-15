@@ -75,19 +75,19 @@ fn first_nan64(a: f64, b: f64) -> Option<f64> {
 }
 
 fn add32(a: f32, b: f32) -> f32 {
-    first_nan32(a, b).unwrap_or_else(|| a + b)
+    first_nan32(a, b).unwrap_or(a + b)
 }
 
 fn mul32(a: f32, b: f32) -> f32 {
-    first_nan32(a, b).unwrap_or_else(|| a * b)
+    first_nan32(a, b).unwrap_or(a * b)
 }
 
 fn add64(a: f64, b: f64) -> f64 {
-    first_nan64(a, b).unwrap_or_else(|| a + b)
+    first_nan64(a, b).unwrap_or(a + b)
 }
 
 fn mul64(a: f64, b: f64) -> f64 {
-    first_nan64(a, b).unwrap_or_else(|| a * b)
+    first_nan64(a, b).unwrap_or(a * b)
 }
 
 fn min32(a: f32, b: f32) -> f32 {

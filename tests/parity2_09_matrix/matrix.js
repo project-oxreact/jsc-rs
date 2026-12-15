@@ -507,7 +507,28 @@ for (const [title, T, binary, unary, comparisons] of [
             withBody(m, 1, [...get(1), ...get(0), 0x14, 0]),
         ],
         trapping: [["null call_ref", x => x.f1(0, 3)], ["null return_call_ref", x => x.f2(0, 3)]],
-        roundtrip: [["call_ref", x => x.f1(1, 21)], ["return_call_ref", x => x.f2(1, 50)]],
+        roundtrip: [
+            ["call_ref", x => x.f1(1, 21)],
+            ["return_call_ref", x => x.f2(1, 50)],
+            // An immutable global is imported by subtyping: a nullable one is no `(ref func)`.
+            ...[
+                ["funcref global", [0x70, 0, 0xd0, 0x70, END]],
+                ["(ref func) global", [0x64, 0x70, 0, 0xd2, 0, END]],
+            ].flatMap(([from, global]) =>
+                [
+                    ["(ref func)", [0x64, 0x70]],
+                    ["(ref null func)", [0x63, 0x70]],
+                    ["funcref", [0x70]],
+                ].map(([into, type]) => [
+                    "import of a " + from + " as " + into,
+                    () => {
+                        const g = instantiate({ types: [fn([], [])], funcs: [[0, []]], globals: [global], exports: [["g", 3, 0]] }).g;
+                        instantiate({ types: [], imports: [["m", "g", [3, ...type, 0]]] }, { m: { g } });
+                        return "linked";
+                    },
+                ])
+            ),
+        ],
     });
 }
 // ---- tail calls ----

@@ -193,6 +193,12 @@ trapping null call_ref RuntimeError: call_ref to a null reference
 trapping null return_call_ref RuntimeError: call_ref to a null reference
 roundtrip call_ref 42
 roundtrip return_call_ref 100
+roundtrip import of a funcref global as (ref func) LinkError: imported global m:g must be a same type
+roundtrip import of a funcref global as (ref null func) "linked"
+roundtrip import of a funcref global as funcref "linked"
+roundtrip import of a (ref func) global as (ref func) "linked"
+roundtrip import of a (ref func) global as (ref null func) "linked"
+roundtrip import of a (ref func) global as funcref "linked"
 == tail call
 accepted true
 rejected CompileError: WebAssembly.Module doesn't parse at byte 3: function index 2 exceeds function index space 2, in function at index 0

@@ -761,7 +761,7 @@ impl Linker {
                 Ok((Rc::clone(global.cell()), None))
             }
             Some(Entry::Global(GlobalSource::Function(global, function))) => {
-                if global.ty() != ty.value || vector {
+                if global.ty() != ty.value || vector || !fits(global) {
                     return Err(global_error(module, name, "must be a same type"));
                 }
                 if global.is_mutable() {
