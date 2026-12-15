@@ -117,6 +117,10 @@ pub enum ErrorKind {
     /// The body uses something this validator does not model. This is not a
     /// verdict on the body.
     Unsupported,
+    /// The body breaks a limit of the engine's code generator.
+    Compile,
+    /// The module as a whole is refused, with no function to name.
+    Module,
 }
 
 /// A function body failure.
@@ -151,6 +155,12 @@ impl fmt::Display for Error {
                 "WebAssembly.Module doesn't validate: {}, in function at index {}",
                 self.message, self.function
             ),
+            ErrorKind::Compile => write!(
+                f,
+                "WebAssembly.Module failed compiling: {}, in function at index {}",
+                self.message, self.function
+            ),
+            ErrorKind::Module => f.write_str(&self.message),
             ErrorKind::Unsupported => write!(
                 f,
                 "unsupported by this validator: {}, in function at index {}",
@@ -213,6 +223,14 @@ pub fn validate_bodies(module: &Module<'_>, bytes: &[u8]) -> Result<(), Error> {
     let context = validator::Context::new(module);
     for index in 0..module.function_bodies.len() {
         context.validate(bytes, index)?;
+    }
+    if context.mixes_exception_handling() {
+        return Err(Error {
+            kind: ErrorKind::Module,
+            function: 0,
+            offset: 0,
+            message: "Module uses both legacy exceptions and try_table".to_owned(),
+        });
     }
     Ok(())
 }

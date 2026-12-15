@@ -100,6 +100,7 @@
 mod attributes;
 mod evaluation;
 mod schedule;
+mod wasm;
 pub(crate) use attributes::{DEFAULT, ModuleType};
 pub use evaluation::{
     AsyncGraph, Evaluation, HostValue, PendingEvaluation, RejectionEvent, RejectionKind, Turn,
@@ -142,6 +143,13 @@ pub enum Error {
         module: String,
         error: parser::ParseError,
     },
+    /// A WebAssembly module that cannot be imported, with the class of the
+    /// error it is rejected with.
+    Wasm {
+        module: String,
+        class: &'static str,
+        message: String,
+    },
     MissingExport {
         module: String,
         name: String,
@@ -162,6 +170,11 @@ impl std::fmt::Display for Error {
             Self::Compile { module, error } => write!(f, "cannot compile {module:?} ({error:?})"),
             Self::Json { module, message } => write!(f, "cannot parse {module:?} ({message})"),
             Self::Parse { module, error } => write!(f, "cannot parse {module:?} ({error})"),
+            Self::Wasm {
+                module,
+                class,
+                message,
+            } => write!(f, "{class}: {message} (in module {module:?})"),
             Self::MissingModule {
                 specifier,
                 referrer: Some(from),
@@ -208,6 +221,8 @@ pub struct Graph {
 pub(crate) struct Unit {
     pub kind: ModuleType,
     pub deferred: bool,
+    /// A WebAssembly module, whose source is one byte a code unit.
+    pub binary: bool,
     pub key: String,
     pub id: String,
     pub source: Vec<u16>,
@@ -417,6 +432,9 @@ where
         if let Some(reason) = registry.syntax_errors.get(&key) {
             return Err(LoadError::Cached(reason.clone()));
         }
+        // As the engine's shell does, a WebAssembly module is known by its
+        // first bytes, given here as the code units of the same values.
+        let binary = *kind == ModuleType::JavaScript && text.starts_with("\0asm");
         let (source, syntax) = if let Some(old) = registry.instances.get(&key) {
             let record = &old.linkage;
             let cost = 1 + record.requests.len() + record.imports.len() + record.exports.len();
@@ -427,7 +445,10 @@ where
                 .checked_sub(text.len() + 1)
                 .ok_or(LoadError::Budget)?;
             let source: Vec<_> = text.encode_utf16().collect();
-            let syntax = kind.parse(id, &source)?;
+            let syntax = match binary {
+                true => wasm::record(id, &source)?,
+                false => kind.parse(id, &source)?,
+            };
             (source, Arc::new(syntax))
         };
         let id = id.clone();
@@ -459,6 +480,7 @@ where
         units.push(Unit {
             key,
             kind,
+            binary,
             deferred: false,
             id,
             source,

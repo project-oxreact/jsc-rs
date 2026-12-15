@@ -338,6 +338,7 @@ pub(crate) enum BuiltinFrame {
     WasmDrive,
     WasmGet,
     WasmPrimitive,
+    WasmString,
     WasmResults,
     WasmTagTypes,
 }
@@ -1376,6 +1377,7 @@ impl HostConstructor {
             || matches!(
                 self,
                 Self::BigInt
+                    | Self::Wasm(_)
                     | Self::IsView
                     | Self::ProxyRevocable
                     | Self::Eval
@@ -1587,6 +1589,10 @@ impl HostConstructor {
                 });
                 let undefined = R::Scalar(Word::UNDEFINED);
                 let this = if construct { &undefined } else { receiver };
+                if function == WasmFunction::Promised {
+                    // The callee keeps what it calls.
+                    return runtime.wasm_promise_function(function, callee, args, construct, site);
+                }
                 runtime.wasm_function(function, this, args, construct, target, site)
             }
             Self::IntlLocale if !construct => Err(runtime

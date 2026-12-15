@@ -671,6 +671,24 @@ impl Tasks {
         self.await_wrapped(realm, frame, value, outer)
     }
 
+    /// Leaves the Wasm frame `frame` to await `value`, and returns `outer`
+    /// to its caller. A promise is subscribed to directly, as the engine
+    /// does; anything else resolves a new one.
+    pub(super) fn suspend_wasm(
+        &mut self,
+        realm: &Rc<Realm>,
+        frame: usize,
+        value: R,
+        outer: R,
+    ) -> Result<(), Error> {
+        if value.object().is_ok_and(|o| o.is_promise()) {
+            self.attach(realm, value, Reaction::Await(frame))?;
+            self.finish(Ok(outer));
+            return Ok(());
+        }
+        self.await_wrapped(realm, frame, value, outer)
+    }
+
     fn await_wrapped(
         &mut self,
         realm: &Rc<Realm>,
@@ -1000,19 +1018,10 @@ impl Tasks {
                 self.finish(if rejected { Err(value) } else { Ok(value) });
                 Ok(())
             }
-            Function::Drain
-                if self.job_limit.is_some()
-                    || self.modules.is_some()
-                        && self
-                            .after
-                            .iter()
-                            .any(|after| matches!(after, After::Module(_))) =>
-            {
-                Err(Error::Unsupported {
-                    offset: 0,
-                    opcode: "nested module checkpoint",
-                })
-            }
+            Function::Drain if self.job_limit.is_some() => Err(Error::Unsupported {
+                offset: 0,
+                opcode: "nested module checkpoint",
+            }),
             Function::Drain => {
                 self.next = Some(Step::Drain);
                 Ok(())
@@ -1483,11 +1492,18 @@ impl<'a, B: ScriptHost> Stack<'a, B> {
                         .set_generator_state(GeneratorState::Executing);
                 }
                 let offset = active.call_site;
-                let Destination::Register(dst) = active.dst else {
-                    return Err(Error::Heap);
+                let dst = match active.dst {
+                    Destination::Register(dst) => Some(dst),
+                    // A Wasm drive frame takes its input as it does a
+                    // return value.
+                    Destination::Wasm => None,
+                    _ => return Err(Error::Heap),
                 };
                 match outcome {
-                    Ok(value) => active.frame().0.write(dst, value),
+                    Ok(value) => match dst {
+                        Some(dst) => active.frame().0.write(dst, value),
+                        None => active.receive(value, realm),
+                    },
                     Err(reason) => {
                         // Re-enter the handler table at the original await,
                         // including pending completions inside finally.
@@ -1497,6 +1513,12 @@ impl<'a, B: ScriptHost> Stack<'a, B> {
                 }
             }
             Step::Drain => {
+                // The engine loads a pending import while it drains: the
+                // requests made so far run as a batch once the jobs before
+                // them are done, and what they queue is drained too.
+                if self.tasks.queue.is_empty() && !self.tasks.imports.is_empty() {
+                    std::mem::swap(&mut self.tasks.queue, &mut self.tasks.imports);
+                }
                 if let Some(job) = self.tasks.queue.pop_front() {
                     self.tasks.after.push(After::Drain);
                     self.tasks.run_job(realm, job)

@@ -142,11 +142,7 @@ fn calls_use_the_reassigned_function_binding() {
 
 #[test]
 fn reject_unsupported_calls_and_redeclarations() {
-    for text in [
-        "function f(){function g(){} return g()} g()",
-        "function f(){} function f(){}",
-        "function f(){} var f=3",
-    ] {
+    for text in ["function f(){} function f(){}", "function f(){} var f=3"] {
         assert!(
             matches!(
                 compile(&text.encode_utf16().collect::<Vec<_>>()),
@@ -405,7 +401,15 @@ fn retain_function_expressions_and_respect_lexical_shadowing() {
 
 #[test]
 fn reject_unsupported_function_values() {
-    for source in ["const f=()=>1; f=2", "const f=function inner(){};inner()"] {
+    // A name that is out of scope is looked up when the code runs, as the engine does.
+    for source in [
+        "function f(){function g(){} return g()} g()",
+        "const f=function inner(){};inner()",
+    ] {
+        let test = format!("try {{ {source} }} catch(e) {{ e.name === 'ReferenceError' }}");
+        assert_eq!(eval(&test), Word::TRUE, "{test}");
+    }
+    for source in ["const f=()=>1; f=2"] {
         assert!(
             matches!(
                 compile(&source.encode_utf16().collect::<Vec<_>>()),

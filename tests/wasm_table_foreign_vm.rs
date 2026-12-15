@@ -144,10 +144,8 @@ for (var i = 0; i < 40; i++) {{ held.push(new WebAssembly.Table({{ element: 'ext
     let result = compile(&source.encode_utf16().collect::<Vec<_>>())
         .unwrap()
         .execute_value_with_output(100_000_000, |_| fitted += 1);
-    assert!(
-        matches!(result, Err(Error::Unsupported { .. })),
-        "{result:?}"
-    );
+    // The `RangeError` of the realm's table budget.
+    assert!(matches!(result, Err(Error::Thrown { .. })), "{result:?}");
     fitted
 }
 

@@ -1,0 +1,5 @@
+true true 65536
+wait ok
+agent 10 65536 131072
+main 10 11 16384 32768 131072
+RangeError: WebAssembly.Memory.grow would exceed the memory's declared maximum size

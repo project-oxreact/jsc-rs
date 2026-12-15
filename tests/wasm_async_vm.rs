@@ -9,7 +9,7 @@
 //!     cargo test --test wasm_async_vm -- --include-ignored
 //! ```
 
-use jsc_rs::compiler::{Error as CompileError, compile};
+use jsc_rs::compiler::compile;
 use jsc_rs::interpreter::Error;
 use std::process::Command;
 
@@ -176,7 +176,7 @@ fn pending_requests_are_bounded_and_give_their_room_back() {
         ))
     };
     assert_eq!(run(&many(4096)).unwrap(), 1);
-    assert!(matches!(run(&many(4097)), Err(Error::Unsupported { .. })));
+    assert!(matches!(run(&many(4097)), Err(Error::Thrown { .. })));
     // Again after they ran, as the count is of those waiting.
     let twice = program(
         "function more() { var ps = []; for (var i = 0; i < 4000; i++) ps.push(WebAssembly.compile(EMPTY)); return Promise.all(ps) }
@@ -196,7 +196,7 @@ fn pending_requests_are_bounded_and_give_their_room_back() {
         ))
     };
     assert_eq!(lines(&big(3)), ["3 CompileError"]);
-    assert!(matches!(run(&big(30)), Err(Error::Unsupported { .. })));
+    assert!(matches!(run(&big(30)), Err(Error::Thrown { .. })));
     let one_at_a_time = program(
         "var held = []; for (var i = 0; i < 7; i++) held.push(new ArrayBuffer(1 << 24));
          for (var i = 0; i < 10; i++) held.push(new ArrayBuffer(1 << 20));
@@ -209,7 +209,7 @@ fn pending_requests_are_bounded_and_give_their_room_back() {
     // More than a module may be is refused, as `new WebAssembly.Module` refuses it.
     let over =
         program("var b = new Uint8Array((1 << 20) + 1); b.set(EMPTY); WebAssembly.compile(b)");
-    assert!(matches!(run(&over), Err(Error::Unsupported { .. })));
+    assert!(matches!(run(&over), Err(Error::Thrown { .. })));
 }
 
 /// What an instantiation reserved is given back when it dies, whether it was made from bytes or
@@ -235,27 +235,22 @@ fn instances_made_by_promises_are_collected() {
     assert_eq!(lines(&paced), ["done"]);
 }
 
-/// Programs that run natively and require what this engine does not have.
-const REFUSED: &[&str] = &[
-    // Compile options that name builtins or string constants.
-    "WebAssembly.compile(EMPTY, { builtins: ['js-string'] }).then(function () { print(1) })",
-    "WebAssembly.instantiate(EMPTY, undefined, { importedStringConstants: 's' }).then(function () { print(1) })",
+/// Paths that were refused before, with what the pinned shell prints for them.
+const FORMERLY_REFUSED: &[(&str, &str)] = &[
+    (
+        "WebAssembly.compile(EMPTY, { builtins: ['js-string'] }).then(function () { print(1) })",
+        "1",
+    ),
+    (
+        "WebAssembly.instantiate(EMPTY, undefined, { importedStringConstants: 's' }).then(function () { print(1) })",
+        "1",
+    ),
 ];
 
 #[test]
-fn unsupported_paths_fail_explicitly() {
-    for &source in REFUSED {
-        let source = program(source);
-        // Either the compiler or the run refuses it, never a wrong answer.
-        let refused = match compile(&source.encode_utf16().collect::<Vec<_>>()) {
-            Err(CompileError::Unsupported { .. } | CompileError::Binding { .. }) => true,
-            Err(other) => panic!("{source}: {other:?}"),
-            Ok(script) => matches!(
-                script.execute_value(100_000_000),
-                Err(Error::Unsupported { .. })
-            ),
-        };
-        assert!(refused, "{source}");
+fn formerly_refused_paths_print_what_the_native_shell_printed() {
+    for &(body, expected) in FORMERLY_REFUSED {
+        assert_eq!(lines(&program(body)).join("\n"), expected, "{body}");
     }
 }
 
@@ -338,16 +333,15 @@ fn native_corpus() {
     assert_eq!(expected, GOLDEN, "the recorded output is stale");
 }
 
-/// What this engine refuses is what the native shell runs, so each refusal marks a real gap.
 #[test]
 #[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
-fn native_runs_what_this_engine_refuses() {
+fn native_runs_the_formerly_refused_paths_the_same() {
     let (native, library) = live_binaries();
-    for &source in REFUSED {
-        let file = program_file(&program(source));
+    for &(body, expected) in FORMERLY_REFUSED {
+        let file = program_file(&program(body));
         let output = run_program(&native, Some(&library), &file, &[]);
         std::fs::remove_file(&file).expect("remove the program");
-        assert!(!output.is_empty(), "{source}");
+        assert_eq!(output.trim_end_matches('\n'), expected, "{body}");
     }
 }
 

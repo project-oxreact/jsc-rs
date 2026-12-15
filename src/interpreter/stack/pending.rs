@@ -176,7 +176,13 @@ impl<B: ScriptHost + 'static> Session<B> {
         };
         if idle && pending_host == 0 && !matches!(evaluation, Evaluation::Pending) {
             self.finished = true;
-            self.realm.agent.guard().finish()?;
+            // A script that ends by throwing ends its agents with it; only a
+            // run that went well waits for them, as the script path does.
+            if matches!(evaluation, Evaluation::Rejected(_)) {
+                drop(self.realm.agent.guard());
+            } else {
+                self.realm.agent.guard().finish()?;
+            }
         } else {
             self.machine = Some(machine);
         }

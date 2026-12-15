@@ -199,6 +199,8 @@ pub(super) enum Host {
     CreateStringIterator,
     LiteralPrototype,
     FinishNamespace(bool),
+    /// A step of the evaluation of an imported WebAssembly module.
+    WasmModule(WasmModuleStep),
     NumberMethod(NumberMethod),
     Json(JsonMethod),
     RegexStep(crate::interpreter::RegexStep),
@@ -520,6 +522,19 @@ pub(super) enum Host {
     WellKnownSymbol(WellKnown),
     /// `Symbol` read as a value.
     SymbolObject,
+}
+
+/// The host calls of the body of an imported WebAssembly module.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum WasmModuleStep {
+    /// `(cell)`: what an importing module takes from a binding.
+    Read,
+    /// `(bytes, ...imports)`: the instance.
+    Link,
+    /// `(instance, name, cell)`: initializes an export binding.
+    Bind,
+    /// `(instance)`: runs its start function.
+    Start,
 }
 
 impl Host {
@@ -2398,6 +2413,7 @@ impl Builtin {
             }
             Host::CreateStringIterator => return runtime.string_iterator(first, site),
             Host::FinishNamespace(deferred) => return runtime.finish_namespace(first, deferred),
+            Host::WasmModule(step) => return runtime.wasm_module_step(step, args, site),
             Host::ScriptBinding => return runtime.script_binding(first),
             Host::CheckScriptBinding(write) => {
                 return runtime.check_script_binding(first, argument(args, 1), write, site);

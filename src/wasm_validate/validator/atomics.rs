@@ -35,9 +35,10 @@ impl Validator<'_, '_, '_> {
                 self.malformed(format!("byte alignment immediate {alignment} is too large"))
             );
         }
+        let mut memory = 0;
         if alignment & (1 << 6) != 0 {
             alignment &= 0b11_1111;
-            self.memory_index()?;
+            memory = self.memory_index()?;
         }
         if alignment != u32::from(log2) {
             return Err(self.malformed(format!(
@@ -46,7 +47,7 @@ impl Validator<'_, '_, '_> {
                 1u64 << log2
             )));
         }
-        self.var_u32(&format!("can't get {what} offset"))?;
+        self.memory_offset(memory)?;
         if !reachable {
             return Ok(());
         }
@@ -72,7 +73,7 @@ impl Validator<'_, '_, '_> {
         };
         // Stores name the prefix byte where the others name the opcode.
         let name = if kind == Kind::Store { 0xfe } else { op };
-        if pointer != Ty::I32 {
+        if pointer != self.memory_address(memory) {
             return Err(self.invalid(format!("{name} pointer type mismatch")));
         }
         // The engine checks `expected` before `value`, and the value of a wait

@@ -1,0 +1,25 @@
+shared memory: Memory object 3 65536 true
+shared memory64: Memory object 3 65536 true
+plain memory: threw TypeError: Value could not be cloned.
+plain memory: (released) 0 number 0
+table: threw TypeError: Value could not be cloned.
+table: (released) 0 number 0
+global: threw TypeError: Value could not be cloned.
+global: (released) 0 number 0
+instance: threw TypeError: Value could not be cloned.
+instance: (released) 0 number 0
+exported function: threw TypeError: Value could not be cloned.
+exported function: (released) 0 number 0
+tag: threw TypeError: Value could not be cloned.
+tag: (released) 0 number 0
+exception: threw TypeError: Value could not be cloned.
+exception: (released) 0 number 0
+module: Module object 3
+function: threw TypeError: Value could not be cloned.
+function: (released) 0 number 0
+symbol: threw TypeError: Value could not be cloned.
+symbol: (released) 0 number 0
+shared array buffer: SharedArrayBuffer object 3
+number: Number number 3
+string: String string 3
+null: null object 3

@@ -74,6 +74,7 @@ mod typed;
 #[cfg(feature = "baseline-jit")]
 pub(crate) use typed::baseline as typed_access;
 mod wasm;
+pub(crate) use wasm::wasm_module_shape;
 pub(super) use wasm::{DeferredWasm, WasmStep, WasmWork};
 mod weak_random;
 use super::{Error, HOST_STRING_LIMIT, PrototypeKind, RuntimeValue as R, Word, date::DateSlots};
@@ -243,7 +244,7 @@ pub(crate) struct Realm {
     wrapper_key: std::cell::OnceCell<PropertyKey>,
     // The error name and message of the property operation that just failed,
     // for the exception the interpreter throws in its place.
-    refusal: Cell<Option<(&'static str, &'static str)>>,
+    refusal: Cell<Option<(&'static str, std::borrow::Cow<'static, str>)>>,
     // The time value of each Date object, in milliseconds or NaN.
     dates: DateSlots,
     // The parsed locale behind each branded Intl.Locale object.
@@ -433,8 +434,12 @@ impl Realm {
     }
 
     /// Names the exception for the `Error::Property` about to be returned.
-    pub(super) fn refuse(&self, name: &'static str, message: &'static str) {
-        self.refusal.set(Some((name, message)));
+    pub(super) fn refuse(
+        &self,
+        name: &'static str,
+        message: impl Into<std::borrow::Cow<'static, str>>,
+    ) {
+        self.refusal.set(Some((name, message.into())));
     }
 
     /// The exception for an `Error::Property`: the refusal that was recorded,
@@ -443,8 +448,8 @@ impl Realm {
         let (name, message) = self
             .refusal
             .take()
-            .unwrap_or(("TypeError", "Invalid property operation"));
-        self.exception(name, R::text(message))
+            .unwrap_or(("TypeError", "Invalid property operation".into()));
+        self.exception(name, R::text(&message))
     }
 
     fn collect(&self) -> Result<(), Error> {
@@ -919,8 +924,8 @@ impl ObjectRef {
             .map_err(|error| match error {
                 ObjError::UnsupportedProxy => proxy::unsupported(),
                 ObjError::ScriptAccessor { .. } => realm.accessor_call(error, false),
-                ObjError::UninitializedExport => {
-                    realm.refuse("ReferenceError", "Cannot access uninitialized variable.");
+                ObjError::UninitializedExport(_) => {
+                    realm.refuse("ReferenceError", error.to_string());
                     Error::Property
                 }
                 ObjError::ReferenceError(message) => {
@@ -982,7 +987,7 @@ impl ObjectRef {
             // An uninitialized namespace export is present. Leave its
             // ReferenceError to the actual read with the original receiver.
             match realm.space.get_own_property(step, key) {
-                Ok(Some(_)) | Err(ObjError::UninitializedExport) => return Ok(None),
+                Ok(Some(_)) | Err(ObjError::UninitializedExport(_)) => return Ok(None),
                 Ok(None) => {}
                 Err(_) => return Err(Error::Heap),
             }
@@ -1484,7 +1489,7 @@ pub(crate) const ERROR_NAMES: [&str; 7] = [
 ];
 // WebAssembly exceptions inherit from Error but their constructors are
 // namespaced. Keep their names out of the compiler's global bindings.
-const WASM_ERRORS: [&str; 3] = ["CompileError", "LinkError", "RuntimeError"];
+const WASM_ERRORS: [&str; 4] = ["CompileError", "LinkError", "RuntimeError", "SuspendError"];
 pub(crate) const AGGREGATE_ERROR: usize = ERROR_NAMES.len() + WASM_ERRORS.len();
 pub(crate) const SUPPRESSED_ERROR: usize = AGGREGATE_ERROR + 1;
 pub(crate) const ERROR_KIND_COUNT: usize = SUPPRESSED_ERROR + 1;

@@ -178,11 +178,6 @@ fn bounded_failures() {
     for (source, expected) in [
         ("$.agent.start('throw 7')", "uncaught agent exception"),
         ("$.agent.start('let x =')", "agent compilation failed"),
-        ("$.agent.sleep(1001)", "agent sleep limit"),
-        (
-            "for(let i=0;i<65;i++)$.agent.report(i)",
-            "agent report limit",
-        ),
     ] {
         assert!(
             matches!(script(source).execute_value(100_000),
@@ -190,17 +185,23 @@ fn bounded_failures() {
             "{source}"
         );
     }
+    // What agents are bounded by is an error the script can catch.
     for source in [
+        "for(let i=0;i<65;i++)$.agent.report(i)",
         "$.agent.report('x'.repeat(1025))",
         "$.agent.start(' '.repeat(16385))",
     ] {
         assert!(
             matches!(
                 script(source).execute_value(100_000),
-                Err(Error::StringLimit)
+                Err(Error::Thrown { .. })
             ),
             "{source}"
         );
+        let caught =
+            format!("try {{ {source} }} catch (e) {{ globalThis.caught = e.name }} caught");
+        let value = script(&caught).execute_value(100_000).unwrap();
+        assert!(value.as_scalar().is_none(), "{source}: {value:?}");
     }
     assert!(matches!(
         script("$.agent.start('$.agent.sleep(1000)');for(let i=0;i<50;i++)$.agent.sleep(0)")
@@ -222,18 +223,21 @@ fn cancelled_workers_and_queue_limits() {
             "$.agent.start('$.agent.receiveBroadcast(()=>{})');$.agent.start('throw 3')",
             "uncaught agent exception",
         ),
-        (
-            "for(let i=0;i<5;i++)$.agent.start('$.agent.receiveBroadcast(()=>{})')",
-            "agent worker limit",
-        ),
-        (
-            "let a=$.agent;a.start('a => a');let b=new SharedArrayBuffer(1,{maxByteLength:16777216});for(let i=0;i<3;i++)a.broadcast(b)",
-            "agent shared storage limit",
-        ),
     ] {
         let result = script(source).execute_value(100_000);
         assert!(
             matches!(result, Err(Error::Unsupported { opcode, .. }) if opcode == expected),
+            "{source}: {result:?}"
+        );
+    }
+    // The bounds on workers and on what is shared are errors a script can catch.
+    for source in [
+        "for(let i=0;i<5;i++)$.agent.start('$.agent.receiveBroadcast(()=>{})')",
+        "let a=$.agent;a.start('a => a');let b=new SharedArrayBuffer(1,{maxByteLength:16777216});for(let i=0;i<3;i++)a.broadcast(b)",
+    ] {
+        let result = script(source).execute_value(100_000);
+        assert!(
+            matches!(result, Err(Error::Thrown { .. })),
             "{source}: {result:?}"
         );
     }

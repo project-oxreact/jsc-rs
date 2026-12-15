@@ -80,13 +80,16 @@ impl<'a, B: Copy> Stack<'a, B> {
             Err(LoadError::Link(error)) => {
                 let class = match error {
                     LinkError::MissingModule { .. } => "Error",
+                    LinkError::Wasm { class, .. } => class,
                     LinkError::InvalidSpecifier(_) | LinkError::UnsupportedRequest { .. } => {
                         "TypeError"
                     }
                     _ => "SyntaxError",
                 };
                 let message = match &error {
-                    LinkError::Json { message, .. } => message.clone(),
+                    LinkError::Json { message, .. } | LinkError::Wasm { message, .. } => {
+                        message.clone()
+                    }
                     _ => error.to_string(),
                 };
                 let reason = realm.exception(class, RuntimeValue::text(&message))?;

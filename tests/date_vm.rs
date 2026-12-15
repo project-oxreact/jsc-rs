@@ -9,7 +9,7 @@
 //! NATIVE_JSC=... WEBKIT_RELEASE=... cargo test --features system-icu --test date_vm -- --include-ignored
 //! ```
 
-use jsc_rs::compiler::{Error as CompileError, RuntimeValue, Script, compile};
+use jsc_rs::compiler::{RuntimeValue, Script, compile};
 use jsc_rs::interpreter::Error;
 use std::process::Command;
 
@@ -34,12 +34,6 @@ fn lines(source: &str) -> Vec<String> {
         })
         .unwrap();
     out
-}
-
-fn compile_error(source: &str) -> CompileError {
-    compile(&source.encode_utf16().collect::<Vec<_>>())
-        .err()
-        .unwrap_or_else(|| panic!("{source} compiled"))
 }
 
 #[test]
@@ -352,9 +346,10 @@ fn stringify_observes_date_overrides() {
 /// Every one of these must fail loudly, never produce a value.
 #[test]
 fn unsupported_paths_fail_explicitly() {
+    // A name nothing declares is looked up when it runs, as the engine does.
     assert!(matches!(
-        compile_error("new Foo()"),
-        CompileError::Unsupported { .. } | CompileError::Binding { .. }
+        script("new Foo()").execute_value(10_000),
+        Err(Error::Thrown { .. })
     ));
     // One source remains under all features, where ICU handles the other.
     #[allow(clippy::single_element_loop)]

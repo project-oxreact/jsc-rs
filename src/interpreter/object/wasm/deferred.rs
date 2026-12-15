@@ -74,12 +74,13 @@ pub(in crate::interpreter) struct DeferredWasm {
 
 enum Work {
     /// Validate the bytes and resolve with a module.
-    Compile(Vec<u8>),
+    Compile(Vec<u8>, builtins::CompileOptions),
     /// Validate the bytes, make a module, link it to the import object and
     /// resolve with the module and its instance.
     Instantiate {
         bytes: Vec<u8>,
         imports: Option<ObjectRef>,
+        options: builtins::CompileOptions,
     },
     /// An instance of a module the script gave, linked in the call: apply its
     /// segments, run its start function and resolve with it.
@@ -128,7 +129,7 @@ impl DeferredWasm {
             for (_, cell) in &offered.globals {
                 mark(&R::Object(cell.clone()));
             }
-            for cell in offered.tables.iter().chain(&offered.memory) {
+            for cell in offered.tables.iter().chain(&offered.memories) {
                 mark(&R::Object(cell.clone()));
             }
         }
@@ -155,9 +156,15 @@ impl DeferredWasm {
         let previous = realm.current_global();
         realm.enter_global(self.global);
         let result = match work {
-            Work::Compile(bytes) => runtime.wasm_compile_module(bytes, site).map(R::Object),
-            Work::Instantiate { bytes, imports } => {
-                let result = runtime.wasm_instantiate_bytes(bytes, imports.as_ref(), site);
+            Work::Compile(bytes, options) => runtime
+                .wasm_compile_module(bytes, options, site)
+                .map(R::Object),
+            Work::Instantiate {
+                bytes,
+                imports,
+                options,
+            } => {
+                let result = runtime.wasm_instantiate_bytes(bytes, options, imports.as_ref(), site);
                 // What it made is held by its instance now, or not wanted.
                 realm.extern_settle();
                 result
@@ -212,11 +219,23 @@ impl Runtime<'_> {
         Ok(promise)
     }
 
+    /// The promise of the call being run, which is the one it began with if
+    /// it has had to wait.
+    fn wasm_promise(&self) -> Result<R, Error> {
+        if let Some(promise) = self.wasm_known("promise") {
+            return Ok(promise);
+        }
+        let promise = self.realm().new_promise()?;
+        let fields = &self.realm().wasm.fields;
+        fields.borrow_mut().push(("promise", promise.clone()));
+        Ok(promise)
+    }
+
     /// Leaves `work` to the event loop and returns `promise`.
     fn wasm_defer(&self, promise: R, work: Work, site: Site<'_>) -> Result<R, Error> {
         let realm = self.realm();
         let reserved = match &work {
-            Work::Compile(bytes) | Work::Instantiate { bytes, .. } => bytes.len(),
+            Work::Compile(bytes, _) | Work::Instantiate { bytes, .. } => bytes.len(),
             _ => 0,
         };
         if realm.wasm.deferred_count.get() >= MAX_DEFERRED
@@ -228,7 +247,7 @@ impl Runtime<'_> {
                 realm.unreserve(linking.reserved);
                 realm.extern_unpin(pins);
             }
-            return Err(self.wasm_refuse(site));
+            return Err(self.wasm_out_of_memory(site));
         }
         realm
             .wasm
@@ -260,15 +279,17 @@ impl Runtime<'_> {
         site: Site<'_>,
     ) -> Result<R, Error> {
         self.wasm_not_constructor(construct, site)?;
-        let promise = self.realm().new_promise()?;
+        let promise = self.wasm_promise()?;
+        let options = matches!(args.get(1), Some(R::Object(_)));
+        let first = args.first().unwrap_or(&UNDEFINED);
         let checked = self
-            .wasm_source(args.first().unwrap_or(&UNDEFINED), site)
+            .wasm_kept_source(first, options, site)
             .and_then(|bytes| {
-                self.wasm_options(args, "compile", site)?;
-                Ok(bytes)
+                let options = self.wasm_options(args, "compile", site)?;
+                Ok((bytes, options))
             });
         match checked {
-            Ok(bytes) => self.wasm_defer(promise, Work::Compile(bytes), site),
+            Ok((bytes, options)) => self.wasm_defer(promise, Work::Compile(bytes, options), site),
             Err(error) => self.wasm_rejected(promise, error, site),
         }
     }
@@ -281,7 +302,7 @@ impl Runtime<'_> {
         site: Site<'_>,
     ) -> Result<R, Error> {
         self.wasm_not_constructor(construct, site)?;
-        let promise = self.realm().new_promise()?;
+        let promise = self.wasm_promise()?;
         let result = match self.wasm_instantiate_request(promise.clone(), args, site) {
             Ok(result) => Ok(result),
             Err(error) => self.wasm_rejected(promise, error, site),
@@ -316,9 +337,17 @@ impl Runtime<'_> {
             return self.wasm_read_imports(module, imports, Destination::Deferred(promise), site);
         }
         // The options are read before the bytes are, as the engine does.
-        self.wasm_options_read(options.as_ref(), site)?;
+        let options = self.wasm_options_read(options.as_ref(), site)?;
         let bytes = self.wasm_source(first, site)?;
-        self.wasm_defer(promise, Work::Instantiate { bytes, imports }, site)
+        self.wasm_defer(
+            promise,
+            Work::Instantiate {
+                bytes,
+                imports,
+                options,
+            },
+            site,
+        )
     }
 
     pub(super) fn wasm_queue_linked(
@@ -341,21 +370,32 @@ impl Runtime<'_> {
     }
 
     /// Validates `bytes` and makes a module of them.
-    fn wasm_compile_module(&self, bytes: Vec<u8>, site: Site<'_>) -> Result<ObjectRef, Error> {
+    pub(super) fn wasm_compile_module(
+        &self,
+        bytes: Vec<u8>,
+        options: builtins::CompileOptions,
+        site: Site<'_>,
+    ) -> Result<ObjectRef, Error> {
         if let Some(message) = self.wasm_check(&bytes, site)? {
             return Err(self.wasm_error("CompileError", &message, site));
         }
-        self.wasm_new_module(bytes, site)
+        let parsed = wasm_module::parse(&bytes).map_err(|_| Error::Heap)?;
+        if let Some(message) = options.check(&parsed) {
+            return Err(self.wasm_error("CompileError", &message, site));
+        }
+        drop(parsed);
+        self.wasm_new_module(bytes, options, site)
     }
 
     /// The `{ module, instance }` that `instantiate` resolves with.
     fn wasm_instantiate_bytes(
         &self,
         bytes: Vec<u8>,
+        options: builtins::CompileOptions,
         imports: Option<&ObjectRef>,
         site: Site<'_>,
     ) -> Result<R, Error> {
-        let module = self.wasm_compile_module(bytes, site)?;
+        let module = self.wasm_compile_module(bytes, options, site)?;
         let Some(Slot::Module(data)) = module.wasm_slot() else {
             return Err(Error::Heap);
         };

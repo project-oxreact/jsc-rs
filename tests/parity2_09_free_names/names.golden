@@ -1,0 +1,16 @@
+ReferenceError: Can't find variable: missingValue
+ReferenceError: Can't find variable: missingFunction
+ReferenceError: Can't find variable: MissingClass
+undefined
+ReferenceError: Can't find variable: missingType
+42
+got
+42
+5
+caught ReferenceError
+ReferenceError: Can't find variable: alsoMissing
+ReferenceError: Can't find variable: PoisonError
+ReferenceError: Can't find variable: topLevelMissing
+ReferenceError: Can't find variable: topLevelMissingCall
+ReferenceError: Can't find variable: TopLevelMissingClass
+undefined

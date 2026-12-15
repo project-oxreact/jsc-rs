@@ -185,8 +185,6 @@ pub(super) enum Expect {
     Ok,
     /// Malformed with this message (without the offset prefix).
     Malformed(String),
-    /// Unsupported; the engine accepts it.
-    Unsupported,
 }
 
 pub(super) struct Case {
@@ -208,14 +206,6 @@ fn bad(name: &str, bytes: Vec<u8>, message: &str) -> Case {
         name: name.into(),
         bytes,
         expect: Expect::Malformed(message.into()),
-    }
-}
-
-fn unsupported(name: &str, bytes: Vec<u8>) -> Case {
-    Case {
-        name: name.into(),
-        bytes,
-        expect: Expect::Unsupported,
     }
 }
 
@@ -779,8 +769,8 @@ fn import_cases(cases: &mut Vec<Case>) {
         "0th Exception type cannot have a non-void return type 0",
     ));
     cases.push(ok("import shared memory", import(&[2, 3, 1, 1])));
-    cases.push(unsupported("import memory64", import(&[2, 4, 1])));
-    cases.push(unsupported(
+    cases.push(ok("import memory64", import(&[2, 4, 1])));
+    cases.push(ok(
         "import memory and memory section",
         typed(&[
             section(2, &cat(&[&[1], &name("m"), &name("f"), &[2, 0, 1]])),
@@ -877,7 +867,7 @@ fn function_table_memory_cases(cases: &mut Vec<Case>) {
         only(4, &[1, FUNCREF, 1, 2, 1]),
         "resizable limits has an initial page count of 2 which is greater than its maximum 1",
     ));
-    cases.push(unsupported("table64", only(4, &[1, FUNCREF, 4, 1])));
+    cases.push(ok("table64", only(4, &[1, FUNCREF, 4, 1])));
     cases.push(ok(
         "table with initializer",
         only(4, &[1, 0x40, 0, FUNCREF, 0, 1, 0xd0, FUNCREF, 0x0b]),
@@ -922,15 +912,15 @@ fn function_table_memory_cases(cases: &mut Vec<Case>) {
         only(5, &[1, 8, 1]),
         "resizable limits flag are not valid 08",
     ));
-    cases.push(unsupported("two memories", only(5, &[2, 0, 1, 0, 1])));
+    cases.push(ok("two memories", only(5, &[2, 0, 1, 0, 1])));
     cases.push(ok("shared memory", only(5, &[1, 3, 1, 2])));
     cases.push(bad(
         "shared memory without maximum",
         only(5, &[1, 2, 1]),
         "shared memory must have a maximum size",
     ));
-    cases.push(unsupported("memory64", only(5, &[1, 4, 1])));
-    cases.push(unsupported("memory64 with maximum", only(5, &[1, 5, 1, 2])));
+    cases.push(ok("memory64", only(5, &[1, 4, 1])));
+    cases.push(ok("memory64 with maximum", only(5, &[1, 5, 1, 2])));
 }
 
 fn global_cases(cases: &mut Vec<Case>) {
@@ -1761,7 +1751,6 @@ fn corpus_agrees_with_expectations() {
             (Expect::Malformed(message), Err(error)) => {
                 error.kind == ErrorKind::Malformed && error.message == *message
             }
-            (Expect::Unsupported, Err(error)) => error.kind == ErrorKind::Unsupported,
             _ => false,
         };
         if !agrees {
@@ -1835,7 +1824,8 @@ fn kitchen_sink_is_fully_parsed() {
         Limits {
             initial: 0,
             maximum: Some(5),
-            shared: false
+            shared: false,
+            is_64: false,
         }
     );
     assert_eq!(
@@ -1843,7 +1833,8 @@ fn kitchen_sink_is_fully_parsed() {
         [Limits {
             initial: 1,
             maximum: Some(2),
-            shared: false
+            shared: false,
+            is_64: false,
         }]
     );
     assert_eq!(module.globals.len(), 8);

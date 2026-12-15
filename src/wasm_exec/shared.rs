@@ -18,10 +18,21 @@
 //! holds the guard of [`Caller::memory`](super::Caller::memory) while it
 //! calls into an instance), the handle's methods report failure and the
 //! executor traps with [`Trap::Inconsistent`].
+//!
+//! The bytes of a *shared* memory are the one exception to "VM-local": they
+//! live in a [`SharedStore`], behind a mutex, that any number of agents hold
+//! through a [`SharedMemory`] handle. No pointer into the bytes leaves the
+//! lock: every access takes it for its own duration, as the access of a
+//! `SharedArrayBuffer` does, and the thread that holds it is recorded so that
+//! a second guard in the same thread fails the way a second `RefCell` borrow
+//! does, instead of waiting on itself.
 
 use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::fmt;
+use std::ops::{Deref, DerefMut, Range};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::wasm_module::{RefType, ValueType};
 
@@ -86,22 +97,257 @@ impl MemoryData {
     }
 }
 
+/// The thread of the caller, as a nonzero number, to tell a guard held by this
+/// thread from one held by another.
+fn thread_token() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    thread_local! {
+        static TOKEN: u64 = NEXT.fetch_add(1, Ordering::Relaxed);
+    }
+    TOKEN.with(|token| *token)
+}
+
+/// The bytes of a shared memory, and the queue of the agents waiting on them.
+#[derive(Debug)]
+pub(crate) struct SharedStore {
+    data: Mutex<MemoryData>,
+    /// The token of the thread that holds `data`, or 0.
+    holder: AtomicU64,
+    waiters: Arc<crate::buffers::WaitList>,
+}
+
+/// A handle on a shared memory that can cross to another agent. It holds no
+/// VM state: the other agent makes a [`Memory`] of its own from it (see
+/// [`Memory::from_shared`]), which sees the same bytes, the same size and the
+/// same waiters.
+#[derive(Clone, Debug)]
+pub struct SharedMemory {
+    store: Arc<SharedStore>,
+    is_64: bool,
+}
+
+impl SharedMemory {
+    /// The most pages the memory can have.
+    #[must_use]
+    pub fn maximum(&self) -> Option<u32> {
+        self.store
+            .lock_shared()
+            .ok()
+            .and_then(|data| data.guard.maximum)
+    }
+}
+
+impl SharedStore {
+    /// The guard of the bytes, or `Inconsistent` if this thread holds one
+    /// already.
+    fn lock_shared(&self) -> Result<SharedGuard<'_>, Trap> {
+        let token = thread_token();
+        if self.holder.load(Ordering::Acquire) == token {
+            return Err(Trap::Inconsistent);
+        }
+        let guard = self.data.lock().unwrap_or_else(|e| e.into_inner());
+        self.holder.store(token, Ordering::Release);
+        Ok(SharedGuard {
+            guard,
+            holder: &self.holder,
+        })
+    }
+}
+
+/// The lock of a shared memory's bytes, held by this thread.
+pub(super) struct SharedGuard<'a> {
+    guard: MutexGuard<'a, MemoryData>,
+    holder: &'a AtomicU64,
+}
+
+impl Drop for SharedGuard<'_> {
+    fn drop(&mut self) {
+        // Before the mutex is released, which is when `guard` drops.
+        self.holder.store(0, Ordering::Release);
+    }
+}
+
+/// The bytes of a memory, for writing.
+pub(super) enum MemoryGuard<'a> {
+    Local(RefMut<'a, MemoryData>),
+    Shared(SharedGuard<'a>),
+}
+
+impl Deref for MemoryGuard<'_> {
+    type Target = MemoryData;
+
+    #[inline]
+    fn deref(&self) -> &MemoryData {
+        match self {
+            MemoryGuard::Local(data) => data,
+            MemoryGuard::Shared(data) => &data.guard,
+        }
+    }
+}
+
+impl DerefMut for MemoryGuard<'_> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut MemoryData {
+        match self {
+            MemoryGuard::Local(data) => data,
+            MemoryGuard::Shared(data) => &mut data.guard,
+        }
+    }
+}
+
+/// The bytes of a memory, for reading. An ordinary memory can be read by any
+/// number of guards at once; a shared one is read under its lock.
+pub(super) enum ReadGuard<'a> {
+    Local(Ref<'a, MemoryData>),
+    Shared(SharedGuard<'a>),
+}
+
+impl Deref for ReadGuard<'_> {
+    type Target = MemoryData;
+
+    #[inline]
+    fn deref(&self) -> &MemoryData {
+        match self {
+            ReadGuard::Local(data) => data,
+            ReadGuard::Shared(data) => &data.guard,
+        }
+    }
+}
+
+/// A run of the bytes of a memory, read.
+pub struct MemoryBytes<'a> {
+    guard: ReadGuard<'a>,
+    range: Option<Range<usize>>,
+}
+
+impl MemoryBytes<'_> {
+    /// The bytes in `range` of these, if they are all there.
+    #[must_use]
+    pub fn narrow(mut self, range: Range<usize>) -> Option<Self> {
+        let whole = self.guard.bytes.len();
+        let base = self.range.take().unwrap_or(0..whole);
+        let start = base.start.checked_add(range.start)?;
+        let end = base.start.checked_add(range.end)?;
+        (range.start <= range.end && end <= base.end).then(|| {
+            self.range = Some(start..end);
+            self
+        })
+    }
+}
+
+impl Deref for MemoryBytes<'_> {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match &self.range {
+            Some(range) => &self.guard.bytes[range.clone()],
+            None => &self.guard.bytes,
+        }
+    }
+}
+
+/// A run of the bytes of a memory, written.
+pub struct MemoryBytesMut<'a> {
+    guard: MemoryGuard<'a>,
+    range: Option<Range<usize>>,
+}
+
+impl MemoryBytesMut<'_> {
+    /// The bytes in `range` of these, if they are all there.
+    #[must_use]
+    pub fn narrow(mut self, range: Range<usize>) -> Option<Self> {
+        let whole = self.guard.bytes.len();
+        let base = self.range.take().unwrap_or(0..whole);
+        let start = base.start.checked_add(range.start)?;
+        let end = base.start.checked_add(range.end)?;
+        (range.start <= range.end && end <= base.end).then(|| {
+            self.range = Some(start..end);
+            self
+        })
+    }
+}
+
+impl Deref for MemoryBytesMut<'_> {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match &self.range {
+            Some(range) => &self.guard.bytes[range.clone()],
+            None => &self.guard.bytes,
+        }
+    }
+}
+
+impl DerefMut for MemoryBytesMut<'_> {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        match &self.range {
+            Some(range) => &mut self.guard.bytes[range.clone()],
+            None => &mut self.guard.bytes,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum Store {
+    Local(Rc<RefCell<MemoryData>>),
+    Shared(Arc<SharedStore>),
+}
+
 /// A linear memory.
 #[derive(Clone, Debug)]
 pub struct Memory {
     // All wrappers of a shared memory observe the same waiter addresses,
-    // even across growth. The memory itself stays VM-local.
-    pub(crate) waiters: Option<std::sync::Arc<crate::buffers::WaitList>>,
-    cell: Rc<RefCell<MemoryData>>,
+    // even across growth.
+    pub(crate) waiters: Option<Arc<crate::buffers::WaitList>>,
+    /// Whether the memory's addresses are 64-bit.
+    pub(crate) is_64: bool,
+    cell: Store,
 }
 
 impl Memory {
-    /// Shared memory has the same single-agent byte store but a different
-    /// import type and buffer lifetime. Copies of the handle retain its mode.
+    /// A memory whose bytes any agent that holds its [`SharedMemory`] sees,
+    /// and whose size and growth they see too.
     pub fn new_shared(initial: u32, maximum: u32) -> Result<Self, MemoryError> {
-        let mut memory = Self::new(initial, Some(maximum))?;
-        memory.waiters = Some(Default::default());
-        Ok(memory)
+        let memory = Self::new(initial, Some(maximum))?;
+        let Store::Local(cell) = memory.cell else {
+            return Err(MemoryError::Allocation);
+        };
+        let data = Rc::try_unwrap(cell)
+            .map_err(|_| MemoryError::Allocation)?
+            .into_inner();
+        let waiters = Arc::<crate::buffers::WaitList>::default();
+        Ok(Memory {
+            waiters: Some(Arc::clone(&waiters)),
+            is_64: false,
+            cell: Store::Shared(Arc::new(SharedStore {
+                data: Mutex::new(data),
+                holder: AtomicU64::new(0),
+                waiters,
+            })),
+        })
+    }
+
+    /// The handle another agent makes its own memory of, if this one is
+    /// shared.
+    #[must_use]
+    pub fn shared_handle(&self) -> Option<SharedMemory> {
+        match &self.cell {
+            Store::Shared(store) => Some(SharedMemory {
+                store: Arc::clone(store),
+                is_64: self.is_64,
+            }),
+            Store::Local(_) => None,
+        }
+    }
+
+    /// A memory of this agent over the bytes of `handle`.
+    #[must_use]
+    pub fn from_shared(handle: &SharedMemory) -> Memory {
+        Memory {
+            waiters: Some(Arc::clone(&handle.store.waiters)),
+            is_64: handle.is_64,
+            cell: Store::Shared(Arc::clone(&handle.store)),
+        }
     }
 
     #[must_use]
@@ -134,7 +380,8 @@ impl Memory {
     pub(super) fn from_data(data: MemoryData) -> Memory {
         Memory {
             waiters: None,
-            cell: Rc::new(RefCell::new(data)),
+            is_64: false,
+            cell: Store::Local(Rc::new(RefCell::new(data))),
         }
     }
 
@@ -147,12 +394,68 @@ impl Memory {
         })
     }
 
-    pub(super) fn lock(&self) -> Result<RefMut<'_, MemoryData>, Trap> {
-        self.cell.try_borrow_mut().map_err(|_| Trap::Inconsistent)
+    /// The bytes, for writing; `Inconsistent` if they are borrowed already by
+    /// this thread.
+    #[inline]
+    pub(super) fn lock(&self) -> Result<MemoryGuard<'_>, Trap> {
+        match &self.cell {
+            Store::Local(cell) => cell
+                .try_borrow_mut()
+                .map(MemoryGuard::Local)
+                .map_err(|_| Trap::Inconsistent),
+            Store::Shared(store) => store.lock_shared().map(MemoryGuard::Shared),
+        }
+    }
+
+    /// Runs `access` on the bytes, for writing, in one hold of them. The
+    /// executor's loads and stores come through here, where an ordinary
+    /// memory is borrowed as it always was.
+    #[inline(always)]
+    pub(super) fn with_data<T>(
+        &self,
+        access: impl FnOnce(&mut MemoryData) -> Result<T, Trap>,
+    ) -> Result<T, Trap> {
+        match &self.cell {
+            Store::Local(cell) => {
+                let mut data = cell.try_borrow_mut().map_err(|_| Trap::Inconsistent)?;
+                access(&mut data)
+            }
+            Store::Shared(store) => {
+                let mut data = store.lock_shared()?;
+                access(&mut data.guard)
+            }
+        }
+    }
+
+    /// Runs `access` on the bytes, for reading.
+    #[inline(always)]
+    pub(super) fn with_data_ref<T>(
+        &self,
+        access: impl FnOnce(&MemoryData) -> Result<T, Trap>,
+    ) -> Result<T, Trap> {
+        match &self.cell {
+            Store::Local(cell) => {
+                let data = cell.try_borrow().map_err(|_| Trap::Inconsistent)?;
+                access(&data)
+            }
+            Store::Shared(store) => {
+                let data = store.lock_shared()?;
+                access(&data.guard)
+            }
+        }
+    }
+
+    fn read_lock(&self) -> Option<ReadGuard<'_>> {
+        match &self.cell {
+            Store::Local(cell) => cell.try_borrow().ok().map(ReadGuard::Local),
+            Store::Shared(store) => store.lock_shared().ok().map(ReadGuard::Shared),
+        }
     }
 
     // The guard lives only for the synchronous compiled segment. No
     // borrowed bytes or backing address can be retained by a suspended call.
+    // A shared memory is never lent to compiled code: its bytes are for the
+    // lock alone.
     #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
     pub(crate) fn checked_region<T>(
         &self,
@@ -167,44 +470,45 @@ impl Memory {
         Some(run(data.bytes.get_mut(range)?, generation))
     }
 
-    pub(super) fn bytes(&self) -> Option<Ref<'_, [u8]>> {
-        self.cell
-            .try_borrow()
-            .ok()
-            .map(|data| Ref::map(data, |data| data.bytes.as_slice()))
+    pub(super) fn bytes(&self) -> Option<MemoryBytes<'_>> {
+        self.read_lock()
+            .map(|guard| MemoryBytes { guard, range: None })
     }
 
     /// How many times the memory has grown. A host that hands out a view of
     /// the memory (the JavaScript `buffer`) compares this with the value it
     /// saw when it made the view: a different number means the view is stale.
     pub fn generation(&self) -> u64 {
-        self.cell.try_borrow().map_or(0, |data| data.generation)
+        self.read_lock().map_or(0, |data| data.generation)
     }
 
     /// Borrows the bytes for reading, or `None` if the memory is being
     /// written. The guard must be dropped before anything else touches the
     /// memory; a call into an instance while it is held traps.
-    pub fn borrow_bytes(&self) -> Option<Ref<'_, [u8]>> {
+    pub fn borrow_bytes(&self) -> Option<MemoryBytes<'_>> {
         self.bytes()
     }
 
     /// Borrows the bytes for writing, or `None` if the memory is borrowed.
     /// The same rule as [`Memory::borrow_bytes`] applies.
-    pub fn borrow_bytes_mut(&self) -> Option<RefMut<'_, [u8]>> {
-        self.cell
-            .try_borrow_mut()
+    pub fn borrow_bytes_mut(&self) -> Option<MemoryBytesMut<'_>> {
+        self.lock()
             .ok()
-            .map(|data| RefMut::map(data, |data| data.bytes.as_mut_slice()))
+            .map(|guard| MemoryBytesMut { guard, range: None })
     }
 
     /// Whether both handles are the same memory.
     pub fn same(&self, other: &Memory) -> bool {
-        Rc::ptr_eq(&self.cell, &other.cell)
+        match (&self.cell, &other.cell) {
+            (Store::Local(a), Store::Local(b)) => Rc::ptr_eq(a, b),
+            (Store::Shared(a), Store::Shared(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
     }
 
     /// The current size in bytes.
     pub fn len(&self) -> usize {
-        self.cell.try_borrow().map_or(0, |data| data.bytes.len())
+        self.read_lock().map_or(0, |data| data.bytes.len())
     }
 
     /// Whether the memory has no bytes.
@@ -214,29 +518,25 @@ impl Memory {
 
     /// The current size in pages.
     pub fn pages(&self) -> u32 {
-        self.cell
-            .try_borrow()
+        self.read_lock()
             .map_or(0, |data| u32::try_from(data.pages()).unwrap_or(u32::MAX))
     }
 
     /// The most pages the memory can have, if it declares one.
     pub fn maximum(&self) -> Option<u32> {
-        self.cell.try_borrow().ok().and_then(|data| data.maximum)
+        self.read_lock().and_then(|data| data.maximum)
     }
 
     /// Grows by `delta` pages, returning the old size in pages, or `None` if
     /// that would pass the maximum or the allocation fails.
     pub fn grow(&self, delta: u32) -> Option<u32> {
-        self.cell
-            .try_borrow_mut()
-            .ok()?
-            .grow(delta as usize, MAX_PAGES)
+        self.lock().ok()?.grow(delta as usize, MAX_PAGES)
     }
 
     /// Copies `length` bytes from `offset`, or `None` if they are not all
     /// inside the memory.
     pub fn read(&self, offset: usize, length: usize) -> Option<Vec<u8>> {
-        let data = self.cell.try_borrow().ok()?;
+        let data = self.read_lock()?;
         let end = offset.checked_add(length)?;
         data.bytes.get(offset..end).map(<[u8]>::to_vec)
     }
@@ -244,7 +544,7 @@ impl Memory {
     /// Writes `bytes` at `offset`; `false` (and nothing written) if they do
     /// not all fit inside the memory.
     pub fn write(&self, offset: usize, bytes: &[u8]) -> bool {
-        let Ok(mut data) = self.cell.try_borrow_mut() else {
+        let Ok(mut data) = self.lock() else {
             return false;
         };
         let Some(end) = offset.checked_add(bytes.len()) else {
@@ -257,6 +557,32 @@ impl Memory {
             }
             None => false,
         }
+    }
+
+    /// Reads the `width` bytes at `address` (at most 8, little endian), has
+    /// `change` make the bytes to store from them, and writes those, all in
+    /// one hold of the lock: no other agent sees or makes a change between.
+    /// Returns what was read, or `None` if the bytes are not all inside the
+    /// memory.
+    pub(super) fn read_modify_write(
+        &self,
+        address: usize,
+        width: usize,
+        change: impl FnOnce(u64) -> Option<u64>,
+    ) -> Result<Option<u64>, Trap> {
+        let mut data = self.lock()?;
+        let end = address.checked_add(width).ok_or(Trap::OutOfBoundsMemory)?;
+        let part = data
+            .bytes
+            .get_mut(address..end)
+            .ok_or(Trap::OutOfBoundsMemory)?;
+        let mut word = [0; 8];
+        word[..width].copy_from_slice(part);
+        let old = u64::from_le_bytes(word);
+        if let Some(new) = change(old) {
+            part.copy_from_slice(&new.to_le_bytes()[..width]);
+        }
+        Ok(Some(old))
     }
 }
 
@@ -519,6 +845,8 @@ pub struct Table {
     /// handles whatever the element type.
     host: bool,
     cell: Rc<RefCell<TableData>>,
+    /// Whether the table's indices are 64-bit.
+    pub(crate) is_64: bool,
     /// The declared element type, with type identities, where the slot type
     /// does not say it all.
     exact: Option<crate::wasm_module::ValType>,
@@ -578,6 +906,7 @@ impl Table {
         table.contract = contract;
         table.nullable = nullable;
         table.exact = None;
+        table.is_64 = ty.limits.is_64;
         Ok(table)
     }
 
@@ -615,7 +944,6 @@ impl Table {
                 let expected = crate::wasm_module::types::rename(ty, |i| types.id(i));
                 ty.coarse() == Some(ValueType::Ref(self.element))
                     && !matches!(ty, ValType::NullableFuncRef(_) | ValType::NonNullFuncRef(_))
-                    && !ty.is_exception()
                     && exact_element(expected) == self.exact
             }
             _ => false,
@@ -643,6 +971,7 @@ impl Table {
             contract: None,
             element,
             host,
+            is_64: false,
             exact: None,
             cell: Rc::new(RefCell::new(TableData {
                 version: 0,

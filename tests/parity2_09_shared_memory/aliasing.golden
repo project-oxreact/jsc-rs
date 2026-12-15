@@ -1,0 +1,10 @@
+A1 true true 42 true|A2 42 42
+A main 99 5 99 99 5
+B done|B done|B done total 1200 1200
+C notified 1 C woke 0
+D notified 1 D ok
+E 1 2 131072
+E main 2 131072 65536 true 1200
+E grow again 2 3 RangeError
+F 0 77 1234 77
+G 5 3

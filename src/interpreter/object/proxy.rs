@@ -42,8 +42,8 @@ pub(super) fn unsupported() -> Error {
 /// while the export is uninitialized; anything else is the engine's failure.
 pub(super) fn forwarded(realm: &super::Realm, error: ObjError) -> Error {
     match error {
-        ObjError::UninitializedExport => {
-            realm.refuse("ReferenceError", "Cannot access uninitialized variable.");
+        ObjError::UninitializedExport(_) => {
+            realm.refuse("ReferenceError", error.to_string());
             Error::Property
         }
         ObjError::UnsupportedProxy => unsupported(),

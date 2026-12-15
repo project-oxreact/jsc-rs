@@ -308,7 +308,7 @@ fn copied_payloads_count_against_the_buffer_budget_and_are_given_back() {
     let fits = program(&format!("{fill}{}", hold(28)));
     assert_eq!(lines(&fits), ["28 500000"]);
     let over = program(&format!("{fill}{}", hold(34)));
-    assert!(matches!(failure(&over), Some(Error::Unsupported { .. })));
+    assert!(matches!(failure(&over), Some(Error::Thrown { .. })));
     // Copies nobody holds are collected, and their reservation with them: far more than fit at
     // once can be made one after another.
     let churn = program(&format!(

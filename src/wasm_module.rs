@@ -206,6 +206,13 @@ pub const MAX_TABLE_ENTRIES: usize = 10_000_000;
 /// (`PageCount::maxMemory32PageCount`).
 pub const MAX_MEMORY32_PAGES: u32 = 64 * 1024;
 
+/// Maximum number of 64 KiB pages a 64-bit memory may declare
+/// (`PageCount::maxPageCount`).
+pub const MAX_MEMORY64_PAGES: u64 = 1 << 48;
+
+/// Maximum number of memories of a module (`maxMemories`).
+pub const MAX_MEMORIES: usize = 100;
+
 /// The size of the module header: magic and version.
 const MODULE_HEADER_SIZE: usize = 8;
 /// The only version number this parser accepts.
@@ -614,6 +621,9 @@ pub struct Limits {
     pub maximum: Option<u32>,
     /// Shared linear memories require a maximum. Tables are never shared.
     pub shared: bool,
+    /// Addressed by `i64` (Memory64). Both sizes above then stop at
+    /// `u32::MAX`, which no memory or table of this engine can reach.
+    pub is_64: bool,
 }
 
 /// A table type.
@@ -876,6 +886,10 @@ pub struct Module<'a> {
     pub elements: Vec<ElementSegment>,
     /// The extended constant expressions of the module.
     pub const_exprs: Vec<Vec<ConstOp>>,
+    /// Where in the input each allocating instruction of an extended constant
+    /// expression ends, by expression and then in order. An error that the
+    /// allocation fails with names that byte.
+    pub const_allocations: Vec<Vec<usize>>,
     /// Declared data segment count, if a data count section is present.
     pub data_count: Option<u32>,
     /// Data segments.

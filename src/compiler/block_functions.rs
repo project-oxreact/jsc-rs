@@ -89,6 +89,103 @@ impl Compiler<'_> {
                 && !self.host_global(name))
     }
 
+    /// Whether `name`, which nothing in the script declares, is one that no
+    /// engine defines as a global: the standard and the shell's names are
+    /// not (the compiler knows what it supports of them and refuses the
+    /// rest by name). A reference to it is a lookup of the global object when
+    /// it runs, a `ReferenceError` unless the script or another one made the
+    /// property, as in a script that mentions a helper only on a path it never
+    /// takes.
+    pub(super) fn plain_free_name(&self, name: &str) -> bool {
+        const KNOWN: &[&str] = &[
+            "AggregateError",
+            "Array",
+            "BigInt64Array",
+            "BigUint64Array",
+            "Boolean",
+            "DataView",
+            "Error",
+            "EvalError",
+            "Float16Array",
+            "Float32Array",
+            "Float64Array",
+            "Int16Array",
+            "Int32Array",
+            "Int8Array",
+            "Number",
+            "RangeError",
+            "ReferenceError",
+            "RegExp",
+            "String",
+            "SuppressedError",
+            "SyntaxError",
+            "TypeError",
+            "URIError",
+            "Uint16Array",
+            "Uint32Array",
+            "Uint8Array",
+            "Uint8ClampedArray",
+            "decodeURI",
+            "decodeURIComponent",
+            "encodeURI",
+            "encodeURIComponent",
+            "escape",
+            "isFinite",
+            "isNaN",
+            "parseFloat",
+            "parseInt",
+            "unescape",
+            "arguments",
+            "console",
+            "print",
+            "printErr",
+            "debug",
+            "gc",
+            "fullGC",
+            "edenGC",
+            "gcHeapSize",
+            "noInline",
+            "noFTL",
+            "noDFG",
+            "noOSRExitFuzzing",
+            "numberOfDFGCompiles",
+            "optimizeNextInvocation",
+            "jscStack",
+            "readline",
+            "readFile",
+            "read",
+            "load",
+            "loadString",
+            "run",
+            "runString",
+            "quit",
+            "abort",
+            "sleepSeconds",
+            "setTimeout",
+            "clearTimeout",
+            "$vm",
+            "$262",
+            "$",
+            "testRunner",
+            "WebAssembly",
+            "let",
+            "async",
+            "await",
+            "yield",
+            "of",
+            "get",
+            "set",
+            "static",
+        ];
+        // The embedding's contract is to name a binding it cannot resolve.
+        self.shell
+            && self.binding(name).is_none()
+            && !self.host_global(name)
+            && !KNOWN.contains(&name)
+            && !self.has_with(name)
+            && self.environments_for(name).next().is_none()
+    }
+
     pub(super) fn host_global(&self, name: &str) -> bool {
         self.builtin(name).is_some()
             || matches!(

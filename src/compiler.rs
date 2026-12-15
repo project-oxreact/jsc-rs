@@ -128,6 +128,7 @@ mod bind;
 mod bindings;
 mod block_functions;
 mod builtins;
+pub(crate) use builtins::WasmModuleStep;
 mod classes;
 mod conversion;
 mod date;
@@ -2456,6 +2457,13 @@ impl<'a> Compiler<'a> {
             _ if self.is_hidden_name(name) && self.builtin(name).is_none() => {
                 self.missing_in_default(name)
             }
+            _ if self.plain_free_name(name) => match self.read_single_global(name, false)? {
+                Some(value) => Ok(value),
+                None => Err(Error::Binding {
+                    offset,
+                    name: name.to_owned(),
+                }),
+            },
             _ => Err(Error::Binding {
                 offset,
                 name: name.to_owned(),
@@ -2917,10 +2925,12 @@ impl<'a> Compiler<'a> {
                 ExprKind::Identifier(ref name) if !self.strict => self.constant(Word::from_bool(
                     self.binding(name).is_none() && !self.host_global(name),
                 )),
-                _ => Err(Error::Unsupported {
-                    offset,
-                    feature: "unary operator",
-                }),
+                // Any other operand is no reference: it is evaluated, and the
+                // deletion succeeds.
+                _ => {
+                    self.expr(p, *argument, next)?;
+                    self.constant(Word::TRUE)
+                }
             },
             ExprKind::Number(n) => self.constant(Word::from_number_purified(*n)),
             ExprKind::BigInt { digits, radix } => {
@@ -3095,6 +3105,7 @@ impl<'a> Compiler<'a> {
                 if let ExprKind::Identifier(name) = &p.expr(*callee).kind
                     && self.binding(name).is_none()
                     && !self.is_hidden_name(name)
+                    && !self.plain_free_name(name)
                     && !(self.shell && builtins::constructs_by_frame(name))
                     && !self.dynamic_name(name)
                     && !matches!(
@@ -3983,7 +3994,8 @@ mod tests {
     fn static_failures() {
         assert!(compile_str("let x = ;").is_err());
         assert!(compile_str("const f=()=>1; f=2").is_err());
-        assert!(compile_str("unknown + 1").is_err());
+        // A name nothing declares is looked up when the script runs.
+        assert!(compile_str("unknown + 1").is_ok());
         assert!(compile_str("({get a(v){}})").is_err());
     }
 }

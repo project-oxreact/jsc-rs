@@ -1590,6 +1590,7 @@ impl Compiler<'_> {
             WasmGet => return Ok((self.get_member((first, first + 1))?, 2)),
             WasmDrive => return Ok((first, 1)),
             WasmPrimitive => return Ok((self.primitive(first, call, Hint::Number)?, 1)),
+            WasmString => return Ok((self.primitive(first, call, Hint::String)?, 1)),
             WasmResults | WasmTagTypes => {
                 // Consume the iterator before coercion. Retain at most one
                 // extra result to diagnose an incorrect count.
@@ -1597,7 +1598,10 @@ impl Compiler<'_> {
                 let zero = self.constant(Word::from_i32(0))?;
                 self.emit("op_new_array_with_size", &[Register(array), Register(zero)])?;
                 let index = self.snapshot(zero)?;
-                let iter = self.open_iterator(first, true)?;
+                // As the collections do, the engine's sequences refuse what
+                // is not iterable with a bare "Type error".
+                let iter =
+                    self.open_sync_iterator(first, true, super::enumeration::Consumer::Collection)?;
                 let step = self.out.new_label();
                 let stop = self.out.new_label();
                 self.out.bind(step)?;

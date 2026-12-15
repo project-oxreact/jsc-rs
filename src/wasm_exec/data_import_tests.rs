@@ -827,17 +827,15 @@ fn instance_new_still_refuses_imports_of_every_kind() {
 }
 
 #[test]
-fn an_imported_memory_alongside_a_defined_one_is_refused() {
+fn an_imported_memory_and_a_defined_one_make_two() {
     let mut m = Module::new();
     m.import_memory_limits("env", "mem", 1, None);
     m.memory(1, None);
     m.export_func("noop", &[], &[], &[], Code::new());
     let mut imports = Imports::new();
     imports.memory("env", "mem", &Memory::new(1, None).unwrap());
-    match Instance::with_imports(&m.build(), imports) {
-        Err(InstantiateError::Unsupported(what)) => assert!(what.contains("memory"), "{what}"),
-        other => panic!("{:?}", other.err()),
-    }
+    let instance = Instance::with_imports(&m.build(), imports);
+    assert!(instance.is_ok(), "{:?}", instance.err());
 }
 
 #[test]

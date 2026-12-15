@@ -651,13 +651,6 @@ impl Runtime<'_> {
                     .clone()
                     .any(|object| bare && object.is_wasm_cell())
             }
-            // The lists of own properties of the namespace and of the
-            // prototypes are shorter than the engine's.
-            ObjectMethod::GetOwnPropertyNames
-            | ObjectMethod::GetOwnPropertyDescriptors
-            | ObjectMethod::Keys
-            | ObjectMethod::Values
-            | ObjectMethod::Entries => proto_args.clone().any(|object| object.wasm_is_partial()),
             _ => false,
         };
         if wasm_proto {
@@ -890,7 +883,9 @@ impl Runtime<'_> {
     /// the interpreter reports.
     pub(super) fn fail(&self, error: ObjError, site: Site<'_>) -> Error {
         match error {
-            ObjError::UninitializedExport => self.throw("ReferenceError", &error.to_string(), site),
+            ObjError::UninitializedExport(_) => {
+                self.throw("ReferenceError", &error.to_string(), site)
+            }
             ObjError::TypeError(message) => self.throw("TypeError", message, site),
             ObjError::ReferenceError(message) => self.throw("ReferenceError", message, site),
             ObjError::Array(error) if error.js_name() == "RangeError" => {

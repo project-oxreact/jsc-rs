@@ -286,15 +286,20 @@
 
 mod gc;
 pub(super) use gc::gc_object;
+mod builtins;
 mod calls;
 mod construct;
 mod exceptions;
 use exceptions::TagData;
+mod jspi;
 mod linking;
+mod names;
 pub(in crate::interpreter) use calls::WasmStep;
 pub(in crate::interpreter) use linking::WasmWork;
 use linking::{Destination, Plan};
 mod deferred;
+mod esm;
+pub(crate) use esm::shape as wasm_module_shape;
 mod globals;
 mod namespace;
 mod table;
@@ -352,6 +357,8 @@ pub(super) enum Slot {
     Table(Rc<TableData>),
     /// A struct or array.
     Gc(Rc<wasm_exec::gc::Object>),
+    /// A `WebAssembly.Suspending` object, which holds its function.
+    Suspending,
 }
 
 /// A `WebAssembly.Global`: a handle on the executor's global, which the
@@ -382,6 +389,15 @@ pub(super) struct ModuleData {
     plan: Plan,
     bytes: Vec<u8>,
     reserved: usize,
+    /// What the engine provides of the imports.
+    options: builtins::CompileOptions,
+}
+
+/// What a module is rebuilt from in another agent.
+#[derive(Clone)]
+pub(super) struct ModuleClone {
+    bytes: std::sync::Arc<[u8]>,
+    options: builtins::CompileOptions,
 }
 
 pub(super) struct InstanceData {
@@ -391,6 +407,8 @@ pub(super) struct InstanceData {
     reserved: usize,
     /// Which instance of the process this is, for the tier report.
     number: u64,
+    /// The names its stack trace lines show.
+    names: Rc<names::Names>,
 }
 
 impl Drop for InstanceData {
@@ -466,7 +484,15 @@ pub(super) struct WasmStore {
     fuel: Cell<Option<u64>>,
     active: Cell<usize>,
     suspended: Cell<(usize, usize)>,
+    /// The promising calls whose frames are on the stack.
+    promising: Cell<usize>,
     pending: RefCell<Option<WasmWork>>,
+    /// The start functions of imported modules whose exports are still being
+    /// initialized, by the instance.
+    module_starts: RefCell<Vec<(Value, WasmWork)>>,
+    /// What the construction being run has read, and what it has to wait for.
+    fields: RefCell<construct::Fields>,
+    wanted: RefCell<Option<construct::Want>>,
     /// The request of `compile` or `instantiate` that the call being made
     /// leaves for the event loop, which takes it when the call returns.
     deferred: RefCell<Option<Box<DeferredWasm>>>,
@@ -552,7 +578,8 @@ impl WasmStore {
                     | Slot::Namespace
                     | Slot::Exports
                     | Slot::Function(_)
-                    | Slot::Global(_) => {}
+                    | Slot::Global(_)
+                    | Slot::Suspending => {}
                 }
             }
             live
@@ -869,16 +896,6 @@ impl ObjectRef {
             return Ok(None);
         };
         let name = String::from_utf16(key).ok();
-        if matches!(slot, Slot::Namespace) {
-            let Some(name) = name.as_deref() else {
-                return Ok(None);
-            };
-            return if self.wasm_modelled_read(&slot, name)? {
-                Err(unsupported_read())
-            } else {
-                Ok(None)
-            };
-        }
         if let Slot::Memory(_) | Slot::Table(_) | Slot::Global(_) = &slot {
             // The members of the prototype are properties of it. What
             // remains is the members of `Object.prototype` without a
@@ -886,8 +903,10 @@ impl ObjectRef {
             let Some(name) = name.as_deref() else {
                 return Ok(None);
             };
+            // `__proto__` is an accessor of `Object.prototype`.
             if !self.wasm_shared_name(name)
                 || is_conversion_name(name)
+                || name == "__proto__"
                 || self.wasm_is_own(&PropertyKey::string(key))?
             {
                 return Ok(None);
@@ -964,7 +983,6 @@ impl ObjectRef {
             Slot::Memory(_) | Slot::Table(_) | Slot::Global(_) => {
                 (self.wasm_shared_name(name) && !is_conversion_name(name)).then_some(true)
             }
-            Slot::Namespace => Self::wasm_modelled_has(&slot, name).then_some(true),
             _ => None,
         }
     }
@@ -980,7 +998,7 @@ impl ObjectRef {
             Slot::Global(_) => "[object WebAssembly.Global]".to_owned(),
             Slot::Table(_) => "[object WebAssembly.Table]".to_owned(),
             // An object without a prototype has no string conversion.
-            Slot::Namespace | Slot::Exports | Slot::Gc(_) => return None,
+            Slot::Namespace | Slot::Exports | Slot::Gc(_) | Slot::Suspending => return None,
             Slot::Function(function) if function.wrapper => {
                 "function () {\n    [native code]\n}".to_string()
             }
@@ -1160,7 +1178,7 @@ struct Offered {
     /// The `WebAssembly.Memory` the import object gave the module's memory
     /// import: the instance keeps it alive and exports it under its own
     /// identity.
-    memory: Option<ObjectRef>,
+    memories: Vec<ObjectRef>,
     /// The `WebAssembly.Global` objects the import object gave the module's
     /// global imports, with the index of each in the global index space. An
     /// immutable one the instance exports again is the same object, and so is
@@ -1249,7 +1267,12 @@ impl Runtime<'_> {
 
     /// The optional second argument of `validate` and `Module`: `undefined` or
     /// an object that names none of the options this engine cannot run.
-    fn wasm_options(&self, args: &[R], what: &str, site: Site<'_>) -> Result<(), Error> {
+    fn wasm_options(
+        &self,
+        args: &[R],
+        what: &str,
+        site: Site<'_>,
+    ) -> Result<builtins::CompileOptions, Error> {
         self.wasm_options_at(args, 1, "second", what, site)
     }
 
@@ -1262,7 +1285,7 @@ impl Runtime<'_> {
         ordinal: &str,
         what: &str,
         site: Site<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<builtins::CompileOptions, Error> {
         let options = self.wasm_options_object(args, index, ordinal, what, site)?;
         self.wasm_options_read(options.as_ref(), site)
     }
@@ -1289,24 +1312,6 @@ impl Runtime<'_> {
                 site,
             )),
         }
-    }
-
-    /// Reads the options an engine reads for a module it compiles: a call that
-    /// names a builtin set or imported string constants is refused. A call that
-    /// never reaches this does not read the options at all, as the engine does
-    /// not (a getter there never runs).
-    fn wasm_options_read(&self, options: Option<&ObjectRef>, site: Site<'_>) -> Result<(), Error> {
-        // Switched off, the engine does not look at the options.
-        let Some(object) = options.filter(|_| Feature::JsStringBuiltins.enabled()) else {
-            return Ok(());
-        };
-        for name in ["builtins", "importedStringConstants"] {
-            let value = object.get(&units(name))?;
-            if !value.as_scalar().is_some_and(Word::is_undefined) {
-                return Err(self.wasm_refuse(site));
-            }
-        }
-        Ok(())
     }
 
     /// Validates `bytes`: `Ok(None)` if the module is valid, the engine's
@@ -1338,12 +1343,16 @@ impl Runtime<'_> {
         if construct {
             return Err(self.wasm_error("TypeError", "function is not a constructor", site));
         }
-        let bytes = self.wasm_source(args.first().unwrap_or(&UNDEFINED), site)?;
+        let options = matches!(args.get(1), Some(R::Object(_)));
+        let first = args.first().unwrap_or(&UNDEFINED);
+        let bytes = self.wasm_kept_source(first, options, site)?;
         let options = self.wasm_options_object(args, 1, "second", "validate", site)?;
         // The options are only read for bytes that are a module.
-        let valid = self.wasm_check(&bytes, site)?.is_none();
+        let mut valid = self.wasm_check(&bytes, site)?.is_none();
         if valid {
-            self.wasm_options_read(options.as_ref(), site)?;
+            let options = self.wasm_options_read(options.as_ref(), site)?;
+            let parsed = wasm_module::parse(&bytes).map_err(|_| Error::Heap)?;
+            valid = options.check(&parsed).is_none();
         }
         Ok(Word::from_bool(valid).into())
     }
@@ -1366,29 +1375,34 @@ impl Runtime<'_> {
         site: Site<'_>,
     ) -> Result<R, Error> {
         self.requires_new_wasm("WebAssembly.Module", construct, site)?;
-        let bytes = self.wasm_source(args.first().unwrap_or(&UNDEFINED), site)?;
-        self.wasm_options(args, "Module", site)?;
-        if let Some(message) = self.wasm_check(&bytes, site)? {
-            return Err(self.wasm_error("CompileError", &message, site));
-        }
-        Ok(R::Object(self.wasm_new_module(bytes, site)?))
+        let options = matches!(args.get(1), Some(R::Object(_)));
+        let first = args.first().unwrap_or(&UNDEFINED);
+        let bytes = self.wasm_kept_source(first, options, site)?;
+        let options = self.wasm_options(args, "Module", site)?;
+        Ok(R::Object(self.wasm_compile_module(bytes, options, site)?))
     }
 
     /// The cell of a module of valid `bytes`, which it reserves.
-    fn wasm_new_module(&self, bytes: Vec<u8>, site: Site<'_>) -> Result<ObjectRef, Error> {
+    fn wasm_new_module(
+        &self,
+        bytes: Vec<u8>,
+        options: builtins::CompileOptions,
+        site: Site<'_>,
+    ) -> Result<ObjectRef, Error> {
         if bytes.len() > MAX_MODULE_BYTES {
-            return Err(self.wasm_refuse(site));
+            return Err(self.wasm_out_of_memory(site));
         }
         let realm = self.realm();
         if !realm.reserve(bytes.len())? {
-            return Err(self.wasm_refuse(site));
+            return Err(self.wasm_out_of_memory(site));
         }
         let reserved = bytes.len();
-        let plan = Plan::new(&bytes).inspect_err(|_| realm.unreserve(reserved))?;
+        let plan = Plan::new(&bytes, &options).inspect_err(|_| realm.unreserve(reserved))?;
         let slot = Slot::Module(Rc::new(ModuleData {
             plan,
             bytes,
             reserved,
+            options,
         }));
         let roots = realm.prototypes()?;
         realm
@@ -1445,6 +1459,72 @@ impl Runtime<'_> {
             ));
         };
         Ok(found)
+    }
+
+    /// What `value` sends to another agent, if it is a module.
+    pub(super) fn wasm_module_clone(&self, value: &R) -> Option<ModuleClone> {
+        let R::Object(object) = value else {
+            return None;
+        };
+        match object.wasm_slot() {
+            Some(Slot::Module(module)) => Some(ModuleClone {
+                bytes: module.bytes.as_slice().into(),
+                options: module.options.clone(),
+            }),
+            _ => None,
+        }
+    }
+
+    /// What `value` sends to another agent, if it is a shared memory: the
+    /// handle on its bytes, and what the receiver reserves for them (all they
+    /// can grow to, as the memory's own realm did).
+    pub(super) fn wasm_memory_clone(&self, value: &R) -> Option<(wasm_exec::SharedMemory, usize)> {
+        let R::Object(object) = value else {
+            return None;
+        };
+        let Some(Slot::Memory(data)) = object.wasm_slot() else {
+            return None;
+        };
+        let handle = data.memory.shared_handle()?;
+        let pages = handle
+            .maximum()
+            .map_or(MAX_PAGES, |pages| pages.min(MAX_PAGES));
+        Some((handle, pages as usize * 65536))
+    }
+
+    /// A `WebAssembly.Memory` of this realm over the bytes another agent
+    /// shared.
+    pub(super) fn wasm_memory_from_shared(
+        &self,
+        handle: &wasm_exec::SharedMemory,
+        reserved: usize,
+        offset: usize,
+    ) -> Result<R, Error> {
+        let site = Site { offset, text: &[] };
+        let realm = self.realm();
+        if !realm.reserve(reserved)? {
+            return Err(self.wasm_out_of_memory(site));
+        }
+        let slot = Slot::Memory(Rc::new(MemoryData {
+            memory: wasm_exec::Memory::from_shared(handle),
+            reserved,
+            buffer_generation: Cell::new(None),
+        }));
+        let roots = realm.prototypes()?;
+        let cell = realm
+            .new_wasm_cell(Some(slot), Some(roots.wasm_prototype(CellKind::Memory)))
+            .inspect_err(|_| realm.unreserve(reserved))?;
+        Ok(R::Object(cell))
+    }
+
+    pub(super) fn wasm_module_from_clone(
+        &self,
+        module: ModuleClone,
+        offset: usize,
+    ) -> Result<R, Error> {
+        let site = Site { offset, text: &[] };
+        self.wasm_new_module(module.bytes.to_vec(), module.options, site)
+            .map(R::Object)
     }
 
     /// The checks of `WebAssembly.Module.customSections` that come before the
@@ -1519,6 +1599,13 @@ impl Runtime<'_> {
         let parsed = self.wasm_parsed(&module, site)?;
         let mut items = Vec::with_capacity(parsed.imports.len());
         for import in &parsed.imports {
+            if module
+                .options
+                .provides(import.module, import.name)
+                .is_some()
+            {
+                continue;
+            }
             let kind = match import.desc {
                 ImportDesc::Func(_) => "function",
                 ImportDesc::Table(_) => "table",
@@ -1595,7 +1682,7 @@ impl Runtime<'_> {
                 .intrinsic_string()?
                 .ok_or_else(|| self.wasm_refuse(site))?,
         };
-        let units = text.try_string_units(crate::interpreter::HOST_STRING_LIMIT)?;
+        let units = self.wasm_text_units(&text, crate::interpreter::HOST_STRING_LIMIT, site)?;
         // The names are UTF-8: a name with a lone surrogate is none of them.
         let wanted = String::from_utf16(&units).ok();
         let realm = self.realm();
@@ -1607,7 +1694,7 @@ impl Runtime<'_> {
             let payload = &module.bytes[section.payload.clone()];
             self.wasm_charge(16 + payload.len() as u64, site)?;
             if !realm.reserve(payload.len())? {
-                return Err(self.wasm_refuse(site));
+                return Err(self.wasm_out_of_memory(site));
             }
             let reserved = payload.len();
             let buffer = ArrayBuffer::new(reserved);
@@ -1648,6 +1735,45 @@ impl Runtime<'_> {
         ))
     }
 
+    /// A size or an index of a memory or table: a Number that fits `u32`,
+    /// or, for 64-bit addresses, anything `ToBigInt` takes that fits `u64`.
+    /// An object has been made primitive by the caller.
+    fn wasm_address(&self, value: &R, wide: bool, site: Site<'_>) -> Result<u64, Error> {
+        if !wide {
+            return self.wasm_u32(value, site).map(u64::from);
+        }
+        let big = crate::interpreter::bigint::to_bigint(value).map_err(|error| match error {
+            Error::BigIntSyntax(message) => self.wasm_error("SyntaxError", message, site),
+            other => self.wasm_thrown(other, site),
+        })?;
+        big.to_u64().ok_or_else(|| {
+            self.throw_type_error(
+                "Expect an integer argument in the range: [0, 2^64 - 1]",
+                site,
+            )
+        })
+    }
+
+    /// The engine's error for an allocation that fails.
+    pub(super) fn wasm_out_of_memory(&self, site: Site<'_>) -> Error {
+        self.throw_range_error("Out of memory", site)
+    }
+
+    /// The text of `value`, if it has at most `limit` units; a string over
+    /// the bound is out of memory, an error script can catch, as it is for
+    /// the engine.
+    pub(super) fn wasm_text_units<'v>(
+        &self,
+        value: &'v R,
+        limit: usize,
+        site: Site<'_>,
+    ) -> Result<std::borrow::Cow<'v, [u16]>, Error> {
+        value.try_string_units(limit).map_err(|error| match error {
+            Error::StringLimit => self.wasm_out_of_memory(site),
+            other => other,
+        })
+    }
+
     /// `new WebAssembly.Memory(descriptor)`.
     pub(crate) fn construct_wasm_memory(
         &self,
@@ -1662,18 +1788,14 @@ impl Runtime<'_> {
                 site,
             ));
         };
-        let field = |name: &str| descriptor.get(&units(name));
+        let field = |name: &'static str| self.wasm_field(descriptor, name);
         let is_undefined = |value: &R| value.as_scalar().is_some_and(Word::is_undefined);
         // The engine reads the fields in this order, so a getter sees it.
         let mut wide = false;
         let address = field("address")?;
         if !is_undefined(&address) {
-            if matches!(address, R::Object(_)) {
-                return Err(self.wasm_refuse(site));
-            }
-            let text = address.to_js_string();
-            let text = text.as_utf16().map(String::from_utf16_lossy);
-            match text.as_deref() {
+            let address = self.wasm_textual("address text", &address)?;
+            match self.wasm_table_text(&address, site)?.as_deref() {
                 Some("i32") => {}
                 Some("i64") if Feature::Memory64.enabled() => wide = true,
                 Some("i64") => {
@@ -1703,45 +1825,42 @@ impl Runtime<'_> {
         } else {
             initial
         };
-        if wide {
-            // A 64-bit memory takes BigInts, which the error below shows, and
-            // is not modelled.
-            crate::interpreter::bigint::to_bigint(&size)?;
-            return Err(self.wasm_refuse(site));
-        }
-        if matches!(size, R::Object(_)) {
-            return self.wasm_convert(construct::Target::Initial(descriptor.clone()), size);
-        }
-        self.memory_initial(descriptor, &size, site)
+        let size = self.wasm_numeric("size", &size)?;
+        self.memory_initial(descriptor, &size, wide, site)
     }
 
-    fn memory_initial(&self, descriptor: &ObjectRef, size: &R, site: Site<'_>) -> Result<R, Error> {
-        let initial = self.wasm_u32(size, site)?;
-        if initial > WASM_MAX_DECLARABLE_PAGES {
+    fn memory_initial(
+        &self,
+        descriptor: &ObjectRef,
+        size: &R,
+        wide: bool,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        let initial = self.wasm_address(size, wide, site)?;
+        if initial > declarable_pages(wide) {
             return Err(self
                 .throw_range_error("WebAssembly.Memory 'initial' page count is too large", site));
         }
-        let maximum = descriptor.get(&units("maximum"))?;
-        if matches!(maximum, R::Object(_)) {
-            return self.wasm_convert(
-                construct::Target::Maximum(descriptor.clone(), initial),
-                maximum,
-            );
-        }
-        self.memory_maximum(descriptor, initial, &maximum, site)
+        let maximum = self.wasm_field(descriptor, "maximum")?;
+        let maximum = match maximum.as_scalar().is_some_and(Word::is_undefined) {
+            true => maximum,
+            false => self.wasm_numeric("limit", &maximum)?,
+        };
+        self.memory_maximum(descriptor, initial, &maximum, wide, site)
     }
 
     fn memory_maximum(
         &self,
         descriptor: &ObjectRef,
-        initial: u32,
+        initial: u64,
         maximum: &R,
+        wide: bool,
         site: Site<'_>,
     ) -> Result<R, Error> {
         let mut declared_maximum = None;
         if !maximum.as_scalar().is_some_and(Word::is_undefined) {
-            let value = self.wasm_u32(maximum, site)?;
-            if value > WASM_MAX_DECLARABLE_PAGES {
+            let value = self.wasm_address(maximum, wide, site)?;
+            if value > declarable_pages(wide) {
                 return Err(self.throw_range_error(
                     "WebAssembly.Memory 'maximum' page count is too large",
                     site,
@@ -1755,7 +1874,7 @@ impl Runtime<'_> {
             }
             declared_maximum = Some(value);
         }
-        let shared = descriptor.get(&units("shared"))?.truthy();
+        let shared = self.wasm_field(descriptor, "shared")?.truthy();
         if shared && declared_maximum.is_none() {
             return Err(self.throw_type_error(
                 "'maximum' page count must be defined if 'shared' is true",
@@ -1763,24 +1882,30 @@ impl Runtime<'_> {
             ));
         }
         // What the memory may grow to is reserved up front, as for an
-        // instance's. A memory this engine could not hold is refused.
+        // instance's. A memory this engine cannot hold is out of memory. No
+        // memory here reaches the most pages of an `i32` memory, so a larger
+        // maximum bounds nothing.
+        let declared_maximum =
+            declared_maximum.map(|m| m.min(u64::from(WASM_MAX_DECLARABLE_PAGES)) as u32);
         let pages = declared_maximum.unwrap_or(MAX_PAGES).min(MAX_PAGES);
-        if initial > MAX_PAGES {
-            return Err(self.wasm_refuse(site));
+        if initial > u64::from(MAX_PAGES) {
+            return Err(self.wasm_out_of_memory(site));
         }
+        let initial = initial as u32;
         let reserved = pages as usize * 65536;
         let realm = self.realm();
         if !realm.reserve(reserved)? {
-            return Err(self.wasm_refuse(site));
+            return Err(self.wasm_out_of_memory(site));
         }
         let allocation = match (shared, declared_maximum) {
             (true, Some(max)) => wasm_exec::Memory::new_shared(initial, max),
             _ => wasm_exec::Memory::new(initial, declared_maximum),
         };
-        let Ok(memory) = allocation else {
+        let Ok(mut memory) = allocation else {
             realm.unreserve(reserved);
-            return Err(self.wasm_refuse(site));
+            return Err(self.wasm_out_of_memory(site));
         };
+        memory.is_64 = wide;
         let slot = Slot::Memory(Rc::new(MemoryData {
             memory,
             reserved,
@@ -1813,7 +1938,12 @@ impl Runtime<'_> {
                 .intrinsic_string()?
                 .unwrap_or_else(|| value.to_js_string()),
         };
-        Ok(Some(String::from_utf16_lossy(&text.try_string_units(256)?)))
+        // No name of a type is as long as that: the text is none of them.
+        let units = match text.try_string_units(256) {
+            Err(Error::StringLimit) => return Ok(Some("?".to_owned())),
+            other => other?,
+        };
+        Ok(Some(String::from_utf16_lossy(&units)))
     }
 
     /// `new WebAssembly.Global(descriptor, value)`.
@@ -1842,8 +1972,9 @@ impl Runtime<'_> {
             ));
         };
         // The engine reads `mutable` first, then `value`.
-        let mutable = descriptor.get(&units("mutable"))?.truthy();
-        let kind = descriptor.get(&units("value"))?;
+        let mutable = self.wasm_field(descriptor, "mutable")?.truthy();
+        let kind = self.wasm_field(descriptor, "value")?;
+        let kind = self.wasm_textual("type text", &kind)?;
         let ty = match self.wasm_type_text(&kind)?.as_deref() {
             Some("i32") => ValueType::I32,
             Some("i64") => ValueType::I64,
@@ -1858,10 +1989,11 @@ impl Runtime<'_> {
                 ));
             }
         };
-        let initial = args.get(1).unwrap_or(&UNDEFINED);
-        if !matches!(ty, ValueType::Ref(_)) && matches!(initial, R::Object(_)) {
-            return self.wasm_convert(construct::Target::Global(ty, mutable), initial.clone());
+        let mut initial = args.get(1).unwrap_or(&UNDEFINED).clone();
+        if !matches!(ty, ValueType::Ref(_)) {
+            initial = self.wasm_numeric("initial value", &initial)?;
         }
+        let initial = &initial;
         let missing = initial.as_scalar().is_some_and(Word::is_undefined);
         let realm = self.realm();
         let value = match ty {
@@ -1879,7 +2011,7 @@ impl Runtime<'_> {
                     Err(Error::Unsupported {
                         opcode: "wasm_global",
                         ..
-                    }) => return Err(self.wasm_refuse(site)),
+                    }) => return Err(self.wasm_out_of_memory(site)),
                     Err(error) => return Err(error),
                 }
             }
@@ -1954,7 +2086,7 @@ impl Runtime<'_> {
                         .maximum()
                         .is_some_and(|pages| pages > MAX_PAGES)
                 {
-                    return Err(self.wasm_refuse(site));
+                    return Err(self.wasm_out_of_memory(site));
                 }
                 receiver.wasm_memory_buffer(&memory, Some(true))
             }
@@ -1997,6 +2129,21 @@ impl Runtime<'_> {
                         "Cannot set value of v128 global"
                     }
                     _ => "Cannot get value of v128 global",
+                },
+                site,
+            ));
+        }
+        if data
+            .global
+            .exact()
+            .is_some_and(wasm_module::ValType::is_exception)
+        {
+            return Err(self.throw_type_error(
+                match function {
+                    WasmFunction::GlobalSetValue | WasmFunction::GlobalSetCheck => {
+                        "Cannot set value of exnref global"
+                    }
+                    _ => "Cannot get value of exnref global",
                 },
                 site,
             ));
@@ -2078,26 +2225,30 @@ impl Runtime<'_> {
         let Some(memory) = receiver.wasm_memory_data() else {
             return Err(self.throw_type_error(NOT_A_MEMORY, site));
         };
-        if let Some(value @ R::Object(_)) = args.first() {
-            return self.wasm_convert(construct::Target::Grow(receiver.clone()), value.clone());
-        }
-        let delta = self.wasm_u32(args.first().unwrap_or(&UNDEFINED), site)?;
-        if delta > WASM_MAX_DECLARABLE_PAGES {
+        let wide = memory.memory.is_64;
+        let delta = self.wasm_numeric("delta", args.first().unwrap_or(&UNDEFINED))?;
+        let delta = self.wasm_address(&delta, wide, site)?;
+        if delta > declarable_pages(wide) {
             return Err(self.throw_range_error(
                 "WebAssembly.Memory.grow expects the delta to be a valid page count",
                 site,
             ));
         }
         let pages = u64::from(memory.memory.pages());
-        let wanted = pages + u64::from(delta);
+        let wanted = pages + delta;
         let ceiling = u64::from(memory.memory.maximum().unwrap_or(WASM_MAX_DECLARABLE_PAGES));
-        if wanted > u64::from(WASM_MAX_DECLARABLE_PAGES) {
+        if wanted > declarable_pages(wide) {
             return Err(self.throw_range_error(
                 "WebAssembly.Memory.grow expects the grown size to be a valid page count",
                 site,
             ));
         }
-        if wanted > ceiling {
+        // The engine says it is out of memory past the largest buffer it has,
+        // before it looks at the maximum.
+        if wanted > ENGINE_BUFFER_PAGES {
+            return Err(self.wasm_out_of_memory(site));
+        }
+        if delta > 0 && wanted > ceiling {
             return Err(self.throw_range_error(
                 "WebAssembly.Memory.grow would exceed the memory's declared maximum size",
                 site,
@@ -2105,12 +2256,12 @@ impl Runtime<'_> {
         }
         // The engine could grow it; this one holds at most `MAX_PAGES`.
         if wanted > u64::from(MAX_PAGES) {
-            return Err(self.wasm_refuse(site));
+            return Err(self.wasm_out_of_memory(site));
         }
-        let Some(old) = memory.memory.grow(delta) else {
-            return Err(self.wasm_refuse(site));
+        let Some(old) = memory.memory.grow(delta as u32) else {
+            return Err(self.wasm_out_of_memory(site));
         };
-        Ok(Word::from_number_purified(f64::from(old)).into())
+        Ok(address_value(old.into(), wide))
     }
 
     /// The numbers a value can be for an import of `ty`, as the engine
@@ -2228,6 +2379,7 @@ impl Runtime<'_> {
                     }
                     offered.globals.push((index, object.clone()));
                 } else if !ty.mutable
+                    && !ty.precise.is_exception()
                     && let ValueType::Ref(element) = ty.value
                 {
                     // A plain value of an immutable reference import: any
@@ -2247,7 +2399,7 @@ impl Runtime<'_> {
                                 Some(
                                     realm
                                         .extern_alloc(value.clone())?
-                                        .ok_or_else(|| self.wasm_refuse(site))?,
+                                        .ok_or_else(|| self.wasm_out_of_memory(site))?,
                                 )
                             };
                             imports.global_value(
@@ -2292,7 +2444,7 @@ impl Runtime<'_> {
                     && let Some(memory) = object.wasm_memory_data()
                 {
                     imports.memory(import.module, import.name, &memory.memory);
-                    offered.memory = Some(object.clone());
+                    offered.memories.push(object.clone());
                 }
             }
             ImportDesc::Table(_) => {
@@ -2338,24 +2490,28 @@ impl Runtime<'_> {
     fn wasm_trap(&self, trap: Trap, site: Site<'_>) -> Error {
         match trap {
             Trap::OutOfFuel => Error::BudgetExceeded(site.offset),
-            Trap::Inconsistent | Trap::OutOfMemory => self.wasm_refuse(site),
+            Trap::OutOfMemory => self.wasm_out_of_memory(site),
+            Trap::Inconsistent => self.wasm_refuse(site),
             trap if trap.is_range_error() => self.throw_range_error(trap.message(), site),
-            trap => {
-                let error = self.wasm_error("RuntimeError", trap.message(), site);
-                if let Error::Thrown {
-                    value: R::Object(object),
-                    ..
-                } = &error
-                {
-                    self.realm()
-                        .wasm
-                        .traps
-                        .borrow_mut()
-                        .insert(object.identity());
-                }
-                error
-            }
+            trap => self.wasm_trap_message(trap.message(), site),
         }
+    }
+
+    /// A `RuntimeError` that no Wasm handler catches.
+    fn wasm_trap_message(&self, message: &str, site: Site<'_>) -> Error {
+        let error = self.wasm_error("RuntimeError", message, site);
+        if let Error::Thrown {
+            value: R::Object(object),
+            ..
+        } = &error
+        {
+            self.realm()
+                .wasm
+                .traps
+                .borrow_mut()
+                .insert(object.identity());
+        }
+        error
     }
 
     /// `new WebAssembly.Instance(module, importObject)`.
@@ -2415,17 +2571,13 @@ impl Runtime<'_> {
         } = bindings;
         // What the memory may grow to is reserved up front.
         // An imported memory is the importer's, and reserved by it.
-        let imports_memory = parsed
-            .imports
+        let memory_bytes = parsed
+            .memories
             .iter()
-            .any(|import| matches!(import.desc, ImportDesc::Memory(_)));
-        let memory_pages = match parsed.memories.first() {
-            Some(limits) if !imports_memory => limits.maximum.unwrap_or(MAX_PAGES).min(MAX_PAGES),
-            _ => 0,
-        };
-        // The memory, the room of the tables and the translated code are
+            .skip(parsed.imported_memory_count)
+            .map(|limits| limits.maximum.unwrap_or(MAX_PAGES).min(MAX_PAGES) as usize * 65536);
+        // Each memory, the room of the tables and the translated code are
         // separate requests, as no single one may pass the size of a buffer.
-        let memory_bytes = memory_pages as usize * 65536;
         let table_bytes = parsed
             .tables
             .iter()
@@ -2434,13 +2586,13 @@ impl Runtime<'_> {
             .fold(0usize, usize::saturating_add);
         let realm = self.realm();
         let mut reserved = 0;
-        for bytes in [memory_bytes, table_bytes, module.bytes.len()] {
+        for bytes in memory_bytes.chain([table_bytes, module.bytes.len()]) {
             if !realm
                 .reserve(bytes)
                 .inspect_err(|_| realm.unreserve(reserved))?
             {
                 realm.unreserve(reserved);
-                return Err(self.wasm_refuse(site));
+                return Err(self.wasm_out_of_memory(site));
             }
             reserved += bytes;
         }
@@ -2563,11 +2715,16 @@ impl Runtime<'_> {
                 };
                 self.wasm_error(name, &error.message, site)
             }
-            InstantiateError::Segment(message) => self.wasm_error("RuntimeError", &message, site),
+            InstantiateError::Segment(message) | InstantiateError::Allocation(message) => {
+                self.wasm_error("RuntimeError", &message, site)
+            }
             InstantiateError::Start(trap) => self.wasm_trap(trap, site),
             InstantiateError::Invalid(error) => {
                 self.wasm_error("CompileError", &error.to_string(), site)
             }
+            // What this engine cannot hold is out of memory, as it is when
+            // the pinned engine cannot allocate it.
+            InstantiateError::Limit(_) => self.wasm_out_of_memory(site),
             _ => self.wasm_refuse(site),
         }
     }
@@ -2582,7 +2739,6 @@ impl Runtime<'_> {
         plan: &Plan,
         site: Site<'_>,
     ) -> Result<R, Error> {
-        let imported_memory = offered.memory.as_ref();
         let exports: Vec<(String, ExternalKind)> = instance
             .exports()
             .map(|(name, kind)| (name.to_owned(), kind))
@@ -2615,6 +2771,7 @@ impl Runtime<'_> {
             instance: RefCell::new(instance),
             reserved,
             number: crate::wasm::tier::next_instance(),
+            names: Rc::clone(&plan.names),
         });
         let instance_cell = realm.new_wasm_cell(
             Some(Slot::Instance(Rc::clone(&data))),
@@ -2633,8 +2790,12 @@ impl Runtime<'_> {
             let array = self.array(tags.iter().cloned().map(R::Object).collect())?;
             realm.hold_at(&instance_cell, array.object()?, EDGE_TAGS)?;
         }
-        if let Some(memory) = imported_memory {
-            realm.hold_at(&instance_cell, memory, EDGE_MEMORY)?;
+        if !offered.memories.is_empty() {
+            let holder = realm.new_wasm_cell(None, None)?;
+            realm.hold_at(&instance_cell, &holder, EDGE_MEMORY)?;
+            for (position, memory) in offered.memories.iter().enumerate() {
+                realm.hold_at(&holder, memory, position)?;
+            }
         }
         // A mutable function global belongs to its original index space,
         // even if the consumer never exports it. Keep its cell as a GC edge.
@@ -2679,7 +2840,9 @@ impl Runtime<'_> {
                 .ok_or(Error::Heap)?;
             realm.wasm_register_function(&instance_cell, index, cell)?;
         }
-        let mut memory_cell: Option<ObjectRef> = imported_memory.cloned();
+        // The object of each memory: the script's own for one it imported.
+        let mut memory_cells: Vec<Option<ObjectRef>> =
+            offered.memories.iter().cloned().map(Some).collect();
         let mut global_cells: Vec<ObjectRef> = Vec::new();
         let mut table_cells: Vec<ObjectRef> = Vec::new();
         for (name, kind) in &exports {
@@ -2810,16 +2973,20 @@ impl Runtime<'_> {
                 continue;
             }
             if *kind == ExternalKind::Memory {
-                // One object for the instance's memory, however many names
-                // export it: the script's own if it was imported.
-                let cell = match &memory_cell {
+                // One object for a memory, however many names export it.
+                let (memory, index) = {
+                    let running = data.instance.borrow();
+                    (
+                        running.exported_memory(name).ok_or(Error::Heap)?,
+                        running.exported_memory_index(name).ok_or(Error::Heap)? as usize,
+                    )
+                };
+                if index >= memory_cells.len() {
+                    memory_cells.resize(index + 1, None);
+                }
+                let cell = match &memory_cells[index] {
                     Some(cell) => cell.clone(),
                     None => {
-                        let memory = data
-                            .instance
-                            .borrow()
-                            .exported_memory(name)
-                            .ok_or(Error::Heap)?;
                         let slot = Slot::Memory(Rc::new(MemoryData {
                             memory,
                             reserved: 0,
@@ -2831,7 +2998,7 @@ impl Runtime<'_> {
                         )?;
                         // The instance owns the reservation; this keeps it.
                         realm.hold(&cell, &instance_cell)?;
-                        memory_cell = Some(cell.clone());
+                        memory_cells[index] = Some(cell.clone());
                         cell
                     }
                 };
@@ -2872,6 +3039,27 @@ const UNDEFINED: R = R::Scalar(Word::UNDEFINED);
 fn typed_number(value: &R) -> Result<f64, Error> {
     super::typed::element_number(value)
 }
+
+/// The most pages a memory of these addresses may declare.
+fn declarable_pages(wide: bool) -> u64 {
+    if wide {
+        wasm_module::MAX_MEMORY64_PAGES
+    } else {
+        u64::from(WASM_MAX_DECLARABLE_PAGES)
+    }
+}
+
+/// A size or an index as the script sees it: a BigInt if addresses are 64-bit.
+fn address_value(value: u64, wide: bool) -> R {
+    if wide {
+        crate::interpreter::bigint::make(crate::bigint::BigInt::from_u64(value))
+    } else {
+        Word::from_number_purified(value as f64).into()
+    }
+}
+
+/// The pages of the largest buffer the engine has.
+const ENGINE_BUFFER_PAGES: u64 = 1 << 18;
 
 /// The message of the engine's `TypeError` for a write to an immutable global.
 const IMMUTABLE_GLOBAL: &str =

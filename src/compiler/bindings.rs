@@ -57,6 +57,11 @@ pub(super) struct Entry {
 pub(super) type Scope = HashMap<String, Entry>;
 
 impl Entry {
+    /// The initialization flag of a binding that is checked.
+    pub(super) fn ready_slot(&self) -> Option<Slot> {
+        self.ready
+    }
+
     // Namespace descriptors and compiled reads share one private heap cell.
     pub(super) fn module_cell(&mut self) -> (i32, bool) {
         let Binding::Local { slot, .. } = &mut self.binding else {
@@ -686,13 +691,18 @@ impl Compiler<'_> {
 
     // A nested call first follows lexical links to the private object.
     // Its own arguments (if any) belong to a different activation.
-    fn object_register(&mut self, slot: Slot) -> Result<i32> {
+    pub(super) fn object_register(&mut self, slot: Slot) -> Result<i32> {
         if self.level == slot.level {
             return Ok(slot.reg);
         }
         let dst = self.local()?;
         self.access(slot, dst, false)?;
         Ok(dst)
+    }
+
+    /// Whether the slot names a cell that modules share.
+    pub(super) fn is_module_cell(slot: Slot) -> bool {
+        slot.module_cell
     }
 
     pub(super) fn direct_local_reg(&self, slot: Slot) -> Option<i32> {

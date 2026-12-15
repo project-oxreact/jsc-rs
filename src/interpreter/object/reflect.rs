@@ -284,12 +284,7 @@ pub(crate) fn call(
         return define_property::get_own(runtime, args, site);
     }
     if method == ReflectMethod::OwnKeys {
-        let object = target(runtime, argument(args, 0), method, site)?;
-        // The list of own properties of the namespace is shorter than the
-        // engine's, as `Object.getOwnPropertyNames` refuses.
-        if object.wasm_is_partial() {
-            return Err(runtime.unsupported(site));
-        }
+        target(runtime, argument(args, 0), method, site)?;
         // The elements of a typed array come first, as for Object.getOwnPropertyNames.
         let keys = define_property::own_keys(runtime, argument(args, 0), site)?;
         return define_property::array_of_keys(runtime, &keys, site);

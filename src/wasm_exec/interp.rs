@@ -14,7 +14,7 @@ use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 
-use super::compile::{Branch, Func, Op};
+use super::compile::{Bound, Branch, Func, Op};
 use super::gc;
 use super::host::{Caller, HostError, HostFunction, Linked};
 use super::shared::{Memory, Table};
@@ -84,10 +84,12 @@ pub(crate) enum RefAccess {
         items: Vec<u64>,
     },
     Notify {
+        memory: u32,
         address: usize,
         count: u32,
     },
     Wait {
+        memory: u32,
         address: usize,
         expected: u64,
         wide: bool,
@@ -236,8 +238,16 @@ pub(super) struct State {
     frames: Vec<Frame>,
     running: usize,
     site: usize,
-    /// The linear memory, shared with whoever else holds the handle.
+    /// The functions that were running when the last trap happened, innermost
+    /// first.
+    pub(super) unwound: Vec<usize>,
+    /// The linear memory, shared with whoever else holds the handle. An
+    /// instruction on another memory swaps it in here while it runs.
     pub memory: Memory,
+    /// Memories 1 and up.
+    pub others: Vec<Memory>,
+    /// The index of the memory swapped into `memory`.
+    selected: u32,
     /// The most pages this instance will grow the memory to, whatever the
     /// memory itself allows: the configured limit.
     pub page_limit: usize,
@@ -273,7 +283,10 @@ impl State {
             frames: Vec::new(),
             running: 0,
             site: 0,
+            unwound: Vec::new(),
             memory: Memory::none(),
+            others: Vec::new(),
+            selected: 0,
             page_limit: 0,
             globals: Vec::new(),
             global_highs: Vec::new(),
@@ -300,7 +313,10 @@ impl State {
             frames: Vec::new(),
             running: 0,
             site: 0,
+            unwound: Vec::new(),
             memory: self.memory.clone(),
+            others: self.others.clone(),
+            selected: 0,
             page_limit: self.page_limit,
             globals: self.globals.clone(),
             global_highs: self.global_highs.clone(),
@@ -313,6 +329,101 @@ impl State {
             fuel,
             max_depth: self.max_depth,
             max_slots: self.max_slots,
+        }
+    }
+
+    /// Memory `index`, which is not swapped out.
+    pub(super) fn memory_at(&self, index: u32) -> Option<&Memory> {
+        match index.checked_sub(1) {
+            None => Some(&self.memory),
+            Some(i) => self.others.get(i as usize),
+        }
+    }
+
+    fn select_memory(&mut self, index: u32) -> Result<(), Trap> {
+        let other = index
+            .checked_sub(1)
+            .and_then(|i| self.others.get_mut(i as usize))
+            .ok_or(Trap::Inconsistent)?;
+        std::mem::swap(&mut self.memory, other);
+        self.selected ^= index;
+        Ok(())
+    }
+
+    pub(super) fn deselect(&mut self) -> Result<(), Trap> {
+        match self.selected {
+            0 => Ok(()),
+            index => self.select_memory(index),
+        }
+    }
+
+    pub(super) fn selected(&self) -> u32 {
+        self.selected
+    }
+
+    fn narrow(&mut self, depth: u8, bound: Bound, offset: u64) -> Result<(), Trap> {
+        let slot = self
+            .stack
+            .len()
+            .checked_sub(1 + usize::from(depth))
+            .and_then(|i| self.stack.get_mut(i))
+            .ok_or(Trap::Inconsistent)?;
+        let wide = slot
+            .checked_add(offset)
+            .filter(|&v| v <= u64::from(u32::MAX));
+        *slot = match (wide, bound) {
+            (Some(narrow), _) => narrow,
+            (None, Bound::Grow) => u64::from(u32::MAX),
+            (None, Bound::Memory) => return Err(Trap::OutOfBoundsMemory),
+            (None, Bound::Table) => return Err(Trap::OutOfBoundsTable),
+            (None, Bound::CallIndirect) => return Err(Trap::OutOfBoundsCallIndirect),
+        };
+        Ok(())
+    }
+
+    fn memory_copy_between(&mut self, destination: u32, source: u32) -> Result<(), Trap> {
+        let count = self.pop()? as u32;
+        let from = self.pop()? as u32;
+        let to = self.pop()? as u32;
+        let destination = self.memory_at(destination).ok_or(Trap::Inconsistent)?;
+        let source = self.memory_at(source).ok_or(Trap::Inconsistent)?;
+        // One memory imported twice is borrowed once.
+        if destination.same(source) {
+            let mut memory = destination.lock()?;
+            let from = Self::bulk(memory.bytes.len(), from, count)?;
+            let to = Self::bulk(memory.bytes.len(), to, count)?;
+            memory.bytes.copy_within(from, to.start);
+            return Ok(());
+        }
+        // Two shared memories are never locked together: another agent may be
+        // copying the other way. The source is read out first. Both bounds are
+        // checked before anything is written, source first.
+        if source.is_shared() && destination.is_shared() {
+            let bytes = {
+                let source = source.lock()?;
+                let from = Self::bulk(source.bytes.len(), from, count)?;
+                source.bytes.get(from).ok_or(Trap::Inconsistent)?.to_vec()
+            };
+            let mut destination = destination.lock()?;
+            let to = Self::bulk(destination.bytes.len(), to, count)?;
+            return match destination.bytes.get_mut(to) {
+                Some(to) if to.len() == bytes.len() => {
+                    to.copy_from_slice(&bytes);
+                    Ok(())
+                }
+                _ => Err(Trap::Inconsistent),
+            };
+        }
+        let source = source.lock()?;
+        let mut destination = destination.lock()?;
+        let from = Self::bulk(source.bytes.len(), from, count)?;
+        let to = Self::bulk(destination.bytes.len(), to, count)?;
+        match (source.bytes.get(from), destination.bytes.get_mut(to)) {
+            (Some(from), Some(to)) if from.len() == to.len() => {
+                to.copy_from_slice(from);
+                Ok(())
+            }
+            _ => Err(Trap::Inconsistent),
         }
     }
 
@@ -341,6 +452,11 @@ impl State {
 
     pub(super) fn depth(&self) -> usize {
         self.frames.len()
+    }
+
+    /// The defined functions of the frames, innermost first.
+    pub(super) fn defined_functions(&self) -> impl Iterator<Item = usize> + '_ {
+        self.frames.iter().rev().map(|frame| frame.func)
     }
 
     /// Find the innermost protected call/throw instruction. Stack heights in
@@ -707,12 +823,13 @@ impl State {
     }
 
     fn load<const N: usize>(&self, base: u32, offset: u32) -> Result<[u8; N], Trap> {
-        let data = self.memory.lock()?;
-        let range = Self::access(data.bytes.len(), base, offset, N)?;
-        data.bytes
-            .get(range)
-            .and_then(|bytes| <[u8; N]>::try_from(bytes).ok())
-            .ok_or(Trap::Inconsistent)
+        self.memory.with_data_ref(|data| {
+            let range = Self::access(data.bytes.len(), base, offset, N)?;
+            data.bytes
+                .get(range)
+                .and_then(|bytes| <[u8; N]>::try_from(bytes).ok())
+                .ok_or(Trap::Inconsistent)
+        })
     }
 
     fn store<const N: usize>(
@@ -721,15 +838,16 @@ impl State {
         offset: u32,
         bytes: [u8; N],
     ) -> Result<(), Trap> {
-        let mut data = self.memory.lock()?;
-        let range = Self::access(data.bytes.len(), base, offset, N)?;
-        match data.bytes.get_mut(range) {
-            Some(target) if target.len() == N => {
-                target.copy_from_slice(&bytes);
-                Ok(())
+        self.memory.with_data(|data| {
+            let range = Self::access(data.bytes.len(), base, offset, N)?;
+            match data.bytes.get_mut(range) {
+                Some(target) if target.len() == N => {
+                    target.copy_from_slice(&bytes);
+                    Ok(())
+                }
+                _ => Err(Trap::Inconsistent),
             }
-            _ => Err(Trap::Inconsistent),
-        }
+        })
     }
 
     // The runtime owns address arithmetic and the memory borrow. A miss
@@ -1104,10 +1222,11 @@ pub(super) fn drive(
     state: &mut State,
 ) -> Result<Option<Request>, Stop> {
     loop {
-        let outcome = match dispatch(funcs, linked, state) {
+        // The running function has no frame while it is being dispatched.
+        let (outcome, running) = match dispatch(funcs, linked, state) {
             Ok(None) => return Ok(None),
-            Ok(Some(request)) => state.deliver(request),
-            Err(error) => Err(error),
+            Ok(Some(request)) => (state.deliver(request), None),
+            Err(error) => (Err(error), Some(state.running)),
         };
         match outcome {
             Ok(None) => continue,
@@ -1122,6 +1241,8 @@ pub(super) fn drive(
                         h.cool();
                     }
                 }
+                let waiting = state.frames.iter().rev().map(|frame| frame.func);
+                state.unwound = running.into_iter().chain(waiting).collect();
                 return Err(Stop::Trap(trap));
             }
             other => return other,
@@ -1738,6 +1859,20 @@ fn dispatch(funcs: &[Func], linked: &Linked, state: &mut State) -> Result<Option
             Op::Numeric(op) => numeric::execute(op, &mut state.stack)?,
             Op::TruncSat(op) => numeric::truncate_saturating(op, &mut state.stack)?,
             Op::Wide(op) => numeric::wide(op, &mut state.stack)?,
+            Op::SelectMemory(index) => state.select_memory(index)?,
+            Op::MemoryCopyBetween {
+                destination,
+                source,
+            } => state.memory_copy_between(destination, source)?,
+            Op::Narrow {
+                depth,
+                bound,
+                offset,
+            } => state.narrow(depth, bound, offset)?,
+            Op::Widen => {
+                let top = state.pop()?;
+                state.push(i64::from(top as u32 as i32) as u64);
+            }
         }
     }
 }

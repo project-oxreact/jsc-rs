@@ -500,12 +500,13 @@ fn pinned_for_in_typed_array_matches_native() {
 
 #[test]
 fn lexical_and_unsupported_targets_are_checked() {
-    for src in [
-        "for (const x of xs) {}",
-        "for (k in obj) {}",
-        "for (missing in {}) {}",
-        "for(let x of [1]){} x",
-    ] {
+    // A name nothing declares is looked up when it runs, as the engine does.
+    for src in ["for (const x of xs) {}", "for(let x of [1]){} x"] {
+        let result = script(src).execute_value(100_000);
+        assert!(matches!(result, Err(Error::Thrown { .. })), "{src}");
+    }
+    // Assigning to one is still refused when the script is compiled.
+    for src in ["for (k in obj) {}", "for (missing in {}) {}"] {
         assert!(
             matches!(
                 compile(&src.encode_utf16().collect::<Vec<_>>()),
@@ -514,10 +515,11 @@ fn lexical_and_unsupported_targets_are_checked() {
             "{src}"
         );
     }
-    assert!(matches!(
-        compile(&"for(f() in {}){}".encode_utf16().collect::<Vec<_>>()),
-        Err(compiler::Error::Unsupported { .. })
-    ));
+    // A call is no target: the engine throws when the loop runs, and so first for the name.
+    for src in ["for(f() in {}){}", "function f(){} for(f() in {}){}"] {
+        let result = script(src).execute_value(100_000);
+        assert!(matches!(result, Err(Error::Thrown { .. })), "{src}");
+    }
     assert_eq!(
         eval("let n=0;for(let x of [1,2]){try{continue}finally{n+=x}} n").to_number(),
         3.

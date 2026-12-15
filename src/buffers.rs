@@ -788,7 +788,7 @@ enum Storage {
 /// Bytes read out of a [`Storage`].
 enum Bytes<'a> {
     Plain(&'a [u8]),
-    Memory(Ref<'a, [u8]>),
+    Memory(crate::wasm_exec::MemoryBytes<'a>),
     Locked(MutexGuard<'a, Vec<u8>>, Range<usize>),
     Host(host::Access<'a>),
 }
@@ -809,7 +809,7 @@ impl Deref for Bytes<'_> {
 /// Bytes written into a [`Storage`].
 enum BytesMut<'a> {
     Plain(&'a mut [u8]),
-    Memory(RefMut<'a, [u8]>),
+    Memory(crate::wasm_exec::MemoryBytesMut<'a>),
     Locked(MutexGuard<'a, Vec<u8>>, Range<usize>),
     Host(host::Access<'a>),
 }
@@ -868,11 +868,17 @@ impl Storage {
                 ..
             } if range.end > *n => None,
             Storage::Memory { memory, .. } => {
-                let bytes = memory.borrow_bytes()?;
-                Ref::filter_map(bytes, |bytes| bytes.get(range))
-                    .ok()
-                    .map(Bytes::Memory)
+                memory.borrow_bytes()?.narrow(range).map(Bytes::Memory)
             }
+        }
+    }
+
+    /// Whether the bytes are held under a lock that agents other than this one take.
+    fn is_cross_agent(&self) -> bool {
+        match self {
+            Storage::Shared(_) => true,
+            Storage::Memory { memory, .. } => memory.is_shared(),
+            Storage::Owned(_) | Storage::Host(_) => false,
         }
     }
 
@@ -889,12 +895,10 @@ impl Storage {
                 fixed_shared_length: Some(n),
                 ..
             } if range.end > *n => None,
-            Storage::Memory { memory, .. } => {
-                let bytes = memory.borrow_bytes_mut()?;
-                RefMut::filter_map(bytes, |bytes| bytes.get_mut(range))
-                    .ok()
-                    .map(BytesMut::Memory)
-            }
+            Storage::Memory { memory, .. } => memory
+                .borrow_bytes_mut()?
+                .narrow(range)
+                .map(BytesMut::Memory),
         }
     }
 }
@@ -1224,8 +1228,13 @@ impl ArrayBuffer {
             bytes.copy_within(start..end, 0);
             return true;
         }
-        // Never hold two host backing locks across a cross-realm copy.
-        if matches!(source.data, Storage::Host(_)) && matches!(target.data, Storage::Host(_)) {
+        // Never hold two host backing locks across a cross-realm copy, nor the
+        // locks of two stores another agent can reach: it may be copying the
+        // other way. The source is read out and let go first.
+        if (matches!(source.data, Storage::Host(_)) && matches!(target.data, Storage::Host(_)))
+            || source.data.is_cross_agent()
+            || target.data.is_cross_agent()
+        {
             let Some(bytes) = source.data.get(start..end).map(|b| b.to_vec()) else {
                 return false;
             };

@@ -64,11 +64,9 @@
 //! `instanceof` and `constructor` work. The prototypes of memories and tables
 //! hold the engine's members as properties, in its order: methods are function
 //! objects, `buffer` and `length` are accessors whose getters the interpreter
-//! runs with the object the property was read from. What the namespace and the
-//! other prototypes have that this engine does not model is listed in
-//! [`ABSENT`] and [`prototype_members`]: reading one is refused rather than
-//! answered as missing.
+//! runs with the object the property was read from.
 
+use super::builtins::StringBuiltin;
 use super::*;
 use crate::interpreter::object::prototypes::Prototypes;
 use crate::wasm::Feature;
@@ -119,12 +117,24 @@ pub(crate) enum WasmFunction {
     GlobalSetCheck,
     /// The `get exports` accessor of `WebAssembly.Instance.prototype`.
     InstanceExports,
+    /// A `wasm:js-string` builtin, which only an import reaches.
+    String(StringBuiltin),
+    /// `WebAssembly.promising`.
+    Promising,
+    /// A function `promising` made.
+    Promised,
+    /// `new WebAssembly.Suspending`.
+    Suspending,
+    /// The function of the import binding of a `Suspending` object.
+    SuspendingCall,
 }
 
 impl WasmFunction {
     /// The function's own `length`, which the engine gives these.
     pub(crate) fn length(self) -> u32 {
         match self {
+            Self::String(builtin) => builtin.params(),
+            Self::Promising | Self::SuspendingCall => 0,
             Self::Exception
             | Self::ExceptionGetArg
             | Self::ModuleCustomSections
@@ -159,6 +169,11 @@ impl WasmFunction {
 
     pub(crate) fn name(self) -> &'static str {
         match self {
+            Self::String(builtin) => builtin.name(),
+            Self::Promising => "promising",
+            Self::Promised => "WebAssembly.promising",
+            Self::Suspending => "WebAssembly.Suspending",
+            Self::SuspendingCall => "WebAssembly.Suspending",
             Self::Validate => "validate",
             Self::Compile => "compile",
             Self::Instantiate => "instantiate",
@@ -203,6 +218,7 @@ impl WasmFunction {
                 | Self::Global
                 | Self::Tag
                 | Self::Exception
+                | Self::Suspending
         )
     }
 }
@@ -222,10 +238,6 @@ const FUNCTIONS: [WasmFunction; 10] = [
     WasmFunction::Exception,
 ];
 
-/// The names of the namespace in the engine that this engine has no value
-/// for.
-const ABSENT: [&str; 3] = ["promising", "Suspending", "SuspendError"];
-
 /// The objects every global with the namespace keeps: the prototype each kind
 /// of cell has.
 #[derive(Clone, Copy)]
@@ -235,6 +247,8 @@ pub(in crate::interpreter::object) struct Roots {
     /// functions of `Module` are not among them: they have no direct path.
     namespace: Value,
     functions: [Value; FUNCTIONS.len()],
+    /// The builtins, in [`StringBuiltin::ALL`]'s order.
+    pub(super) strings: [Value; StringBuiltin::ALL.len()],
     pub(in crate::interpreter::object) module: Value,
     pub(in crate::interpreter::object) instance: Value,
     pub(in crate::interpreter::object) memory: Value,
@@ -242,6 +256,7 @@ pub(in crate::interpreter::object) struct Roots {
     pub(in crate::interpreter::object) global: Value,
     tag: Value,
     exception: Value,
+    pub(super) suspending: Value,
     pub(super) js_tag: Value,
 }
 
@@ -256,10 +271,12 @@ impl Roots {
             self.global,
             self.tag,
             self.exception,
+            self.suspending,
             self.js_tag,
         ]
         .into_iter()
         .chain(self.functions)
+        .chain(self.strings)
     }
 }
 
@@ -474,7 +491,6 @@ impl Realm {
         define(namespace, "Exception", exception, false)?;
         define(namespace, "Global", global, false)?;
         define(namespace, "Instance", instance, false)?;
-        accessor(namespace, "JSTag", function(WasmFunction::GetJSTag)?, None)?;
         define(namespace, "LinkError", wasm_error(1), false)?;
         define(namespace, "Memory", memory, false)?;
         define(namespace, "Module", module, false)?;
@@ -487,6 +503,27 @@ impl Realm {
             WasmFunction::Validate,
         ] {
             define(namespace, kind.name(), function(kind)?, true)?;
+        }
+        accessor(namespace, "JSTag", function(WasmFunction::GetJSTag)?, None)?;
+        // A prototype with no tag, as the engine's.
+        let suspending_prototype = space.new_object(Some(roots.object))?;
+        let suspending = function(WasmFunction::Suspending)?;
+        space.define_own_property(
+            suspending,
+            &"prototype".into(),
+            &Descriptor::data(
+                Some(suspending_prototype),
+                Some(false),
+                Some(false),
+                Some(false),
+            ),
+        )?;
+        define(suspending_prototype, "constructor", suspending, false)?;
+        let promising = function(WasmFunction::Promising)?;
+        if Feature::PromiseIntegration.enabled() {
+            define(namespace, "promising", promising, true)?;
+            define(namespace, "Suspending", suspending, false)?;
+            define(namespace, "SuspendError", wasm_error(3), false)?;
         }
         space.define_own_property(
             roots.global,
@@ -504,15 +541,21 @@ impl Realm {
                 .map(|(_, value)| *value)
                 .ok_or(ObjError::NotAnObject)?;
         }
+        let mut strings = [Value::NULL; StringBuiltin::ALL.len()];
+        for (slot, builtin) in strings.iter_mut().zip(StringBuiltin::ALL) {
+            *slot = make(WasmFunction::String(builtin))?;
+        }
         Ok(Roots {
             namespace,
             functions,
+            strings,
             module: module_prototype,
             instance: instance_prototype,
             memory: memory_prototype,
             table: table_prototype,
             global: global_prototype,
             tag: tag_prototype,
+            suspending: suspending_prototype,
             js_tag,
             exception: exception_prototype,
         })
@@ -568,32 +611,6 @@ impl Realm {
     }
 }
 
-impl ObjectRef {
-    /// A read the namespace or one of the prototypes answers itself: the
-    /// names the engine has there and this engine does not model are
-    /// refused, unless the script defined a property of that name.
-    pub(super) fn wasm_modelled_read(&self, slot: &Slot, name: &str) -> Result<bool, Error> {
-        if !Self::wasm_modelled_has(slot, name) || self.wasm_is_own(&PropertyKey::from(name))? {
-            return Ok(false);
-        }
-        Ok(true)
-    }
-
-    /// The names listed above, for `in`.
-    pub(super) fn wasm_modelled_has(slot: &Slot, name: &str) -> bool {
-        // Switched off, the engine has no such names either.
-        Feature::PromiseIntegration.enabled()
-            && matches!(slot, Slot::Namespace)
-            && ABSENT.contains(&name)
-    }
-
-    /// Whether this is the namespace, whose list of own properties is
-    /// shorter here than in the engine.
-    pub(crate) fn wasm_is_partial(&self) -> bool {
-        matches!(self.wasm_slot(), Some(Slot::Namespace))
-    }
-}
-
 impl Runtime<'_> {
     /// Runs the function a direct path of the compiler named, unless the
     /// script has replaced what the name reads since: that function would run
@@ -624,6 +641,19 @@ impl Runtime<'_> {
         new_target: Option<&R>,
         site: Site<'_>,
     ) -> Result<R, Error> {
+        // A `prototype` of `new.target` that is an accessor, or is behind a
+        // proxy, is read by the frame before the constructor runs.
+        if construct
+            && function.is_constructor()
+            && function != WasmFunction::Suspending
+            && let Some(target @ R::Object(_)) = new_target
+            && matches!(
+                self.realm().read_property(target, &R::text("prototype")),
+                Err(Error::Accessor(_))
+            )
+        {
+            return Ok(self.wasm_construct_from(function, this, args, target));
+        }
         let derived = match function {
             WasmFunction::Module if construct => self
                 .realm()
@@ -649,14 +679,20 @@ impl Runtime<'_> {
             _ => None,
         };
         let value = match function {
-            WasmFunction::Validate => self.wasm_validate(args, construct, site)?,
-            WasmFunction::Compile => self.wasm_compile(args, construct, site)?,
-            WasmFunction::Instantiate => self.wasm_instantiate_call(args, construct, site)?,
-            WasmFunction::Module => self.construct_wasm_module(args, construct, site)?,
+            WasmFunction::Validate
+            | WasmFunction::Compile
+            | WasmFunction::Instantiate
+            | WasmFunction::Module => {
+                self.wasm_waiting_call(function, this, args, construct, site)?
+            }
+            WasmFunction::String(builtin) => {
+                self.wasm_not_constructor(construct, site)?;
+                self.wasm_string_builtin(builtin, args, site)?
+            }
             WasmFunction::Instance => self.construct_wasm_instance(args, construct, site)?,
-            WasmFunction::Memory => self.construct_wasm_memory(args, construct, site)?,
-            WasmFunction::Table => self.construct_wasm_table(args, construct, site)?,
-            WasmFunction::Global => self.construct_wasm_global(args, construct, site)?,
+            WasmFunction::Memory | WasmFunction::Table | WasmFunction::Global => {
+                self.wasm_waiting_call(function, this, args, construct, site)?
+            }
             WasmFunction::TagCheck => {
                 self.tag_type(this, site)?;
                 this.clone()
@@ -680,14 +716,12 @@ impl Runtime<'_> {
             WasmFunction::MemoryGrow
             | WasmFunction::MemoryBuffer
             | WasmFunction::MemoryToFixedLengthBuffer
-            | WasmFunction::MemoryToResizableBuffer => {
-                self.wasm_memory_function(function, this, args, construct, site)?
-            }
-            WasmFunction::TableLength
+            | WasmFunction::MemoryToResizableBuffer
+            | WasmFunction::TableLength
             | WasmFunction::TableGrow
             | WasmFunction::TableGet
             | WasmFunction::TableSet => {
-                self.wasm_table_function(function, this, args, construct, site)?
+                self.wasm_waiting_call(function, this, args, construct, site)?
             }
             WasmFunction::GlobalValueOf
             | WasmFunction::GlobalGetValue
@@ -696,7 +730,20 @@ impl Runtime<'_> {
                 self.wasm_global_function(function, this, args, construct, site)?
             }
             WasmFunction::InstanceExports => self.wasm_instance_function(this, construct, site)?,
+            WasmFunction::Promising
+            | WasmFunction::Promised
+            | WasmFunction::Suspending
+            | WasmFunction::SuspendingCall => {
+                self.wasm_promise_function(function, this, args, construct, site)?
+            }
         };
+        self.wasm_derive(derived, &value)?;
+        Ok(value)
+    }
+
+    /// Gives what a constructor made, or is still making, the prototype
+    /// `new.target` names.
+    pub(super) fn wasm_derive(&self, derived: Option<ObjectRef>, value: &R) -> Result<(), Error> {
         let mut pending = self.realm().wasm.pending.borrow_mut();
         if let Some(WasmWork::Exception(work)) = pending.as_mut() {
             work.prototype = derived;
@@ -704,13 +751,32 @@ impl Runtime<'_> {
             work.prototype = derived;
         } else if let Some(WasmWork::Imports(reads)) = pending.as_mut() {
             reads.prototype = derived;
-        } else if let (Some(prototype), R::Object(cell)) = (derived, &value) {
-            let realm = self.realm();
-            realm
+        } else if let (Some(prototype), R::Object(cell)) = (derived, value) {
+            self.realm()
                 .space
                 .set_prototype_of(cell.0.id, Some(prototype.identity()))
                 .map_err(|_| Error::Heap)?;
         }
-        Ok(value)
+        Ok(())
+    }
+
+    /// The intrinsic prototype of what `function` constructs, for a
+    /// `new.target` whose `prototype` is no object.
+    pub(super) fn wasm_default_prototype(
+        &self,
+        function: WasmFunction,
+        target: &R,
+    ) -> Result<ObjectRef, Error> {
+        let kind = match function {
+            WasmFunction::Module => CellKind::Module,
+            WasmFunction::Instance => CellKind::Instance,
+            WasmFunction::Memory => CellKind::Memory,
+            WasmFunction::Table => CellKind::Table,
+            WasmFunction::Tag => CellKind::Tag,
+            WasmFunction::Exception => CellKind::Exception,
+            _ => CellKind::Global,
+        };
+        let realm = self.realm();
+        realm.root(realm.constructor_roots(target)?.wasm_prototype(kind))
     }
 }

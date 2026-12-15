@@ -578,7 +578,11 @@ enum TableMethod {
 impl Runtime<'_> {
     /// The text of a descriptor field the engine runs `ToString` on, or
     /// `None` when it is a plain object, whose text is no type name.
-    fn wasm_table_text(&self, value: &R, site: Site<'_>) -> Result<Option<String>, Error> {
+    pub(super) fn wasm_table_text(
+        &self,
+        value: &R,
+        site: Site<'_>,
+    ) -> Result<Option<String>, Error> {
         if let R::Symbol(_) = value {
             return Err(self.throw_type_error("Cannot convert a symbol to a string", site));
         }
@@ -634,7 +638,7 @@ impl Runtime<'_> {
                     }
                     None => match self.realm().extern_alloc(value.clone())? {
                         Some(handle) => Ok(wasm_exec::Value::FuncRef(Some(handle))),
-                        None => Err(self.wasm_refuse(site)),
+                        None => Err(self.wasm_out_of_memory(site)),
                     },
                 }
             }
@@ -643,7 +647,7 @@ impl Runtime<'_> {
             }
             RefType::ExternRef => match self.realm().extern_alloc(value.clone())? {
                 Some(handle) => Ok(wasm_exec::Value::ExternRef(Some(handle))),
-                None => Err(self.wasm_refuse(site)),
+                None => Err(self.wasm_out_of_memory(site)),
             },
         }
     }
@@ -667,7 +671,7 @@ impl Runtime<'_> {
         };
         match self.realm().foreign_index(owner, table, function, cell)? {
             Some(index) => Ok(index),
-            None => Err(self.wasm_refuse(site)),
+            None => Err(self.wasm_out_of_memory(site)),
         }
     }
 
@@ -722,12 +726,13 @@ impl Runtime<'_> {
                 site,
             ));
         };
-        let field = |name: &str| descriptor.get(&units(name));
+        let field = |name: &'static str| self.wasm_field(descriptor, name);
         let is_undefined = |value: &R| value.as_scalar().is_some_and(Word::is_undefined);
         // The engine reads the fields in this order, so a getter sees it.
         let mut wide = false;
         let address = field("address")?;
         if !is_undefined(&address) {
+            let address = self.wasm_textual("address text", &address)?;
             match self.wasm_table_text(&address, site)?.as_deref() {
                 Some("i32") => {}
                 Some("i64") if Feature::Memory64.enabled() => wide = true,
@@ -745,7 +750,8 @@ impl Runtime<'_> {
                 }
             }
         }
-        let element = match self.wasm_table_text(&field("element")?, site)?.as_deref() {
+        let element = self.wasm_textual("element text", &field("element")?)?;
+        let element = match self.wasm_table_text(&element, site)?.as_deref() {
             Some("funcref" | "anyfunc") => RefType::FuncRef,
             Some("externref") => RefType::ExternRef,
             _ => {
@@ -768,14 +774,9 @@ impl Runtime<'_> {
         } else {
             minimum
         };
-        if wide {
-            // A 64-bit table takes BigInts, which the error below shows, and
-            // is not modelled.
-            crate::interpreter::bigint::to_bigint(&size)?;
-            return Err(self.wasm_refuse(site));
-        }
-        let initial = self.wasm_u32(&size, site)?;
-        if initial > ENGINE_TABLE_ENTRIES {
+        let size = self.wasm_numeric("size", &size)?;
+        let initial = self.wasm_address(&size, wide, site)?;
+        if initial > u64::from(ENGINE_TABLE_ENTRIES) {
             return Err(self.throw_range_error(
                 &format!(
                     "WebAssembly.Table 'initial' value is above the upper bound {ENGINE_TABLE_ENTRIES}"
@@ -783,10 +784,13 @@ impl Runtime<'_> {
                 site,
             ));
         }
+        let initial = initial as u32;
         let maximum = field("maximum")?;
         let mut declared_maximum = None;
         if !is_undefined(&maximum) {
-            let value = self.wasm_u32(&maximum, site)?;
+            let maximum = self.wasm_numeric("limit", &maximum)?;
+            let value = self.wasm_address(&maximum, wide, site)?;
+            let value = u32::try_from(value).unwrap_or(u32::MAX);
             if initial > value {
                 return Err(self.throw_range_error(
                     "'maximum' property must be greater than or equal to the 'initial' property",
@@ -812,7 +816,7 @@ impl Runtime<'_> {
         let reserved = room as usize * SLOT_BYTES;
         let realm = self.realm();
         if !realm.reserve(reserved)? {
-            return Err(self.wasm_refuse(site));
+            return Err(self.wasm_out_of_memory(site));
         }
         let build = || {
             self.wasm_charge(16 + u64::from(initial) / 8, site)?;
@@ -820,8 +824,10 @@ impl Runtime<'_> {
                 Some(value) => self.wasm_table_value(element, None, value, site)?,
                 None => self.wasm_table_default(element, site)?,
             };
-            wasm_exec::Table::new(element, initial, declared_maximum, room, init)
-                .map_err(|_| self.wasm_refuse(site))
+            let mut table = wasm_exec::Table::new(element, initial, declared_maximum, room, init)
+                .map_err(|_| self.wasm_out_of_memory(site))?;
+            table.is_64 = wide;
+            Ok(table)
         };
         let table = match build() {
             Ok(table) => table,
@@ -868,7 +874,7 @@ impl Runtime<'_> {
         let method = match function {
             WasmFunction::TableLength => {
                 let table = receiver.wasm_table_data().ok_or(Error::Heap)?;
-                return Ok(Word::from_number_purified(f64::from(table.table.len())).into());
+                return Ok(address_value(table.table.len().into(), table.table.is_64));
             }
             WasmFunction::TableGet => TableMethod::Get,
             WasmFunction::TableSet => TableMethod::Set,
@@ -901,9 +907,18 @@ impl Runtime<'_> {
             return Err(self.throw_type_error(NOT_A_TABLE, site));
         };
         let table = &data.table;
+        let wide = table.is_64;
         let realm = self.realm();
         let first = args.first().unwrap_or(&UNDEFINED);
         let length = table.len();
+        // Script sees the length of an exception table and no element of it.
+        let opaque = table
+            .exact()
+            .is_some_and(crate::wasm_module::ValType::is_exception);
+        let refused = |name: &str| {
+            let message = format!("Table.{name} cannot handle exnref table");
+            self.throw_type_error(&message, site)
+        };
         let entry_value = |value: &R| {
             if !table.nullable() && value.as_scalar().is_some_and(Word::is_null) {
                 return Err(self.throw_type_error(MISMATCH, site));
@@ -927,23 +942,33 @@ impl Runtime<'_> {
         };
         match method {
             TableMethod::Get => {
-                let index = self.wasm_u32(first, site)?;
+                let first = self.wasm_numeric("index", first)?;
+                let index = self.wasm_address(&first, wide, site)?;
+                let index = u32::try_from(index).unwrap_or(u32::MAX);
                 if index >= length {
                     return Err(self.throw_range_error(
                         "WebAssembly.Table.prototype.get expects an integer less than the length of the table",
                         site,
                     ));
                 }
+                if opaque {
+                    return Err(refused("get"));
+                }
                 let entry = table.get(index).ok_or(Error::Heap)?;
                 realm.table_js(entry, receiver, &data)
             }
             TableMethod::Set => {
-                let index = self.wasm_u32(first, site)?;
+                let first = self.wasm_numeric("index", first)?;
+                let index = self.wasm_address(&first, wide, site)?;
+                let index = u32::try_from(index).unwrap_or(u32::MAX);
                 if index >= length {
                     return Err(self.throw_range_error(
                         "WebAssembly.Table.prototype.set expects an integer less than the length of the table",
                         site,
                     ));
+                }
+                if opaque {
+                    return Err(refused("set"));
                 }
                 let value = match args.get(1) {
                     Some(value) => entry_value(value)?,
@@ -954,8 +979,16 @@ impl Runtime<'_> {
                 Ok(UNDEFINED)
             }
             TableMethod::Grow => {
-                let delta = self.wasm_u32(first, site)?;
+                let first = self.wasm_numeric("delta", first)?;
+                let delta = self.wasm_address(&first, wide, site)?;
+                let delta = u32::try_from(delta).unwrap_or(u32::MAX);
                 let fill = match args.get(1) {
+                    Some(value) if opaque => {
+                        if !value.as_scalar().is_some_and(Word::is_null) {
+                            return Err(refused("grow"));
+                        }
+                        wasm_exec::Value::ExternRef(None)
+                    }
                     Some(value) => entry_value(value)?,
                     None if !table.nullable()=>return Err(self.throw_type_error("WebAssembly.Table.prototype.grow requires the second argument for non-defaultable table type",site)),
                     None => self.wasm_table_default_of(table, site)?,
@@ -973,13 +1006,19 @@ impl Runtime<'_> {
                     ));
                 }
                 if wanted > u64::from(table.limit()) {
-                    return Err(self.wasm_refuse(site));
+                    return Err(self.throw_range_error(
+                        "WebAssembly.Table.prototype.grow could not grow the table",
+                        site,
+                    ));
                 }
                 self.wasm_charge(u64::from(delta) / 8, site)?;
                 let Ok(old) = table.grow(delta, fill) else {
-                    return Err(self.wasm_refuse(site));
+                    return Err(self.throw_range_error(
+                        "WebAssembly.Table.prototype.grow could not grow the table",
+                        site,
+                    ));
                 };
-                Ok(Word::from_number_purified(f64::from(old)).into())
+                Ok(address_value(old.into(), wide))
             }
         }
     }

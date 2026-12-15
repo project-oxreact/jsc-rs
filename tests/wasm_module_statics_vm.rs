@@ -12,7 +12,7 @@
 //!     cargo test --test wasm_module_statics_vm -- --include-ignored
 //! ```
 
-use jsc_rs::compiler::{Error as CompileError, compile};
+use jsc_rs::compiler::compile;
 use jsc_rs::interpreter::Error;
 use std::process::Command;
 
@@ -56,17 +56,6 @@ fn failure(source: &str) -> Option<Error> {
         .unwrap()
         .execute_value(100_000_000)
         .err()
-}
-
-fn refused(source: &str) -> bool {
-    match compile(&source.encode_utf16().collect::<Vec<_>>()) {
-        Err(CompileError::Unsupported { .. } | CompileError::Binding { .. }) => true,
-        Err(other) => panic!("{source}: {other:?}"),
-        Ok(script) => matches!(
-            script.execute_value(100_000_000),
-            Err(Error::Unsupported { .. })
-        ),
-    }
 }
 
 fn assert_prints(source: &str, golden: &str, what: &str) {
@@ -183,7 +172,7 @@ fn copies_made_through_an_alias_count_against_the_buffer_budget_and_are_given_ba
     let fits = program(&format!("{fill}{}", hold(28)));
     assert_eq!(lines(&fits), ["28 500000"]);
     let over = program(&format!("{fill}{}", hold(34)));
-    assert!(matches!(failure(&over), Some(Error::Unsupported { .. })));
+    assert!(matches!(failure(&over), Some(Error::Thrown { .. })));
     // Copies nobody holds are collected, and their reservation with them.
     let churn = program(&format!(
         "{fill}for (var i = 0; i < 100; i++) cs(big, 'big');\n\
@@ -192,17 +181,22 @@ fn copies_made_through_an_alias_count_against_the_buffer_budget_and_are_given_ba
     assert_eq!(lines(&churn), ["500000"]);
 }
 
-/// Programs that run natively and require what this engine does not model: a proxy where a
-/// module is expected.
-const REFUSED: &[&str] = &[
-    r#"t('proxy module', ()=>MC(new Proxy(Z, {}), 'a'));"#,
-    r#"t('proxy imports', ()=>MI(new Proxy(M, {})));"#,
+/// Paths that were refused before, with what the pinned shell prints for them.
+const FORMERLY_REFUSED: &[(&str, &str)] = &[
+    (
+        r#"t('proxy module', ()=>MC(new Proxy(Z, {}), 'a'));"#,
+        "proxy module !! TypeError: WebAssembly.Module.customSections called with non WebAssembly.Module argument",
+    ),
+    (
+        r#"t('proxy imports', ()=>MI(new Proxy(M, {})));"#,
+        "proxy imports !! TypeError: WebAssembly.Module.imports called with non WebAssembly.Module argument",
+    ),
 ];
 
 #[test]
-fn unsupported_paths_fail_explicitly() {
-    for &body in REFUSED {
-        assert!(refused(&program(body)), "{body}");
+fn formerly_refused_paths_print_what_the_native_shell_printed() {
+    for &(body, expected) in FORMERLY_REFUSED {
+        assert_eq!(lines(&program(body)).join("\n"), expected, "{body}");
     }
 }
 
@@ -297,18 +291,14 @@ fn native_programs() {
     }
 }
 
-/// What this engine refuses is what the native shell runs, so each refusal marks a real gap.
 #[test]
 #[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
-fn native_runs_what_this_engine_refuses() {
+fn native_runs_the_formerly_refused_paths_the_same() {
     let (native, library) = live_binaries();
-    for &body in REFUSED {
-        // The native shell runs the program to its end, whatever it throws.
-        let wrapped =
-            format!("try {{ {body} }} catch (e) {{ print('threw', e.name) }}\nprint('done')");
-        let file = program_file(&program(&wrapped));
+    for &(body, expected) in FORMERLY_REFUSED {
+        let file = program_file(&program(body));
         let output = run_program(&native, Some(&library), &file, &[]);
         std::fs::remove_file(&file).expect("remove the program");
-        assert!(output.ends_with("done\n"), "{body}: {output}");
+        assert_eq!(output.trim_end_matches('\n'), expected, "{body}");
     }
 }

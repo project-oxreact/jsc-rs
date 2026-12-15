@@ -100,6 +100,7 @@ impl Runtime<'_> {
                 || object.has_array_storage()
                 || object.callback_info().is_some()
                 || object.is_proxy()
+                || object.is_wasm()
         };
         let collection_target = target.collection_kind().is_some()
             || matches!(
@@ -129,9 +130,10 @@ impl Runtime<'_> {
             || intrinsic_callable
             || exotic_target
             || iterator_target
+            || target.is_wasm()
             || target.is_bound()
             || target.is_proxy())
-            || !supported(handler)
+            || !(supported(handler) || handler.host_constructor().is_some())
         {
             return Err(self.unsupported(site));
         }

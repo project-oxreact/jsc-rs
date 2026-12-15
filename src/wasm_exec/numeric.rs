@@ -48,9 +48,51 @@ fn binary(stack: &mut Stack, f: impl FnOnce(u64, u64) -> Result<u64, Trap>) -> R
     Ok(())
 }
 
+/// The NaN an x86 `addss` or `mulss` gives for a NaN operand: the first
+/// operand's, quieted, else the second's. The compiler may swap the operands
+/// of a plain `+` or `*`, and with them the payload that comes out; the
+/// compiled tier's instruction keeps their order, and so must this.
+fn first_nan32(a: f32, b: f32) -> Option<f32> {
+    let quiet = |x: f32| f32::from_bits(x.to_bits() | 0x0040_0000);
+    if a.is_nan() {
+        Some(quiet(a))
+    } else if b.is_nan() {
+        Some(quiet(b))
+    } else {
+        None
+    }
+}
+
+fn first_nan64(a: f64, b: f64) -> Option<f64> {
+    let quiet = |x: f64| f64::from_bits(x.to_bits() | 0x0008_0000_0000_0000);
+    if a.is_nan() {
+        Some(quiet(a))
+    } else if b.is_nan() {
+        Some(quiet(b))
+    } else {
+        None
+    }
+}
+
+fn add32(a: f32, b: f32) -> f32 {
+    first_nan32(a, b).unwrap_or(a + b)
+}
+
+fn mul32(a: f32, b: f32) -> f32 {
+    first_nan32(a, b).unwrap_or(a * b)
+}
+
+fn add64(a: f64, b: f64) -> f64 {
+    first_nan64(a, b).unwrap_or(a + b)
+}
+
+fn mul64(a: f64, b: f64) -> f64 {
+    first_nan64(a, b).unwrap_or(a * b)
+}
+
 fn min32(a: f32, b: f32) -> f32 {
     if a.is_nan() || b.is_nan() {
-        a + b
+        add32(a, b)
     } else if a == b {
         // Only zeros of opposite signs differ: the negative one wins.
         f32::from_bits(a.to_bits() | b.to_bits())
@@ -63,7 +105,7 @@ fn min32(a: f32, b: f32) -> f32 {
 
 fn max32(a: f32, b: f32) -> f32 {
     if a.is_nan() || b.is_nan() {
-        a + b
+        add32(a, b)
     } else if a == b {
         f32::from_bits(a.to_bits() & b.to_bits())
     } else if a > b {
@@ -75,7 +117,7 @@ fn max32(a: f32, b: f32) -> f32 {
 
 fn min64(a: f64, b: f64) -> f64 {
     if a.is_nan() || b.is_nan() {
-        a + b
+        add64(a, b)
     } else if a == b {
         f64::from_bits(a.to_bits() | b.to_bits())
     } else if a < b {
@@ -87,7 +129,7 @@ fn min64(a: f64, b: f64) -> f64 {
 
 fn max64(a: f64, b: f64) -> f64 {
     if a.is_nan() || b.is_nan() {
-        a + b
+        add64(a, b)
     } else if a == b {
         f64::from_bits(a.to_bits() & b.to_bits())
     } else if a > b {
@@ -305,9 +347,9 @@ pub(crate) fn execute(op: u8, stack: &mut Stack) -> Result<(), Trap> {
         0x8f => unary(stack, |a| Ok(slot_f32(f32_of(a).trunc()))),
         0x90 => unary(stack, |a| Ok(slot_f32(f32_of(a).round_ties_even()))),
         0x91 => unary(stack, |a| Ok(slot_f32(f32_of(a).sqrt()))),
-        0x92 => binary(stack, |a, b| Ok(slot_f32(f32_of(a) + f32_of(b)))),
+        0x92 => binary(stack, |a, b| Ok(slot_f32(add32(f32_of(a), f32_of(b))))),
         0x93 => binary(stack, |a, b| Ok(slot_f32(f32_of(a) - f32_of(b)))),
-        0x94 => binary(stack, |a, b| Ok(slot_f32(f32_of(a) * f32_of(b)))),
+        0x94 => binary(stack, |a, b| Ok(slot_f32(mul32(f32_of(a), f32_of(b))))),
         0x95 => binary(stack, |a, b| Ok(slot_f32(f32_of(a) / f32_of(b)))),
         0x96 => binary(stack, |a, b| Ok(slot_f32(min32(f32_of(a), f32_of(b))))),
         0x97 => binary(stack, |a, b| Ok(slot_f32(max32(f32_of(a), f32_of(b))))),
@@ -320,9 +362,9 @@ pub(crate) fn execute(op: u8, stack: &mut Stack) -> Result<(), Trap> {
         0x9d => unary(stack, |a| Ok(slot_f64(f64_of(a).trunc()))),
         0x9e => unary(stack, |a| Ok(slot_f64(f64_of(a).round_ties_even()))),
         0x9f => unary(stack, |a| Ok(slot_f64(f64_of(a).sqrt()))),
-        0xa0 => binary(stack, |a, b| Ok(slot_f64(f64_of(a) + f64_of(b)))),
+        0xa0 => binary(stack, |a, b| Ok(slot_f64(add64(f64_of(a), f64_of(b))))),
         0xa1 => binary(stack, |a, b| Ok(slot_f64(f64_of(a) - f64_of(b)))),
-        0xa2 => binary(stack, |a, b| Ok(slot_f64(f64_of(a) * f64_of(b)))),
+        0xa2 => binary(stack, |a, b| Ok(slot_f64(mul64(f64_of(a), f64_of(b))))),
         0xa3 => binary(stack, |a, b| Ok(slot_f64(f64_of(a) / f64_of(b)))),
         0xa4 => binary(stack, |a, b| Ok(slot_f64(min64(f64_of(a), f64_of(b))))),
         0xa5 => binary(stack, |a, b| Ok(slot_f64(max64(f64_of(a), f64_of(b))))),

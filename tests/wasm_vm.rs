@@ -9,7 +9,7 @@
 //!     cargo test --test wasm_vm -- --include-ignored
 //! ```
 
-use jsc_rs::compiler::{Error as CompileError, Script, compile};
+use jsc_rs::compiler::{Script, compile};
 use jsc_rs::interpreter::Error;
 use std::process::Command;
 
@@ -129,10 +129,7 @@ fn live_instances_are_bounded_by_the_realm_budget() {
     let result = run(&program(
         "var held = []; for (var n = 0; n < 20; n++) held.push(new WebAssembly.Instance(new WebAssembly.Module(MEMNOMAX)));",
     ));
-    assert!(
-        matches!(result, Err(Error::Unsupported { .. })),
-        "{result:?}"
-    );
+    assert!(matches!(result, Err(Error::Thrown { .. })), "{result:?}");
 }
 
 #[test]
@@ -181,10 +178,7 @@ fn oversized_modules_are_refused_not_truncated() {
         ["true"]
     );
     let result = run(&program(&format!("{BIG} new WebAssembly.Module(big);")));
-    assert!(
-        matches!(result, Err(Error::Unsupported { .. })),
-        "{result:?}"
-    );
+    assert!(matches!(result, Err(Error::Thrown { .. })), "{result:?}");
     // Update the declared custom section length as well as the view length.
     let at_limit = BIG.replace("(1 << 20) + 100", "(1 << 20)");
     assert_eq!(
@@ -289,27 +283,26 @@ fn exported_functions_work_with_member_calls_callbacks_and_bigints() {
     }
 }
 
-/// Programs that run natively and require an unsupported interface here.
-const REFUSED: &[&str] = &[
-    "print(WebAssembly.validate(EMPTY, { builtins: ['js-string'] }))",
-    "print(String(new WebAssembly.Module(EMPTY, { importedStringConstants: 's' })))",
-    "print(Object.keys(WebAssembly))",
+/// Paths that were refused before, with what the pinned shell prints for them.
+const FORMERLY_REFUSED: &[(&str, &str)] = &[
+    (
+        "print(WebAssembly.validate(EMPTY, { builtins: ['js-string'] }))",
+        "true",
+    ),
+    (
+        "print(String(new WebAssembly.Module(EMPTY, { importedStringConstants: 's' })))",
+        "[object WebAssembly.Module]",
+    ),
+    (
+        "print(String(Object.keys(WebAssembly)))",
+        "compile,instantiate,validate,JSTag,promising",
+    ),
 ];
 
 #[test]
-fn unsupported_paths_fail_explicitly() {
-    for &source in REFUSED {
-        let source = program(source);
-        // Either the compiler or the run refuses it, never a wrong answer.
-        let refused = match compile(&source.encode_utf16().collect::<Vec<_>>()) {
-            Err(CompileError::Unsupported { .. } | CompileError::Binding { .. }) => true,
-            Err(other) => panic!("{source}: {other:?}"),
-            Ok(script) => matches!(
-                script.execute_value(100_000_000),
-                Err(Error::Unsupported { .. })
-            ),
-        };
-        assert!(refused, "{source}");
+fn formerly_refused_paths_print_what_the_native_shell_printed() {
+    for &(body, expected) in FORMERLY_REFUSED {
+        assert_eq!(lines(&program(body)).join("\n"), expected, "{body}");
     }
 }
 
@@ -418,16 +411,15 @@ fn native_programs() {
     }
 }
 
-/// What this engine refuses is what the native shell runs, so each refusal marks a real gap.
 #[test]
 #[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
-fn native_runs_what_this_engine_refuses() {
+fn native_runs_the_formerly_refused_paths_the_same() {
     let (native, library) = live_binaries();
-    for &source in REFUSED {
-        let file = program_file(&program(source));
+    for &(body, expected) in FORMERLY_REFUSED {
+        let file = program_file(&program(body));
         let output = run_program(&native, Some(&library), &file, &[]);
         std::fs::remove_file(&file).expect("remove the program");
-        assert!(!output.is_empty(), "{source}");
+        assert_eq!(output.trim_end_matches('\n'), expected, "{body}");
     }
 }
 

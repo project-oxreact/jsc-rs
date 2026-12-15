@@ -1,4 +1,4 @@
-# WebAssembly feature table (agent 09, tasks 09-1 and 09-2)
+# WebAssembly feature table (agent 09, tasks 09-1, 09-2 and 09-4)
 
 Native is WebKit 6468bf53 `jsc`.
 
@@ -85,7 +85,7 @@ programs of `../parity2_09_gc/`.
 | wide arithmetic | same | same | same | same | - | interpreted |
 | `memory.grow` | same | same | same | same | fixed buffers detach, same | enters |
 | resizable buffer of a memory (`toResizableBuffer`, `resize`) | n/a | n/a | n/a | n/a | same | n/a |
-| memory64, table64, multi-memory | refused | - | - | - | refused | - |
+| memory64, table64, multi-memory | same | same | same | same | BigInt addresses and descriptors same | per function; `parity2_09_matrix` |
 
 `atomics.js`, `casts.js`, `dispatch.js` and the rest each say what they cover.
 
@@ -108,8 +108,6 @@ Every row is compared with native (`../parity2_09_features/disabled.js` and
 | `useJSPI` | no `Suspending` or `promising` |
 
 Atomics, GC, typed references and exceptions have no option in the reference.
-Switched on, the memory64, multi-memory and promise integration rows are still
-refused here.
 
 ## Values and the JavaScript interface
 
@@ -121,8 +119,8 @@ refused here.
 | `Memory` with `shared: true`, growable shared buffers | same |
 | `compileStreaming`, `instantiateStreaming` | absent in both |
 | chunked decoding (`jsc_rs::wasm_stream`) | the one-shot verdict at every split |
-| `Memory` with `address: "i64"` | refused |
-| `WebAssembly.Suspending`, `promising` | refused on access |
+| `Memory` with `address: "i64"` | same |
+| `WebAssembly.Suspending`, `promising` | same |
 
 The interface's other members have their own native comparisons:
 `tests/wasm_*_vm.rs` (modules, instances, memories, tables, globals, imports,
@@ -130,8 +128,8 @@ functions, namespaces, async compilation).
 
 ## Bounds of this engine
 
-Where native goes on, these end the script with an uncatchable `Unsupported`
-error unless said otherwise. None was raised for this work.
+Where native goes on, this engine throws at these, with an error script can
+catch. None was raised for this work.
 
 | Bound | Value |
 |---|---|
@@ -153,10 +151,11 @@ engine now drops unreachable closure scopes when the buffer budget runs short
 | `locals.js` / `.golden` | `v128` locals and block types, the 50,000 local limit, type errors |
 | `stages.js` / `.golden` | the SIMD probes above, stage by stage |
 | `disabled.js`, `disabled.golden`, `malformed.golden` | SIMD off and on |
-| `../parity2_09_features/features.js` / `.golden` | the other rows, and which are refused |
+| `../parity2_09_features/features.js` / `.golden` | the other rows |
 | `../parity2_09_features/disabled.js` / `.golden` | each option switched off |
 | `../parity2_09_gc/*.js` / `.golden` | atomics, GC, exceptions, `v128`, growth, detachment, re-entry, suspended roots, memory pressure |
 | `tests/parity2_09_streaming.rs`, `../parity2_09_gc/modules.hex` | the chunked decoder against the one-shot validator at every split of those programs' modules |
+| `../parity2_09_matrix/matrix.js` / `.golden` | per opcode family: accepted, rejected, trapping and round-trip cases, and that compiled code ran |
 | `tests/parity2_09_{simd,features,gc}.rs` | run all of the above; `--ignored` checks the goldens against `NATIVE_JSC`, which must be uncapped for `parity2_09_gc` |
 | `src/interpreter/object/wasm/tier_tests.rs` | the compiled entry column |
 

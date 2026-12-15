@@ -346,7 +346,7 @@ impl Compiler<'_> {
         Ok(())
     }
 
-    fn environments_for<'a>(
+    pub(super) fn environments_for<'a>(
         &'a self,
         name: &'a str,
     ) -> impl Iterator<Item = (usize, Slot, bool)> + 'a {

@@ -2,6 +2,7 @@
 //! A VM frame owns the JS roots and the one-shot Wasm continuation. No
 //! interpreter calls back into the other interpreter on the native stack.
 
+use super::jspi;
 use super::*;
 use wasm_exec::{Suspension, Turn, Value as W};
 
@@ -9,6 +10,9 @@ pub(in crate::interpreter) enum WasmStep {
     Done(R),
     Trace(R, R),
     Run(BuiltinFrame, R, Vec<R>),
+    /// Leave the frame until the value is resolved, then resume it with the
+    /// result.
+    Await(R),
 }
 
 enum Phase {
@@ -20,6 +24,9 @@ enum Phase {
     Returned,
     Collected,
     Primitive,
+    /// The function of a suspending import is running. Its result is awaited
+    /// before it returns, or forwarded, as the import's.
+    Suspending,
 }
 
 enum AccessOutcome {
@@ -46,19 +53,26 @@ pub(in crate::interpreter) struct Invocation {
     converted: Vec<W>,
     // Positions of `inputs` that are non-null exception references.
     references: Vec<usize>,
+    /// The stack lines of the functions of a call that trapped.
+    trapped: Vec<String>,
     // A rethrow must use the original JS value, including its identity.
     caught: HashMap<(usize, usize, usize), R>,
     call: Option<Box<Suspension>>,
     pins: Vec<(u32, Value)>,
     roots: Vec<R>,
+    /// The promise of the promising call this is.
+    promise: Option<R>,
+    /// Its frame is off the stack, so it counts for no depth.
+    parked: bool,
 }
 
 impl Drop for Invocation {
     fn drop(&mut self) {
         self.release_stack();
         self.realm.extern_unpin(&self.pins);
-        let depth = &self.realm.wasm.active;
-        depth.set(depth.get() - 1 - self.callers.len());
+        if !self.parked {
+            self.leave();
+        }
     }
 }
 
@@ -137,7 +151,61 @@ impl Invocation {
             call: None,
             pins: vec![],
             roots: vec![],
+            promise: None,
+            parked: false,
+            trapped: Vec::new(),
         }))
+    }
+
+    pub(super) fn stack_lines(&self) -> Result<Vec<String>, Error> {
+        let running = self.call.as_ref().map(|call| (&self.function, call));
+        let callers = self.callers.iter().rev();
+        // A call that trapped is gone; what it was running is still listed.
+        let mut lines = self.trapped.clone();
+        for (function, call) in running
+            .into_iter()
+            .chain(callers.map(|caller| (&caller.function, &caller.call)))
+        {
+            let data = &function.instance;
+            let instance = data.instance.try_borrow().map_err(|_| Error::Heap)?;
+            lines.extend(
+                call.functions(&instance)
+                    .map(|index| data.names.line(index)),
+            );
+        }
+        Ok(lines)
+    }
+
+    pub(super) fn promise_result(&mut self, promise: R) {
+        self.promise = Some(promise);
+        let promising = &self.realm.wasm.promising;
+        promising.set(promising.get() + 1);
+    }
+
+    pub(super) fn promise(&self) -> Option<R> {
+        self.promise.clone()
+    }
+
+    /// Stops counting this invocation as one on the stack.
+    fn leave(&self) {
+        let depth = &self.realm.wasm.active;
+        depth.set(depth.get() - 1 - self.callers.len());
+        if self.promise.is_some() {
+            let promising = &self.realm.wasm.promising;
+            promising.set(promising.get() - 1);
+        }
+    }
+
+    /// Counts it again, when its frame is resumed.
+    fn rejoin(&mut self) {
+        if !self.parked {
+            return;
+        }
+        self.parked = false;
+        let depth = &self.realm.wasm.active;
+        depth.set(depth.get() + 1 + self.callers.len());
+        let promising = &self.realm.wasm.promising;
+        promising.set(promising.get() + 1);
     }
 
     pub(in crate::interpreter) fn global(&self) -> usize {
@@ -155,7 +223,7 @@ impl Invocation {
         if let Some(value) = &self.start_result {
             trace.register(value);
         }
-        for input in self.inputs.iter().chain(&self.roots) {
+        for input in self.inputs.iter().chain(&self.roots).chain(&self.promise) {
             trace.register(input);
         }
     }
@@ -263,12 +331,17 @@ impl Invocation {
                 runtime.gc_write(data, &self.instance, &object, start, items, site)?;
                 return Ok(AccessOutcome::Resume(vec![]));
             }
-            Notify { address, count } => {
+            Notify {
+                memory,
+                address,
+                count,
+            } => {
                 let waiters = data.instance.try_borrow().map_err(|_| Error::Heap)?;
-                let woken = waiters.notify(address, count);
+                let woken = waiters.notify(memory, address, count);
                 return Ok(AccessOutcome::Resume(vec![W::I32(woken)]));
             }
             Wait {
+                memory,
                 address,
                 expected,
                 wide,
@@ -277,7 +350,7 @@ impl Invocation {
                 let registration = {
                     let instance = data.instance.try_borrow().map_err(|_| Error::Heap)?;
                     instance
-                        .register_wait(address, expected, wide, timeout == 0)
+                        .register_wait(memory, address, expected, wide, timeout == 0)
                         .ok_or(Error::Heap)?
                 };
                 let outcome = runtime.wasm_wait(registration, timeout, site)?;
@@ -442,8 +515,16 @@ impl Invocation {
         value: R,
         site: Site<'_>,
     ) -> Result<WasmStep, Error> {
+        self.rejoin();
         self.release_stack();
         let result = self.step(value, site);
+        if matches!(result, Ok(WasmStep::Await(_))) {
+            // What waits is off the stack and charges it nothing.
+            self.leave();
+            self.parked = true;
+            self.realm.extern_settle();
+            return result;
+        }
         let (mut frames, mut slots) = self.caller_usage();
         if let Some(call) = &self.call {
             frames += call.usage().0;
@@ -475,9 +556,16 @@ impl Invocation {
                     &self.instance,
                     self.function.index,
                 )?;
-                return self.invoke(&cell, args);
+                return self.invoke(&cell, args, site);
             }
             Phase::Forwarded => return Ok(WasmStep::Done(value)),
+            Phase::Suspending => {
+                if self.promise.is_none() {
+                    return Err(runtime.wasm_suspend_error(jspi::BETWEEN, site));
+                }
+                self.phase = Phase::Returned;
+                return Ok(WasmStep::Await(value));
+            }
             Phase::Returned => match self.types().len() {
                 0 => {}
                 1 => self.inputs.push(value),
@@ -533,7 +621,7 @@ impl Invocation {
                         Some(
                             realm
                                 .extern_alloc(input.clone())?
-                                .ok_or_else(|| runtime.wasm_refuse(site))?,
+                                .ok_or_else(|| runtime.wasm_out_of_memory(site))?,
                         )
                     };
                     W::ExternRef(handle)
@@ -588,7 +676,12 @@ impl Invocation {
                 };
                 realm.wasm.fuel.set(Some(instance.fuel_left()));
                 result.map_err(|error| match error {
-                    CallError::Trap(trap) => runtime.wasm_trap(trap, site),
+                    CallError::Trap(trap) => {
+                        let names = &self.function.instance.names;
+                        let functions = instance.take_trapped();
+                        self.trapped = functions.iter().map(|&i| names.line(i)).collect();
+                        runtime.wasm_trap(trap, site)
+                    }
                     _ => runtime.wasm_refuse(site),
                 })?
             };
@@ -750,7 +843,7 @@ impl Invocation {
                     self.call = Some(call);
                     self.returning = Some(function.signature.clone());
                     self.phase = Phase::Returned;
-                    return self.invoke(&cell, args);
+                    return self.invoke(&cell, args, site);
                 }
             }
         }
@@ -849,8 +942,25 @@ impl Invocation {
         Ok(false)
     }
 
-    fn invoke(&self, wrapper: &ObjectRef, mut args: Vec<R>) -> Result<WasmStep, Error> {
-        let target = self.realm.held_at(wrapper.0.id, 1)?.ok_or(Error::Heap)?;
+    fn invoke(
+        &mut self,
+        wrapper: &ObjectRef,
+        mut args: Vec<R>,
+        site: Site<'_>,
+    ) -> Result<WasmStep, Error> {
+        let mut target = self.realm.held_at(wrapper.0.id, 1)?.ok_or(Error::Heap)?;
+        if target.object().is_ok_and(ObjectRef::is_suspending_import) {
+            // A binding reached through an export or a table has no Wasm
+            // frame to leave.
+            if self.realm.wasm.promising.get() == 0 || matches!(self.phase, Phase::Forwarded) {
+                return Err(Runtime::new(&self.realm).wasm_suspend_error(jspi::OUTSIDE, site));
+            }
+            self.phase = Phase::Suspending;
+            target = self
+                .realm
+                .held_at(target.object()?.identity(), 1)?
+                .ok_or(Error::Heap)?;
+        }
         args.insert(0, UNDEFINED);
         Ok(WasmStep::Run(
             BuiltinFrame::ForwardBound { construct: false },
@@ -920,7 +1030,7 @@ impl Runtime<'_> {
         } else {
             self.realm()
                 .foreign_function(destination, instance, &function, value.object()?)?
-                .ok_or_else(|| self.wasm_refuse(site))?
+                .ok_or_else(|| self.wasm_out_of_memory(site))?
         };
         Ok(W::FuncRef(Some(index)))
     }

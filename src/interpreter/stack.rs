@@ -1612,6 +1612,12 @@ impl<'a, B: Copy> Stack<'a, B> {
             let caller = self.last_mut().ok_or(Error::Heap)?;
             child.builtin_origin = Some(caller.call_origin(caller.call_site));
             child.global = work.global();
+            // A promising call returns its promise as an async function does.
+            if let Some(promise) = work.promise() {
+                child.async_promise = Some(promise);
+                child.job_callback = true;
+                self.tasks.script_result();
+            }
             child.wasm = Some(work);
             self.push(child);
         }
@@ -2886,7 +2892,17 @@ fn execute_script_inner<B: ScriptHost>(
     }
     outcome?;
     let result = machine.stack.completion.take().ok_or(Error::Heap)??;
-    agents.finish()?;
+    // A module that ends by throwing ends its agents with it, as a script
+    // does: the guard cancels them as it drops, nothing waits for them.
+    let rejected = matches!(main.module_plan.as_deref(), Some(ModulePlan::Graph { .. }))
+        && matches!(
+            &result,
+            RuntimeValue::Object(promise)
+                if matches!(promise.module_evaluation(), Ok(crate::modules::Evaluation::Rejected(_)))
+        );
+    if !rejected {
+        agents.finish()?;
+    }
     if matches!(
         main.module_plan.as_deref(),
         Some(ModulePlan::Graph {
@@ -4118,6 +4134,20 @@ fn drive_in_place<B: ScriptHost>(
                                 stack.tasks.defer_wasm(task);
                             }
                             result
+                        }
+                        Ok(WasmStep::Await(value)) => {
+                            let promise = active.async_promise.clone().ok_or(Error::Heap)?;
+                            active.global = work.global();
+                            active.pc = 0;
+                            active.call_site = 0;
+                            active.dst = Destination::Wasm;
+                            active.wasm = Some(work);
+                            // Only the reaction keeps the frame.
+                            active.parent = None;
+                            stack.retired_words += active.words();
+                            let id = stack.live.pop().ok_or(Error::Heap)?;
+                            stack.tasks.suspend_wasm(&realm, id, value, promise)?;
+                            continue;
                         }
                         Ok(WasmStep::Run(frame, receiver, args)) => {
                             active.global = work.global();

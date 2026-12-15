@@ -185,6 +185,36 @@ pub(crate) enum Op {
     TruncSat(u8),
     /// A wide arithmetic instruction, by its `0xfc` sub-opcode.
     Wide(u8),
+    /// Exchanges memory 0 with memory `n`, so that the instruction between
+    /// two of these works on memory `n`.
+    SelectMemory(u32),
+    /// `memory.copy` from one memory to another.
+    MemoryCopyBetween {
+        destination: u32,
+        source: u32,
+    },
+    /// Makes the 64-bit address, index or length `depth` slots under the top
+    /// into the 32-bit one the next instruction takes, adding `offset`.
+    Narrow {
+        depth: u8,
+        bound: Bound,
+        offset: u64,
+    },
+    /// Sign extends the `i32` result of a 64-bit `memory.grow` or
+    /// `table.grow`.
+    Widen,
+}
+
+/// What a 64-bit operand that does not fit 32 bits means.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Bound {
+    /// Outside of any memory: a trap.
+    Memory,
+    /// Outside of any table: a trap.
+    Table,
+    CallIndirect,
+    /// More growth than there is room for, which fails without trapping.
+    Grow,
 }
 
 /// A protected range excludes every catch arm, including its siblings.
@@ -611,17 +641,22 @@ impl Compiler<'_> {
                 self.emit_vector(Op::Simd(op), 6)
             }
             Shape::Load { .. } => {
-                let offset = self.memory_arg()?;
-                self.emit_vector(Op::SimdLoad { op, offset }, 1)
+                let (memory, offset) = self.memory_arg()?;
+                let offset = self.access(memory, offset, 0)?;
+                self.emit_vector(Op::SimdLoad { op, offset }, 1)?;
+                self.use_memory(memory)
             }
             Shape::Store => {
-                let offset = self.memory_arg()?;
-                self.emit(Op::SimdStore { offset }, 3, 0)
+                let (memory, offset) = self.memory_arg()?;
+                let offset = self.access(memory, offset, 2)?;
+                self.emit(Op::SimdStore { offset }, 3, 0)?;
+                self.use_memory(memory)
             }
             Shape::LoadLane { log2 } | Shape::StoreLane { log2 } => {
                 let store = matches!(shape, Shape::StoreLane { .. });
-                let offset = self.memory_arg()?;
+                let (memory, offset) = self.memory_arg()?;
                 let lane = self.lane()?;
+                let offset = self.access(memory, offset, 2)?;
                 let access = Op::SimdAccessLane {
                     store,
                     log2,
@@ -629,10 +664,11 @@ impl Compiler<'_> {
                     offset,
                 };
                 if store {
-                    self.emit(access, 3, 0)
+                    self.emit(access, 3, 0)?;
                 } else {
-                    self.emit_vector(access, 3)
+                    self.emit_vector(access, 3)?;
                 }
+                self.use_memory(memory)
             }
             Shape::Extract { .. } => {
                 let lane = self.lane()?;
@@ -789,13 +825,71 @@ impl Compiler<'_> {
         Ok((count(ty.params.len())?, count(ty.results.len())?))
     }
 
-    fn memory_arg(&mut self) -> Res<u32> {
-        // Bit 6 of the alignment says a memory index follows it. There is one
-        // memory, so the index is zero, but it must still be consumed.
-        if self.var_u32()? & (1 << 6) != 0 {
-            self.var_u32()?;
+    /// The memory and offset of an access. Bit 6 of the alignment says a
+    /// memory index follows it.
+    fn memory_arg(&mut self) -> Res<(u32, u64)> {
+        let memory = if self.var_u32()? & (1 << 6) != 0 {
+            self.var_u32()?
+        } else {
+            0
+        };
+        let offset = self
+            .reader
+            .parse_var_uint64()
+            .ok_or_else(|| inconsistent("memory offset"))?;
+        Ok((memory, offset))
+    }
+
+    fn wide_memory(&self, memory: u32) -> bool {
+        let memory = self.env.module.memories.get(memory as usize);
+        memory.is_some_and(|m| m.is_64)
+    }
+
+    fn wide_table(&self, table: u32) -> bool {
+        let table = self.env.module.tables.get(table as usize);
+        table.is_some_and(|t| t.limits.is_64)
+    }
+
+    /// Selects memory `memory` for the instruction that follows, or puts the
+    /// selection back after it.
+    fn use_memory(&mut self, memory: u32) -> Res<()> {
+        if memory == 0 {
+            return Ok(());
         }
-        self.var_u32()
+        self.emit(Op::SelectMemory(memory), 0, 0)
+    }
+
+    fn narrow(&mut self, depth: u8, bound: Bound) -> Res<()> {
+        self.emit(
+            Op::Narrow {
+                depth,
+                bound,
+                offset: 0,
+            },
+            0,
+            0,
+        )
+    }
+
+    /// What an access of `memory` with the address `depth` slots under the
+    /// top needs before it. Returns the offset the access itself carries;
+    /// [`use_memory`](Self::use_memory) follows the access.
+    fn access(&mut self, memory: u32, offset: u64, depth: u8) -> Res<u32> {
+        self.use_memory(memory)?;
+        if self.wide_memory(memory) {
+            let bound = Bound::Memory;
+            self.emit(
+                Op::Narrow {
+                    depth,
+                    bound,
+                    offset,
+                },
+                0,
+                0,
+            )?;
+            return Ok(0);
+        }
+        u32::try_from(offset).map_err(|_| inconsistent("memory offset"))
     }
 
     fn open(&mut self, kind: Kind, params: u32, results: u32) -> Res<()> {
@@ -1044,6 +1138,9 @@ impl Compiler<'_> {
                 let params = u32::try_from(ty.params.len()).map_err(|_| inconsistent("params"))?;
                 let results =
                     u32::try_from(ty.results.len()).map_err(|_| inconsistent("results"))?;
+                if table.is_some_and(|table| self.wide_table(table)) {
+                    self.narrow(0, Bound::CallIndirect)?;
+                }
                 self.emit(
                     Op::CallIndirect {
                         ty: id,
@@ -1117,33 +1214,48 @@ impl Compiler<'_> {
             }
             0x25 => {
                 let table = self.var_u32()?;
+                if self.wide_table(table) {
+                    self.narrow(0, Bound::Table)?;
+                }
                 self.emit(Op::TableGet(table), 1, 1)?;
             }
             0x26 => {
                 let table = self.var_u32()?;
+                if self.wide_table(table) {
+                    self.narrow(1, Bound::Table)?;
+                }
                 self.emit(Op::TableSet(table), 2, 0)?;
             }
             0x28..=0x35 => {
-                let offset = self.memory_arg()?;
+                let (memory, offset) = self.memory_arg()?;
+                let offset = self.access(memory, offset, 0)?;
                 self.emit(Op::Load { op, offset }, 1, 1)?;
+                self.use_memory(memory)?;
             }
             0x36..=0x3e => {
-                let offset = self.memory_arg()?;
+                let (memory, offset) = self.memory_arg()?;
+                let offset = self.access(memory, offset, 1)?;
                 self.emit(Op::Store { op, offset }, 2, 0)?;
+                self.use_memory(memory)?;
             }
-            0x3f | 0x40 => {
-                let memory = self
-                    .reader
-                    .parse_uint8()
-                    .ok_or_else(|| inconsistent("memory index"))?;
-                if memory != 0 {
-                    return Err(inconsistent("memory index"));
+            0x3f => {
+                let memory = self.var_u32()?;
+                self.use_memory(memory)?;
+                self.emit(Op::MemorySize, 0, 1)?;
+                self.use_memory(memory)?;
+            }
+            0x40 => {
+                let memory = self.var_u32()?;
+                let wide = self.wide_memory(memory);
+                self.use_memory(memory)?;
+                if wide {
+                    self.narrow(0, Bound::Grow)?;
                 }
-                if op == 0x3f {
-                    self.emit(Op::MemorySize, 0, 1)?;
-                } else {
-                    self.emit(Op::MemoryGrow, 1, 1)?;
+                self.emit(Op::MemoryGrow, 1, 1)?;
+                if wide {
+                    self.emit(Op::Widen, 0, 0)?;
                 }
+                self.use_memory(memory)?;
             }
             0x41 => {
                 let value = self
@@ -1408,7 +1520,7 @@ impl Compiler<'_> {
             let _ = self.reader.parse_uint8();
             return Ok(());
         }
-        let offset = self.memory_arg()?;
+        let (memory, offset) = self.memory_arg()?;
         let (pops, pushes) = match atomic.kind {
             AtomicKind::Load => (1, 1),
             AtomicKind::Store => (2, 0),
@@ -1416,7 +1528,9 @@ impl Compiler<'_> {
             AtomicKind::CompareExchange | AtomicKind::Wait => (3, 1),
             AtomicKind::Fence => (0, 0),
         };
-        self.emit(Op::Atomic { atomic, offset }, pops, pushes)
+        let offset = self.access(memory, offset, (pops as u8).saturating_sub(1))?;
+        self.emit(Op::Atomic { atomic, offset }, pops, pushes)?;
+        self.use_memory(memory)
     }
 
     fn function_arity(&self, function: u32) -> Res<(u32, u32)> {
@@ -1442,35 +1556,56 @@ impl Compiler<'_> {
             21 | 22 => self.emit(Op::Wide(sub as u8), 2, 2),
             8 => {
                 let segment = self.var_u32()?;
-                let memory = self
-                    .reader
-                    .parse_uint8()
-                    .ok_or_else(|| inconsistent("memory index"))?;
-                if memory != 0 {
-                    return Err(inconsistent("memory index"));
+                let memory = self.var_u32()?;
+                self.use_memory(memory)?;
+                if self.wide_memory(memory) {
+                    self.narrow(2, Bound::Memory)?;
                 }
-                self.emit(Op::MemoryInit(segment), 3, 0)
+                self.emit(Op::MemoryInit(segment), 3, 0)?;
+                self.use_memory(memory)
             }
             9 => {
                 let segment = self.var_u32()?;
                 self.emit(Op::DataDrop(segment), 0, 0)
             }
             10 => {
-                let (a, b) = (self.reader.parse_uint8(), self.reader.parse_uint8());
-                if a != Some(0) || b != Some(0) {
-                    return Err(inconsistent("memory index"));
+                let (destination, source) = (self.var_u32()?, self.var_u32()?);
+                let (to, from) = (self.wide_memory(destination), self.wide_memory(source));
+                for (depth, wide) in [(2, to), (1, from), (0, to && from)] {
+                    if wide {
+                        self.narrow(depth, Bound::Memory)?;
+                    }
                 }
-                self.emit(Op::MemoryCopy, 3, 0)
+                if destination != source {
+                    return self.emit(
+                        Op::MemoryCopyBetween {
+                            destination,
+                            source,
+                        },
+                        3,
+                        0,
+                    );
+                }
+                self.use_memory(destination)?;
+                self.emit(Op::MemoryCopy, 3, 0)?;
+                self.use_memory(destination)
             }
             11 => {
-                if self.reader.parse_uint8() != Some(0) {
-                    return Err(inconsistent("memory index"));
+                let memory = self.var_u32()?;
+                self.use_memory(memory)?;
+                if self.wide_memory(memory) {
+                    self.narrow(2, Bound::Memory)?;
+                    self.narrow(0, Bound::Memory)?;
                 }
-                self.emit(Op::MemoryFill, 3, 0)
+                self.emit(Op::MemoryFill, 3, 0)?;
+                self.use_memory(memory)
             }
             12 => {
                 let element = self.var_u32()?;
                 let table = self.var_u32()?;
+                if self.wide_table(table) {
+                    self.narrow(2, Bound::Table)?;
+                }
                 self.emit(Op::TableInit { element, table }, 3, 0)
             }
             13 => {
@@ -1480,6 +1615,12 @@ impl Compiler<'_> {
             14 => {
                 let destination = self.var_u32()?;
                 let source = self.var_u32()?;
+                let (to, from) = (self.wide_table(destination), self.wide_table(source));
+                for (depth, wide) in [(2, to), (1, from), (0, to && from)] {
+                    if wide {
+                        self.narrow(depth, Bound::Table)?;
+                    }
+                }
                 self.emit(
                     Op::TableCopy {
                         destination,
@@ -1491,7 +1632,15 @@ impl Compiler<'_> {
             }
             15 => {
                 let table = self.var_u32()?;
-                self.emit(Op::TableGrow(table), 2, 1)
+                let wide = self.wide_table(table);
+                if wide {
+                    self.narrow(0, Bound::Grow)?;
+                }
+                self.emit(Op::TableGrow(table), 2, 1)?;
+                if wide {
+                    self.emit(Op::Widen, 0, 0)?;
+                }
+                Ok(())
             }
             16 => {
                 let table = self.var_u32()?;
@@ -1499,6 +1648,10 @@ impl Compiler<'_> {
             }
             17 => {
                 let table = self.var_u32()?;
+                if self.wide_table(table) {
+                    self.narrow(2, Bound::Table)?;
+                    self.narrow(0, Bound::Table)?;
+                }
                 self.emit(Op::TableFill(table), 3, 0)
             }
             _ => Err(unsupported("extended opcode")),

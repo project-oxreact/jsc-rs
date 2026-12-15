@@ -121,8 +121,13 @@ mod linux {
                 return None;
             }
             // jscSource decodes the entire resource as Latin-1 if UTF-8 fails.
-            let source = String::from_utf8(source)
-                .unwrap_or_else(|err| err.into_bytes().into_iter().map(char::from).collect());
+            // The bytes of a WebAssembly module are never text.
+            let source = if source.starts_with(b"\0asm") {
+                source.into_iter().map(char::from).collect()
+            } else {
+                String::from_utf8(source)
+                    .unwrap_or_else(|err| err.into_bytes().into_iter().map(char::from).collect())
+            };
             Some((self.prefix.join(path).to_str()?.into(), source))
         }
     }

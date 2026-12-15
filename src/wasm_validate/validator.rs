@@ -104,6 +104,8 @@ pub(crate) fn constant_expression(
     let context = Context {
         module,
         declared: Vec::new(),
+        legacy: Default::default(),
+        modern: Default::default(),
     };
     let mut validator = Validator::new(&context, bytes, 0, Sig::Value(expected));
     validator.constant = true;
@@ -116,6 +118,9 @@ pub(super) struct Context<'m, 'a> {
     /// Functions `ref.func` may name: those that appear in an export, a global
     /// initializer or an element segment.
     declared: Vec<u64>,
+    /// Which of the exception handling proposals the bodies have used.
+    legacy: std::cell::Cell<bool>,
+    modern: std::cell::Cell<bool>,
 }
 
 impl<'m, 'a> Context<'m, 'a> {
@@ -150,7 +155,17 @@ impl<'m, 'a> Context<'m, 'a> {
                 }
             }
         }
-        Context { module, declared }
+        Context {
+            module,
+            declared,
+            legacy: Default::default(),
+            modern: Default::default(),
+        }
+    }
+
+    /// Whether the bodies validated so far used both `try` and `try_table`.
+    pub(super) fn mixes_exception_handling(&self) -> bool {
+        self.legacy.get() && self.modern.get()
     }
 
     fn is_declared(&self, index: u32) -> bool {
@@ -418,6 +433,18 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
         Ok(())
     }
 
+    /// The type of an address into memory `index`, which exists.
+    fn memory_address(&self, index: u32) -> Ty {
+        let memory = self.module.memories.get(index as usize);
+        address_type(memory.is_some_and(|m| m.is_64))
+    }
+
+    /// The type of an index into table `index`, which exists.
+    fn table_address(&self, index: u32) -> Ty {
+        let table = self.module.tables.get(index as usize);
+        address_type(table.is_some_and(|t| t.limits.is_64))
+    }
+
     fn element_index(&mut self) -> Res<u32> {
         let index = self.var_u32("can't parse element index")?;
         let count = self.module.elements.len();
@@ -498,7 +525,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
 
     /// The `memarg` of a load or store. The messages differ between reachable
     /// and unreachable code, which `reachable` selects.
-    fn memarg(&mut self, op: &MemoryOp, reachable: bool) -> Res<()> {
+    fn memarg(&mut self, op: &MemoryOp, reachable: bool) -> Res<Ty> {
         let verb = if op.is_store { "store" } else { "load" };
         if self.module.memories.is_empty() {
             return Err(if reachable {
@@ -525,7 +552,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
         let has_memory_index = alignment & (1 << 6) != 0;
         alignment &= 0b11_1111;
         let memory = if has_memory_index {
-            self.memory_index()? as usize
+            self.memory_index()?
         } else {
             0
         };
@@ -545,11 +572,18 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                 )
             }));
         }
+        self.memory_offset(memory)?;
+        Ok(self.memory_address(memory))
+    }
+
+    /// The offset of a `memarg`: a `u64` whatever the memory, whose value an
+    /// `i32` memory restricts.
+    fn memory_offset(&mut self, memory: u32) -> Res<()> {
         let offset = self
             .reader
             .parse_var_uint64()
             .ok_or_else(|| self.malformed("can't get memory offset"))?;
-        if memory < self.module.memories.len() && offset > u64::from(u32::MAX) {
+        if self.memory_address(memory) == Ty::I32 && offset > u64::from(u32::MAX) {
             return Err(self.invalid(format!(
                 "memory offset {offset} is out of range for an i32 memory"
             )));
@@ -695,6 +729,26 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
         Ok(())
     }
 
+    /// The engine's interpreter records how many values a taken branch drops
+    /// in sixteen bits, and refuses a module that needs more.
+    fn check_discard(&self, control: usize) -> Res<()> {
+        let arity = self.branch_arity(control);
+        let dropped = self
+            .stack
+            .len()
+            .saturating_sub(self.controls[control].begin)
+            .saturating_sub(arity);
+        if dropped > usize::from(u16::MAX) {
+            let mut error = self.invalid(format!(
+                "Branch target would discard too many stack values: {dropped} max: {}",
+                u16::MAX
+            ));
+            error.kind = ErrorKind::Compile;
+            return Err(error);
+        }
+        Ok(())
+    }
+
     /// Closes the innermost block: its results must be on the stack.
     fn end_block_and_check_results(&mut self, control: &Control) -> Res<()> {
         self.check_results_and_widen(control.sig)?;
@@ -818,6 +872,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             }
             0x1f => self.try_table()?,
             0x06 => {
+                self.context.legacy.set(true);
                 let sig = self.block_type("can't get try's signature")?;
                 self.check_arguments_and_widen(sig)?;
                 self.enter(Kind::Try, sig);
@@ -1016,6 +1071,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
     }
 
     fn try_table(&mut self) -> Res<()> {
+        self.context.modern.set(true);
         let sig = self.block_type("can't get try_table's signature")?;
         self.check_arguments_and_widen(sig)?;
         let count = self.var_u32("can't get the number of catch statements for try_table")?;
@@ -1235,6 +1291,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
         }
         let control = self.controls.len() - 1 - target as usize;
         self.check_branch_target(control, is_br_if)?;
+        self.check_discard(control)?;
         Ok(if is_br_if {
             Flow::Next
         } else {
@@ -1306,8 +1363,10 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                 )));
             }
             self.check_branch_target(control, false)?;
+            self.check_discard(control)?;
         }
-        self.check_branch_target(default, false)
+        self.check_branch_target(default, false)?;
+        self.check_discard(default)
     }
 
     fn call(&mut self) -> Res<()> {
@@ -1395,7 +1454,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
     /// them against `callee`. Both `call_indirect` and `return_call_indirect`
     /// go through WebKit's `parseCallIndirectBody`, so both report these
     /// failures as `call_indirect`.
-    fn check_indirect_arguments(&mut self, callee: Sig) -> Res<()> {
+    fn check_indirect_arguments(&mut self, callee: Sig, table: u32) -> Res<()> {
         let arguments = self.param_count(callee) + 1;
         let available = self.stack.len() - self.begin;
         if arguments > available {
@@ -1404,10 +1463,12 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             )));
         }
         let index = self.stack[self.stack.len() - 1];
-        if index != Ty::I32 {
+        let address = self.table_address(table);
+        if index != address {
             return Err(self.invalid(format!(
-                "call_indirect index to type {} expected I32",
-                index.kind()
+                "call_indirect index to type {} expected {}",
+                index.kind(),
+                address.kind()
             )));
         }
         for i in 1..arguments {
@@ -1426,9 +1487,9 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
     }
 
     fn call_indirect(&mut self) -> Res<()> {
-        let (signature, _table) = self.call_indirect_immediates()?;
+        let (signature, table) = self.call_indirect_immediates()?;
         let sig = Sig::Type(signature as usize);
-        self.check_indirect_arguments(sig)?;
+        self.check_indirect_arguments(sig, table)?;
         for i in 0..self.result_count(sig) {
             self.push(self.result(sig, i));
         }
@@ -1442,9 +1503,9 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
     /// the following code is unreachable.
     fn return_call_indirect(&mut self) -> Res<Flow> {
         self.require(Feature::TailCalls, "wasm tail calls are not enabled")?;
-        let (signature, _table) = self.call_indirect_immediates()?;
+        let (signature, table) = self.call_indirect_immediates()?;
         let callee = Sig::Type(signature as usize);
-        self.check_indirect_arguments(callee)?;
+        self.check_indirect_arguments(callee, table)?;
         self.check_tail_results(callee, "indirect")?;
         Ok(Flow::Unreachable)
     }
@@ -1530,8 +1591,13 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
     /// `return_call_ref`.
     fn ref_signature_index(&mut self) -> Res<u32> {
         let signature = self.var_u32("can't get call_ref's signature index")?;
-        if !self.module.is_func_type(signature) {
+        if signature as usize >= self.module.type_defs.len() {
             return Err(self.invalid(format!("call_ref index {signature} is out of bounds")));
+        }
+        if !self.module.is_func_type(signature) {
+            return Err(self.invalid(format!(
+                "invalid type index (not a function signature) for call_ref, got {signature}"
+            )));
         }
         Ok(signature)
     }
@@ -1684,10 +1750,12 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
     fn table_get(&mut self) -> Res<()> {
         let table = self.table_index()?;
         let index = self.pop("table.get")?;
-        if index != Ty::I32 {
+        let address = self.table_address(table);
+        if index != address {
             return Err(self.invalid(format!(
-                "table.get index to type {} expected I32",
-                index.describe()
+                "table.get index to type {} expected {}",
+                index.describe(),
+                address.describe()
             )));
         }
         self.push(self.table_element(table));
@@ -1698,10 +1766,12 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
         let table = self.table_index()?;
         let value = self.pop("table.set")?;
         let index = self.pop("table.set")?;
-        if index != Ty::I32 {
+        let address = self.table_address(table);
+        if index != address {
             return Err(self.invalid(format!(
-                "table.set index to type {} expected I32",
-                index.describe()
+                "table.set index to type {} expected {}",
+                index.describe(),
+                address.describe()
             )));
         }
         let element = self.table_element(table);
@@ -1719,12 +1789,12 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
         let Some(access) = opcodes::memory(op) else {
             return Err(self.malformed(format!("invalid opcode {op}")));
         };
-        self.memarg(access, true)?;
+        let address = self.memarg(access, true)?;
         let value_type = num_type(access.value);
         if access.is_store {
             let value = self.pop("store value")?;
             let pointer = self.pop("store pointer")?;
-            if pointer != Ty::I32 {
+            if pointer != address {
                 return Err(self.invalid(format!("{} pointer type mismatch", access.name)));
             }
             if value != value_type {
@@ -1732,7 +1802,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             }
         } else {
             let pointer = self.pop("load pointer")?;
-            if pointer != Ty::I32 {
+            if pointer != address {
                 return Err(self.invalid(format!("{} pointer type mismatch", access.name)));
             }
             self.push(value_type);
@@ -1746,8 +1816,8 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                 self.malformed("current_memory is only valid if a memory is defined or imported")
             );
         }
-        self.memory_index()?;
-        self.push(Ty::I32);
+        let memory = self.memory_index()?;
+        self.push(self.memory_address(memory));
         Ok(())
     }
 
@@ -1757,15 +1827,19 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                 self.malformed("grow_memory is only valid if a memory is defined or imported")
             );
         }
-        self.memory_index()?;
-        let delta = self.pop("expect an i32 argument to grow_memory on the stack")?;
-        if delta != Ty::I32 {
+        let memory = self.memory_index()?;
+        let address = self.memory_address(memory);
+        let name = if address == Ty::I64 { "i64" } else { "i32" };
+        let delta = self.pop(&format!(
+            "expect an {name} argument to grow_memory on the stack"
+        ))?;
+        if delta != address {
             return Err(self.invalid(format!(
-                "grow_memory with non-i32 delta argument has type: {}",
+                "grow_memory with non-{name} delta argument has type: {}",
                 delta.describe()
             )));
         }
-        self.push(Ty::I32);
+        self.push(address);
         Ok(())
     }
 
@@ -1812,6 +1886,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                 self.push(refined);
             }
             self.check_branch_target(target, true)?;
+            self.check_discard(target)?;
             if op == 0xd6 {
                 self.stack.pop();
                 return Ok(());
@@ -1871,14 +1946,14 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             8 => {
                 // memory.init
                 self.data_segment_index()?;
-                self.memory_index()?;
+                let memory = self.memory_index()?;
                 self.require_memory()?;
-                self.pop_three_i32(
+                self.pop_three(
                     "memory.init",
                     [
-                        "memory.init dst address",
-                        "memory.init src address",
-                        "memory.init length",
+                        ("memory.init dst address", self.memory_address(memory)),
+                        ("memory.init src address", Ty::I32),
+                        ("memory.init length", Ty::I32),
                     ],
                 )?;
             }
@@ -1887,28 +1962,31 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             }
             10 => {
                 // memory.copy
-                self.memory_index()?;
-                self.memory_index()?;
+                let destination = self.memory_index()?;
+                let source = self.memory_index()?;
                 self.require_memory()?;
-                self.pop_three_i32(
+                let to = self.memory_address(destination);
+                let from = self.memory_address(source);
+                self.pop_three(
                     "memory.copy",
                     [
-                        "memory.copy dstAddress",
-                        "memory.copy targetValue",
-                        "memory.copy size",
+                        ("memory.copy dstAddress", to),
+                        ("memory.copy targetValue", from),
+                        ("memory.copy size", narrower(to, from)),
                     ],
                 )?;
             }
             11 => {
                 // memory.fill
                 self.require_memory()?;
-                self.memory_index()?;
-                self.pop_three_i32(
+                let memory = self.memory_index()?;
+                let address = self.memory_address(memory);
+                self.pop_three(
                     "memory.fill",
                     [
-                        "memory.fill dstAddress",
-                        "memory.fill targetValue",
-                        "memory.fill size",
+                        ("memory.fill dstAddress", address),
+                        ("memory.fill targetValue", Ty::I32),
+                        ("memory.fill size", address),
                     ],
                 )?;
             }
@@ -1925,12 +2003,12 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                         element_type.describe()
                     )));
                 }
-                self.pop_three_i32(
+                self.pop_three(
                     "table.init",
                     [
-                        "table.init dst_offset",
-                        "table.init src_offset",
-                        "table.init length",
+                        ("table.init dst_offset", self.table_address(table)),
+                        ("table.init src_offset", Ty::I32),
+                        ("table.init length", Ty::I32),
                     ],
                 )?;
             }
@@ -1952,12 +2030,14 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                         destination_type.describe()
                     )));
                 }
-                self.pop_three_i32(
+                let to = self.table_address(destination);
+                let from = self.table_address(source);
+                self.pop_three(
                     "table.copy",
                     [
-                        "table.copy dst_offset",
-                        "table.copy src_offset",
-                        "table.copy length",
+                        ("table.copy dst_offset", to),
+                        ("table.copy src_offset", from),
+                        ("table.copy length", narrower(to, from)),
                     ],
                 )?;
             }
@@ -1974,17 +2054,19 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                         fill.describe()
                     )));
                 }
-                if delta != Ty::I32 {
+                let address = self.table_address(table);
+                if delta != address {
+                    let name = if address == Ty::I64 { "i64" } else { "i32" };
                     return Err(self.invalid(format!(
-                        "table.grow expects an i32 delta value, got {}",
+                        "table.grow expects an {name} delta value, got {}",
                         delta.describe()
                     )));
                 }
-                self.push(Ty::I32);
+                self.push(address);
             }
             16 => {
-                self.table_index()?;
-                self.push(Ty::I32);
+                let table = self.table_index()?;
+                self.push(self.table_address(table));
             }
             17 => {
                 // table.fill
@@ -2000,15 +2082,18 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                         fill.describe()
                     )));
                 }
-                if offset != Ty::I32 {
+                let address = self.table_address(table);
+                if offset != address {
                     return Err(self.invalid(format!(
-                        "table.fill expects an I32 offset value, got {}",
+                        "table.fill expects an {} offset value, got {}",
+                        address.describe(),
                         offset.describe()
                     )));
                 }
-                if count != Ty::I32 {
+                if count != address {
                     return Err(self.invalid(format!(
-                        "table.fill expects an I32 count value, got {}",
+                        "table.fill expects an {} count value, got {}",
+                        address.describe(),
                         count.describe()
                     )));
                 }
@@ -2068,17 +2153,19 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
         Ok(())
     }
 
-    /// Pops the three `i32` operands of a bulk memory or table instruction,
-    /// the last one first. `names` are the operands from the deepest.
-    fn pop_three_i32(&mut self, instruction: &str, names: [&str; 3]) -> Res<()> {
+    /// Pops the three operands of a bulk memory or table instruction, the
+    /// last one first. `operands` names them and their types from the deepest.
+    fn pop_three(&mut self, instruction: &str, operands: [(&str, Ty); 3]) -> Res<()> {
         let third = self.pop(instruction)?;
         let second = self.pop(instruction)?;
         let first = self.pop(instruction)?;
-        for (value, name) in [(first, names[0]), (second, names[1]), (third, names[2])] {
-            if value != Ty::I32 {
-                return Err(
-                    self.invalid(format!("{name} to type {} expected I32", value.describe()))
-                );
+        for (value, (name, expected)) in [first, second, third].into_iter().zip(operands) {
+            if value != expected {
+                return Err(self.invalid(format!(
+                    "{name} to type {} expected {}",
+                    value.describe(),
+                    expected.describe()
+                )));
             }
         }
         Ok(())
@@ -2321,5 +2408,19 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             _ => return Err(self.malformed(format!("invalid extended 0xfc op {op}"))),
         }
         Ok(())
+    }
+}
+
+/// The type of an address or index into a memory or table.
+fn address_type(is_64: bool) -> Ty {
+    if is_64 { Ty::I64 } else { Ty::I32 }
+}
+
+/// The type of a length between memories or tables of these address types.
+fn narrower(a: Ty, b: Ty) -> Ty {
+    if a == Ty::I64 && b == Ty::I64 {
+        Ty::I64
+    } else {
+        Ty::I32
     }
 }
