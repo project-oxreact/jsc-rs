@@ -443,9 +443,7 @@ pub(crate) fn call(
                             .map(boolean);
                     }
                     // A namespace answers the store itself, without a read.
-                    if space
-                        .is_module_namespace(step)
-                        .map_err(|_| Error::Heap)?
+                    if space.is_module_namespace(step).map_err(|_| Error::Heap)?
                         || space
                             .get_own_property(step, &property)
                             .map_err(|_| Error::Heap)?

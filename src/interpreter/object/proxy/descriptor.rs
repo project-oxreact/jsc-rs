@@ -3,8 +3,8 @@
 // See ../../WEBKIT-LICENSES.
 
 use super::{
-    ClosureTrace, Completion, Error, Kind, ObjectRef, Property, R, Runtime, Site, Trap,
-    Word, builtins, unsupported,
+    ClosureTrace, Completion, Error, Kind, ObjectRef, Property, R, Runtime, Site, Trap, Word,
+    builtins, unsupported,
 };
 use crate::interpreter::object::{Realm, define_property};
 use crate::objects::Value;
