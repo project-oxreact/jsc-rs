@@ -1083,6 +1083,16 @@ impl Compiler<'_> {
             {
                 false
             }
+            // `String.prototype` has none of these, so the call of the missing
+            // property throws like any other.
+            ExprKind::String(_)
+                if matches!(
+                    Self::spelled_key(p, property).as_deref(),
+                    Some("keys" | "values" | "entries")
+                ) =>
+            {
+                false
+            }
             // The HTML methods are real functions of the prototype.
             ExprKind::String(_)
                 if Self::spelled_key(p, property).is_some_and(|key| {

@@ -1557,7 +1557,13 @@ impl ObjectRef {
     }
 
     pub(crate) fn has_typed_intrinsics(&self) -> bool {
-        self.is_typed() && self.0.realm.prototypes().is_ok_and(|p| p.buffers.is_some())
+        self.is_typed() && self.has_real_prototypes()
+    }
+
+    /// Whether this object's realm has real prototypes, so that a name it does
+    /// not have is simply missing.
+    pub(crate) fn has_real_prototypes(&self) -> bool {
+        self.0.realm.prototypes().is_ok_and(|p| p.buffers.is_some())
     }
 
     pub(crate) fn has_view_intrinsics(&self) -> bool {

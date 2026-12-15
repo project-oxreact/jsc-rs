@@ -1000,6 +1000,7 @@ fn virtual_method(receiver: &RuntimeValue, key: &RuntimeValue) -> Option<Host> {
         Host::CollectionMethod(method) => method == CollectionMethod::Set && typed,
         Host::CollectionIterator(method) => {
             receiver.collection_kind().is_none()
+                && !object.is_some_and(|o| o.has_real_prototypes())
                 && matches!(method.receiver(receiver), Receiver::Valid)
         }
         Host::Date(_) => false,
