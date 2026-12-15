@@ -13,7 +13,10 @@ at `6468bf53e0a3a1fb364fc0bd894b35dbc50af01b`. The Rust build used the
 locked toolchain, all Cargo features and the standard release profile.
 The comparison ran with `TZ=UTC` and `LC_ALL=C.UTF-8`.
 
-## Remaining work
+The [final ledger](tasks-final.tsv) and [WebAssembly review](wasm-review.md)
+record the subsequent verification of the four tasks below.
+
+## Remaining work at this checkpoint
 
 | Task | What still needs verification |
 | --- | --- |

@@ -1,0 +1,26 @@
+program	auto_native	auto_evaluator	forced_native	forced_evaluator	off_native	off_evaluator
+control	2545	0	2545	0	0	0
+calls	33	0	33	0	0	0
+parametric	34	0	34	0	0	0
+variables	20	10	20	10	0	0
+tables	195	27	195	27	0	0
+memory loads and stores	518	0	518	0	0	0
+bulk memory	175	27	175	27	0	0
+numeric operators	17068	0	17068	0	0	0
+conversions	1255	0	1255	0	0	0
+sign extension	169	0	169	0	0	0
+references	27	0	279	0	0	0
+typed function references	52	0	52	0	0	0
+tail calls	2400303	0	2400303	0	0	0
+multiple values	78	0	78	0	0	0
+GC structs	0	0	171	5	0	0
+GC arrays	0	0	994	0	0	0
+casts and i31	41	0	673	0	0	0
+legacy exceptions	0	0	32	0	0	0
+exception references	0	0	20	0	0	0
+SIMD	2427	0	2807	85	0	0
+atomics	0	5	322	5	0	0
+multiple memories	206	34	206	34	0	0
+64-bit memories and tables	179	5	179	5	0	0
+string builtins	201	5	201	5	0	0
+promise integration	65	0	65	0	0	0

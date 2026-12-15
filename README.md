@@ -8,12 +8,12 @@ realm in a Rust or C application. The default build enables
 [automatic JIT execution](#execution-modes) on Linux x86-64 and includes
 the WebAssembly B3 tier. It runs without WebKit or external Rust crates.
 
-**Porting status at `e918c233`** · 39 of 40 tasks verified. WebAssembly
-verification is still in progress. The [earlier integration results](tools/parity/results/port4/README.md)
-record selected correctness and performance comparisons against C++ JSC.
+**Porting status** · All [40 tasks in the original plan](tools/parity/results/port4/tasks-final.tsv)
+have been verified. The [WebAssembly review](tools/parity/results/port4/wasm-review.md)
+records the final checks and remaining failures.
 Full compatibility remains open. Use trusted inputs only.
 
-[Quick start](#quick-start) · [Execution modes](#execution-modes) · [Modules](#modules) · [Engine overview](#engine-overview) · [Embedding](#embedding) · [Testing](#testing) · [Results](tools/parity/results/port4/README.md) · [Licensing](#licensing)
+[Quick start](#quick-start) · [Execution modes](#execution-modes) · [Modules](#modules) · [Engine overview](#engine-overview) · [Embedding](#embedding) · [Testing](#testing) · [Results](tools/parity/results/port4/wasm-review.md) · [Licensing](#licensing)
 
 ## Quick start
 
@@ -243,9 +243,10 @@ five execution modes and runs thirteen paired C clients. The
 [offline Test262 runner](tools/parity/port3/README.md) reads the pinned
 WebKit checkout. A single file can contribute multiple execution variants.
 
-The [integration checkpoint](tools/parity/results/port4/README.md)
+The [earlier integration checkpoint](tools/parity/results/port4/README.md)
 records the tested revision, paired timings, selected Test262 results
-and outstanding tasks. The [earlier full Test262 comparison](tools/parity/results/port3/README.md)
+and tasks open at that point. The [WebAssembly review](tools/parity/results/port4/wasm-review.md)
+includes the final affected Test262 selection. The [full Test262 comparison](tools/parity/results/port3/README.md)
 covers a different revision. See the [completion plan](tools/parity/port3/PLAN.md)
 for the broader release criteria.
 
