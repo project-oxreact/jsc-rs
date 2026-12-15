@@ -436,10 +436,10 @@ impl Plan {
     }
 }
 /// How many instructions a loop needs for each one it sends to the dispatcher
-/// before machine code around them pays for entering and leaving it. Measured:
-/// a transition between a block and the dispatcher costs about what
-/// interpreting five instructions does.
-const INSTRUCTIONS_PER_STEP: usize = 8;
+/// before machine code around them pays for entering and leaving it. Measured
+/// in release shells: a loop of 11 instructions with one atomic ran 5% slower
+/// compiled than interpreted, one of 16 ran 7% faster.
+const INSTRUCTIONS_PER_STEP: usize = 12;
 
 /// Whether every innermost loop, or the whole body if there is none, hands the
 /// dispatcher so much that compiling it would slow it down. Loads, stores and

@@ -96,7 +96,7 @@ fn cases() -> Vec<Case> {
         case(
             "lane operations",
             body(format!("{ZERO}, 0x20,0, 0xfd,0x1c,1, 0xfd,0x1b,1, 0x1a,")),
-            Enters,
+            Dense,
         ),
         with(
             "locals: [1,1,0x7b],",
@@ -167,7 +167,7 @@ fn cases() -> Vec<Case> {
         ),
         with(
             "types: [[0x5e,0x7f,1]],",
-            case("array", "0x20,0, 0x41,2, 0xfb,6,1, 0xfb,15, 0x1a,", Enters),
+            case("array", "0x20,0, 0x41,2, 0xfb,6,1, 0xfb,15, 0x1a,", Dense),
         ),
         with(
             "global: [1,0x7b,1, 0xfd,0x0c,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0x0b],",
