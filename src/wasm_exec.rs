@@ -904,6 +904,7 @@ fn evaluate<E>(
     module: &wasm_module::Module<'_>,
     expr: ConstExpr,
     globals: &[Rc<Cell<u64>>],
+    highs: &[Option<Rc<Cell<u64>>>],
     functions: usize,
     fail: &dyn Fn(InstantiateError) -> E,
     allocate: &mut Allocate<'_, E>,
@@ -944,7 +945,13 @@ fn evaluate<E>(
                     ConstOp::F32(bits) => stack.push(u64::from(bits)),
                     ConstOp::F64(bits) => stack.push(bits),
                     ConstOp::V128(low, high) => stack.extend([low, high]),
-                    ConstOp::GlobalGet(index) => stack.push(global(index)?),
+                    ConstOp::GlobalGet(index) => {
+                        stack.push(global(index)?);
+                        // A vector takes two slots.
+                        if let Some(Some(high)) = highs.get(index as usize) {
+                            stack.push(high.get());
+                        }
+                    }
                     ConstOp::RefNull(_) => stack.push(NULL_REF),
                     ConstOp::RefFunc(index) => stack.push(function(index)?),
                     ConstOp::I32Add | ConstOp::I32Sub | ConstOp::I32Mul => {
@@ -1467,6 +1474,7 @@ impl Instance {
                     &module,
                     init,
                     &state.globals,
+                    &state.global_highs,
                     function_count,
                     &|error| error,
                     &mut no_allocation,
@@ -1538,6 +1546,7 @@ impl Instance {
                     &module,
                     expr,
                     &state.globals,
+                    &state.global_highs,
                     function_count,
                     &|error| error,
                     &mut no_allocation,
@@ -1751,6 +1760,7 @@ impl Segments {
                     module,
                     init,
                     &state.globals,
+                    &state.global_highs,
                     function_count,
                     &fail,
                     allocate,
@@ -1773,6 +1783,7 @@ impl Segments {
                     module,
                     expr,
                     &state.globals,
+                    &state.global_highs,
                     function_count,
                     &fail,
                     allocate,
@@ -1799,6 +1810,7 @@ impl Segments {
                     module,
                     item,
                     &state.globals,
+                    &state.global_highs,
                     function_count,
                     &fail,
                     allocate,
@@ -1812,6 +1824,7 @@ impl Segments {
                         module,
                         offset,
                         &state.globals,
+                        &state.global_highs,
                         function_count,
                         &fail,
                         allocate,
@@ -1862,6 +1875,7 @@ impl Segments {
                         module,
                         offset,
                         &state.globals,
+                        &state.global_highs,
                         function_count,
                         &fail,
                         allocate,
