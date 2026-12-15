@@ -1576,7 +1576,10 @@ impl Compiler<'_> {
                 let zero = self.constant(Word::from_i32(0))?;
                 self.emit("op_new_array_with_size", &[Register(array), Register(zero)])?;
                 let index = self.snapshot(zero)?;
-                let iter = self.open_iterator(first, true)?;
+                // As the collections do, the engine's sequences refuse what
+                // is not iterable with a bare "Type error".
+                let iter =
+                    self.open_sync_iterator(first, true, super::enumeration::Consumer::Collection)?;
                 let step = self.out.new_label();
                 let stop = self.out.new_label();
                 self.out.bind(step)?;
