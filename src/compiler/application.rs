@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! A single-threaded application realm. A host can retain JS callbacks across
 //! events, answer synchronous calls, and install owned scalar kernels once.
-//! Requests use the interpreter by default. Opt-in scalar entries share its budget.
+//! With `baseline-jit`, retained entries warm up automatically and share the
+//! interpreter budget. Without that feature, requests use the interpreter.
 //! The trusted host is responsible for bounding its own work.
 
 use super::{Persistent, PersistentOutcome as Outcome, PersistentStep as Step};
@@ -22,6 +23,12 @@ pub struct ScalarTierStats {
     pub budget_exits: usize,
     /// Total mapped bytes over successful compilations, including retired entries.
     pub mapped_bytes: usize,
+    /// Total compilation and specialization time, including declined sites.
+    pub compile_time: Duration,
+    /// Calls completed by a guarded integer expression.
+    pub reductions: usize,
+    /// Direct host yields, including those that later reenter or throw.
+    pub host_forwards: usize,
 }
 
 /// A result rooted in its original realm. Only its owner can invoke it.
@@ -150,6 +157,11 @@ impl Persistent {
 
     pub(crate) fn operator_stats(&self) -> (usize, usize) {
         self.inner.operator_stats()
+    }
+
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) fn finish_scalar_tail(&mut self) -> bool {
+        self.inner.finish_scalar_tail()
     }
 
     // Keep the interpreter and host adapter inside the library. Calling the
@@ -290,7 +302,7 @@ impl<H: FnMut(usize, &[RuntimeValue]) -> Result<Primitive, Primitive>> Context<H
         result
     }
 
-    /// Opt into baseline compilation for repeated scalar callback bodies.
+    /// Enable or disable the retained tier for repeated callback bodies.
     /// Disabling releases cached code and resets the counters.
     #[cfg(feature = "baseline-jit")]
     pub fn set_scalar_tier(&mut self, enabled: bool) {

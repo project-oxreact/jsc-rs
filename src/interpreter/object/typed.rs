@@ -253,7 +253,6 @@ impl TypedStore {
         self.slots.borrow().is_empty()
     }
 
-    #[cfg(feature = "baseline-jit")]
     pub(super) fn contains(&self, id: Value) -> bool {
         let slots = self.slots.borrow();
         !slots.is_empty() && slots.contains_key(&id)

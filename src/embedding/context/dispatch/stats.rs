@@ -36,7 +36,7 @@ pub(super) struct Conversions {
     pub(super) rooted: usize,
     pub(super) primitives: usize,
     promoted: usize,
-    exports: usize,
+    pub(super) exports: usize,
     cells: usize,
     export: Duration,
 }

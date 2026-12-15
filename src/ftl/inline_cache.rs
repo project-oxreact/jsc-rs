@@ -116,7 +116,11 @@ impl Cache {
             {
                 return None;
             }
+            let compile_start = std::time::Instant::now();
             let result = inline::compile_guarded(script, index, &signature, &ACTIVE, guard, false);
+            stats.compile_nanos = stats.compile_nanos.saturating_add(
+                u64::try_from(compile_start.elapsed().as_nanos()).unwrap_or(u64::MAX),
+            );
             if matches!(result, Err(inline::Error::Recursive)) {
                 stats.recursive_refusals += 1;
             }

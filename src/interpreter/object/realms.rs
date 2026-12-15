@@ -422,12 +422,17 @@ impl Realm {
     }
 
     /// Records the shell global that an object first appeared in. Only the
-    /// shell exposes `globalObjectFor`, so embeddings never pay for this map.
+    /// shell exposes `globalObjectFor`, so embeddings never pay for this map,
+    /// and objects created in the default global `0` stay implicit until a
+    /// secondary global is entered.
     pub(super) fn register_object_global(&self, id: Value) {
         if !self.globals.shell.get() {
             return;
         }
         let global = self.current_global();
+        if global == 0 {
+            return;
+        }
         self.globals
             .object_globals
             .borrow_mut()
@@ -474,7 +479,7 @@ impl Realm {
                 .borrow()
                 .get(&object.identity())
                 .copied()
-                .unwrap_or_else(|| self.current_global());
+                .unwrap_or(0);
             return self.global_root(index);
         }
         if let Some(info) = object.callback_info() {
@@ -502,7 +507,7 @@ impl Realm {
         if let Some(index) = self.intrinsic_global(&object) {
             return self.global_root(index);
         }
-        self.global_root(self.current_global())
+        self.global_root(0)
     }
 
     pub(in crate::interpreter) fn current_global(&self) -> usize {
@@ -510,11 +515,11 @@ impl Realm {
     }
 
     pub(in crate::interpreter) fn intrinsic_global(&self, object: &ObjectRef) -> Option<usize> {
-        self.globals
-            .owners
-            .borrow()
-            .get(&object.identity())
-            .copied()
+        self.intrinsic_global_cell(object.identity())
+    }
+
+    pub(in crate::interpreter) fn intrinsic_global_cell(&self, id: Value) -> Option<usize> {
+        self.globals.owners.borrow().get(&id).copied()
     }
 
     // The interpreter enters the callee before allocating its receiver,

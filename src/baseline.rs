@@ -91,6 +91,10 @@ mod profile;
 #[cfg(feature = "baseline-jit")]
 mod property_fast;
 #[cfg(feature = "baseline-jit")]
+mod retained;
+#[cfg(feature = "baseline-jit")]
+pub(crate) use retained::{RetainedExecutor, compile_retained_general};
+#[cfg(feature = "baseline-jit")]
 mod runtime;
 pub mod safepoint;
 #[cfg(feature = "baseline-jit")]

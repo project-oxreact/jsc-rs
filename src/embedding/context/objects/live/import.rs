@@ -333,7 +333,7 @@ impl OpaqueJSContext {
             ValueBits::UNDEFINED.into(),
             ValueBits::UNDEFINED.into(),
         ];
-        if !args.is_empty() {
+        if !args.is_empty() && !self.cached_args(args, &mut frame[1..]) {
             // A single authenticated group lookup for the entire span.
             // Never decode an arbitrary pointer as a NaN-boxed scalar.
             let values = self.values.lock().ok()?;
@@ -349,6 +349,9 @@ impl OpaqueJSContext {
         session: &mut Persistent,
         id: usize,
     ) -> Result<RuntimeValue, Failure> {
+        if Self::issued_number(self.id, id).is_some() {
+            return Ok(ValueBits::from_raw(id as u64).into());
+        }
         if let Some(value) = session.handles.roots.get(&id) {
             return Ok(value.as_ref().clone());
         }

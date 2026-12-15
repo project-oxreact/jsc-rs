@@ -157,6 +157,7 @@ impl Realm {
         _iterator: Value,
     ) -> Result<IntlRoots, ObjError> {
         let namespace = self.space.new_object(Some(object))?;
+        self.space.make_cacheable_dictionary(namespace)?;
         let define = |owner: Value, name: &str, value: Value, mutable: bool| {
             self.space.define_own_property(
                 owner,
@@ -191,6 +192,7 @@ impl Realm {
         define(namespace, "supportedValuesOf", supported, true)?;
         self.define_tag(namespace, "Intl")?;
         let prototype = self.space.new_object(Some(object))?;
+        self.space.make_cacheable_dictionary(prototype)?;
         self.define_tag(prototype, "Intl.Locale")?;
         let constructor =
             self.dynamic_intrinsic(function, "Locale", HostConstructor::IntlLocale)?;

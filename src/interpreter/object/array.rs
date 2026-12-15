@@ -377,10 +377,7 @@ impl ObjectRef {
                 return Ok(false);
             }
         }
-        let writable = space
-            .get_own_property(self.0.id, &length_key())
-            .map_err(fail)?
-            .is_some_and(|property| property.writable() == Some(true));
+        let writable = space.is_array_length_writable(self.0.id).map_err(fail)?;
         if !writable {
             return Ok(false);
         }
@@ -438,31 +435,11 @@ impl ObjectRef {
     /// Every prototype is an ordinary object or an array, with no indexed property of its own.
     pub(super) fn has_ordinary_prototypes(&self) -> Result<bool, Error> {
         let realm = &self.0.realm;
-        let space = &realm.space;
         let fail = |_| Error::Property;
-        let mut current = space.get_prototype_of(self.0.id).map_err(fail)?;
-        while let Some(id) = current {
-            let R::Object(prototype) = realm.load(id)? else {
-                return Ok(false);
-            };
-            if !(prototype.ordinary_for_proxy() || prototype.has_array_storage()) {
-                return Ok(false);
-            }
-            if let Some(indices) = space.array_own_indices(id).map_err(fail)? {
-                if !indices.is_empty() {
-                    return Ok(false);
-                }
-            } else if space
-                .own_keys(id)
-                .map_err(fail)?
-                .iter()
-                .any(|key| key.array_index().is_some())
-            {
-                return Ok(false);
-            }
-            current = space.get_prototype_of(id).map_err(fail)?;
-        }
-        Ok(true)
+        realm
+            .space
+            .prototype_chain_is_index_clean(self.0.id, |cell| realm.is_exotic_indexed_cell(cell))
+            .map_err(fail)
     }
 
     fn has_inherited_indexed_properties(&self) -> Result<bool, Error> {
@@ -629,6 +606,9 @@ impl R {
 
     pub(crate) fn array_push(&self, args: &[R]) -> Result<R, Error> {
         let array = self.object()?;
+        if let Some(new_length) = array.0.realm.try_direct_array_push(self, args)? {
+            return Ok(Word::from_u32(new_length).into());
+        }
         let length = array.array_length()?;
         let count = u32::try_from(args.len()).map_err(|_| Error::Property)?;
         let new_length = length.checked_add(count).ok_or(Error::Property)?;

@@ -903,6 +903,65 @@ impl Runtime<'_> {
                 }
                 super::reflect::call(op, args, self, site).map(Some)
             }
+            BuiltinFrame::Array(super::ArrayBuiltin::Push) => {
+                if *budget < args.len() {
+                    return Ok(None);
+                }
+                let Some(new_len) = self.realm.try_direct_array_push(receiver, args)? else {
+                    return Ok(None);
+                };
+                *budget -= args.len();
+                Ok(Some(Word::from_number_purified(f64::from(new_len)).into()))
+            }
+            BuiltinFrame::RegExpTest => {
+                let R::Object(rx) = receiver else {
+                    return Ok(None);
+                };
+                let undef = R::Scalar(Word::UNDEFINED);
+                let input = args.first().unwrap_or(&undef);
+                rx.try_direct_test(input, site.offset)
+            }
+            BuiltinFrame::JsonParse => {
+                // Only bypass the frame when there is no reviver and the input
+                // needs no observable ToString call.
+                if args
+                    .get(1)
+                    .is_some_and(|v| !v.as_scalar().is_some_and(Word::is_undefined))
+                {
+                    return Ok(None);
+                }
+                let input = args.first();
+                if !input.is_none_or(|v| matches!(v, R::String(_) | R::Scalar(_))) {
+                    return Ok(None);
+                }
+                self.json_method(super::JsonMethod::Parse, args, site)
+                    .map(Some)
+            }
+            BuiltinFrame::JsonStringify => {
+                // Only bypass the frame when there is no replacer and space is
+                // absent or a primitive needing no observable conversion.
+                if args
+                    .get(1)
+                    .is_some_and(|v| !v.as_scalar().is_some_and(Word::is_undefined))
+                {
+                    return Ok(None);
+                }
+                let space = args.get(2);
+                if !space.is_none_or(|v| matches!(v, R::Scalar(_) | R::String(_))) {
+                    return Ok(None);
+                }
+                let undef = R::Scalar(Word::UNDEFINED);
+                let val = args.first().unwrap_or(&undef).clone();
+                let gap = space.cloned().unwrap_or(undef);
+                let result = self.json_method(super::JsonMethod::Stringify, &[val, gap], site)?;
+                // `Word::NULL` signals an observable hook/proxy/getter; fall
+                // back to the resumable bytecode frame without replaying.
+                if result.as_scalar().is_some_and(Word::is_null) {
+                    Ok(None)
+                } else {
+                    Ok(Some(result))
+                }
+            }
             _ => Ok(None),
         }
     }
@@ -923,6 +982,7 @@ impl Realm {
             )
         };
         let function = self.vm_function(function_prototype)?;
+        self.space.make_cacheable_dictionary(function)?;
         self.host_constructors
             .borrow_mut()
             .insert(function, HostConstructor::Object);
@@ -986,6 +1046,7 @@ impl Realm {
         function: Value,
     ) -> Result<Value, ObjError> {
         let reflect = self.space.new_object(Some(object))?;
+        self.space.make_cacheable_dictionary(reflect)?;
         let define = |owner, name: &str, value| {
             self.space.define_own_property(
                 owner,
@@ -1152,6 +1213,7 @@ impl Realm {
         method(roots.global, "isNaN", BuiltinFrame::IsNaN)?;
         method(roots.global, "isFinite", BuiltinFrame::IsFinite)?;
         let math = self.space.new_object(Some(roots.object))?;
+        self.space.make_cacheable_dictionary(math)?;
         self.define_tag(math, "Math")?;
         for name in [
             "abs",

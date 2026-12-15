@@ -4,14 +4,14 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-fn build(webkit: &Path, lib: &Path, name: &str) -> PathBuf {
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("retained-{name}"));
+fn build(webkit: &Path, lib: &Path, name: &str, client: &str) -> PathBuf {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{client}-{name}"));
     let status = Command::new("timeout")
         .args([
             "30s", "cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-pthread", "-I",
         ])
         .arg(webkit.join("JavaScriptCore/Headers"))
-        .arg("tests/parity2_02/retained.c")
+        .arg(format!("tests/parity2_02/{client}.c"))
         .arg("-L")
         .arg(lib)
         .arg(format!("-l{name}"))
@@ -58,8 +58,8 @@ fn pinned_retained_calls_reenter_in_order_and_reuse_operator_code() {
         rust.join("libjsc_rs.so").is_file(),
         "missing sibling cdylib"
     );
-    let reference = build(&webkit, &native, "JavaScriptCore");
-    let candidate = build(&webkit, rust, "jsc_rs");
+    let reference = build(&webkit, &native, "JavaScriptCore", "retained");
+    let candidate = build(&webkit, rust, "jsc_rs", "retained");
     for (stress, expected, fields) in [
         (
             false,
@@ -96,5 +96,18 @@ fn pinned_retained_calls_reenter_in_order_and_reuse_operator_code() {
                 "{field} missing in {stats}"
             );
         }
+    }
+}
+
+#[test]
+#[ignore = "requires WEBKIT_RELEASE public headers and library, cc, pthreads and timeout"]
+fn retained_callbacks_preserve_throws_and_effects_under_contention() {
+    let webkit = PathBuf::from(std::env::var_os("WEBKIT_RELEASE").unwrap());
+    let native = webkit.join("lib");
+    let exe = std::env::current_exe().unwrap();
+    let rust = exe.parent().unwrap();
+    for (lib, library) in [(native.as_path(), "JavaScriptCore"), (rust, "jsc_rs")] {
+        let binary = build(&webkit, lib, library, "retained_threads");
+        assert_eq!(run(&binary, lib, false, false).0, "callbacks=2800\n");
     }
 }

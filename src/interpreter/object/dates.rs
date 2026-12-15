@@ -78,6 +78,7 @@ impl Realm {
         function: Value,
     ) -> Result<(Value, Value), ObjError> {
         let prototype = self.space.new_object(Some(object))?;
+        self.space.make_cacheable_dictionary(prototype)?;
         let ctor = self.dynamic_intrinsic(function, "Date", HostConstructor::Date)?;
         let define = |owner, name: &str, value, mutable| {
             self.space.define_own_property(

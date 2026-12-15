@@ -684,6 +684,12 @@ impl CompiledBaselineBlock {
         self.fast_property_slot_count
     }
 
+    pub(crate) fn has_fast_property_stores(&self) -> bool {
+        self.fast_property_sites
+            .iter()
+            .any(|site| site.store.is_some())
+    }
+
     pub(crate) fn fast_base_locals(&self) -> &[u32] {
         &self.fast_base_locals
     }
@@ -917,6 +923,135 @@ impl CompiledBaselineBlock {
         )
     }
 
+    /// Zero-allocation stack-buffer execution for pure scalar retained blocks
+    /// at function entry (`pc == 0`). Caller guarantees `args` and all block
+    /// constants are scalar `ValueBits` and that the block uses no property,
+    /// typed-array, array, string, or math-global side tables.
+    pub(crate) fn execute_pure_scalar_direct(
+        &self,
+        args: &[RuntimeValue],
+        locals_out: &mut Vec<RuntimeValue>,
+        budget: usize,
+    ) -> Result<Option<NativeExecution>, ExecError> {
+        const MAX_STACK_WORDS: usize = 64;
+        if self.fast_property_slot_count != 0
+            || self.needs_string_tables
+            || self.arrays.reads()
+            || !self.guarded_callee_slots.is_empty()
+            || !self.property_sites.is_empty()
+            || self.uses_global_this_fact
+            || self.math_lookup_mask != 0
+        {
+            return Ok(None);
+        }
+        let arg_slots = crate::interpreter::FIRST_ARGUMENT + self.parameters.max(args.len());
+        let const_len = self.constants.len();
+        let total = match self
+            .locals
+            .checked_add(arg_slots)
+            .and_then(|n| n.checked_add(const_len))
+        {
+            Some(n) if n <= MAX_STACK_WORDS => n,
+            _ => return Ok(None),
+        };
+        let mut words = [ValueBits::UNDEFINED.raw(); MAX_STACK_WORDS];
+        let args_base = self.locals;
+        let first_arg = args_base + crate::interpreter::FIRST_ARGUMENT;
+        for (slot, val) in words[first_arg..first_arg + args.len()]
+            .iter_mut()
+            .zip(args)
+        {
+            let Some(bits) = val.as_scalar() else {
+                return Ok(None);
+            };
+            *slot = bits.raw();
+        }
+        let const_base = args_base + arg_slots;
+        for (slot, val) in words[const_base..total].iter_mut().zip(&self.constants) {
+            let Some(bits) = val.as_scalar() else {
+                return Ok(None);
+            };
+            *slot = bits.raw();
+        }
+        let mut ctx = NativeFrameContext {
+            locals_ptr: words.as_mut_ptr(),
+            locals_len: self.locals,
+            args_ptr: words[args_base..].as_ptr(),
+            args_len: arg_slots,
+            constants_ptr: words[const_base..].as_ptr(),
+            constants_len: const_len,
+            property_bases_ptr: std::ptr::null(),
+            property_values_ptr: std::ptr::null(),
+            property_hits: 0,
+            property_log_cursor: std::ptr::null_mut(),
+            property_log_end: std::ptr::null_mut(),
+            remaining_budget: budget as u64,
+            exit_kind: u64::MAX,
+            exit_pc: 0,
+            exit_reason: 0,
+            typed_ptr: std::ptr::null_mut(),
+            inlined_calls: 0,
+            cells_ptr: std::ptr::null(),
+            cells_len: 0,
+            cell_data_ptr: std::ptr::null(),
+            rope_nodes_ptr: std::ptr::null(),
+            utf16_cache_ptr: std::ptr::null(),
+            ascii_base: 0,
+            empty_string_word: 0,
+            string_methods_ptr: std::ptr::null(),
+            global_this_word: 0,
+            math_obj_word: 0,
+            math_methods_ptr: std::ptr::null(),
+            global_scope_mask: 0,
+            math_intrinsic_hits: 0,
+            math_lookup_hits: 0,
+            math_scope_hits: 0,
+            math_scope_fallbacks: 0,
+        };
+        let raw_return = self.buffer.call(0, &mut ctx).map_err(ExecError::Platform)?;
+        let remaining_budget = usize::try_from(ctx.remaining_budget).unwrap_or(0);
+        let exit_pc = usize::try_from(ctx.exit_pc).unwrap_or(usize::MAX);
+        match ctx.exit_kind {
+            EXIT_KIND_RETURN => {
+                let bits = ValueBits::from_raw(raw_return);
+                if !is_valid_js_scalar(bits) {
+                    return Err(ExecError::InvalidScalarBits(raw_return));
+                }
+                Ok(Some(NativeExecution::Return {
+                    value: RuntimeValue::Scalar(bits),
+                    remaining_budget,
+                }))
+            }
+            EXIT_KIND_SLOW_EXIT => {
+                let reason = SlowExitReason::from_code(ctx.exit_reason).ok_or(
+                    ExecError::CorruptNativeExit {
+                        exit_kind: ctx.exit_kind,
+                        exit_reason: ctx.exit_reason,
+                    },
+                )?;
+                locals_out.clear();
+                locals_out.reserve(self.locals);
+                for &word in &words[..self.locals] {
+                    let bits = ValueBits::from_raw(word);
+                    if !is_valid_js_scalar(bits) {
+                        return Err(ExecError::InvalidScalarBits(word));
+                    }
+                    locals_out.push(RuntimeValue::Scalar(bits));
+                }
+                Ok(Some(NativeExecution::SlowExit {
+                    pc: exit_pc,
+                    reason,
+                    remaining_budget,
+                }))
+            }
+            EXIT_KIND_BUDGET_EXCEEDED => Ok(Some(NativeExecution::BudgetExceeded { pc: exit_pc })),
+            _ => Err(ExecError::CorruptNativeExit {
+                exit_kind: ctx.exit_kind,
+                exit_reason: ctx.exit_reason,
+            }),
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn execute_with_scratch(
         &self,
@@ -1115,7 +1250,7 @@ impl CompiledBaselineBlock {
         }
 
         let arguments = incoming.recover(locals, scratch);
-        let publications = std::mem::take(&mut scratch.publications);
+        let mut publications = std::mem::take(&mut scratch.publications);
         let locals_len = locals.len();
         let args_len = arguments.len();
         let slots = self.fast_property_slot_count;
@@ -1126,7 +1261,7 @@ impl CompiledBaselineBlock {
         // receiver or function guard is published. Preserve the original slot map for
         // writeback, and leave per-position array handles untouched.
         if !self.guarded_callee_slots.is_empty() || publications.iter().any(Option::is_some) {
-            let mut seen = Vec::new();
+            scratch.seen_objects.clear();
             for (i, value) in locals.iter().chain(arguments).take(128).enumerate() {
                 let RuntimeValue::Object(obj) = value else {
                     continue;
@@ -1134,10 +1269,13 @@ impl CompiledBaselineBlock {
                 if obj.has_array_storage() {
                     continue;
                 }
-                if let Some((_, word)) = seen.iter().find(|(prior, _)| *prior == obj) {
-                    scratch.words[i] = *word;
+                let id = obj.identity();
+                if let Some(&(_, word)) =
+                    scratch.seen_objects.iter().find(|&&(prior, _)| prior == id)
+                {
+                    scratch.words[i] = word;
                 } else {
-                    seen.push((obj, scratch.words[i]));
+                    scratch.seen_objects.push((id, scratch.words[i]));
                 }
             }
         }
@@ -1156,7 +1294,12 @@ impl CompiledBaselineBlock {
             arguments,
             &self.constants,
         );
+        let mut has_stores = false;
+        let mut publish_err: Option<ExecError> = None;
         for publication in publications.iter().flatten() {
+            if publication.mutable_key_id.is_none() && publication.store.is_some() {
+                has_stores = true;
+            }
             let word = match publication.base {
                 VirtualRegister::Local(index) => scratch.words.get(index as usize).copied(),
                 VirtualRegister::Argument(offset) => {
@@ -1187,7 +1330,13 @@ impl CompiledBaselineBlock {
                     existing
                 } else {
                     let idx = scratch.property_cell_keys.len();
-                    let value_word = scratch.publish(publication.value.clone())?;
+                    let value_word = match scratch.publish(publication.value.clone()) {
+                        Ok(w) => w,
+                        Err(err) => {
+                            publish_err = Some(err);
+                            break;
+                        }
+                    };
                     let flags = if publication.store.is_some() {
                         PROPERTY_CELL_FLAG_WRITABLE
                     } else {
@@ -1210,15 +1359,21 @@ impl CompiledBaselineBlock {
             if let Some(store) = &publication.store {
                 scratch.property_store_plans[publication.index] = Some(store.clone());
             } else {
-                scratch.property_values[publication.index] =
-                    scratch.publish(publication.value.clone())?;
+                match scratch.publish(publication.value.clone()) {
+                    Ok(w) => scratch.property_values[publication.index] = w,
+                    Err(err) => {
+                        publish_err = Some(err);
+                        break;
+                    }
+                }
             }
         }
+        publications.clear();
+        scratch.publications = publications;
+        if let Some(err) = publish_err {
+            return Err(err);
+        }
         scratch.property_log.clear();
-        let has_stores = publications
-            .iter()
-            .flatten()
-            .any(|publication| publication.mutable_key_id.is_none() && publication.store.is_some());
         let log_words = if has_stores {
             MAX_FAST_STORE_LOG * 2
         } else {
@@ -1245,9 +1400,12 @@ impl CompiledBaselineBlock {
         if let Some(active) = window.as_mut() {
             active.bind(locals, arguments, &scratch.words);
         }
-        let string_tables = if self.needs_string_tables
-            || (!self.string_sites.is_empty() && !scratch.non_scalars.is_empty())
-        {
+        let wants_string_tables = self.needs_string_tables
+            || (!self.string_sites.is_empty() && !scratch.non_scalars.is_empty());
+        let has_reachable_strings = scratch.has_dynamic_string_like
+            || pristine_methods.is_some()
+            || (!matches!(entry, EntryKind::OsrLoop(_)) && scratch.has_string_like);
+        let string_tables = if wants_string_tables && has_reachable_strings {
             Some(
                 ActivationStringTables::build_from_scratch(
                     scratch,
@@ -1260,6 +1418,9 @@ impl CompiledBaselineBlock {
                 .ok_or(ExecError::NonScalarTableOverflow)?,
             )
         } else {
+            scratch.string_cell_descriptors.clear();
+            scratch.string_cell_data.clear();
+            scratch.string_rope_nodes.clear();
             None
         };
         // The copies of the arrays native reads take follow the constants, so the words native
@@ -1273,6 +1434,26 @@ impl CompiledBaselineBlock {
         let (arg_words, rest) = rest.split_at(arguments.len());
         let const_words = &rest[..self.constants.len() + self.guarded_callee_slots.len()];
 
+        let cells_len = if string_tables.is_some() {
+            scratch.string_cell_descriptors.len()
+        } else {
+            0
+        };
+        let cells_ptr = if cells_len != 0 {
+            scratch.string_cell_descriptors.as_ptr()
+        } else {
+            std::ptr::null()
+        };
+        let cell_data_ptr = if cells_len != 0 {
+            scratch.string_cell_data.as_ptr()
+        } else {
+            std::ptr::null()
+        };
+        let rope_nodes_ptr = if string_tables.is_some() && !scratch.string_rope_nodes.is_empty() {
+            scratch.string_rope_nodes.as_ptr().cast::<u64>()
+        } else {
+            std::ptr::null()
+        };
         let mut ctx = NativeFrameContext {
             locals_ptr: local_words.as_mut_ptr(),
             locals_len: local_words.len(),
@@ -1291,18 +1472,10 @@ impl CompiledBaselineBlock {
             exit_reason: 0,
             typed_ptr: std::ptr::null_mut(),
             inlined_calls: 0,
-            cells_ptr: string_tables
-                .as_ref()
-                .map_or(std::ptr::null(), |t| t.cell_descriptors.as_ptr()),
-            cells_len: string_tables
-                .as_ref()
-                .map_or(0, |t| t.cell_descriptors.len()),
-            cell_data_ptr: string_tables
-                .as_ref()
-                .map_or(std::ptr::null(), |t| t.cell_data.as_ptr()),
-            rope_nodes_ptr: string_tables
-                .as_ref()
-                .map_or(std::ptr::null(), ActivationStringTables::rope_nodes_ptr),
+            cells_ptr,
+            cells_len,
+            cell_data_ptr,
+            rope_nodes_ptr,
             utf16_cache_ptr: string_tables
                 .as_ref()
                 .map_or(std::ptr::null(), ActivationStringTables::utf16_cache_ptr),
@@ -9585,4 +9758,20 @@ pub(crate) fn compile_retained_scalar(
     block: BlockView<'_>,
 ) -> Result<CompiledBaselineBlock, CompileError> {
     compile_validated_block(None, false, None, block, None, false, CpuFeatures::detect())
+}
+
+#[cfg(feature = "baseline-jit")]
+pub(super) fn compile_retained_general(
+    block: BlockView<'_>,
+    osr_target: Option<usize>,
+) -> Result<CompiledBaselineBlock, CompileError> {
+    compile_validated_block(
+        None,
+        false,
+        None,
+        block,
+        osr_target,
+        false,
+        CpuFeatures::detect(),
+    )
 }

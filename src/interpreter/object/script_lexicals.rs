@@ -133,12 +133,45 @@ impl Runtime<'_> {
         typeof_: bool,
         site: Site<'_>,
     ) -> Result<Option<R>, Error> {
+        if let R::String(units) = name {
+            thread_local! {
+                static KEY_SCRATCH: std::cell::RefCell<PropertyKey> =
+                    const { std::cell::RefCell::new(PropertyKey::String(Vec::new())) };
+            }
+            return KEY_SCRATCH.with(|cell| {
+                let Ok(mut scratch) = cell.try_borrow_mut() else {
+                    return self.try_read_global_key(
+                        name,
+                        &name.key()?,
+                        check_lexical,
+                        typeof_,
+                        site,
+                    );
+                };
+                if let PropertyKey::String(buf) = &mut *scratch {
+                    buf.clear();
+                    buf.extend_from_slice(units);
+                }
+                self.try_read_global_key(name, &scratch, check_lexical, typeof_, site)
+            });
+        }
         let key = name.key()?;
+        self.try_read_global_key(name, &key, check_lexical, typeof_, site)
+    }
+
+    fn try_read_global_key(
+        &self,
+        name: &R,
+        key: &PropertyKey,
+        check_lexical: bool,
+        typeof_: bool,
+        site: Site<'_>,
+    ) -> Result<Option<R>, Error> {
         let roots = self.realm.prototypes()?;
         let space = &self.realm.space;
         if check_lexical
             && let Some(env) = roots.script_lexicals
-            && let Some(p) = space.get_own_property(env, &key).map_err(|_| Error::Heap)?
+            && let Some(p) = space.get_own_property(env, key).map_err(|_| Error::Heap)?
         {
             if p.value() == Some(&env) {
                 return Err(self.throw_error(
@@ -173,7 +206,7 @@ impl Runtime<'_> {
             if space.proxy_slots(obj).map_err(|_| Error::Heap)?.is_some() {
                 return Ok(None);
             }
-            if let Some(prop) = space.get_own_property(obj, &key).map_err(|_| Error::Heap)? {
+            if let Some(prop) = space.get_own_property(obj, key).map_err(|_| Error::Heap)? {
                 return match prop {
                     crate::property::Property::Data { value, .. } => {
                         self.realm.load(value).map(Some)
@@ -207,5 +240,41 @@ impl Runtime<'_> {
                 site,
             ))
         }
+    }
+}
+
+#[cfg(feature = "baseline-jit")]
+impl Realm {
+    pub(in crate::interpreter) fn plain_global_host(
+        self: &Rc<Self>,
+        key: &PropertyKey,
+        lexical: bool,
+    ) -> Option<(u32, R)> {
+        let roots = self.prototypes().ok()?;
+        if lexical
+            && let Some(env) = roots.script_lexicals
+            && self.space.get_own_property(env, key).ok()?.is_some()
+        {
+            return None;
+        }
+        let value = self.space.get_own_property(roots.global, key).ok()??;
+        let cell = *value.value()?;
+        let HostConstructor::Embedded {
+            id, callable: true, ..
+        } = *self.host_constructors.borrow().get(&cell)?
+        else {
+            return None;
+        };
+        if self.resolve_host(id).is_some() {
+            return None;
+        }
+        // C handles may already root this exact function. Borrow that
+        // protection without extending its lifetime across requests.
+        if let Some(root) = self.last_embedded.borrow().upgrade()
+            && root.id == cell
+        {
+            return Some((id, R::Object(ObjectRef(root))));
+        }
+        Some((id, R::Object(self.root(cell).ok()?)))
     }
 }

@@ -107,6 +107,7 @@ impl Versions {
             return None;
         }
         self.attempts += 1;
+        let compile_start = std::time::Instant::now();
         let result = compile(signature, spec).and_then(|f| {
             if f.code_size() > MAX_BYTES - stats.code_bytes {
                 Err(NativeError::CodeSize)
@@ -114,6 +115,9 @@ impl Versions {
                 Ok(f)
             }
         });
+        stats.compile_nanos = stats
+            .compile_nanos
+            .saturating_add(u64::try_from(compile_start.elapsed().as_nanos()).unwrap_or(u64::MAX));
         match &result {
             Ok(f) => {
                 if self.cases.iter().filter(|v| v.result.is_ok()).count() >= MAX_VERSIONS {

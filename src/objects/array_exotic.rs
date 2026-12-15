@@ -232,7 +232,7 @@ impl Object {
         match self.props.get(key).map(property_attributes) {
             None => {
                 let transition = shapes
-                    .add_property(self.shape, key.clone(), new_attrs)
+                    .add_property_ref(self.shape, key, new_attrs)
                     .map_err(|_| ObjError::TypeError("shape transition failed"))?;
                 self.shape = transition.shape;
                 self.props
@@ -536,6 +536,12 @@ impl Object {
                     self.shape = transition.shape;
                 }
                 self.props.remove(key);
+                if self.has_indexed_props && key.array_index().is_some() {
+                    self.has_indexed_props = self
+                        .props
+                        .iter()
+                        .any(|(name, _)| name.array_index().is_some());
+                }
                 true
             }
             Some(_) => false,

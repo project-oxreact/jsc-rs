@@ -316,6 +316,26 @@ impl Builder<'_> {
             self.result = Some(value);
             return Ok(());
         };
+        let id = parent.object.0.id;
+        if parent.key.is_none() && self.sources.is_none() {
+            let index = parent.length;
+            parent.length += 1;
+            let cell = store(self.realm, &self.strings, &mut self.cells, value)?;
+            if self
+                .realm
+                .space
+                .commit_fast_array_write(id, index, cell)
+                .map_err(|_| Error::Heap)?
+            {
+                return Ok(());
+            }
+            set_index(&mut self.index, index);
+            return match self.realm.space.create_data_property(id, &self.index, cell) {
+                Ok(true) => Ok(()),
+                Ok(false) | Err(ObjError::TypeError(_)) => Err(Error::Property),
+                Err(_) => Err(Error::Heap),
+            };
+        }
         let own;
         let key = match parent.key.take() {
             Some(Name::Shared(index)) => self.keys.get(index).ok_or(Error::Heap)?,
@@ -329,7 +349,6 @@ impl Builder<'_> {
                 &self.index
             }
         };
-        let id = parent.object.0.id;
         if let Some(sources) = &mut self.sources {
             sources.record(id, key.clone(), value.clone(), self.range.take())?;
         }
@@ -593,7 +612,10 @@ impl super::Runtime<'_> {
         // The containers being written, to refuse a cycle.
         let mut active: HashSet<Value> = HashSet::new();
         let mut steps = 0_usize;
-        let to_json = PropertyKey::from("toJSON");
+        let mut index_scratch = PropertyKey::String(Vec::new());
+        thread_local! {
+            static TO_JSON: PropertyKey = PropertyKey::from("toJSON");
+        }
         let mut pending = Some(self.json_root(value)?);
         // The value that the loop below starts or resumes at.
         loop {
@@ -624,9 +646,9 @@ impl super::Runtime<'_> {
                             writer.raw(text);
                             continue;
                         }
-                        if self.json_data(id, &to_json)? != Some(Value::Scalar(Word::UNDEFINED))
-                            || realm.root(id)?.is_callable()?
-                        {
+                        let has_to_json = TO_JSON.with(|key| self.json_data(id, key))?
+                            != Some(Value::Scalar(Word::UNDEFINED));
+                        if has_to_json || realm.root(id)?.is_callable()? {
                             return Ok(Word::NULL.into());
                         }
                         if frames.len() >= MAX_DEPTH {
@@ -714,8 +736,19 @@ impl super::Runtime<'_> {
                         let index = *next;
                         *next += 1;
                         writer.member(index == 0);
-                        let Some(cell) = self.json_data(*id, &index_key(index))? else {
-                            return Ok(Word::NULL.into());
+                        let cell = match realm
+                            .space
+                            .cached_array_element(*id, index)
+                            .map_err(|_| Error::Heap)?
+                        {
+                            Some(crate::property::Property::Data { value, .. }) => value,
+                            _ => {
+                                set_index(&mut index_scratch, index);
+                                let Some(cell) = self.json_data(*id, &index_scratch)? else {
+                                    return Ok(Word::NULL.into());
+                                };
+                                cell
+                            }
                         };
                         pending = Some(self.json_node(cell)?);
                     }
@@ -734,28 +767,34 @@ impl super::Runtime<'_> {
                     } else {
                         let at = *next;
                         *next += 1;
-                        let (name, node) = if let Some(view) = &members.view
+                        if let Some(view) = &members.view
                             && at < view.length()
                         {
                             let element = typed::element_value(view, at as u64);
-                            (
-                                Some(at.to_string().encode_utf16().collect()),
-                                self.json_root(&element)?,
-                            )
+                            let node = self.json_root(&element)?;
+                            if !matches!(node, Node::Undefined) {
+                                let name: Vec<u16> = at.to_string().encode_utf16().collect();
+                                writer.member(!*wrote);
+                                *wrote = true;
+                                writer.key(&name);
+                                pending = Some(node);
+                            }
                         } else {
                             let start = members.view.as_ref().map_or(0, TypedArray::length);
                             let key = &members.keys[at - start];
                             let Some(cell) = self.json_data(*id, key)? else {
                                 return Ok(Word::NULL.into());
                             };
-                            (key.as_string().map(<[u16]>::to_vec), self.json_node(cell)?)
-                        };
-                        // A member whose value is undefined is left out.
-                        if let (Some(name), false) = (name, matches!(node, Node::Undefined)) {
-                            writer.member(!*wrote);
-                            *wrote = true;
-                            writer.key(&name);
-                            pending = Some(node);
+                            let node = self.json_node(cell)?;
+                            // A member whose value is undefined is left out.
+                            if let (Some(name), false) =
+                                (key.as_string(), matches!(node, Node::Undefined))
+                            {
+                                writer.member(!*wrote);
+                                *wrote = true;
+                                writer.key(name);
+                                pending = Some(node);
+                            }
                         }
                     }
                 }

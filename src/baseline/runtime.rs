@@ -199,6 +199,8 @@ pub struct BaselineStats {
     pub refused_blocks: usize,
     /// Machine-code bytes emitted by successful Baseline compilations.
     pub emitted_code_bytes: usize,
+    /// Cumulative nanoseconds spent compiling Baseline blocks (including refusals).
+    pub compile_nanos: u64,
     /// Function indices in profile-weighted promotion order, and their weights.
     pub promotion_order: Vec<Option<usize>>,
     pub promotion_weights: Vec<u64>,
@@ -322,7 +324,13 @@ const SMALL_INDEX_KEY_CACHE_LEN: usize = 1024;
 const MAX_BLOCK_RECOMPILATIONS: usize = 2;
 const JETTISON_COOLDOWN_ENTRIES: usize = 8;
 const AUTO_JETTISON_SLOW_EXITS: usize = 32;
-const AUTO_JETTISON_VM_HELPER_THRASH: usize = 128;
+const AUTO_JETTISON_VM_HELPER_THRASH: usize = 16;
+// Guarded literal fills avoid generic property dispatch but still leave
+// native code. Give productive sites a longer, finite observation window
+// before retiring a block that only cycles through VM helpers.
+const GUARDED_FILL_WINDOW: usize = 128;
+const AUTO_JETTISON_ZERO_WORK_HANDOFF_THRASH: usize = 3072;
+const AUTO_JETTISON_LOW_YIELD_HANDOFF_THRASH: usize = 4096;
 const AUTO_JETTISON_CALL_INVALIDATIONS: usize = 16;
 const AUTO_JETTISON_PROPERTY_INVALIDATIONS: usize = 32;
 const AUTO_JETTISON_ARRAY_INVALIDATIONS: usize = 16;
@@ -337,7 +345,10 @@ enum BlockSlot {
         slow_exits_since_compile: usize,
         vm_helper_exits_since_compile: usize,
         property_handoffs_since_compile: usize,
+        call_handoffs_since_compile: usize,
+        scope_handoffs_since_compile: usize,
         native_fast_work_since_compile: usize,
+        guarded_fill_seen: bool,
         call_invalidations_since_compile: usize,
         property_invalidations_since_compile: usize,
         array_invalidations_since_compile: usize,
@@ -491,31 +502,29 @@ impl<'a> BaselineTier<'a> {
     }
 
     fn compile_profiled(
-        &self,
+        &mut self,
         candidate: crate::compiler::BaselineCandidate<'_>,
         dynamic_callees: Option<&HashMap<usize, Vec<usize>>>,
     ) -> Result<CompiledBaselineBlock, CompileError> {
         let index = candidate.function_index();
-        let profile = self.session.profile();
-        let start = profile.enabled().then(Instant::now);
+        let start = Instant::now();
         let compiled = match dynamic_callees {
             Some(callees) => {
-                compile_baseline_candidate_in_script_with_feedback(self.script, candidate, callees)?
+                compile_baseline_candidate_in_script_with_feedback(self.script, candidate, callees)
             }
             None => {
-                compile_baseline_candidate_in(Some(self.script), candidate, self.features, None)?
+                compile_baseline_candidate_in(Some(self.script), candidate, self.features, None)
             }
         };
+        let elapsed_nanos = u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        self.stats.compile_nanos = self.stats.compile_nanos.saturating_add(elapsed_nanos);
+        let compiled = compiled?;
         // A freshly compiled pure-leaf body is valid even when the callee's
         // own published entry is momentarily jettisoned: the planner reads the
         // current script bytecode, and these leaves have no effect boundary.
-        let compiled = compiled;
-        if let Some(start) = start {
-            profile.record_compile(
-                index,
-                start.elapsed().as_nanos() as u64,
-                compiled.code_bytes().len(),
-            );
+        let profile = self.session.profile();
+        if profile.enabled() {
+            profile.record_compile(index, elapsed_nanos, compiled.code_bytes().len());
         }
         Ok(compiled)
     }
@@ -660,6 +669,53 @@ impl<'a> BaselineTier<'a> {
         counters.jettisons += 1;
         counters.last_jettison = Some(reason);
         true
+    }
+
+    fn credit_native_fast_work(&mut self, block_id: Option<usize>, amount: usize) {
+        if amount == 0 {
+            return;
+        }
+        if let Some(BlockSlot::Compiled {
+            native_fast_work_since_compile,
+            ..
+        }) = self.cache.get_mut(&block_id)
+        {
+            *native_fast_work_since_compile = native_fast_work_since_compile.saturating_add(amount);
+        }
+    }
+
+    fn maybe_jettison_handoff_thrash(&mut self, block_id: Option<usize>) {
+        if self.session.is_requested(block_id)
+            || !self.host_calls.functions.is_empty()
+            || !self.host_calls.kernels.is_empty()
+        {
+            return;
+        }
+        let should_jettison = match self.cache.get(&block_id) {
+            Some(BlockSlot::Compiled {
+                property_handoffs_since_compile,
+                call_handoffs_since_compile,
+                scope_handoffs_since_compile,
+                native_fast_work_since_compile,
+                ..
+            }) => {
+                let total_handoffs = property_handoffs_since_compile
+                    .saturating_add(*call_handoffs_since_compile)
+                    .saturating_add(*scope_handoffs_since_compile);
+                (*native_fast_work_since_compile == 0
+                    && total_handoffs >= AUTO_JETTISON_ZERO_WORK_HANDOFF_THRASH)
+                    || (total_handoffs >= AUTO_JETTISON_LOW_YIELD_HANDOFF_THRASH
+                        && *native_fast_work_since_compile <= total_handoffs)
+            }
+            _ => false,
+        };
+        if should_jettison {
+            self.jettison_internal(
+                block_id,
+                JettisonReason::ExcessiveSlowExits,
+                JETTISON_COOLDOWN_ENTRIES,
+            );
+        }
     }
 
     fn forget_sites(&mut self, function_index: Option<usize>) {
@@ -905,6 +961,18 @@ impl<'a> BaselineTier<'a> {
         )
     }
 
+    /// Most recent jettison/retirement state for `function_index`, returning `(reason, retired)`.
+    pub(crate) fn jettison_state(
+        &self,
+        function_index: Option<usize>,
+    ) -> Option<(JettisonReason, bool)> {
+        match self.cache.get(&function_index) {
+            Some(BlockSlot::Jettisoned { reason, .. }) => Some((*reason, false)),
+            Some(BlockSlot::Retired { reason }) => Some((*reason, true)),
+            _ => None,
+        }
+    }
+
     /// Look up the compiled native block for `function_index` (`None` = script entry).
     #[must_use]
     pub fn compiled_block(&self, function_index: Option<usize>) -> Option<&CompiledBaselineBlock> {
@@ -1073,6 +1141,7 @@ struct PublicationOutcome {
     hits: usize,
     misses: usize,
     skips: usize,
+    invalidations: usize,
     store_sites: usize,
     store_hits: usize,
     store_misses: usize,
@@ -1083,8 +1152,11 @@ impl BaselineTier<'_> {
     /// against the current receiver and current site cache into `out` (reusing
     /// its allocation). Nothing is learned or mutated, and a site that no
     /// longer matches simply does not publish.
+    #[allow(clippy::too_many_arguments)]
     fn fill_fast_property_publications(
-        property_caches: &HashMap<(Option<usize>, usize), PropertyInlineCache>,
+        property_caches: &mut HashMap<(Option<usize>, usize), PropertyInlineCache>,
+        weak: &mut super::weak::CodeRoots,
+        watch: Option<super::capacity::Watchpoint>,
         block_id: Option<usize>,
         locals: &[RuntimeValue],
         arguments: &[RuntimeValue],
@@ -1098,6 +1170,7 @@ impl BaselineTier<'_> {
         if sites.is_empty() || slots == 0 {
             return PublicationOutcome::default();
         }
+        let allow_proto_or_absent = !compiled.has_fast_property_stores();
         out.resize_with(slots, || None);
         let mut seen = [false; super::property_fast::MAX_FAST_PROPERTY_SITES];
         let mut outcome = PublicationOutcome::default();
@@ -1114,7 +1187,7 @@ impl BaselineTier<'_> {
                 outcome.skips += 1;
                 continue;
             };
-            let Some(cache) = property_caches.get(&(block_id, site.pc)) else {
+            let Some(cache) = property_caches.get_mut(&(block_id, site.pc)) else {
                 outcome.skips += 1;
                 continue;
             };
@@ -1221,7 +1294,25 @@ impl BaselineTier<'_> {
                 outcome.misses += 1;
                 continue;
             }
-            let value = realm.own_receiver_snapshot(base, cache).ok().flatten();
+            let value = realm
+                .own_receiver_snapshot(base, cache)
+                .ok()
+                .flatten()
+                .or_else(|| {
+                    if !allow_proto_or_absent
+                        || matches!(base, RuntimeValue::Object(obj) if obj.has_array_storage())
+                        || !cache.has_prototype_or_absent_case()
+                    {
+                        return None;
+                    }
+                    let watch = watch.clone()?;
+                    let roots = weak.watch(block_id, &realm.baseline_roots, watch)?;
+                    let (hit, invalidated) = realm.try_cached_get(base, cache, roots).ok()?;
+                    if invalidated {
+                        outcome.invalidations += 1;
+                    }
+                    (!invalidated).then_some(hit).flatten()
+                });
             if let Some(value) = value {
                 outcome.hits += 1;
                 out[site.index] = Some(super::property_fast::FastPropertyPublication {
@@ -1348,8 +1439,11 @@ impl BaselineTier<'_> {
             self.scratch.property_cell_stores = 0;
             self.scratch.property_cell_write_backs = 0;
             let outcome = if let Some(r) = realm {
+                let watch = self.resident.watchpoint(&block_id);
                 Self::fill_fast_property_publications(
-                    &self.property_caches,
+                    &mut self.property_caches,
+                    &mut self.weak,
+                    watch,
                     block_id,
                     frame.locals,
                     frame.arguments,
@@ -1412,6 +1506,10 @@ impl BaselineTier<'_> {
             self.stats.property_publication_hits += outcome.hits;
             self.stats.property_publication_misses += outcome.misses;
             self.stats.property_publication_skips += outcome.skips;
+            if outcome.invalidations > 0 {
+                self.stats.property_cache_invalidations += outcome.invalidations;
+                self.counters_mut(block_id).property_cache_invalidations += outcome.invalidations;
+            }
             self.stats.property_store_sites += outcome.store_sites;
             self.stats.property_store_hits += outcome.store_hits;
             self.stats.property_store_misses += outcome.store_misses;
@@ -1528,6 +1626,14 @@ impl BaselineTier<'_> {
                     .profile()
                     .record_handoff(block_id, *pc, HandoffKind::Call);
                 self.counters_mut(block_id).call_handoffs += 1;
+                if let Some(BlockSlot::Compiled {
+                    call_handoffs_since_compile,
+                    ..
+                }) = self.cache.get_mut(&block_id)
+                {
+                    *call_handoffs_since_compile = call_handoffs_since_compile.saturating_add(1);
+                }
+                self.maybe_jettison_handoff_thrash(block_id);
             }
             Ok(NativeExecution::PropertyHandoff { pc, kind, .. }) => {
                 self.stats.native_property_handoffs += 1;
@@ -1546,6 +1652,7 @@ impl BaselineTier<'_> {
                     *property_handoffs_since_compile =
                         property_handoffs_since_compile.saturating_add(1);
                 }
+                self.maybe_jettison_handoff_thrash(block_id);
             }
             Ok(NativeExecution::ScopeHandoff { pc, .. }) => {
                 self.stats.native_scope_handoffs += 1;
@@ -1553,6 +1660,14 @@ impl BaselineTier<'_> {
                     .profile()
                     .record_handoff(block_id, *pc, HandoffKind::Scope);
                 self.counters_mut(block_id).scope_handoffs += 1;
+                if let Some(BlockSlot::Compiled {
+                    scope_handoffs_since_compile,
+                    ..
+                }) = self.cache.get_mut(&block_id)
+                {
+                    *scope_handoffs_since_compile = scope_handoffs_since_compile.saturating_add(1);
+                }
+                self.maybe_jettison_handoff_thrash(block_id);
             }
             Ok(NativeExecution::SlowExit { pc, reason, .. }) => {
                 self.stats.slow_exits += 1;
@@ -1564,17 +1679,25 @@ impl BaselineTier<'_> {
                     if !self.session.is_requested(block_id)
                         && let Some(BlockSlot::Compiled {
                             vm_helper_exits_since_compile,
+                            guarded_fill_seen,
                             property_handoffs_since_compile,
+                            call_handoffs_since_compile,
                             native_fast_work_since_compile,
                             ..
                         }) = self.cache.get_mut(&block_id)
                     {
                         *vm_helper_exits_since_compile =
                             vm_helper_exits_since_compile.saturating_add(1);
+                        let combined_handoffs = property_handoffs_since_compile
+                            .saturating_add(*call_handoffs_since_compile);
+                        let limit = if *guarded_fill_seen {
+                            GUARDED_FILL_WINDOW
+                        } else {
+                            AUTO_JETTISON_VM_HELPER_THRASH
+                        };
                         if *native_fast_work_since_compile == 0
-                            && *vm_helper_exits_since_compile >= AUTO_JETTISON_VM_HELPER_THRASH
-                            && *property_handoffs_since_compile
-                                >= vm_helper_exits_since_compile.saturating_mul(2)
+                            && *vm_helper_exits_since_compile >= limit
+                            && combined_handoffs >= *vm_helper_exits_since_compile
                         {
                             self.jettison_internal(
                                 block_id,
@@ -2109,6 +2232,7 @@ impl BaselineHook for BaselineTier<'_> {
                     }
                 }
                 self.stats.string_fast_hits += 1;
+                self.credit_native_fast_work(block_id, 2);
                 return Ok(true);
             }
             let Some(&site) = compiled.property_site(pc) else {
@@ -2209,6 +2333,12 @@ impl BaselineHook for BaselineTier<'_> {
                         )
                     {
                         profile.hits += 1;
+                        if let Some(BlockSlot::Compiled {
+                            guarded_fill_seen, ..
+                        }) = self.cache.get_mut(&block_id)
+                        {
+                            *guarded_fill_seen = true;
+                        }
                         let fb = self.property_feedback.entry((block_id, pc)).or_default();
                         fb.kind = Some(site.kind);
                         fb.state = PropertySiteState::Monomorphic;

@@ -189,7 +189,7 @@ fn recursive_throws_charge_host_dispatch_and_unwind_once() {
         Primitive::Number(3.),
     ];
     // Interpreter thresholds for the first observable effect and completion.
-    let boundaries = [(76, 88, 0.), (78, 89, 2.), (80, 92, 5.), (82, 93, 9.)];
+    let boundaries = [(53, 61, 0.), (55, 63, 2.), (57, 65, 5.), (59, 67, 9.)];
     let mut saved = Vec::new();
     for (n, (dispatch, done, input)) in boundaries.into_iter().enumerate() {
         for budget in [dispatch - 1, dispatch, done - 1, done, done + 1] {

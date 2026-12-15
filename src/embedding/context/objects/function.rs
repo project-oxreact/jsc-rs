@@ -142,6 +142,73 @@ impl OpaqueJSContext {
     // Validate the copied frame in one group lookup. No heap references
     // escape. Preserve each original handle except C null, which APICast
     // converts to the group's JavaScript null value before dispatch.
+    /// Fast combined dispatch prep for `JSObjectCallAsFunction`: checks whether
+    /// `function` is a C target or a live JS function and validates `this` and
+    /// `args` under a single `values` lock in the common live-script case.
+    pub(in crate::embedding) fn resolve_and_prepare_call(
+        &self,
+        function: usize,
+        this: usize,
+        args: &mut [JSValueRef],
+    ) -> Result<Option<Option<Target>>, Failure> {
+        // A local script token is immutable until this realm sweeps it.
+        // The actual invocation must still find the live session root.
+        use std::sync::atomic::Ordering;
+        if this == 0
+            && function != 0
+            && self.local_function.load(Ordering::Acquire) == function
+            && args
+                .iter()
+                .all(|arg| Self::issued_number(self.id, arg.addr()).is_some())
+        {
+            return Ok(Some(None));
+        }
+        let mut values = self.values.lock().map_err(|_| Failure::Execution)?;
+        let own_target = values
+            .get(&function)
+            .and_then(|e| e.value.function().map(|f| f.target));
+        let is_live = own_target.is_none()
+            && super::mutation::data(values.get(&function)).is_some_and(|(_, p)| p.script_function);
+        if is_live
+            && super::mutation::data(values.get(&function))
+                .is_some_and(|(_, p)| p.live_owner == Some(self.id))
+        {
+            self.local_function.store(function, Ordering::Release);
+        }
+        if own_target.is_some() || is_live {
+            if this != 0
+                && !matches!(
+                    value(&values, this)?,
+                    Value::Object(_) | Value::Exception(_)
+                )
+            {
+                return Err(Failure::Unsupported);
+            }
+            for arg in args {
+                if arg.is_null() {
+                    *arg = std::ptr::without_provenance(register_immediate(
+                        &mut values,
+                        ValueBits::NULL,
+                    )?);
+                } else if Self::issued_number(self.id, arg.addr()).is_none()
+                    && !values.contains_key(&arg.addr())
+                {
+                    return Err(Failure::Unsupported);
+                }
+            }
+            return Ok(Some(own_target));
+        }
+        drop(values);
+        let Some(chain) = self.class_chain(function) else {
+            return Ok(None);
+        };
+        let Some(callback) = chain.iter().find_map(|c| c.spec.call_as_function) else {
+            return Ok(None);
+        };
+        self.prepare_call(this, args)?;
+        Ok(Some(Some(Target::Callback(Some(callback)))))
+    }
+
     pub(in crate::embedding) fn prepare_call(
         &self,
         this: usize,

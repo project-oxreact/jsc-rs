@@ -348,6 +348,7 @@ impl Realm {
         function: Value,
     ) -> Result<TemporalRoots, ObjError> {
         let namespace = self.space.new_object(Some(object))?;
+        self.space.make_cacheable_dictionary(namespace)?;
         let define = |owner: Value, name: &str, value: Value, mutable: bool| {
             self.space.define_own_property(
                 owner,
@@ -377,6 +378,7 @@ impl Realm {
         }
 
         let prototype = self.space.new_object(Some(object))?;
+        self.space.make_cacheable_dictionary(prototype)?;
         let constructor =
             self.dynamic_intrinsic(function, "PlainDate", HostConstructor::TemporalPlainDate)?;
         define(namespace, "PlainDate", constructor, true)?;
@@ -423,6 +425,7 @@ impl Realm {
         self.define_tag(prototype, "Temporal.PlainDate")?;
 
         let instant_prototype = self.space.new_object(Some(object))?;
+        self.space.make_cacheable_dictionary(instant_prototype)?;
         let instant_constructor =
             self.dynamic_intrinsic(function, "Instant", HostConstructor::TemporalInstant)?;
         define(namespace, "Instant", instant_constructor, true)?;
@@ -471,6 +474,7 @@ impl Realm {
         self.define_tag(instant_prototype, "Temporal.Instant")?;
 
         let duration_prototype = self.space.new_object(Some(object))?;
+        self.space.make_cacheable_dictionary(duration_prototype)?;
         let duration_constructor = self.dynamic_intrinsic(
             function,
             "Duration",
@@ -527,6 +531,7 @@ impl Realm {
         self.define_tag(duration_prototype, "Temporal.Duration")?;
 
         let plain_time_prototype = self.space.new_object(Some(object))?;
+        self.space.make_cacheable_dictionary(plain_time_prototype)?;
         let plain_time_constructor = self.dynamic_intrinsic(
             function,
             "PlainTime",

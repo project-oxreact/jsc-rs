@@ -545,6 +545,26 @@ impl<T: Trace> Vm<T> {
         Ok(Value::Cell(self.st()?.heap.alloc(payload)?))
     }
 
+    /// Allocates a cell and immediately protects it (`protect_count == 1`) in a
+    /// single VM borrow.
+    pub(crate) fn alloc_protected(&self, payload: T) -> Result<Value, VmError> {
+        let mut state = self.st()?;
+        let handle = state.heap.alloc(payload)?;
+        let root = state.heap.add_root(handle)?;
+        let index = handle.index() as usize;
+        if index >= state.protected.len() {
+            state.protected.resize_with(index + 1, || None);
+        }
+        state.protected[index] = Some(Protected {
+            generation: handle.generation(),
+            count: NonZeroUsize::MIN,
+            root,
+        });
+        state.protected_cells += 1;
+        state.protected_refs += 1;
+        Ok(Value::Cell(handle))
+    }
+
     /// Runs `f` on a live cell's payload. The VM is busy while `f` runs, so VM
     /// calls inside it return [`VmError::Busy`].
     pub fn read<R>(&self, cell: Value, f: impl FnOnce(&T) -> R) -> Result<R, VmError> {

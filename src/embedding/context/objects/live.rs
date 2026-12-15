@@ -221,6 +221,8 @@ impl OpaqueJSContext {
         // Serialize with protect/unprotect. No script or host call runs in
         // this section. Detached C containers are not traced by the VM.
         let mut values = self.values.lock().map_err(|_| Failure::Execution)?;
+        self.local_function
+            .store(0, std::sync::atomic::Ordering::Release);
         let mut keep = HashSet::from([global]);
         // Instances reuse these for the life of their context.
         keep.extend(values.class_prototypes.values().copied());

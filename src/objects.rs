@@ -127,8 +127,7 @@ pub(crate) enum ArrayReadOutcome {
     Invalidated,
 }
 
-/// Pre-flight classification for a guarded Baseline array element write on [`ObjectSpace`].
-#[cfg(feature = "baseline-jit")]
+/// Pre-flight classification for a guarded array element write on [`ObjectSpace`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ArrayWritePlan {
     OverwriteWritable,
@@ -653,6 +652,83 @@ impl ObjectSpace {
         self.alloc(proto, None, None)
     }
 
+    /// Converts an object's shape to a cacheable dictionary in place so adding
+    /// many properties to a singleton prototype or global avoids O(N^2)
+    /// intermediate transition shapes while preserving inline-cache guards.
+    pub(crate) fn make_cacheable_dictionary(&self, object: Value) -> Result<(), ObjError> {
+        self.vm.write(object, |o| {
+            let mut shapes = self.shapes.borrow_mut();
+            if let Ok(dict) = shapes.make_cacheable_dictionary(o.shape) {
+                o.shape = dict;
+            }
+        })?;
+        Ok(())
+    }
+
+    /// Returns the root [`ShapeId`] for a live prototype value.
+    pub(crate) fn root_shape(&self, proto: Option<Value>) -> Result<ShapeId, ObjError> {
+        let handle = proto
+            .map(|value| value.handle().ok_or(ObjError::NotAnObject))
+            .transpose()?;
+        Ok(self.shapes.borrow_mut().root(handle.map(prototype_id)))
+    }
+
+    /// Allocates a protected ordinary object using a pre-resolved live prototype
+    /// and its cached root [`ShapeId`] in a single VM borrow.
+    pub(crate) fn new_object_protected_with_shape(
+        &self,
+        proto: Value,
+        shape: ShapeId,
+    ) -> Result<Value, ObjError> {
+        let handle = proto.handle().ok_or(ObjError::NotAnObject)?;
+        Ok(self.vm.alloc_protected(Object {
+            proto: Some(handle),
+            shape,
+            extensible: true,
+            has_indexed_props: false,
+            function_name: StdCell::new(FunctionName::Unset),
+            module_namespace: false,
+            indexed: false,
+            props: PropertyMap::default(),
+            private_fields: None,
+            proxy: None,
+            promise: None,
+            function: None,
+            array: None,
+            collection: None,
+            edge_source: None,
+        })?)
+    }
+
+    /// Allocates a protected array exotic object using a pre-resolved live
+    /// prototype and its cached root [`ShapeId`] in a single VM borrow.
+    pub(crate) fn new_array_protected_with_shape(
+        &self,
+        proto: Value,
+        shape: ShapeId,
+        length: u32,
+    ) -> Result<Value, ObjError> {
+        let handle = proto.handle().ok_or(ObjError::NotAnObject)?;
+        let elements = Elements::with_length(u64::from(length))?;
+        Ok(self.vm.alloc_protected(Object {
+            proto: Some(handle),
+            shape,
+            extensible: true,
+            has_indexed_props: false,
+            function_name: StdCell::new(FunctionName::Unset),
+            module_namespace: false,
+            indexed: false,
+            props: PropertyMap::default(),
+            private_fields: None,
+            proxy: None,
+            promise: None,
+            function: None,
+            array: Some(elements),
+            collection: None,
+            edge_source: None,
+        })?)
+    }
+
     /// Allocates an array exotic object of `length` holes whose prototype is
     /// `proto` (normally `Array.prototype`, which the caller owns). Its own
     /// `length` is writable, non-enumerable and non-configurable.
@@ -763,6 +839,17 @@ impl ObjectSpace {
         captures: Vec<Value>,
     ) -> Result<Value, ObjError> {
         self.alloc(None, Some(Function { callback, captures }), None)
+    }
+
+    /// Allocates a callable object directly with its prototype, avoiding a
+    /// follow-up `set_prototype_of` shape transition.
+    pub(crate) fn new_function_with_proto(
+        &self,
+        proto: Option<Value>,
+        callback: Callback,
+        captures: Vec<Value>,
+    ) -> Result<Value, ObjError> {
+        self.alloc(proto, Some(Function { callback, captures }), None)
     }
 
     fn alloc(
@@ -1132,7 +1219,7 @@ impl ObjectSpace {
         if !callable_or_undefined(descriptor.setter())? {
             return Err(ObjError::Descriptor(DescriptorError::SetterNotCallable));
         }
-        self.define_own_property_validated(object, key, descriptor)
+        self.define_own_property_checked(object, key, descriptor)
     }
 
     /// `[[DefineOwnProperty]]` for a descriptor whose accessor halves the
@@ -1179,6 +1266,15 @@ impl ObjectSpace {
         {
             self.require_live(*value)?;
         }
+        self.define_own_property_checked(object, key, descriptor)
+    }
+
+    fn define_own_property_checked(
+        &self,
+        object: Value,
+        key: &PropertyKey,
+        descriptor: &Descriptor<Value>,
+    ) -> Result<(), ObjError> {
         if key.as_string().is_some() && self.is_module_namespace(object)? {
             let Some(Property::Data { value, .. }) = self.get_own_property(object, key)? else {
                 return Err(ObjError::Define(DefineError::NotExtensible));
@@ -1852,7 +1948,23 @@ impl ObjectSpace {
     /// Walk `start`'s prototype chain and return `true` iff every prototype is provably free
     /// of own indexed properties, array elements, proxies, module namespaces, and exotic
     /// realm objects reported by `is_exotic_proto`.
-    #[cfg(feature = "baseline-jit")]
+    pub(crate) fn is_array_length_writable(&self, receiver: Value) -> Result<bool, ObjError> {
+        Ok(self.vm.read(receiver, |o| {
+            o.array
+                .as_ref()
+                .is_some_and(|elements| elements.is_length_writable())
+        })?)
+    }
+
+    pub(crate) fn prototype_chain_is_index_clean(
+        &self,
+        receiver: Value,
+        is_exotic_proto: impl FnMut(Value) -> bool,
+    ) -> Result<bool, ObjError> {
+        let proto = self.vm.read(receiver, |o| o.proto)?;
+        self.prototype_chain_index_clean(proto, is_exotic_proto)
+    }
+
     fn prototype_chain_index_clean(
         &self,
         mut cursor: Option<Handle>,
@@ -1927,7 +2039,6 @@ impl ObjectSpace {
 
     /// Pre-flight check for a guarded write `arr[index] = value` before allocating/storing
     /// `value` into the heap. Never mutates state.
-    #[cfg(feature = "baseline-jit")]
     pub(crate) fn plan_fast_array_write(
         &self,
         receiver: Value,
@@ -1988,9 +2099,91 @@ impl ObjectSpace {
         }
     }
 
+    /// Combined check + dense append for single-argument `Array.prototype.push(value)`.
+    /// Returns `Ok(Some(new_length))` on fast path, `Ok(None)` when the caller
+    /// must run the generic array push algorithm.
+    pub(crate) fn try_fast_array_push_one(
+        &self,
+        receiver: Value,
+        value: Value,
+        is_exotic_proto: impl FnMut(Value) -> bool,
+    ) -> Result<Option<u32>, ObjError> {
+        self.require_live(value)?;
+        let (ok, proto) = self.vm.read(receiver, |o| {
+            if o.proxy.is_some() || o.module_namespace || !o.extensible {
+                return (false, None);
+            }
+            let Some(elements) = &o.array else {
+                return (false, None);
+            };
+            let len = elements.length();
+            if len > crate::property::MAX_ARRAY_INDEX || !elements.is_length_writable() {
+                return (false, None);
+            }
+            (true, o.proto)
+        })?;
+        if !ok || !self.prototype_chain_index_clean(proto, is_exotic_proto)? {
+            return Ok(None);
+        }
+        Ok(self.vm.write(receiver, |o| {
+            let elements = o.array.as_mut()?;
+            let len = elements.length();
+            elements
+                .store_element(u64::from(len), Slot::Data(value), ElementAttributes::all())
+                .ok()?;
+            Some(len + 1)
+        })?)
+    }
+
+    /// Fast combined check for `HasMethod` on `Array.prototype.push` when the
+    /// receiver is an ordinary extensible array inheriting `expected_proto`'s
+    /// original `push` function (`expected_fn`) with an index-clean prototype chain.
+    /// Returns `Ok(Some(true))` if the call stays on the fast host `ArrayMethod::Push`
+    /// path, `Ok(None)` to fall back to the general walk.
+    pub(crate) fn is_plain_array_push_fast(
+        &self,
+        receiver: Value,
+        push_key: &PropertyKey,
+        expected_proto: Value,
+        expected_fn: Value,
+        headroom: u32,
+        is_exotic_proto: impl FnMut(Value) -> bool,
+    ) -> Result<bool, ObjError> {
+        let Some(expected_handle) = expected_proto.handle() else {
+            return Ok(false);
+        };
+        let ok = self.vm.read(receiver, |o| {
+            if o.proxy.is_some()
+                || o.module_namespace
+                || !o.extensible
+                || o.proto != Some(expected_handle)
+            {
+                return false;
+            }
+            let Some(elements) = &o.array else {
+                return false;
+            };
+            elements.is_length_writable()
+                && elements.length().checked_add(headroom).is_some()
+                && o.get_own(push_key).is_none()
+        })?;
+        if !ok {
+            return Ok(false);
+        }
+        let proto_has_original = self.vm.read(expected_proto, |p| {
+            matches!(
+                p.get_own(push_key),
+                Some(Property::Data { value, .. }) if value == expected_fn
+            )
+        })?;
+        if !proto_has_original {
+            return Ok(false);
+        }
+        self.prototype_chain_index_clean(Some(expected_handle), is_exotic_proto)
+    }
+
     /// Commit a guarded array element write planned by [`Self::plan_fast_array_write`]
     /// through `Vm::write` (preserving all GC write barriers and element attributes).
-    #[cfg(feature = "baseline-jit")]
     pub(crate) fn commit_fast_array_write(
         &self,
         receiver: Value,
@@ -2020,6 +2213,48 @@ impl ObjectSpace {
                     let len = u64::from(elements.length());
                     if !o.extensible || idx > len || (idx == len && !elements.is_length_writable())
                     {
+                        return false;
+                    }
+                    elements
+                        .store_element(idx, Slot::Data(value), ElementAttributes::all())
+                        .is_ok()
+                }
+            }
+        })?)
+    }
+
+    /// Fast `CreateDataProperty` (`op_put_by_val_direct`) for a canonical array
+    /// index on an ordinary `Array` without formatting a UTF-16 `PropertyKey`.
+    pub(crate) fn define_own_array_element(
+        &self,
+        receiver: Value,
+        index: u32,
+        value: Value,
+    ) -> Result<bool, ObjError> {
+        if index > crate::property::MAX_ARRAY_INDEX {
+            return Ok(false);
+        }
+        self.require_live(value)?;
+        Ok(self.vm.write(receiver, |o| {
+            if o.proxy.is_some() || o.module_namespace {
+                return false;
+            }
+            let Some(elements) = &mut o.array else {
+                return false;
+            };
+            let idx = u64::from(index);
+            match elements.get(idx) {
+                None => {
+                    let len = u64::from(elements.length());
+                    if !o.extensible || (idx >= len && !elements.is_length_writable()) {
+                        return false;
+                    }
+                    elements
+                        .store_element(idx, Slot::Data(value), ElementAttributes::all())
+                        .is_ok()
+                }
+                Some(_) => {
+                    if !elements.attributes(idx).is_some_and(|a| a.configurable) {
                         return false;
                     }
                     elements

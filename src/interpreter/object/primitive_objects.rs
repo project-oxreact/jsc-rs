@@ -292,6 +292,7 @@ impl Realm {
         boolean: (Value, Value),
     ) -> Result<(), ObjError> {
         let space = &self.space;
+        space.make_cacheable_dictionary(number.1)?;
         let hidden = Descriptor::data(
             Some(Value::number(0.0)),
             Some(false),

@@ -3252,12 +3252,30 @@ mod tests {
             clamp.control_flow(),
             InlineControlFlow::Diamond | InlineControlFlow::EarlyReturnDag
         ));
-        // The spill-heavy 3-arg clamp is still a valid primary but is refused as a
-        // secondary identity by the compact cost bound.
+        // Compact 3-arg clamp fits within the second-identity bound.
         assert!(
-            !clamp.cost().fits_second_identity(),
-            "clamp must exceed the second-identity spill bound: {:?}",
+            clamp.cost().fits_second_identity(),
+            "compact clamp should fit second-identity bound: {:?}",
             clamp.cost()
+        );
+
+        // A genuinely spill-heavy helper is still a valid primary inline
+        // candidate but exceeds the compact second-identity scratch bound.
+        let heavy = plan_first_call_in(
+            "function heavy(a, b, c, d, e, f) {
+                 a = a + 1; b = b + 2; c = c + 3; d = d + 4; e = e + 5; f = f + 6;
+                 var t0 = a + b, t1 = c + d, t2 = e + f, t3 = t0 + t1;
+                 var t4 = t2 + t3, t5 = t4 + a, t6 = t5 + b;
+                 return t0 + t1 + t2 + t3 + t4 + t5 + t6;
+             }
+             function c(x) { return heavy(x, 1, 2, 3, 4, 5); }",
+            Some(1),
+        )
+        .expect("spill-heavy straight-line helper must inline as primary");
+        assert!(
+            !heavy.cost().fits_second_identity(),
+            "heavy must exceed the second-identity spill bound: {:?}",
+            heavy.cost()
         );
 
         let select = plan_first_call_in(

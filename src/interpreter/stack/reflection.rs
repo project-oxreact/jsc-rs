@@ -55,6 +55,11 @@ impl<B: Copy> Stack<'_, B> {
                                     .any(|(key, value)| *key == index && value == receiver)
                             })
                         }));
+                if found && frame.request {
+                    // This activation was entered directly as a host request;
+                    // hide any suspended JS activation beneath it.
+                    break;
+                }
                 continue;
             }
             // Forwarders introduce no observable caller. A request entered

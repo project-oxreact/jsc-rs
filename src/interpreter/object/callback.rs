@@ -196,6 +196,28 @@ impl ObjectRef {
         self.0.realm.callbacks.borrow().get(&self.0.id).copied()
     }
 
+    /// Inspect whether this object is an ordinary, un-wrapped JS closure belonging
+    /// to `realm` that can be activated directly without a `ForwardBound` wrapper.
+    pub(in crate::interpreter) fn direct_script_callback(
+        &self,
+        realm: &Rc<Realm>,
+    ) -> Option<Callback> {
+        if !self.belongs_to(realm)
+            || self.is_bound()
+            || self.is_proxy()
+            || self.embedded_id().is_some()
+            || self.promise_function().is_some()
+            || self.host_constructor().is_some()
+            || self.is_wasm_function()
+            || self.generator_method().is_some()
+            || self.is_revoker()
+            || self.collection_function().is_some()
+        {
+            return None;
+        }
+        self.callback_info()
+    }
+
     /// Inspect whether this object is an ordinary, un-wrapped JS script closure
     /// eligible for guarded Baseline call chaining, returning
     /// `(callee_index, parent_frame, parent_version, identity)`.
