@@ -65,3 +65,25 @@ ns instanceof Object
 Object.prototype.toString.call(ns)
 Array.prototype.concat.call([], ns).length
 Object.fromEntries(Object.entries(ns)).x
+Object.defineProperties(ns, {x: {value: 1}}) === ns
+Object.defineProperties(ns, {}) === ns
+Object.defineProperties(ns, {x: {}, y: {value: 2}}) === ns
+Object.defineProperties(ns, {[Symbol.toStringTag]: {}}) === ns
+Object.defineProperties(ns, {then: {value: 1}}) === ns
+Object.defineProperties(ns, new Proxy({x: {value: 1}}, {})) === ns
+Object.defineProperties({}, ns)
+Object.create(null, ns)
+Object.create(Object.prototype, ns)
+Object.defineProperties([], ns)
+Object.defineProperties(new Proxy({}, {}), ns)
+Object.assign(ns, {x: 1})
+Object.assign(ns, {})
+Object.preventExtensions(ns) === ns
+Object.setPrototypeOf(ns, null) === ns
+Object.isExtensible(ns)
+Object.getPrototypeOf(ns)
+Object.defineProperty({}, "a", ns)
+Object.create(null, {a: ns})
+Object.prototype.toString.call(ns)
+ns instanceof Object
+Object.is(ns, ns)

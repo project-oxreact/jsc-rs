@@ -45,6 +45,7 @@ impl ScriptHost for Builtin {
         };
         let key = match self.host {
             Host::DefinePropertyFinish(_)
+            | Host::DefinePropertiesCommitAt
             | Host::Object(O::GetOwnPropertyDescriptor | O::HasOwn | O::DefineProperty)
             | Host::ObjectPrototype(P::HasOwnProperty | P::PropertyIsEnumerable)
             | Host::Reflect(
@@ -68,6 +69,9 @@ impl ScriptHost for Builtin {
             )
             | Host::ObjectEnumerableKeys(_)
             | Host::ObjectSpreadKeys
+            // A namespace given as a property list or as a descriptor.
+            | Host::DefinePropertiesPlan
+            | Host::DescriptorPrepare
             | Host::Reflect(R::OwnKeys) => None,
             _ => return None,
         };

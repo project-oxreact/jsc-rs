@@ -240,9 +240,10 @@ impl Compiler<'_> {
         self.out
             .branch(opcode("op_jtrue"), &[Register(target_proxy)], per_key)?;
         // Direct arrays also need resumable coercion of the length value.
-        let array = self.emit_call(Callee::Host(Host::IsDirectArray), &[target], call, false)?;
+        let resumable =
+            self.emit_call(Callee::Host(Host::DefinesPerKey), &[target], call, false)?;
         self.out
-            .branch(opcode("op_jtrue"), &[Register(array)], per_key)?;
+            .branch(opcode("op_jtrue"), &[Register(resumable)], per_key)?;
         // A typed array converts each object value in script, between its definitions.
         let typed = self.typed_step(TypedOp::IsTypedArray, &[target])?;
         self.out

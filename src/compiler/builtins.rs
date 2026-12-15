@@ -452,7 +452,7 @@ pub(super) enum Host {
     /// `Object.defineProperty` and `Reflect.defineProperty`.
     DefinePropertyTarget(bool),
     DefineDataFields(bool),
-    IsDirectArray,
+    DefinesPerKey,
     ArrayLengthDefinition,
     CheckArrayLength,
     DescriptorPrepare,
@@ -3503,7 +3503,12 @@ impl Builtin {
                     site,
                 );
             }
-            Host::IsDirectArray => Word::from_bool(first.is_array()),
+            // A deferred module namespace evaluates at its first definition, so
+            // it takes the per-key path too.
+            Host::DefinesPerKey => Word::from_bool(
+                first.is_array()
+                    || matches!(first, RuntimeValue::Object(o) if o.is_module_namespace()),
+            ),
             Host::ArrayLengthDefinition => {
                 let length = first.is_array() && argument(args, 1) == &RuntimeValue::text("length");
                 Word::from_bool(length)

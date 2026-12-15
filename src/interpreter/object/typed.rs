@@ -1556,6 +1556,13 @@ impl ObjectRef {
         Ok(Some(value))
     }
 
+    pub(crate) fn is_module_namespace(&self) -> bool {
+        matches!(
+            self.0.realm.space.is_module_namespace(self.identity()),
+            Ok(true)
+        )
+    }
+
     pub(crate) fn has_typed_intrinsics(&self) -> bool {
         self.is_typed() && self.has_real_prototypes()
     }
