@@ -110,5 +110,5 @@ fn native_static_functions_without_callbacks() {
 #[test]
 #[ignore = "requires WEBKIT_RELEASE headers and libJavaScriptCore, cc and timeout"]
 fn native_static_member_listings() {
-    parity2_03_support::compare("tests/parity2_03/listing.c", 210);
+    parity2_03_support::compare("tests/parity2_03/listing.c", 236);
 }

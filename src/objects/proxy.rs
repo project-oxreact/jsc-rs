@@ -10,9 +10,9 @@ pub(crate) struct Slots {
     pub target: Value,
     pub handler: Value,
     /// The key traps looked up on the handler and found missing, while it
-    /// had the shape `seen`.
+    /// and its prototype had the shapes `seen`.
     pub absent: u8,
-    pub seen: Option<ShapeId>,
+    pub seen: Option<(ShapeId, Option<ShapeId>)>,
 }
 
 /// Bits of [`Slots::absent`].
@@ -85,7 +85,7 @@ impl ObjectSpace {
         let Some(slots) = self.proxy_slots(proxy)? else {
             return Ok(());
         };
-        let seen = Some(self.vm.read(slots.handler, |o| o.shape)?);
+        let seen = Some(self.handler_shapes(slots.handler)?);
         if slots.seen == seen && slots.absent & bits == bits {
             return Ok(());
         }
@@ -101,9 +101,18 @@ impl ObjectSpace {
         Ok(())
     }
 
+    fn handler_shapes(&self, handler: Value) -> Result<(ShapeId, Option<ShapeId>), ObjError> {
+        let prototype = match self.get_prototype_of(handler)? {
+            Some(prototype) => Some(self.vm.read(prototype, |o| o.shape)?),
+            None => None,
+        };
+        Ok((self.vm.read(handler, |o| o.shape)?, prototype))
+    }
+
     /// Whether `proxy` has looked for both key traps and found neither on a
-    /// plain handler, `prototype` being `Object.prototype`, which has not
-    /// changed since. Only then does the reference remember that it has none.
+    /// plain handler, `prototype` being `Object.prototype`, and neither of
+    /// the two has changed since. Only then does the reference remember that
+    /// it has none.
     pub(crate) fn known_without_key_traps(
         &self,
         proxy: Value,
@@ -114,7 +123,7 @@ impl ObjectSpace {
         };
         Ok(slots.absent == OWN_KEYS | GET_OWN_PROPERTY
             && slots.handler != Value::NULL
-            && slots.seen == Some(self.vm.read(slots.handler, |o| o.shape)?)
+            && slots.seen == Some(self.handler_shapes(slots.handler)?)
             && self.get_prototype_of(slots.handler)? == Some(prototype))
     }
 
