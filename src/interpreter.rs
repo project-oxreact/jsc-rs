@@ -36,6 +36,7 @@ mod object;
 #[cfg(feature = "baseline-jit")]
 pub(crate) use object::Direct;
 pub(crate) use object::HostSetup;
+pub(crate) use object::NULL_CALLBACK;
 pub(crate) mod string_fast_path;
 #[cfg(feature = "baseline-jit")]
 pub(crate) use object::InlineIdentity;
@@ -141,6 +142,9 @@ pub struct AccessorCall {
     argument: Option<RuntimeValue>,
     reflect: bool,
     proxy: Option<Box<object::proxy::Trap>>,
+    /// The class name whose value a host operation asked for. The
+    /// operation runs again with what the call returns.
+    replay: Option<(crate::objects::Value, crate::property::PropertyKey)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

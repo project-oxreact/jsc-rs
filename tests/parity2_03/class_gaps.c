@@ -1,21 +1,18 @@
 // SPDX-License-Identifier: BSD-3-Clause
-// Reproducers for class behavior which still differs from the reference. Build
-// against each library and compare. This is not a passing test.
+// Class behavior which once differed from the reference. Run against each
+// library; outputs must be equal.
 //
 //  1. A write over a static function of an automatic prototype which no script
-//     has read makes an own property in the reference, even when ReadOnly.
-//  2. hasOwnProperty and Object.hasOwn of a class with hasProperty also call
+//     has read makes an own property, even when ReadOnly.
+//  2. hasOwnProperty and Object.hasOwn of a class with hasProperty do not call
 //     getProperty.
 //  3. A descriptor of a property which hasProperty claims and no getProperty
-//     supplies holds undefined; the reference throws a ReferenceError.
-//  4. After Object.freeze, the engine's proxy cannot report class properties,
-//     so isFrozen is true and reading them breaks no rule. The reference says
-//     false and still describes them.
-//  5. A call of a C function through a script Proxy has one frame less in its
-//     stack.
-//  6. A setter which throws during a top level assignment leaves the caller in
-//     the stack.
-//  7. JSGlobalContextCreate with a class is not implemented.
+//     supplies throws a ReferenceError.
+//  4. A frozen instance is not isFrozen while the class answers for it.
+//  5. A call of a C function through a script Proxy has a frame for the proxy.
+//  6. A setter which throws during a top level assignment leaves no frame of
+//     that program.
+//  7. JSGlobalContextCreate with a class.
 #include <JavaScriptCore/JavaScript.h>
 #include <stdio.h>
 

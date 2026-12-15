@@ -3,12 +3,21 @@
 //! Object::visit_values follows them for GC and suspended lexical frames.
 
 use super::{ObjError, ObjectSpace, Value};
+use crate::shapes::ShapeId;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Slots {
     pub target: Value,
     pub handler: Value,
+    /// The key traps looked up on the handler and found missing, while it
+    /// and its prototype had the shapes `seen`.
+    pub absent: u8,
+    pub seen: Option<(ShapeId, Option<ShapeId>)>,
 }
+
+/// Bits of [`Slots::absent`].
+pub(crate) const OWN_KEYS: u8 = 1;
+pub(crate) const GET_OWN_PROPERTY: u8 = 2;
 
 pub(super) enum State {
     Proxy(Slots),
@@ -70,6 +79,54 @@ impl ObjectSpace {
         self.has_proxies.get()
     }
 
+    /// Record that `proxy`'s handler lacks the traps in `bits`. What was
+    /// recorded of the handler before it changed no longer counts.
+    pub(crate) fn note_absent_traps(&self, proxy: Value, bits: u8) -> Result<(), ObjError> {
+        let Some(slots) = self.proxy_slots(proxy)? else {
+            return Ok(());
+        };
+        let seen = Some(self.handler_shapes(slots.handler)?);
+        if slots.seen == seen && slots.absent & bits == bits {
+            return Ok(());
+        }
+        self.vm.write(proxy, |cell| {
+            if let Some(State::Proxy(slots)) = cell.proxy.as_deref_mut() {
+                if slots.seen != seen {
+                    slots.absent = 0;
+                    slots.seen = seen;
+                }
+                slots.absent |= bits;
+            }
+        })?;
+        Ok(())
+    }
+
+    fn handler_shapes(&self, handler: Value) -> Result<(ShapeId, Option<ShapeId>), ObjError> {
+        let prototype = match self.get_prototype_of(handler)? {
+            Some(prototype) => Some(self.vm.read(prototype, |o| o.shape)?),
+            None => None,
+        };
+        Ok((self.vm.read(handler, |o| o.shape)?, prototype))
+    }
+
+    /// Whether `proxy` has looked for both key traps and found neither on a
+    /// plain handler, `prototype` being `Object.prototype`, and neither of
+    /// the two has changed since. Only then does the reference remember that
+    /// it has none.
+    pub(crate) fn known_without_key_traps(
+        &self,
+        proxy: Value,
+        prototype: Value,
+    ) -> Result<bool, ObjError> {
+        let Some(slots) = self.proxy_slots(proxy)? else {
+            return Ok(false);
+        };
+        Ok(slots.absent == OWN_KEYS | GET_OWN_PROPERTY
+            && slots.handler != Value::NULL
+            && slots.seen == Some(self.handler_shapes(slots.handler)?)
+            && self.get_prototype_of(slots.handler)? == Some(prototype))
+    }
+
     pub(crate) fn live_proxy(&self, id: Value) -> Result<Slots, ObjError> {
         let slots = self.proxy_slots(id)?.ok_or(ObjError::NotAnObject)?;
         if slots.handler == Value::NULL {
@@ -91,7 +148,12 @@ impl ObjectSpace {
         }
         let id = self.alloc(None, None, None)?;
         self.vm.write(id, |cell| {
-            cell.proxy = Some(Box::new(State::Proxy(Slots { target, handler })))
+            cell.proxy = Some(Box::new(State::Proxy(Slots {
+                target,
+                handler,
+                absent: 0,
+                seen: None,
+            })))
         })?;
         self.has_proxies.set(true);
         Ok(id)

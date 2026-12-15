@@ -14,6 +14,9 @@ use std::{collections::HashSet, sync::Arc};
 const READ_ONLY: u32 = 1 << 1;
 const DONT_ENUM: u32 = 1 << 2;
 const DONT_DELETE: u32 = 1 << 3;
+/// Marks, among a static function's recorded attributes, one which its class
+/// declares without a callback.
+pub(super) const NULL_CALLBACK: u32 = 1 << 4;
 // Private descriptor bit. Never accepted from JSPropertyAttributes.
 const REGEXP_GETTER: u32 = 1 << 4;
 pub(super) const LENGTH: &[u16] = &[108, 101, 110, 103, 116, 104]; // "length"

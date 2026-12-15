@@ -29,8 +29,8 @@
 use super::wasm::gc_object;
 use super::{ObjectRef, Realm};
 use crate::interpreter::{Error, PrototypeKind, RuntimeValue as R, Word};
-use crate::objects::ObjError;
-use crate::property::PropertyKey;
+use crate::objects::{ObjError, Value};
+use crate::property::{Descriptor, PropertyKey};
 use crate::regexp::{Flags, parse_flags};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -483,6 +483,86 @@ impl Runtime<'_> {
             .map_err(|_| self.unsupported(site))
     }
 
+    /// A freeze or seal of an object which holds static functions of a C
+    /// class. Where a script has put a getter in place of one, each reading
+    /// of the current property calls it, and the property takes the answer.
+    fn lock_class_names(
+        &self,
+        object: Value,
+        method: ObjectMethod,
+        site: Site<'_>,
+    ) -> Result<(), Error> {
+        let space = &self.realm.space;
+        for key in self.class_function_keys(object, site)? {
+            // A freeze reads the property before it defines it.
+            let mut value = if method == ObjectMethod::Freeze {
+                self.realm.class_current(object, &key)?
+            } else {
+                None
+            };
+            space
+                .prevent_extensions(object)
+                .map_err(|error| self.fail(error, site))?;
+            if let Some(current) = self.realm.class_current(object, &key)? {
+                value = Some(current);
+            }
+            if let Some(value) = value {
+                let locked = Descriptor::data(
+                    Some(self.realm.store(value)?),
+                    Some(false),
+                    Some(false),
+                    Some(false),
+                );
+                space
+                    .define_own_property(object, &key, &locked)
+                    .map_err(|error| self.fail(error, site))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `TestIntegrityLevel` stops at the first static function of a C class,
+    /// which is configurable, after reading its descriptor.
+    fn test_class_name(&self, object: Value, site: Site<'_>) -> Result<(), Error> {
+        let space = &self.realm.space;
+        if let Some(key) = self.class_function_keys(object, site)?.first()
+            && !space
+                .is_extensible(object)
+                .map_err(|error| self.fail(error, site))?
+        {
+            self.realm.class_current(object, key)?;
+        }
+        Ok(())
+    }
+
+    fn class_function_keys(
+        &self,
+        object: Value,
+        site: Site<'_>,
+    ) -> Result<Vec<PropertyKey>, Error> {
+        let space = &self.realm.space;
+        if !space
+            .has_class_functions(object)
+            .map_err(|error| self.fail(error, site))?
+        {
+            return Ok(Vec::new());
+        }
+        let mut keys = space
+            .own_keys(object)
+            .map_err(|error| self.fail(error, site))?;
+        let mut named = Vec::new();
+        for key in keys.drain(..) {
+            if space
+                .class_function(object, &key)
+                .map_err(|error| self.fail(error, site))?
+                .is_some()
+            {
+                named.push(key);
+            }
+        }
+        Ok(named)
+    }
+
     /// Runs `method` on `args`. A JavaScript exception is
     /// [`Error::Thrown`] at the call's own offset, so a handler in the calling
     /// function can catch it.
@@ -636,6 +716,9 @@ impl Runtime<'_> {
                             site,
                         ));
                     }
+                    if method != ObjectMethod::PreventExtensions {
+                        self.lock_class_names(object.0.id, method, site)?;
+                    }
                     match method {
                         ObjectMethod::Freeze => space.freeze(object.0.id).map(drop),
                         ObjectMethod::Seal => space.seal(object.0.id).map(drop),
@@ -655,6 +738,9 @@ impl Runtime<'_> {
                     }
                     R::Object(object) => {
                         let space = &self.realm.space;
+                        if method != ObjectMethod::IsExtensible {
+                            self.test_class_name(object.0.id, site)?;
+                        }
                         match method {
                             ObjectMethod::IsFrozen => space.is_frozen(object.0.id),
                             ObjectMethod::IsSealed => space.is_sealed(object.0.id),
@@ -804,6 +890,7 @@ impl Runtime<'_> {
         match error {
             ObjError::UninitializedExport => self.throw("ReferenceError", &error.to_string(), site),
             ObjError::TypeError(message) => self.throw("TypeError", message, site),
+            ObjError::ReferenceError(message) => self.throw("ReferenceError", message, site),
             ObjError::Array(error) if error.js_name() == "RangeError" => {
                 self.throw("RangeError", "Invalid array length", site)
             }

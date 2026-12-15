@@ -4,8 +4,11 @@
 //! at a call and the embedder supplies the answer. Nothing here runs host
 //! code, so no borrow of the realm is held while the embedder works.
 
+use super::accessor::NULL_CALLBACK;
 use super::*;
 use crate::buffers::host::ViewLayout;
+use crate::objects::ClassFunction;
+use crate::objects::Slots;
 use crate::property::Descriptor;
 
 impl Realm {
@@ -140,25 +143,28 @@ impl ObjectRef {
     }
 
     /// Mark a C class object: `instanceof` asks `hook`, the `@@toStringTag`
-    /// property it now has is the class's own, and `unlisted` names static
-    /// values which enumeration leaves out.
-    pub(crate) fn embedding_mark_class(&self, hook: &R, unlisted: &[&[u16]]) -> Result<(), Error> {
+    /// property it now has is the class's own, and `unlisted` and `listed`
+    /// name the static values which enumeration leaves out and reports.
+    pub(crate) fn embedding_mark_class(
+        &self,
+        hook: &R,
+        unlisted: &[&[u16]],
+        listed: &[&[u16]],
+    ) -> Result<(), Error> {
         let realm = &self.0.realm;
         let key = realm
             .well_known_key(super::symbols::WellKnown::ToStringTag)
             .map_err(|_| Error::Heap)?;
         let hook = realm.store(hook.clone())?;
+        let names = [unlisted, listed].map(|names| {
+            names
+                .iter()
+                .map(|name| PropertyKey::String(name.to_vec()))
+                .collect()
+        });
         realm
             .space
-            .mark_class_object(
-                self.0.id,
-                hook,
-                &key,
-                unlisted
-                    .iter()
-                    .map(|name| PropertyKey::String(name.to_vec()))
-                    .collect(),
-            )
+            .mark_class_object(self.0.id, hook, &key, names)
             .map_err(|_| Error::Heap)
     }
 
@@ -183,14 +189,145 @@ impl ObjectRef {
         realm.root(slots.target).ok()
     }
 
+    /// The object behind this one if it is a proxy whose handler has none of
+    /// `traps`, unless it is a C class instance's proxy.
+    fn without_traps(&self, traps: &[&str]) -> Result<Option<(Self, Slots)>, Error> {
+        let realm = &self.0.realm;
+        if self.embedding_class_target().is_some() {
+            return Ok(None);
+        }
+        let Some(slots) = realm
+            .space
+            .proxy_slots(self.identity())
+            .map_err(|_| Error::Heap)?
+        else {
+            return Ok(None);
+        };
+        // A revoked proxy, or a handler which is a proxy, keeps the
+        // ordinary path.
+        let missing = traps.iter().all(|&name| {
+            realm
+                .space
+                .has_property(slots.handler, &name.into())
+                .is_ok_and(|found| !found)
+        });
+        if !missing {
+            return Ok(None);
+        }
+        let target = realm.root(slots.target).map_err(|_| Error::Heap)?;
+        Ok(Some((target, slots)))
+    }
+
+    /// The object whose descriptors a proxy with neither an `ownKeys` nor a
+    /// `getOwnPropertyDescriptor` trap answers with.
+    pub(in crate::interpreter) fn embedding_listed_source(&self) -> Result<Self, Error> {
+        let mut current = self.clone();
+        for _ in 0..128 {
+            match current.without_traps(&["ownKeys", "getOwnPropertyDescriptor"])? {
+                Some((target, _)) => current = target,
+                None => break,
+            }
+        }
+        Ok(current)
+    }
+
+    /// The object whose class names a `for-in` over this one lists whatever
+    /// their attributes, if this is a proxy which describes nothing itself.
+    pub(in crate::interpreter) fn embedding_for_in_source(&self) -> Result<Option<Self>, Error> {
+        let mut current = self.clone();
+        for walked in 0..128 {
+            let Some((target, _)) = current.without_traps(&["getOwnPropertyDescriptor"])? else {
+                return Ok((walked > 0).then_some(current));
+            };
+            current
+                .0
+                .realm
+                .space
+                .note_absent_traps(current.identity(), crate::objects::GET_OWN_PROPERTY)
+                .map_err(|_| Error::Heap)?;
+            current = target;
+        }
+        Ok(Some(current))
+    }
+
+    /// The object whose keys `Object.keys` lists for this one. The reference
+    /// forwards to a proxy's target, one level, only once the proxy has looked
+    /// for both traps and found neither, which shows in the names a C class
+    /// lists.
+    pub(in crate::interpreter) fn embedding_keys_source(&self) -> Result<Self, Error> {
+        let Some((target, _)) = self.without_traps(&["ownKeys", "getOwnPropertyDescriptor"])?
+        else {
+            return Ok(self.clone());
+        };
+        let realm = &self.0.realm;
+        let known = realm
+            .space
+            .known_without_key_traps(self.identity(), realm.prototypes()?.object)
+            .map_err(|_| Error::Heap)?;
+        Ok(if known { target } else { self.clone() })
+    }
+
+    /// The key as a value, when reaching it from this object runs the trap
+    /// of a proxy on the prototype chain.
+    pub(crate) fn embedding_trapped_key(&self, key: &PropertyKey) -> Result<Option<R>, Error> {
+        if self.prototype_proxy_before(key)?.is_none() {
+            return Ok(None);
+        }
+        self.key_value(key.clone()).map(Some)
+    }
+
+    /// The object a chain of proxies wraps and the length of the chain, up to
+    /// more than any stack trace lists.
+    pub(in crate::interpreter) fn through_proxies(&self) -> (Self, usize) {
+        let realm = &self.0.realm;
+        let mut current = self.clone();
+        let mut proxies = 0;
+        while proxies < 128
+            // A C class instance is the function itself, not a proxy of it.
+            && current.embedding_class_target().is_none()
+            && let Ok(Some(slots)) = realm.space.proxy_slots(current.identity())
+            && let Ok(target) = realm.root(slots.target)
+        {
+            current = target;
+            proxies += 1;
+        }
+        (current, proxies)
+    }
+
+    /// Show scripts `view` as `this` and `globalThis` in place of this
+    /// global object. The caller keeps `view` alive for the realm's life.
+    pub(crate) fn embedding_global_view(&self, view: &ObjectRef) -> Result<(), Error> {
+        self.0.realm.globals.view.set(Some(view.identity()));
+        self.embedding_define(
+            PropertyKey::string("globalThis".encode_utf16().collect::<Vec<_>>().as_slice()),
+            R::Object(view.clone()),
+            (true, false, true),
+        )
+    }
+
     /// `new Proxy(self, handler)` without reading the global constructor.
+    /// The proxy of a C class gets a handler of its own, which inherits the
+    /// traps and names the proxy: the traps must know it from a script's
+    /// proxy around it, which cannot cross into C.
     pub(crate) fn embedding_proxy(&self, handler: &ObjectRef) -> Result<R, Error> {
         let realm = &self.0.realm;
         realm.collect()?;
-        let proxy = realm
-            .space
-            .new_proxy(self.identity(), handler.identity())
+        let space = &realm.space;
+        let own = space
+            .new_object(Some(handler.identity()))
             .map_err(|_| Error::Heap)?;
+        let proxy = space
+            .new_proxy(self.identity(), own)
+            .map_err(|_| Error::Heap)?;
+        space
+            .set_class_view(self.identity(), proxy)
+            .map_err(|_| Error::Heap)?;
+        for (name, value) in [("\0class", Value::TRUE), ("\0self", proxy)] {
+            let descriptor = Descriptor::data(Some(value), None, None, None);
+            space
+                .define_own_property(own, &name.into(), &descriptor)
+                .map_err(|_| Error::Heap)?;
+        }
         realm.load(proxy)
     }
 
@@ -244,6 +381,97 @@ impl ObjectRef {
         } else {
             self.put(key, value, false, false)
         }
+    }
+
+    /// Treat the data property at `key` as a static function of a C class.
+    ///
+    /// The reference creates a static function on first read. Until then a
+    /// write makes a new property, and only the class knows of a read-only one.
+    /// Where that differs from a write of the property, a getter stands in.
+    pub(crate) fn embedding_class_function(
+        &self,
+        key: PropertyKey,
+        read_only: bool,
+        dont_enum: bool,
+        dont_delete: bool,
+        missing: bool,
+    ) -> Result<(), Error> {
+        let space = &self.0.realm.space;
+        let holder = self.0.id;
+        let heap = |_| Error::Heap;
+        let mut unread = None;
+        if (read_only || dont_enum || missing)
+            && let Some(Property::Data {
+                value, enumerable, ..
+            }) = space.get_own_property(holder, &key).map_err(heap)?
+        {
+            // get_own_property hides a marked name, and this one is not yet.
+            let name = key.clone();
+            let getter = space
+                .new_function(
+                    Rc::new(move |space, call| {
+                        if missing {
+                            return Err(ObjError::ReferenceError(NULL_CALLBACK));
+                        }
+                        let [holder, function] = [call.captures[0], call.captures[1]];
+                        let read = Descriptor::data(
+                            Some(function),
+                            Some(!read_only),
+                            Some(enumerable),
+                            Some(true),
+                        );
+                        // A frozen holder keeps the getter.
+                        let _ = space.write_own_property(holder, &name, &read);
+                        Ok(function)
+                    }),
+                    vec![holder, value],
+                )
+                .map_err(heap)?;
+            let property = Descriptor::Accessor {
+                get: Some(getter),
+                set: Some(Value::UNDEFINED),
+                enumerable: Some(enumerable),
+                configurable: Some(true),
+            };
+            space
+                .define_own_property(holder, &key, &property)
+                .map_err(heap)?;
+            unread = Some([getter, value]);
+        }
+        let function = ClassFunction {
+            key,
+            read_only,
+            enumerable: !dont_enum,
+            dont_delete,
+            unread,
+            missing,
+        };
+        space.mark_class_function(holder, function).map_err(heap)
+    }
+
+    /// See [`ObjectSpace::hold_class_property`].
+    pub(crate) fn embedding_hold_class_property(
+        &self,
+        key: PropertyKey,
+        value: R,
+        writable: bool,
+        configurable: bool,
+    ) -> Result<(), Error> {
+        let realm = &self.0.realm;
+        let value = realm.store(value)?;
+        realm
+            .space
+            .hold_class_property(self.0.id, &key, value, writable, configurable)
+            .map_err(|_| Error::Property)
+    }
+
+    /// See [`ObjectSpace::note_class_claimed`].
+    pub(crate) fn embedding_note_claimed(&self, key: PropertyKey) -> Result<(), Error> {
+        self.0
+            .realm
+            .space
+            .note_class_claimed(self.0.id, key)
+            .map_err(|_| Error::Heap)
     }
 
     pub(crate) fn embedding_delete(&self, key: PropertyKey) -> Result<bool, Error> {
@@ -309,9 +537,10 @@ impl ObjectRef {
             Some(enumerable),
             Some(configurable),
         );
+        // This stores the object's state, which a C class does not answer for.
         realm
             .space
-            .define_own_property(self.0.id, &key, &descriptor)
+            .write_own_property(self.0.id, &key, &descriptor)
             .map_err(|_| Error::Property)
     }
 }

@@ -67,7 +67,7 @@ impl Compiler<'_> {
             call,
             false,
         )?;
-        let keys = self.object_with_proxy(ObjectMethod::Keys, &[attributes], call)?;
+        let keys = self.object_with_proxy(ObjectMethod::Keys, &[attributes], call, false)?;
         let length = self.constant(RuntimeValue::text("length"))?;
         let count = self.get_member((keys, length))?;
         let zero = self.constant(Word::from_i32(0))?;

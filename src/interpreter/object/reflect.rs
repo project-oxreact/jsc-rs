@@ -307,6 +307,11 @@ pub(crate) fn call(
             {
                 return Ok(value);
             }
+            if let Some(proxy) = object.prototype_proxy_before(&property)? {
+                let receiver = args.get(2).cloned();
+                let receiver = receiver.unwrap_or_else(|| R::Object(object.clone()));
+                return proxy.reflect_get_through(property, receiver);
+            }
             let receiver = match args.get(2) {
                 Some(value) => realm.store(value.clone()).map_err(|_| Error::Heap)?,
                 None => object.0.id,
@@ -455,9 +460,12 @@ pub(crate) fn call(
                     if primitive_receiver {
                         return Ok(boolean(false));
                     }
-                    realm
-                        .root(receiver)?
-                        .receiver_write(property, realm.load(value)?, false)
+                    realm.root(receiver)?.receiver_write(
+                        object.0.id,
+                        property,
+                        realm.load(value)?,
+                        false,
+                    )
                 }
                 other => Ok(boolean(other.map_err(access_error)?)),
             }

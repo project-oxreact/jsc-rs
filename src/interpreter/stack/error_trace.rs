@@ -389,10 +389,14 @@ impl<'a> Sources<'a> {
             let native = frame
                 .native_call
                 .filter(|&name| name != super::EMBEDDED_CALL);
-            let natives = [
-                host.as_deref().or(native),
-                inline.filter(|name| native != Some(*name)),
-            ];
+            // Each proxy the C function was called through is a frame too.
+            let (host, proxies) = match &host {
+                Some((name, proxies)) => (Some(name.as_str()), *proxies),
+                None => (None, 0),
+            };
+            let natives = std::iter::once(host.or(native))
+                .chain(std::iter::repeat_n(Some(""), proxies))
+                .chain([inline.filter(|name| native != Some(*name))]);
             let mut finished = false;
             for native in natives.into_iter().flatten() {
                 if asynchronous {
@@ -442,6 +446,9 @@ impl<'a> Sources<'a> {
                 _ => "",
             };
             let location = self.location(frame, budget, offset)?;
+            if !trace.is_empty() && matches!(&frame.block, Code::Eval(unit) if unit.2.jsonp) {
+                continue;
+            }
             // The traps of a C class are not frames of the script.
             if location.is_some_and(|(label, _, _)| label.starts_with('\0')) {
                 continue;
@@ -510,12 +517,13 @@ impl<'a> Sources<'a> {
     }
 }
 
-/// The name an embedder's function lists in a stack. Hidden class hooks begin
-/// with NUL.
-fn embedded_callee(roots: Option<&Vec<R>>) -> Result<Option<String>, Error> {
-    let Some(R::Object(function)) = roots.and_then(|roots| roots.first()) else {
+/// The name an embedder's function lists in a stack, and the number of proxies
+/// it was called through. Hidden class hooks begin with NUL.
+fn embedded_callee(roots: Option<&Vec<R>>) -> Result<Option<(String, usize)>, Error> {
+    let Some(R::Object(callee)) = roots.and_then(|roots| roots.first()) else {
         return Ok(None);
     };
+    let (function, proxies) = callee.through_proxies();
     let name = match function.own_data_property(&"name".into()) {
         Ok(property) if property.value.is_string_like() => property
             .value
@@ -523,5 +531,5 @@ fn embedded_callee(roots: Option<&Vec<R>>) -> Result<Option<String>, Error> {
         // A class instance and a C constructor object have no name.
         _ => String::new(),
     };
-    Ok(Some(name).filter(|name| !name.starts_with('\0')))
+    Ok(Some((name, proxies)).filter(|(name, _)| !name.starts_with('\0')))
 }

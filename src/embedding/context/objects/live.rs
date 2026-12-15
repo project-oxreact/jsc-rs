@@ -3,6 +3,7 @@
 //! receiver in the group first and wait for its owner without holding locks.
 
 use super::*;
+mod global;
 mod import;
 mod primitive;
 mod properties;
@@ -140,6 +141,37 @@ impl OpaqueJSContext {
         self.on_object(self.id, id, move |_, _, _| Ok(id))
     }
 
+    /// Store the property which defining a class's name on its non-extensible
+    /// `instance` made, which a script cannot add from the class's handler.
+    pub(in crate::embedding) fn hold_class_property(
+        &self,
+        instance: usize,
+        name: Arc<[u16]>,
+        value: usize,
+        (writable, configurable): (bool, bool),
+    ) -> Result<(), Failure> {
+        self.on_object(self.id, instance, move |ctx, session, object| {
+            let value = ctx.import(session, value)?;
+            let key = PropertyKey::string(name.as_ref());
+            object
+                .embedding_hold_class_property(key, value, writable, configurable)
+                .map_err(|_| Failure::Execution)
+        })
+    }
+
+    /// Record that the class of `instance` answers for `name`.
+    pub(in crate::embedding) fn note_class_claimed(
+        &self,
+        instance: usize,
+        name: Arc<[u16]>,
+    ) -> Result<(), Failure> {
+        self.on_object(self.id, instance, move |_, _, object| {
+            object
+                .embedding_note_claimed(PropertyKey::string(name.as_ref()))
+                .map_err(|_| Failure::Execution)
+        })
+    }
+
     fn on_object<T: Send + 'static>(
         &self,
         owner: usize,
@@ -203,6 +235,10 @@ impl OpaqueJSContext {
                 // Private properties are C edges even on a realm object.
                 if let Some(private) = &props.private {
                     keep.extend(private.entries.values().copied());
+                    // A global class's callbacks keep their object.
+                    if props.global {
+                        keep.extend(private.target);
+                    }
                 }
                 if let Some(owner) = props.live_owner {
                     if owner == self.id && values.typed_peers.contains_key(&id) {

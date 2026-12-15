@@ -23,10 +23,11 @@ mod names;
 mod objects;
 mod private;
 mod scripts;
+mod table_order;
 mod typed;
 mod values;
 pub(in crate::embedding) use class_object::{
-    ClassHook, Listing, class_hook, class_names, hooked, unlisted,
+    ClassHook, Listing, class_hook, class_names, hooked, listed, unlisted,
 };
 pub use classes::*;
 pub(in crate::embedding) use classes::{ClassSpec, DONT_DELETE, DONT_ENUM, READ_ONLY};
@@ -133,19 +134,17 @@ pub extern "C" fn JSContextGetGlobalContext(ctx: JSContextRef) -> JSGlobalContex
     }
 }
 
-/// Create a default context with one owned reference. Custom global classes
-/// are unsupported and return null. The class pointer is never dereferenced.
+/// Create a context with one owned reference, whose global object has the
+/// given class. An unknown class returns null. The class pointer is never
+/// dereferenced.
 // SAFETY: This library supplies the sole definition of the JSContextRef.h symbol.
 #[unsafe(no_mangle)]
 pub extern "C" fn JSGlobalContextCreate(global_object_class: JSClassRef) -> JSGlobalContextRef {
-    if !global_object_class.is_null() {
-        return ptr::null_mut();
-    }
-    ptr::without_provenance_mut(OpaqueJSContext::create().unwrap_or(0))
+    create_global_context(0, global_object_class)
 }
 
 /// Create an owned context in a live group, or in a new private group for
-/// null. Both inputs are opaque tokens. Unsupported classes and unknown
+/// null. Both inputs are opaque tokens. Unknown classes and unknown
 /// groups return null. The caller keeps a supplied group live for this call.
 // SAFETY: This is the unique JSContextRef.h export with this name and signature.
 #[unsafe(no_mangle)]
@@ -153,10 +152,31 @@ pub extern "C" fn JSGlobalContextCreateInGroup(
     group: JSContextGroupRef,
     global_object_class: JSClassRef,
 ) -> JSGlobalContextRef {
-    if !global_object_class.is_null() {
+    create_global_context(group.addr(), global_object_class)
+}
+
+fn create_global_context(group: usize, class: JSClassRef) -> JSGlobalContextRef {
+    // An unknown class token creates nothing.
+    let chain = match class.is_null() {
+        true => None,
+        false => match super::context::private::chain_of(class.addr()) {
+            Some(chain) => Some(chain),
+            None => return ptr::null_mut(),
+        },
+    };
+    let Some(id) = OpaqueJSContext::create_in_group(group) else {
         return ptr::null_mut();
+    };
+    if let Some(chain) = chain {
+        let installed = std::panic::catch_unwind(|| {
+            class_object::install_global(&OpaqueJSContext::lookup(id)?, &chain)
+        });
+        if !matches!(installed, Ok(Some(()))) {
+            OpaqueJSContext::release(id);
+            return ptr::null_mut();
+        }
     }
-    ptr::without_provenance_mut(OpaqueJSContext::create_in_group(group.addr()).unwrap_or(0))
+    ptr::without_provenance_mut(id)
 }
 
 /// Acquire another reference to the same context.
@@ -413,8 +433,24 @@ pub(super) fn invoke_host(
     // vector and private exception slot live through this synchronous call.
     let result = unsafe {
         if call.construct {
-            JSObjectCallAsConstructor(context, function, args.len(), args.as_ptr(), &mut thrown)
-                .cast_const()
+            // A script constructs: the receiver is new.target.
+            let made = construct::construct_for_script(
+                context,
+                call.function,
+                call.receiver,
+                &args,
+                &mut thrown,
+            );
+            if made.is_null() && thrown.is_null() {
+                thrown = OpaqueJSContext::lookup(ctx).map_or(ptr::null(), |context| {
+                    ptr::without_provenance(
+                        context
+                            .make_type_error("Type error")
+                            .unwrap_or_else(|failure| context.exception(failure)),
+                    )
+                });
+            }
+            made.cast_const()
         } else {
             JSObjectCallAsFunction(
                 context,

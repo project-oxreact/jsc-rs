@@ -133,26 +133,133 @@ impl Runtime<'_> {
 }
 
 impl Runtime<'_> {
+    /// The object whose keys `Object.keys(source)` lists.
+    pub(crate) fn listed_keys_source(&self, source: &R) -> Result<R, Error> {
+        match source.object() {
+            Ok(object) => Ok(R::Object(object.embedding_keys_source()?)),
+            Err(_) => Ok(source.clone()),
+        }
+    }
+
+    /// A C class instance lists its class's names first. A static function
+    /// which the class hides and a write has made ordinary takes its place
+    /// among the object's own properties.
+    pub(crate) fn class_key_order(&self, source: &R, keys: &R) -> Result<R, Error> {
+        let Ok(object) = source.object() else {
+            return Ok(keys.clone());
+        };
+        let target = object
+            .embedding_class_target()
+            .unwrap_or_else(|| object.clone());
+        let realm = self.realm();
+        let space = &realm.space;
+        if target.is_proxy()
+            || !space
+                .has_class_functions(target.0.id)
+                .map_err(|_| Error::Heap)?
+        {
+            return Ok(keys.clone());
+        }
+        let own = space.held_keys(target.0.id).map_err(|_| Error::Heap)?;
+        let mut moved = Vec::new();
+        for key in &own {
+            if space
+                .hidden_class_function(target.0.id, key)
+                .map_err(|_| Error::Heap)?
+                == Some(true)
+            {
+                moved.push(key.clone());
+            }
+        }
+        if moved.is_empty() {
+            return Ok(keys.clone());
+        }
+        let mut list = Vec::new();
+        let array = keys.object()?;
+        for index in 0..array.array_length()? {
+            list.push(array.array_get(index)?.key()?);
+        }
+        moved.retain(|key| list.contains(key));
+        list.retain(|key| !moved.contains(key));
+        for key in moved {
+            let after = own.iter().skip_while(|k| **k != key).skip(1);
+            let mut at = list.len();
+            for next in after {
+                let ordinary = space
+                    .hidden_class_function(target.0.id, next)
+                    .map_err(|_| Error::Heap)?
+                    .is_none();
+                if ordinary && let Some(found) = list.iter().position(|k| k == next) {
+                    at = found;
+                    break;
+                }
+            }
+            list.insert(at, key);
+        }
+        let list = list
+            .into_iter()
+            .map(|key| target.key_value(key))
+            .collect::<Result<_, _>>()?;
+        self.array(list)
+    }
+
     /// What `Object.keys` and `for-in` do with `key` of a C class instance,
     /// without asking for its descriptor, which says that a class property is
     /// not enumerable and calls the class's callbacks: true reports it (an
     /// enumerable ordinary property, or a name only the class lists), undefined
     /// leaves it out. False asks for the descriptor as usual.
-    pub(crate) fn class_listed_key(&self, source: &R, key: &R) -> Result<R, Error> {
-        let Some(target) = source
-            .object()
-            .ok()
-            .and_then(ObjectRef::embedding_class_target)
-        else {
+    pub(crate) fn class_listed_key(&self, source: &R, key: &R, forwarded: &R) -> Result<R, Error> {
+        let Ok(object) = source.object() else {
             return Ok(Word::FALSE.into());
         };
         let key = key.key()?;
         let space = &self.realm().space;
+        let walked = if forwarded.as_scalar().and_then(Word::as_bool) == Some(true) {
+            object.embedding_for_in_source()?
+        } else {
+            None
+        };
+        let through_proxy = walked.is_some();
+        let object = &walked.unwrap_or_else(|| object.clone());
+        let proxied = object.embedding_class_target();
+        let target = proxied.as_ref().unwrap_or(object);
+        // A static function is listed, though its descriptor says otherwise.
+        if space
+            .class_function(target.0.id, &key)
+            .map_err(|_| Error::Heap)?
+            .is_some()
+        {
+            let listed = through_proxy
+                || space
+                    .lists_own_property(target.0.id, &key)
+                    .map_err(|_| Error::Heap)?;
+            // Undefined leaves it out without reading the function.
+            return Ok(if listed { Word::TRUE } else { Word::UNDEFINED }.into());
+        }
+        if proxied.is_none() {
+            return Ok(Word::FALSE.into());
+        }
+        // Whatever a definition stored there, the class lists the name.
+        if space
+            .class_listed(target.0.id, &key)
+            .map_err(|_| Error::Heap)?
+            || through_proxy
+                && (space
+                    .class_unlisted(target.0.id, &key)
+                    .map_err(|_| Error::Heap)?
+                    || space
+                        .class_claimed(target.0.id, &key)
+                        .map_err(|_| Error::Heap)?)
+        {
+            return Ok(Word::TRUE.into());
+        }
         let own = space
             .get_own_property(target.0.id, &key)
             .map_err(|_| Error::Heap)?;
         Ok(match own {
-            Some(property) => Word::from_bool(property.enumerable()),
+            // Its descriptor would call the class, which a listing does not.
+            Some(property) if !property.enumerable() => Word::UNDEFINED,
+            Some(_) => Word::TRUE,
             None if space
                 .class_unlisted(target.0.id, &key)
                 .map_err(|_| Error::Heap)? =>

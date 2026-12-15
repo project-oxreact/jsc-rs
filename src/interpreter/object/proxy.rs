@@ -234,7 +234,12 @@ impl ObjectRef {
         self.access(key, receiver, write, false, true)
     }
 
-    fn access(
+    /// `Reflect.get` of a key which an object inherits through this proxy.
+    pub(super) fn reflect_get_through(&self, key: PropertyKey, receiver: R) -> Result<R, Error> {
+        self.access(key, receiver, None, false, true)
+    }
+
+    pub(in crate::interpreter::object) fn access(
         &self,
         key: PropertyKey,
         receiver: R,
@@ -277,6 +282,10 @@ impl ObjectRef {
             ObjError::ScriptAccessor { .. } => realm.accessor_call(error, reflect),
             ObjError::TypeError(message) => {
                 realm.refuse("TypeError", message);
+                Error::Property
+            }
+            ObjError::ReferenceError(message) => {
+                realm.refuse("ReferenceError", message);
                 Error::Property
             }
             ObjError::Array(e) if e.js_name() == "RangeError" => {
@@ -345,7 +354,7 @@ impl ObjectRef {
                 Err(ObjError::ProxyReceiver) => {
                     realm
                         .root(this)?
-                        .receiver_write(key, realm.load(value)?, strict)
+                        .receiver_write(target, key, realm.load(value)?, strict)
                 }
                 other => Ok(Word::from_bool(other.map_err(error)?).into()),
             };
@@ -365,7 +374,7 @@ impl ObjectRef {
         realm.load(space.get(target, &key, this).map_err(error)?)
     }
 
-    fn key_value(&self, key: PropertyKey) -> Result<R, Error> {
+    pub(super) fn key_value(&self, key: PropertyKey) -> Result<R, Error> {
         match key {
             PropertyKey::String(s) => Ok(R::String(s.into())),
             PropertyKey::Symbol(s) => self.0.realm.symbol_value(s)?.ok_or_else(unsupported),
@@ -429,13 +438,27 @@ impl ObjectRef {
             lookup: None,
             then: None,
             checking: None,
+            class: self.embedding_class_target().is_some(),
         };
         let (name, _) = trap.kind.method();
         if realm.space.proxy_slots(handler).is_ok_and(|s| s.is_some()) {
             return trap.through_handler(realm.root(handler)?, name, reflect);
         }
         match realm.space.get(handler, &name.into(), handler) {
-            Ok(Value::UNDEFINED | Value::NULL) => Ok(trap.target),
+            Ok(Value::UNDEFINED | Value::NULL) => {
+                let absent = match name {
+                    "ownKeys" => crate::objects::OWN_KEYS,
+                    "getOwnPropertyDescriptor" => crate::objects::GET_OWN_PROPERTY,
+                    _ => 0,
+                };
+                if absent != 0 {
+                    realm
+                        .space
+                        .note_absent_traps(self.identity(), absent)
+                        .map_err(|_| Error::Heap)?;
+                }
+                Ok(trap.target)
+            }
             Ok(method) => Err(trap.invoke(realm.load(method)?, realm.root(handler)?, reflect)),
             Err(ObjError::ScriptAccessor { callee, .. }) => {
                 let handler = realm.root(handler)?;
@@ -469,6 +492,9 @@ enum Kind {
     Delete(bool),
     OwnKeys(Keys),
     Descriptor(descriptor::Query),
+    /// Whether the class of a C object has a property, for a query which
+    /// needs no value.
+    ClassQuery(descriptor::Query),
     Define(descriptor::Define, Box<descriptor::Snapshot>),
     /// A define forwarded through a proxy whose own trap was absent. The
     /// result is the outermost proxy for Object.defineProperty.
@@ -511,6 +537,7 @@ impl Kind {
             };
         }
         match self {
+            Self::ClassQuery(_) => trap!("\0query"),
             Self::Descriptor(_) | Self::Receiver { .. } => {
                 trap!("getOwnPropertyDescriptor")
             }
@@ -546,6 +573,9 @@ pub(in crate::interpreter) struct Trap {
     then: Option<Box<Trap>>,
     /// Set while validating against a proxy target.
     checking: Option<Box<invariants::Checking>>,
+    /// The trap belongs to the proxy of a C class object, which `proxy` may
+    /// only forward to.
+    class: bool,
 }
 
 type Completion = Result<Result<R, R>, Error>;
@@ -631,6 +661,20 @@ impl Trap {
         }
     }
 
+    /// Whether checking this trap's result may describe a static function of
+    /// a C class, which runs a script's getter placed there.
+    pub(in crate::interpreter) fn describes_class_names(&self) -> bool {
+        let space = &self.target.0.realm.space;
+        let mut target = self.target.identity();
+        for _ in 0..MAX_PROXY_CHAIN {
+            match space.proxy_slots(target) {
+                Ok(Some(slots)) => target = slots.target,
+                _ => break,
+            }
+        }
+        space.has_class_functions(target).unwrap_or(false)
+    }
+
     fn complete(mut self, result: R, budget: &mut usize, offset: usize) -> Completion {
         if let Some(handler) = self.lookup.take() {
             if result.as_scalar().is_some_and(Word::is_undefined_or_null) {
@@ -667,6 +711,7 @@ impl Trap {
                 return self.finish_receiver(result, value, strict);
             }
             Kind::Descriptor(query) => return self.finish_descriptor(result, query),
+            Kind::ClassQuery(query) => return self.finish_class_query(&result, query),
             Kind::Define(object, ref desc) => {
                 return self.finish_define(result, object, desc, None);
             }
@@ -687,7 +732,18 @@ impl Trap {
         let write = matches!(self.kind, Kind::Set(_)).then(|| &self.args[1]);
         let realm = &self.target.0.realm;
         let fail = |msg: &str| Ok(Err(realm.exception("TypeError", R::text(msg))?));
+        // A C class object answers for itself, as the reference's callback
+        // object does, so none of the invariants below apply to it.
+        let class = self.is_class();
         if write.is_some() && !result.truthy() {
+            // The reference refuses a write to a read-only class property in
+            // silence, even in strict code. The handler answers 0 for that.
+            if class && result.as_scalar().is_some_and(|w| w.as_number().is_some()) {
+                return Ok(Ok(Word::FALSE.into()));
+            }
+            if self.kind == Kind::Set(true) && class {
+                return fail("Attempted to assign to readonly property.");
+            }
             if self.kind == Kind::Set(true) {
                 let key = match &self.args[0] {
                     R::Symbol(symbol) => symbol.symbol_description()?.unwrap_or_default(),
@@ -707,7 +763,7 @@ impl Trap {
             if !success && self.kind == Kind::Delete(true) {
                 return fail("Unable to delete property.");
             }
-            if delete != success {
+            if delete != success || class {
                 return Ok(Ok(Word::from_bool(success).into()));
             }
             if let Some(property) = self.current()? {
@@ -728,8 +784,13 @@ impl Trap {
             }
             return Ok(Ok(Word::from_bool(success).into()));
         }
-        let own = self.current()?;
+        let own = if class { None } else { self.current()? };
         self.check_access(&result, write, own)
+    }
+
+    /// Whether this is a trap of a C class object.
+    fn is_class(&self) -> bool {
+        self.class
     }
 
     fn check_access(&self, result: &R, write: Option<&R>, own: Option<Property<R>>) -> Completion {

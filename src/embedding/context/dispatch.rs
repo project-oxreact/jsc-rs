@@ -284,7 +284,12 @@ impl OpaqueJSContext {
                             RuntimeValue::Scalar(word) if word.is_undefined_or_null() => {
                                 self.global_object().ok_or(Failure::Execution)?
                             }
-                            value => handles.export(self, session, value, profile)?,
+                            value => match handles.export(self, session, value, profile) {
+                                // A proxy as new.target cannot cross into C.
+                                // There it only chooses the prototype.
+                                Err(_) if call.construct => function,
+                                exported => exported?,
+                            },
                         };
                         let args = call
                             .args

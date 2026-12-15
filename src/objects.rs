@@ -87,6 +87,7 @@ mod integrity;
 mod private_fields;
 pub(crate) mod promise;
 mod proxy;
+pub(crate) use proxy::{GET_OWN_PROPERTY, OWN_KEYS, Slots};
 mod storage;
 mod weak;
 
@@ -107,6 +108,7 @@ pub use collection::{
 };
 use core::fmt;
 pub use integrity::IntegrityLevel;
+pub(crate) use private_fields::ClassFunction;
 use private_fields::PrivateFields;
 use std::cell::{Cell as StdCell, RefCell};
 use std::collections::HashSet;
@@ -148,6 +150,9 @@ enum SetRefusal {
     ArrayLengthNotWritable,
     /// "Unable to delete property." A truncation stopped at a non-configurable element.
     UnableToDelete,
+    /// A C class refused a write of a static function which no one has read.
+    /// Strict code is not told.
+    Silent,
 }
 
 /// Default for [`ObjectSpace::max_call_depth`].
@@ -190,6 +195,9 @@ pub enum ObjError {
     /// [`ObjectSpace`] that throws on its own (`Object.assign`, `ToObject` of
     /// `null` or `undefined`).
     TypeError(&'static str),
+    /// A `ReferenceError` with JavaScriptCore's message, from a static
+    /// function which a C class declares without a callback.
+    ReferenceError(&'static str),
     /// An exception is pending in the VM; recover it with [`Vm::catch`].
     Thrown(Thrown),
     /// Callbacks nested deeper than [`ObjectSpace::max_call_depth`].
@@ -213,7 +221,7 @@ impl fmt::Display for ObjError {
             Self::NotAnObject => f.write_str("an object is required"),
             Self::NotCallable => f.write_str("a function is required"),
             Self::ScriptAccessor { .. } => f.write_str("script accessor requires a VM frame"),
-            Self::TypeError(message) => f.write_str(message),
+            Self::TypeError(message) | Self::ReferenceError(message) => f.write_str(message),
             Self::Thrown(_) => f.write_str("an exception is pending"),
             Self::StackOverflow => f.write_str("callbacks are nested too deeply"),
             Self::IndexedLimit => f.write_str("an indexed exotic object cannot be listed"),
@@ -865,9 +873,14 @@ impl ObjectSpace {
         receiver: Value,
         args: &[Value],
     ) -> Result<Value, ObjError> {
-        // A native body runs here, including one that refuses the access.
+        // A native body runs here, including one that refuses the access. A
+        // built-in the interpreter dispatches itself only holds a place with
+        // a body which answers `NotCallable`, so hand that back too.
         if self.is_callable(callee)? {
-            return self.call(callee, receiver, args);
+            match self.call(callee, receiver, args) {
+                Err(ObjError::NotCallable) => {}
+                result => return result,
+            }
         }
         // A live cell without a native body is a script callback.
         if callee.is_cell() {
@@ -1048,7 +1061,30 @@ impl ObjectSpace {
         key: &PropertyKey,
     ) -> Result<Option<Property<Value>>, ObjError> {
         let handle = self.object(object)?;
-        Ok(self.own_step(handle, key)?.0)
+        let mut found = self.own_step(handle, key)?.0;
+        // A C class describes its static functions as not enumerable.
+        if let Some(Property::Data { enumerable, .. } | Property::Accessor { enumerable, .. }) =
+            &mut found
+            && *enumerable
+            && self.vm.read(object, |o| o.class_function(key).is_some())?
+        {
+            *enumerable = false;
+        }
+        Ok(found)
+    }
+
+    /// Whether `Object.keys` and `for-in` list the own property at `key`.
+    pub(crate) fn lists_own_property(
+        &self,
+        object: Value,
+        key: &PropertyKey,
+    ) -> Result<bool, ObjError> {
+        if self.vm.read(object, |o| o.class_function(key).is_some())? {
+            return Ok(self.vm.read(object, |o| o.lists(key))?);
+        }
+        Ok(self
+            .get_own_property(object, key)?
+            .is_some_and(|property| property.enumerable()))
     }
 
     // JSFunction::setFunctionName preserves a name reified by an earlier
@@ -1111,6 +1147,31 @@ impl ObjectSpace {
         key: &PropertyKey,
         descriptor: &Descriptor<Value>,
     ) -> Result<(), ObjError> {
+        self.apply_descriptor(object, key, descriptor, false)
+    }
+
+    /// The `[[Set]]` half of a definition: it changes the property the object
+    /// holds, whatever a C class says about a static function of that name.
+    pub(crate) fn write_own_property(
+        &self,
+        object: Value,
+        key: &PropertyKey,
+        descriptor: &Descriptor<Value>,
+    ) -> Result<(), ObjError> {
+        self.object(object)?;
+        if let Some(&value) = descriptor.value() {
+            self.require_live(value)?;
+        }
+        self.apply_descriptor(object, key, descriptor, true)
+    }
+
+    fn apply_descriptor(
+        &self,
+        object: Value,
+        key: &PropertyKey,
+        descriptor: &Descriptor<Value>,
+        write: bool,
+    ) -> Result<(), ObjError> {
         self.object(object)?;
         for value in [descriptor.value(), descriptor.getter(), descriptor.setter()]
             .into_iter()
@@ -1140,7 +1201,11 @@ impl ObjectSpace {
         self.vm.write(object, |o| {
             o.observe_key(key);
             let mut shapes = self.shapes.borrow_mut();
-            o.define_own(key, descriptor, &mut shapes)
+            if write {
+                o.define_own(key, descriptor, &mut shapes)
+            } else {
+                o.define_named(key, descriptor, &mut shapes)
+            }
         })?
     }
 
@@ -1203,8 +1268,11 @@ impl ObjectSpace {
             match found {
                 Some(Property::Data { value, .. }) => return Ok(value),
                 Some(Property::Accessor { get, .. }) => {
+                    let holder = Value::Cell(step);
                     return if get == Value::UNDEFINED {
                         Ok(Value::UNDEFINED)
+                    } else if self.class_getter(holder, key)? == Some(get) {
+                        self.call_accessor(get, self.class_view(holder)?, &[])
                     } else {
                         self.call_accessor(get, receiver, &[])
                     };
@@ -1277,6 +1345,44 @@ impl ObjectSpace {
                     return Ok(Ok(()));
                 }
             }
+            if let Some(Property::Accessor { get, .. }) = found
+                && let Some(read_only) = self.unread_class_function(Value::Cell(step), key, get)?
+            {
+                // Its own object refuses a write of a read-only one, and takes
+                // any other. An heir sees no property here.
+                // Only its class's handler stands for an object behind a proxy.
+                let holder = match self.proxy_slots(receiver)? {
+                    Some(slots)
+                        if slots.target == Value::Cell(step)
+                            && self.class_hook(slots.target)?.is_some() =>
+                    {
+                        slots.target
+                    }
+                    _ => receiver,
+                };
+                if holder == Value::Cell(step) && !primitive_receiver {
+                    // A class handler writes behind its own proxy. Leave that
+                    // to the proxy receiver, which answers its trap.
+                    if receiver != holder && self.class_hook(holder)?.is_some() {
+                        let descriptor = Property::Data {
+                            value,
+                            writable: true,
+                            enumerable: true,
+                            configurable: true,
+                        };
+                        found = Some(descriptor);
+                        break;
+                    }
+                    if read_only {
+                        return Ok(Err(SetRefusal::Silent));
+                    }
+                    let all = Some(true);
+                    let own = Descriptor::data(Some(value), all, all, all);
+                    self.write_own_property(holder, key, &own)?;
+                    return Ok(Ok(()));
+                }
+                found = None;
+            }
             if found.is_some() {
                 found_on = Some(step);
                 break;
@@ -1309,10 +1415,15 @@ impl ObjectSpace {
                 if primitive_receiver {
                     return refused(SetRefusal::ReadOnly);
                 }
+                let proxied = self.proxy_slots(receiver)?.is_some();
                 let receiver = self.data_receiver(receiver)?;
                 let Some(target) = receiver.handle() else {
                     return refused(SetRefusal::ReadOnly);
                 };
+                // Through a proxy a C class's static function is read-only.
+                if proxied && self.class_function(receiver, key)?.is_some() {
+                    return refused(SetRefusal::ReadOnly);
+                }
                 // A typed array receiver defines an element, or nothing if it has none.
                 if let Some(elements) = self.indexed_for(target, key)?
                     && let Some(answer) = elements.element(receiver, key)?
@@ -1325,7 +1436,18 @@ impl ObjectSpace {
                         None => refused(SetRefusal::ReadOnly),
                     };
                 }
-                match self.own(target, key)? {
+                let mut held = self.own(target, key)?;
+                // A static function no one has read is not there yet.
+                let mut unread = false;
+                if let Some(Property::Accessor { get, .. }) = held
+                    && self
+                        .unread_class_function(Value::Cell(target), key, get)?
+                        .is_some()
+                {
+                    held = None;
+                    unread = true;
+                }
+                match held {
                     Some(Property::Accessor { .. }) => refused(SetRefusal::ReadOnly),
                     Some(Property::Data {
                         writable: false, ..
@@ -1335,12 +1457,12 @@ impl ObjectSpace {
                         SetRefusal::ReadOnly
                     }),
                     existing => {
-                        let descriptor = if existing.is_some() {
+                        let descriptor = if existing.is_some() && !unread {
                             Descriptor::data(Some(value), None, None, None)
                         } else {
                             Descriptor::data(Some(value), Some(true), Some(true), Some(true))
                         };
-                        match self.define_own_property(receiver, key, &descriptor) {
+                        match self.write_own_property(receiver, key, &descriptor) {
                             Ok(()) => Ok(Ok(())),
                             Err(error) if error.is_rejection() => {
                                 refused(self.refusal_for(target, key, &error)?)
@@ -1351,6 +1473,21 @@ impl ObjectSpace {
                 }
             }
         }
+    }
+
+    /// Whether `get` stands in for a static function at `key` which has not
+    /// been read, and if so whether that function is read-only.
+    pub(crate) fn unread_class_function(
+        &self,
+        object: Value,
+        key: &PropertyKey,
+        get: Value,
+    ) -> Result<Option<bool>, ObjError> {
+        Ok(self.vm.read(object, |o| {
+            o.class_function(key)
+                .filter(|f| f.unread.is_some_and(|[getter, _]| getter == get))
+                .map(|f| f.read_only)
+        })?)
     }
 
     fn is_array_length(&self, object: Handle, key: &PropertyKey) -> Result<bool, ObjError> {
@@ -1899,8 +2036,24 @@ impl ObjectSpace {
         self.object(object)?;
         Ok(self.vm.read(object, |o| {
             o.function_name.set(FunctionName::Reified);
-            o.own_keys()
+            o.class_names_first(o.own_keys())
         })?)
+    }
+
+    /// [`own_keys`](Self::own_keys) in the order in which the enumerable ones
+    /// are listed.
+    pub(crate) fn listed_order(&self, object: Value) -> Result<Vec<PropertyKey>, ObjError> {
+        self.object(object)?;
+        Ok(self.vm.read(object, |o| {
+            o.function_name.set(FunctionName::Reified);
+            o.listed_keys()
+        })?)
+    }
+
+    /// [`own_keys`](Self::own_keys) in the order the object holds them.
+    pub(crate) fn held_keys(&self, object: Value) -> Result<Vec<PropertyKey>, ObjError> {
+        self.object(object)?;
+        Ok(self.vm.read(object, |o| o.own_keys())?)
     }
 
     /// The enumerable own string keys, as `Object.keys` lists them.
@@ -1916,11 +2069,11 @@ impl ObjectSpace {
     fn own_string_keys(&self, object: Handle) -> Result<Vec<(PropertyKey, bool)>, ObjError> {
         Ok(self.vm.read(Value::Cell(object), |o| {
             o.function_name.set(FunctionName::Reified);
-            o.own_keys()
+            o.listed_keys()
                 .into_iter()
                 .filter(|key| key.as_string().is_some())
                 .map(|key| {
-                    let enumerable = o.get_own(&key).is_some_and(|p| p.enumerable());
+                    let enumerable = o.lists(&key);
                     (key, enumerable)
                 })
                 .collect()

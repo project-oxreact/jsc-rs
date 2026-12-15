@@ -5,6 +5,13 @@
 use super::*;
 use crate::property::Descriptor;
 
+/// What the reference says of a static function without a callback.
+pub(crate) const NULL_CALLBACK: &str =
+    "Static function property defined with NULL callAsFunction callback.";
+
+/// The holder, name and value of a class name a script has described.
+pub(in crate::interpreter) type Replayed = (Value, PropertyKey, R);
+
 impl Realm {
     // Both script accessors and VM builtins resume in the interpreter
     // after ObjectSpace has released all its heap borrows.
@@ -38,6 +45,50 @@ impl Realm {
         Ok(function)
     }
 
+    /// What the getter a script put in place of a class's static function
+    /// answers, for a host operation which needs the value. The first request
+    /// suspends the operation, which the VM runs again once the script has
+    /// returned. `None` when `holder` has no such getter at `key`.
+    pub(super) fn class_current(
+        self: &Rc<Self>,
+        holder: Value,
+        key: &PropertyKey,
+    ) -> Result<Option<R>, Error> {
+        let mut replayed = self.class_replay.borrow_mut();
+        if let Some(at) = replayed
+            .iter()
+            .position(|(object, name, _)| *object == holder && name == key)
+        {
+            return Ok(Some(replayed.remove(at).2));
+        }
+        drop(replayed);
+        if self
+            .space
+            .class_missing(holder, key)
+            .map_err(|_| Error::Heap)?
+        {
+            self.refuse("ReferenceError", NULL_CALLBACK);
+            return Err(Error::Property);
+        }
+        let Some(getter) = self
+            .space
+            .class_getter(holder, key)
+            .map_err(|_| Error::Heap)?
+        else {
+            return Ok(None);
+        };
+        let call = ObjError::ScriptAccessor {
+            callee: getter,
+            receiver: self.space.class_view(holder).map_err(|_| Error::Heap)?,
+            argument: None,
+        };
+        let Error::Accessor(mut call) = self.accessor_call(call, true) else {
+            return Err(Error::Heap);
+        };
+        call.replay = Some((holder, key.clone()));
+        Err(Error::Accessor(call))
+    }
+
     pub(super) fn accessor_call(self: &Rc<Self>, error: ObjError, reflect: bool) -> Error {
         let ObjError::ScriptAccessor {
             callee,
@@ -60,6 +111,7 @@ impl Realm {
             argument,
             reflect,
             proxy: None,
+            replay: None,
         }))
     }
 

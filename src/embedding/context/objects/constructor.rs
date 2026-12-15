@@ -45,6 +45,10 @@ pub(super) struct Constructor {
 
 /// How `new` on a group value behaves.
 pub(in crate::embedding) enum Construct {
+    /// The callAsConstructor of a class, whose result is used as it is.
+    Class(JSObjectCallAsConstructorCallback),
+    /// The callback of a constructor object, whose result takes the
+    /// prototype of a derived constructor.
     Callback(JSObjectCallAsConstructorCallback),
     /// Without a callback, `new` makes an object of the constructor's class.
     Default(Option<ClassHandle>),
@@ -103,7 +107,7 @@ impl OpaqueJSContext {
         if let Some(chain) = self.class_chain(id)
             && let Some(callback) = chain.iter().find_map(|c| c.spec.call_as_constructor)
         {
-            return Some(Construct::Callback(Some(callback)));
+            return Some(Construct::Class(Some(callback)));
         }
         let values = self.values.lock().ok()?;
         let Value::Object(object) = &values.get(&id)?.value else {

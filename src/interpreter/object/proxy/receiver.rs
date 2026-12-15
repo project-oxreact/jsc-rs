@@ -4,29 +4,104 @@
 
 use super::descriptor::{Define, Query, Snapshot};
 use super::{Completion, Error, Kind, ObjectRef, PropertyKey, R, Trap, Word};
+use crate::objects::Value;
 use crate::property::Descriptor;
 
 impl ObjectRef {
+    /// The second half of a [[Set]] which began at `start` and reached a
+    /// data property, with this proxy as the receiver.
     pub(in crate::interpreter::object) fn receiver_write(
         &self,
+        start: Value,
         key: PropertyKey,
         value: R,
         strict: bool,
     ) -> Result<R, Error> {
+        // Only the handler of a C class object can write to the object
+        // behind a proxy, after the class has declined. Store it there.
+        if let Some(object) = self.embedding_class_target()
+            && self
+                .0
+                .realm
+                .space
+                .class_hook(start)
+                .map_err(|_| Error::Heap)?
+                .is_some()
+        {
+            return object.class_write(&key, value, strict);
+        }
         let name = self.key_value(key.clone())?;
         let kind = Kind::Receiver {
             value: Box::new(value.clone()),
             strict,
         };
         let target = self.resolve(self, &kind, std::slice::from_ref(&name))?;
-        let writable = self
-            .0
-            .realm
-            .space
+        let space = &self.0.realm.space;
+        let mut writable = space
             .get_own_property(target.identity(), &key)
             .map_err(|_| Error::Heap)?
             .map(|p| p.writable() == Some(true));
+        // A C class describes a static function as read-only.
+        if space
+            .class_function(target.identity(), &key)
+            .map_err(|_| Error::Heap)?
+            .is_some()
+        {
+            writable = Some(false);
+        }
         self.define_write(name, value, writable, Define::Write(strict))
+    }
+
+    /// An ordinary data write to the object itself, past any prototype.
+    fn class_write(&self, key: &PropertyKey, value: R, strict: bool) -> Result<R, Error> {
+        let realm = &self.0.realm;
+        let held = realm
+            .space
+            .get_own_property(self.identity(), key)
+            .map_err(|_| Error::Heap)?;
+        let unread = match held {
+            Some(crate::property::Property::Accessor { get, .. }) => realm
+                .space
+                .unread_class_function(self.identity(), key, get)
+                .map_err(|_| Error::Heap)?,
+            _ => None,
+        };
+        let writable = match unread {
+            // A C class refuses this without telling strict code: a number
+            // is how the class handler's trap says so.
+            Some(true) => return Ok(Word::from_i32(0).into()),
+            // Any other write replaces a function no one has read.
+            Some(false) => None,
+            None => held.map(|p| p.writable() == Some(true)),
+        };
+        let stored = match writable {
+            Some(false) => None,
+            Some(true) => Some(Descriptor::data(
+                Some(realm.store(value)?),
+                None,
+                None,
+                None,
+            )),
+            None => {
+                let all = Some(true);
+                Some(Descriptor::data(Some(realm.store(value)?), all, all, all))
+            }
+        };
+        if let Some(stored) = stored {
+            match realm
+                .space
+                .write_own_property(self.identity(), key, &stored)
+            {
+                Ok(()) => return Ok(Word::TRUE.into()),
+                Err(e) if e.is_rejection() => {}
+                Err(_) => return Err(Error::Heap),
+            }
+        }
+        if !strict {
+            return Ok(Word::FALSE.into());
+        }
+        realm.refuse("TypeError", "Attempted to assign to readonly property.");
+        Err(Error::Property)
     }
 
     /// Run the trap on `from`, or on the first proxy target under it that

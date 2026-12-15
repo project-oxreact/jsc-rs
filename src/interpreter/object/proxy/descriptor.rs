@@ -169,7 +169,12 @@ impl ObjectRef {
         let name = self.key_value(key.clone())?;
         let mut current = self.clone();
         for _ in 0..super::MAX_PROXY_CHAIN {
-            let target = current.prepare(Kind::Descriptor(query), vec![name.clone()], true)?;
+            let kind = if query != Query::Descriptor && current.embedding_class_target().is_some() {
+                Kind::ClassQuery(query)
+            } else {
+                Kind::Descriptor(query)
+            };
+            let target = current.prepare(kind, vec![name.clone()], true)?;
             if !target.is_proxy() {
                 if query != Query::Descriptor {
                     let found = self
@@ -342,6 +347,24 @@ impl Trap {
                 ObjError::UnsupportedProxy => unsupported(),
                 _ => Error::Heap,
             })?;
+        // A C class describes its static function as configurable, so no
+        // invariant compares its value. Describing it still runs a script's
+        // getter there.
+        if own.is_some()
+            && realm
+                .space
+                .class_function(self.target.identity(), &key)
+                .map_err(|_| Error::Heap)?
+                .is_some()
+        {
+            realm.class_current(self.target.identity(), &key)?;
+            return Ok(Some(Property::data(
+                Word::UNDEFINED.into(),
+                false,
+                false,
+                true,
+            )));
+        }
         Ok(match own {
             Some(Property::Data {
                 value,
@@ -369,8 +392,31 @@ impl Trap {
         })
     }
 
+    pub(super) fn finish_class_query(&self, result: &R, query: Query) -> Completion {
+        let found = if result.truthy() {
+            // A class property is neither writable nor enumerable.
+            query == Query::Has
+        } else {
+            let key = self.args[0].key()?;
+            let own = self
+                .target
+                .0
+                .realm
+                .space
+                .get_own_property(self.target.identity(), &key)
+                .map_err(|_| Error::Heap)?;
+            own.is_some_and(|p| match query {
+                Query::Writable => p.writable() == Some(true),
+                Query::Enumerable => p.enumerable(),
+                Query::Has | Query::Descriptor => true,
+            })
+        };
+        Ok(Ok(Word::from_bool(found).into()))
+    }
+
     pub(super) fn finish_descriptor(&self, result: R, query: Query) -> Completion {
-        let current = self.current()?;
+        let class = self.is_class();
+        let current = if class { None } else { self.current()? };
         if result.as_scalar().is_some_and(Word::is_undefined) {
             if let Some(p) = current {
                 if !p.configurable() {
@@ -402,10 +448,10 @@ impl Trap {
             Err(Error::Thrown { value, .. }) => return Ok(Err(value)),
             other => other?,
         };
-        if !desc.compatible(current.as_ref(), extensible) {
+        if !class && !desc.compatible(current.as_ref(), extensible) {
             return self.fail("Result from 'getOwnPropertyDescriptor' fails the IsCompatiblePropertyDescriptor test");
         }
-        if !desc.0.configurable() {
+        if !class && !desc.0.configurable() {
             let Some(p) = current.filter(|p| !p.configurable()) else {
                 return self.fail("Result from 'getOwnPropertyDescriptor' can't be non-configurable when the 'target' doesn't have it as an own property or if it is a configurable own property on 'target'");
             };
@@ -440,6 +486,15 @@ impl Trap {
                 ));
             }
             return Ok(Ok(Word::FALSE.into()));
+        }
+        if self.is_class() {
+            return Ok(Ok(if object {
+                outer
+                    .cloned()
+                    .unwrap_or_else(|| R::Object(self.proxy.clone()))
+            } else {
+                Word::TRUE.into()
+            }));
         }
         let locked = desc.0.configurable_state() == Some(false);
         let current = self.current()?;
@@ -513,9 +568,7 @@ impl Runtime<'_> {
         let kind = Kind::Define(Define::Object, Box::new(desc));
         let target = proxy.resolve(proxy, &kind, &params)?;
         let update = Descriptor::data(None, writable, None, Some(false));
-        space
-            .define_own_property(target.identity(), &key.key()?, &update)
-            .map_err(|error| define_property::fail(self, error, site))?;
+        define_property::define_one(self, target.identity(), &key.key()?, &update, site, false)?;
         Ok(UNDEFINED)
     }
 }

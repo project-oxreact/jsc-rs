@@ -59,6 +59,7 @@ impl Trap {
                 args: vec![],
                 then: Some(Box::new(self)),
                 checking: None,
+                class: false,
             }));
         }
         call.reflect = reflect;
@@ -101,6 +102,7 @@ impl Trap {
                     args: vec![],
                     then: None,
                     checking: None,
+                    class: self.class,
                 };
                 Err(rest.wait(call, reflect))
             }
@@ -167,6 +169,7 @@ impl Trap {
             argument,
             reflect,
             proxy: Some(Box::new(self)),
+            replay: None,
         }))
     }
 
@@ -216,7 +219,7 @@ impl Trap {
                 query,
                 site,
             )?,
-            Kind::Descriptor(query) => {
+            Kind::Descriptor(query) | Kind::ClassQuery(query) => {
                 let prop = realm
                     .space
                     .get_own_property(self.target.identity(), &self.args[0].key()?)

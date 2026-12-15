@@ -14,6 +14,7 @@ mod reflection;
 use super::object::{Direct, GeneratorState, HostSetup};
 pub(crate) use pending::Session;
 
+use super::object::Replayed;
 use super::object::{
     ArrayBuiltin, BuiltinFrame, CallArguments, ClosureTrace, DeferredWasm, HostConstructor, Realm,
     WasmStep, WasmWork,
@@ -23,6 +24,8 @@ use super::{
 };
 use crate::emitter::Bytecode;
 use crate::modules::ModulePlan;
+use crate::objects::Value;
+use crate::property::PropertyKey;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
@@ -261,6 +264,7 @@ fn typed_with_observable(
 
 mod dynamic;
 mod imports;
+mod jsonp;
 mod persistent;
 #[cfg(feature = "baseline-jit")]
 mod retained;
@@ -279,6 +283,8 @@ struct Origin {
     entry: bool,
     script: bool,
     builtin: Option<BuiltinFrame>,
+    // An embedder's program which stacks leave out below what it calls.
+    jsonp: bool,
     // Added to reported lines, for an embedder's starting line number.
     line_offset: u32,
 }
@@ -527,6 +533,17 @@ enum Destination {
     },
     ReflectSet(i32),
     ConstructorPrototype,
+    /// The value answers the host operation which runs again.
+    Replay,
+}
+
+/// A host call which paused while scripts produced values it needs.
+#[derive(Default)]
+struct Replay {
+    offset: usize,
+    values: Vec<Replayed>,
+    waiting: Option<(Value, PropertyKey)>,
+    ready: bool,
 }
 
 #[cfg(feature = "baseline-jit")]
@@ -603,6 +620,7 @@ struct Activation<'a, B> {
     async_promise: Option<RuntimeValue>,
     // When suspended, this is the destination in this frame for op_ret.
     dst: Destination,
+    replay: Option<Box<Replay>>,
 }
 
 impl<'a, B> Activation<'a, B> {
@@ -704,6 +722,7 @@ impl<'a, B> Activation<'a, B> {
             suspension: None,
             async_promise: None,
             dst: Destination::Discard,
+            replay: None,
         })
     }
 
@@ -752,6 +771,16 @@ impl<'a, B> Activation<'a, B> {
             }
             Destination::Register(dst) => self.frame().0.write(dst, value),
             Destination::ReflectSet(dst) => self.frame().0.write(dst, Word::TRUE.into()),
+            Destination::Replay => {
+                if let Some(replay) = &mut self.replay
+                    && let Some((holder, key)) = replay.waiting.take()
+                {
+                    replay.values.push((holder, key, value));
+                    replay.ready = true;
+                }
+                self.dst = Destination::Discard;
+                Ok(())
+            }
             Destination::ConstructorPrototype => {
                 self.registers[self.block.locals + FIRST_ARGUMENT - 1] = realm
                     .receiver_from_prototype(
@@ -1004,6 +1033,38 @@ impl<'a, B: Copy> Stack<'a, B> {
         }
     }
 
+    /// Run a pending accessor through the dispatcher a script call uses.
+    fn forward_accessor(
+        &mut self,
+        call: super::AccessorCall,
+        realm: &std::rc::Rc<Realm>,
+        available: &mut usize,
+    ) -> Result<(), Error>
+    where
+        B: ScriptHost,
+    {
+        let construct = call.proxy.as_ref().is_some_and(|t| t.forwards_construct());
+        let mut args = vec![call.receiver.clone()];
+        if let Some(trap) = &call.proxy {
+            args.extend(trap.arguments());
+        } else {
+            args.extend(call.argument.clone());
+        }
+        let code = builtin_code(&mut self.builtins, BuiltinFrame::ForwardBound { construct })?;
+        let parent = self.ancestor(0).ok_or(Error::Heap)?;
+        if let Some(mut child) =
+            self.activate(code, &args, parent, Some(&call), realm, available)?
+        {
+            let caller = self.last_mut().ok_or(Error::Heap)?;
+            child.builtin_origin = Some(caller.call_origin(caller.call_site));
+            child.trap = call.proxy;
+            child.registers[child.block.locals + FIRST_ARGUMENT - 1] =
+                RuntimeValue::Object(call.function);
+            self.push(child);
+        }
+        Ok(())
+    }
+
     fn accessor(
         &mut self,
         mut call: super::AccessorCall,
@@ -1047,26 +1108,7 @@ impl<'a, B: Copy> Stack<'a, B> {
         // dispatcher. Keep the pending trap on this forwarding frame so
         // validation runs after the actual target has returned.
         if call.function.needs_call_forwarding() {
-            let construct = call.proxy.as_ref().is_some_and(|t| t.forwards_construct());
-            let mut args = vec![call.receiver.clone()];
-            if let Some(trap) = &call.proxy {
-                args.extend(trap.arguments());
-            } else {
-                args.extend(call.argument.clone());
-            }
-            let code = builtin_code(&mut self.builtins, BuiltinFrame::ForwardBound { construct })?;
-            let parent = self.ancestor(0).ok_or(Error::Heap)?;
-            if let Some(mut child) =
-                self.activate(code, &args, parent, Some(&call), realm, available)?
-            {
-                let caller = self.last_mut().ok_or(Error::Heap)?;
-                child.builtin_origin = Some(caller.call_origin(caller.call_site));
-                child.trap = call.proxy;
-                child.registers[child.block.locals + FIRST_ARGUMENT - 1] =
-                    RuntimeValue::Object(call.function);
-                self.push(child);
-            }
-            return Ok(());
+            return self.forward_accessor(call, realm, available);
         }
         // Proxy lookup may run script before selecting a native trap or
         // forwarding to the original target. Keep that continuation rooted
@@ -1233,6 +1275,11 @@ impl<'a, B: Copy> Stack<'a, B> {
                 Some(HostConstructor::Wasm(function)) => {
                     runtime.wasm_function(function, &call.receiver, args, false, None, site)
                 }
+                // Any other built-in, such as `Function.prototype`, takes
+                // the same path as a call written in script.
+                _ if call.function.collection_function().is_none() => {
+                    return self.forward_accessor(call, realm, available);
+                }
                 _ => runtime.call_collection_function(
                     call.function.collection_function().ok_or(Error::Heap)?,
                     &call.receiver,
@@ -1249,7 +1296,11 @@ impl<'a, B: Copy> Stack<'a, B> {
                 },
             };
         }
-        let info = call.function.callback_info().ok_or(Error::Heap)?;
+        // A built-in no global owns, as an embedding context's may be, has
+        // no script body either.
+        let Some(info) = call.function.callback_info() else {
+            return self.forward_accessor(call, realm, available);
+        };
         realm.enter_global(self.frame(info.parent.frame).global);
         let callee = functions.get(info.index).ok_or(Error::Heap)?;
         let construct = call.proxy.as_ref().is_some_and(|t| t.forwards_construct());
@@ -4068,7 +4119,44 @@ fn drive_in_place<B: ScriptHost>(
                 // here belong to the caller's construct site, outside any
                 // catch in the constructor that just completed.
                 let result = if let Some(trap) = active.trap.take() {
-                    match trap.finish(value, &mut stack.budget, pc) {
+                    // Checking the result may need a script's value, which
+                    // the check then repeats with.
+                    let retry = trap
+                        .describes_class_names()
+                        .then(|| (trap.clone(), value.clone()));
+                    let replay = active.replay.take().filter(|replay| replay.ready);
+                    if let Some(replay) = &replay {
+                        realm.class_replay.borrow_mut().clone_from(&replay.values);
+                    }
+                    let finished = trap.finish(value, &mut stack.budget, pc);
+                    realm.class_replay.borrow_mut().clear();
+                    match finished {
+                        Err(Error::Accessor(mut call)) if call.replay.is_some() => {
+                            let (trap, value) = retry.ok_or(Error::Heap)?;
+                            let mut replay = replay.unwrap_or_default();
+                            replay.waiting = call.replay.take();
+                            replay.ready = false;
+                            // A frame which only returns the trap's result
+                            // takes this frame's place until the check ends.
+                            stack.pop(&mut available);
+                            let depth = stack.live.len();
+                            stack.enter_builtin(
+                                BuiltinFrame::WasmDrive,
+                                Word::UNDEFINED.into(),
+                                None,
+                                &[value],
+                                &realm,
+                                &mut available,
+                            )?;
+                            if stack.live.len() > depth {
+                                let child = stack.last_mut().ok_or(Error::Heap)?;
+                                child.trap = Some(trap);
+                                child.replay = Some(replay);
+                                child.dst = Destination::Replay;
+                                stack.accessor(*call, &functions, &realm, &mut available)?;
+                            }
+                            continue;
+                        }
                         // A descriptor lookup on a proxy receiver can lead
                         // to a second trap at the same assignment site.
                         Err(Error::Accessor(call)) => {
@@ -4418,6 +4506,8 @@ fn drive_in_place<B: ScriptHost>(
                 let mut receiver = receiver;
                 let mut args = args;
                 let mut bound = false;
+                // The proxy that was called, for the frames it lists.
+                let mut called_proxy = None;
                 let function = if let Callee::Register(reg) = target {
                     let mut function = active.frame().0.read(reg)?;
                     loop {
@@ -4434,7 +4524,10 @@ fn drive_in_place<B: ScriptHost>(
                                 &mut stack.budget,
                                 offset,
                             ) {
-                                Ok(target) => function = RuntimeValue::Object(target),
+                                Ok(target) => {
+                                    called_proxy.get_or_insert_with(|| function.clone());
+                                    function = RuntimeValue::Object(target);
+                                }
                                 Err(Error::Accessor(call)) => {
                                     active.call_site = offset;
                                     active.dst = Destination::Register(dst);
@@ -4621,6 +4714,8 @@ fn drive_in_place<B: ScriptHost>(
                                 continue;
                             }
                             Ok(None) => {}
+                            // A script has to run, which needs the frame.
+                            Err(Error::Accessor(call)) if call.replay.is_some() => {}
                             Err(Error::Thrown { offset, value }) => {
                                 stack.raise(&mut available, offset, value)?;
                                 continue;
@@ -4700,7 +4795,7 @@ fn drive_in_place<B: ScriptHost>(
                     active.dst = Destination::Register(dst);
                     let function = function.ok_or(Error::Heap)?;
                     let mut roots = Vec::with_capacity(args.len() + 2);
-                    roots.push(function.clone());
+                    roots.push(called_proxy.take().unwrap_or_else(|| function.clone()));
                     roots.push(receiver.clone());
                     roots.extend(args.iter().cloned());
                     stack.tasks.suspended_hosts.push(roots);
@@ -4901,6 +4996,15 @@ fn drive_in_place<B: ScriptHost>(
                     stack.enter_wasm(work, &realm, &mut available)?;
                     continue;
                 }
+                // A host operation which paused for a script's value runs
+                // again with what the script has returned so far.
+                let replay = active
+                    .replay
+                    .take()
+                    .filter(|replay| replay.ready && replay.offset == offset);
+                if let Some(replay) = &replay {
+                    realm.class_replay.borrow_mut().clone_from(&replay.values);
+                }
                 let hosted = match target {
                     Callee::Host(builtin) if builtin.caller_source_origin() => {
                         let origin = active.caller_file(offset);
@@ -4980,6 +5084,7 @@ fn drive_in_place<B: ScriptHost>(
                     }
                     _ => None,
                 };
+                realm.class_replay.borrow_mut().clear();
                 let wait = if matches!(target, Callee::Host(_)) {
                     realm.pending_wait.take()
                 } else {
@@ -5003,6 +5108,23 @@ fn drive_in_place<B: ScriptHost>(
                                 if let Some(task) = deferred {
                                     stack.tasks.defer_wasm(task);
                                 }
+                            }
+                            Err(Error::Accessor(mut call)) if call.replay.is_some() => {
+                                let mut replay = replay.unwrap_or_else(|| {
+                                    Box::new(Replay {
+                                        offset,
+                                        values: Vec::new(),
+                                        waiting: None,
+                                        ready: false,
+                                    })
+                                });
+                                replay.waiting = call.replay.take();
+                                replay.ready = false;
+                                active.replay = Some(replay);
+                                active.pc = offset;
+                                active.call_site = offset;
+                                active.dst = Destination::Replay;
+                                stack.accessor(*call, &functions, &realm, &mut available)?;
                             }
                             Err(Error::Accessor(call)) if call.reflect => {
                                 active.call_site = offset;

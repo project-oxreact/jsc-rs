@@ -149,6 +149,7 @@ impl Trap {
             lookup: None,
             then: Some(Box::new(self)),
             checking: None,
+            class: false,
         };
         Ok(trap.schedule(function, UNDEFINED, true))
     }

@@ -3,10 +3,12 @@
 // JSCallbackObjectFunctions.h, JSClassRef.cpp, JSValueRef.cpp and
 // JSObjectRef.cpp. See src/embedding/NOTICE.
 
-use super::mutation::{Cost, Slot, data, edit, link, payload_units};
+use super::mutation::{Cost, NULL_CALLBACK, Slot, data, edit, link, payload_units};
 use super::{Entry, MAX_OBJECTS, MAX_UNITS, Object, OpaqueJSContext, Value, Values, fresh_id};
+use crate::embedding::context::{ValueBits, register_immediate};
 use crate::embedding::ffi::{
-    ClassHook, ClassSpec, DONT_DELETE, DONT_ENUM, Finalizer, JSObjectInitializeCallback, READ_ONLY,
+    ClassHook, ClassSpec, DONT_DELETE, DONT_ENUM, Finalizer, JSObjectCallAsFunctionCallback,
+    JSObjectInitializeCallback, READ_ONLY,
 };
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -20,12 +22,31 @@ pub(in crate::embedding) struct Class {
     pub(in crate::embedding) spec: Arc<ClassSpec>,
 }
 
+impl Class {
+    pub(super) fn identity(&self) -> usize {
+        self.id
+    }
+}
+
 // Uncached prototypes by their (Object.prototype, class) cache key.
 type Staged = Vec<((usize, usize), usize)>;
 
 // Keep the full lineage, derived first, independently
 // of the external handle counts. Flat storage avoids recursive destruction.
 pub(in crate::embedding) type ClassChain = Arc<[Class]>;
+
+/// The callback which runs the static function `name`: that of the first of
+/// `ancestors` which declares it with one.
+pub(in crate::embedding) fn static_callback(
+    ancestors: &[Class],
+    name: &[u16],
+) -> JSObjectCallAsFunctionCallback {
+    ancestors
+        .iter()
+        .flat_map(|class| &class.spec.static_functions)
+        .filter(|function| *function.name == *name)
+        .find_map(|function| function.callback)
+}
 
 struct Retained {
     class: ClassChain,
@@ -101,6 +122,8 @@ pub(super) struct PrivateProperties {
     // object behind it, and on that token the instance it stands behind.
     pub(super) target: Option<usize>,
     pub(super) instance: Option<usize>,
+    // The static functions this object holds, with their class attributes.
+    pub(super) functions: Vec<(Arc<[u16]>, u32)>,
 }
 
 impl PrivateProperties {
@@ -200,27 +223,97 @@ impl OpaqueJSContext {
         Some(target)
     }
 
-    /// Give a new object its class's static functions as properties.
-    fn define_static_functions(&self, owner: usize, spec: &ClassSpec) -> Option<()> {
-        for function in &spec.static_functions {
-            if function.callback.is_none() {
-                continue;
-            }
-            let token = self
-                .make_function(Some(&function.name), function.callback)
-                .ok()?;
+    /// Publish the object that a global class's callbacks receive. It shares
+    /// its private data with the global object, which has no class yet.
+    pub(super) fn make_global_instance(&self, global: usize, chain: &ClassChain) -> Option<usize> {
+        let mut values = self.values.lock().ok()?;
+        let instance = fresh_id()?;
+        self.register_private(&[(instance, ptr::null_mut())])?;
+        self.publish_class_object(&mut values, instance, Some(chain.clone()), None);
+        self.share_private(global, instance)?;
+        Some(instance)
+    }
+
+    /// Make the global token an instance of the class in front of `instance`.
+    pub(super) fn adopt_class(
+        &self,
+        global: usize,
+        chain: &ClassChain,
+        instance: usize,
+    ) -> Option<()> {
+        let mut values = self.values.lock().ok()?;
+        edit(&mut values, global)?.private = Some(Box::new(PrivateProperties {
+            class: Some(chain.clone()),
+            entries: HashMap::new(),
+            target: Some(instance),
+            instance: None,
+            functions: Vec::new(),
+        }));
+        Some(())
+    }
+
+    /// Where an object keeps its private properties: a global object with a
+    /// class keeps them on its instance.
+    fn private_owner(values: &Values, owner: usize) -> usize {
+        data(values.get(&owner))
+            .filter(|(_, props)| props.global)
+            .and_then(|(_, props)| props.private.as_ref()?.target)
+            .unwrap_or(owner)
+    }
+
+    /// Whether `receiver` is `object` itself, or the global object whose
+    /// class instance `object` is.
+    pub(in crate::embedding) fn stands_for(&self, receiver: usize, object: usize) -> bool {
+        receiver == object
+            || self
+                .values
+                .lock()
+                .is_ok_and(|values| Self::private_owner(&values, receiver) == object)
+    }
+
+    /// Give a new object the static functions of the first class in
+    /// `ancestors` as properties.
+    fn define_static_functions(&self, owner: usize, ancestors: &[Class]) -> Option<()> {
+        for function in &ancestors.first()?.spec.static_functions {
+            // A declaration without a callback leaves the name to a parent's
+            // function, if one has a callback.
+            let callback = static_callback(ancestors, &function.name);
+            let token = match callback {
+                Some(_) => Some(self.make_function(Some(&function.name), callback).ok()?),
+                None => None,
+            };
             let mut values = self.values.lock().ok()?;
-            let flags = function.attributes & (READ_ONLY | DONT_ENUM | DONT_DELETE);
-            let slot = Slot::from_flags(token, flags).ok()?;
+            let token = match token {
+                Some(token) => token,
+                None => register_immediate(&mut values, ValueBits::UNDEFINED).ok()?,
+            };
+            // The engine applies the other attributes as the reference does,
+            // once the object is live.
+            let slot = Slot::from_flags(token, function.attributes & DONT_ENUM).ok()?;
             let props = edit(&mut values, owner)?;
             if props.lookup.contains_key(&*function.name) {
                 continue;
             }
             props.units += function.name.len();
             props.add(&function.name, slot);
+            let mut flags = function.attributes & (READ_ONLY | DONT_ENUM | DONT_DELETE);
+            if callback.is_none() {
+                flags |= NULL_CALLBACK;
+            }
+            props
+                .private
+                .as_mut()?
+                .functions
+                .push((Arc::from(&*function.name), flags));
             link(&mut values, owner, token, true);
         }
         Some(())
+    }
+
+    /// Run the finalize callbacks of `chain` when `object` is retired.
+    pub(in crate::embedding) fn register_class_finalizer(&self, object: usize, chain: &ClassChain) {
+        let finalize = chain.iter().filter_map(|c| c.spec.finalize).collect();
+        self.register_finalizer(Finalizer::new(object, finalize));
     }
 
     pub(in crate::embedding) fn is_object_of_class(&self, object: usize, class: usize) -> bool {
@@ -271,8 +364,10 @@ impl OpaqueJSContext {
         drop(values);
         self.register_finalizer(Finalizer::new(id, finalize));
         self.define_prototype_functions(&chain, &created)?;
-        for class in chain.iter().filter(|c| !c.automatic_prototype) {
-            self.define_static_functions(id, &class.spec)?;
+        for (index, class) in chain.iter().enumerate() {
+            if !class.automatic_prototype {
+                self.define_static_functions(id, &chain[index..])?;
+            }
         }
         Some(id)
     }
@@ -283,8 +378,8 @@ impl OpaqueJSContext {
         created: &[(usize, usize)],
     ) -> Option<()> {
         for &(prototype, id) in created {
-            let class = chain.iter().find(|class| class.id == id)?;
-            self.define_static_functions(prototype, &class.spec)?;
+            let index = chain.iter().position(|class| class.id == id)?;
+            self.define_static_functions(prototype, &chain[index..=index])?;
         }
         Some(())
     }
@@ -381,6 +476,7 @@ impl OpaqueJSContext {
             entries: HashMap::new(),
             target: None,
             instance: None,
+            functions: Vec::new(),
         }));
         let object = Object::Data {
             id,
@@ -405,6 +501,7 @@ impl OpaqueJSContext {
         key: &[u16],
     ) -> Option<usize> {
         let values = self.values.lock().ok()?;
+        let owner = Self::private_owner(&values, owner);
         let (_, props) = data(values.get(&owner))?;
         props.private.as_ref()?.entries.get(key).copied()
     }
@@ -418,6 +515,7 @@ impl OpaqueJSContext {
         input: usize,
     ) -> Option<()> {
         let mut values = self.values.lock().ok()?;
+        let owner = Self::private_owner(&values, owner);
         let (_, props) = data(values.get(&owner))?;
         let entries = &props.private.as_ref()?.entries;
         let old = entries.get(key).copied();

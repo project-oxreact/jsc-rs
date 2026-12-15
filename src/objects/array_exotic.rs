@@ -11,7 +11,7 @@
 //! The behaviour follows ECMAScript 10.4.2 and `JSArray::defineOwnProperty` in
 //! the pinned WebKit revision; no WebKit text is copied here.
 
-use super::{ObjError, Object, Value, same_value};
+use super::{ClassFunction, ObjError, Object, Value, same_value};
 use crate::array::{Array, ElementAttributes, Error as ArrayError};
 use crate::property::{
     DefineError, Descriptor, Property, PropertyKey, order_own_keys, validate_and_apply,
@@ -202,6 +202,9 @@ impl Object {
                 return self.define_length(descriptor);
             }
         }
+        if self.holds_stand_in(key) {
+            self.move_to_end(key, shapes)?;
+        }
         let existing_attrs = self.props.get(key).map(property_attributes);
         let applied = validate_and_apply(
             self.props.get(key),
@@ -211,21 +214,32 @@ impl Object {
             same_value,
             |a, b| a == b,
         )?;
-        let new_attrs = property_attributes(&applied);
+        debug_assert_eq!(existing_attrs.is_some(), self.props.get(key).is_some());
+        self.hold(key, applied, shapes)
+    }
+
+    /// Store `property` at `key`, keeping the shape in step.
+    pub(super) fn hold(
+        &mut self,
+        key: &PropertyKey,
+        property: Property<Value>,
+        shapes: &mut ShapeGraph,
+    ) -> Result<(), ObjError> {
+        let new_attrs = property_attributes(&property);
         if key.array_index().is_some() {
             self.has_indexed_props = true;
         }
-        match existing_attrs {
+        match self.props.get(key).map(property_attributes) {
             None => {
                 let transition = shapes
                     .add_property(self.shape, key.clone(), new_attrs)
                     .map_err(|_| ObjError::TypeError("shape transition failed"))?;
                 self.shape = transition.shape;
                 self.props
-                    .insert_at(key.clone(), applied, transition.offset as usize);
+                    .insert_at(key.clone(), property, transition.offset as usize);
             }
             Some(old_attrs) if old_attrs == new_attrs => {
-                self.props.update_existing(key, applied);
+                self.props.update_existing(key, property);
             }
             Some(_) => {
                 let transition = shapes
@@ -233,10 +247,201 @@ impl Object {
                     .map_err(|_| ObjError::TypeError("shape attribute transition failed"))?;
                 self.shape = transition.shape;
                 self.props
-                    .insert_at(key.clone(), applied, transition.offset as usize);
+                    .insert_at(key.clone(), property, transition.offset as usize);
             }
         }
         Ok(())
+    }
+
+    /// Whether `key` still holds the getter which stands in for a static
+    /// function no one has read.
+    fn holds_stand_in(&self, key: &PropertyKey) -> bool {
+        let unread = self.class_function(key).and_then(|f| f.unread);
+        matches!(
+            (unread, self.props.get(key)),
+            (Some([getter, _]), Some(Property::Accessor { get, .. })) if *get == getter
+        )
+    }
+
+    pub(super) fn hidden_class_function(&self, key: &PropertyKey) -> Option<bool> {
+        let function = self.class_function(key)?;
+        Some(!function.enumerable && self.get_own(key).is_some_and(|p| p.enumerable()))
+    }
+
+    /// The reference adds a static function to its object when it is first
+    /// read or written, which is where a listing of the object puts it.
+    fn move_to_end(&mut self, key: &PropertyKey, shapes: &mut ShapeGraph) -> Result<(), ObjError> {
+        let Some(property) = self.props.get(key).cloned() else {
+            return Ok(());
+        };
+        if let Ok(transition) = shapes.remove_property(self.shape, key) {
+            self.shape = transition.shape;
+        }
+        self.props.remove(key);
+        self.hold(key, property, shapes)
+    }
+
+    /// A C class lists its static functions ahead of an object's other names,
+    /// whenever they came to be held.
+    pub(super) fn class_names_first(&self, keys: Vec<PropertyKey>) -> Vec<PropertyKey> {
+        self.class_functions_first(keys, |_| true)
+    }
+
+    /// The order of the enumerable names: there a class lists only the static
+    /// functions it does not hide, and the rest keep their places.
+    pub(super) fn listed_keys(&self) -> Vec<PropertyKey> {
+        self.class_functions_first(self.own_keys(), |function| function.enumerable)
+    }
+
+    fn class_functions_first(
+        &self,
+        mut keys: Vec<PropertyKey>,
+        ahead: impl Fn(&ClassFunction) -> bool,
+    ) -> Vec<PropertyKey> {
+        let functions = self.private_fields.as_deref().map(|f| &f.class_functions);
+        if let Some(functions) = functions.filter(|f| !f.is_empty()) {
+            let at = |key: &PropertyKey| functions.iter().position(|f| f.key == *key && ahead(f));
+            keys.sort_by_key(|key| at(key).unwrap_or(usize::MAX));
+        }
+        keys
+    }
+
+    pub(super) fn class_missing(&self, key: &PropertyKey) -> bool {
+        self.class_function(key).is_some_and(|f| f.missing) && self.holds_stand_in(key)
+    }
+
+    /// See [`ObjectSpace::class_getter`](super::ObjectSpace::class_getter).
+    pub(super) fn class_getter(&self, key: &PropertyKey) -> Option<Value> {
+        self.class_function(key)?;
+        match self.props.get(key) {
+            Some(Property::Accessor { get, .. })
+                if *get != Value::UNDEFINED && !self.holds_stand_in(key) =>
+            {
+                Some(*get)
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn class_function(&self, key: &PropertyKey) -> Option<&ClassFunction> {
+        let fields = self.private_fields.as_deref()?;
+        fields.class_functions.iter().find(|f| f.key == *key)
+    }
+
+    /// Whether `Object.keys` and `for-in` list `key`. They list a static
+    /// function its class does not hide, though its descriptor says that it is
+    /// not enumerable.
+    pub(super) fn lists(&self, key: &PropertyKey) -> bool {
+        self.class_function(key).is_some_and(|f| f.enumerable)
+            || self.get_own(key).is_some_and(|p| p.enumerable())
+    }
+
+    /// `[[DefineOwnProperty]]`, as a script or the API asks for it. A static
+    /// function's name has its own rule; a write to the property does not.
+    pub(super) fn define_named(
+        &mut self,
+        key: &PropertyKey,
+        descriptor: &Descriptor<Value>,
+        shapes: &mut ShapeGraph,
+    ) -> Result<(), ObjError> {
+        match self.class_function(key).cloned() {
+            Some(function) => self.define_class_function(&function, descriptor, shapes),
+            None => self.define_own(key, descriptor, shapes),
+        }
+    }
+
+    /// The current property of a static function is the class's: read-only, not
+    /// enumerable and configurable, whatever the object holds. So nothing is
+    /// refused, and the object holds what results even when it is frozen.
+    fn define_class_function(
+        &mut self,
+        function: &ClassFunction,
+        descriptor: &Descriptor<Value>,
+        shapes: &mut ShapeGraph,
+    ) -> Result<(), ObjError> {
+        let key = &function.key;
+        // Reading the current property gives the object its function.
+        if let Some([_, value]) = function.unread
+            && self.holds_stand_in(key)
+        {
+            let read = Property::Data {
+                value,
+                writable: !function.read_only,
+                enumerable: function.enumerable,
+                configurable: true,
+            };
+            self.move_to_end(key, shapes)?;
+            self.hold(key, read, shapes)?;
+        }
+        let held = self.props.get(key).cloned();
+        let current = match held {
+            Some(Property::Data { value, .. }) => value,
+            _ => Value::UNDEFINED,
+        };
+        let property = match *descriptor {
+            // Nothing to change.
+            Descriptor::Generic {
+                enumerable: None,
+                configurable: None,
+            } => return Ok(()),
+            Descriptor::Data {
+                value: Some(value),
+                writable,
+                enumerable,
+                configurable,
+            } if matches!(held, Some(Property::Data { .. }))
+                && same_value(&value, &current)
+                && writable != Some(true)
+                && enumerable != Some(true)
+                && configurable != Some(false) =>
+            {
+                return Ok(());
+            }
+            Descriptor::Accessor {
+                get,
+                set,
+                enumerable,
+                configurable,
+            } => Property::Accessor {
+                get: get.unwrap_or(Value::UNDEFINED),
+                set: set.unwrap_or(Value::UNDEFINED),
+                enumerable: enumerable.unwrap_or(false),
+                configurable: configurable.unwrap_or(true),
+            },
+            Descriptor::Data {
+                value,
+                writable,
+                enumerable,
+                configurable,
+            } => Property::Data {
+                value: value.unwrap_or(current),
+                writable: writable.unwrap_or(false),
+                enumerable: enumerable.unwrap_or(false),
+                configurable: configurable.unwrap_or(true),
+            },
+            Descriptor::Generic {
+                enumerable,
+                configurable,
+            } => {
+                let enumerable = enumerable.unwrap_or(false);
+                let configurable = configurable.unwrap_or(true);
+                match held {
+                    Some(Property::Accessor { get, set, .. }) => Property::Accessor {
+                        get,
+                        set,
+                        enumerable,
+                        configurable,
+                    },
+                    _ => Property::Data {
+                        value: current,
+                        writable: false,
+                        enumerable,
+                        configurable,
+                    },
+                }
+            }
+        };
+        self.hold(key, property, shapes)
     }
 
     fn define_element(
@@ -312,6 +517,11 @@ impl Object {
             if is_length(key) {
                 return false;
             }
+        }
+        // Deleting a static function of a C class only answers; the reference
+        // goes on holding it.
+        if let Some(function) = self.class_function(key) {
+            return !function.dont_delete;
         }
         let class_name = self.class_tag(key);
         match self.props.get(key) {

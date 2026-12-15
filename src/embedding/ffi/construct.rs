@@ -2,10 +2,13 @@
 // Adapted from WebKit Source/JavaScriptCore/API/JSObjectRef.{h,cpp},
 // JSValueRef.{h,cpp} and APICallbackFunction.h. See src/embedding/NOTICE.
 
+use super::objects::{JSObjectGetProperty, JSObjectGetPrototype, JSObjectSetPrototype};
+use super::values::JSValueIsStrictEqual;
 use super::{
     Evaluated, Failure, JSClassRef, JSContextRef, JSObjectRef, JSStringRef, JSValueRef,
     OpaqueJSContext, OpaqueJSContextGroup, diagnostics, finish, value_ref,
 };
+use crate::api_string::{JSStringCreateWithCharacters, JSStringRelease};
 use crate::embedding::context::private::chain_of;
 use crate::embedding::{
     ValueBits,
@@ -32,6 +35,59 @@ pub type JSObjectCallAsConstructorCallback = Option<
         *mut JSValueRef,
     ) -> JSObjectRef,
 >;
+
+/// `new` from a script, where `new_target` is the receiver of the host call.
+///
+/// The reference gives the result of a constructor object's callback the
+/// prototype of a derived constructor, if it has the constructor's own.
+///
+/// # Safety
+/// As for [JSObjectCallAsConstructor].
+// SAFETY: The caller passes a live context, arguments valid for this call and
+// a writable exception slot.
+pub(super) unsafe fn construct_for_script(
+    context: JSContextRef,
+    constructor: usize,
+    new_target: usize,
+    args: &[JSValueRef],
+    thrown: *mut JSValueRef,
+) -> JSObjectRef {
+    let function = ptr::without_provenance_mut(constructor);
+    let derived = new_target != constructor
+        && OpaqueJSContext::lookup(context.addr()).is_some_and(|ctx| {
+            matches!(
+                ctx.construct_target(constructor),
+                Some(Construct::Callback(_))
+            )
+        });
+    let key: Vec<u16> = "prototype".encode_utf16().collect();
+    // SAFETY: The buffer is read before this returns.
+    let name = unsafe { JSStringCreateWithCharacters(key.as_ptr(), key.len()) };
+    // SAFETY: The handles are live, the string is owned here and the caller
+    // grants the exception slot.
+    let made = unsafe {
+        let prototype = if derived {
+            let target = ptr::without_provenance_mut(new_target);
+            JSObjectGetProperty(context, target, name, thrown)
+        } else {
+            ptr::null()
+        };
+        let mut made = ptr::null_mut();
+        if thrown.read().is_null() {
+            made = JSObjectCallAsConstructor(context, function, args.len(), args.as_ptr(), thrown);
+        }
+        if derived && !made.is_null() {
+            let own = JSObjectGetProperty(context, function, name, thrown);
+            if JSValueIsStrictEqual(context, JSObjectGetPrototype(context, made), own) {
+                JSObjectSetPrototype(context, made, prototype);
+            }
+        }
+        made
+    };
+    // SAFETY: The one reference to the string.
+    unsafe { JSStringRelease(name) };
+    made
+}
 
 const MAX_CONSTRUCT_DEPTH: usize = 64;
 
@@ -176,7 +232,10 @@ pub unsafe extern "C" fn JSObjectCallAsConstructor(
                 }
                 .map(Some)
             }
-            Some(Construct::Callback(Some(callback))) => {
+            Some(
+                ref
+                target @ (Construct::Callback(Some(callback)) | Construct::Class(Some(callback))),
+            ) => {
                 let owner = owner(object)?;
                 let frame = ConstructFrame::enter(
                     OpaqueJSContextGroup::owner(object.addr()).ok_or(Failure::Unsupported)?,
@@ -199,6 +258,9 @@ pub unsafe extern "C" fn JSObjectCallAsConstructor(
                     // SAFETY: The caller provides the slot described above.
                     unsafe { throw(exception, thrown.addr()) };
                     Ok(None)
+                } else if result.is_null() && matches!(target, Construct::Class(_)) {
+                    // A class which returns nothing raises nothing.
+                    Ok(None)
                 } else if result.is_null() {
                     let error = owner.make_type_error("Type error")?;
                     // SAFETY: As above.
@@ -213,7 +275,7 @@ pub unsafe extern "C" fn JSObjectCallAsConstructor(
                     }
                 }
             }
-            Some(Construct::Callback(None)) => Err(Failure::Execution),
+            Some(Construct::Callback(None) | Construct::Class(None)) => Err(Failure::Execution),
         }
     };
     let result = catch_unwind(AssertUnwindSafe(call)).unwrap_or(Err(Failure::Execution));

@@ -342,6 +342,9 @@ impl Realm {
     }
 
     pub(crate) fn global_this(self: &Rc<Self>) -> Result<R, Error> {
+        if let Some(view) = self.globals.view.get() {
+            return self.load(view);
+        }
         self.load(self.prototypes()?.global)
     }
 

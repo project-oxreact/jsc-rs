@@ -446,6 +446,8 @@ pub(super) enum Host {
     ObjectEnumerableKeys(ObjectMethod),
     ObjectKeyAllowed,
     ClassListedKey,
+    ListedKeysSource,
+    ClassKeyOrder,
     ObjectAssignPrepare,
     ObjectAssignWrite,
     /// The ordered `ToPropertyDescriptor` steps and final definition for
@@ -3479,7 +3481,15 @@ impl Builtin {
                 return runtime.object_key_allowed(argument(args, 0), argument(args, 1), site);
             }
             Host::ClassListedKey => {
-                return runtime.class_listed_key(argument(args, 0), argument(args, 1));
+                return runtime.class_listed_key(
+                    argument(args, 0),
+                    argument(args, 1),
+                    argument(args, 2),
+                );
+            }
+            Host::ListedKeysSource => return runtime.listed_keys_source(argument(args, 0)),
+            Host::ClassKeyOrder => {
+                return runtime.class_key_order(argument(args, 0), argument(args, 1));
             }
             Host::ObjectAssignPrepare => {
                 return runtime.object_assign_prepare(argument(args, 0), site);

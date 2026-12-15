@@ -251,6 +251,13 @@ impl Runtime<'_> {
                         )
                     )
                     || matches!(o.host_constructor(), Some(HostConstructor::Wasm(f)) if f.is_constructor())
+                    || matches!(
+                        o.host_constructor(),
+                        Some(HostConstructor::Embedded {
+                            constructor: true,
+                            ..
+                        })
+                    )
                     || o.is_promise_constructor()
                     || o.is_boxing_constructor()
                     || o.callback_info().is_some_and(|info| info.constructible)
@@ -370,8 +377,18 @@ impl Realm {
     ) -> Result<R, Error> {
         // The base determines where lookup starts. Inherited accessors
         // (including Object.prototype.__proto__) see the original receiver.
-        let owner = base.object()?.identity();
+        let base = base.object()?;
+        let owner = base.identity();
         let key = key.key()?;
+        // A proxy at or above the base answers through its trap.
+        if self.space.has_proxies() {
+            if base.is_proxy() {
+                return base.access(key, receiver, None, false, false);
+            }
+            if let Some(proxy) = base.prototype_proxy_before(&key)? {
+                return proxy.access(key, receiver, None, false, false);
+            }
+        }
         let receiver = self.store(receiver)?;
         let value = self
             .space
@@ -380,6 +397,10 @@ impl Realm {
                 ObjError::ScriptAccessor { .. } => self.accessor_call(error, false),
                 ObjError::TypeError(message) => {
                     self.refuse("TypeError", message);
+                    Error::Property
+                }
+                ObjError::ReferenceError(message) => {
+                    self.refuse("ReferenceError", message);
                     Error::Property
                 }
                 ObjError::NotAnObject => Error::Property,

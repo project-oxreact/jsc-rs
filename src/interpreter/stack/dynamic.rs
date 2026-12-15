@@ -73,7 +73,8 @@ impl<B> Dynamic<B> {
                 entry: false,
                 ..Origin::default()
             },
-            Input::Session(_, Some(source)) => Origin {
+            Input::Session(text, Some(source)) => Origin {
+                jsonp: super::jsonp::shaped(text),
                 file: source.url.as_deref().map(Into::into),
                 label: source.url.is_some(),
                 line_offset: source.first_line.max(1).unsigned_abs() - 1,

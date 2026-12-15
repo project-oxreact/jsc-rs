@@ -152,6 +152,22 @@ impl Runtime<'_> {
             }
         }
         let global = roots.global;
+        // A C class of the global object stands in front of its properties,
+        // except for the variables which scripts declared. The reference
+        // reads those from their own storage.
+        if self.realm.globals.view.get().is_some() {
+            return match space
+                .get_own_property(global, &key)
+                .map_err(|_| Error::Heap)?
+            {
+                Some(crate::property::Property::Data {
+                    value,
+                    configurable: false,
+                    ..
+                }) => self.realm.load(value).map(Some),
+                _ => Ok(None),
+            };
+        }
         let mut current = Some(global);
         while let Some(obj) = current {
             if space.proxy_slots(obj).map_err(|_| Error::Heap)?.is_some() {
@@ -173,6 +189,7 @@ impl Runtime<'_> {
                                     argument: None,
                                     reflect: true,
                                     proxy: None,
+                                    replay: None,
                                 },
                             )))
                         }

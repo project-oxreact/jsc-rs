@@ -14,15 +14,29 @@ impl Compiler<'_> {
         method: ObjectMethod,
         inputs: &[i32],
         call: (usize, usize),
+        forwards: bool,
     ) -> Result<i32> {
         let undefined = self.constant(Word::UNDEFINED)?;
         let source = inputs.first().copied().unwrap_or(undefined);
-        let keys = self.emit_call(
+        let source = if forwards {
+            self.emit_call(Callee::Host(Host::ListedKeysSource), &[source], call, false)?
+        } else {
+            source
+        };
+        let mut keys = self.emit_call(
             Callee::Host(Host::ObjectEnumerableKeys(method)),
             &[source],
             call,
             false,
         )?;
+        if method == ObjectMethod::Keys {
+            keys = self.emit_call(
+                Callee::Host(Host::ClassKeyOrder),
+                &[source, keys],
+                call,
+                false,
+            )?;
+        }
         let length_key = self.constant(RuntimeValue::text("length"))?;
         let length = self.get_member((keys, length_key))?;
         let result = self.emit_call(Callee::Host(Host::Array), &[], call, false)?;

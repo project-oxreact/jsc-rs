@@ -22,3 +22,6 @@ Math.sumPrecise adapts Source/JavaScriptCore/runtime/MathObject.cpp and
 Source/WTF/wtf/PreciseSum.{h,cpp}. Their original notices are retained in
 src/compiler/WEBKIT-LICENSES. The xsum MIT notice from PreciseSum.cpp
 appears in src/precise_sum.rs.
+
+The static member order in src/embedding/ffi/table_order.rs ports the string
+hash of Source/WTF/wtf/text/RapidHash.h. Its BSD 2-Clause notice is in that file.

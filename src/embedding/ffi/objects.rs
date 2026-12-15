@@ -84,8 +84,18 @@ pub unsafe extern "C" fn JSObjectHasProperty(
     let Some(name) = (unsafe { name.as_ref() }) else {
         return false;
     };
-    class_object::has_property(&ctx, context, object.addr(), name.units())
-        .unwrap_or_else(|| ctx.has_property(object.addr(), name.units()))
+    has_name(&ctx, context, object.addr(), name.units())
+}
+
+/// Whether the object has or inherits the name, as its classes answer it.
+fn has_name(
+    ctx: &std::sync::Arc<OpaqueJSContext>,
+    context: JSContextRef,
+    object: usize,
+    name: &[u16],
+) -> bool {
+    class_object::has_property(ctx, context, object, name)
+        .unwrap_or_else(|| ctx.has_property(object, name))
 }
 
 /// Read an own or inherited data property by its exact UTF-16 name. A missing key yields
@@ -347,7 +357,12 @@ pub unsafe extern "C" fn JSObjectSetProperty(
     };
     // SAFETY: The caller keeps the immutable name alive through the write.
     let name = unsafe { name.as_ref() };
-    // Attributes define a property without asking the class.
+    // Attributes define an absent property without asking the class. The
+    // reference ignores them for one the object has or inherits.
+    let attributes = match name {
+        Some(name) if attributes != 0 && has_name(&ctx, context, object.addr(), name.units()) => 0,
+        _ => attributes,
+    };
     if let Some(name) = name
         && attributes == 0
         // SAFETY: The caller guarantees exclusive slot access or null.
@@ -516,11 +531,23 @@ pub unsafe extern "C" fn JSObjectSetPropertyForKey(
     let Some(ctx) = OpaqueJSContext::lookup(ctx.addr()) else {
         return;
     };
-    if let Some(name) = string_key(&ctx, key)
+    let name = string_key(&ctx, key);
+    let has = || match &name {
+        Some(name) => has_name(&ctx, context, object.addr(), name),
+        None => ctx
+            .has_for_key(object.addr(), key.addr())
+            .is_ok_and(|has| has),
+    };
+    let attributes = if attributes != 0 && has() {
+        0
+    } else {
+        attributes
+    };
+    if let Some(name) = &name
         && attributes == 0
         // SAFETY: The caller guarantees exclusive slot access or null.
         && unsafe {
-            class_object::set_property(&ctx, context, object.addr(), &name, value.addr(), exception)
+            class_object::set_property(&ctx, context, object.addr(), name, value.addr(), exception)
         }
     {
         return;

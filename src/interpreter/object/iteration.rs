@@ -232,11 +232,10 @@ impl super::Runtime<'_> {
             }
             if !proxy {
                 let key = value.key()?;
-                let enumerable = space
-                    .get_own_property(object.0.id, &key)
+                if !space
+                    .lists_own_property(object.0.id, &key)
                     .map_err(|_| Error::Heap)?
-                    .is_some_and(|property| property.enumerable());
-                if !enumerable {
+                {
                     continue;
                 }
             }
@@ -414,8 +413,8 @@ impl ObjectRef {
         let space = &self.0.realm.space;
         let mut current = Some(self.0.id);
         while let Some(id) = current {
-            if let Some(property) = space.get_own_property(id, key).map_err(|_| Error::Heap)? {
-                return Ok(property.enumerable());
+            if space.has_own_property(id, key).map_err(|_| Error::Heap)? {
+                return space.lists_own_property(id, key).map_err(|_| Error::Heap);
             }
             current = space.get_prototype_of(id).map_err(|_| Error::Heap)?;
         }

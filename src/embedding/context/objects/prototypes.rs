@@ -406,6 +406,10 @@ impl<'a> Iterator for Chain<'a> {
 }
 
 impl OpaqueJSContext {
+    pub(in crate::embedding) fn is_global(&self, object: usize) -> bool {
+        self.global.get() == Some(&object)
+    }
+
     pub(in crate::embedding) fn global_object(&self) -> Option<usize> {
         if let Some(&id) = self.global.get() {
             return Some(id);
@@ -457,7 +461,10 @@ impl OpaqueJSContext {
         owner: usize,
         value: usize,
     ) -> Result<(), Failure> {
-        if let Some(realm) = self.live_owner(owner) {
+        // Only the evaluator sees what a C class instance supplies, so its
+        // heir joins the instance's realm.
+        let heir_of = || self.class_chain(value).and_then(|_| self.live_owner(value));
+        if let Some(realm) = self.live_owner(owner).or_else(heir_of) {
             return self.live_set_prototype(realm, owner, value);
         }
         let mut values = self.values.lock().map_err(|_| Failure::Execution)?;

@@ -38,7 +38,7 @@ impl Compiler<'_> {
             self.out
                 .branch(opcode("op_jnundefined_or_null"), &[Register(list)], done)?;
         }
-        let names = self.object_with_proxy(ObjectMethod::Keys, &[value], (0, 0))?;
+        let names = self.object_with_proxy(ObjectMethod::Keys, &[value], (0, 0), false)?;
         self.mov(keys, names)?;
         self.out.bind(done)?;
         Ok(keys)

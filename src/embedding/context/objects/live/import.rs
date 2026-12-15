@@ -2,7 +2,8 @@
 //! Promote C-built data graphs on first use. Stage all nodes before
 //! publishing any binding, so cycles and failed imports are both safe.
 use super::*;
-use crate::embedding::ffi::{ClassHook, DONT_ENUM};
+use crate::embedding::context::objects::mutation::NULL_CALLBACK;
+use crate::embedding::ffi::{ClassHook, DONT_DELETE, DONT_ENUM, READ_ONLY};
 use crate::interpreter::WellKnown;
 
 struct Import<'a> {
@@ -170,8 +171,12 @@ impl Import<'_> {
             .into_iter()
             .flat_map(crate::embedding::ffi::unlisted)
             .collect();
+        let listed: Vec<&[u16]> = chain
+            .into_iter()
+            .flat_map(crate::embedding::ffi::listed)
+            .collect();
         object
-            .embedding_mark_class(&hook, &unlisted)
+            .embedding_mark_class(&hook, &unlisted, &listed)
             .map_err(|_| Failure::Execution)?;
         if chain.is_some_and(|chain| chain.iter().any(|c| c.spec.convert_to_type.is_some())) {
             let function = self.hook(values, ClassHook::ToPrimitive)?;
@@ -273,6 +278,20 @@ impl Import<'_> {
                     object.embedding_define(PropertyKey::string(key.as_ref()), v, slot.attributes())
                 }
                 .map_err(|_| Failure::Execution)?;
+            }
+            for (name, flags) in p.private.iter().flat_map(|private| &private.functions) {
+                object
+                    .embedding_class_function(
+                        PropertyKey::string(name.as_ref()),
+                        flags & READ_ONLY != 0,
+                        flags & DONT_ENUM != 0,
+                        flags & DONT_DELETE != 0,
+                        flags & NULL_CALLBACK != 0
+                            && p.lookup
+                                .get(name)
+                                .is_some_and(|slot| slot.id == ValueBits::UNDEFINED.raw() as usize),
+                    )
+                    .map_err(|_| Failure::Execution)?;
             }
             for (&symbol, &slot) in &p.symbols {
                 let key = symbol_key(self.resolve(values, symbol)?)?;
