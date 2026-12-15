@@ -1,10 +1,8 @@
 # WebAssembly review on Linux x86-64
 
-The [final task ledger](tasks-final.tsv) lists all 40 verified tasks and the
-revision reviewed for each. The last task checks enabled Wasm operations, their
-error paths and actual tier entry. It does not require every application
-to run at the speed of C++ JSC. The [earlier checkpoint](README.md)
-describes a different build.
+This review compares WebAssembly behavior with C++ JavaScriptCore and
+checks which operations ran as compiled code. The [earlier integration
+checkpoint](README.md) covers a different build.
 
 The release measurements below used Rust revision `172001eb` on
 December 15, 2026, with all Cargo features, fat LTO and optimization
@@ -18,7 +16,7 @@ passed `cargo check`.
 
 | Check | Result |
 | --- | --- |
-| Four release test targets from the task | 54 passed, including live native comparisons |
+| Wasm release tests for SIMD, execution, function imports and memory | 54 passed, including live native comparisons |
 | Additional Wasm feature, tier, module and agent checks | 35 passed |
 | Combined tests for JIT selection, JS runtime, agents, Atomics and Wasm function tables | 41 passed |
 | [Shell comparison](../../gate.py) | 55 matched across five modes |
@@ -86,7 +84,7 @@ per case and the retained calls used seven. These are selected workloads.
 
 A separate five-million-iteration Wasm store/load loop used seven
 interleaved samples per binary and mode on CPU 2. The baseline was
-the revision before task 09-4. All runs returned the same checksum.
+Rust revision `771f0108`. All runs returned the same checksum.
 
 | Wasm tiers | Baseline median | Reviewed median |
 | --- | ---: | ---: |

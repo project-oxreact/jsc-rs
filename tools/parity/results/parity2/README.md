@@ -29,9 +29,8 @@ RegExp and URI loops. [Budget replays](budget.txt) keep the original
 
 ## Implementation and remaining work
 
-The [40 work items](queue.tsv) map each kit ID to a relevant commit, a
-repository-relative evidence path and the next check. A referenced commit
-can cover only part of an item. Open rows may have diagnostic evidence only.
+This table summarizes the coverage measured at this revision and the
+additional checks identified during the comparison.
 
 | Owner | Integrated coverage | Next checks |
 | --- | --- | --- |

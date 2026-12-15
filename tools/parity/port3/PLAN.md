@@ -1,12 +1,14 @@
 # JavaScriptCore completion plan
 
-Start at Rust 49ab9317, pinned WebKit 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b and its imported Test262 revision ebf6ae620a0f292b4845cd4099cb9096735e64ae. Keep the [40 work items](../results/parity2/queue.tsv) and [original diagnostic ledger](../results/parity2/backlog.tsv) as inputs. A passing example never closes its family.
+The starting point was Rust `49ab9317`, WebKit
+`6468bf53e0a3a1fb364fc0bd894b35dbc50af01b` and its imported Test262 revision
+`ebf6ae620a0f292b4845cd4099cb9096735e64ae`. Use the
+[original diagnostic ledger](../results/parity2/backlog.tsv) to reproduce failures.
 
-The [integration checkpoint](../results/port4/README.md) records 36 verified
-tasks and four open tasks at `2b85fef3`. Use its [task ledger](../results/port4/tasks.tsv)
-for reviewed revisions. The [earlier comparison](../results/port3/README.md)
-contains the full Test262 run at `65c52396`. The assignments below describe
-the starting plan.
+The [full Test262 comparison](../results/port3/README.md) covers `65c52396`.
+The [integration checkpoint](../results/port4/README.md) records selected
+correctness and performance results at `2b85fef3`. The
+[WebAssembly review](../results/port4/wasm-review.md) covers a later revision.
 
 ## One feedback loop
 
@@ -44,7 +46,7 @@ the starting plan.
 
 Use the existing ten sessions. Recheck the queue after each merge, replay or failed check. As soon as a prerequisite is verified on the shared revision, offer its highest-priority unblocked task to an idle owner whose files are free. Fast-forward that owner's clean worktree to the prerequisite revision first. Independent owners can continue during a replay. Hold a dependent task if its input regresses or the required data is missing. Return failures to the owner with the reproducer, prior result and exact build. Check outstanding approval prompts before declaring a session idle. Never use elapsed time as evidence that a dependency passed.
 
-Run `python3 tools/parity/port3/ready.py` at the integration revision. The [queue](work.tsv) records narrowly scoped deliverables. A revision marks a completed slice only after review and verification. The script checks ancestry and produces a shortlist, leaving dispatch to the integrator who can see live session state, file ownership and test results. A missing revision, an unresolved dependency or a cycle must never unlock work. The earlier 40-item backlog remains open wherever broader qualification is pending.
+Run `python3 tools/parity/port3/ready.py` at the integration revision. The [queue](work.tsv) records narrowly scoped deliverables. A revision marks a completed slice only after review and verification. The script checks ancestry and produces a shortlist, leaving dispatch to the integrator who can see live session state, file ownership and test results. A missing revision, an unresolved dependency or a cycle must never unlock work.
 If a change is reverted or fails a later replay, clear its verified revision and those of dependent slices. Ancestry alone cannot detect a revert.
 
 Use at least 30 randomized fresh pairs per major case across three clean sessions. Require a time ratio upper 95% confidence bound at most 1.05 for each critical workload and suite geometric mean, and 1.15 for other cases. Check p95 and p99 latency, peak RSS, live bytes, GC pause tails and code memory within 10% by category. Collect at least 10,000 events per interactive scenario and 1,000 collections per GC scenario before evaluating tails. Keep a single loaded-host run diagnostic.

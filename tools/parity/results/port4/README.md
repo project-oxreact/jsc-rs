@@ -1,29 +1,14 @@
 # Linux x86-64 integration checkpoint
 
-**36 of the 40 original porting tasks were verified** at Rust revision
+These results cover Rust revision
 `2b85fef3168579f3688f19d7f9657fc71a9bf0c6` on December 15, 2026.
-The [task ledger](tasks.tsv) records the scope and reviewed revision of
-each task. Five tasks carried forward from the initial review share the
-baseline revision `655c2924`. All 36 reviewed revisions are ancestors of
-this build. Task counts measure progress against the plan. They do not
-measure the percentage of JavaScriptCore implemented.
+See the [WebAssembly review](wasm-review.md) for later measurements
+and remaining compatibility gaps.
 
 The reference was the [pinned WebKit JSCOnly release](../../webkit-pin.json)
 at `6468bf53e0a3a1fb364fc0bd894b35dbc50af01b`. The Rust build used the
 locked toolchain, all Cargo features and the standard release profile.
 The comparison ran with `TZ=UTC` and `LC_ALL=C.UTF-8`.
-
-The [final ledger](tasks-final.tsv) and [WebAssembly review](wasm-review.md)
-record the subsequent verification of the four tasks below.
-
-## Remaining work at this checkpoint
-
-| Task | What still needs verification |
-| --- | --- |
-| 03-3 | Exercise the exported C signatures with behavioral clients. Separate the platform-specific GLib, Cocoa, Swift and private API requirements. Verify headers, library identity and licensing. |
-| 03-4 | After 03-3, check positive, negative and lifetime cases for each applicable symbol, source URL and line diagnostics, callback reentry and sanitizer runs. |
-| 05-4 | Finish the large RegExp cases within the default 10 million instructions. Account for each routed case and preserve getter order, proxy traps, exceptions, key order and GC behavior. |
-| 09-4 | Cover enabled WebAssembly opcode families with accepted, rejected, trapping and round-trip cases. Check actual compiled execution and investigate any unsupported execution paths. |
 
 The [completion plan](../../port3/PLAN.md) also describes release-wide
 checks for other platforms, workloads, memory usage and latency.

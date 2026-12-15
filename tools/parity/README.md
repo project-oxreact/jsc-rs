@@ -1,8 +1,9 @@
 # Parity gate
 
-Start with the [integration results at `2b85fef3`](results/port4/README.md)
-for the verified tasks, open work and timing measurements. The
-[full Test262 comparison at `65c52396`](results/port3/README.md) has
+See the [WebAssembly review](results/port4/wasm-review.md) for opcode coverage,
+performance measurements and known limitations. The [integration results at
+`2b85fef3`](results/port4/README.md) include C clients and shell comparisons.
+The [full Test262 comparison at `65c52396`](results/port3/README.md) has
 broader coverage on an earlier revision. See the [completion plan](port3/PLAN.md)
 and [offline runner](port3/README.md) for the acceptance criteria and commands.
 
