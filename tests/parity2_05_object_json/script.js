@@ -87,5 +87,5 @@ for (var name in scenarios) {
         result = caught(scenarios[name]);
     }
     print(name, result);
-    print(name, "order", log.join(" "));
+    print(name, "order:", "[" + log.join(" ") + "]");
 }

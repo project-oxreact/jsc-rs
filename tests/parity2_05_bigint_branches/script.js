@@ -12,7 +12,7 @@ for (var i = 0; i < pairs.length; i++) {
   while (a < b) { loop += 'l'; break } while (a <= b) { loop += 'e'; break }
   while (a > b) { loop += 'g'; break } while (a >= b) { loop += 'h'; break }
   for (; a < b;) { loop += 'f'; break }
-  print(typeof a, String(a), typeof b, String(b), value, branch, not, loop);
+  print([typeof a, String(a), typeof b, String(b), value, branch, not, loop].join('|'));
 }
 // A counted loop with a BigInt bound stops at the bound.
 var n = 0; for (var k = 0; k < 10n; k++) n++; print(n);
