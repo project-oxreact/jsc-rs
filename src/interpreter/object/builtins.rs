@@ -599,7 +599,9 @@ impl Runtime<'_> {
             ObjectMethod::Is
             | ObjectMethod::Assign
             | ObjectMethod::GetOwnPropertyDescriptor
-            | ObjectMethod::GetOwnPropertyDescriptors => false,
+            | ObjectMethod::GetOwnPropertyDescriptors
+            // A view's virtual members are all indices.
+            | ObjectMethod::GetOwnPropertySymbols => false,
             // The integrity levels and the existence of own elements are answered below for the
             // virtual elements of a view; the other objects' members are ordinary properties.
             ObjectMethod::Freeze

@@ -117,6 +117,10 @@ pub unsafe extern "C" fn JSObjectGetProperty(
     let Some(ctx) = OpaqueJSContext::lookup(ctx.addr()) else {
         return ptr::null();
     };
+    // The reference answers a null object with null and no exception.
+    if object.is_null() {
+        return ptr::null();
+    }
     // SAFETY: The caller keeps the immutable name alive through lookup.
     let name = unsafe { name.as_ref() };
     if let Some(name) = name {

@@ -1156,6 +1156,17 @@ fn number_format_error(
     }
 }
 
+/// The call is named when there is a source text to name it from; the C API's
+/// calls have none.
+fn not_a_constructor(runtime: &Runtime<'_>, site: Site<'_>) -> Error {
+    let text = call_text(site);
+    let message = match text.is_empty() {
+        true => "function is not a constructor".to_owned(),
+        false => format!("function is not a constructor (evaluating '{text}')"),
+    };
+    runtime.throw_type_error(&message, site)
+}
+
 fn call_text(site: Site<'_>) -> String {
     String::from_utf16_lossy(site.text)
 }
@@ -2072,25 +2083,13 @@ impl Builtin {
             }
             Host::TransferArrayBuffer => {
                 if self.construct {
-                    return Err(runtime.throw_type_error(
-                        &format!(
-                            "function is not a constructor (evaluating '{}')",
-                            call_text(site)
-                        ),
-                        site,
-                    ));
+                    return Err(not_a_constructor(&runtime, site));
                 }
                 return runtime.shell_transfer_array_buffer(args, site);
             }
             Host::DollarGlobalObjectFor => {
                 if self.construct {
-                    return Err(runtime.throw_type_error(
-                        &format!(
-                            "function is not a constructor (evaluating '{}')",
-                            call_text(site)
-                        ),
-                        site,
-                    ));
+                    return Err(not_a_constructor(&runtime, site));
                 }
                 let Some(first) = args.first() else {
                     return Err(runtime.throw_error("Error", "Not enough arguments", site));
@@ -2116,13 +2115,7 @@ impl Builtin {
             }
             Host::Describe => {
                 if self.construct {
-                    return Err(runtime.throw_type_error(
-                        &format!(
-                            "function is not a constructor (evaluating '{}')",
-                            call_text(site)
-                        ),
-                        site,
-                    ));
+                    return Err(not_a_constructor(&runtime, site));
                 }
                 return runtime.describe(args, site);
             }
@@ -2237,11 +2230,7 @@ impl Builtin {
             Host::Boolean => return runtime.construct_boolean(args, self.construct, None),
             Host::BigInt => {
                 if self.construct {
-                    let text = String::from_utf16_lossy(site.text);
-                    return Err(runtime.throw_type_error(
-                        &format!("function is not a constructor (evaluating '{text}')"),
-                        site,
-                    ));
+                    return Err(not_a_constructor(&runtime, site));
                 }
                 let value = crate::interpreter::bigint::convert(argument(args, 0))?;
                 return Ok(crate::interpreter::bigint::make(value));
@@ -3671,13 +3660,7 @@ impl Builtin {
             }
             Host::Symbol(method) => {
                 if self.construct {
-                    return Err(runtime.throw_type_error(
-                        &format!(
-                            "function is not a constructor (evaluating '{}')",
-                            call_text(site)
-                        ),
-                        site,
-                    ));
+                    return Err(not_a_constructor(&runtime, site));
                 }
                 return runtime.symbol_method(method, args, site);
             }

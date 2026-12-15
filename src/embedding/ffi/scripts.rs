@@ -4,8 +4,7 @@
 
 use super::{
     Failure, JSContextGroupRef, JSContextRef, JSStringRef, JSValueRef, OpaqueJSContext,
-    OpaqueJSContextGroup, Value, diagnostics, evaluate_source, finish, value_ref,
-    values::copy_units,
+    OpaqueJSContextGroup, diagnostics, evaluate_source, finish, value_ref, values::copy_units,
 };
 use crate::compiler::SourceOrigin;
 use crate::embedding::script::Diagnostic;
@@ -154,12 +153,10 @@ pub unsafe extern "C" fn JSScriptEvaluate(
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let group = OpaqueJSContext::group(ctx.addr()).ok_or(Failure::Unsupported)?;
         let script = OpaqueJSScript::lookup(script.addr(), group).ok_or(Failure::Unsupported)?;
-        let receiver = match context
-            .decode(this_value.addr())
-            .ok_or(Failure::Unsupported)?
-        {
-            Value::Null | Value::Undefined => 0,
-            _ => this_value.addr(),
+        // Null and undefined select the global object; a primitive is boxed.
+        let receiver = match this_value.is_null() {
+            true => 0,
+            false => context.as_receiver(this_value.addr())?,
         };
         // SAFETY: The caller provides an exclusive exception slot or null.
         unsafe {

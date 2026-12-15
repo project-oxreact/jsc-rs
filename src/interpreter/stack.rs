@@ -950,6 +950,8 @@ struct Stack<'a, B> {
     retired_words: usize,
     tasks: microtasks::Tasks,
     completion: Option<Result<RuntimeValue, Error>>,
+    // The RangeError of an overflow nothing caught, for an embedder to report.
+    overflow: Option<RuntimeValue>,
     // A call to an embedder's function. The loop stops with it set and
     // continues after `resume_host` delivers the answer.
     yielded: Option<HostCall>,
@@ -1024,7 +1026,8 @@ impl<'a, B: Copy> Stack<'a, B> {
                     RuntimeValue::text("Maximum call stack size exceeded."),
                 )?;
                 let offset = self.last_mut().unwrap().call_site;
-                if unwind(self, available, offset, value)?.is_some() {
+                if let Some(value) = unwind(self, available, offset, value)? {
+                    self.overflow = Some(value);
                     return Err(Error::StackOverflow);
                 }
                 Ok(None)
@@ -2933,6 +2936,7 @@ impl<'a, B: ScriptHost> Machine<'a, B> {
             retired_words: 0,
             tasks: microtasks::Tasks::default(),
             completion: None,
+            overflow: None,
             yielded: None,
             nested: 0,
         };

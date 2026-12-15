@@ -1420,6 +1420,11 @@ impl ArrayBuffer {
         Ok(())
     }
 
+    /// Whether the embedder holds its bytes, so that it cannot be detached.
+    pub(crate) fn is_pinned(&self) -> bool {
+        matches!(&self.inner.borrow().data, Storage::Host(host) if host.pinned())
+    }
+
     /// Detaches the buffer. Every view over it becomes out of bounds.
     pub fn detach(&self) {
         let mut inner = self.inner.borrow_mut();

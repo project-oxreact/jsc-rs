@@ -581,7 +581,10 @@ impl Realm {
         // Only the first units of the message are kept, so no more than
         // those are ever read from a long description.
         let mut message = prefix_units(&parts, MAX_ERROR_MESSAGE_UNITS)?;
-        message.extend(format!(" (evaluating '{text}')").encode_utf16());
+        // A call made from outside any script has no source text to name.
+        if !text.is_empty() {
+            message.extend(format!(" (evaluating '{text}')").encode_utf16());
+        }
         self.exception("TypeError", R::String(message.into()))
     }
 

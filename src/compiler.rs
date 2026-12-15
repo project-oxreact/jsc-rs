@@ -1277,6 +1277,11 @@ impl Persistent {
         self.inner.take_rejection_events()
     }
 
+    /// The object of the last uncaught stack overflow, if one was made.
+    pub(crate) fn take_overflow(&mut self) -> Option<RuntimeValue> {
+        self.inner.take_overflow()
+    }
+
     /// Full VM collection, including any additional handles held by the
     /// host. The VM traces queued jobs and suspended frames itself.
     #[allow(dead_code)]

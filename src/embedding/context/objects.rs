@@ -12,6 +12,8 @@ use std::{
     sync::Arc,
 };
 
+mod coerce;
+pub(in crate::embedding) use coerce::SYMBOL_TO_STRING;
 mod compare;
 pub(in crate::embedding) mod constructor;
 mod date;
@@ -24,6 +26,7 @@ pub(in crate::embedding) mod private;
 mod prototypes;
 mod regexp;
 mod script_function;
+mod script_proxy;
 pub(in crate::embedding) mod typed;
 use mutation::Slot;
 pub(super) use prototypes::Prototypes;
@@ -49,6 +52,8 @@ pub(in crate::embedding) struct Properties {
     global: bool,
     live_owner: Option<usize>,
     script_function: bool,
+    /// A script's `Proxy`, whose every operation belongs to its traps.
+    script_proxy: bool,
     function: Option<function::Function>,
     constructor: Option<constructor::Constructor>,
     intrinsic: Option<prototypes::Intrinsic>,
@@ -98,34 +103,22 @@ pub(in crate::embedding) enum Object {
         array: bool,
         properties: Box<Properties>,
     },
-    Boxed(Value),
 }
 
 /// No references to objects or property values escape with the key list.
-/// String wrappers have one virtual index per UTF-16 unit, even for a pair
-/// of surrogates. Store just the count until a particular name is requested.
 pub(in crate::embedding) enum PropertyNames {
     Keys(Vec<Arc<[u16]>>),
-    Indices(usize),
 }
 
 impl PropertyNames {
     pub(in crate::embedding) fn len(&self) -> usize {
-        match self {
-            Self::Keys(keys) => keys.len(),
-            Self::Indices(length) => *length,
-        }
+        let Self::Keys(keys) = self;
+        keys.len()
     }
 
     pub(in crate::embedding) fn get(&self, index: usize) -> Option<std::borrow::Cow<'_, [u16]>> {
-        use std::borrow::Cow;
-        match self {
-            Self::Keys(keys) => Some(Cow::Borrowed(keys.get(index)?)),
-            Self::Indices(length) if index < *length => {
-                Some(Cow::Owned(index.to_string().encode_utf16().collect()))
-            }
-            Self::Indices(_) => None,
-        }
+        let Self::Keys(keys) = self;
+        Some(std::borrow::Cow::Borrowed(keys.get(index)?))
     }
 }
 
@@ -134,15 +127,6 @@ fn value(values: &Values, id: usize) -> Result<&Value, Failure> {
         return Ok(&Value::Null);
     }
     Ok(&values.get(&id).ok_or(Failure::Unsupported)?.value)
-}
-
-impl Object {
-    pub(in crate::embedding) fn unbox(&self) -> Result<&Value, Failure> {
-        match self {
-            Self::Boxed(value) => Ok(value),
-            Self::Data { .. } => Err(Failure::Unsupported),
-        }
-    }
 }
 
 // Never put this builder in a context. ObjectRef contains an Rc and a
@@ -186,11 +170,27 @@ impl Snapshot<'_> {
         }
         let callable =
             self.live.is_some() && object.is_callable().map_err(|_| Failure::Execution)?;
+        // A snapshot of data properties would lose these internal slots. In a
+        // live realm they stay with the object, which C then only refers to.
+        let internal = object.is_callback()
+            || object.is_wasm()
+            || (self.live.is_none() && object.is_data_view())
+            || object.collection_kind().is_some()
+            || object.is_collection_iterator()
+            || object.is_array_iterator()
+            || object.is_regexp_string_iterator()
+            || object.is_primitive_wrapper();
         if let Some((owner, _)) = self.live
-            && (callable || object.is_promise() || object.embedding_buffer_intrinsic())
+            && (callable
+                || internal
+                || object.is_promise()
+                || object.embedding_buffer_intrinsic()
+                // A proxy has no prototype a snapshot could record.
+                || object.prototype_info().is_err())
         {
             let id = self.object_id()?;
             self.ids.insert(key, id);
+            let script_proxy = object.is_proxy();
             self.bindings.push((id, RuntimeValue::Object(object)));
             let properties = Properties {
                 prototype: Some(if callable {
@@ -200,6 +200,7 @@ impl Snapshot<'_> {
                 }),
                 live_owner: Some(owner),
                 script_function: callable,
+                script_proxy,
                 ..Properties::default()
             };
             self.entries.insert(
@@ -212,16 +213,7 @@ impl Snapshot<'_> {
             );
             return Ok(id);
         }
-        // A snapshot of data properties would lose these internal slots.
-        if object.is_callback()
-            || object.is_wasm()
-            || (self.live.is_none() && object.is_data_view())
-            || object.collection_kind().is_some()
-            || object.is_collection_iterator()
-            || object.is_array_iterator()
-            || object.is_regexp_string_iterator()
-            || object.is_primitive_wrapper()
-        {
+        if internal {
             return Err(Failure::Unsupported);
         }
         let (parent, intrinsic, frozen) =
@@ -250,7 +242,10 @@ impl Snapshot<'_> {
         let id = self.object_id()?;
         // Assign identity before visiting any children, including self.
         self.ids.insert(key, id);
-        self.pending.push((id, object, parent, frozen));
+        // A realm enforces its own objects' integrity. Only a detached copy
+        // has to record it.
+        self.pending
+            .push((id, object, parent, frozen && self.live.is_none()));
         Ok(id)
     }
 
@@ -421,9 +416,7 @@ impl OpaqueJSContext {
             if self.proxy_target(id).is_none() {
                 return Some(names);
             }
-            let PropertyNames::Keys(own) = names else {
-                return Some(names);
-            };
+            let PropertyNames::Keys(own) = names;
             let listing = crate::embedding::ffi::Listing::Enumerable;
             let mut keys = crate::embedding::ffi::class_names(self, id, listing)?;
             let seen: HashSet<_> = keys.iter().cloned().collect();
@@ -513,8 +506,6 @@ impl OpaqueJSContext {
                 }
                 Some(PropertyNames::Keys(keys))
             }
-            Object::Boxed(Value::String(text)) => Some(PropertyNames::Indices(text.len())),
-            Object::Boxed(_) => Some(PropertyNames::Keys(Vec::new())),
         }
     }
 
@@ -595,11 +586,10 @@ impl OpaqueJSContext {
 
     pub(in crate::embedding) fn to_object(&self, id: usize) -> Result<usize, Failure> {
         match self.decode(id).ok_or(Failure::Unsupported)? {
-            Value::Null | Value::Undefined => Err(Failure::Unsupported),
+            Value::Null => Err(self.type_error("null is not an object")),
+            Value::Undefined => Err(self.type_error("undefined is not an object")),
             Value::Object(_) | Value::Exception(_) => Ok(id),
-            primitive => self
-                .allocate(Value::Object(Arc::new(Object::Boxed(primitive))))
-                .ok_or(Failure::Execution),
+            _ => self.box_live(id),
         }
     }
 
@@ -612,11 +602,10 @@ impl OpaqueJSContext {
     ) -> Result<T, Failure> {
         let input = self.string_input(id)?;
         let mut values = self.values.lock().map_err(|_| Failure::Execution)?;
-        let primitive = match &input {
-            Value::Object(object) => object.unbox()?,
-            other => other,
-        };
-        if let Value::Symbol(identity) = primitive {
+        if matches!(input, Value::Object(_)) {
+            return Err(Failure::Unsupported);
+        }
+        if let Value::Symbol(identity) = &input {
             // A boxed symbol and its primitive use the same canonical token.
             let symbol = if matches!(value(&values, id)?, Value::Symbol(_)) {
                 id
@@ -631,7 +620,7 @@ impl OpaqueJSContext {
             };
             return action(&mut values, Key::Symbol(symbol));
         }
-        action(&mut values, Key::Name(&primitive.text()?))
+        action(&mut values, Key::Name(&input.text()?))
     }
 
     pub(in crate::embedding) fn has_for_key(&self, id: usize, key: usize) -> Result<bool, Failure> {
@@ -724,18 +713,6 @@ impl OpaqueJSContext {
                     None => None,
                 }
             }
-            Object::Boxed(Value::String(text)) => {
-                if key.name() == Some(mutation::LENGTH) {
-                    Some(Property::Length(text.len()))
-                } else {
-                    key.name()
-                        .and_then(crate::property::parse_array_index)
-                        .and_then(|i| text.get(i as usize))
-                        .copied()
-                        .map(Property::Unit)
-                }
-            }
-            Object::Boxed(_) => None,
         })
     }
 
@@ -776,7 +753,6 @@ impl OpaqueJSContext {
             Some(Property::Boolean(b)) => self.immediate(ValueBits::from_bool(b)),
             Some(Property::Null) => self.immediate(ValueBits::NULL),
             Some(Property::Handle(token)) => Some(token),
-            Some(Property::Unit(unit)) => self.allocate(Value::String(Arc::from([unit]))),
             Some(Property::Length(n)) => self.immediate(ValueBits::from_number_purified(n as f64)),
             None => self.immediate(ValueBits::UNDEFINED),
         }
@@ -790,7 +766,6 @@ enum Property {
     Boolean(bool),
     Null,
     Handle(usize),
-    Unit(u16),
     Length(usize),
 }
 
@@ -1086,25 +1061,27 @@ mod tests {
             .unwrap();
         assert_eq!(ctx.to_number(big), Ok(f64::INFINITY));
         assert_eq!(ctx.to_uint64(big), Ok(0));
+        // A wrapper stays in its realm, so a graph holds only a reference to it.
         let boxed = ctx.to_object(big).unwrap();
+        assert!(ctx.make_object(Some(&[boxed; 16])).is_ok());
         let count = ctx.values.lock().unwrap().len();
         // Sixteen maximum-width values alone fill the entire graph budget.
         // The array also needs space for its indices and length.
         let script = format!("let n=1n<<{shift}n; let a=[]; for(let i=0;i<16;i++) a[i]=n; a");
         assert_eq!(ctx.store_result(result(&script)), Err(Failure::Execution));
         assert_eq!(ctx.make_object(Some(&[big; 16])), Err(Failure::Execution));
-        assert_eq!(ctx.make_object(Some(&[boxed; 16])), Err(Failure::Execution));
         assert_eq!(ctx.values.lock().unwrap().len(), count);
         let array = ctx.make_object(Some(&[big; 15])).unwrap();
         let key = units("15");
         assert_eq!(
-            ctx.set_property(array, &key, boxed, 0),
+            ctx.set_property(array, &key, big, 0),
             Err(Failure::Execution)
         );
         assert!(!ctx.has_property(array, &key));
         assert_eq!(ctx.delete_property(array, &units("0")), Ok(true));
-        ctx.set_property(array, &key, boxed, 0).unwrap();
-        assert_eq!(ctx.get_property(array, &key), Ok(boxed));
+        ctx.set_property(array, &key, big, 0).unwrap();
+        let stored = ctx.get_property(array, &key).unwrap();
+        assert!(matches!(ctx.decode(stored), Some(Value::BigInt(_))));
         OpaqueJSContext::release(id);
     }
 
@@ -1118,9 +1095,14 @@ mod tests {
         let boxed = ctx.to_object(zero).unwrap();
         assert!(!ctx.decode(zero).unwrap().truthy());
         assert!(ctx.decode(boxed).unwrap().truthy());
-        for token in [zero, boxed, array, obj] {
+        for token in [zero, array, obj] {
             assert_eq!(ctx.stringify_json(token, 0), Err(Failure::Unsupported));
         }
+        // The wrapper is the script's own object: its realm throws the TypeError.
+        assert!(matches!(
+            ctx.stringify_json(boxed, 0),
+            Err(Failure::Thrown(_))
+        ));
         assert_eq!(ctx.delete_property(array, &units("0")), Ok(true));
         ctx.set_property(obj, &units("hidden"), zero, 1 << 2)
             .unwrap();
@@ -1186,8 +1168,12 @@ mod tests {
                 other.get_property(invalid, &units("0")),
                 Err(Failure::Unsupported)
             );
+        }
+        for invalid in [root, child, usize::MAX] {
             assert_eq!(other.to_object(invalid), Err(Failure::Unsupported));
         }
+        // Token 0 is undefined, which the reference refuses with a TypeError.
+        assert!(matches!(other.to_object(0), Err(Failure::Thrown(_))));
         drop(ctx);
         OpaqueJSContext::release(id);
         assert!(weak.upgrade().is_none());

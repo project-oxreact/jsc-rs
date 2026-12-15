@@ -177,6 +177,7 @@ mod tests {
             retired_words: 0,
             tasks: microtasks::Tasks::default(),
             completion: None,
+            overflow: None,
             yielded: None,
             nested: 0,
         };

@@ -3,6 +3,7 @@
 // Source/JavaScriptCore/runtime/{DateConstructor,DateConversion,DatePrototype}.cpp
 // retain their upstream terms. See src/embedding/NOTICE and COPYING.LIB.
 
+use super::coerce;
 use super::prototypes::Intrinsic;
 use super::{
     Chain, Failure, InternalSlot, Key, Object, OpaqueJSContext, Property, Value, Values, regexp,
@@ -253,22 +254,29 @@ impl OpaqueJSContext {
                 }
                 let input = self.primitive_input(id, Hint::Default)?;
                 let input = match &input {
-                    Value::Object(o) => o.unbox()?,
-                    Value::Exception(_) => return Err(Failure::Unsupported),
+                    Value::Object(_) | Value::Exception(_) => return Err(Failure::Unsupported),
                     other => other,
                 };
                 match input {
                     Value::String(text) => parse(text),
-                    _ => Ok(UtcDate::clipped(input.number()?)),
+                    _ => Ok(UtcDate::clipped(self.date_number(input)?)),
                 }
             }
             _ => {
                 let mut fields = [0.0; 7];
                 for (field, &id) in fields.iter_mut().zip(args) {
-                    *field = self.numeric_input(id)?.number()?;
+                    *field = self.date_number(&self.numeric_input(id)?)?;
                 }
                 components(&fields[..args.len().min(7)])
             }
+        }
+    }
+
+    fn date_number(&self, input: &Value) -> Result<f64, Failure> {
+        match input {
+            Value::Symbol(_) => Err(self.type_error(coerce::SYMBOL_TO_NUMBER)),
+            Value::BigInt(_) => Err(self.type_error(coerce::BIGINT_TO_NUMBER)),
+            other => other.number(),
         }
     }
 

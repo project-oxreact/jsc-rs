@@ -288,6 +288,8 @@ enum Failure {
     Unsupported,
     Binding,
     Execution,
+    /// Calls nested past the stack, with nothing to catch the RangeError.
+    Overflow,
     /// A script or callback supplied its own exception value.
     Thrown(usize),
 }
@@ -378,7 +380,7 @@ impl Value {
             Self::Boolean(b) => f64::from(*b),
             Self::Number(n) => *n,
             Self::String(text) => number::to_number(text),
-            Self::Object(object) => object.unbox()?.number()?,
+            Self::Object(_) => return Err(Failure::Unsupported),
             Self::BigInt(_) | Self::Symbol(_) => return Err(Failure::Unsupported),
         })
     }
@@ -403,7 +405,7 @@ impl Value {
             Self::Number(n) => &number_format::to_string(*n),
             Self::BigInt(n) => &n.to_string(),
             Self::String(text) => return Ok(std::borrow::Cow::Borrowed(text)),
-            Self::Object(object) => return object.unbox()?.text(),
+            Self::Object(_) => return Err(Failure::Unsupported),
             Self::Symbol(_) | Self::Exception(_) => return Err(Failure::Unsupported),
         };
         Ok(std::borrow::Cow::Owned(text.encode_utf16().collect()))
@@ -417,11 +419,12 @@ impl Value {
             (Self::BigInt(a), Self::BigInt(b)) => a == b,
             (Self::String(a), Self::String(b)) => a == b,
             (Self::Symbol(a), Self::Symbol(b)) => Arc::ptr_eq(a, b),
-            (Self::Object(a), Self::Object(b)) => match (a.as_ref(), b.as_ref()) {
-                // An overlapping reader can still hold an earlier property snapshot.
-                (Object::Data { id: x, .. }, Object::Data { id: y, .. }) => x == y,
-                _ => Arc::ptr_eq(a, b),
-            },
+            // An overlapping reader can still hold an earlier property snapshot.
+            (Self::Object(a), Self::Object(b)) => {
+                let (Object::Data { id: x, .. }, Object::Data { id: y, .. }) =
+                    (a.as_ref(), b.as_ref());
+                x == y
+            }
             (Self::Exception(a), Self::Exception(b)) => a == b,
             _ => false,
         }
@@ -435,9 +438,10 @@ impl Value {
         match (self, other) {
             (Null, Undefined) | (Undefined, Null) => Ok(true),
             (Null | Undefined, _) | (_, Null | Undefined) => Ok(false),
-            (Object(o), primitive) | (primitive, Object(o)) => o.unbox()?.equal(primitive),
             // General ToPrimitive for objects is outside this API subset.
-            (Exception(_), _) | (_, Exception(_)) => Err(Failure::Unsupported),
+            (Object(_) | Exception(_), _) | (_, Object(_) | Exception(_)) => {
+                Err(Failure::Unsupported)
+            }
             (Symbol(_), _) | (_, Symbol(_)) => Ok(false),
             (BigInt(n), v) | (v, BigInt(n)) => bigint::equal(n, v),
             _ => Ok(self.number()? == other.number()?),

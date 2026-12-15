@@ -69,6 +69,9 @@ impl OpaqueJSContext {
         id: usize,
         key: OwnedKey,
     ) -> Result<usize, Failure> {
+        if self.is_script_proxy(id) {
+            return self.proxy_get(id, &key);
+        }
         {
             let values = self.values.lock().map_err(|_| Failure::Execution)?;
             if let Some(token) = external(&values, owner, id, key.borrowed()) {
@@ -84,6 +87,9 @@ impl OpaqueJSContext {
         id: usize,
         key: OwnedKey,
     ) -> Result<bool, Failure> {
+        if self.is_script_proxy(id) {
+            return self.proxy_has(id, &key);
+        }
         {
             let values = self.values.lock().map_err(|_| Failure::Execution)?;
             if external(&values, owner, id, key.borrowed()).is_some() {
@@ -104,6 +110,9 @@ impl OpaqueJSContext {
         input: usize,
         flags: u32,
     ) -> Result<(), Failure> {
+        if self.is_script_proxy(id) {
+            return self.proxy_set(id, &key, input, flags);
+        }
         self.operation(owner, id, Operation::Set(key, input, flags))
             .map(drop)
     }
@@ -147,6 +156,13 @@ impl OpaqueJSContext {
             }
         }
         let prop = key.resolve(self, session)?;
+        if flags != 0
+            && object
+                .embedding_refuses(prop.clone())
+                .map_err(|_| Failure::Execution)?
+        {
+            return Ok(Started::Value(id));
+        }
         let value = if key.borrowed().name() == Some(mutation::LENGTH)
             && object.is_array().map_err(|_| Failure::Execution)?
         {
@@ -198,6 +214,9 @@ impl OpaqueJSContext {
         id: usize,
         key: OwnedKey,
     ) -> Result<bool, Failure> {
+        if self.is_script_proxy(id) {
+            return self.proxy_delete(id, &key);
+        }
         self.on_object(owner, id, move |ctx, session, object| {
             let removed = object
                 .embedding_delete(key.resolve(ctx, session)?)
@@ -215,10 +234,25 @@ impl OpaqueJSContext {
         owner: usize,
         id: usize,
     ) -> Result<PropertyNames, Failure> {
+        if self.is_script_proxy(id) {
+            return self.proxy_names(id);
+        }
         self.on_object(owner, id, move |ctx, _, object| {
             let mut keys = Vec::new();
             let mut seen = HashSet::new();
             let mut units = 0;
+            // A view's elements are virtual and come first.
+            if let Some(length) = object.typed_array_length() {
+                for index in 0..length {
+                    let name: Arc<[u16]> = index.to_string().encode_utf16().collect();
+                    units += name.len();
+                    if keys.len() >= MAX_PROPERTIES || units > MAX_UNITS {
+                        return Err(Failure::Execution);
+                    }
+                    seen.insert(name.clone());
+                    keys.push(name);
+                }
+            }
             let mut next = Some(object);
             let mut depth = 0;
             while let Some(cell) = next {
@@ -261,6 +295,10 @@ impl OpaqueJSContext {
         owner: usize,
         id: usize,
     ) -> Result<usize, Failure> {
+        // The reference reads the proxy cell's own prototype, which is null.
+        if self.is_script_proxy(id) {
+            return self.immediate(ValueBits::NULL).ok_or(Failure::Execution);
+        }
         self.on_object(owner, id, move |ctx, session, object| {
             let parent = object.embedding_parent().map_err(|_| Failure::Execution)?;
             ctx.export(
@@ -276,6 +314,9 @@ impl OpaqueJSContext {
         id: usize,
         input: usize,
     ) -> Result<(), Failure> {
+        if self.is_script_proxy(id) {
+            return Ok(());
+        }
         self.on_object(owner, id, move |ctx, session, object| {
             if ctx.global.get() == Some(&id) || id == ctx.prototypes.object {
                 return Err(Failure::Unsupported);

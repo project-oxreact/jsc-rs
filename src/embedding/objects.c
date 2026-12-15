@@ -713,7 +713,8 @@ void compare_prototypes(void)
     assert(JSObjectGetPrototype(ctx, child) == parent);
     JSObjectRef boxed = JSValueToObject(ctx, one, NULL);
     JSObjectSetPrototype(ctx, child, boxed);
-    assert(!JSObjectGetPrototype(ctx, boxed) && JSObjectGetPrototype(ctx, child) == parent);
+    // A wrapper belongs to the realm, as in the reference: it has Number.prototype and may be one.
+    assert(JSObjectGetPrototype(ctx, boxed) && JSObjectGetPrototype(ctx, child) == boxed);
     JSGlobalContextRelease(other);
 #endif
     JSGlobalContextRelease(ctx);

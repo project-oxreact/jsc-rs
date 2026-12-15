@@ -234,7 +234,12 @@ impl OpaqueJSContext {
         kind: ElementType,
         length: usize,
     ) -> Result<usize, Failure> {
-        let size = length.checked_mul(kind.size()).ok_or(Failure::Execution)?;
+        let size = length
+            .checked_mul(kind.size())
+            .filter(|&size| size <= MAX_BUFFER_BYTES);
+        let Some(size) = size else {
+            return Err(self.range_error("Out of memory"));
+        };
         self.publish_buffer(owned(size, None)?, Some(kind))
     }
 
@@ -280,10 +285,23 @@ impl OpaqueJSContext {
         range: Option<(usize, usize)>,
     ) -> Result<Construction, Failure> {
         let Some(Typed::Buffer(storage)) = self.typed(id) else {
-            return Err(Failure::Unsupported);
+            // The reference names this entry point in both of its callers.
+            return Ok(Construction::ThrowTypeError(
+                "JSObjectMakeTypedArrayWithArrayBuffer expects buffer to be an Array Buffer object",
+            ));
         };
         if storage.detached() {
             return Ok(DETACHED);
+        }
+        if let Some((offset, length)) = range {
+            let (size, width) = (storage.length(), kind.size());
+            // The reference looks past the end before it looks at alignment.
+            if offset <= size && !offset.is_multiple_of(width) {
+                return Err(self.range_error("Byte offset is not aligned"));
+            }
+            if offset > size || length > (size - offset) / width {
+                return Err(self.range_error("Length out of range of buffer"));
+            }
         }
         let mut graph = Snapshot::new(self.prototypes);
         let mut view = View::new(id, storage.length(), kind, range)?;
@@ -401,10 +419,7 @@ impl View {
         // IntegerIndexedElementSet coerces even for an out-of-bounds index.
         let kind = self.kind.ok_or(Failure::Unsupported)?;
         let element = if kind.is_bigint() {
-            let input = match value(values, input)? {
-                Value::Object(object) => object.unbox()?,
-                v => v,
-            };
+            let input = value(values, input)?;
             let bits = match input {
                 Value::Boolean(b) => u64::from(*b),
                 Value::String(text) => bigint::low_bits(&bigint::parse(text)?)?,
@@ -518,7 +533,8 @@ mod tests {
         let b = backing(&ctx, bytes);
         let whole = view_handle(other.make_view(b, ElementType::Int32, None));
         assert_eq!(backing(&other, whole), b);
-        let count = ctx.values.lock().unwrap().len();
+        // The reference throws a RangeError, so each failure hands back an
+        // exception, which is not a typed array or buffer.
         for range in [
             (0, usize::MAX),
             (1, 0),
@@ -526,23 +542,19 @@ mod tests {
             (12, 1),
             (usize::MAX - 3, 2),
         ] {
-            assert_eq!(
-                other.make_view(b, ElementType::Int32, Some(range)),
-                Err(Failure::Execution)
-            );
+            let failed = other.make_view(b, ElementType::Int32, Some(range));
+            assert!(matches!(failed, Err(Failure::Thrown(_))), "{range:?}");
         }
-        assert_eq!(
+        // The entry point throws this TypeError itself, with its own name.
+        assert!(matches!(
             ctx.make_view(bytes, ElementType::Int8, None),
-            Err(Failure::Unsupported)
-        );
-        assert_eq!(
-            ctx.make_typed(ElementType::Float64, usize::MAX),
-            Err(Failure::Execution)
-        );
-        assert_eq!(
-            ctx.make_typed(ElementType::Int8, MAX_BUFFER_BYTES + 1),
-            Err(Failure::Execution)
-        );
+            Ok(Construction::ThrowTypeError(_))
+        ));
+        for length in [usize::MAX, MAX_BUFFER_BYTES + 1] {
+            let failed = ctx.make_typed(ElementType::Float64, length);
+            assert!(matches!(failed, Err(Failure::Thrown(_))));
+        }
+        let count = ctx.values.lock().unwrap().len();
         {
             let mut values = ctx.values.lock().unwrap();
             assert_eq!(values.len(), count);

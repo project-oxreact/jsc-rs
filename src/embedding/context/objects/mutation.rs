@@ -85,7 +85,6 @@ pub(super) fn data(entry: Option<&Entry>) -> Option<(bool, &Properties)> {
         Object::Data {
             array, properties, ..
         } => Some((*array, properties)),
-        Object::Boxed(_) => None,
     }
 }
 
@@ -97,7 +96,6 @@ pub(super) fn edit(values: &mut Values, id: usize) -> Option<&mut Properties> {
     };
     match Arc::make_mut(object) {
         Object::Data { properties, .. } => Some(properties),
-        Object::Boxed(_) => None,
     }
 }
 

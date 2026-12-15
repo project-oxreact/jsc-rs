@@ -12,7 +12,8 @@ mod group;
 mod objects;
 pub use group::OpaqueJSContextGroup;
 pub(super) use objects::{
-    MAX_PROPERTIES, MAX_UNITS, Object, PropertyNames, constructor, function, private, typed,
+    MAX_PROPERTIES, MAX_UNITS, Object, PropertyNames, SYMBOL_TO_STRING, constructor, function,
+    private, typed,
 };
 
 // Reserve cell-shaped words outside the immediate scalar encodings. Never

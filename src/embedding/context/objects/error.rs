@@ -40,11 +40,8 @@ impl OpaqueJSContext {
         }
         let message = if let Some(&first) = args.first() {
             let input = self.string_input(first)?;
-            let primitive = match &input {
-                Value::Object(object) => object.unbox()?,
-                other => other,
-            };
-            match primitive {
+            match &input {
+                Value::Object(_) => return Err(Failure::Unsupported),
                 Value::Undefined if matches!(self.decode(first), Some(Value::Undefined)) => None,
                 Value::Symbol(_) => {
                     let crate::interpreter::Error::SymbolType(message) =
@@ -95,6 +92,10 @@ impl OpaqueJSContext {
 
     pub(in crate::embedding) fn make_syntax_error(&self, message: &str) -> Result<usize, Failure> {
         self.publish_error("SyntaxError", Some(message.encode_utf16().collect()), None)
+    }
+
+    pub(in crate::embedding) fn make_range_error(&self, message: &str) -> Result<usize, Failure> {
+        self.publish_error("RangeError", Some(message.encode_utf16().collect()), None)
     }
 
     pub(in crate::embedding) fn make_type_error(&self, message: &str) -> Result<usize, Failure> {

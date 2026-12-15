@@ -416,6 +416,13 @@ pub(super) fn invoke_host(
     call: super::context::dispatch::Callback,
 ) -> Result<usize, usize> {
     let args: Vec<JSValueRef> = call.args.into_iter().map(ptr::without_provenance).collect();
+    // A callback's `this` is always an object, as sloppy code's is.
+    let receiver = match OpaqueJSContext::lookup(ctx) {
+        Some(context) if !call.construct => context
+            .as_receiver(call.receiver)
+            .map_err(|failure| context.exception(failure))?,
+        _ => call.receiver,
+    };
     let mut thrown = ptr::null();
     let context = ptr::without_provenance(ctx);
     let function = ptr::without_provenance_mut(call.function);
@@ -455,7 +462,7 @@ pub(super) fn invoke_host(
             JSObjectCallAsFunction(
                 context,
                 function,
-                ptr::without_provenance_mut(call.receiver),
+                ptr::without_provenance_mut(receiver),
                 args.len(),
                 args.as_ptr(),
                 &mut thrown,

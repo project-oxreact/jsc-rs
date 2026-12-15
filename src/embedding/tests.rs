@@ -272,7 +272,8 @@ fn date_construction_checks_handles_and_keeps_nan_distinct_from_failure() {
     let text = ctx.string_input(invalid).unwrap();
     assert_eq!(text.text().unwrap().as_ref(), source("Invalid Date"));
     let symbol = ctx.allocate(Value::Symbol(Arc::new(None))).unwrap();
-    assert_eq!(ctx.make_date(&[symbol]), Err(Failure::Unsupported));
+    // The reference's `new Date(Symbol())` throws a TypeError.
+    assert!(matches!(ctx.make_date(&[symbol]), Err(Failure::Thrown(_))));
     assert_eq!(ctx.make_date(&[usize::MAX]), Err(Failure::Unsupported));
     assert_eq!(
         ctx.make_date(&[0, 0, 0, 0, 0, 0, 0, usize::MAX]),

@@ -12,6 +12,7 @@ use crate::embedding::context::{Evaluated, OpaqueJSContextGroup, function::Targe
 use crate::embedding::evaluator::Evaluator;
 use crate::embedding::script::Diagnostic;
 use crate::parser;
+use crate::values::ValueBits;
 use std::sync::Arc;
 
 /// Source accepted for one compiled function, in UTF-16 code units.
@@ -154,7 +155,7 @@ impl OpaqueJSContext {
     }
 
     /// The context whose realm holds this live object.
-    fn realm_of(&self, object: usize) -> Option<Arc<Self>> {
+    pub(super) fn realm_of(&self, object: usize) -> Option<Arc<Self>> {
         OpaqueJSContextGroup::realm(self.live_owner(object)?)
             .filter(|context| context.group_id == self.group_id)
     }
@@ -168,7 +169,7 @@ impl OpaqueJSContext {
 
     /// Evaluate a private operator in the realm of `function` and call it with
     /// `operands`, so no user-visible lookup or iteration takes part.
-    fn apply(
+    pub(super) fn apply(
         &self,
         function: usize,
         operator: &str,
@@ -216,13 +217,24 @@ impl OpaqueJSContext {
         function: usize,
         arguments: &[usize],
     ) -> Result<Evaluated, Failure> {
-        let names: Vec<_> = (0..arguments.len()).map(|i| format!("a{i}")).collect();
-        let names = names.join(",");
-        let separator = if names.is_empty() { "" } else { "," };
-        let operator = format!("(function(f{separator}{names}){{return new f({names})}})");
-        let mut operands = vec![function];
-        operands.extend_from_slice(arguments);
-        self.apply(function, &operator, operands)
+        let context = self
+            .realm_of(function)
+            .or_else(|| Self::lookup(self.context_token()))
+            .ok_or(Failure::Unsupported)?;
+        // Nothing else may collect the unprotected function before its call.
+        let _request = context.worker()?.request()?;
+        // The realm's own Reflect.construct, whatever a script has done to the
+        // global. A call from a script would put the call's source text in an
+        // error, which the C call has not got, so this one is made from here.
+        let construct = context.new_live_builtin(|global| global.embedding_reflect_construct())?;
+        let list = match self.apply(function, "(function(...a){return a})", arguments.to_vec())? {
+            Evaluated::Normal(list) => list,
+            other => return Ok(other),
+        };
+        let undefined = context
+            .immediate(ValueBits::UNDEFINED)
+            .ok_or(Failure::Execution)?;
+        context.call_script(construct, undefined, vec![function, list], true)
     }
 
     /// `value instanceof function` for a function held by a realm.
@@ -263,11 +275,11 @@ impl OpaqueJSContext {
         self.apply(function, operator, vec![function])
     }
 
-    /// ToNumber of a class instance, through its prototype chain.
+    /// ToNumeric of a value, through its prototype chain.
     pub(in crate::embedding) fn instance_to_number(
         &self,
         instance: usize,
     ) -> Result<Evaluated, Failure> {
-        self.apply(instance, "(function(o){return +o})", vec![instance])
+        self.apply(instance, "(function(o){return o++})", vec![instance])
     }
 }

@@ -135,6 +135,18 @@ impl OpaqueJSContext {
         })
     }
 
+    /// The wrapper object of a primitive, which is a real object of the realm.
+    pub(super) fn box_live(&self, value: usize) -> Result<usize, Failure> {
+        let id = self.global_object().ok_or(Failure::Execution)?;
+        self.on_object(self.id, id, move |ctx, session, global| {
+            let value = ctx.import(session, value)?;
+            let wrapper = global
+                .embedding_box(&value)
+                .map_err(|_| Failure::Execution)?;
+            ctx.export(session, wrapper)
+        })
+    }
+
     // Error graphs are validated and charged before promotion. From
     // the first public operation onwards the VM owns the instance and slots.
     pub(super) fn promote_builtin(&self, id: usize) -> Result<usize, Failure> {

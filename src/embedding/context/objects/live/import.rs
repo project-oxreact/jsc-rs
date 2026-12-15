@@ -131,7 +131,9 @@ impl Import<'_> {
             || chain
                 .is_some_and(|chain| chain.iter().any(|c| c.spec.call_as_constructor.is_some()));
         let result = if callable || constructible {
-            self.host_function(id, &[], constructible)?
+            // A callable class instance has no name to print but the generic one.
+            let name: Vec<_> = "CallbackObject".encode_utf16().collect();
+            self.host_function(id, &name, constructible)?
         } else {
             self.global
                 .embedding_object(false)

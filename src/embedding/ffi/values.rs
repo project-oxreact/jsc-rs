@@ -7,6 +7,7 @@ use super::{
     Evaluated, JSContextRef, JSStringRef, JSType, JSValueRef, OpaqueJSContext, Value, decode,
     finish, value_ref,
 };
+use crate::embedding::context::SYMBOL_TO_STRING;
 use crate::embedding::{Failure, JSRelationCondition, bigint};
 use crate::{api_string::JSStringCreateWithCharacters, bigint::BigInt, values::ValueBits};
 use std::{ptr, sync::Arc};
@@ -61,7 +62,11 @@ macro_rules! bigint_constructor {
             let Some(ctx) = OpaqueJSContext::lookup(ctx.addr()) else {
                 return ptr::null();
             };
-            let result = ($convert)(value).and_then(|n| store_bigint(&ctx, n));
+            // Only a double can fail to be an integer.
+            let converted: Result<BigInt, Failure> = ($convert)(value);
+            let result = converted
+                .map_err(|_| ctx.range_error("Not an integer"))
+                .and_then(|n| store_bigint(&ctx, n));
             // SAFETY: The caller guarantees exclusive slot access or null.
             value_ref(unsafe { finish(&ctx, exception, result) })
         }
@@ -91,7 +96,12 @@ pub unsafe extern "C" fn JSBigIntCreateWithString(
     // SAFETY: The caller keeps the immutable string alive throughout parsing.
     let result = unsafe { string.as_ref() }
         .ok_or(Failure::Unsupported)
-        .and_then(|s| bigint::parse(s.units()))
+        .and_then(|s| {
+            bigint::parse(s.units()).map_err(|failure| match failure {
+                Failure::Syntax => ctx.syntax_error("Failed to parse String to BigInt"),
+                other => other,
+            })
+        })
         .and_then(|n| store_bigint(&ctx, n));
     // SAFETY: The caller guarantees exclusive slot access or null.
     value_ref(unsafe { finish(&ctx, exception, result) })
@@ -181,6 +191,30 @@ pub unsafe extern "C" fn JSValueIsEqual(
     unsafe { finish(&ctx, exception, result) }.unwrap_or(false)
 }
 
+/// Test loose equality, then relational order for two values in this group.
+///
+/// Unordered comparisons leave the exception slot untouched. A failed
+/// conversion reports an exception and returns the Undefined relation.
+///
+/// # Safety
+/// A non-null exception slot must be aligned and exclusively writable
+/// for one JSValueRef, disjoint from the inputs.
+// SAFETY: This is the unique JSValueRef.h export with this name and signature.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn JSValueCompare(
+    ctx: JSContextRef,
+    left: JSValueRef,
+    right: JSValueRef,
+    exception: *mut JSValueRef,
+) -> JSRelationCondition {
+    let Some(ctx) = OpaqueJSContext::lookup(ctx.addr()) else {
+        return JSRelationCondition::Undefined;
+    };
+    let result = ctx.compare(left.addr(), right.addr());
+    // SAFETY: The caller guarantees exclusive slot access or null.
+    unsafe { finish(&ctx, exception, result) }.unwrap_or(JSRelationCondition::Undefined)
+}
+
 macro_rules! comparison {
     ($(#[$doc:meta])* $name:ident, $ty:ty, $method:ident, $convert:path) => {
         $(#[$doc])*
@@ -199,20 +233,21 @@ macro_rules! comparison {
             right: $ty,
             exception: *mut JSValueRef,
         ) -> JSRelationCondition {
+            let context = ctx;
             let Some(ctx) = OpaqueJSContext::lookup(ctx.addr()) else {
                 return JSRelationCondition::Undefined;
             };
-            let result = ctx.$method(left.addr(), $convert(right));
+            // SAFETY: The caller guarantees exclusive slot access or null.
+            let Some(input) = (unsafe { numeric_input(&ctx, context, left, exception) }) else {
+                return JSRelationCondition::Undefined;
+            };
+            let result = ctx.$method(input, $convert(right));
             // SAFETY: The caller guarantees exclusive slot access or null.
             unsafe { finish(&ctx, exception, result) }.unwrap_or(JSRelationCondition::Undefined)
         }
     };
 }
 
-comparison!(
-    /// Test loose equality, then relational order for two values in this group.
-    JSValueCompare, JSValueRef, compare, JSValueRef::addr
-);
 comparison!(
     /// Compare the numeric value of the left operand with an exact signed integer.
     JSValueCompareInt64, i64, compare_integer, BigInt::from_i64
@@ -263,8 +298,21 @@ unsafe fn numeric_input(
 ) -> Option<usize> {
     let thrown =
         match class_object::converted(ctx, context, value.addr(), class_object::NUMBER_HINT) {
-            // Primitives and most objects convert from their stored form.
-            Ok(input) if !ctx.is_c_object(input) && ctx.to_number(input).is_ok() => {
+            // A primitive needs no conversion. An object converts once, in
+            // the realm, so its methods run once.
+            Ok(input)
+                if matches!(
+                    ctx.decode(input),
+                    Some(
+                        Value::Undefined
+                            | Value::Null
+                            | Value::Boolean(_)
+                            | Value::Number(_)
+                            | Value::BigInt(_)
+                            | Value::String(_)
+                    )
+                ) =>
+            {
                 return Some(input);
             }
             Ok(input) => match ctx.instance_to_number(input) {
@@ -369,15 +417,18 @@ pub unsafe extern "C" fn JSValueToStringCopy(
     // An ordinary object has no stored string. It converts in the realm, as
     // a script would.
     let result = result.or_else(|failure| {
-        if !matches!(ctx.decode(value.addr()), Some(Value::Object(_))) {
-            return Err(failure);
+        match ctx.decode(value.addr()) {
+            Some(Value::Symbol(_)) => return Err(ctx.type_error(SYMBOL_TO_STRING)),
+            Some(Value::Object(_)) if !matches!(failure, Failure::Thrown(_)) => {}
+            _ => return Err(failure),
         }
         match ctx.function_to_string(value.addr())? {
             Evaluated::Normal(text) => ctx
                 .string_input(text)?
                 .text()
                 .map(|units| copy_units(&units)),
-            Evaluated::Thrown(_) | Evaluated::Discarded => Err(failure),
+            Evaluated::Thrown(thrown) => Err(Failure::Thrown(thrown)),
+            Evaluated::Discarded => Err(failure),
         }
     });
     // SAFETY: The caller guarantees exclusive slot access or null.
@@ -426,7 +477,12 @@ pub unsafe extern "C" fn JSValueCreateJSONString(
         // SAFETY: The caller provided an aligned, writable slot.
         unsafe { exception.write(ptr::null()) };
     }
-    let result = ctx.stringify_json(value.addr(), indent);
+    let result = ctx
+        .stringify_json(value.addr(), indent)
+        .or_else(|failure| match failure {
+            Failure::Thrown(_) => Err(failure),
+            _ => ctx.stringify_in_realm(value.addr(), indent),
+        });
     // SAFETY: The caller supplies an exclusively writable slot or null.
     match unsafe { finish(&ctx, exception, result) } {
         Some(Some(text)) => copy_units(&text.encode_utf16().collect::<Vec<_>>()),
