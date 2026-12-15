@@ -1300,6 +1300,7 @@ impl HostConstructor {
             Self::BigInt => "BigInt",
             Self::Builtin(BuiltinFrame::WeakMethod(_, method)) => method.name(),
             Self::SharedArrayBuffer => "SharedArrayBuffer",
+            Self::TypedArray(Some(kind)) => kind.constructor_name(),
             Self::Builtin(BuiltinFrame::Atomic(method)) => method.name(),
             Self::Builtin(BuiltinFrame::Agent(method)) => method.name(),
             Self::Builtin(BuiltinFrame::Buffer(method)) => method.name(),

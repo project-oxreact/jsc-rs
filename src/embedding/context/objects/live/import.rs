@@ -268,9 +268,12 @@ impl Import<'_> {
             }
             for key in &p.ordered {
                 let slot = p.lookup[key];
-                // Like live_set, retain a foreign cause in the group. A
-                // second VM must never receive the original realm's Rc.
-                if p.error_kind.is_some() && properties::foreign(values, self.owner, slot.id) {
+                // A detached foreign cause remains a C edge. A live one
+                // already has its own forwarding wrapper in this VM.
+                if p.error_kind.is_some()
+                    && properties::foreign(values, self.owner, slot.id)
+                    && !self.session.handles.roots.contains_key(&slot.id)
+                {
                     continue;
                 }
                 let v = self.resolve(values, slot.id)?;

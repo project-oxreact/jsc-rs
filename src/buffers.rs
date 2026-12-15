@@ -259,6 +259,24 @@ impl ElementType {
         matches!(self, Self::Float16 | Self::Float32 | Self::Float64)
     }
 
+    /// The native constructor frame reported on a typed array exception.
+    pub(crate) const fn constructor_name(self) -> &'static str {
+        match self {
+            Self::Int8 => "Int8Array",
+            Self::Uint8 => "Uint8Array",
+            Self::Uint8Clamped => "Uint8ClampedArray",
+            Self::Int16 => "Int16Array",
+            Self::Uint16 => "Uint16Array",
+            Self::Int32 => "Int32Array",
+            Self::Uint32 => "Uint32Array",
+            Self::Float16 => "Float16Array",
+            Self::Float32 => "Float32Array",
+            Self::Float64 => "Float64Array",
+            Self::BigInt64 => "BigInt64Array",
+            Self::BigUint64 => "BigUint64Array",
+        }
+    }
+
     /// The unqualified element name.
     #[must_use]
     pub const fn name(self) -> &'static str {

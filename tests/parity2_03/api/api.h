@@ -12,11 +12,28 @@ static JSValueRef MARK, X;
 static inline void open_context(void) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     G = JSGlobalContextCreate(NULL);
+#ifdef PARITY_RETAINED
+    // Run the entire client with the original ownership relinquished.
+    // The retained context must keep its group and globals alive.
+    JSContextGroupRef group = JSContextGroupRetain(JSContextGetGroup(G));
+    JSGlobalContextRef retained = JSGlobalContextRetain(G);
+    JSGlobalContextRelease(G);
+    G = retained;
+    if (!G || JSContextGetGroup(G) != group)
+        abort();
+    JSContextGroupRelease(group);
+    JSGarbageCollect(G);
+#endif
     MARK = string(G, "marker");
     JSValueProtect(G, MARK);
     X = MARK;
 }
 static inline void close_context(void) {
+#ifdef PARITY_RETAINED
+    JSGarbageCollect(G);
+    if (strcmp(text(MARK), "marker"))
+        abort();
+#endif
     JSValueUnprotect(G, MARK);
     JSGlobalContextRelease(G);
 }

@@ -130,6 +130,9 @@ impl OpaqueJSContext {
         // payload here and let publish check the connected component.
         if let Some(cause) = &cause {
             graph.charge(cause.units)?;
+            // Unlike a later property write, the initial cause enters the
+            // graph before promotion. Prepare a live sibling binding first.
+            self.bind_peer(cause.id)?;
             props.units += cause.units;
         }
         let id = graph.object_id()?;
