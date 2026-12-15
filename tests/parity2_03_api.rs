@@ -122,8 +122,9 @@ fn temporary(name: &str) -> PathBuf {
     Path::new(env!("CARGO_TARGET_TMPDIR")).join(name)
 }
 
-fn build(client: &str, directory: &Path, library: &str) -> PathBuf {
-    let binary = temporary(&format!("api-{client}-{library}"));
+fn build(client: &str, directory: &Path, library: &str, tag: &str) -> PathBuf {
+    // Tests run side by side, so no two may write the same file.
+    let binary = temporary(&format!("api-{tag}-{client}-{library}"));
     let include = native().join("JavaScriptCore");
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/parity2_03/api")
@@ -305,7 +306,7 @@ fn every_export_behaves_as_the_reference() {
     let reference_library = native().join("lib");
     let mut called = BTreeSet::new();
     for &(client, minimum) in CLIENTS {
-        let reference_client = build(client, &reference_library, "JavaScriptCore");
+        let reference_client = build(client, &reference_library, "JavaScriptCore", "main");
         let reference = run(&reference_client, &reference_library, None);
         // Positive control: the reference agrees with itself, so a client's
         // output is a fact about the library and not about the run.
@@ -318,7 +319,7 @@ fn every_export_behaves_as_the_reference() {
             reference.lines().count() >= minimum,
             "{client}: {reference}"
         );
-        let binary = build(client, &ours, "jsc_rs");
+        let binary = build(client, &ours, "jsc_rs", "main");
         let prefix = temporary(&format!("api-{client}.bindings"));
         let actual = run(&binary, &ours, Some(&prefix));
         compare(client, &reference, &actual);
@@ -366,20 +367,21 @@ fn an_unlisted_difference_is_refused() {
 }
 
 /// The library before this work must fail the same clients. Set
-/// `JSC_RS_BASE_LIBRARY` to a directory holding its `libjsc_rs.so`.
+/// `PARITY_BASE_LIBRARY` to a directory holding its `libjsc_rs.so`. The name
+/// must not start with `JSC_`: the reference reads such variables as options.
 #[test]
-#[ignore = "needs JSC_RS_BASE_LIBRARY, a build of the revision before"]
+#[ignore = "needs PARITY_BASE_LIBRARY, a build of the revision before"]
 fn the_previous_library_fails_the_clients() {
-    let base = PathBuf::from(std::env::var_os("JSC_RS_BASE_LIBRARY").expect("set it"));
+    let base = PathBuf::from(std::env::var_os("PARITY_BASE_LIBRARY").expect("set it"));
     let reference_library = native().join("lib");
-    let mut failing = 0;
+    let mut failing = Vec::new();
     for &(client, _) in CLIENTS {
         let reference = run(
-            &build(client, &reference_library, "JavaScriptCore"),
+            &build(client, &reference_library, "JavaScriptCore", "previous"),
             &reference_library,
             None,
         );
-        let binary = build(client, &base, "jsc_rs");
+        let binary = build(client, &base, "jsc_rs", "previous");
         // The old library may abort or print less, and may differ anywhere.
         let output = Command::new("timeout")
             .arg("300s")
@@ -395,11 +397,13 @@ fn the_previous_library_fails_the_clients() {
             "{client}: previous library {}",
             if compared.is_err() { "fails" } else { "passes" }
         );
-        failing += usize::from(compared.is_err());
+        if compared.is_err() {
+            failing.push(client);
+        }
     }
+    // The string and null-context functions already matched the reference.
     assert_eq!(
         failing,
-        CLIENTS.len() - 1,
-        "only the string client passed before"
+        ["contexts", "functions", "objects", "typed", "values"]
     );
 }
