@@ -2322,7 +2322,8 @@ impl BaselineHook for BaselineTier<'_> {
                         )
                     {
                         profile.hits += 1;
-                        self.credit_native_fast_work(block_id, 1);
+                        // A helper filling a literal is not useful native work.
+                        // Counting it hides repeated VM exits in allocation loops.
                         let fb = self.property_feedback.entry((block_id, pc)).or_default();
                         fb.kind = Some(site.kind);
                         fb.state = PropertySiteState::Monomorphic;

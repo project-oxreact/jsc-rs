@@ -363,14 +363,13 @@ impl Realm {
         name: &str,
         kind: HostConstructor,
     ) -> Result<Value, ObjError> {
-        thread_local! {
-            static NOT_CALLABLE_CB: crate::objects::Callback =
-                Rc::new(|_, _| Err(ObjError::NotCallable));
-        }
         let function = if kind.is_object_intrinsic() {
             self.vm_function(parent)?
         } else {
-            let cb = NOT_CALLABLE_CB.with(Rc::clone);
+            let cb = Rc::clone(
+                self.not_callable_callback
+                    .get_or_init(|| Rc::new(|_, _| Err(ObjError::NotCallable))),
+            );
             self.space
                 .new_function_with_proto(Some(parent), cb, vec![])?
         };

@@ -198,6 +198,11 @@ pub(crate) struct Realm {
     pub(super) pending_wait: RefCell<Option<AsyncWait>>,
     pub(in crate::interpreter) agent: Agent,
     space: ObjectSpace,
+    // A realm can move independently of every other embedded realm.
+    accessor_callback: std::cell::OnceCell<crate::objects::Callback>,
+    not_callable_callback: std::cell::OnceCell<crate::objects::Callback>,
+    #[cfg(feature = "baseline-jit")]
+    last_embedded: RefCell<std::rc::Weak<Root>>,
     #[cfg(feature = "baseline-jit")]
     pub(crate) baseline_roots: crate::baseline::weak::Registry,
     globals: realms::Globals,
@@ -2472,5 +2477,21 @@ mod eden_tests {
             assert!(realm.errors.borrow().is_empty());
             realm.space.vm().verify().unwrap();
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn embedded_realms_do_not_share_non_atomic_callbacks() {
+    let a = Rc::new(Realm::default());
+    let b = Rc::new(Realm::default());
+    for r in [&a, &b] {
+        r.global_this().unwrap();
+    }
+    for (left, right) in [
+        (&a.accessor_callback, &b.accessor_callback),
+        (&a.not_callable_callback, &b.not_callable_callback),
+    ] {
+        assert!(!Rc::ptr_eq(left.get().unwrap(), right.get().unwrap()));
     }
 }

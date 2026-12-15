@@ -326,6 +326,12 @@ impl Object {
                     self.shape = transition.shape;
                 }
                 self.props.remove(key);
+                if self.has_indexed_props && key.array_index().is_some() {
+                    self.has_indexed_props = self
+                        .props
+                        .iter()
+                        .any(|(name, _)| name.array_index().is_some());
+                }
                 true
             }
             Some(_) => false,

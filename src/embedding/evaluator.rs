@@ -2,7 +2,7 @@
 //! Synchronized owner of a context's persistent realm. The realm is
 //! single-threaded (`Rc` objects), while the context is shared between threads.
 //! All realm operations execute directly on the calling thread under strict
-//! mutual exclusion (`owner` + `state` mutexes), eliminating cross-thread
+//! mutual exclusion (owner reservation and state mutex), eliminating cross-thread
 //! channel hops and kernel context switches while keeping all handles (`usize`
 //! tokens) strictly isolated from the realm's internal `Rc` graph.
 //! A reentrant call made while the realm is actively inside a step (as opposed
@@ -14,9 +14,9 @@ use super::{
 };
 use crate::compiler::Persistent;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
-use std::thread::ThreadId;
+
 use std::time::Instant;
 
 /// The most live evaluators allowed at once, across all contexts.
@@ -62,10 +62,13 @@ struct SessionState {
 )]
 unsafe impl Send for SessionState {}
 
-#[derive(Default)]
-struct OwnerState {
-    thread: Option<ThreadId>,
-    depth: usize,
+// Reservation tokens are thread-local and never reused. A Request cannot
+// leave its thread. Only the thread owning the reservation can take state.
+thread_local! {
+    static THREAD: usize = {
+        static NEXT:AtomicUsize=AtomicUsize::new(1);
+        NEXT.fetch_update(Ordering::Relaxed,Ordering::Relaxed,|n|n.checked_add(1)).expect("thread token exhaustion")
+    };
 }
 
 pub(super) struct Evaluator {
@@ -73,8 +76,10 @@ pub(super) struct Evaluator {
     pub(super) profile: bool,
     // A suspended script may be resumed only after all its nested requests.
     // Callers on other threads wait here.
-    owner: Mutex<OwnerState>,
-    running: AtomicBool,
+    owner: AtomicUsize,
+    nested: AtomicUsize,
+    waiters: AtomicUsize,
+    parking: Mutex<()>,
     available: Condvar,
     _slot: Slot,
 }
@@ -87,20 +92,11 @@ impl Drop for Slot {
     }
 }
 
-struct RunningGuard<'a>(&'a Evaluator);
-
-impl Drop for RunningGuard<'_> {
-    fn drop(&mut self) {
-        self.0.running.store(false, Ordering::Release);
-    }
-}
-
 pub(super) struct Request<'a>(&'a Evaluator, std::marker::PhantomData<std::rc::Rc<()>>);
 
 impl Request<'_> {
-    pub(super) fn script(&self, script: Script) -> Result<Reply, Failure> {
-        let _running = self.0.enter_running()?;
-        let mut guard = self.0.state.lock().map_err(|_| Failure::Execution)?;
+    pub(super) fn script(&self, script: Script<'_>) -> Result<Reply, Failure> {
+        let mut guard = self.0.state.try_lock().map_err(|_| Failure::Unsupported)?;
         let SessionState { session, stats } = &mut *guard;
         catch_unwind(AssertUnwindSafe(|| {
             script.run(session.as_mut().ok_or(Failure::Execution)?, stats)
@@ -114,39 +110,54 @@ impl Request<'_> {
 
 impl Drop for Request<'_> {
     fn drop(&mut self) {
-        let mut owner = self.0.owner.lock().unwrap_or_else(|e| e.into_inner());
-        owner.depth = owner.depth.saturating_sub(1);
-        if owner.depth == 0 {
-            owner.thread = None;
-            self.0.running.store(false, Ordering::Release);
+        if self.0.nested.load(Ordering::Relaxed) != 0 {
+            self.0.nested.fetch_sub(1, Ordering::Relaxed);
+            return;
+        }
+        self.0.owner.store(0, Ordering::SeqCst);
+        // Either this sees the waiter or the waiter sees a free owner
+        // before going to sleep. Parking serializes the check with wakeup.
+        if self.0.waiters.load(Ordering::SeqCst) != 0 {
+            let _guard = self.0.parking.lock().unwrap_or_else(|e| e.into_inner());
             self.0.available.notify_one();
         }
     }
 }
 
 impl Evaluator {
-    /// Reserve the realm across a sequence of steps. The owner mutex is
-    /// released before running either JavaScript or an embedder callback.
     pub(super) fn request(&self) -> Result<Request<'_>, Failure> {
-        let caller = std::thread::current().id();
-        let owner = self.owner.lock().map_err(|_| Failure::Execution)?;
-        let mut owner = self
-            .available
-            .wait_while(owner, |slot| slot.thread.is_some_and(|id| id != caller))
-            .map_err(|_| Failure::Execution)?;
-        if owner.thread == Some(caller) && self.running.load(Ordering::Acquire) {
-            return Err(Failure::Unsupported);
+        let caller = THREAD.try_with(|id| *id).map_err(|_| Failure::Execution)?;
+        match self
+            .owner
+            .compare_exchange(0, caller, Ordering::SeqCst, Ordering::Relaxed)
+        {
+            Ok(_) => {}
+            Err(current) if current == caller => {
+                // A yield drops the state lock. Reentry in the middle of
+                // a VM operation instead refuses without blocking.
+                drop(self.state.try_lock().map_err(|_| Failure::Unsupported)?);
+                self.nested.fetch_add(1, Ordering::Relaxed);
+            }
+            Err(_) => self.reserve_contended(caller),
         }
-        owner.thread = Some(caller);
-        owner.depth += 1;
         Ok(Request(self, std::marker::PhantomData))
     }
 
-    fn enter_running(&self) -> Result<RunningGuard<'_>, Failure> {
-        if self.running.swap(true, Ordering::AcqRel) {
-            return Err(Failure::Unsupported);
+    #[cold]
+    fn reserve_contended(&self, caller: usize) {
+        let mut guard = self.parking.lock().unwrap_or_else(|e| e.into_inner());
+        self.waiters.fetch_add(1, Ordering::SeqCst);
+        while self
+            .owner
+            .compare_exchange(0, caller, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            guard = self
+                .available
+                .wait(guard)
+                .unwrap_or_else(|e| e.into_inner());
         }
-        Ok(RunningGuard(self))
+        self.waiters.fetch_sub(1, Ordering::SeqCst);
     }
 
     #[inline(never)]
@@ -185,8 +196,10 @@ impl Evaluator {
                 stats: ScriptStats::default(),
             }),
             profile,
-            owner: Mutex::default(),
-            running: AtomicBool::new(false),
+            owner: AtomicUsize::new(0),
+            nested: AtomicUsize::new(0),
+            waiters: AtomicUsize::new(0),
+            parking: Mutex::new(()),
             available: Condvar::new(),
             _slot: slot,
         })
@@ -200,8 +213,7 @@ impl Evaluator {
     ) -> Result<R, Failure> {
         let _request = self.request()?;
         let queued = self.profile.then(Instant::now);
-        let _running = self.enter_running()?;
-        let mut guard = self.state.lock().map_err(|_| Failure::Execution)?;
+        let mut guard = self.state.try_lock().map_err(|_| Failure::Unsupported)?;
         if let Some(queued) = queued {
             guard.stats.operation(queued);
         }

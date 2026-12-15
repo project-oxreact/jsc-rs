@@ -522,3 +522,61 @@ mod typed {
         assert_eq!(text(outcome), "48");
     }
 }
+
+#[test]
+#[cfg(feature = "baseline-jit")]
+fn a_forwarded_host_can_reenter_collect_and_throw_without_replay() {
+    let mut s = with_functions();
+    let Outcome::Value(f) = eval(
+        &mut s,
+        "(function(v){return host(v)})",
+        &mut |_, _| unreachable!(),
+    )
+    .unwrap() else {
+        panic!()
+    };
+    for n in 0..12 {
+        let input = number(n as f64);
+        let step = s
+            .call(
+                f.clone(),
+                Word::UNDEFINED.into(),
+                std::slice::from_ref(&input),
+                BUDGET,
+            )
+            .unwrap();
+        let mut count = 0;
+        let outcome = drive(&mut s, step, &mut |s, call| {
+            count += 1;
+            assert_eq!(call.id, 1);
+            assert_eq!(call.args, [input.clone()]);
+            if n >= 5 {
+                if n % 2 == 0 {
+                    s.collect(std::slice::from_ref(&f)).unwrap();
+                }
+                let answer = eval(s, "other(7)+1", &mut |_, inner| {
+                    assert_eq!(inner.id, 2);
+                    Ok(inner.args[0].clone())
+                })
+                .unwrap();
+                assert_eq!(text(answer), "8");
+            }
+            if n % 3 == 0 {
+                Err(input.clone())
+            } else {
+                Ok(input.clone())
+            }
+        })
+        .unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(
+            text(outcome),
+            if n % 3 == 0 {
+                format!("threw {n}")
+            } else {
+                n.to_string()
+            }
+        );
+    }
+    assert!(s.inner.scalar_tier_stats().host_forwards >= 6);
+}

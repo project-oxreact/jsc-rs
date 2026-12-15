@@ -53,6 +53,10 @@ impl Realm {
                 callable: true,
             },
         );
+        #[cfg(feature = "baseline-jit")]
+        if let R::Object(obj) = &rooted {
+            *self.last_embedded.borrow_mut() = Rc::downgrade(&obj.0);
+        }
         Ok(rooted)
     }
 }

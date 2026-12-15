@@ -392,6 +392,7 @@ pub extern "C" fn JSGarbageCollect(ctx: JSContextRef) {
 }
 
 pub(super) fn invoke_host(
+    owner: &OpaqueJSContext,
     ctx: usize,
     call: super::context::dispatch::Callback,
 ) -> Result<usize, usize> {
@@ -415,6 +416,19 @@ pub(super) fn invoke_host(
     let mut thrown = ptr::null();
     let context = ptr::without_provenance(ctx);
     let function = ptr::without_provenance_mut(call.function);
+    // The VM exported every operand before yielding. A C callback can
+    // consume this private span without a second public API dispatch.
+    if !call.construct
+        && let Some(answer) = functions::invoke_exported(
+            owner,
+            ctx,
+            function,
+            ptr::without_provenance_mut(call.receiver),
+            args,
+        )
+    {
+        return answer;
+    }
     // A constructor object reaches scripts as a function, but has no call.
     if !call.construct
         && let Some(context) = OpaqueJSContext::lookup(ctx)

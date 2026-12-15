@@ -5,12 +5,15 @@
 //! with weak-root watchpoints and exact pre-op deoptimization.
 //! The eval code object is the cache identity. A weak key prevents stale hits
 //! after GC without extending a closure's life.
+mod affine;
+mod tail;
 use super::*;
 use crate::baseline::{
     CompiledBaselineBlock, EntryKind, ExecError, NativeExecution, RetainedExecutor,
     compile_retained_general,
 };
 use crate::compiler::{BlockView, application::ScalarTierStats};
+pub(super) use tail::Tail;
 
 const MAX_ENTRIES: usize = 32;
 const WARMUP: u8 = 4;
@@ -19,6 +22,7 @@ const DIRECT_MAX_REGS: usize = 32;
 
 pub(super) enum DirectCall {
     Return(RuntimeValue),
+    Host(Tail),
     BudgetExceeded(usize),
     SlowExit {
         pc: usize,
@@ -29,6 +33,7 @@ pub(super) enum DirectCall {
 
 enum SlotKind {
     Uncompiled,
+    Forward,
     Scalar(Box<CompiledBaselineBlock>),
     General {
         id: usize,
@@ -42,23 +47,46 @@ struct Slot<B> {
     key: std::rc::Weak<(Block<B>, Rc<[u16]>, Origin)>,
     calls: u8,
     kind: SlotKind,
+    affine: Option<affine::Plan>,
+    tail: Option<tail::Plan>,
 }
 
 pub(super) struct Cache<B> {
     entries: Vec<Slot<B>>,
+    last: Option<(usize, usize, crate::interpreter::InlineIdentity)>,
     next_general_id: usize,
     executor: RetainedExecutor,
     pub(super) stats: ScalarTierStats,
 }
 
-impl<B: Copy> Cache<B> {
+impl<B: ScriptHost> Cache<B> {
     pub(super) fn new() -> Self {
         Self {
             entries: Vec::new(),
+            last: None,
             next_general_id: 1,
             executor: RetainedExecutor::new(),
             stats: ScalarTierStats::default(),
         }
+    }
+
+    // A direct callback's target and realm are immutable. Use the exact
+    // weak root, never a bare heap slot that could be recycled after GC.
+    pub(super) fn function_index(
+        &mut self,
+        object: &crate::interpreter::ObjectRef,
+        realm: &Rc<Realm>,
+    ) -> Option<usize> {
+        if let Some((index, global, key)) = &self.last
+            && *global == realm.current_global()
+            && key.matches(object)
+        {
+            return Some(*index);
+        }
+        object.direct_script_callback(realm)?;
+        let (index, key) = object.inline_identity(realm)?;
+        self.last = Some((index, realm.current_global(), key));
+        Some(index)
     }
 
     fn is_pure_scalar_op(op: &str) -> bool {
@@ -223,6 +251,8 @@ impl<B: Copy> Cache<B> {
             key: Rc::downgrade(unit),
             calls: 0,
             kind: SlotKind::Uncompiled,
+            affine: None,
+            tail: None,
         });
         Some(self.entries.len() - 1)
     }
@@ -233,7 +263,11 @@ impl<B: Copy> Cache<B> {
             if self.entries[index].calls < WARMUP {
                 return false;
             }
-            if let Some(code) = Self::compile_scalar(block) {
+            let started = std::time::Instant::now();
+            if let Some(plan) = tail::Plan::compile(block) {
+                self.entries[index].tail = Some(plan);
+                self.entries[index].kind = SlotKind::Forward;
+            } else if let Some(code) = Self::compile_scalar(block) {
                 self.stats.compiled += 1;
                 self.stats.mapped_bytes += code.mapped_code_len();
                 self.entries[index].kind = SlotKind::Scalar(Box::new(code));
@@ -257,6 +291,10 @@ impl<B: Copy> Cache<B> {
                 self.stats.declined += 1;
                 self.entries[index].kind = SlotKind::Declined;
             }
+            if !matches!(self.entries[index].kind, SlotKind::Declined) {
+                self.entries[index].affine = affine::compile(block);
+            }
+            self.stats.compile_time += started.elapsed();
         }
         true
     }
@@ -270,6 +308,7 @@ impl<B: Copy> Cache<B> {
         args: &[RuntimeValue],
         budget: &mut usize,
         available: usize,
+        realm: &Rc<Realm>,
     ) -> DirectCall {
         let block = &unit.0;
         if !matches!(block.kind, FunctionKind::Ordinary | FunctionKind::Callable) {
@@ -283,7 +322,7 @@ impl<B: Copy> Cache<B> {
         else {
             return DirectCall::Fallback;
         };
-        if total_regs > DIRECT_MAX_REGS || total_regs > available {
+        if total_regs > available {
             return DirectCall::Fallback;
         }
         let Some(slot) = self
@@ -293,6 +332,23 @@ impl<B: Copy> Cache<B> {
         else {
             return DirectCall::Fallback;
         };
+        if let Some(plan) = &slot.tail
+            && args.len() == block.parameters
+            && let Some(tail) = plan.enter(realm, args, budget)
+        {
+            self.stats.host_forwards += 1;
+            return DirectCall::Host(tail);
+        }
+        if let Some(plan) = &slot.affine
+            && let Some(result) = plan.execute(args, budget)
+        {
+            self.stats.reductions += 1;
+            self.stats.returns += 1;
+            return DirectCall::Return(result);
+        }
+        if total_regs > DIRECT_MAX_REGS {
+            return DirectCall::Fallback;
+        }
         let SlotKind::Scalar(code) = &slot.kind else {
             return DirectCall::Fallback;
         };
@@ -477,7 +533,7 @@ impl<B: Copy> Cache<B> {
                 active.native_entry_attempted = true;
                 self.run_general(id, EntryKind::FunctionEntry, active, block, budget, realm)
             }
-            SlotKind::Uncompiled | SlotKind::Declined => None,
+            SlotKind::Uncompiled | SlotKind::Forward | SlotKind::Declined => None,
         }
     }
 

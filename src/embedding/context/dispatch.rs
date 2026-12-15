@@ -88,8 +88,8 @@ pub(in crate::embedding) enum Reply {
     Host(Callback),
 }
 
-pub(in crate::embedding) struct Script {
-    context: Arc<OpaqueJSContext>,
+pub(in crate::embedding) struct Script<'a> {
+    context: &'a OpaqueJSContext,
     action: Action,
     output: Output,
     queued: Option<(Instant, Duration)>,
@@ -103,7 +103,7 @@ impl Drop for CompletionTimer<'_> {
     }
 }
 
-impl Script {
+impl Script<'_> {
     pub(in crate::embedding) fn run(
         self,
         session: &mut Persistent,
@@ -122,6 +122,23 @@ impl Script {
         });
         let begin = matches!(self.action, Action::Begin(..) | Action::Operator(_));
         let resume = matches!(self.action, Action::Resume(_));
+        // A numeric result already issued by this context needs no
+        // conversion on a direct return. Throws, objects and callbacks that
+        // reentered the VM always settle through the full resume path.
+        #[cfg(feature = "baseline-jit")]
+        if let Action::Resume(Ok(id)) = &self.action
+            && matches!(self.output, Output::Handle { .. })
+            && OpaqueJSContext::issued_number(self.context.id, *id).is_some()
+            && session.finish_scalar_tail()
+        {
+            if let Some(start) = start {
+                stats.resumes += 1;
+                stats.resume += start.elapsed();
+                stats.handles.primitives += 1;
+                stats.handles.exports += 1;
+            }
+            return Ok(Reply::Done(Evaluated::Normal(*id)));
+        }
         let result = self
             .context
             .advance(session, self.action, self.output, stats, start);
@@ -199,7 +216,7 @@ impl OpaqueJSContext {
                 .profile
                 .then(|| (Instant::now(), reserve.take().unwrap_or_default()));
             let reply = request.script(Script {
-                context: self.clone(),
+                context: self,
                 action,
                 output,
                 queued,
@@ -207,7 +224,7 @@ impl OpaqueJSContext {
             match reply {
                 Reply::Done(_) | Reply::Primitive(_) => return Ok(reply),
                 Reply::Host(callback) => {
-                    action = Action::Resume(ffi::invoke_host(self.id, callback));
+                    action = Action::Resume(ffi::invoke_host(self, self.id, callback));
                 }
             }
         }

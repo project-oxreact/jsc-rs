@@ -917,6 +917,8 @@ mod calls {
                 return s;
             }
             let x = [1, 2], y = [3];
+            // Reach the loop OSR threshold with the aliased pair still live.
+            run(x, x, 500);
             print(run(x, x, 200), run(x, y, 200), run(y, x, 200), x.join(), y.join());
             x.length;
             ",

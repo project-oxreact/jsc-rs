@@ -225,3 +225,39 @@ impl Runtime<'_> {
         }
     }
 }
+
+#[cfg(feature = "baseline-jit")]
+impl Realm {
+    pub(in crate::interpreter) fn plain_global_host(
+        self: &Rc<Self>,
+        key: &PropertyKey,
+        lexical: bool,
+    ) -> Option<(u32, R)> {
+        let roots = self.prototypes().ok()?;
+        if lexical
+            && let Some(env) = roots.script_lexicals
+            && self.space.get_own_property(env, key).ok()?.is_some()
+        {
+            return None;
+        }
+        let value = self.space.get_own_property(roots.global, key).ok()??;
+        let cell = *value.value()?;
+        let HostConstructor::Embedded {
+            id, callable: true, ..
+        } = *self.host_constructors.borrow().get(&cell)?
+        else {
+            return None;
+        };
+        if self.resolve_host(id).is_some() {
+            return None;
+        }
+        // C handles may already root this exact function. Borrow that
+        // protection without extending its lifetime across requests.
+        if let Some(root) = self.last_embedded.borrow().upgrade()
+            && root.id == cell
+        {
+            return Some((id, R::Object(ObjectRef(root))));
+        }
+        Some((id, R::Object(self.root(cell).ok()?)))
+    }
+}

@@ -91,6 +91,90 @@ impl Drop for CallFrame {
     }
 }
 
+// Only live host calls exported by this VM consult the last callback.
+// Function handles are never recycled and their internal target and owner
+// never change. The first call still performs the group borrow and retain.
+thread_local! {
+    static LAST_CALLBACK: Cell<(usize,usize,JSObjectCallAsFunctionCallback)>=const{Cell::new((0,0,None))};
+}
+
+struct LocalPin<'a>(&'a OpaqueJSContext);
+impl Drop for LocalPin<'_> {
+    fn drop(&mut self) {
+        DEPTH.set(DEPTH.get() - 1);
+        self.0.unpin()
+    }
+}
+
+pub(super) fn invoke_exported(
+    ctx: &OpaqueJSContext,
+    id: usize,
+    function: JSObjectRef,
+    receiver: JSObjectRef,
+    args: &[JSValueRef],
+) -> Option<Result<usize, usize>> {
+    let (creator, token, target) = LAST_CALLBACK.get();
+    let frame;
+    let pin;
+    let (owner, callback) = if creator == id
+        && token == function.addr()
+        && let Some(callback) = target
+        && DEPTH.get() < MAX_CALLBACK_DEPTH
+        && ctx.pin().is_some()
+    {
+        DEPTH.set(DEPTH.get() + 1);
+        pin = LocalPin(ctx);
+        let _ = &pin;
+        (id, callback)
+    } else {
+        let Target::Callback(Some(callback)) = ctx.call_target(function.addr())? else {
+            return None;
+        };
+        frame = match CallFrame::enter(function) {
+            Ok(f) => f,
+            Err(e) => return Some(Err(ctx.exception(e))),
+        };
+        if frame.0 == id {
+            LAST_CALLBACK.set((id, function.addr(), Some(callback)))
+        }
+        (frame.0, callback)
+    };
+    Some((|| {
+        let mut thrown = ptr::null();
+        // SAFETY: The creator supplied this callback. The retained owner pins
+        // the exported handles and the private arguments survive reentry.
+        let result = unsafe {
+            callback(
+                ptr::without_provenance(owner),
+                function,
+                receiver,
+                args.len(),
+                args.as_ptr(),
+                &mut thrown,
+            )
+        };
+        let answer = if !thrown.is_null() {
+            thrown
+        } else if result.is_null() {
+            return ctx
+                .immediate(ValueBits::UNDEFINED)
+                .ok_or_else(|| ctx.exception(Failure::Execution));
+        } else {
+            result
+        };
+        if OpaqueJSContext::issued_number(id, answer.addr()).is_none()
+            && ctx.decode(answer.addr()).is_none()
+        {
+            return Err(ctx.exception(Failure::Unsupported));
+        }
+        if thrown.is_null() {
+            Ok(answer.addr())
+        } else {
+            Err(answer.addr())
+        }
+    })())
+}
+
 /// Reentry must leave the outer callback's private handle span intact.
 /// Most calls fit on the stack. The owning frame pins the referenced values.
 #[derive(Default)]

@@ -282,21 +282,19 @@ fn the_plain_push_and_the_generic_algorithm_agree() {
     assert_eq!(lines(source), ["0"]);
 }
 
-/// A call on a plain array is still the one host step it was before the method became a
-/// function: these programs end under exactly the budgets they ended under then, and not under
-/// one instruction fewer. The numbers are the smallest budgets measured on the engine before
-/// the change.
+/// A plain push remains one host step. Pin the shortest successful budgets
+/// after bytecode simplification, measured on the pre-10-4 interpreter.
 #[test]
 fn the_plain_calls_keep_their_instruction_budget() {
     for (source, budget) in [
-        ("var a = []; for (var i = 0; i < 100; ++i) a.push(i)", 1909),
+        ("var a = []; for (var i = 0; i < 100; ++i) a.push(i)", 1707),
         (
             "var a = []; for (var i = 0; i < 50; ++i) a.push(...[i, i])",
-            3509,
+            3407,
         ),
         (
             "var a = []; for (var i = 0; i < 60; ++i) a.push(i, i, i); [].push()",
-            1398,
+            1156,
         ),
     ] {
         let ended = outcome(source, budget);

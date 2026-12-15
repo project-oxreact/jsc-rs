@@ -151,12 +151,30 @@ impl OpaqueJSContext {
         this: usize,
         args: &mut [JSValueRef],
     ) -> Result<Option<Option<Target>>, Failure> {
+        // A local script token is immutable until this realm sweeps it.
+        // The actual invocation must still find the live session root.
+        use std::sync::atomic::Ordering;
+        if this == 0
+            && function != 0
+            && self.local_function.load(Ordering::Acquire) == function
+            && args
+                .iter()
+                .all(|arg| Self::issued_number(self.id, arg.addr()).is_some())
+        {
+            return Ok(Some(None));
+        }
         let mut values = self.values.lock().map_err(|_| Failure::Execution)?;
         let own_target = values
             .get(&function)
             .and_then(|e| e.value.function().map(|f| f.target));
         let is_live = own_target.is_none()
             && super::mutation::data(values.get(&function)).is_some_and(|(_, p)| p.script_function);
+        if is_live
+            && super::mutation::data(values.get(&function))
+                .is_some_and(|(_, p)| p.live_owner == Some(self.id))
+        {
+            self.local_function.store(function, Ordering::Release);
+        }
         if own_target.is_some() || is_live {
             if this != 0
                 && !matches!(
@@ -172,7 +190,9 @@ impl OpaqueJSContext {
                         &mut values,
                         ValueBits::NULL,
                     )?);
-                } else if !values.contains_key(&arg.addr()) {
+                } else if Self::issued_number(self.id, arg.addr()).is_none()
+                    && !values.contains_key(&arg.addr())
+                {
                     return Err(Failure::Unsupported);
                 }
             }

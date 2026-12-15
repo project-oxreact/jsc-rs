@@ -9,6 +9,7 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 pub(super) mod dispatch;
 mod group;
+mod numbers;
 mod objects;
 pub use group::OpaqueJSContextGroup;
 pub(super) use objects::{
@@ -29,7 +30,6 @@ struct Retained {
     // Only explicit ownership contributes to the group's member count.
     _group: group::Membership,
     context: Arc<OpaqueJSContext>,
-    references: usize,
 }
 
 static CONTEXTS: LazyLock<Mutex<HashMap<usize, Retained>>> =
@@ -88,6 +88,8 @@ fn register_immediate(values: &mut Values, word: ValueBits) -> Result<usize, Fai
 /// Private storage for an opaque C context. The public token is an ID,
 /// never the address of this allocation.
 pub struct OpaqueJSContext {
+    active: Arc<AtomicUsize>,
+    local_function: AtomicUsize,
     id: usize,
     group_id: usize,
     global: OnceLock<usize>,
@@ -123,6 +125,8 @@ impl OpaqueJSContext {
         let prototypes = objects::Prototypes::create(&mut values)?;
         drop(values);
         let context = Arc::new(Self {
+            active: Arc::new(AtomicUsize::new(1)),
+            local_function: AtomicUsize::new(0),
             id,
             group_id: group.0,
             global: OnceLock::new(),
@@ -137,7 +141,6 @@ impl OpaqueJSContext {
             Retained {
                 _group: group,
                 context,
-                references: 1,
             },
         );
         Some(id)
@@ -176,14 +179,20 @@ impl OpaqueJSContext {
     // An operation takes a temporary strong reference. Never hold the global
     // registry lock across a script execution, conversion or final drop.
     pub(super) fn lookup(id: usize) -> Option<Arc<Self>> {
+        if let Some(ctx) = Self::recent(id) {
+            return Some(ctx);
+        }
         let active = CONTEXTS.lock().ok()?.get(&id).map(|e| e.context.clone());
+        if let Some(ctx) = &active {
+            Self::remember_context(ctx);
+        }
         active.or_else(|| OpaqueJSContextGroup::borrowed(id))
     }
 
     pub(super) fn retain(id: usize) -> Option<usize> {
         let mut contexts = CONTEXTS.lock().ok()?;
         if let Some(entry) = contexts.get_mut(&id) {
-            entry.references = entry.references.checked_add(1)?;
+            entry.context.pin()?;
         } else {
             // A context borrowed through a surviving object can become a
             // group member again. Joining rechecks liveness against teardown.
@@ -194,29 +203,51 @@ impl OpaqueJSContext {
                 drop(contexts);
                 return None;
             };
+            context.active.store(1, Ordering::Release);
             contexts.insert(
                 id,
                 Retained {
                     _group: group,
                     context,
-                    references: 1,
                 },
             );
         }
         Some(id)
     }
 
+    // A callback may release its own creator or reenter on another thread.
+    // Only an already active membership can be pinned without the registry.
+    // Transitions to and from zero are serialized by CONTEXTS.
+    pub(in crate::embedding) fn pin(&self) -> Option<()> {
+        self.active
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                if n == 0 { None } else { n.checked_add(1) }
+            })
+            .ok()
+            .map(drop)
+    }
+    pub(in crate::embedding) fn unpin(&self) {
+        if self
+            .active
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                if n > 1 { Some(n - 1) } else { None }
+            })
+            .is_err()
+        {
+            Self::release(self.id);
+        }
+    }
+
     pub(super) fn release(id: usize) {
         let Ok(mut contexts) = CONTEXTS.lock() else {
             return;
         };
-        if let Some(entry) = contexts.get_mut(&id) {
-            entry.references -= 1;
-            if entry.references == 0 {
-                let retired = contexts.remove(&id);
-                drop(contexts);
-                drop(retired);
-            }
+        if let Some(entry) = contexts.get_mut(&id)
+            && entry.context.active.fetch_sub(1, Ordering::AcqRel) == 1
+        {
+            let retired = contexts.remove(&id);
+            drop(contexts);
+            drop(retired);
         }
     }
 
@@ -269,8 +300,16 @@ impl OpaqueJSContext {
     pub(super) fn immediate(&self, word: ValueBits) -> Option<usize> {
         // Keep the ADDRESS64 encoding but require that this group actually
         // produced the word. A plausible NaN-box pattern is not authentication.
+        let id = word.raw() as usize;
+        if word.is_number() && Self::issued_number(self.id, id).is_some() {
+            return Some(id);
+        }
         let mut values = self.values.lock().ok()?;
-        register_immediate(&mut values, word).ok()
+        let id = register_immediate(&mut values, word).ok()?;
+        if word.is_number() {
+            self.remember_number(id)
+        }
+        Some(id)
     }
 
     pub(super) fn try_immediate_number(&self, id: usize) -> Option<f64> {

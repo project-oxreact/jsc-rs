@@ -36,7 +36,12 @@ pub extern "C" fn JSValueMakeBoolean(ctx: JSContextRef, value: bool) -> JSValueR
 // SAFETY: This is the unique JSValueRef.h export with this name and signature.
 #[unsafe(no_mangle)]
 pub extern "C" fn JSValueMakeNumber(ctx: JSContextRef, value: f64) -> JSValueRef {
-    make(ctx, ValueBits::from_number_purified(value))
+    let word = ValueBits::from_number_purified(value);
+    let id = word.raw() as usize;
+    if OpaqueJSContext::issued_number(ctx.addr(), id).is_some() {
+        return value_ref(Some(id));
+    }
+    make(ctx, word)
 }
 
 fn store_bigint(ctx: &OpaqueJSContext, n: BigInt) -> Result<usize, Failure> {
@@ -238,6 +243,9 @@ pub unsafe extern "C" fn JSValueToNumber(
     value: JSValueRef,
     exception: *mut JSValueRef,
 ) -> f64 {
+    if let Some(n) = OpaqueJSContext::issued_number(ctx.addr(), value.addr()) {
+        return n;
+    }
     let context = ctx;
     let Some(ctx) = OpaqueJSContext::lookup(ctx.addr()) else {
         return f64::NAN;
